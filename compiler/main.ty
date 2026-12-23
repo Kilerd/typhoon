@@ -18,6 +18,7 @@ import parser.p1_tests;
 import parser.p2_tests;
 import sema.data_tests;
 import sema.dump_tests;
+import sema.mod_tests;
 import support.buf;
 import support.checked;
 import support.keys;
@@ -513,6 +514,7 @@ fn run_self_test() {
     );
     data_tests.run_sema_data_self_test();
     dump_tests.run_hir_dump_self_test();
+    mod_tests.run_sema_modules_self_test();
     print("bootstrap self-test ok");
 }
 

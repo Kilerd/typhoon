@@ -1,0 +1,548 @@
+# Self-tests of the module phase: the keys that replace qualified names, and the
+# rules on module aliases.
+
+import sema.mod_tests_support as t;
+import stdsrc.mod.StdSources;
+
+# A builtin type is read before an alias of its name.
+fn test_declarations() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo as g;",
+            "import str;",
+            "",
+            "struct Line<T: g.Draw> {",
+            "    s: str",
+            "    a: g.Point",
+            "    b: list<g.Point> | None = g.PI",
+            "}",
+            "",
+            "union Node {",
+            "    One(g.Point, int)",
+            "    Two(r: g.Point)",
+            "}",
+            "",
+            "enum Kind: g.Id {",
+            "    A = g.PI",
+            "}",
+            "",
+            "trait Show {",
+            "    fn show(self, p: g.Point) -> g.Point;",
+            "}",
+            "",
+            "impl<T: g.Draw> g.Draw for g.Box<g.Point> {",
+            "    fn draw(self) {}",
+            "}",
+            "",
+            "const LIMIT: g.Id = g.PI;",
+            "",
+            "fn f<T: g.Draw>(p: g.Point = g.PI) -> g.Point {",
+            "    return p;",
+            "}",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub const PI: int = 3;",
+            "",
+            "pub struct Point {}",
+            "",
+            "pub struct Box<T> {}",
+            "",
+            "pub struct Id {}",
+            "",
+            "pub trait Draw {",
+            "    fn draw(self);",
+            "}",
+        ])),
+        ("str.ty", t.text([
+            "pub fn up() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [], "declarations: diagnostics");
+    t.check_lines(t.name_lines(m), [
+        "bound `geo.Draw`",
+        "type Named `geo.Point`",
+        "arg Named `geo.Point`",
+        "default Name `geo.PI`",
+        "field Named `geo.Point`",
+        "type Named `geo.Point`",
+        "backing Named `geo.Id`",
+        "value Name `geo.PI`",
+        "type Named `geo.Point`",
+        "ret Named `geo.Point`",
+        "ImplDecl `geo.Draw` for `geo.Box`",
+        "bound `geo.Draw`",
+        "targetarg Named `geo.Point`",
+        "type Named `geo.Id`",
+        "value Name `geo.PI`",
+        "bound `geo.Draw`",
+        "type Named `geo.Point`",
+        "default Name `geo.PI`",
+        "ret Named `geo.Point`",
+    ], "declarations: names");
+}
+
+fn test_statements() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo.shapes as s;",
+            "",
+            "fn main() {",
+            "    let mut a: s.Dot = s.make(s.N, key=s.N);",
+            "    a = s.N;",
+            "    a.r += s.N;",
+            "    s.make().r = s.N;",
+            "    if s.on { s.go(); } else if s.on { s.go(); } else { s.go(); }",
+            "    while s.on { s.go(); }",
+            "    for i in s.all { s.go(); }",
+            "    match s.make() {",
+            "        s.Node.Red => { s.go(); }",
+            "        s.Node.Ring(s.Node.Red) => {}",
+            "        s.Node.Disc(r=s.Node.Red, ..) => {}",
+            "        Ok(s.Node.Red) => {}",
+            "        (s.Node.Red, _) => {}",
+            "        s.Node.Red | s.Node.Red => {}",
+            "        _ => {}",
+            "    }",
+            "    return s.N;",
+            "}",
+        ])),
+        ("geo/shapes.ty", t.text([
+            "pub const N: int = 1;",
+            "",
+            "pub const on: bool = True;",
+            "",
+            "pub const all: int = 1;",
+            "",
+            "pub struct Dot {}",
+            "",
+            "pub union Node {",
+            "    Red",
+            "}",
+            "",
+            "pub fn make() {}",
+            "",
+            "pub fn go() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [], "statements: diagnostics");
+    t.check_lines(t.name_lines(m), [
+        "type Named `geo.shapes.Dot`",
+        "callee Name `geo.shapes.make`",
+        "Name `geo.shapes.N`",
+        "Name `geo.shapes.N`",
+        "value Name `geo.shapes.N`",
+        "value Name `geo.shapes.N`",
+        "callee Name `geo.shapes.make`",
+        "value Name `geo.shapes.N`",
+        "cond Name `geo.shapes.on`",
+        "callee Name `geo.shapes.go`",
+        "cond Name `geo.shapes.on`",
+        "callee Name `geo.shapes.go`",
+        "callee Name `geo.shapes.go`",
+        "cond Name `geo.shapes.on`",
+        "callee Name `geo.shapes.go`",
+        "iter Name `geo.shapes.all`",
+        "callee Name `geo.shapes.go`",
+        "callee Name `geo.shapes.make`",
+        "pattern Variant `geo.shapes.Node`.`Red`",
+        "callee Name `geo.shapes.go`",
+        "pattern Variant `geo.shapes.Node`.`Ring` (tuple)",
+        "Variant `geo.shapes.Node`.`Red`",
+        "pattern Variant `geo.shapes.Node`.`Disc` (named, ..)",
+        "Variant `geo.shapes.Node`.`Red`",
+        "Variant `geo.shapes.Node`.`Red`",
+        "Variant `geo.shapes.Node`.`Red`",
+        "Variant `geo.shapes.Node`.`Red`",
+        "Name `geo.shapes.N`",
+    ], "statements: names");
+}
+
+fn test_expressions() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo as g;",
+            "",
+            "fn main() {",
+            "    f(f\"{g.a}\", xs[g.a], xs[g.a:g.b], -g.a, g.a?, Ok(g.a), g.a is None);",
+            "    f(g.a + g.b, g.a and g.b, g.a < g.b < g.a, [g.a], {g.a}, (g.a, g.b), {g.a: g.b});",
+            "    f([g.a for x in g.b if g.a], {g.a for x in g.b}, {g.a: g.b for x in g.b});",
+            "    f(g.Box<g.Id>.new(g.a), g.Box<g.Id>.Red, make<g.Id>(g.a), g.a.b.c);",
+            "    let x = if g.a { g.b } else { g.a };",
+            "    let y = match g.a { _ => { g.b } };",
+            "}",
+        ])),
+        ("geo.ty", t.text([
+            "pub const a: int = 1;",
+            "",
+            "pub const b: int = 1;",
+            "",
+            "pub struct Box<T> {}",
+            "",
+            "pub struct Id {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [], "expressions: diagnostics");
+    t.check_lines(t.name_lines(m), [
+        "Name `geo.a`",
+        "index Name `geo.a`",
+        "start Name `geo.a`",
+        "stop Name `geo.b`",
+        "Name `geo.a`",
+        "Name `geo.a`",
+        "Name `geo.a`",
+        "left Name `geo.a`",
+        "lhs Name `geo.a`",
+        "rhs Name `geo.b`",
+        "lhs Name `geo.a`",
+        "rhs Name `geo.b`",
+        "left Name `geo.a`",
+        "Name `geo.b`",
+        "Name `geo.a`",
+        "Name `geo.a`",
+        "Name `geo.a`",
+        "Name `geo.a`",
+        "Name `geo.b`",
+        "key Name `geo.a`",
+        "value Name `geo.b`",
+        "elem Name `geo.a`",
+        "in Name `geo.b`",
+        "Name `geo.a`",
+        "elem Name `geo.a`",
+        "in Name `geo.b`",
+        "key Name `geo.a`",
+        "value Name `geo.b`",
+        "in Name `geo.b`",
+        "AssocCall `geo.Box`.`new`",
+        "typearg Named `geo.Id`",
+        "Name `geo.a`",
+        "AssocValue `geo.Box`.`Red`",
+        "typearg Named `geo.Id`",
+        "typearg Named `geo.Id`",
+        "Name `geo.a`",
+        "base Name `geo.a`",
+        "cond Name `geo.a`",
+        "tail Name `geo.b`",
+        "tail Name `geo.a`",
+        "subject Name `geo.a`",
+        "tail Name `geo.b`",
+    ], "expressions: names");
+}
+
+# A descriptor `f` hides nothing but is read before an alias.
+fn test_reflection() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo as g;",
+            "",
+            "fn show<T>(x: T) {",
+            "    const match g.Id {",
+            "        list<E> => { g.go(); }",
+            "        dict<K, V> => { let k: K = g.a; }",
+            "        g.Id => {}",
+            "        Result<A, g.Id> => {}",
+            "        set<g.Id> => {}",
+            "        E | None => {}",
+            "        _ => {}",
+            "    }",
+            "    const match x as v(p) { g.go(); }",
+            "    const for f in @fields(g.Id) {",
+            "        let y: f.Type = g.a;",
+            "        const if f.Type == g.Id { g.go(); } else const if g.a { g.go(); } else { g.go(); }",
+            "    }",
+            "    let z = const build g.Id for f { g.a };",
+            "    f(@type_name(g.Id), @union_tag(g.a));",
+            "    let w: f.Type = 1;",
+            "}",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub const a: int = 1;",
+            "",
+            "pub struct Id {}",
+            "",
+            "pub fn go() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "cannot find module `f` / ^[f] not an imported module / help: import it with `import f`",
+    ], "reflection: diagnostics");
+    t.check_lines(t.name_lines(m), [
+        "subject Named `geo.Id`",
+        "callee Name `geo.go`",
+        "value Name `geo.a`",
+        "pattern Named `geo.Id`",
+        "err Named `geo.Id`",
+        "Named `geo.Id`",
+        "callee Name `geo.go`",
+        "Named `geo.Id`",
+        "type Named `f.Type`",
+        "value Name `geo.a`",
+        "Name `geo.Id`",
+        "callee Name `geo.go`",
+        "cond Name `geo.a`",
+        "callee Name `geo.go`",
+        "callee Name `geo.go`",
+        "target Named `geo.Id`",
+        "tail Name `geo.a`",
+        "Named `geo.Id`",
+        "Name `geo.a`",
+        "type ErrorType",
+    ], "reflection: names");
+}
+
+# What a module alias may not be, and names it does not have.
+fn test_bad_uses() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "import geo.Point;",
+            "",
+            "fn f(a: geo, b: list<geo>) -> geo.Nope {",
+            "    print(geo, geo.nope, geo.hidden);",
+            "    let c: geo.Point.Inner = 1;",
+            "    let d: gone.Point = 1;",
+            "    let e: Point.Inner = 1;",
+            "    let g: str.Point = geo.Point;",
+            "}",
+            "",
+            "impl gone.Draw for geo.Point {}",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub const PI: float = 3.0;",
+            "",
+            "pub struct Point {",
+            "    x: int",
+            "}",
+            "",
+            "fn hidden() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "module `geo` is not a type / ^[geo] a module cannot be used as a type / help: name a struct of it: `geo.Name`",
+        "module `geo` is not a type / ^[geo] a module cannot be used as a type / help: name a struct of it: `geo.Name`",
+        "module `geo` has no item `Nope` / ^[Nope] `Nope` is not declared in `geo` / note: no file `geo/Nope.ty` exists either",
+        "module `geo` is not a value / ^[geo] a module cannot be used as a value / help: access an item with `geo.name`",
+        "module `geo` has no item `nope` / ^[nope] `nope` is not declared in `geo` / note: no file `geo/nope.ty` exists either",
+        "function `hidden` is private to module `geo` / ^[geo.hidden] `hidden` is not `pub` / -[hidden] declared here / help: mark it `pub`",
+        "cannot find `geo.Point.Inner` / ^[Point] `Point` is an item, not a module / note: a qualified name is `module.Item`",
+        "cannot find module `gone` / ^[gone] not an imported module / help: import it with `import gone`",
+        "cannot find module `Point` / ^[Point] `Point` is not a module",
+        "cannot find module `str` / ^[str] not an imported module / help: import it with `import str`",
+        "cannot find module `gone` / ^[gone] not an imported module / help: import it with `import gone`",
+    ], "bad uses: diagnostics");
+    t.check_lines(t.name_lines(m), [
+        "type ErrorType",
+        "arg ErrorType",
+        "ret ErrorType",
+        "Error",
+        "Error",
+        "Name `geo.hidden`",
+        "type ErrorType",
+        "type ErrorType",
+        "type ErrorType",
+        "type ErrorType",
+        "value Name `geo.Point`",
+        "ImplDecl `{unresolved}` for `geo.Point`",
+    ], "bad uses: names");
+}
+
+# The uses of a failed import are silent, unless a compile-time name hides it.
+fn test_failed_imports() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo.nope;",
+            "",
+            "struct Line<T: nope.Draw> {",
+            "    a: nope",
+            "    b: nope.Point",
+            "}",
+            "",
+            "fn main() {",
+            "    nope.go(nope);",
+            "    const for nope in @fields(int) { nope.index; }",
+            "    const match int {",
+            "        list<nope> => { let c: nope.Point = 1; }",
+            "        _ => {}",
+            "    }",
+            "    match 1 {",
+            "        nope.Kind.Red => {}",
+            "        _ => {}",
+            "    }",
+            "}",
+        ])),
+        ("geo.ty", t.text([
+            "pub const PI: float = 3.0;",
+            "",
+            "pub struct Point {",
+            "    x: int",
+            "}",
+            "",
+            "fn hidden() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "module `geo` has no item `nope` / ^[geo.nope] `nope` is not declared in `geo` / note: no file `geo/nope.ty` exists either",
+        "cannot find module `nope` / ^[nope] `nope` is not a module",
+    ], "failed imports: diagnostics");
+    t.check_lines(t.name_lines(m), [
+        "bound `{unresolved}`",
+        "type ErrorType",
+        "type Named `{unresolved}`",
+        "callee Error",
+        "Error",
+        "type ErrorType",
+        "pattern Variant `{unresolved}`.`Red`",
+    ], "failed imports: names");
+}
+
+# A local may not take the name of an alias; it is reported once, then read as the local.
+fn test_shadowed_aliases() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo.m as geo;",
+            "",
+            "extern libm {",
+            "    fn sin(x: float) -> float;",
+            "}",
+            "",
+            "struct Wrap<geo> {",
+            "    a: geo",
+            "}",
+            "",
+            "fn f<geo>(x: int) {",
+            "    geo.PI;",
+            "}",
+            "",
+            "const N: float = geo.PI;",
+            "",
+            "fn g(geo: int, libm: int) {",
+            "    let geo = geo.PI;",
+            "    libm.sin(1.0);",
+            "}",
+            "",
+            "fn h() {",
+            "    for geo in geo.PI { geo.PI; }",
+            "    let (libm, x) = [geo for geo in [1]];",
+            "}",
+            "",
+            "fn main() { geo.PI; }",
+        ])),
+        ("geo/m.ty", t.text([
+            "pub const PI: float = 3.0;",
+            "",
+            "pub struct Point {",
+            "    x: int",
+            "}",
+            "",
+            "fn hidden() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "the name `geo` already refers to the module `geo.m` / ^[geo] `geo` is imported as a module / help: rename the variable, or import the module under another name with `as`",
+        "the name `geo` already refers to the module `geo.m` / ^[geo] `geo` is imported as a module / help: rename the variable, or import the module under another name with `as`",
+        "the name `geo` already refers to the module `geo.m` / ^[geo] `geo` is imported as a module / help: rename the variable, or import the module under another name with `as`",
+        "the name `libm` already refers to the extern block `libm` / ^[libm] `libm` names an extern block / help: pick another name",
+        "the name `geo` already refers to the module `geo.m` / ^[geo] `geo` is imported as a module / help: rename the variable, or import the module under another name with `as`",
+        "the name `libm` already refers to the extern block `libm` / ^[libm] `libm` names an extern block / help: pick another name",
+    ], "shadowed aliases: diagnostics");
+    t.check_lines(t.name_lines(m), [
+        "value Name `geo.m.PI`",
+        "iter Name `geo.m.PI`",
+        "Name `geo.m.PI`",
+    ], "shadowed aliases: names");
+    t.check_lines(t.use_lines(m), [], "shadowed aliases: native-only uses");
+}
+
+# Descriptors and binders follow the same rule until their scope ends.
+fn test_shadowed_in_reflection() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "",
+            "extern libm {",
+            "    fn sin(x: float) -> float;",
+            "}",
+            "",
+            "fn show<T>(x: T) {",
+            "    const match T {",
+            "        list<geo> => { let a: geo = 1; }",
+            "        dict<libm, _> => {}",
+            "        _ => { geo.PI; }",
+            "    }",
+            "    const for geo in @fields(T) { let a: geo.Type = geo.index; }",
+            "    const match x as geo(libm) { geo.tag; }",
+            "    const match x as _(_) { geo.PI; }",
+            "    let y = const build T for libm { 1 };",
+            "    let z = const build geo {};",
+            "    geo.PI;",
+            "}",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub const PI: float = 3.0;",
+            "",
+            "pub struct Point {",
+            "    x: int",
+            "}",
+            "",
+            "fn hidden() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "type pattern binding `geo` cannot share a name with imported module `geo` / ^[geo] `geo` is imported as module `geo` / help: rename the binding, or import the module under another name with `as`",
+        "type pattern binding `libm` cannot share a name with extern block `libm` / ^[libm] `libm` names an extern block / help: rename the binding",
+        "compile-time descriptor `geo` cannot share a name with imported module `geo` / ^[geo] `geo` is imported as module `geo` / help: rename the descriptor, or import the module under another name with `as`",
+        "compile-time descriptor `geo` cannot share a name with imported module `geo` / ^[geo] `geo` is imported as module `geo` / help: rename the descriptor, or import the module under another name with `as`",
+        "compile-time descriptor `libm` cannot share a name with extern block `libm` / ^[libm] `libm` names an extern block / help: pick another descriptor name",
+        "compile-time descriptor `libm` cannot share a name with extern block `libm` / ^[libm] `libm` names an extern block / help: pick another descriptor name",
+    ], "shadowed in reflection: diagnostics");
+    t.check_lines(t.name_lines(m), [
+        "Name `geo.PI`",
+        "type Named `geo.Type`",
+        "Name `geo.PI`",
+        "Name `geo.PI`",
+    ], "shadowed in reflection: names");
+}
+
+# `_` and the receiver of a method clash with no alias or `extern` block.
+fn test_exempt_names() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo as _;",
+            "",
+            "extern self {",
+            "    fn sin(x: float) -> float;",
+            "}",
+            "",
+            "trait Show {",
+            "    fn show(self) {",
+            "        const for _ in @fields(int) {}",
+            "    }",
+            "}",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub fn go() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [], "exempt names: diagnostics");
+}
+
+pub fn run() {
+    test_declarations();
+    test_statements();
+    test_expressions();
+    test_reflection();
+    test_bad_uses();
+    test_failed_imports();
+    test_shadowed_aliases();
+    test_shadowed_in_reflection();
+    test_exempt_names();
+}

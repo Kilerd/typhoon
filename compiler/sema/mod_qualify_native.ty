@@ -1,0 +1,315 @@
+# Native-only `std` imports, calls and type references, recorded while names are
+# qualified: after that, `alias.item` is a key and no longer says how the source
+# reaches it.
+
+import ast.items.ImportDecl;
+import ast.items.ImportKind;
+import ast.nodes.AssocCall;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import sema.hir_kinds.NativeOnlyForm;
+import sema.hir_kinds.NativeOnlyKind;
+import sema.hir_program.HirNativeOnlyUse;
+import sema.mod_qualify.Qualify;
+import sema.state_modules;
+import sema.state_modules.ImportBinding;
+import sema.state_modules.ItemKind;
+import sema.state_modules.ModuleInfo;
+import sema.std_items.StdItemKind;
+import stdsrc.mod.Targets;
+
+pub trait QualifyNativeOnly {
+    fn record_use(self, display: str, source: str, span: tuple<int, int, int>, kind: NativeOnlyKind, form: NativeOnlyForm);
+    fn record_native_only_std_imports(self, imports: list<ImportDecl>);
+    fn record_native_only_std_call(self, callee: Expr, span: tuple<int, int, int>);
+    fn record_native_only_assoc_call(self, call: AssocCall, span: tuple<int, int, int>);
+    fn record_native_only_type_ref(self, key: str, display: str, span: tuple<int, int, int>);
+}
+
+# A native-only `std` item something names: how the source spells it, and the
+# module that provides it.
+struct NativeOnlyHit {
+    display: str
+    source: str
+    kind: NativeOnlyKind
+}
+
+fn source_hit(display: str, info: ModuleInfo) -> NativeOnlyHit {
+    return NativeOnlyHit(display=display, source=info.path, kind=NativeOnlyKind.StdSource);
+}
+
+fn virtual_hit(display: str, module: str) -> NativeOnlyHit {
+    return NativeOnlyHit(display=display, source=module, kind=NativeOnlyKind.StdVirtual);
+}
+
+impl QualifyNativeOnly for Qualify {
+    # Records a native-only use of this module.
+    fn record_use(self, display: str, source: str, span: tuple<int, int, int>, kind: NativeOnlyKind, form: NativeOnlyForm) {
+        self.checker.record_native_only(self.module, HirNativeOnlyUse(
+            display=display,
+            source=source,
+            span=span,
+            entry_import=self.checker.modules.entry_import_of(self.module),
+            kind=kind,
+            form=form,
+        ));
+    }
+
+    # Records the imports of native-only `std` modules and items, virtual and
+    # source-written.
+    fn record_native_only_std_imports(self, imports: list<ImportDecl>) {
+        for imp in imports {
+            let hit = import_hit(self, imp);
+            if hit is not None {
+                let form = import_form(self, imp);
+                self.record_use(hit.display, hit.source, imp.path.span(), hit.kind, form);
+            }
+        }
+    }
+
+    # Records the call at `span` when its callee names a native-only `std` item.
+    # Must run before the callee is rewritten.
+    fn record_native_only_std_call(self, callee: Expr, span: tuple<int, int, int>) {
+        if not self.in_fn_body {
+            return;
+        }
+        let hit = callee_hit(self, callee);
+        if hit is not None {
+            self.record_use(hit.display, hit.source, span, hit.kind, NativeOnlyForm.Call);
+        }
+    }
+
+    # Records an associated call with explicit type arguments, `Item<T>.f(...)`
+    # or `alias.Item<T>.f(...)`, of a native-only source `std` struct.
+    fn record_native_only_assoc_call(self, call: AssocCall, span: tuple<int, int, int>) {
+        if not self.in_fn_body {
+            return;
+        }
+        let segments = call.target.segments;
+        let mut info: ModuleInfo | None = None;
+        if len(segments) == 1 {
+            info = imported_struct(self, segments[0].as_str());
+        } else if len(segments) == 2 {
+            info = qualified_struct(self, segments[0], segments[1]);
+        }
+        if info is not None {
+            self.record_use(
+                f"{call.target.text()}.{call.method.as_str()}",
+                info.path,
+                span,
+                NativeOnlyKind.StdSource,
+                NativeOnlyForm.Call,
+            );
+        }
+    }
+
+    # Records the qualified type annotation `display`, rewritten into `key`, when
+    # it names a native-only virtual type. Counts everywhere a type is written,
+    # not only in function bodies.
+    fn record_native_only_type_ref(self, key: str, display: str, span: tuple<int, int, int>) {
+        let item = self.checker.std_table.lookup_key(key);
+        if item is None {
+            return;
+        }
+        match item.kind {
+            StdItemKind.Type(_) => {
+                if item.targets == Targets.NativeOnly {
+                    self.record_use(
+                        display,
+                        item.module,
+                        span,
+                        NativeOnlyKind.StdVirtual,
+                        NativeOnlyForm.TypeRef,
+                    );
+                }
+            }
+            StdItemKind.Fn(_) => {}
+        }
+    }
+}
+
+# ---- Native-only modules and structs ----
+
+# The module `id` when it is a native-only `std` module with source text.
+fn native_only_source(q: Qualify, id: int) -> ModuleInfo | None {
+    let info = q.checker.modules.get(id);
+    if info.is_std and info.native_only and not q.checker.std_table.has_module(info.path) {
+        return info;
+    }
+    return None;
+}
+
+# The module `id` when it is a native-only `std` module with source text that
+# declares the struct `name`.
+fn source_struct(q: Qualify, id: int, name: str) -> ModuleInfo | None {
+    let info = native_only_source(q, id);
+    if info is None {
+        return None;
+    }
+    if name in info.items and info.items[name].kind == ItemKind.Struct {
+        return info;
+    }
+    return None;
+}
+
+# The home module of the native-only struct `alias.name`.
+fn qualified_struct(q: Qualify, alias: Ident, name: Ident) -> ModuleInfo | None {
+    let module = q.module_alias(alias);
+    if module is None {
+        return None;
+    }
+    return source_struct(q, module, name.as_str());
+}
+
+# The key of the item imported as `name`, unless a local shadows it.
+fn imported_key(q: Qualify, name: str) -> str | None {
+    let bindings = q.checker.modules.get(q.module).bindings;
+    if q.locals.contains(name) or name not in bindings {
+        return None;
+    }
+    match bindings[name] {
+        ImportBinding.Item(key=key, ..) => { return key; }
+        _ => { return None; }
+    }
+}
+
+# The home module of the native-only struct imported as `name`.
+fn imported_struct(q: Qualify, name: str) -> ModuleInfo | None {
+    let key = imported_key(q, name);
+    if key is None {
+        return None;
+    }
+    let (home, item) = q.checker.modules.split_key(key);
+    return source_struct(q, home, item);
+}
+
+# ---- Imports ----
+
+# What `imp` imports when that is native-only.
+fn import_hit(q: Qualify, imp: ImportDecl) -> NativeOnlyHit | None {
+    let full = imp.path.text();
+    match imp.kind {
+        ImportKind.Module | ImportKind.Item => {
+            let path = if imp.kind == ImportKind.Module { full } else { state_modules.path_of_key(full) };
+            let target = q.checker.modules.by_path(path);
+            if target is None {
+                return None;
+            }
+            let info = native_only_source(q, target);
+            if info is None {
+                return None;
+            }
+            return source_hit(full, info);
+        }
+        ImportKind.Std | ImportKind.Unresolved => {}
+    }
+    let table = q.checker.std_table;
+    if len(imp.path.segments) == 2 and table.is_native_only_module(full) {
+        return virtual_hit(full, full);
+    }
+    if len(imp.path.segments) == 3 {
+        let item = table.lookup_key(full);
+        if item is not None {
+            if item.targets == Targets.NativeOnly {
+                return virtual_hit(full, item.module);
+            }
+        }
+    }
+    return None;
+}
+
+# Whether `imp`, which names something native-only, imports a module or an item.
+fn import_form(q: Qualify, imp: ImportDecl) -> NativeOnlyForm {
+    match imp.kind {
+        ImportKind.Module => { return NativeOnlyForm.ModuleImport; }
+        ImportKind.Item => { return NativeOnlyForm.ItemImport; }
+        ImportKind.Std | ImportKind.Unresolved => {
+            if q.checker.std_table.has_module(imp.path.text()) {
+                return NativeOnlyForm.ModuleImport;
+            }
+            return NativeOnlyForm.ItemImport;
+        }
+    }
+}
+
+# ---- Calls ----
+
+fn callee_hit(q: Qualify, callee: Expr) -> NativeOnlyHit | None {
+    match callee.kind {
+        ExprKind.Attribute(base=base, attr=attr) => {
+            match base.kind {
+                ExprKind.Name(first) => { return member_hit(q, first, attr.as_str()); }
+                ExprKind.Attribute(base=inner, attr=item) => {
+                    return qualified_member_hit(q, inner, item, attr.as_str());
+                }
+                _ => { return None; }
+            }
+        }
+        ExprKind.Name(name) => { return name_hit(q, name.as_str()); }
+        _ => { return None; }
+    }
+}
+
+# `alias.f(...)` and `Item.f(...)`.
+fn member_hit(q: Qualify, first: Ident, attr: str) -> NativeOnlyHit | None {
+    let display = f"{first.as_str()}.{attr}";
+    let module = q.module_alias(first);
+    if module is None {
+        let info = imported_struct(q, first.as_str());
+        if info is None {
+            return None;
+        }
+        return source_hit(display, info);
+    }
+    let info = q.checker.modules.get(module);
+    let item = q.checker.std_table.lookup_item(info.path, attr);
+    if item is not None {
+        if item.targets == Targets.NativeOnly {
+            return virtual_hit(display, info.path);
+        }
+        return None;
+    }
+    if info.is_std and info.native_only and attr in info.items {
+        return source_hit(display, info);
+    }
+    return None;
+}
+
+# `alias.Item.f(...)`.
+fn qualified_member_hit(q: Qualify, base: Expr, item: Ident, attr: str) -> NativeOnlyHit | None {
+    match base.kind {
+        ExprKind.Name(alias) => {
+            let info = qualified_struct(q, alias, item);
+            if info is None {
+                return None;
+            }
+            return source_hit(f"{alias.as_str()}.{item.as_str()}.{attr}", info);
+        }
+        _ => { return None; }
+    }
+}
+
+# `f(...)` for an imported item `f`, displayed by its key without `std.`.
+fn name_hit(q: Qualify, name: str) -> NativeOnlyHit | None {
+    if q.shadowed.contains(name) {
+        return None;
+    }
+    let key = imported_key(q, name);
+    if key is None {
+        return None;
+    }
+    let display = if key.startswith("std.") { key[4:] } else { key };
+    let item = q.checker.std_table.lookup_key(key);
+    if item is not None {
+        if item.targets == Targets.NativeOnly {
+            return virtual_hit(display, item.module);
+        }
+        return None;
+    }
+    let info = native_only_source(q, q.checker.modules.split_key(key)[0]);
+    if info is None {
+        return None;
+    }
+    return source_hit(display, info);
+}

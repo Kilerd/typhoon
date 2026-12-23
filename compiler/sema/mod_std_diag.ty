@@ -1,0 +1,96 @@
+# Rules of the standard library itself: what its module tables must satisfy, and
+# which modules may use a feature only the native target has.
+#
+# How a diagnostic inside an embedded `<std>/...` file is rewritten is part of
+# reporting it, see `sema.state`.
+
+import ast.items.Item;
+import ast.items.ParsedModule;
+import diag.types as diag_types;
+import sema.hir_program.HirNativeOnlyUse;
+import sema.state.Checker;
+import stdsrc.mod as stdsrc_mod;
+
+# Replaces the help to edit a private item when that item is in `std`.
+pub const STD_INTERNAL_NOTE: str = "this item is internal to the standard library";
+
+pub trait StdRules {
+    fn check_std_invariants(self, modules: list<ParsedModule>);
+    fn record_native_only(self, using_module: int, use_info: HirNativeOnlyUse);
+}
+
+impl StdRules for Checker {
+    # Checks that no module is both embedded and virtual, and that no item of an
+    # embedded module has the path of a virtual module.
+    fn check_std_invariants(self, modules: list<ParsedModule>) {
+        for entry in self.std_sources.modules {
+            if self.std_table.has_module(entry.path) {
+                report_double_module(self, entry.path, modules);
+            }
+        }
+        for parsed in modules {
+            if parsed.is_std {
+                check_std_items(self, parsed);
+            }
+        }
+    }
+
+    # Records a native-only use in `using_module`. A native-only `std` module may
+    # use what it likes; a portable one must not depend on a native-only one.
+    fn record_native_only(self, using_module: int, use_info: HirNativeOnlyUse) {
+        let info = self.modules.get(using_module);
+        if info.is_std and info.native_only {
+            return;
+        }
+        if info.is_std and not self.ffi.has_seen_use(use_info.span) {
+            let diag = diag_types.Diagnostic.error(
+                f"portable standard library module `{info.path}` cannot depend on native-only module or item `{use_info.display}`",
+            );
+            diag.add_label(use_info.span, "native-only dependency in a portable `std` module");
+            self.error(diag);
+        }
+        self.ffi.record_native_only(use_info);
+    }
+}
+
+# Reports `path`, which is both an embedded and a virtual module, at the start of
+# the embedded file when it is loaded.
+fn report_double_module(c: Checker, path: str, modules: list<ParsedModule>) {
+    let diag = diag_types.Diagnostic.error(
+        f"standard library module `{path}` is defined as both a source module and a virtual module",
+    );
+    diag.add_note(stdsrc_mod.STD_BUG_NOTE);
+    for parsed in modules {
+        if parsed.is_std and parsed.path == path {
+            diag.add_label(
+                diag_types.span_new(parsed.file, 0, 0),
+                "collides with a built-in virtual standard library module",
+            );
+            break;
+        }
+    }
+    c.error(diag);
+}
+
+fn check_std_items(c: Checker, parsed: ParsedModule) {
+    for item in parsed.module.items {
+        match item {
+            Item.Impl(_) => { continue; }
+            _ => {}
+        }
+        let name = item.name();
+        if not c.std_table.has_module(f"{parsed.path}.{name.as_str()}") {
+            continue;
+        }
+        let file = stdsrc_mod.std_submodule_display_path(parsed.path, name.as_str());
+        let (headline, label, help) = stdsrc_mod.item_file_conflict_texts(
+            parsed.path,
+            name.as_str(),
+            file,
+        );
+        let diag = diag_types.Diagnostic.error(headline);
+        diag.add_label(name.span, label);
+        diag.add_help(help);
+        c.error(diag);
+    }
+}

@@ -1,0 +1,349 @@
+# What each `import` binds, and the rules on the names it binds.
+
+import ast.items.ImportDecl;
+import ast.items.ImportKind;
+import ast.items.ParsedModule;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.mod_std_diag.STD_INTERNAL_NOTE;
+import sema.mod_table;
+import sema.state.Checker;
+import sema.state_modules;
+import sema.state_modules.ImportBinding;
+import sema.state_modules.ItemInfo;
+import sema.state_modules.ItemKind;
+import sema.state_traits.BuiltinTrait;
+import sema.std_items.StdItemKind;
+import stdsrc.mod as stdsrc_mod;
+import support.sets;
+
+# How the imports of a module are to be read.
+#
+# `Program`: the loader looked every import up and reported the ones that name
+# nothing.
+# `SingleFile`: one in-memory source. The loader resolved the embedded `std`
+# modules and left every other import unresolved, to be reported here in source
+# order beside the type errors.
+pub enum ImportMode {
+    Program
+    SingleFile
+}
+
+pub trait ImportBinder {
+    fn bind_imports(self, modules: list<ParsedModule>, mode: ImportMode);
+    fn private_item(self, info: ItemInfo, name: Ident, target: int, at: tuple<int, int, int>);
+    fn no_such_item(self, target: int, name: Ident, at: tuple<int, int, int>);
+}
+
+impl ImportBinder for Checker {
+    # Binds the imports of every module, in load order, so that the bindings of
+    # the dependencies of a module are known when its own are resolved.
+    fn bind_imports(self, modules: list<ParsedModule>, mode: ImportMode) {
+        mod_table.compute_entry_imports(self.modules, modules);
+        let mut module = 0;
+        for parsed in modules {
+            for imp in parsed.module.imports {
+                add_binding(self, module, imp, resolve_import(self, module, imp, mode));
+            }
+            module += 1;
+        }
+    }
+
+    # Reports the use of `name`, a private item of `target`, from another module.
+    fn private_item(self, info: ItemInfo, name: Ident, target: int, at: tuple<int, int, int>) {
+        let home = self.modules.get(target);
+        let text = name.as_str();
+        let diag = diag_types.Diagnostic.error(
+            f"{info.kind.noun()} `{text}` is private to module `{home.path}`",
+        );
+        diag.add_label(at, f"`{text}` is not `pub`");
+        diag.add_secondary(info.span, "declared here");
+        if home.is_std {
+            diag.add_note(STD_INTERNAL_NOTE);
+        } else {
+            diag.add_help("mark it `pub`");
+        }
+        self.error(diag);
+    }
+
+    # Reports `name`, which module `target` does not declare.
+    fn no_such_item(self, target: int, name: Ident, at: tuple<int, int, int>) {
+        let path = self.modules.get(target).path;
+        let text = name.as_str();
+        let diag = diag_types.Diagnostic.error(f"module `{path}` has no item `{text}`");
+        diag.add_label(at, f"`{text}` is not declared in `{path}`");
+        let help = missing_item_help(self, target, text);
+        if help is not None {
+            diag.add_help(help);
+        } else if not self.modules.get(target).is_std {
+            let dir = path.replace(".", "/");
+            diag.add_note(f"no file `{dir}/{text}.ty` exists either");
+        }
+        self.error(diag);
+    }
+}
+
+# Where the item `text` missing from `target` may be meant to come from: the
+# module `target` imports it from, a submodule, or another `std` module.
+fn missing_item_help(c: Checker, target: int, text: str) -> str | None {
+    let info = c.modules.get(target);
+    let path = info.path;
+    if text in info.imported_from {
+        let origin = info.imported_from[text];
+        return f"`{text}` is imported into `{path}`; write `import {origin}`";
+    }
+    if text in info.submodules {
+        return f"import it with `import {path}.{text}`";
+    }
+    if not info.is_std {
+        return None;
+    }
+    let other = std_module_declaring(c, text, path);
+    if other is None {
+        return None;
+    }
+    return f"`{text}` is in `{other}`; write `import {other}.{text}`";
+}
+
+# A `std` module other than `exclude` with an item `name` other modules may use:
+# a virtual one, or else a loaded one.
+fn std_module_declaring(c: Checker, name: str, exclude: str) -> str | None {
+    let item = c.std_table.find_item_elsewhere(name, exclude);
+    if item is not None {
+        return item.module;
+    }
+    for info in c.modules.infos {
+        if info.is_std and info.path != exclude and name in info.items {
+            if info.items[name].is_pub {
+                return info.path;
+            }
+        }
+    }
+    return None;
+}
+
+# ---- Resolving an import ----
+
+# What one import binds, after reporting an item that does not exist or is
+# private.
+fn resolve_import(c: Checker, module: int, imp: ImportDecl, mode: ImportMode) -> ImportBinding {
+    let span = imp.binding().span;
+    match imp.kind {
+        ImportKind.Module => {
+            let target = c.modules.by_path(imp.path.text());
+            if target is None {
+                return ImportBinding.Poisoned(span=span);
+            }
+            return ImportBinding.Module(module=target, span=span);
+        }
+        ImportKind.Item => { return resolve_item_import(c, module, imp); }
+        ImportKind.Std => { return resolve_std_import(c, imp); }
+        ImportKind.Unresolved => {}
+    }
+    if mode == ImportMode.SingleFile {
+        if imp.path.first().as_str() == "std" {
+            return resolve_std_import(c, imp);
+        }
+        let diag = diag_types.Diagnostic.error(f"cannot find module `{imp.path.text()}`");
+        diag.add_label(imp.path.span(), "no modules are loaded");
+        diag.add_help("compile the entry file by path to load its imports");
+        c.error(diag);
+    }
+    return ImportBinding.Poisoned(span=span);
+}
+
+# A private item is reported and still bound, which keeps its uses quiet.
+fn resolve_item_import(c: Checker, module: int, imp: ImportDecl) -> ImportBinding {
+    let span = imp.binding().span;
+    let item = imp.path.last();
+    let target = c.modules.by_path(state_modules.path_of_key(imp.path.text()));
+    if target is None {
+        return ImportBinding.Poisoned(span=span);
+    }
+    let items = c.modules.get(target).items;
+    if item.as_str() not in items {
+        c.no_such_item(target, item, imp.path.span());
+        return ImportBinding.Poisoned(span=span);
+    }
+    let info = items[item.as_str()];
+    if not info.is_pub and target != module {
+        c.private_item(info, item, target, imp.path.span());
+    }
+    return ImportBinding.Item(key=c.modules.key(target, item.as_str()), span=span);
+}
+
+# Resolves an import whose first segment is `std` against the virtual modules.
+fn resolve_std_import(c: Checker, imp: ImportDecl) -> ImportBinding {
+    let poisoned = ImportBinding.Poisoned(span=imp.binding().span);
+    if reject_import_segment(c, imp) {
+        return poisoned;
+    }
+    let count = len(imp.path.segments);
+    if imp.path.first().as_str() != "std" {
+        return poisoned;
+    }
+    if count == 1 {
+        let diag = diag_types.Diagnostic.error("the standard library is not a module");
+        diag.add_label(imp.path.span(), "not a module");
+        diag.add_help("import one of its modules, such as `import std.io`");
+        c.error(diag);
+        return poisoned;
+    }
+    let full = imp.path.text();
+    if not c.std_table.has_module(full) and c.std_sources.first_with_prefix(full) is not None {
+        unknown_std_module(c, full, imp.path.span());
+        return poisoned;
+    }
+    let mod_path = f"std.{imp.path.segments[1].as_str()}";
+    if count > 3 {
+        reject_std_member_import(c, imp, mod_path);
+        return poisoned;
+    }
+    if not c.std_table.has_module(mod_path) {
+        unknown_std_module(c, mod_path, imp.path.span());
+        return poisoned;
+    }
+    let target = mod_table.register_std_module(c.modules, mod_path, c.std_sources, c.std_table);
+    if count == 2 {
+        return ImportBinding.Module(module=target, span=imp.binding().span);
+    }
+    if c.std_table.lookup_key(full) is None {
+        c.no_such_item(target, imp.path.last(), imp.path.span());
+        return poisoned;
+    }
+    return ImportBinding.Item(key=full, span=imp.binding().span);
+}
+
+# Reports the first segment that no import path may contain. The loader reports
+# those of a program itself, but leaves those of a single file to the checker.
+fn reject_import_segment(c: Checker, imp: ImportDecl) -> bool {
+    for segment in imp.path.segments {
+        let text = segment.as_str();
+        let why = stdsrc_mod.invalid_import_segment_reason(text);
+        if why is not None {
+            let diag = diag_types.Diagnostic.error(f"`{text}` cannot appear in an import path");
+            diag.add_label(segment.span, f"`{text}` is {why}");
+            c.error(diag);
+            return True;
+        }
+    }
+    return False;
+}
+
+# Reports an import of four segments or more, such as
+# `import std.io.IoError.message`, with a help when it names a member of a type.
+fn reject_std_member_import(c: Checker, imp: ImportDecl, mod_path: str) {
+    let ty = imp.path.segments[2].as_str();
+    let member = imp.path.segments[3].as_str();
+    let diag = diag_types.Diagnostic.error(f"cannot find module or item `{imp.path.text()}`");
+    diag.add_label(imp.path.span(), "no module or item at this path");
+    if len(imp.path.segments) == 4 and is_std_type(c, mod_path, ty) {
+        diag.add_help(f"methods cannot be imported; write `import {mod_path}.{ty}` and call the method on a value: `e.{member}()`");
+    }
+    c.error(diag);
+}
+
+fn is_std_type(c: Checker, mod_path: str, name: str) -> bool {
+    let item = c.std_table.lookup_item(mod_path, name);
+    if item is None {
+        return False;
+    }
+    match item.kind {
+        StdItemKind.Type(_) => { return True; }
+        StdItemKind.Fn(_) => { return False; }
+    }
+}
+
+# Reports `mod_path`, which is no `std` module, listing the ones there are.
+fn unknown_std_module(c: Checker, mod_path: str, at: tuple<int, int, int>) {
+    let paths = [path for path in c.std_table.modules];
+    for entry in c.std_sources.modules {
+        paths.append(entry.path);
+    }
+    let available = ", ".join([f"`{path}`" for path in sets.sorted_unique_str(paths)]);
+    let diag = diag_types.Diagnostic.error(f"cannot find module `{mod_path}`");
+    diag.add_label(at, "no standard library module at this path");
+    diag.add_note(f"available standard library modules: {available}");
+    let child = c.std_sources.first_with_prefix(mod_path);
+    if child is not None {
+        diag.add_help(f"`{mod_path}` is a namespace containing submodules; import one, such as `import {child.path}`");
+    }
+    c.error(diag);
+}
+
+# ---- Binding a name ----
+
+# Records what `imp` binds in `module`, or reports a name that is taken or that
+# no import may bind.
+fn add_binding(c: Checker, module: int, imp: ImportDecl, binding: ImportBinding) {
+    let name = imp.binding();
+    let text = name.as_str();
+    if reject_reserved_name(c, name, binding) or reject_taken_name(c, module, name) {
+        return;
+    }
+    let info = c.modules.get(module);
+    info.imported_from[text] = imp.path.text();
+    info.bindings[text] = binding;
+}
+
+fn reject_reserved_name(c: Checker, name: Ident, binding: ImportBinding) -> bool {
+    let text = name.as_str();
+    let mut message = "";
+    if BuiltinTrait.from_name(text) is not None {
+        message = f"`{text}` is the name of a builtin trait";
+    } else if text == "self" or text == "Self" {
+        message = f"`{text}` cannot be the name of an import";
+    } else if text == "bytes" and binds_type_item(c, binding) {
+        message = "the name `bytes` is reserved for the builtin type";
+    } else {
+        return False;
+    }
+    let diag = diag_types.Diagnostic.error(message);
+    diag.add_label(name.span, "pick another name with `as`");
+    if BuiltinTrait.from_name(text) is not None {
+        diag.add_note("see DESIGN.md section 3.11");
+    }
+    c.error(diag);
+    return True;
+}
+
+# Whether `binding` is an item that can be written as a type or a bound, which
+# must not take the name of a builtin type.
+fn binds_type_item(c: Checker, binding: ImportBinding) -> bool {
+    match binding {
+        ImportBinding.Item(key=key, ..) => {
+            let (target, name) = c.modules.split_key(key);
+            let items = c.modules.get(target).items;
+            if name not in items {
+                return False;
+            }
+            match items[name].kind {
+                ItemKind.Struct | ItemKind.Enum(_) | ItemKind.Trait | ItemKind.Type => { return True; }
+                ItemKind.Fn | ItemKind.Const | ItemKind.Extern => { return False; }
+            }
+        }
+        ImportBinding.Module(..) | ImportBinding.Poisoned(..) => { return False; }
+    }
+}
+
+fn reject_taken_name(c: Checker, module: int, name: Ident) -> bool {
+    let text = name.as_str();
+    let info = c.modules.get(module);
+    let mut previous = name.span;
+    let mut what = "";
+    if text in info.items {
+        previous = info.items[text].span;
+        what = "declared here";
+    } else if text in info.bindings {
+        previous = info.bindings[text].span();
+        what = "imported here first";
+    } else {
+        return False;
+    }
+    let diag = diag_types.Diagnostic.error(f"the name `{text}` is defined multiple times");
+    diag.add_label(name.span, f"`{text}` imported here");
+    diag.add_secondary(previous, f"`{text}` {what}");
+    diag.add_help("rename one with `as`");
+    c.error(diag);
+    return True;
+}

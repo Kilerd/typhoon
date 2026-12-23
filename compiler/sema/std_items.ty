@@ -1,0 +1,192 @@
+# The virtual standard library modules and the items they declare.
+#
+# A virtual module has no source text. The loader marks every `std` import that
+# names no embedded source module, and the checker resolves it against this
+# table.
+
+import sema.hir_std.NetFn;
+import sema.hir_std.ProcessFn;
+import sema.hir_std.StdFn;
+import sema.types_opaque.OpaqueKind;
+import stdsrc.mod.Targets;
+
+# What an item is: a free function, or an opaque type.
+@derive(Eq)
+pub union StdItemKind {
+    Fn(StdFn)
+    Type(OpaqueKind)
+}
+
+pub struct StdItem {
+    module: str
+    name: str
+    kind: StdItemKind
+    targets: Targets
+}
+
+# `modules` is sorted. `items` keeps the order suggestions are searched in, and
+# `by_key` maps `std.fs.read_text` to an index into it.
+pub struct StdTable {
+    modules: list<str>
+    items: list<StdItem>
+    by_key: dict<str, int>
+}
+
+# Adds the item with the key `key`, which has exactly three parts.
+fn add_item(table: StdTable, key: str, kind: StdItemKind, targets: Targets) {
+    let parts = key.split(".");
+    table.by_key[key] = len(table.items);
+    table.items.append(StdItem(
+        module=f"{parts[0]}.{parts[1]}",
+        name=parts[2],
+        kind=kind,
+        targets=targets,
+    ));
+}
+
+fn add_fns(table: StdTable, fns: list<StdFn>, targets: Targets) {
+    for func in fns {
+        add_item(table, func.qualified_name(), StdItemKind.Fn(func), targets);
+    }
+}
+
+fn add_types(table: StdTable, kinds: list<OpaqueKind>, targets: Targets) {
+    for kind in kinds {
+        add_item(table, kind.qualified_name(), StdItemKind.Type(kind), targets);
+    }
+}
+
+fn add_file_items(table: StdTable) {
+    add_fns(table, [StdFn.EnvArgs, StdFn.EnvGet], Targets.Both);
+    add_fns(table, [StdFn.EnvCurrentExe], Targets.NativeOnly);
+    add_fns(table, [
+        StdFn.IoReadStdin,
+        StdFn.IoReadStdinBytes,
+        StdFn.IoReadLine,
+        StdFn.IoWrite,
+        StdFn.IoWriteErr,
+        StdFn.IoFlush,
+    ], Targets.Both);
+    add_types(table, [OpaqueKind.IoError], Targets.Both);
+    add_fns(table, [
+        StdFn.FsReadText,
+        StdFn.FsReadBytes,
+        StdFn.FsWriteText,
+        StdFn.FsWriteBytes,
+        StdFn.FsListDir,
+        StdFn.FsExists,
+        StdFn.FsIsFile,
+        StdFn.FsIsDir,
+    ], Targets.Both);
+    add_fns(table, [
+        StdFn.FsCreateDirAll,
+        StdFn.FsRemoveFile,
+        StdFn.FsRemoveDirAll,
+        StdFn.FsMakeTempDir,
+        StdFn.FsCanonicalize,
+    ], Targets.NativeOnly);
+}
+
+fn add_system_items(table: StdTable) {
+    add_types(table, [
+        OpaqueKind.TcpListener,
+        OpaqueKind.TcpStream,
+        OpaqueKind.Poller,
+        OpaqueKind.PollEvent,
+    ], Targets.NativeOnly);
+    add_fns(table, [
+        StdFn.Net(NetFn.Listen),
+        StdFn.Net(NetFn.Connect),
+        StdFn.Net(NetFn.Poller),
+    ], Targets.NativeOnly);
+    add_fns(table, [StdFn.ProcessExit], Targets.Both);
+    add_fns(table, [StdFn.Process(ProcessFn.Command)], Targets.NativeOnly);
+    add_types(table, [
+        OpaqueKind.Command,
+        OpaqueKind.Output,
+        OpaqueKind.ExitStatus,
+    ], Targets.NativeOnly);
+    add_fns(table, [StdFn.SignalCatchShutdown, StdFn.SignalShutdownRequested], Targets.NativeOnly);
+    add_fns(table, [
+        StdFn.TimeTime,
+        StdFn.TimeTimeNs,
+        StdFn.TimeMonotonic,
+        StdFn.TimeMonotonicNs,
+    ], Targets.Both);
+}
+
+impl StdTable {
+    pub fn new() -> Self {
+        let table = StdTable(
+            modules=[
+                "std.env",
+                "std.fs",
+                "std.io",
+                "std.net",
+                "std.process",
+                "std.signal",
+                "std.time",
+            ],
+            items=[],
+            by_key={},
+        );
+        add_file_items(table);
+        add_system_items(table);
+        return table;
+    }
+
+    # Whether `path` names a virtual module.
+    pub fn has_module(self, path: str) -> bool {
+        for module in self.modules {
+            if module == path {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # Whether `path` is a virtual module whose items are all native-only.
+    pub fn is_native_only_module(self, path: str) -> bool {
+        for item in self.items {
+            if item.module == path and item.targets != Targets.NativeOnly {
+                return False;
+            }
+        }
+        return self.has_module(path);
+    }
+
+    # The item with the program-wide key `key`, such as `std.fs.read_text`.
+    pub fn lookup_key(self, key: str) -> StdItem | None {
+        if key in self.by_key {
+            return self.items[self.by_key[key]];
+        }
+        return None;
+    }
+
+    pub fn lookup_item(self, module: str, name: str) -> StdItem | None {
+        return self.lookup_key(f"{module}.{name}");
+    }
+
+    # The function with the program-wide key `key`.
+    pub fn lookup_fn(self, key: str) -> StdFn | None {
+        let item = self.lookup_key(key);
+        if item is None {
+            return None;
+        }
+        match item.kind {
+            StdItemKind.Fn(func) => { return func; }
+            StdItemKind.Type(_) => { return None; }
+        }
+    }
+
+    # The first item named `name` in a virtual module other than `exclude`, for
+    # a "did you mean" help.
+    pub fn find_item_elsewhere(self, name: str, exclude: str) -> StdItem | None {
+        for item in self.items {
+            if item.name == name and item.module != exclude {
+                return item;
+            }
+        }
+        return None;
+    }
+}

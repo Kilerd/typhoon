@@ -1,0 +1,77 @@
+# The module phase: from the parsed modules of a program to one list of items in
+# which every qualified name is the key of its item.
+#
+# The checker sees a program as the items of every module in load order, and
+# keeps one program-wide table per kind of item. What keeps the modules apart is
+# the key every item is registered under, see `sema.state_modules`.
+
+import ast.items.ImportDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.ParsedModule;
+import diag.types as diag_types;
+import sema.mod_coherence;
+import sema.mod_imports;
+import sema.mod_imports.ImportMode;
+import sema.mod_interface;
+import sema.mod_names;
+import sema.mod_qualify.Qualify;
+import sema.mod_qualify_expr;
+import sema.mod_qualify_native;
+import sema.mod_qualify_reflect;
+import sema.mod_std_diag;
+import sema.mod_table;
+import sema.mod_visibility;
+import sema.state.Checker;
+import sema.state_modules.UNRESOLVED;
+import stdsrc.mod.StdSources;
+
+# A program whose modules are merged: the checker, which knows every module and
+# what it imports, and the items of all modules in load order. `entry_file` is
+# the file diagnostics about the program as a whole point at.
+pub struct MergedProgram {
+    checker: Checker
+    module: Module
+    entry_file: int
+}
+
+# Merges `modules`, which the loader produced in load order: dependencies first,
+# the entry module last. Every problem found is added to `diags`. The trees are
+# rewritten in place, so `modules` must not be merged again.
+pub fn merge_modules(
+    modules: list<ParsedModule>,
+    mode: ImportMode,
+    std_sources: StdSources,
+    diags: diag_types.DiagnosticBag,
+) -> MergedProgram {
+    let checker = Checker.new(diags, std_sources);
+    checker.modules = mod_table.module_table(modules, checker.std_table);
+    checker.poisoned.add(UNRESOLVED);
+    checker.bind_imports(modules, mode);
+    checker.check_std_invariants(modules);
+    let entry = checker.modules.entry();
+    let entry_file = if entry < len(modules) { modules[entry].file } else { 0 };
+    return MergedProgram(
+        checker=checker,
+        module=qualify_modules(checker, modules, entry_file),
+        entry_file=entry_file,
+    );
+}
+
+# Rewrites the qualified names of every module, checks its public interface, and
+# joins the items.
+fn qualify_modules(checker: Checker, modules: list<ParsedModule>, entry_file: int) -> Module {
+    let items: list<Item> = [];
+    let mut id = 0;
+    for parsed in modules {
+        checker.display_module(id);
+        Qualify.new(checker, id).run(parsed.module);
+        checker.check_interfaces(id, parsed.module.items);
+        for item in parsed.module.items {
+            items.append(item);
+        }
+        id += 1;
+    }
+    let imports: list<ImportDecl> = [];
+    return Module(imports=imports, items=items, span=diag_types.span_new(entry_file, 0, 0));
+}

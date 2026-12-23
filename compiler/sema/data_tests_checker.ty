@@ -35,12 +35,13 @@ import sema.types_enums.EnumLayout;
 import sema.types_enums.SlotClass;
 import sema.types_enums.VariantInfo;
 import sema.types_enums.VariantShape;
+import stdsrc.mod.StdSources;
 import support.keys;
 
 # A checker of a program whose file 0 is the entry module and whose file 1 is
 # the module `std.text`.
 fn mk_checker() -> Checker {
-    let c = Checker.new(diag_types.DiagnosticBag.new(), ["std.text"]);
+    let c = Checker.new(diag_types.DiagnosticBag.new(), StdSources.from_modules([]));
     for file in range(2) {
         let _ = c.modules.add(ModuleInfo(
             path=["main", "std.text"][file],

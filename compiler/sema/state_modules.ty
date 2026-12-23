@@ -229,7 +229,7 @@ impl Modules {
 }
 
 # Splits `text` at its last `.`, which is dropped; `None` without one.
-fn split_last_dot(text: str) -> tuple<str, str> | None {
+pub fn split_last_dot(text: str) -> tuple<str, str> | None {
     let raw = text.encode();
     let mut i = len(raw) - 1;
     while i >= 0 {

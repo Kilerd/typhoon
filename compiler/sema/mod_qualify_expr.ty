@@ -1,0 +1,357 @@
+# Qualified names in statements, patterns and expressions.
+
+import ast.nodes.Arg;
+import ast.nodes.Block;
+import ast.nodes.CompClause;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.FStringPart;
+import ast.nodes.MatchArm;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.patterns.Pattern;
+import ast.patterns.PatternKind;
+import ast.patterns.VariantPatArgs;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.hir_kinds.NativeOnlyForm;
+import sema.hir_kinds.NativeOnlyKind;
+import sema.mod_qualify.Qualify;
+import sema.state_modules.ImportBinding;
+
+pub trait QualifyExprs {
+    fn stmt(self, stmt: Stmt);
+    fn expr(self, expr: Expr);
+    fn opt_expr(self, expr: Expr | None);
+    fn exprs(self, exprs: list<Expr>);
+}
+
+impl QualifyExprs for Qualify {
+    fn stmt(self, stmt: Stmt) {
+        match stmt.kind {
+            StmtKind.Expr(expr) => { self.expr(expr); }
+            StmtKind.Return(value) => { self.opt_expr(value); }
+            StmtKind.Assign(target=target, value=value) => {
+                self.expr(target);
+                self.expr(value);
+            }
+            StmtKind.AugAssign(target=target, value=value, ..) => {
+                self.expr(target);
+                self.expr(value);
+            }
+            StmtKind.Let(pattern=pattern, ty=ty, value=value) => {
+                if ty is not None {
+                    self.ty(ty);
+                }
+                self.opt_expr(value);
+                for elem in pattern.elems() {
+                    self.declare(elem.name);
+                }
+            }
+            StmtKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+                if_chain(self, cond, then, elifs, else_);
+            }
+            StmtKind.While(cond=cond, body=body) => {
+                self.expr(cond);
+                self.block(body);
+            }
+            StmtKind.For(var=var, iter=iter, body=body, ..) => {
+                self.expr(iter);
+                self.declare(var);
+                self.block(body);
+            }
+            StmtKind.Break | StmtKind.Continue => {}
+            StmtKind.Match(subject=subject, arms=arms, ..) => { match_parts(self, subject, arms); }
+            StmtKind.Reflect(reflect) => { self.reflect_stmt(reflect); }
+        }
+    }
+
+    fn opt_expr(self, expr: Expr | None) {
+        if expr is not None {
+            self.expr(expr);
+        }
+    }
+
+    fn exprs(self, exprs: list<Expr>) {
+        for expr in exprs {
+            self.expr(expr);
+        }
+    }
+
+    fn expr(self, expr: Expr) {
+        if qualified(self, expr) {
+            return;
+        }
+        match expr.kind {
+            ExprKind.Name(name) => { qualify_name(self, expr, name); }
+            ExprKind.Attribute(base=base, ..) => { self.expr(base); }
+            ExprKind.Call(callee=callee, type_args=type_args, args=args) => {
+                qualify_callee(self, callee, expr.span);
+                if type_args is not None {
+                    self.types(type_args);
+                }
+                qualify_args(self, args);
+            }
+            ExprKind.FString(parts) => {
+                for part in parts {
+                    match part {
+                        FStringPart.Expr(expr=inner, ..) => { self.expr(inner); }
+                        FStringPart.Literal(..) => {}
+                    }
+                }
+            }
+            ExprKind.Index(base=base, index=index) => {
+                self.expr(base);
+                self.expr(index);
+            }
+            ExprKind.Slice(base=base, start=start, stop=stop) => {
+                self.expr(base);
+                self.opt_expr(start);
+                self.opt_expr(stop);
+            }
+            ExprKind.Unary(expr=inner, ..) => { self.expr(inner); }
+            ExprKind.Propagate(inner) => { self.expr(inner); }
+            ExprKind.ResultCtor(value=value, ..) => { self.expr(value); }
+            ExprKind.IsVariant(value=value, ..) => { self.expr(value); }
+            ExprKind.Binary(lhs=lhs, rhs=rhs, ..) => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            ExprKind.BoolOp(lhs=lhs, rhs=rhs, ..) => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            ExprKind.Compare(left=left, tail=tail) => {
+                self.expr(left);
+                for link in tail {
+                    self.expr(link.rhs);
+                }
+            }
+            ExprKind.List(items) => { self.exprs(items); }
+            ExprKind.Set(items) => { self.exprs(items); }
+            ExprKind.Tuple(items) => { self.exprs(items); }
+            ExprKind.AssocCall(_) | ExprKind.AssocValue(_) => { qualify_assoc(self, expr); }
+            ExprKind.Dict(entries) => {
+                for entry in entries {
+                    self.expr(entry.key);
+                    self.expr(entry.value);
+                }
+            }
+            ExprKind.ListComp(..) | ExprKind.SetComp(..) | ExprKind.DictComp(..) => {
+                qualify_comp(self, expr);
+            }
+            ExprKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+                if_chain(self, cond, then, elifs, else_);
+            }
+            ExprKind.Match(subject=subject, arms=arms, ..) => { match_parts(self, subject, arms); }
+            ExprKind.Reflect(reflect) => { self.reflect_expr(reflect); }
+            ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Str(_) | ExprKind.Bytes(_) => {}
+            ExprKind.Bool(_) | ExprKind.None_ | ExprKind.Error => {}
+        }
+    }
+}
+
+# The condition and branches of an `if` statement or expression.
+fn if_chain(
+    q: Qualify,
+    cond: Expr,
+    then: Block,
+    elifs: list<ElifBranch>,
+    else_: Block | None,
+) {
+    q.expr(cond);
+    q.block(then);
+    for branch in elifs {
+        q.expr(branch.cond);
+        q.block(branch.body);
+    }
+    if else_ is not None {
+        q.block(else_);
+    }
+}
+
+# The subject and the arms of a `match`; each arm body sees the names its
+# pattern binds.
+fn match_parts(q: Qualify, subject: Expr, arms: list<MatchArm>) {
+    q.expr(subject);
+    for arm in arms {
+        let mark = q.locals.mark();
+        qualify_pattern(q, arm.pattern);
+        q.block(arm.body);
+        q.locals.restore(mark);
+    }
+}
+
+# Rewrites the `mod.Enum` of every variant pattern into its key, and declares the
+# names the pattern binds.
+fn qualify_pattern(q: Qualify, pattern: Pattern) {
+    match pattern.kind {
+        PatternKind.Binding(name=name, ..) => { q.declare(name); }
+        PatternKind.Result(inner=inner, ..) => { qualify_pattern(q, inner); }
+        PatternKind.Tuple(items) => { qualify_patterns(q, items); }
+        PatternKind.Or(items) => { qualify_patterns(q, items); }
+        PatternKind.Variant(type_path=type_path, args=args, ..) => {
+            q.path(type_path);
+            match args {
+                VariantPatArgs.Unit => {}
+                VariantPatArgs.Tuple(items) => { qualify_patterns(q, items); }
+                VariantPatArgs.Named(fields=fields, ..) => {
+                    for field in fields {
+                        qualify_pattern(q, field.pattern);
+                    }
+                }
+            }
+        }
+        PatternKind.Wildcard | PatternKind.Int(_) | PatternKind.Bool(_) | PatternKind.Str(_) => {}
+        PatternKind.None_ | PatternKind.Error => {}
+    }
+}
+
+fn qualify_patterns(q: Qualify, items: list<Pattern>) {
+    for item in items {
+        qualify_pattern(q, item);
+    }
+}
+
+# Replaces `alias.Item` by the key of the item as a plain name, or by an error
+# node after a diagnostic. Returns `False` for any other expression.
+fn qualified(q: Qualify, expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.Attribute(base=base, attr=attr) => {
+            match base.kind {
+                ExprKind.Name(alias) => {
+                    if q.alias(alias) is None {
+                        return False;
+                    }
+                    expr.kind = ExprKind.Error;
+                    let module = q.module_alias(alias);
+                    if module is not None {
+                        let key = q.item(module, attr, expr.span);
+                        if key is not None {
+                            expr.kind = ExprKind.Name(Ident.new(key, expr.span));
+                        }
+                    }
+                    return True;
+                }
+                _ => { return False; }
+            }
+        }
+        _ => { return False; }
+    }
+}
+
+# Turns a failed import into an error node, and rejects a module alias used as a
+# value.
+fn qualify_name(q: Qualify, expr: Expr, name: Ident) {
+    let binding = q.alias(name);
+    if binding is None {
+        return;
+    }
+    match binding {
+        ImportBinding.Module(..) => {
+            let text = name.as_str();
+            let diag = diag_types.Diagnostic.error(f"module `{text}` is not a value");
+            diag.add_label(name.span, "a module cannot be used as a value");
+            diag.add_help(f"access an item with `{text}.name`");
+            q.checker.error(diag);
+        }
+        _ => {}
+    }
+    expr.kind = ExprKind.Error;
+}
+
+# The callee of the call at `span`, recording a call only the native target can
+# make: of a native-only `std` item, or of a C function.
+fn qualify_callee(q: Qualify, callee: Expr, span: tuple<int, int, int>) {
+    q.record_native_only_std_call(callee, span);
+    q.expr(callee);
+    if not q.in_fn_body {
+        return;
+    }
+    match callee.kind {
+        ExprKind.Attribute(base=base, attr=attr) => {
+            let block_name = extern_block_of(q, base);
+            if block_name is not None {
+                q.record_use(
+                    f"{block_name}.{attr.as_str()}",
+                    block_name,
+                    span,
+                    NativeOnlyKind.ExternCall,
+                    NativeOnlyForm.Call,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+# The bare name of the `extern` block that `base` names: a block of this module,
+# an imported one, or the key a qualified name was rewritten into.
+fn extern_block_of(q: Qualify, base: Expr) -> str | None {
+    match base.kind {
+        ExprKind.Name(name) => {
+            if name.as_str().find(".") >= 0 {
+                return q.checker.modules.extern_block_name_of_key(name.as_str());
+            }
+            return q.local_extern_block(name);
+        }
+        _ => { return None; }
+    }
+}
+
+fn qualify_args(q: Qualify, args: list<Arg>) {
+    for arg in args {
+        q.expr(arg.value);
+    }
+}
+
+fn qualify_clauses(q: Qualify, clauses: list<CompClause>) {
+    for clause in clauses {
+        match clause {
+            CompClause.For(var=var, iter=iter, ..) => {
+                q.expr(iter);
+                q.declare(var);
+            }
+            CompClause.If(cond=cond, ..) => { q.expr(cond); }
+        }
+    }
+}
+
+# `Item<T>.f(...)` and `Item<T>.Member`.
+fn qualify_assoc(q: Qualify, expr: Expr) {
+    match expr.kind {
+        ExprKind.AssocCall(call) => {
+            q.record_native_only_assoc_call(call, expr.span);
+            q.path(call.target);
+            q.types(call.type_args);
+            qualify_args(q, call.args);
+        }
+        ExprKind.AssocValue(value) => {
+            q.path(value.target);
+            q.types(value.type_args);
+        }
+        _ => {}
+    }
+}
+
+# A comprehension; its clauses bind the names its element uses.
+fn qualify_comp(q: Qualify, expr: Expr) {
+    match expr.kind {
+        ExprKind.ListComp(elem=elem, clauses=clauses) => {
+            qualify_clauses(q, clauses);
+            q.expr(elem);
+        }
+        ExprKind.SetComp(elem=elem, clauses=clauses) => {
+            qualify_clauses(q, clauses);
+            q.expr(elem);
+        }
+        ExprKind.DictComp(key=key, value=value, clauses=clauses) => {
+            qualify_clauses(q, clauses);
+            q.expr(key);
+            q.expr(value);
+        }
+        _ => {}
+    }
+}

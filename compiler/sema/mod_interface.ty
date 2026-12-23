@@ -1,0 +1,203 @@
+# No private types in public interfaces: a syntactic check on the written
+# signatures of the `pub` items of a module. Every struct, union, enum or trait
+# they name must be `pub` too, or other modules could not name the types they
+# are handed.
+
+import ast.items.EnumDecl;
+import ast.items.FnDecl;
+import ast.items.ImplDecl;
+import ast.items.Item;
+import ast.items.VariantPayload;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import sema.state.Checker;
+import sema.state_modules.ItemKind;
+
+pub trait InterfaceRules {
+    fn check_interfaces(self, module: int, items: list<Item>);
+}
+
+# The public item whose interface is being checked. `scope` are the type
+# parameters it declares, which shadow the items of its module.
+struct Interface {
+    module: int
+    owner: str
+    scope: list<str>
+}
+
+impl InterfaceRules for Checker {
+    # Reports every private type or trait of `module` named in the interface of
+    # one of its `pub` items.
+    fn check_interfaces(self, module: int, items: list<Item>) {
+        for item in items {
+            let owner = item.name().as_str();
+            match item {
+                Item.Fn(decl) => {
+                    if decl.is_pub {
+                        check_signature(self, module, decl, owner, []);
+                    }
+                }
+                Item.Struct(decl) => {
+                    if decl.is_pub {
+                        let at = Interface(module=module, owner=owner, scope=type_params(decl.generics));
+                        check_bounds(self, at, decl.generics);
+                        for field in decl.fields {
+                            check_type(self, at, field.ty);
+                        }
+                    }
+                }
+                Item.Enum(decl) => {
+                    if decl.is_pub {
+                        check_enum(self, module, decl);
+                    }
+                }
+                Item.Impl(decl) => {
+                    if decl.trait_name is None and has_public_type(items, owner) {
+                        check_methods(self, module, decl);
+                    }
+                }
+                Item.Trait(decl) => {
+                    if decl.is_pub {
+                        for method in decl.methods {
+                            check_signature(self, module, method.decl, owner, []);
+                        }
+                    }
+                }
+                Item.Const(decl) => {
+                    if decl.is_pub {
+                        check_type(self, Interface(module=module, owner=owner, scope=[]), decl.ty);
+                    }
+                }
+                Item.Extern(_) => {}
+            }
+        }
+    }
+}
+
+# Whether `items` declare a `pub` struct, union or enum called `name`.
+fn has_public_type(items: list<Item>, name: str) -> bool {
+    for item in items {
+        let is_pub = match item {
+            Item.Struct(decl) => { decl.is_pub }
+            Item.Enum(decl) => { decl.is_pub }
+            _ => { False }
+        };
+        if is_pub and item.name().as_str() == name {
+            return True;
+        }
+    }
+    return False;
+}
+
+fn type_params(generics: list<GenericParam>) -> list<str> {
+    return [param.name.as_str() for param in generics];
+}
+
+fn check_enum(c: Checker, module: int, decl: EnumDecl) {
+    let at = Interface(module=module, owner=decl.name.as_str(), scope=type_params(decl.generics));
+    check_bounds(c, at, decl.generics);
+    for variant in decl.variants {
+        match variant.payload {
+            VariantPayload.Unit => {}
+            VariantPayload.Tuple(types) => {
+                for ty in types {
+                    check_type(c, at, ty);
+                }
+            }
+            VariantPayload.Named(fields) => {
+                for field in fields {
+                    check_type(c, at, field.ty);
+                }
+            }
+        }
+    }
+}
+
+fn check_methods(c: Checker, module: int, decl: ImplDecl) {
+    let target = decl.target_name.last().as_str();
+    let outer = type_params(decl.generics);
+    for method in decl.methods {
+        if method.is_pub {
+            check_signature(c, module, method, f"{target}.{method.name.as_str()}", outer);
+        }
+    }
+}
+
+# Checks the parameter and return types and the bounds of a function; `outer`
+# are the type parameters of its `impl` block.
+fn check_signature(c: Checker, module: int, decl: FnDecl, owner: str, outer: list<str>) {
+    let scope = [name for name in outer];
+    for param in decl.generics {
+        scope.append(param.name.as_str());
+    }
+    let at = Interface(module=module, owner=owner, scope=scope);
+    check_bounds(c, at, decl.generics);
+    for param in decl.params {
+        let ty = param.ty;
+        if ty is not None {
+            check_type(c, at, ty);
+        }
+    }
+    let ret = decl.ret;
+    if ret is not None {
+        check_type(c, at, ret);
+    }
+}
+
+fn check_bounds(c: Checker, at: Interface, generics: list<GenericParam>) {
+    for param in generics {
+        for bound in param.bounds {
+            let name = bound.as_ident();
+            if name is not None {
+                check_named(c, at, name);
+            }
+        }
+    }
+}
+
+fn check_type(c: Checker, at: Interface, ty: TypeExpr) {
+    match ty.kind {
+        TypeExprKind.Named(name=path, args=args) => {
+            let name = path.as_ident();
+            if name is not None {
+                check_named(c, at, name);
+            }
+            for arg in args {
+                check_type(c, at, arg);
+            }
+        }
+        TypeExprKind.Union(members) => {
+            for member in members {
+                check_type(c, at, member);
+            }
+        }
+        TypeExprKind.None_ | TypeExprKind.Error => {}
+    }
+}
+
+# Reports `name` when it is a private struct, union, enum or trait.
+fn check_named(c: Checker, at: Interface, name: Ident) {
+    let text = name.as_str();
+    let items = c.modules.get(at.module).items;
+    if text in at.scope or text not in items {
+        return;
+    }
+    let item = items[text];
+    let is_type = match item.kind {
+        ItemKind.Struct | ItemKind.Enum(_) | ItemKind.Trait => { True }
+        ItemKind.Fn | ItemKind.Const | ItemKind.Type | ItemKind.Extern => { False }
+    };
+    if item.is_pub or not is_type {
+        return;
+    }
+    let diag = diag_types.Diagnostic.error(
+        f"private {item.kind.noun()} `{text}` in the public interface of `{at.owner}`",
+    );
+    diag.add_label(name.span, f"`{text}` is not `pub`");
+    diag.add_secondary(item.span, f"`{text}` declared here");
+    diag.add_help(f"make `{text}` pub, or make `{at.owner}` private");
+    c.error(diag);
+}

@@ -1,0 +1,238 @@
+# Qualified names in compile-time reflection.
+#
+# The descriptors and `const match` binders in scope are tracked, so that
+# `f.Type` is read as a type projection of the descriptor `f` rather than as an
+# item of an imported module, and one named like a module alias or an `extern`
+# block is reported where it is bound. Arms and branches that will not be taken
+# are rewritten too.
+
+import ast.nodes.ConstBuild;
+import ast.nodes.ConstFor;
+import ast.nodes.ConstIf;
+import ast.nodes.ConstMatch;
+import ast.nodes.ConstMatchKind;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.types.ConstIter;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import ast.types.TypePattern;
+import ast.types.TypePatternKind;
+import diag.types as diag_types;
+import sema.mod_qualify.Qualify;
+
+pub trait QualifyReflection {
+    fn is_descriptor(self, name: str) -> bool;
+    fn is_type_binder(self, name: str) -> bool;
+    fn is_descriptor_type_proj(self, path: Path) -> bool;
+    fn reflect_stmt(self, stmt: ReflectStmt);
+    fn reflect_expr(self, expr: ReflectExpr);
+}
+
+impl QualifyReflection for Qualify {
+    # Whether `name` is a compile-time descriptor in scope.
+    fn is_descriptor(self, name: str) -> bool {
+        return name in self.descriptors;
+    }
+
+    # Whether `name` is a `const match` type-pattern binder in scope.
+    fn is_type_binder(self, name: str) -> bool {
+        return name in self.type_binders;
+    }
+
+    # Whether `path` is the type projection of a descriptor, `f.Type`.
+    fn is_descriptor_type_proj(self, path: Path) -> bool {
+        return len(path.segments) == 2 and self.is_descriptor(path.segments[0].as_str());
+    }
+
+    fn reflect_stmt(self, stmt: ReflectStmt) {
+        match stmt {
+            ReflectStmt.ConstMatch(dispatch) => { const_match(self, dispatch); }
+            ReflectStmt.ConstIf(chain) => { const_if(self, chain); }
+            ReflectStmt.ConstFor(unrolled) => { const_for(self, unrolled); }
+        }
+    }
+
+    fn reflect_expr(self, expr: ReflectExpr) {
+        match expr {
+            ReflectExpr.ConstMatch(dispatch) => { const_match(self, dispatch); }
+            ReflectExpr.ConstIf(chain) => { const_if(self, chain); }
+            ReflectExpr.ConstBuild(build) => { const_build(self, build); }
+            ReflectExpr.Meta(meta) => { meta_expr(self, meta); }
+        }
+    }
+}
+
+# Drops the entries of `names` after the first `size`.
+fn truncate(names: list<str>, size: int) {
+    while len(names) > size {
+        let _ = names.pop();
+    }
+}
+
+fn const_match(q: Qualify, dispatch: ConstMatch) {
+    match dispatch.kind {
+        ConstMatchKind.Type(subject=subject, arms=arms) => {
+            q.ty(subject);
+            for arm in arms {
+                let binders = len(q.type_binders);
+                let (shadowed, locals) = (q.shadowed.mark(), q.locals.mark());
+                type_pattern(q, arm.pattern);
+                q.block(arm.body);
+                q.locals.restore(locals);
+                q.shadowed.restore(shadowed);
+                truncate(q.type_binders, binders);
+            }
+        }
+        ConstMatchKind.Variant(subject=subject, variant=variant, payload=payload, body=body) => {
+            q.expr(subject);
+            let descriptors = len(q.descriptors);
+            let (shadowed, locals) = (q.shadowed.mark(), q.locals.mark());
+            declare_descriptor(q, variant);
+            declare_descriptor(q, payload);
+            q.block(body);
+            q.locals.restore(locals);
+            q.shadowed.restore(shadowed);
+            truncate(q.descriptors, descriptors);
+        }
+    }
+}
+
+fn const_if(q: Qualify, chain: ConstIf) {
+    q.expr(chain.cond);
+    q.block(chain.then);
+    for branch in chain.elifs {
+        q.expr(branch.cond);
+        q.block(branch.body);
+    }
+    let else_ = chain.else_;
+    if else_ is not None {
+        q.block(else_);
+    }
+}
+
+fn const_for(q: Qualify, unrolled: ConstFor) {
+    match unrolled.iter {
+        ConstIter.Fields(ty) => { q.ty(ty); }
+        ConstIter.TupleFields(ty) => { q.ty(ty); }
+        ConstIter.Variants(ty) => { q.ty(ty); }
+        ConstIter.Members(ty) => { q.ty(ty); }
+        ConstIter.VariantFields(_) => {}
+    }
+    let (descriptors, shadowed) = (len(q.descriptors), q.shadowed.mark());
+    declare_descriptor(q, unrolled.var);
+    q.block(unrolled.body);
+    q.shadowed.restore(shadowed);
+    truncate(q.descriptors, descriptors);
+}
+
+fn const_build(q: Qualify, build: ConstBuild) {
+    let fields = build.fields;
+    if fields is None {
+        return;
+    }
+    if not is_bare_descriptor_type(q, build.target) {
+        q.ty(build.target);
+    }
+    let (descriptors, shadowed) = (len(q.descriptors), q.shadowed.mark());
+    declare_descriptor(q, fields.var);
+    q.block(fields.body);
+    q.shadowed.restore(shadowed);
+    truncate(q.descriptors, descriptors);
+}
+
+# Whether `ty` is a descriptor on its own, as `v` in `const build v for f`.
+fn is_bare_descriptor_type(q: Qualify, ty: TypeExpr) -> bool {
+    match ty.kind {
+        TypeExprKind.Named(name=path, args=args) => {
+            let name = path.as_ident();
+            if name is None {
+                return False;
+            }
+            return len(args) == 0 and q.is_descriptor(name.as_str());
+        }
+        _ => { return False; }
+    }
+}
+
+fn meta_expr(q: Qualify, meta: MetaExpr) {
+    match meta {
+        MetaExpr.Field(target=target, ..) => { q.expr(target); }
+        MetaExpr.UnionTag(target) => { q.expr(target); }
+        MetaExpr.TypeName(ty) => { q.ty(ty); }
+        MetaExpr.CompileError(message) => { q.expr(message); }
+    }
+}
+
+fn type_pattern(q: Qualify, pattern: TypePattern) {
+    match pattern.kind {
+        TypePatternKind.Binder(name) => { declare_type_binder(q, name); }
+        TypePatternKind.Type(ty) => { q.ty(ty); }
+        TypePatternKind.List(inner) => { type_pattern(q, inner); }
+        TypePatternKind.Set(inner) => { type_pattern(q, inner); }
+        TypePatternKind.Optional(inner) => { type_pattern(q, inner); }
+        TypePatternKind.Dict(first, second) => {
+            type_pattern(q, first);
+            type_pattern(q, second);
+        }
+        TypePatternKind.Result(first, second) => {
+            type_pattern(q, first);
+            type_pattern(q, second);
+        }
+        TypePatternKind.Wildcard | TypePatternKind.Struct | TypePatternKind.Union => {}
+        TypePatternKind.Enum | TypePatternKind.Tuple | TypePatternKind.Error => {}
+    }
+}
+
+# Brings a compile-time descriptor into scope.
+fn declare_descriptor(q: Qualify, name: Ident) {
+    if name.as_str() == "_" {
+        return;
+    }
+    reject_taken_name(
+        q,
+        name,
+        "compile-time descriptor",
+        "rename the descriptor",
+        "pick another descriptor name",
+    );
+    q.descriptors.append(name.as_str());
+}
+
+# Brings a `const match` type-pattern binder into scope.
+fn declare_type_binder(q: Qualify, name: Ident) {
+    reject_taken_name(q, name, "type pattern binding", "rename the binding", "rename the binding");
+    q.type_binders.append(name.as_str());
+}
+
+# Reports `name` when a module alias or an `extern` block already has it. `what`
+# says what the name declares, and the last two arguments how to rename it in
+# either case.
+fn reject_taken_name(q: Qualify, name: Ident, what: str, rename: str, repick: str) {
+    let text = name.as_str();
+    let module = q.module_alias(name);
+    if module is not None {
+        let path = q.checker.modules.get(module).path;
+        let diag = diag_types.Diagnostic.error(
+            f"{what} `{text}` cannot share a name with imported module `{text}`",
+        );
+        diag.add_label(name.span, f"`{text}` is imported as module `{path}`");
+        diag.add_help(f"{rename}, or import the module under another name with `as`");
+        q.checker.error(diag);
+        q.shadowed.add(text);
+        return;
+    }
+    let block_name = q.local_extern_block(name);
+    if block_name is not None {
+        let diag = diag_types.Diagnostic.error(
+            f"{what} `{text}` cannot share a name with extern block `{block_name}`",
+        );
+        diag.add_label(name.span, f"`{text}` names an extern block");
+        diag.add_help(repick);
+        q.checker.error(diag);
+        q.shadowed.add(text);
+    }
+}

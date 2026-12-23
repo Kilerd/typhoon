@@ -1,0 +1,201 @@
+# What a name means where it is written.
+#
+# A name is looked up in the module of the file it is written in: the module's
+# own items and its item imports. The body of a trait default copied into
+# another module's struct, or of a template instantiated from another module,
+# keeps the spans of the file it was written in, so its names resolve there.
+
+import ast.types.Ident;
+import sema.state.Checker;
+import sema.state_modules;
+import sema.state_modules.ImportBinding;
+import sema.state_modules.UNRESOLVED;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs.StructPath;
+import sema.types_names;
+
+pub trait ModuleNames {
+    fn key_of(self, name: Ident) -> str;
+    fn decl_key(self, name: Ident) -> str;
+    fn means_builtin(self, name: Ident) -> bool;
+    fn names_item(self, key: str) -> bool;
+    fn names_fn(self, name: Ident) -> bool;
+    fn has_template(self, name: Ident) -> bool;
+    fn has_enum_template(self, name: Ident) -> bool;
+    fn has_type_template(self, name: Ident) -> bool;
+    fn instance_path(self, key: str, args: list<int>) -> StructPath;
+    fn symbol_list(self, args: list<int>) -> str;
+    fn module_of(self, span: tuple<int, int, int>) -> int;
+    fn display_item(self, key: str, at: tuple<int, int, int>) -> str;
+    fn display_from(self, at: tuple<int, int, int>);
+    fn display_module(self, module: int);
+    fn trait_id(self, name: str) -> int | None;
+    fn trait_name(self, id: int) -> str;
+    fn trait_name_span(self, name: str) -> tuple<int, int, int> | None;
+    fn trait_of(self, name: Ident) -> int | None;
+    fn trait_visible_in(self, key: str, module: int) -> bool;
+}
+
+impl ModuleNames for Checker {
+    # The key a name refers to, among the items of the module of its file: an
+    # item import, or the module's own item of that name. A qualified name was
+    # rewritten into its key already.
+    #
+    # Whether an item with that key exists is for the caller's table to say;
+    # locals and builtins are checked by the caller as well.
+    fn key_of(self, name: Ident) -> str {
+        let text = name.as_str();
+        if text == UNRESOLVED or text.find(".") >= 0 {
+            return text;
+        }
+        let module = self.modules.of_span(name.span);
+        let bindings = self.modules.get(module).bindings;
+        if text in bindings {
+            match bindings[text] {
+                ImportBinding.Item(key=key, ..) => { return key; }
+                ImportBinding.Poisoned(..) => { return UNRESOLVED; }
+                ImportBinding.Module(..) => {}
+            }
+        }
+        return self.modules.key(module, text);
+    }
+
+    # The key the declaration named `name` registers.
+    fn decl_key(self, name: Ident) -> str {
+        return self.modules.key(self.modules.of_span(name.span), name.as_str());
+    }
+
+    # Whether the called name `name` means the builtin function of that name:
+    # no local shadows it, and no item that the module declares or imports. Every
+    # check that treats a builtin call specially (`panic`, `range`, `set()`,
+    # `dict()`) asks this first.
+    fn means_builtin(self, name: Ident) -> bool {
+        if self.fn_state.scope.contains(name.as_str()) {
+            return False;
+        }
+        let key = self.key_of(name);
+        return key != UNRESOLVED and not self.names_item(key);
+    }
+
+    # Whether `key` names an item that a call by that name reaches.
+    fn names_item(self, key: str) -> bool {
+        return (
+            self.classes.contains(key)
+            or key in self.enums
+            or key in self.fn_index
+            or key in self.consts
+            or self.generics.has_fn(key)
+            or self.generics.has_enum(key)
+            or key in self.ffi.blocks
+            or self.std_table.lookup_key(key) is not None
+        );
+    }
+
+    # Whether `name` names a function, generic or not.
+    fn names_fn(self, name: Ident) -> bool {
+        let key = self.key_of(name);
+        return (
+            key in self.fn_index
+            or self.generics.has_fn(key)
+            or self.std_table.lookup_fn(key) is not None
+        );
+    }
+
+    # Whether `name` names a generic struct.
+    fn has_template(self, name: Ident) -> bool {
+        return self.generics.has_class(self.key_of(name));
+    }
+
+    # Whether `name` names a generic enum.
+    fn has_enum_template(self, name: Ident) -> bool {
+        return self.generics.has_enum(self.key_of(name));
+    }
+
+    # Whether `name` names a generic struct or enum.
+    fn has_type_template(self, name: Ident) -> bool {
+        let key = self.key_of(name);
+        return self.generics.has_class(key) or self.generics.has_enum(key);
+    }
+
+    # How the instance of the template `key` for `args` is filed in the type
+    # table.
+    fn instance_path(self, key: str, args: list<int>) -> StructPath {
+        return StructPath(
+            module=state_modules.path_of_key(key),
+            base=state_modules.bare(key),
+            args=[arg for arg in args],
+        );
+    }
+
+    # `int, geo$Point`: the symbol names of `args`, for the symbol of an
+    # instance.
+    fn symbol_list(self, args: list<int>) -> str {
+        return ", ".join([self.types.symbol_name(arg) for arg in args]);
+    }
+
+    # The module the code at `span` belongs to.
+    fn module_of(self, span: tuple<int, int, int>) -> int {
+        return self.modules.of_span(span);
+    }
+
+    # How the item `key` reads in a diagnostic about the code at `at`.
+    fn display_item(self, key: str, at: tuple<int, int, int>) -> str {
+        return state_modules.display_key(key, self.modules.qualifier(self.module_of(at)));
+    }
+
+    # Makes diagnostics name types relative to the module of the code at `at`.
+    fn display_from(self, at: tuple<int, int, int>) {
+        self.display_module(self.module_of(at));
+    }
+
+    # Makes diagnostics name types relative to `module`.
+    fn display_module(self, module: int) {
+        self.types.set_display_module(self.modules.qualifier(module));
+    }
+
+    # The trait filed under `name`: the name of a builtin trait, or the key of a
+    # declared one.
+    fn trait_id(self, name: str) -> int | None {
+        if name in self.traits.by_name {
+            return self.traits.by_name[name];
+        }
+        return None;
+    }
+
+    # The name the trait `id` is filed under.
+    fn trait_name(self, id: int) -> str {
+        return self.traits.infos[id].name;
+    }
+
+    # Where the trait filed under `name` is declared; dummy for a builtin one.
+    fn trait_name_span(self, name: str) -> tuple<int, int, int> | None {
+        let id = self.trait_id(name);
+        if id is None {
+            return None;
+        }
+        return self.traits.infos[id].span;
+    }
+
+    # The trait `name` names where it is written: a builtin trait, or a declared
+    # one by its key.
+    fn trait_of(self, name: Ident) -> int | None {
+        let id = self.trait_id(name.as_str());
+        if id is not None {
+            if BuiltinTrait.of_id(id) is not None {
+                return id;
+            }
+        }
+        return self.trait_id(self.key_of(name));
+    }
+
+    # Whether the declared trait whose key is `key` may be named, and its methods
+    # called, in `module`: declared there, or `pub`.
+    fn trait_visible_in(self, key: str, module: int) -> bool {
+        let (home, name) = self.modules.split_key(key);
+        if home == module {
+            return True;
+        }
+        let items = self.modules.get(home).items;
+        return name in items and items[name].is_pub;
+    }
+}

@@ -1,0 +1,295 @@
+# Self-tests of the module phase: which uses count as native-only, and through
+# which `import` of the entry module each is reached.
+
+import sema.mod_tests_support as t;
+import stdsrc.mod.StdSources;
+
+# The import that reaches a module is the first one that leads there.
+fn test_native_imports() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import a;",
+            "import b;",
+            "import std.process.command;",
+            "import std.process.exit;",
+            "import std.fs.remove_file;",
+            "import std.net;",
+            "",
+            "fn main() {}",
+        ])),
+        ("a.ty", t.text([
+            "import c.go as next;",
+            "",
+            "pub fn go() {}",
+        ])),
+        ("b.ty", t.text([
+            "import c;",
+            "import std.signal;",
+            "",
+            "pub fn go() {}",
+        ])),
+        ("c.ty", t.text([
+            "import std.net.TcpStream;",
+            "",
+            "pub fn go() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [], "native imports: diagnostics");
+    t.check_lines(t.use_lines(m), [
+        "std.net.TcpStream from std.net: StdVirtual ItemImport [std.net.TcpStream] import a",
+        "std.signal from std.signal: StdVirtual ModuleImport [std.signal] import b",
+        "std.process.command from std.process: StdVirtual ItemImport [std.process.command] entry",
+        "std.fs.remove_file from std.fs: StdVirtual ItemImport [std.fs.remove_file] entry",
+        "std.net from std.net: StdVirtual ModuleImport [std.net] entry",
+    ], "native imports: native-only uses");
+}
+
+# A local hides an imported function, and only bodies make calls.
+fn test_native_calls() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import std.fs;",
+            "import std.fs.remove_file as rm;",
+            "import std.fs.is_dir;",
+            "import std.process as p;",
+            "",
+            "extern libc {",
+            "    fn abs(x: int) -> int;",
+            "}",
+            "",
+            "struct Job {",
+            "    command: p.Command",
+            "    status: list<p.ExitStatus>",
+            "}",
+            "",
+            "const N: int = libc.abs(1);",
+            "",
+            "fn main() {",
+            "    fs.remove_file(\"a\");",
+            "    fs.is_dir(\"a\");",
+            "    is_dir(\"a\");",
+            "    rm(\"a\");",
+            "    libc.abs(1);",
+            "    let libc2 = p.command(\"ls\");",
+            "    if True {",
+            "        let rm = 1;",
+            "        rm(\"b\");",
+            "    }",
+            "    rm(\"c\");",
+            "    match 1 {",
+            "        rm => {}",
+            "        _ => { rm(\"d\"); }",
+            "    }",
+            "}",
+            "",
+            "const M: int = libc.abs(2);",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [], "native calls: diagnostics");
+    t.check_lines(t.use_lines(m), [
+        "std.fs.remove_file from std.fs: StdVirtual ItemImport [std.fs.remove_file] entry",
+        "p.Command from std.process: StdVirtual TypeRef [p.Command] entry",
+        "p.ExitStatus from std.process: StdVirtual TypeRef [p.ExitStatus] entry",
+        "fs.remove_file from std.fs: StdVirtual Call [fs.remove_file(\"a\")] entry",
+        "fs.remove_file from std.fs: StdVirtual Call [rm(\"a\")] entry",
+        "libc.abs from libc: ExternCall Call [libc.abs(1)] entry",
+        "p.command from std.process: StdVirtual Call [p.command(\"ls\")] entry",
+        "fs.remove_file from std.fs: StdVirtual Call [rm(\"c\")] entry",
+        "fs.remove_file from std.fs: StdVirtual Call [rm(\"d\")] entry",
+    ], "native calls: native-only uses");
+}
+
+# Native-only modules with source text, by every form of call.
+fn test_native_sources() {
+    let std = t.std_table([
+        ("std.sys", t.text([
+            "import std.process.command;",
+            "",
+            "pub struct Job<T> {}",
+            "",
+            "impl<T> Job<T> {",
+            "    pub fn new() {}",
+            "}",
+            "",
+            "pub fn run() {",
+            "    command(\"ls\");",
+            "}",
+        ]), True),
+    ]);
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import std.sys;",
+            "import std.sys.Job;",
+            "import std.sys.run;",
+            "",
+            "fn main() {",
+            "    sys.run();",
+            "    sys.nope();",
+            "    sys.Job.new();",
+            "    Job.new();",
+            "    Job<int>.new();",
+            "    sys.Job<int>.new();",
+            "    run();",
+            "    let Job = 1;",
+            "    Job.new();",
+            "    sys.run.now();",
+            "    run.now();",
+            "}",
+        ])),
+    ], std);
+    t.check_lines(t.diag_lines(m, 0), [
+        "module `std.sys` has no item `nope` / ^[nope] `nope` is not declared in `std.sys`",
+    ], "native sources: diagnostics");
+    t.check_lines(t.use_lines(m), [
+        "std.sys from std.sys: StdSource ModuleImport [std.sys] entry",
+        "std.sys.Job from std.sys: StdSource ItemImport [std.sys.Job] entry",
+        "std.sys.run from std.sys: StdSource ItemImport [std.sys.run] entry",
+        "sys.run from std.sys: StdSource Call [sys.run()] entry",
+        "sys.Job.new from std.sys: StdSource Call [sys.Job.new()] entry",
+        "Job.new from std.sys: StdSource Call [Job.new()] entry",
+        "Job.new from std.sys: StdSource Call [Job<int>.new()] entry",
+        "sys.Job.new from std.sys: StdSource Call [sys.Job<int>.new()] entry",
+        "sys.run from std.sys: StdSource Call [run()] entry",
+    ], "native sources: native-only uses");
+}
+
+# The virtual module of the same path is what is native-only.
+fn test_embedded_twice() {
+    let std = t.std_table([
+        ("std.net", t.text([
+            "pub fn listen() {}",
+        ]), True),
+    ]);
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import std.net;",
+            "",
+            "fn main() {",
+            "    net.listen(\"a\");",
+            "}",
+        ])),
+    ], std);
+    t.check_lines(t.diag_lines(m, 0), [
+        "standard library module `std.net` is defined as both a source module and a virtual module / ^[<std>/net.ty:0] collides with a built-in virtual standard library module / -[import std.net] reached through this import / note: this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler",
+    ], "embedded twice: diagnostics");
+    t.check_lines(t.use_lines(m), [
+        "net.listen from std.net: StdVirtual Call [net.listen(\"a\")] entry",
+    ], "embedded twice: native-only uses");
+}
+
+# An `extern` block of another module, by alias and imported.
+fn test_native_externs() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import ffi;",
+            "import ffi.libm;",
+            "",
+            "fn main() {",
+            "    ffi.libm.sin(1.0);",
+            "    libm.sin(1.0);",
+            "    ffi.go();",
+            "}",
+        ])),
+        ("ffi.ty", t.text([
+            "pub extern libm {",
+            "    fn sin(x: float) -> float;",
+            "}",
+            "",
+            "pub fn go() {",
+            "    libm.sin(1.0);",
+            "}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [], "native externs: diagnostics");
+    t.check_lines(t.use_lines(m), [
+        "libm.sin from libm: ExternCall Call [libm.sin(1.0)] import ffi",
+        "libm.sin from libm: ExternCall Call [ffi.libm.sin(1.0)] entry",
+        "libm.sin from libm: ExternCall Call [libm.sin(1.0)] entry",
+    ], "native externs: native-only uses");
+}
+
+# A portable `std` module must not depend on a native-only one.
+fn test_portable_std() {
+    let std = t.std_table([
+        ("std.sys", t.text([
+            "import std.process.command;",
+            "",
+            "pub struct Job<T> {}",
+            "",
+            "impl<T> Job<T> {",
+            "    pub fn new() {}",
+            "}",
+            "",
+            "pub fn run() {",
+            "    command(\"ls\");",
+            "}",
+        ]), True),
+        ("std.text", t.text([
+            "import std.sys;",
+            "import std.process;",
+            "",
+            "pub fn up(c: process.Command) {",
+            "    sys.run();",
+            "    process.exit(1);",
+            "}",
+        ]), False),
+    ]);
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import std.text;",
+            "",
+            "fn main() {}",
+        ])),
+    ], std);
+    t.check_lines(t.diag_lines(m, 0), [
+        "portable standard library module `std.text` cannot depend on native-only module or item `std.sys` / ^[std.sys] native-only dependency in a portable `std` module / -[import std.text] reached through this import / note: this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler",
+        "portable standard library module `std.text` cannot depend on native-only module or item `process.Command` / ^[process.Command] native-only dependency in a portable `std` module / -[import std.text] reached through this import / note: this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler",
+        "portable standard library module `std.text` cannot depend on native-only module or item `sys.run` / ^[sys.run()] native-only dependency in a portable `std` module / -[import std.text] reached through this import / note: this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler",
+    ], "portable std: diagnostics");
+    t.check_lines(t.use_lines(m), [
+        "std.sys from std.sys: StdSource ModuleImport [std.sys] import std.text",
+        "process.Command from std.process: StdVirtual TypeRef [process.Command] import std.text",
+        "sys.run from std.sys: StdSource Call [sys.run()] import std.text",
+    ], "portable std: native-only uses");
+}
+
+# A descriptor named like an imported `extern` block hides it, though it may not
+# have that name.
+fn test_extern_as_descriptor() {
+    let std = t.std_table([
+        ("std.sys", t.text([
+            "pub extern libm {",
+            "    fn sin(x: float) -> float;",
+            "}",
+        ]), True),
+    ]);
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import std.sys.libm;",
+            "",
+            "fn show<T>(x: T) {",
+            "    const for libm in @fields(T) { libm(1); }",
+            "    libm(2);",
+            "}",
+            "",
+            "fn main() {}",
+        ])),
+    ], std);
+    t.check_lines(t.diag_lines(m, 0), [
+        "compile-time descriptor `libm` cannot share a name with extern block `libm` / ^[libm] `libm` names an extern block / help: pick another descriptor name",
+    ], "extern as descriptor: diagnostics");
+    t.check_lines(t.use_lines(m), [
+        "std.sys.libm from std.sys: StdSource ItemImport [std.sys.libm] entry",
+        "sys.libm from std.sys: StdSource Call [libm(2)] entry",
+    ], "extern as descriptor: native-only uses");
+}
+
+pub fn run() {
+    test_native_imports();
+    test_native_calls();
+    test_native_sources();
+    test_embedded_twice();
+    test_native_externs();
+    test_portable_std();
+    test_extern_as_descriptor();
+}
