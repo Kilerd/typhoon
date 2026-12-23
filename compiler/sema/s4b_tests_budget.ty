@@ -60,6 +60,39 @@ fn test_rooms() -> Result<None, TooComplex> {
     return Ok(None);
 }
 
+# Amounts past the largest `int` count as that, and are past every budget.
+fn test_large_amounts() {
+    let most = 9223372036854775807;
+    let budget = Budget.new(most);
+    t.check_true(budget.charge(1) is Ok, "one word");
+    t.check_true(budget.charge(most) is Err and budget.spent == most, "one more than the most");
+    t.check_true(budget.charge(1) is Err and budget.spent == most, "and nothing after it");
+    for amount in [most, -1, -most] {
+        let fresh = Budget.new(100);
+        t.check_true(fresh.charge(1) is Ok and fresh.charge(amount) is Err, f"{amount} words");
+    }
+    let small = Budget.new(10);
+    t.check_true(small.charge(7) is Ok and small.charge(6) is Err, "past the limit");
+    t.check_true(small.spent == 13 and small.left() == 0, "the work past the limit counts");
+    let whole = 1152921504606846976;
+    let words = [match_budget.text_words(size) for size in [0, 1, 8, 9, most - 7, most]];
+    check_ints(words, [0, 1, 1, 2, whole - 1, whole], "the words of a text");
+    let room = ListRoom.new(3);
+    t.check_true(room.grow(Budget.new(most - 1), most, 1) is Err, "a list of the most items");
+    t.check_true(room.paid == 0, "which is not paid for");
+    t.check_true(room.grow(Budget.new(most - 1), most // 2, 0) is Err, "half as many, three words each");
+}
+
+# `afford` gives up exactly when `charge` would, and counts nothing when it does not.
+fn test_afford() -> Result<None, TooComplex> {
+    let budget = Budget.new(10);
+    budget.charge(4)?;
+    budget.afford(6)?;
+    t.check_true(budget.spent == 4 and budget.left() == 6, "all that is left");
+    t.check_true(budget.afford(7) is Err and budget.spent == 11, "one more");
+    return Ok(None);
+}
+
 fn test_ids() -> Result<None, TooComplex> {
     let budget = Budget.new(20);
     let ids = Ids.new();
@@ -182,8 +215,8 @@ fn test_reported() {
     let frame = Frame(what="f<T>", at=declared.decls[1].name.span);
     c.generics.stack.append(frame);
     let report = some_report(at);
-    t.check_true(report.emit(c) == 38 + 12 + 6, "a diagnostic in an instance");
-    t.check_true(report.room == 11 + 24 + 26, "the text of a label and a note");
+    t.check_true(report.emit(c) == 60, "a diagnostic in an instance");
+    t.check_true(report.room == 11 + 40 + 44, "the room of the label and the note added");
     t.check_true(some_report(at).emit(c) == 0, "the same diagnostic again");
     t.check_true(c.diags.len() == 2, "two diagnostics");
 }
@@ -236,13 +269,45 @@ fn test_every_limit() {
     }
 }
 
+# A `match` that is too complex says only that: a mistake that was reported before the budget ran
+# out is taken back, and an arm that no value reaches is not mentioned.
 fn test_too_complex() {
-    let program = ["fn f(n: int) {", "    match n {", "        1 | \"a\" => {}", "    }", "}"];
     let expected = [
-        "f: too complex",
+        "f0: too complex",
         "  2:5 this `match` is too complex to check / ^[match] checking it would exceed the limit of 10000000 steps / help: split it into smaller matches, or match on fewer fields at once",
     ];
-    t.check_lines(tests.judged([("main.ty", program)], 20), expected, "a small budget");
+    # The arms, the budget, and how many errors were made: one is the last, too complex.
+    let cases = [
+        (["1 | \"a\""], 20, 1),
+        (["1 | \"a\""], 24, 2),
+        (["\"a\"", "x | 1", "True"], 100, 3),
+    ];
+    for entry in cases {
+        let (arms, limit, errors) = entry;
+        let lines = tests.program_of([], [tests.over("int", arms)]);
+        let program = programs.declare([("main.ty", lines)]);
+        t.check_lines(tests.said(program, limit), expected, f"a budget of {limit}");
+        let made = program.checker.generics.errors;
+        t.check_true(made == errors, f"a budget of {limit}: {made} errors");
+    }
+}
+
+# Nor does one whose budget runs out after arms and alternatives that no value reaches.
+fn test_too_complex_after_unreachable() {
+    let lines = tests.program_of([], [tests.over("int", ["1 | 1", "1", "_", "2", "_"])]);
+    let files = [("main.ty", lines)];
+    let whole = tests.judged(files, match_budget.MAX_WORK);
+    t.check_true(len(whole) == 5, "one alternative and three arms");
+    let spent = tests.spent_in(whole[0].split(": ")[1]);
+    if spent is None {
+        t.check_true(False, "the checks end");
+        return;
+    }
+    for less in [1, 40, 200] {
+        let lines = tests.judged(files, spent - less);
+        t.check_true(len(lines) == 2, f"{less} words too few: {lines}");
+        t.check_str(lines[0], "f0: too complex", f"{less} words too few");
+    }
 }
 
 fn test_quotes() {
@@ -281,13 +346,15 @@ fn test_domains() {
 }
 
 pub fn run() {
-    for result in [test_rooms(), test_ids(), test_lists(), test_problems()] {
+    for result in [test_rooms(), test_ids(), test_lists(), test_problems(), test_afford()] {
         t.check_true(result is Ok, "a budget with enough room");
     }
     test_keys();
     test_reports();
     test_reported();
     test_too_complex();
+    test_too_complex_after_unreachable();
+    test_large_amounts();
     test_quotes();
     test_domains();
     test_every_limit();

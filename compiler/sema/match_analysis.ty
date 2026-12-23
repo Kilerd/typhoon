@@ -114,12 +114,13 @@ impl MatchAnalysis for Checker {
             return Ok(None);
         }
         let found = usefulness.witnesses(self.types, ty, LISTED_WITNESSES + 1)?;
-        let shown: list<str> = [];
-        for i in range(min(len(found), LISTED_WITNESSES)) {
-            let text = match_render.render_witness(self.types, usefulness, found[i], ty);
-            shown.append(f"`{text}`");
-        }
-        let listed = ", ".join(shown);
+        let shown = [found[i] for i in range(min(len(found), LISTED_WITNESSES))];
+        # The diagnostic is paid for once it is made, but one whose text alone is past the
+        # budget is not made.
+        let most = usefulness.budget.left() * match_budget.WORD_BYTES;
+        let size = match_render.measure(self.types, usefulness, shown, ty, most);
+        usefulness.budget.afford(match_budget.text_words(size))?;
+        let listed = match_render.render(self.types, usefulness, shown, ty);
         let report = Report.error("non-exhaustive match", []);
         if len(found) == 1 {
             report.add_label(at, "missing pattern: {}", [listed]);

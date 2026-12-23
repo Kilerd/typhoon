@@ -2,19 +2,27 @@
 # for the self-tests.
 
 import ast.nodes.MatchArm;
+import sema.debug_text;
 import sema.match_analysis;
 import sema.match_budget.TooComplex;
 import sema.match_check;
 import sema.match_pats.ArmPattern;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
 import sema.match_report.Report;
 import sema.match_solve;
 import sema.match_usefulness.Usefulness;
 import sema.match_variants;
 import sema.state.Checker;
+import sema.types_core.TypeArena;
+import sema.types_names;
 
-# What the checks of a `match` found: the type of each binding of each arm, the errors held
-# back until every arm is checked, and whether a pattern failed to check.
+# What the checks of a `match` found: the pattern of each arm and the type of each of its
+# bindings, the errors held back until every arm is checked, and whether a pattern failed to
+# check.
 pub struct Found {
+    patterns: list<ArmPattern>
     types: list<list<int>>
     errors: list<Report>
     failed: bool
@@ -30,10 +38,11 @@ pub fn check_arms(
     at: tuple<int, int, int>,
     usefulness: Usefulness,
 ) -> Result<Found, TooComplex> {
-    let found = Found(types=[], errors=[], failed=False);
+    let found = Found(patterns=[], types=[], errors=[], failed=False);
     let mut catch_all: ArmPattern | None = None;
     for arm in arms {
         let pattern = c.check_arm_pattern(arm.pattern, ty, usefulness)?;
+        found.patterns.append(pattern);
         found.failed = found.failed or pattern.failed;
         if found.failed {
             found.types.append([binding.ty for binding in pattern.bindings]);
@@ -56,4 +65,52 @@ pub fn check_arms(
         }
     }
     return Ok(found);
+}
+
+# The checked pattern of an arm: whether it failed, its bindings, each with its place in the
+# file and its type, then the pattern itself. `#0` is where the first binding is bound, and
+# every part has its place too.
+pub fn arm_text(types: TypeArena, arm: ArmPattern) -> str {
+    let bindings: list<str> = [];
+    for binding in arm.bindings {
+        let mark = if binding.mutable { "mut " } else { "" };
+        let name = f"{mark}{binding.name.as_str()}{place(binding.name.span)}";
+        bindings.append(f"{name}: {types.name(binding.ty)}");
+    }
+    let failed = if arm.failed { "failed " } else { "" };
+    let listed = ", ".join(bindings);
+    return f"{failed}[{listed}] {pat_text(arm.pat)}";
+}
+
+fn place(span: tuple<int, int, int>) -> str {
+    return f"@{span[1]}-{span[2]}";
+}
+
+fn pat_text(pat: Pat) -> str {
+    let at = place(pat.span);
+    match pat.kind {
+        PatKind.Wild => { return f"_{at}"; }
+        PatKind.Bind(index) => { return f"#{index}{at}"; }
+        PatKind.Ctor(ctor, fields) => {
+            let shown = ", ".join([pat_text(field) for field in fields]);
+            return f"{ctor_text(ctor)}({shown}){at}";
+        }
+        PatKind.Or(alternatives) => {
+            let shown = " | ".join([pat_text(alternative) for alternative in alternatives]);
+            return f"[{shown}]{at}";
+        }
+    }
+}
+
+fn ctor_text(ctor: Ctor) -> str {
+    match ctor {
+        Ctor.Variant(tag) => { return f"V{tag}"; }
+        Ctor.Bool(value) => { return f"{value}"; }
+        Ctor.None_ => { return "None"; }
+        Ctor.Present => { return "Some"; }
+        Ctor.Result(variant) => { return variant.as_str(); }
+        Ctor.Tuple => { return ""; }
+        Ctor.Int(value) => { return f"{value}"; }
+        Ctor.Str(text) => { return debug_text.debug_str(text); }
+    }
 }

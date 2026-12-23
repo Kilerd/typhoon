@@ -4,9 +4,12 @@
 
 import ast.items.EnumDecl;
 import ast.items.EnumKind;
+import sema.match_budget;
+import sema.mod_tests_support as t;
 import sema.s1b_tests_support as programs;
 import sema.s4b_tests_support as tests;
 import sema.state_generics.EnumTemplate;
+import sema.state_generics.Frame;
 import sema.state_generics.TypeOrigin;
 import sema.state_tables.InstanceTable;
 import sema.types_defs;
@@ -117,7 +120,26 @@ fn test_type_parameters() {
     );
 }
 
+# A mistake inside an instance also pays for the lines that name the instances: `spent` as in the
+# Rust compiler for a generic function, and for the last of eleven that call each other.
+fn test_inside_instances() {
+    for entry in [(1, 104), (11, 220)] {
+        let (depth, spent) = entry;
+        let defs = [f"struct S{i} {{ n: int }}" for i in range(depth)];
+        let program = declare(defs, [tests.over("int", ["\"a\"", "_"])]);
+        let c = program.checker;
+        for i in range(depth) {
+            # The outermost first: `g10<int>` down to `g0<int>`.
+            let what = f"g{depth - 1 - i}<int>";
+            c.generics.stack.append(Frame(what=what, at=(0, 30 * i, 30 * i + 1)));
+        }
+        let lines = tests.said(program, match_budget.MAX_WORK);
+        t.check_str(lines[0], f"f0: [; ] {spent}", f"{depth} instances");
+    }
+}
+
 pub fn run() {
+    test_inside_instances();
     test_generic_unions();
     test_rejected_union();
     test_type_parameters();

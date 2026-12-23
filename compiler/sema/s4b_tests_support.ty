@@ -77,6 +77,28 @@ pub fn judged(files: list<tuple<str, list<str>>>, limit: int) -> list<str> {
     return said(programs.declare(files), limit);
 }
 
+# What the pattern of each arm of each `match` of a program is once it is checked, as
+# `s4b_tests_arms.arm_text` writes it.
+pub fn arm_texts(files: list<tuple<str, list<str>>>) -> list<str> {
+    let declared = programs.declare(files);
+    let c = declared.checker;
+    let out: list<str> = [];
+    for id in range(len(declared.decls)) {
+        let decl = declared.decls[id];
+        enter(c, decl, id);
+        let found = match_of(decl);
+        if found is not None {
+            for arm in found[0] {
+                let u = Usefulness.new().expect("room for no arms");
+                let checked = c.check_arm_pattern(arm.pattern, c.sigs[id].params[0].ty, u);
+                out.append(s4b_tests_arms.arm_text(c.types, checked.expect("a small pattern")));
+            }
+        }
+        leave(c, id);
+    }
+    return out;
+}
+
 # What the checks of the `match` in the function numbered `id` say with each budget of `limits`.
 pub fn judged_within(
     files: list<tuple<str, list<str>>>,
@@ -95,7 +117,8 @@ pub fn spent_in(said: str) -> int | None {
     return int.parse(words[len(words) - 1]).expect("the work of a `match`");
 }
 
-fn said(declared: programs.Declared, limit: int) -> list<str> {
+# `judged` for a program whose declarations are filed already.
+pub fn said(declared: programs.Declared, limit: int) -> list<str> {
     let c = declared.checker;
     let out = bag_lines(c.diags, declared.sources, 0);
     for id in range(len(declared.decls)) {
@@ -120,7 +143,10 @@ fn said_within(declared: programs.Declared, id: int, limits: list<int>) -> list<
     let start = c.diags.len();
     let out: list<str> = [];
     for limit in limits {
-        out.append(judge_function(c, decl, id, limit));
+        let summary = judge_function(c, decl, id, limit);
+        out.append(summary);
+        let made = c.diags.len() - start;
+        t.check_true(summary != TOO_COMPLEX or made == 1, f"{made} errors of one that is too complex");
         while c.diags.len() > start {
             let _ = c.diags.items.pop();
         }
@@ -131,9 +157,29 @@ fn said_within(declared: programs.Declared, id: int, limits: list<int>) -> list<
 
 # Checks the `match` that the body of `decl` is.
 fn judge_function(c: Checker, decl: FnDecl, id: int, limit: int) -> str {
-    if len(decl.body.stmts) == 0 {
-        return "no body";
+    let found = match_of(decl);
+    if found is None {
+        return "no `match`";
     }
+    enter(c, decl, id);
+    let summary = judge_arms(c, found[0], c.sigs[id].params[0].ty, found[1], limit);
+    leave(c, id);
+    return summary;
+}
+
+# The arms and the keyword of the `match` that the body of `decl` is.
+fn match_of(decl: FnDecl) -> tuple<list<MatchArm>, tuple<int, int, int>> | None {
+    if len(decl.body.stmts) == 0 {
+        return None;
+    }
+    match decl.body.stmts[0].kind {
+        StmtKind.Match(arms=arms, span=keyword, ..) => { return (arms, keyword); }
+        _ => { return None; }
+    }
+}
+
+# Starts the body of `decl`, the function numbered `id`.
+fn enter(c: Checker, decl: FnDecl, id: int) {
     c.display_from(decl.span);
     let sig = c.sigs[id];
     c.fn_state = FnState.new(sig.name, sig.ret);
@@ -144,17 +190,12 @@ fn judge_function(c: Checker, decl: FnDecl, id: int, limit: int) -> str {
     for param in sig.params {
         let _ = c.declare_local(param.name, param.ty, param.span, Binding.param(None), True);
     }
-    let mut summary = "no `match`";
-    match decl.body.stmts[0].kind {
-        StmtKind.Match(arms=arms, span=keyword, ..) => {
-            summary = judge_arms(c, arms, sig.params[0].ty, keyword, limit);
-        }
-        _ => {}
-    }
-    if self_ty is not None {
+}
+
+fn leave(c: Checker, id: int) {
+    if c.sigs[id].self_ty is not None {
         let _ = c.generics.env.pop();
     }
-    return summary;
 }
 
 fn judge_arms(

@@ -30,13 +30,18 @@ import sema.types_names;
 # for, and of the pattern itself.
 const FIELD_WORDS: int = 16;
 
-# The variant a pattern names: its union or enum, its tag, and its path as written in
-# diagnostics.
+# The variant a pattern names: its union or enum, its name there, and its payload.
 struct Named {
     enum_id: int
-    tag: int
-    path: str
+    variant: Ident
     shape: VariantShape
+}
+
+impl Named {
+    # `E.V` as a diagnostic writes it. A name can be long, so this is made for an error only.
+    fn path(self, c: Checker) -> str {
+        return enums_construct.variant_path(c, self.enum_id, self.variant);
+    }
 }
 
 pub trait VariantPatterns {
@@ -83,8 +88,7 @@ impl VariantPatterns for Checker {
         }
         let named = Named(
             enum_id=id,
-            tag=tag,
-            path=enums_construct.variant_path(self, id, variant),
+            variant=variant,
             shape=self.types.enum_info(id).variants[tag].shape,
         );
         let checked = variant_fields(self, cx, named, args, span);
@@ -224,15 +228,16 @@ fn variant_fields(
 
 # `(...)` after a variant without a payload.
 fn report_no_payload(c: Checker, cx: PatCx, named: Named, span: tuple<int, int, int>) {
+    let path = named.path(c);
     let is_union = c.types.enum_info(named.enum_id).kind == EnumKind.Union;
     let what = if is_union { "unit variant" } else { "enum member" };
-    let report = Report.error("{} `{}` has no payload", [what, named.path]);
+    let report = Report.error("{} `{}` has no payload", [what, path]);
     if is_union {
         report.add_label(span, "this variant carries nothing", []);
     } else {
         report.add_label(span, "this member carries nothing", []);
     }
-    report.add_help("write `{}` without `(...)`", [named.path]);
+    report.add_help("write `{}` without `(...)`", [path]);
     cx.report(c, report);
 }
 
@@ -245,10 +250,11 @@ fn report_count(
     written: int,
     span: tuple<int, int, int>,
 ) {
+    let path = named.path(c);
     let plural = if count == 1 { "" } else { "s" };
     let report = Report.error(
         "`{}` has {} field{}, but this pattern has {}",
-        [named.path, f"{count}", plural, f"{written}"],
+        [path, f"{count}", plural, f"{written}"],
     );
     report.add_label(span, "expected {} sub-pattern(s)", [f"{count}"]);
     cx.report(c, report);
@@ -262,28 +268,30 @@ fn report_named_args(
     only_rest: bool,
     span: tuple<int, int, int>,
 ) {
+    let path = named.path(c);
     if only_rest {
         let report = Report.error(
             "`..` cannot be used in a pattern for tuple variant `{}`",
-            [named.path],
+            [path],
         );
         report.add_label(span, "`..` only ignores the fields of a named variant", []);
         report.add_help("write `_` for each field", []);
         cx.report(c, report);
         return;
     }
-    let report = Report.error("tuple variant `{}` takes positional patterns only", [named.path]);
+    let report = Report.error("tuple variant `{}` takes positional patterns only", [path]);
     report.add_label(span, "remove the field names", []);
     cx.report(c, report);
 }
 
 # Positional patterns for a named variant.
 fn report_positional_args(c: Checker, cx: PatCx, named: Named, span: tuple<int, int, int>) {
-    let report = Report.error("named variant `{}` requires named field patterns", [named.path]);
+    let path = named.path(c);
+    let report = Report.error("named variant `{}` requires named field patterns", [path]);
     report.add_label(span, "positional sub-patterns", []);
     report.add_help(
         "write `field=pattern` for each field, or `{}(..)` to ignore them",
-        [named.path],
+        [path],
     );
     cx.report(c, report);
 }
@@ -296,9 +304,10 @@ fn report_ignored(
     fill: str,
     span: tuple<int, int, int>,
 ) {
-    let report = Report.error("variant `{}` carries a payload", [named.path]);
+    let path = named.path(c);
+    let report = Report.error("variant `{}` carries a payload", [path]);
     report.add_label(span, "this pattern does not match its payload", []);
-    report.add_help("write `{}({})` to ignore it", [named.path, fill]);
+    report.add_help("write `{}({})` to ignore it", [path, fill]);
     cx.report(c, report);
 }
 
@@ -380,11 +389,12 @@ fn report_unknown_field(
     declared: list<FieldInfo>,
     name: Ident,
 ) {
+    let path = named.path(c);
     let described = fields.describe_fields(declared);
     let known = if described is None { "" } else { described };
-    let report = Report.error("`{}` has no field `{}`", [named.path, name.as_str()]);
+    let report = Report.error("`{}` has no field `{}`", [path, name.as_str()]);
     report.add_label(name.span, "unknown field", []);
-    report.add_help("`{}` has {}", [named.path, known]);
+    report.add_help("`{}` has {}", [path, known]);
     cx.report(c, report);
 }
 
@@ -406,10 +416,11 @@ fn report_missing_fields(
     if len(missing) == 0 {
         return False;
     }
+    let path = named.path(c);
     let plural = if len(missing) == 1 { "" } else { "s" };
     let report = Report.error(
         "pattern for `{}` is missing field{}: {}",
-        [named.path, plural, ", ".join(missing)],
+        [path, plural, ", ".join(missing)],
     );
     report.add_label(span, "these fields are not matched", []);
     report.add_help("list the remaining fields or add `, ..` to ignore them", []);

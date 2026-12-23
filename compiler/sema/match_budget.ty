@@ -18,6 +18,8 @@ pub enum TooComplex {
     OverBudget
 }
 
+const MOST: int = 9223372036854775807;
+
 # The work the checks of one `match` may take, and what they took so far.
 pub struct Budget {
     spent: int
@@ -26,22 +28,57 @@ pub struct Budget {
 
 impl Budget {
     pub fn new(limit: int) -> Self {
-        return Budget(spent=0, limit=limit);
+        # Work that is too much for an `int` counts as `MOST`, which must be past any limit.
+        return Budget(spent=0, limit=min(limit, MOST - 1));
     }
 
     # Counts `amount` of work; past the limit, the checks give up.
     pub fn charge(self, amount: int) -> Result<None, TooComplex> {
-        self.spent += amount;
+        self.spent = plus(self.spent, amount);
         if self.spent > self.limit {
             return Err(TooComplex.OverBudget);
         }
         return Ok(None);
     }
+
+    # Gives up as `charge` does when `amount` is more than what is left; counts nothing
+    # otherwise.
+    pub fn afford(self, amount: int) -> Result<None, TooComplex> {
+        if amount > self.left() {
+            return self.charge(amount);
+        }
+        return Ok(None);
+    }
+
+    # The work that can still be taken.
+    pub fn left(self) -> int {
+        return max(self.limit - self.spent, 0);
+    }
 }
+
+# `count + more`, or `MOST` when that is more. An amount below zero was too large for an `int`, and
+# counts as `MOST`.
+fn plus(count: int, more: int) -> int {
+    if more < 0 or count > MOST - more {
+        return MOST;
+    }
+    return count + more;
+}
+
+# `count` times `each`, which is above zero, or `MOST` when that is more.
+fn times(count: int, each: int) -> int {
+    if count > MOST // each {
+        return MOST;
+    }
+    return count * each;
+}
+
+pub const WORD_BYTES: int = 8;
 
 # The words `size` bytes of text take.
 pub fn text_words(size: int) -> int {
-    return (size + 7) // 8;
+    let rest = if size % WORD_BYTES == 0 { 0 } else { 1 };
+    return size // WORD_BYTES + rest;
 }
 
 # The words of a hash table with room for `room` entries of `width` words: four slots for
@@ -76,10 +113,10 @@ impl ListRoom {
     # Pays for `more` items after the first `count`: for as much room as they need, or
     # twice what there is, so that adding items one at a time costs a constant amount each.
     pub fn grow(self, budget: Budget, count: int, more: int) -> Result<None, TooComplex> {
-        let needed = count + more;
+        let needed = plus(count, more);
         if needed > self.paid {
-            let room = max(needed, self.paid * 2);
-            budget.charge((room - self.paid) * self.width)?;
+            let room = max(needed, times(self.paid, 2));
+            budget.charge(times(room - self.paid, self.width))?;
             self.paid = room;
         }
         return Ok(None);

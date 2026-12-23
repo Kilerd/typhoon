@@ -6,9 +6,9 @@
 # they grew to while they were written; so a `Report` records that room.
 
 import diag.types as diag_types;
+import sema.format_room;
 import sema.match_budget;
 import sema.state.Checker;
-import support.buf.ByteBuf;
 
 # The words of a diagnostic, of one of its labels, and of one of its notes and helps.
 const DIAGNOSTIC_WORDS: int = 16;
@@ -25,12 +25,12 @@ impl Report {
     # An error whose message is `template` with `args` in place of its `{}`s, as in every
     # text below.
     pub fn error(template: str, args: list<str>) -> Self {
-        let (message, room) = fill(template, args);
+        let (message, room) = format_room.fill(template, args);
         return Report(diag=diag_types.Diagnostic.error(message), room=room);
     }
 
     pub fn add_label(self, span: tuple<int, int, int>, template: str, args: list<str>) {
-        let (text, room) = fill(template, args);
+        let (text, room) = format_room.fill(template, args);
         self.diag.add_label(span, text);
         self.room += room;
     }
@@ -46,27 +46,19 @@ impl Report {
     }
 
     pub fn add_help(self, template: str, args: list<str>) {
-        let (text, room) = fill(template, args);
+        let (text, room) = format_room.fill(template, args);
         self.diag.add_help(text);
         self.room += room;
     }
 
     # Gives the diagnostic to `c`, and returns the words of what `c` reported: nothing for one
-    # it dropped, and more for one it added labels and notes to. Those count as long as they
-    # are.
+    # it dropped, and more for one it added labels and notes to.
     pub fn emit(self, c: Checker) -> int {
-        let diag = self.diag;
-        let (labels, notes, before) = (len(diag.labels), len(diag.notes), c.diags.len());
-        c.error(diag);
-        if c.diags.len() == before {
+        let added = c.report(self.diag);
+        if added is None {
             return 0;
         }
-        for i in range(labels, len(diag.labels)) {
-            self.room += diag.labels[i].message.byte_len();
-        }
-        for i in range(notes, len(diag.notes)) {
-            self.room += diag.notes[i].byte_len();
-        }
+        self.room += added;
         return self.words();
     }
 
@@ -90,38 +82,4 @@ fn list_room(count: int) -> int {
         room *= 2;
     }
     return room;
-}
-
-# `template` with `args` in place of its `{}`s, and the bytes a string that is written
-# piece by piece takes for it: twice the text around the `{}`s at first, or nothing when
-# that is short and a `{}` comes first; then, when it is full, twice as many or as many
-# as it needs. Without `args`, the text itself.
-fn fill(template: str, args: list<str>) -> tuple<str, int> {
-    if len(args) == 0 {
-        return (template, template.byte_len());
-    }
-    let parts = template.split("{}");
-    let mut written = 0;
-    for part in parts {
-        written += part.byte_len();
-    }
-    let mut room = if parts[0] == "" and written < 16 { 0 } else { written * 2 };
-    let out = ByteBuf.new();
-    for i in range(len(parts)) {
-        if i > 0 {
-            out.push_str(args[i - 1]);
-            room = grown(room, out.len());
-        }
-        out.push_str(parts[i]);
-        room = grown(room, out.len());
-    }
-    return (out.to_str(), room);
-}
-
-# The room of a string that had `room` when it came to hold `size` bytes.
-fn grown(room: int, size: int) -> int {
-    if size <= room {
-        return room;
-    }
-    return max(room * 2, max(size, 8));
 }

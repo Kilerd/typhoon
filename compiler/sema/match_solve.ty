@@ -71,7 +71,12 @@ pub trait Solver {
 impl Solver for Usefulness {
     # Adds the arm `pat` after the arms so far.
     fn add_arm(self, pat: int) -> Result<None, TooComplex> {
-        for alternative in self.alternatives(pat) {
+        let left = self.alternatives(pat);
+        while True {
+            let alternative = self.next(left);
+            if alternative is None {
+                break;
+            }
             self.index_row(self.arms, alternative)?;
         }
         return Ok(None);
@@ -94,7 +99,12 @@ impl Solver for Usefulness {
     # Whether any arm so far can match a value `pat` matches: when none can, `pat` and every
     # pattern it holds, with any of its wildcards replaced, match what no arm does.
     fn meets_any(self, pat: int) -> Result<bool, TooComplex> {
-        for alternative in self.alternatives(pat) {
+        let left = self.alternatives(pat);
+        while True {
+            let alternative = self.next(left);
+            if alternative is None {
+                break;
+            }
             let found = self.constraints_of(alternative)?;
             let rows = Ids.new();
             self.candidates(self.arms, found, rows)?;
@@ -171,7 +181,12 @@ impl Solver for Usefulness {
             }
             let (head, rest) = split;
             budget.charge(self.alternative_count(head))?;
-            for alternative in self.alternatives(head) {
+            let left = self.alternatives(head);
+            while True {
+                let alternative = self.next(left);
+                if alternative is None {
+                    break;
+                }
                 specialize_row(self, out, slots, alternative, rest)?;
             }
         }
@@ -188,7 +203,12 @@ impl Solver for Usefulness {
             }
             let head = split[0];
             self.budget.charge(self.alternative_count(head))?;
-            for alternative in self.alternatives(head) {
+            let left = self.alternatives(head);
+            while True {
+                let alternative = self.next(left);
+                if alternative is None {
+                    break;
+                }
                 match self.shapes[alternative] {
                     Shape.Ctor(ctor, _) => { out.add(self.budget, ctor)?; }
                     _ => {}
@@ -233,7 +253,12 @@ fn useful_against(
     extra: list<RowIndex>,
 ) -> Result<bool, TooComplex> {
     let tys = u.cols.cons(u.budget, ty, NIL)?;
-    for alternative in u.alternatives(query) {
+    let left = u.alternatives(query);
+    while True {
+        let alternative = u.next(left);
+        if alternative is None {
+            break;
+        }
         let found = u.constraints_of(alternative)?;
         let rows = Ids.new();
         u.candidates(u.arms, found, rows)?;
@@ -284,7 +309,7 @@ fn step(u: Usefulness, types: TypeArena, problem: Problem) -> Result<Step, TooCo
     }
     let (head, rest) = query;
     match u.shapes[head] {
-        Shape.Or(_) => { return split_or(u, problem, u.alternatives(head), rest); }
+        Shape.Or(_) => { return split_or(u, problem, head, rest); }
         Shape.Ctor(ctor, fields) => {
             let below = u.rows.concat(u.budget, fields, rest)?;
             let parts = u.specialize(types, problem.rows, [ctor], col)?;
@@ -295,16 +320,21 @@ fn step(u: Usefulness, types: TypeArena, problem: Problem) -> Result<Step, TooCo
     }
 }
 
-# The sub-problems of a query whose first column is the `|` of `alternatives`.
+# The sub-problems of a query whose first column is `head`, a `|`.
 fn split_or(
     u: Usefulness,
     problem: Problem,
-    alternatives: list<int>,
+    head: int,
     rest: int,
 ) -> Result<Step, TooComplex> {
     let parts: list<Problem> = [];
     let room = ListRoom.new(PROBLEM_WORDS);
-    for alternative in alternatives {
+    let left = u.alternatives(head);
+    while True {
+        let alternative = u.next(left);
+        if alternative is None {
+            break;
+        }
         let query = u.rows.cons(u.budget, alternative, rest)?;
         let rows = Ids.of(u.budget, problem.rows)?;
         room.grow(u.budget, len(parts), 1)?;

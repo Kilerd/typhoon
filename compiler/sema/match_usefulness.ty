@@ -84,6 +84,13 @@ impl Hash for Problem {
     }
 }
 
+# A walk over the alternatives of a pattern: `first`, which is a pattern that is no `|`, then
+# the list `rest`. The list is not copied, as nothing would pay for the copy.
+pub struct Alternatives {
+    first: int | None
+    rest: int
+}
+
 # Counts of what the search did, which the self-tests bound: the sub-problems it took a
 # step on, the most rows one specialization took, the columns the search for missing values
 # opened, and the most rows the remembered answers held at once.
@@ -292,21 +299,27 @@ impl Usefulness {
         }
     }
 
-    # The alternatives of `pat`.
-    pub fn alternatives(self, pat: int) -> list<int> {
+    # The alternatives of `pat`, for `next` to walk.
+    pub fn alternatives(self, pat: int) -> Alternatives {
         match self.shapes[pat] {
-            Shape.Or(items) => {
-                let out: list<int> = [];
-                let mut at = items;
-                while at != NIL {
-                    let (head, rest, _) = self.rows.cells[at - 1];
-                    out.append(head);
-                    at = rest;
-                }
-                return out;
-            }
-            _ => { return [pat]; }
+            Shape.Or(items) => { return Alternatives(first=None, rest=items); }
+            _ => { return Alternatives(first=pat, rest=NIL); }
         }
+    }
+
+    # The next of `alternatives`, `None` past the last one.
+    pub fn next(self, alternatives: Alternatives) -> int | None {
+        let first = alternatives.first;
+        if first is not None {
+            alternatives.first = None;
+            return first;
+        }
+        if alternatives.rest == NIL {
+            return None;
+        }
+        let (head, rest, _) = self.rows.cells[alternatives.rest - 1];
+        alternatives.rest = rest;
+        return head;
     }
 
     # The row of the subject's column that holds `pat`.

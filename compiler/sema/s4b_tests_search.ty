@@ -227,6 +227,50 @@ fn test_bar_of_one_literal() -> Result<None, TooComplex> {
     return Ok(None);
 }
 
+# The alternatives of a pattern are walked where they are kept: a walk starts at the list of a `|`,
+# whatever its length, and at the pattern itself when it is no `|`.
+fn test_walk_over_alternatives() -> Result<None, TooComplex> {
+    let u = Usefulness.new()?;
+    let bar = u.intern(shapes.any_of([shapes.number(value) for value in range(1000)]))?;
+    let left = u.alternatives(bar);
+    t.check_true(left.first is None and left.rest == u.parts(bar), "the list of a `|`");
+    let spent = u.budget.spent;
+    for value in range(1000) {
+        t.check_true(u.next(left) == u.intern(shapes.number(value))?, f"alternative {value}");
+    }
+    t.check_true(u.next(left) is None and u.next(left) is None, "past the last alternative");
+    t.check_true(u.budget.spent == spent, "a walk takes no work of its own");
+    let one = u.intern(shapes.number(7))?;
+    let alone = u.alternatives(one);
+    t.check_true(u.next(alone) == one and u.next(alone) is None, "a pattern that is no `|`");
+    let any = u.alternatives(u.intern(shapes.wild())?);
+    t.check_true(u.next(any) == 0 and u.next(any) is None, "a wildcard");
+    return Ok(None);
+}
+
+# Without arms, the first alternative of a `|` answers for all of it, however long it is; and a
+# budget that runs out in the middle of a `|` leaves the rest of it alone.
+fn test_bar_without_arms() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let count = 3000;
+    let u = Usefulness.new()?;
+    let bar = u.intern(shapes.any_of([shapes.number(value) for value in range(count)]))?;
+    let start = u.budget.spent;
+    t.check_true(u.useful(types, bar, types_defs.TYPE_INT, [])?, "no arms");
+    at_most(u.budget.spent - start, 100, "work for the first alternative");
+    let before = u.budget.spent;
+    t.check_true(not u.meets_any(bar)?, "no arms to meet");
+    t.check_true(u.budget.spent - before >= count, "each alternative is asked about");
+
+    let small = Usefulness.new()?;
+    let hundred = small.intern(shapes.any_of([shapes.number(value) for value in range(100)]))?;
+    small.budget.limit = small.budget.spent + 1000;
+    t.check_true(small.add_arm(hundred) is Err, "the budget runs out");
+    let added = len(small.arms.all.items);
+    t.check_true(added > 0 and added < 100, f"{added} of the alternatives are added");
+    return Ok(None);
+}
+
 # The counts of what the search did, on a small `match`.
 fn test_counts() -> Result<None, TooComplex> {
     let types = TypeArena.new();
@@ -321,6 +365,8 @@ pub fn run() {
         test_equal_rests(),
         test_long_bar(),
         test_bar_of_one_literal(),
+        test_walk_over_alternatives(),
+        test_bar_without_arms(),
         test_counts(),
         test_no_arms(),
         test_four_witnesses(),
