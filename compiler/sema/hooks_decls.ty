@@ -12,6 +12,7 @@ import ast.items.StructDecl;
 import ast.items.TraitDecl;
 import ast.types.GenericParam;
 import ast.types.Ident;
+import diag.types as diag_types;
 import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirFunction;
 import sema.hir_program.HirLocal;
@@ -80,8 +81,23 @@ impl ItemDeclarations for Checker {
     # The payloads of the variants of `decl`, whose name was rejected.
     fn collect_enum_variants(self, decl: EnumDecl) {}
 
-    # Registers an `extern` block.
+    # Registers an `extern` block. One in a standard library module takes no name, nor
+    # does one whose name is taken.
     fn collect_extern(self, decl: ExternDecl) {
+        let key = self.decl_key(decl.name);
+        if self.modules.get(self.module_of(decl.span)).is_std {
+            let diag = diag_types.Diagnostic.error(
+                "`extern` blocks are not allowed in standard library modules",
+            );
+            diag.add_label(decl.keyword_span, "standard library modules call runtime primitives through virtual `std` modules");
+            self.error(diag);
+            self.poisoned.add(key);
+            return;
+        }
+        if self.duplicate_name(key, decl.name.span) {
+            self.poisoned.add(key);
+            return;
+        }
         reject_item(self, "the extern block", decl.name);
     }
 }
@@ -179,8 +195,24 @@ impl GenericItems for Checker {
         reject_item(self, "the generic struct", decl.name);
     }
 
-    # Registers a generic function.
+    # Registers a generic function. One that can never be one takes no name: it has a
+    # `self` outside an `impl` block, or is the entry point.
     fn collect_generic_fn(self, decl: FnDecl) {
+        if decl.is_method() {
+            self.self_outside_impl(decl);
+            return;
+        }
+        let key = self.decl_key(decl.name);
+        if key == "main" {
+            let diag = diag_types.Diagnostic.error("`main` cannot be generic");
+            diag.add_label(decl.generics[0].span, "unexpected type parameter");
+            diag.add_note("the entry point is `fn main() {}`, see DESIGN.md section 3.3");
+            self.error(diag);
+            return;
+        }
+        if self.duplicate_name(key, decl.name.span) {
+            return;
+        }
         reject_item(self, "the generic function", decl.name);
     }
 

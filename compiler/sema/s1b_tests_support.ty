@@ -76,9 +76,13 @@ pub struct Loaded {
 # Loads the program whose entry file is `main.ty`; each file is its path and its
 # lines.
 pub fn load(files: list<tuple<str, list<str>>>) -> Loaded {
+    return load_with(files, mod_tests_support.std_table([]));
+}
+
+# `load` with the source `std` modules `std`.
+pub fn load_with(files: list<tuple<str, list<str>>>, std: StdSources) -> Loaded {
     let texts = [(file[0], mod_tests_support.text(file[1])) for file in files];
     let provider = SourceProvider.memory(MemoryProvider.from_entries(texts));
-    let std = mod_tests_support.std_table([]);
     let sources = source_map.SourceMap.new();
     let diags = diag_types.DiagnosticBag.new();
     let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags);

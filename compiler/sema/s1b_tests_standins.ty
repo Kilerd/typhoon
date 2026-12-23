@@ -150,7 +150,7 @@ fn test_reserved_names() {
             missing("the generic struct `A`", "A"),
             missing("the enum `bytes`", "bytes"),
             missing("the union `B`", "B"),
-            missing("the extern block `Result`", "Result"),
+            "the name `Result` is defined multiple times / ^[Result] `Result` redefined here / -[Result] previous definition here",
             missing("the generic function `f`", "f"),
         ],
     );
@@ -360,6 +360,52 @@ fn test_names_of_rejected_declarations() {
     );
 }
 
+# A generic function takes its name like any other; `main` is the entry point only in
+# the entry module.
+fn test_names_of_generic_functions() {
+    let same = "is defined multiple times / ^[g] `g` redefined here / -[g] previous definition here";
+    tests.rejects(
+        "a generic function first",
+        ["fn g<T>() {}", "fn g() {}", "fn g<U>() {}", "fn main() {}"],
+        [missing("the generic function `g`", "g"), f"the name `g` {same}", f"the name `g` {same}"],
+    );
+    tests.rejects_files(
+        "a generic `main` of another module",
+        [
+            ("main.ty", ["import geo;", "fn main() {}"]),
+            ("geo.ty", ["fn main<T>() {}", "fn main() {}"]),
+        ],
+        [
+            missing("the generic function `main`", "main"),
+            "the name `main` is defined multiple times / ^[main] `main` redefined here / -[main] previous definition here",
+        ],
+    );
+}
+
+# An `extern` block in a standard library module is a mistake of its own, and takes no
+# name.
+fn test_extern_block_in_std() {
+    let source = t.text([
+        "extern libc { fn abs(n: c_int) -> c_int; }",
+        "extern libm { fn abs(n: c_int) -> c_int; }",
+        "pub fn libc() -> int { return libm.abs(1); }",
+        "pub fn go() -> int {",
+        "    let x = libm;",
+        "    return libc();",
+        "}",
+    ]);
+    let forbidden = "`extern` blocks are not allowed in standard library modules / ^[extern] standard library modules call runtime primitives through virtual `std` modules / -[import std.ext] reached through this import / note: this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
+    let std = t.std_table([("std.ext", source, True)]);
+    let loaded = tests.load_with([("main.ty", ["import std.ext;", "fn main() {}"])], std);
+    let program = pipeline.check_program(loaded.modules, loaded.std, loaded.diags);
+    t.check_true(program is None, "the program is rejected");
+    t.check_lines(
+        t.bag_lines(loaded.diags, loaded.sources, 0),
+        [forbidden, forbidden],
+        "an extern block in a standard library module",
+    );
+}
+
 # ---- Functions that other passes request ----
 
 fn test_requested_functions() {
@@ -443,6 +489,8 @@ pub fn run() {
     test_names_that_are_no_value();
     test_types();
     test_names_of_rejected_declarations();
+    test_names_of_generic_functions();
+    test_extern_block_in_std();
     test_requested_functions();
     test_enum_protocols();
     test_generic_members();
