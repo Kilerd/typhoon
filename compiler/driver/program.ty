@@ -13,6 +13,7 @@ import codegen.mod as codegen_mod;
 import diag.render;
 import diag.source_map;
 import diag.types as diag_types;
+import driver.files;
 import driver.link;
 import driver.link.LinkOptions;
 import driver.mod.BuildOptions;
@@ -77,8 +78,8 @@ pub fn is_dir_only_path(file_path: str) -> bool {
 }
 
 # Refuses an entry path that can only name a directory. The loader drops a trailing `/`
-# or `/.`, so it would open `a.ty` for `a.ty/`. No other path is opened here: the one
-# that names a pipe can be read only once.
+# or `/.`, so it would open `a.ty` for `a.ty/`. No other path is opened ahead of the
+# loader: what it reads is what is compiled, and the path may name a pipe.
 fn check_entry_path(file_path: str) -> Result<None, Failure> {
     if not is_dir_only_path(file_path) {
         return Ok(None);
@@ -161,27 +162,72 @@ pub fn default_output(file_path: str) -> str {
     return if stem == "" { file_path } else { stem };
 }
 
+fn output_failure(reason: str) -> Failure {
+    return error_failure(f"error: {reason}");
+}
+
 # Refuses to write over the entry file, as in `emit-ir a.ty -o a.ty` or in `build prog`
 # for a source file without an extension.
 fn check_not_entry(file_path: str, output: str) -> Result<None, Failure> {
-    let entry = fs.canonicalize(file_path);
-    let target = fs.canonicalize(output);
-    if entry is Err {
-        return Ok(None);
+    let same = files.same_file(file_path, output);
+    if same is Err {
+        return Err(output_failure(f"cannot compare `{output}` with the source file: {same}"));
     }
-    if target is Err {
-        return Ok(None);
-    }
-    if entry == target {
-        return Err(error_failure(f"error: `{output}` is the source file, which would be overwritten"));
+    if same {
+        return Err(output_failure(f"`{output}` is the source file, which would be overwritten"));
     }
     return Ok(None);
 }
 
-fn write_ir(output: str, ir: str) -> Result<None, Failure> {
-    let written = fs.write_text(output, ir);
+# Refuses to write the IR of `build` to a path that is not simply a new file or an older
+# one like it: it is not a path the user wrote, so nothing unexpected may be lost there.
+fn check_ir_path(file_path: str, output: str, ir_path: str) -> Result<None, Failure> {
+    let replaced = output_failure(f"the LLVM IR would replace the executable `{output}`");
+    # `x.LL` and `x.ll` are one file where the case of names does not count.
+    if path_util.extension(output).lower() == "ll" {
+        return Err(replaced);
+    }
+    let linked = files.is_symlink(ir_path);
+    if linked is Err {
+        return Err(output_failure(f"cannot examine `{ir_path}`: {linked}"));
+    }
+    if linked {
+        return Err(output_failure(f"output path `{ir_path}` is a symbolic link"));
+    }
+    let valid = link.check_replaceable_path(ir_path);
+    if valid is Err {
+        return Err(output_failure(valid));
+    }
+    let same = files.same_file(output, ir_path);
+    if same is Err {
+        return Err(output_failure(f"cannot compare `{output}` with `{ir_path}`: {same}"));
+    }
+    if same {
+        return Err(replaced);
+    }
+    return check_not_entry(file_path, ir_path);
+}
+
+fn publish_ir(stage_dir: str, output: str, ir: str) -> Result<None, str> {
+    let staged = path_util.join(stage_dir, "out");
+    let written = fs.write_text(staged, ir);
     if written is Err {
-        return Err(error_failure(f"error: cannot write `{output}`: {io_reason(written.message())}"));
+        return Err(io_reason(written.message()));
+    }
+    return link.publish_staged_output(staged, output);
+}
+
+# Makes `output` a new file with the text `ir`, in one step: a failure leaves what was
+# there, and so does success for a file that has other names.
+fn write_ir(output: str, ir: str) -> Result<None, Failure> {
+    let stage_dir = link.create_stage_dir_for_output(output);
+    if stage_dir is Err {
+        return Err(output_failure(f"cannot write `{output}`: {stage_dir}"));
+    }
+    let published = publish_ir(stage_dir, output, ir);
+    let _ = fs.remove_dir_all(stage_dir);
+    if published is Err {
+        return Err(output_failure(f"cannot write `{output}`: {published}"));
     }
     return Ok(None);
 }
@@ -193,7 +239,7 @@ fn make_parent_dir(output: str) -> Result<None, Failure> {
     }
     let made = fs.create_dir_all(dir);
     if made is Err {
-        return Err(error_failure(f"error: cannot create `{dir}`: {io_reason(made.message())}"));
+        return Err(output_failure(f"cannot create `{dir}`: {io_reason(made.message())}"));
     }
     return Ok(None);
 }
@@ -203,23 +249,34 @@ pub fn ir_pieces(file_path: str) -> Result<list<bytes>, Failure> {
     return Ok(codegen_mod.emit_program_chunks(load_program(file_path)?));
 }
 
-# Writes the LLVM IR of a program to the file `output`. A device such as `/dev/stdout`
-# is written to like any file.
+# Writes the LLVM IR of a program to the file `output`, in a directory that exists, or
+# into a pipe or a device such as `/dev/stdout`.
 pub fn emit_ir_to(file_path: str, output: str) -> Result<None, Failure> {
     let program = load_program(file_path)?;
     let valid = link.validate_output_path(output);
     if valid is Err {
-        return Err(error_failure(f"error: {valid}"));
+        return Err(output_failure(valid));
     }
     check_not_entry(file_path, output)?;
-    return write_ir(output, codegen_mod.emit_program(program));
+    if not fs.is_dir(path_util.parent(path_util.join(".", output))) {
+        return Err(output_failure(f"cannot write `{output}`: not found"));
+    }
+    let ir = codegen_mod.emit_program(program);
+    if not files.is_stream(output) {
+        return write_ir(output, ir);
+    }
+    let written = fs.write_text(output, ir);
+    if written is Err {
+        return Err(output_failure(f"cannot write `{output}`: {io_reason(written.message())}"));
+    }
+    return Ok(None);
 }
 
 # The LLVM IR of a program that will be linked.
 pub fn native_ir(program: HirProgram) -> Result<str, Failure> {
     # The inputs of `@link` count only in a program that uses C.
     if len(program.native_only_uses) > 0 and len(program.links) > 0 {
-        return Err(error_failure("error: linking the inputs of `@link` is not implemented in this compiler yet"));
+        return Err(output_failure("linking the inputs of `@link` is not implemented in this compiler yet"));
     }
     return Ok(codegen_mod.emit_program(program));
 }
@@ -242,18 +299,12 @@ fn link_options(level: int) -> Result<LinkOptions, Failure> {
 
 # Checks where `build` will write: the executable, and the IR beside it if it is kept.
 fn check_build_outputs(file_path: str, output: str, ir_path: str, keeps_ir: bool) -> Result<None, Failure> {
-    let valid = link.check_executable_path(output);
+    let valid = link.check_replaceable_path(output);
     if valid is Err {
-        return Err(error_failure(f"error: {valid}"));
+        return Err(output_failure(valid));
     }
     check_not_entry(file_path, output)?;
-    if not keeps_ir {
-        return Ok(None);
-    }
-    if path_util.extension(output) == "ll" {
-        return Err(error_failure(f"error: the LLVM IR would replace the executable `{output}`"));
-    }
-    return check_not_entry(file_path, ir_path);
+    return if keeps_ir { check_ir_path(file_path, output, ir_path) } else { Ok(None) };
 }
 
 # Compiles a program to a native executable.
@@ -263,12 +314,15 @@ pub fn build(file_path: str, opts: BuildOptions) -> Result<None, Failure> {
     let chosen = opts.output;
     let output = if chosen is None { default_output(file_path) } else { chosen };
     let ir_path = path_util.with_extension(output, "ll");
-    check_build_outputs(file_path, output, ir_path, opts.emit_ir or opts.keep_temps)?;
+    let keeps_ir = opts.emit_ir or opts.keep_temps;
+    check_build_outputs(file_path, output, ir_path, keeps_ir)?;
     let ir = native_ir(program)?;
     let tc = find_toolchain()?;
+    # Once `new` exists, `new/../a.ty` names `a.ty`, so the outputs are checked again.
+    make_parent_dir(output)?;
+    check_build_outputs(file_path, output, ir_path, keeps_ir)?;
     # `--keep-temps` leaves the IR also when linking fails, `--emit-ir` does not.
     if opts.keep_temps {
-        make_parent_dir(ir_path)?;
         write_ir(ir_path, ir)?;
     }
     let linked = link.link_ir(tc, ir, output, link_opts);
@@ -304,7 +358,7 @@ pub fn run(file_path: str, level: int, args: list<str>) -> Result<int, Failure> 
     let tc = find_toolchain()?;
     let scratch = temp.make_temp_dir("typhoon-run");
     if scratch is Err {
-        return Err(error_failure(scratch));
+        return Err(output_failure(f"cannot create a temporary directory: {io_reason(scratch)}"));
     }
     let binary = scratch.join(default_output(file_path));
     let code = link_and_run(tc, ir, binary, link_opts, args);

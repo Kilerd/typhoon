@@ -4,6 +4,7 @@
 import std.fs;
 import std.process;
 
+import driver.files as files_mod;
 import driver.toolchain as toolchain_mod;
 import driver.toolchain.Toolchain;
 import support.buf.ByteBuf;
@@ -327,10 +328,10 @@ pub fn validate_output_path(output_path: str) -> Result<None, str> {
     return Ok(None);
 }
 
-# Validates `output_path` as the place of an executable: besides what
-# `validate_output_path` refuses, an existing directory, and a device such as
-# `/dev/null`, which publishing the executable would replace.
-pub fn check_executable_path(output_path: str) -> Result<None, str> {
+# Validates `output_path` as a file to be replaced as a whole: besides what
+# `validate_output_path` refuses, an existing directory, and a pipe or a device such
+# as `/dev/null`, whose name publishing would give to a regular file.
+pub fn check_replaceable_path(output_path: str) -> Result<None, str> {
     let out_ok = validate_output_path(output_path);
     if out_ok is Err {
         return Err(out_ok);
@@ -338,7 +339,7 @@ pub fn check_executable_path(output_path: str) -> Result<None, str> {
     if fs.is_dir(output_path) {
         return Err(f"output path `{output_path}` is a directory");
     }
-    if fs.exists(output_path) and not fs.is_file(output_path) {
+    if files_mod.is_stream(output_path) {
         return Err(f"output path `{output_path}` is not a regular file");
     }
     return Ok(None);
@@ -438,7 +439,7 @@ fn resolve_mv_binary() -> str {
 }
 
 # Creates an exclusive staging directory inside `output_path`'s parent directory
-# so the staged binary and target share the same filesystem for atomic `rename`.
+# so the staged file and target share the same filesystem for atomic `rename`.
 pub fn create_stage_dir_for_output(output_path: str) -> Result<str, str> {
     let out_ok = validate_output_path(output_path);
     if out_ok is Err {
@@ -449,7 +450,7 @@ pub fn create_stage_dir_for_output(output_path: str) -> Result<str, str> {
     if raw_parent != "" {
         let mk = fs.create_dir_all(raw_parent);
         if mk is Err {
-            return Err(f"linking failed: cannot create `{raw_parent}`: {mk.message()}");
+            return Err(f"cannot create `{raw_parent}`: {mk.message()}");
         }
     }
     let safe_parent = if parent_dir == "." { "." } else { safe_clang_file_path(parent_dir) };
@@ -458,20 +459,20 @@ pub fn create_stage_dir_for_output(output_path: str) -> Result<str, str> {
     let mktemp_bin = resolve_mktemp_binary();
     let res = process.command(mktemp_bin).args(["-d", template]).output();
     if res is Err {
-        return Err(f"linking failed: cannot create staging directory in `{parent_dir}`: {res.message()}");
+        return Err(f"cannot create staging directory in `{parent_dir}`: {res.message()}");
     }
     if not res.status().success() {
         let msg = res.stderr().decode_lossy().strip();
         if msg == "" {
             return Err(
-                f"linking failed: `{mktemp_bin}` exited with {res.status().exit_code()} creating staging directory in `{parent_dir}`",
+                f"`{mktemp_bin}` exited with {res.status().exit_code()} creating staging directory in `{parent_dir}`",
             );
         }
-        return Err(f"linking failed: cannot create staging directory in `{parent_dir}`: {msg}");
+        return Err(f"cannot create staging directory in `{parent_dir}`: {msg}");
     }
     let created = res.stdout().decode_lossy().strip();
     if created == "" or not created.startswith(expected_prefix) or not fs.is_dir(created) {
-        return Err(f"linking failed: `{mktemp_bin}` returned unexpected staging path `{created}`");
+        return Err(f"`{mktemp_bin}` returned unexpected staging path `{created}`");
     }
     return Ok(created);
 }
@@ -496,26 +497,27 @@ fn verify_staged_output(clang_path: str, stage_path: str, output_path: str) -> R
     return Ok(None);
 }
 
-# Atomically publishes a verified same-volume staged output into `output_path`,
-# preserving executable permissions and rejecting directory targets.
+# Atomically publishes a same-volume staged file as `output_path`, with the permissions
+# it has. What `output_path` named before keeps its content under its other names: a
+# symbolic link is replaced, not followed.
 pub fn publish_staged_output(stage_path: str, output_path: str) -> Result<None, str> {
-    let out_ok = check_executable_path(output_path);
+    let out_ok = check_replaceable_path(output_path);
     if out_ok is Err {
         return Err(out_ok);
     }
     let mv_bin = resolve_mv_binary();
     let res = process.command(mv_bin).args(["-f", "--", stage_path, output_path]).output();
     if res is Err {
-        return Err(f"linking failed: cannot publish output `{output_path}`: {res.message()}");
+        return Err(f"cannot publish output `{output_path}`: {res.message()}");
     }
     if not res.status().success() {
         let msg = res.stderr().decode_lossy().strip();
         if msg == "" {
             return Err(
-                f"linking failed: `{mv_bin}` exited with {res.status().exit_code()} publishing `{output_path}`",
+                f"`{mv_bin}` exited with {res.status().exit_code()} publishing `{output_path}`",
             );
         }
-        return Err(f"linking failed: cannot publish output `{output_path}`: {msg}");
+        return Err(f"cannot publish output `{output_path}`: {msg}");
     }
     return Ok(None);
 }
@@ -534,7 +536,7 @@ pub fn link_ir(
     output_path: str,
     opts: LinkOptions,
 ) -> Result<None, str> {
-    let out_ok = check_executable_path(output_path);
+    let out_ok = check_replaceable_path(output_path);
     if out_ok is Err {
         return Err(out_ok);
     }
@@ -545,7 +547,7 @@ pub fn link_ir(
 
     let stage_dir = create_stage_dir_for_output(output_path);
     if stage_dir is Err {
-        return Err(stage_dir);
+        return Err(f"linking failed: {stage_dir}");
     }
     let stage_out = path_util.join(stage_dir, "out");
     let args = build_clang_args(tc, stage_out, opts);
@@ -583,7 +585,10 @@ pub fn link_ir(
 
     let published = publish_staged_output(stage_out, output_path);
     let _ = fs.remove_dir_all(stage_dir);
-    return published;
+    if published is Err {
+        return Err(f"linking failed: {published}");
+    }
+    return Ok(None);
 }
 
 # Runs a compiled native executable with `args` and captures stdout/stderr.

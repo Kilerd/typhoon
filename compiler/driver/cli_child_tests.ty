@@ -1,0 +1,359 @@
+# Self-tests that run the commands as users do, by starting this compiler again.
+#
+# A shell script takes the place of `clang`: it records what it is given and leaves
+# another script as the program, so neither `clang` nor the runtime archive is needed.
+# With `TYPHOON_DRIVER_LIVE_LINK_TEST=1` programs are linked with the real toolchain.
+
+import std.env;
+import std.fs;
+import std.process;
+
+import driver.cli_tests.HELLO;
+import driver.cli_tests.check_text;
+import driver.cli_tests.check_true;
+import driver.cli_tests.fail;
+import driver.cli_tests.first_line;
+import driver.cli_tests.run_tool;
+import driver.cli_tests.sample_dir;
+import driver.program;
+import driver.program.Failure;
+import driver.temp;
+
+# This compiler, started again with the toolchain in `dir`.
+struct Child {
+    exe: str
+    dir: temp.TempDir
+    vars: list<tuple<str, str>>
+}
+
+struct Outcome {
+    code: int
+    out: str
+    err: str
+}
+
+fn outcome_of(command: process.Command) -> Outcome {
+    let ended = command.output().expect("start this compiler");
+    return Outcome(
+        code=ended.status().exit_code(),
+        out=ended.stdout().decode_lossy(),
+        err=ended.stderr().decode_lossy(),
+    );
+}
+
+impl Outcome {
+    fn check(self, label: str, code: int, out: str, err: str) {
+        check_text(self.err, err, f"{label}, stderr");
+        check_text(self.out, out, f"{label}, stdout");
+        check_text(str(self.code), str(code), f"{label}, exit code");
+    }
+
+    # Nothing on stdout, and stderr starts with the line `err`.
+    fn check_refused(self, label: str, code: int, err: str) {
+        check_text(first_line(self.err), err, f"{label}, stderr");
+        check_text(self.out, "", f"{label}, stdout");
+        check_text(str(self.code), str(code), f"{label}, exit code");
+    }
+}
+
+impl Child {
+    # With the script `clang.sh` as `clang`. It leaves its arguments in `args.txt` and
+    # its input in `ir.txt`; the program it writes prints its arguments and its input,
+    # and ends as `$ENDING` says.
+    fn new() -> Self {
+        let dir = sample_dir();
+        let clang = "\n".join([
+            "#!/bin/sh",
+            "cat > \"$RECORD/ir.txt\"",
+            "printf '%s\\n' \"$@\" > \"$RECORD/args.txt\"",
+            "[ -z \"$CLANG_FAILS\" ] || { echo 'no such luck' >&2; exit 1; }",
+            "for out in \"$@\"; do :; done",
+            "cat > \"$out\" <<'END'",
+            "#!/bin/sh",
+            "for arg in \"$@\"; do echo \"[$arg]\"; done",
+            "cat",
+            "echo to-stderr >&2",
+            "eval \"$ENDING\"",
+            "END",
+            "chmod +x \"$out\"\n",
+        ]);
+        fs.write_text(dir.join("clang.sh"), clang).expect("write clang.sh");
+        fs.write_bytes(dir.join("lib.a"), b"!<arch>\n").expect("write lib.a");
+        fs.create_dir_all(dir.join("tmp")).expect("create tmp");
+        run_tool("chmod", ["+x", dir.join("clang.sh")]);
+        let vars = [
+            ("TYPHOON_CLANG", dir.join("clang.sh")),
+            ("TYPHOON_RUNTIME_LIB", dir.join("lib.a")),
+            ("TYPHOON_GC_LIB", dir.join("lib.a")),
+            ("TYPHOON_MEMORY_LIMIT", ""),
+            ("CLANG_FAILS", ""),
+            ("TMPDIR", dir.join("tmp")),
+            ("RECORD", dir.path()),
+        ];
+        return Child(exe=env.current_exe().expect("the path of this compiler"), dir=dir, vars=vars);
+    }
+
+    fn path(self, name: str) -> str {
+        return self.dir.join(name);
+    }
+
+    fn read(self, name: str) -> str {
+        return fs.read_text(self.path(name)).expect(f"read {name}");
+    }
+
+    fn write(self, name: str, text: str) {
+        fs.write_text(self.path(name), text).expect(f"write {name}");
+    }
+
+    fn check_text(self, name: str, text: str) {
+        check_text(self.read(name), text, f"the text of {name}");
+    }
+
+    # Runs the compiler with one more variable, `name=value`, and `input` as its stdin.
+    fn start_with(self, name: str, value: str, input: str, args: list<str>) -> Outcome {
+        let command = process.command(self.exe).args(args).stdin(input);
+        for pair in self.vars {
+            let _ = command.env(pair[0], pair[1]);
+        }
+        let got = outcome_of(command.env(name, value));
+        let left = fs.list_dir(self.path("tmp")).expect("list tmp");
+        check_true(len(left) == 0, f"{args} left {left} in the temporary directory");
+        return got;
+    }
+
+    fn start(self, args: list<str>) -> Outcome {
+        return self.start_with("ENDING", "", "", args);
+    }
+
+    # The command succeeds, prints `out`, and says nothing on stderr.
+    fn check(self, args: list<str>, out: str) {
+        self.start(args).check(f"{args}", 0, out, "");
+    }
+
+    fn check_refused(self, args: list<str>, code: int, err: str) {
+        self.start(args).check_refused(f"{args}", code, err);
+    }
+}
+
+fn text_of(result: Result<str, Failure>) -> str {
+    if result is Err {
+        fail(result.text);
+        return "";
+    }
+    return result;
+}
+
+fn test_exit_codes() {
+    let child = Child.new();
+    let (good, bad, absent) = (child.path("a.ty"), child.path("bad.ty"), child.path("no.ty"));
+    child.check(["--version"], "typhoon-stage1 0.1.0\n");
+    child.check(["check", good], "");
+    for name in ["check", "emit-ir", "build", "run", "dump-hir"] {
+        child.check_refused([name, bad], 1, "error: cannot find value `total` in this scope");
+    }
+    let limit = "error: TYPHOON_MEMORY_LIMIT must be a positive whole number of MiB, or `off`, not `1.5`\n";
+    for name in ["check", "emit-ir", "build", "run", "dump-hir", "dump-ast", "dump-tokens"] {
+        child.check_refused([name, f"{good}/"], 2, f"error: cannot read `{good}/`: not found");
+        child.check_refused([name, absent], 2, f"error: cannot read `{absent}`: not found");
+        let limited = child.start_with("TYPHOON_MEMORY_LIMIT", "1.5", "", [name, good]);
+        limited.check(f"{name} with a wrong memory limit", 2, "", limit);
+    }
+    child.check_refused(["build", good, "-O4"], 2, "error: invalid value '4' for '-O <LEVEL>': 4 is not in 0..=3");
+    let wasm = "error: target `wasm` is not supported in this compiler; only `native` is supported";
+    child.check_refused(["build", good, "--target", "wasm"], 2, wasm);
+    child.check_refused(["build", good, "--target=x"], 2, "error: unknown target `x`: expected `native` or `wasm`");
+    child.check_refused(["dump-tokens", good, "x"], 2, "error: unexpected argument 'x' found");
+    child.check_refused(["help", "build", "bogus"], 2, "error: unrecognized subcommand 'bogus'");
+    child.dir.cleanup_ignore_errors();
+}
+
+# What each command prints, for a file and for a pipe, whose text can be read only once.
+fn test_printed_forms() {
+    let child = Child.new();
+    let good = child.path("a.ty");
+    # Every form ends in exactly one line break.
+    let forms = [
+        ("check", ""),
+        ("emit-ir", child.start(["emit-ir", good]).out),
+        ("dump-tokens", f"{text_of(program.dump_tokens(good)).strip()}\n"),
+        ("dump-ast", f"{text_of(program.dump_ast(good)).strip()}\n"),
+        ("dump-hir", f"{text_of(program.dump_hir(good)).strip()}\n"),
+    ];
+    for form in forms {
+        let (name, text) = form;
+        child.check([name, good], text);
+        child.start_with("ENDING", "", HELLO, [name, "/dev/stdin"]).check(f"{name} of a pipe", 0, text, "");
+    }
+    let built = child.start_with("ENDING", "", HELLO, ["build", "/dev/stdin", "-o", child.path("piped")]);
+    built.check("build of a pipe", 0, "", "");
+    child.start_with("ENDING", "", HELLO, ["run", "/dev/stdin"]).check("run of a pipe", 0, "", "to-stderr\n");
+    child.dir.cleanup_ignore_errors();
+}
+
+fn test_build() {
+    let child = Child.new();
+    let (good, out) = (child.path("a.ty"), child.path("new/prog"));
+    let ir = child.start(["emit-ir", good]).out;
+    child.check(["build", good, "-o", out], "");
+    check_true(fs.is_file(out) and not fs.exists(f"{out}.ll"), "build writes only the executable");
+    child.check_text("ir.txt", ir);
+    check_true(child.read("args.txt").startswith("-O2\n"), "the default level is 2");
+    child.check(["build", good, "-O", "0", "--emit-ir", "-o", out], "");
+    check_true(child.read("args.txt").startswith("-O0\n"), "the level reaches clang");
+    child.check_text("new/prog.ll", ir);
+    # The way to the output may lead out of a directory that does not exist yet.
+    child.check(["build", good, "-o", child.path("side/../new/again"), "--emit-ir"], "");
+    child.check_text("new/again.ll", ir);
+
+    # Without `-o` the executable goes to the current directory.
+    let enter = "cd \"$0\" && exec \"$@\"";
+    let here = process.command("sh").args(["-c", enter, child.path("tmp"), child.exe, "build", good, "--keep-temps"]);
+    for pair in child.vars {
+        let _ = here.env(pair[0], pair[1]);
+    }
+    outcome_of(here).check("build without an output", 0, "", "");
+    for name in ["tmp/a", "tmp/a.ll"] {
+        fs.remove_file(child.path(name)).expect(f"remove {name}, written by build");
+    }
+
+    # When linking fails, only `--keep-temps` leaves the IR, and nothing else changes.
+    let failure = "linking failed:\nno such luck\n\n";
+    let failing = ["build", good, "-o", child.path("sub/late"), "--emit-ir"];
+    child.start_with("CLANG_FAILS", "1", "", failing).check("clang fails", 1, "", failure);
+    check_true(len(fs.list_dir(child.path("sub")).expect("list sub")) == 0, "a failed build leaves no file");
+    failing.append("--keep-temps");
+    child.start_with("CLANG_FAILS", "1", "", failing).check("clang fails with --keep-temps", 1, "", failure);
+    child.check_text("sub/late.ll", ir);
+    check_true(len(fs.list_dir(child.path("sub")).expect("list sub")) == 1, "a failed build leaves only the IR");
+    child.dir.cleanup_ignore_errors();
+}
+
+# The streams `emit-ir -o` writes into. The symbolic link comes first: a compiler that
+# wrongly replaces it stops the test before it could replace `/dev/stdout`.
+fn test_emit_ir_to_streams() {
+    let child = Child.new();
+    let good = child.path("a.ty");
+    let ir = child.start(["emit-ir", good]).out;
+    child.check(["emit-ir", good, "-o", child.path("only.ll")], "");
+    child.check_text("only.ll", ir);
+    let link = child.path("link");
+    run_tool("ln", ["-s", "/dev/stdout", link]);
+    for output in [link, "/dev/stdout"] {
+        child.check(["emit-ir", good, "-o", output], ir);
+        run_tool("test", ["-L", link]);
+    }
+    child.dir.cleanup_ignore_errors();
+}
+
+# Builds that would write over the source file under any of its names, or over what the
+# path of the IR leads to. They are refused before `clang` starts.
+fn test_refused_outputs() {
+    let child = Child.new();
+    let good = child.path("a.ty");
+    fs.create_dir_all(child.path("taken")).expect("create taken");
+    fs.create_dir_all(child.path("full.ll")).expect("create full.ll");
+    for name in ["older", "twin"] {
+        child.write(name, name);
+    }
+    for pair in [("a.ty", "hard"), ("a.ty", "beside.ll"), ("twin", "twin.ll")] {
+        run_tool("ln", [child.path(pair[0]), child.path(pair[1])]);
+    }
+    run_tool("ln", ["-s", "older", child.path("older.ll")]);
+    run_tool("ln", ["-s", "prog", child.path("prog.ll")]);
+    run_tool("mkfifo", [child.path("pipe"), child.path("queue.ll")]);
+
+    # `@` stands for the directory.
+    let source = "is the source file, which would be overwritten";
+    let always = [
+        ("a.ty", f"`@/a.ty` {source}"),
+        ("hard", f"`@/hard` {source}"),
+        ("taken", "output path `@/taken` is a directory"),
+        ("pipe", "output path `@/pipe` is not a regular file"),
+    ];
+    let with_ir = [
+        ("beside", f"`@/beside.ll` {source}"),
+        ("full", "output path `@/full.ll` is a directory"),
+        ("queue", "output path `@/queue.ll` is not a regular file"),
+        ("older", "output path `@/older.ll` is a symbolic link"),
+        ("prog", "output path `@/prog.ll` is a symbolic link"),
+        ("twin", "the LLVM IR would replace the executable `@/twin`"),
+        ("x.ll", "the LLVM IR would replace the executable `@/x.ll`"),
+        ("x.LL", "the LLVM IR would replace the executable `@/x.LL`"),
+    ];
+    for flag in ["-O2", "--emit-ir", "--keep-temps"] {
+        let cases = if flag == "-O2" { always } else { [each for group in [always, with_ir] for each in group] };
+        for refused in cases {
+            let (name, reason) = refused;
+            let message = f"error: {reason}".replace("@", child.dir.path());
+            child.check_refused(["build", good, flag, "-o", child.path(name)], 1, message);
+        }
+        # This one names the source file only once `new` is there.
+        let around = child.path(f"new{flag}/../a.ty");
+        child.check_refused(["build", good, flag, "-o", around], 1, f"error: `{around}` {source}");
+    }
+    # Whatever is known before is refused before anything is created.
+    let early = child.path("fresh/x.ll");
+    let replaced = f"error: the LLVM IR would replace the executable `{early}`";
+    child.check_refused(["build", good, "--emit-ir", "-o", early], 1, replaced);
+    child.write("src.ll", HELLO);
+    let around = child.path("way/../src");
+    let from_ll = ["build", child.path("src.ll"), "--emit-ir", "-o", around];
+    child.check_refused(from_ll, 1, f"error: `{around}.ll` {source}");
+
+    for name in ["a.ty", "hard", "beside.ll", "src.ll"] {
+        child.check_text(name, HELLO);
+    }
+    for pair in [("older", "older"), ("older.ll", "older"), ("twin", "twin"), ("twin.ll", "twin")] {
+        child.check_text(pair[0], pair[1]);
+    }
+    for name in ["ir.txt", "prog", "full", "queue", "beside", "x.ll", "x.LL", "src", "fresh"] {
+        check_true(not fs.exists(child.path(name)), f"a refused build leaves {name}");
+    }
+    child.dir.cleanup_ignore_errors();
+}
+
+fn test_run() {
+    let child = Child.new();
+    let args = ["run", child.path("a.ty"), "-O1", "--", "x", "", "--", "-O9", "b c"];
+    let printed = "[x]\n[]\n[--]\n[-O9]\n[b c]\nsome input";
+    for sample in [("exit 0", 0), ("exit 7", 7), ("exit 255", 255), ("kill -TERM $$", 143), ("kill -KILL $$", 137)] {
+        let (ending, code) = sample;
+        let got = child.start_with("ENDING", ending, "some input", args);
+        got.check(f"run a program that ends with `{ending}`", code, printed, "to-stderr\n");
+    }
+    check_true(child.read("args.txt").startswith("-O1\n"), "run passes the level to clang");
+    let failure = "linking failed:\nno such luck\n\n";
+    child.start_with("CLANG_FAILS", "1", "", args).check("run when clang fails", 1, "", failure);
+    let missing = "TYPHOON_RUNTIME_LIB points at `/no/such.a`, which does not exist\n";
+    child.start_with("TYPHOON_RUNTIME_LIB", "/no/such.a", "", args).check("run without a runtime", 1, "", missing);
+    let unusable = child.start_with("TMPDIR", "/no/such/dir", "", args);
+    let nowhere = "error: cannot create a temporary directory: not found\n";
+    unusable.check("run without a temporary directory", 1, "", nowhere);
+    child.dir.cleanup_ignore_errors();
+}
+
+fn test_live_link() {
+    if env.get("TYPHOON_DRIVER_LIVE_LINK_TEST") != "1" {
+        return;
+    }
+    let dir = sample_dir();
+    let (good, first, second) = (dir.join("a.ty"), dir.join("first"), dir.join("second"));
+    let exe = env.current_exe().expect("the path of this compiler");
+    for output in [first, second] {
+        outcome_of(process.command(exe).args(["build", good, "-o", output])).check(f"build {output}", 0, "", "");
+    }
+    let bytes_a = fs.read_bytes(first).expect("read the first executable");
+    check_true(bytes_a == fs.read_bytes(second).expect("read the second executable"), "two builds are identical");
+    outcome_of(process.command(exe).args(["run", good])).check("run a.ty", 0, "Hello, Typhoon!\n", "");
+    dir.cleanup_ignore_errors();
+}
+
+pub fn run_cli_child_self_test() {
+    test_exit_codes();
+    test_printed_forms();
+    test_build();
+    test_emit_ir_to_streams();
+    test_refused_outputs();
+    test_run();
+    test_live_link();
+}

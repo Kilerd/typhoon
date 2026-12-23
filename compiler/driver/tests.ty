@@ -4,6 +4,7 @@ import std.env;
 import std.fs;
 import std.process;
 
+import driver.cli_child_tests;
 import driver.cli_tests;
 import driver.link;
 import driver.link.LinkOptions;
@@ -705,4 +706,5 @@ pub fn run_driver_self_test() {
     test_same_volume_staging_and_dir_rejection();
     test_optional_live_link_determinism();
     cli_tests.run_cli_self_test();
+    cli_child_tests.run_cli_child_self_test();
 }

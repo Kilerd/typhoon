@@ -1,0 +1,78 @@
+# What a path stands for, before something is written to it. `std.fs` follows symbolic
+# links and cannot compare two files, so some questions go to the `test` utility, which
+# every Unix has.
+
+import std.fs;
+import std.process;
+
+import support.path as path_util;
+
+fn resolve_test_binary() -> str {
+    if fs.is_file("/bin/test") {
+        return "/bin/test";
+    }
+    if fs.is_file("/usr/bin/test") {
+        return "/usr/bin/test";
+    }
+    return "test";
+}
+
+# Whether the condition `args` holds, as `test` decides it.
+fn holds(args: list<str>) -> Result<bool, str> {
+    let asked = process.command(resolve_test_binary()).args(args).output();
+    if asked is Err {
+        return Err(asked.message());
+    }
+    let code = asked.status().exit_code();
+    if code > 1 {
+        return Err(f"`test` exited with {code}");
+    }
+    return Ok(code == 0);
+}
+
+# `file_path` as an operand of `test`, which takes no word that starts with `-` for one.
+fn operand(file_path: str) -> str {
+    return path_util.join(".", file_path);
+}
+
+# Whether `file_path` itself is a symbolic link, also one that leads nowhere.
+pub fn is_symlink(file_path: str) -> Result<bool, str> {
+    return holds(["-L", operand(file_path)]);
+}
+
+# The path without links and `..`. A file that has lost its name, such as one that is
+# open as `/dev/stdin`, keeps the path it was given.
+fn real_path(file_path: str) -> str {
+    let real = fs.canonicalize(file_path);
+    return if real is Ok { real } else { operand(file_path) };
+}
+
+# Whether two paths lead to the same regular file: by another spelling, a symbolic link
+# or a hard link. A path that names no file, or not one yet, is not the same as any.
+pub fn same_file(a: str, b: str) -> Result<bool, str> {
+    if not fs.is_file(a) or not fs.is_file(b) {
+        return Ok(False);
+    }
+    let (real_a, real_b) = (real_path(a), real_path(b));
+    if real_a == real_b {
+        return Ok(True);
+    }
+    return holds([real_a, "-ef", real_b]);
+}
+
+# Whether `file_path` names something to write into rather than a file to replace: a
+# device, a pipe, or an open file by its name in `/dev` or `/proc`. `/dev/stdout` is
+# such a name even when stdout goes to a regular file.
+pub fn is_stream(file_path: str) -> bool {
+    if not fs.exists(file_path) or fs.is_dir(file_path) {
+        return False;
+    }
+    if not fs.is_file(file_path) {
+        return True;
+    }
+    let dir = fs.canonicalize(path_util.parent(operand(file_path)));
+    if dir is Err {
+        return False;
+    }
+    return dir == "/dev" or dir == "/dev/fd" or dir.startswith("/proc/");
+}
