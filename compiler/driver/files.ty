@@ -60,19 +60,42 @@ pub fn same_file(a: str, b: str) -> Result<bool, str> {
     return holds([real_a, "-ef", real_b]);
 }
 
+fn is_number(text: str) -> bool {
+    for byte in text.encode() {
+        if byte < 0x30 or byte > 0x39 {
+            return False;
+        }
+    }
+    return text != "";
+}
+
+# Whether `file_path` is spelled as one of the names the system gives to the streams of
+# a process. Such a name stays a stream when the stream is redirected to a regular file.
+# No other name in `/dev` or `/proc` is one by its spelling alone.
+pub fn is_std_stream_path(file_path: str) -> bool {
+    for name in ["/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/null", "/dev/tty"] {
+        if file_path == name {
+            return True;
+        }
+    }
+    for prefix in ["/dev/fd/", "/proc/self/fd/", "/proc/thread-self/fd/"] {
+        if file_path.startswith(prefix) and is_number(file_path[len(prefix):]) {
+            return True;
+        }
+    }
+    return False;
+}
+
 # Whether `file_path` names something to write into rather than a file to replace: a
-# device, a pipe, or an open file by its name in `/dev` or `/proc`. `/dev/stdout` is
-# such a name even when stdout goes to a regular file.
+# device, a pipe, or one of the names of `is_std_stream_path`, however it is written.
 pub fn is_stream(file_path: str) -> bool {
     if not fs.exists(file_path) or fs.is_dir(file_path) {
         return False;
     }
-    if not fs.is_file(file_path) {
+    if not fs.is_file(file_path) or is_std_stream_path(file_path) {
         return True;
     }
-    let dir = fs.canonicalize(path_util.parent(operand(file_path)));
-    if dir is Err {
-        return False;
-    }
-    return dir == "/dev" or dir == "/dev/fd" or dir.startswith("/proc/");
+    # `/dev//stdout`, or `stdout` when `/dev` is the current directory.
+    let dir = real_path(path_util.parent(operand(file_path)));
+    return is_std_stream_path(path_util.join(dir, path_util.file_name(file_path)));
 }

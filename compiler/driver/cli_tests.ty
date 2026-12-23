@@ -16,6 +16,7 @@ import sema.hir_kinds.NativeOnlyForm;
 import sema.hir_kinds.NativeOnlyKind;
 import sema.hir_program.HirLinkInput;
 import sema.hir_program.HirNativeOnlyUse;
+import support.path as path_util;
 
 pub const HELLO: str = "fn main() {\n    print(\"Hello, Typhoon!\");\n}\n";
 const REJECTED: str = "fn main() {\n    print(total);\n}\n";
@@ -262,7 +263,8 @@ fn test_file_kinds() {
     run_tool("ln", ["-s", "a.ty", soft]);
     run_tool("ln", ["-s", "absent", nowhere]);
     run_tool("mkfifo", [pipe]);
-    for other in [good, hard, soft, dir.join("../") + good[good.find("typhoon-cli"):], dir.join(".//a.ty")] {
+    let around = f"{dir.path()}/../{path_util.file_name(dir.path())}/a.ty";
+    for other in [good, hard, soft, around, dir.join(".//a.ty")] {
         check_true(is_same(good, other) and is_same(other, good), f"the same file: {other}");
     }
     for other in [bad, nowhere, pipe, dir.path(), dir.join("new/../a.ty")] {
@@ -280,6 +282,24 @@ fn test_file_kinds() {
         check_true(not files.is_stream(name), f"not a stream: {name}");
     }
     dir.cleanup_ignore_errors();
+}
+
+fn test_stream_names() {
+    for name in [
+        "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/null", "/dev/tty",
+        "/dev/fd/0", "/dev/fd/1", "/dev/fd/29", "/proc/self/fd/1", "/proc/thread-self/fd/12",
+    ] {
+        check_true(files.is_std_stream_path(name), f"the name of a stream: {name}");
+    }
+    for name in [
+        "", "stdout", "/dev", "/dev/", "/dev/out.ll", "/dev/stdout.ll", "/dev/stdout/", "/dev/shm/1", "/tmp/dev/tty",
+        "/dev/fd", "/dev/fd/", "/dev/fd/abc", "/dev/fd/1a", "/dev/fd/-1", "/dev/fd/+1", "/dev/fd/1/2", "/dev/fd/１",
+        "/proc/1/cmdline", "/proc/1/fd/1", "/proc/self/fd/", "/proc/self/fd/x", "/proc/self/maps",
+        "/proc/thread-self/fd", "/proc/thread-self/fd/",
+    ] {
+        check_true(not files.is_std_stream_path(name), f"not the name of a stream: {name}");
+    }
+    check_true(files.is_stream("/dev//./stdout"), "another spelling of /dev/stdout");
 }
 
 fn test_emit_ir_to() {
@@ -385,6 +405,7 @@ pub fn run_cli_self_test() {
     test_help_lines();
     test_help_text();
     test_entry_paths();
+    test_stream_names();
     test_file_kinds();
     test_emit_ir_to();
     test_link_inputs();

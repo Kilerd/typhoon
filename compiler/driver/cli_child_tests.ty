@@ -109,12 +109,23 @@ impl Child {
         check_text(self.read(name), text, f"the text of {name}");
     }
 
-    # Runs the compiler with one more variable, `name=value`, and `input` as its stdin.
-    fn start_with(self, name: str, value: str, input: str, args: list<str>) -> Outcome {
-        let command = process.command(self.exe).args(args).stdin(input);
+    fn set_vars(self, command: process.Command) {
         for pair in self.vars {
             let _ = command.env(pair[0], pair[1]);
         }
+    }
+
+    # Runs `script` in a shell, where `$0` is the compiler and `args` are `$1`, `$2`, ...
+    fn start_shell(self, script: str, args: list<str>) -> Outcome {
+        let command = process.command("sh").args(["-c", script, self.exe]).args(args);
+        self.set_vars(command);
+        return outcome_of(command);
+    }
+
+    # Runs the compiler with one more variable, `name=value`, and `input` as its stdin.
+    fn start_with(self, name: str, value: str, input: str, args: list<str>) -> Outcome {
+        let command = process.command(self.exe).args(args).stdin(input);
+        self.set_vars(command);
         let got = outcome_of(command.env(name, value));
         let left = fs.list_dir(self.path("tmp")).expect("list tmp");
         check_true(len(left) == 0, f"{args} left {left} in the temporary directory");
@@ -206,12 +217,8 @@ fn test_build() {
     child.check_text("new/again.ll", ir);
 
     # Without `-o` the executable goes to the current directory.
-    let enter = "cd \"$0\" && exec \"$@\"";
-    let here = process.command("sh").args(["-c", enter, child.path("tmp"), child.exe, "build", good, "--keep-temps"]);
-    for pair in child.vars {
-        let _ = here.env(pair[0], pair[1]);
-    }
-    outcome_of(here).check("build without an output", 0, "", "");
+    let here = child.start_shell("cd \"$1\" && \"$0\" build \"$2\" --keep-temps", [child.path("tmp"), good]);
+    here.check("build without an output", 0, "", "");
     for name in ["tmp/a", "tmp/a.ll"] {
         fs.remove_file(child.path(name)).expect(f"remove {name}, written by build");
     }
@@ -242,6 +249,15 @@ fn test_emit_ir_to_streams() {
         child.check(["emit-ir", good, "-o", output], ir);
         run_tool("test", ["-L", link]);
     }
+    # `/dev/stdout` is still the stream when it goes to a regular file.
+    let written = child.start_shell("\"$0\" emit-ir \"$1\" -o /dev/stdout > \"$2\"", [good, child.path("to.ll")]);
+    written.check("emit-ir to a redirected stdout", 0, "", "");
+    child.check_text("to.ll", ir);
+    let refused = child.start_shell("\"$0\" build \"$1\" -o /dev/stdout > \"$2\"", [good, child.path("to")]);
+    let reason = "error: output path `/dev/stdout` is not a regular file\n";
+    refused.check("build to a redirected stdout", 1, "", reason);
+    child.check_text("to", "");
+    check_true(not fs.exists(child.path("ir.txt")), "a refused build does not start clang");
     child.dir.cleanup_ignore_errors();
 }
 
