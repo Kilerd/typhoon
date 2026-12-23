@@ -1,0 +1,193 @@
+# Native compiler driver facade: toolchain discovery, temporary directories,
+# stdin LLVM IR linking, binary execution, build options, and
+# `TYPHOON_MEMORY_LIMIT` syntax validation.
+
+import std.env;
+
+import driver.link;
+import driver.link.LinkOptions;
+import driver.link.OptLevel;
+import driver.link.RunOutput;
+import driver.temp;
+import driver.temp.TempDir;
+import driver.toolchain;
+import driver.toolchain.Toolchain;
+
+# Maximum MiB value whose byte count fits in a 64-bit `usize` (`(2^64 - 1) / 2^20`).
+pub const MAX_MEMORY_LIMIT_MIB: int = 17592186044415;
+
+# Environment variable name checked for compile-time memory limit syntax.
+pub const MEMORY_LIMIT_ENV: str = "TYPHOON_MEMORY_LIMIT";
+
+# Compilation target supported by the native self-hosted driver.
+pub enum Target {
+    Native
+}
+
+# Returns the CLI spelling of `target`.
+pub fn target_as_str(target: Target) -> str {
+    match target {
+        Target.Native => { return "native"; }
+    }
+}
+
+# Parses a `--target` value, explicitly rejecting `--target wasm` in the
+# native-only self-hosted compiler.
+pub fn parse_target(text: str) -> Result<Target, str> {
+    if text == "native" {
+        return Ok(Target.Native);
+    }
+    if text == "wasm" {
+        return Err("target `wasm` is not supported in this compiler; only `native` is supported");
+    }
+    return Err(f"unknown target `{text}`: expected `native` or `wasm`");
+}
+
+# High-level native build options (port of `BuildOptions` in crates/driver/src/lib.rs).
+pub struct BuildOptions {
+    opt_level: int
+    emit_ir: bool
+    keep_temps: bool
+    output: str | None
+}
+
+impl BuildOptions {
+    pub fn default() -> Self {
+        return BuildOptions(
+            opt_level=2,
+            emit_ir=False,
+            keep_temps=False,
+            output=None,
+        );
+    }
+
+    # Validates `opt_level` and converts into `LinkOptions`.
+    pub fn to_link_options(self) -> Result<LinkOptions, str> {
+        let level = link.opt_level_from_int(self.opt_level);
+        if level is Err {
+            return Err(level);
+        }
+        return Ok(LinkOptions.with_opt_level(level));
+    }
+}
+
+# Parsed `TYPHOON_MEMORY_LIMIT` setting (aligned with `crates/cli/src/memory.rs`).
+#
+# In the self-hosted compiler, `TYPHOON_MEMORY_LIMIT` is validated for syntax
+# compliance (usage error on invalid values) without enforcing a compile-time
+# heap allocator cap.
+pub union MemoryLimit {
+    Grows
+    Fixed(int)
+    Off
+}
+
+fn is_ascii_off(raw: bytes) -> bool {
+    if len(raw) != 3 {
+        return False;
+    }
+    let b0 = raw[0];
+    let b1 = raw[1];
+    let b2 = raw[2];
+    return (b0 == 0x6F or b0 == 0x4F)
+        and (b1 == 0x66 or b1 == 0x46)
+        and (b2 == 0x66 or b2 == 0x46);
+}
+
+# Validates a `TYPHOON_MEMORY_LIMIT` value with exact parity to
+# `crates/cli/src/memory.rs`:
+# - `None` or `""` -> `MemoryLimit.Grows` (default);
+# - `"off"` (ASCII case-insensitive) -> `MemoryLimit.Off`;
+# - Positive whole number of MiB in ASCII digits alone (`1..=17592186044415`)
+#   -> `MemoryLimit.Fixed(mib)`;
+# - Any other string -> usage error.
+pub fn parse_memory_limit(raw: str | None) -> Result<MemoryLimit, str> {
+    if raw is None {
+        return Ok(MemoryLimit.Grows);
+    }
+    if raw == "" {
+        return Ok(MemoryLimit.Grows);
+    }
+    let bytes_val = raw.encode();
+    if is_ascii_off(bytes_val) {
+        return Ok(MemoryLimit.Off);
+    }
+
+    let n = len(bytes_val);
+    let mut all_zero = True;
+    let mut i = 0;
+    while i < n {
+        let b = bytes_val[i];
+        if b < 0x30 or b > 0x39 {
+            return Err(
+                f"{MEMORY_LIMIT_ENV} must be a positive whole number of MiB, or `off`, not `{raw}`",
+            );
+        }
+        if b != 0x30 {
+            all_zero = False;
+        }
+        i += 1;
+    }
+    if all_zero {
+        return Err(
+            f"{MEMORY_LIMIT_ENV} must be a positive whole number of MiB, or `off`, not `{raw}`",
+        );
+    }
+
+    let mut acc = 0;
+    let mut j = 0;
+    while j < n {
+        let d = bytes_val[j] - 0x30;
+        if acc > (MAX_MEMORY_LIMIT_MIB - d) // 10 {
+            return Err(
+                f"{MEMORY_LIMIT_ENV} is too large: `{raw}` MiB, where the most is {MAX_MEMORY_LIMIT_MIB} MiB",
+            );
+        }
+        acc = acc * 10 + d;
+        j += 1;
+    }
+    return Ok(MemoryLimit.Fixed(acc));
+}
+
+# Reads and validates `TYPHOON_MEMORY_LIMIT` from the process environment.
+pub fn validate_memory_limit_env() -> Result<MemoryLimit, str> {
+    return parse_memory_limit(env.get(MEMORY_LIMIT_ENV));
+}
+
+# Facade re-exports for toolchain, temporary directories, linking, and execution.
+pub fn find_toolchain() -> Result<Toolchain, str> {
+    return toolchain.find_toolchain();
+}
+
+pub fn make_temp_dir(prefix: str) -> Result<TempDir, str> {
+    return temp.make_temp_dir(prefix);
+}
+
+pub fn default_link_options() -> LinkOptions {
+    return LinkOptions.default();
+}
+
+pub fn link_options_for_level(level: OptLevel) -> LinkOptions {
+    return LinkOptions.with_opt_level(level);
+}
+
+pub fn build_clang_args(
+    tc: Toolchain,
+    output_path: str,
+    opts: LinkOptions,
+) -> Result<list<str>, str> {
+    return link.build_clang_args(tc, output_path, opts);
+}
+
+pub fn link_ir(
+    tc: Toolchain,
+    ir_text: str,
+    output_path: str,
+    opts: LinkOptions,
+) -> Result<None, str> {
+    return link.link_ir(tc, ir_text, output_path, opts);
+}
+
+pub fn run_binary(bin_path: str, args: list<str>) -> Result<RunOutput, str> {
+    return link.run_binary(bin_path, args);
+}
