@@ -1,0 +1,50 @@
+# Self-tests of `driver.timings`. `driver.cli_child_tests` looks at what a build prints.
+
+import driver.cli_tests.check_text;
+import driver.cli_tests.check_true;
+import driver.timings;
+import driver.timings.TimingsFormat;
+
+fn test_values() {
+    for raw in ["", " ", "0", " 0 ", "\t0\n"] {
+        check_true(timings.parse_timings_format(raw) is None, f"TYPHOON_TIMINGS={repr(raw)} asks for nothing");
+    }
+    check_true(timings.parse_timings_format(None) is None, "TYPHOON_TIMINGS asks for nothing when it is unset");
+    for raw in ["json", "JSON", "Json", " json "] {
+        check_true(timings.parse_timings_format(raw) == TimingsFormat.Json, f"TYPHOON_TIMINGS={repr(raw)} asks for JSON");
+    }
+    for raw in ["1", "00", "text", "off", "json5", "js on"] {
+        check_true(timings.parse_timings_format(raw) == TimingsFormat.Text, f"TYPHOON_TIMINGS={repr(raw)} asks for text");
+    }
+}
+
+fn test_lines() {
+    let samples = [
+        (1250000, 42500000, 0, "1.25 42.50 43.75", "1.250 42.500 43.750"),
+        (0, 0, 1, "0.00 0.00 0.00", "0.000 0.000 0.000"),
+        (4999, 500, 2, "0.00 0.00 0.01", "0.005 0.001 0.005"),
+        (999999999, 1000000000, 0, "1000.00 1000.00 2000.00", "1000.000 1000.000 2000.000"),
+        (1234567890, 98765432109, 3, "1234.57 98765.43 100000.00", "1234.568 98765.432 100000.000"),
+        (98765432101234, 1000000000000, 2, "98765432.10 1000000.00 99765432.10", "98765432.101 1000000.000 99765432.101"),
+    ];
+    for sample in samples {
+        let (frontend, linking, level, text, json) = sample;
+        let short = text.split(" ");
+        check_text(
+            timings.format_timings(TimingsFormat.Text, frontend, linking, level),
+            f"timings: frontend_ir={short[0]}ms clang_link={short[1]}ms total={short[2]}ms (O{level})",
+            "the timings as text",
+        );
+        let long = json.split(" ");
+        check_text(
+            timings.format_timings(TimingsFormat.Json, frontend, linking, level),
+            f"{{\"frontend_ir_ms\":{long[0]},\"clang_link_ms\":{long[1]},\"total_ms\":{long[2]},\"opt_level\":{level}}}",
+            "the timings as JSON",
+        );
+    }
+}
+
+pub fn run_timings_self_test() {
+    test_values();
+    test_lines();
+}

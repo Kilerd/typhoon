@@ -1,0 +1,125 @@
+# The files that `@link` names in a program: where they are and whether they can be
+# linked (port of crates/driver/src/link.rs). The checker has told their kinds apart by
+# their names alone; here the files are looked at.
+
+import std.fs;
+
+import diag.source_map.SourceMap;
+import diag.types.Diagnostic;
+import diag.types.DiagnosticBag;
+import driver.deps;
+import driver.files;
+import driver.link;
+import driver.toolchain;
+import sema.hir_kinds.LinkKind;
+import sema.hir_program.HirLinkInput;
+import sema.hir_program.HirProgram;
+import support.path as path_util;
+
+# What `clang` is given besides the program, in module order and then source order.
+pub struct ResolvedLinks {
+    # The paths of the `.c`, `.a` and `.o` files, each file once.
+    files: list<str>
+    # What the program writes for each of `files`.
+    labels: list<str>
+    # The names of system libraries, each once.
+    libs: list<str>
+}
+
+impl ResolvedLinks {
+    pub fn new() -> Self {
+        return ResolvedLinks(files=[], labels=[], libs=[]);
+    }
+}
+
+# Resolves the `@link` inputs of `program`. They count only in a program that calls C or
+# uses another feature of the native target. What is wrong with them goes to `diags`.
+pub fn resolve_active_links(program: HirProgram, sources: SourceMap, diags: DiagnosticBag) -> ResolvedLinks {
+    if len(program.native_only_uses) == 0 {
+        return ResolvedLinks.new();
+    }
+    return resolve_links(program.links, sources, diags, toolchain.detect_host_os());
+}
+
+pub fn resolve_links(
+    links: list<HirLinkInput>,
+    sources: SourceMap,
+    diags: DiagnosticBag,
+    os_name: str,
+) -> ResolvedLinks {
+    let out = ResolvedLinks.new();
+    let seen: set<str> = set();
+    let allowed = link.allowed_system_libs_for_os(os_name);
+    for input in links {
+        if input.kind == LinkKind.SystemLib {
+            if input.raw not in allowed {
+                diags.emit(not_a_system_library(input, allowed));
+            } else if input.raw not in out.libs {
+                out.libs.append(input.raw);
+            }
+            continue;
+        }
+        let found = resolve_path(input, sources);
+        if not fs.is_file(found) {
+            let missing = Diagnostic.error(f"cannot find `{input.raw}`");
+            missing.add_label(input.span, "linked file does not exist");
+            diags.emit(missing);
+            continue;
+        }
+        let real = fs.canonicalize(found);
+        let key = if real is Ok { real } else { found };
+        if key in seen {
+            continue;
+        }
+        seen.add(key);
+        let absolute = files.absolute_path(found);
+        let problem = check_format(input, absolute, os_name);
+        if problem is None {
+            out.files.append(absolute);
+            out.labels.append(input.raw);
+        } else {
+            diags.emit(problem);
+        }
+    }
+    return out;
+}
+
+fn not_a_system_library(input: HirLinkInput, allowed: list<str>) -> Diagnostic {
+    let names = ", ".join([f"`{name}`" for name in allowed]);
+    let d = Diagnostic.error(f"linking `{input.raw}` would add a dynamic dependency");
+    d.add_label(input.span, "not an allowed system library on this target");
+    d.add_note(f"allowed system libraries on this target: {names}");
+    d.add_help(f"link a static archive, as in `@link(\"vendor/lib{input.raw}.a\")`");
+    return d;
+}
+
+# A relative path starts from the directory of the source file that has the attribute.
+fn resolve_path(input: HirLinkInput, sources: SourceMap) -> str {
+    return path_util.join(path_util.parent(sources.name(input.span[0])), input.raw);
+}
+
+# What is wrong with the content of an archive or an object file. An unreadable file has
+# no content; `clang` reports what is wrong with a C source.
+fn check_format(input: HirLinkInput, file_path: str, os_name: str) -> Diagnostic | None {
+    if input.kind == LinkKind.CSource {
+        return None;
+    }
+    let read = files.read_prefix(file_path, 32);
+    let start = if read is Ok { read } else { b"" };
+    let is_archive = input.kind == LinkKind.Archive;
+    if is_archive and deps.is_valid_static_archive(start) {
+        return None;
+    }
+    if not is_archive and deps.is_valid_relocatable_object(start, os_name) {
+        return None;
+    }
+    let (expected, label) = if is_archive {
+        ("a static archive", "expected a standard static archive (`!<arch>`)")
+    } else {
+        ("a relocatable object file", "expected a relocatable object file for this target")
+    };
+    let d = Diagnostic.error(f"`{input.raw}` is not {expected}");
+    d.add_label(input.span, label);
+    d.add_note("linker scripts and other inputs that the linker interprets are not accepted");
+    return d;
+}

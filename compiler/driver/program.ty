@@ -7,6 +7,7 @@
 # before anything is written and before a scratch directory exists.
 
 import std.fs;
+import std.time;
 
 import ast.dump as ast_dump;
 import codegen.mod as codegen_mod;
@@ -16,8 +17,12 @@ import diag.types as diag_types;
 import driver.files;
 import driver.link;
 import driver.link.LinkOptions;
+import driver.link.OptLevel;
+import driver.links;
+import driver.links.ResolvedLinks;
 import driver.mod.BuildOptions;
 import driver.temp;
+import driver.timings;
 import driver.toolchain;
 import driver.toolchain.Toolchain;
 import lexer.mod as lexer_mod;
@@ -89,8 +94,14 @@ fn check_entry_path(file_path: str) -> Result<None, Failure> {
     return Err(read_failure(file_path, reason));
 }
 
+# A checked program, with the text of its files for what is found wrong later.
+pub struct Checked {
+    program: HirProgram
+    sources: source_map.SourceMap
+}
+
 # Loads the program whose entry file is `file_path` and checks it.
-pub fn load_program(file_path: str) -> Result<HirProgram, Failure> {
+pub fn load_checked(file_path: str) -> Result<Checked, Failure> {
     check_entry_path(file_path)?;
     let std_sources = StdSources.production();
     let sources = source_map.SourceMap.new();
@@ -108,7 +119,11 @@ pub fn load_program(file_path: str) -> Result<HirProgram, Failure> {
     if program is None {
         return Err(rejected(diags, sources));
     }
-    return Ok(program);
+    return Ok(Checked(program=program, sources=sources));
+}
+
+pub fn load_program(file_path: str) -> Result<HirProgram, Failure> {
+    return Ok(load_checked(file_path)?.program);
 }
 
 # One source file, read for a command that looks at nothing beyond it.
@@ -272,13 +287,29 @@ pub fn emit_ir_to(file_path: str, output: str) -> Result<None, Failure> {
     return Ok(None);
 }
 
-# The LLVM IR of a program that will be linked.
-pub fn native_ir(program: HirProgram) -> Result<str, Failure> {
-    # The inputs of `@link` count only in a program that uses C.
-    if len(program.native_only_uses) > 0 and len(program.links) > 0 {
-        return Err(output_failure("linking the inputs of `@link` is not implemented in this compiler yet"));
+# A program that is ready to be linked: its LLVM IR, the inputs of `@link` it needs, and
+# how many nanoseconds it took to get here.
+pub struct Compiled {
+    ir: str
+    inputs: ResolvedLinks
+    frontend_ns: int
+}
+
+# Finds the inputs of `@link` and generates the LLVM IR. `started` is when the frontend
+# began to work on the program.
+pub fn compile_checked(checked: Checked, started: int) -> Result<Compiled, Failure> {
+    let diags = diag_types.DiagnosticBag.new();
+    let inputs = links.resolve_active_links(checked.program, checked.sources, diags);
+    if diags.has_errors() {
+        return Err(rejected(diags, checked.sources));
     }
-    return Ok(codegen_mod.emit_program(program));
+    let ir = codegen_mod.emit_program(checked.program);
+    return Ok(Compiled(ir=ir, inputs=inputs, frontend_ns=time.monotonic_ns() - started));
+}
+
+fn compile(file_path: str) -> Result<Compiled, Failure> {
+    let started = time.monotonic_ns();
+    return compile_checked(load_checked(file_path)?, started);
 }
 
 fn find_toolchain() -> Result<Toolchain, Failure> {
@@ -289,12 +320,33 @@ fn find_toolchain() -> Result<Toolchain, Failure> {
     return Ok(found);
 }
 
-fn link_options(level: int) -> Result<LinkOptions, Failure> {
-    let parsed = link.opt_level_from_int(level);
+fn parse_level(number: int) -> Result<OptLevel, Failure> {
+    let parsed = link.opt_level_from_int(number);
     if parsed is Err {
         return Err(usage_failure(parsed));
     }
-    return Ok(LinkOptions.with_opt_level(parsed));
+    return Ok(parsed);
+}
+
+# Links `compiled` with its inputs into the executable `output`, and reports the times
+# if that was asked for. `started` is when the work after the frontend began.
+pub fn link_compiled(
+    tc: Toolchain,
+    compiled: Compiled,
+    output: str,
+    level: OptLevel,
+    started: int,
+) -> Result<None, Failure> {
+    let opts = LinkOptions.with_opt_level(level);
+    opts.link_files = compiled.inputs.files;
+    opts.link_labels = compiled.inputs.labels;
+    opts.extra_libs = compiled.inputs.libs;
+    let linked = link.link_ir(tc, compiled.ir, output, opts);
+    if linked is Err {
+        return Err(error_failure(linked));
+    }
+    timings.report_timings(compiled.frontend_ns, time.monotonic_ns() - started, link.opt_level_to_int(level));
+    return Ok(None);
 }
 
 # Checks where `build` will write: the executable, and the IR beside it if it is kept.
@@ -309,60 +361,57 @@ fn check_build_outputs(file_path: str, output: str, ir_path: str, keeps_ir: bool
 
 # Compiles a program to a native executable.
 pub fn build(file_path: str, opts: BuildOptions) -> Result<None, Failure> {
-    let link_opts = link_options(opts.opt_level)?;
-    let program = load_program(file_path)?;
+    let level = parse_level(opts.opt_level)?;
+    let compiled = compile(file_path)?;
     let chosen = opts.output;
     let output = if chosen is None { default_output(file_path) } else { chosen };
     let ir_path = path_util.with_extension(output, "ll");
     let keeps_ir = opts.emit_ir or opts.keep_temps;
     check_build_outputs(file_path, output, ir_path, keeps_ir)?;
-    let ir = native_ir(program)?;
+    let started = time.monotonic_ns();
     let tc = find_toolchain()?;
     # Once `new` exists, `new/../a.ty` names `a.ty`, so the outputs are checked again.
     make_parent_dir(output)?;
     check_build_outputs(file_path, output, ir_path, keeps_ir)?;
     # `--keep-temps` leaves the IR also when linking fails, `--emit-ir` does not.
     if opts.keep_temps {
-        write_ir(ir_path, ir)?;
+        write_ir(ir_path, compiled.ir)?;
     }
-    let linked = link.link_ir(tc, ir, output, link_opts);
-    if linked is Err {
-        return Err(error_failure(linked));
-    }
+    link_compiled(tc, compiled, output, level, started)?;
     if opts.emit_ir and not opts.keep_temps {
-        write_ir(ir_path, ir)?;
+        write_ir(ir_path, compiled.ir)?;
     }
     return Ok(None);
-}
-
-fn link_and_run(
-    tc: Toolchain,
-    ir: str,
-    binary: str,
-    opts: LinkOptions,
-    args: list<str>,
-) -> Result<int, str> {
-    let linked = link.link_ir(tc, ir, binary, opts);
-    if linked is Err {
-        return Err(linked);
-    }
-    return link.run_binary_inherit(binary, args);
 }
 
 # Compiles a program in a scratch directory and runs it with `args` on the standard
 # streams of this process. Returns its exit code, `128 + n` for one that signal `n`
 # ended. The scratch directory is gone before this returns, whatever happened.
 pub fn run(file_path: str, level: int, args: list<str>) -> Result<int, Failure> {
-    let link_opts = link_options(level)?;
-    let ir = native_ir(load_program(file_path)?)?;
+    let opt_level = parse_level(level)?;
+    let compiled = compile(file_path)?;
+    let started = time.monotonic_ns();
     let tc = find_toolchain()?;
     let scratch = temp.make_temp_dir("typhoon-run");
     if scratch is Err {
         return Err(output_failure(f"cannot create a temporary directory: {io_reason(scratch)}"));
     }
     let binary = scratch.join(default_output(file_path));
-    let code = link_and_run(tc, ir, binary, link_opts, args);
+    let code = link_and_run(tc, compiled, binary, opt_level, started, args);
     scratch.cleanup_ignore_errors();
+    return code;
+}
+
+fn link_and_run(
+    tc: Toolchain,
+    compiled: Compiled,
+    binary: str,
+    level: OptLevel,
+    started: int,
+    args: list<str>,
+) -> Result<int, Failure> {
+    link_compiled(tc, compiled, binary, level, started)?;
+    let code = link.run_binary_inherit(binary, args);
     if code is Err {
         return Err(error_failure(code));
     }

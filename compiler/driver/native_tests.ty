@@ -1,0 +1,157 @@
+# Self-tests with executables that the C compiler makes, as the tests of
+# crates/driver/src/deps_tests.rs do. The programs use neither the runtime nor the
+# garbage collector, so only the C compiler is needed.
+
+import std.fs;
+import std.process;
+
+import diag.source_map.SourceMap;
+import diag.types.DiagnosticBag;
+import driver.cli_tests.check_text;
+import driver.cli_tests.check_true;
+import driver.cli_tests.fail;
+import driver.cli_tests.run_tool;
+import driver.deps;
+import driver.link;
+import driver.link.OptLevel;
+import driver.links;
+import driver.links.ResolvedLinks;
+import driver.program;
+import driver.program.Compiled;
+import driver.temp;
+import driver.toolchain;
+import driver.toolchain.Toolchain;
+import sema.hir_kinds.LinkKind;
+import sema.hir_program.HirLinkInput;
+
+# Runs the C compiler, which builds the parts of a test.
+pub fn run_cc(args: list<str>) {
+    let ended = process.command(toolchain.clang()).args(args).output();
+    if ended is Err {
+        fail(toolchain.clang_not_found_message(toolchain.clang()));
+    } else if not ended.status().success() {
+        fail(f"cc {args}: {ended.stderr().decode_lossy()}");
+    }
+}
+
+# Builds a shared library, and an executable that needs it, and returns the path of the
+# executable. The library is known as `libthrowaway.so`.
+pub fn build_needy(dir: temp.TempDir) -> str {
+    let (lib, exe) = (dir.join("libthrowaway.so"), dir.join("needy"));
+    fs.write_text(dir.join("throwaway.c"), "int throwaway(void) { return 7; }\n").expect("write throwaway.c");
+    fs.write_text(dir.join("needy.c"), "int throwaway(void);\nint main(void) { return throwaway() - 7; }\n").expect("write needy.c");
+    let name = if toolchain.detect_host_os() == "macos" { "-Wl,-install_name,libthrowaway.so" } else { "-Wl,-soname,libthrowaway.so" };
+    run_cc(["-shared", "-fPIC", name, dir.join("throwaway.c"), "-o", lib]);
+    run_cc([dir.join("needy.c"), lib, "-o", exe]);
+    return exe;
+}
+
+# The name in the first error message of a link for `needy`.
+pub fn needy_error() -> str {
+    return "error: the linked binary depends on `libthrowaway.so`, which a Typhoon binary may not depend on";
+}
+
+pub fn cut_error() -> str {
+    return if toolchain.detect_host_os() == "macos" { "truncated Mach-O segment" } else { "truncated ELF PT_LOAD segment" };
+}
+
+fn refusal(data: bytes, inputs: list<str>) -> str {
+    let checked = deps.check_binary_deps(data, inputs, toolchain.detect_host_os());
+    return if checked is Err { checked } else { "" };
+}
+
+fn test_real_executables() {
+    let dir = temp.make_temp_dir("typhoon-native").expect("a directory for executables");
+    let needy = fs.read_bytes(build_needy(dir)).expect("read the executable");
+    let lines = refusal(needy, ["vendor/libthrowaway.a"]).split("\n");
+    check_text(lines[0], needy_error(), "an executable that needs another library");
+    let help = "help: the program links `vendor/libthrowaway.a`; link only static code that needs no other shared library";
+    check_text(lines[2], help, "the help for a library that comes with an input");
+
+    fs.write_text(dir.join("plain.c"), "int main(void) { return 0; }\n").expect("write plain.c");
+    run_cc([dir.join("plain.c"), "-o", dir.join("plain")]);
+    let plain = fs.read_bytes(dir.join("plain")).expect("read the executable");
+    check_text(refusal(plain, []), "", "an executable that needs only the C library");
+    let names = deps.parse_dynamic_deps(plain).expect("the libraries of an executable");
+    check_true(len(names) > 0, "an executable needs the C library");
+    check_text(refusal(plain[:len(plain) // 2], []), cut_error(), "half of an executable");
+    dir.cleanup_ignore_errors();
+}
+
+# An input as written in `main.ty`, which is in the directory of the test.
+fn input(kind: LinkKind, raw: str) -> HirLinkInput {
+    return HirLinkInput(kind=kind, raw=raw, span=(0, 0, 0));
+}
+
+# A program that ends with what three C files compute: a source that is a symbolic link
+# with its header beside the link, an archive, and an object file.
+fn test_c_inputs() {
+    let dir = temp.make_temp_dir("typhoon-c-inputs").expect("a directory for C files");
+    fs.create_dir_all(dir.join("real")).expect("create real");
+    fs.create_dir_all(dir.join("with space")).expect("create a directory with a space");
+    for sample in [
+        ("real/sum.c", "#include <math.h>\n#include \"part.h\"\nint one(void);\nint two(void);\nint sum(int n) { return PART + one() + two() + (int)sqrt((double)n); }\n"),
+        ("with space/part.h", "#define PART 30\n"),
+        ("one.c", "int one(void) { return 4; }\n"),
+        ("two.c", "int two(void) { return 5; }\n"),
+    ] {
+        fs.write_text(dir.join(sample[0]), sample[1]).expect(f"write {sample[0]}");
+    }
+    run_tool("ln", ["-s", "../real/sum.c", dir.join("with space/sum.c")]);
+    for name in ["one", "two"] {
+        run_cc(["-c", dir.join(f"{name}.c"), "-o", dir.join(f"{name}.o")]);
+    }
+    run_tool("ar", ["rcs", dir.join("libone.a"), dir.join("one.o")]);
+
+    let sources = SourceMap.new();
+    let _ = sources.add(dir.join("main.ty"), "");
+    let diags = DiagnosticBag.new();
+    let inputs = [
+        input(LinkKind.CSource, "with space/sum.c"), input(LinkKind.CSource, "real/sum.c"), input(LinkKind.SystemLib, "m"),
+        input(LinkKind.Archive, "libone.a"), input(LinkKind.Object, "two.o"), input(LinkKind.Archive, "./libone.a"),
+    ];
+    let found = links.resolve_links(inputs, sources, diags, toolchain.detect_host_os());
+    check_true(diags.is_empty(), "the C inputs are fine");
+    check_text(str(found.labels), "[\"with space/sum.c\", \"libone.a\", \"two.o\"]", "each C input once");
+
+    # The math library comes only with `m`.
+    let tc = Toolchain.new(toolchain.clang(), "", [], []);
+    let ir = "declare i32 @sum(i32)\n\ndefine i32 @main(i32 %argc, ptr %argv) {\n  %n = mul i32 %argc, 9\n  %v = call i32 @sum(i32 %n)\n  ret i32 %v\n}\n";
+    let exe = dir.join("prog");
+    check_text(link_text(tc, Compiled(ir=ir, inputs=found, frontend_ns=0), exe), "", "linking C inputs");
+    check_text(str(link.run_binary(exe, []).expect("run the program").status), "42", "what the C code computes");
+    let without = link_text(tc, Compiled(ir=ir, inputs=ResolvedLinks.new(), frontend_ns=0), exe);
+    check_true(without.startswith("linking failed:\n"), "the program does not link without the C inputs");
+    check_text(str(link.run_binary(exe, []).expect("run the older program").status), "42", "a failed link leaves the older file");
+    dir.cleanup_ignore_errors();
+}
+
+fn link_text(tc: Toolchain, compiled: Compiled, output: str) -> str {
+    let linked = program.link_compiled(tc, compiled, output, OptLevel.O0, 0);
+    return if linked is Err { linked.text } else { "" };
+}
+
+# Everything links, but the executable needs a library that is not part of the system.
+fn test_refused_c_input() {
+    let dir = temp.make_temp_dir("typhoon-refused").expect("a directory for C files");
+    let _ = build_needy(dir);
+    fs.write_text(dir.join("uses.c"), "int throwaway(void);\nint uses(void) { return throwaway(); }\n").expect("write uses.c");
+    let inputs = ResolvedLinks(files=[dir.join("uses.c")], labels=["vendor/uses.c"], libs=[]);
+    let ir = "declare i32 @uses()\n\ndefine i32 @main() {\n  %v = call i32 @uses()\n  ret i32 %v\n}\n";
+    let tc = Toolchain.new(toolchain.clang(), "", [], [dir.join("libthrowaway.so")]);
+    let lines = link_text(tc, Compiled(ir=ir, inputs=inputs, frontend_ns=0), dir.join("new/prog")).split("\n");
+    check_text(lines[0], needy_error(), "a C input that needs another library");
+    check_text(
+        lines[len(lines) - 1],
+        "help: the program links `vendor/uses.c`; link only static code that needs no other shared library",
+        "the help names the C input",
+    );
+    check_true(len(fs.list_dir(dir.join("new")).expect("list new")) == 0, "a refused executable is removed");
+    dir.cleanup_ignore_errors();
+}
+
+pub fn run_native_self_test() {
+    test_real_executables();
+    test_c_inputs();
+    test_refused_c_input();
+}

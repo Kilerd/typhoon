@@ -17,6 +17,7 @@ import driver.mod as driver_mod;
 import driver.mod.BuildOptions;
 import driver.program;
 import driver.program.Failure;
+import driver.timings.TIMINGS_ENV;
 import support.buf.ByteBuf;
 import support.lists;
 
@@ -207,6 +208,7 @@ fn main_help() -> str {
         "Environment:",
         help_row(driver_mod.MEMORY_LIMIT_ENV, "A positive whole number of MiB, or `off`. The value is"),
         help_row("", "checked, but this compiler does not limit its memory"),
+        help_row(TIMINGS_ENV, "`1` or `json`: report how long a build took, on stderr"),
     ]);
     return "\n".join(lines);
 }

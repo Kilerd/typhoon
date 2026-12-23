@@ -1,0 +1,59 @@
+# How long the two halves of a build took, on stderr when `TYPHOON_TIMINGS` asks for it
+# (port of the timings of crates/driver/src/lib.rs).
+
+import std.env;
+
+pub const TIMINGS_ENV: str = "TYPHOON_TIMINGS";
+
+pub enum TimingsFormat {
+    Text
+    Json
+}
+
+# What the value of the variable asks for: nothing when it is unset, blank or `0`.
+pub fn parse_timings_format(raw: str | None) -> TimingsFormat | None {
+    if raw is None {
+        return None;
+    }
+    let value = raw.strip().lower();
+    if value == "" or value == "0" {
+        return None;
+    }
+    return if value == "json" { TimingsFormat.Json } else { TimingsFormat.Text };
+}
+
+# The seconds and the rest are divided apart, as in Rust, so that both compilers round to
+# the same digits.
+fn milliseconds(ns: int) -> float {
+    return (float(ns // 1000000000) + float(ns % 1000000000) / 1e9) * 1000.0;
+}
+
+# One line about a build: `frontend_ns` for making the LLVM IR, `link_ns` for `clang`.
+pub fn format_timings(format: TimingsFormat, frontend_ns: int, link_ns: int, opt_level: int) -> str {
+    let frontend = milliseconds(frontend_ns);
+    let clang = milliseconds(link_ns);
+    let total = frontend + clang;
+    match format {
+        TimingsFormat.Text => {
+            return f"timings: frontend_ir={frontend:.2f}ms clang_link={clang:.2f}ms total={total:.2f}ms (O{opt_level})";
+        }
+        TimingsFormat.Json => {
+            let fields = [
+                f"\"frontend_ir_ms\":{frontend:.3f}",
+                f"\"clang_link_ms\":{clang:.3f}",
+                f"\"total_ms\":{total:.3f}",
+                f"\"opt_level\":{opt_level}",
+            ];
+            let joined = ",".join(fields);
+            return f"{{{joined}}}";
+        }
+    }
+}
+
+# Reports a finished build, if it was asked for.
+pub fn report_timings(frontend_ns: int, link_ns: int, opt_level: int) {
+    let format = parse_timings_format(env.get(TIMINGS_ENV));
+    if format is not None {
+        eprint(format_timings(format, frontend_ns, link_ns, opt_level));
+    }
+}

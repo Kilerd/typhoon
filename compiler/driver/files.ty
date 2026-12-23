@@ -1,25 +1,25 @@
-# What a path stands for, before something is written to it. `std.fs` follows symbolic
-# links and cannot compare two files, so some questions go to the `test` utility, which
-# every Unix has.
+# What a path stands for, before something is written to it or `clang` is given it.
+# `std.fs` follows symbolic links, cannot compare two files and reads only whole files,
+# so some questions go to utilities that every Unix has.
 
 import std.fs;
 import std.process;
 
 import support.path as path_util;
 
-fn resolve_test_binary() -> str {
-    if fs.is_file("/bin/test") {
-        return "/bin/test";
+# The path of one of the utilities of the system, not of another one in `PATH`.
+fn utility(name: str) -> str {
+    for dir in ["/bin", "/usr/bin"] {
+        if fs.is_file(f"{dir}/{name}") {
+            return f"{dir}/{name}";
+        }
     }
-    if fs.is_file("/usr/bin/test") {
-        return "/usr/bin/test";
-    }
-    return "test";
+    return name;
 }
 
 # Whether the condition `args` holds, as `test` decides it.
 fn holds(args: list<str>) -> Result<bool, str> {
-    let asked = process.command(resolve_test_binary()).args(args).output();
+    let asked = process.command(utility("test")).args(args).output();
     if asked is Err {
         return Err(asked.message());
     }
@@ -58,6 +58,41 @@ pub fn same_file(a: str, b: str) -> Result<bool, str> {
         return Ok(True);
     }
     return holds([real_a, "-ef", real_b]);
+}
+
+# `file_path` from the root on, without `.` and repeated `/`. Unlike `real_path` it keeps
+# links and `..`: `clang` looks for the headers of a source file next to the path it is
+# given, not next to the file a link leads to.
+pub fn absolute_path(file_path: str) -> str {
+    let mut full = file_path;
+    if not path_util.is_absolute(file_path) {
+        let here = fs.canonicalize(".");
+        if here is Err {
+            return file_path;
+        }
+        full = path_util.join(here, file_path);
+    }
+    let parts = [part for part in full.split("/") if part != "" and part != "."];
+    # Two slashes at the start, and not more, may mean something else than one.
+    let root = if full.startswith("//") and not full.startswith("///") { "//" } else { "/" };
+    let rest = "/".join(parts);
+    return f"{root}{rest}";
+}
+
+# The first `count` bytes of a file, or fewer if it is shorter. An archive may be large,
+# so the whole file is read only when `head` does not help.
+pub fn read_prefix(file_path: str, count: int) -> Result<bytes, str> {
+    let asked = process.command(utility("head")).args(["-c", str(count), operand(file_path)]).output();
+    if asked is Ok {
+        if asked.status().success() {
+            return Ok(asked.stdout());
+        }
+    }
+    let data = fs.read_bytes(file_path);
+    if data is Err {
+        return Err(data.message());
+    }
+    return Ok(data[:min(count, len(data))]);
 }
 
 fn is_number(text: str) -> bool {

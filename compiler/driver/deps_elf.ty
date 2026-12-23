@@ -1,0 +1,173 @@
+# The shared libraries a 64-bit ELF file asks for (part of the port of
+# crates/driver/src/deps.rs). Other ELF files are refused: no supported target has them.
+
+import driver.deps_bytes.fits;
+import driver.deps_bytes.less_u64;
+import driver.deps_bytes.need;
+import driver.deps_bytes.read_c_str;
+import driver.deps_bytes.read_uint;
+
+const CLASS_64: int = 2;
+const LITTLE_ENDIAN: int = 1;
+const BIG_ENDIAN: int = 2;
+
+# The file type of a relocatable object.
+const ET_REL: int = 1;
+
+# Kinds of segments: one that is loaded, and the one with the dynamic section.
+const PT_LOAD: int = 1;
+const PT_DYNAMIC: int = 2;
+
+# Tags of the entries of the dynamic section.
+const DT_NULL: int = 0;
+const DT_NEEDED: int = 1;
+const DT_STRTAB: int = 5;
+
+# The part of the file that is found at `address` when the program runs.
+struct Segment {
+    address: int
+    offset: int
+    size: int
+}
+
+struct Segments {
+    loads: list<Segment>
+    dynamic: Segment | None
+}
+
+# What the dynamic section says: the places of the names of the needed libraries in the
+# string table, and the address of that table.
+struct Dynamic {
+    needed: list<int>
+    strings: int | None
+}
+
+pub fn is_elf(data: bytes) -> bool {
+    return data.startswith(b"\x7fELF");
+}
+
+fn is_little_endian(encoding: int) -> bool | None {
+    if encoding == LITTLE_ENDIAN {
+        return True;
+    }
+    if encoding == BIG_ENDIAN {
+        return False;
+    }
+    return None;
+}
+
+# Whether `data` starts like a 64-bit relocatable object file.
+pub fn is_elf_relocatable(data: bytes) -> bool {
+    if len(data) < 20 or not is_elf(data) or data[4] != CLASS_64 {
+        return False;
+    }
+    let little_endian = is_little_endian(data[5]);
+    if little_endian is None {
+        return False;
+    }
+    return read_uint(data, 16, 2, little_endian) == ET_REL;
+}
+
+# The `DT_NEEDED` names of an executable or a shared library, in the order of the file.
+# Every segment must be complete, so a file that was cut off is an error even if what is
+# left of it could be read.
+pub fn parse_elf_needed(data: bytes) -> Result<list<str>, str> {
+    if len(data) < 64 or not is_elf(data) or data[4] != CLASS_64 {
+        return Err("invalid ELF64 header");
+    }
+    let little_endian = is_little_endian(data[5]);
+    if little_endian is None {
+        return Err("invalid ELF endianness");
+    }
+    let names: list<str> = [];
+    let segments = read_segments(data, little_endian)?;
+    let section = segments.dynamic;
+    if section is None {
+        # A program that is linked statically.
+        return Ok(names);
+    }
+    let dynamic = read_dynamic(data, section, little_endian)?;
+    if len(dynamic.needed) == 0 {
+        return Ok(names);
+    }
+    let address = need(dynamic.strings, "ELF dynamic segment missing DT_STRTAB")?;
+    let strings = need(file_offset(segments.loads, address), "ELF DT_STRTAB outside PT_LOAD segments")?;
+    for off in dynamic.needed {
+        if not fits(off, 1, len(data) - strings) {
+            return Err("ELF DT_NEEDED string offset out of bounds");
+        }
+        let name = read_c_str(data, strings + off, len(data));
+        if name is None {
+            return Err("unterminated ELF DT_NEEDED string");
+        }
+        names.append(name);
+    }
+    return Ok(names);
+}
+
+fn read_segments(data: bytes, little_endian: bool) -> Result<Segments, str> {
+    let table = need(read_uint(data, 32, 8, little_endian), "truncated ELF header")?;
+    let entry_size = need(read_uint(data, 54, 2, little_endian), "truncated ELF header")?;
+    let count = need(read_uint(data, 56, 2, little_endian), "truncated ELF header")?;
+    if entry_size < 56 and count > 0 {
+        return Err("invalid ELF64 program header size");
+    }
+    let cut = "truncated ELF program header";
+    let found = Segments(loads=[], dynamic=None);
+    for i in range(count) {
+        # No overflow: once the first entry has been read, `table` is a place in the file.
+        let base = table + i * entry_size;
+        let kind = need(read_uint(data, base, 4, little_endian), cut)?;
+        let segment = Segment(
+            address=need(read_uint(data, base + 16, 8, little_endian), cut)?,
+            offset=need(read_uint(data, base + 8, 8, little_endian), cut)?,
+            size=need(read_uint(data, base + 32, 8, little_endian), cut)?,
+        );
+        let complete = fits(segment.offset, segment.size, len(data));
+        if kind == PT_LOAD {
+            # Without bytes in the file the offset means nothing.
+            if segment.size != 0 and not complete {
+                return Err("truncated ELF PT_LOAD segment");
+            }
+            found.loads.append(segment);
+        } else if kind == PT_DYNAMIC {
+            if not complete {
+                return Err("truncated ELF dynamic segment");
+            }
+            found.dynamic = segment;
+        }
+    }
+    return Ok(found);
+}
+
+fn read_dynamic(data: bytes, section: Segment, little_endian: bool) -> Result<Dynamic, str> {
+    let cut = "truncated ELF dynamic entry";
+    let found = Dynamic(needed=[], strings=None);
+    let end = section.offset + section.size;
+    let mut pos = section.offset;
+    while pos + 16 <= end {
+        let tag = need(read_uint(data, pos, 8, little_endian), cut)?;
+        let value = need(read_uint(data, pos + 8, 8, little_endian), cut)?;
+        pos += 16;
+        if tag == DT_NULL {
+            break;
+        }
+        if tag == DT_NEEDED {
+            found.needed.append(value);
+        } else if tag == DT_STRTAB {
+            found.strings = value;
+        }
+    }
+    return Ok(found);
+}
+
+# Where the file has the byte that is found at `address` when the program runs.
+fn file_offset(loads: list<Segment>, address: int) -> int | None {
+    for segment in loads {
+        let inside = address - segment.address;
+        if not less_u64(address, segment.address) and less_u64(inside, segment.size) {
+            return segment.offset + inside;
+        }
+    }
+    return None;
+}

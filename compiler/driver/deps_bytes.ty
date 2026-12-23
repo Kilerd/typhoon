@@ -1,0 +1,48 @@
+# Numbers and names at given places of an executable file (part of the port of
+# crates/driver/src/deps.rs). A place outside the file gives `None`, so a damaged file
+# is reported and never read past its end.
+#
+# An offset or a size is a `u64` held in an `int`: from 2^63 on it is negative.
+
+# Whether the `size` bytes from `off` on lie within the first `limit` bytes.
+pub fn fits(off: int, size: int, limit: int) -> bool {
+    return off >= 0 and size >= 0 and off <= limit and size <= limit - off;
+}
+
+# `a < b` for two `u64`.
+pub fn less_u64(a: int, b: int) -> bool {
+    return if (a < 0) == (b < 0) { a < b } else { b < 0 };
+}
+
+# The unsigned number in the `size` bytes from `off` on, at most 8.
+pub fn read_uint(data: bytes, off: int, size: int, little_endian: bool) -> int | None {
+    if not fits(off, size, len(data)) {
+        return None;
+    }
+    let mut value = 0;
+    for i in range(size) {
+        let at = if little_endian { off + size - 1 - i } else { off + i };
+        value = (value << 8) | data[at];
+    }
+    return value;
+}
+
+# The text from `start` to the next zero byte, which must come before `limit`.
+pub fn read_c_str(data: bytes, start: int, limit: int) -> str | None {
+    let mut end = start;
+    while end < limit {
+        if data[end] == 0 {
+            return data[start:end].decode_lossy();
+        }
+        end += 1;
+    }
+    return None;
+}
+
+# `value`, or the error `reason` when there is none.
+pub fn need(value: int | None, reason: str) -> Result<int, str> {
+    if value is None {
+        return Err(reason);
+    }
+    return Ok(value);
+}

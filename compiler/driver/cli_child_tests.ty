@@ -1,23 +1,49 @@
 # Self-tests that run the commands as users do, by starting this compiler again.
 #
-# A shell script takes the place of `clang`: it records what it is given and leaves
-# another script as the program, so neither `clang` nor the runtime archive is needed.
-# With `TYPHOON_DRIVER_LIVE_LINK_TEST=1` programs are linked with the real toolchain.
+# A shell script takes the place of `clang`: it records what it is given and leaves an
+# executable made before the tests, so the runtime archive is not needed. With
+# `TYPHOON_DRIVER_LIVE_LINK_TEST=1` programs are linked with the real toolchain.
 
 import std.env;
 import std.fs;
 import std.process;
+import std.time;
 
 import driver.cli_tests.HELLO;
+import driver.cli_tests.add_link;
 import driver.cli_tests.check_text;
 import driver.cli_tests.check_true;
 import driver.cli_tests.fail;
 import driver.cli_tests.first_line;
+import driver.cli_tests.load_sample;
 import driver.cli_tests.run_tool;
 import driver.cli_tests.sample_dir;
+import driver.cli_tests.use_c;
+import driver.link as link_mod;
+import driver.link.OptLevel;
+import driver.native_tests;
 import driver.program;
 import driver.program.Failure;
 import driver.temp;
+import driver.toolchain;
+import sema.hir_kinds.LinkKind;
+
+# The program that `clang.sh` makes: it runs the shell script `$PROGRAM` with its
+# arguments. It has to be a real executable, because the compiler looks into it.
+fn launcher_source() -> str {
+    return "\n".join([
+        "#include <stdlib.h>",
+        "#include <unistd.h>",
+        "int main(int argc, char **argv) {",
+        "    char **args = malloc((argc + 2) * sizeof *args);",
+        "    args[0] = \"sh\";",
+        "    args[1] = getenv(\"PROGRAM\");",
+        "    for (int i = 1; i <= argc; i++) args[i + 1] = argv[i];",
+        "    execv(\"/bin/sh\", args);",
+        "    return 127;",
+        "}\n",
+    ]);
+}
 
 # This compiler, started again with the toolchain in `dir`.
 struct Child {
@@ -58,26 +84,28 @@ impl Outcome {
 
 impl Child {
     # With the script `clang.sh` as `clang`. It leaves its arguments in `args.txt` and
-    # its input in `ir.txt`; the program it writes prints its arguments and its input,
-    # and ends as `$ENDING` says.
-    fn new() -> Self {
+    # its input in `ir.txt`, and copies `made`, the launcher unless `$MADE` says
+    # otherwise. The script it launches prints its arguments and its input, and ends as
+    # `$ENDING` says.
+    fn new(launcher: str) -> Self {
         let dir = sample_dir();
         let clang = "\n".join([
             "#!/bin/sh",
             "cat > \"$RECORD/ir.txt\"",
             "printf '%s\\n' \"$@\" > \"$RECORD/args.txt\"",
+            "sleep \"$CLANG_SLEEPS\"",
             "[ -z \"$CLANG_FAILS\" ] || { echo 'no such luck' >&2; exit 1; }",
             "for out in \"$@\"; do :; done",
-            "cat > \"$out\" <<'END'",
-            "#!/bin/sh",
+            "cp \"$MADE\" \"$out\"\n",
+        ]);
+        let script = "\n".join([
             "for arg in \"$@\"; do echo \"[$arg]\"; done",
             "cat",
             "echo to-stderr >&2",
-            "eval \"$ENDING\"",
-            "END",
-            "chmod +x \"$out\"\n",
+            "eval \"$ENDING\"\n",
         ]);
         fs.write_text(dir.join("clang.sh"), clang).expect("write clang.sh");
+        fs.write_text(dir.join("program.sh"), script).expect("write program.sh");
         fs.write_bytes(dir.join("lib.a"), b"!<arch>\n").expect("write lib.a");
         fs.create_dir_all(dir.join("tmp")).expect("create tmp");
         run_tool("chmod", ["+x", dir.join("clang.sh")]);
@@ -86,7 +114,11 @@ impl Child {
             ("TYPHOON_RUNTIME_LIB", dir.join("lib.a")),
             ("TYPHOON_GC_LIB", dir.join("lib.a")),
             ("TYPHOON_MEMORY_LIMIT", ""),
+            ("TYPHOON_TIMINGS", ""),
             ("CLANG_FAILS", ""),
+            ("CLANG_SLEEPS", "0"),
+            ("MADE", launcher),
+            ("PROGRAM", dir.join("program.sh")),
             ("TMPDIR", dir.join("tmp")),
             ("RECORD", dir.path()),
         ];
@@ -154,8 +186,8 @@ fn text_of(result: Result<str, Failure>) -> str {
     return result;
 }
 
-fn test_exit_codes() {
-    let child = Child.new();
+fn test_exit_codes(launcher: str) {
+    let child = Child.new(launcher);
     let (good, bad, absent) = (child.path("a.ty"), child.path("bad.ty"), child.path("no.ty"));
     child.check(["--version"], "typhoon-stage1 0.1.0\n");
     child.check(["check", good], "");
@@ -179,8 +211,8 @@ fn test_exit_codes() {
 }
 
 # What each command prints, for a file and for a pipe, whose text can be read only once.
-fn test_printed_forms() {
-    let child = Child.new();
+fn test_printed_forms(launcher: str) {
+    let child = Child.new(launcher);
     let good = child.path("a.ty");
     # Every form ends in exactly one line break.
     let forms = [
@@ -201,8 +233,8 @@ fn test_printed_forms() {
     child.dir.cleanup_ignore_errors();
 }
 
-fn test_build() {
-    let child = Child.new();
+fn test_build(launcher: str) {
+    let child = Child.new(launcher);
     let (good, out) = (child.path("a.ty"), child.path("new/prog"));
     let ir = child.start(["emit-ir", good]).out;
     child.check(["build", good, "-o", out], "");
@@ -237,8 +269,8 @@ fn test_build() {
 
 # The streams `emit-ir -o` writes into. The symbolic link comes first: a compiler that
 # wrongly replaces it stops the test before it could replace `/dev/stdout`.
-fn test_emit_ir_to_streams() {
-    let child = Child.new();
+fn test_emit_ir_to_streams(launcher: str) {
+    let child = Child.new(launcher);
     let good = child.path("a.ty");
     let ir = child.start(["emit-ir", good]).out;
     child.check(["emit-ir", good, "-o", child.path("only.ll")], "");
@@ -263,8 +295,8 @@ fn test_emit_ir_to_streams() {
 
 # Builds that would write over the source file under any of its names, or over what the
 # path of the IR leads to. They are refused before `clang` starts.
-fn test_refused_outputs() {
-    let child = Child.new();
+fn test_refused_outputs(launcher: str) {
+    let child = Child.new(launcher);
     let good = child.path("a.ty");
     fs.create_dir_all(child.path("taken")).expect("create taken");
     fs.create_dir_all(child.path("full.ll")).expect("create full.ll");
@@ -328,8 +360,8 @@ fn test_refused_outputs() {
     child.dir.cleanup_ignore_errors();
 }
 
-fn test_run() {
-    let child = Child.new();
+fn test_run(launcher: str) {
+    let child = Child.new(launcher);
     let args = ["run", child.path("a.ty"), "-O1", "--", "x", "", "--", "-O9", "b c"];
     let printed = "[x]\n[]\n[--]\n[-O9]\n[b c]\nsome input";
     for sample in [("exit 0", 0), ("exit 7", 7), ("exit 255", 255), ("kill -TERM $$", 143), ("kill -KILL $$", 137)] {
@@ -345,6 +377,100 @@ fn test_run() {
     let unusable = child.start_with("TMPDIR", "/no/such/dir", "", args);
     let nowhere = "error: cannot create a temporary directory: not found\n";
     unusable.check("run without a temporary directory", 1, "", nowhere);
+    child.dir.cleanup_ignore_errors();
+}
+
+# `clang` succeeds, but what it made may not become the program.
+fn test_refused_executables(launcher: str) {
+    let child = Child.new(launcher);
+    let (good, out) = (child.path("a.ty"), child.path("prog"));
+    let needy = native_tests.build_needy(child.dir);
+    let data = fs.read_bytes(launcher).expect("read the launcher");
+    fs.write_bytes(child.path("half"), data[:len(data) // 2]).expect("write half of the launcher");
+    fs.write_bytes(child.path("nothing"), b"").expect("write an empty file");
+    child.write("prog", "older");
+    let clang = child.path("clang.sh");
+    for sample in [
+        (needy, native_tests.needy_error()),
+        (child.path("half"), native_tests.cut_error()),
+        (child.path("program.sh"), "unrecognised native executable format"),
+        (child.path("nothing"), f"linking failed: `{clang}` produced an empty output `{out}`"),
+    ] {
+        let (made, reason) = sample;
+        let built = child.start_with("MADE", made, "", ["build", good, "-o", out]);
+        built.check_refused(f"build that makes {made}", 1, reason);
+        child.check_text("prog", "older");
+        let started = child.start_with("MADE", made, "", ["run", good]);
+        check_text(first_line(started.err).split(" output `")[0], reason.split(" output `")[0], f"run that makes {made}, stderr");
+        check_text(started.out, "", f"run that makes {made}, stdout");
+        check_text(str(started.code), "1", f"run that makes {made}, exit code");
+    }
+    let whole = child.start_with("MADE", needy, "", ["build", good, "-o", child.path("new/prog")]).err.split("\n");
+    check_text(str(len(whole)), "4", "the lines about a library");
+    check_true(whole[1].startswith("note: on this target, a Typhoon binary may depend only on "), "the note");
+    check_text(whole[2], "help: link only static code that needs no other shared library", "the help");
+    check_true(len(fs.list_dir(child.path("new")).expect("list new")) == 0, "a refused executable is removed");
+    for name in fs.list_dir(child.dir.path()).expect("list the directory") {
+        check_true(not name.startswith("."), f"a refused executable leaves {name}");
+    }
+    child.dir.cleanup_ignore_errors();
+}
+
+# `text` without its digits, which differ from run to run.
+fn without_digits(text: str) -> str {
+    let mut rest = text;
+    for digit in range(10) {
+        rest = rest.replace(str(digit), "");
+    }
+    return rest;
+}
+
+# The number in `text` between `start` and the next `end`.
+fn number_after(text: str, start: str, end: str) -> float {
+    let parts = text.split(start);
+    check_true(len(parts) == 2, f"one {start} in {text}");
+    return float.parse(parts[1].split(end)[0]).expect(f"the number after {start}");
+}
+
+fn test_timings(launcher: str) {
+    let child = Child.new(launcher);
+    let (good, out) = (child.path("a.ty"), child.path("prog"));
+    let shape = "timings: frontend_ir=.ms clang_link=.ms total=.ms (O)\n";
+    let text = child.start_with("TYPHOON_TIMINGS", "1", "", ["build", good, "-o", out]);
+    check_text(without_digits(text.err), shape, "the timings of a build");
+    check_true(text.err.endswith(" (O2)\n"), "the level of a build");
+    text.check("build with timings", 0, "", text.err);
+    let json = child.start_with("TYPHOON_TIMINGS", "json", "", ["build", good, "-O1", "-o", out]).err;
+    let fields = "{\"frontend_ir_ms\":.,\"clang_link_ms\":.,\"total_ms\":.,\"opt_level\":}\n";
+    check_text(without_digits(json), fields, "the timings of a build as JSON");
+    check_true(json.endswith(":1}\n"), "the level of a build as JSON");
+    # The line comes before anything the program prints.
+    let started = child.start_with("TYPHOON_TIMINGS", "1", "input", ["run", good, "-O3", "--", "x"]);
+    check_text(without_digits(started.err), f"{shape}to-stderr\n", "the timings of a run");
+    started.check("run with timings", 0, "[x]\ninput", started.err);
+
+    child.start_with("TYPHOON_TIMINGS", "0", "", ["build", good, "-o", out]).check("build without timings", 0, "", "");
+    let ir = child.start(["emit-ir", good]).out;
+    child.start_with("TYPHOON_TIMINGS", "1", "", ["emit-ir", good]).check("emit-ir with timings", 0, ir, "");
+    child.start_with("TYPHOON_TIMINGS", "1", "", ["check", good]).check("check with timings", 0, "", "");
+    child.vars.append(("TYPHOON_TIMINGS", "1"));
+    let failed = child.start_with("CLANG_FAILS", "1", "", ["build", good, "-o", out]);
+    failed.check("a failed build with timings", 1, "", "linking failed:\nno such luck\n\n");
+
+    # Each time is the one of its part, and both together are not more than all of it.
+    let before = time.monotonic_ns();
+    let slow = child.start_with("CLANG_SLEEPS", "0.05", "", ["build", good, "-o", out]).err;
+    let ran = child.start_with("CLANG_SLEEPS", "0.05", "", ["run", good]).err;
+    let elapsed = float(time.monotonic_ns() - before) / 1e6;
+    let mut both = 0.0;
+    for line in [slow, ran] {
+        let (frontend, clang) = (number_after(line, "frontend_ir=", "ms"), number_after(line, "clang_link=", "ms"));
+        let total = number_after(line, "total=", "ms");
+        check_true(frontend > 0.0 and clang >= 50.0, f"the parts of {line}");
+        check_true(abs(total - frontend - clang) < 0.02, f"{line} adds up");
+        both += total;
+    }
+    check_true(both <= elapsed, f"{slow}{ran} take more than {elapsed}ms");
     child.dir.cleanup_ignore_errors();
 }
 
@@ -364,12 +490,56 @@ fn test_live_link() {
     dir.cleanup_ignore_errors();
 }
 
+# Links `a.ty`, marked as a program that uses C, with C code that runs before `main`.
+fn test_live_c_inputs() {
+    if env.get("TYPHOON_DRIVER_LIVE_LINK_TEST") != "1" {
+        return;
+    }
+    let dir = sample_dir();
+    for sample in [
+        ("early.c", "#include <math.h>\n#include <stdio.h>\n#include \"early.h\"\nint part(void);\n__attribute__((constructor)) static void early(void) {\n    printf(WORDS, part() + (int)floor(0.5 + part()));\n    fflush(stdout);\n}\n"),
+        ("early.h", "#define WORDS \"C says %d\\n\"\n"),
+        ("part.c", "int part(void) { return 21; }\n"),
+    ] {
+        fs.write_text(dir.join(sample[0]), sample[1]).expect(f"write {sample[0]}");
+    }
+    native_tests.run_cc(["-c", dir.join("part.c"), "-o", dir.join("part.o")]);
+    run_tool("ar", ["rcs", dir.join("libpart.a"), dir.join("part.o")]);
+    let checked = load_sample(dir);
+    use_c(checked);
+    for sample in [(LinkKind.CSource, "early.c"), (LinkKind.Archive, "libpart.a"), (LinkKind.SystemLib, "m")] {
+        add_link(checked, sample[0], sample[1]);
+    }
+    let tc = toolchain.find_toolchain().expect("the toolchain");
+    for level in [OptLevel.O0, OptLevel.O1, OptLevel.O2, OptLevel.O3] {
+        let compiled = program.compile_checked(checked, time.monotonic_ns());
+        if compiled is Err {
+            fail(compiled.text);
+        } else {
+            let linked = program.link_compiled(tc, compiled, dir.join("prog"), level, time.monotonic_ns());
+            if linked is Err {
+                fail(f"link C inputs: {linked.text}");
+            }
+            outcome_of(process.command(dir.join("prog"))).check(f"C at {link_mod.opt_level_flag(level)}", 0, "C says 42\nHello, Typhoon!\n", "");
+        }
+    }
+    dir.cleanup_ignore_errors();
+}
+
 pub fn run_cli_child_self_test() {
-    test_exit_codes();
-    test_printed_forms();
-    test_build();
-    test_emit_ir_to_streams();
-    test_refused_outputs();
-    test_run();
+    let made = temp.make_temp_dir("typhoon-launcher").expect("a directory for the launcher");
+    let launcher = made.join("launcher");
+    fs.write_text(made.join("launcher.c"), launcher_source()).expect("write launcher.c");
+    native_tests.run_cc([made.join("launcher.c"), "-o", launcher]);
+    test_exit_codes(launcher);
+    test_printed_forms(launcher);
+    test_build(launcher);
+    test_emit_ir_to_streams(launcher);
+    test_refused_outputs(launcher);
+    test_run(launcher);
+    test_refused_executables(launcher);
+    test_timings(launcher);
+    made.cleanup_ignore_errors();
     test_live_link();
+    test_live_c_inputs();
 }

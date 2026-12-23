@@ -1,0 +1,212 @@
+# Self-tests of `driver.links`: which files `@link` names, and what is wrong with them.
+
+import std.fs;
+import std.process;
+
+import diag.render;
+import diag.source_map.SourceMap;
+import diag.types.DiagnosticBag;
+import driver.cli_tests.check_text;
+import driver.cli_tests.check_true;
+import driver.cli_tests.run_tool;
+import driver.deps_tests;
+import driver.files;
+import driver.links;
+import driver.links.ResolvedLinks;
+import driver.temp;
+import sema.hir_kinds.LinkKind;
+import sema.hir_program.HirLinkInput;
+
+fn kind_of(raw: str) -> LinkKind {
+    if raw.endswith(".c") {
+        return LinkKind.CSource;
+    }
+    if raw.endswith(".a") {
+        return LinkKind.Archive;
+    }
+    return if raw.endswith(".o") { LinkKind.Object } else { LinkKind.SystemLib };
+}
+
+# The sources of a program that has one `@link` line for each of `names`, in the file
+# `file_path`, and the inputs as the checker hands them on.
+struct Program {
+    sources: SourceMap
+    inputs: list<HirLinkInput>
+}
+
+impl Program {
+    fn new(file_path: str, names: list<str>) -> Self {
+        let text = "\n".join([f"@link(\"{name}\")" for name in names]);
+        let sources = SourceMap.new();
+        # The file with the attributes need not be the first one.
+        let _ = sources.add("elsewhere/other.ty", "");
+        let file = sources.add(file_path, text);
+        let inputs: list<HirLinkInput> = [];
+        let mut at = 0;
+        for name in names {
+            let end = at + len(f"@link(\"{name}\")");
+            inputs.append(HirLinkInput(kind=kind_of(name), raw=name, span=(file, at, end)));
+            at = end + 1;
+        }
+        return Program(sources=sources, inputs=inputs);
+    }
+
+    fn resolve(self, os_name: str) -> Result<ResolvedLinks, str> {
+        let diags = DiagnosticBag.new();
+        let found = links.resolve_links(self.inputs, self.sources, diags, os_name);
+        if diags.has_errors() {
+            return Err(render.render_all_cli(diags.items, self.sources));
+        }
+        return Ok(found);
+    }
+}
+
+fn check_resolved(file_path: str, names: list<str>, paths: list<str>, labels: list<str>, libs: list<str>) {
+    let found = Program.new(file_path, names).resolve("linux");
+    if found is Err {
+        check_text(found, "", f"the inputs {names}");
+    } else {
+        check_text(str(found.files), str(paths), f"the files of {names}");
+        check_text(str(found.labels), str(labels), f"the labels of {names}");
+        check_text(str(found.libs), str(libs), f"the system libraries of {names}");
+    }
+}
+
+fn check_wrong(program: Program, os_name: str, expected: list<str>, label: str) {
+    let found = program.resolve(os_name);
+    let text = if found is Err { found } else { "" };
+    check_text(text, "\n".join(expected), label);
+}
+
+# A directory with C sources, an archive, an object file, and files that only have the
+# names of such.
+fn inputs_dir() -> temp.TempDir {
+    let dir = temp.make_temp_dir("typhoon-links").expect("a directory for the inputs");
+    fs.create_dir_all(dir.join("sub/deep.c")).expect("create sub");
+    for name in ["a.c", "b.c", "sub/a.c", "sub/.c", "fake.a", "fake.o"] {
+        fs.write_text(dir.join(name), "INPUT(libssl.so)\n").expect(f"write {name}");
+    }
+    fs.write_bytes(dir.join("lib.a"), b"!<arch>\n").expect("write lib.a");
+    fs.write_bytes(dir.join("thin.a"), b"!<thin>\n").expect("write thin.a");
+    fs.write_bytes(dir.join("empty.a"), b"").expect("write empty.a");
+    let object = deps_tests.elf_needing([]);
+    object[16] = 1;
+    fs.write_bytes(dir.join("elf.o"), object).expect("write elf.o");
+    run_tool("ln", ["-s", "../a.c", dir.join("sub/soft.c")]);
+    run_tool("ln", [dir.join("a.c"), dir.join("hard.c")]);
+    run_tool("ln", ["-s", "nowhere", dir.join("broken.c")]);
+    return dir;
+}
+
+fn test_resolved_files() {
+    let dir = inputs_dir();
+    let main = dir.join("main.ty");
+    let (a, b, archive, object) = (dir.join("a.c"), dir.join("b.c"), dir.join("lib.a"), dir.join("elf.o"));
+    check_resolved(main, [], [], [], []);
+    # In the order of the program, with system libraries apart.
+    let mixed = ["elf.o", "m", "b.c", "lib.a", "pthread", "a.c", "m"];
+    check_resolved(main, mixed, [object, b, archive, a], ["elf.o", "b.c", "lib.a", "a.c"], ["m", "pthread"]);
+    # Each file once, under the first of its names. A hard link is a file of its own.
+    let again = ["a.c", "./a.c", "sub/../a.c", "sub/soft.c", a, "hard.c", "a.c"];
+    check_resolved(main, again, [a, dir.join("hard.c")], ["a.c", "hard.c"], []);
+    # A symbolic link keeps its place, where the headers are looked for.
+    check_resolved(main, ["sub//./soft.c", "a.c"], [dir.join("sub/soft.c")], ["sub//./soft.c"], []);
+    check_resolved(main, ["sub/../b.c"], [dir.join("sub/../b.c")], ["sub/../b.c"], []);
+    check_resolved(main, ["sub/.c"], [dir.join("sub/.c")], ["sub/.c"], []);
+    # Relative to the file with the attribute, not to the current directory.
+    check_resolved(dir.join("sub/other.ty"), ["a.c", "../b.c"], [dir.join("sub/a.c"), dir.join("sub/../b.c")], ["a.c", "../b.c"], []);
+    dir.cleanup_ignore_errors();
+}
+
+fn test_wrong_inputs() {
+    let dir = inputs_dir();
+    let main = dir.join("main.ty");
+    let no_scripts = "  = note: linker scripts and other inputs that the linker interprets are not accepted";
+    check_wrong(
+        Program.new(main, ["a.c", "absent.c", "ssl", "fake.a", "m", "fake.o", "./fake.a", "absent.a"]),
+        "linux",
+        [
+            "error: cannot find `absent.c`",
+            f" --> {main}:2:1",
+            "  |",
+            "2 | @link(\"absent.c\")",
+            "  | ^^^^^^^^^^^^^^^^^ linked file does not exist",
+            "error: linking `ssl` would add a dynamic dependency",
+            f" --> {main}:3:1",
+            "  |",
+            "3 | @link(\"ssl\")",
+            "  | ^^^^^^^^^^^^ not an allowed system library on this target",
+            "  |",
+            "  = note: allowed system libraries on this target: `c`, `m`, `dl`, `pthread`, `rt`, `util`, `gcc_s`",
+            "  = help: link a static archive, as in `@link(\"vendor/libssl.a\")`",
+            "error: `fake.a` is not a static archive",
+            f" --> {main}:4:1",
+            "  |",
+            "4 | @link(\"fake.a\")",
+            "  | ^^^^^^^^^^^^^^^ expected a standard static archive (`!<arch>`)",
+            "  |",
+            no_scripts,
+            "error: `fake.o` is not a relocatable object file",
+            f" --> {main}:6:1",
+            "  |",
+            "6 | @link(\"fake.o\")",
+            "  | ^^^^^^^^^^^^^^^ expected a relocatable object file for this target",
+            "  |",
+            no_scripts,
+            "error: cannot find `absent.a`",
+            f" --> {main}:8:1",
+            "  |",
+            "8 | @link(\"absent.a\")",
+            "  | ^^^^^^^^^^^^^^^^^ linked file does not exist",
+        ],
+        "what is wrong with several inputs",
+    );
+    for sample in [
+        ("broken.c", "cannot find `broken.c`"),
+        ("sub/deep.c", "cannot find `sub/deep.c`"),
+        ("thin.a", "`thin.a` is not a static archive"),
+        ("empty.a", "`empty.a` is not a static archive"),
+        ("System", "linking `System` would add a dynamic dependency"),
+    ] {
+        let found = Program.new(main, [sample[0]]).resolve("linux");
+        let text = if found is Err { found } else { "" };
+        check_text(text.split("\n")[0], f"error: {sample[1]}", f"the input {sample[0]}");
+    }
+    # The object file is one of Linux, and the names of the libraries differ.
+    let on_macos = Program.new(main, ["elf.o", "dl"]).resolve("macos");
+    let text = if on_macos is Err { on_macos } else { "" };
+    check_true(text.startswith("error: `elf.o` is not a relocatable object file\n"), "an ELF object on macOS");
+    check_true(text.find("= note: allowed system libraries on this target: `System`, `c`, `m`\n") > 0, "libdl on macOS");
+    dir.cleanup_ignore_errors();
+}
+
+fn test_absolute_paths() {
+    let here = fs.canonicalize(".").expect("the current directory");
+    let base = if here == "/" { "" } else { here };
+    for sample in [
+        ("/", "/"), ("/a.c", "/a.c"), ("/a//b/./c/../d.c", "/a/b/c/../d.c"), ("///a.c", "/a.c"), ("//a/.//b.c", "//a/b.c"),
+        ("a.c", f"{base}/a.c"), ("./a.c", f"{base}/a.c"), ("../a.c", f"{base}/../a.c"), ("-a.c", f"{base}/-a.c"),
+    ] {
+        check_text(files.absolute_path(sample[0]), sample[1], f"the absolute path of {sample[0]}");
+    }
+}
+
+fn test_read_prefix() {
+    let dir = temp.make_temp_dir("typhoon-prefix").expect("a directory for a file");
+    let name = dir.join("-c");
+    fs.write_bytes(name, b"\x00\xFF!\n45").expect("write a file");
+    for sample in [(4, b"\x00\xFF!\n"), (6, b"\x00\xFF!\n45"), (9, b"\x00\xFF!\n45")] {
+        let read = files.read_prefix(name, sample[0]).expect("read the start of a file");
+        check_true(read == sample[1], f"the first {sample[0]} bytes: {read}");
+    }
+    check_true(files.read_prefix(dir.join("absent"), 4) is Err, "a missing file has no first bytes");
+    check_true(files.read_prefix(dir.path(), 4) is Err, "a directory has no first bytes");
+    dir.cleanup_ignore_errors();
+}
+
+pub fn run_links_self_test() {
+    test_resolved_files();
+    test_wrong_inputs();
+    test_absolute_paths();
+    test_read_prefix();
+}
