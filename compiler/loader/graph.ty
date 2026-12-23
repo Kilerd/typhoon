@@ -146,7 +146,7 @@ impl Loader {
         diags: diag_types.DiagnosticBag,
     ) -> Self {
         let clean = strip_trailing_curdir(entry_path);
-        let root = path_util.parent(clean);
+        let root = strip_trailing_curdir(path_util.parent(clean));
         let entry_file = path_util.file_name(clean);
         let stem = path_util.file_stem(clean);
         let resolver = Resolver.new(provider, LoadMode.Path, std_sources, root, diags);

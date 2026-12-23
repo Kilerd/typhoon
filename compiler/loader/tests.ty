@@ -469,6 +469,7 @@ fn test_fs_load_compiler_main() {
     let sm2 = source_map.SourceMap.new();
     let d2 = diag_types.DiagnosticBag.new();
     let r2 = loader_mod.load(SourceProvider.fs(), "compiler/main.ty", sm2, d2).expect("second load");
+    check_true(not d2.has_errors(), "compiler/main.ty second load no errors");
     check_eq_str_list(paths1, module_paths(r2), "compiler/main.ty deterministic post-order");
 
     let mut idx_provider = -1;
@@ -498,11 +499,15 @@ fn test_memory_provider_utf8_and_edge_paths() {
         ("中/f.ty", "pub fn a() {}\n"),
         ("éx/f.ty", "pub fn b() {}\n"),
         ("../outside.ty", "pub fn bad() {}\n"),
+        ("geo.ty", "pub fn x() {}\n"),
+        ("main.ty", "import geo;\n\nfn main() {}\n"),
     ]);
     let root = mp.list_dir("").expect("utf8 root");
-    check_eq_int(len(root), 2, "utf8 root skips .. and keeps both dirs");
-    check_true(root[0] == DirEntry.new("éx", EntryKind.Dir), "utf8 dir éx");
-    check_true(root[1] == DirEntry.new("中", EntryKind.Dir), "utf8 dir 中");
+    check_eq_int(len(root), 4, "utf8 root skips .. and keeps dirs + files");
+    check_true(root[0] == DirEntry.new("geo.ty", EntryKind.File), "utf8 root geo.ty");
+    check_true(root[1] == DirEntry.new("main.ty", EntryKind.File), "utf8 root main.ty");
+    check_true(root[2] == DirEntry.new("éx", EntryKind.Dir), "utf8 dir éx");
+    check_true(root[3] == DirEntry.new("中", EntryKind.Dir), "utf8 dir 中");
     let sub_cjk = mp.list_dir("中").expect("list 中");
     check_eq_int(len(sub_cjk), 1, "list 中 count");
     check_true(sub_cjk[0] == DirEntry.new("f.ty", EntryKind.File), "list 中/f.ty");
@@ -510,7 +515,13 @@ fn test_memory_provider_utf8_and_edge_paths() {
     check_eq_int(len(sub_lat), 1, "list éx count");
     check_true(sub_lat[0] == DirEntry.new("f.ty", EntryKind.File), "list éx/f.ty");
 
-    # Trailing `/.` and redundant separators match Rust `Path` parent/file_name/file_stem.
+    let sm_u = source_map.SourceMap.new();
+    let d_u = diag_types.DiagnosticBag.new();
+    let m_u = loader_mod.load(SourceProvider.memory(mp), "main.ty", sm_u, d_u).expect("load utf8 sibling");
+    check_true(d_u.is_empty(), "utf8 sibling load no diags");
+    check_eq_str_list(module_paths(m_u), ["geo", "main"], "utf8 sibling load order");
+
+    # Trailing `/.`, interior `/./`, and redundant separators match Rust `Path`.
     let (m_dot, d_dot, sm_dot) = load_mem([
         ("app/main.ty", "import geo;\n\nfn main() {}\n"),
         ("app/geo.ty", "pub fn x() {}\n"),
@@ -518,6 +529,14 @@ fn test_memory_provider_utf8_and_edge_paths() {
     check_true(d_dot.is_empty(), "trailing /. no diags");
     check_eq_str_list(module_paths(m_dot), ["geo", "main"], "trailing /. paths");
     check_eq_str(sm_dot.name(m_dot[1].file), "app/main.ty", "trailing /. display");
+
+    let (m_cur, d_cur, sm_cur) = load_mem([
+        ("app/main.ty", "import geo;\n\nfn main() {}\n"),
+        ("app/geo.ty", "pub fn x() {}\n"),
+    ], "app/./main.ty");
+    check_true(d_cur.is_empty(), "interior /./ no diags");
+    check_eq_str_list(module_paths(m_cur), ["geo", "main"], "interior /./ paths");
+    check_eq_str(sm_cur.name(m_cur[1].file), "app/main.ty", "interior /./ display");
 
     let sm_ss = source_map.SourceMap.new();
     let d_ss = diag_types.DiagnosticBag.new();
