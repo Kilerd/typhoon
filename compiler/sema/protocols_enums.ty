@@ -74,7 +74,9 @@ pub fn derived(
         BuiltinTrait.Eq => { return equal(c, subject, payloads); }
         BuiltinTrait.Ord => { return less(c, subject, payloads); }
         BuiltinTrait.Hash => { return hash_of(c, subject, payloads); }
-        _ => { return [repr_of(c, subject)]; }
+        BuiltinTrait.Repr => { return [repr_of(c, subject)]; }
+        # Not derivable: `@derive(...)` rejects the others before any body is built.
+        _ => { return []; }
     }
 }
 
@@ -182,13 +184,16 @@ fn variant_repr(
     let mut lead = f"{path}(";
     for at in range(len(fields)) {
         let (label, ty) = fields[at];
+        if at > 0 {
+            lead = ", ";
+        }
         parts.append(HirFStringPart.Literal(f"{lead}{label}"));
         let _ = c.ensure_repr(ty, span);
         let value = c.repr_value(this.part(at, ty), span);
         parts.append(HirFStringPart.Value(expr=value, spec=FormatSpec.Display));
-        lead = ", ";
+        lead = "";
     }
-    parts.append(HirFStringPart.Literal(")"));
+    parts.append(HirFStringPart.Literal(f"{lead})"));
     return HirExpr.new(HirExprKind.FString(parts), types_defs.TYPE_STR, span);
 }
 
@@ -248,13 +253,19 @@ pub fn helper_body(
 ) -> list<HirStmt> {
     let names = [variant.name for variant in c.types.enum_info(enum_id(c, ty)).variants];
     match kind {
-        SynthKind.EnumName => { return [by_tag(ty, texts(names, span), span)]; }
+        SynthKind.EnumName => {
+            return [by_tag(ty, texts(names, span), hir_build.str_lit("", span), span)];
+        }
         SynthKind.EnumValue => {
-            let values = match backing_of(c, ty) {
-                EnumBacking.Int(numbers) => { [hir_build.int_lit(n, span) for n in numbers] }
-                EnumBacking.Str(strings) => { texts(strings, span) }
-            };
-            return [by_tag(ty, values, span)];
+            match backing_of(c, ty) {
+                EnumBacking.Int(numbers) => {
+                    let values = [hir_build.int_lit(number, span) for number in numbers];
+                    return [by_tag(ty, values, hir_build.int_lit(0, span), span)];
+                }
+                EnumBacking.Str(strings) => {
+                    return [by_tag(ty, texts(strings, span), hir_build.str_lit("", span), span)];
+                }
+            }
         }
         SynthKind.EnumValues => {
             let items = [member(c, ty, index, span) for index in range(len(names))];
@@ -276,8 +287,16 @@ fn texts(values: list<str>, span: tuple<int, int, int>) -> list<HirExpr> {
 }
 
 # Returns the one of `values` that belongs to the member of the enum type `ty` in the
-# parameter 0. The last member needs no case of its own.
-fn by_tag(ty: int, values: list<HirExpr>, span: tuple<int, int, int>) -> HirStmt {
+# parameter 0, or `fallback` when there are none. The last member needs no case of its own.
+fn by_tag(
+    ty: int,
+    values: list<HirExpr>,
+    fallback: HirExpr,
+    span: tuple<int, int, int>,
+) -> HirStmt {
+    if len(values) == 0 {
+        return hir_build.ret(fallback);
+    }
     let subject = HirExprKind.EnumTag(hir_build.local(0, ty, span));
     let last = values.pop();
     let cases: list<HirSwitchArm> = [];

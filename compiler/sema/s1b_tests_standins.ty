@@ -323,6 +323,19 @@ fn test_names_of_rejected_declarations() {
     }
 }
 
+# A generic union takes its name from a later union or enum too, which has no members
+# then.
+fn test_names_of_generic_unions() {
+    let taken = "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here";
+    for later in ["enum P { B }", "union P { B }"] {
+        tests.rejects(
+            f"a generic union before {later}",
+            ["union P<T> { A(T) }", later, "fn main() {", "    let p = P.B;", "    let q = P.A(1);", "}"],
+            [missing("the generic union `P`", "P"), taken],
+        );
+    }
+}
+
 # A generic function takes its name like any other; `main` is the entry point only in
 # the entry module.
 fn test_names_of_generic_functions() {
@@ -393,6 +406,7 @@ pub fn run() {
     test_names_that_are_no_value();
     test_types();
     test_names_of_rejected_declarations();
+    test_names_of_generic_unions();
     test_names_of_generic_functions();
     test_requested_instances();
     test_generic_members();

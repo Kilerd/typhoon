@@ -70,6 +70,21 @@ fn test_clashes() {
     );
 }
 
+# Two members with the same text, which does not print.
+fn test_repeated_text() {
+    let lines = [
+        "enum E: str { A = \"\\u{10ffff}\", B = \"\\u{10ffff}\" }",
+        "fn main() {}",
+    ];
+    t.check_lines(
+        s2a_tests_spans.label_places(lines),
+        [
+            "^0:36-48 -0:18-30",
+        ],
+        "repeated text",
+    );
+}
+
 # ---- Functions the checker writes ----
 
 fn program() -> list<str> {
@@ -185,6 +200,7 @@ fn test_uses() {
 pub fn run() {
     test_repeated_names();
     test_clashes();
+    test_repeated_text();
     test_written_functions();
     test_uses();
 }

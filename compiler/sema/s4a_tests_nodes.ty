@@ -1,11 +1,29 @@
 # Self-tests of what the output of a program does not show: which functions the runtime
-# is given for the table keys of a program.
+# is given for the table keys of a program, how the types are laid out, and what single
+# steps of the checker do with types that no program declares.
 
+import ast.types.Ident;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirProgram;
 import sema.hir_program.NominalFns;
 import sema.mod_tests_support as t;
+import sema.protocols_enums;
+import sema.s1a_tests_open.open;
 import sema.s1b_tests_support as tests;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthKind;
+import sema.types_defs;
 import sema.types_defs.Nominal;
+import sema.types_enums.EnumBacking;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+
+# ---- Table keys ----
 
 fn program() -> list<str> {
     return [
@@ -70,6 +88,218 @@ fn test_functions_of_keys() {
     );
 }
 
+# Each key is registered once.
+fn test_keys_are_registered_once() {
+    let c = tests.declare([("main.ty", ["enum E { A }", "fn f(n: set<int>) {}", "fn main() {}"])]).checker;
+    let at = (0, 0, 0);
+    let seen: set<tuple<int, int>> = set();
+    t.check_true(not c.register_class_keys(seen, at) and len(seen) == 0, "no key of its own");
+    let _ = c.types.set_of(c.types.enum_ty(0));
+    t.check_true(c.register_class_keys(seen, at) and len(seen) == 1, "a new key");
+    t.check_true(not c.register_class_keys(seen, at) and len(seen) == 1, "a known key");
+}
+
+# ---- Layouts ----
+
+fn tier(layout: EnumLayout) -> str {
+    match layout {
+        EnumLayout.Unit => { return "Unit"; }
+        EnumLayout.Inline(inline) => {
+            let slots = ", ".join([slot.name for slot in inline.slots]);
+            return f"Inline({slots})";
+        }
+        EnumLayout.Heap => { return "Heap"; }
+    }
+}
+
+# A type that contains itself by value lives on the heap. One that contains itself
+# through a struct does not contain it by value.
+fn test_layouts() {
+    let lines = [
+        "union Tree { Leaf, Node(Tree, int, Tree), Many(items: list<Tree>) }",
+        "union Even { Zero, Next(Odd) }",
+        "union Odd { Next(Even) }",
+        "struct Chain { link: Link }",
+        "union Link { End, More(Chain) }",
+        "union Flag { On, Off }",
+        "enum Color { Red }",
+        "union Small { A(int), B }",
+        "union Wide { A(str, str, str, int, float, int), B(Small) }",
+        "fn main() {}",
+    ];
+    let made = tests.check_files([("main.ty", lines)]).program;
+    if made is None {
+        t.fail("the program is accepted");
+        return;
+    }
+    let infos = [made.types.enum_info(id) for id in range(8)];
+    t.check_lines(
+        [f"{info.name} {info.is_recursive} {tier(info.layout)}" for info in infos],
+        [
+            "Tree True Heap",
+            "Even True Heap",
+            "Odd True Heap",
+            "Link False Inline(Ptr)",
+            "Flag False Unit",
+            "Color False Unit",
+            "Small False Inline(I64)",
+            "Wide False Heap",
+        ],
+        "layouts",
+    );
+}
+
+# ---- Properties ----
+
+# Only a member of a pure `enum` has the built-in properties.
+fn test_properties() {
+    let decls = ["struct P { name: int }", "union U { A }", "enum E { A }"];
+    let f = open(decls, "(p: P, u: U, e: E)", []);
+    let c = f.checker();
+    let at = f.decl.name.span;
+    let name = Ident.new("name", at);
+    for id in range(2) {
+        let value = HirExpr.new(HirExprKind.Local(id), c.fn_state.locals[id].ty, at);
+        t.check_true(not c.reject_pure_enum_prop_assign(value, name), "an assignment");
+        t.check_true(c.check_pure_enum_property(value, name, at) is None, "a property");
+    }
+    f.check_diags([], "a struct and a union");
+    let member = HirExpr.new(HirExprKind.Local(2), c.types.enum_ty(1), at);
+    t.check_true(not c.reject_pure_enum_prop_assign(member, Ident.new("go", at)), "no property");
+    t.check_true(c.check_pure_enum_property(member, name, at) is not None, "a property");
+    f.check_diags([], "a member that is read");
+    t.check_true(c.reject_pure_enum_prop_assign(member, name), "an assignment");
+    f.check_diags(
+        ["cannot assign to built-in property `name` of enum `E` / ^[f] built-in enum properties are read-only"],
+        "a member that is assigned to",
+    );
+}
+
+# ---- Written functions ----
+
+fn text_of(expr: HirExpr) -> str {
+    match expr.kind {
+        HirExprKind.Int(value) => { return f"{value}"; }
+        HirExprKind.Str(value) => { return repr(value); }
+        HirExprKind.FString(parts) => {
+            let shown: list<str> = [];
+            for part in parts {
+                match part {
+                    HirFStringPart.Literal(text) => { shown.append(repr(text)); }
+                    HirFStringPart.Value(expr=value, ..) => { shown.append("_"); }
+                }
+            }
+            return " ".join(shown);
+        }
+        _ => { return "?"; }
+    }
+}
+
+# What each statement returns, by the case it is in.
+fn returned(stmts: list<HirStmt>) -> list<str> {
+    let found: list<str> = [];
+    for stmt in stmts {
+        match stmt {
+            HirStmt.Return(value) => {
+                if value is not None {
+                    found.append(text_of(value));
+                }
+            }
+            HirStmt.Switch(cases=cases, default=default, ..) => {
+                for case_ in cases {
+                    found.append(f"case {case_.value}: {returned(case_.body.stmts)[0]}");
+                }
+                found.append(f"default: {returned(default.stmts)[0]}");
+            }
+            _ => { found.append("?"); }
+        }
+    }
+    return found;
+}
+
+# An `enum` without a member, which the parser rejects, still has these functions.
+fn test_functions_of_no_member() {
+    let lines = [
+        "enum E { A, B }",
+        "enum N: int { A = 1, B = 2 }",
+        "enum S: str { A = \"a\", B = \"b\" }",
+        "fn main() {}",
+    ];
+    let c = tests.declare([("main.ty", lines)]).checker;
+    let (types, at) = (c.types, (0, 0, 0));
+    let requests = [(0, SynthKind.EnumName), (1, SynthKind.EnumValue), (2, SynthKind.EnumValue)];
+    let mut found: list<str> = [];
+    for request in requests + requests {
+        let (id, kind) = request;
+        let body = protocols_enums.helper_body(c, kind, types.enum_ty(id), at);
+        found = found + returned(body);
+        types.set_variants(id, []);
+        if id == 1 {
+            types.set_enum_backing(id, EnumBacking.Int([]));
+        }
+        if id == 2 {
+            types.set_enum_backing(id, EnumBacking.Str([]));
+        }
+    }
+    t.check_lines(
+        found,
+        [
+            "case 0: \"A\"",
+            "default: \"B\"",
+            "case 0: 1",
+            "default: 2",
+            "case 0: \"a\"",
+            "default: \"b\"",
+            "\"\"",
+            "0",
+            "\"\"",
+        ],
+        "functions of no member",
+    );
+}
+
+# A payload without a field, which no program declares, is shown with its parentheses.
+fn test_empty_payloads() {
+    let f = open(["union U { A }"], "()", []);
+    let (types, at) = (f.checker().types, f.decl.name.span);
+    let one = types_defs.TYPE_INT;
+    types.set_variants(0, [
+        VariantInfo(name="A", shape=VariantShape.Unit),
+        VariantInfo(name="T", shape=VariantShape.Tuple([])),
+        VariantInfo(name="N", shape=VariantShape.Named([])),
+        VariantInfo(name="P", shape=VariantShape.Tuple([one, one])),
+    ]);
+    let ty = types.enum_ty(0);
+    let body = protocols_enums.derived(f.checker(), BuiltinTrait.Repr, 0, ty, at);
+    t.check_lines(
+        returned(body),
+        [
+            "case 0: \"U.A\"",
+            "case 1: \"U.T()\"",
+            "case 2: \"U.N()\"",
+            "case 3: \"U.P(\" _ \", \" _ \")\"",
+            "default: \"\"",
+        ],
+        "empty payloads",
+    );
+}
+
+# Only four traits have a method that is written for a type.
+fn test_traits_that_are_not_derived() {
+    let f = open(["union U { A }"], "()", []);
+    let (c, at) = (f.checker(), f.decl.name.span);
+    let written = [
+        builtin.name for builtin in BuiltinTrait.values() if len(protocols_enums.derived(c, builtin, 0, c.types.enum_ty(0), at)) > 0
+    ];
+    t.check_lines(sorted(written), ["Eq", "Hash", "Ord", "Repr"], "derived traits");
+}
+
 pub fn run() {
     test_functions_of_keys();
+    test_keys_are_registered_once();
+    test_layouts();
+    test_properties();
+    test_functions_of_no_member();
+    test_empty_payloads();
+    test_traits_that_are_not_derived();
 }

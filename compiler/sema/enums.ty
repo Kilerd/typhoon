@@ -12,9 +12,9 @@ import ast.items.VariantPayload;
 import ast.types.Ident;
 import ast.types.TypeExpr;
 import diag.types as diag_types;
-import lexer.format as lex_format;
 import sema.assign;
 import sema.consts;
+import sema.debug_text;
 import sema.mod_names;
 import sema.resolve;
 import sema.state.Checker;
@@ -30,7 +30,6 @@ import sema.types_enums.VariantInfo;
 import sema.types_enums.VariantShape;
 import sema.types_layout;
 import sema.types_names;
-import support.buf.ByteBuf;
 
 pub trait EnumDeclarations {
     fn collect_enum_name(self, decl: EnumDecl, def: TypeDef);
@@ -195,7 +194,7 @@ fn report_unbacked_values(c: Checker, decl: EnumDecl) {
 # that was reported. Two members never have the same value.
 fn member_values(c: Checker, decl: EnumDecl, want: int) -> list<ConstValue | None> {
     let owner = decl.name.as_str();
-    # The member that has a value first, by how a diagnostic writes the value.
+    # The member that has a value first, by the value.
     let first: dict<str, tuple<str, tuple<int, int, int>>> = {};
     let values: list<ConstValue | None> = [];
     for variant in decl.variants {
@@ -206,9 +205,10 @@ fn member_values(c: Checker, decl: EnumDecl, want: int) -> list<ConstValue | Non
         }
         let written = variant.value;
         let at = if written is None { variant.name.span } else { written.span };
-        let shown = value_text(value);
-        if shown in first {
-            let (name, span) = first[shown];
+        let text = value_text(value);
+        if text in first {
+            let (name, span) = first[text];
+            let shown = if want == types_defs.TYPE_STR { debug_text.debug_str(text) } else { text };
             let diag = diag_types.Diagnostic.error(
                 f"duplicate backing value `{shown}` in enum `{owner}`",
             );
@@ -216,7 +216,7 @@ fn member_values(c: Checker, decl: EnumDecl, want: int) -> list<ConstValue | Non
             diag.add_secondary(span, f"first used by `{name}` here");
             c.error(diag);
         } else {
-            first[shown] = (variant.name.as_str(), at);
+            first[text] = (variant.name.as_str(), at);
         }
     }
     return values;
@@ -247,14 +247,10 @@ fn member_value(c: Checker, owner: str, variant: VariantDecl, want: int) -> Cons
     return value;
 }
 
-# A backing value as a diagnostic writes it.
+# The text of a `str` value, or the digits of an `int` value.
 fn value_text(value: ConstValue) -> str {
     match value {
-        ConstValue.Str(text) => {
-            let out = ByteBuf.new();
-            lex_format.push_escaped_str(out, text);
-            return out.to_str();
-        }
+        ConstValue.Str(text) => { return text; }
         _ => { return str(as_int(value)); }
     }
 }

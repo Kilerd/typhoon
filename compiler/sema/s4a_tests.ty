@@ -12,11 +12,13 @@ import sema.s4a_tests_modules;
 import sema.s4a_tests_nodes;
 import sema.s4a_tests_props;
 import sema.s4a_tests_spans;
+import sema.s4a_tests_text;
 import sema.s4a_tests_variants;
 
 pub fn run() {
     s4a_tests_decls.run();
     s4a_tests_backing.run();
+    s4a_tests_text.run();
     s4a_tests_props.run();
     s4a_tests_variants.run();
     s4a_tests_impls.run();

@@ -305,6 +305,22 @@ fn test_repeated_members_and_values_together() {
     );
 }
 
+fn test_repeated_texts_that_do_not_print() {
+    tests.rejects(
+        "repeated texts that do not print",
+        [
+            "enum E: str { A = \"\\u{10ffff}\", B = \"\\u{10ffff}\" }",
+            "enum F: str { A = \"\\u{378}\\u{301}é\", B = \"'\\\"\\\\\", C = \"\\u{378}\" + \"\\u{301}é\", D = \"'\" + \"\\\"\\\\\" }",
+            "fn main() {}",
+        ],
+        [
+            "duplicate backing value `\"\\u{10ffff}\"` in enum `E` / ^[\"\\u{10ffff}\"] duplicate backing value / -[\"\\u{10ffff}\"] first used by `A` here",
+            "duplicate backing value `\"\\u{378}\\u{301}é\"` in enum `F` / ^[\"\\u{378}\" + \"\\u{301}é\"] duplicate backing value / -[\"\\u{378}\\u{301}é\"] first used by `A` here",
+            "duplicate backing value `\"'\\\"\\\\\"` in enum `F` / ^[\"'\" + \"\\\"\\\\\"] duplicate backing value / -[\"'\\\"\\\\\"] first used by `B` here",
+        ],
+    );
+}
+
 pub fn run() {
     test_numbers_that_are_constants();
     test_texts_that_are_constants();
@@ -314,4 +330,5 @@ pub fn run() {
     test_repeated_values();
     test_values_without_a_backing_type();
     test_repeated_members_and_values_together();
+    test_repeated_texts_that_do_not_print();
 }
