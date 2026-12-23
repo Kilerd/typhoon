@@ -1,0 +1,264 @@
+# Arithmetic, comparisons and conversions, on operands that are already
+# evaluated.
+#
+# `int` wraps, so no operation carries `nsw`; `float` operations carry no fast
+# math flag, so the result never depends on what the target can fuse.
+
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.types;
+import codegen.values;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.MinMax;
+
+# The smallest `int`, whose division by -1 wraps.
+const I64_MIN: str = "-9223372036854775808";
+
+pub trait EmitOps {
+    fn int_bin(self, op: IntOp, lhs: str, rhs: str, constant: int | None) -> str;
+    fn int_div(self, lhs: str, rhs: str, constant: int | None) -> str;
+    fn float_bin(self, op: FloatOp, lhs: str, rhs: str) -> str;
+    fn int_cmp(self, op: CmpOp, lhs: str, rhs: str) -> str;
+    fn bool_cmp(self, op: CmpOp, lhs: str, rhs: str) -> str;
+    fn float_cmp(self, op: CmpOp, lhs: str, rhs: str) -> str;
+    fn str_cmp(self, op: CmpOp, lhs: str, rhs: str) -> str;
+    fn int_min_max(self, op: MinMax, lhs: str, rhs: str) -> str;
+    fn float_min_max(self, op: MinMax, lhs: str, rhs: str) -> str;
+}
+
+impl EmitOps for Emitter {
+    # `constant` is the value of the right operand when it is a literal.
+    fn int_bin(self, op: IntOp, lhs: str, rhs: str, constant: int | None) -> str {
+        match op {
+            IntOp.Add => { return self.binop("add", "i64", lhs, rhs); }
+            IntOp.Sub => { return self.binop("sub", "i64", lhs, rhs); }
+            IntOp.Mul => { return self.binop("mul", "i64", lhs, rhs); }
+            IntOp.BitAnd => { return self.binop("and", "i64", lhs, rhs); }
+            IntOp.BitOr => { return self.binop("or", "i64", lhs, rhs); }
+            IntOp.BitXor => { return self.binop("xor", "i64", lhs, rhs); }
+            IntOp.Shl => { return shift_left(self, lhs, rhs, constant); }
+            IntOp.Shr => { return shift_right(self, lhs, rhs, constant); }
+            IntOp.Pow => {
+                return self.call_runtime(runtime.INT_POW, "i64", f"@ty_int_pow(i64 {lhs}, i64 {rhs})");
+            }
+            IntOp.FloorDiv => { return div_mod(self, False, lhs, rhs, constant); }
+            IntOp.Mod => { return div_mod(self, True, lhs, rhs, constant); }
+        }
+    }
+
+    # `/` on two `int`s, which yields a `float`.
+    fn int_div(self, lhs: str, rhs: str, constant: int | None) -> str {
+        if constant is None {
+            check_divisor(self, rhs);
+        } else if constant == 0 {
+            self.emit_panic("integer division by zero");
+            return "0.0";
+        }
+        let a = self.fresh();
+        let b = self.fresh();
+        self.emit(f"{a} = sitofp i64 {lhs} to double");
+        self.emit(f"{b} = sitofp i64 {rhs} to double");
+        return self.binop("fdiv", "double", a, b);
+    }
+
+    fn float_bin(self, op: FloatOp, lhs: str, rhs: str) -> str {
+        match op {
+            FloatOp.Add => { return self.binop("fadd", "double", lhs, rhs); }
+            FloatOp.Sub => { return self.binop("fsub", "double", lhs, rhs); }
+            FloatOp.Mul => { return self.binop("fmul", "double", lhs, rhs); }
+            FloatOp.Div => { return self.binop("fdiv", "double", lhs, rhs); }
+            FloatOp.FloorDiv => { return floor(self, self.binop("fdiv", "double", lhs, rhs)); }
+            FloatOp.Mod => { return float_mod(self, lhs, rhs); }
+            FloatOp.Pow => {
+                let call = f"@ty_float_pow(double {lhs}, double {rhs})";
+                return self.call_runtime(runtime.FLOAT_POW, "double", call);
+            }
+        }
+    }
+
+    fn int_cmp(self, op: CmpOp, lhs: str, rhs: str) -> str {
+        return self.binop(f"icmp {int_predicate(op)}", "i64", lhs, rhs);
+    }
+
+    # Unsigned, so that `False < True`: an `i1` `true` is -1 when signed.
+    fn bool_cmp(self, op: CmpOp, lhs: str, rhs: str) -> str {
+        let pred = match op {
+            CmpOp.Eq => { "eq" }
+            CmpOp.Ne => { "ne" }
+            CmpOp.Lt => { "ult" }
+            CmpOp.Le => { "ule" }
+            CmpOp.Gt => { "ugt" }
+            CmpOp.Ge => { "uge" }
+        };
+        return self.binop(f"icmp {pred}", "i1", lhs, rhs);
+    }
+
+    # Ordered, so that every comparison with a NaN is false, except `!=`, which
+    # is the negation of `==`.
+    fn float_cmp(self, op: CmpOp, lhs: str, rhs: str) -> str {
+        let pred = match op {
+            CmpOp.Eq => { "oeq" }
+            CmpOp.Ne => { "une" }
+            CmpOp.Lt => { "olt" }
+            CmpOp.Le => { "ole" }
+            CmpOp.Gt => { "ogt" }
+            CmpOp.Ge => { "oge" }
+        };
+        return self.binop(f"fcmp {pred}", "double", lhs, rhs);
+    }
+
+    # The order is that of the bytes, which in UTF-8 is that of the code points.
+    fn str_cmp(self, op: CmpOp, lhs: str, rhs: str) -> str {
+        if op == CmpOp.Eq or op == CmpOp.Ne {
+            let raw = self.call_runtime(runtime.STR_EQ, "i8", f"@ty_str_eq(ptr {lhs}, ptr {rhs})");
+            let pred = if op == CmpOp.Eq { "ne" } else { "eq" };
+            return self.binop(f"icmp {pred}", "i8", raw, "0");
+        }
+        let raw = self.call_runtime(runtime.STR_CMP, "i64", f"@ty_str_cmp(ptr {lhs}, ptr {rhs})");
+        return self.int_cmp(op, raw, "0");
+    }
+
+    fn int_min_max(self, op: MinMax, lhs: str, rhs: str) -> str {
+        let pred = if op == MinMax.Min { "slt" } else { "sgt" };
+        let cond = self.binop(f"icmp {pred}", "i64", rhs, lhs);
+        return select(self, cond, "i64", rhs, lhs);
+    }
+
+    fn float_min_max(self, op: MinMax, lhs: str, rhs: str) -> str {
+        let pred = if op == MinMax.Min { "olt" } else { "ogt" };
+        let cond = self.binop(f"fcmp {pred}", "double", rhs, lhs);
+        return select(self, cond, "double", rhs, lhs);
+    }
+}
+
+fn int_predicate(op: CmpOp) -> str {
+    match op {
+        CmpOp.Eq => { return "eq"; }
+        CmpOp.Ne => { return "ne"; }
+        CmpOp.Lt => { return "slt"; }
+        CmpOp.Le => { return "sle"; }
+        CmpOp.Gt => { return "sgt"; }
+        CmpOp.Ge => { return "sge"; }
+    }
+}
+
+fn select(e: Emitter, cond: str, ty: str, then: str, else_: str) -> str {
+    let out = e.fresh();
+    e.emit(f"{out} = select i1 {cond}, {ty} {then}, {ty} {else_}");
+    return out;
+}
+
+# ---- `//` and `%` ----
+
+# Panics when the divisor `rhs` is zero.
+fn check_divisor(e: Emitter, rhs: str) {
+    let zero = e.binop("icmp eq", "i64", rhs, "0");
+    e.panic_if(zero, "integer division by zero");
+}
+
+# Flooring `//` and `%`. The one division that is poison in LLVM, the smallest
+# `int` by -1, divides by 1 instead, which gives exactly the wrapped result.
+fn div_mod(e: Emitter, want_mod: bool, lhs: str, rhs: str, constant: int | None) -> str {
+    if constant is None {
+        check_divisor(e, rhs);
+        let is_min = e.binop("icmp eq", "i64", lhs, I64_MIN);
+        let is_neg1 = e.binop("icmp eq", "i64", rhs, "-1");
+        let overflow = e.binop("and", "i1", is_min, is_neg1);
+        let safe = select(e, overflow, "i64", "1", rhs);
+        return div_mod_body(e, want_mod, lhs, safe, rhs);
+    }
+    if constant == 0 {
+        e.emit_panic("integer division by zero");
+        return "0";
+    }
+    if constant == -1 {
+        e.comment("x // -1 and x % -1 need no division");
+        if want_mod {
+            return "0";
+        }
+        return e.binop("sub", "i64", "0", lhs);
+    }
+    return div_mod_body(e, want_mod, lhs, rhs, rhs);
+}
+
+# Divides, then corrects toward negative infinity: `sdiv` and `srem` truncate
+# toward zero. The two divisors differ only in the case `div_mod` redirects;
+# `sign` is the one whose sign decides the correction.
+fn div_mod_body(e: Emitter, want_mod: bool, lhs: str, divisor: str, sign: str) -> str {
+    let rem = e.binop("srem", "i64", lhs, divisor);
+    let non_zero = e.binop("icmp ne", "i64", rem, "0");
+    let rem_neg = e.binop("icmp slt", "i64", rem, "0");
+    let div_neg = e.binop("icmp slt", "i64", sign, "0");
+    let differ = e.binop("xor", "i1", rem_neg, div_neg);
+    let adjust = e.binop("and", "i1", non_zero, differ);
+    if want_mod {
+        let shifted = e.binop("add", "i64", rem, sign);
+        return select(e, adjust, "i64", shifted, rem);
+    }
+    let quot = e.binop("sdiv", "i64", lhs, divisor);
+    let lowered = e.binop("sub", "i64", quot, "1");
+    return select(e, adjust, "i64", lowered, quot);
+}
+
+# ---- Shifts ----
+
+# Panics when the shift amount `rhs` is negative, and returns whether it is
+# larger than 63.
+fn check_shift(e: Emitter, rhs: str) -> str {
+    let negative = e.binop("icmp slt", "i64", rhs, "0");
+    e.panic_if(negative, "negative shift amount");
+    return e.binop("icmp sgt", "i64", rhs, "63");
+}
+
+# `<<`: shifting by 64 or more yields 0.
+fn shift_left(e: Emitter, lhs: str, rhs: str, constant: int | None) -> str {
+    if constant is None {
+        let too_big = check_shift(e, rhs);
+        let masked = e.binop("and", "i64", rhs, "63");
+        let shifted = e.binop("shl", "i64", lhs, masked);
+        return select(e, too_big, "i64", "0", shifted);
+    }
+    if constant < 0 {
+        e.emit_panic("negative shift amount");
+        return "0";
+    }
+    if constant > 63 {
+        return "0";
+    }
+    return e.binop("shl", "i64", lhs, rhs);
+}
+
+# `>>`: shifting by 64 or more leaves the sign.
+fn shift_right(e: Emitter, lhs: str, rhs: str, constant: int | None) -> str {
+    if constant is None {
+        let too_big = check_shift(e, rhs);
+        let clamped = select(e, too_big, "i64", "63", rhs);
+        return e.binop("ashr", "i64", lhs, clamped);
+    }
+    if constant < 0 {
+        e.emit_panic("negative shift amount");
+        return "0";
+    }
+    let amount = if constant > 63 { "63" } else { rhs };
+    return e.binop("ashr", "i64", lhs, amount);
+}
+
+# ---- float ----
+
+fn floor(e: Emitter, value: str) -> str {
+    return e.call_runtime(runtime.FLOAT_FLOOR, "double", f"@llvm.floor.f64(double {value})");
+}
+
+# `a - b * floor(a / b)`. A zero remainder takes the sign of the divisor
+# (`4.0 % -2.0` is `-0.0`), where the subtraction always yields `+0.0`.
+fn float_mod(e: Emitter, lhs: str, rhs: str) -> str {
+    let floored = floor(e, e.binop("fdiv", "double", lhs, rhs));
+    let scaled = e.binop("fmul", "double", rhs, floored);
+    let rem = e.binop("fsub", "double", lhs, scaled);
+    let is_zero = e.binop("fcmp oeq", "double", rem, "0.0");
+    let copysign = f"@llvm.copysign.f64(double 0.0, double {rhs})";
+    let zero = e.call_runtime(runtime.FLOAT_COPYSIGN, "double", copysign);
+    return select(e, is_zero, "double", zero, rem);
+}

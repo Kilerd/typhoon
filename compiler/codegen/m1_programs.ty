@@ -1,0 +1,521 @@
+# The programs whose generated text `codegen.m1_tests` compares with that of
+# stage0, built as the checker lowers the source above each of them.
+
+import codegen.m1_support as hir;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.MinMax;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.types_core.TypeArena;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.Nominal;
+import sema.types_defs.StructPath;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_BYTES;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+
+fn main_fn(stmts: list<HirStmt>) -> HirFunction {
+    return hir.function("main", TYPE_UNIT, [], stmts);
+}
+
+# print("Hello, Typhoon!");
+pub fn hello() -> HirProgram {
+    return hir.program(TypeArena.new(), [main_fn([hir.print_([hir.str_("Hello, Typhoon!")])])]);
+}
+
+# fn fib(n: int) -> int {
+#     if n < 2 {
+#         return n;
+#     }
+#     return fib(n - 1) + fib(n - 2);
+# }
+# print(fib(20));
+pub fn fibonacci() -> HirProgram {
+    let n = hir.get(0, TYPE_INT);
+    let before = hir.call(0, [hir.int_bin(IntOp.Sub, n, hir.int_(1))], TYPE_INT);
+    let earlier = hir.call(0, [hir.int_bin(IntOp.Sub, n, hir.int_(2))], TYPE_INT);
+    let fib = hir.function("fib", TYPE_INT, [hir.param("n", TYPE_INT)], [
+        hir.if_(hir.int_cmp(CmpOp.Lt, n, hir.int_(2)), [hir.ret(n)]),
+        hir.ret(hir.add(before, earlier)),
+    ]);
+    let main = main_fn([hir.print_([hir.call(0, [hir.int_(20)], TYPE_INT)])]);
+    return hir.program(TypeArena.new(), [fib, main]);
+}
+
+# fn divide(a: int, b: int) {
+#     print(a // b, a % b, a // 3, a % -1);
+# }
+fn divide_fn(a: HirExpr, b: HirExpr) -> HirFunction {
+    let params = [hir.param("a", TYPE_INT), hir.param("b", TYPE_INT)];
+    return hir.function("divide", TYPE_UNIT, params, [hir.print_([
+        hir.int_bin(IntOp.FloorDiv, a, b),
+        hir.int_bin(IntOp.Mod, a, b),
+        hir.int_bin(IntOp.FloorDiv, a, hir.int_(3)),
+        hir.int_bin(IntOp.Mod, a, hir.int_(-1)),
+    ])]);
+}
+
+# let a = -17;
+# let b = 5;
+# divide(a, b);
+# print(a / b, a ** 2, b ** b, ~a & 12 | b ^ 1);
+# print(a << 2, a >> 70, b << a + 20, a >> b);
+# print(abs(a), min(a, b), max(a, b), float(a));
+pub fn integers() -> HirProgram {
+    let a = hir.get(0, TYPE_INT);
+    let b = hir.get(1, TYPE_INT);
+    let masked = hir.int_bin(IntOp.BitAnd, hir.ex(HirExprKind.IntNot(a), TYPE_INT), hir.int_(12));
+    let main = hir.function("main", TYPE_UNIT, [hir.local("a", TYPE_INT), hir.local("b", TYPE_INT)], [
+        hir.set_(0, hir.int_(-17)),
+        hir.set_(1, hir.int_(5)),
+        HirStmt.Expr(hir.call(0, [a, b], TYPE_UNIT)),
+        hir.print_([
+            hir.ex(HirExprKind.IntDiv(lhs=a, rhs=b), TYPE_FLOAT),
+            hir.ex(HirExprKind.IntSquare(a), TYPE_INT),
+            hir.int_bin(IntOp.Pow, b, b),
+            hir.int_bin(IntOp.BitOr, masked, hir.int_bin(IntOp.BitXor, b, hir.int_(1))),
+        ]),
+        hir.print_([
+            hir.int_bin(IntOp.Shl, a, hir.int_(2)),
+            hir.int_bin(IntOp.Shr, a, hir.int_(70)),
+            hir.int_bin(IntOp.Shl, b, hir.add(a, hir.int_(20))),
+            hir.int_bin(IntOp.Shr, a, b),
+        ]),
+        hir.print_([
+            hir.ex(HirExprKind.IntAbs(a), TYPE_INT),
+            hir.ex(HirExprKind.IntMinMax(op=MinMax.Min, lhs=a, rhs=b), TYPE_INT),
+            hir.ex(HirExprKind.IntMinMax(op=MinMax.Max, lhs=a, rhs=b), TYPE_INT),
+            hir.ex(HirExprKind.IntToFloat(a), TYPE_FLOAT),
+        ]),
+    ]);
+    return hir.program(TypeArena.new(), [divide_fn(a, b), main]);
+}
+
+# let x = 7.5;
+# let y = -2.0;
+# print(x + y, x - y, x * y, x / y);
+# print(x // y, x % y, x ** 0.5, x ** 2.0, x ** y);
+# print(-x, float(x), abs(y), int(x), min(x, y), max(x, y));
+# print(0.1, 1e300, 0.30000000000000004);
+pub fn floats() -> HirProgram {
+    let x = hir.get(0, TYPE_FLOAT);
+    let y = hir.get(1, TYPE_FLOAT);
+    let main = hir.function("main", TYPE_UNIT, [hir.local("x", TYPE_FLOAT), hir.local("y", TYPE_FLOAT)], [
+        hir.set_(0, hir.float_(7.5)),
+        hir.set_(1, hir.float_(-2.0)),
+        hir.print_([
+            hir.float_bin(FloatOp.Add, x, y),
+            hir.float_bin(FloatOp.Sub, x, y),
+            hir.float_bin(FloatOp.Mul, x, y),
+            hir.float_bin(FloatOp.Div, x, y),
+        ]),
+        hir.print_([
+            hir.float_bin(FloatOp.FloorDiv, x, y),
+            hir.float_bin(FloatOp.Mod, x, y),
+            hir.ex(HirExprKind.FloatSqrt(x), TYPE_FLOAT),
+            hir.ex(HirExprKind.FloatSquare(x), TYPE_FLOAT),
+            hir.float_bin(FloatOp.Pow, x, y),
+        ]),
+        hir.print_([
+            hir.ex(HirExprKind.FloatNeg(x), TYPE_FLOAT),
+            hir.ex(HirExprKind.FloatFence(x), TYPE_FLOAT),
+            hir.ex(HirExprKind.FloatAbs(y), TYPE_FLOAT),
+            hir.ex(HirExprKind.FloatToInt(x), TYPE_INT),
+            hir.ex(HirExprKind.FloatMinMax(op=MinMax.Min, lhs=x, rhs=y), TYPE_FLOAT),
+            hir.ex(HirExprKind.FloatMinMax(op=MinMax.Max, lhs=x, rhs=y), TYPE_FLOAT),
+        ]),
+        hir.print_([hir.float_(0.1), hir.float_(1e300), hir.float_(0.30000000000000004)]),
+    ]);
+    return hir.program(TypeArena.new(), [main]);
+}
+
+# fn edges(a: int) -> int {
+#     print(a << -1, a >> -1, a << 70, a // -1);
+#     print(a // 0, a % 0, a / 0);
+#     for i in range(0, 3, 0) {
+#         print(i);
+#     }
+#     return a >> 63;
+# }
+# for i in range(0, 5, 9223372036854775807) {
+#     print(i, "é\\\n\t");
+# }
+# print(edges(1));
+pub fn edges() -> HirProgram {
+    let a = hir.get(0, TYPE_INT);
+    let i = hir.get(1, TYPE_INT);
+    let edges = hir.function("edges", TYPE_INT, [hir.param("a", TYPE_INT), hir.local("i", TYPE_INT)], [
+        hir.print_([
+            hir.int_bin(IntOp.Shl, a, hir.int_(-1)),
+            hir.int_bin(IntOp.Shr, a, hir.int_(-1)),
+            hir.int_bin(IntOp.Shl, a, hir.int_(70)),
+            hir.int_bin(IntOp.FloorDiv, a, hir.int_(-1)),
+        ]),
+        hir.print_([
+            hir.int_bin(IntOp.FloorDiv, a, hir.int_(0)),
+            hir.int_bin(IntOp.Mod, a, hir.int_(0)),
+            hir.ex(HirExprKind.IntDiv(lhs=a, rhs=hir.int_(0)), TYPE_FLOAT),
+        ]),
+        hir.for_range(1, hir.int_(0), hir.int_(3), hir.int_(0), [hir.print_([i])]),
+        hir.ret(hir.int_bin(IntOp.Shr, a, hir.int_(63))),
+    ]);
+    let j = hir.get(0, TYPE_INT);
+    let wide = hir.int_(9223372036854775807);
+    let main = hir.function("main", TYPE_UNIT, [hir.local("i", TYPE_INT)], [
+        hir.for_range(0, hir.int_(0), hir.int_(5), wide, [hir.print_([j, hir.str_("é\\\n\t")])]),
+        hir.print_([hir.call(0, [hir.int_(1)], TYPE_INT)]),
+    ]);
+    return hir.program(TypeArena.new(), [edges, main]);
+}
+
+# fn side(n: int) -> bool {
+#     print(n);
+#     return n > 0;
+# }
+# let a = "ab";
+# print(side(1) and side(0) or side(2));
+# print(not side(-1), a == "ab", a != "b", a < "b", len(a + "c"));
+# print(1.5 <= 2.5, 1.5 != 1.5, side(3) == True);
+pub fn logic() -> HirProgram {
+    let n = hir.get(0, TYPE_INT);
+    let side = hir.function("side", TYPE_BOOL, [hir.param("n", TYPE_INT)], [
+        hir.print_([n]),
+        hir.ret(hir.int_cmp(CmpOp.Gt, n, hir.int_(0))),
+    ]);
+    let called = [hir.call(0, [hir.int_(v)], TYPE_BOOL) for v in [-1, 0, 1, 2, 3]];
+    let both = hir.ex(HirExprKind.And(lhs=called[2], rhs=called[1]), TYPE_BOOL);
+    let a = hir.get(0, TYPE_STR);
+    let main = hir.function("main", TYPE_UNIT, [hir.local("a", TYPE_STR)], [
+        hir.set_(0, hir.str_("ab")),
+        hir.print_([hir.ex(HirExprKind.Or(lhs=both, rhs=called[3]), TYPE_BOOL)]),
+        hir.print_([
+            hir.ex(HirExprKind.Not(called[0]), TYPE_BOOL),
+            hir.str_cmp(CmpOp.Eq, a, hir.str_("ab")),
+            hir.str_cmp(CmpOp.Ne, a, hir.str_("b")),
+            hir.str_cmp(CmpOp.Lt, a, hir.str_("b")),
+            hir.ex(HirExprKind.StrLen(hir.concat(a, hir.str_("c"))), TYPE_INT),
+        ]),
+        hir.print_([
+            hir.ex(HirExprKind.FloatCmp(op=CmpOp.Le, lhs=hir.float_(1.5), rhs=hir.float_(2.5)), TYPE_BOOL),
+            hir.ex(HirExprKind.FloatCmp(op=CmpOp.Ne, lhs=hir.float_(1.5), rhs=hir.float_(1.5)), TYPE_BOOL),
+            hir.ex(HirExprKind.BoolCmp(op=CmpOp.Eq, lhs=called[4], rhs=hir.bool_(True)), TYPE_BOOL),
+        ]),
+    ]);
+    return hir.program(TypeArena.new(), [side, main]);
+}
+
+# fn half(n: int) -> int | None {
+#     if n % 2 == 0 {
+#         return n // 2;
+#     }
+#     return None;
+# }
+fn half_fn(opt_int: int) -> HirFunction {
+    let n = hir.get(0, TYPE_INT);
+    let even = hir.int_cmp(CmpOp.Eq, hir.int_bin(IntOp.Mod, n, hir.int_(2)), hir.int_(0));
+    let halved = hir.int_bin(IntOp.FloorDiv, n, hir.int_(2));
+    return hir.function("half", opt_int, [hir.param("n", TYPE_INT)], [
+        hir.if_(even, [hir.ret(hir.ex(HirExprKind.OptionalSome(halved), opt_int))]),
+        hir.ret(hir.ex(HirExprKind.NoneRef, opt_int)),
+    ]);
+}
+
+# fn name(flag: bool | None) -> str | None {
+#     if flag is None {
+#         return None;
+#     }
+#     return str(flag);
+# }
+fn name_fn(opt_bool: int, opt_str: int) -> HirFunction {
+    let flag = hir.get(0, opt_bool);
+    let text = hir.to_str(hir.ex(HirExprKind.OptionalValue(flag), TYPE_BOOL));
+    return hir.function("name", opt_str, [hir.param("flag", opt_bool)], [
+        hir.if_(hir.is_none(flag, False), [hir.ret(hir.ex(HirExprKind.NoneRef, opt_str))]),
+        hir.ret(HirExpr.new(text.kind, opt_str, text.span)),
+    ]);
+}
+
+# let h = half(10);
+# if h is not None {
+#     print(h + 1);
+# }
+# print(half(3), name(True), f"{name(None)} {h}");
+pub fn optionals() -> HirProgram {
+    let types = TypeArena.new();
+    let opt_int = types.optional_of(TYPE_INT);
+    let opt_bool = types.optional_of(TYPE_BOOL);
+    let opt_str = types.optional_of(TYPE_STR);
+    let h = hir.get(0, opt_int);
+    let some = hir.ex(HirExprKind.OptionalSome(hir.bool_(True)), opt_bool);
+    let none = hir.ex(HirExprKind.NoneRef, opt_bool);
+    let main = hir.function("main", TYPE_UNIT, [hir.local("h", opt_int)], [
+        hir.set_(0, hir.call(0, [hir.int_(10)], opt_int)),
+        hir.if_(hir.is_none(h, True), [
+            hir.print_([hir.add(hir.ex(HirExprKind.OptionalValue(h), TYPE_INT), hir.int_(1))]),
+        ]),
+        hir.print_([
+            hir.call(0, [hir.int_(3)], opt_int),
+            hir.call(1, [some], opt_str),
+            hir.ex(HirExprKind.FString([
+                HirFStringPart.Value(expr=hir.call(1, [none], opt_str), spec=FormatSpec.Display),
+                HirFStringPart.Literal(" "),
+                HirFStringPart.Value(expr=h, spec=FormatSpec.Display),
+            ]), TYPE_STR),
+        ]),
+    ]);
+    return hir.program(types, [half_fn(opt_int), name_fn(opt_bool, opt_str), main]);
+}
+
+# let mut i = 0;
+# while True {
+#     i = i + 1;
+#     if i == 2 {
+#         continue;
+#     }
+#     if i > 4 {
+#         break;
+#     }
+#     print(i);
+# }
+# for j in range(3) {
+#     print(j);
+# }
+# for k in range(10, 0, -4) {
+#     print(k);
+# }
+# for l in range(2, 0, -1) {
+#     print(l);
+# }
+# for m in range(0, 7, i) {
+#     print(m);
+# }
+pub fn loops() -> HirProgram {
+    let i = hir.get(0, TYPE_INT);
+    let main = hir.function("main", TYPE_UNIT, [hir.local(name, TYPE_INT) for name in ["i", "j", "k", "l", "m"]], [
+        hir.set_(0, hir.int_(0)),
+        HirStmt.While(cond=hir.bool_(True), body=hir.block([
+            hir.set_(0, hir.add(i, hir.int_(1))),
+            hir.if_(hir.int_cmp(CmpOp.Eq, i, hir.int_(2)), [HirStmt.Continue]),
+            hir.if_(hir.int_cmp(CmpOp.Gt, i, hir.int_(4)), [HirStmt.Break]),
+            hir.print_([i]),
+        ])),
+        hir.for_range(1, hir.int_(0), hir.int_(3), hir.int_(1), [hir.print_([hir.get(1, TYPE_INT)])]),
+        hir.for_range(2, hir.int_(10), hir.int_(0), hir.int_(-4), [hir.print_([hir.get(2, TYPE_INT)])]),
+        hir.for_range(3, hir.int_(2), hir.int_(0), hir.int_(-1), [hir.print_([hir.get(3, TYPE_INT)])]),
+        hir.for_range(4, hir.int_(0), hir.int_(7), i, [hir.print_([hir.get(4, TYPE_INT)])]),
+    ]);
+    return hir.program(TypeArena.new(), [main]);
+}
+
+# let n = 2;
+# let x = 1.5;
+# let s = "é\"";
+# print();
+# print(n, x, True, s);
+# eprint(s, n);
+# print(f"n={n} x={x:.2f} {s}{{}} {x} {False}");
+# print(repr(s), str(x) + f"" + str(s));
+pub fn output() -> HirProgram {
+    let n = hir.get(0, TYPE_INT);
+    let x = hir.get(1, TYPE_FLOAT);
+    let s = hir.get(2, TYPE_STR);
+    let parts = [
+        HirFStringPart.Literal("n="),
+        HirFStringPart.Value(expr=n, spec=FormatSpec.Display),
+        HirFStringPart.Literal(" x="),
+        HirFStringPart.Value(expr=x, spec=FormatSpec.Fixed(2)),
+        HirFStringPart.Literal(" "),
+        HirFStringPart.Value(expr=s, spec=FormatSpec.Display),
+        HirFStringPart.Literal("{} "),
+        HirFStringPart.Value(expr=x, spec=FormatSpec.Display),
+        HirFStringPart.Literal(" "),
+        HirFStringPart.Value(expr=hir.bool_(False), spec=FormatSpec.Display),
+    ];
+    let empty = hir.ex(HirExprKind.FString([]), TYPE_STR);
+    let locals = [hir.local("n", TYPE_INT), hir.local("x", TYPE_FLOAT), hir.local("s", TYPE_STR)];
+    let main = hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.int_(2)),
+        hir.set_(1, hir.float_(1.5)),
+        hir.set_(2, hir.str_("é\"")),
+        hir.print_([]),
+        hir.print_([n, x, hir.bool_(True), s]),
+        hir.eprint_([s, n]),
+        hir.print_([hir.ex(HirExprKind.FString(parts), TYPE_STR)]),
+        hir.print_([
+            hir.ex(HirExprKind.Repr(s), TYPE_STR),
+            hir.concat(hir.concat(hir.to_str(x), empty), hir.to_str(s)),
+        ]),
+    ]);
+    return hir.program(TypeArena.new(), [main]);
+}
+
+# fn scale(x: float, factor: float = 2.0, label: str = "x") -> float {
+#     print(label, x);
+#     return x * factor;
+# }
+fn scale_fn() -> HirFunction {
+    let x = hir.get(0, TYPE_FLOAT);
+    let params = [hir.param("x", TYPE_FLOAT), hir.param("factor", TYPE_FLOAT), hir.param("label", TYPE_STR)];
+    return hir.function("scale", TYPE_FLOAT, params, [
+        hir.print_([hir.get(2, TYPE_STR), x]),
+        hir.ret(hir.float_bin(FloatOp.Mul, x, hir.get(1, TYPE_FLOAT))),
+    ]);
+}
+
+# fn check(n: int) {
+#     if n > 3 {
+#         panic("too big: " + str(n));
+#     }
+#     if n < 0 {
+#         return;
+#     }
+#     process.exit(n);
+# }
+fn check_fn() -> HirFunction {
+    let n = hir.get(0, TYPE_INT);
+    return hir.function("check", TYPE_UNIT, [hir.param("n", TYPE_INT)], [
+        hir.if_(hir.int_cmp(CmpOp.Gt, n, hir.int_(3)), [
+            HirStmt.Panic(hir.concat(hir.str_("too big: "), hir.to_str(n))),
+        ]),
+        hir.if_(hir.int_cmp(CmpOp.Lt, n, hir.int_(0)), [HirStmt.Return(None)]),
+        HirStmt.ProcessExit(n),
+    ]);
+}
+
+fn call_scale(args: list<HirExpr>, eval_order: list<int>) -> HirExpr {
+    return hir.ex(HirExprKind.Call(func=0, args=args, eval_order=eval_order), TYPE_FLOAT);
+}
+
+# print(scale(1.0));
+# print(scale(label="k", factor=3.0, x=scale(2.0)));
+# check(-1);
+# check(3);
+pub fn calls() -> HirProgram {
+    let inner = call_scale([hir.float_(2.0), hir.float_(2.0), hir.str_("x")], [0]);
+    let main = main_fn([
+        hir.print_([call_scale([hir.float_(1.0), hir.float_(2.0), hir.str_("x")], [0])]),
+        hir.print_([call_scale([inner, hir.float_(3.0), hir.str_("k")], [2, 1, 0])]),
+        HirStmt.Expr(hir.call(1, [hir.int_(-1)], TYPE_UNIT)),
+        HirStmt.Expr(hir.call(1, [hir.int_(3)], TYPE_UNIT)),
+    ]);
+    return hir.program(TypeArena.new(), [scale_fn(), check_fn(), main]);
+}
+
+# fn show(xs: list<int>, t: tuple<bool, str | None>, one: tuple<list<str>>, b: bytes) {
+#     print(xs);
+#     eprint(t, one);
+#     print(repr(b), b is b);
+# }
+# print("ok");
+pub fn containers() -> HirProgram {
+    let types = TypeArena.new();
+    let ints = types.list_of(TYPE_INT);
+    let pair = types.tuple_of([TYPE_BOOL, types.optional_of(TYPE_STR)]);
+    let one = types.tuple_of([types.list_of(TYPE_STR)]);
+    let b = hir.get(3, TYPE_BYTES);
+    let params = [hir.param("xs", ints), hir.param("t", pair), hir.param("one", one), hir.param("b", TYPE_BYTES)];
+    let show = hir.function("show", TYPE_UNIT, params, [
+        hir.print_([hir.get(0, ints)]),
+        hir.eprint_([hir.get(1, pair), hir.get(2, one)]),
+        hir.print_([
+            hir.ex(HirExprKind.Repr(b), TYPE_STR),
+            hir.ex(HirExprKind.RefEq(lhs=b, rhs=b, negated=False), TYPE_BOOL),
+        ]),
+    ]);
+    return hir.program(types, [show, main_fn([hir.print_([hir.str_("ok")])])]);
+}
+
+# struct Point { x: int, on: bool }
+# union Mark { Red, Blue }
+# union Shape { Dot, Line(float, bool) }
+# union Tree { Leaf, Node(Tree, int | None) }
+pub fn declare_types(types: TypeArena) -> list<int> {
+    let (point, point_ty) = types.declare_class("Point");
+    types.set_fields(point, [FieldInfo(name="x", ty=TYPE_INT), FieldInfo(name="on", ty=TYPE_BOOL)]);
+    let (mark, mark_ty) = types.declare_enum(StructPath.bare("Mark"));
+    types.set_variants(mark, [
+        VariantInfo(name="Red", shape=VariantShape.Unit),
+        VariantInfo(name="Blue", shape=VariantShape.Unit),
+    ]);
+    let (shape, shape_ty) = types.declare_enum(StructPath.bare("Shape"));
+    types.set_variants(shape, [
+        VariantInfo(name="Dot", shape=VariantShape.Unit),
+        VariantInfo(name="Line", shape=VariantShape.Tuple([TYPE_FLOAT, TYPE_BOOL])),
+    ]);
+    let (tree, tree_ty) = types.declare_enum(StructPath.bare("Tree"));
+    types.set_variants(tree, [
+        VariantInfo(name="Leaf", shape=VariantShape.Unit),
+        VariantInfo(name="Node", shape=VariantShape.Tuple([tree_ty, types.optional_of(TYPE_INT)])),
+    ]);
+    types.freeze_layouts();
+    return [point_ty, mark_ty, shape_ty, tree_ty];
+}
+
+# impl Repr for <nominal> {
+#     fn __repr__(self) -> str {
+#         return "<text>";
+#     }
+# }
+fn repr_fn(nominal: str, ty: int, text: str) -> HirFunction {
+    let method = hir.function(f"{nominal}.__repr__", TYPE_STR, [hir.param("self", ty)], [hir.ret(hir.str_(text))]);
+    method.symbol = f"ty_method_{nominal}.__repr__";
+    return method;
+}
+
+# fn show(p: Point, q: Point | None, t: Tree, ps: list<Point>) {
+#     print(p, q);
+#     eprint(t, ps);
+#     print(f"{p}", str(t));
+# }
+# fn passed(c: Mark, s: Shape, t: tuple<bool, Shape>, r: Result<int, str>) {
+#     print(1);
+# }
+# print("ok");
+pub fn structs() -> HirProgram {
+    let types = TypeArena.new();
+    let named = declare_types(types);
+    let point = named[0];
+    let tree = named[3];
+    let opt_point = types.optional_of(point);
+    let points = types.list_of(point);
+    let p = hir.get(0, point);
+    let t = hir.get(2, tree);
+    let show_params = [hir.param("p", point), hir.param("q", opt_point), hir.param("t", tree), hir.param("ps", points)];
+    let show = hir.function("show", TYPE_UNIT, show_params, [
+        hir.print_([p, hir.get(1, opt_point)]),
+        hir.eprint_([t, hir.get(3, points)]),
+        hir.print_([
+            hir.ex(HirExprKind.FString([HirFStringPart.Value(expr=p, spec=FormatSpec.Display)]), TYPE_STR),
+            hir.call(1, [t], TYPE_STR),
+        ]),
+    ]);
+    let passed = hir.function("passed", TYPE_UNIT, [
+        hir.param("c", named[1]),
+        hir.param("s", named[2]),
+        hir.param("t", types.tuple_of([TYPE_BOOL, named[2]])),
+        hir.param("r", types.result_of(TYPE_INT, TYPE_STR)),
+    ], [hir.print_([hir.int_(1)])]);
+    let prog = hir.program(types, [
+        repr_fn("Point", point, "P"),
+        repr_fn("Tree", tree, "T"),
+        show,
+        passed,
+        main_fn([hir.print_([hir.str_("ok")])]),
+    ]);
+    prog.protocols.repr.insert(Nominal.Struct(0), 0);
+    prog.protocols.repr.insert(Nominal.Enum(2), 1);
+    return prog;
+}

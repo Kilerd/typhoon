@@ -1,0 +1,307 @@
+# Output and text: `print` and `eprint`, f-strings, and the writer and the
+# formatter of every type.
+
+import codegen.exprs;
+import codegen.exprs_ops;
+import codegen.hooks;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.state.Tbaa;
+import codegen.types;
+import codegen.values;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_program.HirFunction;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_opaque.OpaqueKind;
+
+# Where a value is written.
+#
+# `Stdout`: at the top level of a `print`; a `str` is written verbatim.
+# `Stderr`: at the top level of an `eprint`, which collects its text in a
+# capture buffer.
+# `Repr`: inside a container or a `repr`, also in a capture buffer; a `str` is
+# written quoted.
+pub enum PrintContext {
+    Stdout
+    Stderr
+    Repr
+}
+
+pub trait EmitPrint {
+    fn print_args(self, func: HirFunction, args: list<HirExpr>, stderr: bool);
+    fn print_value(self, ty: int, value: str, ctx: PrintContext);
+    fn print_raw(self, text: str);
+    fn capture_repr(self, ty: int, value: str) -> str;
+    fn capture_begin(self);
+    fn capture_end(self) -> str;
+    fn concat(self, lhs: str, rhs: str) -> str;
+    fn fstring(self, func: HirFunction, parts: list<HirFStringPart>) -> str;
+    fn format_value(self, ty: int, value: str, spec: FormatSpec) -> str;
+}
+
+impl EmitPrint for Emitter {
+    # `print(a, b)` or `eprint(a, b)`: every argument is evaluated first, then
+    # written, with a space between two and a newline at the end.
+    fn print_args(self, func: HirFunction, args: list<HirExpr>, stderr: bool) {
+        let operands = [self.expr(func, arg) for arg in args];
+        if stderr {
+            print_call(self, runtime.EPRINT_BEGIN, "@ty_eprint_begin()");
+        }
+        let ctx = if stderr { PrintContext.Stderr } else { PrintContext.Stdout };
+        let mut index = 0;
+        for arg in args {
+            if index > 0 {
+                print_call(self, runtime.PRINT_SEP, "@ty_print_sep()");
+            }
+            let value = operands[index];
+            # A container of struct or enum values is rendered first, so that
+            # what their `__repr__`s print comes before it.
+            if self.types.prints_with_user_code(arg.ty) {
+                let text = self.capture_repr(arg.ty, value);
+                self.print_value(types_defs.TYPE_STR, text, PrintContext.Stdout);
+            } else {
+                self.print_value(arg.ty, value, ctx);
+            }
+            index += 1;
+        }
+        if stderr {
+            print_call(self, runtime.EPRINT_END, "@ty_eprint_end()");
+        } else {
+            print_call(self, runtime.PRINT_END, "@ty_print_end()");
+        }
+    }
+
+    # Writes one value in `ctx`.
+    fn print_value(self, ty: int, value: str, ctx: PrintContext) {
+        match self.types.get(ty) {
+            TypeKind.Int => { print_call(self, runtime.PRINT_INT, f"@ty_print_int(i64 {value})"); }
+            TypeKind.Float => { print_call(self, runtime.PRINT_FLOAT, f"@ty_print_float(double {value})"); }
+            TypeKind.Bool => {
+                let byte = self.widen(ty, value);
+                print_call(self, runtime.PRINT_BOOL, f"@ty_print_bool(i8 {byte})");
+            }
+            TypeKind.Str => {
+                if ctx == PrintContext.Repr {
+                    print_call(self, runtime.PRINT_STR_REPR, f"@ty_print_str_repr(ptr {value})");
+                } else {
+                    print_str(self, value);
+                }
+            }
+            TypeKind.Bytes => { print_call(self, runtime.PRINT_BYTES, f"@ty_print_bytes(ptr {value})"); }
+            TypeKind.List(elem) => { print_list(self, elem, value); }
+            TypeKind.Tuple(id) => { print_tuple(self, ty, self.types.tuple_members(id), value); }
+            TypeKind.Optional(inner) => { print_optional(self, ty, inner, value, ctx); }
+            TypeKind.Struct(id) => { print_class(self, ty, Nominal.Struct(id), value, ctx); }
+            TypeKind.Enum(id) => { print_class(self, ty, Nominal.Enum(id), value, ctx); }
+            TypeKind.Result(_, _) => { self.print_result(ty, value); }
+            TypeKind.Dict(key, value_ty) => { self.print_dict(key, value_ty, value); }
+            TypeKind.Set(elem) => { self.print_set(elem, value); }
+            TypeKind.Opaque(kind) => {
+                if kind == OpaqueKind.IoError {
+                    print_call(self, runtime.PRINT_IO_ERROR, f"@ty_print_io_error(ptr {value})");
+                }
+            }
+            TypeKind.Error | TypeKind.Unit | TypeKind.CPtr => {}
+        }
+    }
+
+    # Writes constant text, the punctuation around a container.
+    fn print_raw(self, text: str) {
+        let (global, n) = self.raw_bytes(text);
+        print_call(self, runtime.PRINT_STR, f"@ty_print_str(ptr {global}, i64 {n})");
+    }
+
+    # The text `print` writes for `value` inside a container, as a new `str`.
+    fn capture_repr(self, ty: int, value: str) -> str {
+        self.capture_begin();
+        self.print_value(ty, value, PrintContext.Repr);
+        return self.capture_end();
+    }
+
+    # Redirects what is written into a capture buffer, until `capture_end`
+    # returns it as a new `str`.
+    fn capture_begin(self) {
+        print_call(self, runtime.REPR_BEGIN, "@ty_repr_begin()");
+    }
+
+    fn capture_end(self) -> str {
+        return self.call_runtime(runtime.REPR_END, "ptr", "@ty_repr_end()");
+    }
+
+    fn concat(self, lhs: str, rhs: str) -> str {
+        return self.call_runtime(runtime.STR_CONCAT, "ptr", f"@ty_str_concat(ptr {lhs}, ptr {rhs})");
+    }
+
+    # Converts every hole to a `str` and joins the parts left to right.
+    fn fstring(self, func: HirFunction, parts: list<HirFStringPart>) -> str {
+        let mut joined: str | None = None;
+        for part in parts {
+            let piece = match part {
+                HirFStringPart.Literal(text) => { self.string_literal(text) }
+                HirFStringPart.Value(expr=expr, spec=spec) => {
+                    self.format_value(expr.ty, self.expr(func, expr), spec)
+                }
+            };
+            joined = if joined is None { piece } else { self.concat(joined, piece) };
+        }
+        if joined is None {
+            return self.string_literal("");
+        }
+        return joined;
+    }
+
+    # `value` as a `str`, the way `str(value)` and an f-string hole write it.
+    fn format_value(self, ty: int, value: str, spec: FormatSpec) -> str {
+        match spec {
+            FormatSpec.Display => {}
+            FormatSpec.Fixed(digits) => {
+                let call = f"@ty_str_from_float_fixed(double {value}, i64 {digits})";
+                return self.call_runtime(runtime.STR_FROM_FLOAT_FIXED, "ptr", call);
+            }
+        }
+        match self.types.get(ty) {
+            TypeKind.Str => { return value; }
+            TypeKind.Int => {
+                return self.call_runtime(runtime.STR_FROM_INT, "ptr", f"@ty_str_from_int(i64 {value})");
+            }
+            TypeKind.Float => {
+                return self.call_runtime(runtime.STR_FROM_FLOAT, "ptr", f"@ty_str_from_float(double {value})");
+            }
+            TypeKind.Bool => {
+                let byte = self.widen(ty, value);
+                return self.call_runtime(runtime.STR_FROM_BOOL, "ptr", f"@ty_str_from_bool(i8 {byte})");
+            }
+            TypeKind.Optional(inner) => { return format_optional(self, ty, inner, value); }
+            TypeKind.Struct(id) => { return self.class_repr(ty, Nominal.Struct(id), value); }
+            TypeKind.Enum(id) => { return self.class_repr(ty, Nominal.Enum(id), value); }
+            _ => { return self.string_literal(""); }
+        }
+    }
+}
+
+# Emits a call of a runtime function that returns nothing.
+fn print_call(e: Emitter, decl: str, call: str) {
+    e.declare(decl);
+    e.emit(f"call void {call}");
+}
+
+fn print_str(e: Emitter, value: str) {
+    let (data, count) = e.str_parts(value);
+    print_call(e, runtime.PRINT_STR, f"@ty_print_str(ptr {data}, i64 {count})");
+}
+
+# The value, or `None`.
+fn print_optional(e: Emitter, ty: int, inner: int, value: str, ctx: PrintContext) {
+    let present = e.optional_present(ty, value);
+    let some = e.fresh_label("print.some");
+    let none = e.fresh_label("print.none");
+    let end = e.fresh_label("print.end");
+    e.cond_br(present, some, none);
+    e.start_block(some);
+    let payload = e.optional_payload(ty, value);
+    e.print_value(inner, payload, ctx);
+    e.br(end);
+    e.start_block(none);
+    e.print_raw("None");
+    e.br(end);
+    e.start_block(end);
+}
+
+# `"None"`, or the payload as a `str`, chosen through a slot.
+fn format_optional(e: Emitter, ty: int, inner: int, value: str) -> str {
+    let slot = e.scratch("ptr", 8);
+    let none = e.string_literal("None");
+    e.emit(f"store ptr {none}, ptr {slot}, align 8");
+    let present = e.optional_present(ty, value);
+    let some = e.fresh_label("fmt.some");
+    let end = e.fresh_label("fmt.end");
+    e.cond_br(present, some, end);
+    e.start_block(some);
+    let payload = e.optional_payload(ty, value);
+    let text = e.format_value(inner, payload, FormatSpec.Display);
+    e.emit(f"store ptr {text}, ptr {slot}, align 8");
+    e.br(end);
+    e.start_block(end);
+    let out = e.fresh();
+    e.emit(f"{out} = load ptr, ptr {slot}, align 8");
+    return out;
+}
+
+# `(1, "a")`, and `(1,)` for a tuple of one.
+fn print_tuple(e: Emitter, ty: int, members: list<int>, value: str) {
+    let llvm = e.llvm_ty(ty);
+    e.print_raw("(");
+    let mut index = 0;
+    for member in members {
+        if index > 0 {
+            e.print_raw(", ");
+        }
+        let raw = e.fresh();
+        e.emit(f"{raw} = extractvalue {llvm} {value}, {index}");
+        e.print_value(member, e.narrow(member, raw), PrintContext.Repr);
+        index += 1;
+    }
+    if len(members) == 1 {
+        e.print_raw(",");
+    }
+    e.print_raw(")");
+}
+
+# Writes a struct or enum value: what its `__repr__` returns, verbatim. When a
+# capture buffer is open and the method is the user's own, the capture is
+# suspended meanwhile, so that what the method prints goes to stdout.
+fn print_class(e: Emitter, ty: int, nominal: Nominal, value: str, ctx: PrintContext) {
+    let user = ctx != PrintContext.Stdout and e.program.protocols.repr_of(nominal) is not None;
+    if user {
+        print_call(e, runtime.REPR_SUSPEND, "@ty_repr_suspend()");
+    }
+    let text = e.class_repr(ty, nominal, value);
+    if user {
+        print_call(e, runtime.REPR_RESUME, "@ty_repr_resume()");
+    }
+    print_str(e, text);
+}
+
+# `[1, 2]`: a loop over the elements.
+fn print_list(e: Emitter, elem: int, xs: str) {
+    e.print_raw("[");
+    let count = e.list_len(xs);
+    let cursor = e.entry_slot("repr.iv", "i64", 8);
+    e.emit(f"store i64 0, ptr {cursor}, align 8");
+
+    let head = e.fresh_label("repr.cond");
+    let body = e.fresh_label("repr.body");
+    let sep = e.fresh_label("repr.sep");
+    let item = e.fresh_label("repr.item");
+    let end = e.fresh_label("repr.end");
+
+    e.br(head);
+    e.start_block(head);
+    let index = e.fresh();
+    e.emit(f"{index} = load i64, ptr {cursor}, align 8");
+    let more = e.binop("icmp slt", "i64", index, count);
+    e.cond_br(more, body, end);
+
+    e.start_block(body);
+    let first = e.binop("icmp eq", "i64", index, "0");
+    e.cond_br(first, item, sep);
+    e.start_block(sep);
+    e.print_raw(", ");
+    e.br(item);
+
+    e.start_block(item);
+    let data = e.list_data(xs);
+    let slot = e.elem_slot(data, elem, index);
+    let value = e.load_slot(slot, elem, Tbaa.ListData);
+    let step = e.binop("add", "i64", index, "1");
+    e.emit(f"store i64 {step}, ptr {cursor}, align 8");
+    e.print_value(elem, value, PrintContext.Repr);
+    e.br(head);
+
+    e.start_block(end);
+    e.print_raw("]");
+}

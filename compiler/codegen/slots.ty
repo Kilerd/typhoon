@@ -1,0 +1,38 @@
+# The stack slots of the locals of one function.
+#
+# A `str` local that is only a key of a table is kept as the slice it was
+# assigned, unevaluated, in three slots; `codegen.walk` finds those locals.
+
+# The three slots of a local kept as an unevaluated slice `base[start:stop]`.
+pub struct SliceSlots {
+    base: str
+    start: str
+    stop: str
+}
+
+# The address of every local, by local id. `slices` holds the slots of the
+# locals kept as a slice; their address in `addrs` has no `alloca`.
+pub struct LocalSlots {
+    addrs: list<str>
+    slices: list<SliceSlots | None>
+}
+
+impl LocalSlots {
+    pub fn new() -> Self {
+        return LocalSlots(addrs=[], slices=[]);
+    }
+
+    # Adds the slot of the next local, whose slot name is `name`.
+    pub fn push(self, name: str, as_slice: bool) {
+        self.addrs.append(f"%{name}.addr");
+        if as_slice {
+            self.slices.append(SliceSlots(
+                base=f"%{name}.slice.s",
+                start=f"%{name}.slice.a",
+                stop=f"%{name}.slice.b",
+            ));
+        } else {
+            self.slices.append(None);
+        }
+    }
+}
