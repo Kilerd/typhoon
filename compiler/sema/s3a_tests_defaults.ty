@@ -567,6 +567,61 @@ fn test_assigning_to_the_parameters_of_a_default() {
     );
 }
 
+fn test_the_same_mistake_twice_in_one_default() {
+    tests.rejects(
+        "the same mistake twice in one default",
+        [
+            "trait A {",
+            "    fn go(self, b: bytes, r: Result<int, str>, o: int | None) -> Result<int, str> {",
+            "        1?;",
+            "        2?;",
+            "        let x: int = Ok(1);",
+            "        let y: int = Ok(1);",
+            "        let z = Ok(1);",
+            "        let w = Ok(1);",
+            "        b[\"a\"];",
+            "        b[\"b\"];",
+            "        b.nope();",
+            "        b.nope();",
+            "        r.nope();",
+            "        r.nope();",
+            "        o?;",
+            "        o?;",
+            "        Ok(1)",
+            "    }",
+            "    fn unit(self, r: Result<int, str>) { r?; r?; }",
+            "    fn other(self, r: Result<int, str>) -> Result<int, int> { r?; r?; Ok(1) }",
+            "    fn show(self, r: Result<int, Self>) -> int { r.unwrap() + r.unwrap() }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "fn main() {}",
+        ],
+        [
+            "`?` applies to `Result<T, E>` or `T | None`, found `int` / ^[1] this is an `int`",
+            "`?` applies to `Result<T, E>` or `T | None`, found `int` / ^[2] this is an `int`",
+            "mismatched types: expected `int`, found `Ok(...)` / ^[Ok(1)] `Ok(...)` builds a `Result`",
+            "mismatched types: expected `int`, found `Ok(...)` / ^[Ok(1)] `Ok(...)` builds a `Result`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "a bytes index must be an `int`, found `str` / ^[\"a\"] this is a `str`",
+            "a bytes index must be an `int`, found `str` / ^[\"b\"] this is a `str`",
+            "`bytes` has no method `nope` / ^[nope] unknown method / help: `bytes` has `append`, `extend`, `clear`, `find`, `startswith`, `endswith`, `decode` and `decode_lossy`",
+            "`bytes` has no method `nope` / ^[nope] unknown method / help: `bytes` has `append`, `extend`, `clear`, `find`, `startswith`, `endswith`, `decode` and `decode_lossy`",
+            "`Result<int, str>` has no method `nope` / ^[nope] unknown method / help: a `Result` has `is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or` and `unwrap_err`",
+            "`Result<int, str>` has no method `nope` / ^[nope] unknown method / help: a `Result` has `is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or` and `unwrap_err`",
+            "`?` on a `T | None` requires a function returning `U | None` / ^[o] this may be `None` / -[Result<int, str>] the function returns `Result<int, str>` / help: convert explicitly: `if x is None { return Err(...); }`",
+            "`?` on a `T | None` requires a function returning `U | None` / ^[o] this may be `None` / -[Result<int, str>] the function returns `Result<int, str>` / help: convert explicitly: `if x is None { return Err(...); }`",
+            "`?` on a `Result` requires a function returning `Result` / ^[r?] this `?` would return an `Err` / note: `A.unit` returns nothing",
+            "`?` on a `Result` requires a function returning `Result` / ^[r?] this `?` would return an `Err` / note: `A.unit` returns nothing",
+            "`?` cannot convert the error type `str` into `int` / ^[r] this `Result` may hold a `str` / -[Result<int, int>] the function returns `Result<int, int>` / help: convert explicitly: `if r is Err { return Err(int(...)); }`",
+            "`?` cannot convert the error type `str` into `int` / ^[r] this `Result` may hold a `str` / -[Result<int, int>] the function returns `Result<int, int>` / help: convert explicitly: `if r is Err { return Err(int(...)); }`",
+            "`unwrap` needs `Self` to implement `Repr` / ^[unwrap] the panic message shows the `Err` payload / help: add the bound `Self: Repr`, or test the variant with `is Err`",
+            "`unwrap` needs `Self` to implement `Repr` / ^[unwrap] the panic message shows the `Err` payload / help: add the bound `Self: Repr`, or test the variant with `is Err`",
+        ],
+    );
+}
+
 pub fn run() {
     test_what_a_default_may_do_with_self();
     test_self_in_the_types_of_a_default();
@@ -583,4 +638,5 @@ pub fn run() {
     test_self_where_no_trait_is();
     test_calls_of_the_methods_of_self();
     test_assigning_to_the_parameters_of_a_default();
+    test_the_same_mistake_twice_in_one_default();
 }
