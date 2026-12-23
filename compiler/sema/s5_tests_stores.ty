@@ -1,0 +1,226 @@
+# Self-tests of compound assignment, loops and comprehensions in generic bodies.
+
+import sema.s1b_tests_support as tests;
+
+fn compound_assignment_in_generic_bodies() -> list<str> {
+    return [
+        "fn V.__add__(self: V, other: V) -> V [id=0, sym=ty_method_V.__add__, mod=<entry>]",
+        "  return V(n=(self:V.n:int + other:V.n:int):int):V",
+        "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        "  local a: Acc<int>",
+        "  local b: Acc<str>",
+        "  print(sum<int>([1:int, 2:int]:list<int>, 0:int):int, sum<str>([\"a\":str]:list<str>, \"\":str):str, sum<float>([1.5:float]:list<float>, 0.0:float):float, sum<V>([V(n=1:int):V]:list<V>, V(n=0:int):V):V.n:int, twice<int>(2:int):int):None",
+        "  a = Acc<int>(x=1:int, n=0:int):Acc<int>",
+        "  Acc<int>.add(a:Acc<int>, 2:int):None",
+        "  b = Acc<str>(x=\"s\":str, n=0:int):Acc<str>",
+        "  Acc<str>.add(b:Acc<str>, \"t\":str):None",
+        "fn sum<int>(xs: list<int>, zero: int) -> int [id=2, sym=ty_user_sum.Lint.G, mod=<entry>]",
+        "  local t: int",
+        "  local x: int",
+        "  t = zero:int",
+        "  for x in list xs:list<int>:",
+        "    t = (t:int + x:int):int",
+        "  return t:int",
+        "fn sum<str>(xs: list<str>, zero: str) -> str [id=3, sym=ty_user_sum.Lstr.G, mod=<entry>]",
+        "  local t: str",
+        "  local x: str",
+        "  t = zero:str",
+        "  for x in list xs:list<str>:",
+        "    t = (t:str + x:str):str",
+        "  return t:str",
+        "fn sum<float>(xs: list<float>, zero: float) -> float [id=4, sym=ty_user_sum.Lfloat.G, mod=<entry>]",
+        "  local t: float",
+        "  local x: float",
+        "  t = zero:float",
+        "  for x in list xs:list<float>:",
+        "    t = (t:float + x:float):float",
+        "  return t:float",
+        "fn sum<V>(xs: list<V>, zero: V) -> V [id=5, sym=ty_user_sum.LV.G, mod=<entry>]",
+        "  local t: V",
+        "  local x: V",
+        "  t = zero:V",
+        "  for x in list xs:list<V>:",
+        "    t = V.__add__(t:V, x:V):V",
+        "  return t:V",
+        "fn twice<int>(x: int) -> int [id=6, sym=ty_user_twice.Lint.G, mod=<entry>]",
+        "  local y: int",
+        "  y = x:int",
+        "  y = (y:int + x:int):int",
+        "  return y:int",
+        "fn Acc<int>.add(self: Acc<int>, x: int) -> None [id=7, sym=ty_method_Acc.Lint.G.add, mod=<entry>]",
+        "  local aug.2: Acc<int>",
+        "  local aug.3: int",
+        "  local aug.4: Acc<int>",
+        "  local aug.5: int",
+        "  aug.2 = self:Acc<int>",
+        "  aug.3 = aug.2:Acc<int>.x:int",
+        "  aug.2:Acc<int>.x = (aug.3:int + x:int):int",
+        "  aug.4 = self:Acc<int>",
+        "  aug.5 = aug.4:Acc<int>.n:int",
+        "  aug.4:Acc<int>.n = (aug.5:int + 1:int):int",
+        "fn Acc<str>.add(self: Acc<str>, x: str) -> None [id=8, sym=ty_method_Acc.Lstr.G.add, mod=<entry>]",
+        "  local aug.2: Acc<str>",
+        "  local aug.3: str",
+        "  local aug.4: Acc<str>",
+        "  local aug.5: int",
+        "  aug.2 = self:Acc<str>",
+    ];
+}
+
+fn compound_assignment_in_generic_bodies_2() -> list<str> {
+    return [
+        "  aug.3 = aug.2:Acc<str>.x:str",
+        "  aug.2:Acc<str>.x = (aug.3:str + x:str):str",
+        "  aug.4 = self:Acc<str>",
+        "  aug.5 = aug.4:Acc<str>.n:int",
+        "  aug.4:Acc<str>.n = (aug.5:int + 1:int):int",
+    ];
+}
+
+fn test_compound_assignment_in_generic_bodies() {
+    tests.accepts(
+        "compound assignment in generic bodies",
+        [
+            "struct V { n: int }",
+            "impl Add for V { fn __add__(self, other: Self) -> Self { V(n=self.n + other.n) } }",
+            "struct Acc<T> { x: T, n: int }",
+            "impl<T> Acc<T> { fn add(self, x: T) { self.x += x; self.n += 1; } }",
+            "fn sum<T>(xs: list<T>, zero: T) -> T { let mut t = zero; for x in xs { t += x; } return t; }",
+            "fn twice<T: Add>(x: T) -> T { let mut y = x; y = y + x; return y; }",
+            "fn main() {",
+            "    print(sum([1, 2], 0), sum([\"a\"], \"\"), sum([1.5], 0.0), sum([V(n=1)], V(n=0)).n, twice(2));",
+            "    let a = Acc(x=1, n=0);",
+            "    a.add(2);",
+            "    let b = Acc(x=\"s\", n=0);",
+            "    b.add(\"t\");",
+            "}",
+        ],
+        compound_assignment_in_generic_bodies() + compound_assignment_in_generic_bodies_2(),
+    );
+}
+
+fn test_compound_assignment_that_an_instance_or_a_bound_rejects() {
+    tests.rejects(
+        "compound assignment that an instance or a bound rejects",
+        [
+            "struct S { n: int }",
+            "fn add<T>(a: T, b: T) -> T { let mut c = a; c += b; return c; }",
+            "fn sub<T: Add>(a: T, b: T) -> T { let mut c = a; c += b; c -= b; return c; }",
+            "struct Box<T: Add> { x: T }",
+            "impl<T: Add> Box<T> { fn a(self) { self.x += self.x; self.x *= self.x; } }",
+            "fn main() {",
+            "    add(S(n=1), S(n=2));",
+            "    add([1], [2]);",
+            "    add(True, False);",
+            "    add(\"a\", 1);",
+            "    sub(1, 2);",
+            "}",
+        ],
+        [
+            "`-` cannot be applied to `T` / ^[-=] `T` has no `-` operator / note: see DESIGN.md section 3.11 / help: add the bound `T: Sub`",
+            "`*` cannot be applied to `T` / ^[*=] `T` has no `*` operator / -[a] `Box<T>.a` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `Box<T>.a` / help: add the bound `T: Mul`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / -[\"a\"] `T` is inferred as `str` from this argument",
+            "`+` cannot be applied to `S` / ^[+=] `S` has no `+` operator / -[add(S(n=1), S(n=2))] `add<S>` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `add<S>` / help: define `__add__` on `S`",
+            "`+=` is not defined for `list<int>` / ^[+=] `list<int>` has no `+=` operator / -[add([1], [2])] `add<list<int>>` instantiated here / note: in instantiation of `add<list<int>>` / help: use `xs.append(item)` to add one element in place, or `xs = xs + ys` to concatenate into a new list",
+            "`+` cannot be applied to `bool` and `bool` / ^[+=] no `+` operator for `bool` / -[add(True, False)] `add<bool>` instantiated here / note: in instantiation of `add<bool>`",
+        ],
+    );
+}
+
+fn test_loops_comprehensions_and_narrowing_in_generic_bodies() {
+    tests.accepts(
+        "loops, comprehensions and narrowing in generic bodies",
+        [
+            "struct Box<T> { x: T | None }",
+            "fn keep<T>(xs: list<Box<T>>) -> list<T> {",
+            "    let out: list<T> = [];",
+            "    for b in xs {",
+            "        let x = b.x;",
+            "        if x is not None { out.append(x); }",
+            "    }",
+            "    return out;",
+            "}",
+            "fn pairs<A, B>(xs: list<A>, y: B) -> dict<int, tuple<A, B>> { {i: (xs[i], y) for i in range(len(xs))} }",
+            "fn some<T>(x: T | None, y: T) -> T {",
+            "    if x is None { return y; }",
+            "    let z = x;",
+            "    return z;",
+            "}",
+            "fn main() { print(keep([Box(x=1), Box(x=None)]), pairs([\"a\"], 1), some(None, 1), [some(b, 2.5) for b in [1.5]]); }",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local comp.0: list<float>",
+            "  local b.1: float",
+            "  local iter.2: list<float>",
+            "  print(keep<int>([Box<int>(x=some(1:int):int | None):Box<int>, Box<int>(x=None:int | None):Box<int>]:list<Box<int>>):list<int>, pairs<str, int>([\"a\":str]:list<str>, 1:int):dict<int, tuple<str, int>>, some<int>(None:int | None, 1:int):int, { iter.2 = [1.5:float]:list<float>; comp.0 = list(capacity=len(iter.2:list<float>):int):list<float>; for b.1 in list iter.2:list<float>:; comp.0:list<float>.append(some<float>(some(b.1:float):float | None, 2.5:float):float):None; comp.0:list<float> }:list<float>):None",
+            "fn keep<int>(xs: list<Box<int>>) -> list<int> [id=1, sym=ty_user_keep.Lint.G, mod=<entry>]",
+            "  local out: list<int>",
+            "  local b: Box<int>",
+            "  local x: int | None",
+            "  out = []:list<int>",
+            "  for b in list xs:list<Box<int>>:",
+            "    x = b:Box<int>.x:int | None",
+            "    if (x:int | None is not None):bool:",
+            "      out:list<int>.append(value(x:int | None):int):None",
+            "  return out:list<int>",
+            "fn pairs<str, int>(xs: list<str>, y: int) -> dict<int, tuple<str, int>> [id=2, sym=ty_user_pairs.Lstr.Cint.G, mod=<entry>]",
+            "  local comp.2: dict<int, tuple<str, int>>",
+            "  local i.3: int",
+            "  return { comp.2 = {}:dict<int, tuple<str, int>>; for i.3 in range(0:int, len(xs:list<str>):int, 1:int):; comp.2:dict<int, tuple<str, int>>[i.3:int] = (xs:list<str>[i.3:int]:str, y:int):tuple<str, int>; comp.2:dict<int, tuple<str, int>> }:dict<int, tuple<str, int>>",
+            "fn some<int>(x: int | None, y: int) -> int [id=3, sym=ty_user_some.Lint.G, mod=<entry>]",
+            "  local z: int",
+            "  if (x:int | None is None):bool:",
+            "    return y:int",
+            "  z = value(x:int | None):int",
+            "  return z:int",
+            "fn some<float>(x: float | None, y: float) -> float [id=4, sym=ty_user_some.Lfloat.G, mod=<entry>]",
+            "  local z: float",
+            "  if (x:float | None is None):bool:",
+            "    return y:float",
+            "  z = value(x:float | None):float",
+            "  return z:float",
+        ],
+    );
+}
+
+fn test_compound_assignment_in_the_methods_of_a_type_with_a_bound() {
+    tests.rejects(
+        "compound assignment in the methods of a type with a bound",
+        [
+            "struct Acc<T: Eq> { xs: list<T>, n: T }",
+            "impl<T: Eq> Acc<T> {",
+            "    fn add(self, mut ys: list<T>) { ys += self.xs; }",
+            "    fn one(self, mut y: T) { y += self.n; }",
+            "}",
+            "struct Free<T> { xs: list<T>, n: T }",
+            "impl<T> Free<T> {",
+            "    fn add(self, mut ys: list<T>) { ys += self.xs; }",
+            "    fn one(self, mut y: T) { y += self.n; }",
+            "}",
+            "fn main() {",
+            "    Acc(xs=[1], n=1).add([2]);",
+            "    Acc(xs=[1], n=1).one(2);",
+            "    Free(xs=[1], n=1).add([2]);",
+            "    Free(xs=[\"a\"], n=None).add([]);",
+            "    Free(xs=[1], n=1).one(2);",
+            "    Free(xs=[True], n=True).one(False);",
+            "}",
+        ],
+        [
+            "`+=` is not defined for `list<T>` / ^[+=] `list<T>` has no `+=` operator / -[add] `Acc<T>.add` instantiated here / note: in instantiation of `Acc<T>.add` / help: use `xs.append(item)` to add one element in place, or `xs = xs + ys` to concatenate into a new list",
+            "`+` cannot be applied to `T` / ^[+=] `T` has no `+` operator / -[one] `Acc<T>.one` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `Acc<T>.one` / help: add the bound `T: Add`",
+            "mismatched types: expected `str`, found `None` / ^[None] expected `str`, found `None` / -[[\"a\"]] `T` is inferred as `str` from this argument",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "`+=` is not defined for `list<int>` / ^[+=] `list<int>` has no `+=` operator / -[add] `Free<int>.add` instantiated here / note: in instantiation of `Free<int>.add` / help: use `xs.append(item)` to add one element in place, or `xs = xs + ys` to concatenate into a new list",
+            "`+` cannot be applied to `bool` and `bool` / ^[+=] no `+` operator for `bool` / -[one] `Free<bool>.one` instantiated here / note: in instantiation of `Free<bool>.one`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_compound_assignment_in_generic_bodies();
+    test_compound_assignment_that_an_instance_or_a_bound_rejects();
+    test_loops_comprehensions_and_narrowing_in_generic_bodies();
+    test_compound_assignment_in_the_methods_of_a_type_with_a_bound();
+}

@@ -1,0 +1,341 @@
+# Self-tests of calls of generic functions that are rejected.
+
+import sema.s1b_tests_support as tests;
+
+fn test_arguments_that_do_not_fit() {
+    tests.rejects(
+        "arguments that do not fit",
+        [
+            "fn f<T>(x: T, y: list<T>, n: int = 1) -> T { x }",
+            "fn main() {",
+            "    f(1, [2], 3, 4, 5);",
+            "    f(1, [2], z=3);",
+            "    f(1, [2], x=3);",
+            "    f(1);",
+            "    f();",
+            "    f(y=[1], y=[2], x=1);",
+            "    f(1, [\"a\"]);",
+            "    f(\"a\", [1], n=\"b\");",
+            "    f(1, 2);",
+            "    f(nope, [1]);",
+            "    f(1, [nope], 1, nope);",
+            "}",
+        ],
+        [
+            "`f` takes 3 arguments but 5 were supplied / ^[4] unexpected argument / -[f] `f` declared here",
+            "`f` takes 3 arguments but 5 were supplied / ^[5] unexpected argument / -[f] `f` declared here",
+            "`f` has no parameter named `z` / ^[z] unknown keyword argument / -[f] `f` declared here",
+            "argument `x` specified twice / ^[x] already supplied",
+            "missing argument `y` in the call to `f` / ^[f(1)] call is missing arguments / -[f] `f` declared here",
+            "cannot infer the type argument `T` of `f` / ^[f()] cannot infer `T` for this call / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / help: write the type arguments explicitly, e.g. `f<int>(...)`",
+            "argument `y` specified twice / ^[y] already supplied",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: every element of a list literal must have the same type",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / note: every element of a list literal must have the same type",
+            "mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str`",
+            "mismatched types: expected `list<int>`, found `int` / ^[2] expected `list<int>`, found `int` / -[1] `T` is inferred as `int` from this argument",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`f` takes 3 arguments but 4 were supplied / ^[nope] unexpected argument / -[f] `f` declared here",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_one_parameter_and_one_argument() {
+    tests.rejects(
+        "one parameter and one argument",
+        [
+            "fn one<T>(x: T) {}",
+            "fn none<T>(x: T | None = None) {}",
+            "fn main() {",
+            "    one(1, 2);",
+            "    one<int>(1, 2, 3);",
+            "    none<int>(1, 2);",
+            "}",
+        ],
+        [
+            "`one` takes 1 argument but 2 were supplied / ^[2] unexpected argument / -[one] `one` declared here",
+            "`one` takes 1 argument but 3 were supplied / ^[2] unexpected argument / -[one] `one` declared here",
+            "`one` takes 1 argument but 3 were supplied / ^[3] unexpected argument / -[one] `one` declared here",
+            "`none` takes 1 argument but 2 were supplied / ^[2] unexpected argument / -[none] `none` declared here",
+        ],
+    );
+}
+
+fn test_type_arguments_that_nothing_fixes() {
+    tests.rejects(
+        "type arguments that nothing fixes",
+        [
+            "fn none<T>() -> T | None { None }",
+            "fn two<A, B>(a: A) -> list<B> { [] }",
+            "fn deep<A, B, C>(b: B) {}",
+            "fn main() {",
+            "    let a = none();",
+            "    let b = two(1);",
+            "    deep(1);",
+            "    let c = two(nope);",
+            "    let d: int = two(1);",
+            "    none([]);",
+            "}",
+        ],
+        [
+            "cannot infer the type argument `T` of `none` / ^[none()] cannot infer `T` for this call / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / help: write the type arguments explicitly, e.g. `none<int>(...)`",
+            "cannot infer the type argument `B` of `two` / ^[two(1)] cannot infer `B` for this call / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / help: write the type arguments explicitly, e.g. `two<int, int>(...)`",
+            "cannot infer the type argument `A` of `deep` / ^[deep(1)] cannot infer `A` for this call / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / help: write the type arguments explicitly, e.g. `deep<int, int, int>(...)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer the type argument `B` of `two` / ^[two(1)] cannot infer `B` for this call / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / help: write the type arguments explicitly, e.g. `two<int, int>(...)`",
+            "`none` takes 0 arguments but 1 was supplied / ^[[]] unexpected argument / -[none] `none` declared here",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+        ],
+    );
+}
+
+fn test_the_argument_that_fixed_a_type_parameter() {
+    tests.rejects(
+        "the argument that fixed a type parameter",
+        [
+            "fn same<T>(a: T, b: T, c: list<T> | None = None) {}",
+            "fn both<A, B>(a: A, b: B, c: dict<A, B>) {}",
+            "fn main() {",
+            "    same(1, \"a\");",
+            "    same(b=1, a=\"a\");",
+            "    same(1, 2, [\"a\"]);",
+            "    both(1, \"a\", {\"a\": 1});",
+            "    both(1, \"a\", {2: 2});",
+            "    same<int>(1, \"a\");",
+            "    same([1], []);",
+            "    same([], [1], [[2], [\"x\"]]);",
+            "}",
+        ],
+        [
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / -[1] `T` is inferred as `int` from this argument",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / -[1] `T` is inferred as `int` from this argument",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: every element of a list literal must have the same type",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: every key of a dict literal must have the same type",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / note: every value of a dict literal must have the same type",
+            "mismatched types: expected `str`, found `int` / ^[2] expected `str`, found `int` / note: every value of a dict literal must have the same type",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str` / note: every element of a list literal must have the same type",
+        ],
+    );
+}
+
+fn test_the_wrong_number_of_type_arguments() {
+    tests.rejects(
+        "the wrong number of type arguments",
+        [
+            "fn one<T>(x: T) -> T { x }",
+            "fn two<A, B>(a: A, b: B) {}",
+            "struct P { n: int }",
+            "fn main() {",
+            "    one<int, str>(1);",
+            "    two<int>(1, \"a\");",
+            "    two<int, str, bool>(1, nope);",
+            "    one<Nope>(1);",
+            "    one<P<int>>(P(n=1));",
+            "    one<None>(None);",
+            "    let a: list<int> = one<list<None>>([]);",
+            "}",
+        ],
+        [
+            "`one` takes 1 type argument but 2 were supplied / ^[int, str] wrong number of type arguments / help: write `one<T>(...)`",
+            "`two` takes 2 type arguments but 1 was supplied / ^[int] wrong number of type arguments / help: write `two<A, B>(...)`",
+            "`two` takes 2 type arguments but 3 were supplied / ^[int, str, bool] wrong number of type arguments / help: write `two<A, B>(...)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`P` takes no type arguments; it is not generic / ^[P<int] wrong number of type arguments",
+            "`None` cannot be a type argument, in `one<None>` / ^[one<None>(None)] `None` is not a value type / note: a type argument must be a type that has values",
+            "`list<None>` has no values / ^[list<None] `None` is not a value type",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+        ],
+    );
+}
+
+fn test_type_arguments_of_what_is_not_generic() {
+    tests.rejects(
+        "type arguments of what is not generic",
+        [
+            "struct P { n: int }",
+            "extern lib {",
+            "    fn go() -> int;",
+            "}",
+            "fn plain(x: int) -> int { x }",
+            "const N: int = 1;",
+            "fn main() {",
+            "    let v = P(n=1);",
+            "    plain<int>(nope);",
+            "    P<int>(n=1);",
+            "    print<int>(1);",
+            "    N<int>(1);",
+            "    v<int>(1);",
+            "    missing<int>(nope);",
+            "    lib<int>(1);",
+            "    v.go<int>(nope);",
+            "    lib.go<int>(nope);",
+            "}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`plain` is not generic / ^[plain] unexpected type arguments / help: remove the `<...>`",
+            "`P` is not generic / ^[P] unexpected type arguments / help: remove the `<...>`",
+            "`print` is not generic / ^[print] unexpected type arguments / help: remove the `<...>`",
+            "`N` is not generic / ^[N] unexpected type arguments / help: remove the `<...>`",
+            "`v` is not generic / ^[v] unexpected type arguments / help: remove the `<...>`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find function `missing` in this scope / ^[missing] not found in this scope",
+            "`lib` is not generic / ^[lib] unexpected type arguments / help: remove the `<...>`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "the method `go` takes no type arguments / ^[v.go] unexpected type arguments / note: see DESIGN.md section 3.9 / help: a method uses the type parameters of its struct; remove the `<...>`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "C function `lib.go` cannot take type arguments / ^[int] C functions are not generic",
+        ],
+    );
+}
+
+fn test_type_arguments_of_functions_of_the_standard_library() {
+    tests.rejects(
+        "type arguments of functions of the standard library",
+        [
+            "import std.env;",
+            "import std.process;",
+            "fn main() {",
+            "    let a = env.args<int>(missing);",
+            "    let b = env.args<int>();",
+            "    let c = env.get<Nope>(missing);",
+            "    let d = env.nope<int>(missing);",
+            "    let e = env<int>(missing);",
+            "    process.exit<int>(missing);",
+            "}",
+        ],
+        [
+            "module `std.env` has no item `nope` / ^[nope] `nope` is not declared in `std.env`",
+            "module `env` is not a value / ^[env] a module cannot be used as a value / help: access an item with `env.name`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`std.env.args` is not generic / ^[env.args] unexpected type arguments / help: remove the `<...>`",
+            "`std.env.args` is not generic / ^[env.args] unexpected type arguments / help: remove the `<...>`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`std.env.get` is not generic / ^[env.get] unexpected type arguments / help: remove the `<...>`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`std.process.exit` is not generic / ^[process.exit] unexpected type arguments / help: remove the `<...>`",
+        ],
+    );
+}
+
+fn test_a_function_whose_declaration_is_rejected() {
+    tests.rejects(
+        "a function whose declaration is rejected",
+        [
+            "fn f<T>(x: Nope) -> T | None { None }",
+            "fn g<T, T>(x: T) {}",
+            "fn main() {",
+            "    f(1, 2, nope);",
+            "    let a = f<int>(nope);",
+            "    g(1);",
+            "    g<int, int>(1);",
+            "    let b: str = f(1);",
+            "}",
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "the type parameter `T` is declared twice / ^[T] duplicate type parameter",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_mistakes_in_an_ok_or_an_err_that_waits() {
+    tests.rejects(
+        "mistakes in an `Ok` or an `Err` that waits",
+        [
+            "fn f<T, E>(r: Result<T, E>, x: T) {}",
+            "fn g<T>(r: Result<T, int>) {}",
+            "fn h<T>(r: Result<int, T>, xs: list<int>) {}",
+            "fn main() {",
+            "    f(Ok(1), \"a\");",
+            "    f(Ok(1), 2);",
+            "    f(Ok(nope), 1);",
+            "    f(Err(\"e\"), 1);",
+            "    f(Err(nope), 1);",
+            "    g(Err(\"a\"));",
+            "    g(Ok([]));",
+            "    h(Ok(\"a\"), []);",
+            "    h(Err(\"a\"), [\"b\"]);",
+            "}",
+        ],
+        [
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer the success type of `Err(...)` / ^[Err(\"a\")] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Err(\"bad\")`",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(\"a\")] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str` / note: every element of a list literal must have the same type",
+        ],
+    );
+}
+
+fn test_arguments_that_wait_beside_those_that_are_wrong() {
+    tests.rejects(
+        "arguments that wait beside those that are wrong",
+        [
+            "fn mix<T, U>(a: list<T>, b: U | None, c: T, d: U) {}",
+            "fn both<T>(a: T, xs: list<T>) {}",
+            "fn rest<T>(xs: list<T>, a: T) {}",
+            "fn keyed<K>(d: dict<K, int>) {}",
+            "fn three<T, U>(a: T, b: tuple<T, U>, c: T) {}",
+            "fn fails<A, B>(a: A, b: B, r: Result<None, B>) {}",
+            "fn made<A, B>(n: int, b: B, bs: list<B>) -> list<A> { [] }",
+            "fn plain(x: int) -> int { x }",
+            "fn main() {",
+            "    both(zz=1, xs=[both(missing, [])]);",
+            "    both(1, [2], 3, [both(missing, [])]);",
+            "    keyed(Ok(1));",
+            "    keyed(Err([]));",
+            "    three(1, (2, \"x\"), \"s\");",
+            "    fails(1, \"s\", Err(2));",
+            "    let x: list<int> = made(\"a\", 1, [None, \"b\"]);",
+            "    let y: list<int> = made(1, \"s\", [\"t\", 2]);",
+            "    three(1, (\"y\", \"x\"), 2);",
+            "    mix<int, str>();",
+            "    mix(c=1);",
+            "}",
+        ],
+        [
+            "`both` has no parameter named `zz` / ^[zz] unknown keyword argument / -[both] `both` declared here",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "`both` takes 2 arguments but 4 were supplied / ^[3] unexpected argument / -[both] `both` declared here",
+            "`both` takes 2 arguments but 4 were supplied / ^[[both(missing, [])]] unexpected argument / -[both] `both` declared here",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "mismatched types: expected `int`, found `str` / ^[\"s\"] expected `int`, found `str` / -[1] `T` is inferred as `int` from this argument",
+            "mismatched types: expected `str`, found `int` / ^[2] expected `str`, found `int`",
+            "mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None` / note: every element of a list literal must have the same type",
+            "mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str` / note: every element of a list literal must have the same type",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[2] expected `str`, found `int` / note: every element of a list literal must have the same type",
+            "mismatched types: expected `tuple<int, str>`, found `tuple<str, str>` / ^[(\"y\", \"x\")] expected `tuple<int, str>`, found `tuple<str, str>` / -[1] `T` is inferred as `int` from this argument",
+            "missing arguments `a`, `b`, `c`, `d` in the call to `mix` / ^[mix<int, str>()] call is missing arguments / -[mix] `mix` declared here",
+            "cannot infer the type argument `U` of `mix` / ^[mix(c=1)] cannot infer `U` for this call / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / help: write the type arguments explicitly, e.g. `mix<int, int>(...)`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_arguments_that_do_not_fit();
+    test_one_parameter_and_one_argument();
+    test_type_arguments_that_nothing_fixes();
+    test_the_argument_that_fixed_a_type_parameter();
+    test_the_wrong_number_of_type_arguments();
+    test_type_arguments_of_what_is_not_generic();
+    test_type_arguments_of_functions_of_the_standard_library();
+    test_a_function_whose_declaration_is_rejected();
+    test_mistakes_in_an_ok_or_an_err_that_waits();
+    test_arguments_that_wait_beside_those_that_are_wrong();
+}

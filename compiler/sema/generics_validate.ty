@@ -1,0 +1,130 @@
+# The checks of a template at its declaration: whatever does not depend on the type
+# arguments is reported once there instead of once for each instance. The type parameters
+# stand for "unknown" meanwhile.
+
+import ast.items.FnDecl;
+import diag.types as diag_types;
+import sema.collect_decls;
+import sema.enums;
+import sema.generics;
+import sema.mod_names;
+import sema.resolve;
+import sema.rules_decls;
+import sema.state.Checker;
+import sema.state_generics.Frame;
+import sema.symbols.MethodDecl;
+import sema.types_defs;
+
+# What the checks of a template replace: the type parameters in scope, the instantiation
+# stack, and whether a template is being checked.
+pub struct Saved {
+    env: list<tuple<str, int>>
+    stack: list<Frame>
+    validating: bool
+}
+
+# Starts the checks of a template with the type parameters `env`; `leave` ends them.
+pub fn enter(c: Checker, env: list<tuple<str, int>>) -> Saved {
+    let state = c.generics;
+    let saved = Saved(env=state.env, stack=state.stack, validating=state.validating);
+    state.env = env;
+    state.stack = [];
+    state.validating = True;
+    return saved;
+}
+
+pub fn leave(c: Checker, saved: Saved) {
+    c.generics.validating = saved.validating;
+    c.generics.stack = saved.stack;
+    c.generics.env = saved.env;
+}
+
+pub trait GenericValidation {
+    fn validate_generic_classes(self);
+    fn validate_generic_enums(self);
+}
+
+impl GenericValidation for Checker {
+    # Checks the fields and the signatures of the methods of every generic struct. One
+    # with a mistake is poisoned, so that no use of it is reported.
+    fn validate_generic_classes(self) {
+        for index in range(len(self.generics.class_order)) {
+            let template = self.generics.classes[self.generics.class_order[index]];
+            if template.poisoned {
+                continue;
+            }
+            let before = self.generics.errors;
+            let saved = enter(self, generics.unknown_env(template.decl.generics));
+            let _ = collect_decls.resolve_fields(self, template.decl);
+            leave(self, saved);
+            check_methods(self, template.methods);
+            template.poisoned = self.generics.errors != before;
+        }
+    }
+
+    # Checks the payloads and the signatures of the methods of every generic union.
+    fn validate_generic_enums(self) {
+        for index in range(len(self.generics.enum_order)) {
+            let template = self.generics.enums[self.generics.enum_order[index]];
+            if template.poisoned {
+                continue;
+            }
+            let before = self.generics.errors;
+            self.display_from(template.decl.name.span);
+            let saved = enter(self, generics.unknown_env(template.decl.generics));
+            let _ = enums.resolve_variants(self, template.decl);
+            leave(self, saved);
+            check_methods(self, template.methods);
+            template.poisoned = self.generics.errors != before;
+        }
+    }
+}
+
+# Checks the signatures of the methods of a generic type. Each `impl` block names the type
+# parameters its own way, and `Self` is unknown until there is an instance.
+fn check_methods(c: Checker, methods: list<MethodDecl>) {
+    for method in methods {
+        if len(method.decl.generics) > 0 {
+            c.reject_generic_method(method.decl);
+            continue;
+        }
+        let env = generics.unknown_env(method.params);
+        env.append(("Self", types_defs.TYPE_ERROR));
+        let saved = enter(c, env);
+        check_signature(c, method.decl);
+        leave(c, saved);
+    }
+}
+
+# Checks the types, the names and the defaults of the parameters of `decl`, and its return
+# type, under the current type parameters.
+pub fn check_signature(c: Checker, decl: FnDecl) {
+    let seen: list<str> = [];
+    let mut defaulted = False;
+    for param in decl.params {
+        # `self` stands for an instance that does not exist yet.
+        let written = param.ty;
+        let ty = if written is None { types_defs.TYPE_ERROR } else { c.resolve_type(written) };
+        let name = param.name.as_str();
+        if name in seen {
+            let diag = diag_types.Diagnostic.error(f"the parameter `{name}` is declared twice");
+            diag.add_label(param.name.span, "duplicate parameter");
+            c.error(diag);
+        }
+        seen.append(name);
+        if param.default is not None {
+            defaulted = True;
+            let _ = c.constant_default(param.default, ty);
+        } else if defaulted {
+            let diag = diag_types.Diagnostic.error(
+                f"parameter `{name}` has no default but follows one that has",
+            );
+            diag.add_label(param.name.span, "add a default, or move this parameter earlier");
+            c.error(diag);
+        }
+    }
+    let ret = decl.ret;
+    if ret is not None {
+        let _ = c.resolve_type(ret);
+    }
+}

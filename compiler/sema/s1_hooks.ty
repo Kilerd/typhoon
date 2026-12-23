@@ -1,67 +1,38 @@
-# Stand-ins for the checking passes that operators, type names and constants need and
-# that are not ported yet. `sema.hooks_decls`,
-# `sema.hooks_exprs` and `sema.hooks_flow` hold those for declarations, for the
-# other expressions, and for compile-time reflection.
+# Stand-ins for compile-time reflection, which is not ported yet: this module holds those
+# that type names and constants need, `sema.hooks_flow` the ones for statements and
+# expressions.
 #
-# Each trait below stands for one of those passes, with the method names and the
-# signatures it will have. The callers find the methods on `Checker`, never
-# through this module, so a pass replaces its stand-in when it lands by deleting
-# the trait and its `impl` here; no caller changes.
+# Each trait stands for a part of that pass, with the method names and the signatures it
+# will have. The callers find the methods on `Checker`, never through this module, so the
+# pass replaces its stand-in when it lands by deleting the trait and its `impl` here; no
+# caller changes.
 #
-# A stand-in never accepts what it cannot check: every form that needs a missing
-# pass is reported as such.
+# A stand-in never accepts what it cannot check: every form that needs the missing pass is
+# reported as such, also in a generic item that is never instantiated.
 
 import ast.nodes.CompareTail;
 import ast.nodes.Expr;
 import ast.nodes.ExprKind;
-import ast.types.Ident;
 import ast.types.Path;
 import diag.types as diag_types;
 import sema.consts;
 import sema.consts.ConstAttempt;
-import sema.hir_nodes.HirExpr;
 import sema.mod_names;
 import sema.state.Checker;
 import sema.types_defs;
 
+const NOT_PORTED: str = "cannot be checked by this compiler yet";
+
 # Reports `what`, which needs a pass that is not ported yet.
 pub fn not_ported(c: Checker, what: str, span: tuple<int, int, int>) {
-    let diag = diag_types.Diagnostic.error(f"{what} cannot be checked by this compiler yet");
+    let diag = diag_types.Diagnostic.error(f"{what} {NOT_PORTED}");
     diag.add_label(span, "the checking pass for this is not ported");
     c.error(diag);
 }
 
-# ---- Generic types ----
-
-pub trait GenericTypes {
-    fn enum_ctor_needs_hint(self, expr: Expr) -> bool;
-    fn resolve_generic_class(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
-    fn resolve_generic_enum(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
-}
-
-impl GenericTypes for Checker {
-    # Whether `expr` constructs a generic union whose type arguments it does not
-    # fix. Such a constructor is an expression no stand-in accepts.
-    fn enum_ctor_needs_hint(self, expr: Expr) -> bool {
-        return False;
-    }
-
-    # The instance of the generic struct `name` for `args`.
-    fn resolve_generic_class(
-        self,
-        name: Ident,
-        args: list<int>,
-        span: tuple<int, int, int>,
-    ) -> int {
-        not_ported(self, f"the generic struct `{name.as_str()}`", span);
-        return types_defs.TYPE_ERROR;
-    }
-
-    # The instance of the generic union `name` for `args`.
-    fn resolve_generic_enum(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int {
-        not_ported(self, f"the generic union `{name.as_str()}`", span);
-        return types_defs.TYPE_ERROR;
-    }
+# Whether `diag` comes from a stand-in.
+pub fn is_stand_in(diag: diag_types.Diagnostic) -> bool {
+    return diag.message.endswith(NOT_PORTED);
 }
 
 # ---- Compile-time reflection ----

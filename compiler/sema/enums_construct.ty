@@ -333,7 +333,7 @@ pub fn no_variant(c: Checker, id: int, name: Ident) -> Report {
 
 # The variant `index` of the union or enum `id` with the payload `values`: one value for
 # each field, and the order they are evaluated in.
-fn construct(
+pub fn construct(
     c: Checker,
     id: int,
     index: int,

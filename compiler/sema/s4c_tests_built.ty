@@ -160,9 +160,18 @@ fn test_too_many_arms() {
     let types = TypeArena.new();
     let built = Tree.build(types, arms, len(types.types), whole_room());
     t.check_true(built is Err, "as many arms as a tree may have nodes");
-    let one = [arm];
-    let budget = TreeBudget.new(types, one, types_defs.TYPE_INT, whole_room());
-    t.check_true(Tree.within(types, arms, types_defs.TYPE_INT, budget) is Err, "with a budget");
+    # With a budget that allows for a tree, it is their number alone that is refused.
+    let some = arms_for([patterns.number(1), patterns.wild()]);
+    let mut count = match_tree_cost.MAX_DECISION_NODES - 1;
+    for accepted in [True, False] {
+        let budget = TreeBudget.new(types, some, types_defs.TYPE_INT, whole_room());
+        t.check_true(budget.limits.cost > 0, "a tree may cost something");
+        let many = [arm for _ in range(count - 1)];
+        many.append(some[1]);
+        let within = Tree.within(types, many, types_defs.TYPE_INT, budget);
+        t.check_true((within is Ok) == accepted, f"{count} arms");
+        count += 1;
+    }
 }
 
 # The locals a value takes are counted up to the bound, not only some of them.

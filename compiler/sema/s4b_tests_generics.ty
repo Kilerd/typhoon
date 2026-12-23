@@ -1,64 +1,30 @@
-# Self-tests of patterns that name a generic union or a type parameter. The pass for generic
-# items is not ported yet, so what it files is made by hand here: a union becomes the only
-# instance of a generic one of its name.
+# Self-tests of patterns that name a generic union or a type parameter.
 
-import ast.items.EnumDecl;
-import ast.items.EnumKind;
 import sema.match_budget;
 import sema.mod_tests_support as t;
 import sema.s1b_tests_support as programs;
 import sema.s4b_tests_support as tests;
-import sema.state_generics.EnumTemplate;
 import sema.state_generics.Frame;
-import sema.state_generics.TypeOrigin;
-import sema.state_tables.InstanceTable;
 import sema.types_defs;
-import sema.types_defs.Nominal;
 
 fn declare(defs: list<str>, cases: list<tests.Case>) -> programs.Declared {
     return programs.declare([("main.ty", tests.program_of(defs, cases))]);
 }
 
-fn make_generic(program: programs.Declared, name: str, poisoned: bool) {
-    let c = program.checker;
-    let id = c.enums.pop(name).id;
-    let decl = EnumDecl(
-        kind=EnumKind.Union,
-        is_pub=False,
-        derives=[],
-        name=program.decls[0].name,
-        generics=[],
-        backing=None,
-        variants=[],
-        span=program.decls[0].span,
-    );
-    c.generics.enums[name] = EnumTemplate(
-        decl=decl,
-        methods=[],
-        poisoned=poisoned,
-        instances=InstanceTable.new(),
-    );
-    c.generics.origins[Nominal.Enum(id)] = TypeOrigin(template=name, args=[types_defs.TYPE_INT]);
-}
-
 # The type arguments of a generic union come from the type at the position of the pattern.
 fn test_generic_unions() {
-    let program = declare(
-        ["union Opt { No, Yes(int) }", "union Two { No, Yes(int) }", "union Plain { A }"],
+    tests.judge(
+        "generic unions",
+        ["union Opt<T> { No, Yes(T) }", "union Two<T> { No, Yes(T) }", "union Plain { A }"],
         [
-            tests.over("Opt", ["Opt.Yes(1)", "Opt.No"]),
-            tests.over("Opt | None", ["Opt.Yes(x)", "None"]),
+            tests.over("Opt<int>", ["Opt.Yes(1)", "Opt.No"]),
+            tests.over("Opt<int> | None", ["Opt.Yes(x)", "None"]),
             tests.over("int", ["Opt.No", "Opt.Yes(x)", "_"]),
-            tests.over("Two", ["Two.No", "Opt.Yes(1)", "_"]),
+            tests.over("Two<int>", ["Two.No", "Opt.Yes(1)", "_"]),
             tests.over("Plain", ["Opt.No", "Plain.A"]),
             tests.over("Nope", ["Opt.No", "Opt.Yes(1)"]),
+            tests.over("Opt<Opt<str>>", ["Opt.Yes(Opt.Yes(x))", "Opt.Yes(y)", "Opt.No"]),
         ],
-    );
-    make_generic(program, "Opt", False);
-    make_generic(program, "Two", False);
-    tests.judge_declared(
-        "generic unions",
-        program,
         [
             "  36:16 cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
             "f0: [; ] 744",
@@ -69,30 +35,67 @@ fn test_generic_unions() {
             "  18:9 mismatched types: expected `int`, found `Opt` / ^[Opt.No] expected `int`, found `Opt` / note: a pattern must match the type of the value at its position",
             "  19:9 mismatched types: expected `int`, found `Opt` / ^[Opt.Yes(x)] expected `int`, found `Opt` / note: a pattern must match the type of the value at its position",
             "f3: [; ; ] 238",
-            "  26:9 mismatched types: expected `Two`, found `Opt` / ^[Opt.Yes(1)] expected `Two`, found `Opt` / note: a pattern must match the type of the value at its position",
+            "  26:9 mismatched types: expected `Two<int>`, found `Opt` / ^[Opt.Yes(1)] expected `Two<int>`, found `Opt` / note: a pattern must match the type of the value at its position",
             "f4: [; ] 94",
             "  32:9 mismatched types: expected `Plain`, found `Opt` / ^[Opt.No] expected `Plain`, found `Opt` / note: a pattern must match the type of the value at its position",
             "f5: [; ] 24",
+            "f6: [str; Opt<str>; ] 699",
+        ],
+    );
+}
+
+# A name that is no variant is explained with what the union has: its variants, or the method of
+# that name.
+fn test_names_of_no_variant() {
+    tests.judge(
+        "names of no variant",
+        [
+            "union Opt<T> { No, Yes(T) }",
+            "impl<T> Opt<T> {",
+            "    fn size(self) -> int { 1 }",
+            "    fn empty() -> Opt<T> { Opt.No }",
+            "}",
+            "@derive(Eq, Repr)",
+            "union Key<K> { One(K) }",
+        ],
+        [
+            tests.over("Opt<int>", ["Opt.Maybe(1)", "_"]),
+            tests.over("Opt<int>", ["Opt.size", "_"]),
+            tests.over("Opt<int>", ["Opt.empty()", "_"]),
+            tests.over("Key<int>", ["Key.__eq__", "Key.__repr__(x)", "Key.__hash__", "_"]),
+            tests.over("int", ["Opt.Maybe", "Opt.size", "_"]),
+        ],
+        [
+            "f0: [; ] 84",
+            "  10:13 `Opt<int>` has no variant `Maybe` / ^[Maybe] unknown variant / help: `Opt<int>` has `No`, `Yes`",
+            "f1: [; ] 87",
+            "  16:13 `Opt<int>` has no variant `size` / ^[size] unknown variant / help: `size` is a function; call it",
+            "f2: [; ] 87",
+            "  22:13 `Opt<int>` has no variant `empty` / ^[empty] unknown variant / help: `empty` is a function; call it",
+            "f3: [; {unknown}; ; ] 210",
+            "  28:13 `Key<int>` has no variant `__eq__` / ^[__eq__] unknown variant / help: `__eq__` is a function; call it",
+            "  29:13 `Key<int>` has no variant `__repr__` / ^[__repr__] unknown variant / help: `__repr__` is a function; call it",
+            "  30:13 `Key<int>` has no variant `__hash__` / ^[__hash__] unknown variant / help: `Key<int>` has `One`",
+            "f4: [; ; ] 164",
+            "  36:9 mismatched types: expected `int`, found `Opt` / ^[Opt.Maybe] expected `int`, found `Opt` / note: a pattern must match the type of the value at its position",
+            "  37:9 mismatched types: expected `int`, found `Opt` / ^[Opt.size] expected `int`, found `Opt` / note: a pattern must match the type of the value at its position",
         ],
     );
 }
 
 # Nothing is said about a generic union whose declaration was rejected.
 fn test_rejected_union() {
-    let program = declare(
-        ["union Opt { No, Yes(int) }"],
+    tests.judge(
+        "a union that was rejected",
+        ["union Opt<T> { No, Yes(Nope) }"],
         [
             tests.over("int", ["Opt.No", "Opt.Yes(x)", "_"]),
-            tests.over("Opt", ["Opt.No", "Opt.Yes(x)"]),
+            tests.over("Opt<int>", ["Opt.No", "Opt.Yes(x)", "Opt.Maybe"]),
         ],
-    );
-    make_generic(program, "Opt", True);
-    tests.judge_declared(
-        "a union that was rejected",
-        program,
         [
+            "  1:24 cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
             "f0: [; {unknown}; ] 24",
-            "f1: [; {unknown}] 24",
+            "f1: [; {unknown}; ] 24",
         ],
     );
 }
@@ -141,6 +144,7 @@ fn test_inside_instances() {
 pub fn run() {
     test_inside_instances();
     test_generic_unions();
+    test_names_of_no_variant();
     test_rejected_union();
     test_type_parameters();
 }

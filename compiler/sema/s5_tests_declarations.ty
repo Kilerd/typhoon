@@ -1,0 +1,400 @@
+# Self-tests of the declarations of generic items, and the type parameters of `impl` blocks.
+
+import sema.s1b_tests_support as tests;
+
+fn test_type_parameters() {
+    tests.rejects(
+        "type parameters",
+        [
+            "trait Named { fn name(self) -> str; }",
+            "struct S { n: int }",
+            "struct Box<T> { x: T }",
+            "enum Color { Red }",
+            "union Shape { Dot }",
+            "union Opt<T> { No, Yes(T) }",
+            "fn a<int>(x: int) {}",
+            "fn b<T, T>(x: T) {}",
+            "fn c<list, A, A, A>() {}",
+            "fn d<T: S>(x: T) {}",
+            "fn e<T: Box>(x: T) {}",
+            "fn f<T: Color + Named>(x: T) {}",
+            "fn g<T: Shape>(x: T) {}",
+            "fn h<T: Opt>(x: T) {}",
+            "fn i<T: Nope + Eq>(x: T) {}",
+            "struct J<T: Nope, T> { x: T }",
+            "union K<bool> { A }",
+            "fn main() { a(1); b(1); d(S(n=1)); i(1); let j = J(x=1); }",
+        ],
+        [
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / note: see DESIGN.md section 3.11",
+            "the type parameter `T` is declared twice / ^[T] duplicate type parameter",
+            "the type parameter `bool` would hide the builtin type `bool` / ^[bool] pick another name, e.g. `T`",
+            "the type parameter `int` would hide the builtin type `int` / ^[int] pick another name, e.g. `T`",
+            "the type parameter `T` is declared twice / ^[T] duplicate type parameter",
+            "the type parameter `list` would hide the builtin type `list` / ^[list] pick another name, e.g. `T`",
+            "the type parameter `A` is declared twice / ^[A] duplicate type parameter",
+            "the type parameter `A` is declared twice / ^[A] duplicate type parameter",
+            "`S` is a struct, not a trait / ^[S] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `S`",
+            "`Box` is a struct, not a trait / ^[Box] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `Box`",
+            "`Color` is an enum, not a trait / ^[Color] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `Color`",
+            "`Shape` is a union, not a trait / ^[Shape] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `Shape`",
+            "`Opt` is a union, not a trait / ^[Opt] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `Opt`",
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / note: see DESIGN.md section 3.11",
+        ],
+    );
+}
+
+fn test_signatures() {
+    tests.rejects(
+        "signatures",
+        [
+            "fn a<T>(x: T, x: int) {}",
+            "fn b<T>(x: T = 1, y: int = \"a\", z: T) {}",
+            "fn c<T>(x: T<int>) -> Nope {}",
+            "fn d<T>(x: list<T, T>, y: int = 1 + \"a\") -> T {}",
+            "fn e<T>(self, x: T) {}",
+            "fn main<T>() {}",
+            "fn f<T>(x: T, y: T | None = 1) {}",
+        ],
+        [
+            "the parameter `x` is declared twice / ^[x] duplicate parameter",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "parameter `z` has no default but follows one that has / ^[z] add a default, or move this parameter earlier",
+            "the type parameter `T` takes no type arguments / ^[T<int>] unexpected type arguments",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`list` takes exactly one type argument, e.g. `list<int>` / ^[list<T, T>] wrong number of type arguments",
+            "`+` cannot be applied to `int` and `str` / ^[1 + \"a\"] invalid constant expression",
+            "`self` is only allowed on a method of a struct / ^[self] not inside an `impl` block / help: declare this function in an `impl Name { ... }` block",
+            "`main` cannot be generic / ^[T] unexpected type parameter / note: the entry point is `fn main() {}`, see DESIGN.md section 3.3",
+            "this program has no `main` function / ^[main.ty:0] this file declares no entry point / note: every program needs an entry point, see DESIGN.md section 3.3 / help: add `fn main() {}` as the entry point",
+        ],
+    );
+}
+
+fn test_fields_and_methods_of_a_generic_struct() {
+    tests.rejects(
+        "fields and methods of a generic struct",
+        [
+            "struct A<T> {",
+            "    x: T",
+            "    x: int",
+            "    y: None",
+            "    z: Nope",
+            "    n: int = \"a\"",
+            "    m: T = 1",
+            "}",
+            "struct B<T> { x: T }",
+            "impl<U> B<U> {",
+            "    fn a<V>(self, v: V) {}",
+            "    fn b(self, u: U, u: U) -> Nope {}",
+            "    fn c(n: int = 1, m: T) -> Self { Self(x=m) }",
+            "}",
+            "fn main() {",
+            "    let a = A(x=1, nope=2);",
+            "    let b: B<int> = B(x=1);",
+            "}",
+        ],
+        [
+            "the field `x` is declared twice / ^[x] duplicate field / -[x] first declared here",
+            "the field `y` cannot have type `None` / ^[None] `None` is not a value type",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "the method `a` cannot have type parameters of its own / ^[V] type parameter on a method / note: see DESIGN.md section 3.9 / help: make the struct generic instead, or write a generic free function that takes the instance as a parameter",
+            "the parameter `u` is declared twice / ^[u] duplicate parameter",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `T` in this scope / ^[T] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "parameter `m` has no default but follows one that has / ^[m] add a default, or move this parameter earlier",
+        ],
+    );
+}
+
+fn test_variants_and_methods_of_a_generic_union() {
+    tests.rejects(
+        "variants and methods of a generic union",
+        [
+            "union A<T> { X(T), X, Y(None), Z(a: T, a: int), W(Nope) }",
+            "union B<T> { X(T), Y }",
+            "impl<U> B<U> {",
+            "    fn a<V>(self) {}",
+            "    fn b(self, x: Nope) {}",
+            "    fn X(self) {}",
+            "}",
+            "fn main() {",
+            "    let a = A.X(1);",
+            "    let b: B<int> = B.Y;",
+            "    let c: A<int> = A.X;",
+            "}",
+        ],
+        [
+            "member `X` conflicts with variant `X` of union `B` / ^[X] the member is declared here / -[X] the variant is declared here",
+            "the variant `X` is declared twice / ^[X] duplicate variant / -[X] first declared here",
+            "a payload field cannot have type `None` / ^[None] `None` is not a value type / help: use a unit variant instead",
+            "the field `a` is declared twice / ^[a] duplicate field / -[a] first declared here",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "the method `a` cannot have type parameters of its own / ^[V] type parameter on a method / note: see DESIGN.md section 3.9 / help: make the struct generic instead, or write a generic free function that takes the instance as a parameter",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_names_that_are_taken() {
+    tests.rejects(
+        "names that are taken",
+        [
+            "struct P<T> { x: T }",
+            "struct P { n: int }",
+            "union P<T> { A }",
+            "fn P<T>() {}",
+            "fn f<T>(x: T) {}",
+            "fn f(x: int) {}",
+            "fn f<T, U>() {}",
+            "enum Q { A }",
+            "union Q<T> { B(T) }",
+            "struct Q<T> { x: T }",
+            "const f: int = 1;",
+            "struct Eq<T> { x: T }",
+            "fn main() {",
+            "    let p = P(x=1);",
+            "    f(1);",
+            "    let q = Q.A;",
+            "}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `Q` is defined multiple times / ^[Q] `Q` redefined here / -[Q] previous definition here",
+            "the name `Q` is defined multiple times / ^[Q] `Q` redefined here / -[Q] previous definition here",
+            "`Eq` is the name of a builtin trait / ^[Eq] pick another name / note: see DESIGN.md section 3.11",
+            "cannot find type `T` in this scope / ^[T] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `f` is defined multiple times / ^[f] `f` redefined here / -[f] previous definition here",
+            "the name `f` is defined multiple times / ^[f] `f` redefined here / -[f] previous definition here",
+            "the name `f` is defined multiple times / ^[f] `f` redefined here / -[f] previous definition here",
+            "cannot call a value of type `int` / ^[f] `f` is a constant",
+            "`Q` has no member `A` / ^[A] unknown member / help: `Q` has `B`",
+        ],
+    );
+}
+
+fn test_a_generic_type_before_another_of_its_name() {
+    tests.rejects(
+        "a generic type before another of its name",
+        [
+            "union P<T> { A(T) }",
+            "enum P { B }",
+            "union Q<T> { A(T) }",
+            "union Q { B }",
+            "struct R<T> { x: float }",
+            "@derive(Eq, Hash)",
+            "struct R { x: float }",
+            "union V<T> { A }",
+            "@derive(Eq, Hash)",
+            "struct V { x: float }",
+            "fn main() {",
+            "    let p = P.B;",
+            "    let q = P.A(1);",
+            "    let r = Q.B;",
+            "    let s = Q.A(1);",
+            "}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `Q` is defined multiple times / ^[Q] `Q` redefined here / -[Q] previous definition here",
+            "the name `R` is defined multiple times / ^[R] `R` redefined here / -[R] previous definition here",
+            "the name `V` is defined multiple times / ^[V] `V` redefined here / -[V] previous definition here",
+            "`P` has no variant `B` / ^[B] unknown variant / help: `P` has `A`",
+            "`Q` has no variant `B` / ^[B] unknown variant / help: `Q` has `A`",
+        ],
+    );
+}
+
+fn test_names_that_belong_to_the_language() {
+    tests.rejects(
+        "names that belong to the language",
+        [
+            "struct A<Result> { n: int }",
+            "struct bytes { n: int }",
+            "enum bytes { A }",
+            "union B<Result> { C }",
+            "struct P { n: int }",
+            "impl<Result> A<int> {",
+            "    fn Result(self) {}",
+            "}",
+            "trait Result { fn a(self, Result: int); }",
+            "fn f<Result>(x: int) {}",
+            "extern Result { fn a(); }",
+            "fn main() {}",
+        ],
+        [
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `bytes` is reserved for the builtin type / ^[bytes] pick another name",
+            "the name `bytes` is reserved for the builtin type / ^[bytes] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "specialized impls are not supported / ^[int] `A` is declared as `A<Result>` / note: an `impl` block applies to every instance of its struct / help: write `impl<Result> A<Result> { ... }`",
+            "the name `bytes` is defined multiple times / ^[bytes] `bytes` redefined here / -[bytes] previous definition here",
+            "the name `Result` is defined multiple times / ^[Result] `Result` redefined here / -[Result] previous definition here",
+        ],
+    );
+}
+
+fn test_the_parameters_of_an_impl_block() {
+    tests.rejects(
+        "the parameters of an `impl` block",
+        [
+            "trait Named { fn name(self) -> str; }",
+            "struct Two<A: Eq, B: Named> { a: A, b: B }",
+            "struct One<T> { x: T }",
+            "impl<A: Eq, B> Two<A, B> {}",
+            "impl<A: Eq + Hash, B: Named> Two<A, B> {}",
+            "impl<A, B> Two<B, A> {}",
+            "impl<A> Two<A, A> {}",
+            "impl Two {}",
+            "impl Two<int, str> {}",
+            "impl<A: Eq, B: Named> Two<A, list<B>> {}",
+            "impl<A: Eq, B: Named> Two<A> {}",
+            "impl<A: Eq, B: Named> Two {}",
+            "impl<int, B> Two<int, B> {}",
+            "impl<A, A> Two<A, A> {}",
+            "impl<T: Nope> One<T> {}",
+            "impl<T: Eq> One<T> {}",
+            "impl<T> One<T<int>> {}",
+            "impl One<T> {}",
+            "impl<T> Nope<T> {}",
+            "fn main() {}",
+        ],
+        [
+            "the `impl` is missing the bound `B: Named` that `Two` declares / ^[B] add `Named` to the bounds of `B` / -[B: Named] `Two` declares `B: Named` here / note: an `impl` repeats the bounds of its struct's type parameters",
+            "conditional impls are not supported / ^[Hash] `Two` does not declare this bound / -[A: Eq] `Two` declares its parameter here / note: an `impl` applies to every instance of its struct, so its bounds must be exactly the struct's",
+            "the `impl` must apply its type parameters to `Two` in order / ^[B, A] `Two` is declared as `Two<A, B>` / note: an `impl` block applies to every instance of its struct / help: write `impl<A, B> Two<A, B> { ... }`",
+            "the `impl` must apply its type parameters to `Two` in order / ^[A, A] `Two` is declared as `Two<A, B>` / note: an `impl` block applies to every instance of its struct / help: write `impl<A, B> Two<A, B> { ... }`",
+            "missing type arguments for `Two` / ^[Two] `Two` is declared as `Two<A, B>` / note: an `impl` block applies to every instance of its struct / help: write `impl<A, B> Two<A, B> { ... }`",
+            "specialized impls are not supported / ^[int, str] `Two` is declared as `Two<A, B>` / note: an `impl` block applies to every instance of its struct / help: write `impl<A, B> Two<A, B> { ... }`",
+            "specialized impls are not supported / ^[A, list<B] `Two` is declared as `Two<A, B>` / note: an `impl` block applies to every instance of its struct / help: write `impl<A, B> Two<A, B> { ... }`",
+            "the `impl` must apply its type parameters to `Two` in order / ^[A] `Two` is declared as `Two<A, B>` / note: an `impl` block applies to every instance of its struct / help: write `impl<A, B> Two<A, B> { ... }`",
+            "missing type arguments for `Two` / ^[Two] `Two` is declared as `Two<A, B>` / note: an `impl` block applies to every instance of its struct / help: write `impl<A, B> Two<A, B> { ... }`",
+            "specialized impls are not supported / ^[int] `int` is a builtin type, not a type parameter / note: an `impl` block applies to every instance of its struct / help: write `impl<A, B> Two<A, B> { ... }`",
+            "the type parameter `A` is declared twice / ^[A] duplicate type parameter",
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / note: see DESIGN.md section 3.11",
+            "conditional impls are not supported / ^[Eq] `One` does not declare this bound / -[T] `One` declares its parameter here / note: an `impl` applies to every instance of its struct, so its bounds must be exactly the struct's",
+            "specialized impls are not supported / ^[T<int] `One` is declared as `One<T>` / note: an `impl` block applies to every instance of its struct / help: write `impl<T> One<T> { ... }`",
+            "specialized impls are not supported / ^[T] `One` is declared as `One<T>` / note: an `impl` block applies to every instance of its struct / help: write `impl<T> One<T> { ... }`",
+            "cannot find struct `Nope` in this scope / ^[Nope] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+        ],
+    );
+}
+
+fn test_an_impl_block_names_the_parameters_its_own_way() {
+    tests.accepts(
+        "an `impl` block names the parameters its own way",
+        [
+            "struct Two<A, B> { a: A, b: B }",
+            "impl<X, Y> Two<X, Y> {",
+            "    fn flip(self) -> Two<Y, X> { Two(a=self.b, b=self.a) }",
+            "}",
+            "impl<B, A> Two<B, A> {",
+            "    fn left(self) -> B { self.a }",
+            "    fn right(self) -> A { self.b }",
+            "}",
+            "fn main() {",
+            "    let t = Two(a=1, b=\"x\").flip();",
+            "    print(t.left(), t.right());",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local t: Two<str, int>",
+            "  t = Two<int, str>.flip(Two<int, str>(a=1:int, b=\"x\":str):Two<int, str>):Two<str, int>",
+            "  print(Two<str, int>.left(t:Two<str, int>):str, Two<str, int>.right(t:Two<str, int>):int):None",
+            "fn Two<int, str>.flip(self: Two<int, str>) -> Two<str, int> [id=1, sym=ty_method_Two.Lint.Cstr.G.flip, mod=<entry>]",
+            "  return Two<str, int>(a=self:Two<int, str>.b:str, b=self:Two<int, str>.a:int):Two<str, int>",
+            "fn Two<str, int>.left(self: Two<str, int>) -> str [id=2, sym=ty_method_Two.Lstr.Cint.G.left, mod=<entry>]",
+            "  return self:Two<str, int>.a:str",
+            "fn Two<str, int>.right(self: Two<str, int>) -> int [id=3, sym=ty_method_Two.Lstr.Cint.G.right, mod=<entry>]",
+            "  return self:Two<str, int>.b:int",
+        ],
+    );
+}
+
+fn test_type_parameters_with_a_bound_that_are_rejected() {
+    tests.rejects(
+        "type parameters with a bound that are rejected",
+        [
+            "trait Bad { fn a(self) -> Nope; }",
+            "struct S<T> { x: T }",
+            "struct E<T: Eq> { x: T }",
+            "fn main<T: Eq>() {}",
+            "fn a<int: Eq>(x: int) {}",
+            "fn b<T, T: Eq>(x: T) {}",
+            "fn c<T: Bad>(x: T) {}",
+            "impl<str: Eq> S<str> { fn a(self) {} }",
+            "impl<T: Hash> E<T> { fn a(self) {} }",
+            "impl<T: Repr> E<T> { fn b(self) {} }",
+            "struct H<T: Eq + Hash> { x: T }",
+            "impl<T: Eq> H<T> { fn a(self) {} }",
+            "impl<T: Eq + Hash> H<T | None> { fn b(self) {} }",
+            "impl<T: Eq + Hash> H<None> { fn c(self) {} }",
+            "fn d() { a(1); a(\"s\"); b(1); c(1); }",
+        ],
+        [
+            "specialized impls are not supported / ^[str] `str` is a builtin type, not a type parameter / note: an `impl` block applies to every instance of its struct / help: write `impl<T> S<T> { ... }`",
+            "the `impl` is missing the bound `T: Eq` that `E` declares / ^[T: Hash] add `Eq` to the bounds of `T` / -[T: Eq] `E` declares `T: Eq` here / note: an `impl` repeats the bounds of its struct's type parameters",
+            "conditional impls are not supported / ^[Hash] `E` does not declare this bound / -[T: Eq] `E` declares its parameter here / note: an `impl` applies to every instance of its struct, so its bounds must be exactly the struct's",
+            "the `impl` is missing the bound `T: Eq` that `E` declares / ^[T: Repr] add `Eq` to the bounds of `T` / -[T: Eq] `E` declares `T: Eq` here / note: an `impl` repeats the bounds of its struct's type parameters",
+            "conditional impls are not supported / ^[Repr] `E` does not declare this bound / -[T: Eq] `E` declares its parameter here / note: an `impl` applies to every instance of its struct, so its bounds must be exactly the struct's",
+            "the `impl` is missing the bound `T: Hash` that `H` declares / ^[T: Eq] add `Hash` to the bounds of `T` / -[T: Eq + Hash] `H` declares `T: Hash` here / note: an `impl` repeats the bounds of its struct's type parameters",
+            "specialized impls are not supported / ^[T | None] `H` is declared as `H<T>` / note: an `impl` block applies to every instance of its struct / help: write `impl<T> H<T> { ... }`",
+            "specialized impls are not supported / ^[None] `H` is declared as `H<T>` / note: an `impl` block applies to every instance of its struct / help: write `impl<T> H<T> { ... }`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`main` cannot be generic / ^[T: Eq] unexpected type parameter / note: the entry point is `fn main() {}`, see DESIGN.md section 3.3",
+            "the type parameter `int` would hide the builtin type `int` / ^[int: Eq] pick another name, e.g. `T`",
+            "the type parameter `T` is declared twice / ^[T: Eq] duplicate type parameter",
+            "the type `int` does not implement the trait `Bad` / ^[c(1)] required by the bound `T: Bad` of `c` / -[Bad] bound declared here / note: see DESIGN.md section 3.11",
+            "this program has no `main` function / ^[main.ty:0] this file declares no entry point / note: every program needs an entry point, see DESIGN.md section 3.3 / help: add `fn main() {}` as the entry point",
+        ],
+    );
+}
+
+fn test_nothing_is_said_about_the_inside_of_what_is_rejected() {
+    tests.rejects(
+        "nothing is said about the inside of what is rejected",
+        [
+            "struct A<T: Nope> { x: Missing }",
+            "struct B<T> { x: Missing }",
+            "union C<T: Nope> { V(Missing) }",
+            "union D<T> { V(Missing) }",
+            "fn e<T: Nope>(x: Missing) {}",
+            "fn f<T>(x: Missing) {}",
+            "impl<T> B<T> { fn a(self) -> Missing { self.x } }",
+            "fn main() { let a: A<int> = A(x=1); let c = C.V(1); let b = B(x=1); e(1); f(1); }",
+        ],
+        [
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / note: see DESIGN.md section 3.11",
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / note: see DESIGN.md section 3.11",
+            "cannot find type `Missing` in this scope / ^[Missing] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Missing` in this scope / ^[Missing] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Missing` in this scope / ^[Missing] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / note: see DESIGN.md section 3.11",
+            "cannot find type `Missing` in this scope / ^[Missing] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+pub fn run() {
+    test_type_parameters();
+    test_signatures();
+    test_fields_and_methods_of_a_generic_struct();
+    test_variants_and_methods_of_a_generic_union();
+    test_names_that_are_taken();
+    test_a_generic_type_before_another_of_its_name();
+    test_names_that_belong_to_the_language();
+    test_the_parameters_of_an_impl_block();
+    test_an_impl_block_names_the_parameters_its_own_way();
+    test_type_parameters_with_a_bound_that_are_rejected();
+    test_nothing_is_said_about_the_inside_of_what_is_rejected();
+}

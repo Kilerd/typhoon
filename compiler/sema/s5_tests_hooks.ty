@@ -1,0 +1,67 @@
+# Self-tests of compile-time reflection in generic items, which no ported pass checks.
+
+import sema.s1b_tests_support as tests;
+
+fn test_compile_time_reflection_in_generic_items() {
+    tests.rejects(
+        "compile-time reflection in generic items",
+        [
+            "struct P { n: int }",
+            "fn never<T>(x: T) -> str { @type_name(T) }",
+            "fn used<T>(x: T) -> str { let a: int;",
+            "    const if T == int { a = 1; } else { a = 2; }",
+            "    print(a);",
+            "    @type_name(T)",
+            "}",
+            "fn bound<T: Eq>(x: T) -> bool {",
+            "    const for f in @fields(P) { print(f.name); }",
+            "    x == x",
+            "}",
+            "struct Box<T> { x: T }",
+            "impl<T> Box<T> {",
+            "    fn a(self) -> str { @type_name(T) }",
+            "    fn b(self) -> int {",
+            "        const match T {",
+            "            int => { 1 }",
+            "            _ => { 2 }",
+            "        }",
+            "    }",
+            "}",
+            "union Opt<T> { No, Yes(T) }",
+            "impl<T> Opt<T> { fn a(self) -> str { @type_name(Self) } }",
+            "fn main() { used(1); bound(1); Box(x=1).a(); }",
+        ],
+        [
+            "a `const for` cannot be checked by this compiler yet / ^[const for] the checking pass for this is not ported",
+            "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(T)] the checking pass for this is not ported",
+            "a `const if` cannot be checked by this compiler yet / ^[const if] the checking pass for this is not ported",
+            "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(T)] the checking pass for this is not ported",
+            "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(T)] the checking pass for this is not ported",
+            "a `const match` cannot be checked by this compiler yet / ^[const match] the checking pass for this is not ported",
+            "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(Self)] the checking pass for this is not ported",
+            "a `const if` cannot be checked by this compiler yet / ^[const if] the checking pass for this is not ported / -[used(1)] `used<int>` instantiated here / note: in instantiation of `used<int>`",
+            "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(T)] the checking pass for this is not ported / -[used(1)] `used<int>` instantiated here / note: in instantiation of `used<int>`",
+            "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(T)] the checking pass for this is not ported / -[a] `Box<int>.a` instantiated here / note: in instantiation of `Box<int>.a`",
+        ],
+    );
+}
+
+fn test_compile_time_reflection_in_signatures() {
+    tests.rejects(
+        "compile-time reflection in signatures",
+        [
+            "fn a<T>(x: T, n: str = @type_name(T)) {}",
+            "struct Box<T> { x: T, n: str = @type_name(int) }",
+            "fn main() { a(1); let b = Box(x=1); }",
+        ],
+        [
+            "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(int)] the checking pass for this is not ported",
+            "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(T)] the checking pass for this is not ported",
+        ],
+    );
+}
+
+pub fn run() {
+    test_compile_time_reflection_in_generic_items();
+    test_compile_time_reflection_in_signatures();
+}

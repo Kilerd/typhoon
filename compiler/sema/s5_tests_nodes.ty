@@ -1,0 +1,580 @@
+# Self-tests of single steps of the passes over generic items: the instances and their limits, the
+# order of their functions, what a template tells about its instances, and written types matched
+# to types.
+
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import sema.generics;
+import sema.generics.Solver;
+import sema.generics_unify;
+import sema.hir_program.HirFunction;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+# Where the instances are requested: at the first character of the program.
+fn here() -> tuple<int, int, int> {
+    return (0, 0, 1);
+}
+
+# A generic struct, union and function, each with a member that makes it easy to tell apart.
+fn declare() -> programs.Declared {
+    return programs.declare([
+        (
+            "main.ty",
+            [
+                "@derive(Eq)",
+                "struct Box<T> { x: T }",
+                "impl<A> Box<A> {",
+                "    fn get(self) -> A { self.x }",
+                "    fn of(x: A) -> Self { Self(x=x) }",
+                "}",
+                "impl<A> Repr for Box<A> { fn __repr__(self) -> str { \"box\" } }",
+                "@derive(Eq, Hash)",
+                "union Opt<T> { No, Yes(T) }",
+                "impl<T> Opt<T> { fn size(self) -> int { 1 } }",
+                "fn same<T>(x: T) -> T { x }",
+                "fn held<T: Eq>(x: T) -> bool { x == x }",
+                "struct P { n: int }",
+                "impl P { fn get(self) -> int { self.n } }",
+                "fn main() {}",
+            ],
+        ),
+    ]);
+}
+
+fn diags(d: programs.Declared) -> list<str> {
+    return t.bag_lines(d.checker.diags, d.sources, 0);
+}
+
+fn shown(c: Checker, ty: int | None) -> str {
+    return if ty is None { "-" } else { c.types.name(ty) };
+}
+
+fn some(value: int | None, label: str) -> int {
+    if value is None {
+        panic(f"nothing for {label}");
+    }
+    return value;
+}
+
+fn struct_named(c: Checker, name: str) -> Nominal {
+    let nominal = c.nominal_by_key(name);
+    if nominal is None {
+        panic(f"no `{name}`");
+    }
+    return nominal;
+}
+
+# ---- Instances ----
+
+fn test_instances_of_types() {
+    let d = declare();
+    let c = d.checker;
+    let args = [types_defs.TYPE_INT];
+    let boxed = c.instantiate_class("Box", args, here());
+    let opt = c.instantiate_enum("Opt", args, here());
+    args.append(types_defs.TYPE_STR);
+    t.check_str(shown(c, boxed), "Box<int>", "the instance of the struct");
+    t.check_str(shown(c, opt), "Opt<int>", "the instance of the union");
+    let one = [types_defs.TYPE_INT];
+    t.check_true(c.instantiate_class("Box", one, here()) == boxed, "the same struct");
+    t.check_true(c.instantiate_enum("Opt", one, here()) == opt, "the same union");
+    t.check_true(c.generics.count == 2, "two instances");
+    for row in [("Box", boxed), ("Opt", opt)] {
+        let (key, ty) = row;
+        let nominal = c.types.nominal_or_optional(ty);
+        if nominal is None {
+            t.fail("an instance is a struct or a union");
+            return;
+        }
+        t.check_true(c.template_of(nominal) == key, f"the template of an instance of `{key}`");
+        t.check_true(c.origin_args(nominal, key) == one, "its type arguments, as they were");
+        t.check_true(c.origin_args(nominal, "P") is None, "another type");
+    }
+    t.check_true(len(c.generics.env) == 0 and len(c.generics.stack) == 0, "nothing stays open");
+    let error = types_defs.TYPE_ERROR;
+    for args in [[error], one] {
+        t.check_true(c.instantiate_class("Opt", args, here()) == error, "no generic struct");
+        t.check_true(c.instantiate_enum("Box", args, here()) == error, "no generic union");
+    }
+    t.check_true(c.instantiate_class("Box", [error], here()) == error, "of a rejected type");
+    t.check_true(c.instantiate_enum("Opt", [error], here()) == error, "of a rejected type");
+    let name = Ident.new("P", here());
+    t.check_true(c.resolve_generic_class(name, one, here()) == error, "`P` is not generic");
+    t.check_true(c.resolve_generic_enum(name, one, here()) == error, "`P` is no union");
+    t.check_true(c.generics.count == 2, "no more instances");
+    t.check_lines(diags(d), [], "nothing to report");
+}
+
+# The defaults of the fields are filed with the instance, and once more under its number.
+fn test_defaults_of_an_instance() {
+    let d = programs.declare([
+        ("main.ty", ["struct Box<T> { x: T | None = None, n: int = 3, y: T }", "fn main() {}"]),
+    ]);
+    let c = d.checker;
+    let _ = c.instantiate_class("Box", [types_defs.TYPE_INT], here());
+    let entry = c.classes.get(c.types.struct_key(0));
+    if entry is None {
+        t.fail("the instance is filed");
+        return;
+    }
+    t.check_true(entry.id == 0, "under its own name");
+    for defaults in [entry.defaults, c.defaults_by_struct[0]] {
+        let found = [default is not None for default in defaults];
+        t.check_true(found == [True, True, False], f"{found}");
+    }
+}
+
+# The limit counts the instances of every kind together. A template that reached it is out of use.
+fn test_the_limit_of_instances() {
+    let args = [types_defs.TYPE_INT];
+    let other = [types_defs.TYPE_STR];
+    for kind in ["Box", "Opt", "same"] {
+        let d = declare();
+        let c = d.checker;
+        c.generics.count = 9999;
+        t.check_true(instance(c, kind, args) is not None, f"the last instance, of `{kind}`");
+        t.check_true(c.generics.count == 10000, f"`{kind}` is counted");
+        t.check_true(instance(c, kind, args) is not None, f"the same instance of `{kind}`");
+        for _ in range(2) {
+            t.check_true(instance(c, kind, other) is None, f"one more of `{kind}`");
+        }
+        t.check_lines(
+            diags(d),
+            [
+                f"instantiating `{kind}<str>` exceeds the limit of 10000 instantiations / ^[@] instantiated here / note: generics are compiled by monomorphization, see DESIGN.md section 4.5 / help: a generic function that calls itself with ever larger type arguments (polymorphic recursion) cannot be monomorphized; make the recursive call use the same type arguments",
+            ],
+            f"the limit, for `{kind}`",
+        );
+    }
+}
+
+fn instance(c: Checker, name: str, args: list<int>) -> int | None {
+    if name == "same" {
+        return c.instantiate_fn(c.generics.fns[name], args, here());
+    }
+    let ty = if name == "Box" {
+        c.instantiate_class(name, args, here())
+    } else {
+        c.instantiate_enum(name, args, here())
+    };
+    return if ty == types_defs.TYPE_ERROR { None } else { ty };
+}
+
+# A method is instantiated when it is first asked for; one that is derived is written then.
+fn test_methods_of_instances() {
+    let d = declare();
+    let c = d.checker;
+    let _ = c.instantiate_class("Box", [types_defs.TYPE_INT], here());
+    let plain = struct_named(c, "P");
+    let boxed = Nominal.Struct(1);
+    let before = len(c.sigs);
+    let get = Ident.new("get", here());
+    t.check_true(c.instantiate_method(plain, get) is None, "`P` is not generic");
+    t.check_true(c.instantiate_method(boxed, Ident.new("nope", here())) is None, "no such method");
+    t.check_true(len(c.sigs) == before, "nothing is requested");
+    let expected = [
+        ("get", "Box<int>.get", True),
+        ("of", "Box<int>.of", True),
+        ("__repr__", "Box<int>.__repr__", True),
+        ("__eq__", "Box<int>.__eq__", False),
+    ];
+    for row in expected {
+        let (name, path, queued) = row;
+        let id = some(c.instantiate_method(boxed, Ident.new(name, here())), name);
+        t.check_str(c.sigs[id].name, path, "the name of the instance");
+        t.check_true(id == len(c.sigs) - 1, f"`{name}` is new");
+        t.check_true(c.methods.get(boxed, name) == id, f"`{name}` is found later");
+        let last = len(c.generics.pending.items);
+        let body = if last > 0 { c.generics.pending.items[last - 1].id } else { -1 };
+        t.check_true((body == id) == queued, f"the body of `{name}` waits");
+        if queued {
+            let again = c.instantiate_method(boxed, Ident.new(name, here()));
+            t.check_true(again == id, f"`{name}` again");
+        }
+    }
+    t.check_lines(diags(d), [], "methods of instances");
+}
+
+# Functions are requested out of order and by each other; each lands at the place its id names.
+fn test_the_order_of_functions() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "@derive(Eq)",
+                "struct Box<T> { x: T }",
+                "fn a<T: Eq>(x: T) -> bool { b(Box(x=x)) == Box(x=c(x)) }",
+                "fn b<T>(x: T) -> T { let y = c([x]); x }",
+                "fn c<T>(x: T) -> T { x }",
+                "fn main() { a(1); c(2); a(\"s\"); }",
+            ],
+        ),
+    ]);
+    let c = d.checker;
+    let functions = [c.check_function(d.decls[0], 0)];
+    c.check_instances(functions);
+    t.check_true(len(functions) == len(c.sigs), "each signature has a function");
+    let names: list<str> = [];
+    for id in range(len(functions)) {
+        t.check_str(functions[id].name, c.sigs[id].name, "the function of a signature");
+        names.append(functions[id].name);
+    }
+    t.check_lines(
+        names,
+        [
+            "main",
+            "a<int>",
+            "c<int>",
+            "a<str>",
+            "b<Box<int>>",
+            "Box<int>.__eq__",
+            "b<Box<str>>",
+            "Box<str>.__eq__",
+            "c<str>",
+            "c<list<Box<int>>>",
+            "c<list<Box<str>>>",
+        ],
+        "the order of the requests",
+    );
+    t.check_lines(diags(d), [], "the program is accepted");
+    let again: list<HirFunction> = [];
+    c.check_instances(again);
+    t.check_true(len(again) == 0, "nothing is left to check");
+}
+
+# ---- Templates ----
+
+fn test_what_templates_tell() {
+    let d = declare();
+    let c = d.checker;
+    let _ = c.instantiate_class("Box", [types_defs.TYPE_INT], here());
+    let _ = c.instantiate_enum("Opt", [types_defs.TYPE_INT], here());
+    let plain = struct_named(c, "P");
+    let found: list<str> = [];
+    let asked = [(plain, "P"), (Nominal.Struct(1), "Box"), (Nominal.Enum(0), "Opt")];
+    for row in asked {
+        let (nominal, key) = row;
+        for name in ["get", "size", "__eq__", "__repr__", "__hash__", "__lt__", "nope"] {
+            let answers = [
+                c.is_generic_method(nominal, name),
+                c.template_has_method(key, name),
+                c.template_method(key, name) is not None,
+                c.template_derives(key, name),
+            ];
+            if True in answers {
+                let digits = "".join([digit(answer) for answer in answers]);
+                found.append(f"{key}.{name} {digits}");
+            }
+        }
+        for builtin in [BuiltinTrait.Eq, BuiltinTrait.Repr, BuiltinTrait.Hash] {
+            if c.derives(nominal, builtin) {
+                found.append(f"{key} derives {builtin.name} {c.derived_lazily(nominal, builtin)}");
+            }
+        }
+    }
+    t.check_lines(
+        found,
+        [
+            "Box.get 1110",
+            "Box.__eq__ 1001",
+            "Box.__repr__ 1110",
+            "Box derives Eq True",
+            "Opt.size 1110",
+            "Opt.__eq__ 1001",
+            "Opt.__hash__ 1001",
+            "Opt derives Eq True",
+            "Opt derives Hash True",
+        ],
+        "the methods of templates",
+    );
+    c.generics.classes["Box"].poisoned = True;
+    t.check_true(c.template_method("Box", "get") is None, "a rejected template lends no method");
+    t.check_true(c.template_has_method("Box", "get"), "but it still declares it");
+}
+
+# A method that is both written and derived is reported once, and the derived one is called.
+fn test_a_method_written_and_derived() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "@derive(Eq)",
+                "struct Box<T> { x: T }",
+                "impl<T> Box<T> { fn __eq__(self, other: Self) -> bool { True } }",
+                "fn main() {}",
+            ],
+        ),
+    ]);
+    let c = d.checker;
+    let _ = c.instantiate_class("Box", [types_defs.TYPE_INT], here());
+    let boxed = Nominal.Struct(0);
+    t.check_true(c.derives(boxed, BuiltinTrait.Eq), "`Box` derives `Eq`");
+    t.check_true(c.derived_lazily(boxed, BuiltinTrait.Eq), "and its method");
+    let id = some(c.instantiate_method(boxed, Ident.new("__eq__", here())), "__eq__");
+    t.check_true(len(c.generics.pending.items) == 0, "the written method is no instance");
+    t.check_true(c.methods.get(boxed, "__eq__") == id, "the derived method is found later");
+    t.check_true(c.diags.len() == 1, "the conflict is reported");
+}
+
+fn digit(answer: bool) -> str {
+    return if answer { "1" } else { "0" };
+}
+
+# A body with a bound was checked where it is written, except while that very check runs.
+fn test_checked_instances() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "struct A<T> { x: T }",
+                "impl<T> A<T> { fn get(self) -> T { self.x } }",
+                "struct B<T: Eq> { x: T }",
+                "impl<T: Eq> B<T> { fn get(self) -> T { self.x } }",
+                "union C<T: Eq> { No, Yes(T) }",
+                "fn free<T>(x: T) {}",
+                "fn bound<A, T: Eq>(x: T) {}",
+                "struct P { n: int }",
+                "fn main() {}",
+            ],
+        ),
+    ]);
+    let c = d.checker;
+    let args = [types_defs.TYPE_INT];
+    let _ = [c.instantiate_class("A", args, here()), c.instantiate_class("B", args, here())];
+    let _ = c.instantiate_enum("C", args, here());
+    t.check_str(checked(c, None), "[False, True]", "functions");
+    for id in range(3) {
+        let expected = if id == 2 { "[True, True]" } else { "[False, False]" };
+        t.check_str(checked(c, Nominal.Struct(id)), expected, f"methods of the struct {id}");
+    }
+    t.check_str(checked(c, Nominal.Enum(0)), "[True, True]", "methods of the union");
+    c.generics.aug.def_check_nominal = Nominal.Enum(0);
+    t.check_str(checked(c, Nominal.Enum(0)), "[False, False]", "the union that is being checked");
+    t.check_str(checked(c, Nominal.Struct(2)), "[True, True]", "another type");
+}
+
+# Whether `free` and `bound` are instances that were checked, as methods of `nominal`.
+fn checked(c: Checker, nominal: Nominal | None) -> str {
+    let templates = c.generics.templates;
+    let answers = [c.is_checked_instance(nominal, template.decl) for template in templates];
+    return f"{answers}";
+}
+
+# ---- Written types ----
+
+fn written_types(tys: list<str>) -> tuple<programs.Declared, list<TypeExpr>> {
+    let params = ", ".join([f"p{i}: {tys[i]}" for i in range(len(tys))]);
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "struct Box<T> { x: T }",
+                "struct Key<K: Hash> { k: K }",
+                "union Opt<T> { No, Yes(T) }",
+                "struct P { n: int }",
+                f"fn f<T, U>({params}) {{}}",
+                "fn main() {}",
+            ],
+        ),
+    ]);
+    let found: list<TypeExpr> = [];
+    for param in d.checker.generics.templates[0].decl.params {
+        let ty = param.ty;
+        if ty is not None {
+            found.append(ty);
+        }
+    }
+    return (d, found);
+}
+
+# The types of the parameters of `f` below.
+fn parameter_types() -> list<str> {
+    return [
+        "T",
+        "U",
+        "int",
+        "list<T>",
+        "list<U>",
+        "set<T>",
+        "set<list<T>>",
+        "dict<T, P>",
+        "dict<P, T>",
+        "dict<T, U>",
+        "tuple<T, int>",
+        "tuple<T, U>",
+        "Result<T, str>",
+        "Result<U, T>",
+        "Result<T, U>",
+        "T | None",
+        "None | T",
+        "U | None",
+        "Box<T>",
+        "Box<U>",
+        "Opt<Box<T>>",
+        "Key<T>",
+        "Key<P>",
+        "P",
+        "bytes",
+        "Result<P, T | None>",
+    ];
+}
+
+fn test_substitution() {
+    let tys = parameter_types();
+    let (d, written) = written_types(tys);
+    let c = d.checker;
+    let params = c.generics.templates[0].decl.generics;
+    let int_ty = types_defs.TYPE_INT;
+    let solver = Solver.new(params, [int_ty, None]);
+    let found: list<str> = [];
+    for i in range(len(tys)) {
+        found.append(f"{tys[i]} = {shown(c, generics_unify.subst(c, solver, written[i]))}");
+    }
+    t.check_lines(
+        found,
+        [
+            "T = int",
+            "U = -",
+            "int = int",
+            "list<T> = list<int>",
+            "list<U> = -",
+            "set<T> = set<int>",
+            "set<list<T>> = -",
+            "dict<T, P> = dict<int, P>",
+            "dict<P, T> = -",
+            "dict<T, U> = -",
+            "tuple<T, int> = tuple<int, int>",
+            "tuple<T, U> = -",
+            "Result<T, str> = Result<int, str>",
+            "Result<U, T> = -",
+            "Result<T, U> = -",
+            "T | None = int | None",
+            "None | T = int | None",
+            "U | None = -",
+            "Box<T> = Box<int>",
+            "Box<U> = -",
+            "Opt<Box<T>> = Opt<Box<int>>",
+            "Key<T> = Key<int>",
+            "Key<P> = -",
+            "P = P",
+            "bytes = bytes",
+            "Result<P, T | None> = Result<P, int | None>",
+        ],
+        "written types with `T` bound to `int`",
+    );
+}
+
+# No container holds `None`, and nothing is optional of it.
+fn test_substitution_of_none() {
+    let tys = parameter_types();
+    let (d, written) = written_types(tys);
+    let c = d.checker;
+    let params = c.generics.templates[0].decl.generics;
+    let unit = Solver.new(params, [types_defs.TYPE_UNIT, None]);
+    for i in range(len(tys)) {
+        let name = shown(c, generics_unify.subst(c, unit, written[i]));
+        let expected = match tys[i] {
+            "T" => { "None" }
+            "int" | "P" | "bytes" => { tys[i] }
+            "Result<T, str>" => { "Result<None, str>" }
+            _ => { "-" }
+        };
+        t.check_str(name, expected, f"`{tys[i]}` with `T` bound to `None`");
+    }
+}
+
+# Matching stops where the written type and the type differ, and never binds a parameter twice.
+fn test_unification() {
+    let tys = [
+        "T",
+        "list<T>",
+        "tuple<T, U>",
+        "dict<T, list<U>>",
+        "Result<U, T>",
+        "T | None",
+        "Box<T>",
+        "Opt<Box<U>>",
+        "set<U>",
+        "P",
+    ];
+    let values = [
+        "int",
+        "list<str>",
+        "tuple<int, str>",
+        "tuple<int, int, int>",
+        "dict<str, list<P>>",
+        "Result<int, bool>",
+        "int | None",
+        "list<int> | None",
+        "Box<int>",
+        "Box<P> | None",
+        "Opt<Box<bool>>",
+        "set<str>",
+    ];
+    let (d, both) = written_types(tys + values);
+    let c = d.checker;
+    let params = c.generics.templates[0].decl.generics;
+    let closed = Solver.new(params, generics.unbound(params));
+    let found: list<str> = [];
+    for i in range(len(tys)) {
+        for j in range(len(values)) {
+            let ty = some(generics_unify.subst(c, closed, both[len(tys) + j]), values[j]);
+            let solver = Solver.new(params, generics.unbound(params));
+            generics_unify.unify(c, solver, both[i], ty);
+            let first = shown(c, solver.bindings[0]);
+            let second = shown(c, solver.bindings[1]);
+            if tys[i] != "T" and tys[i] != "T | None" and f"{first} {second}" != "- -" {
+                found.append(f"{tys[i]} from {values[j]}: {first} {second}");
+            } else if tys[i] == "T" {
+                t.check_str(first, c.types.name(ty), "`T` is all of it");
+            } else if tys[i] == "T | None" {
+                t.check_str(first, values[j].replace(" | None", ""), "without the `None`");
+            }
+        }
+    }
+    t.check_lines(
+        found,
+        [
+            "list<T> from list<str>: str -",
+            "list<T> from list<int> | None: int -",
+            "tuple<T, U> from tuple<int, str>: int str",
+            "dict<T, list<U>> from dict<str, list<P>>: str P",
+            "Result<U, T> from Result<int, bool>: bool int",
+            "Box<T> from Box<int>: int -",
+            "Box<T> from Box<P> | None: P -",
+            "Opt<Box<U>> from Opt<Box<bool>>: - bool",
+            "set<U> from set<str>: - str",
+        ],
+        "what a type binds",
+    );
+    let solver = Solver.new(params, [types_defs.TYPE_INT, None]);
+    generics_unify.unify(c, solver, both[0], types_defs.TYPE_STR);
+    generics_unify.unify(c, solver, both[2], types_defs.TYPE_ERROR);
+    generics_unify.unify(c, solver, both[5], types_defs.TYPE_UNIT);
+    t.check_true(solver.bindings == [types_defs.TYPE_INT, None], "nothing new");
+    t.check_true(solver.first_open() == 1 and solver.index_of("U") == 1, "`U` is open");
+    t.check_true(solver.index_of("V") is None, "no `V`");
+    let set_ty = some(generics_unify.subst(c, closed, both[21]), "set<str>");
+    generics_unify.unify(c, solver, both[8], set_ty);
+    t.check_true(solver.first_open() is None, "both are bound");
+    t.check_true(solver.solved() == [types_defs.TYPE_INT, types_defs.TYPE_STR], "both");
+}
+
+pub fn run() {
+    test_instances_of_types();
+    test_defaults_of_an_instance();
+    test_the_limit_of_instances();
+    test_methods_of_instances();
+    test_the_order_of_functions();
+    test_what_templates_tell();
+    test_a_method_written_and_derived();
+    test_checked_instances();
+    test_substitution();
+    test_substitution_of_none();
+    test_unification();
+}

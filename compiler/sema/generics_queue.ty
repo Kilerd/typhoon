@@ -1,0 +1,98 @@
+# The work that instances leave behind: bodies to check, functions the checker writes
+# itself, and the traits of new types. Each may request more of any kind.
+
+import sema.collect_fns;
+import sema.generics_queries;
+import sema.hir_program.HirFunction;
+import sema.protocols_synth;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.ConformanceJob;
+import sema.traits_conform;
+import sema.types_defs.Nominal;
+import sema.types_layout;
+
+# A finished function and its id.
+pub struct Built {
+    id: int
+    function: HirFunction
+}
+
+pub trait InstanceQueues {
+    fn check_instances(self, functions: list<HirFunction>);
+    fn drain_queues(self) -> list<Built>;
+}
+
+impl InstanceQueues for Checker {
+    # Finishes every requested function, and appends them to `functions`. The ids are given
+    # out in the order of the requests, so in the order of their ids each function lands at
+    # the place its id names.
+    fn check_instances(self, functions: list<HirFunction>) {
+        let done = self.drain_queues();
+        let order = sorted([(done[index].id, index) for index in range(len(done))]);
+        for entry in order {
+            functions.append(done[entry[1]].function);
+        }
+    }
+
+    # Checks every queued body and builds every queued function, including the ones those
+    # request in turn, and checks the traits of new instances of types.
+    fn drain_queues(self) -> list<Built> {
+        let done: list<Built> = [];
+        let mut open = True;
+        while open {
+            run_conformance(self);
+            let body = self.generics.pending.pop_front();
+            if body is not None {
+                let (saved_env, saved_stack) = (self.generics.env, self.generics.stack);
+                self.generics.env = body.env;
+                self.generics.stack = body.stack;
+                let saved_checked = self.generics.aug.swap_checked(body.checked);
+                let function = self.check_function(body.decl, body.id);
+                done.append(Built(id=body.id, function=function));
+                let _ = self.generics.aug.swap_checked(saved_checked);
+                self.generics.stack = saved_stack;
+                self.generics.env = saved_env;
+                continue;
+            }
+            let job = self.traits.pending.pop_front();
+            if job is not None {
+                done.append(Built(id=job.id, function=self.build_synth(job)));
+                continue;
+            }
+            open = not self.traits.conformance.is_empty();
+        }
+        return done;
+    }
+}
+
+# Queues the check of the traits of `nominal`, a new instance of the generic type `key`,
+# with the instantiation stack that created it.
+pub fn queue_conformance(c: Checker, nominal: Nominal, key: str) {
+    match nominal {
+        Nominal.Struct(_) => {}
+        Nominal.Enum(id) => {
+            let derived = key in c.traits.template_derived
+                and BuiltinTrait.Eq in c.traits.template_derived[key]
+                and BuiltinTrait.Hash in c.traits.template_derived[key];
+            c.types.set_enum_derived_eq_hash(id, derived);
+        }
+    }
+    if key in c.traits.template_declared {
+        let stack = [frame for frame in c.generics.stack];
+        c.traits.conformance.push(ConformanceJob(nominal=nominal, stack=stack));
+    }
+}
+
+fn run_conformance(c: Checker) {
+    while True {
+        let job = c.traits.conformance.pop_front();
+        if job is None {
+            return;
+        }
+        let saved = c.generics.stack;
+        c.generics.stack = job.stack;
+        traits_conform.check_traits(c, job.nominal, c.declared_traits(job.nominal));
+        c.generics.stack = saved;
+    }
+}

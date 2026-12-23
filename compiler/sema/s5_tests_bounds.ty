@@ -1,0 +1,377 @@
+# Self-tests of the bounds of type parameters, and bodies that are checked with them.
+
+import sema.s1b_tests_support as tests;
+
+fn bounds_of_functions_and_types() -> list<str> {
+    return [
+        "fn Dog.name(self: Dog) -> str [id=0, sym=ty_method_Dog.name, mod=<entry>]",
+        "  return \"dog\":str",
+        "fn Dog.long(self: Dog) -> str [id=1, sym=ty_method_Dog.long, mod=<entry>]",
+        "  return (Dog.name(self:Dog):str + \"!\":str):str",
+        "fn Cat.name(self: Cat) -> str [id=2, sym=ty_method_Cat.name, mod=<entry>]",
+        "  return \"cat\":str",
+        "fn Cat.long(self: Cat) -> str [id=3, sym=ty_method_Cat.long, mod=<entry>]",
+        "  return (Cat.name(self:Cat):str + \"!\":str):str",
+        "fn main() -> None [id=4, sym=ty_user_main, mod=<entry>]",
+        "  local p: Pen<Dog>",
+        "  p = Pen<Dog>(pet=Dog(n=1:int):Dog):Pen<Dog>",
+        "  print(Pen<Dog>.call(p:Pen<Dog>, Dog(n=2:int):Dog):str, call<Cat>(Cat.Tom:Cat, Cat.Kit(1:int):Cat):str):None",
+        "  print(most<int>([1:int, 3:int, 2:int]:list<int>):int, most<str>([\"a\":str]:list<str>):str, total<float>(1.5:float, 2.5:float):float, tell<tuple<int, str>>((1:int, \"a\":str):tuple<int, str>):dict<tuple<int, str>, str>, tell<bool>(True:bool):dict<bool, str>):None",
+        "fn Dog.__eq__(self: Dog, other: Dog) -> bool [id=5, sym=ty_method_Dog.__eq__, mod=<builtin>]",
+        "  return (self:Dog.n:int == other:Dog.n:int):bool",
+        "fn Dog.__repr__(self: Dog) -> str [id=6, sym=ty_method_Dog.__repr__, mod=<builtin>]",
+        "  return f(\"Dog(n=\", {str(self:Dog.n:int):str}, \")\"):str",
+        "fn Cat.__eq__(self: Cat, other: Cat) -> bool [id=7, sym=ty_method_Cat.__eq__, mod=<builtin>]",
+        "  if (tag(self:Cat):int != tag(other:Cat):int):bool:",
+        "    return False:bool",
+        "  switch tag(self:Cat):int:",
+        "    case 1:",
+        "      return (self:Cat.Kit.0:int == other:Cat.Kit.0:int):bool",
+        "    default:",
+        "      return True:bool",
+        "fn Cat.__hash__(self: Cat) -> int [id=8, sym=ty_method_Cat.__hash__, mod=<builtin>]",
+        "  switch tag(self:Cat):int:",
+        "    case 1:",
+        "      return ((((-3750763034362895579:int ^ tag(self:Cat):int):int * 1099511628211:int):int ^ self:Cat.Kit.0:int):int * 1099511628211:int):int",
+        "    default:",
+        "      return ((-3750763034362895579:int ^ tag(self:Cat):int):int * 1099511628211:int):int",
+        "fn Pen<Dog>.call(self: Pen<Dog>, other: Dog) -> str [id=9, sym=ty_method_Pen.LDog.G.call, mod=<entry>]",
+        "  if Dog.__eq__(self:Pen<Dog>.pet:Dog, other:Dog):bool:",
+        "    return Dog.long(self:Pen<Dog>.pet:Dog):str",
+        "  return Dog.name(other:Dog):str",
+        "fn call<Cat>(x: Cat, y: Cat) -> str [id=10, sym=ty_user_call.LCat.G, mod=<entry>]",
+        "  return (Cat.name(x:Cat):str + Cat.long(y:Cat):str):str",
+        "fn most<int>(xs: list<int>) -> int [id=11, sym=ty_user_most.Lint.G, mod=<entry>]",
+        "  local m: int",
+        "  local x: int",
+        "  m = xs:list<int>[0:int]:int",
+        "  for x in list xs:list<int>:",
+        "    if (m:int < x:int):bool:",
+        "      m = x:int",
+        "  return m:int",
+        "fn most<str>(xs: list<str>) -> str [id=12, sym=ty_user_most.Lstr.G, mod=<entry>]",
+        "  local m: str",
+        "  local x: str",
+        "  m = xs:list<str>[0:int]:str",
+        "  for x in list xs:list<str>:",
+        "    if (m:str < x:str):bool:",
+        "      m = x:str",
+        "  return m:str",
+        "fn total<float>(a: float, b: float) -> float [id=13, sym=ty_user_total.Lfloat.G, mod=<entry>]",
+        "  return (a:float + b:float):float",
+        "fn tell<tuple<int, str>>(x: tuple<int, str>) -> dict<tuple<int, str>, str> [id=14, sym=ty_user_tell.Ltuple.Lint.Cstr.G.G, mod=<entry>]",
+        "  return {x:tuple<int, str>: repr(x:tuple<int, str>):str}:dict<tuple<int, str>, str>",
+        "fn tell<bool>(x: bool) -> dict<bool, str> [id=15, sym=ty_user_tell.Lbool.G, mod=<entry>]",
+        "  return {x:bool: str(x:bool):str}:dict<bool, str>",
+    ];
+}
+
+fn test_bounds_of_functions_and_types() {
+    tests.accepts(
+        "bounds of functions and types",
+        [
+            "trait Named { fn name(self) -> str; fn long(self) -> str { self.name() + \"!\" } }",
+            "@derive(Eq, Repr)",
+            "struct Dog { n: int }",
+            "impl Named for Dog { fn name(self) -> str { \"dog\" } }",
+            "@derive(Eq, Hash)",
+            "union Cat { Tom, Kit(int) }",
+            "impl Named for Cat { fn name(self) -> str { \"cat\" } }",
+            "struct Pen<T: Named + Eq> { pet: T }",
+            "impl<P: Named + Eq> Pen<P> { fn call(self, other: P) -> str { if self.pet == other { return self.pet.long(); } return other.name(); } }",
+            "fn call<T: Named>(x: T, y: T) -> str { x.name() + y.long() }",
+            "fn most<T: Ord>(xs: list<T>) -> T { let mut m = xs[0]; for x in xs { if m < x { m = x; } } return m; }",
+            "fn total<T: Add>(a: T, b: T) -> T { a + b }",
+            "fn tell<T: Repr + Hash>(x: T) -> dict<T, str> { {x: repr(x)} }",
+            "fn main() {",
+            "    let p = Pen(pet=Dog(n=1));",
+            "    print(p.call(Dog(n=2)), call(Cat.Tom, Cat.Kit(1)));",
+            "    print(most([1, 3, 2]), most([\"a\"]), total(1.5, 2.5), tell((1, \"a\")), tell(True));",
+            "}",
+        ],
+        bounds_of_functions_and_types(),
+    );
+}
+
+fn test_type_arguments_without_the_traits() {
+    tests.rejects(
+        "type arguments without the traits",
+        [
+            "trait Named { fn name(self) -> str; }",
+            "struct S { n: int }",
+            "@derive(Eq)",
+            "struct E { n: int }",
+            "union U { A, B(S) }",
+            "enum Color { Red }",
+            "fn a<T: Hash>(x: T) {}",
+            "fn b<T: Named>(x: T) {}",
+            "fn c<T: Ord + Repr, V: Eq>(x: T, y: V) {}",
+            "struct Box<T: Hash> { x: T }",
+            "union Opt<T: Named> { No, Yes(T) }",
+            "fn d(x: Box<S>, y: Opt<int>) {}",
+            "fn main() {",
+            "    a(S(n=1));",
+            "    a(E(n=1));",
+            "    a(U.A);",
+            "    a([1]);",
+            "    a((1, S(n=1)));",
+            "    b(Color.Red);",
+            "    b(U.A);",
+            "    b(1);",
+            "    c(S(n=1), S(n=2));",
+            "    c(E(n=1), 1.5);",
+            "    let e = Box(x=U.A);",
+            "    let f = Box<list<int>>(x=[1]);",
+            "    let g = Opt.Yes(E(n=1));",
+            "    let h: Opt<S> = Opt.No;",
+            "}",
+        ],
+        [
+            "the type `S` does not implement the trait `Hash` / ^[Box<S>] required by the bound `T: Hash` of `Box` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq, Hash)` or `impl Hash for S { ... }`",
+            "the type `int` does not implement the trait `Named` / ^[Opt<int>] required by the bound `T: Named` of `Opt` / -[Named] bound declared here / note: see DESIGN.md section 3.11",
+            "the type `S` does not implement the trait `Hash` / ^[a(S(n=1))] required by the bound `T: Hash` of `a` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq, Hash)` or `impl Hash for S { ... }`",
+            "the type `E` does not implement the trait `Hash` / ^[a(E(n=1))] required by the bound `T: Hash` of `a` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq, Hash)` or `impl Hash for E { ... }`",
+            "the type `U` does not implement the trait `Hash` / ^[a(U.A)] required by the bound `T: Hash` of `a` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: a union implements a trait only when it says so: `@derive(Eq, Hash)` or `impl Hash for U { ... }`",
+            "the type `list<int>` does not implement the trait `Hash` / ^[a([1])] required by the bound `T: Hash` of `a` / -[Hash] bound declared here / note: see DESIGN.md section 3.11",
+            "the type `tuple<int, S>` does not implement the trait `Hash` / ^[a((1, S(n=1)))] required by the bound `T: Hash` of `a` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: `Hash` is what a dict key needs, and a `T | None` or a tuple holding a struct, union or enum cannot be a key yet",
+            "the type `Color` does not implement the trait `Named` / ^[b(Color.Red)] required by the bound `T: Named` of `b` / -[Named] bound declared here / note: see DESIGN.md section 3.11 / help: an enum implements a trait only when it says so: `impl Named for Color { ... }`",
+            "the type `U` does not implement the trait `Named` / ^[b(U.A)] required by the bound `T: Named` of `b` / -[Named] bound declared here / note: see DESIGN.md section 3.11 / help: a union implements a trait only when it says so: `impl Named for U { ... }`",
+            "the type `int` does not implement the trait `Named` / ^[b(1)] required by the bound `T: Named` of `b` / -[Named] bound declared here / note: see DESIGN.md section 3.11",
+            "the type `S` does not implement the trait `Ord` / ^[c(S(n=1), S(n=2))] required by the bound `T: Ord` of `c` / -[Ord] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq, Ord)` or `impl Ord for S { ... }`",
+            "the type `S` does not implement the trait `Repr` / ^[c(S(n=1), S(n=2))] required by the bound `T: Repr` of `c` / -[Repr] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Repr)` or `impl Repr for S { ... }`",
+            "the type `S` does not implement the trait `Eq` / ^[c(S(n=1), S(n=2))] required by the bound `V: Eq` of `c` / -[Eq] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq)` or `impl Eq for S { ... }`",
+            "the type `E` does not implement the trait `Ord` / ^[c(E(n=1), 1.5)] required by the bound `T: Ord` of `c` / -[Ord] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq, Ord)` or `impl Ord for E { ... }`",
+            "the type `E` does not implement the trait `Repr` / ^[c(E(n=1), 1.5)] required by the bound `T: Repr` of `c` / -[Repr] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Repr)` or `impl Repr for E { ... }`",
+            "the type `U` does not implement the trait `Hash` / ^[Box(x=U.A)] required by the bound `T: Hash` of `Box` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: a union implements a trait only when it says so: `@derive(Eq, Hash)` or `impl Hash for U { ... }`",
+            "the type `list<int>` does not implement the trait `Hash` / ^[Box<list<int>>(x=[1])] required by the bound `T: Hash` of `Box` / -[Hash] bound declared here / note: see DESIGN.md section 3.11",
+            "the type `E` does not implement the trait `Named` / ^[Opt.Yes(E(n=1))] required by the bound `T: Named` of `Opt` / -[Named] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `impl Named for E { ... }`",
+            "the type `S` does not implement the trait `Named` / ^[Opt<S>] required by the bound `T: Named` of `Opt` / -[Named] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `impl Named for S { ... }`",
+        ],
+    );
+}
+
+fn test_an_optional_as_a_key() {
+    tests.rejects(
+        "an optional as a key",
+        [
+            "fn a<T: Hash>(x: T) {}",
+            "fn main() { let x: int | None = 1; a<int | None>(x); a<float>(1.5); }",
+        ],
+        [
+            "the type `int | None` does not implement the trait `Hash` / ^[a<int | None>(x)] required by the bound `T: Hash` of `a` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: `Hash` is what a dict key needs, and a `T | None` or a tuple holding a struct, union or enum cannot be a key yet",
+            "the type `float` does not implement the trait `Hash` / ^[a<float>(1.5)] required by the bound `T: Hash` of `a` / -[Hash] bound declared here / note: see DESIGN.md section 3.11",
+        ],
+    );
+}
+
+fn test_bodies_that_a_bound_does_not_allow() {
+    tests.rejects(
+        "bodies that a bound does not allow",
+        [
+            "trait Named { fn name(self) -> str; fn mix(self, other: Self, n: int) -> Self; }",
+            "struct S { n: int }",
+            "fn a<T: Eq>(x: T, y: T) -> bool { x < y }",
+            "fn b<T: Named>(x: T) -> int { x.name() }",
+            "fn c<T: Named>(x: T) -> T { x.mix(other=x, n=1) }",
+            "fn d<T: Named>(x: T) -> T { x.mix(x, \"a\") }",
+            "fn e<T: Named>(x: T) -> T { x.nope() }",
+            "fn f<T: Named, U>(x: T, y: U) { print(x, y); need(x); need(y); }",
+            "fn need<T: Hash>(x: T) -> int { hash(x) }",
+            "fn g<T: Eq>(x: T) -> int { x.n }",
+            "fn h<T: Ord>(x: T) -> T { x + x }",
+            "fn i<T: Eq + Repr>(x: T) -> T { let y: int = x; T(n=1) }",
+            "fn main() { a(1, 2); b(S(n=1)); }",
+        ],
+        [
+            "`T` values cannot be compared with `<` / ^[<] `T` is a type parameter / note: see DESIGN.md section 3.11 / help: add the bound `T: Ord`",
+            "mismatched types: expected `int`, found `str` / ^[x.name()] expected `int`, found `str`",
+            "a call through the type parameter `T` takes positional arguments only / ^[other] `other=` names a parameter of `mix` / note: see DESIGN.md section 3.11 / help: pass it positionally; an implementation of `mix` may name its parameters differently from the trait",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`T` has no method `nope` / ^[nope] unknown method / note: see DESIGN.md section 3.11 / help: a bounded `T` has exactly the methods of its bounds; add a trait bound that declares `nope`",
+            "cannot print a `T` / ^[x] this is a `T` / note: see DESIGN.md section 3.8 / help: derive or implement `Repr` for the struct",
+            "cannot print a `U` / ^[y] this is a `U` / note: see DESIGN.md section 3.8 / help: derive or implement `Repr` for the struct",
+            "the type `T` does not implement the trait `Hash` / ^[need(x)] required by the bound `T: Hash` of `need` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: add the bound: `T: Hash`",
+            "the type `U` does not implement the trait `Hash` / ^[need(y)] required by the bound `T: Hash` of `need` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: add the bound: `U: Hash`",
+            "`T` has no field `n` / ^[n] unknown field",
+            "`+` cannot be applied to `T` / ^[+] `T` has no `+` operator / note: see DESIGN.md section 3.11 / help: add the bound `T: Add`",
+            "mismatched types: expected `int`, found `T` / ^[x] expected `int`, found `T`",
+            "cannot find function `T` in this scope / ^[T] not found in this scope",
+        ],
+    );
+}
+
+fn test_types_whose_bodies_a_bound_does_not_allow() {
+    tests.rejects(
+        "types whose bodies a bound does not allow",
+        [
+            "trait Named { fn name(self) -> str; }",
+            "struct Box<T: Eq> { x: T }",
+            "impl<U: Eq> Box<U> {",
+            "    fn a(self) -> bool { self.x < self.x }",
+            "    fn b(self) -> int { 1 }",
+            "    fn c(self) -> Box<int> { self }",
+            "}",
+            "union Opt<T: Named> { No, Yes(T) }",
+            "impl<U: Named> Opt<U> {",
+            "    fn a(self, u: U) -> int { u.name() }",
+            "    fn b(self) -> int { 1 }",
+            "}",
+            "struct Holds<T: Eq> { x: Box<T>, y: Opt<T> }",
+            "fn main() {",
+            "    let a = Box(x=1);",
+            "    a.a();",
+            "    a.nope();",
+            "    let b: int = Opt<int>.No;",
+            "    let c = Holds(x=a, y=1);",
+            "}",
+        ],
+        [
+            "`T` values cannot be compared with `<` / ^[<] `T` is a type parameter / -[a] `Box<T>.a` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `Box<T>.a` / help: add the bound `T: Ord`",
+            "mismatched types: expected `Box<int>`, found `Box<T>` / ^[self] expected `Box<int>`, found `Box<T>` / -[c] `Box<T>.c` instantiated here / note: in instantiation of `Box<T>.c`",
+            "the type `T` does not implement the trait `Named` / ^[Opt<T>] required by the bound `T: Named` of `Opt` / -[Named] bound declared here / -[Holds] `Holds<T>` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `Holds<T>` / help: add the bound: `T: Named`",
+            "mismatched types: expected `int`, found `str` / ^[u.name()] expected `int`, found `str` / -[a] `Opt<T>.a` instantiated here / note: in instantiation of `Opt<T>.a`",
+        ],
+    );
+}
+
+fn test_an_element_that_no_bound_makes_a_key() {
+    tests.rejects(
+        "an element that no bound makes a key",
+        [
+            "struct S { n: int }",
+            "fn a<T>(x: T) -> set<T> { {x} }",
+            "fn b<T: Eq>(x: T) -> dict<T, int> { {x: 1} }",
+            "fn c<T: Hash>(x: T) -> dict<T, int> { {x: 1} }",
+            "fn main() { a(S(n=1)); a(1.5); c(S(n=1)); }",
+        ],
+        [
+            "`T` cannot be a dict key / ^[dict<T, int>] `T` is not hashable / note: bound the type parameter: `T: Hash`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`T` cannot be a dict key / ^[x] `T` is not hashable / note: bound the type parameter: `T: Hash`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`S` cannot be a set element / ^[set<T>] `S` is not hashable / -[a(S(n=1))] `a<S>` instantiated here / note: `S` does not implement `Hash`; derive it on the struct, e.g. `@derive(Eq, Hash)` above `struct S`, see DESIGN.md section 3.11 / note: in instantiation of `a<S>` / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`float` cannot be a set element / ^[set<T>] `float` is not hashable / -[a(1.5)] `a<float>` instantiated here / note: `float` keys are not supported; use an `int` key / note: in instantiation of `a<float>` / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "the type `S` does not implement the trait `Hash` / ^[c(S(n=1))] required by the bound `T: Hash` of `c` / -[Hash] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq, Hash)` or `impl Hash for S { ... }`",
+            "`S` cannot be a set element / ^[x] `S` is not hashable / -[a(S(n=1))] `a<S>` instantiated here / note: `S` does not implement `Hash`; derive it on the struct, e.g. `@derive(Eq, Hash)` above `struct S`, see DESIGN.md section 3.11 / note: in instantiation of `a<S>` / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`float` cannot be a set element / ^[x] `float` is not hashable / -[a(1.5)] `a<float>` instantiated here / note: `float` keys are not supported; use an `int` key / note: in instantiation of `a<float>` / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+        ],
+    );
+}
+
+fn test_instances_inside_a_checked_body() {
+    tests.accepts(
+        "instances inside a checked body",
+        [
+            "@derive(Eq, Repr)",
+            "struct Pair<A: Eq, B> { a: A, b: B }",
+            "impl<A: Eq, B> Pair<A, B> {",
+            "    fn same(self, a: A) -> bool { self.a == a }",
+            "    fn turn(self, a: A) -> Pair<A, A> { Pair(a=a, b=self.a) }",
+            "}",
+            "fn find<T: Eq>(xs: list<T>, x: T) -> int {",
+            "    let p = Pair(a=x, b=[x]);",
+            "    for y in xs { if p.same(y) { return 1; } }",
+            "    if p.turn(x) == Pair(a=x, b=x) { return 2; }",
+            "    return 0;",
+            "}",
+            "fn main() { print(find([1, 2], 2), find([\"a\"], \"b\")); }",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  print(find<int>([1:int, 2:int]:list<int>, 2:int):int, find<str>([\"a\":str]:list<str>, \"b\":str):int):None",
+            "fn find<int>(xs: list<int>, x: int) -> int [id=1, sym=ty_user_find.Lint.G, mod=<entry>]",
+            "  local p: Pair<int, list<int>>",
+            "  local y: int",
+            "  p = Pair<int, list<int>>(a=x:int, b=[x:int]:list<int>):Pair<int, list<int>>",
+            "  for y in list xs:list<int>:",
+            "    if Pair<int, list<int>>.same(p:Pair<int, list<int>>, y:int):bool:",
+            "      return 1:int",
+            "  if Pair<int, int>.__eq__(Pair<int, list<int>>.turn(p:Pair<int, list<int>>, x:int):Pair<int, int>, Pair<int, int>(a=x:int, b=x:int):Pair<int, int>):bool:",
+            "    return 2:int",
+            "  return 0:int",
+            "fn find<str>(xs: list<str>, x: str) -> int [id=2, sym=ty_user_find.Lstr.G, mod=<entry>]",
+            "  local p: Pair<str, list<str>>",
+            "  local y: str",
+            "  p = Pair<str, list<str>>(a=x:str, b=[x:str]:list<str>):Pair<str, list<str>>",
+            "  for y in list xs:list<str>:",
+            "    if Pair<str, list<str>>.same(p:Pair<str, list<str>>, y:str):bool:",
+            "      return 1:int",
+            "  if Pair<str, str>.__eq__(Pair<str, list<str>>.turn(p:Pair<str, list<str>>, x:str):Pair<str, str>, Pair<str, str>(a=x:str, b=x:str):Pair<str, str>):bool:",
+            "    return 2:int",
+            "  return 0:int",
+            "fn Pair<int, list<int>>.same(self: Pair<int, list<int>>, a: int) -> bool [id=3, sym=ty_method_Pair.Lint.Clist.Lint.G.G.same, mod=<entry>]",
+            "  return (self:Pair<int, list<int>>.a:int == a:int):bool",
+            "fn Pair<int, list<int>>.turn(self: Pair<int, list<int>>, a: int) -> Pair<int, int> [id=4, sym=ty_method_Pair.Lint.Clist.Lint.G.G.turn, mod=<entry>]",
+            "  return Pair<int, int>(a=a:int, b=self:Pair<int, list<int>>.a:int):Pair<int, int>",
+            "fn Pair<int, int>.__eq__(self: Pair<int, int>, other: Pair<int, int>) -> bool [id=5, sym=ty_method_Pair.Lint.Cint.G.__eq__, mod=<builtin>]",
+            "  return ((self:Pair<int, int>.a:int == other:Pair<int, int>.a:int):bool and (self:Pair<int, int>.b:int == other:Pair<int, int>.b:int):bool):bool",
+            "fn Pair<str, list<str>>.same(self: Pair<str, list<str>>, a: str) -> bool [id=6, sym=ty_method_Pair.Lstr.Clist.Lstr.G.G.same, mod=<entry>]",
+            "  return (self:Pair<str, list<str>>.a:str == a:str):bool",
+            "fn Pair<str, list<str>>.turn(self: Pair<str, list<str>>, a: str) -> Pair<str, str> [id=7, sym=ty_method_Pair.Lstr.Clist.Lstr.G.G.turn, mod=<entry>]",
+            "  return Pair<str, str>(a=a:str, b=self:Pair<str, list<str>>.a:str):Pair<str, str>",
+            "fn Pair<str, str>.__eq__(self: Pair<str, str>, other: Pair<str, str>) -> bool [id=8, sym=ty_method_Pair.Lstr.Cstr.G.__eq__, mod=<builtin>]",
+            "  return ((self:Pair<str, str>.a:str == other:Pair<str, str>.a:str):bool and (self:Pair<str, str>.b:str == other:Pair<str, str>.b:str):bool):bool",
+        ],
+    );
+}
+
+fn test_a_bound_that_a_type_of_the_signature_needs() {
+    tests.rejects(
+        "a bound that a type of the signature needs",
+        [
+            "struct Box<T: Hash> { x: T }",
+            "union Opt<T: Eq> { No, Yes(T) }",
+            "struct S { n: int }",
+            "fn f<T>(x: T, b: Box<T> | None) {}",
+            "fn g<T>(x: T, o: Opt<T>) {}",
+            "fn main() {",
+            "    f(1, None);",
+            "    f([1], None);",
+            "    g(S(n=1), Opt.No);",
+            "    g(1, Opt.No);",
+            "}",
+        ],
+        [
+            "the type `list<int>` does not implement the trait `Hash` / ^[Box<T>] required by the bound `T: Hash` of `Box` / -[Hash] bound declared here / -[f([1], None)] `f<list<int>>` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `f<list<int>>`",
+            "cannot infer type argument `T` for `Opt.No` / ^[Opt.No] cannot infer `T` for this variant / help: annotate the type or write `Opt<T>.No`",
+            "the type `S` does not implement the trait `Eq` / ^[Opt<T>] required by the bound `T: Eq` of `Opt` / -[Eq] bound declared here / -[g(S(n=1), Opt.No)] `g<S>` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `g<S>` / help: a struct implements a trait only when it says so: `@derive(Eq)` or `impl Eq for S { ... }`",
+        ],
+    );
+}
+
+fn test_what_a_checked_body_leaves_behind() {
+    tests.rejects(
+        "what a checked body leaves behind",
+        [
+            "trait Named { fn name(self) -> str; }",
+            "struct Box<T> { x: T }",
+            "impl<T> Named for Box<T> { fn name(self) -> int { 1 } }",
+            "struct Plain { n: int }",
+            "@derive(Eq)",
+            "struct Half<T> { x: T }",
+            "fn same<T>(x: T) -> T { x }",
+            "fn f<T: Eq>(x: T) { let b = Box(x=same(x)); }",
+            "fn main() {",
+            "    let x: T = 1;",
+            "    f(Half(x=Plain(n=1)));",
+            "    f(Half(x=Plain(n=2)));",
+            "    nope;",
+            "}",
+        ],
+        [
+            "the method `name` of `Box<T>` does not match the trait `Named` / ^[name] expected `fn name(self) -> str` / -[name] `Named` declares it here / -[Box(x=same(x))] `Box<T>` instantiated here / note: found `fn name(self) -> int` / note: `Self` in a trait stands for the implementing struct / note: in instantiation of `Box<T>`",
+            "cannot find type `T` in this scope / ^[T] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+pub fn run() {
+    test_bounds_of_functions_and_types();
+    test_type_arguments_without_the_traits();
+    test_an_optional_as_a_key();
+    test_bodies_that_a_bound_does_not_allow();
+    test_types_whose_bodies_a_bound_does_not_allow();
+    test_an_element_that_no_bound_makes_a_key();
+    test_instances_inside_a_checked_body();
+    test_a_bound_that_a_type_of_the_signature_needs();
+    test_what_a_checked_body_leaves_behind();
+}

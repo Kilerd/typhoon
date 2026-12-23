@@ -1,10 +1,7 @@
-# Self-tests of the rules for structs that no whole program reaches yet: type
-# parameters, unions and enums, and generic types, whose declarations no ported pass
-# accepts, and what the lowerings return when a method is missing after all.
+# Self-tests of single steps of the rules for structs: operators of type parameters, unions
+# and enums, `Self` that is no struct, the functions the checker writes, and what the
+# lowerings return when a method is missing after all.
 
-import ast.items.EnumDecl;
-import ast.items.Item;
-import ast.items.StructDecl;
 import ast.ops.CmpOp as AstCmpOp;
 import sema.hir_kinds.CmpOp;
 import sema.hir_nodes.HirExpr;
@@ -15,14 +12,10 @@ import sema.hir_program.HirFunction;
 import sema.mod_tests_support as t;
 import sema.pipeline;
 import sema.s1a_tests_open.Opened;
-import sema.s1a_tests_open.missing;
 import sema.s1a_tests_open.open;
 import sema.s1b_tests_support as tests;
 import sema.state.Checker;
-import sema.state_generics.EnumTemplate;
-import sema.state_generics.StructTemplate;
 import sema.state_generics.TypeOrigin;
-import sema.state_tables.InstanceTable;
 import sema.state_traits.BuiltinTrait;
 import sema.state_traits.SynthKind;
 import sema.types_defs;
@@ -201,75 +194,6 @@ fn test_checked_operands() {
 }
 
 # ---- Generic types ----
-
-fn struct_named(f: Opened, name: str) -> StructDecl | None {
-    for item in f.merged.program.module.items {
-        match item {
-            Item.Struct(decl) => {
-                if decl.name.as_str() == name {
-                    return decl;
-                }
-            }
-            _ => {}
-        }
-    }
-    return None;
-}
-
-fn enum_named(f: Opened, name: str) -> EnumDecl | None {
-    for item in f.merged.program.module.items {
-        match item {
-            Item.Enum(decl) => {
-                if decl.name.as_str() == name {
-                    return decl;
-                }
-            }
-            _ => {}
-        }
-    }
-    return None;
-}
-
-# A call on a generic type goes to the pass that infers its type arguments, and one
-# with type arguments to the pass that instantiates it.
-fn test_calls_on_generic_types() {
-    let decls = ["struct S { n: int }", "union U {", "    One(int)", "}"];
-    let f = open(decls, "()", [
-        "let a = Stack.empty();",
-        "let b = Stack<int, str>.empty(nope);",
-        "let c = Opt.Some(1);",
-        "let d = Opt<int>.Empty;",
-    ]);
-    let c = f.checker();
-    let (s, u) = (struct_named(f, "S"), enum_named(f, "U"));
-    if s is not None {
-        c.generics.classes["Stack"] = StructTemplate(
-            decl=s,
-            methods=[],
-            poisoned=False,
-            instances=InstanceTable.new(),
-        );
-    }
-    if u is not None {
-        c.generics.enums["Opt"] = EnumTemplate(
-            decl=u,
-            methods=[],
-            poisoned=False,
-            instances=InstanceTable.new(),
-        );
-    }
-    check_values(f, 4);
-    f.check_diags(
-        [
-            missing("a call on the generic struct `Stack`", "Stack.empty()"),
-            missing("the generic struct `Stack`", "Stack<int, str"),
-            no_value("nope"),
-            missing("a call on the generic union `Opt`", "Opt.Some(1)"),
-            missing("the generic union `Opt`", "Opt<int"),
-        ],
-        "calls on generic types",
-    );
-}
 
 # The first text of the derived `__repr__` names the declaration of an instance, without
 # its module and its type arguments.
@@ -478,7 +402,6 @@ pub fn run() {
     test_type_param_as_a_key();
     test_operators_of_enums();
     test_checked_operands();
-    test_calls_on_generic_types();
     test_repr_of_an_instance();
     test_synthesized_functions();
     test_missing_methods();

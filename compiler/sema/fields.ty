@@ -96,12 +96,17 @@ fn report_no_field(c: Checker, id: int, name: Ident) {
 # The fields of a struct for a diagnostic, "one field, `x`" or "the fields `x`, `y`";
 # `None` when it has none.
 pub fn describe_fields(fields: list<FieldInfo>) -> str | None {
-    if len(fields) == 0 {
+    return describe_names([field.name for field in fields]);
+}
+
+# `describe_fields` for the names of the fields.
+pub fn describe_names(names: list<str>) -> str | None {
+    if len(names) == 0 {
         return None;
     }
-    let names = ", ".join([f"`{field.name}`" for field in fields]);
-    if len(fields) == 1 {
-        return f"one field, {names}";
+    let listed = ", ".join([f"`{name}`" for name in names]);
+    if len(names) == 1 {
+        return f"one field, {listed}";
     }
-    return f"the fields {names}";
+    return f"the fields {listed}";
 }

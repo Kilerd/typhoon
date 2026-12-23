@@ -1,0 +1,167 @@
+# The type parameters of an `impl` block for a generic type: the block applies to every
+# instance, so it repeats exactly the parameters of the type, in order and with the same
+# bounds, under names of its own.
+
+import ast.items.ImplDecl;
+import ast.types.GenericParam;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import sema.generics;
+import sema.generics_collect;
+import sema.mod_coherence;
+import sema.state.Checker;
+import sema.type_decl.TypeDecl;
+import sema.types_defs;
+
+# The generic type an `impl` block is for: its name, its type parameters, and their names
+# as a diagnostic lists them, `T, U`.
+struct Target {
+    name: str
+    params: list<GenericParam>
+    wanted: str
+}
+
+const EVERY_INSTANCE: str = "an `impl` block applies to every instance of its struct";
+
+pub trait GenericImpls {
+    fn generic_impl_params(self, decl: ImplDecl, target: TypeDecl) -> list<GenericParam> | None;
+}
+
+impl GenericImpls for Checker {
+    # The type parameters of the block `decl` for the generic type `target`; `None` after
+    # reporting that the block cannot be attached.
+    fn generic_impl_params(self, decl: ImplDecl, target: TypeDecl) -> list<GenericParam> | None {
+        let params = target.generics();
+        let of = Target(
+            name=target.name().as_str(),
+            params=params,
+            wanted=", ".join(generics.names_of(params)),
+        );
+        if not params_are_sound(self, decl, of) {
+            return None;
+        }
+        if not applies_in_order(decl, len(params)) {
+            report_not_applied(self, decl, of);
+            return None;
+        }
+        for index in range(len(params)) {
+            check_bounds(self, decl.generics[index], params[index], of.name);
+        }
+        return decl.generics;
+    }
+}
+
+# Whether the block declares sound type parameters. The name of a builtin type would make
+# `impl<int> Stack<int>` a specialization in disguise.
+fn params_are_sound(c: Checker, decl: ImplDecl, of: Target) -> bool {
+    for param in decl.generics {
+        let name = param.name.as_str();
+        if types_defs.is_builtin_type(name) {
+            let diag = diag_types.Diagnostic.error("specialized impls are not supported");
+            diag.add_label(param.name.span, f"`{name}` is a builtin type, not a type parameter");
+            add_form(diag, of);
+            c.error(diag);
+            return False;
+        }
+    }
+    return c.check_generic_params(decl.generics);
+}
+
+fn add_form(diag: diag_types.Diagnostic, of: Target) {
+    diag.add_help(f"write `impl<{of.wanted}> {of.name}<{of.wanted}> {{ ... }}`");
+    diag.add_note(EVERY_INSTANCE);
+}
+
+# Whether `arg` is the bare type parameter `name`.
+fn is_param(arg: TypeExpr, name: str) -> bool {
+    match arg.kind {
+        TypeExprKind.Named(name=path, args=args) => {
+            return len(args) == 0 and path.is_ident(name);
+        }
+        _ => { return False; }
+    }
+}
+
+# Whether the block applies its type parameters, `count` of them, to the type in order.
+fn applies_in_order(decl: ImplDecl, count: int) -> bool {
+    if len(decl.target_args) != count or len(decl.generics) != count {
+        return False;
+    }
+    for index in range(count) {
+        if not is_param(decl.target_args[index], decl.generics[index].name.as_str()) {
+            return False;
+        }
+    }
+    return True;
+}
+
+# Whether an argument of the type is not one of the type parameters of the block.
+fn is_specialized(decl: ImplDecl) -> bool {
+    for arg in decl.target_args {
+        let mut known = False;
+        for param in decl.generics {
+            known = known or is_param(arg, param.name.as_str());
+        }
+        if not known {
+            return True;
+        }
+    }
+    return False;
+}
+
+fn report_not_applied(c: Checker, decl: ImplDecl, of: Target) {
+    let args = decl.target_args;
+    let mut span = decl.target_name.span();
+    let mut message = f"missing type arguments for `{of.name}`";
+    if len(args) > 0 {
+        span = diag_types.span_merge(args[0].span, args[len(args) - 1].span);
+        message = f"the `impl` must apply its type parameters to `{of.name}` in order";
+        if len(args) == len(of.params) and is_specialized(decl) {
+            message = "specialized impls are not supported";
+        }
+    }
+    let diag = diag_types.Diagnostic.error(message);
+    diag.add_label(span, f"`{of.name}` is declared as `{of.name}<{of.wanted}>`");
+    add_form(diag, of);
+    c.error(diag);
+}
+
+# Reports each difference between the bounds of `param` and those of `declared`, the
+# parameter of the type `name` it stands for.
+fn check_bounds(c: Checker, param: GenericParam, declared: GenericParam, name: str) {
+    for bound in declared.bounds {
+        let mut repeated = False;
+        for own in param.bounds {
+            repeated = repeated or c.same_trait(own, bound);
+        }
+        if repeated {
+            continue;
+        }
+        let (short, text) = (param.name.as_str(), bound.last().as_str());
+        let diag = diag_types.Diagnostic.error(
+            f"the `impl` is missing the bound `{short}: {text}` that `{name}` declares",
+        );
+        diag.add_label(param.span, f"add `{text}` to the bounds of `{short}`");
+        diag.add_secondary(
+            declared.span,
+            f"`{name}` declares `{declared.name.as_str()}: {text}` here",
+        );
+        diag.add_note("an `impl` repeats the bounds of its struct's type parameters");
+        c.error(diag);
+    }
+    for bound in param.bounds {
+        let mut known = False;
+        for other in declared.bounds {
+            known = known or c.same_trait(other, bound);
+        }
+        if known {
+            continue;
+        }
+        let diag = diag_types.Diagnostic.error("conditional impls are not supported");
+        diag.add_label(bound.span(), f"`{name}` does not declare this bound");
+        diag.add_secondary(declared.span, f"`{name}` declares its parameter here");
+        diag.add_note("an `impl` applies to every instance of its struct, so its bounds must be exactly the struct's");
+        c.error(diag);
+    }
+}

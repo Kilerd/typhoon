@@ -180,7 +180,7 @@ fn fill_defaults(c: Checker, callee: Callee, supplied: Supplied) -> list<str> {
 }
 
 # Reports the fields of `owner` a constructor leaves out.
-fn report_missing(c: Checker, owner: str, missing: list<str>, span: tuple<int, int, int>) {
+pub fn report_missing(c: Checker, owner: str, missing: list<str>, span: tuple<int, int, int>) {
     let listed = ", ".join([f"`{name}`" for name in missing]);
     let plural = if len(missing) == 1 { "" } else { "s" };
     let diag = diag_types.Diagnostic.error(

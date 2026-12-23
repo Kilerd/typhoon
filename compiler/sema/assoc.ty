@@ -93,7 +93,8 @@ impl AssociatedCalls for Checker {
         if func is None {
             # One that exists but could not be instantiated was reported.
             if not self.is_generic_method(nominal, name) {
-                report_no_function(self, nominal, method);
+                let owner = self.types.nominal_name(nominal);
+                report_no_function(self, owner, method, has_field(self, nominal, name));
             }
             return self.discard_call(args, span);
         }
@@ -361,7 +362,7 @@ fn self_target(c: Checker, name: Ident) -> Target {
 
 # Reports a method called on a type, `Point.dist(p)`. The help names the instance when
 # the first argument is a plain name.
-fn report_needs_instance(c: Checker, owner: str, method: Ident, args: list<Arg>) {
+pub fn report_needs_instance(c: Checker, owner: str, method: Ident, args: list<Arg>) {
     let name = method.as_str();
     let diag = diag_types.Diagnostic.error(
         f"`{name}` is a method of `{owner}`, not an associated function",
@@ -391,19 +392,21 @@ fn first_name(args: list<Arg>) -> str | None {
     }
 }
 
-# Reports `Name.f()` where `nominal` has no associated function `f`.
-fn report_no_function(c: Checker, nominal: Nominal, method: Ident) {
+fn has_field(c: Checker, nominal: Nominal, name: str) -> bool {
+    match nominal {
+        Nominal.Struct(id) => { return c.types.field_index(id, name) is not None; }
+        Nominal.Enum(_) => { return False; }
+    }
+}
+
+# Reports `Name.f()` where `owner` has no associated function `f`; `is_field` when it has
+# a field of that name.
+pub fn report_no_function(c: Checker, owner: str, method: Ident, is_field: bool) {
     let name = method.as_str();
-    let owner = c.types.nominal_name(nominal);
     let diag = diag_types.Diagnostic.error(f"`{owner}` has no associated function `{name}`");
     diag.add_label(method.span, "unknown associated function");
-    match nominal {
-        Nominal.Struct(id) => {
-            if c.types.field_index(id, name) is not None {
-                diag.add_help(f"`{name}` is a field; read it from an instance");
-            }
-        }
-        Nominal.Enum(_) => {}
+    if is_field {
+        diag.add_help(f"`{name}` is a field; read it from an instance");
     }
     c.error(diag);
 }

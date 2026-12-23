@@ -1,0 +1,141 @@
+# Self-tests of `Result`s that generic bodies drop.
+
+import sema.s1b_tests_support as tests;
+
+fn test_results_that_a_generic_body_drops() {
+    tests.rejects(
+        "results that a generic body drops",
+        [
+            "fn get<T>(x: T) -> Result<T, str> { Ok(x) }",
+            "fn a<T>(x: T) { get(x); }",
+            "fn b<T>(x: T) { x; get(1); let _ = get(x); }",
+            "struct Box<T> { x: T }",
+            "impl<T> Box<T> {",
+            "    fn get(self) -> Result<T, str> { Ok(self.x) }",
+            "    fn a(self) { self.get(); }",
+            "    fn b(self) -> Result<T, str> { self.get(); self.get() }",
+            "}",
+            "union Opt<T> { No, Yes(T) }",
+            "impl<T> Opt<T> {",
+            "    fn get(self) -> Result<int, T> { Ok(1) }",
+            "    fn a(self) { self.get(); }",
+            "}",
+            "fn never<T>(x: T) { get(x); }",
+            "fn main() { a(1); a(\"s\"); b(1); }",
+        ],
+        [
+            "unused `Result` value / ^[get(x)] this `Result<T, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[get(1)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[get(x)] this `Result<T, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[self.get()] this `Result<T, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[self.get()] this `Result<T, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[self.get()] this `Result<int, T>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "value is not used / ^[x] this expression's value is discarded / -[b(1)] `b<int>` instantiated here / note: in instantiation of `b<int>` / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+        ],
+    );
+}
+
+fn test_what_only_the_instance_knows() {
+    tests.rejects(
+        "what only the instance knows",
+        [
+            "fn id<T>(x: T) -> T { x }",
+            "fn call<T>(x: T) { id(x); }",
+            "fn go<T>(x: T) { x.go(); }",
+            "struct S { n: int }",
+            "impl S { fn go(self) -> Result<int, str> { Ok(1) } }",
+            "struct R { n: int }",
+            "impl R { fn go(self) {} }",
+            "fn bad() -> Result<int, str> { Ok(1) }",
+            "fn main() {",
+            "    call(bad());",
+            "    go(R(n=1));",
+            "    go(S(n=1));",
+            "    bad();",
+            "}",
+        ],
+        [
+            "unused `Result` value / ^[bad()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[x.go()] this `Result<int, str>` may hold an error that would be silently dropped / -[go(S(n=1))] `go<S>` instantiated here / note: in instantiation of `go<S>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_a_semicolon_that_drops_the_value_of_a_block() {
+    tests.rejects(
+        "a semicolon that drops the value of a block",
+        [
+            "fn get<T>(x: T) -> Result<T, str> { get(x); }",
+            "fn first<T>(xs: list<T>) -> T { xs[0]; }",
+            "fn all<T>(xs: list<T>) -> list<T> { id(xs); }",
+            "fn id<T>(x: T) -> T { x }",
+            "fn main() { all([1]); }",
+        ],
+        [
+            "missing return in function `get` returning `Result<T, str>` / ^[get] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <Result<T, str>>` on every path",
+            "missing return in function `all<int>` returning `list<int>` / ^[all] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / -[all([1])] `all<int>` instantiated here / note: in instantiation of `all<int>` / help: add a `return <list<int>>` on every path",
+        ],
+    );
+}
+
+fn test_results_in_a_body_with_a_bound() {
+    tests.rejects(
+        "results in a body with a bound",
+        [
+            "fn get<T>(x: T) -> Result<T, str> { Ok(x) }",
+            "fn a<T: Eq>(x: T) { get(x); }",
+            "struct Box<T: Eq> { x: T }",
+            "impl<T: Eq> Box<T> { fn a(self) { get(self.x); } }",
+            "fn main() { a(1); Box(x=1).a(); }",
+        ],
+        [
+            "unused `Result` value / ^[get(x)] this `Result<T, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[get(self.x)] this `Result<T, str>` may hold an error that would be silently dropped / -[a] `Box<T>.a` instantiated here / note: in instantiation of `Box<T>.a` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_results_that_the_methods_of_another_module_drop() {
+    tests.rejects_files(
+        "results that the methods of another module drop",
+        [
+            ("main.ty", ["import lib;", "fn main() {}"]),
+            ("lib.ty", [
+                "pub struct Box<T> { x: T }",
+                "fn make<T>(x: T) -> Result<T, str> { Ok(x) }",
+                "impl<T> Box<T> {",
+                "    fn a(self) -> Result<Self, str> { make(self); }",
+                "    fn b(self) { make(self.x); }",
+                "    fn c() { Self.d(); nope; }",
+                "    fn d() -> Result<Self, str> { Err(\"a\") }",
+                "}",
+                "pub union Opt<T> { No, Yes(T) }",
+                "impl<T> Opt<T> {",
+                "    fn a(self) -> Result<T, str> { make(self); }",
+                "    fn b(self) { make(self); }",
+                "}",
+                "struct Own<T> { x: T }",
+                "impl<T> Own<T> {",
+                "    fn m<Q>(self, q: Q) { make(q); }",
+                "    fn n(self) { make(1); }",
+                "}",
+            ]),
+        ],
+        [
+            "the method `m` cannot have type parameters of its own / ^[Q] type parameter on a method / note: see DESIGN.md section 3.9 / help: make the struct generic instead, or write a generic free function that takes the instance as a parameter",
+            "missing return in function `Box<T>.a` returning `Result<Box<T>, str>` / ^[a] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <Result<Box<T>, str>>` on every path",
+            "unused `Result` value / ^[make(self.x)] this `Result<T, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[Self.d()] this `Result<Box<T>, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[make(self)] this `Result<Opt<T>, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[make(self)] this `Result<Opt<T>, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_results_that_a_generic_body_drops();
+    test_what_only_the_instance_knows();
+    test_a_semicolon_that_drops_the_value_of_a_block();
+    test_results_in_a_body_with_a_bound();
+    test_results_that_the_methods_of_another_module_drop();
+}

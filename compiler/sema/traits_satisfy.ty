@@ -1,9 +1,13 @@
 # Which types implement which traits: a struct, union or enum when it says so, a type
 # parameter when it is bounded by the trait, and a builtin type by the table below.
 
+import sema.generics_queries;
 import sema.state.Checker;
+import sema.state_traits;
 import sema.state_traits.BuiltinTrait;
+import sema.traits_conform;
 import sema.types_defs;
+import sema.types_defs.Nominal;
 import sema.types_defs.TypeKind;
 import sema.types_keys;
 
@@ -25,11 +29,9 @@ impl TraitQueries for Checker {
         }
         let nominal = self.types.nominal_of(ty);
         if nominal is not None {
-            if nominal in self.traits.declared {
-                for entry in self.traits.declared[nominal] {
-                    if entry.trait_id == trait_id {
-                        return True;
-                    }
+            for entry in self.declared_traits(nominal) {
+                if entry.trait_id == trait_id {
+                    return nominal_satisfies(self, nominal, trait_id);
                 }
             }
             return False;
@@ -40,6 +42,31 @@ impl TraitQueries for Checker {
         }
         return builtin_satisfies(self, ty, builtin);
     }
+}
+
+# Whether `nominal`, which declares the trait `trait_id`, implements it: an instance of a
+# generic type that derives it does when its fields do.
+fn nominal_satisfies(c: Checker, nominal: Nominal, trait_id: int) -> bool {
+    let builtin = BuiltinTrait.of_id(trait_id);
+    if builtin is None {
+        return True;
+    }
+    if not c.derived_lazily(nominal, builtin) {
+        return True;
+    }
+    let key = state_traits.nominal_trait_key(nominal, builtin);
+    if key in c.traits.derive_failed {
+        return False;
+    }
+    # A cycle through the type itself, as in `next: Node<T> | None`, counts as implemented.
+    if key in c.traits.satisfying {
+        return True;
+    }
+    c.traits.satisfying.add(key);
+    let fields = [field[1] for field in traits_conform.member_fields(c, nominal)];
+    let ok = all_satisfy(c, fields, trait_id);
+    c.traits.satisfying.discard(key);
+    return ok;
 }
 
 # Whether the builtin type `ty` implements `builtin`. A mutable type has no `Hash`, and

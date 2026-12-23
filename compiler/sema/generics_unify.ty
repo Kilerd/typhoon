@@ -1,0 +1,304 @@
+# The written types of a template against the types of a call: `subst` reads a parameter
+# type once its type parameters are bound, and `unify` binds them from the type of an
+# argument.
+
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import sema.generics;
+import sema.generics.Solver;
+import sema.generics_bounds;
+import sema.generics_inst;
+import sema.hir_nodes.HirExpr;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.types_core;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+
+# ---- From a written type to a type ----
+
+# The type that `ty` denotes with the type parameters of `solver` bound; `None` when one of
+# them is still open, or when the type is one that this hint does not cover. Nothing is
+# reported: it is what an argument is expected to be, and the signature of the instance is
+# resolved later.
+pub fn subst(c: Checker, solver: Solver, ty: TypeExpr) -> int | None {
+    match ty.kind {
+        TypeExprKind.None_ => { return types_defs.TYPE_UNIT; }
+        TypeExprKind.Error => { return None; }
+        TypeExprKind.Union(members) => {
+            let payload = generics.payload_of(members);
+            if payload is None {
+                return None;
+            }
+            let inner = subst(c, solver, payload);
+            if inner is None {
+                return None;
+            }
+            # `T | None` may be written for every `T`.
+            return if inner == types_defs.TYPE_UNIT { None } else { c.types.optional_of(inner) };
+        }
+        TypeExprKind.Named(name=path, args=args) => {
+            return subst_named(c, solver, path, args, ty.span);
+        }
+    }
+}
+
+fn subst_named(
+    c: Checker,
+    solver: Solver,
+    path: Path,
+    args: list<TypeExpr>,
+    span: tuple<int, int, int>,
+) -> int | None {
+    let text = path.last().as_str();
+    let key = c.key_of(path.last());
+    let index = solver.index_of(text);
+    if index is not None {
+        return if len(args) == 0 { solver.bindings[index] } else { None };
+    }
+    let builtin = types_defs.builtin_type_named(text);
+    if builtin is not None {
+        return if len(args) == 0 { builtin } else { None };
+    }
+    match text {
+        "list" => {
+            if len(args) == 1 {
+                return subst_list(c, solver, args[0]);
+            }
+        }
+        "tuple" => {
+            if len(args) > 0 {
+                return subst_tuple(c, solver, args);
+            }
+        }
+        "dict" => {
+            if len(args) == 2 {
+                return subst_dict(c, solver, args);
+            }
+        }
+        "set" => {
+            if len(args) == 1 {
+                let elem = subst(c, solver, args[0]);
+                if elem is None {
+                    return None;
+                }
+                return if c.is_key_type(elem) { c.types.set_of(elem) } else { None };
+            }
+        }
+        "Result" => {
+            if len(args) == 2 {
+                return subst_result(c, solver, args);
+            }
+        }
+        _ => {}
+    }
+    if key in c.generics.classes or key in c.generics.enums {
+        return subst_template(c, solver, key, args, span);
+    }
+    if len(args) > 0 {
+        return None;
+    }
+    let nominal = c.nominal_by_key(key);
+    return if nominal is None { None } else { c.types.nominal_ty(nominal) };
+}
+
+fn subst_list(c: Checker, solver: Solver, written: TypeExpr) -> int | None {
+    let elem = subst(c, solver, written);
+    if elem is None {
+        return None;
+    }
+    return if elem == types_defs.TYPE_UNIT { None } else { c.types.list_of(elem) };
+}
+
+fn subst_tuple(c: Checker, solver: Solver, written: list<TypeExpr>) -> int | None {
+    let members: list<int> = [];
+    for arg in written {
+        let member = subst(c, solver, arg);
+        if member is None {
+            return None;
+        }
+        if member == types_defs.TYPE_UNIT {
+            return None;
+        }
+        members.append(member);
+    }
+    return c.types.tuple_of(members);
+}
+
+fn subst_dict(c: Checker, solver: Solver, written: list<TypeExpr>) -> int | None {
+    let key = subst(c, solver, written[0]);
+    if key is None {
+        return None;
+    }
+    let value = subst(c, solver, written[1]);
+    if value is None {
+        return None;
+    }
+    if not c.is_key_type(key) or value == types_defs.TYPE_UNIT {
+        return None;
+    }
+    return c.types.dict_of(key, value);
+}
+
+fn subst_result(c: Checker, solver: Solver, written: list<TypeExpr>) -> int | None {
+    let ok = subst(c, solver, written[0]);
+    if ok is None {
+        return None;
+    }
+    let err = subst(c, solver, written[1]);
+    if err is None {
+        return None;
+    }
+    return c.types.result_of(ok, err);
+}
+
+# The instance of the generic type `key` for the written type arguments `written`; `None`
+# when an argument does not implement the bounds of its parameter.
+fn subst_template(
+    c: Checker,
+    solver: Solver,
+    key: str,
+    written: list<TypeExpr>,
+    span: tuple<int, int, int>,
+) -> int | None {
+    let is_struct = key in c.generics.classes;
+    let params = if is_struct {
+        c.generics.classes[key].decl.generics
+    } else {
+        c.generics.enums[key].decl.generics
+    };
+    if len(written) != len(params) {
+        return None;
+    }
+    let args: list<int> = [];
+    for arg in written {
+        let ty = subst(c, solver, arg);
+        if ty is None {
+            return None;
+        }
+        args.append(ty);
+    }
+    if not generics_bounds.bounds_hold(c, params, args) {
+        return None;
+    }
+    let ty = if is_struct {
+        c.instantiate_class(key, args, span)
+    } else {
+        c.instantiate_enum(key, args, span)
+    };
+    return if ty == types_defs.TYPE_ERROR { None } else { ty };
+}
+
+# ---- From the type of an argument to the type parameters ----
+
+# Matches the written type `ty` against the type of the argument `value`, which is recorded
+# as what fixed every type parameter it binds.
+pub fn unify_from(c: Checker, solver: Solver, ty: TypeExpr, value: HirExpr) {
+    let bound = [binding is not None for binding in solver.bindings];
+    unify(c, solver, ty, value.ty);
+    for index in range(len(bound)) {
+        if not bound[index] and solver.bindings[index] is not None {
+            solver.origin[index] = value.span;
+        }
+    }
+}
+
+# First-order matching of the written type `written` against `ty`: binds every type
+# parameter the structure reaches that is still open. A mismatch is not reported here, but
+# when the argument is checked against the parameter type of the instance.
+pub fn unify(c: Checker, solver: Solver, written: TypeExpr, ty: int) {
+    if ty == types_defs.TYPE_ERROR {
+        return;
+    }
+    match written.kind {
+        TypeExprKind.Named(name=path, args=args) => { unify_named(c, solver, path, args, ty); }
+        # Both a `T` and a `T | None` bind the `X` of `X | None` to `T`; a bare `None`
+        # says nothing about it.
+        TypeExprKind.Union(members) => {
+            if ty == types_defs.TYPE_UNIT {
+                return;
+            }
+            let payload = c.types.as_optional(ty);
+            let inner = if payload is None { ty } else { payload };
+            for member in members {
+                if not generics.is_none_type(member) {
+                    unify(c, solver, member, inner);
+                }
+            }
+        }
+        TypeExprKind.None_ | TypeExprKind.Error => {}
+    }
+}
+
+fn unify_named(c: Checker, solver: Solver, path: Path, args: list<TypeExpr>, ty: int) {
+    let text = path.last().as_str();
+    let index = solver.index_of(text);
+    if index is not None {
+        if len(args) == 0 and solver.bindings[index] is None {
+            solver.bindings[index] = ty;
+        }
+        return;
+    }
+    # A `list<int> | None`, an expected type say, still tells what `list<T>` binds, as the
+    # `| None` of an instance of a generic type does.
+    let payload = c.types.as_optional(ty);
+    let shape = if payload is None { ty } else { payload };
+    match c.types.get(shape) {
+        TypeKind.List(elem) => {
+            if text == "list" and len(args) == 1 {
+                unify(c, solver, args[0], elem);
+                return;
+            }
+        }
+        TypeKind.Set(elem) => {
+            if text == "set" and len(args) == 1 {
+                unify(c, solver, args[0], elem);
+                return;
+            }
+        }
+        TypeKind.Dict(key, value) => {
+            if text == "dict" and len(args) == 2 {
+                unify(c, solver, args[0], key);
+                unify(c, solver, args[1], value);
+                return;
+            }
+        }
+        TypeKind.Result(ok, err) => {
+            if text == "Result" and len(args) == 2 {
+                unify(c, solver, args[0], ok);
+                unify(c, solver, args[1], err);
+                return;
+            }
+        }
+        TypeKind.Tuple(id) => {
+            if text == "tuple" {
+                unify_all(c, solver, args, c.types.tuple_members(id));
+                return;
+            }
+        }
+        _ => {}
+    }
+    # An instance of a generic struct or union, or `| None` of one.
+    let nominal = c.types.nominal_or_optional(ty);
+    if nominal is None {
+        return;
+    }
+    if nominal not in c.generics.origins {
+        return;
+    }
+    let origin = c.generics.origins[nominal];
+    if origin.template == c.key_of(path.last()) {
+        unify_all(c, solver, args, origin.args);
+    }
+}
+
+# Matches each of `written` against the type at its place, unless their numbers differ.
+fn unify_all(c: Checker, solver: Solver, written: list<TypeExpr>, tys: list<int>) {
+    if len(written) != len(tys) {
+        return;
+    }
+    for index in range(len(written)) {
+        unify(c, solver, written[index], tys[index]);
+    }
+}

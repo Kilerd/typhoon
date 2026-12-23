@@ -4,8 +4,10 @@
 import ast.items.EnumKind;
 import ast.items.FnDecl;
 import ast.items.Param;
+import ast.types.Ident;
 import diag.types as diag_types;
 import sema.enums_builtins;
+import sema.generics_queries;
 import sema.mod_names;
 import sema.protocols_synth;
 import sema.resolve;
@@ -39,16 +41,14 @@ impl Conformance for Checker {
             if nominal is None {
                 continue;
             }
-            if nominal in self.traits.declared {
-                check_traits(self, nominal, self.traits.declared[nominal]);
-            }
+            check_traits(self, nominal, self.declared_traits(nominal));
         }
     }
 }
 
 # Checks that `nominal` has every method of the traits `implemented`. A name belongs to
 # one trait only, so their order does not matter.
-fn check_traits(c: Checker, nominal: Nominal, implemented: list<TraitImpl>) {
+pub fn check_traits(c: Checker, nominal: Nominal, implemented: list<TraitImpl>) {
     for entry in implemented {
         let info = c.traits.infos[entry.trait_id];
         if info.poisoned {
@@ -62,23 +62,28 @@ fn check_traits(c: Checker, nominal: Nominal, implemented: list<TraitImpl>) {
 
 # Checks that `nominal` has the method `decl` of the trait of `entry`, or derives it.
 fn check_method(c: Checker, nominal: Nominal, entry: TraitImpl, decl: FnDecl) {
-    let found = c.methods.get(nominal, decl.name.as_str());
+    let is_instance = c.template_of(nominal) is not None;
+    let builtin = c.traits.infos[entry.trait_id].builtin;
+    if builtin is not None {
+        # An instance of a generic type derives a method only when it is used, so that
+        # `Pair<Inner>` is fine until it is printed.
+        if c.derived_lazily(nominal, builtin) {
+            return;
+        }
+    }
+    let mut found = c.methods.get(nominal, decl.name.as_str());
+    if found is None and is_instance {
+        found = c.instantiate_method(nominal, Ident.new(decl.name.as_str(), entry.span));
+    }
     if found is not None {
         compare_with_trait(c, nominal, entry.trait_id, decl, found);
         return;
     }
-    let builtin = c.traits.infos[entry.trait_id].builtin;
     if builtin is not None {
-        if builtin in c.traits.derived[nominal] {
-            let key = state_traits.nominal_trait_key(nominal, builtin);
-            # A type that is declared twice is checked twice, and reported once.
-            if key in c.traits.derive_failed {
-                return;
-            }
-            if can_derive(c, nominal, builtin, entry.span) {
-                let _ = c.register_derived(nominal, builtin, entry.span);
-            } else {
-                c.traits.derive_failed.add(key);
+        if builtin.is_derivable() and c.derives(nominal, builtin) {
+            # The derivation of an instance reported what is wrong.
+            if not is_instance {
+                let _ = derive(c, nominal, builtin, entry.span);
             }
             return;
         }
@@ -105,6 +110,43 @@ fn is_enum_member(c: Checker, nominal: Nominal, name: str) -> bool {
 }
 
 # ---- Derivations ----
+
+# Derives `builtin` for `nominal`, field by field, and returns the function; `None` when a
+# field does not implement it, which is reported once.
+fn derive(
+    c: Checker,
+    nominal: Nominal,
+    builtin: BuiltinTrait,
+    span: tuple<int, int, int>,
+) -> int | None {
+    let key = state_traits.nominal_trait_key(nominal, builtin);
+    if key in c.traits.derive_failed {
+        return None;
+    }
+    if can_derive(c, nominal, builtin, span) {
+        return c.register_derived(nominal, builtin, span);
+    }
+    c.traits.derive_failed.add(key);
+    return None;
+}
+
+# The derived method `name` of `nominal`, an instance of the generic type `key`; `None`
+# when the type derives no such method, or it cannot be derived.
+pub fn derive_for_instance(c: Checker, nominal: Nominal, key: str, name: str) -> int | None {
+    let builtin = BuiltinTrait.from_method(name);
+    if builtin is None {
+        return None;
+    }
+    if not c.template_derives(key, name) or key not in c.traits.template_declared {
+        return None;
+    }
+    for entry in c.traits.template_declared[key] {
+        if entry.trait_id == builtin.ordinal {
+            return derive(c, nominal, builtin, entry.span);
+        }
+    }
+    return None;
+}
 
 # Whether every field of `nominal` implements `builtin`, reporting each that does not.
 fn can_derive(
@@ -140,7 +182,7 @@ fn can_derive(
 }
 
 # How a diagnostic names each field a derivation of `nominal` visits, and its type.
-fn member_fields(c: Checker, nominal: Nominal) -> list<tuple<str, int>> {
+pub fn member_fields(c: Checker, nominal: Nominal) -> list<tuple<str, int>> {
     let fields: list<tuple<str, int>> = [];
     match nominal {
         Nominal.Struct(id) => {

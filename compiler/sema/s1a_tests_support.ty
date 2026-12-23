@@ -1,12 +1,12 @@
 # Shared parts of the self-tests of names, types, operators and local bindings:
 # checking a small program held in memory, and writing what came out.
 #
-# These tests need type parameters, unions and enums, whose passes are not ported
-# yet. The walker below stands in for the passes over declarations and statements,
-# with only what the tests write: structs, unions, enums, constants and functions,
-# whose bounded type parameters are checked as at the definition of a generic
-# function; and in a body `let`, `x = v`, `if`, `while`, `for x in range(...)`,
-# `return`, `break` and `continue`. Anything else fails the self-test.
+# The walker below stands in for the passes over declarations and statements, so that
+# these tests run names, types and operators alone, with only what they write: structs,
+# unions, enums, constants and functions, whose bounded type parameters are checked as at
+# the definition of a generic function; and in a body `let`, `x = v`, `if`, `while`,
+# `for x in range(...)`, `return`, `break` and `continue`. Anything else fails the
+# self-test.
 
 import ast.items.ConstDecl;
 import ast.items.EnumDecl;

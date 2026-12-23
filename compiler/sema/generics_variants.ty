@@ -1,0 +1,288 @@
+# The type arguments of `E.V(args)` for a variant `V` of a generic union `E`, inferred from
+# the payload when the expected type does not give them.
+
+import ast.items.EnumDecl;
+import ast.items.VariantField;
+import ast.items.VariantPayload;
+import ast.nodes.Arg;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.assoc_construct;
+import sema.enums_construct;
+import sema.fields;
+import sema.generics;
+import sema.generics.CheckedArg;
+import sema.generics.Inferred;
+import sema.generics.Slot;
+import sema.generics.Solver;
+import sema.generics_infer;
+import sema.generics_inst;
+import sema.hir_nodes.HirExpr;
+import sema.rules_names;
+import sema.state.Checker;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# A call of the variant `index` of the generic union `key`, which a diagnostic calls
+# `display`: where the variant is named, and the whole call.
+pub struct VariantCall {
+    key: str
+    display: str
+    decl: EnumDecl
+    index: int
+    at: tuple<int, int, int>
+    span: tuple<int, int, int>
+}
+
+impl VariantCall {
+    # `Left`
+    fn name(self) -> str {
+        return self.decl.variants[self.index].name.as_str();
+    }
+
+    # `Either.Left`
+    fn path(self) -> str {
+        return f"{self.display}.{self.name()}";
+    }
+}
+
+# Constructs the variant of `call`, whose type arguments `solver` infers from `args` as far
+# as it does not know them already.
+pub fn infer_variant_call(
+    c: Checker,
+    call: VariantCall,
+    solver: Solver,
+    args: list<Arg>,
+) -> HirExpr {
+    let mut inferred: Inferred | None = None;
+    match call.decl.variants[call.index].payload {
+        VariantPayload.Unit => {
+            let path = call.path();
+            let diag = diag_types.Diagnostic.error(f"unit variant `{path}` takes no arguments");
+            diag.add_label(call.span, "called with `()`");
+            diag.add_help(f"write `{path}` without `()`");
+            c.error(diag);
+            return c.discard_call(args, call.span);
+        }
+        VariantPayload.Tuple(types) => { inferred = infer_tuple(c, call, solver, types, args); }
+        VariantPayload.Named(named) => { inferred = infer_named(c, call, solver, named, args); }
+    }
+    if inferred is None {
+        return c.error_expr(call.span);
+    }
+    match c.types.get(c.instantiate_enum(call.key, inferred.bindings, call.span)) {
+        TypeKind.Enum(id) => {
+            let wanted = c.types.enum_info(id).variants[call.index].shape.field_types();
+            let values = finish_payload(c, wanted, inferred.checked);
+            if values is None {
+                return c.error_expr(call.span);
+            }
+            return enums_construct.construct(c, id, call.index, values, call.span);
+        }
+        _ => { return c.error_expr(call.span); }
+    }
+}
+
+# Infers the type arguments of a variant with the positional fields `types`.
+fn infer_tuple(
+    c: Checker,
+    call: VariantCall,
+    solver: Solver,
+    types: list<TypeExpr>,
+    args: list<Arg>,
+) -> Inferred | None {
+    for arg in args {
+        if arg.name is not None {
+            let diag = diag_types.Diagnostic.error(
+                f"tuple variant `{call.path()}` takes positional arguments only",
+            );
+            diag.add_label(arg.span, "remove the field name");
+            c.error(diag);
+            let _ = c.discard_call(args, call.span);
+            return None;
+        }
+    }
+    if len(args) != len(types) {
+        let path = call.path();
+        let wanted = generics.count(len(types), "argument");
+        let diag = diag_types.Diagnostic.error(
+            f"`{path}` takes {wanted} but {len(args)} {generics.was(len(args))} supplied",
+        );
+        let at = if len(args) > len(types) { args[len(types)].span } else { call.at };
+        diag.add_label(at, f"`{path}` has {len(types)} field(s)");
+        c.error(diag);
+        let _ = c.discard_call(args, call.span);
+        return None;
+    }
+    let slots = [Slot(name="", ty=ty) for ty in types];
+    let assigned: list<int | None> = [];
+    for index in range(len(args)) {
+        assigned.append(index);
+    }
+    return solve(c, call, solver, slots, assigned, args);
+}
+
+# Infers the type arguments of a variant with the fields `declared`.
+fn infer_named(
+    c: Checker,
+    call: VariantCall,
+    solver: Solver,
+    declared: list<VariantField>,
+    args: list<Arg>,
+) -> Inferred | None {
+    for arg in args {
+        if arg.name is None {
+            let diag = diag_types.Diagnostic.error(
+                f"named variant `{call.path()}` requires keyword arguments",
+            );
+            diag.add_label(arg.span, "name the field, e.g. `x=1`");
+            c.error(diag);
+            let _ = c.discard_call(args, call.span);
+            return None;
+        }
+    }
+    let filled = [False for _ in declared];
+    let assigned: list<int | None> = [];
+    let mut ok = True;
+    for arg in args {
+        let slot = field_of(c, call, declared, filled, arg);
+        assigned.append(slot);
+        if slot is None {
+            ok = False;
+        } else {
+            filled[slot] = True;
+        }
+    }
+    if ok and False in filled {
+        let missing: list<str> = [];
+        for index in range(len(declared)) {
+            if not filled[index] {
+                missing.append(declared[index].name.as_str());
+            }
+        }
+        let _ = c.discard_call(args, call.span);
+        assoc_construct.report_missing(c, call.path(), missing, call.span);
+        return None;
+    }
+    let slots: list<Slot> = [];
+    for field in declared {
+        slots.append(Slot(name=field.name.as_str(), ty=field.ty));
+    }
+    let solved = solve(c, call, solver, slots, assigned, args);
+    return if ok { solved } else { None };
+}
+
+# The field that the keyword argument `arg` gives; `None` after reporting that there is
+# none, or that it is in `filled`.
+fn field_of(
+    c: Checker,
+    call: VariantCall,
+    declared: list<VariantField>,
+    filled: list<bool>,
+    arg: Arg,
+) -> int | None {
+    let name = arg.name;
+    if name is None {
+        return None;
+    }
+    let text = name.as_str();
+    for index in range(len(declared)) {
+        if declared[index].name.as_str() != text {
+            continue;
+        }
+        if not filled[index] {
+            return index;
+        }
+        let diag = diag_types.Diagnostic.error(f"field `{text}` specified twice");
+        diag.add_label(name.span, "already supplied");
+        c.error(diag);
+        return None;
+    }
+    let path = call.path();
+    let diag = diag_types.Diagnostic.error(f"`{path}` has no field `{text}`");
+    diag.add_label(name.span, "unknown field");
+    let known = fields.describe_names([field.name.as_str() for field in declared]);
+    if known is not None {
+        diag.add_help(f"`{path}` has {known}");
+    }
+    c.error(diag);
+    return None;
+}
+
+# Infers the type arguments from the payload `args`, and reports a type parameter that is
+# still open.
+fn solve(
+    c: Checker,
+    call: VariantCall,
+    solver: Solver,
+    slots: list<Slot>,
+    assigned: list<int | None>,
+    args: list<Arg>,
+) -> Inferred | None {
+    let checked = generics_infer.first_pass(c, solver, slots, assigned, args);
+    generics_infer.second_pass(c, solver, slots, assigned, args, checked);
+    if solver.first_open() is None {
+        return generics_infer.pack(c, solver, slots, assigned, checked);
+    }
+    if not generics_infer.has_error(checked) and not generics_infer.has_unmatched(assigned) {
+        report_open(c, call.display, call.name(), "(...)", solver, call.span);
+    }
+    return None;
+}
+
+# Reports the first type parameter of the union `display` that nothing about its variant
+# `name` binds. `suffix` is what the help writes after the name.
+pub fn report_open(
+    c: Checker,
+    display: str,
+    name: str,
+    suffix: str,
+    solver: Solver,
+    span: tuple<int, int, int>,
+) {
+    let missing = solver.first_open();
+    if missing is None {
+        return;
+    }
+    let param = solver.names[missing];
+    let shown: list<str> = [];
+    for index in range(len(solver.names)) {
+        let binding = solver.bindings[index];
+        let text = if binding is None { solver.names[index] } else { c.types.name(binding) };
+        shown.append(text);
+    }
+    let listed = ", ".join(shown);
+    let diag = diag_types.Diagnostic.error(
+        f"cannot infer type argument `{param}` for `{display}.{name}`",
+    );
+    diag.add_label(span, f"cannot infer `{param}` for this variant");
+    diag.add_help(f"annotate the type or write `{display}<{listed}>.{name}{suffix}`");
+    c.error(diag);
+}
+
+# ---- Against the instance ----
+
+# Checks the arguments, already checked on their own, against the fields `wanted` of the
+# instance: a value for each field, and the order they are evaluated in. `None` after
+# reporting a mistake.
+fn finish_payload(
+    c: Checker,
+    wanted: list<int>,
+    checked: list<CheckedArg>,
+) -> tuple<list<HirExpr>, list<int>> | None {
+    let slots: list<HirExpr | None> = [];
+    for _ in wanted {
+        slots.append(None);
+    }
+    let order: list<int> = [];
+    if not generics_infer.coerce_args(c, wanted, checked, slots, order) {
+        return None;
+    }
+    let values: list<HirExpr> = [];
+    for slot in slots {
+        if slot is not None {
+            values.append(slot);
+        }
+    }
+    return if len(values) == len(wanted) { (values, order) } else { None };
+}

@@ -1,0 +1,35 @@
+# Self-tests of generic functions, structs and unions.
+
+import sema.s5_tests_assoc;
+import sema.s5_tests_bounds;
+import sema.s5_tests_calls;
+import sema.s5_tests_declarations;
+import sema.s5_tests_dropped;
+import sema.s5_tests_functions;
+import sema.s5_tests_hooks;
+import sema.s5_tests_instances;
+import sema.s5_tests_modules;
+import sema.s5_tests_nodes;
+import sema.s5_tests_stores;
+import sema.s5_tests_structs;
+import sema.s5_tests_traits;
+import sema.s5_tests_unions;
+import sema.s5_tests_variants;
+
+pub fn run() {
+    s5_tests_functions.run();
+    s5_tests_calls.run();
+    s5_tests_instances.run();
+    s5_tests_declarations.run();
+    s5_tests_structs.run();
+    s5_tests_assoc.run();
+    s5_tests_unions.run();
+    s5_tests_variants.run();
+    s5_tests_bounds.run();
+    s5_tests_traits.run();
+    s5_tests_stores.run();
+    s5_tests_dropped.run();
+    s5_tests_modules.run();
+    s5_tests_hooks.run();
+    s5_tests_nodes.run();
+}
