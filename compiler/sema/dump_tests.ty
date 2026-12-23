@@ -1,0 +1,490 @@
+# Self-tests for the canonical HIR dumper (`compiler/sema/dump*.ty`):
+# top-level items, layout tiers, declaring modules, evaluation orders, and
+# golden program dumps matching stage0 `typhoon dump-hir`.
+
+import std.process;
+
+import ast.items.EnumKind;
+import diag.types as diag_types;
+import sema.dump;
+import sema.dump_tests_exprs;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_kinds.IterKind;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirLocal;
+import sema.hir_program.HirProgram;
+import sema.hir_program.HirProtocols;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+
+fn fail(msg: str) {
+    eprint(f"hir dump self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}:\n--- actual ---\n{repr(actual)}\n--- expected ---\n{repr(expected)}");
+    }
+}
+
+fn sp() -> tuple<int, int, int> {
+    return diag_types.span_new(0, 0, 1);
+}
+
+fn ex(kind: HirExprKind, ty: int) -> HirExpr {
+    return HirExpr.new(kind, ty, sp());
+}
+
+fn test_empty_program() {
+    let prog = HirProgram(
+        types=TypeArena.new(),
+        functions=[],
+        main=0,
+        protocols=HirProtocols.new(),
+        links=[],
+        native_only_uses=[],
+    );
+    check_str(dump.dump(prog), "", "empty program dumps empty");
+}
+
+fn register_test_structs(types: TypeArena) {
+    let (empty_id, _) = types.declare_class("Empty");
+    types.set_fields(empty_id, []);
+    let (pt_id, _) = types.declare_struct(StructPath(module="geo", base="Point", args=[]));
+    types.set_fields(pt_id, [
+        FieldInfo(name="x", ty=types_defs.TYPE_INT),
+        FieldInfo(name="y", ty=types_defs.TYPE_INT),
+    ]);
+    let (box_id, _) = types.declare_struct(StructPath(
+        module="collections",
+        base="Box",
+        args=[types_defs.TYPE_STR],
+    ));
+    types.set_fields(box_id, [FieldInfo(name="val", ty=types_defs.TYPE_STR)]);
+}
+
+fn register_test_enums(types: TypeArena) {
+    let (color_id, color_ty) = types.declare_enum(StructPath(module="ui", base="Color", args=[]));
+    types.set_enum_kind(color_id, EnumKind.Pure);
+    types.set_variants(color_id, [
+        VariantInfo(name="Red", shape=VariantShape.Unit),
+        VariantInfo(name="Blue", shape=VariantShape.Unit),
+    ]);
+    let (inline_a, _) = types.declare_enum(StructPath.bare("InlineA"));
+    types.set_enum_kind(inline_a, EnumKind.Union);
+    types.set_variants(inline_a, [
+        VariantInfo(name="A", shape=VariantShape.Tuple([
+            types_defs.TYPE_BOOL,
+            color_ty,
+            types_defs.TYPE_STR,
+        ])),
+    ]);
+    let (inline_b, _) = types.declare_enum(StructPath.bare("InlineB"));
+    types.set_enum_kind(inline_b, EnumKind.Union);
+    types.set_variants(inline_b, [
+        VariantInfo(name="Empty", shape=VariantShape.Unit),
+        VariantInfo(name="Val", shape=VariantShape.Tuple([
+            types_defs.TYPE_INT,
+            types_defs.TYPE_FLOAT,
+        ])),
+    ]);
+    let (tree_id, tree_ty) = types.declare_enum(StructPath.bare("Tree"));
+    types.set_enum_kind(tree_id, EnumKind.Union);
+    types.set_variants(tree_id, [
+        VariantInfo(name="Leaf", shape=VariantShape.Unit),
+        VariantInfo(name="Branch", shape=VariantShape.Tuple([tree_ty])),
+    ]);
+    let (wide_id, _) = types.declare_enum(StructPath.bare("Wide"));
+    types.set_enum_kind(wide_id, EnumKind.Union);
+    types.set_variants(wide_id, [
+        VariantInfo(name="Big", shape=VariantShape.Tuple([
+            types_defs.TYPE_INT,
+            types_defs.TYPE_INT,
+            types_defs.TYPE_INT,
+            types_defs.TYPE_INT,
+            types_defs.TYPE_INT,
+        ])),
+    ]);
+}
+
+fn test_types_and_layout_tiers() {
+    let types = TypeArena.new();
+    register_test_structs(types);
+    register_test_enums(types);
+    types.freeze_layouts();
+    let prog = HirProgram(
+        types=types,
+        functions=[],
+        main=0,
+        protocols=HirProtocols.new(),
+        links=[],
+        native_only_uses=[],
+    );
+    let expected = "\n".join([
+        "struct #0 Empty [mod=<entry>, layout=Heap, pointers=false] {  }",
+        "struct #1 geo.Point [mod=geo, layout=Heap, pointers=false] { x: int, y: int }",
+        "struct #2 collections.Box<str> [mod=collections, layout=Heap, pointers=true] { val: str }",
+        "enum #0 ui.Color [mod=ui, layout=Tier1(Unit)]",
+        "union #1 InlineA [mod=<entry>, layout=Tier2(Inline(i8,i32,ptr))]",
+        "union #2 InlineB [mod=<entry>, layout=Tier2(Inline(i64,f64))]",
+        "union #3 Tree [mod=<entry>, layout=Tier3(Heap, recursive)]",
+        "union #4 Wide [mod=<entry>, layout=Tier3(Heap)]",
+    ]) + "\n";
+    check_str(dump.dump(prog), expected, "nominal types and all layout tiers");
+}
+
+fn test_hello_golden() {
+    let types = TypeArena.new();
+    let body = HirBlock(stmts=[HirStmt.Expr(ex(
+        HirExprKind.Print(args=[ex(HirExprKind.Str("Hello, Typhoon!"), types_defs.TYPE_STR)], stderr=False),
+        types_defs.TYPE_UNIT,
+    ))]);
+    let main_fn = HirFunction(
+        name="main",
+        symbol="ty_user_main",
+        module="",
+        params=[],
+        ret=types_defs.TYPE_UNIT,
+        locals=[],
+        body=body,
+        span=sp(),
+        tree_slots=0,
+    );
+    let prog = HirProgram(
+        types=types,
+        functions=[main_fn],
+        main=0,
+        protocols=HirProtocols.new(),
+        links=[],
+        native_only_uses=[],
+    );
+    let expected = "\n".join([
+        "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+        "  print(\"Hello, Typhoon!\":str):None",
+    ]) + "\n";
+    check_str(dump.dump_program(prog), expected, "examples/hello.ty golden");
+}
+
+fn mk_circle_area_fn(circle_id: int, circle_ty: int) -> HirFunction {
+    let field = ex(
+        HirExprKind.GetField(obj=ex(HirExprKind.Local(0), circle_ty), struct_id=circle_id, field=0),
+        types_defs.TYPE_FLOAT,
+    );
+    let mul = ex(
+        HirExprKind.FloatBin(op=FloatOp.Mul, lhs=ex(HirExprKind.Float(3.14159), types_defs.TYPE_FLOAT), rhs=field),
+        types_defs.TYPE_FLOAT,
+    );
+    return HirFunction(
+        name="geo.shapes.Circle.area",
+        symbol="ty_method_geo$shapes$Circle.area",
+        module="geo.shapes",
+        params=[0],
+        ret=types_defs.TYPE_FLOAT,
+        locals=[
+            HirLocal(name="self", ty=circle_ty, span=sp(), is_param=True, members_in_place=False),
+        ],
+        body=HirBlock(stmts=[HirStmt.Return(mul)]),
+        span=sp(),
+        tree_slots=0,
+    );
+}
+
+fn mk_circle_repr_fn(circle_ty: int) -> HirFunction {
+    return HirFunction(
+        name="geo.shapes.Circle.__repr__",
+        symbol="ty_method_geo$shapes$Circle.__repr__",
+        module="<builtin>",
+        params=[0],
+        ret=types_defs.TYPE_STR,
+        locals=[
+            HirLocal(name="self", ty=circle_ty, span=sp(), is_param=True, members_in_place=False),
+        ],
+        body=HirBlock(stmts=[HirStmt.Return(ex(HirExprKind.Str("Circle"), types_defs.TYPE_STR))]),
+        span=sp(),
+        tree_slots=0,
+    );
+}
+
+fn mk_modules_main_fn(circle_id: int, circle_ty: int, list_circle: int) -> HirFunction {
+    let item_new = ex(
+        HirExprKind.New(
+            struct_id=circle_id,
+            fields=[ex(HirExprKind.Float(2.0), types_defs.TYPE_FLOAT)],
+            eval_order=[0],
+        ),
+        circle_ty,
+    );
+    let area_call = ex(
+        HirExprKind.Call(func=0, args=[ex(HirExprKind.Local(1), circle_ty)], eval_order=[0]),
+        types_defs.TYPE_FLOAT,
+    );
+    let fstr = ex(
+        HirExprKind.FString([HirFStringPart.Value(expr=area_call, spec=FormatSpec.Fixed(2))]),
+        types_defs.TYPE_STR,
+    );
+    let print_stmt = HirStmt.Expr(ex(
+        HirExprKind.Print(args=[fstr], stderr=False),
+        types_defs.TYPE_UNIT,
+    ));
+    return HirFunction(
+        name="main",
+        symbol="ty_user_main",
+        module="",
+        params=[],
+        ret=types_defs.TYPE_UNIT,
+        locals=[
+            HirLocal(name="cs", ty=list_circle, span=sp(), is_param=False, members_in_place=False),
+            HirLocal(name="cs", ty=circle_ty, span=sp(), is_param=False, members_in_place=False),
+        ],
+        body=HirBlock(stmts=[
+            HirStmt.Assign(local=0, value=ex(HirExprKind.ListNew(elem=circle_ty, items=[item_new]), list_circle)),
+            HirStmt.ForEach(
+                var=1,
+                iter=ex(HirExprKind.Local(0), list_circle),
+                over=IterKind.List,
+                body=HirBlock(stmts=[print_stmt]),
+            ),
+        ]),
+        span=sp(),
+        tree_slots=0,
+    );
+}
+
+fn test_modules_and_duplicate_slots() {
+    let types = TypeArena.new();
+    let (circle_id, circle_ty) = types.declare_struct(StructPath(
+        module="geo.shapes",
+        base="Circle",
+        args=[],
+    ));
+    types.set_fields(circle_id, [FieldInfo(name="r", ty=types_defs.TYPE_FLOAT)]);
+    types.freeze_layouts();
+    let list_circle = types.list_of(circle_ty);
+
+    let prog = HirProgram(
+        types=types,
+        functions=[
+            mk_circle_area_fn(circle_id, circle_ty),
+            mk_circle_repr_fn(circle_ty),
+            mk_modules_main_fn(circle_id, circle_ty, list_circle),
+        ],
+        main=2,
+        protocols=HirProtocols.new(),
+        links=[],
+        native_only_uses=[],
+    );
+    let expected = "\n".join([
+        "struct #0 geo.shapes.Circle [mod=geo.shapes, layout=Heap, pointers=false] { r: float }",
+        "fn geo.shapes.Circle.area(self: geo.shapes.Circle) -> float [id=0, sym=ty_method_geo$shapes$Circle.area, mod=geo.shapes]",
+        "  return (3.14159:float * self:geo.shapes.Circle.r:float):float",
+        "fn geo.shapes.Circle.__repr__(self: geo.shapes.Circle) -> str [id=1, sym=ty_method_geo$shapes$Circle.__repr__, mod=<builtin>]",
+        "  return \"Circle\":str",
+        "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+        "  local cs: list<geo.shapes.Circle>",
+        "  local cs-1: geo.shapes.Circle",
+        "  cs = [Circle(r=2.0:float):geo.shapes.Circle]:list<geo.shapes.Circle>",
+        "  for cs-1 in list cs:list<geo.shapes.Circle>:",
+        "    print(f({geo.shapes.Circle.area(cs-1:geo.shapes.Circle):float:.2f}):str):None",
+    ]) + "\n";
+    check_str(dump.dump(prog), expected, "multi-module functions, builtin mod, duplicate slots");
+}
+
+fn mk_geo_scale_fn() -> HirFunction {
+    let tf = types_defs.TYPE_FLOAT;
+    return HirFunction(
+        name="geo.scale",
+        symbol="ty_user_geo$scale",
+        module="geo",
+        params=[0, 1],
+        ret=tf,
+        locals=[
+            HirLocal(name="x", ty=tf, span=sp(), is_param=True, members_in_place=False),
+            HirLocal(name="k", ty=tf, span=sp(), is_param=True, members_in_place=False),
+        ],
+        body=HirBlock(stmts=[HirStmt.Return(ex(
+            HirExprKind.FloatBin(op=FloatOp.Mul, lhs=ex(HirExprKind.Local(0), tf), rhs=ex(HirExprKind.Local(1), tf)),
+            tf,
+        ))]),
+        span=sp(),
+        tree_slots=0,
+    );
+}
+
+fn mk_circle_area_sq_fn(circle_id: int, circle_ty: int) -> HirFunction {
+    let tf = types_defs.TYPE_FLOAT;
+    let r1 = ex(HirExprKind.GetField(obj=ex(HirExprKind.Local(0), circle_ty), struct_id=circle_id, field=0), tf);
+    let r2 = ex(HirExprKind.GetField(obj=ex(HirExprKind.Local(0), circle_ty), struct_id=circle_id, field=0), tf);
+    let pi_r = ex(HirExprKind.FloatBin(op=FloatOp.Mul, lhs=ex(HirExprKind.Float(3.14159), tf), rhs=r1), tf);
+    let area = ex(HirExprKind.FloatBin(op=FloatOp.Mul, lhs=pi_r, rhs=r2), tf);
+    return HirFunction(
+        name="geo.shapes.Circle.area",
+        symbol="ty_method_geo$shapes$Circle.area",
+        module="geo.shapes",
+        params=[0],
+        ret=tf,
+        locals=[HirLocal(name="self", ty=circle_ty, span=sp(), is_param=True, members_in_place=False)],
+        body=HirBlock(stmts=[HirStmt.Return(area)]),
+        span=sp(),
+        tree_slots=0,
+    );
+}
+
+fn mk_circle_derived_repr_fn(circle_id: int, circle_ty: int) -> HirFunction {
+    let tf = types_defs.TYPE_FLOAT;
+    let ts = types_defs.TYPE_STR;
+    let field_r = ex(HirExprKind.GetField(obj=ex(HirExprKind.Local(0), circle_ty), struct_id=circle_id, field=0), tf);
+    let fstr = ex(
+        HirExprKind.FString([
+            HirFStringPart.Literal("Circle(r="),
+            HirFStringPart.Value(expr=ex(HirExprKind.StrFrom(field_r), ts), spec=FormatSpec.Display),
+            HirFStringPart.Literal(")"),
+        ]),
+        ts,
+    );
+    return HirFunction(
+        name="geo.shapes.Circle.__repr__",
+        symbol="ty_method_geo$shapes$Circle.__repr__",
+        module="<builtin>",
+        params=[0],
+        ret=ts,
+        locals=[HirLocal(name="self", ty=circle_ty, span=sp(), is_param=True, members_in_place=False)],
+        body=HirBlock(stmts=[HirStmt.Return(fstr)]),
+        span=sp(),
+        tree_slots=0,
+    );
+}
+
+fn mk_total_area_fn(circle_ty: int, list_circle: int) -> HirFunction {
+    let tf = types_defs.TYPE_FLOAT;
+    let add_area = ex(
+        HirExprKind.FloatBin(
+            op=FloatOp.Add,
+            lhs=ex(HirExprKind.Local(1), tf),
+            rhs=ex(HirExprKind.Call(func=1, args=[ex(HirExprKind.Local(2), circle_ty)], eval_order=[0]), tf),
+        ),
+        tf,
+    );
+    return HirFunction(
+        name="geo.shapes.total_area<geo.shapes.Circle>",
+        symbol="ty_user_geo$shapes$total_area.Lgeo$shapes$Circle.G",
+        module="geo.shapes",
+        params=[0],
+        ret=tf,
+        locals=[
+            HirLocal(name="xs", ty=list_circle, span=sp(), is_param=True, members_in_place=False),
+            HirLocal(name="total", ty=tf, span=sp(), is_param=False, members_in_place=False),
+            HirLocal(name="item", ty=circle_ty, span=sp(), is_param=False, members_in_place=False),
+        ],
+        body=HirBlock(stmts=[
+            HirStmt.Assign(local=1, value=ex(HirExprKind.Float(0.0), tf)),
+            HirStmt.ForEach(
+                var=2,
+                iter=ex(HirExprKind.Local(0), list_circle),
+                over=IterKind.List,
+                body=HirBlock(stmts=[HirStmt.Assign(local=1, value=add_area)]),
+            ),
+            HirStmt.Return(ex(HirExprKind.Local(1), tf)),
+        ]),
+        span=sp(),
+        tree_slots=0,
+    );
+}
+
+fn mk_modules_imports_main(circle_id: int, circle_ty: int, list_circle: int) -> HirFunction {
+    let tf = types_defs.TYPE_FLOAT;
+    let ts = types_defs.TYPE_STR;
+    let tu = types_defs.TYPE_UNIT;
+    let c1 = ex(HirExprKind.New(struct_id=circle_id, fields=[ex(HirExprKind.Float(1.0), tf)], eval_order=[0]), circle_ty);
+    let c2 = ex(HirExprKind.New(struct_id=circle_id, fields=[ex(HirExprKind.Float(2.0), tf)], eval_order=[0]), circle_ty);
+    let cs = ex(HirExprKind.Local(0), list_circle);
+    let sum1 = ex(HirExprKind.Call(func=4, args=[cs], eval_order=[0]), tf);
+    let sum2 = ex(HirExprKind.Call(func=4, args=[cs], eval_order=[0]), tf);
+    let scaled = ex(HirExprKind.Call(func=0, args=[sum2, ex(HirExprKind.Float(2.0), tf)], eval_order=[0, 1]), tf);
+    let p1 = HirStmt.Expr(ex(HirExprKind.Print(args=[
+        ex(HirExprKind.ListGet(list=cs, index=ex(HirExprKind.Int(1), types_defs.TYPE_INT)), circle_ty),
+        ex(HirExprKind.FString([HirFStringPart.Value(expr=sum1, spec=FormatSpec.Fixed(2))]), ts),
+    ], stderr=False), tu));
+    let p2 = HirStmt.Expr(ex(HirExprKind.Print(args=[
+        ex(HirExprKind.FString([HirFStringPart.Value(expr=scaled, spec=FormatSpec.Fixed(2))]), ts),
+    ], stderr=False), tu));
+    return HirFunction(
+        name="main",
+        symbol="ty_user_main",
+        module="",
+        params=[],
+        ret=tu,
+        locals=[HirLocal(name="cs", ty=list_circle, span=sp(), is_param=False, members_in_place=False)],
+        body=HirBlock(stmts=[
+            HirStmt.Assign(local=0, value=ex(HirExprKind.ListNew(elem=circle_ty, items=[c1, c2]), list_circle)),
+            p1,
+            p2,
+        ]),
+        span=sp(),
+        tree_slots=0,
+    );
+}
+
+fn test_modules_imports_stage0_golden() {
+    let types = TypeArena.new();
+    let (circle_id, circle_ty) = types.declare_struct(StructPath(module="geo.shapes", base="Circle", args=[]));
+    types.set_fields(circle_id, [FieldInfo(name="r", ty=types_defs.TYPE_FLOAT)]);
+    types.freeze_layouts();
+    let list_circle = types.list_of(circle_ty);
+    let prog = HirProgram(
+        types=types,
+        functions=[
+            mk_geo_scale_fn(),
+            mk_circle_area_sq_fn(circle_id, circle_ty),
+            mk_modules_imports_main(circle_id, circle_ty, list_circle),
+            mk_circle_derived_repr_fn(circle_id, circle_ty),
+            mk_total_area_fn(circle_ty, list_circle),
+        ],
+        main=2,
+        protocols=HirProtocols.new(),
+        links=[],
+        native_only_uses=[],
+    );
+    let expected = "\n".join([
+        "struct #0 geo.shapes.Circle [mod=geo.shapes, layout=Heap, pointers=false] { r: float }",
+        "fn geo.scale(x: float, k: float) -> float [id=0, sym=ty_user_geo$scale, mod=geo]",
+        "  return (x:float * k:float):float",
+        "fn geo.shapes.Circle.area(self: geo.shapes.Circle) -> float [id=1, sym=ty_method_geo$shapes$Circle.area, mod=geo.shapes]",
+        "  return ((3.14159:float * self:geo.shapes.Circle.r:float):float * self:geo.shapes.Circle.r:float):float",
+        "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+        "  local cs: list<geo.shapes.Circle>",
+        "  cs = [Circle(r=1.0:float):geo.shapes.Circle, Circle(r=2.0:float):geo.shapes.Circle]:list<geo.shapes.Circle>",
+        "  print(cs:list<geo.shapes.Circle>[1:int]:geo.shapes.Circle, f({geo.shapes.total_area<geo.shapes.Circle>(cs:list<geo.shapes.Circle>):float:.2f}):str):None",
+        "  print(f({geo.scale(geo.shapes.total_area<geo.shapes.Circle>(cs:list<geo.shapes.Circle>):float, 2.0:float):float:.2f}):str):None",
+        "fn geo.shapes.Circle.__repr__(self: geo.shapes.Circle) -> str [id=3, sym=ty_method_geo$shapes$Circle.__repr__, mod=<builtin>]",
+        "  return f(\"Circle(r=\", {str(self:geo.shapes.Circle.r:float):str}, \")\"):str",
+        "fn geo.shapes.total_area<geo.shapes.Circle>(xs: list<geo.shapes.Circle>) -> float [id=4, sym=ty_user_geo$shapes$total_area.Lgeo$shapes$Circle.G, mod=geo.shapes]",
+        "  local total: float",
+        "  local item: geo.shapes.Circle",
+        "  total = 0.0:float",
+        "  for item in list xs:list<geo.shapes.Circle>:",
+        "    total = (total:float + geo.shapes.Circle.area(item:geo.shapes.Circle):float):float",
+        "  return total:float",
+    ]) + "\n";
+    check_str(dump.dump(prog), expected, "tests/run/modules_imports/main.ty stage0 golden");
+}
+
+pub fn run_hir_dump_self_test() {
+    test_empty_program();
+    test_types_and_layout_tiers();
+    test_hello_golden();
+    test_modules_and_duplicate_slots();
+    test_modules_imports_stage0_golden();
+    dump_tests_exprs.run();
+}

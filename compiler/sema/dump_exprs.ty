@@ -1,0 +1,784 @@
+# Canonical HIR dumping for blocks, statements, and expressions.
+
+import ast.ops.Variant;
+import sema.dump_state;
+import sema.dump_state.HirDumper;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.MinMax;
+import sema.hir_kinds.NumberKind;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirDictEntry;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_nodes.HirSwitchArm;
+import sema.types_enums.VariantShape;
+
+pub trait HirDumpExprs {
+    fn dump_block(self, block: HirBlock);
+    fn dump_stmt(self, stmt: HirStmt);
+    fn dump_expr(self, expr: HirExpr);
+}
+
+struct EvalOrder {
+    arg_count: int
+    order: list<int>
+}
+
+fn push_expr_list(d: HirDumper, items: list<HirExpr>) {
+    let mut i = 0;
+    for item in items {
+        if i > 0 {
+            d.buf.push_str(", ");
+        }
+        d.dump_expr(item);
+        i += 1;
+    }
+}
+
+fn push_prefix_expr(d: HirDumper, prefix: str, inner: HirExpr) {
+    d.buf.push_str(prefix);
+    d.dump_expr(inner);
+}
+
+fn push_call1(d: HirDumper, name: str, arg: HirExpr) {
+    d.buf.push_str(name);
+    d.buf.push_byte(0x28);
+    d.dump_expr(arg);
+    d.buf.push_byte(0x29);
+}
+
+fn push_binary(d: HirDumper, op: str, lhs: HirExpr, rhs: HirExpr) {
+    d.buf.push_byte(0x28);
+    d.dump_expr(lhs);
+    d.buf.push_byte(0x20);
+    d.buf.push_str(op);
+    d.buf.push_byte(0x20);
+    d.dump_expr(rhs);
+    d.buf.push_byte(0x29);
+}
+
+fn push_index_expr(d: HirDumper, target: HirExpr, key: HirExpr) {
+    d.dump_expr(target);
+    d.buf.push_byte(0x5B);
+    d.dump_expr(key);
+    d.buf.push_byte(0x5D);
+}
+
+fn push_slice_expr(d: HirDumper, target: HirExpr, start: HirExpr, stop: HirExpr) {
+    d.dump_expr(target);
+    d.buf.push_byte(0x5B);
+    d.dump_expr(start);
+    d.buf.push_byte(0x3A);
+    d.dump_expr(stop);
+    d.buf.push_byte(0x5D);
+}
+
+fn push_method_call(d: HirDumper, recv: HirExpr, method: str, args: list<HirExpr>) {
+    d.dump_expr(recv);
+    d.buf.push_byte(0x2E);
+    d.buf.push_str(method);
+    d.buf.push_byte(0x28);
+    push_expr_list(d, args);
+    d.buf.push_byte(0x29);
+}
+
+fn push_min_max(d: HirDumper, op: MinMax, lhs: HirExpr, rhs: HirExpr) {
+    d.buf.push_str(dump_state.min_max_str(op));
+    d.buf.push_byte(0x28);
+    d.dump_expr(lhs);
+    d.buf.push_str(", ");
+    d.dump_expr(rhs);
+    d.buf.push_byte(0x29);
+}
+
+fn push_print(d: HirDumper, args: list<HirExpr>, stderr: bool) {
+    if stderr {
+        d.buf.push_str("eprint(");
+    } else {
+        d.buf.push_str("print(");
+    }
+    push_expr_list(d, args);
+    d.buf.push_byte(0x29);
+}
+
+fn push_fstring(d: HirDumper, parts: list<HirFStringPart>) {
+    d.buf.push_str("f(");
+    let mut i = 0;
+    for part in parts {
+        if i > 0 {
+            d.buf.push_str(", ");
+        }
+        match part {
+            HirFStringPart.Literal(text) => {
+                d.push_str_debug(text);
+            }
+            HirFStringPart.Value(expr=expr, spec=spec) => {
+                d.buf.push_byte(0x7B);
+                d.dump_expr(expr);
+                match spec {
+                    FormatSpec.Display => {}
+                    FormatSpec.Fixed(n) => {
+                        d.buf.push_str(":.");
+                        d.buf.push_int(n);
+                        d.buf.push_byte(0x66);
+                    }
+                }
+                d.buf.push_byte(0x7D);
+            }
+        }
+        i += 1;
+    }
+    d.buf.push_byte(0x29);
+}
+
+fn strip_trailing_newline(s: str) -> str {
+    let raw = s.encode();
+    let mut n = len(raw);
+    if n > 0 and raw[n - 1] == 0x0A {
+        n -= 1;
+        if n > 0 and raw[n - 1] == 0x0D {
+            n -= 1;
+        }
+    }
+    return raw[0:n].decode().expect("hir dump: valid UTF-8");
+}
+
+fn push_seq(d: HirDumper, stmts: HirBlock, value: HirExpr) {
+    let sub = d.child();
+    sub.dump_block(stmts);
+    let inner = sub.finish();
+    d.buf.push_str("{ ");
+    if len(inner) > 0 {
+        let trimmed = strip_trailing_newline(inner);
+        let lines = trimmed.split("\n");
+        let mut i = 0;
+        for line in lines {
+            if i > 0 {
+                d.buf.push_str("; ");
+            }
+            d.buf.push_str(line.strip());
+            i += 1;
+        }
+    }
+    d.buf.push_str("; ");
+    d.dump_expr(value);
+    d.buf.push_str(" }");
+}
+
+fn push_in(d: HirDumper, needle: HirExpr, haystack: HirExpr, negated: bool) {
+    let op = if negated { "not in" } else { "in" };
+    push_binary(d, op, needle, haystack);
+}
+
+fn push_new(d: HirDumper, struct_id: int, fields: list<HirExpr>) {
+    let info = d.prog.types.class_info(struct_id);
+    d.buf.push_str(info.name);
+    d.buf.push_byte(0x28);
+    let count = min(len(info.fields), len(fields));
+    let mut i = 0;
+    while i < count {
+        if i > 0 {
+            d.buf.push_str(", ");
+        }
+        d.buf.push_str(info.fields[i].name);
+        d.buf.push_byte(0x3D);
+        d.dump_expr(fields[i]);
+        i += 1;
+    }
+    d.buf.push_byte(0x29);
+}
+
+fn push_enum_ctor(d: HirDumper, enum_id: int, variant_idx: int, args: list<HirExpr>) {
+    let info = d.prog.types.enum_info(enum_id);
+    if variant_idx < 0 or variant_idx >= len(info.variants) {
+        d.buf.push_str(info.name);
+        d.buf.push_str(".<variant ");
+        d.buf.push_int(variant_idx);
+        d.buf.push_byte(0x3E);
+        return;
+    }
+    let v = info.variants[variant_idx];
+    d.buf.push_str(info.name);
+    d.buf.push_byte(0x2E);
+    d.buf.push_str(v.name);
+    match v.shape {
+        VariantShape.Unit => { return; }
+        VariantShape.Tuple(_) => {
+            d.buf.push_byte(0x28);
+            push_expr_list(d, args);
+            d.buf.push_byte(0x29);
+        }
+        VariantShape.Named(fields) => {
+            d.buf.push_byte(0x28);
+            let count = min(len(fields), len(args));
+            let mut i = 0;
+            while i < count {
+                if i > 0 {
+                    d.buf.push_str(", ");
+                }
+                d.buf.push_str(fields[i].name);
+                d.buf.push_byte(0x3D);
+                d.dump_expr(args[i]);
+                i += 1;
+            }
+            d.buf.push_byte(0x29);
+        }
+    }
+}
+
+fn push_enum_field(
+    d: HirDumper,
+    value: HirExpr,
+    enum_id: int,
+    variant_idx: int,
+    field_idx: int,
+) {
+    let info = d.prog.types.enum_info(enum_id);
+    d.dump_expr(value);
+    if variant_idx < 0 or variant_idx >= len(info.variants) {
+        d.buf.push_str(".<variant ");
+        d.buf.push_int(variant_idx);
+        d.buf.push_str(">.");
+        d.buf.push_int(field_idx);
+        return;
+    }
+    let v = info.variants[variant_idx];
+    d.buf.push_byte(0x2E);
+    d.buf.push_str(v.name);
+    d.buf.push_byte(0x2E);
+    match v.shape {
+        VariantShape.Named(fields) => {
+            if field_idx >= 0 and field_idx < len(fields) {
+                d.buf.push_str(fields[field_idx].name);
+            } else {
+                d.buf.push_int(field_idx);
+            }
+        }
+        VariantShape.Unit | VariantShape.Tuple(_) => {
+            d.buf.push_int(field_idx);
+        }
+    }
+}
+
+fn push_dict_new(d: HirDumper, entries: list<HirDictEntry>) {
+    d.buf.push_byte(0x7B);
+    let mut i = 0;
+    for entry in entries {
+        if i > 0 {
+            d.buf.push_str(", ");
+        }
+        d.dump_expr(entry.key);
+        d.buf.push_str(": ");
+        d.dump_expr(entry.value);
+        i += 1;
+    }
+    d.buf.push_byte(0x7D);
+}
+
+fn push_dict_pop(d: HirDumper, dict_expr: HirExpr, key: HirExpr, default: HirExpr | None) {
+    d.dump_expr(dict_expr);
+    d.buf.push_str(".pop(");
+    d.dump_expr(key);
+    if default is not None {
+        d.buf.push_str(", ");
+        d.dump_expr(default);
+    }
+    d.buf.push_byte(0x29);
+}
+
+fn push_result_unwrap(
+    d: HirDumper,
+    value: HirExpr,
+    expected: Variant,
+    message: HirExpr | None,
+) {
+    d.dump_expr(value);
+    if message is not None {
+        d.buf.push_str(".expect(");
+        d.dump_expr(message);
+        d.buf.push_byte(0x29);
+        return;
+    }
+    match expected {
+        Variant.Ok_ => { d.buf.push_str(".unwrap()"); }
+        Variant.Err_ => { d.buf.push_str(".unwrap_err()"); }
+    }
+}
+
+fn push_parse_number(d: HirDumper, kind: NumberKind, text: HirExpr) {
+    match kind {
+        NumberKind.Int => { push_call1(d, "int.parse", text); }
+        NumberKind.Float => { push_call1(d, "float.parse", text); }
+    }
+}
+
+fn push_bytes_expr(d: HirDumper, expr: HirBytesExpr) {
+    match expr {
+        HirBytesExpr.Literal(v) => {
+            d.buf.push_str("bytes(");
+            d.push_bytes_debug(v);
+            d.buf.push_byte(0x29);
+        }
+        HirBytesExpr.Get(bytes=b, index=index) => { push_index_expr(d, b, index); }
+        HirBytesExpr.Len(b) => { push_call1(d, "len", b); }
+        HirBytesExpr.Slice(bytes=b, start=start, stop=stop) => {
+            push_slice_expr(d, b, start, stop);
+        }
+        HirBytesExpr.Concat(lhs=lhs, rhs=rhs) => { push_binary(d, "+", lhs, rhs); }
+        HirBytesExpr.Eq(op=op, lhs=lhs, rhs=rhs) => {
+            push_binary(d, dump_state.cmp_op_str(op), lhs, rhs);
+        }
+        HirBytesExpr.Method(op=op, recv=recv, args=args) => {
+            push_method_call(d, recv, op.as_str(), args);
+        }
+        HirBytesExpr.Ord(s) => { push_call1(d, "ord", s); }
+        HirBytesExpr.Chr(n) => { push_call1(d, "chr", n); }
+        HirBytesExpr.FloatToBits(x) => { push_method_call(d, x, "to_bits", []); }
+        HirBytesExpr.FloatFromBits(n) => { push_call1(d, "float.from_bits", n); }
+    }
+}
+
+fn push_expr_scalar(d: HirDumper, kind: HirExprKind) -> EvalOrder | None {
+    match kind {
+        HirExprKind.Int(v) => { d.buf.push_int(v); }
+        HirExprKind.Float(v) => { d.push_float_debug(v); }
+        HirExprKind.Bool(v) => { d.push_bool_title(v); }
+        HirExprKind.Str(v) => { d.push_str_debug(v); }
+        HirExprKind.Bytes(b) => { push_bytes_expr(d, b); }
+        HirExprKind.Unit => { d.buf.push_str("None"); }
+        HirExprKind.Local(id) => { d.buf.push_str(d.slot_name(id)); }
+        HirExprKind.IntNeg(v) => { push_prefix_expr(d, "-", v); }
+        HirExprKind.IntNot(v) => { push_prefix_expr(d, "~", v); }
+        HirExprKind.FloatNeg(v) => { push_prefix_expr(d, "-", v); }
+        HirExprKind.Not(v) => { push_prefix_expr(d, "not ", v); }
+        HirExprKind.IntBin(op=op, lhs=lhs, rhs=rhs) => {
+            push_binary(d, dump_state.int_op_str(op), lhs, rhs);
+        }
+        HirExprKind.IntSquare(v) => { push_call1(d, "square", v); }
+        HirExprKind.FloatBin(op=op, lhs=lhs, rhs=rhs) => {
+            push_binary(d, dump_state.float_op_str(op), lhs, rhs);
+        }
+        HirExprKind.FloatSqrt(v) => { push_call1(d, "sqrt", v); }
+        HirExprKind.FloatSquare(v) => { push_call1(d, "square", v); }
+        HirExprKind.IntDiv(lhs=lhs, rhs=rhs) => { push_binary(d, "/", lhs, rhs); }
+        HirExprKind.IntCmp(op=op, lhs=lhs, rhs=rhs) => {
+            push_binary(d, dump_state.cmp_op_str(op), lhs, rhs);
+        }
+        HirExprKind.FloatCmp(op=op, lhs=lhs, rhs=rhs) => {
+            push_binary(d, dump_state.cmp_op_str(op), lhs, rhs);
+        }
+        HirExprKind.BoolCmp(op=op, lhs=lhs, rhs=rhs) => {
+            push_binary(d, dump_state.cmp_op_str(op), lhs, rhs);
+        }
+        HirExprKind.StrCmp(op=op, lhs=lhs, rhs=rhs) => {
+            push_binary(d, dump_state.cmp_op_str(op), lhs, rhs);
+        }
+        HirExprKind.StrConcat(lhs=lhs, rhs=rhs) => { push_binary(d, "+", lhs, rhs); }
+        HirExprKind.And(lhs=lhs, rhs=rhs) => { push_binary(d, "and", lhs, rhs); }
+        HirExprKind.Or(lhs=lhs, rhs=rhs) => { push_binary(d, "or", lhs, rhs); }
+        HirExprKind.Call(func=id, args=args, eval_order=eval_order) => {
+            d.buf.push_str(d.prog.function(id).name);
+            d.buf.push_byte(0x28);
+            push_expr_list(d, args);
+            d.buf.push_byte(0x29);
+            return EvalOrder(arg_count=len(args), order=eval_order);
+        }
+        HirExprKind.IntToFloat(v) => { push_call1(d, "float", v); }
+        HirExprKind.FloatToInt(v) => { push_call1(d, "int", v); }
+        HirExprKind.FloatFence(v) => { push_call1(d, "fence", v); }
+        HirExprKind.IntAbs(v) => { push_call1(d, "abs", v); }
+        HirExprKind.FloatAbs(v) => { push_call1(d, "abs", v); }
+        HirExprKind.IntMinMax(op=op, lhs=lhs, rhs=rhs) => { push_min_max(d, op, lhs, rhs); }
+        HirExprKind.FloatMinMax(op=op, lhs=lhs, rhs=rhs) => { push_min_max(d, op, lhs, rhs); }
+        HirExprKind.Print(args=args, stderr=stderr) => { push_print(d, args, stderr); }
+        HirExprKind.FString(parts) => { push_fstring(d, parts); }
+        _ => { return push_expr_container(d, kind); }
+    }
+    return None;
+}
+
+fn push_expr_container(d: HirDumper, kind: HirExprKind) -> EvalOrder | None {
+    match kind {
+        HirExprKind.StrLen(v) => { push_call1(d, "len", v); }
+        HirExprKind.StrMethod(op=op, recv=recv, args=args) => {
+            push_method_call(d, recv, op.as_str(), args);
+        }
+        HirExprKind.StrFrom(v) => { push_call1(d, "str", v); }
+        HirExprKind.Repr(v) => { push_call1(d, "repr", v); }
+        HirExprKind.Hash(v) => { push_call1(d, "hash", v); }
+        HirExprKind.ListNew(elem=_, items=items) => {
+            d.buf.push_byte(0x5B);
+            push_expr_list(d, items);
+            d.buf.push_byte(0x5D);
+        }
+        HirExprKind.ListGet(list=xs, index=index) => { push_index_expr(d, xs, index); }
+        HirExprKind.ListLen(v) => { push_call1(d, "len", v); }
+        HirExprKind.ListAppend(list=xs, value=value) => { push_method_call(d, xs, "append", [value]); }
+        HirExprKind.ListPop(xs) => { push_method_call(d, xs, "pop", []); }
+        HirExprKind.ListInsert(list=xs, index=index, value=value) => {
+            push_method_call(d, xs, "insert", [index, value]);
+        }
+        HirExprKind.ListClear(xs) => { push_method_call(d, xs, "clear", []); }
+        HirExprKind.ListConcat(lhs=lhs, rhs=rhs) => { push_binary(d, "+", lhs, rhs); }
+        HirExprKind.ListWithCapacity(elem=_, cap=cap) => {
+            d.buf.push_str("list(capacity=");
+            d.dump_expr(cap);
+            d.buf.push_byte(0x29);
+        }
+        HirExprKind.Seq(stmts=stmts, value=value) => { push_seq(d, stmts, value); }
+        HirExprKind.Contains(haystack=haystack, needle=needle, negated=negated) => {
+            push_in(d, needle, haystack, negated);
+        }
+        HirExprKind.TupleNew(items) => {
+            d.buf.push_byte(0x28);
+            push_expr_list(d, items);
+            d.buf.push_byte(0x29);
+        }
+        HirExprKind.TupleGet(tuple=tup, index=index) => {
+            d.dump_expr(tup);
+            d.buf.push_byte(0x5B);
+            d.buf.push_int(index);
+            d.buf.push_byte(0x5D);
+        }
+        HirExprKind.New(struct_id=struct_id, fields=fields, eval_order=eval_order) => {
+            push_new(d, struct_id, fields);
+            return EvalOrder(arg_count=len(fields), order=eval_order);
+        }
+        HirExprKind.GetField(obj=obj, struct_id=struct_id, field=field) => {
+            d.dump_expr(obj);
+            d.buf.push_byte(0x2E);
+            d.buf.push_str(d.prog.types.class_info(struct_id).fields[field].name);
+        }
+        HirExprKind.NoneRef => { d.buf.push_str("None"); }
+        HirExprKind.IsNone(value=value, negated=negated) => {
+            let op = if negated { "is not" } else { "is" };
+            d.buf.push_byte(0x28);
+            d.dump_expr(value);
+            d.buf.push_byte(0x20);
+            d.buf.push_str(op);
+            d.buf.push_str(" None)");
+        }
+        HirExprKind.OptionalSome(v) => { push_call1(d, "some", v); }
+        HirExprKind.OptionalValue(v) => { push_call1(d, "value", v); }
+        HirExprKind.RefEq(lhs=lhs, rhs=rhs, negated=negated) => {
+            let op = if negated { "is not" } else { "is" };
+            push_binary(d, op, lhs, rhs);
+        }
+        HirExprKind.StructEq(op=op, lhs=lhs, rhs=rhs) => {
+            push_binary(d, dump_state.cmp_op_str(op), lhs, rhs);
+        }
+        _ => { return push_expr_table(d, kind); }
+    }
+    return None;
+}
+
+fn push_expr_table(d: HirDumper, kind: HirExprKind) -> EvalOrder | None {
+    match kind {
+        HirExprKind.EnumCtor(enum_id=eid, variant_idx=vidx, args=args, eval_order=order) => {
+            push_enum_ctor(d, eid, vidx, args);
+            return EvalOrder(arg_count=len(args), order=order);
+        }
+        HirExprKind.EnumTag(v) => { push_call1(d, "tag", v); }
+        HirExprKind.EnumField(value=v, enum_id=eid, variant_idx=vidx, field_idx=fidx) => {
+            push_enum_field(d, v, eid, vidx, fidx);
+        }
+        HirExprKind.DictNew(key=_, value=_, entries=entries) => { push_dict_new(d, entries); }
+        HirExprKind.SetNew(elem=_, items=items) => {
+            d.buf.push_str("set({");
+            push_expr_list(d, items);
+            d.buf.push_str("})");
+        }
+        HirExprKind.DictGet(dict=tbl, key=key) => { push_index_expr(d, tbl, key); }
+        HirExprKind.DictGetOr(dict=tbl, key=key, default=default) => {
+            push_method_call(d, tbl, "get", [key, default]);
+        }
+        HirExprKind.DictPop(dict=tbl, key=key, default=default) => {
+            push_dict_pop(d, tbl, key, default);
+        }
+        HirExprKind.HashContains(table=table, key=key, negated=negated) => {
+            push_in(d, key, table, negated);
+        }
+        HirExprKind.HashLen(v) => { push_call1(d, "len", v); }
+        HirExprKind.HashKeys(v) => { push_call1(d, "keys", v); }
+        HirExprKind.DictValues(v) => { push_method_call(d, v, "values", []); }
+        HirExprKind.DictItems(v) => { push_method_call(d, v, "items", []); }
+        HirExprKind.SetAdd(set=s, value=value) => { push_method_call(d, s, "add", [value]); }
+        HirExprKind.SetRemove(set=s, value=value, strict=strict) => {
+            let name = if strict { "remove" } else { "discard" };
+            push_method_call(d, s, name, [value]);
+        }
+        HirExprKind.TableProbe(table=table, hash=h, after=after) => {
+            d.buf.push_str("probe(");
+            push_expr_list(d, [table, h, after]);
+            d.buf.push_byte(0x29);
+        }
+        HirExprKind.TableKey(table=table, pos=pos) => {
+            d.buf.push_str("key_at(");
+            push_expr_list(d, [table, pos]);
+            d.buf.push_byte(0x29);
+        }
+        _ => { return push_expr_result_and_call(d, kind); }
+    }
+    return None;
+}
+
+fn push_expr_result_and_call(d: HirDumper, kind: HirExprKind) -> EvalOrder | None {
+    match kind {
+        HirExprKind.Sorted(v) => { push_call1(d, "sorted", v); }
+        HirExprKind.StrSlice(string=s, start=start, stop=stop) => {
+            push_slice_expr(d, s, start, stop);
+        }
+        HirExprKind.ResultCtor(variant=variant, value=value) => {
+            push_call1(d, variant.as_str(), value);
+        }
+        HirExprKind.IsVariant(value=value, variant=variant, negated=negated) => {
+            let op = if negated { "is not" } else { "is" };
+            d.buf.push_byte(0x28);
+            d.dump_expr(value);
+            d.buf.push_byte(0x20);
+            d.buf.push_str(op);
+            d.buf.push_byte(0x20);
+            d.buf.push_str(variant.as_str());
+            d.buf.push_byte(0x29);
+        }
+        HirExprKind.ResultPayload(value=value, variant=variant) => {
+            d.buf.push_str(variant.as_str());
+            push_call1(d, ".payload", value);
+        }
+        HirExprKind.Propagate(value=value, kind=_) => {
+            d.dump_expr(value);
+            d.buf.push_byte(0x3F);
+        }
+        HirExprKind.ResultUnwrap(value=value, expected=expected, message=message) => {
+            push_result_unwrap(d, value, expected, message);
+        }
+        HirExprKind.ResultUnwrapOr(value=value, default=default) => {
+            push_method_call(d, value, "unwrap_or", [default]);
+        }
+        HirExprKind.ParseNumber(kind=nk, text=text) => { push_parse_number(d, nk, text); }
+        HirExprKind.StdCall(func=std_fn, args=args) => {
+            d.buf.push_str(std_fn.qualified_name());
+            d.buf.push_byte(0x28);
+            push_expr_list(d, args);
+            d.buf.push_byte(0x29);
+        }
+        HirExprKind.ExternCall(call) => {
+            d.buf.push_str("extern ");
+            d.buf.push_str(call.display);
+            d.buf.push_byte(0x28);
+            push_expr_list(d, call.args);
+            d.buf.push_byte(0x29);
+        }
+        _ => { panic("unreachable: unhandled HirExprKind in HIR dumper"); }
+    }
+    return None;
+}
+
+fn dump_indexed_assign(d: HirDumper, target: HirExpr, key: HirExpr, value: HirExpr) {
+    d.push_pad();
+    push_index_expr(d, target, key);
+    d.buf.push_str(" = ");
+    d.dump_expr(value);
+    d.push_newline();
+}
+
+fn dump_for_range(
+    d: HirDumper,
+    var: int,
+    start: HirExpr,
+    stop: HirExpr,
+    step: HirExpr,
+    body: HirBlock,
+) {
+    d.push_pad();
+    d.buf.push_str("for ");
+    d.buf.push_str(d.slot_name(var));
+    d.buf.push_str(" in range(");
+    d.dump_expr(start);
+    d.buf.push_str(", ");
+    d.dump_expr(stop);
+    d.buf.push_str(", ");
+    d.dump_expr(step);
+    d.buf.push_str("):");
+    d.push_newline();
+    d.push_indent();
+    d.dump_block(body);
+    d.pop_indent();
+}
+
+fn dump_for_each(d: HirDumper, var: int, iter: HirExpr, over: IterKind, body: HirBlock) {
+    d.push_pad();
+    d.buf.push_str("for ");
+    d.buf.push_str(d.slot_name(var));
+    d.buf.push_str(" in ");
+    d.buf.push_str(dump_state.iter_kind_str(over));
+    d.buf.push_byte(0x20);
+    d.dump_expr(iter);
+    d.buf.push_byte(0x3A);
+    d.push_newline();
+    d.push_indent();
+    d.dump_block(body);
+    d.pop_indent();
+}
+
+fn dump_switch(d: HirDumper, scrutinee: HirExpr, cases: list<HirSwitchArm>, default: HirBlock) {
+    d.push_pad();
+    d.buf.push_str("switch ");
+    d.dump_expr(scrutinee);
+    d.buf.push_byte(0x3A);
+    d.push_newline();
+    for arm in cases {
+        d.push_pad_extra(1);
+        d.buf.push_str("case ");
+        d.buf.push_int(arm.value);
+        d.buf.push_byte(0x3A);
+        d.push_newline();
+        d.push_indent();
+        d.push_indent();
+        d.dump_block(arm.body);
+        d.pop_indent();
+        d.pop_indent();
+    }
+    d.push_pad_extra(1);
+    d.buf.push_str("default:");
+    d.push_newline();
+    d.push_indent();
+    d.push_indent();
+    d.dump_block(default);
+    d.pop_indent();
+    d.pop_indent();
+}
+
+fn dump_if(d: HirDumper, cond: HirExpr, then: HirBlock, else_: HirBlock | None) {
+    d.push_pad();
+    d.buf.push_str("if ");
+    d.dump_expr(cond);
+    d.buf.push_byte(0x3A);
+    d.push_newline();
+    d.push_indent();
+    d.dump_block(then);
+    d.pop_indent();
+    if else_ is not None {
+        d.push_pad();
+        d.buf.push_str("else:");
+        d.push_newline();
+        d.push_indent();
+        d.dump_block(else_);
+        d.pop_indent();
+    }
+}
+
+fn dump_while(d: HirDumper, cond: HirExpr, body: HirBlock) {
+    d.push_pad();
+    d.buf.push_str("while ");
+    d.dump_expr(cond);
+    d.buf.push_byte(0x3A);
+    d.push_newline();
+    d.push_indent();
+    d.dump_block(body);
+    d.pop_indent();
+}
+
+fn dump_set_field(d: HirDumper, obj: HirExpr, struct_id: int, field: int, value: HirExpr) {
+    d.push_pad();
+    d.dump_expr(obj);
+    d.buf.push_byte(0x2E);
+    d.buf.push_str(d.prog.types.class_info(struct_id).fields[field].name);
+    d.buf.push_str(" = ");
+    d.dump_expr(value);
+    d.push_newline();
+}
+
+fn dump_return(d: HirDumper, value: HirExpr | None) {
+    d.push_pad();
+    if value is None {
+        d.buf.push_str("return");
+    } else {
+        d.buf.push_str("return ");
+        d.dump_expr(value);
+    }
+    d.push_newline();
+}
+
+impl HirDumpExprs for HirDumper {
+    fn dump_block(self, block: HirBlock) {
+        for stmt in block.stmts {
+            self.dump_stmt(stmt);
+        }
+    }
+
+    fn dump_stmt(self, stmt: HirStmt) {
+        match stmt {
+            HirStmt.Assign(local=local, value=value) => {
+                self.push_pad();
+                self.buf.push_str(self.slot_name(local));
+                self.buf.push_str(" = ");
+                self.dump_expr(value);
+                self.push_newline();
+            }
+            HirStmt.Expr(expr) => {
+                self.push_pad();
+                self.dump_expr(expr);
+                self.push_newline();
+            }
+            HirStmt.If(cond=cond, then=then, else_=else_) => { dump_if(self, cond, then, else_); }
+            HirStmt.While(cond=cond, body=body) => { dump_while(self, cond, body); }
+            HirStmt.ForRange(var=var, start=start, stop=stop, step=step, body=body) => {
+                dump_for_range(self, var, start, stop, step, body);
+            }
+            HirStmt.ForEach(var=var, iter=iter, over=over, body=body) => {
+                dump_for_each(self, var, iter, over, body);
+            }
+            HirStmt.Switch(scrutinee=scrutinee, cases=cases, default=default) => {
+                dump_switch(self, scrutinee, cases, default);
+            }
+            HirStmt.SetIndex(list=target, index=key, value=value) => {
+                dump_indexed_assign(self, target, key, value);
+            }
+            HirStmt.SetByte(bytes=target, index=key, value=value) => {
+                dump_indexed_assign(self, target, key, value);
+            }
+            HirStmt.DictSet(dict=target, key=key, value=value) => {
+                dump_indexed_assign(self, target, key, value);
+            }
+            HirStmt.SetField(obj=obj, struct_id=sid, field=field, value=value) => {
+                dump_set_field(self, obj, sid, field, value);
+            }
+            HirStmt.Group(block) => { self.dump_block(block); }
+            HirStmt.Return(value) => { dump_return(self, value); }
+            HirStmt.Panic(message) => {
+                self.push_pad();
+                push_call1(self, "panic", message);
+                self.push_newline();
+            }
+            HirStmt.ProcessExit(code) => {
+                self.push_pad();
+                push_call1(self, "std.process.exit", code);
+                self.push_newline();
+            }
+            HirStmt.Break => {
+                self.push_pad();
+                self.buf.push_str("break");
+                self.push_newline();
+            }
+            HirStmt.Continue => {
+                self.push_pad();
+                self.buf.push_str("continue");
+                self.push_newline();
+            }
+        }
+    }
+
+    fn dump_expr(self, expr: HirExpr) {
+        let eval = push_expr_scalar(self, expr.kind);
+        self.buf.push_byte(0x3A);
+        self.push_type_name(expr.ty);
+        if eval is not None {
+            self.push_eval_order(eval.arg_count, eval.order);
+        }
+    }
+}

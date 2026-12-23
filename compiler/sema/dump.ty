@@ -1,0 +1,133 @@
+# Canonical HIR dumping for whole programs, nominal types, and functions.
+
+import ast.items.EnumKind;
+import sema.dump_exprs;
+import sema.dump_state;
+import sema.dump_state.HirDumper;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.types_defs.Nominal;
+import sema.types_names;
+
+pub trait HirDumpProgram {
+    fn dump_types(self);
+    fn dump_function(self, idx: int, func: HirFunction);
+    fn dump_program(self);
+}
+
+fn dump_structs(d: HirDumper) {
+    let mut idx = 0;
+    for info in d.prog.types.structs {
+        d.buf.push_str("struct #");
+        d.buf.push_int(idx);
+        d.buf.push_byte(0x20);
+        d.buf.push_str(d.prog.types.qualified_struct_name(idx));
+        d.buf.push_str(" [mod=");
+        d.buf.push_str(dump_state.format_module(info.path.module));
+        d.buf.push_str(", layout=Heap, pointers=");
+        d.push_bool_lower(info.has_pointers);
+        d.buf.push_str("] { ");
+        let mut fi = 0;
+        for f in info.fields {
+            if fi > 0 {
+                d.buf.push_str(", ");
+            }
+            d.buf.push_str(f.name);
+            d.buf.push_str(": ");
+            d.push_type_name(f.ty);
+            fi += 1;
+        }
+        d.buf.push_str(" }");
+        d.push_newline();
+        idx += 1;
+    }
+}
+
+fn dump_enums(d: HirDumper) {
+    let mut idx = 0;
+    for info in d.prog.types.enums {
+        let kind = match info.kind {
+            EnumKind.Pure => { "enum" }
+            EnumKind.Union => { "union" }
+        };
+        d.buf.push_str(kind);
+        d.buf.push_str(" #");
+        d.buf.push_int(idx);
+        d.buf.push_byte(0x20);
+        d.buf.push_str(d.prog.types.qualified_nominal_name(Nominal.Enum(idx)));
+        d.buf.push_str(" [mod=");
+        d.buf.push_str(dump_state.format_module(info.path.module));
+        d.buf.push_str(", layout=");
+        dump_state.push_enum_layout(d.buf, info.layout, info.is_recursive);
+        d.buf.push_byte(0x5D);
+        d.push_newline();
+        idx += 1;
+    }
+}
+
+impl HirDumpProgram for HirDumper {
+    fn dump_types(self) {
+        dump_structs(self);
+        dump_enums(self);
+    }
+
+    fn dump_function(self, idx: int, func: HirFunction) {
+        self.enter_function(func);
+        self.buf.push_str("fn ");
+        self.buf.push_str(func.name);
+        self.buf.push_byte(0x28);
+        let mut pi = 0;
+        for id in func.params {
+            if pi > 0 {
+                self.buf.push_str(", ");
+            }
+            self.buf.push_str(self.slot_name(id));
+            self.buf.push_str(": ");
+            self.push_type_name(func.locals[id].ty);
+            pi += 1;
+        }
+        self.buf.push_str(") -> ");
+        self.push_type_name(func.ret);
+        self.buf.push_str(" [id=");
+        self.buf.push_int(idx);
+        self.buf.push_str(", sym=");
+        self.buf.push_str(func.symbol);
+        self.buf.push_str(", mod=");
+        self.buf.push_str(dump_state.format_module(func.module));
+        self.buf.push_byte(0x5D);
+        self.push_newline();
+        let mut li = 0;
+        for local in func.locals {
+            if not local.is_param {
+                self.buf.push_str("  local ");
+                self.buf.push_str(self.slot_name(li));
+                self.buf.push_str(": ");
+                self.push_type_name(local.ty);
+                self.push_newline();
+            }
+            li += 1;
+        }
+        self.push_indent();
+        self.dump_block(func.body);
+        self.pop_indent();
+    }
+
+    fn dump_program(self) {
+        self.dump_types();
+        let mut idx = 0;
+        for func in self.prog.functions {
+            self.dump_function(idx, func);
+            idx += 1;
+        }
+    }
+}
+
+pub fn dump_program(prog: HirProgram) -> str {
+    let d = HirDumper.new(prog);
+    d.dump_program();
+    return d.finish();
+}
+
+pub fn dump(prog: HirProgram) -> str {
+    return dump_program(prog);
+}

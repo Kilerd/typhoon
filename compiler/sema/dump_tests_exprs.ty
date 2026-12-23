@@ -1,0 +1,486 @@
+# Exhaustive expression, bytes-expression, and statement tests for the
+# canonical HIR dumper (`compiler/sema/dump*.ty`).
+
+import std.process;
+
+import ast.items.EnumKind;
+import ast.ops.Variant;
+import diag.types as diag_types;
+import sema.dump;
+import sema.dump_exprs;
+import sema.dump_state.HirDumper;
+import sema.hir_kinds.BytesMethod;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.ExternRet;
+import sema.hir_kinds.ExternType;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.MinMax;
+import sema.hir_kinds.NumberKind;
+import sema.hir_kinds.PropagateKind;
+import sema.hir_kinds.StrMethod;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirDictEntry;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirExternCall;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_nodes.HirSwitchArm;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirLocal;
+import sema.hir_program.HirProgram;
+import sema.hir_program.HirProtocols;
+import sema.hir_std.NetFn;
+import sema.hir_std.ProcessFn;
+import sema.hir_std.StdFn;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+
+fn fail(msg: str) {
+    eprint(f"hir dump self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}:\n--- actual ---\n{repr(actual)}\n--- expected ---\n{repr(expected)}");
+    }
+}
+
+fn check_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+fn sp() -> tuple<int, int, int> {
+    return diag_types.span_new(0, 0, 1);
+}
+
+fn ex(kind: HirExprKind, ty: int) -> HirExpr {
+    return HirExpr.new(kind, ty, sp());
+}
+
+fn loc(id: int, ty: int) -> HirExpr {
+    return ex(HirExprKind.Local(id), ty);
+}
+
+struct Env {
+    prog: HirProgram
+    func: HirFunction
+    pair_id: int
+    pair_ty: int
+    node_id: int
+    node_ty: int
+    res_ty: int
+    opt_ty: int
+    exprs: set<str>
+    bytes_kinds: set<str>
+    stmts: set<str>
+}
+
+impl Env {
+    fn render_expr(self, expr: HirExpr) -> str {
+        let d = HirDumper.new(self.prog);
+        d.enter_function(self.func);
+        d.dump_expr(expr);
+        return d.finish();
+    }
+
+    fn render_stmt(self, stmt: HirStmt) -> str {
+        let d = HirDumper.new(self.prog);
+        d.enter_function(self.func);
+        d.push_indent();
+        d.dump_stmt(stmt);
+        return d.finish();
+    }
+
+    fn check_expr(self, tag: str, kind: HirExprKind, ty: int, expected: str) {
+        self.exprs.add(tag);
+        check_str(self.render_expr(ex(kind, ty)), expected, f"expr {tag}");
+    }
+
+    fn check_bytes(self, tag: str, kind: HirBytesExpr, ty: int, expected: str) {
+        self.exprs.add("Bytes");
+        self.bytes_kinds.add(tag);
+        check_str(self.render_expr(ex(HirExprKind.Bytes(kind), ty)), expected, f"bytes {tag}");
+    }
+
+    fn check_stmt(self, tag: str, stmt: HirStmt, expected: str) {
+        self.stmts.add(tag);
+        check_str(self.render_stmt(stmt), expected, f"stmt {tag}");
+    }
+}
+
+fn make_env() -> Env {
+    let types = TypeArena.new();
+    let (pair_id, pair_ty) = types.declare_class("Pair");
+    types.set_fields(pair_id, [
+        FieldInfo(name="a", ty=types_defs.TYPE_INT),
+        FieldInfo(name="b", ty=types_defs.TYPE_STR),
+    ]);
+    let (node_id, node_ty) = types.declare_enum(StructPath.bare("Node"));
+    types.set_enum_kind(node_id, EnumKind.Union);
+    types.set_variants(node_id, [
+        VariantInfo(name="Empty", shape=VariantShape.Unit),
+        VariantInfo(name="Wrap", shape=VariantShape.Tuple([types_defs.TYPE_INT])),
+        VariantInfo(name="Two", shape=VariantShape.Named([
+            FieldInfo(name="x", ty=types_defs.TYPE_INT),
+            FieldInfo(name="y", ty=types_defs.TYPE_INT),
+        ])),
+    ]);
+    types.freeze_layouts();
+    let res_ty = types.result_of(types_defs.TYPE_INT, types_defs.TYPE_STR);
+    let opt_ty = types.optional_of(types_defs.TYPE_INT);
+    let locals: list<HirLocal> = [
+        HirLocal(name="x", ty=types_defs.TYPE_INT, span=sp(), is_param=True, members_in_place=False),
+        HirLocal(name="y", ty=types_defs.TYPE_FLOAT, span=sp(), is_param=True, members_in_place=False),
+        HirLocal(name="s", ty=types_defs.TYPE_STR, span=sp(), is_param=False, members_in_place=False),
+        HirLocal(name="x", ty=types_defs.TYPE_BOOL, span=sp(), is_param=False, members_in_place=False),
+        HirLocal(name="p", ty=pair_ty, span=sp(), is_param=False, members_in_place=False),
+        HirLocal(name="n", ty=node_ty, span=sp(), is_param=False, members_in_place=False),
+        HirLocal(name="r", ty=res_ty, span=sp(), is_param=False, members_in_place=False),
+        HirLocal(name="b", ty=types_defs.TYPE_BYTES, span=sp(), is_param=False, members_in_place=False),
+    ];
+    let func = HirFunction(
+        name="sub",
+        symbol="ty_user_sub",
+        module="",
+        params=[0, 1],
+        ret=types_defs.TYPE_INT,
+        locals=locals,
+        body=HirBlock.empty(),
+        span=sp(),
+        tree_slots=0,
+    );
+    let prog = HirProgram(
+        types=types,
+        functions=[func],
+        main=0,
+        protocols=HirProtocols.new(),
+        links=[],
+        native_only_uses=[],
+    );
+    return Env(
+        prog=prog,
+        func=func,
+        pair_id=pair_id,
+        pair_ty=pair_ty,
+        node_id=node_id,
+        node_ty=node_ty,
+        res_ty=res_ty,
+        opt_ty=opt_ty,
+        exprs=set(),
+        bytes_kinds=set(),
+        stmts=set(),
+    );
+}
+
+fn test_scalar_exprs(e: Env) {
+    let ti = types_defs.TYPE_INT;
+    let tf = types_defs.TYPE_FLOAT;
+    let tb = types_defs.TYPE_BOOL;
+    let ts = types_defs.TYPE_STR;
+    let tu = types_defs.TYPE_UNIT;
+    let lx = loc(0, ti);
+    let ly = loc(1, tf);
+    let ls = loc(2, ts);
+    let lb = loc(3, tb);
+
+    e.check_expr("Int", HirExprKind.Int(-42), ti, "-42:int");
+    e.check_expr("Float", HirExprKind.Float(1.5), tf, "1.5:float");
+    e.check_expr("Float", HirExprKind.Float(-0.0), tf, "-0.0:float");
+    e.check_expr("Float", HirExprKind.Float(0.0 / 0.0), tf, "NaN:float");
+    e.check_expr("Float", HirExprKind.Float(1.0 / 0.0), tf, "inf:float");
+    e.check_expr("Float", HirExprKind.Float(-1.0 / 0.0), tf, "-inf:float");
+    e.check_expr("Bool", HirExprKind.Bool(True), tb, "True:bool");
+    e.check_expr("Bool", HirExprKind.Bool(False), tb, "False:bool");
+    e.check_expr("Str", HirExprKind.Str("a\n\t\"\\\0" + chr(0x1F)), ts, "\"a\\n\\t\\\"\\\\\\0\\u{1f}\":str");
+    e.check_expr("Str", HirExprKind.Str(""), ts, "\"\":str");
+    e.check_expr("Unit", HirExprKind.Unit, tu, "None:None");
+    e.check_expr("Local", HirExprKind.Local(3), tb, "x-3:bool");
+    e.check_expr("IntNeg", HirExprKind.IntNeg(lx), ti, "-x:int:int");
+    e.check_expr("IntNot", HirExprKind.IntNot(lx), ti, "~x:int:int");
+    e.check_expr("FloatNeg", HirExprKind.FloatNeg(ly), tf, "-y:float:float");
+    e.check_expr("Not", HirExprKind.Not(lb), tb, "not x-3:bool:bool");
+    e.check_expr("IntBin", HirExprKind.IntBin(op=IntOp.FloorDiv, lhs=lx, rhs=lx), ti, "(x:int // x:int):int");
+    e.check_expr("IntSquare", HirExprKind.IntSquare(lx), ti, "square(x:int):int");
+    e.check_expr("FloatBin", HirExprKind.FloatBin(op=FloatOp.Div, lhs=ly, rhs=ly), tf, "(y:float / y:float):float");
+    e.check_expr("FloatSqrt", HirExprKind.FloatSqrt(ly), tf, "sqrt(y:float):float");
+    e.check_expr("FloatSquare", HirExprKind.FloatSquare(ly), tf, "square(y:float):float");
+    e.check_expr("IntDiv", HirExprKind.IntDiv(lhs=lx, rhs=lx), tf, "(x:int / x:int):float");
+    e.check_expr("IntCmp", HirExprKind.IntCmp(op=CmpOp.Lt, lhs=lx, rhs=lx), tb, "(x:int < x:int):bool");
+    e.check_expr("FloatCmp", HirExprKind.FloatCmp(op=CmpOp.Ge, lhs=ly, rhs=ly), tb, "(y:float >= y:float):bool");
+    e.check_expr("BoolCmp", HirExprKind.BoolCmp(op=CmpOp.Eq, lhs=lb, rhs=lb), tb, "(x-3:bool == x-3:bool):bool");
+    e.check_expr("StrCmp", HirExprKind.StrCmp(op=CmpOp.Ne, lhs=ls, rhs=ls), tb, "(s:str != s:str):bool");
+    e.check_expr("StrConcat", HirExprKind.StrConcat(lhs=ls, rhs=ls), ts, "(s:str + s:str):str");
+    e.check_expr("And", HirExprKind.And(lhs=lb, rhs=lb), tb, "(x-3:bool and x-3:bool):bool");
+    e.check_expr("Or", HirExprKind.Or(lhs=lb, rhs=lb), tb, "(x-3:bool or x-3:bool):bool");
+    e.check_expr("Call", HirExprKind.Call(func=0, args=[lx, ly], eval_order=[0, 1]), ti, "sub(x:int, y:float):int");
+    e.check_expr("Call", HirExprKind.Call(func=0, args=[lx, ly], eval_order=[1, 0]), ti, "sub(x:int, y:float):int [eval=1,0]");
+    e.check_expr("Call", HirExprKind.Call(func=0, args=[lx], eval_order=[]), ti, "sub(x:int):int [eval=]");
+    e.check_expr("IntToFloat", HirExprKind.IntToFloat(lx), tf, "float(x:int):float");
+    e.check_expr("FloatToInt", HirExprKind.FloatToInt(ly), ti, "int(y:float):int");
+    e.check_expr("FloatFence", HirExprKind.FloatFence(ly), tf, "fence(y:float):float");
+    e.check_expr("IntAbs", HirExprKind.IntAbs(lx), ti, "abs(x:int):int");
+    e.check_expr("FloatAbs", HirExprKind.FloatAbs(ly), tf, "abs(y:float):float");
+    e.check_expr("IntMinMax", HirExprKind.IntMinMax(op=MinMax.Min, lhs=lx, rhs=lx), ti, "min(x:int, x:int):int");
+    e.check_expr("FloatMinMax", HirExprKind.FloatMinMax(op=MinMax.Max, lhs=ly, rhs=ly), tf, "max(y:float, y:float):float");
+    e.check_expr("Print", HirExprKind.Print(args=[lx, ls], stderr=False), tu, "print(x:int, s:str):None");
+    e.check_expr("Print", HirExprKind.Print(args=[ls], stderr=True), tu, "eprint(s:str):None");
+    e.check_expr(
+        "FString",
+        HirExprKind.FString([
+            HirFStringPart.Literal("v="),
+            HirFStringPart.Value(expr=lx, spec=FormatSpec.Display),
+            HirFStringPart.Value(expr=ly, spec=FormatSpec.Fixed(2)),
+        ]),
+        ts,
+        "f(\"v=\", {x:int}, {y:float:.2f}):str",
+    );
+}
+
+fn test_all_ops(e: Env) {
+    let ti = types_defs.TYPE_INT;
+    let tf = types_defs.TYPE_FLOAT;
+    let tb = types_defs.TYPE_BOOL;
+    let lx = loc(0, ti);
+    let ly = loc(1, tf);
+
+    let int_ops: list<tuple<IntOp, str>> = [
+        (IntOp.Add, "+"), (IntOp.Sub, "-"), (IntOp.Mul, "*"), (IntOp.FloorDiv, "//"),
+        (IntOp.Mod, "%"), (IntOp.Pow, "**"), (IntOp.BitAnd, "&"), (IntOp.BitOr, "|"),
+        (IntOp.BitXor, "^"), (IntOp.Shl, "<<"), (IntOp.Shr, ">>"),
+    ];
+    for pair in int_ops {
+        let (op, sym) = pair;
+        e.check_expr("IntBin", HirExprKind.IntBin(op=op, lhs=lx, rhs=lx), ti, f"(x:int {sym} x:int):int");
+    }
+    let float_ops: list<tuple<FloatOp, str>> = [
+        (FloatOp.Add, "+"), (FloatOp.Sub, "-"), (FloatOp.Mul, "*"), (FloatOp.Div, "/"),
+        (FloatOp.FloorDiv, "//"), (FloatOp.Mod, "%"), (FloatOp.Pow, "**"),
+    ];
+    for pair in float_ops {
+        let (op, sym) = pair;
+        e.check_expr("FloatBin", HirExprKind.FloatBin(op=op, lhs=ly, rhs=ly), tf, f"(y:float {sym} y:float):float");
+    }
+    let cmp_ops: list<tuple<CmpOp, str>> = [
+        (CmpOp.Eq, "=="), (CmpOp.Ne, "!="), (CmpOp.Lt, "<"),
+        (CmpOp.Le, "<="), (CmpOp.Gt, ">"), (CmpOp.Ge, ">="),
+    ];
+    for pair in cmp_ops {
+        let (op, sym) = pair;
+        e.check_expr("IntCmp", HirExprKind.IntCmp(op=op, lhs=lx, rhs=lx), tb, f"(x:int {sym} x:int):bool");
+    }
+}
+
+fn test_container_and_nominal_exprs(e: Env) {
+    let ti = types_defs.TYPE_INT;
+    let tb = types_defs.TYPE_BOOL;
+    let ts = types_defs.TYPE_STR;
+    let tu = types_defs.TYPE_UNIT;
+    let list_ti = e.prog.types.list_of(ti);
+    let tup_ty = e.prog.types.tuple_of([ti, ts]);
+    let lx = loc(0, ti);
+    let ls = loc(2, ts);
+    let lp = loc(4, e.pair_ty);
+    let lxs = ex(HirExprKind.ListNew(elem=ti, items=[lx]), list_ti);
+    let ltup = ex(HirExprKind.TupleNew([lx, ls]), tup_ty);
+
+    e.check_expr("StrLen", HirExprKind.StrLen(ls), ti, "len(s:str):int");
+    e.check_expr("StrMethod", HirExprKind.StrMethod(op=StrMethod.Replace, recv=ls, args=[ls, ls]), ts, "s:str.replace(s:str, s:str):str");
+    e.check_expr("StrFrom", HirExprKind.StrFrom(lx), ts, "str(x:int):str");
+    e.check_expr("Repr", HirExprKind.Repr(ls), ts, "repr(s:str):str");
+    e.check_expr("Hash", HirExprKind.Hash(ls), ti, "hash(s:str):int");
+    e.check_expr("ListNew", HirExprKind.ListNew(elem=ti, items=[lx, lx]), list_ti, "[x:int, x:int]:list<int>");
+    e.check_expr("ListGet", HirExprKind.ListGet(list=lxs, index=lx), ti, "[x:int]:list<int>[x:int]:int");
+    e.check_expr("ListLen", HirExprKind.ListLen(lxs), ti, "len([x:int]:list<int>):int");
+    e.check_expr("ListAppend", HirExprKind.ListAppend(list=lxs, value=lx), tu, "[x:int]:list<int>.append(x:int):None");
+    e.check_expr("ListPop", HirExprKind.ListPop(lxs), ti, "[x:int]:list<int>.pop():int");
+    e.check_expr("ListInsert", HirExprKind.ListInsert(list=lxs, index=lx, value=lx), tu, "[x:int]:list<int>.insert(x:int, x:int):None");
+    e.check_expr("ListClear", HirExprKind.ListClear(lxs), tu, "[x:int]:list<int>.clear():None");
+    e.check_expr("ListConcat", HirExprKind.ListConcat(lhs=lxs, rhs=lxs), list_ti, "([x:int]:list<int> + [x:int]:list<int>):list<int>");
+    e.check_expr("ListWithCapacity", HirExprKind.ListWithCapacity(elem=ti, cap=lx), list_ti, "list(capacity=x:int):list<int>");
+    e.check_expr("Seq", HirExprKind.Seq(stmts=HirBlock.empty(), value=lx), ti, "{ ; x:int }:int");
+    let nested_if = HirStmt.If(
+        cond=loc(3, tb),
+        then=HirBlock(stmts=[HirStmt.Assign(local=0, value=ex(HirExprKind.Int(1), ti))]),
+        else_=None,
+    );
+    e.check_expr("Seq", HirExprKind.Seq(stmts=HirBlock(stmts=[nested_if]), value=lx), ti, "{ if x-3:bool:; x = 1:int; x:int }:int");
+    e.check_expr("Contains", HirExprKind.Contains(haystack=ls, needle=ls, negated=False), tb, "(s:str in s:str):bool");
+    e.check_expr("Contains", HirExprKind.Contains(haystack=ls, needle=ls, negated=True), tb, "(s:str not in s:str):bool");
+    e.check_expr("TupleNew", HirExprKind.TupleNew([lx, ls]), tup_ty, "(x:int, s:str):tuple<int, str>");
+    e.check_expr("TupleGet", HirExprKind.TupleGet(tuple=ltup, index=1), ts, "(x:int, s:str):tuple<int, str>[1]:str");
+    e.check_expr("New", HirExprKind.New(struct_id=e.pair_id, fields=[lx, ls], eval_order=[1, 0]), e.pair_ty, "Pair(a=x:int, b=s:str):Pair [eval=1,0]");
+    e.check_expr("GetField", HirExprKind.GetField(obj=lp, struct_id=e.pair_id, field=1), ts, "p:Pair.b:str");
+    e.check_expr("NoneRef", HirExprKind.NoneRef, e.opt_ty, "None:int | None");
+    e.check_expr("IsNone", HirExprKind.IsNone(value=loc(0, e.opt_ty), negated=False), tb, "(x:int | None is None):bool");
+    e.check_expr("IsNone", HirExprKind.IsNone(value=loc(0, e.opt_ty), negated=True), tb, "(x:int | None is not None):bool");
+    e.check_expr("OptionalSome", HirExprKind.OptionalSome(lx), e.opt_ty, "some(x:int):int | None");
+    e.check_expr("OptionalValue", HirExprKind.OptionalValue(loc(0, e.opt_ty)), ti, "value(x:int | None):int");
+    e.check_expr("RefEq", HirExprKind.RefEq(lhs=lp, rhs=lp, negated=False), tb, "(p:Pair is p:Pair):bool");
+    e.check_expr("RefEq", HirExprKind.RefEq(lhs=lp, rhs=lp, negated=True), tb, "(p:Pair is not p:Pair):bool");
+    e.check_expr("StructEq", HirExprKind.StructEq(op=CmpOp.Eq, lhs=lxs, rhs=lxs), tb, "([x:int]:list<int> == [x:int]:list<int>):bool");
+}
+
+fn test_table_result_and_call_exprs(e: Env) {
+    let ti = types_defs.TYPE_INT;
+    let tb = types_defs.TYPE_BOOL;
+    let ts = types_defs.TYPE_STR;
+    let tu = types_defs.TYPE_UNIT;
+    let dict_ty = e.prog.types.dict_of(ts, ti);
+    let set_ty = e.prog.types.set_of(ti);
+    let list_ti = e.prog.types.list_of(ti);
+    let list_ts = e.prog.types.list_of(ts);
+    let list_items = e.prog.types.list_of(e.prog.types.tuple_of([ts, ti]));
+    let lx = loc(0, ti);
+    let ls = loc(2, ts);
+    let ln = loc(5, e.node_ty);
+    let lr = loc(6, e.res_ty);
+    let ld = ex(HirExprKind.DictNew(key=ts, value=ti, entries=[HirDictEntry(key=ls, value=lx)]), dict_ty);
+    let lset = ex(HirExprKind.SetNew(elem=ti, items=[lx]), set_ty);
+
+    e.check_expr("EnumCtor", HirExprKind.EnumCtor(enum_id=e.node_id, variant_idx=0, args=[], eval_order=[]), e.node_ty, "Node.Empty:Node");
+    e.check_expr("EnumCtor", HirExprKind.EnumCtor(enum_id=e.node_id, variant_idx=1, args=[lx], eval_order=[0]), e.node_ty, "Node.Wrap(x:int):Node");
+    e.check_expr("EnumCtor", HirExprKind.EnumCtor(enum_id=e.node_id, variant_idx=2, args=[lx, lx], eval_order=[1, 0]), e.node_ty, "Node.Two(x=x:int, y=x:int):Node [eval=1,0]");
+    e.check_expr("EnumCtor", HirExprKind.EnumCtor(enum_id=e.node_id, variant_idx=9, args=[], eval_order=[]), e.node_ty, "Node.<variant 9>:Node");
+    e.check_expr("EnumTag", HirExprKind.EnumTag(ln), ti, "tag(n:Node):int");
+    e.check_expr("EnumField", HirExprKind.EnumField(value=ln, enum_id=e.node_id, variant_idx=2, field_idx=1), ti, "n:Node.Two.y:int");
+    e.check_expr("EnumField", HirExprKind.EnumField(value=ln, enum_id=e.node_id, variant_idx=2, field_idx=9), ti, "n:Node.Two.9:int");
+    e.check_expr("EnumField", HirExprKind.EnumField(value=ln, enum_id=e.node_id, variant_idx=1, field_idx=0), ti, "n:Node.Wrap.0:int");
+    e.check_expr("EnumField", HirExprKind.EnumField(value=ln, enum_id=e.node_id, variant_idx=9, field_idx=0), ti, "n:Node.<variant 9>.0:int");
+    e.check_expr("DictNew", HirExprKind.DictNew(key=ts, value=ti, entries=[HirDictEntry(key=ls, value=lx)]), dict_ty, "{s:str: x:int}:dict<str, int>");
+    e.check_expr("SetNew", HirExprKind.SetNew(elem=ti, items=[lx]), set_ty, "set({x:int}):set<int>");
+    e.check_expr("DictGet", HirExprKind.DictGet(dict=ld, key=ls), ti, "{s:str: x:int}:dict<str, int>[s:str]:int");
+    e.check_expr("DictGetOr", HirExprKind.DictGetOr(dict=ld, key=ls, default=lx), ti, "{s:str: x:int}:dict<str, int>.get(s:str, x:int):int");
+    e.check_expr("DictPop", HirExprKind.DictPop(dict=ld, key=ls, default=None), ti, "{s:str: x:int}:dict<str, int>.pop(s:str):int");
+    e.check_expr("DictPop", HirExprKind.DictPop(dict=ld, key=ls, default=lx), ti, "{s:str: x:int}:dict<str, int>.pop(s:str, x:int):int");
+    e.check_expr("HashContains", HirExprKind.HashContains(table=ld, key=ls, negated=False), tb, "(s:str in {s:str: x:int}:dict<str, int>):bool");
+    e.check_expr("HashContains", HirExprKind.HashContains(table=ld, key=ls, negated=True), tb, "(s:str not in {s:str: x:int}:dict<str, int>):bool");
+    e.check_expr("HashLen", HirExprKind.HashLen(ld), ti, "len({s:str: x:int}:dict<str, int>):int");
+    e.check_expr("HashKeys", HirExprKind.HashKeys(ld), list_ts, "keys({s:str: x:int}:dict<str, int>):list<str>");
+    e.check_expr("DictValues", HirExprKind.DictValues(ld), list_ti, "{s:str: x:int}:dict<str, int>.values():list<int>");
+    e.check_expr("DictItems", HirExprKind.DictItems(ld), list_items, "{s:str: x:int}:dict<str, int>.items():list<tuple<str, int>>");
+    e.check_expr("SetAdd", HirExprKind.SetAdd(set=lset, value=lx), tu, "set({x:int}):set<int>.add(x:int):None");
+    e.check_expr("SetRemove", HirExprKind.SetRemove(set=lset, value=lx, strict=True), tu, "set({x:int}):set<int>.remove(x:int):None");
+    e.check_expr("SetRemove", HirExprKind.SetRemove(set=lset, value=lx, strict=False), tu, "set({x:int}):set<int>.discard(x:int):None");
+    e.check_expr("TableProbe", HirExprKind.TableProbe(table=ld, hash=lx, after=lx), ti, "probe({s:str: x:int}:dict<str, int>, x:int, x:int):int");
+    e.check_expr("TableKey", HirExprKind.TableKey(table=ld, pos=lx), ts, "key_at({s:str: x:int}:dict<str, int>, x:int):str");
+    e.check_expr("Sorted", HirExprKind.Sorted(ex(HirExprKind.ListNew(elem=ti, items=[lx]), list_ti)), list_ti, "sorted([x:int]:list<int>):list<int>");
+    e.check_expr("StrSlice", HirExprKind.StrSlice(string=ls, start=lx, stop=lx), ts, "s:str[x:int:x:int]:str");
+    e.check_expr("ResultCtor", HirExprKind.ResultCtor(variant=Variant.Ok_, value=lx), e.res_ty, "Ok(x:int):Result<int, str>");
+    e.check_expr("ResultCtor", HirExprKind.ResultCtor(variant=Variant.Err_, value=ls), e.res_ty, "Err(s:str):Result<int, str>");
+    e.check_expr("IsVariant", HirExprKind.IsVariant(value=lr, variant=Variant.Ok_, negated=False), tb, "(r:Result<int, str> is Ok):bool");
+    e.check_expr("IsVariant", HirExprKind.IsVariant(value=lr, variant=Variant.Err_, negated=True), tb, "(r:Result<int, str> is not Err):bool");
+    e.check_expr("ResultPayload", HirExprKind.ResultPayload(value=lr, variant=Variant.Ok_), ti, "Ok.payload(r:Result<int, str>):int");
+    e.check_expr("Propagate", HirExprKind.Propagate(value=lr, kind=PropagateKind.Result), ti, "r:Result<int, str>?:int");
+    e.check_expr("ResultUnwrap", HirExprKind.ResultUnwrap(value=lr, expected=Variant.Ok_, message=None), ti, "r:Result<int, str>.unwrap():int");
+    e.check_expr("ResultUnwrap", HirExprKind.ResultUnwrap(value=lr, expected=Variant.Err_, message=None), ts, "r:Result<int, str>.unwrap_err():str");
+    e.check_expr("ResultUnwrap", HirExprKind.ResultUnwrap(value=lr, expected=Variant.Ok_, message=ls), ti, "r:Result<int, str>.expect(s:str):int");
+    e.check_expr("ResultUnwrapOr", HirExprKind.ResultUnwrapOr(value=lr, default=lx), ti, "r:Result<int, str>.unwrap_or(x:int):int");
+    e.check_expr("ParseNumber", HirExprKind.ParseNumber(kind=NumberKind.Int, text=ls), e.res_ty, "int.parse(s:str):Result<int, str>");
+    e.check_expr("ParseNumber", HirExprKind.ParseNumber(kind=NumberKind.Float, text=ls), e.res_ty, "float.parse(s:str):Result<int, str>");
+    e.check_expr("StdCall", HirExprKind.StdCall(func=StdFn.FsReadText, args=[ls]), ts, "std.fs.read_text(s:str):str");
+    e.check_expr("StdCall", HirExprKind.StdCall(func=StdFn.Net(NetFn.Listen), args=[ls]), ti, "std.net.listen(s:str):int");
+    e.check_expr("StdCall", HirExprKind.StdCall(func=StdFn.Process(ProcessFn.Command), args=[ls]), ti, "std.process.command(s:str):int");
+    let ext = HirExternCall(
+        symbol="puts",
+        display="libc.puts",
+        params=[ExternType.CStr],
+        ret=ExternRet.Value(ExternType.CInt),
+        args=[ls],
+    );
+    e.check_expr("ExternCall", HirExprKind.ExternCall(ext), ti, "extern libc.puts(s:str):int");
+}
+
+fn test_bytes_exprs(e: Env) {
+    let ti = types_defs.TYPE_INT;
+    let tf = types_defs.TYPE_FLOAT;
+    let tb = types_defs.TYPE_BOOL;
+    let ts = types_defs.TYPE_STR;
+    let tby = types_defs.TYPE_BYTES;
+    let lx = loc(0, ti);
+    let ly = loc(1, tf);
+    let ls = loc(2, ts);
+    let lb = loc(7, tby);
+
+    e.check_bytes("Literal", HirBytesExpr.Literal(b"a\xff"), tby, "bytes([97, 255]):bytes");
+    e.check_bytes("Literal", HirBytesExpr.Literal(b""), tby, "bytes([]):bytes");
+    e.check_bytes("Get", HirBytesExpr.Get(bytes=lb, index=lx), ti, "b:bytes[x:int]:int");
+    e.check_bytes("Len", HirBytesExpr.Len(lb), ti, "len(b:bytes):int");
+    e.check_bytes("Slice", HirBytesExpr.Slice(bytes=lb, start=lx, stop=lx), tby, "b:bytes[x:int:x:int]:bytes");
+    e.check_bytes("Concat", HirBytesExpr.Concat(lhs=lb, rhs=lb), tby, "(b:bytes + b:bytes):bytes");
+    e.check_bytes("Eq", HirBytesExpr.Eq(op=CmpOp.Eq, lhs=lb, rhs=lb), tb, "(b:bytes == b:bytes):bool");
+    e.check_bytes("Method", HirBytesExpr.Method(op=BytesMethod.DecodeLossy, recv=lb, args=[]), ts, "b:bytes.decode_lossy():str");
+    e.check_bytes("Ord", HirBytesExpr.Ord(ls), ti, "ord(s:str):int");
+    e.check_bytes("Chr", HirBytesExpr.Chr(lx), ts, "chr(x:int):str");
+    e.check_bytes("FloatToBits", HirBytesExpr.FloatToBits(ly), ti, "y:float.to_bits():int");
+    e.check_bytes("FloatFromBits", HirBytesExpr.FloatFromBits(lx), tf, "float.from_bits(x:int):float");
+}
+
+fn test_stmts(e: Env) {
+    let ti = types_defs.TYPE_INT;
+    let tb = types_defs.TYPE_BOOL;
+    let ts = types_defs.TYPE_STR;
+    let tby = types_defs.TYPE_BYTES;
+    let list_ti = e.prog.types.list_of(ti);
+    let dict_ty = e.prog.types.dict_of(ts, ti);
+    let lx = loc(0, ti);
+    let ls = loc(2, ts);
+    let lbool = loc(3, tb);
+    let lp = loc(4, e.pair_ty);
+    let lby = loc(7, tby);
+    let lxs = ex(HirExprKind.ListNew(elem=ti, items=[lx]), list_ti);
+    let ld = ex(HirExprKind.DictNew(key=ts, value=ti, entries=[]), dict_ty);
+    let body = HirBlock(stmts=[HirStmt.Break]);
+
+    e.check_stmt("Assign", HirStmt.Assign(local=3, value=lbool), "  x-3 = x-3:bool\n");
+    e.check_stmt("Expr", HirStmt.Expr(lx), "  x:int\n");
+    e.check_stmt("If", HirStmt.If(cond=lbool, then=body, else_=None), "  if x-3:bool:\n    break\n");
+    e.check_stmt("If", HirStmt.If(cond=lbool, then=body, else_=HirBlock(stmts=[HirStmt.Continue])), "  if x-3:bool:\n    break\n  else:\n    continue\n");
+    e.check_stmt("While", HirStmt.While(cond=lbool, body=body), "  while x-3:bool:\n    break\n");
+    e.check_stmt("ForRange", HirStmt.ForRange(var=0, start=lx, stop=lx, step=lx, body=body), "  for x in range(x:int, x:int, x:int):\n    break\n");
+    e.check_stmt("ForEach", HirStmt.ForEach(var=0, iter=lxs, over=IterKind.List, body=body), "  for x in list [x:int]:list<int>:\n    break\n");
+    e.check_stmt("ForEach", HirStmt.ForEach(var=2, iter=ls, over=IterKind.Str, body=body), "  for s in str s:str:\n    break\n");
+    e.check_stmt("ForEach", HirStmt.ForEach(var=0, iter=lby, over=IterKind.Bytes, body=body), "  for x in bytes b:bytes:\n    break\n");
+    e.check_stmt("SetIndex", HirStmt.SetIndex(list=lxs, index=lx, value=lx), "  [x:int]:list<int>[x:int] = x:int\n");
+    e.check_stmt("SetByte", HirStmt.SetByte(bytes=lby, index=lx, value=lx), "  b:bytes[x:int] = x:int\n");
+    e.check_stmt("DictSet", HirStmt.DictSet(dict=ld, key=ls, value=lx), "  {}:dict<str, int>[s:str] = x:int\n");
+    e.check_stmt("SetField", HirStmt.SetField(obj=lp, struct_id=e.pair_id, field=0, value=lx), "  p:Pair.a = x:int\n");
+    e.check_stmt("Group", HirStmt.Group(HirBlock(stmts=[HirStmt.Break, HirStmt.Continue])), "  break\n  continue\n");
+    e.check_stmt("Return", HirStmt.Return(None), "  return\n");
+    e.check_stmt("Return", HirStmt.Return(lx), "  return x:int\n");
+    e.check_stmt("Panic", HirStmt.Panic(ls), "  panic(s:str)\n");
+    e.check_stmt("ProcessExit", HirStmt.ProcessExit(lx), "  std.process.exit(x:int)\n");
+    let sw = HirStmt.Switch(
+        scrutinee=lx,
+        cases=[HirSwitchArm(value=0, body=body), HirSwitchArm(value=-1, body=HirBlock.empty())],
+        default=HirBlock(stmts=[HirStmt.Continue]),
+    );
+    e.check_stmt("Switch", sw, "  switch x:int:\n    case 0:\n      break\n    case -1:\n    default:\n      continue\n");
+    e.check_stmt("Break", HirStmt.Break, "  break\n");
+    e.check_stmt("Continue", HirStmt.Continue, "  continue\n");
+}
+
+pub fn run() {
+    let e = make_env();
+    test_scalar_exprs(e);
+    test_all_ops(e);
+    test_container_and_nominal_exprs(e);
+    test_table_result_and_call_exprs(e);
+    test_bytes_exprs(e);
+    test_stmts(e);
+    check_int(len(e.exprs), 88, "all 88 HirExprKind variants dumped");
+    check_int(len(e.bytes_kinds), 11, "all 11 HirBytesExpr variants dumped");
+    check_int(len(e.stmts), 17, "all 17 HirStmt variants dumped");
+}
