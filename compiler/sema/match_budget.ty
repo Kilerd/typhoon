@@ -41,10 +41,9 @@ impl Budget {
         return Ok(None);
     }
 
-    # Gives up as `charge` does when `amount` is more than what is left; counts nothing
-    # otherwise.
+    # Gives up as `charge` does when that would, and counts nothing otherwise.
     pub fn afford(self, amount: int) -> Result<None, TooComplex> {
-        if amount > self.left() {
+        if plus(self.spent, amount) > self.limit {
             return self.charge(amount);
         }
         return Ok(None);
@@ -52,31 +51,52 @@ impl Budget {
 
     # The work that can still be taken.
     pub fn left(self) -> int {
-        return max(self.limit - self.spent, 0);
+        if self.spent >= self.limit {
+            return 0;
+        }
+        return self.limit - self.spent;
+    }
+
+    # The bytes of text that the work which can still be taken pays for.
+    pub fn left_bytes(self) -> int {
+        return times(self.left(), WORD_BYTES);
     }
 }
 
-# `count + more`, or `MOST` when that is more. An amount below zero was too large for an `int`, and
-# counts as `MOST`.
-fn plus(count: int, more: int) -> int {
-    if more < 0 or count > MOST - more {
+# Amounts of work are added and multiplied below. One that does not fit an `int` is `MOST`, and so
+# is one below zero, which was too large for an `int` before: no budget has room for either.
+
+# `count + more`.
+pub fn plus(count: int, more: int) -> int {
+    if count < 0 or more < 0 or count > MOST - more {
         return MOST;
     }
     return count + more;
 }
 
-# `count` times `each`, which is above zero, or `MOST` when that is more.
+# `count - less`, where `less` is a part of `count`.
+fn minus(count: int, less: int) -> int {
+    if count < 0 or count == MOST {
+        return MOST;
+    }
+    return count - less;
+}
+
+# `count` times `each`.
 fn times(count: int, each: int) -> int {
-    if count > MOST // each {
+    if count < 0 or each < 0 or (each > 0 and count > MOST // each) {
         return MOST;
     }
     return count * each;
 }
 
-pub const WORD_BYTES: int = 8;
+const WORD_BYTES: int = 8;
 
 # The words `size` bytes of text take.
 pub fn text_words(size: int) -> int {
+    if size < 0 {
+        return MOST;
+    }
     let rest = if size % WORD_BYTES == 0 { 0 } else { 1 };
     return size // WORD_BYTES + rest;
 }
@@ -90,13 +110,15 @@ fn table_words(room: int, width: int) -> int {
     }
     let mut slots = 4;
     if room >= 8 {
-        while slots < room * 8 // 7 {
-            slots *= 2;
+        # `room * 8 // 7`, which must not count less when `room * 8` does not fit an `int`.
+        let least = plus(room, room // 7);
+        while slots < least {
+            slots = times(slots, 2);
         }
     } else if room >= 4 {
         slots = 8;
     }
-    return slots * width + text_words(slots) + 2;
+    return plus(times(slots, width), text_words(slots) + 2);
 }
 
 # The room a list was paid for, in items of `width` words.
@@ -116,7 +138,7 @@ impl ListRoom {
         let needed = plus(count, more);
         if needed > self.paid {
             let room = max(needed, times(self.paid, 2));
-            budget.charge(times(room - self.paid, self.width))?;
+            budget.charge(times(minus(room, self.paid), self.width))?;
             self.paid = room;
         }
         return Ok(None);
@@ -137,9 +159,13 @@ impl TableRoom {
     # Pays for a new key in a table of `count` entries: when it is full, for a table of
     # twice the room.
     pub fn grow(self, budget: Budget, count: int) -> Result<None, TooComplex> {
+        if count < 0 {
+            return budget.charge(count);
+        }
         if count >= self.paid {
-            let room = max(self.paid * 2, 3);
-            budget.charge(table_words(room, self.width) - table_words(self.paid, self.width))?;
+            let room = max(times(self.paid, 2), 3);
+            let words = table_words(room, self.width);
+            budget.charge(minus(words, table_words(self.paid, self.width)))?;
             self.paid = room;
         }
         return Ok(None);
@@ -182,10 +208,10 @@ impl Ids {
 
     # Makes room for `more` ids, as `ListRoom.grow` does.
     fn pay(self, budget: Budget, more: int) -> Result<None, TooComplex> {
-        let needed = len(self.items) + more;
+        let needed = plus(len(self.items), more);
         if needed > self.paid {
-            let room = max(needed, self.paid * 2);
-            budget.charge(room - self.paid)?;
+            let room = max(needed, times(self.paid, 2));
+            budget.charge(minus(room, self.paid))?;
             self.paid = room;
         }
         return Ok(None);

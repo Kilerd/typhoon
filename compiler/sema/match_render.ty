@@ -1,6 +1,7 @@
 # How a missing pattern reads in a diagnostic.
 
 import sema.debug_text;
+import sema.match_budget;
 import sema.match_domain;
 import sema.match_domain.Fields;
 import sema.match_pats.Ctor;
@@ -25,9 +26,10 @@ pub fn render(
     return out.to_str();
 }
 
-# The bytes that `render` makes, or some number above `most` when they are more than that: a
-# value with many fields can repeat a long name in each, so this is asked before the text is
-# made.
+# The bytes that `render` makes, or, when they are more than `most`, those up to the end of the
+# piece that goes past it: a name, one character of a literal, or a literal that was counted
+# before. Nothing after that piece is read. A value with many fields can repeat a long text in
+# each, so this is asked before any of it is made.
 pub fn measure(
     types: TypeArena,
     usefulness: Usefulness,
@@ -42,19 +44,20 @@ pub fn measure(
 
 const NO_END: int = 9223372036854775807;
 
-# Writes patterns to `out`, or only counts their bytes when that is `None`.
+# Writes patterns to `out`, or only counts their bytes when that is `None`; then it makes no text
+# that grows with a name or a literal.
 #
-# `size` are the bytes so far; past `most`, no more is written. `names` has the unions and
-# enums by id, and `literals` the `str` literals by constructor, each as written, so that one
-# that is repeated is made once.
+# `size` are the bytes so far; past `most`, no more is written. The `str` literals are kept by
+# constructor, so that one that is repeated is read once: `literals` has them as written, and
+# `sizes` the bytes of those that were counted to their end.
 struct Writer {
     types: TypeArena
     usefulness: Usefulness
     out: ByteBuf | None
     size: int
     most: int
-    names: dict<int, str>
     literals: dict<int, str>
+    sizes: dict<int, int>
 }
 
 impl Writer {
@@ -65,13 +68,25 @@ impl Writer {
             out=out,
             size=0,
             most=most,
-            names={},
             literals={},
+            sizes={},
         );
     }
 
+    # Whether the text is past `most`: nothing more is written.
+    fn is_full(self) -> bool {
+        return self.size > self.most;
+    }
+
+    fn count(self, bytes: int) {
+        self.size = match_budget.plus(self.size, bytes);
+    }
+
     fn push(self, text: str) {
-        self.size += text.byte_len();
+        if self.is_full() {
+            return;
+        }
+        self.count(text.byte_len());
         let out = self.out;
         if out is not None {
             out.push_str(text);
@@ -80,6 +95,9 @@ impl Writer {
 
     fn push_list(self, witnesses: list<Witness>, ty: int) {
         for i in range(len(witnesses)) {
+            if self.is_full() {
+                return;
+            }
             if i > 0 {
                 self.push(", ");
             }
@@ -91,7 +109,7 @@ impl Writer {
 
     # A missing value of type `ty`.
     fn push_witness(self, witness: Witness, ty: int) {
-        if self.size > self.most {
+        if self.is_full() {
             return;
         }
         match witness {
@@ -124,19 +142,41 @@ impl Writer {
                 }
             }
             Ctor.Int(value) => { self.push(f"{value}"); }
-            Ctor.Str(value) => {
-                if id not in self.literals {
-                    self.literals[id] = quote(value);
-                }
-                self.push(self.literals[id]);
-            }
+            Ctor.Str(value) => { self.push_literal(id, value); }
         }
+    }
+
+    # The `str` literal `value`, which is the constructor `id`.
+    fn push_literal(self, id: int, value: str) {
+        if self.out is not None {
+            if id not in self.literals {
+                self.literals[id] = quote(value);
+            }
+            self.push(self.literals[id]);
+            return;
+        }
+        if id in self.sizes {
+            self.count(self.sizes[id]);
+            return;
+        }
+        let before = self.size;
+        self.count(2);
+        for ch in value {
+            if self.is_full() {
+                return;
+            }
+            self.count(quoted_size(ch));
+        }
+        self.sizes[id] = self.size - before;
     }
 
     # `(a, b)` for `fields`.
     fn push_fields(self, fields: list<Witness>, field_types: Fields) {
         self.push("(");
         for i in range(len(fields)) {
+            if self.is_full() {
+                return;
+            }
             if i > 0 {
                 self.push(", ");
             }
@@ -162,11 +202,13 @@ impl Writer {
             self.push("_");
             return;
         }
-        if id not in self.names {
-            self.names[id] = self.types.enum_pattern_name(id);
+        let (module, base) = self.types.enum_pattern_path(id);
+        if module != "" {
+            self.push(module);
+            self.push(".");
         }
         let variant = self.types.enum_info(id).variants[tag];
-        self.push(self.names[id]);
+        self.push(base);
         self.push(".");
         self.push(variant.name);
         match variant.shape {
@@ -176,6 +218,9 @@ impl Writer {
                 let mut listed = 0;
                 self.push("(");
                 for i in range(len(fields)) {
+                    if self.is_full() {
+                        return;
+                    }
                     match fields[i] {
                         Witness.Wild => {}
                         Witness.Ctor(_, _) => {
@@ -215,7 +260,7 @@ pub fn quote(text: str) -> str {
             "\0" => { out.push_str("\\0"); }
             _ => {
                 let code = ord(ch);
-                if code < 0x20 or (code >= 0x7F and code < 0xA0) {
+                if is_control(code) {
                     out.push_str(f"\\u{{{debug_text.hex(code)}}}");
                 } else {
                     out.push_str(ch);
@@ -225,4 +270,22 @@ pub fn quote(text: str) -> str {
     }
     out.push_byte(0x22);
     return out.to_str();
+}
+
+fn is_control(code: int) -> bool {
+    return code < 0x20 or (code >= 0x7F and code < 0xA0);
+}
+
+# The bytes that `quote` writes for the character `ch`.
+fn quoted_size(ch: str) -> int {
+    match ch {
+        "\"" | "\\" | "\n" | "\t" | "\r" | "\0" => { return 2; }
+        _ => {}
+    }
+    let code = ord(ch);
+    if is_control(code) {
+        # `\u{}` and one or two digits.
+        return if code < 0x10 { 5 } else { 6 };
+    }
+    return ch.byte_len();
 }

@@ -83,13 +83,75 @@ fn test_large_amounts() {
     t.check_true(room.grow(Budget.new(most - 1), most // 2, 0) is Err, "half as many, three words each");
 }
 
+# An amount below zero was too large for an `int`: nothing takes it for a small one.
+fn test_amounts_below_zero() {
+    let most = 9223372036854775807;
+    for amount in [-1, -8, -most, -most - 1] {
+        let (charged, asked) = (Budget.new(10), Budget.new(10));
+        t.check_true(charged.charge(amount) is Err, f"{amount} words of work");
+        t.check_true(asked.afford(amount) is Err, f"room for {amount} words");
+        t.check_true(charged.spent == most and asked.spent == most, f"{amount} words count as the most");
+        t.check_true(match_budget.text_words(amount) == most, f"a text of {amount} bytes");
+        let (list_, table) = (ListRoom.new(3), TableRoom.new(3));
+        t.check_true(list_.grow(Budget.new(10), amount, 1) is Err, f"a list of {amount} items");
+        t.check_true(list_.grow(Budget.new(10), 1, amount) is Err, f"{amount} items more");
+        t.check_true(table.grow(Budget.new(10), amount) is Err, f"a table of {amount} entries");
+        t.check_true(list_.paid == 0 and table.paid == 0, f"no room for {amount}");
+        t.check_true(ListRoom.new(amount).grow(Budget.new(10), 0, 1) is Err, f"items of {amount} words");
+        t.check_true(TableRoom.new(amount).grow(Budget.new(10), 0) is Err, f"entries of {amount} words");
+        let none = Budget.new(amount);
+        t.check_true(none.left() == 0 and none.left_bytes() == 0, f"a limit of {amount}");
+        t.check_true(none.charge(0) is Err and none.charge(amount) is Err, f"work past {amount}");
+        t.check_true(none.left() == 0, f"nothing is left of {amount}");
+    }
+}
+
+# Rooms whose words do not fit an `int` are past every budget, whichever step they grow in.
+fn test_rooms_too_large() {
+    let most = 9223372036854775807;
+    let quarter = 4611686018427387904;
+    t.check_true(TableRoom.new(quarter).grow(Budget.new(3), 0) is Err, "four slots of 2^62 words");
+    t.check_true(TableRoom.new(quarter).grow(Budget.new(most), 0) is Err, "with the largest budget");
+    for paid in [1, 7, quarter // 8, quarter, most - 1] {
+        let table = TableRoom(paid=paid, width=most // 4);
+        t.check_true(table.grow(Budget.new(most), paid) is Err, f"a table twice as large as {paid}");
+        t.check_true(table.paid == paid, "which is not paid for");
+        let list_ = ListRoom(paid=paid, width=most);
+        t.check_true(list_.grow(Budget.new(most), paid, 1) is Err, f"a list twice as long as {paid}");
+        t.check_true(list_.paid == paid, "which is not paid for either");
+    }
+    let thin = TableRoom(paid=quarter, width=1);
+    t.check_true(thin.grow(Budget.new(most), quarter) is Err, "2^63 slots");
+    t.check_true(ListRoom(paid=1, width=1).grow(Budget.new(most), most, 1) is Err, "2^63 items");
+    t.check_true(ListRoom.new(0).grow(Budget.new(0), most - 2, 1) is Ok, "items that take no words");
+    # 114 entries need 130 slots, so there are 256; 57 need 65, so there were 128.
+    let budget = Budget.new(1000);
+    let grown = TableRoom(paid=57, width=1).grow(budget, 57);
+    t.check_true(grown is Ok and budget.spent == 144, f"room for 114 entries: {budget.spent} words");
+}
+
+# The bytes that what is left of a budget pays for.
+fn test_left_bytes() {
+    let most = 9223372036854775807;
+    let budget = Budget.new(10);
+    t.check_true(budget.charge(4) is Ok and budget.left_bytes() == 48, "six words");
+    t.check_true(budget.charge(7) is Err and budget.left_bytes() == 0, "none");
+    let eighth = most // 8;
+    let sizes = [Budget.new(limit).left_bytes() for limit in [eighth, eighth + 1, most]];
+    check_ints(sizes, [most - 7, most, most], "the bytes of the largest budgets");
+}
+
 # `afford` gives up exactly when `charge` would, and counts nothing when it does not.
 fn test_afford() -> Result<None, TooComplex> {
     let budget = Budget.new(10);
     budget.charge(4)?;
     budget.afford(6)?;
     t.check_true(budget.spent == 4 and budget.left() == 6, "all that is left");
-    t.check_true(budget.afford(7) is Err and budget.spent == 11, "one more");
+    budget.charge(6)?;
+    budget.afford(0)?;
+    t.check_true(budget.spent == 10 and budget.left() == 0, "nothing is asked for and none is left");
+    t.check_true(budget.afford(1) is Err and budget.spent == 11, "one more");
+    t.check_true(budget.afford(0) is Err and budget.charge(0) is Err, "past the limit");
     return Ok(None);
 }
 
@@ -355,6 +417,9 @@ pub fn run() {
     test_too_complex();
     test_too_complex_after_unreachable();
     test_large_amounts();
+    test_amounts_below_zero();
+    test_rooms_too_large();
+    test_left_bytes();
     test_quotes();
     test_domains();
     test_every_limit();
