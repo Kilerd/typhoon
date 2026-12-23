@@ -1,5 +1,6 @@
 # The generated constructor of a struct, `Point(x=1, y=2)`: it takes one keyword
-# argument for each field, and a field with a constant default may be left out.
+# argument for each field, and a field with a constant default may be left out. A union
+# variant with named fields is constructed the same way.
 
 import ast.nodes.Arg;
 import diag.types as diag_types;
@@ -12,9 +13,9 @@ import sema.symbols.ConstValue;
 import sema.types_defs.FieldInfo;
 import sema.types_names;
 
-# What a constructor builds: the name of the type, its fields and their defaults, and
+# What a constructor builds: how a diagnostic names it, its fields and their defaults, and
 # where it is named.
-struct Callee {
+pub struct Callee {
     name: str
     fields: list<FieldInfo>
     defaults: list<ConstValue | None>
@@ -71,7 +72,7 @@ impl Constructors for Checker {
 # Matches the arguments of a constructor to the fields of `callee` and takes the
 # missing ones from their defaults: a value for each field in declaration order, and
 # the order they are evaluated in. `None` after reporting a mistake.
-fn keyword_fields(
+pub fn keyword_fields(
     c: Checker,
     callee: Callee,
     args: list<Arg>,

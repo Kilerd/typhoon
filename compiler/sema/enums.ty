@@ -1,0 +1,282 @@
+# The declarations of unions and enums: their names, the payload types of their variants,
+# and the backing values of a pure `enum`.
+#
+# Everything here is resolved while the items of a program are collected. The layout of
+# each type is fixed right after, before the body of any function is checked.
+
+import ast.items.EnumDecl;
+import ast.items.EnumKind;
+import ast.items.VariantDecl;
+import ast.items.VariantField;
+import ast.items.VariantPayload;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import lexer.format as lex_format;
+import sema.assign;
+import sema.consts;
+import sema.mod_names;
+import sema.resolve;
+import sema.state.Checker;
+import sema.state_modules;
+import sema.symbols.ConstValue;
+import sema.symbols.EnumEntry;
+import sema.type_decl.TypeDef;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+import sema.types_enums.EnumBacking;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+import sema.types_names;
+import support.buf.ByteBuf;
+
+pub trait EnumDeclarations {
+    fn collect_enum_name(self, decl: EnumDecl, def: TypeDef);
+    fn collect_enum_variants(self, decl: EnumDecl);
+}
+
+impl EnumDeclarations for Checker {
+    # Registers the name of a union or enum, before any type is resolved.
+    fn collect_enum_name(self, decl: EnumDecl, def: TypeDef) {
+        let key = self.decl_key(decl.name);
+        if self.duplicate_name(key, decl.name.span) {
+            self.poisoned.add(key);
+            return;
+        }
+        if len(decl.generics) > 0 {
+            self.collect_generic_enum(decl, def.methods);
+            return;
+        }
+        let path = StructPath(
+            module=state_modules.path_of_key(key),
+            base=decl.name.name,
+            args=[],
+        );
+        let (id, _) = self.types.declare_enum(path);
+        self.types.set_enum_kind(id, decl.kind);
+        self.enums[key] = EnumEntry(id=id, name_span=decl.name.span);
+    }
+
+    # Resolves the payload types of the variants of a union, or the backing values of an
+    # enum. One whose name was taken already is not registered, and has nothing to
+    # resolve.
+    fn collect_enum_variants(self, decl: EnumDecl) {
+        let key = self.decl_key(decl.name);
+        if key not in self.enums {
+            return;
+        }
+        let id = self.enums[key].id;
+        self.display_from(decl.name.span);
+        self.types.set_variants(id, resolve_variants(self, decl));
+        if decl.kind == EnumKind.Pure {
+            resolve_backing(self, id, decl);
+        }
+    }
+}
+
+# ---- Variants ----
+
+# The variants of `decl`, reporting a repeated one and a payload of the type `None`.
+fn resolve_variants(c: Checker, decl: EnumDecl) -> list<VariantInfo> {
+    let first: dict<str, tuple<int, int, int>> = {};
+    let variants: list<VariantInfo> = [];
+    for variant in decl.variants {
+        let name = variant.name.as_str();
+        if name in first {
+            let noun = decl.kind.item_noun();
+            let diag = diag_types.Diagnostic.error(f"the {noun} `{name}` is declared twice");
+            diag.add_label(variant.name.span, f"duplicate {noun}");
+            diag.add_secondary(first[name], "first declared here");
+            c.error(diag);
+        } else {
+            first[name] = variant.name.span;
+        }
+        variants.append(VariantInfo(name=name, shape=payload_shape(c, variant.payload)));
+    }
+    return variants;
+}
+
+fn payload_shape(c: Checker, payload: VariantPayload) -> VariantShape {
+    match payload {
+        VariantPayload.Unit => { return VariantShape.Unit; }
+        VariantPayload.Tuple(types) => {
+            return VariantShape.Tuple([payload_type(c, ty, None) for ty in types]);
+        }
+        VariantPayload.Named(fields) => { return VariantShape.Named(named_payload(c, fields)); }
+    }
+}
+
+# The fields of a named variant. A repeated name is reported, and the field left out.
+fn named_payload(c: Checker, fields: list<VariantField>) -> list<FieldInfo> {
+    let first: dict<str, tuple<int, int, int>> = {};
+    let infos: list<FieldInfo> = [];
+    for field in fields {
+        let name = field.name.as_str();
+        let ty = payload_type(c, field.ty, field.name);
+        if name in first {
+            let diag = diag_types.Diagnostic.error(f"the field `{name}` is declared twice");
+            diag.add_label(field.name.span, "duplicate field");
+            diag.add_secondary(first[name], "first declared here");
+            c.error(diag);
+            continue;
+        }
+        first[name] = field.name.span;
+        infos.append(FieldInfo(name=name, ty=ty));
+    }
+    return infos;
+}
+
+# The type of one payload field, whose name is `name` in a named variant. `None` is no
+# type of a value.
+fn payload_type(c: Checker, written: TypeExpr, name: Ident | None) -> int {
+    let ty = c.resolve_type(written);
+    if ty != types_defs.TYPE_UNIT {
+        return ty;
+    }
+    let what = if name is None { "a payload field" } else { f"the field `{name.as_str()}`" };
+    let diag = diag_types.Diagnostic.error(f"{what} cannot have type `None`");
+    diag.add_label(written.span, "`None` is not a value type");
+    diag.add_help("use a unit variant instead");
+    c.error(diag);
+    return types_defs.TYPE_ERROR;
+}
+
+# ---- Backing values ----
+
+# Resolves the backing type of the enum `id` and the value of each of its members.
+fn resolve_backing(c: Checker, id: int, decl: EnumDecl) {
+    let written = decl.backing;
+    if written is None {
+        report_unbacked_values(c, decl);
+        return;
+    }
+    let ty = c.resolve_type(written);
+    if ty == types_defs.TYPE_INT {
+        let values = [as_int(value) for value in member_values(c, decl, ty)];
+        c.types.set_enum_backing(id, EnumBacking.Int(values));
+        return;
+    }
+    if ty == types_defs.TYPE_STR {
+        let values = [as_str(value) for value in member_values(c, decl, ty)];
+        c.types.set_enum_backing(id, EnumBacking.Str(values));
+        return;
+    }
+    if ty != types_defs.TYPE_ERROR {
+        let diag = diag_types.Diagnostic.error(
+            f"invalid backing type `{c.types.name(ty)}` for enum `{decl.name.as_str()}`",
+        );
+        diag.add_label(written.span, "expected `int` or `str`");
+        diag.add_help("an `enum` backing type must be `int` or `str`");
+        c.error(diag);
+    }
+    c.types.set_enum_backing_invalid(id);
+}
+
+# Reports each value written in an enum that has no backing type.
+fn report_unbacked_values(c: Checker, decl: EnumDecl) {
+    let owner = decl.name.as_str();
+    for variant in decl.variants {
+        let value = variant.value;
+        if value is None {
+            continue;
+        }
+        let diag = diag_types.Diagnostic.error(
+            f"member `{variant.name.as_str()}` cannot have a value without a backing type",
+        );
+        diag.add_label(value.span, "unexpected member value");
+        diag.add_help(f"declare a backing type such as `enum {owner}: int` or `enum {owner}: str`");
+        c.error(diag);
+    }
+}
+
+# The value of each member of `decl` as a constant of the type `want`, `None` for one
+# that was reported. Two members never have the same value.
+fn member_values(c: Checker, decl: EnumDecl, want: int) -> list<ConstValue | None> {
+    let owner = decl.name.as_str();
+    # The member that has a value first, by how a diagnostic writes the value.
+    let first: dict<str, tuple<str, tuple<int, int, int>>> = {};
+    let values: list<ConstValue | None> = [];
+    for variant in decl.variants {
+        let value = member_value(c, owner, variant, want);
+        values.append(value);
+        if value is None {
+            continue;
+        }
+        let written = variant.value;
+        let at = if written is None { variant.name.span } else { written.span };
+        let shown = value_text(value);
+        if shown in first {
+            let (name, span) = first[shown];
+            let diag = diag_types.Diagnostic.error(
+                f"duplicate backing value `{shown}` in enum `{owner}`",
+            );
+            diag.add_label(at, "duplicate backing value");
+            diag.add_secondary(span, f"first used by `{name}` here");
+            c.error(diag);
+        } else {
+            first[shown] = (variant.name.as_str(), at);
+        }
+    }
+    return values;
+}
+
+# The value written for one member of the enum `owner`; `None` after reporting that it
+# is missing or no constant of the type `want`.
+fn member_value(c: Checker, owner: str, variant: VariantDecl, want: int) -> ConstValue | None {
+    let written = variant.value;
+    if written is None {
+        let (name, ty) = (variant.name.as_str(), c.types.name(want));
+        let diag = diag_types.Diagnostic.error(
+            f"enum `{owner}` has backing type `{ty}`, so member `{name}` must specify a value",
+        );
+        diag.add_label(variant.name.span, "missing backing value");
+        diag.add_help(f"write `{name} = <{ty}>`");
+        c.error(diag);
+        return None;
+    }
+    let value = c.eval_const(written);
+    if value is None {
+        return None;
+    }
+    if value.ty() != want {
+        c.mismatch(written.span, want, value.ty());
+        return None;
+    }
+    return value;
+}
+
+# A backing value as a diagnostic writes it.
+fn value_text(value: ConstValue) -> str {
+    match value {
+        ConstValue.Str(text) => {
+            let out = ByteBuf.new();
+            lex_format.push_escaped_str(out, text);
+            return out.to_str();
+        }
+        _ => { return str(as_int(value)); }
+    }
+}
+
+# The value of an `int` member, 0 for one that was reported.
+fn as_int(value: ConstValue | None) -> int {
+    if value is None {
+        return 0;
+    }
+    match value {
+        ConstValue.Int(number) => { return number; }
+        _ => { return 0; }
+    }
+}
+
+# The value of a `str` member, empty for one that was reported.
+fn as_str(value: ConstValue | None) -> str {
+    if value is None {
+        return "";
+    }
+    match value {
+        ConstValue.Str(text) => { return text; }
+        _ => { return ""; }
+    }
+}

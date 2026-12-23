@@ -17,30 +17,40 @@ import sema.types_defs;
 import sema.types_defs.FieldInfo;
 import sema.types_defs.Nominal;
 
+# What the parts of an operand are: the members of a tuple, the fields of a struct, or the
+# payload of one variant of a union.
+pub union Parts {
+    Members
+    Fields(int)
+    Payload(enum_id: int, variant: int)
+}
+
 # An operand of a function that works part by part: the parameter that holds it, its
-# type, and the struct it is an instance of, `None` for a tuple.
-struct Operand {
+# type, and what its parts are.
+pub struct Operand {
     param: int
     ty: int
-    struct_id: int | None
+    parts: Parts
     span: tuple<int, int, int>
 }
 
 impl Operand {
-    # The field or member `index`, of the type `ty`. Every use gets its own node.
-    fn part(self, index: int, ty: int) -> HirExpr {
+    # The part `index`, of the type `ty`. Every use gets its own node.
+    pub fn part(self, index: int, ty: int) -> HirExpr {
         let whole = hir_build.local(self.param, self.ty, self.span);
-        let id = self.struct_id;
-        if id is None {
-            return HirExpr.new(HirExprKind.TupleGet(tuple=whole, index=index), ty, self.span);
-        }
-        let kind = HirExprKind.GetField(obj=whole, struct_id=id, field=index);
+        let kind = match self.parts {
+            Parts.Members => { HirExprKind.TupleGet(tuple=whole, index=index) }
+            Parts.Fields(id) => { HirExprKind.GetField(obj=whole, struct_id=id, field=index) }
+            Parts.Payload(enum_id=id, variant=variant) => {
+                HirExprKind.EnumField(value=whole, enum_id=id, variant_idx=variant, field_idx=index)
+            }
+        };
         return HirExpr.new(kind, ty, self.span);
     }
 }
 
 fn tuple_operand(param: int, ty: int, span: tuple<int, int, int>) -> Operand {
-    return Operand(param=param, ty=ty, struct_id=None, span=span);
+    return Operand(param=param, ty=ty, parts=Parts.Members, span=span);
 }
 
 fn members_of(c: Checker, ty: int) -> list<int> {
@@ -77,7 +87,7 @@ pub fn tuple_hash(c: Checker, ty: int, span: tuple<int, int, int>) -> list<HirSt
 
 # The order of `a` and `b`, whose parts have the types `tys`: the first parts that
 # differ decide by `op`, as in Python. Of equal sequences, only `<=` and `>=` hold.
-fn lexicographic(
+pub fn lexicographic(
     c: Checker,
     op: CmpOp,
     a: Operand,
@@ -200,10 +210,13 @@ pub fn derived(
     span: tuple<int, int, int>,
 ) -> list<HirStmt> {
     let fields = c.types.class_info(id).fields;
-    let this = Operand(param=0, ty=ty, struct_id=id, span=span);
-    let other = Operand(param=1, ty=ty, struct_id=id, span=span);
+    let this = Operand(param=0, ty=ty, parts=Parts.Fields(id), span=span);
+    let other = Operand(param=1, ty=ty, parts=Parts.Fields(id), span=span);
     match builtin {
-        BuiltinTrait.Eq => { return [hir_build.ret(fields_equal(c, this, other, fields, span))]; }
+        BuiltinTrait.Eq => {
+            let tys = [field.ty for field in fields];
+            return [hir_build.ret(parts_equal(c, this, other, tys, span))];
+        }
         BuiltinTrait.Ord => {
             for field in fields {
                 let _ = c.ensure_ord(field.ty, span);
@@ -224,17 +237,17 @@ pub fn derived(
     }
 }
 
-# Whether every field of `this` and `other` is equal.
-fn fields_equal(
+# Whether the parts of `this` and `other`, whose types are `tys`, are all equal.
+pub fn parts_equal(
     c: Checker,
     this: Operand,
     other: Operand,
-    fields: list<FieldInfo>,
+    tys: list<int>,
     span: tuple<int, int, int>,
 ) -> HirExpr {
     let mut all: HirExpr | None = None;
-    for index in range(len(fields)) {
-        let ty = fields[index].ty;
+    for index in range(len(tys)) {
+        let ty = tys[index];
         let _ = c.ensure_eq(ty, span);
         let equal = c.eq_values(this.part(index, ty), other.part(index, ty), span);
         let before = all;

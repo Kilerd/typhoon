@@ -1,0 +1,75 @@
+# Self-tests of what the output of a program does not show: which functions the runtime
+# is given for the table keys of a program.
+
+import sema.hir_program.HirProgram;
+import sema.hir_program.NominalFns;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as tests;
+import sema.types_defs.Nominal;
+
+fn program() -> list<str> {
+    return [
+        "enum Color { Red, Green }",
+        "@derive(Eq, Hash)",
+        "union Quiet { A, B }",
+        "@derive(Eq, Hash, Repr)",
+        "union Shown { A, B }",
+        "@derive(Eq, Hash)",
+        "union Loaded { A, B(int) }",
+        "@derive(Eq, Hash, Repr)",
+        "union Both { A, B(int) }",
+        "@derive(Eq)",
+        "union Half { A, B }",
+        "impl Hash for Half { fn __hash__(self) -> int { 1 } }",
+        "enum Unused { A }",
+        "fn main() {",
+        "    let a = {Color.Red};",
+        "    let b = {Quiet.A: 1};",
+        "    let c = {Shown.A: 1};",
+        "    let d = {Loaded.A: 1};",
+        "    let e = {Both.A: 1};",
+        "    let f = {Half.A: 1};",
+        "}",
+    ];
+}
+
+# `label id = name` for each union or enum with a function in `table`.
+fn rows(made: HirProgram, label: str, table: NominalFns) -> list<str> {
+    let found: list<str> = [];
+    for id in range(7) {
+        let func = table.get(Nominal.Enum(id));
+        if func is not None {
+            found.append(f"{label} 1:{id} = {made.functions[func].name}");
+        }
+    }
+    return found;
+}
+
+# A key that is a tag alone, with derived methods, needs none but the one that shows it.
+fn test_functions_of_keys() {
+    let made = tests.check_files([("main.ty", program())]).program;
+    if made is None {
+        t.fail("the program is accepted");
+        return;
+    }
+    let p = made.protocols;
+    t.check_lines(
+        rows(made, "eq", p.eq) + rows(made, "repr", p.repr) + rows(made, "hash", p.hash) + rows(made, "probe", p.key_probe),
+        [
+            "repr 1:0 = Color.__repr__",
+            "repr 1:2 = Shown.__repr__",
+            "repr 1:4 = Both.__repr__",
+            "hash 1:3 = Loaded.__hash__",
+            "hash 1:4 = Both.__hash__",
+            "hash 1:5 = Half.__hash__",
+            "probe 1:3 = probe<Loaded>",
+            "probe 1:4 = probe<Both>",
+            "probe 1:5 = probe<Half>",
+        ],
+        "functions of keys",
+    );
+}
+
+pub fn run() {
+    test_functions_of_keys();
+}

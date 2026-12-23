@@ -20,10 +20,10 @@ pub trait KeyProtocols {
 }
 
 impl KeyProtocols for Checker {
-    # Registers the `__hash__` and the probe function of each struct used as a dict key
-    # or a set element, and its `__repr__` when it has one, which the panic about a
-    # missing key prints. `seen` are the keys registered already; returns whether there
-    # was another.
+    # Registers the `__hash__` and the probe function of each struct, union or enum used
+    # as a dict key or a set element, and its `__repr__` when it has one, which the panic
+    # about a missing key prints. `seen` are the keys registered already; returns whether
+    # there was another.
     fn register_class_keys(
         self,
         seen: set<tuple<int, int>>,
@@ -36,7 +36,12 @@ impl KeyProtocols for Checker {
             }
             seen.add(nominal.key());
             added = True;
-            if self.register_enum_key(nominal, span) {
+            let ty = self.types.nominal_ty(nominal);
+            # The runtime hashes and compares such a key without calling anything.
+            if is_plain_tag(self, nominal) {
+                if self.is_key_type(ty) {
+                    register_repr(self, nominal, ty, span);
+                }
                 continue;
             }
             let hash = self.proto_method(nominal, BuiltinTrait.Hash, span);
@@ -49,7 +54,6 @@ impl KeyProtocols for Checker {
                 continue;
             }
             self.traits.hash_fns.insert(nominal, hash);
-            let ty = self.types.nominal_ty(nominal);
             register_repr(self, nominal, ty, span);
             let probe = self.synth_fn(SynthKind.KeyProbe, ty, span);
             self.traits.key_probes.insert(nominal, probe);
@@ -82,6 +86,14 @@ fn is_placeholder(c: Checker, nominal: Nominal) -> bool {
     match nominal {
         Nominal.Struct(id) => { return c.is_opaque(id); }
         Nominal.Enum(_) => { return False; }
+    }
+}
+
+# Whether a value of `nominal` is a tag alone, with derived methods.
+fn is_plain_tag(c: Checker, nominal: Nominal) -> bool {
+    match nominal {
+        Nominal.Struct(_) => { return False; }
+        Nominal.Enum(id) => { return c.types.enum_info(id).is_derived_unit(); }
     }
 }
 

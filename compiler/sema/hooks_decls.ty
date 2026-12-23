@@ -1,5 +1,5 @@
-# Stand-ins for the passes over declarations that are not ported yet: unions and enums,
-# and generic items.
+# Stand-ins for the passes over declarations that are not ported yet, those for generic
+# items.
 #
 # As in `sema.s1_hooks`, a stand-in reports what it cannot check. The name of a
 # declaration it rejects is poisoned, so that no use of it is reported again.
@@ -11,23 +11,13 @@ import ast.items.StructDecl;
 import ast.types.GenericParam;
 import ast.types.Ident;
 import diag.types as diag_types;
-import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirFunction;
-import sema.hir_program.HirLocal;
 import sema.mod_names;
 import sema.protocols_synth;
-import sema.protocols_synth.HelperShape;
 import sema.s1_hooks;
 import sema.state.Checker;
-import sema.state_traits.BuiltinTrait;
-import sema.state_traits.SynthJob;
-import sema.state_traits.SynthKind;
 import sema.symbols.MethodDecl;
 import sema.type_decl.TypeDecl;
-import sema.type_decl.TypeDef;
-import sema.types_defs;
-import sema.types_defs.Nominal;
-import sema.types_names;
 
 # Reports the declaration `what` of the item `name`, and poisons the name, which no
 # later item may take.
@@ -40,102 +30,9 @@ fn reject_item(c: Checker, what: str, name: Ident) {
     }
 }
 
-# ---- Unions and enums ----
-
-pub trait EnumDeclarations {
-    fn collect_enum_name(self, decl: EnumDecl, def: TypeDef);
-    fn collect_enum_variants(self, decl: EnumDecl);
-}
-
-impl EnumDeclarations for Checker {
-    # Registers the name of a union or enum.
-    fn collect_enum_name(self, decl: EnumDecl, def: TypeDef) {
-        reject_item(self, f"the {decl.kind.noun()}", decl.name);
-    }
-
-    # The payloads of the variants of `decl`, whose name was rejected.
-    fn collect_enum_variants(self, decl: EnumDecl) {}
-}
-
-# What a derivation needs of a union or enum. No declaration of one is accepted, so
-# only a type registered by hand gets here.
-pub trait EnumDerivations {
-    fn payload_fields(self, id: int, span: tuple<int, int, int>) -> list<tuple<str, int>>;
-    fn derived_enum_body(
-        self,
-        builtin: BuiltinTrait,
-        ty: int,
-        span: tuple<int, int, int>,
-    ) -> list<HirStmt>;
-    fn register_enum_key(self, nominal: Nominal, span: tuple<int, int, int>) -> bool;
-}
-
-impl EnumDerivations for Checker {
-    # Every payload field of the union `id`, with how a diagnostic names it.
-    fn payload_fields(self, id: int, span: tuple<int, int, int>) -> list<tuple<str, int>> {
-        s1_hooks.not_ported(self, "a derivation for a union or enum", span);
-        return [];
-    }
-
-    # The method of `builtin` that the union or enum `ty` derives.
-    fn derived_enum_body(
-        self,
-        builtin: BuiltinTrait,
-        ty: int,
-        span: tuple<int, int, int>,
-    ) -> list<HirStmt> {
-        s1_hooks.not_ported(self, "a derivation for a union or enum", span);
-        return [];
-    }
-
-    # Registers what a table with the keys `nominal` needs; `False` for a struct.
-    fn register_enum_key(self, nominal: Nominal, span: tuple<int, int, int>) -> bool {
-        match nominal {
-            Nominal.Struct(_) => { return False; }
-            Nominal.Enum(_) => {
-                let name = self.types.nominal_name(nominal);
-                s1_hooks.not_ported(self, f"`{name}` as a table key", span);
-                return True;
-            }
-        }
-    }
-}
-
-# ---- Helpers of other passes ----
-
-pub trait OtherHelpers {
-    fn other_helper_shape(
-        self,
-        kind: SynthKind,
-        ty: int,
-        span: tuple<int, int, int>,
-    ) -> HelperShape;
-    fn other_helper_body(self, job: SynthJob, locals: list<HirLocal>) -> list<HirStmt>;
-}
-
-impl OtherHelpers for Checker {
-    # How a built-in member of an enum is declared as a function. No stand-in requests
-    # one.
-    fn other_helper_shape(
-        self,
-        kind: SynthKind,
-        ty: int,
-        span: tuple<int, int, int>,
-    ) -> HelperShape {
-        s1_hooks.not_ported(self, "a function written by the checker", span);
-        return HelperShape(label="helper", params=[], ret=types_defs.TYPE_ERROR);
-    }
-
-    # The body of such a function, which was rejected when it was requested.
-    fn other_helper_body(self, job: SynthJob, locals: list<HirLocal>) -> list<HirStmt> {
-        return [];
-    }
-}
-
-# ---- Generic items and instances ----
-
 pub trait GenericItems {
     fn collect_generic_class(self, decl: StructDecl, methods: list<MethodDecl>);
+    fn collect_generic_enum(self, decl: EnumDecl, methods: list<MethodDecl>);
     fn collect_generic_fn(self, decl: FnDecl);
     fn validate_generic_classes(self);
     fn validate_generic_enums(self);
@@ -149,6 +46,11 @@ impl GenericItems for Checker {
     # Registers a generic struct.
     fn collect_generic_class(self, decl: StructDecl, methods: list<MethodDecl>) {
         reject_item(self, "the generic struct", decl.name);
+    }
+
+    # Registers a generic union.
+    fn collect_generic_enum(self, decl: EnumDecl, methods: list<MethodDecl>) {
+        reject_item(self, f"the generic {decl.kind.noun()}", decl.name);
     }
 
     # Registers a generic function. One that can never be one takes no name: it has a

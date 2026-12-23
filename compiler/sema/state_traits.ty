@@ -171,6 +171,13 @@ impl SynthKind {
     }
 }
 
+# How such a function is declared: the start of its name, its parameters and its result.
+pub struct HelperShape {
+    label: str
+    params: list<tuple<str, int>>
+    ret: int
+}
+
 # A function the checker writes itself, built once its signature is
 # registered. `ty` is the type it is derived for, or its operand type.
 pub struct SynthJob {

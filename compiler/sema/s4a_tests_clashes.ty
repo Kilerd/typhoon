@@ -1,0 +1,196 @@
+# Self-tests of unions and enums whose name is taken.
+
+import sema.s1b_tests_support as tests;
+
+fn test_names_that_are_taken() {
+    tests.rejects(
+        "names that are taken",
+        [
+            "struct P { x: int }",
+            "union P { A }",
+            "enum P { A }",
+            "enum Q { A }",
+            "struct Q { x: int }",
+            "fn Q() {}",
+            "const Q: int = 1;",
+            "trait Q { fn go(self); }",
+            "union R { A }",
+            "union R { B }",
+            "fn main() { let p = P(x=1); let q = Q.A; let r = R.A; let s = R.B; }",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `Q` is defined multiple times / ^[Q] `Q` redefined here / -[Q] previous definition here",
+            "the name `Q` is defined multiple times / ^[Q] `Q` redefined here / -[Q] previous definition here",
+            "the name `R` is defined multiple times / ^[R] `R` redefined here / -[R] previous definition here",
+            "the name `Q` is defined multiple times / ^[Q] `Q` redefined here / -[Q] previous definition here",
+            "the name `Q` is defined multiple times / ^[Q] `Q` redefined here / -[Q] previous definition here",
+            "`R` has no variant `A` / ^[A] unknown variant / help: `R` has `B`",
+        ],
+    );
+}
+
+fn test_the_derivations_of_a_type_whose_name_is_taken() {
+    tests.rejects(
+        "the derivations of a type whose name is taken",
+        [
+            "struct P { x: int }",
+            "@derive(Eq, Hash, Nope)",
+            "union P { A(float), A }",
+            "@derive(Ord, Eq)",
+            "enum P: float { name, X = 1 }",
+            "impl P { fn A(self) {} fn x(self) {} fn go(self) {} }",
+            "fn main() { print(P(x=1).go(), P.A, P.name); }",
+        ],
+        [
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / help: only `Eq`, `Ord`, `Hash` and `Repr` can be derived",
+            "`name` is a reserved built-in member of pure `enum` `P` / ^[name] reserved built-in member name / help: pick another member name",
+            "pure `enum` `P` already implements `Eq` by default / ^[Eq] redundant in `@derive(...)` / help: remove `Eq` from `@derive(...)`; only `Ord` needs to be derived on an `enum`",
+            "`P` has two members named `x` / ^[x] the method `x` / -[x] the field `x` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "cannot print a value of type `None` / ^[P(x=1).go()] this expression produces no value",
+        ],
+    );
+}
+
+fn test_names_of_the_language() {
+    tests.rejects(
+        "names of the language",
+        [
+            "union Result { A }",
+            "enum str { A }",
+            "enum bytes { A }",
+            "union list { A }",
+            "enum Self { A }",
+            "union Eq { A }",
+            "enum print { A }",
+            "enum Repr { A }",
+            "fn main() { print(1); }",
+        ],
+        [
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `bytes` is reserved for the builtin type / ^[bytes] pick another name",
+            "`Eq` is the name of a builtin trait / ^[Eq] pick another name / note: see DESIGN.md section 3.11",
+            "`Repr` is the name of a builtin trait / ^[Repr] pick another name / note: see DESIGN.md section 3.11",
+        ],
+    );
+}
+
+fn test_builtin_functions_and_variables() {
+    tests.accepts(
+        "builtin functions and variables",
+        [
+            "enum hash { A, B }",
+            "union len { A }",
+            "enum range { X }",
+            "fn main() { let a = hash.A; let b = len.A; let c = range.X; let _ = (a, b, c); }",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local a: hash",
+            "  local b: len",
+            "  local c: range",
+            "  local _: tuple<hash, len, range>",
+            "  a = hash.A:hash",
+            "  b = len.A:len",
+            "  c = range.X:range",
+            "  _ = (a:hash, b:len, c:range):tuple<hash, len, range>",
+            "fn hash.__eq__(self: hash, other: hash) -> bool [id=1, sym=ty_method_hash.__eq__, mod=<builtin>]",
+            "  if (tag(self:hash):int != tag(other:hash):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:hash):int:",
+            "    default:",
+            "      return True:bool",
+            "fn hash.__hash__(self: hash) -> int [id=2, sym=ty_method_hash.__hash__, mod=<builtin>]",
+            "  switch tag(self:hash):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:hash):int):int * 1099511628211:int):int",
+            "fn hash.__repr__(self: hash) -> str [id=3, sym=ty_method_hash.__repr__, mod=<builtin>]",
+            "  switch tag(self:hash):int:",
+            "    case 0:",
+            "      return \"hash.A\":str",
+            "    case 1:",
+            "      return \"hash.B\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn range.__eq__(self: range, other: range) -> bool [id=4, sym=ty_method_range.__eq__, mod=<builtin>]",
+            "  if (tag(self:range):int != tag(other:range):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:range):int:",
+            "    default:",
+            "      return True:bool",
+            "fn range.__hash__(self: range) -> int [id=5, sym=ty_method_range.__hash__, mod=<builtin>]",
+            "  switch tag(self:range):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:range):int):int * 1099511628211:int):int",
+            "fn range.__repr__(self: range) -> str [id=6, sym=ty_method_range.__repr__, mod=<builtin>]",
+            "  switch tag(self:range):int:",
+            "    case 0:",
+            "      return \"range.X\":str",
+            "    default:",
+            "      return \"\":str",
+        ],
+    );
+}
+
+fn test_the_entry_point() {
+    tests.rejects(
+        "the entry point",
+        ["enum main { A }"],
+        [
+            "this program has no `main` function / ^[main.ty:0] this file declares no entry point / note: every program needs an entry point, see DESIGN.md section 3.3 / help: add `fn main() {}` as the entry point",
+        ],
+    );
+}
+
+fn test_an_enum_and_an_extern_block() {
+    tests.rejects(
+        "an enum and an extern block",
+        [
+            "extern c { fn abs(n: c_int) -> c_int; }",
+            "enum c { A }",
+            "enum d { A }",
+            "extern d { fn labs(n: int) -> int; }",
+            "fn main() { print(c.abs(1), d.A); }",
+        ],
+        [
+            "the name `c` is defined multiple times / ^[c] `c` redefined here / -[c] previous definition here",
+            "the name `d` is defined multiple times / ^[d] `d` redefined here / -[d] previous definition here",
+            "`c` has no associated function `abs` / ^[abs] unknown associated function",
+        ],
+    );
+}
+
+fn test_a_generic_union_that_comes_second() {
+    tests.rejects(
+        "a generic union that comes second",
+        [
+            "enum H { A }",
+            "union H<T> { A(T), B }",
+            "union K { X, Y }",
+            "union K<T> { X }",
+            "struct S { n: int }",
+            "union S<T> { A(T) }",
+            "fn main() { let h = H.A; let k = K.X; let s = S(n=1); }",
+        ],
+        [
+            "the name `H` is defined multiple times / ^[H] `H` redefined here / -[H] previous definition here",
+            "the name `K` is defined multiple times / ^[K] `K` redefined here / -[K] previous definition here",
+            "the name `S` is defined multiple times / ^[S] `S` redefined here / -[S] previous definition here",
+            "cannot find type `T` in this scope / ^[T] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "variant `H.A` requires arguments / ^[H.A] this variant carries a payload / help: call it as `H.A(...)`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_names_that_are_taken();
+    test_the_derivations_of_a_type_whose_name_is_taken();
+    test_names_of_the_language();
+    test_builtin_functions_and_variables();
+    test_the_entry_point();
+    test_an_enum_and_an_extern_block();
+    test_a_generic_union_that_comes_second();
+}

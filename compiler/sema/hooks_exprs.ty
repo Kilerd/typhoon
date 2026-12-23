@@ -1,5 +1,5 @@
-# Stand-ins for the passes that check expressions and are not ported yet: unions and
-# enums, and generic calls. As in `sema.s1_hooks`, each reports what it cannot check.
+# Stand-ins for the pass that checks generic calls, which is not ported yet. As in
+# `sema.s1_hooks`, each reports what it cannot check.
 
 import ast.nodes.Arg;
 import ast.nodes.Expr;
@@ -12,7 +12,6 @@ import sema.mod_names;
 import sema.s1_hooks;
 import sema.state.Checker;
 import sema.types_defs.Nominal;
-import sema.types_defs.TypeKind;
 import sema.types_names;
 
 # Reports the expression `what`, and returns its error value.
@@ -30,157 +29,6 @@ fn is_poisoned(c: Checker, base: Expr) -> bool {
         _ => { return False; }
     }
 }
-
-# ---- Unions and enums ----
-
-pub trait EnumMembers {
-    fn check_enum_attribute(
-        self,
-        base: Expr,
-        attr: Ident,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None;
-    fn check_enum_property(
-        self,
-        obj: HirExpr,
-        attr: Ident,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None;
-    fn enum_member_on_value(self, enum_id: int, name: Ident);
-    fn reject_pure_enum_prop_assign(self, obj: HirExpr, attr: Ident) -> bool;
-    fn check_variant_value(
-        self,
-        enum_id: int,
-        name: Ident,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_enum_call(
-        self,
-        enum_id: int,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn enum_called(
-        self,
-        enum_id: int,
-        callee_span: tuple<int, int, int>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn enum_method_call(
-        self,
-        enum_id: int,
-        recv: HirExpr,
-        base_name: str | None,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-}
-
-impl EnumMembers for Checker {
-    # `E.V` read as a value; `None` when `base` does not name a union or enum.
-    fn check_enum_attribute(
-        self,
-        base: Expr,
-        attr: Ident,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None {
-        match base.kind {
-            ExprKind.Name(name) => {
-                if self.fn_state.scope.contains(name.as_str()) {
-                    return None;
-                }
-                let key = self.key_of(name);
-                if key not in self.enums {
-                    return None;
-                }
-                return self.check_variant_value(self.enums[key].id, attr, span);
-            }
-            _ => { return None; }
-        }
-    }
-
-    # A property of an enum member, such as `e.ordinal`; `None` when `obj` is no union or
-    # enum value.
-    fn check_enum_property(
-        self,
-        obj: HirExpr,
-        attr: Ident,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None {
-        match self.types.get(obj.ty) {
-            TypeKind.Enum(_) => {
-                return rejected(self, f"the property `{attr.as_str()}`", attr.span);
-            }
-            _ => { return None; }
-        }
-    }
-
-    # Reports a member of a union or enum used as a field of a value of it.
-    fn enum_member_on_value(self, enum_id: int, name: Ident) {
-        s1_hooks.not_ported(self, f"the member `{name.as_str()}` of a union or enum", name.span);
-    }
-
-    # Rejects an assignment to a property of an enum member.
-    fn reject_pure_enum_prop_assign(self, obj: HirExpr, attr: Ident) -> bool {
-        match self.types.get(obj.ty) {
-            TypeKind.Enum(_) => {
-                s1_hooks.not_ported(self, f"the property `{attr.as_str()}`", attr.span);
-                return True;
-            }
-            _ => { return False; }
-        }
-    }
-
-    # The variant `name` of a union or enum, read as a value.
-    fn check_variant_value(
-        self,
-        enum_id: int,
-        name: Ident,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, f"the member `{name.as_str()}` of a union or enum", span);
-    }
-
-    # `E.name(args)`, a variant with a payload or an associated function.
-    fn check_enum_call(
-        self,
-        enum_id: int,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, f"the member `{name.as_str()}` of a union or enum", span);
-    }
-
-    # The error for `E(args)`, a union or enum called like a function.
-    fn enum_called(
-        self,
-        enum_id: int,
-        callee_span: tuple<int, int, int>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, "a call of a union or enum", callee_span);
-    }
-
-    # `recv.name(args)` on a union or enum.
-    fn enum_method_call(
-        self,
-        enum_id: int,
-        recv: HirExpr,
-        base_name: str | None,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        let what = f"the method `{name.as_str()}` of a union or enum";
-        s1_hooks.not_ported(self, what, name.span);
-        return self.error_expr(span);
-    }
-}
-
-# ---- Generic calls and types ----
 
 pub trait GenericUses {
     fn check_generic_call(

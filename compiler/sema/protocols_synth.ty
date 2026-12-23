@@ -12,9 +12,11 @@ import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirFunction;
 import sema.hir_program.HirLocal;
 import sema.protocols_bodies;
+import sema.protocols_enums;
 import sema.protocols_sort;
 import sema.state.Checker;
 import sema.state_traits.BuiltinTrait;
+import sema.state_traits.HelperShape;
 import sema.state_traits.SynthJob;
 import sema.state_traits.SynthKind;
 import sema.symbols;
@@ -22,14 +24,8 @@ import sema.symbols.FnSig;
 import sema.symbols.ParamSig;
 import sema.types_defs;
 import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
 import sema.types_names;
-
-# What a helper is called, and its parameters and result.
-pub struct HelperShape {
-    label: str
-    params: list<tuple<str, int>>
-    ret: int
-}
 
 pub trait SynthesizedFunctions {
     fn register_derived(
@@ -88,7 +84,7 @@ impl SynthesizedFunctions for Checker {
         if known is not None {
             return known;
         }
-        let shape = helper_shape(self, kind, ty, span);
+        let shape = helper_shape(self, kind, ty);
         let label = shape.label;
         let params: list<ParamSig> = [];
         for param in shape.params {
@@ -153,12 +149,7 @@ fn is_derived(kind: SynthKind) -> bool {
 }
 
 # How the helper `kind` for the type `ty` is declared.
-fn helper_shape(
-    c: Checker,
-    kind: SynthKind,
-    ty: int,
-    span: tuple<int, int, int>,
-) -> HelperShape {
+fn helper_shape(c: Checker, kind: SynthKind, ty: int) -> HelperShape {
     let (int_ty, bool_ty) = (types_defs.TYPE_INT, types_defs.TYPE_BOOL);
     match kind {
         SynthKind.TupleOrder(op) => {
@@ -188,7 +179,7 @@ fn helper_shape(
             let items = c.types.list_of(ty);
             return HelperShape(label="sorted", params=[("xs", items)], ret=items);
         }
-        _ => { return c.other_helper_shape(kind, ty, span); }
+        _ => { return protocols_enums.helper_shape(c, kind, ty); }
     }
 }
 
@@ -196,16 +187,13 @@ fn body_of(c: Checker, job: SynthJob, locals: list<HirLocal>) -> list<HirStmt> {
     let (ty, span) = (job.ty, job.span);
     match job.kind {
         SynthKind.Derive(builtin) => {
-            let nominal = c.types.nominal_of(ty);
-            if nominal is not None {
-                match nominal {
-                    Nominal.Struct(id) => {
-                        return protocols_bodies.derived(c, builtin, id, ty, span);
-                    }
-                    Nominal.Enum(_) => {}
+            match c.types.get(ty) {
+                TypeKind.Struct(id) => {
+                    return protocols_bodies.derived(c, builtin, id, ty, span);
                 }
+                TypeKind.Enum(id) => { return protocols_enums.derived(c, builtin, id, ty, span); }
+                _ => { return []; }
             }
-            return c.derived_enum_body(builtin, ty, span);
         }
         SynthKind.TupleOrder(op) => { return protocols_bodies.tuple_order(c, op, ty, span); }
         SynthKind.TupleHash => { return protocols_bodies.tuple_hash(c, ty, span); }
@@ -213,6 +201,6 @@ fn body_of(c: Checker, job: SynthJob, locals: list<HirLocal>) -> list<HirStmt> {
         SynthKind.Max => { return protocols_bodies.extreme(c, True, ty, span); }
         SynthKind.KeyProbe => { return protocols_bodies.key_probe(c, ty, locals, span); }
         SynthKind.Sort => { return protocols_sort.sort(c, ty, locals, span); }
-        _ => { return c.other_helper_body(job, locals); }
+        _ => { return protocols_enums.helper_body(c, job.kind, ty, span); }
     }
 }
