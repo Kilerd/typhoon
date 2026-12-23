@@ -1,0 +1,417 @@
+# The structs of a program with what their `impl` blocks add to them.
+#
+# The checker sees a struct as one record: its fields, every method and associated
+# function of the `impl` blocks that name it, and the traits it implements, derived by
+# `@derive(...)` or written as `impl Trait for S`. The records are built before any
+# type is resolved, and the rules that only need names are enforced here:
+#
+# * an `impl` is for a struct of the program and is written without type arguments;
+# * everything a struct has shares one namespace (`sema.structs_members`);
+# * an `impl Trait for S` holds only methods of the trait, each taking `self`, and
+#   there is one for each trait and struct;
+# * `@derive` lists only `Eq`, `Ord`, `Hash` and `Repr`, once each, and never together
+#   with a block for the same trait (`sema.structs_derives`).
+#
+# What needs types, such as the signatures of a trait and its missing methods, is
+# checked by `sema.traits_conform`.
+
+import ast.items.FnDecl;
+import ast.items.ImplDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.aug_assign;
+import sema.mod_coherence;
+import sema.mod_names;
+import sema.mod_visibility;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitImpl;
+import sema.state_traits.TraitMethodInfo;
+import sema.structs_derives;
+import sema.structs_members;
+import sema.structs_members.Member;
+import sema.structs_members.Origin;
+import sema.structs_members.Pending;
+import sema.structs_members.TraitBlock;
+import sema.structs_members.TypeNames;
+import sema.symbols.MethodDecl;
+import sema.type_decl.TypeDecl;
+import sema.type_decl.TypeDef;
+import sema.types_defs;
+
+pub trait StructPass {
+    fn lower_types(self, module: Module) -> list<TypeDef>;
+}
+
+impl StructPass for Checker {
+    # Every struct, union and enum of `module` in order, each struct with its derived
+    # traits and the `impl` blocks for it. The traits must be registered already.
+    fn lower_types(self, module: Module) -> list<TypeDef> {
+        let names = TypeNames.new();
+        for item in module.items {
+            match item {
+                Item.Struct(decl) => {
+                    names.add(self.decl_key(decl.name), TypeDecl.Struct(decl));
+                }
+                Item.Enum(decl) => { names.add(self.decl_key(decl.name), TypeDecl.Enum(decl)); }
+                _ => {}
+            }
+        }
+        let pending = [start_type(self, decl, names) for decl in names.decls];
+        for item in module.items {
+            match item {
+                Item.Impl(decl) => {
+                    let index = impl_target(self, decl, names);
+                    if index is not None {
+                        add_block(self, pending[index], decl, names);
+                    }
+                }
+                _ => {}
+            }
+        }
+        return [entry.def for entry in pending];
+    }
+}
+
+# The record of a type before its `impl` blocks: the fields of a struct and its derived
+# traits. A union or enum gets none: its pass, which rejects it, comes later.
+fn start_type(c: Checker, decl: TypeDecl, names: TypeNames) -> Pending {
+    let pending = Pending.new(decl);
+    match decl {
+        TypeDecl.Struct(written) => {
+            for field in written.fields {
+                pending.add_field(field.name.as_str(), field.name.span);
+            }
+            structs_derives.add_derives(c, pending, names);
+        }
+        TypeDecl.Enum(_) => {}
+    }
+    return pending;
+}
+
+# ---- What an `impl` block is for ----
+
+# The type an `impl` block is for, `None` after reporting a target that is not one of
+# the program.
+fn impl_target(c: Checker, decl: ImplDecl, names: TypeNames) -> int | None {
+    let target = decl.target_name.last();
+    let key = c.key_of(target);
+    let index = names.index_of(key);
+    if index is not None {
+        return index;
+    }
+    if key in c.poisoned {
+        return None;
+    }
+    let text = target.as_str();
+    if decl.trait_name is None and c.trait_of(target) is not None {
+        let diag = diag_types.Diagnostic.error(f"`{text}` is a trait, not a struct");
+        diag.add_label(target.span, "an `impl` block is for a struct");
+        diag.add_help(f"implement the trait for a struct: `impl {text} for Name {{ ... }}`");
+        c.error(diag);
+        return None;
+    }
+    let mut message = f"cannot find struct `{text}` in this scope";
+    let opaque = c.opaque_type_by_key(key);
+    if opaque is not None {
+        message = f"cannot implement anything for the builtin type `{opaque.qualified_name()}`";
+    } else if types_defs.is_builtin_type(text) {
+        message = f"cannot implement anything for the builtin type `{text}`";
+    }
+    let diag = diag_types.Diagnostic.error(message);
+    diag.add_label(target.span, "not a struct of this file");
+    diag.add_note("an `impl` block is for a struct declared in the same file");
+    c.error(diag);
+    return None;
+}
+
+# The type parameters of an `impl` block for `target`, which are those of the type in
+# order; `None` after reporting that the block cannot be attached.
+fn impl_params(c: Checker, decl: ImplDecl, target: TypeDecl) -> list<GenericParam> | None {
+    if len(target.generics()) > 0 {
+        return c.generic_impl_params(decl, target);
+    }
+    let name = target.name().as_str();
+    if len(decl.generics) > 0 {
+        let at = decl.generics[0].span;
+        report_not_generic(c, name, f"`{name}` is not generic", at, "unexpected type parameter");
+        return None;
+    }
+    if len(decl.target_args) > 0 {
+        let at = decl.target_args[0].span;
+        let message = f"`{name}` takes no type arguments";
+        report_not_generic(c, name, message, at, "unexpected type argument");
+        return None;
+    }
+    return [];
+}
+
+fn report_not_generic(
+    c: Checker,
+    name: str,
+    message: str,
+    at: tuple<int, int, int>,
+    label: str,
+) {
+    let diag = diag_types.Diagnostic.error(message);
+    diag.add_label(at, label);
+    diag.add_help(f"write `impl {name} {{ ... }}`");
+    c.error(diag);
+}
+
+# ---- The functions of an `impl` block ----
+
+# Adds the functions of one `impl` block to the type it is for.
+fn add_block(c: Checker, pending: Pending, decl: ImplDecl, names: TypeNames) {
+    let target = pending.def.decl;
+    match target {
+        # Rejected with its declaration.
+        TypeDecl.Enum(_) => { return; }
+        TypeDecl.Struct(_) => {}
+    }
+    if not c.impl_at_home(decl, target) {
+        return;
+    }
+    let params = impl_params(c, decl, target);
+    if params is None {
+        return;
+    }
+    for method in decl.methods {
+        check_receiver(c, method);
+    }
+    let path = decl.trait_name;
+    if path is None {
+        add_inherent(c, pending, decl, params);
+        return;
+    }
+    let trait_ident = path.last();
+    let id = impl_trait(c, trait_ident, decl, pending, names);
+    if id is None {
+        return;
+    }
+    if c.trait_impl_allowed(id, trait_ident, decl, target) {
+        add_trait(c, pending, decl, id, trait_ident, params);
+    }
+}
+
+# Adds the functions of an `impl S` block.
+fn add_inherent(c: Checker, pending: Pending, decl: ImplDecl, params: list<GenericParam>) {
+    for method in decl.methods {
+        if c.reject_reserved_aug_dunder(method.name) {
+            continue;
+        }
+        let has_receiver = method.is_method();
+        if not has_receiver and BuiltinTrait.from_method(method.name.as_str()) is not None {
+            operator_needs_self(c, method);
+            continue;
+        }
+        add_method(c, pending, method, params, Origin.Inherent(has_receiver), None);
+    }
+}
+
+# Adds the methods of an `impl Trait for S` block of the trait `id`, and the default
+# ones of the trait that it leaves out.
+fn add_trait(
+    c: Checker,
+    pending: Pending,
+    decl: ImplDecl,
+    id: int,
+    trait_ident: Ident,
+    params: list<GenericParam>,
+) {
+    pending.blocks.append(TraitBlock(trait_id=id, header=decl.header_span()));
+    pending.def.traits.append(TraitImpl(trait_id=id, span=trait_ident.span));
+    let declared = c.traits.infos[id].methods;
+    for method in decl.methods {
+        if c.reject_reserved_aug_dunder(method.name) {
+            continue;
+        }
+        if in_trait(c, method, id, declared, decl) {
+            add_method(c, pending, method, params, Origin.Trait(id), id);
+        }
+    }
+    for info in declared {
+        let method = info.decl;
+        let name = method.name.as_str();
+        if names_method(decl.methods, name) {
+            continue;
+        }
+        # A required method left out is reported missing by the conformance check;
+        # claiming its name keeps another method from standing in for it.
+        let origin = if info.has_body { Origin.Default(id) } else { Origin.Required(id) };
+        let member = Member(name=name, span=trait_ident.span, origin=origin);
+        if structs_members.add_member(c, pending, member) and info.has_body {
+            c.record_member(method, pending.def.decl, id);
+            pending.def.methods.append(MethodDecl(decl=method, params=params));
+        }
+    }
+}
+
+fn names_method(methods: list<FnDecl>, name: str) -> bool {
+    for method in methods {
+        if method.name.as_str() == name {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Adds a written function to the struct, unless its name is taken. `via` is the trait
+# it implements a method of.
+fn add_method(
+    c: Checker,
+    pending: Pending,
+    method: FnDecl,
+    params: list<GenericParam>,
+    origin: Origin,
+    via: int | None,
+) {
+    let member = Member(name=method.name.as_str(), span=method.name.span, origin=origin);
+    if structs_members.add_member(c, pending, member) {
+        c.record_member(method, pending.def.decl, via);
+        pending.def.methods.append(MethodDecl(decl=method, params=params));
+    }
+}
+
+# Reports a `self` parameter anywhere but first.
+fn check_receiver(c: Checker, method: FnDecl) {
+    for index in range(1, len(method.params)) {
+        let param = method.params[index];
+        if param.is_self {
+            let diag = diag_types.Diagnostic.error(
+                f"`self` must be the first parameter of `{method.name.as_str()}`",
+            );
+            diag.add_label(param.span, "`self` in a later position");
+            diag.add_help("move `self` to the front, or rename this parameter");
+            c.error(diag);
+        }
+    }
+}
+
+# Where a method without the `self` it needs should have it.
+fn receiver_span(method: FnDecl) -> tuple<int, int, int> {
+    if len(method.params) > 0 {
+        return method.params[0].span;
+    }
+    return method.name.span;
+}
+
+# Reports an operator method written as an associated function.
+fn operator_needs_self(c: Checker, method: FnDecl) {
+    let diag = diag_types.Diagnostic.error(
+        f"the method `{method.name.as_str()}` must take `self` as its first parameter",
+    );
+    diag.add_label(receiver_span(method), "expected `self` here");
+    diag.add_note("an operator method is called on an instance, see DESIGN.md section 3.11");
+    c.error(diag);
+}
+
+# ---- `impl Trait for S` ----
+
+# The trait an `impl` block implements; `None` after reporting one that is unknown, not
+# a trait, or implemented already.
+fn impl_trait(
+    c: Checker,
+    trait_ident: Ident,
+    decl: ImplDecl,
+    pending: Pending,
+    names: TypeNames,
+) -> int | None {
+    let id = c.trait_of(trait_ident);
+    if id is None {
+        report_no_trait(c, trait_ident, names);
+        return None;
+    }
+    let text = trait_ident.as_str();
+    let owner = decl.target_name.last().as_str();
+    for block in pending.blocks {
+        if block.trait_id == id {
+            let diag = diag_types.Diagnostic.error(
+                f"the trait `{text}` is implemented twice for `{owner}`",
+            );
+            diag.add_label(decl.header_span(), "second implementation");
+            diag.add_secondary(block.header, "first implementation");
+            c.error(diag);
+            return None;
+        }
+    }
+    # Every trait on the record that no block gave it is derived.
+    for entry in pending.def.traits {
+        if entry.trait_id == id {
+            let diag = diag_types.Diagnostic.error(
+                f"`{text}` is both derived and implemented for `{owner}`",
+            );
+            diag.add_label(trait_ident.span, "implemented by hand here");
+            diag.add_secondary(entry.span, "derived here");
+            diag.add_help(f"remove `{c.trait_name(id)}` from `@derive(...)`, or remove this `impl` block");
+            c.error(diag);
+            return None;
+        }
+    }
+    return id;
+}
+
+# Reports the name of something that is no trait where an `impl` block names one.
+fn report_no_trait(c: Checker, name: Ident, names: TypeNames) {
+    let key = c.key_of(name);
+    if key in c.poisoned {
+        return;
+    }
+    let text = name.as_str();
+    let kind = names.kind_of(key);
+    if kind is not None {
+        let diag = diag_types.Diagnostic.error("inheritance is not supported");
+        diag.add_label(name.span, f"`{text}` is {kind}, not a trait");
+        diag.add_help("compose instead: give the struct a field of the other type");
+        c.error(diag);
+        return;
+    }
+    let diag = diag_types.Diagnostic.error(f"cannot find trait `{text}` in this scope");
+    diag.add_label(name.span, "not a known trait");
+    diag.add_help("the builtin traits are `Eq`, `Ord`, `Hash`, `Repr`, `Add`, `Sub`, `Mul`, `Div`, `FloorDiv`, `Mod` and `Neg`");
+    c.error(diag);
+}
+
+# Whether `method`, written in the block `decl`, is one of the methods `declared` by the
+# trait `id`, reporting one that is not.
+fn in_trait(
+    c: Checker,
+    method: FnDecl,
+    id: int,
+    declared: list<TraitMethodInfo>,
+    decl: ImplDecl,
+) -> bool {
+    let name = method.name.as_str();
+    let trait_name = c.trait_name(id);
+    let known = [info.decl.name.as_str() for info in declared];
+    if name not in known {
+        let diag = diag_types.Diagnostic.error(
+            f"`{name}` is not a method of the trait `{trait_name}`",
+        );
+        diag.add_label(method.name.span, f"not declared by `{trait_name}`");
+        if len(known) == 0 {
+            diag.add_help(f"`{trait_name}` declares no methods");
+        } else {
+            let listed = ", ".join([f"`{other}`" for other in known]);
+            diag.add_help(f"`{trait_name}` declares {listed}");
+        }
+        let target = decl.target_name.text();
+        diag.add_note(f"a method of `{target}` that is not part of `{trait_name}` belongs in `impl {target} {{ ... }}`");
+        c.error(diag);
+        return False;
+    }
+    if not method.is_method() {
+        let diag = diag_types.Diagnostic.error(
+            f"the trait method `{name}` must take `self` as its first parameter",
+        );
+        diag.add_label(receiver_span(method), "expected `self` here");
+        diag.add_note("see DESIGN.md section 3.11");
+        c.error(diag);
+        return False;
+    }
+    return True;
+}

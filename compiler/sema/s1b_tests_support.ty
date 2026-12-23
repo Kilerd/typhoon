@@ -1,14 +1,8 @@
 # Shared parts of the self-tests of whole programs: loading and checking a program
 # held in memory, and comparing what came out.
-#
-# No ported pass gathers `impl` blocks yet. `declare_methods` does it for the tests
-# of methods: each struct gets the methods of its blocks, block by block.
 
 import ast.items.FnDecl;
-import ast.items.Item;
-import ast.items.Module;
 import ast.items.ParsedModule;
-import ast.items.StructDecl;
 import diag.source_map;
 import diag.types as diag_types;
 import loader.mod as loader_mod;
@@ -16,17 +10,14 @@ import loader.provider.MemoryProvider;
 import loader.provider.SourceProvider;
 import sema.dump;
 import sema.hir_program.HirProgram;
-import sema.hir_program.HirProtocols;
+import sema.hir_program.NominalFns;
 import sema.mod_driver;
 import sema.mod_imports.ImportMode;
-import sema.mod_names;
 import sema.mod_tests_support;
-import sema.mod_visibility;
 import sema.pipeline;
 import sema.state.Checker;
-import sema.symbols.MethodDecl;
-import sema.type_decl.TypeDecl;
 import sema.type_decl.TypeDef;
+import sema.types_names;
 import stdsrc.mod.StdSources;
 
 # What checking a program gave.
@@ -42,7 +33,8 @@ impl Checked {
         return mod_tests_support.bag_lines(self.diags, self.sources, 0);
     }
 
-    # The functions of the program as `dump-hir` prints them, one line each.
+    # The functions of the program as `dump-hir` prints them, one line each, and the
+    # functions the code generator calls for a type, such as `eq P = P.__eq__`.
     pub fn function_lines(self) -> list<str> {
         let program = self.program;
         if program is None {
@@ -54,12 +46,27 @@ impl Checked {
                 out.append(line);
             }
         }
+        let tables = program.protocols;
+        push_table(program, "eq", tables.eq, out);
+        push_table(program, "repr", tables.repr, out);
+        push_table(program, "hash", tables.hash, out);
+        push_table(program, "probe", tables.key_probe, out);
         return out;
     }
 }
 
+fn push_table(program: HirProgram, label: str, table: NominalFns, out: list<str>) {
+    for nominal in table.order {
+        let func = table.get(nominal);
+        if func is not None {
+            let ty = program.types.qualified_nominal_name(nominal);
+            out.append(f"{label} {ty} = {program.functions[func].name}");
+        }
+    }
+}
+
 # A loaded program.
-struct Loaded {
+pub struct Loaded {
     modules: list<ParsedModule>
     std: StdSources
     diags: diag_types.DiagnosticBag
@@ -68,10 +75,14 @@ struct Loaded {
 
 # Loads the program whose entry file is `main.ty`; each file is its path and its
 # lines.
-fn load(files: list<tuple<str, list<str>>>) -> Loaded {
+pub fn load(files: list<tuple<str, list<str>>>) -> Loaded {
+    return load_with(files, mod_tests_support.std_table([]));
+}
+
+# `load` with the source `std` modules `std`.
+pub fn load_with(files: list<tuple<str, list<str>>>, std: StdSources) -> Loaded {
     let texts = [(file[0], mod_tests_support.text(file[1])) for file in files];
     let provider = SourceProvider.memory(MemoryProvider.from_entries(texts));
-    let std = mod_tests_support.std_table([]);
     let sources = source_map.SourceMap.new();
     let diags = diag_types.DiagnosticBag.new();
     let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags);
@@ -114,39 +125,18 @@ pub fn rejects_files(label: str, files: list<tuple<str, list<str>>>, expected: l
     mod_tests_support.check_true(checked.program is None, f"{label}: the program is rejected");
 }
 
-# ---- Methods ----
+# ---- Declarations ----
 
-# A program whose declarations are filed and whose functions, `decls`, are not
-# checked yet. The function `decls[id]` has the id `id`.
+# A program whose types, `defs`, and other declarations are filed, and whose functions,
+# `decls`, are not checked yet. The function `decls[id]` has the id `id`.
 pub struct Declared {
     checker: Checker
+    defs: list<TypeDef>
     decls: list<FnDecl>
     sources: source_map.SourceMap
 }
 
 impl Declared {
-    # Checks every function.
-    pub fn check(self) -> Checked {
-        let c = self.checker;
-        let functions = [c.check_function(self.decls[id], id) for id in range(len(self.decls))];
-        let main = c.check_entry_point(self.decls, diag_types.span_dummy());
-        c.types.set_display_module("");
-        let mut program: HirProgram | None = None;
-        if main is not None {
-            if not c.diags.has_errors() {
-                program = HirProgram(
-                    types=c.types,
-                    functions=functions,
-                    main=main,
-                    protocols=HirProtocols.new(),
-                    links=[],
-                    native_only_uses=[],
-                );
-            }
-        }
-        return Checked(program=program, diags=c.diags, sources=self.sources);
-    }
-
     # The id of the function named `name`.
     pub fn id(self, name: str) -> int {
         for id in range(len(self.decls)) {
@@ -167,8 +157,8 @@ impl Declared {
     }
 }
 
-# Files the declarations of a program, its structs with their methods.
-pub fn declare_methods(files: list<tuple<str, list<str>>>) -> Declared {
+# Files the declarations of a program.
+pub fn declare(files: list<tuple<str, list<str>>>) -> Declared {
     let loaded = load(files);
     let merged = mod_driver.merge_modules(
         loaded.modules,
@@ -179,44 +169,7 @@ pub fn declare_methods(files: list<tuple<str, list<str>>>) -> Declared {
     let c = merged.checker;
     c.register_traits(merged.module);
     c.check_reserved_names(merged.module);
-    let defs: list<TypeDef> = [];
-    for item in merged.module.items {
-        match item {
-            Item.Struct(decl) => { defs.append(with_methods(c, decl, merged.module)); }
-            _ => {}
-        }
-    }
+    let defs = c.lower_types(merged.module);
     let decls = c.collect_items(merged.module, defs);
-    return Declared(checker=c, decls=decls, sources=loaded.sources);
-}
-
-fn with_methods(c: Checker, decl: StructDecl, module: Module) -> TypeDef {
-    let methods: list<MethodDecl> = [];
-    for item in module.items {
-        match item {
-            Item.Impl(block) => {
-                if c.key_of(block.target_name.last()) == c.decl_key(decl.name) {
-                    for method in block.methods {
-                        c.record_member(method, TypeDecl.Struct(decl), None);
-                        methods.append(MethodDecl(decl=method, params=block.generics));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    return TypeDef(decl=TypeDecl.Struct(decl), traits=[], derived=[], methods=methods);
-}
-
-# `accepts_files` for a program whose structs have methods.
-pub fn accepts_methods(label: str, files: list<tuple<str, list<str>>>, expected: list<str>) {
-    let checked = declare_methods(files).check();
-    mod_tests_support.check_lines(checked.diag_lines(), [], label);
-    mod_tests_support.check_lines(checked.function_lines(), expected, label);
-}
-
-# `rejects_files` for a program whose structs have methods.
-pub fn rejects_methods(label: str, files: list<tuple<str, list<str>>>, expected: list<str>) {
-    let checked = declare_methods(files).check();
-    mod_tests_support.check_lines(checked.diag_lines(), expected, label);
+    return Declared(checker=c, defs=defs, decls=decls, sources=loaded.sources);
 }

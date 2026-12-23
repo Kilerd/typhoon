@@ -377,6 +377,102 @@ fn test_errors_in_several_modules() {
     );
 }
 
+fn test_a_generic_main_takes_no_name() {
+    tests.rejects(
+        "a generic `main` takes no name",
+        [
+            "fn main<T>() {}",
+            "fn main() {",
+            "    let x: int = True;",
+            "}",
+        ],
+        [
+            "`main` cannot be generic / ^[T] unexpected type parameter / note: the entry point is `fn main() {}`, see DESIGN.md section 3.3",
+            "mismatched types: expected `int`, found `bool` / ^[True] expected `int`, found `bool`",
+        ],
+    );
+}
+
+fn test_a_generic_main_after_the_entry_point() {
+    tests.rejects(
+        "a generic `main` after the entry point",
+        [
+            "fn main() {",
+            "    f();",
+            "}",
+            "fn f() {",
+            "    let x = main;",
+            "}",
+            "fn main<T>() {}",
+        ],
+        [
+            "`main` cannot be generic / ^[T] unexpected type parameter / note: the entry point is `fn main() {}`, see DESIGN.md section 3.3",
+            "`main` is a function, not a value / ^[main] functions cannot be used as values / help: call it: `main(...)`",
+        ],
+    );
+}
+
+fn test_a_generic_function_with_self_takes_no_name() {
+    tests.rejects(
+        "a generic function with `self` takes no name",
+        [
+            "fn f<T>(self) {}",
+            "fn f() {}",
+            "struct g { x: int }",
+            "fn g<T>(self) {}",
+            "fn main() {",
+            "    f();",
+            "    let x = f;",
+            "    print(g(x=1).x);",
+            "}",
+        ],
+        [
+            "`self` is only allowed on a method of a struct / ^[self] not inside an `impl` block / help: declare this function in an `impl Name { ... }` block",
+            "`self` is only allowed on a method of a struct / ^[self] not inside an `impl` block / help: declare this function in an `impl Name { ... }` block",
+            "`f` is a function, not a value / ^[f] functions cannot be used as values / help: call it: `f(...)`",
+        ],
+    );
+}
+
+fn test_a_generic_function_with_the_name_of_a_function() {
+    tests.rejects(
+        "a generic function with the name of a function",
+        [
+            "fn g() {",
+            "    let x: int = True;",
+            "}",
+            "fn g<T>() {}",
+            "fn main() {",
+            "    let x = g;",
+            "}",
+        ],
+        [
+            "the name `g` is defined multiple times / ^[g] `g` redefined here / -[g] previous definition here",
+            "mismatched types: expected `int`, found `bool` / ^[True] expected `int`, found `bool`",
+            "`g` is a function, not a value / ^[g] functions cannot be used as values / help: call it: `g(...)`",
+        ],
+    );
+}
+
+fn test_an_extern_block_with_the_name_of_a_struct() {
+    tests.rejects(
+        "an extern block with the name of a struct",
+        [
+            "extern c {",
+            "    fn labs(n: c_int) -> c_int;",
+            "}",
+            "struct c { x: int }",
+            "fn main() {",
+            "    print(c(x=1).x);",
+            "    let x = c;",
+            "}",
+        ],
+        [
+            "the name `c` is defined multiple times / ^[c] `c` redefined here / -[c] previous definition here",
+        ],
+    );
+}
+
 pub fn run() {
     test_functions_and_their_order();
     test_constants();
@@ -393,4 +489,9 @@ pub fn run() {
     test_errors_of_several_functions();
     test_functions_of_several_modules();
     test_errors_in_several_modules();
+    test_a_generic_main_takes_no_name();
+    test_a_generic_main_after_the_entry_point();
+    test_a_generic_function_with_self_takes_no_name();
+    test_a_generic_function_with_the_name_of_a_function();
+    test_an_extern_block_with_the_name_of_a_struct();
 }

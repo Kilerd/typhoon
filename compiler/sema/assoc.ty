@@ -1,0 +1,409 @@
+# Types in expressions: calls of associated functions such as `Point.origin()`, and,
+# inside an `impl` block, `Self(...)` and `Self.origin()`.
+#
+# A struct name, and `Self`, name a type. A type can be called, which runs its
+# constructor (`sema.assoc_construct`), and can have an associated function called on
+# it, but it is no value: `x = Point` is an error.
+
+import ast.items.EnumKind;
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.assoc_construct;
+import sema.exprs_args;
+import sema.hir_nodes.HirExpr;
+import sema.mod_names;
+import sema.protocols;
+import sema.resolve;
+import sema.rules_names;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# What the type in front of an associated call stands for: one struct, one union or
+# enum, or a generic type whose arguments the call infers. `Error` has nothing more to
+# check: it was reported, or `Self` is still unknown because a generic item is being
+# validated.
+union Target {
+    Struct(int)
+    Enum(int)
+    Template
+    EnumTemplate
+    Error
+}
+
+pub trait AssociatedCalls {
+    fn check_struct_call(self, expr: Expr, expected: int | None) -> HirExpr | None;
+    fn call_assoc(
+        self,
+        nominal: Nominal,
+        method: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl AssociatedCalls for Checker {
+    # `expr` when it calls a type or names a variant of a generic union; `None` for any
+    # other expression.
+    fn check_struct_call(self, expr: Expr, expected: int | None) -> HirExpr | None {
+        match expr.kind {
+            ExprKind.Call(callee=callee, type_args=type_args, args=args) => {
+                if type_args is None {
+                    if is_type_call(self, callee) {
+                        return check_type_call(self, callee, args, expected, expr.span);
+                    }
+                }
+            }
+            ExprKind.AssocCall(call) => {
+                let target = assoc_target(self, call.target.last(), call.type_args);
+                let site = Site(
+                    name=call.target.last(),
+                    method=call.method,
+                    args=call.args,
+                    span=expr.span,
+                );
+                return check_assoc_call(self, target, site, expected);
+            }
+            ExprKind.AssocValue(value) => {
+                let target = assoc_target(self, value.target.last(), value.type_args);
+                return check_assoc_value(self, target, value.member, expr.span);
+            }
+            _ => {}
+        }
+        return self.generic_unit_variant(expr, expected);
+    }
+
+    # A call of the associated function `method` of `nominal`.
+    fn call_assoc(
+        self,
+        nominal: Nominal,
+        method: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let name = method.as_str();
+        # The functions of a generic type are instantiated on first call.
+        let func = self.class_method(nominal, name, method.span);
+        if func is None {
+            # One that exists but could not be instantiated was reported.
+            if not self.is_generic_method(nominal, name) {
+                report_no_function(self, nominal, method);
+            }
+            return self.discard_call(args, span);
+        }
+        if self.sigs[func].has_receiver {
+            report_needs_instance(self, self.types.nominal_name(nominal), method, args);
+            return self.discard_call(args, span);
+        }
+        return self.check_user_call(func, method.span, args, span, None);
+    }
+}
+
+# ---- Which expressions name a type ----
+
+# Whether `callee` calls a type rather than a function or a method: `Self(...)`, or
+# `Name.f(...)` where `Name` is a type and no local of that name hides it.
+fn is_type_call(c: Checker, callee: Expr) -> bool {
+    match callee.kind {
+        ExprKind.Name(name) => { return name.as_str() == "Self" and names_type(c, name); }
+        ExprKind.Attribute(base=base, ..) => {
+            match base.kind {
+                ExprKind.Name(name) => { return names_type(c, name); }
+                _ => { return False; }
+            }
+        }
+        _ => { return False; }
+    }
+}
+
+# Whether the bare name `name` in an expression stands for a type.
+fn names_type(c: Checker, name: Ident) -> bool {
+    if c.fn_state.scope.contains(name.as_str()) {
+        return False;
+    }
+    let key = c.key_of(name);
+    return (
+        name.as_str() == "Self"
+        or c.classes.contains(key)
+        or key in c.enums
+        or c.has_type_template(name)
+    );
+}
+
+# ---- Calls of types and their functions ----
+
+# An associated call: the name of the type, the function, and what is passed to it.
+struct Site {
+    name: Ident
+    method: Ident
+    args: list<Arg>
+    span: tuple<int, int, int>
+}
+
+# `Self(...)` or `Name.f(...)`, once `is_type_call` said so.
+fn check_type_call(
+    c: Checker,
+    callee: Expr,
+    args: list<Arg>,
+    expected: int | None,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    match callee.kind {
+        ExprKind.Name(name) => { return call_self(c, name, args, span); }
+        ExprKind.Attribute(base=base, attr=attr) => {
+            match base.kind {
+                ExprKind.Name(name) => {
+                    let target = assoc_target(c, name, None);
+                    let site = Site(name=name, method=attr, args=args, span=span);
+                    return check_assoc_call(c, target, site, expected);
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return c.discard_call(args, span);
+}
+
+# `Self(...)`
+fn call_self(
+    c: Checker,
+    name: Ident,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    match self_target(c, name) {
+        Target.Struct(id) => { return c.check_construct(id, name.span, args, span); }
+        Target.Enum(id) => { report_enum_called(c, id, name); }
+        _ => {}
+    }
+    return c.discard_call(args, span);
+}
+
+# Reports `Self(...)` in an `impl` block of the union or enum `id`.
+fn report_enum_called(c: Checker, id: int, name: Ident) {
+    let kind = c.types.enum_info(id).kind;
+    let shown = c.types.nominal_name(Nominal.Enum(id));
+    let diag = diag_types.Diagnostic.error(f"{kind.noun()} `{shown}` cannot be called");
+    diag.add_label(name.span, f"`Self` is {kind.article()} here");
+    if kind == EnumKind.Union {
+        diag.add_help("construct a variant such as `Self.Name(...)`");
+    } else {
+        diag.add_help("access a member such as `Self.Name`");
+    }
+    c.error(diag);
+}
+
+# `Name.f(args)`, `Name<T>.f(args)` or `Self.f(args)`, whose type is `target`.
+fn check_assoc_call(c: Checker, target: Target, site: Site, expected: int | None) -> HirExpr {
+    let (method, args, span) = (site.method, site.args, site.span);
+    match target {
+        Target.Struct(id) => { return c.call_assoc(Nominal.Struct(id), method, args, span); }
+        Target.Enum(id) => { return c.check_enum_call(id, method, args, span); }
+        Target.Template => { return c.infer_assoc_call(site.name, method, args, expected, span); }
+        Target.EnumTemplate => {
+            return c.infer_enum_assoc_call(site.name, method, args, expected, span);
+        }
+        Target.Error => { return c.discard_call(args, span); }
+    }
+}
+
+# `Name<T>.Variant` without a call.
+fn check_assoc_value(
+    c: Checker,
+    target: Target,
+    member: Ident,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    match target {
+        Target.Enum(id) => { return c.check_variant_value(id, member, span); }
+        Target.Struct(id) => {
+            let name = member.as_str();
+            let diag = diag_types.Diagnostic.error(
+                f"`{c.types.struct_name(id)}` is a struct, not a union or enum, and has no variant `{name}`",
+            );
+            diag.add_label(member.span, "not a union variant");
+            if c.is_generic_method(Nominal.Struct(id), name) {
+                diag.add_help(f"`{name}` is a function; call it with `()`");
+            }
+            c.error(diag);
+        }
+        _ => {}
+    }
+    return c.error_expr(span);
+}
+
+# ---- What a type name stands for ----
+
+# What the target of an associated call stands for. `type_args` are those written after
+# it, `None` for the form without `<...>`.
+fn assoc_target(c: Checker, target: Ident, type_args: list<TypeExpr> | None) -> Target {
+    let text = target.as_str();
+    let written = args_span(type_args);
+    if text == "Self" {
+        if written is None {
+            return self_target(c, target);
+        }
+        let diag = diag_types.Diagnostic.error("`Self` takes no type arguments");
+        diag.add_label(written, "unexpected type arguments");
+        diag.add_help("`Self` is already the instance the `impl` block is for");
+        c.error(diag);
+        return Target.Error;
+    }
+    let key = c.key_of(target);
+    let nominal = c.nominal_by_key(key);
+    if nominal is not None {
+        if written is None {
+            return target_of(nominal);
+        }
+        let diag = diag_types.Diagnostic.error(
+            f"`{text}` takes no type arguments; it is not generic",
+        );
+        diag.add_label(written, "unexpected type arguments");
+        diag.add_help(f"write `{text}.name(...)`");
+        c.error(diag);
+        return Target.Error;
+    }
+    if c.has_type_template(target) {
+        return template_target(c, target, type_args);
+    }
+    if key not in c.poisoned {
+        # Only `Name<T>.f()` gets here: the parser makes it an associated call whatever
+        # `Name` is.
+        let diag = diag_types.Diagnostic.error(f"cannot find struct `{text}` in this scope");
+        diag.add_label(target.span, "not a struct of this file");
+        c.error(diag);
+    }
+    return Target.Error;
+}
+
+# The span of written type arguments; `None` when there is none.
+fn args_span(type_args: list<TypeExpr> | None) -> tuple<int, int, int> | None {
+    if type_args is None {
+        return None;
+    }
+    if len(type_args) == 0 {
+        return None;
+    }
+    return diag_types.span_merge(type_args[0].span, type_args[len(type_args) - 1].span);
+}
+
+fn target_of(nominal: Nominal) -> Target {
+    match nominal {
+        Nominal.Struct(id) => { return Target.Struct(id); }
+        Nominal.Enum(id) => { return Target.Enum(id); }
+    }
+}
+
+# The generic type `target` with the arguments `type_args`.
+fn template_target(c: Checker, target: Ident, type_args: list<TypeExpr> | None) -> Target {
+    let is_enum = c.has_enum_template(target);
+    if type_args is None {
+        return if is_enum { Target.EnumTemplate } else { Target.Template };
+    }
+    let resolved = [c.resolve_type(arg) for arg in type_args];
+    let written = args_span(type_args);
+    let mut at = target.span;
+    if written is not None {
+        at = diag_types.span_merge(target.span, written);
+    }
+    let ty = if is_enum {
+        c.resolve_generic_enum(target, resolved, at)
+    } else {
+        c.resolve_generic_class(target, resolved, at)
+    };
+    let nominal = c.types.nominal_of(ty);
+    if nominal is None {
+        return Target.Error;
+    }
+    return target_of(nominal);
+}
+
+# What `Self` stands for in an expression: the type of the enclosing `impl` block.
+# Reports `Self` outside one, and in the default method of a trait, where it is
+# whatever type implements the trait.
+fn self_target(c: Checker, name: Ident) -> Target {
+    let ty = c.type_param("Self");
+    if ty is None {
+        let diag = diag_types.Diagnostic.error("`Self` is only available inside an `impl` block");
+        diag.add_label(name.span, "not inside an `impl` block");
+        diag.add_note("`Self` names the struct an `impl` block is for");
+        c.error(diag);
+        return Target.Error;
+    }
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => {
+            if not c.is_opaque(id) {
+                return Target.Struct(id);
+            }
+            let diag = diag_types.Diagnostic.error(
+                "`Self` cannot be constructed or called in a trait",
+            );
+            diag.add_label(name.span, "`Self` is whatever type implements the trait");
+            diag.add_help("call a method of the trait on `self` instead");
+            diag.add_note("see DESIGN.md section 3.11");
+            c.error(diag);
+            return Target.Error;
+        }
+        TypeKind.Enum(id) => { return Target.Enum(id); }
+        # A generic item under validation: `Self` is still unknown.
+        _ => { return Target.Error; }
+    }
+}
+
+# ---- Rejected calls ----
+
+# Reports a method called on a type, `Point.dist(p)`. The help names the instance when
+# the first argument is a plain name.
+fn report_needs_instance(c: Checker, owner: str, method: Ident, args: list<Arg>) {
+    let name = method.as_str();
+    let diag = diag_types.Diagnostic.error(
+        f"`{name}` is a method of `{owner}`, not an associated function",
+    );
+    diag.add_label(method.span, "needs an instance");
+    let receiver = first_name(args);
+    if receiver is None {
+        diag.add_help(f"call it on a `{owner}` value: `value.{name}(...)`");
+    } else {
+        let rest = if len(args) > 1 { "..." } else { "" };
+        diag.add_help(f"call `{receiver}.{name}({rest})` on an instance");
+    }
+    c.error(diag);
+}
+
+# The first argument when it is positional and a plain name.
+fn first_name(args: list<Arg>) -> str | None {
+    if len(args) == 0 {
+        return None;
+    }
+    if args[0].name is not None {
+        return None;
+    }
+    match args[0].value.kind {
+        ExprKind.Name(name) => { return name.as_str(); }
+        _ => { return None; }
+    }
+}
+
+# Reports `Name.f()` where `nominal` has no associated function `f`.
+fn report_no_function(c: Checker, nominal: Nominal, method: Ident) {
+    let name = method.as_str();
+    let owner = c.types.nominal_name(nominal);
+    let diag = diag_types.Diagnostic.error(f"`{owner}` has no associated function `{name}`");
+    diag.add_label(method.span, "unknown associated function");
+    match nominal {
+        Nominal.Struct(id) => {
+            if c.types.field_index(id, name) is not None {
+                diag.add_help(f"`{name}` is a field; read it from an instance");
+            }
+        }
+        Nominal.Enum(_) => {}
+    }
+    c.error(diag);
+}

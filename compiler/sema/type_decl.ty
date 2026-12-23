@@ -35,6 +35,22 @@ impl TypeDecl {
             TypeDecl.Enum(decl) => { return decl.generics; }
         }
     }
+
+    # The names in the `@derive(...)` of the declaration.
+    pub fn derives(self) -> list<Ident> {
+        match self {
+            TypeDecl.Struct(decl) => { return decl.derives; }
+            TypeDecl.Enum(decl) => { return decl.derives; }
+        }
+    }
+
+    # `a struct`, `a union`, or `an enum`, for a diagnostic.
+    pub fn kind(self) -> str {
+        match self {
+            TypeDecl.Struct(_) => { return "a struct"; }
+            TypeDecl.Enum(decl) => { return decl.kind.article(); }
+        }
+    }
 }
 
 # A type together with everything its `impl` blocks add to it: the traits it

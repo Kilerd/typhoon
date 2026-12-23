@@ -1,7 +1,7 @@
-# Stand-ins for the passes that check expressions this slice does not lower:
-# structs, unions and enums, containers, generic calls, `Result`, the methods of the
-# builtin types, and the standard library. As in `sema.s1_hooks`, each reports what
-# it cannot check.
+# Stand-ins for the passes that check expressions and are not ported yet: unions and
+# enums, containers, generic calls, `Result`, the methods of the builtin types, the
+# standard library and C functions. As in `sema.s1_hooks`, each reports what it cannot
+# check.
 
 import ast.nodes.Arg;
 import ast.nodes.CompClause;
@@ -14,12 +14,9 @@ import sema.hir_kinds.NumberKind;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirStmt;
 import sema.mod_names;
-import sema.rules_values;
 import sema.s1_hooks;
 import sema.state.Checker;
-import sema.state_traits.BuiltinTrait;
 import sema.std_items.StdItem;
-import sema.types_defs;
 import sema.types_defs.Nominal;
 import sema.types_defs.TypeKind;
 import sema.types_names;
@@ -41,20 +38,36 @@ fn is_poisoned(c: Checker, base: Expr) -> bool {
     }
 }
 
-# ---- Structs, unions and enums ----
+# ---- Unions and enums ----
 
-pub trait TypeMembers {
-    fn check_struct_call(self, expr: Expr, expected: int | None) -> HirExpr | None;
-    fn check_construct(
+pub trait EnumMembers {
+    fn check_enum_attribute(
         self,
-        struct_id: int,
-        callee_span: tuple<int, int, int>,
+        base: Expr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn check_enum_property(
+        self,
+        obj: HirExpr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn enum_member_on_value(self, enum_id: int, name: Ident);
+    fn reject_pure_enum_prop_assign(self, obj: HirExpr, attr: Ident) -> bool;
+    fn check_variant_value(
+        self,
+        enum_id: int,
+        name: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_enum_call(
+        self,
+        enum_id: int,
+        name: Ident,
         args: list<Arg>,
         span: tuple<int, int, int>,
     ) -> HirExpr;
-    fn check_attribute(self, base: Expr, attr: Ident, span: tuple<int, int, int>) -> HirExpr;
-    fn resolve_field(self, obj: HirExpr, name: Ident) -> tuple<int, int> | None;
-    fn reject_pure_enum_prop_assign(self, obj: HirExpr, attr: Ident) -> bool;
     fn enum_called(
         self,
         enum_id: int,
@@ -70,57 +83,50 @@ pub trait TypeMembers {
         args: list<Arg>,
         span: tuple<int, int, int>,
     ) -> HirExpr;
-    fn instantiate_method(self, nominal: Nominal, name: Ident) -> int | None;
-    fn is_generic_method(self, nominal: Nominal, name: str) -> bool;
-    fn keyword_through_bound(self, struct_id: int, name: Ident, args: list<Arg>);
 }
 
-impl TypeMembers for Checker {
-    # A call on a type, such as `Self(...)` and `Point.origin()`, or a variant of a
-    # generic union; `None` for any other expression.
-    fn check_struct_call(self, expr: Expr, expected: int | None) -> HirExpr | None {
-        match expr.kind {
-            ExprKind.AssocCall(_) | ExprKind.AssocValue(_) => {
-                return rejected(self, "a member of a type", expr.span);
-            }
-            ExprKind.Call(callee=callee, type_args=type_args, ..) => {
-                if type_args is None {
-                    if is_type_call(self, callee) {
-                        return rejected(self, "a call on a type", expr.span);
-                    }
+impl EnumMembers for Checker {
+    # `E.V` read as a value; `None` when `base` does not name a union or enum.
+    fn check_enum_attribute(
+        self,
+        base: Expr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        match base.kind {
+            ExprKind.Name(name) => {
+                if self.fn_state.scope.contains(name.as_str()) {
+                    return None;
                 }
-                return None;
+                let key = self.key_of(name);
+                if key not in self.enums {
+                    return None;
+                }
+                return self.check_variant_value(self.enums[key].id, attr, span);
             }
             _ => { return None; }
         }
     }
 
-    # `Point(x=1, y=2)`
-    fn check_construct(
+    # A property of an enum member, such as `e.ordinal`; `None` when `obj` is no union or
+    # enum value.
+    fn check_enum_property(
         self,
-        struct_id: int,
-        callee_span: tuple<int, int, int>,
-        args: list<Arg>,
+        obj: HirExpr,
+        attr: Ident,
         span: tuple<int, int, int>,
-    ) -> HirExpr {
-        let name = self.types.struct_name(struct_id);
-        return rejected(self, f"the constructor of `{name}`", callee_span);
+    ) -> HirExpr | None {
+        match self.types.get(obj.ty) {
+            TypeKind.Enum(_) => {
+                return rejected(self, f"the property `{attr.as_str()}`", attr.span);
+            }
+            _ => { return None; }
+        }
     }
 
-    # `base.attr`
-    fn check_attribute(self, base: Expr, attr: Ident, span: tuple<int, int, int>) -> HirExpr {
-        if is_poisoned(self, base) {
-            return self.error_expr(span);
-        }
-        return rejected(self, f"the attribute `{attr.as_str()}`", span);
-    }
-
-    # The struct and the index of the field `obj.name`.
-    fn resolve_field(self, obj: HirExpr, name: Ident) -> tuple<int, int> | None {
-        if obj.ty != types_defs.TYPE_ERROR {
-            s1_hooks.not_ported(self, f"the field `{name.as_str()}`", name.span);
-        }
-        return None;
+    # Reports a member of a union or enum used as a field of a value of it.
+    fn enum_member_on_value(self, enum_id: int, name: Ident) {
+        s1_hooks.not_ported(self, f"the member `{name.as_str()}` of a union or enum", name.span);
     }
 
     # Rejects an assignment to a property of an enum member.
@@ -132,6 +138,27 @@ impl TypeMembers for Checker {
             }
             _ => { return False; }
         }
+    }
+
+    # The variant `name` of a union or enum, read as a value.
+    fn check_variant_value(
+        self,
+        enum_id: int,
+        name: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return rejected(self, f"the member `{name.as_str()}` of a union or enum", span);
+    }
+
+    # `E.name(args)`, a variant with a payload or an associated function.
+    fn check_enum_call(
+        self,
+        enum_id: int,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return rejected(self, f"the member `{name.as_str()}` of a union or enum", span);
     }
 
     # The error for `E(args)`, a union or enum called like a function.
@@ -156,7 +183,33 @@ impl TypeMembers for Checker {
     ) -> HirExpr {
         return method(self, "a union or enum", name, args, span);
     }
+}
 
+# ---- Generic types ----
+
+pub trait GenericMembers {
+    fn instantiate_method(self, nominal: Nominal, name: Ident) -> int | None;
+    fn is_generic_method(self, nominal: Nominal, name: str) -> bool;
+    fn infer_assoc_call(
+        self,
+        target: Ident,
+        name: Ident,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn infer_enum_assoc_call(
+        self,
+        target: Ident,
+        name: Ident,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn generic_unit_variant(self, expr: Expr, expected: int | None) -> HirExpr | None;
+}
+
+impl GenericMembers for Checker {
     # The method `name` of an instance of a generic type, instantiated on its first
     # call; `None` when it has none.
     fn instantiate_method(self, nominal: Nominal, name: Ident) -> int | None {
@@ -172,38 +225,35 @@ impl TypeMembers for Checker {
         return nominal in self.generics.origins;
     }
 
-    # Reports keyword arguments of a method of a bounded type parameter.
-    fn keyword_through_bound(self, struct_id: int, name: Ident, args: list<Arg>) {
-        s1_hooks.not_ported(self, "a method of a type parameter", name.span);
+    # `Stack.empty()` on a generic struct, whose type arguments the call infers.
+    fn infer_assoc_call(
+        self,
+        target: Ident,
+        name: Ident,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return rejected(self, f"a call on the generic struct `{target.as_str()}`", span);
     }
-}
 
-# Whether `callee` calls a type rather than a function or a method: `Self(...)`, or
-# `Name.f(...)` where `Name` is a type and no local of that name hides it.
-fn is_type_call(c: Checker, callee: Expr) -> bool {
-    match callee.kind {
-        ExprKind.Name(name) => { return name.as_str() == "Self" and names_type(c, name); }
-        ExprKind.Attribute(base=base, ..) => {
-            match base.kind {
-                ExprKind.Name(name) => { return names_type(c, name); }
-                _ => { return False; }
-            }
-        }
-        _ => { return False; }
+    # `Opt.Some(1)` on a generic union, whose type arguments the call infers.
+    fn infer_enum_assoc_call(
+        self,
+        target: Ident,
+        name: Ident,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return rejected(self, f"a call on the generic union `{target.as_str()}`", span);
     }
-}
 
-fn names_type(c: Checker, name: Ident) -> bool {
-    if c.fn_state.scope.contains(name.as_str()) {
-        return False;
+    # `Opt.Empty` on a generic union; `None` for any other expression. No generic union
+    # is registered.
+    fn generic_unit_variant(self, expr: Expr, expected: int | None) -> HirExpr | None {
+        return None;
     }
-    let key = c.key_of(name);
-    return (
-        name.as_str() == "Self"
-        or c.classes.contains(key)
-        or key in c.enums
-        or c.has_type_template(name)
-    );
 }
 
 # ---- Containers ----
@@ -391,14 +441,6 @@ pub trait BuiltinMethods {
         args: list<Arg>,
         span: tuple<int, int, int>,
     ) -> HirExpr;
-    fn builtin_dunder_call(
-        self,
-        builtin: BuiltinTrait,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
 }
 
 # Reports the method `name` of `what`.
@@ -492,18 +534,6 @@ impl BuiltinMethods for Checker {
     ) -> HirExpr {
         return method(self, f"`{kind.qualified_name()}`", name, args, span);
     }
-
-    # `(3).__lt__(4)`, an operator of a builtin type written as a method.
-    fn builtin_dunder_call(
-        self,
-        builtin: BuiltinTrait,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return method(self, "a builtin type", name, args, span);
-    }
 }
 
 # ---- Generic calls, `Result`, and the standard library ----
@@ -530,14 +560,6 @@ pub trait LibraryCalls {
         expected: int | None,
         span: tuple<int, int, int>,
     ) -> HirExpr;
-    fn check_hash_builtin(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr;
-    fn ordered_min_max(
-        self,
-        is_max: bool,
-        lhs: HirExpr,
-        rhs: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None;
     fn check_parse(
         self,
         kind: NumberKind,
@@ -556,6 +578,12 @@ pub trait LibraryCalls {
         base: Expr,
         attr: Ident,
         args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn extern_fn_as_value(
+        self,
+        base: Expr,
+        attr: Ident,
         span: tuple<int, int, int>,
     ) -> HirExpr | None;
 }
@@ -597,30 +625,6 @@ impl LibraryCalls for Checker {
         return rejected(self, "`?`", span);
     }
 
-    # `hash(x)`
-    fn check_hash_builtin(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr {
-        if value.ty == types_defs.TYPE_ERROR {
-            return self.error_expr(span);
-        }
-        return rejected(self, "`hash`", span);
-    }
-
-    # `min(a, b)` and `max(a, b)` of an ordered type without a native minimum; `None`
-    # when the type is not ordered.
-    fn ordered_min_max(
-        self,
-        is_max: bool,
-        lhs: HirExpr,
-        rhs: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None {
-        if not self.ensure_ord(lhs.ty, span) {
-            return None;
-        }
-        let builtin = if is_max { "max" } else { "min" };
-        return rejected(self, f"`{builtin}` of two `{self.types.name(lhs.ty)}`", span);
-    }
-
     # `int.parse(s)` and `float.parse(s)`
     fn check_parse(
         self,
@@ -650,17 +654,34 @@ impl LibraryCalls for Checker {
         args: list<Arg>,
         span: tuple<int, int, int>,
     ) -> HirExpr | None {
-        match base.kind {
-            ExprKind.Name(name) => {
-                if self.fn_state.scope.contains(name.as_str()) {
-                    return None;
-                }
-                if self.key_of(name) not in self.ffi.blocks {
-                    return None;
-                }
-                return rejected(self, f"the C function `{attr.as_str()}`", attr.span);
-            }
-            _ => { return None; }
+        if not names_block(self, base) {
+            return None;
         }
+        return rejected(self, f"the C function `{attr.as_str()}`", attr.span);
+    }
+
+    # The error for a C function used as a value, `base.attr` without a call; `None` when
+    # `base` is no `extern` block.
+    fn extern_fn_as_value(
+        self,
+        base: Expr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        if not names_block(self, base) {
+            return None;
+        }
+        return rejected(self, f"the C function `{attr.as_str()}`", span);
+    }
+}
+
+# Whether `base` names an `extern` block.
+fn names_block(c: Checker, base: Expr) -> bool {
+    match base.kind {
+        ExprKind.Name(name) => {
+            return not c.fn_state.scope.contains(name.as_str())
+                and c.key_of(name) in c.ffi.blocks;
+        }
+        _ => { return False; }
     }
 }

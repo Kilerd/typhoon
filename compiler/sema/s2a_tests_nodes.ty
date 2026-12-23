@@ -1,0 +1,488 @@
+# Self-tests of the rules for structs that no whole program reaches yet: type
+# parameters, unions and enums, and generic types, whose declarations no ported pass
+# accepts, and what the lowerings return when a method is missing after all.
+
+import ast.items.EnumDecl;
+import ast.items.Item;
+import ast.items.StructDecl;
+import ast.ops.CmpOp as AstCmpOp;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.mod_tests_support as t;
+import sema.pipeline;
+import sema.s1a_tests_open.Opened;
+import sema.s1a_tests_open.missing;
+import sema.s1a_tests_open.open;
+import sema.s1b_tests_support as tests;
+import sema.state.Checker;
+import sema.state_generics.EnumTemplate;
+import sema.state_generics.StructTemplate;
+import sema.state_generics.TypeOrigin;
+import sema.state_tables.InstanceTable;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthKind;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.Nominal;
+
+const SEE: str = "note: see DESIGN.md section 3.11";
+
+# Checks the `let` values of `f`, numbered up to `count`.
+fn check_values(f: Opened, count: int) {
+    for i in range(count) {
+        let _ = f.checker().check_expr(f.value(i));
+    }
+}
+
+fn no_value(name: str) -> str {
+    return f"cannot find value `{name}` in this scope / ^[{name}] not found in this scope";
+}
+
+# ---- Type parameters ----
+
+# An operator on a type parameter asks for the bound that has it.
+fn test_operators_of_type_params() {
+    let f = open([], "<T>(a: T)", [
+        "let b = a + a;",
+        "let c = -a;",
+        "let d = a ** a;",
+        "let e = ~a;",
+        "let g = a == a;",
+        "let h = a > a;",
+        "let i = a <= a;",
+    ]);
+    check_values(f, 7);
+    let only = "help: only `+ - * / // %` and unary `-` can be overloaded";
+    let param = "`T` is a type parameter";
+    f.check_diags(
+        [
+            f"`+` cannot be applied to `T` / ^[+] `T` has no `+` operator / {SEE} / help: add the bound `T: Add`",
+            f"`-` cannot be applied to `T` / ^[-] `T` has no `-` operator / {SEE} / help: add the bound `T: Neg`",
+            f"`**` cannot be applied to `T` / ^[**] `T` has no `**` operator / {SEE} / {only}",
+            f"`~` cannot be applied to `T` / ^[~] `T` has no `~` operator / {SEE} / {only}",
+            f"`T` values cannot be compared with `==` / ^[==] {param} / {SEE} / help: add the bound `T: Eq`",
+            f"`T` values cannot be compared with `>` / ^[>] {param} / {SEE} / help: add the bound `T: Ord`",
+            f"`T` values cannot be compared with `<=` / ^[<=] {param} / {SEE} / help: add the bound `T: Ord`",
+        ],
+        "operators of a type parameter",
+    );
+}
+
+# `Self` in the default method of a trait, in a generic item under validation, and in
+# an `impl` block of a union or enum. A generic item reports the same mistake once.
+fn test_self_that_is_no_struct() {
+    let decls = ["union U {", "    One(int)", "}", "enum E { A }"];
+    let f = open(decls, "<T>(a: T, u: U, e: E)", ["let b = Self(nope);", "let c = Self.go(missing);"]);
+    let c = f.checker();
+    let types = [local.ty for local in c.fn_state.locals] + [types_defs.TYPE_ERROR];
+    for ty in types {
+        c.generics.env.append(("Self", ty));
+        check_values(f, 2);
+        let _ = c.generics.env.pop();
+    }
+    let opaque = f"`Self` cannot be constructed or called in a trait / ^[Self] `Self` is whatever type implements the trait / {SEE} / help: call a method of the trait on `self` instead";
+    let member = missing("the member `go` of a union or enum", "Self.go(missing)");
+    f.check_diags(
+        [
+            opaque,
+            no_value("nope"),
+            opaque,
+            no_value("missing"),
+            "union `U` cannot be called / ^[Self] `Self` is a union here / help: construct a variant such as `Self.Name(...)`",
+            member,
+            "enum `E` cannot be called / ^[Self] `Self` is an enum here / help: access a member such as `Self.Name`",
+        ],
+        "`Self` that is no struct",
+    );
+}
+
+# A type parameter used as a table key needs no function.
+fn test_type_param_as_a_key() {
+    let f = open([], "<T: Hash>(a: T)", []);
+    let c = f.checker();
+    let _ = c.types.set_of(c.fn_state.locals[0].ty);
+    let seen: set<tuple<int, int>> = set();
+    t.check_true(not c.register_class_keys(seen, f.decl.name.span), "nothing to register");
+    t.check_true(len(seen) == 0, "nothing recorded");
+}
+
+# ---- Unions and enums ----
+
+fn test_operators_of_enums() {
+    let decls = ["union U {", "    One(int)", "}", "enum E { A }"];
+    let f = open(decls, "(u: U, e: E)", [
+        "let a = u == u;",
+        "let b = u < u;",
+        "let c = e >= e;",
+        "let d = u + u;",
+        "let g = -e;",
+    ]);
+    check_values(f, 5);
+    f.check_diags(
+        [
+            f"`U` values cannot be compared with `==` / ^[==] no equality for union values / {SEE} / help: derive or implement `Eq`",
+            f"`U` values cannot be compared with `<` / ^[<] no ordering for union values / {SEE} / help: derive or implement `Ord`",
+            f"`E` values cannot be compared with `>=` / ^[>=] no ordering for enum values / {SEE} / help: derive or implement `Ord`",
+            f"`+` cannot be applied to `U` / ^[+] `U` has no `+` operator / {SEE} / help: define `__add__` on `U`",
+            f"`-` cannot be applied to `E` / ^[-] `E` has no `-` operator / {SEE} / help: define `__neg__` on `E`",
+        ],
+        "operators of unions and enums",
+    );
+}
+
+# ---- Comparisons whose right operand is checked first ----
+
+# `not f(1, 0) [1,0]` for the call of the function `f`, whose arguments are locals.
+fn shape(c: Checker, expr: HirExpr) -> str {
+    match expr.kind {
+        HirExprKind.Not(value) => { return f"not {shape(c, value)}"; }
+        HirExprKind.Call(func=func, args=args, eval_order=order) => {
+            let shown = ", ".join([shape(c, arg) for arg in args]);
+            return f"{c.sigs[func].name}({shown}) {order}";
+        }
+        HirExprKind.Local(id) => { return str(id); }
+        HirExprKind.Bool(value) => { return str(value); }
+        HirExprKind.Int(value) => { return f"#{value}"; }
+        HirExprKind.Unit => { return "error"; }
+        _ => { return "?"; }
+    }
+}
+
+fn test_checked_operands() {
+    let decls = ["@derive(Eq, Ord)", "struct P { n: int }", "struct Q { n: int }"];
+    let f = open(decls, "(a: P, b: P, q: Q, n: int)", ["let c = a;", "let d = b;", "let e = q;", "let g = n;"]);
+    let c = f.checker();
+    let (at, span) = (f.decl.name.span, f.decl.span);
+    let (a, b) = (c.check_expr(f.value(0)), c.check_expr(f.value(1)));
+    let (q, n) = (c.check_expr(f.value(2)), c.check_expr(f.value(3)));
+    let shown: list<str> = [];
+    for row in [
+        (AstCmpOp.Eq, CmpOp.Eq),
+        (AstCmpOp.Ne, CmpOp.Ne),
+        (AstCmpOp.Lt, CmpOp.Lt),
+        (AstCmpOp.Le, CmpOp.Le),
+        (AstCmpOp.Gt, CmpOp.Gt),
+        (AstCmpOp.Ge, CmpOp.Ge),
+    ] {
+        let value = c.class_compare_checked(row[0], row[1], at, a, b, span);
+        t.check_true(value.ty == types_defs.TYPE_BOOL and value.span == span, "a `bool`");
+        shown.append(f"{row[0].as_str()} {shape(c, value)}");
+    }
+    t.check_lines(
+        shown,
+        [
+            "== P.__eq__(0, 1) [0, 1]",
+            "!= not P.__eq__(0, 1) [0, 1]",
+            "< P.__lt__(0, 1) [0, 1]",
+            "<= not P.__lt__(1, 0) [1, 0]",
+            "> P.__lt__(1, 0) [1, 0]",
+            ">= not P.__lt__(0, 1) [0, 1]",
+        ],
+        "comparisons",
+    );
+    let quiet = c.error_expr(span);
+    let (eq, op) = (AstCmpOp.Eq, CmpOp.Eq);
+    for pair in [(quiet, b), (a, quiet), (q, a), (a, n)] {
+        let value = c.class_compare_checked(eq, op, at, pair[0], pair[1], span);
+        t.check_true(value.ty == types_defs.TYPE_ERROR, "no comparison");
+    }
+    f.check_diags(
+        [
+            f"`Q` values cannot be compared with `==` / ^[f] no equality for struct instances / {SEE} / help: use `is` to compare identity, or derive or implement `Eq`",
+            "mismatched types: expected `P`, found `int` / ^[n] expected `P`, found `int`",
+        ],
+        "operands checked first",
+    );
+}
+
+# ---- Generic types ----
+
+fn struct_named(f: Opened, name: str) -> StructDecl | None {
+    for item in f.merged.program.module.items {
+        match item {
+            Item.Struct(decl) => {
+                if decl.name.as_str() == name {
+                    return decl;
+                }
+            }
+            _ => {}
+        }
+    }
+    return None;
+}
+
+fn enum_named(f: Opened, name: str) -> EnumDecl | None {
+    for item in f.merged.program.module.items {
+        match item {
+            Item.Enum(decl) => {
+                if decl.name.as_str() == name {
+                    return decl;
+                }
+            }
+            _ => {}
+        }
+    }
+    return None;
+}
+
+# A call on a generic type goes to the pass that infers its type arguments, and one
+# with type arguments to the pass that instantiates it.
+fn test_calls_on_generic_types() {
+    let decls = ["struct S { n: int }", "union U {", "    One(int)", "}"];
+    let f = open(decls, "()", [
+        "let a = Stack.empty();",
+        "let b = Stack<int, str>.empty(nope);",
+        "let c = Opt.Some(1);",
+        "let d = Opt<int>.Empty;",
+    ]);
+    let c = f.checker();
+    let (s, u) = (struct_named(f, "S"), enum_named(f, "U"));
+    if s is not None {
+        c.generics.classes["Stack"] = StructTemplate(
+            decl=s,
+            methods=[],
+            poisoned=False,
+            instances=InstanceTable.new(),
+        );
+    }
+    if u is not None {
+        c.generics.enums["Opt"] = EnumTemplate(
+            decl=u,
+            methods=[],
+            poisoned=False,
+            instances=InstanceTable.new(),
+        );
+    }
+    check_values(f, 4);
+    f.check_diags(
+        [
+            missing("a call on the generic struct `Stack`", "Stack.empty()"),
+            missing("the generic struct `Stack`", "Stack<int, str"),
+            no_value("nope"),
+            missing("a call on the generic union `Opt`", "Opt.Some(1)"),
+            missing("the generic union `Opt`", "Opt<int"),
+        ],
+        "calls on generic types",
+    );
+}
+
+# The first text of the derived `__repr__` names the declaration of an instance, without
+# its module and its type arguments.
+fn test_repr_of_an_instance() {
+    let f = open(["@derive(Repr)", "struct P { n: int }"], "()", []);
+    let c = f.checker();
+    c.generics.origins[Nominal.Struct(0)] = TypeOrigin(template="lib.Pair", args=[types_defs.TYPE_INT]);
+    let functions: list<HirFunction> = [];
+    c.check_instances(functions);
+    t.check_str(first_text(functions[0].body.stmts[0]), "Pair(n=", "the name of an instance");
+}
+
+# What a function the checker writes carries besides its text.
+fn test_synthesized_functions() {
+    let f = open(["@derive(Eq, Ord, Hash)", "struct P { n: int }"], "(p: P)", []);
+    let c = f.checker();
+    let p = c.fn_state.locals[0].ty;
+    let at = f.decl.name.span;
+    let functions: list<HirFunction> = [];
+    let start = len(c.sigs);
+    for kind in [SynthKind.TupleHash, SynthKind.Min, SynthKind.KeyProbe] {
+        let ty = if kind == SynthKind.TupleHash { c.types.tuple_of([p]) } else { p };
+        t.check_true(not c.sigs[c.synth_fn(kind, ty, at)].has_receiver, "a helper is no method");
+    }
+    t.check_true(c.sigs[start - 1].has_receiver, "a derived method is one");
+    t.check_true(c.sigs[start - 1].self_ty == p, "a method of `P`");
+    c.check_instances(functions);
+    t.check_true(not c.modules.exempt, "private methods are reported again");
+    let shown: list<str> = [];
+    for made in functions {
+        t.check_true(made.tree_slots == 0 and made.module == "<builtin>", made.name);
+        let locals: list<str> = [];
+        for local in made.locals {
+            t.check_true(not local.members_in_place, local.name);
+            let name = if local.is_param { local.name } else { f"[{local.name}]" };
+            locals.append(name);
+        }
+        let listed = ", ".join(locals);
+        shown.append(f"{made.name}: {listed}");
+    }
+    t.check_lines(
+        shown,
+        [
+            "P.__eq__: self, other",
+            "P.__lt__: self, other",
+            "P.__hash__: self",
+            "hash<tuple<P>>: x",
+            "min<P>: a, b",
+            "probe<P>: table, key, hash, [pos], [stored]",
+        ],
+        "synthesized functions",
+    );
+}
+
+fn first_text(stmt: HirStmt) -> str {
+    match stmt {
+        HirStmt.Return(value) => {
+            if value is None {
+                return "";
+            }
+            match value.kind {
+                HirExprKind.FString(parts) => {
+                    match parts[0] {
+                        HirFStringPart.Literal(text) => { return text; }
+                        _ => { return ""; }
+                    }
+                }
+                _ => { return ""; }
+            }
+        }
+        _ => { return ""; }
+    }
+}
+
+# ---- Lowerings and rules ----
+
+# An operation on a type without its method has a value of the right type: whoever
+# asked for it reported the missing method.
+fn test_missing_methods() {
+    let f = open(["struct P { n: int }"], "(p: P, x: float)", ["let a = p;", "let b = x;"]);
+    let c = f.checker();
+    let span = f.decl.span;
+    let (p, x) = (c.check_expr(f.value(0)), c.check_expr(f.value(1)));
+    t.check_lines(
+        [
+            shape(c, c.eq_values(p, p, span)),
+            shape(c, c.ordered_values(CmpOp.Le, p, p, span)),
+            shape(c, c.hash_value(p, span)),
+            shape(c, c.hash_value(x, span)),
+        ],
+        ["False", "False", "#0", "#0"],
+        "missing methods",
+    );
+    f.check_diags([], "whoever asked reports it");
+}
+
+# The constructor of a struct whose defaults are not filed has none.
+fn test_constructor_without_defaults() {
+    let f = open(["struct P { n: int }"], "()", ["let a = P();"]);
+    let c = f.checker();
+    let (id, _) = c.types.declare_class("Bare");
+    c.types.set_fields(id, [FieldInfo(name="n", ty=types_defs.TYPE_INT)]);
+    let made = c.check_construct(id, f.decl.name.span, [], f.decl.name.span);
+    t.check_true(made.ty == types_defs.TYPE_ERROR, "a field is missing");
+    f.check_diags(
+        ["missing field `n` in the constructor of `Bare` / ^[f] every field without a default must be supplied / help: write `Bare(field=value, …)`"],
+        "no defaults",
+    );
+}
+
+# Which builtin traits each type implements.
+fn test_traits_of_types() {
+    let decls = ["import std.io.IoError;", "@derive(Eq, Repr)", "struct P { n: int }", "struct Q { n: int }"];
+    let types = "a: int, b: float, c: bool, d: str, e: bytes, f: tuple<int, str>, g: tuple<int, float>, h: tuple<P, int>, i: tuple<int, Q>, j: list<P>, k: list<Q>, l: P | None, m: Q | None, n: set<int>, o: dict<int, P>, p: dict<int, Q>, q: Result<int, P>, r: Result<None, None>, s: Result<Q, int>, t: Result<int, Q>, u: IoError, v: P, w: Q, x: list<float>, y: None, z: nope";
+    let f = open(decls, f"({types})", []);
+    let c = f.checker();
+    let found: list<str> = [];
+    for local in c.fn_state.locals {
+        let names = [b.name for b in BuiltinTrait.values() if c.satisfies(local.ty, b.ordinal)];
+        let listed = " ".join(names);
+        found.append(f"{c.types.name(local.ty)}: {listed}");
+    }
+    let all = "Eq Ord Hash Repr Add Sub Mul Div FloorDiv Mod Neg";
+    t.check_lines(
+        found,
+        [
+            "int: Eq Ord Hash Repr Add Sub Mul FloorDiv Mod Neg",
+            "float: Eq Ord Repr Add Sub Mul Div FloorDiv Mod Neg",
+            "bool: Eq Ord Hash Repr",
+            "str: Eq Ord Hash Repr Add",
+            "bytes: Eq Repr Add",
+            "tuple<int, str>: Eq Ord Hash Repr",
+            "tuple<int, float>: Eq Ord Repr",
+            "tuple<P, int>: Eq Repr",
+            "tuple<int, Q>: ",
+            "list<P>: Eq Repr Add",
+            "list<Q>: Add",
+            "P | None: Eq Repr",
+            "Q | None: ",
+            "set<int>: Repr",
+            "dict<int, P>: Repr",
+            "dict<int, Q>: ",
+            "Result<int, P>: Eq Repr",
+            "Result<None, None>: Eq Repr",
+            "Result<Q, int>: ",
+            "Result<int, Q>: ",
+            "std.io.IoError: Repr",
+            "P: Eq Repr",
+            "Q: ",
+            "list<float>: Eq Repr Add",
+            "None: ",
+            f"{c.types.name(types_defs.TYPE_ERROR)}: {all}",
+        ],
+        "traits of types",
+    );
+    t.check_true(not c.satisfies(types_defs.TYPE_INT, len(BuiltinTrait.values())), "a declared trait");
+}
+
+# The declarations of the builtin traits, which no source spells out.
+fn test_builtin_declarations() {
+    let c = tests.declare([("main.ty", ["fn main() {}"])]).checker;
+    let found: list<str> = [];
+    for builtin in BuiltinTrait.values() {
+        let info = c.traits.infos[builtin.ordinal];
+        let decl = info.methods[0].decl;
+        let params = [f"{p.name.as_str()} {p.is_self} {p.mutable} {p.ty is not None}" for p in decl.params];
+        let listed = ", ".join(params);
+        found.append(f"{info.name}.{decl.name.as_str()} {decl.is_pub}: {listed}");
+    }
+    let one = "self True False False";
+    let two = "self True False False, other False False True";
+    t.check_lines(
+        found,
+        [
+            f"Eq.__eq__ True: {two}",
+            f"Ord.__lt__ True: {two}",
+            f"Hash.__hash__ True: {one}",
+            f"Repr.__repr__ True: {one}",
+            f"Add.__add__ True: {two}",
+            f"Sub.__sub__ True: {two}",
+            f"Mul.__mul__ True: {two}",
+            f"Div.__truediv__ True: {two}",
+            f"FloorDiv.__floordiv__ True: {two}",
+            f"Mod.__mod__ True: {two}",
+            f"Neg.__neg__ True: {one}",
+        ],
+        "builtin declarations",
+    );
+}
+
+# A trait whose declaration was rejected asks for nothing.
+fn test_poisoned_trait() {
+    let files = [("main.ty", ["struct P { n: int }", "impl Neg for P {}", "fn main() {}"])];
+    for poisoned in [True, False] {
+        let p = tests.declare(files);
+        let c = p.checker;
+        c.traits.infos[BuiltinTrait.Neg.ordinal].poisoned = poisoned;
+        c.check_conformance(p.defs);
+        t.check_true(c.diags.has_errors() != poisoned, "the missing method");
+    }
+}
+
+pub fn run() {
+    test_operators_of_type_params();
+    test_self_that_is_no_struct();
+    test_type_param_as_a_key();
+    test_operators_of_enums();
+    test_checked_operands();
+    test_calls_on_generic_types();
+    test_repr_of_an_instance();
+    test_synthesized_functions();
+    test_missing_methods();
+    test_constructor_without_defaults();
+    test_traits_of_types();
+    test_builtin_declarations();
+    test_poisoned_trait();
+}

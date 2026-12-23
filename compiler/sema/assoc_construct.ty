@@ -1,0 +1,191 @@
+# The generated constructor of a struct, `Point(x=1, y=2)`: it takes one keyword
+# argument for each field, and a field with a constant default may be left out.
+
+import ast.nodes.Arg;
+import diag.types as diag_types;
+import sema.assign;
+import sema.fields;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.state.Checker;
+import sema.symbols.ConstValue;
+import sema.types_defs.FieldInfo;
+import sema.types_names;
+
+# What a constructor builds: the name of the type, its fields and their defaults, and
+# where it is named.
+struct Callee {
+    name: str
+    fields: list<FieldInfo>
+    defaults: list<ConstValue | None>
+    at: tuple<int, int, int>
+}
+
+# The values supplied so far: one slot for each field, the fields in the order their
+# values are written, and whether every argument was accepted.
+struct Supplied {
+    slots: list<HirExpr | None>
+    eval_order: list<int>
+    ok: bool
+}
+
+pub trait Constructors {
+    fn check_construct(
+        self,
+        struct_id: int,
+        callee_span: tuple<int, int, int>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl Constructors for Checker {
+    # `S(field=value, ...)` for the struct `struct_id`.
+    fn check_construct(
+        self,
+        struct_id: int,
+        callee_span: tuple<int, int, int>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let entry = self.classes.get(self.types.struct_key(struct_id));
+        let mut defaults: list<ConstValue | None> = [];
+        if entry is not None {
+            defaults = entry.defaults;
+        }
+        let callee = Callee(
+            name=self.types.struct_name(struct_id),
+            fields=self.types.class_info(struct_id).fields,
+            defaults=defaults,
+            at=callee_span,
+        );
+        let values = keyword_fields(self, callee, args, span);
+        if values is None {
+            return self.error_expr(span);
+        }
+        let kind = HirExprKind.New(struct_id=struct_id, fields=values[0], eval_order=values[1]);
+        return HirExpr.new(kind, self.types.class_ty(struct_id), span);
+    }
+}
+
+# Matches the arguments of a constructor to the fields of `callee` and takes the
+# missing ones from their defaults: a value for each field in declaration order, and
+# the order they are evaluated in. `None` after reporting a mistake.
+fn keyword_fields(
+    c: Checker,
+    callee: Callee,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> tuple<list<HirExpr>, list<int>> | None {
+    let slots: list<HirExpr | None> = [];
+    for _ in callee.fields {
+        slots.append(None);
+    }
+    let supplied = Supplied(slots=slots, eval_order=[], ok=True);
+    for arg in args {
+        let index = field_of(c, callee, supplied, arg);
+        if index is None {
+            supplied.ok = False;
+            continue;
+        }
+        let want = callee.fields[index].ty;
+        let value = c.check_expr_hint(arg.value, want);
+        if not c.assignable(want, value.ty) {
+            c.mismatch(value.span, want, value.ty);
+            supplied.ok = False;
+            continue;
+        }
+        slots[index] = c.coerce(value, want);
+        supplied.eval_order.append(index);
+    }
+    let missing = fill_defaults(c, callee, supplied);
+    if not supplied.ok {
+        return None;
+    }
+    if len(missing) > 0 {
+        report_missing(c, callee.name, missing, span);
+        return None;
+    }
+    let values: list<HirExpr> = [];
+    for slot in slots {
+        if slot is not None {
+            values.append(slot);
+        }
+    }
+    return (values, supplied.eval_order);
+}
+
+# The field `arg` supplies; `None` after checking its value and reporting that there is
+# none.
+fn field_of(c: Checker, callee: Callee, supplied: Supplied, arg: Arg) -> int | None {
+    let owner = callee.name;
+    let name = arg.name;
+    if name is None {
+        let _ = c.check_expr(arg.value);
+        let diag = diag_types.Diagnostic.error(
+            f"the constructor of `{owner}` only takes keyword arguments",
+        );
+        diag.add_label(arg.span, "name the field, e.g. `x=1`");
+        diag.add_note("the generated constructor is keyword-only, see DESIGN.md 3.8");
+        c.error(diag);
+        return None;
+    }
+    let text = name.as_str();
+    for index in range(len(callee.fields)) {
+        if callee.fields[index].name != text {
+            continue;
+        }
+        if supplied.slots[index] is None {
+            return index;
+        }
+        let _ = c.check_expr(arg.value);
+        let diag = diag_types.Diagnostic.error(f"field `{text}` specified twice");
+        diag.add_label(name.span, "already supplied");
+        c.error(diag);
+        return None;
+    }
+    let _ = c.check_expr(arg.value);
+    let diag = diag_types.Diagnostic.error(f"`{owner}` has no field `{text}`");
+    diag.add_label(name.span, "unknown field");
+    diag.add_secondary(callee.at, f"`{owner}` constructed here");
+    let known = fields.describe_fields(callee.fields);
+    if known is not None {
+        diag.add_help(f"`{owner}` has {known}");
+    }
+    c.error(diag);
+    return None;
+}
+
+# Fills the fields no argument supplies with their defaults, and returns the names of
+# those without one.
+fn fill_defaults(c: Checker, callee: Callee, supplied: Supplied) -> list<str> {
+    let missing: list<str> = [];
+    for index in range(len(supplied.slots)) {
+        if supplied.slots[index] is not None {
+            continue;
+        }
+        let field = callee.fields[index];
+        let mut default: ConstValue | None = None;
+        if index < len(callee.defaults) {
+            default = callee.defaults[index];
+        }
+        if default is None {
+            missing.append(field.name);
+        } else {
+            supplied.slots[index] = c.coerce(default.to_expr(callee.at), field.ty);
+        }
+    }
+    return missing;
+}
+
+# Reports the fields of `owner` a constructor leaves out.
+fn report_missing(c: Checker, owner: str, missing: list<str>, span: tuple<int, int, int>) {
+    let listed = ", ".join([f"`{name}`" for name in missing]);
+    let plural = if len(missing) == 1 { "" } else { "s" };
+    let diag = diag_types.Diagnostic.error(
+        f"missing field{plural} {listed} in the constructor of `{owner}`",
+    );
+    diag.add_label(span, "every field without a default must be supplied");
+    diag.add_help(f"write `{owner}(field=value, …)`");
+    c.error(diag);
+}

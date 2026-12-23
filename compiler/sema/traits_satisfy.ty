@@ -1,0 +1,98 @@
+# Which types implement which traits: a struct, union or enum when it says so, a type
+# parameter when it is bounded by the trait, and a builtin type by the table below.
+
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_keys;
+
+pub trait TraitQueries {
+    fn satisfies(self, ty: int, trait_id: int) -> bool;
+}
+
+impl TraitQueries for Checker {
+    # Whether `ty` implements the trait `trait_id`.
+    fn satisfies(self, ty: int, trait_id: int) -> bool {
+        match self.types.get(ty) {
+            TypeKind.Error => { return True; }
+            TypeKind.Struct(id) => {
+                if id in self.traits.opaque {
+                    return trait_id in self.traits.opaque[id];
+                }
+            }
+            _ => {}
+        }
+        let nominal = self.types.nominal_of(ty);
+        if nominal is not None {
+            if nominal in self.traits.declared {
+                for entry in self.traits.declared[nominal] {
+                    if entry.trait_id == trait_id {
+                        return True;
+                    }
+                }
+            }
+            return False;
+        }
+        let builtin = BuiltinTrait.of_id(trait_id);
+        if builtin is None {
+            return False;
+        }
+        return builtin_satisfies(self, ty, builtin);
+    }
+}
+
+# Whether the builtin type `ty` implements `builtin`. A mutable type has no `Hash`, and
+# neither has `float`, whose NaN breaks the consistency of hashes.
+fn builtin_satisfies(c: Checker, ty: int, builtin: BuiltinTrait) -> bool {
+    let id = builtin.ordinal;
+    match c.types.get(ty) {
+        TypeKind.Int => { return builtin != BuiltinTrait.Div; }
+        TypeKind.Float => { return builtin != BuiltinTrait.Hash; }
+        TypeKind.Bool => { return builtin.is_derivable(); }
+        TypeKind.Str => { return builtin.is_derivable() or builtin == BuiltinTrait.Add; }
+        TypeKind.Bytes => { return is_eq_or_repr(builtin) or builtin == BuiltinTrait.Add; }
+        TypeKind.Tuple(members) => {
+            # Only the flat tuples a table takes as keys have a hash.
+            if builtin == BuiltinTrait.Hash {
+                return c.types.is_hashable(ty);
+            }
+            return builtin.is_derivable() and all_satisfy(c, c.types.tuple_members(members), id);
+        }
+        TypeKind.List(elem) => {
+            if builtin == BuiltinTrait.Add {
+                return True;
+            }
+            return is_eq_or_repr(builtin) and c.satisfies(elem, id);
+        }
+        TypeKind.Optional(inner) => { return is_eq_or_repr(builtin) and c.satisfies(inner, id); }
+        # Dicts and sets have no `==`.
+        TypeKind.Set(elem) => { return builtin == BuiltinTrait.Repr and c.satisfies(elem, id); }
+        TypeKind.Dict(key, value) => {
+            return builtin == BuiltinTrait.Repr
+                and c.satisfies(key, id)
+                and c.satisfies(value, id);
+        }
+        # When both payloads are; unit counts.
+        TypeKind.Result(ok, err) => {
+            return is_eq_or_repr(builtin)
+                and (ok == types_defs.TYPE_UNIT or c.satisfies(ok, id))
+                and (err == types_defs.TYPE_UNIT or c.satisfies(err, id));
+        }
+        TypeKind.Opaque(kind) => { return kind.has_repr() and builtin == BuiltinTrait.Repr; }
+        _ => { return False; }
+    }
+}
+
+fn is_eq_or_repr(builtin: BuiltinTrait) -> bool {
+    return builtin == BuiltinTrait.Eq or builtin == BuiltinTrait.Repr;
+}
+
+fn all_satisfy(c: Checker, tys: list<int>, trait_id: int) -> bool {
+    for ty in tys {
+        if not c.satisfies(ty, trait_id) {
+            return False;
+        }
+    }
+    return True;
+}

@@ -32,7 +32,7 @@ import sema.types_defs;
 import sema.types_defs.Nominal;
 
 fn declare(lines: list<str>) -> Declared {
-    return tests.declare_methods([("main.ty", lines)]);
+    return tests.declare([("main.ty", lines)]);
 }
 
 # ---- The must-use rule in generic code ----
@@ -298,7 +298,7 @@ fn test_methods_of_type_params() {
     t.check_true(types[0] == "bool", f"{types}");
     f.check_diags(
         [
-            missing("a method of a type parameter", "same"),
+            "a call through the type parameter `T` takes positional arguments only / ^[other] `other=` names a parameter of `same` / note: see DESIGN.md section 3.11 / help: pass it positionally; an implementation of `same` may name its parameters differently from the trait",
             "cannot find value `missing` in this scope / ^[missing] not found in this scope",
             "`T` has no method `nope` / ^[nope] unknown method / note: see DESIGN.md section 3.11 / help: a bounded `T` has exactly the methods of its bounds; add a trait bound that declares `nope`",
         ],
@@ -359,23 +359,22 @@ fn serves(c: Checker, builtin: BuiltinTrait, params: list<int>, ret: int) -> boo
     return found is not None and found == len(c.sigs) - 1;
 }
 
-# A method that is not filed is reported once, and the pair counts as failed.
+# A type without the method, or whose derivation failed, supports no operation; whoever
+# asks reports it.
 fn test_missing_operator_method() {
-    let p = declare(["struct P { n: int }"]);
-    let c = p.checker;
-    for i in range(2) {
-        let found = c.proto_method(Nominal.Struct(0), BuiltinTrait.Eq, (0, 7, 8));
-        t.check_true(found is None, "no `__eq__`");
-    }
-    let key = state_traits.nominal_trait_key(Nominal.Struct(0), BuiltinTrait.Eq);
-    t.check_true(key in c.traits.derive_failed, "`Eq` of `P` failed");
-    let lines = t.bag_lines(c.diags, p.sources, 0);
-    t.check_lines(lines, [missing("`Eq` of a struct, union or enum", "P")], "once");
+    let c = declare(["struct P { n: int }"]).checker;
+    let (p, at) = (Nominal.Struct(0), diag_types.span_new(0, 7, 8));
+    t.check_true(c.proto_method(p, BuiltinTrait.Repr, at) is None, "no `__repr__`");
+    let ty = c.types.nominal_ty(p);
+    t.check_true(serves(c, BuiltinTrait.Repr, [ty], types_defs.TYPE_STR), "`__repr__` is filed");
+    c.traits.derive_failed.add(state_traits.nominal_trait_key(p, BuiltinTrait.Repr));
+    t.check_true(c.proto_method(p, BuiltinTrait.Repr, at) is None, "the derivation failed");
+    t.check_true(not c.diags.has_errors(), "the caller reports it");
 }
 
 # An operator on a value may not call a private method of another module.
 fn test_private_operator_method() {
-    let p = tests.declare_methods([
+    let p = tests.declare([
         ("main.ty", ["import lib;", "fn main() {}"]),
         ("lib.ty", ["pub struct P { n: int }", "impl P {", "    fn __eq__(self, o: P) -> bool { True }", "}"]),
     ]);
@@ -391,21 +390,14 @@ fn test_private_operator_method() {
 }
 
 # The gathering of `impl` blocks reports a repeated method; one that still gets here
-# is reported too, and its body is not checked.
+# is reported too, and gets no signature.
 fn test_repeated_method() {
-    let p = declare([
-        "struct P { n: int }",
-        "impl P {",
-        "    fn a(self) {}",
-        "}",
-        "impl P {",
-        "    fn a(self) { nope; }",
-        "}",
-        "fn main() {}",
-    ]);
-    t.check_true(len(p.decls) == 2, "one of the methods, and `main`");
+    let p = declare(["struct P { n: int }", "impl P {", "    fn a(self) {}", "}", "fn main() {}"]);
+    let c = p.checker;
+    t.check_true(not c.collect_fn(p.decls[0], len(c.sigs), Nominal.Struct(0)), "`a` again");
+    t.check_true(len(c.sigs) == 2, "one of the methods, and `main`");
     t.check_lines(
-        p.check().diag_lines(),
+        t.bag_lines(c.diags, p.sources, 0),
         ["the method `a` is declared twice on `P` / ^[a] duplicate method"],
         "a repeated method",
     );
@@ -458,7 +450,7 @@ fn test_function_state() {
 # The uses of native-only modules come out in the order of the modules, then of the
 # source.
 fn test_native_only_uses() {
-    let p = tests.declare_methods([
+    let p = tests.declare([
         ("main.ty", ["import lib;", "fn main() {}"]),
         ("lib.ty", ["fn first() {}", "fn second() {}"]),
     ]);

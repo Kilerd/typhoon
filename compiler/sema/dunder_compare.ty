@@ -1,0 +1,279 @@
+# Comparisons of structs, unions and enums through their methods: `!=` is
+# `not a.__eq__(b)`, `a > b` is `b.__lt__(a)`, `a <= b` is `not b.__lt__(a)` and
+# `a >= b` is `not a.__lt__(b)`. The operands are still evaluated left to right.
+
+import ast.nodes.Expr;
+import ast.ops.CmpOp as AstCmpOp;
+import diag.types as diag_types;
+import sema.assign;
+import sema.dunder;
+import sema.hir_build;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirExpr;
+import sema.mod_visibility;
+import sema.protocols;
+import sema.rules_types;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait MethodComparisons {
+    fn class_compare(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn class_compare_checked(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn reversed_compare(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn tuple_ordering(
+        self,
+        op: CmpOp,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl MethodComparisons for Checker {
+    # `a == b`, `a < b` and the like on a struct, union or enum value `a`.
+    fn class_compare(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        # `a > b` is `b < a`, so the `__lt__` of the right operand decides.
+        if is_reversed(op) {
+            let value = self.check_expr_hint(rhs, lhs.ty);
+            if value.ty == types_defs.TYPE_ERROR {
+                return self.error_expr(span);
+            }
+            return self.reversed_compare(ast_op, op, op_span, lhs, value, span);
+        }
+        let func = comparison_method(self, op, lhs.ty, op_span);
+        if func is None {
+            let _ = self.check_expr(rhs);
+            report_no_comparison(self, lhs.ty, ast_op, op_span);
+            return self.error_expr(span);
+        }
+        self.check_member(func, op_span);
+        let operand = dunder.check_operand(self, func, ast_op.as_str(), op_span, rhs);
+        if operand is None {
+            return self.error_expr(span);
+        }
+        if not returns_bool(self, func, op_span) {
+            return self.error_expr(span);
+        }
+        return compare_call(self, func, op, lhs, operand, span);
+    }
+
+    # `class_compare` when the right operand was checked first.
+    fn class_compare_checked(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if lhs.ty == types_defs.TYPE_ERROR or rhs.ty == types_defs.TYPE_ERROR {
+            return self.error_expr(span);
+        }
+        if is_reversed(op) {
+            return self.reversed_compare(ast_op, op, op_span, lhs, rhs, span);
+        }
+        let func = comparison_method(self, op, lhs.ty, op_span);
+        if func is None {
+            report_no_comparison(self, lhs.ty, ast_op, op_span);
+            return self.error_expr(span);
+        }
+        let operand = checked_operand(self, func, ast_op, op_span, rhs);
+        if operand is None {
+            return self.error_expr(span);
+        }
+        return compare_call(self, func, op, lhs, operand, span);
+    }
+
+    # `a > b` and `a <= b` through `b.__lt__(a)`, with both operands checked.
+    fn reversed_compare(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let func = comparison_method(self, op, rhs.ty, op_span);
+        if func is None {
+            let blamed = if self.types.nominal_of(lhs.ty) is None { rhs.ty } else { lhs.ty };
+            report_no_comparison(self, blamed, ast_op, op_span);
+            return self.error_expr(span);
+        }
+        let operand = checked_operand(self, func, ast_op, op_span, lhs);
+        if operand is None {
+            return self.error_expr(span);
+        }
+        return self.ordered_call(func, op, operand, rhs, span);
+    }
+
+    # The lexicographic order of two tuples, decided directly: `a <= b` is not
+    # `not (b < a)`, which a NaN member would get wrong.
+    fn tuple_ordering(
+        self,
+        op: CmpOp,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return self.ordered_values(op, lhs, rhs, span);
+    }
+}
+
+fn is_reversed(op: CmpOp) -> bool {
+    return op == CmpOp.Gt or op == CmpOp.Le;
+}
+
+fn is_equality(op: CmpOp) -> bool {
+    return op == CmpOp.Eq or op == CmpOp.Ne;
+}
+
+# The method of the type `ty` that decides `op`: `__eq__` or `__lt__`.
+fn comparison_method(
+    c: Checker,
+    op: CmpOp,
+    ty: int,
+    at: tuple<int, int, int>,
+) -> int | None {
+    let nominal = c.types.nominal_of(ty);
+    if nominal is None {
+        return None;
+    }
+    let builtin = if is_equality(op) { BuiltinTrait.Eq } else { BuiltinTrait.Ord };
+    return c.class_method(nominal, builtin.method(), at);
+}
+
+# The checked `value` as the operand of the method `func` that decides `ast_op`; `None`
+# after reporting that it cannot be, or that the method decides nothing.
+fn checked_operand(
+    c: Checker,
+    func: int,
+    ast_op: AstCmpOp,
+    op_span: tuple<int, int, int>,
+    value: HirExpr,
+) -> HirExpr | None {
+    c.check_member(func, op_span);
+    let want = dunder.operand_type(c, func, ast_op.as_str(), op_span);
+    if want is None {
+        return None;
+    }
+    if not c.assignable(want, value.ty) {
+        c.mismatch(value.span, want, value.ty);
+        return None;
+    }
+    if not returns_bool(c, func, op_span) {
+        return None;
+    }
+    return c.coerce(value, want);
+}
+
+# `lhs op rhs` through the method `func` of `lhs`, for any `op` but `>` and `<=`.
+fn compare_call(
+    c: Checker,
+    func: int,
+    op: CmpOp,
+    lhs: HirExpr,
+    rhs: HirExpr,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    if not is_equality(op) {
+        return c.ordered_call(func, op, lhs, rhs, span);
+    }
+    let call = c.call_fn(func, [lhs, rhs], [0, 1], span);
+    if op == CmpOp.Ne {
+        return hir_build.not_(call);
+    }
+    return call;
+}
+
+# Whether the method `func` returns `bool`, reporting a comparison that does not.
+fn returns_bool(c: Checker, func: int, op_span: tuple<int, int, int>) -> bool {
+    let sig = c.sigs[func];
+    if sig.ret == types_defs.TYPE_BOOL or sig.ret == types_defs.TYPE_ERROR {
+        return True;
+    }
+    let diag = diag_types.Diagnostic.error(
+        f"`{sig.name}` must return `bool` to be used as a comparison",
+    );
+    diag.add_label(op_span, f"`{sig.name}` returns `{c.types.name(sig.ret)}`");
+    c.error(diag);
+    return False;
+}
+
+# Reports `op` between values of the type `ty`, which has no such comparison.
+fn report_no_comparison(c: Checker, ty: int, op: AstCmpOp, op_span: tuple<int, int, int>) {
+    let equality = op == AstCmpOp.Eq or op == AstCmpOp.Ne;
+    let needed = if equality {
+        [BuiltinTrait.Eq]
+    } else {
+        [BuiltinTrait.Ord, BuiltinTrait.Eq]
+    };
+    if c.derive_failed_in(ty, needed) {
+        return;
+    }
+    let name = c.types.name(ty);
+    let missing = needed[0].name;
+    let what = if equality { "equality" } else { "ordering" };
+    let mut label = f"no {what} for struct instances";
+    let mut help = f"derive or implement `{missing}`";
+    if equality {
+        help = "use `is` to compare identity, or derive or implement `Eq`";
+    }
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => {
+            if c.is_opaque(id) {
+                label = f"`{name}` is a type parameter";
+                help = f"add the bound `{name}: {missing}`";
+            }
+        }
+        TypeKind.Enum(id) => {
+            label = f"no {what} for {c.types.enum_info(id).kind.noun()} values";
+            help = f"derive or implement `{missing}`";
+        }
+        _ => {}
+    }
+    let diag = diag_types.Diagnostic.error(
+        f"`{name}` values cannot be compared with `{op.as_str()}`",
+    );
+    diag.add_label(op_span, label);
+    diag.add_help(help);
+    diag.add_note("see DESIGN.md section 3.11");
+    c.error(diag);
+}

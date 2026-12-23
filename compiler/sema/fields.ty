@@ -1,0 +1,107 @@
+# Fields: `base.attr` as a value, and the field a read or a store of `obj.name` means.
+
+import ast.nodes.Expr;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_visibility;
+import sema.state.Checker;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait FieldAccess {
+    fn check_attribute(self, base: Expr, attr: Ident, span: tuple<int, int, int>) -> HirExpr;
+    fn resolve_field(self, obj: HirExpr, name: Ident) -> tuple<int, int> | None;
+}
+
+impl FieldAccess for Checker {
+    # `base.attr`
+    fn check_attribute(self, base: Expr, attr: Ident, span: tuple<int, int, int>) -> HirExpr {
+        let descriptor = self.check_descriptor_attr(base, attr, span);
+        if descriptor is not None {
+            return descriptor;
+        }
+        let block = self.extern_fn_as_value(base, attr, span);
+        if block is not None {
+            return block;
+        }
+        let variant = self.check_enum_attribute(base, attr, span);
+        if variant is not None {
+            return variant;
+        }
+        let obj = self.check_expr(base);
+        let property = self.check_enum_property(obj, attr, span);
+        if property is not None {
+            return property;
+        }
+        let found = self.resolve_field(obj, attr);
+        if found is None {
+            return self.error_expr(span);
+        }
+        let (id, field) = found;
+        let ty = self.types.class_info(id).fields[field].ty;
+        return HirExpr.new(HirExprKind.GetField(obj=obj, struct_id=id, field=field), ty, span);
+    }
+
+    # The struct and the index of the field `obj.name`; `None` after reporting that
+    # there is none.
+    fn resolve_field(self, obj: HirExpr, name: Ident) -> tuple<int, int> | None {
+        match self.types.get(obj.ty) {
+            TypeKind.Error => {}
+            TypeKind.Struct(id) => {
+                let index = self.visible_field(id, name);
+                if index is not None {
+                    return (id, index);
+                }
+                report_no_field(self, id, name);
+            }
+            TypeKind.Enum(id) => { self.enum_member_on_value(id, name); }
+            TypeKind.Optional(_) => { self.require_narrowed(obj.span, obj.ty); }
+            _ => {
+                let found = self.types.name(obj.ty);
+                let diag = diag_types.Diagnostic.error(
+                    f"`{found}` has no field `{name.as_str()}`",
+                );
+                diag.add_label(name.span, f"this is {assign.a_type(found)}");
+                diag.add_help("only struct instances have fields");
+                self.error(diag);
+            }
+        }
+        return None;
+    }
+}
+
+# Reports `name` where a field of the struct `id` is expected.
+fn report_no_field(c: Checker, id: int, name: Ident) {
+    let info = c.types.class_info(id);
+    let text = name.as_str();
+    let nominal = Nominal.Struct(id);
+    let diag = diag_types.Diagnostic.error(f"`{info.name}` has no field `{text}`");
+    diag.add_label(name.span, "unknown field");
+    if c.methods.contains(nominal, text) or c.is_generic_method(nominal, text) {
+        diag.add_help(f"`{text}` is a method; call it");
+    } else {
+        let known = describe_fields(info.fields);
+        if known is not None {
+            diag.add_help(f"`{info.name}` has {known}");
+        }
+    }
+    c.error(diag);
+}
+
+# The fields of a struct for a diagnostic, "one field, `x`" or "the fields `x`, `y`";
+# `None` when it has none.
+pub fn describe_fields(fields: list<FieldInfo>) -> str | None {
+    if len(fields) == 0 {
+        return None;
+    }
+    let names = ", ".join([f"`{field.name}`" for field in fields]);
+    if len(fields) == 1 {
+        return f"one field, {names}";
+    }
+    return f"the fields {names}";
+}

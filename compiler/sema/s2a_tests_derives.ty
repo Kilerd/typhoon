@@ -1,0 +1,373 @@
+# Self-tests of `@derive(...)` and the methods it writes.
+
+import sema.s1b_tests_support as tests;
+
+fn test_every_derived_method() {
+    tests.accepts(
+        "every derived method",
+        [
+            "@derive(Eq, Ord, Hash, Repr)",
+            "struct P { a: int, b: str, c: bool }",
+            "@derive(Repr, Hash, Ord, Eq)",
+            "struct Q { p: P, n: int }",
+            "fn main() {",
+            "    let q = Q(p=P(a=1, b=\"b\", c=True), n=2);",
+            "    print(q, q == q, q < q, hash(q));",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local q: Q",
+            "  q = Q(p=P(a=1:int, b=\"b\":str, c=True:bool):P, n=2:int):Q",
+            "  print(q:Q, Q.__eq__(q:Q, q:Q):bool, Q.__lt__(q:Q, q:Q):bool, Q.__hash__(q:Q):int):None",
+            "fn P.__eq__(self: P, other: P) -> bool [id=1, sym=ty_method_P.__eq__, mod=<builtin>]",
+            "  return (((self:P.a:int == other:P.a:int):bool and (self:P.b:str == other:P.b:str):bool):bool and (self:P.c:bool == other:P.c:bool):bool):bool",
+            "fn P.__lt__(self: P, other: P) -> bool [id=2, sym=ty_method_P.__lt__, mod=<builtin>]",
+            "  if not (self:P.a:int == other:P.a:int):bool:bool:",
+            "    return (self:P.a:int < other:P.a:int):bool",
+            "  if not (self:P.b:str == other:P.b:str):bool:bool:",
+            "    return (self:P.b:str < other:P.b:str):bool",
+            "  if not (self:P.c:bool == other:P.c:bool):bool:bool:",
+            "    return (self:P.c:bool < other:P.c:bool):bool",
+            "  return False:bool",
+            "fn P.__hash__(self: P) -> int [id=3, sym=ty_method_P.__hash__, mod=<builtin>]",
+            "  return ((((((-3750763034362895579:int ^ self:P.a:int):int * 1099511628211:int):int ^ hash(self:P.b:str):int):int * 1099511628211:int):int ^ hash(self:P.c:bool):int):int * 1099511628211:int):int",
+            "fn P.__repr__(self: P) -> str [id=4, sym=ty_method_P.__repr__, mod=<builtin>]",
+            "  return f(\"P(a=\", {str(self:P.a:int):str}, \", b=\", {repr(self:P.b:str):str}, \", c=\", {str(self:P.c:bool):str}, \")\"):str",
+            "fn Q.__repr__(self: Q) -> str [id=5, sym=ty_method_Q.__repr__, mod=<builtin>]",
+            "  return f(\"Q(p=\", {P.__repr__(self:Q.p:P):str}, \", n=\", {str(self:Q.n:int):str}, \")\"):str",
+            "fn Q.__hash__(self: Q) -> int [id=6, sym=ty_method_Q.__hash__, mod=<builtin>]",
+            "  return ((((-3750763034362895579:int ^ P.__hash__(self:Q.p:P):int):int * 1099511628211:int):int ^ self:Q.n:int):int * 1099511628211:int):int",
+            "fn Q.__lt__(self: Q, other: Q) -> bool [id=7, sym=ty_method_Q.__lt__, mod=<builtin>]",
+            "  if not P.__eq__(self:Q.p:P, other:Q.p:P):bool:bool:",
+            "    return P.__lt__(self:Q.p:P, other:Q.p:P):bool",
+            "  if not (self:Q.n:int == other:Q.n:int):bool:bool:",
+            "    return (self:Q.n:int < other:Q.n:int):bool",
+            "  return False:bool",
+            "fn Q.__eq__(self: Q, other: Q) -> bool [id=8, sym=ty_method_Q.__eq__, mod=<builtin>]",
+            "  return (P.__eq__(self:Q.p:P, other:Q.p:P):bool and (self:Q.n:int == other:Q.n:int):bool):bool",
+            "eq P = P.__eq__",
+            "repr Q = Q.__repr__",
+            "repr P = P.__repr__",
+        ],
+    );
+}
+
+fn test_derived_methods_called_by_name() {
+    tests.accepts(
+        "derived methods called by name",
+        [
+            "@derive(Eq, Ord, Hash, Repr)",
+            "struct P { x: int }",
+            "fn main() {",
+            "    let p = P(x=1);",
+            "    print(p.__eq__(p), p.__lt__(other=p), p.__hash__(), p.__repr__());",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local p: P",
+            "  p = P(x=1:int):P",
+            "  print(P.__eq__(p:P, p:P):bool, P.__lt__(p:P, p:P):bool, P.__hash__(p:P):int, P.__repr__(p:P):str):None",
+            "fn P.__eq__(self: P, other: P) -> bool [id=1, sym=ty_method_P.__eq__, mod=<builtin>]",
+            "  return (self:P.x:int == other:P.x:int):bool",
+            "fn P.__lt__(self: P, other: P) -> bool [id=2, sym=ty_method_P.__lt__, mod=<builtin>]",
+            "  if not (self:P.x:int == other:P.x:int):bool:bool:",
+            "    return (self:P.x:int < other:P.x:int):bool",
+            "  return False:bool",
+            "fn P.__hash__(self: P) -> int [id=3, sym=ty_method_P.__hash__, mod=<builtin>]",
+            "  return ((-3750763034362895579:int ^ self:P.x:int):int * 1099511628211:int):int",
+            "fn P.__repr__(self: P) -> str [id=4, sym=ty_method_P.__repr__, mod=<builtin>]",
+            "  return f(\"P(x=\", {str(self:P.x:int):str}, \")\"):str",
+        ],
+    );
+}
+
+fn test_fields_of_every_type() {
+    tests.accepts(
+        "fields of every type",
+        [
+            "@derive(Eq, Repr)",
+            "struct P { a: float, b: bytes, c: list<int>, d: tuple<int, str>, e: int | None, f: str | None, g: P | None, h: list<P> }",
+            "@derive(Repr)",
+            "struct Q { a: dict<int, P>, b: set<str>, c: tuple<P, int> }",
+            "@derive(Ord, Eq)",
+            "struct R { a: float, b: tuple<int, float> }",
+            "fn main() {}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "fn P.__eq__(self: P, other: P) -> bool [id=1, sym=ty_method_P.__eq__, mod=<builtin>]",
+            "  return ((((((((self:P.a:float == other:P.a:float):bool and (self:P.b:bytes == other:P.b:bytes):bool):bool and (self:P.c:list<int> == other:P.c:list<int>):bool):bool and (self:P.d:tuple<int, str> == other:P.d:tuple<int, str>):bool):bool and (self:P.e:int | None == other:P.e:int | None):bool):bool and (self:P.f:str | None == other:P.f:str | None):bool):bool and (self:P.g:P | None == other:P.g:P | None):bool):bool and (self:P.h:list<P> == other:P.h:list<P>):bool):bool",
+            "fn P.__repr__(self: P) -> str [id=2, sym=ty_method_P.__repr__, mod=<builtin>]",
+            "  return f(\"P(a=\", {str(self:P.a:float):str}, \", b=\", {repr(self:P.b:bytes):str}, \", c=\", {repr(self:P.c:list<int>):str}, \", d=\", {repr(self:P.d:tuple<int, str>):str}, \", e=\", {repr(self:P.e:int | None):str}, \", f=\", {repr(self:P.f:str | None):str}, \", g=\", {repr(self:P.g:P | None):str}, \", h=\", {repr(self:P.h:list<P>):str}, \")\"):str",
+            "fn Q.__repr__(self: Q) -> str [id=3, sym=ty_method_Q.__repr__, mod=<builtin>]",
+            "  return f(\"Q(a=\", {repr(self:Q.a:dict<int, P>):str}, \", b=\", {repr(self:Q.b:set<str>):str}, \", c=\", {repr(self:Q.c:tuple<P, int>):str}, \")\"):str",
+            "fn R.__lt__(self: R, other: R) -> bool [id=4, sym=ty_method_R.__lt__, mod=<builtin>]",
+            "  if not (self:R.a:float == other:R.a:float):bool:bool:",
+            "    return (self:R.a:float < other:R.a:float):bool",
+            "  if not (self:R.b:tuple<int, float> == other:R.b:tuple<int, float>):bool:bool:",
+            "    return lt<tuple<int, float>>(self:R.b:tuple<int, float>, other:R.b:tuple<int, float>):bool",
+            "  return False:bool",
+            "fn R.__eq__(self: R, other: R) -> bool [id=5, sym=ty_method_R.__eq__, mod=<builtin>]",
+            "  return ((self:R.a:float == other:R.a:float):bool and (self:R.b:tuple<int, float> == other:R.b:tuple<int, float>):bool):bool",
+            "fn lt<tuple<int, float>>(a: tuple<int, float>, b: tuple<int, float>) -> bool [id=6, sym=ty_builtin_lt.Ltuple.Lint.Cfloat.G.G, mod=<builtin>]",
+            "  if not (a:tuple<int, float>[0]:int == b:tuple<int, float>[0]:int):bool:bool:",
+            "    return (a:tuple<int, float>[0]:int < b:tuple<int, float>[0]:int):bool",
+            "  if not (a:tuple<int, float>[1]:float == b:tuple<int, float>[1]:float):bool:bool:",
+            "    return (a:tuple<int, float>[1]:float < b:tuple<int, float>[1]:float):bool",
+            "  return False:bool",
+            "eq P = P.__eq__",
+            "repr P = P.__repr__",
+        ],
+    );
+}
+
+fn test_no_fields() {
+    tests.accepts(
+        "no fields",
+        [
+            "@derive(Eq, Ord, Hash, Repr)",
+            "struct E {}",
+            "fn main() {",
+            "    print(E(), E() == E(), hash(E()));",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  print(E():E, E.__eq__(E():E, E():E):bool, E.__hash__(E():E):int):None",
+            "fn E.__eq__(self: E, other: E) -> bool [id=1, sym=ty_method_E.__eq__, mod=<builtin>]",
+            "  return True:bool",
+            "fn E.__lt__(self: E, other: E) -> bool [id=2, sym=ty_method_E.__lt__, mod=<builtin>]",
+            "  return False:bool",
+            "fn E.__hash__(self: E) -> int [id=3, sym=ty_method_E.__hash__, mod=<builtin>]",
+            "  return -3750763034362895579:int",
+            "fn E.__repr__(self: E) -> str [id=4, sym=ty_method_E.__repr__, mod=<builtin>]",
+            "  return f(\"E()\"):str",
+            "repr E = E.__repr__",
+        ],
+    );
+}
+
+fn test_names_that_cannot_be_derived() {
+    tests.rejects(
+        "names that cannot be derived",
+        [
+            "struct Q { x: int }",
+            "@derive(Eq, Add, Nope, Q, P, Neg, int, Eq, Repr, Eq)",
+            "struct P { x: int }",
+            "fn main() {}",
+        ],
+        [
+            "the trait `Add` cannot be derived / ^[Add] not derivable / note: only `Eq`, `Ord`, `Hash` and `Repr` can be derived / help: implement it by hand: `impl Add for P { fn __add__(...) }`",
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / help: only `Eq`, `Ord`, `Hash` and `Repr` can be derived",
+            "`Q` is a struct, not a trait / ^[Q] not a trait / help: only `Eq`, `Ord`, `Hash` and `Repr` can be derived",
+            "`P` is a struct, not a trait / ^[P] not a trait / help: only `Eq`, `Ord`, `Hash` and `Repr` can be derived",
+            "the trait `Neg` cannot be derived / ^[Neg] not derivable / note: only `Eq`, `Ord`, `Hash` and `Repr` can be derived / help: implement it by hand: `impl Neg for P { fn __neg__(...) }`",
+            "cannot find trait `int` in this scope / ^[int] not a known trait / help: only `Eq`, `Ord`, `Hash` and `Repr` can be derived",
+            "`Eq` is derived twice / ^[Eq] listed again here / -[Eq] first listed here",
+            "`Eq` is derived twice / ^[Eq] listed again here / -[Eq] first listed here",
+        ],
+    );
+}
+
+fn test_fields_that_do_not_have_the_trait() {
+    tests.rejects(
+        "fields that do not have the trait",
+        [
+            "struct N { x: int }",
+            "@derive(Eq, Hash, Ord, Repr)",
+            "struct P { a: N, b: float, c: list<int>, d: N | None, e: dict<str, int>, f: set<int>, g: tuple<int, float>, h: bytes }",
+            "@derive(Eq)",
+            "struct Q { p: P }",
+            "fn main() {",
+            "    let n = N(x=1);",
+            "    let p = P(a=n, b=1.0, c=[1], d=None, e={\"a\": 1}, f={1}, g=(1, 1.0), h=b\"a\");",
+            "    print(p == p, p != p, p < p, hash(p), repr(p), p);",
+            "    print([p], [p] == [p], (p, 1) < (p, 1), min(p, p));",
+            "    let q = Q(p=p);",
+            "    print(q == q);",
+            "    let t = {p: 1};",
+            "    let u: set<P> = {p};",
+            "}",
+        ],
+        [
+            "cannot derive `Eq` for `P`: the field `a` has type `N`, which does not implement `Eq` / ^[Eq] `Eq` is derived field by field / note: see DESIGN.md section 3.11 / help: derive or implement `Eq` for `N`, or write `__eq__` in `impl Eq for P { ... }`",
+            "cannot derive `Eq` for `P`: the field `d` has type `N | None`, which does not implement `Eq` / ^[Eq] `Eq` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__eq__` in `impl Eq for P { ... }`",
+            "cannot derive `Eq` for `P`: the field `e` has type `dict<str, int>`, which does not implement `Eq` / ^[Eq] `Eq` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__eq__` in `impl Eq for P { ... }`",
+            "cannot derive `Eq` for `P`: the field `f` has type `set<int>`, which does not implement `Eq` / ^[Eq] `Eq` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__eq__` in `impl Eq for P { ... }`",
+            "cannot derive `Hash` for `P`: the field `a` has type `N`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: derive or implement `Hash` for `N`, or write `__hash__` in `impl Hash for P { ... }`",
+            "cannot derive `Hash` for `P`: the field `b` has type `float`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for P { ... }`",
+            "cannot derive `Hash` for `P`: the field `c` has type `list<int>`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for P { ... }`",
+            "cannot derive `Hash` for `P`: the field `d` has type `N | None`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for P { ... }`",
+            "cannot derive `Hash` for `P`: the field `e` has type `dict<str, int>`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for P { ... }`",
+            "cannot derive `Hash` for `P`: the field `f` has type `set<int>`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for P { ... }`",
+            "cannot derive `Hash` for `P`: the field `g` has type `tuple<int, float>`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for P { ... }`",
+            "cannot derive `Hash` for `P`: the field `h` has type `bytes`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for P { ... }`",
+            "cannot derive `Ord` for `P`: the field `a` has type `N`, which does not implement `Ord` / ^[Ord] `Ord` is derived field by field / note: see DESIGN.md section 3.11 / help: derive or implement `Ord` for `N`, or write `__lt__` in `impl Ord for P { ... }`",
+            "cannot derive `Ord` for `P`: the field `c` has type `list<int>`, which does not implement `Ord` / ^[Ord] `Ord` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__lt__` in `impl Ord for P { ... }`",
+            "cannot derive `Ord` for `P`: the field `d` has type `N | None`, which does not implement `Ord` / ^[Ord] `Ord` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__lt__` in `impl Ord for P { ... }`",
+            "cannot derive `Ord` for `P`: the field `e` has type `dict<str, int>`, which does not implement `Ord` / ^[Ord] `Ord` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__lt__` in `impl Ord for P { ... }`",
+            "cannot derive `Ord` for `P`: the field `f` has type `set<int>`, which does not implement `Ord` / ^[Ord] `Ord` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__lt__` in `impl Ord for P { ... }`",
+            "cannot derive `Ord` for `P`: the field `h` has type `bytes`, which does not implement `Ord` / ^[Ord] `Ord` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__lt__` in `impl Ord for P { ... }`",
+            "cannot derive `Repr` for `P`: the field `a` has type `N`, which does not implement `Repr` / ^[Repr] `Repr` is derived field by field / note: see DESIGN.md section 3.11 / help: derive or implement `Repr` for `N`, or write `__repr__` in `impl Repr for P { ... }`",
+            "cannot derive `Repr` for `P`: the field `d` has type `N | None`, which does not implement `Repr` / ^[Repr] `Repr` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__repr__` in `impl Repr for P { ... }`",
+            "`<` cannot be applied to `tuple<P, int>` and `tuple<P, int>` / ^[<] `tuple<P, int>` values cannot be ordered / help: only `==` and `!=` are defined for this type",
+        ],
+    );
+}
+
+fn test_a_derived_method_that_a_block_writes_too() {
+    tests.rejects(
+        "a derived method that a block writes too",
+        [
+            "@derive(Eq, Ord, Hash, Repr)",
+            "struct P { x: int }",
+            "impl P {",
+            "    fn __eq__(self, o: P) -> bool { True }",
+            "    fn __hash__(self) -> int { 1 }",
+            "    fn __repr__() -> str { \"\" }",
+            "}",
+            "impl Ord for P {",
+            "    fn __lt__(self, o: P) -> bool { True }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`__eq__` conflicts with `@derive(Eq)` on `P` / ^[__eq__] `__eq__` written by hand / -[Eq] `Eq` derives `__eq__` / help: either derive `Eq` or write `__eq__` in `impl Eq for P { ... }`, not both",
+            "`__hash__` conflicts with `@derive(Hash)` on `P` / ^[__hash__] `__hash__` written by hand / -[Hash] `Hash` derives `__hash__` / help: either derive `Hash` or write `__hash__` in `impl Hash for P { ... }`, not both",
+            "the method `__repr__` must take `self` as its first parameter / ^[__repr__] expected `self` here / note: an operator method is called on an instance, see DESIGN.md section 3.11",
+            "`Ord` is both derived and implemented for `P` / ^[Ord] implemented by hand here / -[Ord] derived here / help: remove `Ord` from `@derive(...)`, or remove this `impl` block",
+        ],
+    );
+}
+
+fn test_a_field_with_its_own_methods() {
+    tests.accepts(
+        "a field with its own methods",
+        [
+            "struct K { x: int }",
+            "impl K {",
+            "    fn go(self) {}",
+            "}",
+            "impl Eq for K {",
+            "    fn __eq__(self, o: K) -> bool { self.x == o.x }",
+            "}",
+            "impl Repr for K {",
+            "    fn __repr__(self) -> str { \"k\" }",
+            "}",
+            "@derive(Eq, Repr)",
+            "struct P { k: K, ks: list<K>, o: K | None }",
+            "fn main() {",
+            "    let p = P(k=K(x=1), ks=[], o=None);",
+            "    print(p == p, [p], f\"{p}\");",
+            "}",
+        ],
+        [
+            "fn K.go(self: K) -> None [id=0, sym=ty_method_K.go, mod=<entry>]",
+            "fn K.__eq__(self: K, o: K) -> bool [id=1, sym=ty_method_K.__eq__, mod=<entry>]",
+            "  return (self:K.x:int == o:K.x:int):bool",
+            "fn K.__repr__(self: K) -> str [id=2, sym=ty_method_K.__repr__, mod=<entry>]",
+            "  return \"k\":str",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+            "  local p: P",
+            "  p = P(k=K(x=1:int):K, ks=[]:list<K>, o=None:K | None):P",
+            "  print(P.__eq__(p:P, p:P):bool, [p:P]:list<P>, f({p:P}):str):None",
+            "fn P.__eq__(self: P, other: P) -> bool [id=4, sym=ty_method_P.__eq__, mod=<builtin>]",
+            "  return ((K.__eq__(self:P.k:K, other:P.k:K):bool and (self:P.ks:list<K> == other:P.ks:list<K>):bool):bool and (self:P.o:K | None == other:P.o:K | None):bool):bool",
+            "fn P.__repr__(self: P) -> str [id=5, sym=ty_method_P.__repr__, mod=<builtin>]",
+            "  return f(\"P(k=\", {K.__repr__(self:P.k:K):str}, \", ks=\", {repr(self:P.ks:list<K>):str}, \", o=\", {repr(self:P.o:K | None):str}, \")\"):str",
+            "eq K = K.__eq__",
+            "repr P = P.__repr__",
+            "repr K = K.__repr__",
+        ],
+    );
+}
+
+fn test_a_type_that_is_declared_twice() {
+    tests.rejects(
+        "a type that is declared twice",
+        [
+            "struct N { x: int }",
+            "@derive(Eq, Ord, Repr)",
+            "struct P { x: int, n: N }",
+            "@derive(Eq, Repr)",
+            "struct P { x: int, n: N }",
+            "@derive(Eq, Hash)",
+            "struct Q { x: float }",
+            "struct Q { x: int }",
+            "@derive(Eq)",
+            "struct R { x: int }",
+            "@derive(Eq, Ord, Hash)",
+            "struct R { x: float }",
+            "fn main() {",
+            "    let p = P(x=1, n=N(x=1));",
+            "    print(p == p, p < p, p);",
+            "    print(R(x=1) == R(x=1), hash(R(x=1)), hash(Q(x=1.0)));",
+            "}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `Q` is defined multiple times / ^[Q] `Q` redefined here / -[Q] previous definition here",
+            "the name `R` is defined multiple times / ^[R] `R` redefined here / -[R] previous definition here",
+            "cannot derive `Eq` for `P`: the field `n` has type `N`, which does not implement `Eq` / ^[Eq] `Eq` is derived field by field / note: see DESIGN.md section 3.11 / help: derive or implement `Eq` for `N`, or write `__eq__` in `impl Eq for P { ... }`",
+            "cannot derive `Repr` for `P`: the field `n` has type `N`, which does not implement `Repr` / ^[Repr] `Repr` is derived field by field / note: see DESIGN.md section 3.11 / help: derive or implement `Repr` for `N`, or write `__repr__` in `impl Repr for P { ... }`",
+            "cannot derive `Hash` for `R`: the field `x` has type `float`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for R { ... }`",
+            "mismatched types: expected `float`, found `int` / ^[1] expected `float`, found `int` / help: use `float(x)` to convert an `int`",
+            "mismatched types: expected `float`, found `int` / ^[1] expected `float`, found `int` / help: use `float(x)` to convert an `int`",
+            "mismatched types: expected `float`, found `int` / ^[1] expected `float`, found `int` / help: use `float(x)` to convert an `int`",
+            "mismatched types: expected `int`, found `float` / ^[1.0] expected `int`, found `float` / help: use `int(x)` to convert a `float`",
+        ],
+    );
+}
+
+fn test_a_generic_struct_with_the_name_of_a_struct_derives_less() {
+    tests.rejects(
+        "a generic struct with the name of a struct derives less",
+        [
+            "@derive(Eq, Hash)",
+            "struct P { x: float }",
+            "@derive(Eq)",
+            "struct P<T> { x: float }",
+            "fn main() {}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "cannot derive `Hash` for `P`: the field `x` has type `float`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for P { ... }`",
+        ],
+    );
+}
+
+fn test_a_generic_struct_with_the_name_of_a_struct_derives_more() {
+    tests.rejects(
+        "a generic struct with the name of a struct derives more",
+        [
+            "@derive(Eq)",
+            "struct P { x: float }",
+            "@derive(Eq, Hash)",
+            "struct P<T> { x: float }",
+            "fn main() {",
+            "    let p = P(x=1.0);",
+            "    print(p == p, hash(p));",
+            "}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "`P` is not hashable / ^[p] this is a `P` / note: see DESIGN.md section 3.11 / help: a struct needs `__hash__` (derive or implement `Eq` and `Hash`)",
+        ],
+    );
+}
+
+pub fn run() {
+    test_every_derived_method();
+    test_derived_methods_called_by_name();
+    test_fields_of_every_type();
+    test_no_fields();
+    test_names_that_cannot_be_derived();
+    test_fields_that_do_not_have_the_trait();
+    test_a_derived_method_that_a_block_writes_too();
+    test_a_field_with_its_own_methods();
+    test_a_type_that_is_declared_twice();
+    test_a_generic_struct_with_the_name_of_a_struct_derives_less();
+    test_a_generic_struct_with_the_name_of_a_struct_derives_more();
+}

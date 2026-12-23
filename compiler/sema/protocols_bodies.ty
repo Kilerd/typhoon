@@ -1,0 +1,275 @@
+# The bodies of the functions the checker writes itself (`sema.protocols_synth`).
+
+import sema.hir_build;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirLocal;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_modules;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.Nominal;
+
+# An operand of a function that works part by part: the parameter that holds it, its
+# type, and the struct it is an instance of, `None` for a tuple.
+struct Operand {
+    param: int
+    ty: int
+    struct_id: int | None
+    span: tuple<int, int, int>
+}
+
+impl Operand {
+    # The field or member `index`, of the type `ty`. Every use gets its own node.
+    fn part(self, index: int, ty: int) -> HirExpr {
+        let whole = hir_build.local(self.param, self.ty, self.span);
+        let id = self.struct_id;
+        if id is None {
+            return HirExpr.new(HirExprKind.TupleGet(tuple=whole, index=index), ty, self.span);
+        }
+        let kind = HirExprKind.GetField(obj=whole, struct_id=id, field=index);
+        return HirExpr.new(kind, ty, self.span);
+    }
+}
+
+fn tuple_operand(param: int, ty: int, span: tuple<int, int, int>) -> Operand {
+    return Operand(param=param, ty=ty, struct_id=None, span=span);
+}
+
+fn members_of(c: Checker, ty: int) -> list<int> {
+    let members = c.types.as_tuple(ty);
+    if members is None {
+        return [];
+    }
+    return members;
+}
+
+# ---- Tuples ----
+
+# `a op b` on two tuples of the type `ty`.
+pub fn tuple_order(
+    c: Checker,
+    op: CmpOp,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> list<HirStmt> {
+    let (a, b) = (tuple_operand(0, ty, span), tuple_operand(1, ty, span));
+    return lexicographic(c, op, a, b, members_of(c, ty), span);
+}
+
+# `hash(x)` on a tuple of the type `ty`.
+pub fn tuple_hash(c: Checker, ty: int, span: tuple<int, int, int>) -> list<HirStmt> {
+    let x = tuple_operand(0, ty, span);
+    let members = members_of(c, ty);
+    let mut acc = hir_build.int_lit(hir_build.HASH_SEED, span);
+    for index in range(len(members)) {
+        acc = hir_build.mix(acc, c.hash_value(x.part(index, members[index]), span));
+    }
+    return [hir_build.ret(acc)];
+}
+
+# The order of `a` and `b`, whose parts have the types `tys`: the first parts that
+# differ decide by `op`, as in Python. Of equal sequences, only `<=` and `>=` hold.
+fn lexicographic(
+    c: Checker,
+    op: CmpOp,
+    a: Operand,
+    b: Operand,
+    tys: list<int>,
+    span: tuple<int, int, int>,
+) -> list<HirStmt> {
+    let stmts: list<HirStmt> = [];
+    for index in range(len(tys)) {
+        let ty = tys[index];
+        let equal = c.eq_values(a.part(index, ty), b.part(index, ty), span);
+        let differ = hir_build.not_(equal);
+        let decided = c.ordered_values(op, a.part(index, ty), b.part(index, ty), span);
+        stmts.append(hir_build.when(differ, hir_build.ret(decided)));
+    }
+    let holds = op == CmpOp.Le or op == CmpOp.Ge;
+    stmts.append(hir_build.ret(hir_build.bool_lit(holds, span)));
+    return stmts;
+}
+
+# ---- Minimum, maximum and table keys ----
+
+# `min(a, b)` or `max(a, b)` through `<`. `max` is `b` when `a < b`, `min` is `b` when
+# `b < a`, so ties keep the first argument, as in Python.
+pub fn extreme(
+    c: Checker,
+    is_max: bool,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> list<HirStmt> {
+    let (smaller, larger) = if is_max { (0, 1) } else { (1, 0) };
+    let takes_second = c.ordered_values(
+        CmpOp.Lt,
+        hir_build.local(smaller, ty, span),
+        hir_build.local(larger, ty, span),
+        span,
+    );
+    return [
+        hir_build.when(takes_second, hir_build.ret(hir_build.local(1, ty, span))),
+        hir_build.ret(hir_build.local(0, ty, span)),
+    ];
+}
+
+# The function that finds a key of the type `ty`, which has a `__hash__` of its own, in
+# a table. The stored key is the receiver of `__eq__`, and a key that is a reference is
+# compared by identity first:
+#
+#     fn probe(table: set<K>, key: K, hash: int) -> int {
+#         pos = <entry with this hash after -1>;
+#         while pos >= 0 {
+#             stored = <key at pos>;
+#             if stored is key or stored == key { return pos; }
+#             pos = <entry with this hash after pos>;
+#         }
+#         return -1;
+#     }
+pub fn key_probe(
+    c: Checker,
+    ty: int,
+    locals: list<HirLocal>,
+    span: tuple<int, int, int>,
+) -> list<HirStmt> {
+    let table_ty = locals[0].ty;
+    let int_ty = types_defs.TYPE_INT;
+    let pos = hir_build.push_local(locals, "pos", int_ty, span);
+    let stored = hir_build.push_local(locals, "stored", ty, span);
+    let key_at = HirExprKind.TableKey(
+        table=hir_build.local(0, table_ty, span),
+        pos=hir_build.local(pos, int_ty, span),
+    );
+    let mut matches = c.eq_values(
+        hir_build.local(stored, ty, span),
+        hir_build.local(1, ty, span),
+        span,
+    );
+    if c.types.is_reference(ty) {
+        let same = HirExprKind.RefEq(
+            lhs=hir_build.local(stored, ty, span),
+            rhs=hir_build.local(1, ty, span),
+            negated=False,
+        );
+        matches = hir_build.or_(HirExpr.new(same, types_defs.TYPE_BOOL, span), matches);
+    }
+    let found = hir_build.int_cmp(
+        CmpOp.Ge,
+        hir_build.local(pos, int_ty, span),
+        hir_build.int_lit(0, span),
+    );
+    let body = [
+        hir_build.assign(stored, HirExpr.new(key_at, ty, span)),
+        hir_build.when(matches, hir_build.ret(hir_build.local(pos, int_ty, span))),
+        hir_build.assign(pos, next_entry(table_ty, hir_build.local(pos, int_ty, span))),
+    ];
+    return [
+        hir_build.assign(pos, next_entry(table_ty, hir_build.int_lit(-1, span))),
+        HirStmt.While(cond=found, body=HirBlock(stmts=body)),
+        hir_build.ret(hir_build.int_lit(-1, span)),
+    ];
+}
+
+# The position of the next entry of the table with the hash looked for after `after`.
+fn next_entry(table_ty: int, after: HirExpr) -> HirExpr {
+    let (int_ty, span) = (types_defs.TYPE_INT, after.span);
+    let kind = HirExprKind.TableProbe(
+        table=hir_build.local(0, table_ty, span),
+        hash=hir_build.local(2, int_ty, span),
+        after=after,
+    );
+    return HirExpr.new(kind, int_ty, span);
+}
+
+# ---- Derived methods ----
+
+# The method of `builtin` that the struct `id`, whose type is `ty`, derives.
+pub fn derived(
+    c: Checker,
+    builtin: BuiltinTrait,
+    id: int,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> list<HirStmt> {
+    let fields = c.types.class_info(id).fields;
+    let this = Operand(param=0, ty=ty, struct_id=id, span=span);
+    let other = Operand(param=1, ty=ty, struct_id=id, span=span);
+    match builtin {
+        BuiltinTrait.Eq => { return [hir_build.ret(fields_equal(c, this, other, fields, span))]; }
+        BuiltinTrait.Ord => {
+            for field in fields {
+                let _ = c.ensure_ord(field.ty, span);
+            }
+            let tys = [field.ty for field in fields];
+            return lexicographic(c, CmpOp.Lt, this, other, tys, span);
+        }
+        BuiltinTrait.Hash => {
+            let mut acc = hir_build.int_lit(hir_build.HASH_SEED, span);
+            for index in range(len(fields)) {
+                let field_ty = fields[index].ty;
+                let _ = c.ensure_hash(field_ty, span);
+                acc = hir_build.mix(acc, c.hash_value(this.part(index, field_ty), span));
+            }
+            return [hir_build.ret(acc)];
+        }
+        _ => { return [hir_build.ret(repr_of(c, this, id, fields, span))]; }
+    }
+}
+
+# Whether every field of `this` and `other` is equal.
+fn fields_equal(
+    c: Checker,
+    this: Operand,
+    other: Operand,
+    fields: list<FieldInfo>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let mut all: HirExpr | None = None;
+    for index in range(len(fields)) {
+        let ty = fields[index].ty;
+        let _ = c.ensure_eq(ty, span);
+        let equal = c.eq_values(this.part(index, ty), other.part(index, ty), span);
+        let before = all;
+        all = if before is None { equal } else { hir_build.and_(before, equal) };
+    }
+    if all is None {
+        return hir_build.bool_lit(True, span);
+    }
+    return all;
+}
+
+# `Point(x=1, y=2)`: named like the declaration, without type arguments and without its
+# module.
+fn repr_of(
+    c: Checker,
+    this: Operand,
+    id: int,
+    fields: list<FieldInfo>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let nominal = Nominal.Struct(id);
+    let mut name = c.types.class_info(id).name;
+    if nominal in c.generics.origins {
+        name = state_modules.bare(c.generics.origins[nominal].template);
+    }
+    let parts: list<HirFStringPart> = [];
+    for index in range(len(fields)) {
+        let field = fields[index];
+        let lead = if index == 0 { f"{name}(" } else { ", " };
+        parts.append(HirFStringPart.Literal(f"{lead}{field.name}="));
+        let _ = c.ensure_repr(field.ty, span);
+        let value = c.repr_value(this.part(index, field.ty), span);
+        parts.append(HirFStringPart.Value(expr=value, spec=FormatSpec.Display));
+    }
+    let tail = if len(fields) == 0 { f"{name}()" } else { ")" };
+    parts.append(HirFStringPart.Literal(tail));
+    return HirExpr.new(HirExprKind.FString(parts), types_defs.TYPE_STR, span);
+}

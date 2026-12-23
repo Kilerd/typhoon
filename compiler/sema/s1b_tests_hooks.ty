@@ -7,8 +7,6 @@ fn test_declarations() {
         "declarations",
         [
             "struct P { x: int }",
-            "@derive(Eq)",
-            "struct D { x: int }",
             "trait Named {",
             "    fn name(self) -> str;",
             "}",
@@ -29,8 +27,6 @@ fn test_declarations() {
         ],
         [
             "the trait `Named` cannot be checked by this compiler yet / ^[Named] the checking pass for this is not ported",
-            "`@derive(Eq)` cannot be checked by this compiler yet / ^[Eq] the checking pass for this is not ported",
-            "an `impl` block cannot be checked by this compiler yet / ^[impl Named for P] the checking pass for this is not ported",
             "the enum `Color` cannot be checked by this compiler yet / ^[Color] the checking pass for this is not ported",
             "the union `Shape` cannot be checked by this compiler yet / ^[Shape] the checking pass for this is not ported",
             "the generic struct `Pair` cannot be checked by this compiler yet / ^[Pair] the checking pass for this is not ported",
@@ -67,33 +63,6 @@ fn test_uses_of_what_was_rejected() {
             "the union `Shape` cannot be checked by this compiler yet / ^[Shape] the checking pass for this is not ported",
             "the generic struct `Pair` cannot be checked by this compiler yet / ^[Pair] the checking pass for this is not ported",
             "the generic function `same` cannot be checked by this compiler yet / ^[same] the checking pass for this is not ported",
-        ],
-    );
-}
-
-fn test_struct_values() {
-    tests.rejects(
-        "struct values",
-        [
-            "struct P { x: int, y: int = 2 }",
-            "fn main() {",
-            "    let mut p = P(x=1);",
-            "    let x = p.x;",
-            "    p.x = 2;",
-            "    p.x += 1;",
-            "}",
-            "fn read(p: P) -> int { p.x }",
-            "fn write(mut p: P) {",
-            "    p.x = 1;",
-            "    p.y += 1;",
-            "}",
-        ],
-        [
-            "the constructor of `P` cannot be checked by this compiler yet / ^[P] the checking pass for this is not ported",
-            "the attribute `x` cannot be checked by this compiler yet / ^[p.x] the checking pass for this is not ported",
-            "the attribute `x` cannot be checked by this compiler yet / ^[p.x] the checking pass for this is not ported",
-            "the field `x` cannot be checked by this compiler yet / ^[x] the checking pass for this is not ported",
-            "the field `y` cannot be checked by this compiler yet / ^[y] the checking pass for this is not ported",
         ],
     );
 }
@@ -189,17 +158,11 @@ fn test_builtin_functions() {
         "builtin functions",
         [
             "fn main() {",
-            "    let a = hash(\"a\");",
-            "    let b = min(\"a\", \"b\");",
-            "    let c = max(\"a\", \"b\");",
             "    let d = int.parse(\"1\");",
             "    let e = float.parse(\"1\");",
             "}",
         ],
         [
-            "`hash` cannot be checked by this compiler yet / ^[hash(\"a\")] the checking pass for this is not ported",
-            "`min` of two `str` cannot be checked by this compiler yet / ^[min(\"a\", \"b\")] the checking pass for this is not ported",
-            "`max` of two `str` cannot be checked by this compiler yet / ^[max(\"a\", \"b\")] the checking pass for this is not ported",
             "parsing a number cannot be checked by this compiler yet / ^[int.parse(\"1\")] the checking pass for this is not ported",
             "parsing a number cannot be checked by this compiler yet / ^[float.parse(\"1\")] the checking pass for this is not ported",
         ],
@@ -277,22 +240,20 @@ fn test_compile_time_constructs() {
     );
 }
 
-fn test_methods_of_a_result_and_of_a_number() {
+fn test_methods_of_a_result() {
     tests.rejects(
-        "methods of a result and of a number",
+        "methods of a result",
         [
             "import std.fs;",
             "fn f(r: Result<int, str>) {",
             "    let a = r.is_ok();",
             "}",
-            "fn g(a: int) -> bool { a.__lt__(2) }",
             "fn main() {",
             "    let text = fs.read_text(\"a\");",
             "}",
         ],
         [
             "the method `is_ok` of a `Result` cannot be checked by this compiler yet / ^[is_ok] the checking pass for this is not ported",
-            "the method `__lt__` of a builtin type cannot be checked by this compiler yet / ^[__lt__] the checking pass for this is not ported",
             "`std.fs.read_text` cannot be checked by this compiler yet / ^[fs.read_text] the checking pass for this is not ported",
         ],
     );
@@ -333,7 +294,6 @@ fn test_compile_time_branches() {
 pub fn run() {
     test_declarations();
     test_uses_of_what_was_rejected();
-    test_struct_values();
     test_containers();
     test_methods_of_builtin_types();
     test_results();
@@ -341,6 +301,6 @@ pub fn run() {
     test_a_match();
     test_the_standard_library();
     test_compile_time_constructs();
-    test_methods_of_a_result_and_of_a_number();
+    test_methods_of_a_result();
     test_compile_time_branches();
 }

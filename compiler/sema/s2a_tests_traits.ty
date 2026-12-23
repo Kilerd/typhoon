@@ -1,0 +1,330 @@
+# Self-tests of the builtin traits written as `impl Trait for S`.
+
+import sema.s1b_tests_support as tests;
+
+fn test_builtin_traits_written_by_hand() {
+    tests.accepts(
+        "builtin traits written by hand",
+        [
+            "struct P { x: int }",
+            "impl Eq for P {",
+            "    fn __eq__(self, other: Self) -> bool { self.x == other.x }",
+            "}",
+            "impl Ord for P {",
+            "    fn __lt__(self, other: P) -> bool { self.x < other.x }",
+            "}",
+            "impl Hash for P {",
+            "    fn __hash__(self) -> int { self.x }",
+            "}",
+            "impl Repr for P {",
+            "    fn __repr__(self) -> str { \"p\" }",
+            "}",
+            "impl Add for P {",
+            "    fn __add__(self, o: Self) -> Self { P(x=self.x + o.x) }",
+            "}",
+            "impl Sub for P {",
+            "    fn __sub__(self, o: Self) -> Self { P(x=self.x - o.x) }",
+            "}",
+            "impl Mul for P {",
+            "    fn __mul__(self, o: Self) -> Self { P(x=self.x * o.x) }",
+            "}",
+            "impl Div for P {",
+            "    fn __truediv__(self, o: Self) -> Self { self }",
+            "}",
+            "impl FloorDiv for P {",
+            "    fn __floordiv__(self, o: Self) -> Self { o }",
+            "}",
+            "impl Mod for P {",
+            "    fn __mod__(self, o: Self) -> Self { o }",
+            "}",
+            "impl Neg for P {",
+            "    fn __neg__(self) -> Self { P(x=-self.x) }",
+            "}",
+            "fn main() {",
+            "    let p = P(x=1);",
+            "    let q = (p + p * p - p / p // p % p);",
+            "    print(-q, q == p, hash(q));",
+            "}",
+        ],
+        [
+            "fn P.__eq__(self: P, other: P) -> bool [id=0, sym=ty_method_P.__eq__, mod=<entry>]",
+            "  return (self:P.x:int == other:P.x:int):bool",
+            "fn P.__lt__(self: P, other: P) -> bool [id=1, sym=ty_method_P.__lt__, mod=<entry>]",
+            "  return (self:P.x:int < other:P.x:int):bool",
+            "fn P.__hash__(self: P) -> int [id=2, sym=ty_method_P.__hash__, mod=<entry>]",
+            "  return self:P.x:int",
+            "fn P.__repr__(self: P) -> str [id=3, sym=ty_method_P.__repr__, mod=<entry>]",
+            "  return \"p\":str",
+            "fn P.__add__(self: P, o: P) -> P [id=4, sym=ty_method_P.__add__, mod=<entry>]",
+            "  return P(x=(self:P.x:int + o:P.x:int):int):P",
+            "fn P.__sub__(self: P, o: P) -> P [id=5, sym=ty_method_P.__sub__, mod=<entry>]",
+            "  return P(x=(self:P.x:int - o:P.x:int):int):P",
+            "fn P.__mul__(self: P, o: P) -> P [id=6, sym=ty_method_P.__mul__, mod=<entry>]",
+            "  return P(x=(self:P.x:int * o:P.x:int):int):P",
+            "fn P.__truediv__(self: P, o: P) -> P [id=7, sym=ty_method_P.__truediv__, mod=<entry>]",
+            "  return self:P",
+            "fn P.__floordiv__(self: P, o: P) -> P [id=8, sym=ty_method_P.__floordiv__, mod=<entry>]",
+            "  return o:P",
+            "fn P.__mod__(self: P, o: P) -> P [id=9, sym=ty_method_P.__mod__, mod=<entry>]",
+            "  return o:P",
+            "fn P.__neg__(self: P) -> P [id=10, sym=ty_method_P.__neg__, mod=<entry>]",
+            "  return P(x=-self:P.x:int:int):P",
+            "fn main() -> None [id=11, sym=ty_user_main, mod=<entry>]",
+            "  local p: P",
+            "  local q: P",
+            "  p = P(x=1:int):P",
+            "  q = P.__sub__(P.__add__(p:P, P.__mul__(p:P, p:P):P):P, P.__mod__(P.__floordiv__(P.__truediv__(p:P, p:P):P, p:P):P, p:P):P):P",
+            "  print(P.__neg__(q:P):P, P.__eq__(q:P, p:P):bool, P.__hash__(q:P):int):None",
+            "repr P = P.__repr__",
+        ],
+    );
+}
+
+fn test_methods_that_are_missing() {
+    tests.rejects(
+        "methods that are missing",
+        [
+            "struct P { x: int }",
+            "impl Eq for P {}",
+            "impl Ord for P {}",
+            "impl Hash for P {}",
+            "impl Repr for P {}",
+            "impl Add for P {}",
+            "impl Neg for P {}",
+            "fn main() {",
+            "    let p = P(x=1);",
+            "    print(p == p, p < p, hash(p), p + p, -p);",
+            "}",
+        ],
+        [
+            "`P` does not implement the method `__eq__` required by the trait `Eq` / ^[Eq] `__eq__` is missing / help: add `fn __eq__(self, other: P) -> bool` to `impl Eq for P { ... }`",
+            "`P` does not implement the method `__lt__` required by the trait `Ord` / ^[Ord] `__lt__` is missing / help: add `fn __lt__(self, other: P) -> bool` to `impl Ord for P { ... }`",
+            "`P` does not implement the method `__hash__` required by the trait `Hash` / ^[Hash] `__hash__` is missing / help: add `fn __hash__(self) -> int` to `impl Hash for P { ... }`",
+            "`P` does not implement the method `__repr__` required by the trait `Repr` / ^[Repr] `__repr__` is missing / help: add `fn __repr__(self) -> str` to `impl Repr for P { ... }`",
+            "`P` does not implement the method `__add__` required by the trait `Add` / ^[Add] `__add__` is missing / help: add `fn __add__(self, other: P) -> P` to `impl Add for P { ... }`",
+            "`P` does not implement the method `__neg__` required by the trait `Neg` / ^[Neg] `__neg__` is missing / help: add `fn __neg__(self) -> P` to `impl Neg for P { ... }`",
+            "`P` values cannot be compared with `==` / ^[==] no equality for struct instances / note: see DESIGN.md section 3.11 / help: use `is` to compare identity, or derive or implement `Eq`",
+            "`P` values cannot be compared with `<` / ^[<] no ordering for struct instances / note: see DESIGN.md section 3.11 / help: derive or implement `Ord`",
+            "`P` is not hashable / ^[p] this is a `P` / note: see DESIGN.md section 3.11 / help: a struct needs `__hash__` (derive or implement `Eq` and `Hash`)",
+            "`+` cannot be applied to `P` / ^[+] `P` has no `+` operator / note: see DESIGN.md section 3.11 / help: define `__add__` on `P`",
+            "`-` cannot be applied to `P` / ^[-] `P` has no `-` operator / note: see DESIGN.md section 3.11 / help: define `__neg__` on `P`",
+        ],
+    );
+}
+
+fn test_signatures_that_do_not_match() {
+    tests.rejects(
+        "signatures that do not match",
+        [
+            "struct P { x: int }",
+            "struct Q { x: int }",
+            "impl Eq for P {",
+            "    fn __eq__(self, other: Q) -> bool { True }",
+            "}",
+            "impl Ord for P {",
+            "    fn __lt__(self, other: P) -> int { 1 }",
+            "}",
+            "impl Hash for P {",
+            "    fn __hash__(self, salt: int) -> int { 1 }",
+            "}",
+            "impl Repr for P {",
+            "    fn __repr__(self) {}",
+            "}",
+            "impl Add for P {",
+            "    fn __add__(self) -> P { self }",
+            "}",
+            "impl Sub for P {",
+            "    fn __sub__(self, a: P, b: int, c: list<int>) -> Nope { self }",
+            "}",
+            "impl Mul for P {",
+            "    fn __mul__(self, a: Nope) -> int { 1 }",
+            "}",
+            "impl Div for P {",
+            "    fn __truediv__(self, a: Self) -> Q { Q(x=1) }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "the method `__eq__` of `P` does not match the trait `Eq` / ^[__eq__] expected `fn __eq__(self, other: P) -> bool` / note: found `fn __eq__(self, other: Q) -> bool` / note: `Self` in a trait stands for the implementing struct",
+            "the method `__lt__` of `P` does not match the trait `Ord` / ^[__lt__] expected `fn __lt__(self, other: P) -> bool` / note: found `fn __lt__(self, other: P) -> int` / note: `Self` in a trait stands for the implementing struct",
+            "the method `__hash__` of `P` does not match the trait `Hash` / ^[__hash__] expected `fn __hash__(self) -> int` / note: found `fn __hash__(self, salt: int) -> int` / note: `Self` in a trait stands for the implementing struct",
+            "the method `__repr__` of `P` does not match the trait `Repr` / ^[__repr__] expected `fn __repr__(self) -> str` / note: found `fn __repr__(self)` / note: `Self` in a trait stands for the implementing struct",
+            "the method `__add__` of `P` does not match the trait `Add` / ^[__add__] expected `fn __add__(self, other: P) -> P` / note: found `fn __add__(self) -> P` / note: `Self` in a trait stands for the implementing struct",
+            "the method `__truediv__` of `P` does not match the trait `Div` / ^[__truediv__] expected `fn __truediv__(self, other: P) -> P` / note: found `fn __truediv__(self, a: P) -> Q` / note: `Self` in a trait stands for the implementing struct",
+        ],
+    );
+}
+
+fn test_methods_that_are_not_in_the_trait() {
+    tests.rejects(
+        "methods that are not in the trait",
+        [
+            "struct P { x: int }",
+            "impl Eq for P {",
+            "    fn __eq__(self, other: P) -> bool { True }",
+            "    fn __lt__(self, other: P) -> bool { True }",
+            "    fn helper(self) {}",
+            "    fn make() -> P { P(x=1) }",
+            "}",
+            "impl Hash for P {",
+            "    fn __hash__() -> int { 1 }",
+            "}",
+            "impl Add for P {",
+            "    fn __add__(o: P) -> P { o }",
+            "}",
+            "fn main() {",
+            "    P(x=1).helper();",
+            "}",
+        ],
+        [
+            "`__lt__` is not a method of the trait `Eq` / ^[__lt__] not declared by `Eq` / note: a method of `P` that is not part of `Eq` belongs in `impl P { ... }` / help: `Eq` declares `__eq__`",
+            "`helper` is not a method of the trait `Eq` / ^[helper] not declared by `Eq` / note: a method of `P` that is not part of `Eq` belongs in `impl P { ... }` / help: `Eq` declares `__eq__`",
+            "`make` is not a method of the trait `Eq` / ^[make] not declared by `Eq` / note: a method of `P` that is not part of `Eq` belongs in `impl P { ... }` / help: `Eq` declares `__eq__`",
+            "the trait method `__hash__` must take `self` as its first parameter / ^[__hash__] expected `self` here / note: see DESIGN.md section 3.11",
+            "the trait method `__add__` must take `self` as its first parameter / ^[o: P] expected `self` here / note: see DESIGN.md section 3.11",
+            "`P` does not implement the method `__hash__` required by the trait `Hash` / ^[Hash] `__hash__` is missing / help: add `fn __hash__(self) -> int` to `impl Hash for P { ... }`",
+            "`P` does not implement the method `__add__` required by the trait `Add` / ^[Add] `__add__` is missing / help: add `fn __add__(self, other: P) -> P` to `impl Add for P { ... }`",
+            "`P` has no method `helper` / ^[helper] unknown method",
+        ],
+    );
+}
+
+fn test_implemented_twice() {
+    tests.rejects(
+        "implemented twice",
+        [
+            "@derive(Eq, Hash)",
+            "struct P { x: int }",
+            "impl Repr for P {",
+            "    fn __repr__(self) -> str { \"a\" }",
+            "}",
+            "impl Repr for P {",
+            "    fn __repr__(self) -> str { \"b\" }",
+            "}",
+            "impl Eq for P {",
+            "    fn __eq__(self, other: P) -> bool { True }",
+            "}",
+            "impl Repr for P {}",
+            "fn main() {",
+            "    print(P(x=1));",
+            "}",
+        ],
+        [
+            "the trait `Repr` is implemented twice for `P` / ^[impl Repr for P] second implementation / -[impl Repr for P] first implementation",
+            "`Eq` is both derived and implemented for `P` / ^[Eq] implemented by hand here / -[Eq] derived here / help: remove `Eq` from `@derive(...)`, or remove this `impl` block",
+            "the trait `Repr` is implemented twice for `P` / ^[impl Repr for P] second implementation / -[impl Repr for P] first implementation",
+        ],
+    );
+}
+
+fn test_names_that_are_no_trait() {
+    tests.rejects(
+        "names that are no trait",
+        [
+            "struct P { x: int }",
+            "struct Q { x: int }",
+            "impl Q for P {}",
+            "impl P for P {}",
+            "impl Nope for P {",
+            "    fn a(self) {}",
+            "}",
+            "impl int for P {}",
+            "impl PartialEq for P {}",
+            "fn main() {}",
+        ],
+        [
+            "inheritance is not supported / ^[Q] `Q` is a struct, not a trait / help: compose instead: give the struct a field of the other type",
+            "inheritance is not supported / ^[P] `P` is a struct, not a trait / help: compose instead: give the struct a field of the other type",
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / help: the builtin traits are `Eq`, `Ord`, `Hash`, `Repr`, `Add`, `Sub`, `Mul`, `Div`, `FloorDiv`, `Mod` and `Neg`",
+            "cannot find trait `int` in this scope / ^[int] not a known trait / help: the builtin traits are `Eq`, `Ord`, `Hash`, `Repr`, `Add`, `Sub`, `Mul`, `Div`, `FloorDiv`, `Mod` and `Neg`",
+            "cannot find trait `PartialEq` in this scope / ^[PartialEq] not a known trait / help: the builtin traits are `Eq`, `Ord`, `Hash`, `Repr`, `Add`, `Sub`, `Mul`, `Div`, `FloorDiv`, `Mod` and `Neg`",
+        ],
+    );
+}
+
+fn test_traits_that_need_eq() {
+    tests.rejects(
+        "traits that need Eq",
+        [
+            "struct P { x: int }",
+            "impl Hash for P {",
+            "    fn __hash__(self) -> int { 1 }",
+            "}",
+            "impl Ord for P {",
+            "    fn __lt__(self, o: P) -> bool { True }",
+            "}",
+            "impl Add for P {",
+            "    fn __add__(self, o: P) -> P { self }",
+            "}",
+            "@derive(Ord, Repr, Hash)",
+            "struct Q { x: int }",
+            "struct R { x: int }",
+            "impl R {",
+            "    fn __eq__(self, o: R) -> bool { True }",
+            "    fn __ne__(self, o: R) -> bool { True }",
+            "}",
+            "impl Hash for R {",
+            "    fn __hash__(self) -> int { 1 }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "the trait `Hash` requires `Eq` / ^[Hash] `P` implements `Hash` but not `Eq` / note: see DESIGN.md section 3.11 / help: derive both, `@derive(Eq, Hash)`, or add `impl Eq for P { ... }`",
+            "the trait `Ord` requires `Eq` / ^[Ord] `P` implements `Ord` but not `Eq` / note: see DESIGN.md section 3.11 / help: derive both, `@derive(Eq, Ord)`, or add `impl Eq for P { ... }`",
+            "the trait `Ord` requires `Eq` / ^[Ord] `Q` implements `Ord` but not `Eq` / note: see DESIGN.md section 3.11 / help: derive both, `@derive(Eq, Ord)`, or add `impl Eq for Q { ... }`",
+            "the trait `Hash` requires `Eq` / ^[Hash] `Q` implements `Hash` but not `Eq` / note: see DESIGN.md section 3.11 / help: derive both, `@derive(Eq, Hash)`, or add `impl Eq for Q { ... }`",
+            "`__ne__` cannot be defined / ^[__ne__] `!=` is always `not __eq__` / note: see DESIGN.md section 3.11 / help: define `__eq__` instead; `a != b` calls it and negates the result",
+            "the trait `Hash` requires `Eq` / ^[Hash] `R` implements `Hash` but not `Eq` / note: see DESIGN.md section 3.11 / help: derive both, `@derive(Eq, Hash)`, or add `impl Eq for R { ... }`",
+        ],
+    );
+}
+
+fn test_self_after_the_methods_of_a_trait_were_compared() {
+    tests.rejects(
+        "Self after the methods of a trait were compared",
+        [
+            "struct P { x: int }",
+            "impl Neg for P {",
+            "    fn __neg__(self) -> Self { self }",
+            "}",
+            "fn main() {",
+            "    let a: Self = P(x=1);",
+            "}",
+        ],
+        [
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_a_missing_method_of_a_struct_whose_name_a_generic_one_repeats() {
+    tests.rejects(
+        "a missing method of a struct whose name a generic one repeats",
+        [
+            "struct P { x: int }",
+            "impl Add for P {}",
+            "struct P<T> { x: int }",
+            "struct P<T, U> { x: int }",
+            "fn main() {}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "`P` does not implement the method `__add__` required by the trait `Add` / ^[Add] `__add__` is missing / help: add `fn __add__(self, other: P) -> P` to `impl Add for P { ... }`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_builtin_traits_written_by_hand();
+    test_methods_that_are_missing();
+    test_signatures_that_do_not_match();
+    test_methods_that_are_not_in_the_trait();
+    test_implemented_twice();
+    test_names_that_are_no_trait();
+    test_traits_that_need_eq();
+    test_self_after_the_methods_of_a_trait_were_compared();
+    test_a_missing_method_of_a_struct_whose_name_a_generic_one_repeats();
+}

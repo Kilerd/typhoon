@@ -1,0 +1,385 @@
+# Self-tests of the functions of `impl` blocks, and the names of a struct.
+
+import sema.s1b_tests_support as tests;
+
+fn test_functions_of_impl_blocks() {
+    tests.accepts(
+        "functions of impl blocks",
+        [
+            "struct P { x: int, y: int }",
+            "impl P {",
+            "    pub fn norm(self) -> int { self.x * self.x + self.y * self.y }",
+            "    fn origin() -> Self { Self(x=0, y=0) }",
+            "    fn add(self, other: Self, scale: int = 2) -> P { P(x=self.x + other.x * scale, y=self.y) }",
+            "}",
+            "fn main() {",
+            "    let p = P.origin();",
+            "    print(p.norm(), p.add(scale=3, other=p).x);",
+            "}",
+            "impl P {",
+            "    fn quiet(self) {}",
+            "}",
+        ],
+        [
+            "fn P.norm(self: P) -> int [id=0, sym=ty_method_P.norm, mod=<entry>]",
+            "  return ((self:P.x:int * self:P.x:int):int + (self:P.y:int * self:P.y:int):int):int",
+            "fn P.origin() -> P [id=1, sym=ty_method_P.origin, mod=<entry>]",
+            "  return P(x=0:int, y=0:int):P",
+            "fn P.add(self: P, other: P, scale: int) -> P [id=2, sym=ty_method_P.add, mod=<entry>]",
+            "  return P(x=(self:P.x:int + (other:P.x:int * scale:int):int):int, y=self:P.y:int):P",
+            "fn P.quiet(self: P) -> None [id=3, sym=ty_method_P.quiet, mod=<entry>]",
+            "fn main() -> None [id=4, sym=ty_user_main, mod=<entry>]",
+            "  local p: P",
+            "  p = P.origin():P",
+            "  print(P.norm(p:P):int, P.add(p:P, p:P, 3:int):P [eval=0,2,1].x:int):None",
+        ],
+    );
+}
+
+fn test_an_empty_struct_and_an_empty_block() {
+    tests.accepts(
+        "an empty struct and an empty block",
+        [
+            "struct E {}",
+            "impl E {}",
+            "fn main() {",
+            "    let e = E();",
+            "    print(e is e);",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local e: E",
+            "  e = E():E",
+            "  print((e:E is e:E):bool):None",
+        ],
+    );
+}
+
+fn test_targets_that_are_no_struct() {
+    tests.rejects(
+        "targets that are no struct",
+        [
+            "impl Nope {",
+            "    fn a(self) {}",
+            "}",
+            "impl Nope {",
+            "    fn b(self) {}",
+            "}",
+            "impl int {",
+            "    fn a(self) {}",
+            "}",
+            "impl list<int> {",
+            "    fn a(self) {}",
+            "}",
+            "impl Eq {",
+            "    fn a(self) {}",
+            "}",
+            "impl Eq for Hash {",
+            "    fn a(self) {}",
+            "}",
+            "impl Eq for Missing {}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find struct `Nope` in this scope / ^[Nope] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+            "cannot find struct `Nope` in this scope / ^[Nope] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+            "cannot implement anything for the builtin type `int` / ^[int] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+            "cannot implement anything for the builtin type `list` / ^[list] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+            "`Eq` is a trait, not a struct / ^[Eq] an `impl` block is for a struct / help: implement the trait for a struct: `impl Eq for Name { ... }`",
+            "cannot find struct `Hash` in this scope / ^[Hash] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+            "cannot find struct `Missing` in this scope / ^[Missing] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+        ],
+    );
+}
+
+fn test_a_type_of_the_standard_library_as_the_target() {
+    tests.rejects(
+        "a type of the standard library as the target",
+        [
+            "import std.io;",
+            "import std.io.IoError;",
+            "impl IoError {",
+            "    fn a(self) {}",
+            "}",
+            "impl Repr for io.IoError {",
+            "    fn __repr__(self) -> str { \"\" }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot implement anything for the builtin type `std.io.IoError` / ^[IoError] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+            "cannot implement anything for the builtin type `std.io.IoError` / ^[io.IoError] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+        ],
+    );
+}
+
+fn test_type_parameters_and_arguments_that_do_not_belong() {
+    tests.rejects(
+        "type parameters and arguments that do not belong",
+        [
+            "struct P { x: int }",
+            "impl<T> P {",
+            "    fn a(self) {}",
+            "}",
+            "impl<T, U> P<T> {",
+            "    fn b(self) {}",
+            "}",
+            "impl P<int, str> {",
+            "    fn c(self) {}",
+            "}",
+            "impl P<int> {}",
+            "fn main() {",
+            "    let p = P(x=1);",
+            "    p.a();",
+            "    p.c();",
+            "}",
+        ],
+        [
+            "`P` is not generic / ^[T] unexpected type parameter / help: write `impl P { ... }`",
+            "`P` is not generic / ^[T] unexpected type parameter / help: write `impl P { ... }`",
+            "`P` takes no type arguments / ^[int] unexpected type argument / help: write `impl P { ... }`",
+            "`P` takes no type arguments / ^[int] unexpected type argument / help: write `impl P { ... }`",
+            "`P` has no method `a` / ^[a] unknown method",
+            "`P` has no method `c` / ^[c] unknown method",
+        ],
+    );
+}
+
+fn test_self_in_a_later_position() {
+    tests.rejects(
+        "self in a later position",
+        [
+            "struct P { x: int }",
+            "impl P {",
+            "    fn a(self, self) {}",
+            "    fn b(x: int, self) {}",
+            "    fn c(self, x: int, self, y: int, self) {}",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`self` must be the first parameter of `a` / ^[self] `self` in a later position / help: move `self` to the front, or rename this parameter",
+            "`self` must be the first parameter of `b` / ^[self] `self` in a later position / help: move `self` to the front, or rename this parameter",
+            "`self` must be the first parameter of `c` / ^[self] `self` in a later position / help: move `self` to the front, or rename this parameter",
+            "`self` must be the first parameter of `c` / ^[self] `self` in a later position / help: move `self` to the front, or rename this parameter",
+            "the parameter `self` is declared twice / ^[self] duplicate parameter",
+            "the parameter `self` is declared twice / ^[self] duplicate parameter",
+            "the parameter `self` is declared twice / ^[self] duplicate parameter",
+        ],
+    );
+}
+
+fn test_reserved_and_operator_names() {
+    tests.rejects(
+        "reserved and operator names",
+        [
+            "struct P { x: int }",
+            "impl P {",
+            "    fn __iadd__(self, o: int) {}",
+            "    fn __isub__(self, o: int) {}",
+            "    fn __imul__(self, o: int) {}",
+            "    fn __itruediv__(self, o: int) {}",
+            "    fn __ifloordiv__(self, o: int) {}",
+            "    fn __imod__(self, o: int) {}",
+            "    fn __ipow__(self, o: int) {}",
+            "    fn __iand__(self, o: int) {}",
+            "    fn __ior__(self, o: int) {}",
+            "    fn __ixor__(self, o: int) {}",
+            "    fn __ilshift__(self, o: int) {}",
+            "    fn __irshift__() {}",
+            "    fn __add__(a: int) -> int { a }",
+            "    fn __neg__() -> int { 1 }",
+            "    fn __hash__() -> int { 1 }",
+            "    fn __ne__(self, o: P) -> bool { True }",
+            "    fn __ne__other() {}",
+            "    fn __radd__() {}",
+            "}",
+            "impl Add for P {",
+            "    fn __iadd__(self, o: P) -> P { self }",
+            "    fn __add__(self, o: P) -> P { self }",
+            "}",
+            "fn main() {",
+            "    P(x=1).__radd__();",
+            "    P.__radd__();",
+            "    P.__neg__();",
+            "    P(x=1).__iadd__(1);",
+            "}",
+        ],
+        [
+            "method name `__iadd__` is reserved for future in-place compound assignment / ^[__iadd__] reserved dunder name / help: implement `__add__` instead (compound assignment dispatches to `__add__`), or pick another method name",
+            "method name `__isub__` is reserved for future in-place compound assignment / ^[__isub__] reserved dunder name / help: implement `__sub__` instead (compound assignment dispatches to `__sub__`), or pick another method name",
+            "method name `__imul__` is reserved for future in-place compound assignment / ^[__imul__] reserved dunder name / help: implement `__mul__` instead (compound assignment dispatches to `__mul__`), or pick another method name",
+            "method name `__itruediv__` is reserved for future in-place compound assignment / ^[__itruediv__] reserved dunder name / help: implement `__truediv__` instead (compound assignment dispatches to `__truediv__`), or pick another method name",
+            "method name `__ifloordiv__` is reserved for future in-place compound assignment / ^[__ifloordiv__] reserved dunder name / help: implement `__floordiv__` instead (compound assignment dispatches to `__floordiv__`), or pick another method name",
+            "method name `__imod__` is reserved for future in-place compound assignment / ^[__imod__] reserved dunder name / help: implement `__mod__` instead (compound assignment dispatches to `__mod__`), or pick another method name",
+            "method name `__ipow__` is reserved for future in-place compound assignment / ^[__ipow__] reserved dunder name / help: pick another method name",
+            "method name `__iand__` is reserved for future in-place compound assignment / ^[__iand__] reserved dunder name / help: pick another method name",
+            "method name `__ior__` is reserved for future in-place compound assignment / ^[__ior__] reserved dunder name / help: pick another method name",
+            "method name `__ixor__` is reserved for future in-place compound assignment / ^[__ixor__] reserved dunder name / help: pick another method name",
+            "method name `__ilshift__` is reserved for future in-place compound assignment / ^[__ilshift__] reserved dunder name / help: pick another method name",
+            "method name `__irshift__` is reserved for future in-place compound assignment / ^[__irshift__] reserved dunder name / help: pick another method name",
+            "the method `__add__` must take `self` as its first parameter / ^[a: int] expected `self` here / note: an operator method is called on an instance, see DESIGN.md section 3.11",
+            "the method `__neg__` must take `self` as its first parameter / ^[__neg__] expected `self` here / note: an operator method is called on an instance, see DESIGN.md section 3.11",
+            "the method `__hash__` must take `self` as its first parameter / ^[__hash__] expected `self` here / note: an operator method is called on an instance, see DESIGN.md section 3.11",
+            "method name `__iadd__` is reserved for future in-place compound assignment / ^[__iadd__] reserved dunder name / help: implement `__add__` instead (compound assignment dispatches to `__add__`), or pick another method name",
+            "`__ne__` cannot be defined / ^[__ne__] `!=` is always `not __eq__` / note: see DESIGN.md section 3.11 / help: define `__eq__` instead; `a != b` calls it and negates the result",
+            "`__radd__` is an associated function of `P`, not a method / ^[__radd__] called on an instance / help: call it on the type: `P.__radd__(...)`",
+            "`P` has no associated function `__neg__` / ^[__neg__] unknown associated function",
+            "`P` has no method `__iadd__` / ^[__iadd__] unknown method",
+        ],
+    );
+}
+
+fn test_two_members_with_one_name() {
+    tests.rejects(
+        "two members with one name",
+        [
+            "struct P { x: int, y: int, x: str }",
+            "impl P {",
+            "    fn x(self) {}",
+            "    fn y() {}",
+            "    fn a(self) {}",
+            "    fn a() {}",
+            "    fn b() {}",
+            "    fn b(self) {}",
+            "    fn b() {}",
+            "}",
+            "impl P {",
+            "    fn a(self) {}",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`P` has two members named `x` / ^[x] the method `x` / -[x] the field `x` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "`P` has two members named `y` / ^[y] the associated function `y` / -[y] the field `y` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "the method `a` is declared twice on `P` / ^[a] duplicate method / -[a] first declared here",
+            "the method `b` is declared twice on `P` / ^[b] duplicate method / -[b] first declared here",
+            "the method `b` is declared twice on `P` / ^[b] duplicate method / -[b] first declared here",
+            "the method `a` is declared twice on `P` / ^[a] duplicate method / -[a] first declared here",
+            "the field `x` is declared twice / ^[x] duplicate field / -[x] first declared here",
+        ],
+    );
+}
+
+fn test_names_that_traits_claim() {
+    tests.rejects(
+        "names that traits claim",
+        [
+            "@derive(Eq, Repr)",
+            "struct P { x: int }",
+            "impl P {",
+            "    fn __eq__(self, o: P) -> bool { True }",
+            "    fn __lt__(self, o: P) -> bool { True }",
+            "    fn __hash__(self) -> int { 1 }",
+            "}",
+            "impl Ord for P {",
+            "    fn __lt__(self, o: P) -> bool { False }",
+            "}",
+            "impl Hash for P {}",
+            "impl Repr for P {",
+            "    fn __repr__(self) -> str { \"\" }",
+            "}",
+            "struct Q { __add__: int, __hash__: int, __eq__: int }",
+            "impl Add for Q {",
+            "    fn __add__(self, o: Q) -> Q { self }",
+            "}",
+            "impl Hash for Q {}",
+            "impl Neg for Q {}",
+            "impl Q {",
+            "    fn __neg__(self) -> Q { self }",
+            "}",
+            "@derive(Eq, Hash)",
+            "struct R { __eq__: int, __hash__: int }",
+            "fn main() {}",
+        ],
+        [
+            "`R` has two members named `__eq__` / ^[Eq] `@derive(Eq)` defines `__eq__` / -[__eq__] the field `__eq__` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "`R` has two members named `__hash__` / ^[Hash] `@derive(Hash)` defines `__hash__` / -[__hash__] the field `__hash__` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "`__eq__` conflicts with `@derive(Eq)` on `P` / ^[__eq__] `__eq__` written by hand / -[Eq] `Eq` derives `__eq__` / help: either derive `Eq` or write `__eq__` in `impl Eq for P { ... }`, not both",
+            "`P` has two members named `__lt__` / ^[__lt__] `__lt__` of `impl Ord for P` / -[__lt__] the method `__lt__` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "`P` has two members named `__hash__` / ^[Hash] `impl Hash for P` requires `__hash__` / -[__hash__] the method `__hash__` / note: the fields, methods, associated functions and trait methods of a struct share one namespace / help: move `__hash__` into `impl Hash for P { ... }`",
+            "`Repr` is both derived and implemented for `P` / ^[Repr] implemented by hand here / -[Repr] derived here / help: remove `Repr` from `@derive(...)`, or remove this `impl` block",
+            "`Q` has two members named `__add__` / ^[__add__] `__add__` of `impl Add for Q` / -[__add__] the field `__add__` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "`Q` has two members named `__hash__` / ^[Hash] `impl Hash for Q` requires `__hash__` / -[__hash__] the field `__hash__` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "`Q` has two members named `__neg__` / ^[__neg__] the method `__neg__` / -[Neg] `impl Neg for Q` requires `__neg__` / note: the fields, methods, associated functions and trait methods of a struct share one namespace / help: move `__neg__` into `impl Neg for Q { ... }`",
+            "the trait `Hash` requires `Eq` / ^[Hash] `Q` implements `Hash` but not `Eq` / note: see DESIGN.md section 3.11 / help: derive both, `@derive(Eq, Hash)`, or add `impl Eq for Q { ... }`",
+            "`Q` does not implement the method `__add__` required by the trait `Add` / ^[Add] `__add__` is missing / help: add `fn __add__(self, other: Q) -> Q` to `impl Add for Q { ... }`",
+            "`Q` does not implement the method `__hash__` required by the trait `Hash` / ^[Hash] `__hash__` is missing / help: add `fn __hash__(self) -> int` to `impl Hash for Q { ... }`",
+            "`Q` does not implement the method `__neg__` required by the trait `Neg` / ^[Neg] `__neg__` is missing / help: add `fn __neg__(self) -> Q` to `impl Neg for Q { ... }`",
+        ],
+    );
+}
+
+fn test_types_that_are_declared_twice() {
+    tests.rejects(
+        "types that are declared twice",
+        [
+            "struct P { x: int }",
+            "struct P { y: int }",
+            "impl P {",
+            "    fn a(self) -> int { self.x }",
+            "    fn b(self) -> int { self.y }",
+            "}",
+            "fn main() {",
+            "    P(x=1).a();",
+            "}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "`P` has no field `x` / ^[x] unknown field / help: `P` has one field, `y`",
+            "`P` has no field `x` / ^[x] unknown field / -[P] `P` constructed here / help: `P` has one field, `y`",
+        ],
+    );
+}
+
+fn test_mistakes_in_bodies_and_signatures() {
+    tests.rejects(
+        "mistakes in bodies and signatures",
+        [
+            "struct P { x: int }",
+            "impl P {",
+            "    fn a(self, o: Nope) -> int { o.x }",
+            "    fn b(self, n: int, n: str) -> str { self.x }",
+            "    fn c(self) -> int { self.d() }",
+            "    fn e<T>(self, t: T) {}",
+            "    fn f(self, d: int = \"a\", e: int) -> int { d + e }",
+            "}",
+            "fn main() {",
+            "    let p = P(x=1);",
+            "    p.e(1);",
+            "    p.f(1);",
+            "    p.a(1);",
+            "    p.zz(nope);",
+            "    p.x();",
+            "}",
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "the parameter `n` is declared twice / ^[n] duplicate parameter",
+            "the method `e` cannot have type parameters of its own / ^[T] type parameter on a method / note: see DESIGN.md section 3.9 / help: make the struct generic instead, or write a generic free function that takes the instance as a parameter",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[self.x] expected `str`, found `int`",
+            "`P` has no method `d` / ^[d] unknown method",
+            "`P` has no method `e` / ^[e] unknown method",
+            "missing argument `e` in the call to `P.f` / ^[p.f(1)] call is missing arguments / -[f] `P.f` declared here",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`P` has no method `zz` / ^[zz] unknown method",
+            "`P` has no method `x` / ^[x] unknown method / help: `x` is a field; drop the `()`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_functions_of_impl_blocks();
+    test_an_empty_struct_and_an_empty_block();
+    test_targets_that_are_no_struct();
+    test_a_type_of_the_standard_library_as_the_target();
+    test_type_parameters_and_arguments_that_do_not_belong();
+    test_self_in_a_later_position();
+    test_reserved_and_operator_names();
+    test_two_members_with_one_name();
+    test_names_that_traits_claim();
+    test_types_that_are_declared_twice();
+    test_mistakes_in_bodies_and_signatures();
+}

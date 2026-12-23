@@ -7,7 +7,7 @@ import ast.nodes.ExprKind;
 import ast.types.Ident;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
-import sema.mod_names;
+import sema.hir_program.HirFunction;
 import sema.mod_tests_support as t;
 import sema.pipeline;
 import sema.s1a_tests_open.Opened;
@@ -21,7 +21,6 @@ import sema.state_generics.PendingBody;
 import sema.state_generics.TypeOrigin;
 import sema.state_tables.InstanceTable;
 import sema.state_traits.BuiltinTrait;
-import sema.state_traits.SynthJob;
 import sema.state_traits.SynthKind;
 import sema.types_defs;
 import sema.types_defs.Nominal;
@@ -62,41 +61,20 @@ fn test_forms() {
         "forms that no pass checks",
         [
             "struct P { n: int }",
-            "fn get() -> P { get() }",
-            "fn f(p: P) {",
-            "    P.make();",
-            "    P<int>.make();",
-            "    let a = P.make;",
+            "fn f(p: P, d: str) {",
             "    P<int>(n=1);",
-            "    let b: str = get().n;",
-            "    let c: str = nope.n;",
             "    @field(p, n) = 1;",
-            "    let d: str = p.n;",
             "    d.missing(nope);",
             "}",
             "fn g() -> int { @compile_error(\"no\"); }",
             "fn main() {}",
         ],
         [
-            missing("a call on a type", "P.make()"),
-            missing("a member of a type", "P<int>.make()"),
-            missing("the attribute `make`", "P.make"),
             missing("a generic call", "P"),
-            missing("the attribute `n`", "get().n"),
-            missing("the attribute `n`", "nope.n"),
             missing("compile-time reflection", "@field(p, n)"),
-            missing("the attribute `n`", "p.n"),
             missing("the method `missing` of a `str`", "missing"),
             missing("`@compile_error`", "@compile_error(\"no\")"),
         ],
-    );
-}
-
-fn test_forms_in_methods() {
-    tests.rejects_methods(
-        "calls on `Self`",
-        [("main.ty", ["struct P { n: int }", "impl P {", "    fn a(self) { Self(n=1); Self.b(); }", "}", "fn main() {}"])],
-        [missing("a call on a type", "Self(n=1)"), missing("a call on a type", "Self.b()")],
     );
 }
 
@@ -168,11 +146,11 @@ fn test_reserved_names() {
             reserved,
             reserved,
             reserved,
-            missing("an `impl` block", "impl<Result> A<int"),
+            missing("an `impl` block of a generic type", "impl<Result> A<int"),
             missing("the generic struct `A`", "A"),
             missing("the enum `bytes`", "bytes"),
             missing("the union `B`", "B"),
-            missing("the extern block `Result`", "Result"),
+            "the name `Result` is defined multiple times / ^[Result] `Result` redefined here / -[Result] previous definition here",
             missing("the generic function `f`", "f"),
         ],
     );
@@ -197,7 +175,12 @@ fn test_descriptors() {
     let read = c.check_expr(f.value(0));
     t.check_true(read.ty == types_defs.TYPE_ERROR, "the value of `v`");
     let what = "the compile-time name `v`";
-    f.check_diags([missing(what, "v"), missing(what, "v.name"), missing(what, "v")], "`v`");
+    let attr = c.check_expr(f.value(2));
+    t.check_true(attr.ty == types_defs.TYPE_ERROR, "a property of `v`");
+    f.check_diags(
+        [missing(what, "v"), missing(what, "v.name"), missing(what, "v"), missing(what, "v")],
+        "`v`",
+    );
 }
 
 fn test_jump_in_const_for() {
@@ -231,12 +214,17 @@ fn test_members() {
     f.check_diags([], "nothing to report");
     let of_enum = local(c, 0, c.types.nominal_ty(e), at.span);
     t.check_true(c.reject_pure_enum_prop_assign(of_enum, at), "a property of an enum member");
+    t.check_true(c.resolve_field(of_enum, at) is None, "no field of an enum member");
+    t.check_true(c.check_enum_property(of_struct, at, at.span) is None, "a struct has none");
+    t.check_true(c.check_enum_property(of_enum, at, at.span) is not None, "a property read");
     t.check_true(c.dict_store(of_struct, of_enum, of_enum) is None, "a store into a dict");
     c.generics.origins[p] = TypeOrigin(template="P", args=[]);
     let called = c.check_expr(f.value(1));
     t.check_true(called.ty == types_defs.TYPE_ERROR, "a method of a generic type");
     f.check_diags(
         [
+            missing("the property `q`", "q"),
+            missing("the member `q` of a union or enum", "q"),
             missing("the property `q`", "q"),
             missing("an assignment into a dict", "q"),
             missing("a method of a generic type", "go"),
@@ -305,7 +293,7 @@ fn test_types() {
     ];
     t.check_lines(
         found,
-        ["True False", "False False", "True False", "False False"],
+        ["True False", "False False", "True False", "True True"],
         "`Eq` and `Hash`",
     );
     let name = f.decl.params[1].name;
@@ -327,8 +315,8 @@ fn test_types() {
 
 fn test_methods() {
     let decls = ["import std.io.IoError;", "enum E { A }", "extern c {", "    fn go();", "}"];
-    let f = open(decls, "(e: E, i: IoError)", ["let a = e.name();", "let b = i.message();", "let d = c.go();", "let g = (3).__lt__(4);"]);
-    for i in range(4) {
+    let f = open(decls, "(e: E, i: IoError)", ["let a = e.name();", "let b = i.message();", "let d = c.go();", "let g = c.go;", "let h = E.A;", "let j = E.of(1);"]);
+    for i in range(6) {
         let value = f.checker().check_expr(f.value(i));
         t.check_true(value.ty == types_defs.TYPE_ERROR, "a method that no pass checks");
     }
@@ -337,54 +325,161 @@ fn test_methods() {
             missing("the method `name` of a union or enum", "name"),
             missing("the method `message` of `std.io.IoError`", "message"),
             missing("the C function `go`", "go"),
-            missing("the method `__lt__` of a builtin type", "__lt__"),
+            missing("the C function `go`", "c.go"),
+            missing("the member `A` of a union or enum", "E.A"),
+            missing("the member `of` of a union or enum", "E.of(1)"),
         ],
         "methods",
+    );
+}
+
+# ---- Names of rejected declarations ----
+
+# A declaration no pass registers yet takes its name: a later struct is the second one,
+# whose derivations are not checked, and no diagnostic is about its fields.
+fn test_names_of_rejected_declarations() {
+    let later = ["@derive(Eq, Hash)", "struct P { x: float }", "fn main() {}"];
+    let taken = "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here";
+    for entry in [
+        ("the generic struct", "struct P<T> { x: float }"),
+        ("the union", "union P { A }"),
+        ("the enum", "enum P { A }"),
+        ("the trait", "trait P {}"),
+    ] {
+        let (what, first) = entry;
+        tests.rejects(f"{what} first", [first] + later, [missing(f"{what} `P`", "P"), taken]);
+    }
+    # The trait keeps the name of the builtin one for itself.
+    tests.rejects(
+        "the name of a builtin trait",
+        ["trait Eq {}", "struct Eq { x: int }", "fn main() {}"],
+        [
+            missing("the trait `Eq`", "Eq"),
+            "`Eq` is the name of a builtin trait / ^[Eq] pick another name / note: see DESIGN.md section 3.11",
+        ],
+    );
+}
+
+# A generic function takes its name like any other; `main` is the entry point only in
+# the entry module.
+fn test_names_of_generic_functions() {
+    let same = "is defined multiple times / ^[g] `g` redefined here / -[g] previous definition here";
+    tests.rejects(
+        "a generic function first",
+        ["fn g<T>() {}", "fn g() {}", "fn g<U>() {}", "fn main() {}"],
+        [missing("the generic function `g`", "g"), f"the name `g` {same}", f"the name `g` {same}"],
+    );
+    tests.rejects_files(
+        "a generic `main` of another module",
+        [
+            ("main.ty", ["import geo;", "fn main() {}"]),
+            ("geo.ty", ["fn main<T>() {}", "fn main() {}"]),
+        ],
+        [
+            missing("the generic function `main`", "main"),
+            "the name `main` is defined multiple times / ^[main] `main` redefined here / -[main] previous definition here",
+        ],
+    );
+}
+
+# An `extern` block in a standard library module is a mistake of its own, and takes no
+# name.
+fn test_extern_block_in_std() {
+    let source = t.text([
+        "extern libc { fn abs(n: c_int) -> c_int; }",
+        "extern libm { fn abs(n: c_int) -> c_int; }",
+        "pub fn libc() -> int { return libm.abs(1); }",
+        "pub fn go() -> int {",
+        "    let x = libm;",
+        "    return libc();",
+        "}",
+    ]);
+    let forbidden = "`extern` blocks are not allowed in standard library modules / ^[extern] standard library modules call runtime primitives through virtual `std` modules / -[import std.ext] reached through this import / note: this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
+    let std = t.std_table([("std.ext", source, True)]);
+    let loaded = tests.load_with([("main.ty", ["import std.ext;", "fn main() {}"])], std);
+    let program = pipeline.check_program(loaded.modules, loaded.std, loaded.diags);
+    t.check_true(program is None, "the program is rejected");
+    t.check_lines(
+        t.bag_lines(loaded.diags, loaded.sources, 0),
+        [forbidden, forbidden],
+        "an extern block in a standard library module",
     );
 }
 
 # ---- Functions that other passes request ----
 
 fn test_requested_functions() {
-    let f = open(["struct P { n: int }"], "(p: P)", []);
+    let f = open(["union E {", "    One(int)", "}"], "(e: E)", []);
     let c = f.checker();
     let at = f.decl.name.span;
-    c.check_instances([]);
+    let functions: list<HirFunction> = [];
+    c.check_instances(functions);
     f.check_diags([], "no instance");
     for id in range(2) {
         c.generics.pending.push(PendingBody(id=id, decl=f.decl, env=[], stack=[], checked=True));
-        let kind = SynthKind.TupleHash;
-        c.traits.pending.push(SynthJob(id=id, kind=kind, ty=types_defs.TYPE_INT, span=at));
     }
-    c.check_instances([]);
-    let (instance, written) = ("an instance of a generic function", "a function written by the checker");
+    let id = c.synth_fn(SynthKind.Sort, types_defs.TYPE_INT, at);
+    t.check_true(c.synth_fn(SynthKind.Sort, types_defs.TYPE_INT, at) == id, "requested once");
+    let _ = c.register_derived(Nominal.Enum(0), BuiltinTrait.Eq, at);
+    c.check_instances(functions);
+    t.check_lines([made.name for made in functions], ["helper<int>", "E.__eq__"], "the functions");
+    let instance = "an instance of a generic function";
     f.check_diags(
-        [missing(instance, "f"), missing(instance, "f"), missing(written, "f"), missing(written, "f")],
+        [
+            missing("a function written by the checker", "f"),
+            missing(instance, "f"),
+            missing(instance, "f"),
+            missing("a derivation for a union or enum", "f"),
+        ],
         "requested functions",
     );
 }
 
-fn test_table_keys() {
-    let f = open(["struct P { n: int }", "struct Q { n: int }"], "(n: set<int>, m: dict<str, int>)", []);
+# A union or enum used as a table key; its derivations.
+fn test_enum_protocols() {
+    let f = open(["struct P { n: int }", "enum E { A }"], "(n: set<int>)", []);
     let c = f.checker();
     let at = f.decl.name.span;
     let seen: set<tuple<int, int>> = set();
-    t.check_true(not c.register_class_keys(seen, at) and len(seen) == 0, "no struct is a key");
-    let (p, q) = (c.types.nominal_ty(Nominal.Struct(0)), c.types.nominal_ty(Nominal.Struct(1)));
-    let _ = c.types.set_of(p);
-    let _ = c.types.dict_of(q, types_defs.TYPE_INT);
-    let _ = c.types.dict_of(p, types_defs.TYPE_INT);
-    for i in range(2) {
-        t.check_true(not c.register_class_keys(seen, at), "no function is requested");
-    }
-    t.check_true(len(seen) == 2, "both are recorded");
-    f.check_diags([missing("`P` as a table key", "f"), missing("`Q` as a table key", "f")], "table keys");
+    t.check_true(not c.register_class_keys(seen, at) and len(seen) == 0, "no key of its own");
+    t.check_true(not c.register_enum_key(Nominal.Struct(0), at), "a struct");
+    t.check_true(c.register_enum_key(Nominal.Enum(0), at), "an enum");
+    let _ = c.types.set_of(c.types.nominal_ty(Nominal.Enum(0)));
+    t.check_true(c.register_class_keys(seen, at) and len(seen) == 1, "a new key");
+    t.check_true(not c.register_class_keys(seen, at), "the key is recorded");
+    t.check_true(len(c.payload_fields(0, at)) == 0, "no payload");
+    f.check_diags(
+        [
+            missing("`E` as a table key", "f"),
+            missing("`E` as a table key", "f"),
+            missing("a derivation for a union or enum", "f"),
+        ],
+        "an enum key",
+    );
+}
+
+# Calls on a generic type, whose arguments no pass infers.
+fn test_generic_members() {
+    let f = open([], "(a: int)", ["let b = a;"]);
+    let c = f.checker();
+    let name = f.decl.params[0].name;
+    let of_struct = c.infer_assoc_call(name, name, [], None, name.span);
+    let of_union = c.infer_enum_assoc_call(name, name, [], None, name.span);
+    let error = types_defs.TYPE_ERROR;
+    t.check_true(of_struct.ty == error and of_union.ty == error, "no value");
+    t.check_true(c.generic_unit_variant(f.value(0), None) is None, "`a` is no variant");
+    f.check_diags(
+        [
+            missing("a call on the generic struct `a`", "a"),
+            missing("a call on the generic union `a`", "a"),
+        ],
+        "calls on a generic type",
+    );
 }
 
 pub fn run() {
     test_after_a_construct();
     test_forms();
-    test_forms_in_methods();
     test_constants();
     test_reserved_names();
     test_descriptors();
@@ -393,6 +488,10 @@ pub fn run() {
     test_methods();
     test_names_that_are_no_value();
     test_types();
+    test_names_of_rejected_declarations();
+    test_names_of_generic_functions();
+    test_extern_block_in_std();
     test_requested_functions();
-    test_table_keys();
+    test_enum_protocols();
+    test_generic_members();
 }
