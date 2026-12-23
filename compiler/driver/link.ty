@@ -417,13 +417,23 @@ pub fn create_stage_dir_for_output(output_path: str) -> Result<str, str> {
 }
 
 # Checks what `clang` wrote before it gets the name `output_path`: there is something,
-# and it runs with no shared library that is not part of the system.
+# and it runs with no shared library that is not part of the system `os_name`. It must be
+# the file itself: a symbolic link could lead to a file that is removed with the staging
+# directory, or that changes after this check.
 fn verify_staged_output(
     clang_path: str,
     stage_path: str,
     output_path: str,
     labels: list<str>,
+    os_name: str,
 ) -> Result<None, str> {
+    let linked = files_mod.is_symlink(stage_path);
+    if linked is Err {
+        return Err(f"linking failed: cannot examine staged output for `{output_path}`: {linked}");
+    }
+    if linked {
+        return Err(f"linking failed: `{clang_path}` produced a symbolic link for `{output_path}`");
+    }
     if not fs.is_file(stage_path) {
         return Err(
             f"linking failed: `{clang_path}` exited with status 0 but did not produce `{output_path}`",
@@ -438,7 +448,7 @@ fn verify_staged_output(
     if len(content) == 0 {
         return Err(f"linking failed: `{clang_path}` produced an empty output `{output_path}`");
     }
-    return deps.check_binary_deps(content, labels, toolchain_mod.detect_host_os());
+    return deps.check_binary_deps(content, labels, os_name);
 }
 
 # Atomically publishes a same-volume staged file as `output_path`, with the permissions
@@ -480,11 +490,27 @@ pub fn link_ir(
     output_path: str,
     opts: LinkOptions,
 ) -> Result<None, str> {
+    return link_ir_for_os(tc, ir_text, output_path, opts, toolchain_mod.detect_host_os());
+}
+
+# `link_ir` on the system `os_name`. An unknown one is refused before anything else: the
+# shared libraries an executable may need there are not known, so it could not be checked.
+pub fn link_ir_for_os(
+    tc: Toolchain,
+    ir_text: str,
+    output_path: str,
+    opts: LinkOptions,
+    os_name: str,
+) -> Result<None, str> {
+    let known = toolchain_mod.resolve_native_static_libs(os_name);
+    if known is Err {
+        return Err(known);
+    }
     let out_ok = check_replaceable_path(output_path);
     if out_ok is Err {
         return Err(out_ok);
     }
-    let precheck = build_clang_args(tc, output_path, opts);
+    let precheck = build_clang_args_for_os(tc, output_path, opts, os_name);
     if precheck is Err {
         return Err(precheck);
     }
@@ -494,7 +520,7 @@ pub fn link_ir(
         return Err(f"linking failed: {stage_dir}");
     }
     let stage_out = path_util.join(stage_dir, "out");
-    let args = build_clang_args(tc, stage_out, opts);
+    let args = build_clang_args_for_os(tc, stage_out, opts, os_name);
     if args is Err {
         let _ = fs.remove_dir_all(stage_dir);
         return Err(args);
@@ -521,7 +547,7 @@ pub fn link_ir(
         return Err(f"linking failed:\n{msg}");
     }
 
-    let verified = verify_staged_output(tc.clang, stage_out, output_path, opts.link_labels);
+    let verified = verify_staged_output(tc.clang, stage_out, output_path, opts.link_labels, os_name);
     if verified is Err {
         let _ = fs.remove_dir_all(stage_dir);
         return Err(verified);

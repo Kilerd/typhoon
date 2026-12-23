@@ -1,20 +1,31 @@
 # Self-tests of `driver.timings`. `driver.cli_child_tests` looks at what a build prints.
 
-import driver.cli_tests.check_text;
-import driver.cli_tests.check_true;
+import driver.tests_support.check_text;
+import driver.tests_support.check_true;
 import driver.timings;
 import driver.timings.TimingsFormat;
 
 fn test_values() {
-    for raw in ["", " ", "0", " 0 ", "\t0\n"] {
+    for raw in ["", " ", "0", " 0 ", "\t0\n", "\u{3000}", "\u{A0}0\u{3000}", "\u{2028}\u{85}"] {
         check_true(timings.parse_timings_format(raw) is None, f"TYPHOON_TIMINGS={repr(raw)} asks for nothing");
     }
     check_true(timings.parse_timings_format(None) is None, "TYPHOON_TIMINGS asks for nothing when it is unset");
-    for raw in ["json", "JSON", "Json", " json "] {
+    for raw in ["json", "JSON", "Json", " json ", "\u{3000}json", "json\u{2009} \u{1680}"] {
         check_true(timings.parse_timings_format(raw) == TimingsFormat.Json, f"TYPHOON_TIMINGS={repr(raw)} asks for JSON");
     }
-    for raw in ["1", "00", "text", "off", "json5", "js on"] {
+    # White space inside counts, and not every invisible character is white space.
+    for raw in ["1", "00", "text", "off", "json5", "js on", "js\u{3000}on", "0\u{3000}0", "\u{200B}json", "0\u{FEFF}", "\u{180E}"] {
         check_true(timings.parse_timings_format(raw) == TimingsFormat.Text, f"TYPHOON_TIMINGS={repr(raw)} asks for text");
+    }
+    # Every character that is white space, and its neighbours that are not.
+    for range_of in [(0x09, 0x0D), (0x20, 0x20), (0x85, 0x85), (0xA0, 0xA0), (0x1680, 0x1680), (0x2000, 0x200A), (0x2028, 0x2029), (0x202F, 0x202F), (0x205F, 0x205F), (0x3000, 0x3000)] {
+        let (first, last) = range_of;
+        for code in range(first, last + 1) {
+            check_true(timings.parse_timings_format(f"{chr(code)}0{chr(code)}") is None, f"the character {code} is white space");
+        }
+        for code in [first - 1, last + 1] {
+            check_true(timings.parse_timings_format(chr(code)) is not None, f"the character {code} is not white space");
+        }
     }
 }
 

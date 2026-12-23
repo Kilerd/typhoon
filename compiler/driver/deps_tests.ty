@@ -1,12 +1,12 @@
 # Self-tests of `driver.deps` with files made up byte by byte (port of the same tests in
 # crates/driver/src/deps_tests.rs). `driver.native_tests` looks at real executables.
 
-import driver.cli_tests.check_text;
-import driver.cli_tests.check_true;
 import driver.deps;
 import driver.deps_bytes;
 import driver.deps_elf;
 import driver.deps_macho;
+import driver.tests_support.check_text;
+import driver.tests_support.check_true;
 
 const LOAD: int = 1;
 const DYNAMIC: int = 2;

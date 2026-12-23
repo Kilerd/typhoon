@@ -2,9 +2,8 @@
 # one of its forms, link it, run it (port of crates/driver/src/program.rs and of the
 # commands of crates/cli/src/main.rs).
 #
-# What goes wrong comes back as a `Failure`. Only a program that needs code generation
-# this compiler does not have yet ends the process, in `codegen.hooks`. That happens
-# before anything is written and before a scratch directory exists.
+# What goes wrong comes back as a `Failure`. The LLVM IR of a program is complete before
+# anything is written and before a scratch directory exists.
 
 import std.fs;
 import std.time;

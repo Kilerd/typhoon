@@ -22,7 +22,8 @@ pub fn is_valid_relocatable_object(data: bytes, os_name: str) -> bool {
 }
 
 # The shared libraries an executable may need on `os_name`, all part of the system. None
-# are known for another system, where nothing is checked and no toolchain is found.
+# are known for another system, where nothing is checked: `driver.link` refuses to link
+# there.
 pub fn allowed_dynamic_deps(os_name: str) -> list<str> {
     match toolchain.normalize_os_name(os_name) {
         "macos" => { return ["/usr/lib/libSystem.B.dylib"]; }
