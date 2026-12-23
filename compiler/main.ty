@@ -10,6 +10,7 @@ import ast.self_test;
 import diag.render;
 import diag.source_map;
 import diag.types;
+import driver.tests as driver_tests;
 import lexer.mod as lexer_mod;
 import lexer.tests as lexer_tests;
 import loader.tests as loader_tests;
@@ -517,6 +518,7 @@ fn run_self_test() {
     dump_tests.run_hir_dump_self_test();
     mod_tests.run_sema_modules_self_test();
     s1a_tests.run_s1a_self_test();
+    driver_tests.run_driver_self_test();
     print("bootstrap self-test ok");
 }
 
