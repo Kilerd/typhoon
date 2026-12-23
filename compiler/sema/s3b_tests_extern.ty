@@ -1,0 +1,270 @@
+# Self-tests of `extern` blocks: the names and the types of their functions.
+
+import sema.s1b_tests_support as tests;
+
+fn test_every_boundary_type() {
+    tests.accepts(
+        "every boundary type",
+        [
+            "extern c {",
+            "    fn a(i: int, f: float, b: bool, n: c_int, s: c_str, p: c_ptr) -> int;",
+            "    fn b(s: c_str | None, p: c_ptr | None, t: None | c_str) -> c_str | None;",
+            "    fn c() -> c_ptr | None;",
+            "    fn d() -> c_ptr;",
+            "    fn e() -> c_int;",
+            "    fn f() -> float;",
+            "    fn g() -> bool;",
+            "    fn h() -> c_str;",
+            "    fn i(p: c_ptr | None | None);",
+            "}",
+            "fn main() {",
+            "    let p = c.d();",
+            "    let q = c.c();",
+            "    let n = c.a(1, 1.5, True, c.e(), \"s\", p);",
+            "    let s = c.b(None, q, \"x\");",
+            "    let t = c.b(s, None, None);",
+            "    c.i(q);",
+            "    c.i(p);",
+            "    print(n, s, t, c.f(), c.g(), c.h(), q is None);",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local p: c_ptr",
+            "  local q: c_ptr | None",
+            "  local n: int",
+            "  local s: str | None",
+            "  local t: str | None",
+            "  p = extern c.d():c_ptr",
+            "  q = extern c.c():c_ptr | None",
+            "  n = extern c.a(1:int, 1.5:float, True:bool, extern c.e():int, \"s\":str, p:c_ptr):int",
+            "  s = extern c.b(None:str | None, q:c_ptr | None, \"x\":str | None):str | None",
+            "  t = extern c.b(s:str | None, None:c_ptr | None, None:str | None):str | None",
+            "  extern c.i(q:c_ptr | None):None",
+            "  extern c.i(p:c_ptr | None):None",
+            "  print(n:int, s:str | None, t:str | None, extern c.f():float, extern c.g():bool, extern c.h():str, (q:c_ptr | None is None):bool):None",
+            "native c.d from c: ExternCall Call [c.d()] entry",
+            "native c.c from c: ExternCall Call [c.c()] entry",
+            "native c.a from c: ExternCall Call [c.a(1, 1.5, True, c.e(), \"s\", p)] entry",
+            "native c.e from c: ExternCall Call [c.e()] entry",
+            "native c.b from c: ExternCall Call [c.b(None, q, \"x\")] entry",
+            "native c.b from c: ExternCall Call [c.b(s, None, None)] entry",
+            "native c.i from c: ExternCall Call [c.i(q)] entry",
+            "native c.i from c: ExternCall Call [c.i(p)] entry",
+            "native c.f from c: ExternCall Call [c.f()] entry",
+            "native c.g from c: ExternCall Call [c.g()] entry",
+            "native c.h from c: ExternCall Call [c.h()] entry",
+        ],
+    );
+}
+
+fn test_one_symbol_in_two_blocks() {
+    tests.accepts(
+        "one symbol in two blocks",
+        [
+            "extern a {",
+            "    fn f(s: c_str, n: c_int) -> c_ptr;",
+            "    fn g(x: float);",
+            "}",
+            "extern b {",
+            "    fn f(p: c_ptr | None, m: c_int) -> c_str | None;",
+            "    fn g(y: float);",
+            "    fn _x();",
+            "    fn _1();",
+            "    fn tyx();",
+            "    fn GCx();",
+            "    fn Main();",
+            "}",
+            "extern empty {}",
+            "fn main() { let p = a.f(\"a\", 1); let s = b.f(p, 2); b._x(); print(s); }",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local p: c_ptr",
+            "  local s: str | None",
+            "  p = extern a.f(\"a\":str, 1:int):c_ptr",
+            "  s = extern b.f(p:c_ptr | None, 2:int):str | None",
+            "  extern b._x():None",
+            "  print(s:str | None):None",
+            "native a.f from a: ExternCall Call [a.f(\"a\", 1)] entry",
+            "native b.f from b: ExternCall Call [b.f(p, 2)] entry",
+            "native b._x from b: ExternCall Call [b._x()] entry",
+        ],
+    );
+}
+
+fn test_types_that_c_cannot_take() {
+    tests.rejects(
+        "types that C cannot take",
+        [
+            "struct P { n: int }",
+            "extern c {",
+            "    fn a(s: str);",
+            "    fn b(s: bytes) -> str;",
+            "    fn c(n: None) -> None;",
+            "    fn d(p: P, q: P | None) -> list<int>;",
+            "    fn e(d: dict<str, int>, s: set<int>, t: tuple<int, str>, r: Result<int, str>);",
+            "    fn f(n: c_int | None) -> int | None;",
+            "    fn g(n: Nope) -> Nope | None;",
+            "    fn h(a: c_int<int>, b: c_str<str>, c: c_ptr<int>, d: int<int>, e: str<int>);",
+            "    fn i(a: c_str | c_ptr, b: c_str | None | c_ptr, c: c_ptr<int> | None, d: list<int> | None);",
+            "    fn j(a: list<c_int>, b: list<c_ptr>);",
+            "    fn k(a: str | None, b: float | None) -> c_str | None;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "type `str` cannot be passed to or returned from C / ^[str] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None` / help: write `c_str`: the string is copied and NUL-terminated for the call",
+            "type `bytes` cannot be passed to or returned from C / ^[bytes] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `str` cannot be passed to or returned from C / ^[str] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None` / help: write `c_str`: the string is copied and NUL-terminated for the call",
+            "type `None` cannot be passed to or returned from C / ^[None] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None` / help: omit `->` for a C function returning `void`",
+            "type `None` cannot be passed to or returned from C / ^[None] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None` / help: omit `->` for a C function returning `void`",
+            "type `P` cannot be passed to or returned from C / ^[P] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `P | None` cannot be passed to or returned from C / ^[P | None] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `list<int>` cannot be passed to or returned from C / ^[list<int>] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `dict<str, int>` cannot be passed to or returned from C / ^[dict<str, int>] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `set<int>` cannot be passed to or returned from C / ^[set<int>] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `tuple<int, str>` cannot be passed to or returned from C / ^[tuple<int, str>] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `Result<int, str>` cannot be passed to or returned from C / ^[Result<int, str>] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `c_int | None` cannot be passed to or returned from C / ^[c_int | None] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `int | None` cannot be passed to or returned from C / ^[int | None] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`c_int` takes no type arguments / ^[c_int<int>] wrong number of type arguments",
+            "`c_str` takes no type arguments / ^[c_str<str>] wrong number of type arguments",
+            "`c_ptr` takes no type arguments / ^[c_ptr<int>] wrong number of type arguments",
+            "`int` takes no type arguments / ^[int<int>] wrong number of type arguments",
+            "`str` takes no type arguments / ^[str<int>] wrong number of type arguments",
+            "`c_str` can only be used in an `extern` function signature / ^[c_str] only valid in an `extern` signature / help: use `str`",
+            "`c_str` can only be used in an `extern` function signature / ^[c_str] only valid in an `extern` signature / help: use `str`",
+            "`c_ptr` takes no type arguments / ^[c_ptr<int>] wrong number of type arguments",
+            "type `list<int> | None` cannot be passed to or returned from C / ^[list<int> | None] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "`c_int` can only be used in an `extern` function signature / ^[c_int] only valid in an `extern` signature / help: use `int`",
+            "type `list<c_ptr>` cannot be passed to or returned from C / ^[list<c_ptr>] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `str | None` cannot be passed to or returned from C / ^[str | None] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `float | None` cannot be passed to or returned from C / ^[float | None] not a C boundary type / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+        ],
+    );
+}
+
+fn test_names_and_signatures_that_clash() {
+    tests.rejects(
+        "names and signatures that clash",
+        [
+            "extern c {",
+            "    fn main();",
+            "    fn ty_x();",
+            "    fn GC_x();",
+            "    fn __x();",
+            "    fn _X();",
+            "    fn _Z();",
+            "    fn _A();",
+            "    fn f(a: int, a: c_str);",
+            "    fn f(a: Nope);",
+            "    fn g(a: int);",
+            "    fn h(a: c_str);",
+            "    fn i(a: Nope);",
+            "    fn i2() -> int;",
+            "}",
+            "extern d {",
+            "    fn g(a: c_int);",
+            "    fn h(a: c_str, b: int);",
+            "    fn i(a: int);",
+            "    fn i2() -> bool;",
+            "    fn f(a: int, b: c_str) -> int;",
+            "}",
+            "extern e {",
+            "    fn g(a: int);",
+            "    fn i(a: float);",
+            "    fn i2();",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "the C name `main` is reserved: the program entry point is generated by the compiler / ^[main] reserved C symbol name",
+            "the C name `ty_x` is reserved for the Typhoon runtime / ^[ty_x] reserved C symbol name",
+            "the C name `GC_x` is reserved for the garbage collector / ^[GC_x] reserved C symbol name",
+            "the C name `__x` is reserved by C / ^[__x] reserved C symbol name",
+            "the C name `_X` is reserved by C / ^[_X] reserved C symbol name",
+            "the C name `_Z` is reserved by C / ^[_Z] reserved C symbol name",
+            "the C name `_A` is reserved by C / ^[_A] reserved C symbol name",
+            "the parameter `a` is declared twice / ^[a] duplicate parameter",
+            "C function `f` is declared twice in extern block `c` / ^[f] duplicate C function declaration / -[fn f(a: int, a: c_str)] first declared here",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "C function `g` is declared with two different signatures / ^[fn g(a: c_int)] incompatible signature here / -[fn g(a: int)] first declared here",
+            "C function `h` is declared with two different signatures / ^[fn h(a: c_str, b: int)] incompatible signature here / -[fn h(a: c_str)] first declared here",
+            "C function `i2` is declared with two different signatures / ^[fn i2() -> bool] incompatible signature here / -[fn i2() -> int] first declared here",
+            "C function `f` is declared with two different signatures / ^[fn f(a: int, b: c_str) -> int] incompatible signature here / -[fn f(a: int, a: c_str)] first declared here",
+            "C function `i` is declared with two different signatures / ^[fn i(a: float)] incompatible signature here / -[fn i(a: int)] first declared here",
+            "C function `i2` is declared with two different signatures / ^[fn i2()] incompatible signature here / -[fn i2() -> int] first declared here",
+        ],
+    );
+}
+
+fn test_names_of_blocks_that_are_taken() {
+    tests.rejects(
+        "names of blocks that are taken",
+        [
+            "extern a { fn f(); }",
+            "extern a { fn g(x: Nope); }",
+            "fn b() {}",
+            "extern b { fn f(); }",
+            "struct S { n: int }",
+            "@link(\"nope?\")",
+            "extern S { fn f(); }",
+            "extern Eq { fn f(); }",
+            "const k: int = 1;",
+            "extern k { fn f(); }",
+            "fn main() { a.f(); a.g(1); b(); b.f(); print(S(n=1).n, k); }",
+        ],
+        [
+            "the name `a` is defined multiple times / ^[a] `a` redefined here / -[a] previous definition here",
+            "the name `S` is defined multiple times / ^[S] `S` redefined here / -[S] previous definition here",
+            "`Eq` is the name of a builtin trait / ^[Eq] pick another name / note: see DESIGN.md section 3.11",
+            "the name `k` is defined multiple times / ^[k] `k` redefined here / -[k] previous definition here",
+            "the name `b` is defined multiple times / ^[b] `b` redefined here / -[b] previous definition here",
+            "extern block `a` has no function `g` / ^[g] unknown C function / -[a] extern block `a` declared here",
+            "extern block `b` is not a value / ^[b] an extern block cannot be used as a value / help: call one of its functions, as in `b.f(...)`",
+            "extern block `k` is not a value / ^[k] an extern block cannot be used as a value / help: call one of its functions, as in `k.f(...)`",
+        ],
+    );
+}
+
+fn test_a_function_that_was_rejected_can_still_be_called() {
+    tests.rejects(
+        "a function that was rejected can still be called",
+        [
+            "struct P { n: int }",
+            "extern c {",
+            "    fn f(a: P, b: int) -> int;",
+            "    fn g(a: int) -> P;",
+            "    fn h(a: int, b: P) -> Nope;",
+            "}",
+            "fn main() {",
+            "    let a: str = c.f(1);",
+            "    let b = c.f(1, 2);",
+            "    let d = c.g(1);",
+            "    let e: int = c.g(\"a\");",
+            "    let f: str = c.h(1);",
+            "}",
+        ],
+        [
+            "type `P` cannot be passed to or returned from C / ^[P] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `P` cannot be passed to or returned from C / ^[P] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "type `P` cannot be passed to or returned from C / ^[P] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "mismatched types: expected `str`, found `int` / ^[c.f(1)] expected `str`, found `int`",
+            "`c.f` takes 1 argument but 2 were supplied / ^[c.f(1, 2)] wrong number of arguments / -[fn f(a: P, b: int) -> int] `c.f` declared here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_every_boundary_type();
+    test_one_symbol_in_two_blocks();
+    test_types_that_c_cannot_take();
+    test_names_and_signatures_that_clash();
+    test_names_of_blocks_that_are_taken();
+    test_a_function_that_was_rejected_can_still_be_called();
+}

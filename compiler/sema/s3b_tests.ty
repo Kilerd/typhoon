@@ -1,0 +1,22 @@
+# Self-tests of the passes for the standard library modules without source text, and for
+# C functions.
+
+import sema.s3b_tests_ccalls;
+import sema.s3b_tests_extern;
+import sema.s3b_tests_files;
+import sema.s3b_tests_links;
+import sema.s3b_tests_modules;
+import sema.s3b_tests_net;
+import sema.s3b_tests_nodes;
+import sema.s3b_tests_process;
+
+pub fn run() {
+    s3b_tests_files.run();
+    s3b_tests_net.run();
+    s3b_tests_process.run();
+    s3b_tests_extern.run();
+    s3b_tests_links.run();
+    s3b_tests_ccalls.run();
+    s3b_tests_modules.run();
+    s3b_tests_nodes.run();
+}

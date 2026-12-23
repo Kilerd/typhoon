@@ -1,0 +1,146 @@
+# The types a C function may take and return.
+
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import sema.hir_kinds.ExternType;
+import sema.resolve;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+const PERMITTED_TYPES_NOTE: str = "permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`";
+
+pub trait BoundaryTypes {
+    fn resolve_extern_type(self, ty: TypeExpr) -> tuple<ExternType, int> | None;
+}
+
+impl BoundaryTypes for Checker {
+    # The boundary type `ty` stands for in the signature of a C function, and the type of
+    # its values in Typhoon; `None` after reporting any other type.
+    fn resolve_extern_type(self, ty: TypeExpr) -> tuple<ExternType, int> | None {
+        match ty.kind {
+            TypeExprKind.Error => { return None; }
+            TypeExprKind.None_ => {
+                let diag = not_a_boundary_type("None", ty.span);
+                diag.add_note(PERMITTED_TYPES_NOTE);
+                diag.add_help("omit `->` for a C function returning `void`");
+                self.error(diag);
+                return None;
+            }
+            TypeExprKind.Named(name=name, args=args) => {
+                return resolve_named(self, name.last().as_str(), len(args) > 0, ty);
+            }
+            TypeExprKind.Union(members) => { return resolve_optional(self, members, ty); }
+        }
+    }
+}
+
+# The type `ty`, whose name is `text`.
+fn resolve_named(
+    c: Checker,
+    text: str,
+    has_args: bool,
+    ty: TypeExpr,
+) -> tuple<ExternType, int> | None {
+    if has_args {
+        match text {
+            "c_int" | "c_str" | "c_ptr" => {
+                let diag = diag_types.Diagnostic.error(f"`{text}` takes no type arguments");
+                diag.add_label(ty.span, "wrong number of type arguments");
+                c.error(diag);
+                return None;
+            }
+            _ => { return reject_other_type(c, ty); }
+        }
+    }
+    match text {
+        "int" => { return (ExternType.Int, types_defs.TYPE_INT); }
+        "float" => { return (ExternType.Float, types_defs.TYPE_FLOAT); }
+        "bool" => { return (ExternType.Bool, types_defs.TYPE_BOOL); }
+        "c_int" => { return (ExternType.CInt, types_defs.TYPE_INT); }
+        "c_str" => { return (ExternType.CStr, types_defs.TYPE_STR); }
+        "c_ptr" => { return (ExternType.CPtr, c.types.c_ptr()); }
+        "str" => {
+            let diag = not_a_boundary_type("str", ty.span);
+            diag.add_note(PERMITTED_TYPES_NOTE);
+            diag.add_help("write `c_str`: the string is copied and NUL-terminated for the call");
+            c.error(diag);
+            return None;
+        }
+        _ => { return reject_other_type(c, ty); }
+    }
+}
+
+# `c_str | None` and `c_ptr | None`, the only types with a `|`: `ty` with the members
+# `members`.
+fn resolve_optional(
+    c: Checker,
+    members: list<TypeExpr>,
+    ty: TypeExpr,
+) -> tuple<ExternType, int> | None {
+    match optional_name(members) {
+        "c_str" => { return (ExternType.CStrOpt, c.types.optional_of(types_defs.TYPE_STR)); }
+        "c_ptr" => { return (ExternType.CPtrOpt, c.types.optional_of(c.types.c_ptr())); }
+        "c_int" => {
+            let diag = not_a_boundary_type("c_int | None", ty.span);
+            diag.add_note(PERMITTED_TYPES_NOTE);
+            c.error(diag);
+            return None;
+        }
+        _ => { return reject_other_type(c, ty); }
+    }
+}
+
+# `T` when the `members`, always two or more, are one name `T` without type arguments and
+# otherwise `None`; empty for any others.
+fn optional_name(members: list<TypeExpr>) -> str {
+    let mut name = "";
+    let mut names = 0;
+    for member in members {
+        match member.kind {
+            TypeExprKind.None_ => { continue; }
+            TypeExprKind.Named(name=path, args=args) => {
+                if len(args) == 0 {
+                    name = path.last().as_str();
+                }
+            }
+            _ => {}
+        }
+        names += 1;
+    }
+    return if names == 1 { name } else { "" };
+}
+
+fn not_a_boundary_type(name: str, span: tuple<int, int, int>) -> diag_types.Diagnostic {
+    let diag = diag_types.Diagnostic.error(
+        f"type `{name}` cannot be passed to or returned from C",
+    );
+    diag.add_label(span, "not a C boundary type");
+    return diag;
+}
+
+# Reports `ty`, an ordinary type, unless resolving it reports it already.
+fn reject_other_type(c: Checker, ty: TypeExpr) -> tuple<ExternType, int> | None {
+    let resolved = c.resolve_type(ty);
+    if resolved == types_defs.TYPE_ERROR {
+        return None;
+    }
+    let diag = not_a_boundary_type(c.types.name(resolved), ty.span);
+    if has_layout(c.types.get(resolved)) {
+        diag.add_note("the layout of Typhoon values is not part of the C ABI");
+    }
+    diag.add_note(PERMITTED_TYPES_NOTE);
+    c.error(diag);
+    return None;
+}
+
+# Whether C code might expect to read the parts of a value of the type `ty`.
+fn has_layout(ty: TypeKind) -> bool {
+    match ty {
+        TypeKind.Struct(_) | TypeKind.Tuple(_) | TypeKind.Result(_, _) => { return True; }
+        TypeKind.List(_) | TypeKind.Dict(_, _) | TypeKind.Set(_) => { return True; }
+        _ => { return False; }
+    }
+}

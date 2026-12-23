@@ -1,0 +1,200 @@
+# Calls of the items of the virtual `std` modules, and of the methods of the opaque types
+# they declare.
+#
+# `sema.hir_std` lists the functions, `sema.std_items` the items of each module, and
+# `sema.std_sigs` the types a function takes and returns.
+
+import ast.nodes.Arg;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.builtin_args;
+import sema.hir_kinds.NativeOnlyKind;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_std.NetFn;
+import sema.hir_std.ProcessFn;
+import sema.hir_std.StdFn;
+import sema.mod_std_diag;
+import sema.state.Checker;
+import sema.std_items.StdItem;
+import sema.std_items.StdItemKind;
+import sema.std_sigs;
+import sema.types_defs;
+import sema.types_opaque.OpaqueKind;
+import stdsrc.mod.Targets;
+
+pub trait StdCalls {
+    fn check_std_item_call(
+        self,
+        item: StdItem,
+        callee_span: tuple<int, int, int>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_opaque_method(
+        self,
+        recv: HirExpr,
+        kind: OpaqueKind,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl StdCalls for Checker {
+    # A call of an item of a virtual `std` module: a function, or an opaque type, which has
+    # no constructor.
+    fn check_std_item_call(
+        self,
+        item: StdItem,
+        callee_span: tuple<int, int, int>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if item.targets == Targets.NativeOnly {
+            let display = without_std(f"{item.module}.{item.name}");
+            self.record_native_call(display, item.module, span, NativeOnlyKind.StdVirtual);
+        }
+        match item.kind {
+            StdItemKind.Fn(func) => { return check_std_call(self, func, args, span); }
+            StdItemKind.Type(kind) => {
+                check_all(self, args);
+                let diag = diag_types.Diagnostic.error(
+                    f"the type `{kind.qualified_name()}` has no constructor",
+                );
+                diag.add_label(callee_span, "cannot be constructed");
+                self.error(diag);
+                return self.error_expr(span);
+            }
+        }
+    }
+
+    # `recv.name(args)` on a value of the opaque type `kind`.
+    fn check_opaque_method(
+        self,
+        recv: HirExpr,
+        kind: OpaqueKind,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let owner = kind.qualified_name();
+        let func = method_named(owner, name.as_str());
+        if func is None {
+            check_all(self, args);
+            let diag = diag_types.Diagnostic.error(f"`{owner}` has no method `{name.as_str()}`");
+            diag.add_label(name.span, "unknown method");
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        if kind.is_native_only() {
+            let display = without_std(func.qualified_name());
+            self.record_native_call(display, func.module(), span, NativeOnlyKind.StdVirtual);
+        }
+        let (params, ret) = std_sigs.signature(self.types, func);
+        let checked = method_args(self, func, owner, args, params, span);
+        if checked is None {
+            return self.error_expr(span);
+        }
+        return std_call(func, [recv] + checked, ret, span);
+    }
+}
+
+# The qualified name `name` of an item without its leading `std.`.
+fn without_std(name: str) -> str {
+    return name[len("std."):];
+}
+
+fn std_call(func: StdFn, args: list<HirExpr>, ret: int, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.StdCall(func=func, args=args), ret, span);
+}
+
+# Checks every argument of a rejected call, so that mistakes inside them are still
+# reported.
+fn check_all(c: Checker, args: list<Arg>) {
+    for arg in args {
+        let _ = c.check_expr(arg.value);
+    }
+}
+
+# A call of a function of a virtual `std` module.
+fn check_std_call(
+    c: Checker,
+    func: StdFn,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    match func {
+        # The statement `process.exit(code);` never gets here.
+        StdFn.ProcessExit => {
+            check_all(c, args);
+            let diag = diag_types.Diagnostic.error(
+                "`process.exit(...)` can only be used as a statement",
+            );
+            diag.add_label(span, "`exit` produces no value");
+            c.error(diag);
+            return c.error_expr(span);
+        }
+        StdFn.IoWrite | StdFn.IoWriteErr => {
+            let data = c.check_bytes_or_str_arg(func.module(), func.bare_name(), args, span);
+            if data is None {
+                return c.error_expr(span);
+            }
+            return std_call(func, [data], types_defs.TYPE_UNIT, span);
+        }
+        _ => {}
+    }
+    let (params, ret) = std_sigs.signature(c.types, func);
+    let checked = c.builtin_args(func.module(), func.bare_name(), args, params, span);
+    if checked is None {
+        return c.error_expr(span);
+    }
+    return std_call(func, checked, ret, span);
+}
+
+# The method `name` of the opaque type spelled `owner`.
+fn method_named(owner: str, name: str) -> StdFn | None {
+    let wanted = f"{owner}.{name}";
+    for func in [StdFn.IoErrorMessage, StdFn.IoErrorWouldBlock, StdFn.IoErrorNotFound] {
+        if func.qualified_name() == wanted {
+            return func;
+        }
+    }
+    for func in NetFn.values() {
+        if func.qualified_name() == wanted {
+            return StdFn.Net(func);
+        }
+    }
+    for func in ProcessFn.values() {
+        if func.qualified_name() == wanted {
+            return StdFn.Process(func);
+        }
+    }
+    return None;
+}
+
+# The checked arguments of the method `func`, whose receiver and arguments have the types
+# `params`; `None` after reporting a mistake in them.
+fn method_args(
+    c: Checker,
+    func: StdFn,
+    owner: str,
+    args: list<Arg>,
+    params: list<int>,
+    span: tuple<int, int, int>,
+) -> list<HirExpr> | None {
+    let method = func.bare_name();
+    match func {
+        StdFn.Net(NetFn.StreamWrite) | StdFn.Process(ProcessFn.CmdArg | ProcessFn.CmdStdin) => {
+            return c.check_bytes_or_str_plus_args(owner, method, args, [], span);
+        }
+        StdFn.Net(NetFn.StreamWriteFrom) => {
+            let start = [types_defs.TYPE_INT];
+            return c.check_bytes_or_str_plus_args(owner, method, args, start, span);
+        }
+        _ => {
+            let wanted = [params[i] for i in range(1, len(params))];
+            return c.builtin_args(owner, method, args, wanted, span);
+        }
+    }
+}

@@ -13,16 +13,12 @@ fn test_declarations() {
             "}",
             "struct Pair<T> { a: T }",
             "fn same<T>(x: T) -> T { x }",
-            "extern c {",
-            "    fn abs(x: int) -> int;",
-            "}",
             "fn main() {}",
         ],
         [
             "the enum `Color` cannot be checked by this compiler yet / ^[Color] the checking pass for this is not ported",
             "the union `Shape` cannot be checked by this compiler yet / ^[Shape] the checking pass for this is not ported",
             "the generic struct `Pair` cannot be checked by this compiler yet / ^[Pair] the checking pass for this is not ported",
-            "the extern block `c` cannot be checked by this compiler yet / ^[c] the checking pass for this is not ported",
             "the generic function `same` cannot be checked by this compiler yet / ^[same] the checking pass for this is not ported",
         ],
     );
@@ -88,29 +84,6 @@ fn test_a_match() {
     );
 }
 
-fn test_the_standard_library() {
-    tests.rejects(
-        "the standard library",
-        [
-            "import std.io;",
-            "import std.process;",
-            "import std.env;",
-            "import std.fs;",
-            "fn main() {",
-            "    let a = env.args();",
-            "    let b = fs.read_text(\"a\");",
-            "    io.write(\"a\");",
-            "    process.exit(0);",
-            "}",
-        ],
-        [
-            "`std.env.args` cannot be checked by this compiler yet / ^[env.args] the checking pass for this is not ported",
-            "`std.fs.read_text` cannot be checked by this compiler yet / ^[fs.read_text] the checking pass for this is not ported",
-            "`std.io.write` cannot be checked by this compiler yet / ^[io.write] the checking pass for this is not ported",
-        ],
-    );
-}
-
 fn test_compile_time_constructs() {
     tests.rejects(
         "compile-time constructs",
@@ -169,7 +142,6 @@ pub fn run() {
     test_declarations();
     test_uses_of_what_was_rejected();
     test_a_match();
-    test_the_standard_library();
     test_compile_time_constructs();
     test_compile_time_branches();
 }

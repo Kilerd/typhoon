@@ -1,21 +1,19 @@
 # Stand-ins for the passes that check expressions and are not ported yet: unions and
-# enums, generic calls, the standard library and C functions. As in `sema.s1_hooks`,
-# each reports what it cannot check.
+# enums, and generic calls. As in `sema.s1_hooks`, each reports what it cannot check.
 
 import ast.nodes.Arg;
 import ast.nodes.Expr;
 import ast.nodes.ExprKind;
 import ast.types.Ident;
 import ast.types.TypeExpr;
+import sema.ffi_calls;
 import sema.hir_nodes.HirExpr;
 import sema.mod_names;
 import sema.s1_hooks;
 import sema.state.Checker;
-import sema.std_items.StdItem;
 import sema.types_defs.Nominal;
 import sema.types_defs.TypeKind;
 import sema.types_names;
-import sema.types_opaque.OpaqueKind;
 
 # Reports the expression `what`, and returns its error value.
 fn rejected(c: Checker, what: str, span: tuple<int, int, int>) -> HirExpr {
@@ -176,13 +174,23 @@ impl EnumMembers for Checker {
         args: list<Arg>,
         span: tuple<int, int, int>,
     ) -> HirExpr {
-        return method(self, "a union or enum", name, args, span);
+        let what = f"the method `{name.as_str()}` of a union or enum";
+        s1_hooks.not_ported(self, what, name.span);
+        return self.error_expr(span);
     }
 }
 
-# ---- Generic types ----
+# ---- Generic calls and types ----
 
-pub trait GenericMembers {
+pub trait GenericUses {
+    fn check_generic_call(
+        self,
+        callee: Expr,
+        type_args: list<TypeExpr> | None,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
     fn instantiate_method(self, nominal: Nominal, name: Ident) -> int | None;
     fn is_generic_method(self, nominal: Nominal, name: str) -> bool;
     fn infer_assoc_call(
@@ -204,7 +212,28 @@ pub trait GenericMembers {
     fn generic_unit_variant(self, expr: Expr, expected: int | None) -> HirExpr | None;
 }
 
-impl GenericMembers for Checker {
+impl GenericUses for Checker {
+    # A call of a generic function or constructor, or with explicit type arguments.
+    fn check_generic_call(
+        self,
+        callee: Expr,
+        type_args: list<TypeExpr> | None,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if type_args is not None {
+            let of_c = self.try_reject_extern_type_args(callee, type_args, args, span);
+            if of_c is not None {
+                return of_c;
+            }
+        }
+        if is_poisoned(self, callee) {
+            return self.error_expr(span);
+        }
+        return rejected(self, "a generic call", callee.span);
+    }
+
     # The method `name` of an instance of a generic type, instantiated on its first
     # call; `None` when it has none.
     fn instantiate_method(self, nominal: Nominal, name: Ident) -> int | None {
@@ -248,144 +277,5 @@ impl GenericMembers for Checker {
     # is registered.
     fn generic_unit_variant(self, expr: Expr, expected: int | None) -> HirExpr | None {
         return None;
-    }
-}
-
-# ---- Methods of opaque types ----
-
-pub trait OpaqueMethods {
-    fn check_opaque_method(
-        self,
-        recv: HirExpr,
-        kind: OpaqueKind,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-}
-
-# Reports the method `name` of `what`.
-fn method(
-    c: Checker,
-    what: str,
-    name: Ident,
-    args: list<Arg>,
-    span: tuple<int, int, int>,
-) -> HirExpr {
-    s1_hooks.not_ported(c, f"the method `{name.as_str()}` of {what}", name.span);
-    return c.error_expr(span);
-}
-
-impl OpaqueMethods for Checker {
-    # The methods of the opaque types of the standard library.
-    fn check_opaque_method(
-        self,
-        recv: HirExpr,
-        kind: OpaqueKind,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return method(self, f"`{kind.qualified_name()}`", name, args, span);
-    }
-}
-
-# ---- Generic calls, the standard library and C functions ----
-
-pub trait LibraryCalls {
-    fn check_generic_call(
-        self,
-        callee: Expr,
-        type_args: list<TypeExpr> | None,
-        args: list<Arg>,
-        expected: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_std_item_call(
-        self,
-        item: StdItem,
-        callee_span: tuple<int, int, int>,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn try_check_extern_call(
-        self,
-        base: Expr,
-        attr: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None;
-    fn extern_fn_as_value(
-        self,
-        base: Expr,
-        attr: Ident,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None;
-}
-
-impl LibraryCalls for Checker {
-    # A call of a generic function or constructor, or with explicit type arguments.
-    fn check_generic_call(
-        self,
-        callee: Expr,
-        type_args: list<TypeExpr> | None,
-        args: list<Arg>,
-        expected: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        if is_poisoned(self, callee) {
-            return self.error_expr(span);
-        }
-        return rejected(self, "a generic call", callee.span);
-    }
-
-    # A call of an item of a virtual `std` module.
-    fn check_std_item_call(
-        self,
-        item: StdItem,
-        callee_span: tuple<int, int, int>,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, f"`{item.module}.{item.name}`", callee_span);
-    }
-
-    # `base.attr(args)` where `base` is an `extern` block; `None` for any other base.
-    fn try_check_extern_call(
-        self,
-        base: Expr,
-        attr: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None {
-        if not names_block(self, base) {
-            return None;
-        }
-        return rejected(self, f"the C function `{attr.as_str()}`", attr.span);
-    }
-
-    # The error for a C function used as a value, `base.attr` without a call; `None` when
-    # `base` is no `extern` block.
-    fn extern_fn_as_value(
-        self,
-        base: Expr,
-        attr: Ident,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None {
-        if not names_block(self, base) {
-            return None;
-        }
-        return rejected(self, f"the C function `{attr.as_str()}`", span);
-    }
-}
-
-# Whether `base` names an `extern` block.
-fn names_block(c: Checker, base: Expr) -> bool {
-    match base.kind {
-        ExprKind.Name(name) => {
-            return not c.fn_state.scope.contains(name.as_str())
-                and c.key_of(name) in c.ffi.blocks;
-        }
-        _ => { return False; }
     }
 }

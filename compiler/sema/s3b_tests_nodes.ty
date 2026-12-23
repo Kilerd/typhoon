@@ -1,0 +1,330 @@
+# Self-tests of what the output of a program does not show: the signature of every
+# standard library function, the nodes of its calls and of those of C functions, and the
+# native-only uses that the check of a call records.
+
+import diag.types as diag_types;
+import sema.ffi_types;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_std.NetFn;
+import sema.hir_std.ProcessFn;
+import sema.hir_std.StdFn;
+import sema.mod_tests_support as t;
+import sema.pipeline;
+import sema.s1a_tests_open.Opened;
+import sema.s1a_tests_open.open;
+import sema.s1b_tests_support as tests;
+import sema.std_items.StdItemKind;
+import sema.std_items.StdTable;
+import sema.std_sigs;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_names;
+
+# ---- Signatures ----
+
+# Every function: those the modules declare, in the order of their table, then the
+# methods.
+fn all_functions() -> list<StdFn> {
+    let mut out: list<StdFn> = [];
+    for item in StdTable.new().items {
+        match item.kind {
+            StdItemKind.Fn(func) => { out.append(func); }
+            StdItemKind.Type(_) => {}
+        }
+    }
+    out = out + [StdFn.IoErrorMessage, StdFn.IoErrorWouldBlock, StdFn.IoErrorNotFound];
+    for func in NetFn.values() {
+        if StdFn.Net(func) not in out {
+            out.append(StdFn.Net(func));
+        }
+    }
+    for func in ProcessFn.values() {
+        if StdFn.Process(func) not in out {
+            out.append(StdFn.Process(func));
+        }
+    }
+    return out;
+}
+
+# `name(params) -> result`, then the types that were new to the arena, in the order of
+# their ids, without the `std` modules of their names.
+fn signature_line(func: StdFn) -> str {
+    let types = TypeArena.new();
+    let known = types.len();
+    let (params, ret) = std_sigs.signature(types, func);
+    let taken = ", ".join([types.name(ty) for ty in params]);
+    let added = ", ".join([types.name(id) for id in range(known, types.len())]);
+    let line = f"({taken}) -> {types.name(ret)} | {added}";
+    return func.qualified_name() + line.replace("std.io.", "").replace("std.net.", "").replace("std.process.", "");
+}
+
+fn test_signatures() {
+    t.check_lines(
+        [signature_line(func) for func in all_functions()],
+        [
+            "std.env.args() -> list<str> | list<str>",
+            "std.env.get(str) -> str | None | str | None",
+            "std.env.current_exe() -> Result<str, IoError> | IoError, Result<str, IoError>",
+            "std.io.read_stdin() -> Result<str, IoError> | IoError, Result<str, IoError>",
+            "std.io.read_stdin_bytes() -> Result<bytes, IoError> | IoError, Result<bytes, IoError>",
+            "std.io.read_line() -> Result<str | None, IoError> | str | None, IoError, Result<str | None, IoError>",
+            "std.io.write(bytes) -> None | ",
+            "std.io.write_err(bytes) -> None | ",
+            "std.io.flush() -> None | ",
+            "std.fs.read_text(str) -> Result<str, IoError> | IoError, Result<str, IoError>",
+            "std.fs.read_bytes(str) -> Result<bytes, IoError> | IoError, Result<bytes, IoError>",
+            "std.fs.write_text(str, str) -> Result<None, IoError> | IoError, Result<None, IoError>",
+            "std.fs.write_bytes(str, bytes) -> Result<None, IoError> | IoError, Result<None, IoError>",
+            "std.fs.list_dir(str) -> Result<list<str>, IoError> | list<str>, IoError, Result<list<str>, IoError>",
+            "std.fs.exists(str) -> bool | ",
+            "std.fs.is_file(str) -> bool | ",
+            "std.fs.is_dir(str) -> bool | ",
+            "std.fs.create_dir_all(str) -> Result<None, IoError> | IoError, Result<None, IoError>",
+            "std.fs.remove_file(str) -> Result<None, IoError> | IoError, Result<None, IoError>",
+            "std.fs.remove_dir_all(str) -> Result<None, IoError> | IoError, Result<None, IoError>",
+            "std.fs.make_temp_dir(str) -> Result<str, IoError> | IoError, Result<str, IoError>",
+            "std.fs.canonicalize(str) -> Result<str, IoError> | IoError, Result<str, IoError>",
+            "std.net.listen(str) -> Result<TcpListener, IoError> | TcpListener, IoError, Result<TcpListener, IoError>",
+            "std.net.connect(str, int) -> Result<TcpStream, IoError> | TcpStream, IoError, Result<TcpStream, IoError>",
+            "std.net.poller() -> Result<Poller, IoError> | Poller, IoError, Result<Poller, IoError>",
+            "std.process.exit(int) -> None | ",
+            "std.process.command(str) -> Command | Command",
+            "std.signal.catch_shutdown() -> None | ",
+            "std.signal.shutdown_requested() -> bool | ",
+            "std.time.time() -> float | ",
+            "std.time.time_ns() -> int | ",
+            "std.time.monotonic() -> float | ",
+            "std.time.monotonic_ns() -> int | ",
+            "std.io.IoError.message(IoError) -> str | IoError",
+            "std.io.IoError.would_block(IoError) -> bool | IoError",
+            "std.io.IoError.not_found(IoError) -> bool | IoError",
+            "std.net.TcpListener.accept(TcpListener) -> Result<TcpStream, IoError> | TcpListener, TcpStream, IoError, Result<TcpStream, IoError>",
+            "std.net.TcpListener.local_addr(TcpListener) -> Result<str, IoError> | TcpListener, IoError, Result<str, IoError>",
+            "std.net.TcpListener.close(TcpListener) -> None | TcpListener",
+            "std.net.TcpStream.read_into(TcpStream, bytes, int) -> Result<int, IoError> | TcpStream, IoError, Result<int, IoError>",
+            "std.net.TcpStream.write(TcpStream, bytes) -> Result<int, IoError> | TcpStream, IoError, Result<int, IoError>",
+            "std.net.TcpStream.write_from(TcpStream, bytes, int) -> Result<int, IoError> | TcpStream, IoError, Result<int, IoError>",
+            "std.net.TcpStream.shutdown_write(TcpStream) -> Result<None, IoError> | TcpStream, IoError, Result<None, IoError>",
+            "std.net.TcpStream.peer_addr(TcpStream) -> Result<str, IoError> | TcpStream, IoError, Result<str, IoError>",
+            "std.net.TcpStream.close(TcpStream) -> None | TcpStream",
+            "std.net.Poller.register_listener(Poller, TcpListener, int) -> Result<None, IoError> | Poller, TcpListener, IoError, Result<None, IoError>",
+            "std.net.Poller.register(Poller, TcpStream, int, bool, bool) -> Result<None, IoError> | Poller, TcpStream, IoError, Result<None, IoError>",
+            "std.net.Poller.modify(Poller, int, bool, bool) -> Result<None, IoError> | Poller, IoError, Result<None, IoError>",
+            "std.net.Poller.unregister(Poller, int) -> None | Poller",
+            "std.net.Poller.wait(Poller, int) -> Result<list<PollEvent>, IoError> | Poller, PollEvent, list<PollEvent>, IoError, Result<list<PollEvent>, IoError>",
+            "std.net.Poller.close(Poller) -> None | Poller",
+            "std.net.PollEvent.token(PollEvent) -> int | PollEvent",
+            "std.net.PollEvent.is_readable(PollEvent) -> bool | PollEvent",
+            "std.net.PollEvent.is_writable(PollEvent) -> bool | PollEvent",
+            "std.process.Command.arg(Command, bytes) -> Command | Command",
+            "std.process.Command.args(Command, list<str>) -> Command | Command, list<str>",
+            "std.process.Command.stdin(Command, bytes) -> Command | Command",
+            "std.process.Command.env(Command, str, str) -> Command | Command",
+            "std.process.Command.env_clear(Command) -> Command | Command",
+            "std.process.Command.output(Command) -> Result<Output, IoError> | Command, Output, IoError, Result<Output, IoError>",
+            "std.process.Command.status(Command) -> Result<ExitStatus, IoError> | Command, ExitStatus, IoError, Result<ExitStatus, IoError>",
+            "std.process.Output.status(Output) -> ExitStatus | Output, ExitStatus",
+            "std.process.Output.stdout(Output) -> bytes | Output",
+            "std.process.Output.stderr(Output) -> bytes | Output",
+            "std.process.ExitStatus.code(ExitStatus) -> int | None | ExitStatus, int | None",
+            "std.process.ExitStatus.signal(ExitStatus) -> int | None | ExitStatus, int | None",
+            "std.process.ExitStatus.success(ExitStatus) -> bool | ExitStatus",
+            "std.process.ExitStatus.exit_code(ExitStatus) -> int | ExitStatus",
+        ],
+        "the signatures",
+    );
+}
+
+# ---- Nodes ----
+
+# A checked node: its text, type and kind.
+fn show(f: Opened, value: HirExpr) -> str {
+    let at = t.span_text(f.merged.sources, value.span);
+    let ty = f.checker().types.name(value.ty);
+    let what = match value.kind {
+        HirExprKind.StdCall(func=func, args=args) => {
+            f"{func.qualified_name()} {len(args)}"
+        }
+        HirExprKind.ExternCall(call) => {
+            let params = ", ".join([param.name for param in call.params]);
+            let abi = call.ret.abi();
+            let ret = if abi is None { "void" } else { abi.name };
+            f"{call.symbol} {call.display}({params}) -> {ret} {len(call.args)}"
+        }
+        _ => { "another node" }
+    };
+    return f"[{at}] {ty}: {what}";
+}
+
+# Checks the values of the first `count` statements, once all recorded uses are
+# forgotten.
+fn check_values(f: Opened, count: int) -> list<str> {
+    let ffi = f.checker().ffi;
+    ffi.native_only_uses.clear();
+    ffi.seen_uses = set();
+    return [show(f, f.checker().check_expr(f.value(i))) for i in range(count)];
+}
+
+fn use_lines(f: Opened) -> list<str> {
+    return t.use_lines(f.merged);
+}
+
+# The check of a call records it by itself, whether its arguments are right or not.
+fn test_std_calls() {
+    let f = open(
+        ["import std.fs;", "import std.net;", "import std.net.TcpStream;", "import std.process;"],
+        "(s: TcpStream, c: process.Command)",
+        [
+            "let a = fs.remove_file(\"a\");",
+            "let b = fs.exists(\"a\");",
+            "let d = net.connect(\"a\");",
+            "let e = TcpStream();",
+            "let g = s.write(\"a\");",
+            "let h = s.read_into(\"a\", 1);",
+            "let i = c.status();",
+            "let j = net.poller();",
+            "let k = s.nope();",
+            "let l = fs.read_text(\"a\").unwrap_err().message();",
+        ],
+    );
+    let error = "{unknown}: another node";
+    t.check_lines(
+        check_values(f, 10),
+        [
+            "[fs.remove_file(\"a\")] Result<None, std.io.IoError>: std.fs.remove_file 1",
+            "[fs.exists(\"a\")] bool: std.fs.exists 1",
+            f"[net.connect(\"a\")] {error}",
+            f"[TcpStream()] {error}",
+            "[s.write(\"a\")] Result<int, std.io.IoError>: std.net.TcpStream.write 2",
+            f"[s.read_into(\"a\", 1)] {error}",
+            "[c.status()] Result<std.process.ExitStatus, std.io.IoError>: std.process.Command.status 1",
+            "[net.poller()] Result<std.net.Poller, std.io.IoError>: std.net.poller 0",
+            f"[s.nope()] {error}",
+            "[fs.read_text(\"a\").unwrap_err().message()] str: std.io.IoError.message 1",
+        ],
+        "calls of the standard library",
+    );
+    t.check_lines(
+        use_lines(f),
+        [
+            "fs.remove_file from std.fs: StdVirtual Call [fs.remove_file(\"a\")] entry",
+            "net.connect from std.net: StdVirtual Call [net.connect(\"a\")] entry",
+            "net.TcpStream from std.net: StdVirtual Call [TcpStream()] entry",
+            "net.TcpStream.write from std.net: StdVirtual Call [s.write(\"a\")] entry",
+            "net.TcpStream.read_into from std.net: StdVirtual Call [s.read_into(\"a\", 1)] entry",
+            "process.Command.status from std.process: StdVirtual Call [c.status()] entry",
+            "net.poller from std.net: StdVirtual Call [net.poller()] entry",
+        ],
+        "the uses that the check records",
+    );
+}
+
+# Only a call that is right is recorded: one that is not was recorded before, or its
+# program is rejected.
+fn test_extern_calls() {
+    let f = open(
+        [
+            "extern c {",
+            "    fn a(i: int, f: float, b: bool) -> c_int;",
+            "    fn b(n: c_int, s: c_str, t: c_str | None) -> bool;",
+            "    fn d(p: c_ptr, q: c_ptr | None);",
+            "    fn e(n: Nope) -> Nope;",
+            "}",
+        ],
+        "(p: c_ptr)",
+        [
+            "let a = c.a(1, 1.5, True);",
+            "let b = c.b(1, \"a\", None);",
+            "let g = c.d(p, p);",
+            "let h = c.a(1);",
+            "let i = c.b(1, 2, 3);",
+            "let j = c.e();",
+        ],
+    );
+    t.check_lines(
+        check_values(f, 6),
+        [
+            "[c.a(1, 1.5, True)] int: a c.a(Int, Float, Bool) -> I32 3",
+            "[c.b(1, \"a\", None)] bool: b c.b(CInt, CStr, CStrOpt) -> Bool 3",
+            "[c.d(p, p)] None: d c.d(CPtr, CPtrOpt) -> void 2",
+            "[c.a(1)] {unknown}: another node",
+            "[c.b(1, 2, 3)] {unknown}: another node",
+            "[c.e()] {unknown}: e c.e() -> void 0",
+        ],
+        "calls of C functions",
+    );
+    t.check_lines(
+        use_lines(f),
+        [
+            "c.a from c: ExternCall Call [c.a(1, 1.5, True)] entry",
+            "c.b from c: ExternCall Call [c.b(1, \"a\", None)] entry",
+            "c.d from c: ExternCall Call [c.d(p, p)] entry",
+            "c.e from c: ExternCall Call [c.e()] entry",
+        ],
+        "the calls that the check records",
+    );
+}
+
+# What the checker knows of the C symbols of a program.
+fn test_symbols() {
+    let f = open(
+        [
+            "extern c { fn a(n: c_int, s: c_str) -> c_ptr; fn b(); fn d(n: Nope); }",
+            "extern d { fn a(n: c_int, p: c_ptr) -> c_str; fn b(n: int); fn d() -> Nope; }",
+        ],
+        "()",
+        [],
+    );
+    let ffi = f.checker().ffi;
+    let out: list<str> = [];
+    for name in sorted(ffi.symbols.keys()) {
+        let sig = ffi.symbols[name];
+        let params = ", ".join([param.name for param in sig.params]);
+        let ret = sig.ret;
+        let shown = if ret is None { "void" } else { ret.name };
+        out.append(f"{name}({params}) -> {shown} [{t.span_text(f.merged.sources, sig.span)}]");
+    }
+    t.check_lines(
+        out,
+        [
+            "a(I32, Ptr) -> Ptr [fn a(n: c_int, s: c_str) -> c_ptr]",
+            "b() -> void [fn b()]",
+        ],
+        "the C symbols",
+    );
+    let first = ffi.blocks["c"].first_fn;
+    t.check_true(first == "a", "the first function of `c`");
+}
+
+# An `extern` block in a standard library module is a mistake of its own, and takes no
+# name.
+fn test_extern_block_in_std() {
+    let source = t.text([
+        "extern libc { fn abs(n: c_int) -> c_int; }",
+        "extern libm { fn abs(n: c_int) -> c_int; }",
+        "pub fn libc() -> int { return libm.abs(1); }",
+        "pub fn go() -> int {",
+        "    let x = libm;",
+        "    return libc();",
+        "}",
+    ]);
+    let forbidden = "`extern` blocks are not allowed in standard library modules / ^[extern] standard library modules call runtime primitives through virtual `std` modules / -[import std.ext] reached through this import / note: this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
+    let std = t.std_table([("std.ext", source, True)]);
+    let loaded = tests.load_with([("main.ty", ["import std.ext;", "fn main() {}"])], std);
+    let program = pipeline.check_program(loaded.modules, loaded.std, loaded.diags);
+    t.check_true(program is None, "the program is rejected");
+    t.check_lines(
+        t.bag_lines(loaded.diags, loaded.sources, 0),
+        [forbidden, forbidden],
+        "an extern block in a standard library module",
+    );
+}
+
+pub fn run() {
+    test_signatures();
+    test_std_calls();
+    test_extern_calls();
+    test_symbols();
+    test_extern_block_in_std();
+}

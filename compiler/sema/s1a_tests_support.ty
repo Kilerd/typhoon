@@ -51,7 +51,6 @@ import sema.state_traits.TraitInfo;
 import sema.symbols;
 import sema.symbols.ConstEntry;
 import sema.symbols.EnumEntry;
-import sema.symbols.ExternBlockEntry;
 import sema.symbols.StructEntry;
 import sema.types_defs;
 import sema.types_defs.FieldInfo;
@@ -185,7 +184,7 @@ pub fn declare_source(source: str) -> Merged {
         match item {
             Item.Struct(decl) => { declare_struct(c, decl); }
             Item.Enum(decl) => { declare_enum(c, decl); }
-            Item.Extern(decl) => { declare_extern(c, decl.name); }
+            Item.Extern(decl) => { c.collect_extern(decl); }
             _ => {}
         }
     }
@@ -281,16 +280,6 @@ fn payload_shape(c: Checker, payload: VariantPayload) -> VariantShape {
         }
     }
     return VariantShape.Unit;
-}
-
-# Files an `extern` block without its functions.
-fn declare_extern(c: Checker, name: Ident) {
-    c.ffi.blocks[c.decl_key(name)] = ExternBlockEntry(
-        name=name.as_str(),
-        name_span=name.span,
-        fns={},
-        first_fn=None,
-    );
 }
 
 fn declare_const(c: Checker, decl: ConstDecl) {

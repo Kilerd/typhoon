@@ -33,8 +33,9 @@ impl Checked {
         return mod_tests_support.bag_lines(self.diags, self.sources, 0);
     }
 
-    # The functions of the program as `dump-hir` prints them, one line each, and the
-    # functions the code generator calls for a type, such as `eq P = P.__eq__`.
+    # The functions of the program as `dump-hir` prints them, one line each, the
+    # functions the code generator calls for a type, such as `eq P = P.__eq__`, and what
+    # `@link` names and only the native target has.
     pub fn function_lines(self) -> list<str> {
         let program = self.program;
         if program is None {
@@ -51,6 +52,13 @@ impl Checked {
         push_table(program, "repr", tables.repr, out);
         push_table(program, "hash", tables.hash, out);
         push_table(program, "probe", tables.key_probe, out);
+        for link in program.links {
+            let at = mod_tests_support.span_text(self.sources, link.span);
+            out.append(f"link {link.kind.name} [{link.raw}] at [{at}]");
+        }
+        for line in mod_tests_support.native_use_lines(program.native_only_uses, self.sources) {
+            out.append(f"native {line}");
+        }
         return out;
     }
 }
