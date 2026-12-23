@@ -219,6 +219,7 @@ fn test_opaque_kinds() {
 fn test_copy_is_independent() {
     let types = TypeArena.new();
     let point = t.declare(types, "Point", [TYPE_INT]);
+    types.freeze_layouts();
     let saved = types.copy();
     let _ = types.list_of(point);
     let _ = types.tuple_of([point, point]);
@@ -226,7 +227,10 @@ fn test_copy_is_independent() {
     types.set_fields(0, t.fields_of([TYPE_STR]));
     t.check_int(saved.len(), 8, "the copy did not grow");
     t.check_int(len(saved.structs), 1, "the copy has one struct");
-    t.check_true(not saved.class_info(0).has_pointers, "the copy kept its fields");
+    t.check_int(types.class_info(0).fields[0].ty, TYPE_STR, "the original has a new field");
+    t.check_int(saved.class_info(0).fields[0].ty, TYPE_INT, "the copy kept its own");
+    t.check_true(types.class_info(0).has_pointers, "the original now holds a pointer");
+    t.check_true(not saved.class_info(0).has_pointers, "the copy does not");
     t.check_int(saved.list_of(point), 8, "the copy interns on its own");
     t.check_int(saved.tuple_of([point, TYPE_INT]), 9, "and so do its tuples");
     t.check_str(saved.name(9), "tuple<Point, int>", "its tuple table is its own");

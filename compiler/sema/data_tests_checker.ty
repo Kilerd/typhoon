@@ -31,6 +31,10 @@ import sema.types_defs.Nominal;
 import sema.types_defs.StructPath;
 import sema.types_defs.TYPE_INT;
 import sema.types_defs.TYPE_STR;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.SlotClass;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
 import support.keys;
 
 # A checker of a program whose file 0 is the entry module and whose file 1 is
@@ -288,6 +292,34 @@ fn check_rolled_back_traits(c: Checker, old: Nominal, new: Nominal) {
     t.check_true(traits.conformance.is_empty(), "and only that one");
 }
 
+fn check_payload_is_int(c: Checker, id: int, label: str) {
+    let info = c.types.enum_info(id);
+    t.check_true(info.variants[0].shape.field_types() == [TYPE_INT], f"payload {label}");
+    match info.layout {
+        EnumLayout.Inline(inline) => {
+            t.check_true(inline.slots == [SlotClass.I64], f"slots {label}");
+        }
+        _ => { t.fail(f"layout {label}"); }
+    }
+}
+
+# A mark shares the variants of the live arena, so a caller that edits the
+# payload types it was given must not reach either.
+fn test_rollback_keeps_variants() {
+    let c = mk_checker();
+    let (id, _) = c.types.declare_enum(StructPath.bare("E"));
+    let shape = VariantShape.Tuple([TYPE_INT]);
+    c.types.set_variants(id, [VariantInfo(name="V", shape=shape)]);
+    c.types.freeze_layouts();
+    let mark = c.mark();
+    let payload = c.types.enum_info(id).variants[0].shape.field_types();
+    payload[0] = TYPE_STR;
+    check_payload_is_int(c, id, "after an edit");
+    c.types.set_variants(id, []);
+    c.rollback(mark);
+    check_payload_is_int(c, id, "after a rollback");
+}
+
 fn test_generic_lookups() {
     let c = mk_generic_checker();
     let g = c.generics;
@@ -465,6 +497,7 @@ pub fn run() {
     test_scoped_locals();
     test_flow_snapshots();
     test_rollback();
+    test_rollback_keeps_variants();
     test_generic_lookups();
     test_instantiation_notes();
     test_deep_instantiation();

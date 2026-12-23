@@ -18,11 +18,12 @@ pub union VariantShape {
 }
 
 impl VariantShape {
-    # The payload field types, in declaration order.
+    # The payload field types, in declaration order, as a list of its own: the
+    # variants of an arena are shared with its copies.
     pub fn field_types(self) -> list<int> {
         match self {
             VariantShape.Unit => { return []; }
-            VariantShape.Tuple(types) => { return types; }
+            VariantShape.Tuple(types) => { return [ty for ty in types]; }
             VariantShape.Named(fields) => {
                 let types: list<int> = [];
                 for field in fields {

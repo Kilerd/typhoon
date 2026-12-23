@@ -239,7 +239,8 @@ fn test_table_keys() {
     t.check_opt(types.table_key_desc(plain, native), 0x4047, "unit union with its own hash");
     types.set_enum_derived_eq_hash(0, True);
     t.check_opt(types.table_key_desc(plain, native), 6, "derived unit union");
-    # `{ i32, ptr, i64 }`: 24 bytes on both targets, aligned to 8.
+    # `{ i32, ptr, i64 }`: 24 bytes with 64-bit pointers, 16 with 32-bit ones,
+    # aligned to 8 either way.
     t.check_opt(types.table_key_desc(id, native), 0x18187, "inline key, 64-bit");
     t.check_opt(types.table_key_desc(id, wasm), 0x18107, "inline key, 32-bit");
     t.check_opt(types.table_key_desc(small, native), 0x4087, "pointer-free inline key");
@@ -265,8 +266,10 @@ fn test_leaves_and_sizes() {
     let padded = [SlotClass.F64, SlotClass.I8, SlotClass.F64];
     t.check_int(types_enums.canonical_size(padded), 32, "each slot is aligned");
     let loose = InlineLayout(slots=[SlotClass.I64, SlotClass.I8, SlotClass.Ptr], fields=[]);
-    let loose_size = types_enums.inline_target_size_align(loose, TargetLayout.ptr64());
-    t.check_true(loose_size == (32, 8), "on every target");
+    let loose_native = types_enums.inline_target_size_align(loose, TargetLayout.ptr64());
+    t.check_true(loose_native == (32, 8), "with 64-bit pointers");
+    let loose_wasm = types_enums.inline_target_size_align(loose, TargetLayout.wasm32());
+    t.check_true(loose_wasm == (24, 8), "and with 32-bit ones");
     let inline = InlineLayout(slots=[SlotClass.I8, SlotClass.Ptr], fields=[]);
     let on_native = types_enums.inline_target_size_align(inline, TargetLayout.ptr64());
     t.check_true(on_native == (16, 8), "a pointer is 8 bytes");
