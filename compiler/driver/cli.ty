@@ -1,0 +1,542 @@
+# The command line of the compiler (port of crates/cli/src/main.rs): what the arguments
+# ask for, and carrying it out.
+#
+# The parser follows the rules of the Rust compiler, which are those of `clap`:
+# arguments are read from left to right and the first mistake is reported; `-o OUT`,
+# `-oOUT`, `-o=OUT`, `--output OUT` and `--output=OUT` are the same; an option is given
+# at most once; a value written on its own does not start with `-`, except for `-`
+# itself; and after `--` nothing is an option.
+#
+# Exit codes: 0 for success, 1 for a program that is rejected or cannot be linked, 2 for
+# a wrong command line or an entry file that cannot be read. `run` passes on the exit
+# code of the program.
+
+import std.io;
+
+import driver.mod as driver_mod;
+import driver.mod.BuildOptions;
+import driver.program;
+import driver.program.Failure;
+import support.buf.ByteBuf;
+import support.lists;
+
+const NAME: str = "typhoon-stage1";
+const VERSION: str = "0.1.0";
+
+# What a command line asks for.
+pub union Command {
+    # Texts asked for, such as `--help`.
+    Show(str)
+    # `target` is checked when the command is carried out, like the environment.
+    Build(file: str, target: str, opts: BuildOptions)
+    Run(file: str, opt_level: int, args: list<str>)
+    # Without `output` the IR goes to stdout.
+    EmitIr(file: str, output: str | None)
+    Check(str)
+    DumpTokens(str)
+    DumpAst(str)
+    DumpHir(str)
+}
+
+# One option of a command. An option without a name for its `value` is a flag.
+struct Opt {
+    short: str
+    long: str
+    value: str
+    help: str
+}
+
+impl Opt {
+    # The name that stands for the option in messages and in `Parsed.values`.
+    fn name(self) -> str {
+        return if self.long == "" { self.short } else { self.long };
+    }
+
+    fn with_value(self, name: str) -> str {
+        return if self.value == "" { name } else { f"{name} <{self.value}>" };
+    }
+
+    fn row(self) -> str {
+        let names = if self.short == "" {
+            f"    {self.long}"
+        } else if self.long == "" {
+            self.short
+        } else {
+            f"{self.short}, {self.long}"
+        };
+        return help_row(self.with_value(names), self.help);
+    }
+}
+
+# What a command accepts. `forwards` tells that the arguments after `--` belong to the
+# program it runs.
+struct Spec {
+    name: str
+    about: str
+    usage: str
+    options: list<Opt>
+    forwards: bool
+    # Works, but the help does not list it.
+    hidden: bool
+}
+
+fn output_opt(help: str) -> Opt {
+    return Opt(short="-o", long="--output", value="OUT", help=help);
+}
+
+fn level_opt() -> Opt {
+    return Opt(
+        short="-O",
+        long="",
+        value="LEVEL",
+        help="Optimisation level passed to clang, 0 to 3 [default: 2]",
+    );
+}
+
+fn long_opt(long: str, value: str, help: str) -> Opt {
+    return Opt(short="", long=long, value=value, help=help);
+}
+
+fn dump_command(name: str, about: str) -> Spec {
+    return Spec(name=name, about=about, usage=f"{name} <FILE>", options=[], forwards=False, hidden=True);
+}
+
+# The commands, in the order the help lists them.
+fn commands() -> list<Spec> {
+    return [
+        Spec(
+            name="build",
+            about="Compile a program to a native executable",
+            usage="build [OPTIONS] <FILE>",
+            options=[
+                output_opt("Where to write the executable [default: the stem of FILE]"),
+                long_opt("--target", "TARGET", "What to build; only `native` is supported [default: native]"),
+                level_opt(),
+                long_opt("--emit-ir", "", "Also write the generated LLVM IR next to the executable"),
+                long_opt("--keep-temps", "", "The same, but before linking, so that it stays if linking fails"),
+            ],
+            forwards=False,
+            hidden=False,
+        ),
+        Spec(
+            name="run",
+            about="Compile a program and run it",
+            usage="run [OPTIONS] <FILE> [-- <ARGS>...]",
+            options=[level_opt()],
+            forwards=True,
+            hidden=False,
+        ),
+        Spec(
+            name="emit-ir",
+            about="Print the generated LLVM IR and stop",
+            usage="emit-ir [OPTIONS] <FILE>",
+            options=[output_opt("Where to write the IR [default: stdout]")],
+            forwards=False,
+            hidden=False,
+        ),
+        Spec(
+            name="check",
+            about="Type-check a program without producing a binary",
+            usage="check <FILE>",
+            options=[],
+            forwards=False,
+            hidden=False,
+        ),
+        dump_command("dump-tokens", "Print the tokens of a source file"),
+        dump_command("dump-ast", "Print the syntax tree of a source file"),
+        dump_command("dump-hir", "Print the typed form of a program"),
+    ];
+}
+
+fn find_command(name: str) -> Spec | None {
+    for spec in commands() {
+        if spec.name == name {
+            return spec;
+        }
+    }
+    return None;
+}
+
+# One line of a help text: what is explained, and its explanation in a second column.
+fn help_row(left: str, text: str) -> str {
+    let row = ByteBuf.new();
+    row.push_str(f"  {left}");
+    while row.len() < 26 {
+        row.push_byte(0x20);
+    }
+    row.push_str(text);
+    return row.to_str();
+}
+
+fn command_help(spec: Spec) -> str {
+    let lines = [spec.about, "", f"Usage: {NAME} {spec.usage}", "", "Arguments:"];
+    lines.append(help_row("<FILE>", "The entry `.ty` file"));
+    if spec.forwards {
+        lines.append(help_row("<ARGS>...", "Arguments passed to the program, after `--`"));
+    }
+    lines.append("");
+    lines.append("Options:");
+    for opt in spec.options {
+        lines.append(opt.row());
+    }
+    lines.append(help_row("-h, --help", "Print help"));
+    return "\n".join(lines);
+}
+
+fn main_help() -> str {
+    let lines = [
+        "The Typhoon compiler: Python-flavoured syntax, static types, native binaries",
+        "",
+        f"Usage: {NAME} <COMMAND>",
+        "",
+        "Commands:",
+    ];
+    for spec in commands() {
+        if not spec.hidden {
+            lines.append(help_row(spec.name, spec.about));
+        }
+    }
+    lists.extend_str(lines, [
+        help_row("help", "Print this message or the help of the given command"),
+        "",
+        "Options:",
+        help_row("-h, --help", "Print help"),
+        help_row("-V, --version", "Print version"),
+        help_row("--self-test", "Run the tests of the compiler itself"),
+        "",
+        "Environment:",
+        help_row(driver_mod.MEMORY_LIMIT_ENV, "A positive whole number of MiB, or `off`. The value is"),
+        help_row("", "checked, but this compiler does not limit its memory"),
+    ]);
+    return "\n".join(lines);
+}
+
+# The error `message` with the usage line it belongs to.
+fn mistake(usage: str, message: str) -> Failure {
+    return program.usage_failure(f"{message}\n\nUsage: {NAME} {usage}\n\nFor more information, try '--help'.");
+}
+
+# What the arguments of one command hold. A flag has an empty value.
+struct Parsed {
+    file: str | None
+    values: dict<str, str>
+    forwarded: list<str>
+    wants_help: bool
+}
+
+# Reads the arguments of one command.
+struct ArgParser {
+    spec: Spec
+    args: list<str>
+    next: int
+    out: Parsed
+}
+
+impl ArgParser {
+    fn new(spec: Spec, args: list<str>) -> Self {
+        let out = Parsed(file=None, values={}, forwarded=[], wants_help=False);
+        return ArgParser(spec=spec, args=args, next=0, out=out);
+    }
+
+    fn error(self, message: str) -> Failure {
+        return mistake(self.spec.usage, message);
+    }
+
+    fn unexpected(self, arg: str) -> Failure {
+        return self.error(f"unexpected argument '{arg}' found");
+    }
+
+    fn parse(self) -> Result<Parsed, Failure> {
+        while self.next < len(self.args) and not self.out.wants_help {
+            let arg = self.args[self.next];
+            self.next += 1;
+            if arg == "--" {
+                self.after_separator()?;
+            } else if arg.startswith("--") {
+                self.long_option(arg)?;
+            } else if arg.startswith("-") and arg != "-" {
+                self.short_option(arg)?;
+            } else {
+                self.positional(arg)?;
+            }
+        }
+        return Ok(self.out);
+    }
+
+    # The arguments after `--`, all the rest.
+    fn after_separator(self) -> Result<None, Failure> {
+        let rest = lists.slice_str(self.args, self.next, len(self.args));
+        self.next = len(self.args);
+        if self.spec.forwards {
+            self.out.forwarded = rest;
+            return Ok(None);
+        }
+        for arg in rest {
+            self.positional(arg)?;
+        }
+        return Ok(None);
+    }
+
+    fn positional(self, arg: str) -> Result<None, Failure> {
+        if self.out.file is not None {
+            return Err(self.unexpected(arg));
+        }
+        if arg == "" {
+            return Err(self.error("a value is required for '<FILE>' but none was supplied"));
+        }
+        self.out.file = arg;
+        return Ok(None);
+    }
+
+    # `--name`, `--name VALUE` or `--name=VALUE`.
+    fn long_option(self, arg: str) -> Result<None, Failure> {
+        let eq = arg.find("=");
+        let name = if eq < 0 { arg } else { arg[:eq] };
+        let attached: str | None = if eq < 0 { None } else { arg[eq + 1:] };
+        if name == "--help" {
+            return self.help_flag(attached);
+        }
+        for opt in self.spec.options {
+            if opt.long == name {
+                return self.option(opt, attached);
+            }
+        }
+        return Err(self.unexpected(name));
+    }
+
+    # `-x`, `-x VALUE`, `-xVALUE` or `-x=VALUE`. No command has a short flag besides `-h`.
+    fn short_option(self, arg: str) -> Result<None, Failure> {
+        let name = arg[:2];
+        if name == "-h" {
+            return self.help_flag(None);
+        }
+        for opt in self.spec.options {
+            if opt.short == name {
+                let rest = arg[2:];
+                let attached: str | None = if rest == "" {
+                    None
+                } else if rest.startswith("=") {
+                    rest[1:]
+                } else {
+                    rest
+                };
+                return self.option(opt, attached);
+            }
+        }
+        return Err(self.unexpected(name));
+    }
+
+    fn help_flag(self, attached: str | None) -> Result<None, Failure> {
+        if attached is not None {
+            return Err(self.error(f"unexpected value '{attached}' for '--help' found; no more were expected"));
+        }
+        self.out.wants_help = True;
+        return Ok(None);
+    }
+
+    # Records `opt`, with the value written in the same argument if there is one.
+    fn option(self, opt: Opt, attached: str | None) -> Result<None, Failure> {
+        let key = opt.name();
+        let shown = opt.with_value(key);
+        if opt.value == "" and attached is not None {
+            return Err(self.error(f"unexpected value '{attached}' for '{shown}' found; no more were expected"));
+        }
+        let mut value = "";
+        if attached is not None {
+            value = attached;
+        } else if opt.value != "" {
+            value = self.separate_value(shown)?;
+        }
+        if key in self.out.values {
+            return Err(self.error(f"the argument '{shown}' cannot be used multiple times"));
+        }
+        if key == "--output" and value == "" {
+            return Err(self.missing_value(shown));
+        }
+        self.out.values[key] = value;
+        if key == "-O" {
+            self.level()?;
+        }
+        return Ok(None);
+    }
+
+    fn missing_value(self, shown: str) -> Failure {
+        return self.error(f"a value is required for '{shown}' but none was supplied");
+    }
+
+    # The argument after an option, as its value.
+    fn separate_value(self, shown: str) -> Result<str, Failure> {
+        if self.next < len(self.args) {
+            let value = self.args[self.next];
+            if value == "-" or not value.startswith("-") {
+                self.next += 1;
+                return Ok(value);
+            }
+        }
+        return Err(self.missing_value(shown));
+    }
+
+    # The optimisation level, 2 when none is given.
+    fn level(self) -> Result<int, Failure> {
+        let text = self.out.values.get("-O", "2");
+        let level = int.parse(text);
+        let reason = if level is Err { level } else { f"{level} is not in 0..=3" };
+        if level is Ok {
+            if level >= 0 and level <= 3 {
+                return Ok(level);
+            }
+        }
+        return Err(self.error(f"invalid value '{text}' for '-O <LEVEL>': {reason}"));
+    }
+}
+
+fn parse_command(spec: Spec, args: list<str>) -> Result<Command, Failure> {
+    let parser = ArgParser.new(spec, args);
+    let parsed = parser.parse()?;
+    let file = parsed.file;
+    if parsed.wants_help {
+        return Ok(Command.Show(command_help(spec)));
+    }
+    if file is None {
+        return Err(parser.error("the following required arguments were not provided:\n  <FILE>"));
+    }
+    let output: str | None = if "--output" in parsed.values { parsed.values["--output"] } else { None };
+    match spec.name {
+        "build" => {
+            let opts = BuildOptions(
+                opt_level=parser.level()?,
+                emit_ir="--emit-ir" in parsed.values,
+                keep_temps="--keep-temps" in parsed.values,
+                output=output,
+            );
+            return Ok(Command.Build(file=file, target=parsed.values.get("--target", "native"), opts=opts));
+        }
+        "run" => {
+            return Ok(Command.Run(file=file, opt_level=parser.level()?, args=parsed.forwarded));
+        }
+        "emit-ir" => { return Ok(Command.EmitIr(file=file, output=output)); }
+        "check" => { return Ok(Command.Check(file)); }
+        "dump-tokens" => { return Ok(Command.DumpTokens(file)); }
+        "dump-ast" => { return Ok(Command.DumpAst(file)); }
+        _ => { return Ok(Command.DumpHir(file)); }
+    }
+}
+
+fn unknown_command(name: str) -> Failure {
+    return mistake("<COMMAND>", f"unrecognized subcommand '{name}'");
+}
+
+# What `help` followed by `args` asks for: one command at most, and no options.
+fn parse_help(args: list<str>) -> Result<Command, Failure> {
+    let mut text = main_help();
+    if len(args) > 0 and args[0] != "help" {
+        let spec = find_command(args[0]);
+        if spec is None {
+            return Err(unknown_command(args[0]));
+        }
+        text = command_help(spec);
+    }
+    if len(args) > 1 {
+        return Err(unknown_command(args[1]));
+    }
+    return Ok(Command.Show(text));
+}
+
+# What `args`, the arguments of the process, ask for.
+pub fn parse_args(args: list<str>) -> Result<Command, Failure> {
+    if len(args) == 0 {
+        return Err(Failure(code=program.EXIT_USAGE, text=main_help()));
+    }
+    let first = args[0];
+    let rest = lists.slice_str(args, 1, len(args));
+    if first == "help" {
+        return parse_help(rest);
+    }
+    if first == "--help" or first.startswith("-h") {
+        return Ok(Command.Show(main_help()));
+    }
+    if first == "--version" or first.startswith("-V") {
+        return Ok(Command.Show(f"{NAME} {VERSION}"));
+    }
+    if first.startswith("-") {
+        return Err(mistake("<COMMAND>", f"unexpected argument '{first}' found"));
+    }
+    let spec = find_command(first);
+    if spec is None {
+        return Err(unknown_command(first));
+    }
+    return parse_command(spec, rest);
+}
+
+# Writes `text` to stdout, with a line break at the end unless it is empty.
+fn write_text(text: str) {
+    io.write(text);
+    if text != "" and not text.endswith("\n") {
+        io.write("\n");
+    }
+}
+
+# Writes the pieces of a module one after another, letting each go once it is written.
+# `std.io.write` does not tell when stdout cannot take them, as on a full disk.
+fn write_pieces(pieces: list<bytes>) {
+    for i in range(len(pieces)) {
+        io.write(pieces[i]);
+        pieces[i] = b"";
+    }
+}
+
+fn check_environment() -> Result<None, Failure> {
+    let limit = driver_mod.validate_memory_limit_env();
+    if limit is Err {
+        return Err(program.usage_failure(limit));
+    }
+    return Ok(None);
+}
+
+fn build(file: str, target: str, opts: BuildOptions) -> Result<None, Failure> {
+    let parsed = driver_mod.parse_target(target);
+    if parsed is Err {
+        return Err(program.usage_failure(parsed));
+    }
+    return program.build(file, opts);
+}
+
+# Carries out `command` and returns the exit code of the process.
+fn perform(command: Command) -> Result<int, Failure> {
+    match command {
+        Command.Show(text) => { write_text(text); }
+        Command.Build(file=file, target=target, opts=opts) => { build(file, target, opts)?; }
+        Command.Run(file=file, opt_level=level, args=args) => { return program.run(file, level, args); }
+        Command.EmitIr(file=file, output=output) => {
+            if output is None {
+                write_pieces(program.ir_pieces(file)?);
+            } else {
+                program.emit_ir_to(file, output)?;
+            }
+        }
+        Command.Check(file) => { let _ = program.load_program(file)?; }
+        Command.DumpTokens(file) => { write_text(program.dump_tokens(file)?); }
+        Command.DumpAst(file) => { write_text(program.dump_ast(file)?); }
+        Command.DumpHir(file) => { write_text(program.dump_hir(file)?); }
+    }
+    return Ok(0);
+}
+
+fn parse_and_perform(args: list<str>) -> Result<int, Failure> {
+    let command = parse_args(args)?;
+    match command {
+        Command.Show(_) => {}
+        _ => { check_environment()?; }
+    }
+    return perform(command);
+}
+
+# Runs the compiler with `args` and returns the exit code of the process.
+pub fn run(args: list<str>) -> int {
+    let code = parse_and_perform(args);
+    if code is Err {
+        eprint(code.text);
+        return code.code;
+    }
+    return code;
+}
