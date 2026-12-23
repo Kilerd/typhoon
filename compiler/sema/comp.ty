@@ -1,0 +1,521 @@
+# Comprehensions: `[e for x in xs if cond]`, `{e for ...}` and `{k: v for ...}`.
+#
+# A comprehension becomes ordinary statements inside a `HirExprKind.Seq`, so a backend
+# never learns about it:
+#
+#     { acc = list(capacity=n)      # or an empty list, set or dict
+#       for x in xs {               # one loop per `for` clause, the first outermost
+#           if cond {               # one `if` per `if` clause
+#               acc.append(e);      # or `acc.add(e)`, or `acc[k] = v`
+#           }
+#       }
+#       acc }
+#
+# The clauses accept what the statements accept. An `if` clause narrows like an `if`
+# statement, for the clauses after it and the element, so
+# `[x for x in xs if x is not None]` is a `list<T>`. A dict comprehension evaluates the
+# key before the value.
+#
+# The variables are immutable and scoped to the comprehension. One that takes the name
+# of a variable in scope hides it only inside the comprehension.
+#
+# When the final length is known before the loop runs, which takes a single `for` clause
+# over a `list`, a `str`, `bytes` or a `range` with a literal step, the list is allocated
+# at that capacity. The iterable, or the bounds of the `range`, are then evaluated once,
+# into hidden temporaries, before the allocation.
+
+import ast.nodes.CompClause;
+import ast.nodes.Expr;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.check_flow;
+import sema.collections;
+import sema.hir_build;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.IterKind;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.narrow;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.types_defs;
+
+const INT_MIN: int = -9223372036854775808;
+
+# What a comprehension builds. The element of a `Dict` is the key, and the expression
+# here is the value.
+union CompKind {
+    List
+    Set
+    Dict(Expr)
+}
+
+impl CompKind {
+    fn is_list(self) -> bool {
+        match self {
+            CompKind.List => { return True; }
+            _ => { return False; }
+        }
+    }
+}
+
+# The state threaded through the clauses of one comprehension.
+#
+# `acc` is the hidden local the container is built in. `hint` and `value_hint` are the
+# types of the elements (or keys) and of the values that the context expects;
+# `elem_ty` and `value_ty` are the ones found, once the element has been checked.
+# `prelude` runs before the container is allocated, and `capacity` is the length of the
+# list when it is known by then.
+struct Comp {
+    acc: int
+    kind: CompKind
+    clauses: list<CompClause>
+    elem: Expr
+    hint: int | None
+    value_hint: int | None
+    elem_ty: int | None
+    value_ty: int | None
+    prelude: list<HirStmt>
+    capacity: HirExpr | None
+}
+
+pub trait Comprehensions {
+    fn check_list_comp(
+        self,
+        elem: Expr,
+        clauses: list<CompClause>,
+        hint: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_set_comp(
+        self,
+        elem: Expr,
+        clauses: list<CompClause>,
+        hint: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_dict_comp(
+        self,
+        key: Expr,
+        value: Expr,
+        clauses: list<CompClause>,
+        hint: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl Comprehensions for Checker {
+    # `[elem for ...]`; `hint` is the type the context expects, if any.
+    fn check_list_comp(
+        self,
+        elem: Expr,
+        clauses: list<CompClause>,
+        hint: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let wanted: int | None = if hint is None { None } else { self.types.as_list(hint) };
+        return check_comp(self, CompKind.List, elem, clauses, wanted, None, span);
+    }
+
+    # `{elem for ...}`
+    fn check_set_comp(
+        self,
+        elem: Expr,
+        clauses: list<CompClause>,
+        hint: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let wanted: int | None = if hint is None { None } else { self.types.as_set(hint) };
+        return check_comp(self, CompKind.Set, elem, clauses, wanted, None, span);
+    }
+
+    # `{key: value for ...}`
+    fn check_dict_comp(
+        self,
+        key: Expr,
+        value: Expr,
+        clauses: list<CompClause>,
+        hint: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let mut key_hint: int | None = None;
+        let mut value_hint: int | None = None;
+        if hint is not None {
+            let entry = self.types.as_dict(hint);
+            if entry is not None {
+                key_hint = entry[0];
+                value_hint = entry[1];
+            }
+        }
+        return check_comp(self, CompKind.Dict(value), key, clauses, key_hint, value_hint, span);
+    }
+}
+
+fn check_comp(
+    c: Checker,
+    kind: CompKind,
+    elem: Expr,
+    clauses: list<CompClause>,
+    hint: int | None,
+    value_hint: int | None,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let narrowed = c.fn_state.narrowed.copy();
+    let comp = Comp(
+        acc=c.declare_hidden("comp", types_defs.TYPE_ERROR, span),
+        kind=kind,
+        clauses=clauses,
+        elem=elem,
+        hint=hint,
+        value_hint=value_hint,
+        elem_ty=None,
+        value_ty=None,
+        prelude=[],
+        capacity=None,
+    );
+    # The comprehension is a scope of its own.
+    let mark = c.push_scope();
+    let body = check_clauses(c, comp, 0);
+    c.pop_scope(mark);
+    c.fn_state.narrowed = narrowed;
+    if body is None {
+        return c.error_expr(span);
+    }
+    let fresh = allocation(c, comp, span);
+    if fresh is None {
+        return c.error_expr(span);
+    }
+    let ty = fresh.ty;
+    let stmts = comp.prelude;
+    stmts.append(hir_build.assign(comp.acc, fresh));
+    stmts.append(body);
+    let built = hir_build.local(comp.acc, ty, span);
+    return HirExpr.new(HirExprKind.Seq(stmts=HirBlock(stmts=stmts), value=built), ty, span);
+}
+
+# The empty container a comprehension fills; `None` when the type of its elements is
+# not known.
+fn allocation(c: Checker, comp: Comp, span: tuple<int, int, int>) -> HirExpr | None {
+    let elem = comp.elem_ty;
+    if elem is None {
+        return None;
+    }
+    match comp.kind {
+        CompKind.List => {
+            let ty = c.types.list_of(elem);
+            let capacity = comp.capacity;
+            if capacity is not None {
+                return HirExpr.new(HirExprKind.ListWithCapacity(elem=elem, cap=capacity), ty, span);
+            }
+            return HirExpr.new(HirExprKind.ListNew(elem=elem, items=[]), ty, span);
+        }
+        CompKind.Set => {
+            return HirExpr.new(HirExprKind.SetNew(elem=elem, items=[]), c.types.set_of(elem), span);
+        }
+        CompKind.Dict(_) => {
+            let value = comp.value_ty;
+            if value is None {
+                return None;
+            }
+            let kind = HirExprKind.DictNew(key=elem, value=value, entries=[]);
+            return HirExpr.new(kind, c.types.dict_of(elem, value), span);
+        }
+    }
+}
+
+# ---- Clauses ----
+
+# Lowers the clauses from the one numbered `next` on and, innermost, the element into
+# one statement; `None` after an error. Every clause is checked even then, so that each
+# mistake is reported.
+fn check_clauses(c: Checker, comp: Comp, next: int) -> HirStmt | None {
+    if next == len(comp.clauses) {
+        return check_element(c, comp);
+    }
+    match comp.clauses[next] {
+        CompClause.If(cond=cond, ..) => {
+            let narrowing = c.narrowing_of(cond);
+            let checked = c.check_condition(cond);
+            c.apply_narrowing(narrowing, True);
+            let then = check_clauses(c, comp, next + 1);
+            if then is None {
+                return None;
+            }
+            if checked.ty == types_defs.TYPE_ERROR {
+                return None;
+            }
+            return hir_build.when(checked, then);
+        }
+        CompClause.For(var=var, iter=iter, ..) => {
+            if c.is_range_call(iter) {
+                return check_range_clause(c, comp, next, var, iter);
+            }
+            return check_walk_clause(c, comp, next, var, iter);
+        }
+    }
+}
+
+# Whether the length of the container is known before its loop runs: only a lone `for`
+# has one, and only a list is allocated at a capacity.
+fn is_presized(comp: Comp) -> bool {
+    return comp.kind.is_list() and len(comp.clauses) == 1;
+}
+
+# `for var in range(...)`
+fn check_range_clause(
+    c: Checker,
+    comp: Comp,
+    next: int,
+    var: Ident,
+    iter: Expr,
+) -> HirStmt | None {
+    let header = c.check_range(iter);
+    let id = bind_comp_var(c, var, types_defs.TYPE_INT);
+    let body = check_clauses(c, comp, next + 1);
+    if header is None {
+        return None;
+    }
+    let (mut start, mut stop, step) = header;
+    if is_presized(comp) {
+        start, stop = presize_range(c, comp, start, stop, step);
+    }
+    if body is None {
+        return None;
+    }
+    return HirStmt.ForRange(
+        var=id,
+        start=start,
+        stop=stop,
+        step=step,
+        body=HirBlock(stmts=[body]),
+    );
+}
+
+# `for var in iter` over anything but a `range(...)`.
+fn check_walk_clause(
+    c: Checker,
+    comp: Comp,
+    next: int,
+    var: Ident,
+    iter: Expr,
+) -> HirStmt | None {
+    let mut iterable = c.keys_snapshot(c.check_expr(iter));
+    let walked = check_flow.iteration_of(c, iterable, iter.span, "a comprehension", "3.10");
+    let mut var_ty = types_defs.TYPE_ERROR;
+    if walked is not None {
+        var_ty = walked[1];
+    }
+    let id = bind_comp_var(c, var, var_ty);
+    let body = check_clauses(c, comp, next + 1);
+    if walked is None {
+        return None;
+    }
+    if is_presized(comp) {
+        iterable = presize_iterable(c, comp, iterable, walked[0]);
+    }
+    if body is None {
+        return None;
+    }
+    if var_ty == types_defs.TYPE_ERROR {
+        return None;
+    }
+    return HirStmt.ForEach(
+        var=id,
+        iter=iterable,
+        over=walked[0],
+        body=HirBlock(stmts=[body]),
+    );
+}
+
+# Binds a comprehension variable for the rest of the comprehension, hiding any variable
+# of the same name until its scope ends.
+#
+# The local is a fresh one named `<name>.<index>`, so the outer variable keeps its own
+# slot and value, and a later comprehension may bind the name again. Nothing can assign
+# it.
+fn bind_comp_var(c: Checker, var: Ident, ty: int) -> int {
+    let id = c.declare_hidden(var.as_str(), ty, var.span);
+    c.fn_state.scope.bind(var.as_str(), id);
+    return id;
+}
+
+# ---- The element ----
+
+# The innermost statement, `acc.append(elem)`, `acc.add(elem)` or `acc[elem] = value`.
+# It fixes the types of the container: from the annotation when there is one, so that a
+# `list<int | None>` widens, otherwise from the expressions.
+fn check_element(c: Checker, comp: Comp) -> HirStmt | None {
+    match comp.kind {
+        CompKind.List => { return append_element(c, comp); }
+        CompKind.Set => {
+            let key = check_member(c, comp.elem, comp.hint, "a set element");
+            return add_element(c, comp, key);
+        }
+        CompKind.Dict(value) => {
+            let key = check_member(c, comp.elem, comp.hint, "a dict key");
+            let entry = check_member(c, value, comp.value_hint, "a dict value");
+            return store_entry(c, comp, key, entry);
+        }
+    }
+}
+
+fn append_element(c: Checker, comp: Comp) -> HirStmt | None {
+    let value = check_member(c, comp.elem, comp.hint, "a list element");
+    if value is None {
+        return None;
+    }
+    let list_ty = c.types.list_of(value.ty);
+    c.fn_state.locals[comp.acc].ty = list_ty;
+    comp.elem_ty = value.ty;
+    let span = value.span;
+    let kind = HirExprKind.ListAppend(list=hir_build.local(comp.acc, list_ty, span), value=value);
+    return HirStmt.Expr(HirExpr.new(kind, types_defs.TYPE_UNIT, span));
+}
+
+fn add_element(c: Checker, comp: Comp, value: HirExpr | None) -> HirStmt | None {
+    if value is None {
+        return None;
+    }
+    if not c.require_key_type(value.ty, value.span, "set") {
+        return None;
+    }
+    comp.elem_ty = value.ty;
+    let set_ty = c.types.set_of(value.ty);
+    c.fn_state.locals[comp.acc].ty = set_ty;
+    let span = value.span;
+    let kind = HirExprKind.SetAdd(set=hir_build.local(comp.acc, set_ty, span), value=value);
+    return HirStmt.Expr(HirExpr.new(kind, types_defs.TYPE_UNIT, span));
+}
+
+fn store_entry(
+    c: Checker,
+    comp: Comp,
+    key: HirExpr | None,
+    value: HirExpr | None,
+) -> HirStmt | None {
+    if key is None {
+        return None;
+    }
+    if not c.require_key_type(key.ty, key.span, "dict") {
+        return None;
+    }
+    comp.elem_ty = key.ty;
+    if value is None {
+        return None;
+    }
+    comp.value_ty = value.ty;
+    let dict_ty = c.types.dict_of(key.ty, value.ty);
+    c.fn_state.locals[comp.acc].ty = dict_ty;
+    let dict = hir_build.local(comp.acc, dict_ty, key.span);
+    return HirStmt.DictSet(dict=dict, key=key, value=value);
+}
+
+# `expr`, which is `what` of the container, as the type `hint` the annotation gives it,
+# if any; `None` after an error.
+fn check_member(c: Checker, expr: Expr, hint: int | None, what: str) -> HirExpr | None {
+    let value = c.check_expr_hint(expr, hint);
+    if value.ty == types_defs.TYPE_ERROR {
+        return None;
+    }
+    let mut ty = value.ty;
+    if hint is not None {
+        if hint != types_defs.TYPE_ERROR {
+            if not c.assignable(hint, value.ty) {
+                c.mismatch(value.span, hint, value.ty);
+                return None;
+            }
+            ty = hint;
+        }
+    }
+    if ty == types_defs.TYPE_UNIT {
+        let diag = diag_types.Diagnostic.error(f"{what} cannot have type `None`");
+        diag.add_label(value.span, "this expression produces no value");
+        c.error(diag);
+        return None;
+    }
+    return c.coerce(value, ty);
+}
+
+# ---- The length known up front ----
+
+# Records the length of the iterable of a lone `for`. The iterable is evaluated once,
+# into a temporary, unless reading it twice is free.
+fn presize_iterable(c: Checker, comp: Comp, iterable: HirExpr, over: IterKind) -> HirExpr {
+    let held = hold(c, comp, iterable);
+    let again = same_read(held);
+    let kind = match over {
+        IterKind.List => { HirExprKind.ListLen(again) }
+        IterKind.Str => { HirExprKind.StrLen(again) }
+        IterKind.Bytes => { HirExprKind.Bytes(HirBytesExpr.Len(again)) }
+    };
+    comp.capacity = HirExpr.new(kind, types_defs.TYPE_INT, held.span);
+    return held;
+}
+
+# Records the length of a lone `for` over `range(start, stop, step)` with a literal step:
+# `ceil((stop - start) / step)`, which the allocation clamps at zero. Returns the start
+# and the stop, each evaluated once.
+fn presize_range(
+    c: Checker,
+    comp: Comp,
+    start: HirExpr,
+    stop: HirExpr,
+    step: HirExpr,
+) -> tuple<HirExpr, HirExpr> {
+    let by = literal_step(step);
+    if by is None {
+        return (start, stop);
+    }
+    let first = hold(c, comp, start);
+    let last = hold(c, comp, stop);
+    let span = last.span;
+    # The distance covered, in the direction of the step.
+    let upwards = by > 0;
+    let stride = if upwards { by } else { -by };
+    let (from_, to) = if upwards { (first, last) } else { (last, first) };
+    let mut length = int_bin(IntOp.Sub, same_read(to), same_read(from_), span);
+    if stride != 1 {
+        let rounded = int_bin(IntOp.Add, length, hir_build.int_lit(stride - 1, span), span);
+        length = int_bin(IntOp.FloorDiv, rounded, hir_build.int_lit(stride, span), span);
+    }
+    comp.capacity = length;
+    return (first, last);
+}
+
+# The step of a `range`, when it is a literal whose size can be negated and divided by.
+fn literal_step(step: HirExpr) -> int | None {
+    match step.kind {
+        HirExprKind.Int(v) => {
+            if v == 0 or v == INT_MIN {
+                return None;
+            }
+            return v;
+        }
+        _ => { return None; }
+    }
+}
+
+fn int_bin(op: IntOp, lhs: HirExpr, rhs: HirExpr, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.IntBin(op=op, lhs=lhs, rhs=rhs), types_defs.TYPE_INT, span);
+}
+
+# `value` itself when reading it is free, because it is a literal or a local, otherwise
+# the read of a hidden temporary that the prelude assigns it to.
+fn hold(c: Checker, comp: Comp, value: HirExpr) -> HirExpr {
+    match value.kind {
+        HirExprKind.Local(_) | HirExprKind.Int(_) | HirExprKind.Str(_) => { return value; }
+        _ => {}
+    }
+    let temp = c.declare_hidden("iter", value.ty, value.span);
+    comp.prelude.append(hir_build.assign(temp, value));
+    return hir_build.local(temp, value.ty, value.span);
+}
+
+# Another node like `value`, which `hold` returned, so that no two places share one.
+fn same_read(value: HirExpr) -> HirExpr {
+    return HirExpr.new(value.kind, value.ty, value.span);
+}

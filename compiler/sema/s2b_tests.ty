@@ -1,0 +1,34 @@
+# Self-tests of the passes for containers: the methods of lists, dicts, sets and `str`,
+# indexing and slicing, `sorted`, comprehensions, and stores into an element or an entry.
+
+import sema.s2b_tests_clauses;
+import sema.s2b_tests_compound;
+import sema.s2b_tests_comps;
+import sema.s2b_tests_dicts;
+import sema.s2b_tests_index;
+import sema.s2b_tests_lists;
+import sema.s2b_tests_loops;
+import sema.s2b_tests_mixed;
+import sema.s2b_tests_nodes;
+import sema.s2b_tests_places;
+import sema.s2b_tests_sets;
+import sema.s2b_tests_sorted;
+import sema.s2b_tests_strings;
+import sema.s2b_tests_tables;
+
+pub fn run() {
+    s2b_tests_lists.run();
+    s2b_tests_sets.run();
+    s2b_tests_dicts.run();
+    s2b_tests_strings.run();
+    s2b_tests_index.run();
+    s2b_tests_sorted.run();
+    s2b_tests_loops.run();
+    s2b_tests_comps.run();
+    s2b_tests_clauses.run();
+    s2b_tests_tables.run();
+    s2b_tests_compound.run();
+    s2b_tests_mixed.run();
+    s2b_tests_nodes.run();
+    s2b_tests_places.run();
+}

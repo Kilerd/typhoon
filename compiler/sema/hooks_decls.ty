@@ -159,8 +159,8 @@ pub trait OtherHelpers {
 }
 
 impl OtherHelpers for Checker {
-    # How `sorted` over an ordered type, or a built-in member of an enum, is declared as
-    # a function. No stand-in requests one.
+    # How a built-in member of an enum is declared as a function. No stand-in requests
+    # one.
     fn other_helper_shape(
         self,
         kind: SynthKind,

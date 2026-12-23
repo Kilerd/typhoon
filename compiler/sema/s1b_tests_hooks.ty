@@ -67,64 +67,45 @@ fn test_uses_of_what_was_rejected() {
     );
 }
 
-fn test_containers() {
+fn test_elements_of_bytes() {
     tests.rejects(
-        "containers",
+        "elements of `bytes`",
         [
-            "fn index(mut xs: list<int>, mut d: dict<str, int>, mut b: bytes, s: str, t: tuple<int, str>) {",
-            "    let a = xs[0];",
-            "    let c = d[\"a\"];",
-            "    let f = t[0];",
-            "    let g = b[1:2];",
-            "    let h = s[:1];",
-            "    d[\"a\"] = 1;",
-            "    d[\"b\"] += 1;",
+            "fn index(mut b: bytes, s: str) {",
+            "    let a = b[0];",
+            "    let c = s.encode()[1];",
             "    b[0] = 1;",
-            "}",
-            "fn build(xs: list<int>) {",
-            "    let a = [x + 1 for x in xs];",
-            "    let b = {x for x in xs if x > 1};",
-            "    let c = {x: 1 for x in xs};",
-            "    let d = sorted(xs);",
+            "    let mut n = 0;",
+            "    n, b[1] = (1, 2);",
+            "    let d = [b[i] for i in range(len(b))];",
             "}",
             "fn main() {}",
         ],
         [
-            "an index cannot be checked by this compiler yet / ^[xs[0]] the checking pass for this is not ported",
-            "an index cannot be checked by this compiler yet / ^[d[\"a\"]] the checking pass for this is not ported",
-            "an index cannot be checked by this compiler yet / ^[t[0]] the checking pass for this is not ported",
-            "a slice cannot be checked by this compiler yet / ^[b[1:2]] the checking pass for this is not ported",
-            "a slice cannot be checked by this compiler yet / ^[s[:1]] the checking pass for this is not ported",
-            "an assignment into a dict cannot be checked by this compiler yet / ^[\"a\"] the checking pass for this is not ported",
-            "the key of a dict cannot be checked by this compiler yet / ^[\"b\"] the checking pass for this is not ported",
+            "an index into `bytes` cannot be checked by this compiler yet / ^[b[0]] the checking pass for this is not ported",
+            "an index into `bytes` cannot be checked by this compiler yet / ^[s.encode()[1]] the checking pass for this is not ported",
             "an assignment into `bytes` cannot be checked by this compiler yet / ^[0] the checking pass for this is not ported",
-            "a comprehension cannot be checked by this compiler yet / ^[[x + 1 for x in xs]] the checking pass for this is not ported",
-            "a comprehension cannot be checked by this compiler yet / ^[{x for x in xs if x > 1}] the checking pass for this is not ported",
-            "a comprehension cannot be checked by this compiler yet / ^[{x: 1 for x in xs}] the checking pass for this is not ported",
-            "`sorted` cannot be checked by this compiler yet / ^[sorted(xs)] the checking pass for this is not ported",
+            "an assignment into `bytes` cannot be checked by this compiler yet / ^[1] the checking pass for this is not ported",
+            "an index into `bytes` cannot be checked by this compiler yet / ^[b[i]] the checking pass for this is not ported",
         ],
     );
 }
 
-fn test_methods_of_builtin_types() {
+fn test_methods_of_bytes() {
     tests.rejects(
-        "methods of builtin types",
+        "methods of `bytes`",
         [
-            "fn call(mut xs: list<int>, mut d: dict<str, int>, b: bytes, s: str, mut t: set<int>) {",
-            "    xs.append(1);",
-            "    let e = d.get(\"a\");",
-            "    let a = s.upper();",
+            "fn call(b: bytes, s: str) {",
             "    let c = b.decode();",
-            "    t.add(1);",
+            "    let d = s.encode().find(\"a\");",
+            "    b.append(1);",
             "}",
             "fn main() {}",
         ],
         [
-            "the method `append` of a list cannot be checked by this compiler yet / ^[append] the checking pass for this is not ported",
-            "the method `get` of a dict cannot be checked by this compiler yet / ^[get] the checking pass for this is not ported",
-            "the method `upper` of a `str` cannot be checked by this compiler yet / ^[upper] the checking pass for this is not ported",
             "the method `decode` of `bytes` cannot be checked by this compiler yet / ^[decode] the checking pass for this is not ported",
-            "the method `add` of a set cannot be checked by this compiler yet / ^[add] the checking pass for this is not ported",
+            "the method `find` of `bytes` cannot be checked by this compiler yet / ^[find] the checking pass for this is not ported",
+            "the method `append` of `bytes` cannot be checked by this compiler yet / ^[append] the checking pass for this is not ported",
         ],
     );
 }
@@ -294,8 +275,8 @@ fn test_compile_time_branches() {
 pub fn run() {
     test_declarations();
     test_uses_of_what_was_rejected();
-    test_containers();
-    test_methods_of_builtin_types();
+    test_elements_of_bytes();
+    test_methods_of_bytes();
     test_results();
     test_builtin_functions();
     test_a_match();

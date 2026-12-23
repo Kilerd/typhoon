@@ -61,7 +61,7 @@ fn test_forms() {
         "forms that no pass checks",
         [
             "struct P { n: int }",
-            "fn f(p: P, d: str) {",
+            "fn f(p: P, d: bytes) {",
             "    P<int>(n=1);",
             "    @field(p, n) = 1;",
             "    d.missing(nope);",
@@ -72,7 +72,7 @@ fn test_forms() {
         [
             missing("a generic call", "P"),
             missing("compile-time reflection", "@field(p, n)"),
-            missing("the method `missing` of a `str`", "missing"),
+            missing("the method `missing` of `bytes`", "missing"),
             missing("`@compile_error`", "@compile_error(\"no\")"),
         ],
     );
@@ -217,7 +217,6 @@ fn test_members() {
     t.check_true(c.resolve_field(of_enum, at) is None, "no field of an enum member");
     t.check_true(c.check_enum_property(of_struct, at, at.span) is None, "a struct has none");
     t.check_true(c.check_enum_property(of_enum, at, at.span) is not None, "a property read");
-    t.check_true(c.dict_store(of_struct, of_enum, of_enum) is None, "a store into a dict");
     c.generics.origins[p] = TypeOrigin(template="P", args=[]);
     let called = c.check_expr(f.value(1));
     t.check_true(called.ty == types_defs.TYPE_ERROR, "a method of a generic type");
@@ -226,7 +225,6 @@ fn test_members() {
             missing("the property `q`", "q"),
             missing("the member `q` of a union or enum", "q"),
             missing("the property `q`", "q"),
-            missing("an assignment into a dict", "q"),
             missing("a method of a generic type", "go"),
             "cannot find value `nope` in this scope / ^[nope] not found in this scope",
         ],
@@ -418,8 +416,8 @@ fn test_requested_functions() {
     for id in range(2) {
         c.generics.pending.push(PendingBody(id=id, decl=f.decl, env=[], stack=[], checked=True));
     }
-    let id = c.synth_fn(SynthKind.Sort, types_defs.TYPE_INT, at);
-    t.check_true(c.synth_fn(SynthKind.Sort, types_defs.TYPE_INT, at) == id, "requested once");
+    let id = c.synth_fn(SynthKind.EnumName, types_defs.TYPE_INT, at);
+    t.check_true(c.synth_fn(SynthKind.EnumName, types_defs.TYPE_INT, at) == id, "requested once");
     let _ = c.register_derived(Nominal.Enum(0), BuiltinTrait.Eq, at);
     c.check_instances(functions);
     t.check_lines([made.name for made in functions], ["helper<int>", "E.__eq__"], "the functions");

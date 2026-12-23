@@ -1,0 +1,131 @@
+# Self-tests of the methods of `set<T>`.
+
+import sema.s1b_tests_support as tests;
+
+fn test_the_methods_of_a_set() {
+    tests.accepts(
+        "the methods of a set",
+        [
+            "@derive(Eq, Hash)",
+            "struct K { x: int }",
+            "fn main() {}",
+            "fn f(mut s: set<int>, mut t: set<tuple<int, str>>, mut k: set<K>, mut w: set<str>) {",
+            "    s.add(1);",
+            "    s.remove(1);",
+            "    s.discard(2);",
+            "    t.add((1, \"a\"));",
+            "    t.remove((1, \"a\"));",
+            "    k.add(K(x=1));",
+            "    k.discard(K(x=2));",
+            "    w.add(\"a\" + \"b\");",
+            "    for x in s { s.remove(x); }",
+            "    let n = len(s) + len(k);",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "fn f(s: set<int>, t: set<tuple<int, str>>, k: set<K>, w: set<str>) -> None [id=1, sym=ty_user_f, mod=<entry>]",
+            "  local x: int",
+            "  local n: int",
+            "  s:set<int>.add(1:int):None",
+            "  s:set<int>.remove(1:int):None",
+            "  s:set<int>.discard(2:int):None",
+            "  t:set<tuple<int, str>>.add((1:int, \"a\":str):tuple<int, str>):None",
+            "  t:set<tuple<int, str>>.remove((1:int, \"a\":str):tuple<int, str>):None",
+            "  k:set<K>.add(K(x=1:int):K):None",
+            "  k:set<K>.discard(K(x=2:int):K):None",
+            "  w:set<str>.add((\"a\":str + \"b\":str):str):None",
+            "  for x in list keys(s:set<int>):list<int>:",
+            "    s:set<int>.remove(x:int):None",
+            "  n = (len(s:set<int>):int + len(k:set<K>):int):int",
+            "fn K.__eq__(self: K, other: K) -> bool [id=2, sym=ty_method_K.__eq__, mod=<builtin>]",
+            "  return (self:K.x:int == other:K.x:int):bool",
+            "fn K.__hash__(self: K) -> int [id=3, sym=ty_method_K.__hash__, mod=<builtin>]",
+            "  return ((-3750763034362895579:int ^ self:K.x:int):int * 1099511628211:int):int",
+            "fn probe<K>(table: set<K>, key: K, hash: int) -> int [id=4, sym=ty_builtin_probe.LK.G, mod=<builtin>]",
+            "  local pos: int",
+            "  local stored: K",
+            "  pos = probe(table:set<K>, hash:int, -1:int):int",
+            "  while (pos:int >= 0:int):bool:",
+            "    stored = key_at(table:set<K>, pos:int):K",
+            "    if ((stored:K is key:K):bool or K.__eq__(stored:K, key:K):bool):bool:",
+            "      return pos:int",
+            "    pos = probe(table:set<K>, hash:int, pos:int):int",
+            "  return -1:int",
+            "hash K = K.__hash__",
+            "probe K = probe<K>",
+        ],
+    );
+}
+
+fn test_wrong_arguments_of_the_methods() {
+    tests.rejects(
+        "wrong arguments of the methods",
+        [
+            "fn main() {}",
+            "fn f(mut s: set<int>, mut t: set<tuple<int, str>>) {",
+            "    s.add();",
+            "    s.add(1, 2);",
+            "    s.add(\"a\");",
+            "    s.add(None);",
+            "    s.remove(x=1);",
+            "    s.discard(nope);",
+            "    t.add((1, 2));",
+            "    t.discard(1);",
+            "    let a = s.add(1);",
+            "    let b: int = s.discard(1);",
+            "}",
+        ],
+        [
+            "`set<int>.add` takes 1 argument but 0 were supplied / ^[s.add()] wrong number of arguments",
+            "`set<int>.add` takes 1 argument but 2 were supplied / ^[s.add(1, 2)] wrong number of arguments",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None`",
+            "`set<int>.remove` does not take keyword arguments / ^[x=1] unexpected keyword argument",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `tuple<int, str>`, found `tuple<int, int>` / ^[(1, 2)] expected `tuple<int, str>`, found `tuple<int, int>`",
+            "mismatched types: expected `tuple<int, str>`, found `int` / ^[1] expected `tuple<int, str>`, found `int`",
+            "cannot declare `a` with type `None` / ^[s.add(1)] this expression produces no value / help: a variable must hold a value; annotate it to store `None`",
+            "mismatched types: expected `int`, found `None` / ^[s.discard(1)] expected `int`, found `None`",
+        ],
+    );
+}
+
+fn test_methods_that_a_set_does_not_have() {
+    tests.rejects(
+        "methods that a set does not have",
+        [
+            "fn main() {}",
+            "fn f(mut s: set<int>, o: set<int> | None) {",
+            "    s.clear(nope);",
+            "    s.pop();",
+            "    s.update(s);",
+            "    s.append(1);",
+            "    o.add(1);",
+            "    s[0];",
+            "    s[0] = 1;",
+            "    s[nope];",
+            "    s[0:1];",
+            "}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`set<int>` has no method `clear` / ^[clear] unknown method / note: see DESIGN.md section 4.6 / help: `set` has `add`, `remove` and `discard`",
+            "`set<int>` has no method `pop` / ^[pop] unknown method / note: see DESIGN.md section 4.6 / help: `set` has `add`, `remove` and `discard`",
+            "`set<int>` has no method `update` / ^[update] unknown method / note: see DESIGN.md section 4.6 / help: `set` has `add`, `remove` and `discard`",
+            "`set<int>` has no method `append` / ^[append] unknown method / note: see DESIGN.md section 4.6 / help: `set` has `add`, `remove` and `discard`",
+            "`set<int> | None` may be `None` here / ^[o] this is `set<int> | None`, not `set<int>` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "`set<int>` cannot be indexed / ^[s] this is a `set<int>` / help: test membership with `x in s`",
+            "cannot assign through an index into `set<int>` / ^[s] this is a `set<int>` / help: use `s.add(x)` to add to a set",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`set<int>` cannot be indexed / ^[s] this is a `set<int>` / help: test membership with `x in s`",
+            "`set<int>` cannot be sliced / ^[s] this is a `set<int>` / help: only `str` and `bytes` support `[start:stop]` slicing",
+        ],
+    );
+}
+
+pub fn run() {
+    test_the_methods_of_a_set();
+    test_wrong_arguments_of_the_methods();
+    test_methods_that_a_set_does_not_have();
+}

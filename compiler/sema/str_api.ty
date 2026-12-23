@@ -1,0 +1,76 @@
+# The methods of `str`. A `str` is immutable, so every one returns a new value.
+
+import ast.nodes.Arg;
+import ast.types.Ident;
+import sema.builtin_args;
+import sema.hir_kinds.StrMethod;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.state.Checker;
+import sema.types_defs;
+
+# A method of `str`: the types of its arguments, and of what it returns.
+struct StrMethodSig {
+    op: StrMethod
+    params: list<int>
+    ret: int
+}
+
+pub trait StrMethods {
+    fn check_str_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl StrMethods for Checker {
+    # `s.upper()`, `s.split(sep)` and the other methods of `str`.
+    fn check_str_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let sig = signature(name.as_str(), self.types.list_of(types_defs.TYPE_STR));
+        if sig is None {
+            return self.unknown_builtin_method(
+                "str",
+                name,
+                args,
+                "`str` has `upper`, `lower`, `strip`, `split`, `join`, `startswith`, `endswith`, `find`, `replace`, `encode` and `byte_len`",
+                span,
+            );
+        }
+        let checked = self.builtin_args("str", sig.op.as_str(), args, sig.params, span);
+        if checked is None {
+            return self.error_expr(span);
+        }
+        let kind = HirExprKind.StrMethod(op=sig.op, recv=recv, args=checked);
+        return HirExpr.new(kind, sig.ret, span);
+    }
+}
+
+# The method `name` of `str`; `strs` is the type `list<str>`.
+fn signature(name: str, strs: int) -> StrMethodSig | None {
+    let (text, flag, int_ty) = (types_defs.TYPE_STR, types_defs.TYPE_BOOL, types_defs.TYPE_INT);
+    match name {
+        "upper" => { return StrMethodSig(op=StrMethod.Upper, params=[], ret=text); }
+        "lower" => { return StrMethodSig(op=StrMethod.Lower, params=[], ret=text); }
+        "strip" => { return StrMethodSig(op=StrMethod.Strip, params=[], ret=text); }
+        "split" => { return StrMethodSig(op=StrMethod.Split, params=[text], ret=strs); }
+        "join" => { return StrMethodSig(op=StrMethod.Join, params=[strs], ret=text); }
+        "startswith" => { return StrMethodSig(op=StrMethod.StartsWith, params=[text], ret=flag); }
+        "endswith" => { return StrMethodSig(op=StrMethod.EndsWith, params=[text], ret=flag); }
+        "find" => { return StrMethodSig(op=StrMethod.Find, params=[text], ret=int_ty); }
+        "replace" => { return StrMethodSig(op=StrMethod.Replace, params=[text, text], ret=text); }
+        "encode" => {
+            return StrMethodSig(op=StrMethod.Encode, params=[], ret=types_defs.TYPE_BYTES);
+        }
+        "byte_len" => { return StrMethodSig(op=StrMethod.ByteLen, params=[], ret=int_ty); }
+        _ => { return None; }
+    }
+}
