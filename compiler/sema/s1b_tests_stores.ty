@@ -229,11 +229,50 @@ fn test_assignments_into_lists() {
     );
 }
 
+fn test_targets_of_a_tuple_that_store_nothing() {
+    tests.accepts(
+        "targets of a tuple that store nothing",
+        [
+            "fn f(s: str, t: tuple<int, int>, n: int) {",
+            "    let mut a = 1;",
+            "    let mut b = 2;",
+            "    s[0], a = (\"a\", 2);",
+            "    a, t[0] = (3, 4);",
+            "    n[0], b = (5, 6);",
+            "    (a, b), a = ((7, 8), 9);",
+            "    print(a, b);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(s: str, t: tuple<int, int>, n: int) -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local b: int",
+            "  local unpack.5: tuple<str, int>",
+            "  local unpack.6: tuple<int, int>",
+            "  local unpack.7: tuple<int, int>",
+            "  local unpack.8: tuple<tuple<int, int>, int>",
+            "  a = 1:int",
+            "  b = 2:int",
+            "  unpack.5 = (\"a\":str, 2:int):tuple<str, int>",
+            "  a = unpack.5:tuple<str, int>[1]:int",
+            "  unpack.6 = (3:int, 4:int):tuple<int, int>",
+            "  a = unpack.6:tuple<int, int>[0]:int",
+            "  unpack.7 = (5:int, 6:int):tuple<int, int>",
+            "  b = unpack.7:tuple<int, int>[1]:int",
+            "  unpack.8 = ((7:int, 8:int):tuple<int, int>, 9:int):tuple<tuple<int, int>, int>",
+            "  a = unpack.8:tuple<tuple<int, int>, int>[1]:int",
+            "  print(a:int, b:int):None",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
 fn test_assignments_of_tuples() {
     tests.rejects(
         "assignments of tuples",
         [
-            "fn f(mut xs: list<int>, s: str) {",
+            "fn f(mut xs: list<int>) {",
             "    let mut a = 1;",
             "    let b = 2;",
             "    a, b = (1, 2);",
@@ -243,7 +282,6 @@ fn test_assignments_of_tuples() {
             "    a, y = (1, 2);",
             "    a, a = (\"a\", 1);",
             "    xs[0], xs[\"a\"] = (\"a\", 2);",
-            "    s[0], a = (\"a\", 2);",
             "    a, nope[0] = (1, 2);",
             "    let mut o: int | None = None;",
             "    a, o = (1, 2);",
@@ -534,6 +572,7 @@ pub fn run() {
     test_wrong_compound_assignments_to_names();
     test_assignments_through_what_holds_nothing();
     test_assignments_into_lists();
+    test_targets_of_a_tuple_that_store_nothing();
     test_assignments_of_tuples();
     test_lists_of_the_wrong_type();
     test_list_and_tuple_literals();

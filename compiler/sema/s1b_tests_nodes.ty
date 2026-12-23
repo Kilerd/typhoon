@@ -202,13 +202,14 @@ fn test_looking_inside() {
     let f = open([], "()", [f"let v = {row[0]};" for row in table]);
     for i in range(len(table)) {
         let expr = f.value(i);
-        let mut found = "";
+        let marks: list<str> = [];
         if must_use.contains(expr, Seek.Propagate) {
-            found += "P";
+            marks.append("P");
         }
         if must_use.contains(expr, Seek.Call) {
-            found += "C";
+            marks.append("C");
         }
+        let found = "".join(marks);
         t.check_str(found, table[i][1], table[i][0]);
         t.check_true(must_use.contains(expr, Seek.Effect) == (found != ""), table[i][0]);
     }
@@ -341,9 +342,11 @@ fn test_operator_methods() {
         t.check_true(serves(c, builtin, good, ret), f"`{builtin.name}` of `P`");
         t.check_true(not serves(c, builtin, good, types_defs.TYPE_FLOAT), f"{builtin.name}: result");
         t.check_true(not serves(c, builtin, good + [ty], ret), f"{builtin.name}: one more");
-        t.check_true(not serves(c, builtin, [int_] + good, ret), f"{builtin.name}: `self`");
-        good[count - 1] = int_;
-        t.check_true(not serves(c, builtin, good, ret), f"{builtin.name}: the last parameter");
+        for at in range(count) {
+            let wrong = [ty for i in range(count)];
+            wrong[at] = int_;
+            t.check_true(not serves(c, builtin, wrong, ret), f"{builtin.name}: parameter {at}");
+        }
         t.check_true(not c.diags.has_errors(), "the caller reports it");
     }
 }
@@ -419,12 +422,12 @@ fn test_field_defaults() {
         return;
     }
     for defaults in [entry.defaults, c.defaults_by_struct[entry.id]] {
-        let mut shown = "";
+        let shown: list<str> = [];
         for value in defaults {
             let ty = if value is None { "-" } else { c.types.name(value.ty()) };
-            shown += f"{ty} ";
+            shown.append(ty);
         }
-        t.check_str(shown, "- int None float ", "the defaults");
+        t.check_lines(shown, ["-", "int", "None", "float"], "the defaults");
     }
 }
 

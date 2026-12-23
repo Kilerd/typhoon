@@ -163,7 +163,9 @@ fn check_unpack_assign(
     return HirStmt.Group(HirBlock(stmts=stmts));
 }
 
-# Stores an already checked value into an assignment target.
+# Stores an already checked value into an assignment target. A target that cannot be
+# stored to, such as `s[0]` on a `str` or a nested tuple, is skipped without a
+# diagnostic: this mirrors `assign_checked` in `crates/sema/src/check.rs` one to one.
 fn assign_checked(c: Checker, target: Expr, value: HirExpr) -> HirStmt | None {
     match target.kind {
         ExprKind.Name(name) => { return c.assign_checked_name(name, target.span, value); }
@@ -190,7 +192,8 @@ fn assign_checked(c: Checker, target: Expr, value: HirExpr) -> HirStmt | None {
     }
 }
 
-# Stores an already checked value at `index` of `container`.
+# Stores an already checked value at `index` of `container`. Like the Rust checker, it
+# skips a container that is not a `dict`, `bytes` or a `list`.
 fn assign_checked_index(
     c: Checker,
     container: HirExpr,

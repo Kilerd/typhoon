@@ -586,13 +586,8 @@ fn run_dump_ast(file_path: str) {
 }
 
 # Loads the program whose entry file is `file_path`, checks it, and prints its typed
-# form.
+# form. Only the loader reads the file, once, so that the path may name a pipe.
 fn run_dump_hir(file_path: str) {
-    let content = fs.read_text(file_path);
-    if content is Err {
-        eprint(format_read_error(file_path, content.message()));
-        process.exit(2);
-    }
     let std_sources = StdSources.production();
     let sm = source_map.SourceMap.new();
     let diags = types.DiagnosticBag.new();

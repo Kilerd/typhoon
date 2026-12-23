@@ -300,11 +300,14 @@ fn test_types() {
     let f = open(["struct P { n: int }", "@derive(Eq)", "struct Q { n: int }"], "<T: Eq>(a: T, p: P, q: Q, n: int)", ["let b = T == 1;"]);
     let c = f.checker();
     let (eq, hash) = (BuiltinTrait.Eq.ordinal, BuiltinTrait.Hash.ordinal);
-    let mut found = "";
-    for local in c.fn_state.locals {
-        found += f"{c.satisfies(local.ty, eq)} {c.satisfies(local.ty, hash)}, ";
-    }
-    t.check_str(found, "True False, False False, True False, False False, ", "`Eq` and `Hash`");
+    let found = [
+        f"{c.satisfies(item.ty, eq)} {c.satisfies(item.ty, hash)}" for item in c.fn_state.locals
+    ];
+    t.check_lines(
+        found,
+        ["True False", "False False", "True False", "False False"],
+        "`Eq` and `Hash`",
+    );
     let name = f.decl.params[1].name;
     t.check_true(c.resolve_generic_class(name, [], name.span) == types_defs.TYPE_ERROR, "a struct");
     t.check_true(c.resolve_generic_enum(name, [], name.span) == types_defs.TYPE_ERROR, "a union");
