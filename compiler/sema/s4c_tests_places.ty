@@ -1,6 +1,5 @@
 # Self-tests of the places of the code a `match` is lowered to: past the subject, all of it is at
-# the `match` keyword. A member of the tuple one
-# of those holds is read where it is held.
+# the `match` keyword. A member of a tuple that a hidden local holds is read where it is held.
 
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
@@ -9,6 +8,7 @@ import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirFunction;
 import sema.mod_tests_support as t;
 import sema.s1b_tests_support as programs;
+import sema.s4c_tests_support.check_apart;
 
 # The expressions of lowered arms with empty bodies.
 struct Walk {
@@ -85,10 +85,11 @@ fn last_group(function: HirFunction) -> list<HirStmt> {
 fn elsewhere(lines: list<str>, apart: bool) -> list<str> {
     let declared = programs.declare([("main.ty", lines)]);
     let c = declared.checker;
-    if apart {
-        c.arm_by_arm = [];
-    }
-    let function = c.check_function(declared.decls[0], 0);
+    let function = if apart {
+        check_apart(declared, [0]).functions[0]
+    } else {
+        c.check_function(declared.decls[0], 0)
+    };
     t.check_true(c.diags.is_empty(), "the program is accepted");
     let out: list<str> = [];
     let walk = Walk(seen=[]);
@@ -104,7 +105,8 @@ fn elsewhere(lines: list<str>, apart: bool) -> list<str> {
         let shown = t.span_text(declared.sources, local.span);
         let held = local.name.startswith("match.tree.") or local.name.startswith("match.part.")
             or local.name.startswith("match.field.") or len(local.name.split(".")) == 2;
-        if local.name.startswith("match.") and (shown != "match" or local.members_in_place != held) {
+        let odd = shown != "match" or local.members_in_place != held;
+        if local.name.startswith("match.") and odd {
             out.append(f"{local.name} at {shown}, members in place: {local.members_in_place}");
         }
     }

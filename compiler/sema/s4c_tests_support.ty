@@ -8,11 +8,15 @@ import sema.hir_nodes.HirBlock;
 import sema.hir_program.HirFunction;
 import sema.hir_program.HirProgram;
 import sema.hir_program.HirProtocols;
+import sema.match_pats.Pat;
 import sema.match_reads.ArmLowering;
+import sema.match_tree_budget.Room;
+import sema.match_tree_cost;
 import sema.match_usefulness.Usefulness;
 import sema.mod_tests_support as t;
 import sema.s1b_tests_support as programs;
 import sema.state.Checker;
+import sema.state_fn.ArmByArm;
 import sema.state_fn.Binding;
 import sema.state_fn.FnState;
 
@@ -78,19 +82,72 @@ fn match_arms(decl: FnDecl) -> list<MatchArm> {
     }
 }
 
+# Arms of these patterns, which bind nothing, with empty bodies.
+pub fn arms_for(pats: list<Pat>) -> list<ArmLowering> {
+    return [ArmLowering(pat=pat, locals=[], body=HirBlock.empty(), falls=True) for pat in pats];
+}
+
+# The room of a function without trees yet.
+pub fn whole_room() -> Room {
+    return Room(
+        slots=match_tree_cost.MAX_TREE_SLOTS,
+        nodes=match_tree_cost.MAX_FUNCTION_TREE_NODES,
+        depth=match_tree_cost.MAX_DECISION_DEPTH,
+    );
+}
+
+# What checking functions with every `match` lowered arm by arm gave: the functions, and the
+# `match`es in the order they were lowered, or the first of them counted as costing more than it
+# emitted.
+pub struct Apart {
+    functions: list<HirFunction>
+    lowered: Result<list<ArmByArm>, ArmByArm>
+}
+
+impl Apart {
+    # The `match`es, none of which may be counted as costing more than it emitted.
+    pub fn counted(self) -> list<ArmByArm> {
+        let lowered = self.lowered;
+        if lowered is Err {
+            t.fail(f"{lowered.counted} counted, {lowered.emitted} emitted");
+            return [];
+        }
+        return lowered;
+    }
+}
+
+# Checks the functions `ids` of `declared`, which are accepted, with every `match` lowered arm by
+# arm. The checker lowers a `match` after it as it did before.
+pub fn check_apart(declared: programs.Declared, ids: list<int>) -> Apart {
+    let c = declared.checker;
+    let before = c.arm_by_arm;
+    let seen: list<ArmByArm> = [];
+    c.arm_by_arm = seen;
+    let functions = [c.check_function(declared.decls[id], id) for id in ids];
+    c.arm_by_arm = before;
+    t.check_true(c.diags.is_empty(), "the functions are accepted");
+    return Apart(functions=functions, lowered=none_over(seen));
+}
+
+# `lowered`, or the first of them counted as costing more than it emitted.
+pub fn none_over(lowered: list<ArmByArm>) -> Result<list<ArmByArm>, ArmByArm> {
+    for one in lowered {
+        if one.counted > one.emitted {
+            return Err(one);
+        }
+    }
+    return Ok(lowered);
+}
+
 # The functions of a program, as `dump-hir` prints them, with every `match` lowered arm by arm.
 pub fn one_by_one(lines: list<str>) -> list<str> {
     let declared = programs.declare([("main.ty", lines)]);
     let c = declared.checker;
-    c.arm_by_arm = [];
-    let functions: list<HirFunction> = [];
-    for id in range(len(declared.decls)) {
-        functions.append(c.check_function(declared.decls[id], id));
-    }
-    t.check_true(c.diags.is_empty(), "the program is accepted");
+    let apart = check_apart(declared, [id for id in range(len(declared.decls))]);
+    t.check_true(len(apart.counted()) > 0, "a `match` is lowered");
     let program = HirProgram(
         types=c.types,
-        functions=functions,
+        functions=apart.functions,
         main=0,
         protocols=HirProtocols(
             eq=c.traits.eq_fns,

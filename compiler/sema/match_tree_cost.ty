@@ -4,6 +4,7 @@
 # The counts are those of the compiler written in Rust, on which whether a `match` gets a tree
 # depends: a program must lower to the same code here.
 
+import sema.match_budget;
 import sema.match_domain;
 import sema.match_pats.Ctor;
 import sema.match_pats.Pat;
@@ -55,11 +56,6 @@ pub const MAX_TREE_SLOTS: int = 8192;
 # each tree pays the larger of the nodes, jump-table entries apart, it has past `linear_cost`, and
 # the wasm control blocks it opens past `linear_blocks`.
 pub const MAX_FUNCTION_TREE_NODES: int = 4096;
-
-# The words of `size` bytes of `str` literal text.
-pub fn literal_words(size: int) -> int {
-    return (size + 7) // 8;
-}
 
 # What the arms of a `match` on a subject of type `ty` cost lowered one by one, as `match_lower`
 # does, counted as the nodes of a tree are, and never more than that lowering emits:
@@ -165,7 +161,7 @@ pub fn test_size(ty: int, ctors: list<Ctor>) -> tuple<int, int> {
     let mut entries = 0;
     for ctor in ctors {
         match ctor {
-            Ctor.Variant(tag) => { entries = max(entries, tag + 1); }
+            Ctor.Variant(tag) => { entries = max(entries, match_budget.plus(tag, 1)); }
             _ => {}
         }
     }
@@ -179,10 +175,11 @@ pub fn test_blocks(types: TypeArena, ty: int, cases: int, complete: bool) -> int
         return 0;
     }
     match types.get(ty) {
-        TypeKind.Str => { return cases * 3 + 1; }
+        TypeKind.Str => { return match_budget.plus(match_budget.times(cases, 3), 1); }
         TypeKind.Enum(_) | TypeKind.Int => {
             # The last case of a test without a default is the default.
-            return if complete { cases + 1 } else { cases + 2 };
+            let rest = if complete { 1 } else { 2 };
+            return match_budget.plus(cases, rest);
         }
         _ => { return 1; }
     }

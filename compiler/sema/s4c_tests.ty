@@ -3,6 +3,7 @@
 
 import sema.s4c_tests_arms;
 import sema.s4c_tests_bounds;
+import sema.s4c_tests_built;
 import sema.s4c_tests_counts;
 import sema.s4c_tests_hoists;
 import sema.s4c_tests_mistakes;
@@ -20,6 +21,7 @@ pub fn run() {
     s4c_tests_hoists.run();
     s4c_tests_places.run();
     s4c_tests_bounds.run();
+    s4c_tests_built.run();
     s4c_tests_counts.run();
     s4c_tests_rooms.run();
     s4c_tests_values.run();

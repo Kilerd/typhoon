@@ -23,17 +23,22 @@ fn ways(c: Checker) -> str {
     return "".join(out);
 }
 
-# Checks `lines`, which are accepted, as the body of a function of `k: int`, `b: bool` and `p: int | None` whose trees
-# have taken `nodes` nodes and `slots` locals before. Returns how its `match`es were lowered, and
-# the nodes, the locals and the depth its trees have taken after it.
+# Checks `lines`, which are accepted, as the body of a function of `k: int`, `b: bool` and
+# `p: int | None` whose trees have taken `nodes` nodes and `slots` locals before. Returns how its
+# `match`es were lowered, and the nodes, the locals and the depth its trees have taken after it.
 fn lowered(lines: list<str>, nodes: int, slots: int) -> str {
-    let (state, errors) = checked(lines, nodes, slots);
-    t.check_true(errors == 0, "the body is accepted");
-    return state;
+    let c = checked(lines, nodes, slots);
+    t.check_true(c.diags.is_empty(), "the body is accepted");
+    return state_line(c);
 }
 
-# `lowered`, and the number of errors.
-fn checked(lines: list<str>, nodes: int, slots: int) -> tuple<str, int> {
+fn state_line(c: Checker) -> str {
+    let state = c.fn_state;
+    return f"{ways(c)} {state.tree_nodes} {state.tree_slots} {state.tree_depth}";
+}
+
+# The checker after `lines`, which may be rejected, as such a body.
+fn checked(lines: list<str>, nodes: int, slots: int) -> Checker {
     let text = ["fn f(k: int, b: bool, p: int | None) {"];
     for line in lines {
         text.append(line);
@@ -51,19 +56,17 @@ fn checked(lines: list<str>, nodes: int, slots: int) -> tuple<str, int> {
     c.fn_state.tree_nodes = nodes;
     c.fn_state.tree_slots = slots;
     let _ = c.check_block_in(decl.body, c.body_context());
-    let state = c.fn_state;
-    let shown = f"{ways(c)} {state.tree_nodes} {state.tree_slots} {state.tree_depth}";
-    return (shown, c.diags.len());
+    return c;
 }
 
-# A `match` whose tree has three nodes and three blocks, as many as its arms take one by one, and
-# one local.
+# A `match` whose tree has four nodes and four blocks, as many as its arms take one by one, and one
+# local.
 const FREE: str = "match k {\n 0 => {}\n 1 => {}\n _ => {}\n }";
 
 # One whose tree has four blocks more than its arms, and three locals.
 const FOUR: str = "match k {\n 0 | 1 => {}\n 2 | 3 => {}\n _ => {}\n }";
 
-# One whose tree has one block more than its arms, and one local.
+# One whose tree has a node and a block more than its arms, and one local.
 const ONE: str = "match k {\n 7 => {}\n _ => {}\n }";
 
 fn test_nodes() {
@@ -136,17 +139,49 @@ fn test_depth() {
 fn test_rejected() {
     let inner = nested(2, "(k, b)", "(#, True)");
     let around = f"match k {{\n 1 => {{ {inner} }}\n 1 => {{}}\n _ => {{}}\n }}";
-    let (state, errors) = checked([around], 0, 0);
-    t.check_str(f"{state} {errors}", "TT 10 10 4 1", "an arm that no value reaches");
+    let c = checked([around], 0, 0);
+    t.check_str(f"{state_line(c)} {c.diags.len()}", "TT 10 10 4 1", "an arm that no value reaches");
     let empty = "match k {\n 1 => {}\n 1 => {}\n }";
-    let (state, errors) = checked([inner, empty], 0, 0);
-    t.check_str(f"{state} {errors}", "TT 10 10 4 2", "after deeper trees");
+    let c = checked([inner, empty], 0, 0);
+    t.check_str(f"{state_line(c)} {c.diags.len()}", "TT 10 10 4 2", "after deeper trees");
     let wrong = "match k {\n True => {}\n _ => {}\n }";
-    let (state, errors) = checked([wrong, FREE], 0, 0);
-    t.check_str(f"{state} {errors}", "T 0 1 0 1", "a pattern of another type");
+    let c = checked([wrong, FREE], 0, 0);
+    t.check_str(f"{state_line(c)} {c.diags.len()}", "T 0 1 0 1", "a pattern of another type");
+}
+
+# A `match` whose tree takes five nodes more than its arms, and five locals: the last of them are
+# paid for at its last leaf.
+const FIVE: str = "match (k, b) {\n (0, True) => {}\n _ => {}\n }";
+
+fn local_names(c: Checker) -> str {
+    return " ".join([local.name for local in c.fn_state.locals]);
+}
+
+# A tree that passes a bound at its end leaves nothing of itself behind: the hidden locals are those
+# of its arms one by one, and the `match`es after it, at the same depth, get the room, the names and
+# the flag that they would without it.
+fn test_late() {
+    let nodes = match_tree_cost.MAX_FUNCTION_TREE_NODES;
+    let slots = match_tree_cost.MAX_TREE_SLOTS;
+    t.check_str(lowered([FIVE], nodes - 5, slots - 5), f"T {nodes} {slots} 2", "just enough");
+    for row in [(nodes - 4, 0), (0, slots - 4)] {
+        let (used, taken) = row;
+        let label = f"{used} nodes and {taken} locals taken";
+        let c = checked([FIVE], used, taken);
+        t.check_true(c.diags.is_empty() and c.fn_state.match_scratch.depth == 0, label);
+        t.check_str(state_line(c), f"a {used} {taken} 0", label);
+        t.check_str(local_names(c), "k b p match.3 match.done.4", label);
+
+        let c = checked([FIVE, FIVE, FREE], used, taken);
+        t.check_true(c.diags.is_empty() and c.fn_state.match_scratch.depth == 0, label);
+        t.check_str(state_line(c), f"aaT {used} {taken + 1} 0", f"{label}, then more");
+        let names = "k b p match.3 match.done.4 match.5 match.tree.6";
+        t.check_str(local_names(c), names, f"{label}, then more");
+    }
 }
 
 pub fn run() {
+    test_late();
     test_rejected();
     test_nodes();
     test_locals();

@@ -35,6 +35,11 @@ pub fn number(value: int) -> Pat {
     return build(Ctor.Int(value), []);
 }
 
+# A binding, the one of its arm with the index `index`.
+pub fn bound(index: int) -> Pat {
+    return Pat.new(PatKind.Bind(index), diag_types.span_dummy());
+}
+
 pub fn absent() -> Pat {
     return build(Ctor.None_, []);
 }

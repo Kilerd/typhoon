@@ -1,33 +1,17 @@
 # Self-tests of what a decision tree costs, and of each bound past which a `match` gets none.
 
-import sema.hir_nodes.HirBlock;
-import sema.match_pats.Ctor;
-import sema.match_pats.Pat;
-import sema.match_reads.ArmLowering;
 import sema.match_tree.Tree;
-import sema.match_tree_budget.Room;
 import sema.match_tree_budget.TreeBudget;
 import sema.match_tree_cost;
 import sema.mod_tests_support as t;
 import sema.s1b_tests_support as programs;
-import sema.s4b_tests_shapes as patterns;
 import sema.s4c_tests_shapes;
 import sema.s4c_tests_support.Lowerable;
 import sema.s4c_tests_support.Shape;
 import sema.s4c_tests_support.arms_of;
 import sema.s4c_tests_support.program_of;
+import sema.s4c_tests_support.whole_room;
 import sema.types_core.TypeArena;
-import sema.types_defs;
-import support.buf.ByteBuf;
-
-# The room of a function without trees yet.
-fn whole() -> Room {
-    return Room(
-        slots=match_tree_cost.MAX_TREE_SLOTS,
-        nodes=match_tree_cost.MAX_FUNCTION_TREE_NODES,
-        depth=match_tree_cost.MAX_DECISION_DEPTH,
-    );
-}
 
 # What the tree of `of` has spent, next to what its arms cost one by one.
 fn spent_line(b: TreeBudget) -> str {
@@ -43,11 +27,11 @@ fn fits(types: TypeArena, of: Lowerable, budget: TreeBudget) -> bool {
 
 # A tree that takes all there is of one amount is built, and one that takes one more is not.
 fn check_each_bound(types: TypeArena, of: Lowerable, took: TreeBudget, label: str) {
-    let fresh = TreeBudget.new(types, of.arms, of.ty, whole());
+    let fresh = TreeBudget.new(types, of.arms, of.ty, whole_room());
     for over in [0, 1] {
         let budgets: list<tuple<str, TreeBudget>> = [];
         for amount in ["nodes", "work", "slots", "excess", "depth", "cost"] {
-            let budget = TreeBudget.new(types, of.arms, of.ty, whole());
+            let budget = TreeBudget.new(types, of.arms, of.ty, whole_room());
             budgets.append((amount, budget));
         }
         # Jump-table entries fill the nodes and cost nothing.
@@ -74,6 +58,30 @@ fn check_each_bound(types: TypeArena, of: Lowerable, took: TreeBudget, label: st
     t.check_true(fits(types, of, fresh), label);
 }
 
+# Nor is one that takes any more than there is: a tree must stop at the first count that is past a
+# bound, as that is not counted, and smaller ones after it might fit.
+fn check_less(types: TypeArena, of: Lowerable, took: TreeBudget, label: str) {
+    # Trees of more work make the same payments, at the cost of many more builds.
+    if took.work > 24 {
+        return;
+    }
+    for slots in range(took.slots) {
+        let budget = TreeBudget.new(types, of.arms, of.ty, whole_room());
+        budget.limits.room.slots = slots;
+        t.check_true(not fits(types, of, budget), f"{label}: {slots} locals left");
+    }
+    for nodes in range(took.excess()) {
+        let budget = TreeBudget.new(types, of.arms, of.ty, whole_room());
+        budget.limits.room.nodes = nodes;
+        t.check_true(not fits(types, of, budget), f"{label}: {nodes} nodes left");
+    }
+    for work in range(took.work) {
+        let budget = TreeBudget.new(types, of.arms, of.ty, whole_room());
+        budget.work = match_tree_cost.MAX_DECISION_WORK - work;
+        t.check_true(not fits(types, of, budget), f"{label}: {work} units of work left");
+    }
+}
+
 # What the tree of each of `shapes` spends, `no tree` for one that gets none.
 fn check_spent(defs: list<str>, shapes: list<Shape>, expected: list<str>) {
     let declared = programs.declare([("main.ty", program_of(defs, shapes))]);
@@ -81,13 +89,14 @@ fn check_spent(defs: list<str>, shapes: list<Shape>, expected: list<str>) {
     let lines: list<str> = [];
     for i in range(len(shapes)) {
         let of = arms_of(declared, f"f{i}");
-        let budget = TreeBudget.new(types, of.arms, of.ty, whole());
+        let budget = TreeBudget.new(types, of.arms, of.ty, whole_room());
         if not fits(types, of, budget) {
             lines.append("no tree");
             continue;
         }
         lines.append(spent_line(budget));
         check_each_bound(types, of, budget, shapes[i].arms[0]);
+        check_less(types, of, budget, shapes[i].arms[0]);
     }
     t.check_lines(lines, expected, "what the trees spend");
 }
@@ -160,46 +169,7 @@ fn test_values() {
     t.check_true(match_tree_cost.MAX_DECISION_WORK == 1048576, "the work");
 }
 
-# The locals a value takes are counted up to the bound, not only some of them.
-fn test_wide_value() {
-    let types = TypeArena.new();
-    let ty = types.optional_of(types.tuple_of([types_defs.TYPE_INT for _ in range(5000)]));
-    let arms = arms_for([patterns.absent(), patterns.wild()]);
-    for slots in [5000, 5001] {
-        let room = whole();
-        room.slots = slots;
-        let built = Tree.build(types, arms, ty, room) is Ok;
-        t.check_true(built == (slots == 5001), f"a value of 5001 locals, {slots} left");
-    }
-}
-
-# Arms of these patterns, which bind nothing.
-fn arms_for(pats: list<Pat>) -> list<ArmLowering> {
-    return [ArmLowering(pat=pat, locals=[], body=HirBlock.empty(), falls=True) for pat in pats];
-}
-
-# A literal of `words` words, then one of one word and `_`: `4 * words + 12` units of work, which
-# is all there is for the first literal here. The second has a byte more, and so a word.
-fn test_long_literal() {
-    let text = ByteBuf.new();
-    for _ in range((match_tree_cost.MAX_DECISION_WORK - 12) // 4) {
-        text.push_str("abcdefgh");
-    }
-    let longest = text.to_str();
-    text.push_str("i");
-    let types = TypeArena.new();
-    for row in [(longest, True), (text.to_str(), False)] {
-        let (long, fits) = row;
-        let literals = [patterns.build(Ctor.Str(one), []) for one in [long, "a"]];
-        let arms = arms_for([literals[0], literals[1], patterns.wild()]);
-        let built = Tree.build(types, arms, types_defs.TYPE_STR, whole());
-        t.check_true((built is Ok) == fits, f"a literal of {long.byte_len()} bytes");
-    }
-}
-
 pub fn run() {
     test_values();
-    test_wide_value();
-    test_long_literal();
     test_what_trees_spend();
 }

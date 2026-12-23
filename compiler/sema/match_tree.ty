@@ -10,7 +10,7 @@
 # arm-by-arm lowering. Building has no side effect, so dropping a tree costs only the work done on
 # it.
 
-import diag.types as diag_types;
+import sema.match_budget;
 import sema.match_domain;
 import sema.match_pats.Ctor;
 import sema.match_pats.Pat;
@@ -63,6 +63,10 @@ impl Tree {
         ty: int,
         room: Room,
     ) -> Result<Tree, TooCostly> {
+        # Before the arms are walked for what they cost one by one.
+        if has_too_many(arms) {
+            return Err(TooCostly.PastBound);
+        }
         return Tree.within(types, arms, ty, TreeBudget.new(types, arms, ty, room));
     }
 
@@ -73,8 +77,7 @@ impl Tree {
         ty: int,
         budget: TreeBudget,
     ) -> Result<Tree, TooCostly> {
-        # Every arm of a checked `match` is reachable, so each takes a leaf.
-        if len(arms) >= match_tree_cost.MAX_DECISION_NODES {
+        if has_too_many(arms) or not budget.is_sound() {
             return Err(TooCostly.PastBound);
         }
         let builder = Builder(
@@ -82,14 +85,11 @@ impl Tree {
             occurrences=[ty],
             fields={},
             widths={},
-            literals={},
             leaves=[0 for _ in arms],
             shared=False,
-            wild=Pat.wild(diag_types.span_dummy()),
             budget=budget,
         );
-        builder.number_literals(arms)?;
-        let rows = [Row(pats=[arms[i].pat], arm=i, binds=[]) for i in range(len(arms))];
+        let rows = builder.first_rows(arms)?;
         let root = builder.node([0], rows, 0)?;
         return Ok(Tree(
             root=root,
@@ -102,10 +102,35 @@ impl Tree {
     }
 }
 
-# One row of the matrix a tree is built from: what is left of an arm's pattern, one pattern per
-# occurrence, and what it has bound so far.
+# Whether `arms` are too many for a tree: every arm of a checked `match` is reachable, so each
+# takes a leaf.
+fn has_too_many(arms: list<ArmLowering>) -> bool {
+    return len(arms) >= match_tree_cost.MAX_DECISION_NODES;
+}
+
+# A pattern in the matrix a tree is built from: a `PatKind` whose constructors have their keys, so
+# that telling them apart reads no text.
+union Cell {
+    Wild
+    Bind(int)
+    Ctor(ctor: Ctor, key: Key, fields: list<Cell>)
+    Or(list<Cell>)
+}
+
+impl Cell {
+    # Whether the pattern matches anything: `_` or a bare binding.
+    fn is_catch_all(self) -> bool {
+        match self {
+            Cell.Wild | Cell.Bind(_) => { return True; }
+            Cell.Ctor(..) | Cell.Or(_) => { return False; }
+        }
+    }
+}
+
+# One row of the matrix: what is left of an arm's pattern, one cell per occurrence, and what it has
+# bound so far.
 struct Row {
-    pats: list<Pat>
+    cells: list<Cell>
     arm: int
     binds: list<tuple<int, int>>
 }
@@ -113,7 +138,7 @@ struct Row {
 # A row of the matrix of one constructor: the fields its head names, `None` when the head was a
 # catch-all and every field is a wildcard, and the rest of the row.
 struct Specialized {
-    fields: list<Pat> | None
+    fields: list<Cell> | None
     row: Row
 }
 
@@ -130,8 +155,8 @@ struct Split {
     default: list<Row>
 }
 
-# A constructor as a key of the index of a split: a `str` literal by the number its text was given,
-# so that the index reads no text.
+# What tells the constructors of a column apart, as a key of the index of a split: for a `str`
+# literal, the number of its text, which equal texts share.
 @derive(Eq, Hash)
 union Key {
     Literal(int)
@@ -141,59 +166,73 @@ union Key {
 # Builds one tree.
 #
 # `fields` has the occurrence of each field read so far, and `widths` the wasm value slots of each
-# type measured so far. `literals` has the number of the text of each `str` literal pattern, by
-# where it is written: equal texts have one number. `shared` is whether two leaves reach one arm.
+# type measured so far. `shared` is whether two leaves reach one arm.
 struct Builder {
     types: TypeArena
     occurrences: list<int>
     fields: dict<FieldKey, int>
     widths: dict<int, int>
-    literals: dict<tuple<int, int, int>, int>
     leaves: list<int>
     shared: bool
-    wild: Pat
     budget: TreeBudget
 }
 
 impl Builder {
-    # Numbers the text of each `str` literal pattern of `arms`, equal texts alike, for the index of
-    # a split to look up without reading the text. Each is paid for at a fixed rate: a unit for each
-    # word to hash its text, and one to compare it with an equal text numbered before it.
-    fn number_literals(self, arms: list<ArmLowering>) -> Result<None, TooCostly> {
-        let found: list<Pat> = [];
-        for arm in arms {
-            push_literals(arm.pat, found);
+    # The rows of `arms`, each one cell. The texts of their `str` literal patterns are numbered in
+    # the order they are written, equal texts alike, for the index of a split to look up without
+    # reading them. Each is paid for at a fixed rate: a unit for each word to hash its text, and one
+    # to compare it with an equal text numbered before it.
+    fn first_rows(self, arms: list<ArmLowering>) -> Result<list<Row>, TooCostly> {
+        let numbers: dict<str, int> = {};
+        let rows: list<Row> = [];
+        for i in range(len(arms)) {
+            let cell = self.cell(arms[i].pat, numbers)?;
+            rows.append(Row(cells=[cell], arm=i, binds=[]));
         }
-        let texts: dict<str, int> = {};
-        for pat in found {
-            match pat.kind {
-                PatKind.Ctor(Ctor.Str(text), _) => {
-                    self.pay_for_text(text)?;
-                    let number = texts.get(text, len(texts));
-                    texts[text] = number;
-                    self.literals[pat.span] = number;
-                }
-                _ => {}
+        return Ok(rows);
+    }
+
+    # The cell of `pat`. `numbers` has the number of each text before it.
+    fn cell(self, pat: Pat, numbers: dict<str, int>) -> Result<Cell, TooCostly> {
+        match pat.kind {
+            PatKind.Wild => { return Ok(Cell.Wild); }
+            PatKind.Bind(binding) => { return Ok(Cell.Bind(binding)); }
+            PatKind.Ctor(ctor, fields) => {
+                let key = self.key(ctor, numbers)?;
+                return Ok(Cell.Ctor(ctor=ctor, key=key, fields=self.cells(fields, numbers)?));
             }
+            PatKind.Or(alternatives) => { return Ok(Cell.Or(self.cells(alternatives, numbers)?)); }
         }
-        return Ok(None);
+    }
+
+    fn cells(self, pats: list<Pat>, numbers: dict<str, int>) -> Result<list<Cell>, TooCostly> {
+        let out: list<Cell> = [];
+        for pat in pats {
+            out.append(self.cell(pat, numbers)?);
+        }
+        return Ok(out);
+    }
+
+    fn key(self, ctor: Ctor, numbers: dict<str, int>) -> Result<Key, TooCostly> {
+        match ctor {
+            Ctor.Str(text) => {
+                self.pay_for_text(text)?;
+                let number = numbers.get(text, len(numbers));
+                numbers[text] = number;
+                return Ok(Key.Literal(number));
+            }
+            _ => { return Ok(Key.Ctor(ctor)); }
+        }
     }
 
     fn pay_for_text(self, text: str) -> Result<None, TooCostly> {
-        return self.budget.add_work(2 * match_tree_cost.literal_words(text.byte_len()));
-    }
-
-    # The key of the constructor `ctor` of the pattern `head` in the index of a split.
-    fn key(self, head: Pat, ctor: Ctor) -> Key {
-        match ctor {
-            Ctor.Str(_) => { return Key.Literal(self.literals[head.span]); }
-            _ => { return Key.Ctor(ctor); }
-        }
+        let words = match_budget.text_words(text.byte_len());
+        return self.budget.add_work(match_budget.times(words, 2));
     }
 
     # Pays for a copy of `row`.
     fn pay_for_copy(self, row: Row) -> Result<None, TooCostly> {
-        return self.budget.add_work(1 + len(row.pats) + len(row.binds));
+        return self.budget.add_work(1 + len(row.cells) + len(row.binds));
     }
 
     # The wasm value slots of a value of `ty`, or one past `MAX_TREE_SLOTS` for any more: a type
@@ -249,10 +288,11 @@ impl Builder {
         let blocks = match_tree_cost.test_blocks(self.types, ty, len(ctors), complete);
         # Each case and the default take a node at least.
         let least = if complete { len(ctors) } else { len(ctors) + 1 };
-        if not self.budget.fits(least + compares + holes, holes, blocks) {
+        let own = match_budget.plus(compares, holes);
+        if not self.budget.fits(match_budget.plus(least, own), holes, blocks) {
             return Err(TooCostly.PastBound);
         }
-        self.budget.add_nodes(compares + holes, holes)?;
+        self.budget.add_nodes(own, holes)?;
         self.budget.add_blocks(blocks)?;
         # A type of one constructor is not tested.
         if complete and len(ctors) <= 1 {
@@ -264,9 +304,9 @@ impl Builder {
     # The leaf of `row`, whose patterns all match anything.
     fn leaf(self, row: Row, occs: list<int>) -> Result<Node, TooCostly> {
         let binds = [bind for bind in row.binds];
-        for i in range(len(row.pats)) {
-            match row.pats[i].kind {
-                PatKind.Bind(binding) => { binds.append((binding, occs[i])); }
+        for i in range(len(row.cells)) {
+            match row.cells[i] {
+                Cell.Bind(binding) => { binds.append((binding, occs[i])); }
                 _ => {}
             }
         }
@@ -302,16 +342,16 @@ impl Builder {
     fn expand_or(self, rows: list<Row>, col: int) -> Result<list<Row>, TooCostly> {
         let out: list<Row> = [];
         for row in rows {
-            match row.pats[col].kind {
-                PatKind.Or(alternatives) => {
+            match row.cells[col] {
+                Cell.Or(alternatives) => {
                     for alternative in alternatives {
                         self.pay_for_copy(row)?;
-                        let pats = [pat for pat in row.pats];
-                        pats[col] = alternative;
-                        out.append(Row(pats=pats, arm=row.arm, binds=row.binds));
+                        let cells = [cell for cell in row.cells];
+                        cells[col] = alternative;
+                        out.append(Row(cells=cells, arm=row.arm, binds=row.binds));
                     }
                 }
-                _ => { out.append(row); }
+                Cell.Wild | Cell.Bind(_) | Cell.Ctor(..) => { out.append(row); }
             }
         }
         return Ok(out);
@@ -329,10 +369,8 @@ impl Builder {
         # Each case takes a node.
         let most = match_tree_cost.MAX_DECISION_NODES - self.budget.nodes;
         for row in rows {
-            let head = row.pats[col];
-            match head.kind {
-                PatKind.Ctor(ctor, _) => {
-                    let key = self.key(head, ctor);
+            match row.cells[col] {
+                Cell.Ctor(ctor=ctor, key=key, ..) => {
                     if key not in index {
                         if len(cases) >= most {
                             return Err(TooCostly.PastBound);
@@ -350,33 +388,50 @@ impl Builder {
         return Ok((cases, index));
     }
 
-    # The rows of column `col`, the occurrence `at`, split by their head, which is no `|`: a row
-    # whose head is a constructor goes to that constructor's rows, and one whose head is a catch-all
-    # to every constructor's rows and to the default, each in the order of `rows`.
+    # The rows of column `col`, the occurrence `at`, split by their head: a row whose head is a
+    # constructor goes to that constructor's rows, and one whose head is a catch-all to every
+    # constructor's rows and to the default, each in the order of `rows`.
     fn split(self, rows: list<Row>, col: int, at: int) -> Result<Split, TooCostly> {
         let (cases, index) = self.ctors_of(rows, col)?;
         let default: list<Row> = [];
         for row in rows {
             self.pay_for_copy(row)?;
-            let pats = without(row.pats, col);
-            let head = row.pats[col];
-            match head.kind {
-                PatKind.Ctor(ctor, fields) => {
-                    let rest = Row(pats=pats, arm=row.arm, binds=row.binds);
-                    let of = cases[index[self.key(head, ctor)]];
-                    of.rows.append(Specialized(fields=fields, row=rest));
+            let cells = without(row.cells, col);
+            match row.cells[col] {
+                Cell.Ctor(key=key, fields=fields, ..) => {
+                    let rest = Row(cells=cells, arm=row.arm, binds=row.binds);
+                    cases[index[key]].rows.append(Specialized(fields=fields, row=rest));
                 }
-                _ => {
-                    let rest = Row(pats=pats, arm=row.arm, binds=bound_at(head, row.binds, at));
-                    for of in cases {
-                        self.pay_for_copy(rest)?;
-                        of.rows.append(Specialized(fields=None, row=rest));
-                    }
-                    default.append(rest);
+                Cell.Wild => {
+                    let rest = Row(cells=cells, arm=row.arm, binds=row.binds);
+                    self.add_to_all(cases, default, rest)?;
                 }
+                Cell.Bind(binding) => {
+                    let binds = [bind for bind in row.binds];
+                    binds.append((binding, at));
+                    self.add_to_all(cases, default, Row(cells=cells, arm=row.arm, binds=binds))?;
+                }
+                # Expanded before the split, unless one was an alternative of another.
+                Cell.Or(_) => { return Err(TooCostly.PastBound); }
             }
         }
         return Ok(Split(cases=cases, default=default));
+    }
+
+    # Adds `rest`, what is left of a row whose head was a catch-all, to each of `cases` and to
+    # `default`.
+    fn add_to_all(
+        self,
+        cases: list<CtorRows>,
+        default: list<Row>,
+        rest: Row,
+    ) -> Result<None, TooCostly> {
+        for of in cases {
+            self.pay_for_copy(rest)?;
+            of.rows.append(Specialized(fields=None, row=rest));
+        }
+        default.append(rest);
+        return Ok(None);
     }
 
     # The case of the constructor of `of` at the occurrence `at`, with the rows that can match a
@@ -397,7 +452,8 @@ impl Builder {
         let read = self.fields_read(of, self.occurrences[at])?;
         self.budget.add_nodes(len(read), 0)?;
         # Each read evaluates the occurrence it reads from.
-        self.budget.add_slots(self.copied(self.occurrences[at]) * len(read))?;
+        let copied = self.copied(self.occurrences[at]);
+        self.budget.add_slots(match_budget.times(copied, len(read)))?;
         let fields: list<tuple<int, int>> = [];
         let occs: list<int> = [];
         for field in read {
@@ -421,15 +477,15 @@ impl Builder {
         let types = match_domain.ctor_fields(self.types, of.ctor, ty).types();
         let named = [False for _ in types];
         for one in of.rows {
-            let pats = one.fields;
-            if pats is None {
+            let cells = one.fields;
+            if cells is None {
                 continue;
             }
-            self.budget.add_work(len(pats))?;
-            for i in range(min(len(pats), len(named))) {
-                match pats[i].kind {
-                    PatKind.Wild => {}
-                    _ => { named[i] = True; }
+            self.budget.add_work(len(cells))?;
+            for i in range(min(len(cells), len(named))) {
+                match cells[i] {
+                    Cell.Wild => {}
+                    Cell.Bind(_) | Cell.Ctor(..) | Cell.Or(_) => { named[i] = True; }
                 }
             }
         }
@@ -442,7 +498,7 @@ impl Builder {
         return Ok(read);
     }
 
-    # The rows of `of` below its test: the patterns of the fields `read`, then the rest of the row.
+    # The rows of `of` below its test: the cells of the fields `read`, then the rest of the row.
     fn rows_below(
         self,
         of: CtorRows,
@@ -454,25 +510,17 @@ impl Builder {
         let out: list<Row> = [];
         for one in of.rows {
             let row = one.row;
-            self.budget.add_work(len(read) + len(row.pats))?;
-            let pats: list<Pat> = [];
+            self.budget.add_work(len(read) + len(row.cells))?;
+            let cells: list<Cell> = [];
             for field in read {
-                pats.append(self.field_pattern(one.fields, field[0]));
+                cells.append(field_cell(one.fields, field[0]));
             }
-            for pat in row.pats {
-                pats.append(pat);
+            for cell in row.cells {
+                cells.append(cell);
             }
-            out.append(Row(pats=pats, arm=row.arm, binds=row.binds));
+            out.append(Row(cells=cells, arm=row.arm, binds=row.binds));
         }
         return Ok(out);
-    }
-
-    # The pattern of field `index` among `fields`; a wildcard when no pattern names it.
-    fn field_pattern(self, fields: list<Pat> | None, index: int) -> Pat {
-        if fields is None {
-            return self.wild;
-        }
-        return fields[index];
     }
 
     # The occurrence of field `index`, of type `ty`, of the value `ctor` built at `at`: the one an
@@ -490,45 +538,25 @@ impl Builder {
     }
 }
 
-# Adds to `out` each `str` literal pattern in `pat`.
-fn push_literals(pat: Pat, out: list<Pat>) {
-    match pat.kind {
-        PatKind.Wild | PatKind.Bind(_) => {}
-        PatKind.Ctor(Ctor.Str(_), _) => { out.append(pat); }
-        PatKind.Ctor(_, items) => {
-            for item in items {
-                push_literals(item, out);
-            }
-        }
-        PatKind.Or(items) => {
-            for item in items {
-                push_literals(item, out);
-            }
-        }
+# The cell of field `index` among `fields`; a wildcard when no pattern names it.
+fn field_cell(fields: list<Cell> | None, index: int) -> Cell {
+    if fields is None {
+        return Cell.Wild;
     }
+    return fields[index];
 }
 
-# The first column of `row` whose pattern is no catch-all; `None` when every one is.
+# The first column of `row` whose cell is no catch-all; `None` when every one is.
 fn tested_column(row: Row) -> int | None {
-    for i in range(len(row.pats)) {
-        if not row.pats[i].is_catch_all() {
+    for i in range(len(row.cells)) {
+        if not row.cells[i].is_catch_all() {
             return i;
         }
     }
     return None;
 }
 
-# `pats` but for the one at `col`.
-fn without(pats: list<Pat>, col: int) -> list<Pat> {
-    return [pats[i] for i in range(len(pats)) if i != col];
-}
-
-# `binds`, and that the catch-all `head` binds the occurrence `at` when it is a binding.
-fn bound_at(head: Pat, binds: list<tuple<int, int>>, at: int) -> list<tuple<int, int>> {
-    let out = [bind for bind in binds];
-    match head.kind {
-        PatKind.Bind(binding) => { out.append((binding, at)); }
-        _ => {}
-    }
-    return out;
+# `cells` but for the one at `col`.
+fn without(cells: list<Cell>, col: int) -> list<Cell> {
+    return [cells[i] for i in range(len(cells)) if i != col];
 }

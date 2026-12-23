@@ -1,0 +1,311 @@
+# Self-tests of decision trees of patterns made by hand, which the checks of a program never make,
+# and of budgets that no tree can have spent.
+
+import sema.block_types.ArmValue;
+import sema.block_types.Checked;
+import sema.block_types.MatchTail;
+import sema.block_types.NoValue;
+import sema.block_types.Outcome;
+import sema.block_types.Sink;
+import sema.hir_build;
+import sema.hir_nodes.HirBlock;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_reads.ArmLowering;
+import sema.match_tree.Node;
+import sema.match_tree.Tree;
+import sema.match_tree_budget.TreeBudget;
+import sema.match_tree_cost;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.s4b_tests_shapes as patterns;
+import sema.s4c_tests_support.arms_for;
+import sema.s4c_tests_support.whole_room;
+import sema.state_fn.FnState;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import support.buf.ByteBuf;
+import support.checked;
+
+# ---- Literals ----
+
+fn literal(text: str) -> Pat {
+    return patterns.build(Ctor.Str(text), []);
+}
+
+# `pat`, as if it were written at `at`.
+fn placed(pat: Pat, at: int) -> Pat {
+    return Pat.new(pat.kind, (0, at, at + 1));
+}
+
+# The tree of arms of `pats` on a subject of type `ty`: how many cases each of its tests has, from
+# the root down, the leaves that reach each arm, and the work it took.
+fn tree_line(types: TypeArena, pats: list<Pat>, ty: int) -> str {
+    let arms = arms_for(pats);
+    let budget = TreeBudget.new(types, arms, ty, whole_room());
+    let built = Tree.within(types, arms, ty, budget);
+    if built is Err {
+        return "no tree";
+    }
+    let cases: list<int> = [];
+    push_cases(built.root, cases);
+    return f"cases={cases} leaves={built.leaves} work={budget.work}";
+}
+
+fn push_cases(node: Node, out: list<int>) {
+    match node {
+        Node.Leaf(..) => {}
+        Node.Test(cases=cases, default=default, ..) => {
+            out.append(len(cases));
+            for one in cases {
+                push_cases(one.then, out);
+            }
+            if default is not None {
+                push_cases(default, out);
+            }
+        }
+    }
+}
+
+# A literal is told apart by its text, wherever it is written. All patterns here are at one place.
+fn test_literals_at_one_place() {
+    let types = TypeArena.new();
+    let one = [literal("ab"), literal("cd"), patterns.wild()];
+    let shown = tree_line(types, one, types_defs.TYPE_STR);
+    t.check_str(shown, "cases=[2] leaves=[1, 1, 1] work=16", "two texts");
+    let pair = types.tuple_of([types_defs.TYPE_STR, types_defs.TYPE_STR]);
+    let two = [
+        patterns.members([literal("ab"), literal("cd")]),
+        patterns.members([literal("cd"), literal("ab")]),
+        patterns.wild(),
+    ];
+    let shown = tree_line(types, two, pair);
+    t.check_str(shown, "cases=[1, 2, 1, 1] leaves=[1, 1, 3] work=56", "two columns");
+}
+
+# Equal texts are one case, at one place or at two.
+fn test_equal_literals() {
+    let types = TypeArena.new();
+    let pair = types.tuple_of([types_defs.TYPE_STR, types_defs.TYPE_INT]);
+    for step in [0, 10] {
+        let rows = [
+            patterns.members([placed(literal("ab"), step), patterns.number(1)]),
+            patterns.members([placed(literal("ab"), 2 * step), patterns.number(2)]),
+            patterns.wild(),
+        ];
+        let shown = tree_line(types, rows, pair);
+        t.check_str(shown, "cases=[1, 1, 2] leaves=[1, 1, 2] work=42", f"one text, {step} apart");
+    }
+}
+
+# A literal of `words` words, then one of one word and `_`: `4 * words + 12` units of work, which
+# is all there is for the first literal here. The second has a byte more, and so a word.
+fn test_long_literal() {
+    let text = ByteBuf.new();
+    for _ in range((match_tree_cost.MAX_DECISION_WORK - 12) // 4 - 1) {
+        text.push_str("abcdefgh");
+    }
+    let types = TypeArena.new();
+    let expected = [
+        "cases=[2] leaves=[1, 1, 1] work=1048572",
+        "cases=[2] leaves=[1, 1, 1] work=1048576",
+        "no tree",
+    ];
+    for i in range(3) {
+        let pats = [literal(text.to_str()), literal("a"), patterns.wild()];
+        let shown = tree_line(types, pats, types_defs.TYPE_STR);
+        t.check_str(shown, expected[i], f"a literal of {text.len()} bytes");
+        let more = if i == 0 { "abcdefgh" } else { "i" };
+        text.push_str(more);
+    }
+}
+
+# ---- Patterns ----
+
+# A `|` that is an alternative of another gets no tree, and its `match` is lowered arm by arm; the
+# checks of a pattern make one `|` of both.
+fn test_or_in_or() {
+    let c = programs.declare([("main.ty", ["fn main() {}"])]).checker;
+    let first = patterns.any_of([patterns.number(1), patterns.number(2)]);
+    let nested = patterns.any_of([first, patterns.number(3)]);
+    let flat = patterns.any_of([patterns.number(1), patterns.number(2), patterns.number(3)]);
+    for row in [(flat, "match.tree.0"), (nested, "match.0")] {
+        let (pat, name) = row;
+        c.fn_state = FnState.new("f", types_defs.TYPE_UNIT);
+        let span = pat.span;
+        let tail = MatchTail(
+            subject=hir_build.int_lit(3, span),
+            arms=[empty_arm(pat), empty_arm(patterns.wild())],
+            keyword=span,
+            span=span,
+            nested=0,
+        );
+        let _ = c.store_match(tail, Sink.Discard);
+        t.check_str(c.fn_state.locals[0].name, name, "the local of the subject");
+    }
+    let arms = arms_for([patterns.members([nested, nested]), patterns.wild()]);
+    let types = TypeArena.new();
+    let pair = types.tuple_of([types_defs.TYPE_INT, types_defs.TYPE_INT]);
+    t.check_true(Tree.build(types, arms, pair, whole_room()) is Err, "in the members of a tuple");
+}
+
+fn empty_arm(pat: Pat) -> ArmValue {
+    return ArmValue(pat=pat, locals=[], body=Checked.bare(Outcome.NoValue(NoValue.Plain)));
+}
+
+# Too many arms are refused before anything is asked about them: here their type does not exist.
+fn test_too_many_arms() {
+    let arm = arms_for([patterns.number(1)])[0];
+    let arms = [arm for _ in range(match_tree_cost.MAX_DECISION_NODES)];
+    let types = TypeArena.new();
+    let built = Tree.build(types, arms, len(types.types), whole_room());
+    t.check_true(built is Err, "as many arms as a tree may have nodes");
+    let one = [arm];
+    let budget = TreeBudget.new(types, one, types_defs.TYPE_INT, whole_room());
+    t.check_true(Tree.within(types, arms, types_defs.TYPE_INT, budget) is Err, "with a budget");
+}
+
+# The locals a value takes are counted up to the bound, not only some of them.
+fn test_wide_value() {
+    let types = TypeArena.new();
+    let ty = types.optional_of(types.tuple_of([types_defs.TYPE_INT for _ in range(5000)]));
+    let arms = arms_for([patterns.absent(), patterns.wild()]);
+    for slots in [5000, 5001] {
+        let room = whole_room();
+        room.slots = slots;
+        let built = Tree.build(types, arms, ty, room) is Ok;
+        t.check_true(built == (slots == 5001), f"a value of 5001 locals, {slots} left");
+    }
+}
+
+# ---- Budgets ----
+
+const AMOUNTS: str = "nodes holes blocks work slots depth cost linear linear_blocks";
+const ROOMS: str = "room.slots room.nodes room.depth";
+
+# Sets one amount of `budget`.
+fn preset(budget: TreeBudget, amount: str, value: int) {
+    match amount {
+        "nodes" => { budget.nodes = value; }
+        "holes" => { budget.holes = value; }
+        "blocks" => { budget.blocks = value; }
+        "work" => { budget.work = value; }
+        "slots" => { budget.slots = value; }
+        "depth" => { budget.depth = value; }
+        "cost" => { budget.limits.cost = value; }
+        "linear" => { budget.limits.linear = value; }
+        "linear_blocks" => { budget.limits.linear_blocks = value; }
+        "room.slots" => { budget.limits.room.slots = value; }
+        "room.nodes" => { budget.limits.room.nodes = value; }
+        "room.depth" => { budget.limits.room.depth = value; }
+        _ => { t.fail(f"no amount `{amount}`"); }
+    }
+}
+
+# Checks that arms that get a tree of a sound budget get none when `amount` of it is `value`: a
+# test, and a lone binding, whose tree takes nodes and nothing else.
+fn check_refused(amount: str, value: int) {
+    let types = TypeArena.new();
+    let binding = ArmLowering(
+        pat=patterns.bound(0),
+        locals=[0],
+        body=HirBlock.empty(),
+        falls=True,
+    );
+    for arms in [arms_for([patterns.number(1), patterns.wild()]), [binding]] {
+        for asked in [False, True] {
+            let budget = TreeBudget.new(types, arms, types_defs.TYPE_INT, whole_room());
+            if asked {
+                preset(budget, amount, value);
+            }
+            let built = Tree.within(types, arms, types_defs.TYPE_INT, budget) is Ok;
+            t.check_true(built != asked, f"{amount} of {value}, {len(arms)} arms: {built}");
+        }
+    }
+}
+
+# A budget that no tree can have left is refused, also by a tree that takes nothing of the amount
+# that is wrong.
+fn test_unsound_budgets() {
+    for amount in f"{AMOUNTS} {ROOMS}".split(" ") {
+        check_refused(amount, -1);
+        check_refused(amount, -checked.INT_MAX - 1);
+    }
+    for amount in f"nodes holes blocks work slots depth {ROOMS}".split(" ") {
+        check_refused(amount, checked.INT_MAX);
+    }
+    check_refused("work", match_tree_cost.MAX_DECISION_WORK + 1);
+    check_refused("slots", match_tree_cost.MAX_TREE_SLOTS + 1);
+    check_refused("depth", match_tree_cost.MAX_DECISION_DEPTH + 1);
+    check_refused("room.slots", match_tree_cost.MAX_TREE_SLOTS + 1);
+    check_refused("room.nodes", match_tree_cost.MAX_FUNCTION_TREE_NODES + 1);
+    check_refused("room.depth", match_tree_cost.MAX_DECISION_DEPTH + 1);
+    # A jump-table entry that is no node.
+    check_refused("holes", 1);
+}
+
+fn amounts(b: TreeBudget) -> str {
+    return f"{b.nodes} {b.holes} {b.blocks} {b.work} {b.slots} {b.depth}";
+}
+
+# An amount that is below zero, or that does not fit an `int` with what was spent, is past every
+# bound, and what is past one is not counted.
+fn test_unsound_counts() {
+    let types = TypeArena.new();
+    let arms = arms_for([patterns.number(1), patterns.wild()]);
+    let budget = TreeBudget.new(types, arms, types_defs.TYPE_INT, whole_room());
+    let counted = [budget.add_nodes(5, 2), budget.add_blocks(3), budget.add_work(7)];
+    t.check_true(counted[0] is Ok and counted[1] is Ok and counted[2] is Ok, "within the bounds");
+    t.check_true(budget.add_slots(11) is Ok and budget.add_test(3) is Ok, "within the bounds");
+    for count in [-1, -checked.INT_MAX - 1, checked.INT_MAX, checked.INT_MAX - 1] {
+        t.check_true(budget.add_nodes(count, 0) is Err, f"{count} nodes");
+        t.check_true(budget.add_nodes(count, count) is Err, f"{count} entries");
+        t.check_true(budget.add_nodes(1, count) is Err, f"{count} entries of one node");
+        t.check_true(budget.add_blocks(count) is Err, f"{count} blocks");
+        t.check_true(budget.add_work(count) is Err, f"{count} units of work");
+        t.check_true(budget.add_slots(count) is Err, f"{count} locals");
+        t.check_true(budget.add_test(count) is Err, f"a test under {count}");
+        t.check_true(not budget.fits(0, 0, count), f"no room for {count} blocks");
+    }
+    t.check_true(budget.add_work(match_tree_cost.MAX_DECISION_WORK - 6) is Err, "a unit too many");
+    t.check_true(budget.add_slots(match_tree_cost.MAX_TREE_SLOTS - 10) is Err, "a local too many");
+    t.check_str(amounts(budget), "5 2 3 7 11 4", "only what is within the bounds is counted");
+    t.check_true(budget.add_work(match_tree_cost.MAX_DECISION_WORK - 7) is Ok, "all of the work");
+    t.check_true(budget.add_slots(match_tree_cost.MAX_TREE_SLOTS - 11) is Ok, "all of the locals");
+    # The cost of two arms is at most 128 nodes, two of the five are entries, and one block is that
+    # of the arms one by one.
+    t.check_true(budget.add_nodes(125, 0) is Ok and budget.add_nodes(1, 0) is Err, "the cost");
+    let rest = match_tree_cost.MAX_DECISION_NODES - 130;
+    t.check_true(budget.add_nodes(rest, rest) is Ok, "all of the nodes");
+    t.check_true(budget.add_nodes(1, 1) is Err, "a node too many");
+    let blocks = budget.limits.linear_blocks + match_tree_cost.MAX_FUNCTION_TREE_NODES;
+    t.check_true(budget.add_blocks(blocks - 2) is Err, "a block too many");
+    t.check_true(budget.add_blocks(blocks - 3) is Ok, "all of the blocks");
+    t.check_true(budget.is_sound(), "a budget that is spent");
+    let any = arms_for([patterns.wild()]);
+    let nothing = TreeBudget.new(types, any, types_defs.TYPE_INT, whole_room());
+    t.check_true(nothing.is_sound(), "arms that cost nothing");
+}
+
+# What a test costs does not wrap around either.
+fn test_large_tests() {
+    let most = checked.INT_MAX;
+    let (compares, holes) = match_tree_cost.test_size(types_defs.TYPE_INT, [Ctor.Variant(most)]);
+    t.check_true(compares == 0 and holes == most - 1, f"the last tag there is: {holes} entries");
+    let types = TypeArena.new();
+    let text = match_tree_cost.test_blocks(types, types_defs.TYPE_STR, most, False);
+    let number = match_tree_cost.test_blocks(types, types_defs.TYPE_INT, most, False);
+    t.check_true(text == most and number == most, f"as many cases: {text} and {number} blocks");
+}
+
+pub fn run() {
+    test_literals_at_one_place();
+    test_equal_literals();
+    test_long_literal();
+    test_or_in_or();
+    test_too_many_arms();
+    test_wide_value();
+    test_unsound_budgets();
+    test_unsound_counts();
+    test_large_tests();
+}

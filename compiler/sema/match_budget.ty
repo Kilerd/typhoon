@@ -83,7 +83,7 @@ fn minus(count: int, less: int) -> int {
 }
 
 # `count` times `each`.
-fn times(count: int, each: int) -> int {
+pub fn times(count: int, each: int) -> int {
     if count < 0 or each < 0 or (each > 0 and count > MOST // each) {
         return MOST;
     }
