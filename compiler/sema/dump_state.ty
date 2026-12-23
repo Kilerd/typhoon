@@ -1,0 +1,237 @@
+# Core dumper state, operator spellings, layout summaries, and low-level
+# formatting primitives for canonical HIR dumps.
+
+import lexer.format as lex_format;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.MinMax;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.SlotClass;
+import sema.types_names;
+import support.buf.ByteBuf;
+
+# Renders a declaring module path, spelling the entry module as `<entry>`.
+pub fn format_module(module: str) -> str {
+    if module == "" {
+        return "<entry>";
+    }
+    return module;
+}
+
+pub fn slot_class_str(slot: SlotClass) -> str {
+    match slot {
+        SlotClass.I8 => { return "i8"; }
+        SlotClass.I32 => { return "i32"; }
+        SlotClass.Ptr => { return "ptr"; }
+        SlotClass.I64 => { return "i64"; }
+        SlotClass.F64 => { return "f64"; }
+    }
+}
+
+# Appends an enum or tagged union's frozen layout tier summary.
+pub fn push_enum_layout(out: ByteBuf, layout: EnumLayout, is_recursive: bool) {
+    match layout {
+        EnumLayout.Unit => {
+            out.push_str("Tier1(Unit)");
+        }
+        EnumLayout.Inline(inline) => {
+            out.push_str("Tier2(Inline(");
+            let mut i = 0;
+            for slot in inline.slots {
+                if i > 0 {
+                    out.push_byte(0x2C);
+                }
+                out.push_str(slot_class_str(slot));
+                i += 1;
+            }
+            out.push_str("))");
+        }
+        EnumLayout.Heap => {
+            if is_recursive {
+                out.push_str("Tier3(Heap, recursive)");
+            } else {
+                out.push_str("Tier3(Heap)");
+            }
+        }
+    }
+}
+
+pub fn iter_kind_str(kind: IterKind) -> str {
+    match kind {
+        IterKind.List => { return "list"; }
+        IterKind.Str => { return "str"; }
+        IterKind.Bytes => { return "bytes"; }
+    }
+}
+
+pub fn min_max_str(op: MinMax) -> str {
+    match op {
+        MinMax.Min => { return "min"; }
+        MinMax.Max => { return "max"; }
+    }
+}
+
+pub fn int_op_str(op: IntOp) -> str {
+    match op {
+        IntOp.Add => { return "+"; }
+        IntOp.Sub => { return "-"; }
+        IntOp.Mul => { return "*"; }
+        IntOp.FloorDiv => { return "//"; }
+        IntOp.Mod => { return "%"; }
+        IntOp.Pow => { return "**"; }
+        IntOp.BitAnd => { return "&"; }
+        IntOp.BitOr => { return "|"; }
+        IntOp.BitXor => { return "^"; }
+        IntOp.Shl => { return "<<"; }
+        IntOp.Shr => { return ">>"; }
+    }
+}
+
+pub fn float_op_str(op: FloatOp) -> str {
+    match op {
+        FloatOp.Add => { return "+"; }
+        FloatOp.Sub => { return "-"; }
+        FloatOp.Mul => { return "*"; }
+        FloatOp.Div => { return "/"; }
+        FloatOp.FloorDiv => { return "//"; }
+        FloatOp.Mod => { return "%"; }
+        FloatOp.Pow => { return "**"; }
+    }
+}
+
+pub fn cmp_op_str(op: CmpOp) -> str {
+    match op {
+        CmpOp.Eq => { return "=="; }
+        CmpOp.Ne => { return "!="; }
+        CmpOp.Lt => { return "<"; }
+        CmpOp.Le => { return "<="; }
+        CmpOp.Gt => { return ">"; }
+        CmpOp.Ge => { return ">="; }
+    }
+}
+
+pub struct HirDumper {
+    buf: ByteBuf
+    indent: int
+    prog: HirProgram
+    slot_names: list<str>
+}
+
+impl HirDumper {
+    pub fn new(prog: HirProgram) -> Self {
+        let names: list<str> = [];
+        return HirDumper(buf=ByteBuf.new(), indent=0, prog=prog, slot_names=names);
+    }
+
+    # Creates an independent child dumper at depth 0 sharing the program and
+    # active function slot names (used to render `HirExprKind.Seq` blocks).
+    pub fn child(self) -> HirDumper {
+        return HirDumper(buf=ByteBuf.new(), indent=0, prog=self.prog, slot_names=self.slot_names);
+    }
+
+    pub fn enter_function(self, func: HirFunction) {
+        self.slot_names = func.slot_names();
+    }
+
+    pub fn finish(self) -> str {
+        return self.buf.to_str();
+    }
+
+    pub fn push_indent(self) {
+        self.indent += 1;
+    }
+
+    pub fn pop_indent(self) {
+        self.indent -= 1;
+    }
+
+    pub fn push_pad(self) {
+        self.push_pad_extra(0);
+    }
+
+    pub fn push_pad_extra(self, extra: int) {
+        let total = self.indent + extra;
+        let mut i = 0;
+        while i < total {
+            self.buf.push_str("  ");
+            i += 1;
+        }
+    }
+
+    pub fn push_newline(self) {
+        self.buf.push_byte(0x0A);
+    }
+
+    pub fn slot_name(self, id: int) -> str {
+        return self.slot_names[id];
+    }
+
+    pub fn push_type_name(self, ty: int) {
+        self.buf.push_str(self.prog.types.name(ty));
+    }
+
+    pub fn push_bool_lower(self, value: bool) {
+        if value {
+            self.buf.push_str("true");
+        } else {
+            self.buf.push_str("false");
+        }
+    }
+
+    pub fn push_bool_title(self, value: bool) {
+        if value {
+            self.buf.push_str("True");
+        } else {
+            self.buf.push_str("False");
+        }
+    }
+
+    # Reuses `lexer.format.format_float_debug`; inherits the known runtime
+    # `str(float)` scope limitation on 20 powers-of-two finite values.
+    pub fn push_float_debug(self, value: float) {
+        self.buf.push_str(lex_format.format_float_debug(value));
+    }
+
+    # Reuses `lexer.format.push_escaped_str`; inherits the known shared
+    # `lexer.unicode_table` scope limitation for unassigned (`Cn`) scalars.
+    pub fn push_str_debug(self, value: str) {
+        lex_format.push_escaped_str(self.buf, value);
+    }
+
+    pub fn push_bytes_debug(self, value: bytes) {
+        lex_format.push_bytes_debug(self.buf, value);
+    }
+
+    # Appends a non-canonical argument evaluation order suffix (` [eval=...]`),
+    # or nothing when arguments evaluate strictly left-to-right (`0..arg_count`).
+    pub fn push_eval_order(self, arg_count: int, eval_order: list<int>) {
+        let mut canonical = len(eval_order) == arg_count;
+        if canonical {
+            let mut i = 0;
+            while i < arg_count {
+                if eval_order[i] != i {
+                    canonical = False;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        if canonical {
+            return;
+        }
+        self.buf.push_str(" [eval=");
+        let mut j = 0;
+        for slot in eval_order {
+            if j > 0 {
+                self.buf.push_byte(0x2C);
+            }
+            self.buf.push_int(slot);
+            j += 1;
+        }
+        self.buf.push_byte(0x5D);
+    }
+}
