@@ -1,0 +1,229 @@
+# How types are spelled in diagnostics, run-time text, and symbols.
+
+import sema.types_core.TypeArena;
+import sema.types_defs.Nominal;
+import sema.types_defs.StructPath;
+import sema.types_defs.TypeKind;
+import support.buf.ByteBuf;
+
+# How a nominal type is spelled:
+#
+# `Display`, for a diagnostic: bare in the display module and the entry module,
+# qualified elsewhere (`geo.Point`).
+# `Qualified`, as the entry module reads it: qualified outside that module.
+# `Bare`, for run-time text: never qualified.
+# `Symbol`, for a symbol: qualified with `$` outside the entry module.
+enum Spelling {
+    Display
+    Qualified
+    Bare
+    Symbol
+}
+
+pub trait TypeNames {
+    fn name(self, id: int) -> str;
+    fn qualified_name(self, id: int) -> str;
+    fn symbol_name(self, id: int) -> str;
+    fn bare_path_name(self, path: StructPath) -> str;
+    fn nominal_name(self, nominal: Nominal) -> str;
+    fn qualified_nominal_name(self, nominal: Nominal) -> str;
+    fn nominal_symbol(self, nominal: Nominal) -> str;
+    fn nominal_bare_name(self, nominal: Nominal) -> str;
+    fn bare_nominal_text(self, nominal: Nominal) -> str;
+    fn struct_name(self, id: int) -> str;
+    fn qualified_struct_name(self, id: int) -> str;
+    fn struct_symbol(self, id: int) -> str;
+    fn struct_key(self, id: int) -> str;
+    fn enum_pattern_name(self, id: int) -> str;
+    fn set_display_module(self, module: str);
+}
+
+impl TypeNames for TypeArena {
+    # The name of the type `id` in source and in diagnostics.
+    fn name(self, id: int) -> str {
+        return render(self, id, Spelling.Display);
+    }
+
+    # The name of the type `id` as the entry module reads it, whatever the
+    # display module.
+    fn qualified_name(self, id: int) -> str {
+        return render(self, id, Spelling.Qualified);
+    }
+
+    # The name of the type `id` as a symbol spells it.
+    fn symbol_name(self, id: int) -> str {
+        return render(self, id, Spelling.Symbol);
+    }
+
+    fn bare_path_name(self, path: StructPath) -> str {
+        return render_path(self, path, Spelling.Bare);
+    }
+
+    fn nominal_name(self, nominal: Nominal) -> str {
+        return render_path(self, self.nominal_path(nominal), Spelling.Display);
+    }
+
+    fn qualified_nominal_name(self, nominal: Nominal) -> str {
+        return render_path(self, self.nominal_path(nominal), Spelling.Qualified);
+    }
+
+    fn nominal_symbol(self, nominal: Nominal) -> str {
+        return render_path(self, self.nominal_path(nominal), Spelling.Symbol);
+    }
+
+    # The name recorded at the declaration: that of an instance of a generic
+    # struct includes its type arguments, that of an enum never does.
+    fn nominal_bare_name(self, nominal: Nominal) -> str {
+        match nominal {
+            Nominal.Struct(id) => { return self.structs[id].name; }
+            Nominal.Enum(id) => { return self.enums[id].name; }
+        }
+    }
+
+    # The bare spelling with the bare type arguments of a generic instance.
+    fn bare_nominal_text(self, nominal: Nominal) -> str {
+        return self.bare_path_name(self.nominal_path(nominal));
+    }
+
+    fn struct_name(self, id: int) -> str {
+        return render_path(self, self.structs[id].path, Spelling.Display);
+    }
+
+    fn qualified_struct_name(self, id: int) -> str {
+        return render_path(self, self.structs[id].path, Spelling.Qualified);
+    }
+
+    fn struct_symbol(self, id: int) -> str {
+        return render_path(self, self.structs[id].path, Spelling.Symbol);
+    }
+
+    # The name the checker files the struct `id` under: the key of its item
+    # (`geo.Point`), with the symbol names of an instance's type arguments
+    # (`collections.Stack<geo$Point>`), so that no two structs share one.
+    fn struct_key(self, id: int) -> str {
+        let path = self.structs[id].path;
+        let out = ByteBuf.new();
+        if path.module != "" {
+            out.push_str(path.module);
+            out.push_byte(0x2E);
+        }
+        out.push_str(path.base);
+        push_args(self, out, path.args, Spelling.Symbol);
+        return out.to_str();
+    }
+
+    # The name of an enum as a pattern writes it: qualified outside its
+    # declaring module, without type arguments.
+    fn enum_pattern_name(self, id: int) -> str {
+        let path = self.enums[id].path;
+        if path.module == "" or path.module == self.display {
+            return path.base;
+        }
+        return f"{path.module}.{path.base}";
+    }
+
+    # Makes `name` spell the types of `module` bare; the empty path is the
+    # entry module.
+    fn set_display_module(self, module: str) {
+        self.display = module;
+    }
+}
+
+fn render(arena: TypeArena, id: int, spelling: Spelling) -> str {
+    let out = ByteBuf.new();
+    push_type(arena, out, id, spelling);
+    return out.to_str();
+}
+
+fn render_path(arena: TypeArena, path: StructPath, spelling: Spelling) -> str {
+    let out = ByteBuf.new();
+    push_path(arena, out, path, spelling);
+    return out.to_str();
+}
+
+fn push_type(arena: TypeArena, out: ByteBuf, id: int, spelling: Spelling) {
+    match arena.get(id) {
+        TypeKind.Error => { out.push_str("{unknown}"); }
+        TypeKind.Unit => { out.push_str("None"); }
+        TypeKind.Int => { out.push_str("int"); }
+        TypeKind.Float => { out.push_str("float"); }
+        TypeKind.Bool => { out.push_str("bool"); }
+        TypeKind.Str => { out.push_str("str"); }
+        TypeKind.Bytes => { out.push_str("bytes"); }
+        TypeKind.List(elem) => {
+            out.push_str("list");
+            push_args(arena, out, [elem], spelling);
+        }
+        TypeKind.Tuple(members) => {
+            out.push_str("tuple");
+            push_args(arena, out, arena.tuple_members(members), spelling);
+        }
+        TypeKind.Struct(c) => { push_path(arena, out, arena.structs[c].path, spelling); }
+        TypeKind.Enum(e) => { push_path(arena, out, arena.enums[e].path, spelling); }
+        TypeKind.Optional(inner) => {
+            push_type(arena, out, inner, spelling);
+            out.push_str(" | None");
+        }
+        TypeKind.Dict(key, value) => {
+            out.push_str("dict");
+            push_args(arena, out, [key, value], spelling);
+        }
+        TypeKind.Set(elem) => {
+            out.push_str("set");
+            push_args(arena, out, [elem], spelling);
+        }
+        TypeKind.Result(ok, err) => {
+            out.push_str("Result");
+            push_args(arena, out, [ok, err], spelling);
+        }
+        TypeKind.Opaque(kind) => {
+            match spelling {
+                Spelling.Display | Spelling.Qualified => { out.push_str(kind.qualified_name()); }
+                Spelling.Bare => { out.push_str(kind.name); }
+                Spelling.Symbol => { out.push_str(kind.symbol_name()); }
+            }
+        }
+        TypeKind.CPtr => { out.push_str("c_ptr"); }
+    }
+}
+
+fn push_path(arena: TypeArena, out: ByteBuf, path: StructPath, spelling: Spelling) {
+    if path.module != "" {
+        match spelling {
+            Spelling.Display => {
+                if path.module != arena.display {
+                    out.push_str(path.module);
+                    out.push_byte(0x2E);
+                }
+            }
+            Spelling.Qualified => {
+                out.push_str(path.module);
+                out.push_byte(0x2E);
+            }
+            Spelling.Symbol => {
+                out.push_str(path.module.replace(".", "$"));
+                out.push_byte(0x24);
+            }
+            Spelling.Bare => {}
+        }
+    }
+    out.push_str(path.base);
+    push_args(arena, out, path.args, spelling);
+}
+
+# Writes `<A, B>`, or nothing when there are no arguments.
+fn push_args(arena: TypeArena, out: ByteBuf, args: list<int>, spelling: Spelling) {
+    if len(args) == 0 {
+        return;
+    }
+    out.push_byte(0x3C);
+    let mut i = 0;
+    for arg in args {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        push_type(arena, out, arg, spelling);
+        i += 1;
+    }
+    out.push_byte(0x3E);
+}

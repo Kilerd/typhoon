@@ -1,0 +1,148 @@
+# Type ids, structural types, and the struct records of the type table.
+#
+# Every handle (type, struct, enum, tuple) is a plain `int` index into a table
+# of `sema.types_core.TypeArena`.
+
+import sema.types_opaque.OpaqueKind;
+
+# The ids of the built-in types, interned first by every arena in this order.
+pub const TYPE_ERROR: int = 0;
+pub const TYPE_UNIT: int = 1;
+pub const TYPE_INT: int = 2;
+pub const TYPE_FLOAT: int = 3;
+pub const TYPE_BOOL: int = 4;
+pub const TYPE_STR: int = 5;
+pub const TYPE_BYTES: int = 6;
+
+# A structural type, the key the arena interns. Composite payloads are ids:
+# type ids for elements, table indices for `Tuple`, `Struct` and `Enum`.
+#
+# `Error` stands for a type that could not be determined; a diagnostic was
+# already emitted, and every later rule accepts it silently.
+@derive(Eq, Hash)
+pub union TypeKind {
+    Error
+    Unit
+    Int
+    Float
+    Bool
+    Str
+    Bytes
+    List(int)
+    Tuple(int)
+    Struct(int)
+    Optional(int)
+    Dict(int, int)
+    Set(int)
+    Result(int, int)
+    Opaque(OpaqueKind)
+    CPtr
+    Enum(int)
+}
+
+# A type declared by name with members of its own: its methods, the traits it
+# implements and its protocol functions are filed under it.
+@derive(Eq, Hash)
+pub union Nominal {
+    Struct(int)
+    Enum(int)
+}
+
+impl Nominal {
+    # The flat form used inside composite `dict` keys, which may hold scalars
+    # only: `(0, struct id)` or `(1, enum id)`.
+    pub fn key(self) -> tuple<int, int> {
+        match self {
+            Nominal.Struct(id) => { return (0, id); }
+            Nominal.Enum(id) => { return (1, id); }
+        }
+    }
+
+    # Whether this existed when the tables held `structs` structs and `enums`
+    # enums.
+    pub fn is_below(self, structs: int, enums: int) -> bool {
+        match self {
+            Nominal.Struct(id) => { return id < structs; }
+            Nominal.Enum(id) => { return id < enums; }
+        }
+    }
+}
+
+# One field of a struct or of a named variant payload.
+pub struct FieldInfo {
+    name: str
+    ty: int
+}
+
+# The parts of a nominal name that depend on who reads it: the dotted path of
+# the declaring module (empty for the entry module), the bare name of the type
+# or of its template, and the type arguments of a generic instance.
+pub struct StructPath {
+    module: str
+    base: str
+    args: list<int>
+}
+
+impl StructPath {
+    # A non-generic type of the entry module.
+    pub fn bare(base: str) -> Self {
+        let args: list<int> = [];
+        return StructPath(module="", base=base, args=args);
+    }
+}
+
+# The layout and members of one struct. `name` is always the bare spelling;
+# `has_pointers` says whether any field can hold a GC pointer.
+pub struct StructInfo {
+    name: str
+    fields: list<FieldInfo>
+    has_pointers: bool
+    path: StructPath
+}
+
+# The built-in non-generic type `name` spells, if any.
+pub fn builtin_type_named(name: str) -> int | None {
+    match name {
+        "int" => { return TYPE_INT; }
+        "float" => { return TYPE_FLOAT; }
+        "bool" => { return TYPE_BOOL; }
+        "str" => { return TYPE_STR; }
+        "bytes" => { return TYPE_BYTES; }
+        _ => { return None; }
+    }
+}
+
+# The source spelling of a scalar type or the noun of a composite one, used
+# where no arena is at hand.
+pub fn type_name(ty: TypeKind) -> str {
+    match ty {
+        TypeKind.Error => { return "{unknown}"; }
+        TypeKind.Unit => { return "None"; }
+        TypeKind.Int => { return "int"; }
+        TypeKind.Float => { return "float"; }
+        TypeKind.Bool => { return "bool"; }
+        TypeKind.Str => { return "str"; }
+        TypeKind.Bytes => { return "bytes"; }
+        TypeKind.List(_) => { return "list"; }
+        TypeKind.Tuple(_) => { return "tuple"; }
+        TypeKind.Struct(_) => { return "struct"; }
+        TypeKind.Optional(_) => { return "optional"; }
+        TypeKind.Dict(_, _) => { return "dict"; }
+        TypeKind.Set(_) => { return "set"; }
+        TypeKind.Result(_, _) => { return "Result"; }
+        TypeKind.Opaque(kind) => { return kind.name; }
+        TypeKind.CPtr => { return "c_ptr"; }
+        TypeKind.Enum(_) => { return "union"; }
+    }
+}
+
+# Whether `name` is a builtin type a type parameter must not hide.
+pub fn is_builtin_type(name: str) -> bool {
+    match name {
+        "int" | "float" | "bool" | "str" | "bytes" => { return True; }
+        "list" | "tuple" | "dict" | "set" => { return True; }
+        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" => { return True; }
+        "f32" | "f64" | "c_int" | "c_str" | "c_ptr" => { return True; }
+        _ => { return False; }
+    }
+}

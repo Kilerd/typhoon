@@ -1,0 +1,448 @@
+# The checker state: program-wide tables plus the state of the function being
+# checked, and the operations on it that every checking pass builds on.
+#
+# This is the one receiver of the whole checker. A pass lives in its own module
+# as a `pub trait` implemented for `Checker`, so passes call each other without
+# importing each other.
+
+import diag.types as diag_types;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_program.HirLocal;
+import sema.state_fn.Binding;
+import sema.state_fn.BindingKind;
+import sema.state_fn.FlowSnapshot;
+import sema.state_fn.FnState;
+import sema.state_fn.NarrowState;
+import sema.state_generics.Frame;
+import sema.state_generics.Generics;
+import sema.state_generics.GenericsMark;
+import sema.state_modules.Modules;
+import sema.state_tables;
+import sema.state_tables.MethodTable;
+import sema.state_tables.StructTable;
+import sema.state_traits.ConformanceQueue;
+import sema.state_traits.SynthQueue;
+import sema.state_traits.Traits;
+import sema.symbols.ConstEntry;
+import sema.symbols.ConstValue;
+import sema.symbols.EnumEntry;
+import sema.symbols.Ffi;
+import sema.symbols.FnSig;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_keys;
+import sema.types_layout;
+import sema.types_names;
+import support.buf.ByteBuf;
+
+# How many frames of the instantiation stack a diagnostic lists, and how many
+# of them get a secondary label.
+const MAX_NOTES: int = 8;
+const MAX_LABELS: int = 3;
+
+const STD_BUG_NOTE: str = "this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
+const REACHED_THROUGH_IMPORT_LABEL: str = "reached through this import";
+
+# `sigs` is indexed by function id. `fn_index`, `consts`, `classes` and `enums`
+# are by item key, and `methods` by nominal type and name; a method is an
+# ordinary function whose first parameter is `self`. `defaults_by_struct` holds
+# the field defaults of a struct by struct id, for compile-time reflection.
+#
+# `poisoned` are the names whose declaration was rejected; reading one is
+# silent. `chain_operands` holds the middle operands of the comparison chain
+# being checked, by span: `None` until the operand is lowered, then the
+# expression that reads its value again. `const_unreached` is above zero while
+# a constant expression is checked that is never evaluated.
+#
+# `std_module_paths` are the paths of the embedded source `std` modules, in
+# table order.
+pub struct Checker {
+    diags: diag_types.DiagnosticBag
+    types: TypeArena
+    sigs: list<FnSig>
+    fn_index: dict<str, int>
+    consts: dict<str, ConstEntry>
+    classes: StructTable
+    defaults_by_struct: dict<int, list<ConstValue | None>>
+    enums: dict<str, EnumEntry>
+    methods: MethodTable
+    poisoned: set<str>
+    fn_state: FnState
+    generics: Generics
+    chain_operands: dict<tuple<int, int, int>, HirExpr | None>
+    const_unreached: int
+    traits: Traits
+    modules: Modules
+    ffi: Ffi
+    std_module_paths: list<str>
+}
+
+# The state a definition-time check rolls back to. The queues are set aside
+# rather than measured, so that the check drains only its own work.
+pub struct CheckerMark {
+    types: TypeArena
+    sigs: int
+    structs: int
+    enums: int
+    generics: GenericsMark
+    synth_pending: SynthQueue
+    conformance: ConformanceQueue
+}
+
+impl Checker {
+    pub fn new(diags: diag_types.DiagnosticBag, std_module_paths: list<str>) -> Self {
+        return Checker(
+            diags=diags,
+            types=TypeArena.new(),
+            sigs=[],
+            fn_index={},
+            consts={},
+            classes=StructTable.new(),
+            defaults_by_struct={},
+            enums={},
+            methods=MethodTable.new(),
+            poisoned=set(),
+            fn_state=FnState.new("", types_defs.TYPE_UNIT),
+            generics=Generics.new(),
+            chain_operands={},
+            const_unreached=0,
+            traits=Traits.new(),
+            modules=Modules.new(),
+            ffi=Ffi.new(),
+            std_module_paths=std_module_paths,
+        );
+    }
+
+    # ---- Diagnostics ----
+
+    # Reports `diag`. Inside generic code it gets the instantiation stack, or is
+    # dropped when another instance reported it already.
+    pub fn error(self, diag: diag_types.Diagnostic) {
+        if in_instantiation(self, diag) {
+            finalize_std_diag(self, diag);
+            self.diags.emit(diag);
+        }
+    }
+
+    # An expression node standing in for one that failed to check.
+    pub fn error_expr(self, span: tuple<int, int, int>) -> HirExpr {
+        return HirExpr.new(HirExprKind.Unit, types_defs.TYPE_ERROR, span);
+    }
+
+    # ---- Lexical scopes and locals ----
+
+    # Opens a lexical scope, returning the mark that `pop_scope` takes. Every
+    # path out of the code in between must close it.
+    pub fn push_scope(self) -> int {
+        return self.fn_state.scope.mark();
+    }
+
+    # Closes the scope opened with `mark`: every name it bound is gone, and
+    # every name it shadowed is visible again.
+    pub fn pop_scope(self, mark: int) {
+        self.fn_state.scope.restore(mark);
+    }
+
+    # The binding of a `let` here.
+    pub fn let_binding(self, mutable: bool) -> Binding {
+        return Binding(kind=BindingKind.Let, mutable=mutable, loop_depth=self.fn_state.loop_depth);
+    }
+
+    # Adds a local that is not bound to any name; `assigned` is whether it holds
+    # a value from the start.
+    pub fn push_local(self, local: HirLocal, binding: Binding, assigned: bool) -> int {
+        let id = len(self.fn_state.locals);
+        self.fn_state.locals.append(local);
+        self.fn_state.bindings.append(binding);
+        self.fn_state.assigned.declare(id, assigned);
+        return id;
+    }
+
+    # Declares a compiler-generated local named `<prefix>.<index>`, which no
+    # source name can reach. It counts as assigned.
+    pub fn declare_hidden(self, prefix: str, ty: int, span: tuple<int, int, int>) -> int {
+        let local = HirLocal(
+            name=f"{prefix}.{len(self.fn_state.locals)}",
+            ty=ty,
+            span=span,
+            is_param=False,
+            members_in_place=False,
+        );
+        return self.push_local(local, Binding.hidden(), True);
+    }
+
+    # Declares the temporary a tuple is unpacked from.
+    pub fn declare_temp(self, ty: int, span: tuple<int, int, int>) -> int {
+        return self.declare_hidden("unpack", ty, span);
+    }
+
+    # Records that `local` now holds a value of type `value_ty`, before any
+    # widening. A `T` stored into a `T | None` proves the local not `None`;
+    # anything else forgets what was known of it.
+    pub fn mark_assigned_ty(self, local: int, value_ty: int) {
+        self.fn_state.assigned.assign(local);
+        let payload = self.types.as_optional(self.fn_state.locals[local].ty);
+        if payload == value_ty {
+            self.fn_state.narrowed.insert(local, NarrowState.NotNone);
+        } else {
+            self.fn_state.narrowed.remove(local);
+        }
+    }
+
+    # ---- Flow snapshots ----
+
+    # A copy of the assignment and narrowing state at this point.
+    pub fn save_flow_snapshot(self) -> FlowSnapshot {
+        return FlowSnapshot(
+            assigned=self.fn_state.assigned.copy(),
+            narrowed=self.fn_state.narrowed.copy(),
+        );
+    }
+
+    # Returns to `snapshot`, which stays usable: every arm of a `match` starts
+    # from the same one.
+    pub fn restore_flow_snapshot(self, snapshot: FlowSnapshot) {
+        self.fn_state.assigned = snapshot.assigned.copy();
+        self.fn_state.narrowed = snapshot.narrowed.copy();
+    }
+
+    # Makes `snapshot` itself the live state and returns the state it replaces.
+    # `snapshot` must not be used afterwards.
+    pub fn swap_flow_snapshot(self, snapshot: FlowSnapshot) -> FlowSnapshot {
+        let previous = FlowSnapshot(
+            assigned=self.fn_state.assigned,
+            narrowed=self.fn_state.narrowed,
+        );
+        self.fn_state.assigned = snapshot.assigned;
+        self.fn_state.narrowed = snapshot.narrowed;
+        return previous;
+    }
+
+    # ---- Rollback ----
+
+    # Records the state a definition-time check rolls back to.
+    pub fn mark(self) -> CheckerMark {
+        let mark = CheckerMark(
+            types=self.types.copy(),
+            sigs=len(self.sigs),
+            structs=len(self.types.structs),
+            enums=len(self.types.enums),
+            generics=self.generics.snapshot(),
+            synth_pending=self.traits.pending,
+            conformance=self.traits.conformance,
+        );
+        self.traits.pending = SynthQueue.new();
+        self.traits.conformance = ConformanceQueue.new();
+        return mark;
+    }
+
+    # Forgets every type, signature, instance and synthesized function created
+    # since `mark`; only the diagnostics remain.
+    pub fn rollback(self, mark: CheckerMark) {
+        let (sigs, structs, enums) = (mark.sigs, mark.structs, mark.enums);
+        for id in range(structs, len(self.types.structs)) {
+            if id in self.defaults_by_struct {
+                let _ = self.defaults_by_struct.pop(id);
+            }
+            forget_nominal(self, Nominal.Struct(id));
+        }
+        for id in range(enums, len(self.types.enums)) {
+            forget_nominal(self, Nominal.Enum(id));
+        }
+        self.types = mark.types;
+        while len(self.sigs) > sigs {
+            let _ = self.sigs.pop();
+        }
+        self.methods.retain(structs, enums, sigs);
+        self.classes.retain(structs);
+        self.generics.restore(mark.generics, sigs, structs, enums);
+        self.traits.eq_fns.retain(structs, enums, sigs);
+        self.traits.repr_fns.retain(structs, enums, sigs);
+        self.traits.hash_fns.retain(structs, enums, sigs);
+        self.traits.key_probes.retain(structs, enums, sigs);
+        self.traits.synth.retain(sigs);
+        self.traits.pending = mark.synth_pending;
+        self.traits.conformance = mark.conformance;
+    }
+}
+
+fn forget_nominal(c: Checker, nominal: Nominal) {
+    c.traits.forget_nominal(nominal);
+    if nominal in c.generics.origins {
+        let _ = c.generics.origins.pop(nominal);
+    }
+}
+
+# The span of the primary label, or of the first label if none is primary.
+fn primary_span(diag: diag_types.Diagnostic) -> tuple<int, int, int> | None {
+    for label in diag.labels {
+        if label.style == diag_types.LabelStyle.Primary {
+            return label.span;
+        }
+    }
+    if len(diag.labels) > 0 {
+        return diag.labels[0].span;
+    }
+    return None;
+}
+
+fn has_label_at(diag: diag_types.Diagnostic, span: tuple<int, int, int>) -> bool {
+    for label in diag.labels {
+        if label.span == span {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Counts `diag` and, inside generic code, adds the instantiation stack to it.
+# Returns whether to report it: an unrolled body or another instance of the same
+# template reports a mistake once.
+fn in_instantiation(c: Checker, diag: diag_types.Diagnostic) -> bool {
+    if diag.is_error() {
+        c.generics.errors += 1;
+    }
+    let key = state_tables.diag_key(diag.message, primary_span(diag));
+    let stack = c.generics.stack;
+    if not c.generics.validating and len(stack) == 0 {
+        if c.fn_state.reflect.depth == 0 {
+            return True;
+        }
+        let known = key in c.fn_state.reflect.seen_diags;
+        c.fn_state.reflect.seen_diags.add(key);
+        return not known;
+    }
+    if not c.generics.seen.insert(key) {
+        return False;
+    }
+    add_stack_notes(diag, stack);
+    return True;
+}
+
+# Lists the frames of `stack` innermost first, like a backtrace. A deep stack
+# keeps its innermost frames and the outermost two, where the user's code
+# started it.
+fn add_stack_notes(diag: diag_types.Diagnostic, stack: list<Frame>) {
+    let depth = len(stack);
+    let outer = if depth > MAX_NOTES { 2 } else { 0 };
+    let inner = if depth > MAX_NOTES { MAX_NOTES - 2 } else { depth };
+    for index in range(depth) {
+        if index == inner and outer > 0 {
+            let skipped = depth - inner - outer;
+            let plural = if skipped == 1 { "" } else { "s" };
+            diag.add_note(f"... {skipped} more instantiation{plural} ...");
+        }
+        if index >= inner and index < depth - outer {
+            continue;
+        }
+        let frame = stack[depth - 1 - index];
+        let what = shorten(frame.what);
+        let labelled = index < MAX_LABELS or index + 1 == depth;
+        if labelled and not has_label_at(diag, frame.at) {
+            diag.add_secondary(frame.at, f"`{what}` instantiated here");
+        }
+        diag.add_note(f"in instantiation of `{what}`");
+    }
+}
+
+# Cuts an instance name longer than 48 bytes, right after a `<` when there is
+# one rather than inside a name, and closes the brackets left open.
+pub fn shorten(name: str) -> str {
+    let raw = name.encode();
+    if len(raw) <= 48 {
+        return name;
+    }
+    let mut end = 48;
+    while (raw[end] & 0xC0) == 0x80 {
+        end -= 1;
+    }
+    let mut i = end - 1;
+    while i >= 0 and raw[i] != 0x3C {
+        i -= 1;
+    }
+    if i >= 0 {
+        end = i + 1;
+    }
+    let out = ByteBuf.new();
+    let mut open = 0;
+    for b in raw[0:end] {
+        if b == 0x3C {
+            open += 1;
+        } else if b == 0x3E {
+            open -= 1;
+        }
+        out.push_byte(b);
+    }
+    out.push_str("…");
+    while open > 0 {
+        out.push_byte(0x3E);
+        open -= 1;
+    }
+    return out.to_str();
+}
+
+# The innermost frame of the instantiation stack outside the source `std`.
+fn user_frame(c: Checker) -> Frame | None {
+    let mut i = len(c.generics.stack) - 1;
+    while i >= 0 {
+        let frame = c.generics.stack[i];
+        if not diag_types.span_is_dummy(frame.at) {
+            if not c.modules.get(c.modules.of_span(frame.at)).is_std {
+                return frame;
+            }
+        }
+        i -= 1;
+    }
+    return None;
+}
+
+# Rewrites a diagnostic whose primary span falls in a source `std` module. When
+# user code requested the instantiation, that use becomes the primary label;
+# otherwise the mistake is the compiler's, and the diagnostic says so and points
+# at the import that reached the module.
+fn finalize_std_diag(c: Checker, diag: diag_types.Diagnostic) {
+    let span = primary_span(diag);
+    if span is None {
+        return;
+    }
+    if diag_types.span_is_dummy(span) {
+        return;
+    }
+    let module = c.modules.of_span(span);
+    if not c.modules.get(module).is_std {
+        return;
+    }
+    let frame = user_frame(c);
+    if frame is not None {
+        promote_label(diag, frame);
+        return;
+    }
+    let import_span = c.modules.entry_import_of(module);
+    if import_span is not None {
+        if not has_label_at(diag, import_span) {
+            diag.add_secondary(import_span, REACHED_THROUGH_IMPORT_LABEL);
+        }
+    }
+    if STD_BUG_NOTE not in diag.notes {
+        diag.add_note(STD_BUG_NOTE);
+    }
+}
+
+# Makes the label at the use of `frame` the only primary one, adding it when
+# there is none.
+fn promote_label(diag: diag_types.Diagnostic, frame: Frame) {
+    let mut found = False;
+    for label in diag.labels {
+        if not found and label.span == frame.at {
+            label.style = diag_types.LabelStyle.Primary;
+            found = True;
+        } else {
+            label.style = diag_types.LabelStyle.Secondary;
+        }
+    }
+    if not found {
+        diag.add_label(frame.at, f"`{frame.what}` instantiated here");
+    }
+}

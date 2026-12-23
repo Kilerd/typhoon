@@ -1,0 +1,496 @@
+# The type arena: every type the checker knows is interned into an `int` id.
+#
+# This module holds the arena itself, the interning of composite types, the
+# struct table, and the queries over them. `sema.types_names` renders names,
+# `sema.types_layout` fixes enum layouts and `sema.types_keys` describes table
+# keys; each extends `TypeArena` through a `pub trait`.
+
+import sema.types_defs.FieldInfo;
+import sema.types_defs.Nominal;
+import sema.types_defs.StructInfo;
+import sema.types_defs.StructPath;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_defs.TypeKind;
+import sema.types_enums.EnumInfo;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.SlotClass;
+import sema.types_opaque.OpaqueKind;
+import support.keys;
+import support.lists;
+
+# `structs` and `enums` are filled in declaration order and `types` in
+# interning order, so ids depend only on the order of the calls. `index` and
+# `tuple_index` are looked up, never iterated.
+#
+# The first `frozen_enums` enums have their final layout and the first
+# `frozen_structs` structs their final `has_pointers`; `frozen` is set once
+# item collection ends, and `batch_depth` counts the open instantiations whose
+# types freeze together. `display` is the module whose types names spell bare,
+# besides the entry module's.
+pub struct TypeArena {
+    types: list<TypeKind>
+    index: dict<TypeKind, int>
+    tuples: list<list<int>>
+    tuple_index: dict<str, int>
+    structs: list<StructInfo>
+    enums: list<EnumInfo>
+    frozen: bool
+    frozen_enums: int
+    frozen_structs: int
+    batch_depth: int
+    display: str
+}
+
+impl TypeArena {
+    # An arena with the built-in types already interned, in the order of the
+    # `TYPE_*` constants.
+    pub fn new() -> Self {
+        let arena = TypeArena(
+            types=[],
+            index={},
+            tuples=[],
+            tuple_index={},
+            structs=[],
+            enums=[],
+            frozen=False,
+            frozen_enums=0,
+            frozen_structs=0,
+            batch_depth=0,
+            display="",
+        );
+        let builtins: list<TypeKind> = [
+            TypeKind.Error,
+            TypeKind.Unit,
+            TypeKind.Int,
+            TypeKind.Float,
+            TypeKind.Bool,
+            TypeKind.Str,
+            TypeKind.Bytes,
+        ];
+        for ty in builtins {
+            let _ = arena.intern(ty);
+        }
+        return arena;
+    }
+
+    # An independent copy, for the state a definition-time check rolls back
+    # to. Field, variant and argument lists are shared: the arena replaces
+    # them as a whole and never edits one in place.
+    pub fn copy(self) -> TypeArena {
+        let out = TypeArena(
+            types=[],
+            index={},
+            tuples=[],
+            tuple_index={},
+            structs=[],
+            enums=[],
+            frozen=self.frozen,
+            frozen_enums=self.frozen_enums,
+            frozen_structs=self.frozen_structs,
+            batch_depth=self.batch_depth,
+            display=self.display,
+        );
+        for ty in self.types {
+            out.index[ty] = len(out.types);
+            out.types.append(ty);
+        }
+        for members in self.tuples {
+            out.tuple_index[keys.encode_int_list_key(members)] = len(out.tuples);
+            out.tuples.append(members);
+        }
+        for info in self.structs {
+            out.structs.append(copy_struct_info(info));
+        }
+        for info in self.enums {
+            out.enums.append(copy_enum_info(info));
+        }
+        return out;
+    }
+
+    # Interns `ty`, returning the existing id when it is already known.
+    pub fn intern(self, ty: TypeKind) -> int {
+        if ty in self.index {
+            return self.index[ty];
+        }
+        let id = len(self.types);
+        self.types.append(ty);
+        self.index[ty] = id;
+        return id;
+    }
+
+    # The type behind `id`; panics if `id` does not come from this arena.
+    pub fn get(self, id: int) -> TypeKind {
+        return self.types[id];
+    }
+
+    # The number of interned types.
+    pub fn len(self) -> int {
+        return len(self.types);
+    }
+
+    # ---- Composite types ----
+
+    pub fn list_of(self, elem: int) -> int {
+        return self.intern(TypeKind.List(elem));
+    }
+
+    # Interns `tuple<members...>`; `members` must not be empty.
+    pub fn tuple_of(self, members: list<int>) -> int {
+        if len(members) == 0 {
+            panic("M2 has no zero-length tuple");
+        }
+        let key = keys.encode_int_list_key(members);
+        if key not in self.tuple_index {
+            self.tuple_index[key] = len(self.tuples);
+            self.tuples.append(lists.slice_int(members, 0, len(members)));
+        }
+        return self.intern(TypeKind.Tuple(self.tuple_index[key]));
+    }
+
+    # The member types of the tuple `id`, a table index; not to be modified.
+    pub fn tuple_members(self, id: int) -> list<int> {
+        return self.tuples[id];
+    }
+
+    # Interns `dict<key, value>`, together with the `tuple<key, value>` its
+    # `items()` produce.
+    pub fn dict_of(self, key: int, value: int) -> int {
+        let _ = self.tuple_of([key, value]);
+        return self.intern(TypeKind.Dict(key, value));
+    }
+
+    pub fn set_of(self, elem: int) -> int {
+        return self.intern(TypeKind.Set(elem));
+    }
+
+    # Interns `inner | None`. `T | None | None` is `T | None`; `inner` must
+    # not be the unit type.
+    pub fn optional_of(self, inner: int) -> int {
+        if inner == TYPE_UNIT {
+            panic("`None | None` is not a type");
+        }
+        match self.get(inner) {
+            TypeKind.Optional(_) => { return inner; }
+            _ => { return self.intern(TypeKind.Optional(inner)); }
+        }
+    }
+
+    pub fn result_of(self, ok: int, err: int) -> int {
+        return self.intern(TypeKind.Result(ok, err));
+    }
+
+    pub fn opaque_ty(self, kind: OpaqueKind) -> int {
+        return self.intern(TypeKind.Opaque(kind));
+    }
+
+    pub fn c_ptr(self) -> int {
+        return self.intern(TypeKind.CPtr);
+    }
+
+    # The member types of `ty` when it is a tuple; not to be modified.
+    pub fn as_tuple(self, ty: int) -> list<int> | None {
+        match self.get(ty) {
+            TypeKind.Tuple(id) => { return self.tuples[id]; }
+            _ => { return None; }
+        }
+    }
+
+    pub fn as_list(self, ty: int) -> int | None {
+        match self.get(ty) {
+            TypeKind.List(elem) => { return elem; }
+            _ => { return None; }
+        }
+    }
+
+    pub fn as_dict(self, ty: int) -> tuple<int, int> | None {
+        match self.get(ty) {
+            TypeKind.Dict(key, value) => { return (key, value); }
+            _ => { return None; }
+        }
+    }
+
+    pub fn as_set(self, ty: int) -> int | None {
+        match self.get(ty) {
+            TypeKind.Set(elem) => { return elem; }
+            _ => { return None; }
+        }
+    }
+
+    pub fn as_optional(self, ty: int) -> int | None {
+        match self.get(ty) {
+            TypeKind.Optional(inner) => { return inner; }
+            _ => { return None; }
+        }
+    }
+
+    pub fn as_result(self, ty: int) -> tuple<int, int> | None {
+        match self.get(ty) {
+            TypeKind.Result(ok, err) => { return (ok, err); }
+            _ => { return None; }
+        }
+    }
+
+    # ---- Structs ----
+
+    # Registers a struct of the entry module with no fields yet, returning its
+    # struct id and the type id of its instances. The fields are filled in
+    # with `set_fields`, so that structs may refer to each other.
+    pub fn declare_class(self, name: str) -> tuple<int, int> {
+        return self.declare_struct(StructPath.bare(name));
+    }
+
+    # `declare_class` for a struct of the module `path.module`, or an instance
+    # of a template with `path.args`.
+    pub fn declare_struct(self, path: StructPath) -> tuple<int, int> {
+        let id = len(self.structs);
+        let name = self.bare_path_name(path);
+        self.structs.append(StructInfo(name=name, fields=[], has_pointers=False, path=path));
+        return (id, self.intern(TypeKind.Struct(id)));
+    }
+
+    # Fills in the fields of a declared struct. Whether a field holds a
+    # pointer may depend on the tier of an enum, so `has_pointers` waits for
+    # the freeze while one is still to come.
+    pub fn set_fields(self, id: int, fields: list<FieldInfo>) {
+        self.structs[id].fields = fields;
+        if self.frozen and self.batch_depth == 0 {
+            self.update_has_pointers(id);
+            self.frozen_structs = max(self.frozen_structs, id + 1);
+        }
+    }
+
+    pub fn update_has_pointers(self, id: int) {
+        let info = self.structs[id];
+        info.has_pointers = False;
+        for field in info.fields {
+            if not self.is_pointer_free(field.ty) {
+                info.has_pointers = True;
+                return;
+            }
+        }
+    }
+
+    pub fn class_info(self, id: int) -> StructInfo {
+        return self.structs[id];
+    }
+
+    pub fn enum_info(self, id: int) -> EnumInfo {
+        return self.enums[id];
+    }
+
+    # The index of the field `name`, when the struct has one.
+    pub fn field_index(self, id: int, name: str) -> int | None {
+        let mut i = 0;
+        for field in self.structs[id].fields {
+            if field.name == name {
+                return i;
+            }
+            i += 1;
+        }
+        return None;
+    }
+
+    # The type of the instances of the struct `id`.
+    pub fn class_ty(self, id: int) -> int {
+        return self.intern(TypeKind.Struct(id));
+    }
+
+    # The type of `S | None` for the struct `id`.
+    pub fn optional_ty(self, id: int) -> int {
+        return self.optional_of(self.class_ty(id));
+    }
+
+    # The struct a value of `ty` refers to, whether or not it may be `None`.
+    pub fn class_of(self, ty: int) -> int | None {
+        match self.get(self.strip_optional(ty)) {
+            TypeKind.Struct(id) => { return id; }
+            _ => { return None; }
+        }
+    }
+
+    # ---- Nominal types ----
+
+    # The nominal type `ty` is, if it is one.
+    pub fn nominal_of(self, ty: int) -> Nominal | None {
+        match self.get(ty) {
+            TypeKind.Struct(id) => { return Nominal.Struct(id); }
+            TypeKind.Enum(id) => { return Nominal.Enum(id); }
+            _ => { return None; }
+        }
+    }
+
+    # The nominal type `ty`, or the `T` of `T | None`, is, if it is one.
+    pub fn nominal_or_optional(self, ty: int) -> Nominal | None {
+        return self.nominal_of(self.strip_optional(ty));
+    }
+
+    # The type of the values of `nominal`.
+    pub fn nominal_ty(self, nominal: Nominal) -> int {
+        match nominal {
+            Nominal.Struct(id) => { return self.intern(TypeKind.Struct(id)); }
+            Nominal.Enum(id) => { return self.intern(TypeKind.Enum(id)); }
+        }
+    }
+
+    pub fn nominal_path(self, nominal: Nominal) -> StructPath {
+        match nominal {
+            Nominal.Struct(id) => { return self.structs[id].path; }
+            Nominal.Enum(id) => { return self.enums[id].path; }
+        }
+    }
+
+    # The `T` of a `T | None`, any other type unchanged.
+    fn strip_optional(self, ty: int) -> int {
+        let inner = self.as_optional(ty);
+        if inner is None {
+            return ty;
+        }
+        return inner;
+    }
+
+    # ---- Classification ----
+
+    # Whether `ty` is a `T | None` stored as a `{ tag, T }` pair: one whose `T`
+    # is not a reference and therefore has no null niche.
+    pub fn is_tagged_optional(self, ty: int) -> bool {
+        match self.get(ty) {
+            TypeKind.Optional(inner) => { return not self.is_reference(inner); }
+            _ => { return False; }
+        }
+    }
+
+    # Whether `ty` is an LLVM `ptr`. A `T | None` is one exactly when `T` is,
+    # and an enum when it is Tier 3.
+    pub fn is_reference(self, ty: int) -> bool {
+        match self.get(ty) {
+            TypeKind.Optional(inner) => { return self.is_reference(inner); }
+            TypeKind.Enum(id) => { return self.enums[id].layout == EnumLayout.Heap; }
+            TypeKind.Str | TypeKind.Bytes | TypeKind.Struct(_) | TypeKind.CPtr => { return True; }
+            TypeKind.List(_) | TypeKind.Dict(_, _) | TypeKind.Set(_) => { return True; }
+            TypeKind.Opaque(_) => { return True; }
+            TypeKind.Error | TypeKind.Unit | TypeKind.Int | TypeKind.Float => { return False; }
+            TypeKind.Bool | TypeKind.Tuple(_) | TypeKind.Result(_, _) => { return False; }
+        }
+    }
+
+    # Whether a value of `ty` can never contain a pointer the GC must trace.
+    pub fn is_pointer_free(self, ty: int) -> bool {
+        match self.get(ty) {
+            TypeKind.Optional(inner) => { return self.is_pointer_free(inner); }
+            TypeKind.Error | TypeKind.Unit | TypeKind.Int | TypeKind.Float => { return True; }
+            TypeKind.Bool | TypeKind.CPtr => { return True; }
+            TypeKind.Str | TypeKind.Bytes | TypeKind.Struct(_) => { return False; }
+            TypeKind.List(_) | TypeKind.Dict(_, _) | TypeKind.Set(_) => { return False; }
+            TypeKind.Opaque(_) => { return False; }
+            TypeKind.Tuple(id) => {
+                for member in self.tuples[id] {
+                    if not self.is_pointer_free(member) {
+                        return False;
+                    }
+                }
+                return True;
+            }
+            TypeKind.Result(ok, err) => {
+                return self.is_pointer_free(ok) and self.is_pointer_free(err);
+            }
+            TypeKind.Enum(id) => {
+                match self.enums[id].layout {
+                    EnumLayout.Unit => { return True; }
+                    EnumLayout.Inline(inline) => { return SlotClass.Ptr not in inline.slots; }
+                    EnumLayout.Heap => { return False; }
+                }
+            }
+        }
+    }
+
+    # Whether `print` and `==` are defined for `ty` without any protocol
+    # method. A struct or enum value, and anything containing one, needs its
+    # `__repr__` / `__eq__`, which only the checker can look up.
+    pub fn is_printable(self, ty: int) -> bool {
+        match self.get(ty) {
+            TypeKind.Optional(inner) => { return self.is_printable(inner); }
+            TypeKind.Int | TypeKind.Float | TypeKind.Bool => { return True; }
+            TypeKind.Str | TypeKind.Bytes => { return True; }
+            TypeKind.Opaque(kind) => { return kind.has_repr(); }
+            TypeKind.List(elem) => { return self.is_printable(elem); }
+            TypeKind.Set(elem) => { return self.is_printable(elem); }
+            TypeKind.Dict(key, value) => {
+                return self.is_printable(key) and self.is_printable(value);
+            }
+            TypeKind.Tuple(id) => {
+                for member in self.tuples[id] {
+                    if not self.is_printable(member) {
+                        return False;
+                    }
+                }
+                return True;
+            }
+            # A unit payload prints as `None`: `Ok(None)`.
+            TypeKind.Result(ok, err) => {
+                return (ok == TYPE_UNIT or self.is_printable(ok))
+                    and (err == TYPE_UNIT or self.is_printable(err));
+            }
+            TypeKind.Error | TypeKind.Unit | TypeKind.Struct(_) => { return False; }
+            TypeKind.Enum(_) | TypeKind.CPtr => { return False; }
+        }
+    }
+
+    # Whether `print` writes part of a `ty` value before it runs a user
+    # `__repr__`: a container, or a `T | None` of one, holding a struct or enum
+    # value at any depth. Such a value is rendered into a buffer first.
+    pub fn prints_with_user_code(self, ty: int) -> bool {
+        match self.get(ty) {
+            TypeKind.Optional(inner) => { return self.prints_with_user_code(inner); }
+            TypeKind.Struct(_) | TypeKind.Enum(_) => { return False; }
+            _ => { return self.contains_class(ty); }
+        }
+    }
+
+    # Whether a value of `ty` may hold a struct or enum value.
+    pub fn contains_class(self, ty: int) -> bool {
+        match self.get(ty) {
+            TypeKind.Struct(_) | TypeKind.Enum(_) => { return True; }
+            TypeKind.List(elem) => { return self.contains_class(elem); }
+            TypeKind.Set(elem) => { return self.contains_class(elem); }
+            TypeKind.Optional(elem) => { return self.contains_class(elem); }
+            TypeKind.Dict(key, value) => {
+                return self.contains_class(key) or self.contains_class(value);
+            }
+            TypeKind.Result(ok, err) => {
+                return self.contains_class(ok) or self.contains_class(err);
+            }
+            TypeKind.Tuple(id) => {
+                for member in self.tuples[id] {
+                    if self.contains_class(member) {
+                        return True;
+                    }
+                }
+                return False;
+            }
+            _ => { return False; }
+        }
+    }
+}
+
+fn copy_struct_info(info: StructInfo) -> StructInfo {
+    return StructInfo(
+        name=info.name,
+        fields=info.fields,
+        has_pointers=info.has_pointers,
+        path=info.path,
+    );
+}
+
+fn copy_enum_info(info: EnumInfo) -> EnumInfo {
+    return EnumInfo(
+        kind=info.kind,
+        backing=info.backing,
+        backing_invalid=info.backing_invalid,
+        name=info.name,
+        path=info.path,
+        variants=info.variants,
+        is_recursive=info.is_recursive,
+        derived_eq_hash=info.derived_eq_hash,
+        layout=info.layout,
+    );
+}

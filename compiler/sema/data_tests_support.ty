@@ -1,0 +1,96 @@
+# Assertions and shorthands shared by the self-tests of `compiler/sema/`.
+
+import std.process;
+
+import ast.items.FnDecl;
+import ast.items.StructDecl;
+import ast.nodes.Block;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.types_core.TypeArena;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+
+pub fn fail(msg: str) {
+    eprint(f"sema data self-test failed: {msg}");
+    process.exit(1);
+}
+
+pub fn check_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+pub fn check_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+pub fn check_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+pub fn check_opt(actual: int | None, expected: int | None, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+pub fn sp(start: int, end: int) -> tuple<int, int, int> {
+    return diag_types.span_new(0, start, end);
+}
+
+pub fn ident(name: str, start: int) -> Ident {
+    return Ident.new(name, sp(start, start + len(name)));
+}
+
+# `fn name() {}` with its name at `start`.
+pub fn fn_decl(name: str, start: int) -> FnDecl {
+    return FnDecl(
+        is_pub=False,
+        name=ident(name, start),
+        generics=[],
+        params=[],
+        ret=None,
+        body=Block(stmts=[], tail=None, open_end=False, span=sp(start, start)),
+        span=sp(start, start + len(name)),
+    );
+}
+
+# `struct name {}` with its name at `start`.
+pub fn struct_decl(name: str, start: int) -> StructDecl {
+    return StructDecl(
+        derives=[],
+        is_pub=False,
+        name=ident(name, start),
+        generics=[],
+        fields=[],
+        span=sp(start, start + len(name)),
+    );
+}
+
+# The path of the instance `base<args>` of a type of `module`.
+pub fn path(module: str, base: str, args: list<int>) -> StructPath {
+    return StructPath(module=module, base=base, args=args);
+}
+
+# Fields `f0`, `f1`, ... of the given types.
+pub fn fields_of(types: list<int>) -> list<FieldInfo> {
+    let out: list<FieldInfo> = [];
+    for ty in types {
+        out.append(FieldInfo(name=f"f{len(out)}", ty=ty));
+    }
+    return out;
+}
+
+# Declares the struct `name` of the entry module with those field types and
+# returns its type id.
+pub fn declare(types: TypeArena, name: str, members: list<int>) -> int {
+    let (id, ty) = types.declare_class(name);
+    types.set_fields(id, fields_of(members));
+    return ty;
+}

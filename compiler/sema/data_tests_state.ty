@@ -1,0 +1,357 @@
+# Self-tests of the per-function state: scopes, definite assignment,
+# narrowing, compile-time names, and how items are spelled in symbols.
+
+import ast.items.EnumKind;
+import ast.items.Param;
+import ast.ops.BinOp;
+import sema.data_tests_support as t;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirExprKind;
+import sema.state as checker_state;
+import sema.state_fn.Assigned;
+import sema.state_fn.Binding;
+import sema.state_fn.BindingKind;
+import sema.state_fn.ConstBindings;
+import sema.state_fn.ConstDescriptor;
+import sema.state_fn.Flow;
+import sema.state_fn.FnState;
+import sema.state_fn.NarrowState;
+import sema.state_fn.Narrowed;
+import sema.state_fn.Scopes;
+import sema.state_modules;
+import sema.state_modules.ImportBinding;
+import sema.state_modules.ItemInfo;
+import sema.state_modules.ItemKind;
+import sema.state_modules.ModuleInfo;
+import sema.state_modules.Modules;
+import sema.state_tables;
+import sema.state_tables.DiagSet;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthKind;
+import sema.symbols;
+import sema.symbols.ConstValue;
+import sema.types_defs;
+
+fn test_scopes() {
+    let scopes = Scopes.new();
+    scopes.bind("x", 0);
+    let outer = scopes.mark();
+    scopes.bind("x", 1);
+    scopes.bind("y", 2);
+    let inner = scopes.mark();
+    scopes.bind("x", 3);
+    scopes.bind("x", 4);
+    t.check_opt(scopes.get("x"), 4, "the latest binding wins");
+    scopes.restore(inner);
+    t.check_opt(scopes.get("x"), 1, "leaving the inner scope");
+    t.check_opt(scopes.get("y"), 2, "an outer name survives it");
+    scopes.restore(outer);
+    t.check_opt(scopes.get("x"), 0, "leaving the outer scope");
+    t.check_true(not scopes.contains("y"), "y is out of scope");
+    scopes.restore(0);
+    t.check_opt(scopes.get("x"), None, "nothing is left");
+}
+
+fn test_bindings() {
+    let hidden = Binding.hidden();
+    t.check_true(hidden.mutable and hidden.kind == BindingKind.Hidden, "hidden binding");
+    t.check_true(not Binding.param(None).mutable, "an undeclared parameter is immutable");
+    let own = Binding.param(fn_param("self", True, True));
+    t.check_true(own.kind == BindingKind.SelfParam and not own.mutable, "self is immutable");
+    let param = Binding.param(fn_param("x", False, True));
+    t.check_true(param.kind == BindingKind.Param and param.mutable, "mut x");
+}
+
+fn fn_param(name: str, is_self: bool, mutable: bool) -> Param {
+    return Param(
+        name=t.ident(name, 0),
+        ty=None,
+        default=None,
+        is_self=is_self,
+        mutable=mutable,
+        span=t.sp(0, 1),
+    );
+}
+
+fn flags(definite: list<bool>, maybe: list<bool>) -> Assigned {
+    return Assigned(definite=definite, maybe=maybe);
+}
+
+fn test_assigned() {
+    let a = flags([True, True, False], [True, True, False]);
+    let b = flags([True, False], [True, False]);
+    let both = Assigned.join(Flow.Falls, a, Flow.Falls, b);
+    t.check_true(both.definite == [True, False, False], "definite on both paths");
+    t.check_true(both.maybe == [True, True, False], "maybe on either path");
+    let one = Assigned.join(Flow.Diverges, a, Flow.Falls, b);
+    t.check_true(one.definite == [True, False, False], "a diverging branch is ignored");
+    t.check_true(one.maybe == [True, False, False], "for maybe as well");
+    let other = Assigned.join(Flow.Falls, a, Flow.Diverges, b);
+    t.check_true(other.definite == [True, True, False], "on the other side too");
+    let none = Assigned.join(Flow.Diverges, a, Flow.Diverges, a);
+    t.check_true(none.maybe == [False, False, False], "an unreachable join holds nothing");
+
+    let state = Assigned.new();
+    state.declare(2, False);
+    t.check_true(state.definite == [False, False, False], "earlier locals are unassigned");
+    state.assign(1);
+    t.check_true(state.is_definite(1) and state.is_maybe(1), "assigned");
+    state.assume_assigned(2);
+    t.check_true(state.is_definite(2) and not state.is_maybe(2), "assumed after an error");
+    state.assume_assigned(9);
+    t.check_int(len(state.definite), 3, "an unknown local is not assumed");
+    t.check_true(not state.is_definite(9), "nor assigned");
+    let saved = state.copy();
+    state.truncate(1);
+    t.check_true(not state.is_definite(1), "forgotten past its scope");
+    t.check_true(saved.is_definite(1), "a copy keeps it");
+}
+
+fn test_narrowed() {
+    let a = Narrowed.new();
+    a.insert(0, NarrowState.NotNone);
+    a.insert(2, NarrowState.IsOk);
+    a.insert(3, NarrowState.IsErr);
+    let b = Narrowed.new();
+    b.insert(0, NarrowState.NotNone);
+    b.insert(1, NarrowState.NotNone);
+    b.insert(2, NarrowState.IsErr);
+
+    let both = Narrowed.join(Flow.Falls, a, Flow.Falls, b);
+    t.check_true(both.get(0) == NarrowState.NotNone, "agreed");
+    t.check_true(both.get(1) is None, "known on one path only");
+    t.check_true(both.get(2) is None, "contradicting");
+    t.check_true(both.get(3) is None, "past the end of the other");
+    let early = Narrowed.join(Flow.Diverges, a, Flow.Falls, b);
+    t.check_true(early.get(1) == NarrowState.NotNone, "early return keeps the other branch");
+    early.remove(1);
+    t.check_true(b.get(1) == NarrowState.NotNone, "the join does not share its input");
+    let none = Narrowed.join(Flow.Diverges, a, Flow.Diverges, b);
+    t.check_true(none.get(0) is None, "an unreachable join knows nothing");
+
+    let saved = a.copy();
+    a.truncate(1);
+    a.remove(7);
+    t.check_true(a.get(2) is None and a.get(7) is None, "truncated");
+    t.check_true(saved.get(2) == NarrowState.IsOk, "a copy keeps it");
+}
+
+fn test_const_bindings() {
+    let names = ConstBindings(entries=[]);
+    names.push("f", ConstDescriptor.StructField(struct_id=1, field_idx=0), t.sp(1, 2));
+    names.push("v", ConstDescriptor.EnumVariant(enum_id=2, variant_idx=3), t.sp(3, 4));
+    names.push("f", ConstDescriptor.TupleMember(tuple_id=4, member_idx=5), t.sp(5, 6));
+    let inner = names.get("f");
+    if inner is None {
+        t.fail("f is bound");
+        return;
+    }
+    t.check_true(
+        inner.desc == ConstDescriptor.TupleMember(tuple_id=4, member_idx=5),
+        "the innermost f",
+    );
+    names.pop();
+    let outer = names.get("f");
+    if outer is not None {
+        t.check_true(outer.span == t.sp(1, 2), "the outer f");
+    } else {
+        t.fail("the outer f is bound");
+    }
+    t.check_true(names.contains("v") and not names.contains("g"), "contains");
+
+    let state = FnState.new("area", types_defs.TYPE_INT);
+    t.check_str(state.fn_name, "area", "function name");
+    t.check_true(state.ret_span is None and not state.is_main, "fresh function state");
+    t.check_int(state.ret_ty, types_defs.TYPE_INT, "return type");
+}
+
+fn test_symbols() {
+    t.check_str(symbols.mangle("main"), "ty_user_main", "function symbol");
+    t.check_str(symbols.method_symbol("A", "b__c"), "ty_method_A.b__c", "method symbol");
+    t.check_str(symbols.symbol_of_key("geo.shapes.Circle"), "geo$shapes$Circle", "key symbol");
+    t.check_str(symbols.symbol_safe("ty_user_max<int>"), "ty_user_max.Lint.G", "instance");
+    t.check_str(
+        symbols.symbol_safe("ty_user_f<list<int>, tuple<str, float>>"),
+        "ty_user_f.Llist.Lint.G.Ctuple.Lstr.Cfloat.G.G",
+        "nested type arguments",
+    );
+    t.check_str(
+        symbols.symbol_safe("ty_method_Stack<Node | None>.push"),
+        "ty_method_Stack.LNode.UNone.G.push",
+        "optional type argument",
+    );
+    let instances = [
+        "f<list<int>>", "f<list<int>, int>", "f<tuple<int, int>>",
+        "f<tuple<int>, int>", "f<Pair<int, int>>", "f<Pair<int>, int>",
+    ];
+    let distinct: set<str> = set();
+    for name in instances {
+        distinct.add(symbols.symbol_safe(name));
+    }
+    t.check_int(len(distinct), len(instances), "no two instances share a symbol");
+
+    t.check_str(checker_state.shorten("max<int>"), "max<int>", "a short name stays");
+    let mut deep = "int";
+    for _ in range(30) {
+        deep = f"list<{deep}>";
+    }
+    let cut = checker_state.shorten(f"f<{deep}>");
+    t.check_str(
+        cut,
+        "f<list<list<list<list<list<list<list<list<list<…>>>>>>>>>>",
+        "a long name is cut after a bracket",
+    );
+    t.check_str(
+        checker_state.shorten("a" + "".join(["é" for _ in range(30)])),
+        "a" + "".join(["é" for _ in range(23)]) + "…",
+        "a name without brackets is cut between characters",
+    );
+}
+
+fn test_constants() {
+    let span = t.sp(4, 6);
+    let e = ConstValue.Str("hi").to_expr(span);
+    match e.kind {
+        HirExprKind.Str(text) => { t.check_str(text, "hi", "folded literal"); }
+        _ => { t.fail("a str constant folds into a str literal"); }
+    }
+    t.check_true(e.span == span, "literal span");
+    t.check_int(e.ty, types_defs.TYPE_STR, "literal type");
+    let values = [
+        ConstValue.Unit, ConstValue.Int(1), ConstValue.Float(1.5),
+        ConstValue.Bool(True), ConstValue.Str(""),
+    ];
+    t.check_true([v.ty() for v in values] == [1, 2, 3, 4, 5], "constant types");
+    t.check_true(ConstValue.Int(1) != ConstValue.Bool(True), "constants of two types differ");
+}
+
+fn mk_module(path: str, is_entry: bool) -> ModuleInfo {
+    return ModuleInfo(
+        path=path,
+        is_entry=is_entry,
+        is_std=False,
+        native_only=False,
+        items={},
+        bindings={},
+        imported_from={},
+        submodules=[],
+    );
+}
+
+fn test_modules() {
+    let modules = Modules.new();
+    t.check_int(modules.entry(), 0, "an empty table still names an entry");
+    let shapes = modules.add(mk_module("geo.shapes", False), 5);
+    let main = modules.add(mk_module("main", True), 2);
+    let virtual = modules.add(mk_module("std.io", False), None);
+    modules.get(shapes).items["libc"] = ItemInfo(
+        kind=ItemKind.Extern,
+        is_pub=True,
+        span=t.sp(0, 1),
+    );
+    t.check_int(modules.entry(), main, "the marked entry");
+    let _ = modules.add(mk_module("second", True), 7);
+    t.check_int(modules.entry(), main, "the first marked entry");
+    t.check_opt(modules.by_path("geo.shapes"), shapes, "by path");
+    t.check_opt(modules.by_path("main"), None, "the entry has no importable path");
+    t.check_opt(modules.by_path("std.io"), virtual, "a virtual module has a path");
+    t.check_int(modules.of_span((5, 1, 2)), shapes, "module of a file");
+    t.check_int(modules.of_span((9, 1, 2)), main, "an unknown file is the entry");
+    t.check_str(modules.key(shapes, "Circle"), "geo.shapes.Circle", "qualified key");
+    t.check_str(modules.key(main, "Circle"), "Circle", "entry key");
+    t.check_str(modules.qualifier(main), "", "entry qualifier");
+    t.check_true(modules.split_key("geo.shapes.Circle") == (shapes, "Circle"), "split");
+    t.check_true(modules.split_key("Circle") == (main, "Circle"), "split an entry key");
+    t.check_true(modules.split_key("no.such.X") == (main, "no.such.X"), "split nonsense");
+    t.check_true(modules.extern_block_name_of_key("geo.shapes.libc") == "libc", "extern block");
+    t.check_true(modules.extern_block_name_of_key("libc") is None, "of another module");
+    modules.entry_imports[shapes] = t.sp(7, 9);
+    modules.entry_imports[main] = t.sp(7, 9);
+    t.check_true(modules.entry_import_of(shapes) == t.sp(7, 9), "reached through");
+    t.check_true(modules.entry_import_of(main) is None, "the entry is not imported");
+    t.check_true(modules.entry_import_of(virtual) is None, "never reached");
+}
+
+fn test_keys() {
+    t.check_str(state_modules.path_of_key("geo.shapes.Circle"), "geo.shapes", "path of key");
+    t.check_str(state_modules.path_of_key("Circle"), "", "path of an entry key");
+    t.check_str(state_modules.bare("geo.shapes.Circle"), "Circle", "bare name");
+    t.check_str(state_modules.bare("Circle"), "Circle", "bare entry name");
+    t.check_str(state_modules.display_key("geo.Point", "geo"), "Point", "in its module");
+    t.check_str(state_modules.display_key("geo.Point", ""), "geo.Point", "in the entry");
+    t.check_str(state_modules.display_key("Point", "geo"), "Point", "an entry item");
+    t.check_str(state_modules.strip_qualifier("geo.Point.dist", "geo"), "Point.dist", "strip");
+    t.check_str(state_modules.strip_qualifier("geometry.f", "geo"), "geometry.f", "a prefix");
+    t.check_str(state_modules.strip_qualifier("geo.f", ""), "geo.f", "in the entry module");
+
+    t.check_str(ItemKind.Enum(EnumKind.Pure).noun(), "enum", "noun of a pure enum");
+    t.check_str(ItemKind.Enum(EnumKind.Union).noun(), "union", "noun of a union");
+    t.check_str(ItemKind.Extern.noun(), "extern block", "noun of an extern block");
+    let bindings = [
+        ImportBinding.Module(module=1, span=t.sp(1, 2)),
+        ImportBinding.Item(key="geo.f", span=t.sp(2, 3)),
+        ImportBinding.Poisoned(span=t.sp(3, 4)),
+    ];
+    for i in range(3) {
+        t.check_true(bindings[i].span() == t.sp(i + 1, i + 2), f"import binding {i}");
+    }
+}
+
+fn test_builtin_traits() {
+    let all = BuiltinTrait.values();
+    t.check_int(len(all), 11, "builtin traits");
+    for builtin in all {
+        t.check_true(BuiltinTrait.from_method(builtin.method()) == builtin, builtin.name);
+        t.check_true(BuiltinTrait.of_id(builtin.ordinal) == builtin, "id is the ordinal");
+        let dunder = builtin.is_derivable() or not builtin.is_binary();
+        t.check_true(dunder or builtin.ret_text() == "Self", f"{builtin.name} returns Self");
+    }
+    t.check_true(BuiltinTrait.of_id(11) is None, "a declared trait is not builtin");
+    t.check_true(BuiltinTrait.from_method("__ne__") is None, "__ne__ has no trait");
+    t.check_true(BuiltinTrait.of_binop(BinOp.Div) == BuiltinTrait.Div, "trait of `/`");
+    t.check_true(BuiltinTrait.of_binop(BinOp.Pow) is None, "`**` has no trait");
+    t.check_str(BuiltinTrait.Div.method(), "__truediv__", "method of `/`");
+    t.check_true(BuiltinTrait.Hash.requires_eq(), "Hash needs Eq");
+    t.check_true(not BuiltinTrait.Repr.requires_eq(), "Repr does not");
+
+    let kinds = [
+        SynthKind.TupleHash, SynthKind.Min, SynthKind.Max, SynthKind.KeyProbe, SynthKind.Sort,
+    ];
+    let keys: set<tuple<int, int, int>> = set();
+    for kind in kinds {
+        keys.add(kind.key(2));
+        keys.add(kind.key(5));
+    }
+    for builtin in all {
+        keys.add(SynthKind.Derive(builtin).key(2));
+    }
+    for op in CmpOp.values() {
+        keys.add(SynthKind.TupleOrder(op).key(2));
+    }
+    t.check_int(len(keys), 27, "every helper has its own key");
+}
+
+fn test_diag_set() {
+    let seen = DiagSet.new();
+    let a = state_tables.diag_key("m", t.sp(1, 2));
+    let b = state_tables.diag_key("m", None);
+    t.check_true(seen.insert(a) and seen.insert(b), "two places, two diagnostics");
+    t.check_true(not seen.insert(a), "a repeat");
+    t.check_int(seen.len(), 2, "two keys");
+    seen.truncate(1);
+    t.check_true(not seen.insert(a) and seen.insert(b), "only the later one was forgotten");
+}
+
+pub fn run() {
+    test_scopes();
+    test_bindings();
+    test_assigned();
+    test_narrowed();
+    test_const_bindings();
+    test_symbols();
+    test_constants();
+    test_modules();
+    test_keys();
+    test_builtin_traits();
+    test_diag_set();
+}

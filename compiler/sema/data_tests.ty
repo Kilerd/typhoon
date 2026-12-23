@@ -1,0 +1,16 @@
+# Self-tests of the data layer of `compiler/sema/`: the typed IR, the type
+# arena, symbols, and the checker state.
+
+import sema.data_tests_checker;
+import sema.data_tests_hir;
+import sema.data_tests_layout;
+import sema.data_tests_state;
+import sema.data_tests_types;
+
+pub fn run_sema_data_self_test() {
+    data_tests_types.run();
+    data_tests_layout.run();
+    data_tests_hir.run();
+    data_tests_state.run();
+    data_tests_checker.run();
+}

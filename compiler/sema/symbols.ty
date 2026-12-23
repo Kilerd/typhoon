@@ -1,0 +1,194 @@
+# How items are spelled in symbols, and the program-wide records of declared
+# functions, constants, structs, enums and C functions.
+#
+# A free function is `ty_user_<name>`, a method `ty_method_<struct>.<name>`; an
+# item of a non-entry module `a.b` is qualified as `a$b$Name`, and
+# `symbol_safe` escapes the punctuation of a generic instance's type arguments.
+
+import ast.items.FnDecl;
+import ast.types.GenericParam;
+import sema.hir_kinds.ExternAbi;
+import sema.hir_kinds.ExternRet;
+import sema.hir_kinds.ExternType;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_program.HirLinkInput;
+import sema.hir_program.HirNativeOnlyUse;
+import sema.types_defs;
+import support.buf.ByteBuf;
+
+# The symbol of a method or associated function before escaping. The `.` keeps
+# `A.b__c` and `A__b.c` distinct, because no identifier contains one.
+pub fn method_symbol(nominal: str, method: str) -> str {
+    return f"ty_method_{nominal}.{method}";
+}
+
+# The symbol of a user function before escaping.
+pub fn mangle(name: str) -> str {
+    return f"ty_user_{name}";
+}
+
+# The symbol spelling of an item key: `geo.shapes.Circle` becomes
+# `geo$shapes$Circle`, an entry-module key stays bare.
+pub fn symbol_of_key(key: str) -> str {
+    return key.replace(".", "$");
+}
+
+# Turns an instance name such as `ty_user_max<list<int>>` into a plain LLVM
+# identifier: `<` becomes `.L`, `>` `.G`, `,` `.C` and `|` `.U`, and spaces are
+# dropped. The mapping is injective, because no identifier contains a `.`.
+pub fn symbol_safe(name: str) -> str {
+    let out = ByteBuf.new();
+    for b in name.encode() {
+        match b {
+            0x3C => { out.push_str(".L"); }
+            0x3E => { out.push_str(".G"); }
+            0x2C => { out.push_str(".C"); }
+            0x7C => { out.push_str(".U"); }
+            0x20 => {}
+            _ => { out.push_byte(b); }
+        }
+    }
+    return out.to_str();
+}
+
+# What a constant expression evaluates to. `Unit` is the literal `None`, useful
+# only as the default of a `T | None` field or parameter.
+@derive(Eq)
+pub union ConstValue {
+    Int(int)
+    Float(float)
+    Bool(bool)
+    Str(str)
+    Unit
+}
+
+impl ConstValue {
+    pub fn ty(self) -> int {
+        match self {
+            ConstValue.Int(_) => { return types_defs.TYPE_INT; }
+            ConstValue.Float(_) => { return types_defs.TYPE_FLOAT; }
+            ConstValue.Bool(_) => { return types_defs.TYPE_BOOL; }
+            ConstValue.Str(_) => { return types_defs.TYPE_STR; }
+            ConstValue.Unit => { return types_defs.TYPE_UNIT; }
+        }
+    }
+
+    # The literal this constant is folded into at every use.
+    pub fn to_expr(self, span: tuple<int, int, int>) -> HirExpr {
+        let kind = match self {
+            ConstValue.Int(v) => { HirExprKind.Int(v) }
+            ConstValue.Float(v) => { HirExprKind.Float(v) }
+            ConstValue.Bool(v) => { HirExprKind.Bool(v) }
+            ConstValue.Str(v) => { HirExprKind.Str(v) }
+            ConstValue.Unit => { HirExprKind.Unit }
+        };
+        return HirExpr.new(kind, self.ty(), span);
+    }
+}
+
+# A checked signature, available before any body is checked. `self_ty` is the
+# type a method or associated function belongs to; `has_receiver` tells the
+# first from the second.
+pub struct FnSig {
+    name: str
+    symbol: str
+    params: list<ParamSig>
+    ret: int
+    name_span: tuple<int, int, int>
+    self_ty: int | None
+    has_receiver: bool
+}
+
+pub struct ParamSig {
+    name: str
+    ty: int
+    span: tuple<int, int, int>
+    default: ConstValue | None
+}
+
+pub struct ConstEntry {
+    value: ConstValue
+    span: tuple<int, int, int>
+}
+
+# A declared struct: one constant default, or `None`, per field.
+pub struct StructEntry {
+    id: int
+    name_span: tuple<int, int, int>
+    defaults: list<ConstValue | None>
+}
+
+pub struct EnumEntry {
+    id: int
+    name_span: tuple<int, int, int>
+}
+
+# A method or associated function of a struct or enum. `params` are the type
+# parameters of the `impl` block it comes from, which name those of the type
+# position by position inside that block.
+pub struct MethodDecl {
+    decl: FnDecl
+    params: list<GenericParam>
+}
+
+# The recorded C ABI of a symbol, for the program-wide consistency check.
+pub struct ExternSymbolSig {
+    params: list<ExternAbi>
+    ret: ExternAbi | None
+    span: tuple<int, int, int>
+}
+
+# One checked C function signature; `params` pairs each boundary type with the
+# type id of the argument.
+pub struct ExternFnSig {
+    symbol: str
+    display: str
+    params: list<tuple<ExternType, int>>
+    ret: ExternRet
+    ret_ty: int
+    span: tuple<int, int, int>
+}
+
+pub struct ExternBlockEntry {
+    name: str
+    name_span: tuple<int, int, int>
+    fns: dict<str, ExternFnSig>
+    first_fn: str | None
+}
+
+# Program-wide FFI state: `extern` blocks by item key, C symbols by name, and
+# the link inputs and native-only uses in the order they were collected.
+pub struct Ffi {
+    blocks: dict<str, ExternBlockEntry>
+    symbols: dict<str, ExternSymbolSig>
+    links: list<HirLinkInput>
+    native_only_uses: list<HirNativeOnlyUse>
+    seen_uses: set<tuple<int, int, int>>
+}
+
+impl Ffi {
+    pub fn new() -> Self {
+        return Ffi(blocks={}, symbols={}, links=[], native_only_uses=[], seen_uses=set());
+    }
+
+    # Where the extern block `key` was declared, if it exists.
+    pub fn block_span(self, key: str) -> tuple<int, int, int> | None {
+        if key in self.blocks {
+            return self.blocks[key].name_span;
+        }
+        return None;
+    }
+
+    pub fn has_seen_use(self, span: tuple<int, int, int>) -> bool {
+        return span in self.seen_uses;
+    }
+
+    # Records a native-only use, once per source span.
+    pub fn record_native_only(self, use_info: HirNativeOnlyUse) {
+        if use_info.span not in self.seen_uses {
+            self.seen_uses.add(use_info.span);
+            self.native_only_uses.append(use_info);
+        }
+    }
+}

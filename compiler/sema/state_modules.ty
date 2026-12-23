@@ -1,0 +1,286 @@
+# The modules of the program, what they declare, and what their imports bind.
+#
+# Every top-level item is registered under a *key*: its bare name in the entry
+# module, `a.b.Name` in module `a.b`. A `.` never occurs in an identifier, so
+# keys of different modules never collide.
+
+import ast.items.EnumKind;
+
+# The text of a name whose import failed, so that every use of it is silent.
+# Not an identifier, so no source name can spell it.
+pub const UNRESOLVED: str = "{unresolved}";
+
+# What kind of item a top-level name declares.
+@derive(Eq)
+pub union ItemKind {
+    Fn
+    Struct
+    Enum(EnumKind)
+    Trait
+    Const
+    Type
+    Extern
+}
+
+impl ItemKind {
+    # How a diagnostic calls it: "function `f` is private".
+    pub fn noun(self) -> str {
+        match self {
+            ItemKind.Fn => { return "function"; }
+            ItemKind.Struct => { return "struct"; }
+            ItemKind.Enum(kind) => { return kind.noun(); }
+            ItemKind.Trait => { return "trait"; }
+            ItemKind.Const => { return "constant"; }
+            ItemKind.Type => { return "type"; }
+            ItemKind.Extern => { return "extern block"; }
+        }
+    }
+}
+
+# A top-level item a module declares; `span` is that of its name.
+pub struct ItemInfo {
+    kind: ItemKind
+    is_pub: bool
+    span: tuple<int, int, int>
+}
+
+# What an `import` binds: a module alias (only the base of a qualified name),
+# an item by its key, or nothing because it was rejected.
+pub union ImportBinding {
+    Module(module: int, span: tuple<int, int, int>)
+    Item(key: str, span: tuple<int, int, int>)
+    Poisoned(span: tuple<int, int, int>)
+}
+
+impl ImportBinding {
+    # The span of the name the import binds.
+    pub fn span(self) -> tuple<int, int, int> {
+        match self {
+            ImportBinding.Module(span=span, ..) => { return span; }
+            ImportBinding.Item(span=span, ..) => { return span; }
+            ImportBinding.Poisoned(span=span) => { return span; }
+        }
+    }
+}
+
+# Who may call one method: every module, only the module of its struct (because
+# the method is not `pub`, or, for `Struct`, because the struct is not), or the
+# modules that may name the trait it comes from.
+@derive(Eq)
+pub union MemberVis {
+    Public
+    Private(int)
+    Struct(int)
+    Trait(int)
+}
+
+# A recorded method. `owner` is the key of its struct, or of its trait for
+# `MemberVis.Trait`.
+pub struct Member {
+    vis: MemberVis
+    name: str
+    owner: str
+    has_receiver: bool
+}
+
+# One module. `path` is the dotted path, the stem of the entry file for the
+# entry module. `items` and `bindings` are by name, `imported_from` is the
+# written path of each import by bound name, and `submodules` are the module
+# files directly below it.
+pub struct ModuleInfo {
+    path: str
+    is_entry: bool
+    is_std: bool
+    native_only: bool
+    items: dict<str, ItemInfo>
+    bindings: dict<str, ImportBinding>
+    imported_from: dict<str, str>
+    submodules: list<str>
+}
+
+# Every module, in load order; a module id is an index into `infos`.
+#
+# `members` are the methods not every module may call, by the span of their
+# name. `reported` holds the (use, declaration) span pairs reported as
+# invisible, flattened. `exempt` is set while the compiler itself calls
+# methods. `entry_imports` maps a module to the `import` of the entry module
+# through which it is first reached.
+pub struct Modules {
+    infos: list<ModuleInfo>
+    file_ids: dict<int, int>
+    path_ids: dict<str, int>
+    entry_id: int | None
+    members: dict<tuple<int, int, int>, Member>
+    reported: set<tuple<int, int, int, int, int, int>>
+    exempt: bool
+    entry_imports: dict<int, tuple<int, int, int>>
+}
+
+impl Modules {
+    pub fn new() -> Self {
+        return Modules(
+            infos=[],
+            file_ids={},
+            path_ids={},
+            entry_id=None,
+            members={},
+            reported=set(),
+            exempt=False,
+            entry_imports={},
+        );
+    }
+
+    # Registers a module parsed from `file`, `None` for a virtual `std` module,
+    # and returns its id.
+    pub fn add(self, info: ModuleInfo, file: int | None) -> int {
+        let id = len(self.infos);
+        self.infos.append(info);
+        if file is not None {
+            self.file_ids[file] = id;
+        }
+        if not info.is_entry {
+            self.path_ids[info.path] = id;
+        } else if self.entry_id is None {
+            self.entry_id = id;
+        }
+        return id;
+    }
+
+    pub fn get(self, id: int) -> ModuleInfo {
+        return self.infos[id];
+    }
+
+    # The entry module; the first module when none is marked.
+    pub fn entry(self) -> int {
+        let id = self.entry_id;
+        if id is None {
+            return 0;
+        }
+        return id;
+    }
+
+    # The non-entry module at `path`.
+    pub fn by_path(self, path: str) -> int | None {
+        if path in self.path_ids {
+            return self.path_ids[path];
+        }
+        return None;
+    }
+
+    # The module whose file `span` points into. A synthesized node, whose span
+    # points nowhere, belongs to the entry module.
+    pub fn of_span(self, span: tuple<int, int, int>) -> int {
+        if span[0] in self.file_ids {
+            return self.file_ids[span[0]];
+        }
+        return self.entry();
+    }
+
+    # The key of the item `name` of `module`.
+    pub fn key(self, module: int, name: str) -> str {
+        let info = self.infos[module];
+        if info.is_entry {
+            return name;
+        }
+        return f"{info.path}.{name}";
+    }
+
+    # The dotted path diagnostics qualify the items of `module` with; empty for
+    # the entry module, whose items are always named bare.
+    pub fn qualifier(self, module: int) -> str {
+        let info = self.infos[module];
+        if info.is_entry {
+            return "";
+        }
+        return info.path;
+    }
+
+    # The module that declares the item `key`, and its bare name.
+    pub fn split_key(self, key: str) -> tuple<int, str> {
+        let parts = split_last_dot(key);
+        if parts is not None {
+            let module = self.by_path(parts[0]);
+            if module is not None {
+                return (module, parts[1]);
+            }
+        }
+        return (self.entry(), key);
+    }
+
+    # The bare name of `key` when it names an `extern` block in its declaring
+    # module.
+    pub fn extern_block_name_of_key(self, key: str) -> str | None {
+        let (home, bare) = self.split_key(key);
+        let items = self.infos[home].items;
+        if bare in items and items[bare].kind == ItemKind.Extern {
+            return bare;
+        }
+        return None;
+    }
+
+    # The `import` of the entry module through which `module` was reached, or
+    # `None` for the entry module itself.
+    pub fn entry_import_of(self, module: int) -> tuple<int, int, int> | None {
+        if module != self.entry() and module in self.entry_imports {
+            return self.entry_imports[module];
+        }
+        return None;
+    }
+}
+
+# Splits `text` at its last `.`, which is dropped; `None` without one.
+fn split_last_dot(text: str) -> tuple<str, str> | None {
+    let raw = text.encode();
+    let mut i = len(raw) - 1;
+    while i >= 0 {
+        if raw[i] == 0x2E {
+            let head = raw[0:i].decode().expect("a key splits into UTF-8");
+            let tail = raw[i + 1:len(raw)].decode().expect("a key splits into UTF-8");
+            return (head, tail);
+        }
+        i -= 1;
+    }
+    return None;
+}
+
+# The path of the module the item `key` belongs to, `geo` for `geo.Point`;
+# empty for an entry-module item.
+pub fn path_of_key(key: str) -> str {
+    let parts = split_last_dot(key);
+    if parts is None {
+        return "";
+    }
+    return parts[0];
+}
+
+# The bare name of the item `key`, `Point` for `geo.Point`.
+pub fn bare(key: str) -> str {
+    let parts = split_last_dot(key);
+    if parts is None {
+        return key;
+    }
+    return parts[1];
+}
+
+# How the item `key` reads in a diagnostic about the module whose
+# `Modules.qualifier` is `qualifier`: bare for an item of that module or of the
+# entry module, the full path otherwise.
+pub fn display_key(key: str, qualifier: str) -> str {
+    let parts = split_last_dot(key);
+    if parts is None {
+        return key;
+    }
+    if parts[0] != qualifier {
+        return key;
+    }
+    return parts[1];
+}
+
+# `name`, a function name such as `geo.Point.dist`, as the module with
+# `qualifier` reads it: without its own module path.
+pub fn strip_qualifier(name: str, qualifier: str) -> str {
+    if qualifier == "" or not name.startswith(f"{qualifier}.") {
+        return name;
+    }
+    return name[len(qualifier) + 1:];
+}
