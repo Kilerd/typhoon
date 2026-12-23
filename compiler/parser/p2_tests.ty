@@ -1,0 +1,497 @@
+# Comprehensive self-tests for full expression/statement/match/reflection parsing
+# and full diagnostic field assertions (count, severity, message, labels, spans, helps, notes).
+
+import std.process;
+
+import ast.dump as ast_dump;
+import ast.items.Item;
+import ast.items.Module;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.StmtKind;
+import ast.ops.BinOp;
+import ast.ops.CmpOp;
+import ast.ops.UnaryOp;
+import diag.types as diag_types;
+import parser.mod as parser_mod;
+import support.buf.ByteBuf;
+
+fn fail(msg: str) {
+    eprint(f"parser p2 self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+fn check_eq_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+fn check_eq_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+fn parse_ok(src: str, label: str) -> Module {
+    let diags = diag_types.DiagnosticBag.new();
+    let m = parser_mod.parse_module(0, src, diags);
+    if diags.has_errors() {
+        fail(f"{label}: unexpected error: {diags.items[0].message}");
+    }
+    return m;
+}
+
+fn parse_expr_ok(src: str, label: str) -> Expr {
+    let diags = diag_types.DiagnosticBag.new();
+    let e = parser_mod.parse_expr(0, src, diags);
+    if diags.has_errors() {
+        fail(f"{label}: unexpected expr error: {diags.items[0].message}");
+    }
+    return e;
+}
+
+fn parse_diags(src: str) -> tuple<Module, diag_types.DiagnosticBag> {
+    let diags = diag_types.DiagnosticBag.new();
+    let m = parser_mod.parse_module(0, src, diags);
+    return (m, diags);
+}
+
+fn prim(start: int, end: int, text: str) -> diag_types.Label {
+    return diag_types.Label.primary(diag_types.span_new(0, start, end), text);
+}
+
+fn sec(start: int, end: int, text: str) -> diag_types.Label {
+    return diag_types.Label.secondary(diag_types.span_new(0, start, end), text);
+}
+
+fn assert_single_error(
+    diags: diag_types.DiagnosticBag,
+    msg: str,
+    labels: list<diag_types.Label>,
+    helps: list<str>,
+    notes: list<str>,
+    tag: str,
+) {
+    check_eq_int(len(diags.items), 1, f"{tag} total diag count");
+    check_eq_int(diags.error_count(), 1, f"{tag} error count");
+    let d = diags.items[0];
+    check_true(d.severity == diag_types.Severity.Error, f"{tag} severity");
+    check_eq_str(d.message, msg, f"{tag} message");
+    check_eq_int(len(d.labels), len(labels), f"{tag} label count");
+    let mut i = 0;
+    while i < len(labels) {
+        let actual = d.labels[i];
+        let expected = labels[i];
+        check_true(actual.style == expected.style, f"{tag} label[{i}] style");
+        check_true(actual.span == expected.span, f"{tag} label[{i}] span");
+        check_eq_str(actual.message, expected.message, f"{tag} label[{i}] text");
+        i += 1;
+    }
+    check_eq_int(len(d.helps), len(helps), f"{tag} help count");
+    i = 0;
+    while i < len(helps) {
+        check_eq_str(d.helps[i], helps[i], f"{tag} help[{i}]");
+        i += 1;
+    }
+    check_eq_int(len(d.notes), len(notes), f"{tag} note count");
+    i = 0;
+    while i < len(notes) {
+        check_eq_str(d.notes[i], notes[i], f"{tag} note[{i}]");
+        i += 1;
+    }
+}
+
+fn test_diag_missing_semi_and_return_nl() {
+    # 1. Missing `;` before `}` on `let` declaration.
+    let (_, d1) = parse_diags("fn f() { let x = 1 }");
+    assert_single_error(
+        d1,
+        "expected `;` after a `let` declaration, found `}`",
+        [prim(19, 20, "expected `;`")],
+        ["assignments, `let`, `return`, `break` and `continue` always end with `;`"],
+        [],
+        "missing semi let",
+    );
+
+    # 2. Missing `;` at newline with `(` on next line adds line-break note.
+    let (_, d2) = parse_diags("fn f() {\n    foo\n    (1);\n}");
+    assert_single_error(
+        d2,
+        "expected `;` after an expression statement, found `(`",
+        [prim(16, 16, "add `;` here")],
+        [],
+        ["a call's `(` and an index's `[` must be on the line of the expression they apply to"],
+        "missing semi newline paren",
+    );
+
+    # 3. `return` with value on next line adds return-newline note.
+    let (_, d3) = parse_diags("fn f() -> int {\n    return\n    1;\n}");
+    assert_single_error(
+        d3,
+        "expected `;` after `return`, found `1`",
+        [prim(26, 26, "add `;` here")],
+        [],
+        ["the value of `return` must start on the same line as `return`"],
+        "return newline",
+    );
+}
+
+fn test_diag_block_stmt_and_retired_pass() {
+    # 4. `end_block_stmt` for `if` continued with `*`.
+    let (_, d4) = parse_diags("fn f(c: bool) { if c { 1 } * 2; }");
+    assert_single_error(
+        d4,
+        "an `if` statement cannot be continued with `*`",
+        [prim(27, 28, "the `if` statement ended at the `}` before this")],
+        ["to use its value, bind it first: `let v = if ... { ... } else { ... };`"],
+        [],
+        "end_block_stmt if",
+    );
+
+    # 5. `end_block_stmt` for `match` continued with `.`.
+    let (_, d5) = parse_diags("fn f(x: int) { match x { _ => {} }.foo(); }");
+    assert_single_error(
+        d5,
+        "a `match` statement cannot be continued with `.`",
+        [prim(34, 35, "the `match` statement ended at the `}` before this")],
+        ["to use its value, bind it first: `let v = match ... { ... };`"],
+        [],
+        "end_block_stmt match",
+    );
+
+    # 6. `reject_retired_pass` inside a function body.
+    let (_, d6) = parse_diags("fn f() { pass; }");
+    assert_single_error(
+        d6,
+        "unknown keyword `pass`",
+        [prim(9, 13, "`pass` is not a typhoon keyword")],
+        ["use an empty block `{}` instead"],
+        [],
+        "retired pass",
+    );
+}
+
+fn test_diag_unsupported_sync_and_value_pos() {
+    # 7. `unsupported_keyword` for `raise`.
+    let (_, d7) = parse_diags("fn f() { raise err; }");
+    assert_single_error(
+        d7,
+        "`raise` is not supported yet",
+        [prim(9, 14, "`raise` is reserved but has no meaning yet")],
+        ["return `Err(error)` instead"],
+        ["typhoon handles recoverable errors with `Result<T, E>` and `?`, see RFC-0004"],
+        "unsupported raise",
+    );
+
+    # 8. `unsupported_keyword` for `try` (note without raise help).
+    let (_, d8) = parse_diags("fn f() { try { x(); } }");
+    assert_single_error(
+        d8,
+        "`try` is not supported yet",
+        [prim(9, 12, "`try` is reserved but has no meaning yet")],
+        [],
+        ["typhoon handles recoverable errors with `Result<T, E>` and `?`, see RFC-0004"],
+        "unsupported try",
+    );
+
+    # 9. `is_sync_item_keyword`: broken `fn` header recovers at next top-level `struct`.
+    let (m9, d9) = parse_diags("fn () {}\nstruct Good { x: int }\n");
+    assert_single_error(
+        d9,
+        "expected a function name, found `(`",
+        [prim(3, 4, "expected a function name")],
+        [],
+        [],
+        "sync_to_item",
+    );
+    check_eq_int(len(m9.items), 1, "sync_to_item recovered struct");
+    check_eq_str(m9.items[0].name().name, "Good", "sync_to_item struct name");
+
+    # 10. Misplaced `if` expression inside binary op (`check_value_positions`).
+    let (_, d10) = parse_diags("fn f(c: bool) -> int { return 1 + if c { 2 } else { 3 }; }");
+    assert_single_error(
+        d10,
+        "an `if` expression cannot be used here",
+        [
+            prim(
+                34,
+                36,
+                "an `if` can be a value only as a whole `let` initializer, the value assigned to a variable, a `return` value, or the last expression of a block",
+            ),
+        ],
+        ["bind it first: `let v = if ... { ... } else { ... };`"],
+        [],
+        "misplaced if",
+    );
+}
+
+fn check_int_lit(expr: Expr, expected: int, label: str) {
+    match expr.kind {
+        ExprKind.Int(v) => { check_eq_int(v, expected, label); }
+        _ => { fail(f"{label}: expected Int"); }
+    }
+}
+
+fn check_name(expr: Expr, expected: str, label: str) {
+    match expr.kind {
+        ExprKind.Name(id) => { check_eq_str(id.name, expected, label); }
+        _ => { fail(f"{label}: expected Name"); }
+    }
+}
+
+fn test_expr_precedence_and_postfix() {
+    # `-a ** b` parses as `-(a ** b)`.
+    let e1 = parse_expr_ok("-a ** b", "unary pow");
+    match e1.kind {
+        ExprKind.Unary(op=op, expr=inner, ..) => {
+            check_true(op == UnaryOp.Neg, "outer neg");
+            match inner.kind {
+                ExprKind.Binary(op=bop, ..) => { check_true(bop == BinOp.Pow, "inner pow"); }
+                _ => { fail("expected inner pow"); }
+            }
+        }
+        _ => { fail("expected outer unary"); }
+    }
+
+    # `2 ** 3 ** 2` is right-associative: `2 ** (3 ** 2)`.
+    let e_pow = parse_expr_ok("2 ** 3 ** 2", "right-assoc pow");
+    match e_pow.kind {
+        ExprKind.Binary(op=op1, lhs=lhs1, rhs=rhs1, ..) => {
+            check_true(op1 == BinOp.Pow, "pow outer op");
+            check_int_lit(lhs1, 2, "pow outer lhs");
+            match rhs1.kind {
+                ExprKind.Binary(op=op2, lhs=lhs2, rhs=rhs2, ..) => {
+                    check_true(op2 == BinOp.Pow, "pow inner op");
+                    check_int_lit(lhs2, 3, "pow inner lhs");
+                    check_int_lit(rhs2, 2, "pow inner rhs");
+                }
+                _ => { fail("expected right-assoc inner pow"); }
+            }
+        }
+        _ => { fail("expected outer pow"); }
+    }
+
+    # `a < b >> c`: `try_type_args` rewinds and preserves `>>` as `Shr`.
+    let e_shr = parse_expr_ok("a < b >> c", "lt shr rewind");
+    match e_shr.kind {
+        ExprKind.Compare(left=left, tail=tail) => {
+            check_name(left, "a", "shr cmp left");
+            check_eq_int(len(tail), 1, "shr cmp tail len");
+            check_true(tail[0].op == CmpOp.Lt, "shr cmp op");
+            match tail[0].rhs.kind {
+                ExprKind.Binary(op=op, lhs=bl, rhs=br, ..) => {
+                    check_true(op == BinOp.Shr, "shr binop");
+                    check_name(bl, "b", "shr lhs");
+                    check_name(br, "c", "shr rhs");
+                }
+                _ => { fail("expected Shr binary expr"); }
+            }
+        }
+        _ => { fail("expected Compare expr"); }
+    }
+
+    # Chained comparison, `not in`, `is not`, `is Ok`, `?`, slices, generic & assoc calls.
+    let _ = parse_expr_ok("1 < x <= 10", "cmp chain");
+    let _ = parse_expr_ok("a not in xs and b is not None", "not in and is not");
+    let _ = parse_expr_ok("r is Ok", "is Ok");
+    let _ = parse_expr_ok("r is not Err", "is not Err");
+    let _ = parse_expr_ok("Ok(1)?", "propagate");
+    let _ = parse_expr_ok("s[1:2]", "slice both");
+    let _ = parse_expr_ok("s[:]", "slice empty");
+    let _ = parse_expr_ok("max<int>(1, 2)", "generic call");
+    let _ = parse_expr_ok("collections.Stack<int>.empty()", "assoc call");
+    let _ = parse_expr_ok("Opt<int>.Empty", "assoc value");
+    let _ = parse_expr_ok("f\"val={x + 1:>4}\"", "fstring spec");
+    let _ = parse_expr_ok("[x * 2 for x in xs if x > 0]", "list comp");
+    let _ = parse_expr_ok("{k: v for k in ks}", "dict comp");
+    let _ = parse_expr_ok("{x for x in xs}", "set comp");
+}
+
+fn test_dotted_path_and_type_args() {
+    # `a.b.c<T>.m()` parses as AssocCall with ordered segments and exact spans.
+    let e_assoc = parse_expr_ok("a.b.c<T>.m()", "dotted assoc call");
+    check_true(e_assoc.span == diag_types.span_new(0, 0, 12), "assoc full span");
+    match e_assoc.kind {
+        ExprKind.AssocCall(call) => {
+            check_eq_str(call.target.text(), "a.b.c", "assoc target text");
+            check_eq_int(len(call.target.segments), 3, "assoc seg count");
+            check_true(call.target.segments[0].span == diag_types.span_new(0, 0, 1), "seg0 span");
+            check_true(call.target.segments[1].span == diag_types.span_new(0, 2, 3), "seg1 span");
+            check_true(call.target.segments[2].span == diag_types.span_new(0, 4, 5), "seg2 span");
+            check_eq_int(len(call.type_args), 1, "assoc type_args len");
+            check_eq_str(call.method.name, "m", "assoc method name");
+            check_true(call.method.span == diag_types.span_new(0, 9, 10), "assoc method span");
+            check_eq_int(len(call.args), 0, "assoc args len");
+        }
+        _ => { fail("expected AssocCall"); }
+    }
+
+    # `a.b.c < x` falls back to Compare after failed type-arg speculation.
+    let e_cmp = parse_expr_ok("a.b.c < x", "dotted cmp fallback");
+    match e_cmp.kind {
+        ExprKind.Compare(left=left, tail=tail) => {
+            check_true(left.span == diag_types.span_new(0, 0, 5), "dotted cmp left span");
+            check_eq_int(len(tail), 1, "dotted cmp tail len");
+            check_true(tail[0].op == CmpOp.Lt, "dotted cmp op");
+            check_name(tail[0].rhs, "x", "dotted cmp rhs");
+        }
+        _ => { fail("expected Compare for a.b.c < x"); }
+    }
+
+    # `f().x<T>(y)` has non-Name root so it stays a generic Call, not AssocCall.
+    let e_call = parse_expr_ok("f().x<T>(y)", "non-name root generic call");
+    match e_call.kind {
+        ExprKind.Call(callee=callee, type_args=type_args, args=args) => {
+            check_true(callee.span == diag_types.span_new(0, 0, 5), "f().x callee span");
+            check_true(type_args is not None, "f().x has type_args");
+            if type_args is not None {
+                check_eq_int(len(type_args), 1, "f().x type_args len");
+            }
+            check_eq_int(len(args), 1, "f().x args len");
+        }
+        _ => { fail("expected Call for f().x<T>(y)"); }
+    }
+
+    # Long attribute chain (200 segments) exercises iterative O(n) `dotted_path`.
+    let buf = ByteBuf.new();
+    let mut i = 0;
+    while i < 200 {
+        if i > 0 {
+            buf.push_byte(0x2E);
+        }
+        buf.push_byte(0x73);
+        buf.push_int(i);
+        i += 1;
+    }
+    buf.push_str("<int>.run()");
+    let e_long = parse_expr_ok(buf.to_str(), "long dotted assoc call");
+    match e_long.kind {
+        ExprKind.AssocCall(call) => {
+            check_eq_int(len(call.target.segments), 200, "long chain seg count");
+            check_eq_str(call.target.segments[0].name, "s0", "long chain first seg");
+            check_eq_str(call.target.segments[199].name, "s199", "long chain last seg");
+            check_eq_str(call.method.name, "run", "long chain method");
+        }
+        _ => { fail("expected AssocCall for long chain"); }
+    }
+}
+
+fn test_stmts_match_and_reflect() {
+    let src = "fn demo<T>(mut x: int, v: T) -> int {\n"
+        + "    let (a, mut b) = (1, 2);\n"
+        + "    a, b = b, a;\n"
+        + "    b += 3;\n"
+        + "    let y = if x > 0 {\n"
+        + "        x - 1\n"
+        + "    } else if x == 0 {\n"
+        + "        0\n"
+        + "    } else {\n"
+        + "        -9223372036854775808\n"
+        + "    };\n"
+        + "    for mut i in range(3) {\n"
+        + "        while i < 0 { break; }\n"
+        + "        continue;\n"
+        + "    }\n"
+        + "    match x {\n"
+        + "        -1 | 0 => { return 0; }\n"
+        + "        Shape.Rect(w=w, ..) => { return w; }\n"
+        + "        Ok(mut k) => { return k; }\n"
+        + "        _ => { return y; }\n"
+        + "    }\n"
+        + "}\n"
+        + "fn reflect_demo<T>(x: T) -> str {\n"
+        + "    const match T {\n"
+        + "        struct => {\n"
+        + "            const for f in @fields(T) {\n"
+        + "                @field(x, f) = @field(x, f);\n"
+        + "            }\n"
+        + "            let _ = const build T for f { @field(x, f) };\n"
+        + "        }\n"
+        + "        list<E> => { return @type_name(E); }\n"
+        + "        _ => { @compile_error(\"bad\"); }\n"
+        + "    }\n"
+        + "    const if True {\n"
+        + "        return @type_name(T);\n"
+        + "    } else const if False {\n"
+        + "        return \"no\";\n"
+        + "    } else {\n"
+        + "        return \"else\";\n"
+        + "    }\n"
+        + "}\n";
+    let m = parse_ok(src, "full stmts match reflect");
+    check_eq_int(len(m.items), 2, "demo 2 fns");
+    match m.items[0] {
+        Item.Fn(f) => {
+            check_true(f.body.open_end, "demo fn open_end match");
+            check_eq_int(len(f.body.stmts), 6, "demo fn 6 stmts");
+            match f.body.stmts[0].kind {
+                StmtKind.Let(..) => {}
+                _ => { fail("expected Let stmt"); }
+            }
+        }
+        _ => { fail("expected Fn item"); }
+    }
+    let dumped = ast_dump.dump(m);
+    check_true(len(dumped) > 100, "ast dump non-empty");
+}
+
+fn test_result_and_match_errors() {
+    let (_, d1) = parse_diags("fn f(r: Result<int, str>) { let _ = (r is Ok == True); }");
+    assert_single_error(
+        d1,
+        "a variant test cannot be chained",
+        [prim(39, 44, "this variant test is part of a comparison chain")],
+        ["test the variant on its own, e.g. `(r is Ok) == flag` or `x < y and r is Ok`"],
+        [],
+        "chained variant test",
+    );
+
+    let (_, d2) = parse_diags("fn f() { let _ = Ok(); }");
+    assert_single_error(
+        d2,
+        "`Ok(...)` takes exactly one positional argument",
+        [prim(17, 21, "no value given")],
+        ["use `Ok(None)` for `Result<None, E>`"],
+        [],
+        "empty Ok ctor",
+    );
+
+    let (_, d3) = parse_diags("fn f() { let x = { let a = 1; a }; }");
+    assert_single_error(
+        d3,
+        "block expressions are not supported",
+        [prim(17, 18, "this `{` starts a `dict` or `set` literal")],
+        [
+            "move the statements before this expression, or use `if c { a } else { b }` for a conditional value",
+        ],
+        [],
+        "block expr rejected",
+    );
+
+    let (_, d4) = parse_diags("fn f(x: int) { match x {} }");
+    assert_single_error(
+        d4,
+        "`match` must have at least one arm",
+        [prim(23, 25, "no arms"), sec(15, 20, "this `match`")],
+        ["add an arm such as `_ => { ... }`"],
+        [],
+        "empty match rejected",
+    );
+}
+
+pub fn run_parser_p2_self_test() {
+    test_diag_missing_semi_and_return_nl();
+    test_diag_block_stmt_and_retired_pass();
+    test_diag_unsupported_sync_and_value_pos();
+    test_expr_precedence_and_postfix();
+    test_dotted_path_and_type_args();
+    test_stmts_match_and_reflect();
+    test_result_and_match_errors();
+}

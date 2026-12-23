@@ -141,10 +141,6 @@ impl Parser {
             self.diags.emit(diag);
         }
     }
-
-    pub fn error(self, diag: diag_types.Diagnostic) {
-        self.report(diag);
-    }
 }
 
 pub fn span_shrink_to_start(sp: tuple<int, int, int>) -> tuple<int, int, int> {

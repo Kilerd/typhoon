@@ -1,0 +1,422 @@
+# Value-position checks for `if`, `match`, `const match`, `const if`, and `const build`.
+
+import ast.nodes.CompClause;
+import ast.nodes.ConstMatch;
+import ast.nodes.ConstMatchKind;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.FStringPart;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import diag.types as diag_types;
+import parser.reflect.is_const_build;
+import parser.state.Parser;
+
+pub trait ValuePositionCheck {
+    fn check_value_positions(self, stmt: Stmt);
+    fn check_value_root(self, expr: Expr);
+    fn parse_decl_expr(self) -> Expr;
+    fn check_nested_values(self, expr: Expr);
+}
+
+enum Construct {
+    If
+    Match
+    ConstMatch
+    ConstIf
+    ConstBuild
+}
+
+enum Evaluation {
+    Once
+    Conditional
+}
+
+struct PendingCheck {
+    expr: Expr
+    evaluation: Evaluation
+}
+
+fn check_dispatch_subject(p: Parser, dispatch: ConstMatch) {
+    match dispatch.kind {
+        ConstMatchKind.Variant(subject=subject, ..) => {
+            p.check_nested_values(subject);
+        }
+        ConstMatchKind.Type(..) => {}
+    }
+}
+
+fn report_discarded_build(p: Parser, expr: Expr) {
+    let d = diag_types.Diagnostic.error(
+        "`const build` produces a value and cannot be used as a statement",
+    );
+    d.add_label(expr.span, "the value of this `const build` is discarded");
+    d.add_help(
+        "bind it, `let v = const build ...;`, or make it the last expression of the block",
+    );
+    p.report(d);
+}
+
+fn check_conditions(p: Parser, cond: Expr, elifs: list<ElifBranch>) {
+    p.check_nested_values(cond);
+    for elif_branch in elifs {
+        p.check_nested_values(elif_branch.cond);
+    }
+}
+
+fn report_misplaced(
+    p: Parser,
+    construct: Construct,
+    keyword: tuple<int, int, int>,
+    evaluation: Evaluation,
+) {
+    let (what, bind) = match construct {
+        Construct.If => {
+            ("an `if`", "`let v = if ... { ... } else { ... };`")
+        }
+        Construct.Match => {
+            ("a `match`", "`let v = match ... { ... };`")
+        }
+        Construct.ConstMatch => {
+            ("a `const match`", "`let v = const match ... { ... };`")
+        }
+        Construct.ConstIf => {
+            ("a `const if`", "`let v = const if ... { ... } else { ... };`")
+        }
+        Construct.ConstBuild => {
+            ("a `const build`", "`let v = const build ...;`")
+        }
+    };
+    let help = if evaluation == Evaluation.Once or construct == Construct.ConstBuild {
+        f"bind it first: {bind}"
+    } else {
+        f"use {what} statement around the whole expression"
+    };
+    let d = diag_types.Diagnostic.error(f"{what} expression cannot be used here");
+    d.add_label(
+        keyword,
+        f"{what} can be a value only as a whole `let` initializer, the value assigned to a variable, a `return` value, or the last expression of a block",
+    );
+    d.add_help(help);
+    p.report(d);
+}
+
+fn push_comprehension_parts(
+    clauses: list<CompClause>,
+    evaluation: Evaluation,
+    pending: list<PendingCheck>,
+) {
+    let mut index = 0;
+    while index < len(clauses) {
+        let clause = clauses[index];
+        let expr = match clause {
+            CompClause.For(iter=iter, ..) => { iter }
+            CompClause.If(cond=cond, ..) => { cond }
+        };
+        let ev = if index == 0 { evaluation } else { Evaluation.Conditional };
+        pending.append(PendingCheck(expr=expr, evaluation=ev));
+        index += 1;
+    }
+}
+
+fn push_reflection_parts(
+    p: Parser,
+    reflect: ReflectExpr,
+    evaluation: Evaluation,
+    pending: list<PendingCheck>,
+) {
+    match reflect {
+        ReflectExpr.ConstMatch(dispatch) => {
+            report_misplaced(p, Construct.ConstMatch, dispatch.keyword, evaluation);
+            match dispatch.kind {
+                ConstMatchKind.Variant(subject=subject, ..) => {
+                    pending.append(PendingCheck(expr=subject, evaluation=evaluation));
+                }
+                ConstMatchKind.Type(..) => {}
+            }
+        }
+        ReflectExpr.ConstIf(chain) => {
+            report_misplaced(p, Construct.ConstIf, chain.keyword, evaluation);
+            pending.append(PendingCheck(expr=chain.cond, evaluation=evaluation));
+            for elif_branch in chain.elifs {
+                pending.append(PendingCheck(expr=elif_branch.cond, evaluation=evaluation));
+            }
+        }
+        ReflectExpr.ConstBuild(built) => {
+            report_misplaced(p, Construct.ConstBuild, built.keyword, evaluation);
+        }
+        ReflectExpr.Meta(meta) => {
+            match meta {
+                MetaExpr.Field(target=e, ..) => {
+                    pending.append(PendingCheck(expr=e, evaluation=evaluation));
+                }
+                MetaExpr.UnionTag(e) => {
+                    pending.append(PendingCheck(expr=e, evaluation=evaluation));
+                }
+                MetaExpr.CompileError(e) => {
+                    pending.append(PendingCheck(expr=e, evaluation=evaluation));
+                }
+                MetaExpr.TypeName(_) => {}
+            }
+        }
+    }
+}
+
+fn push_container_children(expr: Expr, evaluation: Evaluation, pending: list<PendingCheck>) {
+    match expr.kind {
+        ExprKind.List(items) => {
+            for item in items {
+                pending.append(PendingCheck(expr=item, evaluation=evaluation));
+            }
+        }
+        ExprKind.Set(items) => {
+            for item in items {
+                pending.append(PendingCheck(expr=item, evaluation=evaluation));
+            }
+        }
+        ExprKind.Tuple(items) => {
+            for item in items {
+                pending.append(PendingCheck(expr=item, evaluation=evaluation));
+            }
+        }
+        ExprKind.Dict(entries) => {
+            for entry in entries {
+                pending.append(PendingCheck(expr=entry.key, evaluation=evaluation));
+                pending.append(PendingCheck(expr=entry.value, evaluation=evaluation));
+            }
+        }
+        ExprKind.FString(parts) => {
+            for part in parts {
+                match part {
+                    FStringPart.Expr(expr=e, ..) => {
+                        pending.append(PendingCheck(expr=e, evaluation=evaluation));
+                    }
+                    FStringPart.Literal(..) => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn push_children(expr: Expr, evaluation: Evaluation, pending: list<PendingCheck>) {
+    match expr.kind {
+        ExprKind.Attribute(base=e, ..) => {
+            pending.append(PendingCheck(expr=e, evaluation=evaluation));
+        }
+        ExprKind.Unary(expr=e, ..) => {
+            pending.append(PendingCheck(expr=e, evaluation=evaluation));
+        }
+        ExprKind.Propagate(e) => {
+            pending.append(PendingCheck(expr=e, evaluation=evaluation));
+        }
+        ExprKind.ResultCtor(value=e, ..) => {
+            pending.append(PendingCheck(expr=e, evaluation=evaluation));
+        }
+        ExprKind.IsVariant(value=e, ..) => {
+            pending.append(PendingCheck(expr=e, evaluation=evaluation));
+        }
+        ExprKind.Call(callee=callee, args=args, ..) => {
+            pending.append(PendingCheck(expr=callee, evaluation=evaluation));
+            for arg in args {
+                pending.append(PendingCheck(expr=arg.value, evaluation=evaluation));
+            }
+        }
+        ExprKind.AssocCall(call) => {
+            for arg in call.args {
+                pending.append(PendingCheck(expr=arg.value, evaluation=evaluation));
+            }
+        }
+        ExprKind.Index(base=base, index=index) => {
+            pending.append(PendingCheck(expr=base, evaluation=evaluation));
+            pending.append(PendingCheck(expr=index, evaluation=evaluation));
+        }
+        ExprKind.Slice(base=base, start=start, stop=stop) => {
+            pending.append(PendingCheck(expr=base, evaluation=evaluation));
+            if start is not None {
+                pending.append(PendingCheck(expr=start, evaluation=evaluation));
+            }
+            if stop is not None {
+                pending.append(PendingCheck(expr=stop, evaluation=evaluation));
+            }
+        }
+        ExprKind.Binary(lhs=lhs, rhs=rhs, ..) => {
+            pending.append(PendingCheck(expr=lhs, evaluation=evaluation));
+            pending.append(PendingCheck(expr=rhs, evaluation=evaluation));
+        }
+        ExprKind.Compare(left=left, tail=tail) => {
+            pending.append(PendingCheck(expr=left, evaluation=evaluation));
+            for link in tail {
+                pending.append(PendingCheck(expr=link.rhs, evaluation=evaluation));
+            }
+        }
+        _ => {
+            push_container_children(expr, evaluation, pending);
+        }
+    }
+}
+
+fn reverse_pending_suffix(pending: list<PendingCheck>, first: int) {
+    let mut lo = first;
+    let mut hi = len(pending) - 1;
+    while lo < hi {
+        let tmp = pending[lo];
+        pending[lo] = pending[hi];
+        pending[hi] = tmp;
+        lo += 1;
+        hi -= 1;
+    }
+}
+
+fn misplaced_values(p: Parser, root: Expr, root_eval: Evaluation) {
+    let pending: list<PendingCheck> = [PendingCheck(expr=root, evaluation=root_eval)];
+    while len(pending) > 0 {
+        let item = pending.pop();
+        let expr = item.expr;
+        let evaluation = item.evaluation;
+        let first = len(pending);
+        match expr.kind {
+            ExprKind.If(cond=cond, elifs=elifs, ..) => {
+                let sp = expr.span;
+                let file_id = diag_types.span_file(sp);
+                let start = diag_types.span_start(sp);
+                let end = diag_types.span_end(sp);
+                let kw = diag_types.span_new(file_id, start, min(start + 2, end));
+                report_misplaced(p, Construct.If, kw, evaluation);
+                pending.append(PendingCheck(expr=cond, evaluation=evaluation));
+                for elif_branch in elifs {
+                    pending.append(PendingCheck(expr=elif_branch.cond, evaluation=evaluation));
+                }
+            }
+            ExprKind.Match(subject=subject, span=sp, ..) => {
+                report_misplaced(p, Construct.Match, sp, evaluation);
+                pending.append(PendingCheck(expr=subject, evaluation=evaluation));
+            }
+            ExprKind.Reflect(reflect) => {
+                push_reflection_parts(p, reflect, evaluation, pending);
+            }
+            ExprKind.BoolOp(lhs=lhs, rhs=rhs, ..) => {
+                pending.append(PendingCheck(expr=lhs, evaluation=evaluation));
+                pending.append(PendingCheck(expr=rhs, evaluation=Evaluation.Conditional));
+            }
+            ExprKind.ListComp(elem=elem, clauses=clauses) => {
+                pending.append(PendingCheck(expr=elem, evaluation=Evaluation.Conditional));
+                push_comprehension_parts(clauses, evaluation, pending);
+            }
+            ExprKind.SetComp(elem=elem, clauses=clauses) => {
+                pending.append(PendingCheck(expr=elem, evaluation=Evaluation.Conditional));
+                push_comprehension_parts(clauses, evaluation, pending);
+            }
+            ExprKind.DictComp(key=key, value=value, clauses=clauses) => {
+                pending.append(PendingCheck(expr=key, evaluation=Evaluation.Conditional));
+                pending.append(PendingCheck(expr=value, evaluation=Evaluation.Conditional));
+                push_comprehension_parts(clauses, evaluation, pending);
+            }
+            _ => {
+                push_children(expr, evaluation, pending);
+            }
+        }
+        reverse_pending_suffix(pending, first);
+    }
+}
+
+impl ValuePositionCheck for Parser {
+    fn check_value_positions(self, stmt: Stmt) {
+        match stmt.kind {
+            StmtKind.Let(value=value, ..) => {
+                if value is not None {
+                    self.check_value_root(value);
+                }
+            }
+            StmtKind.Return(value) => {
+                if value is not None {
+                    self.check_value_root(value);
+                }
+            }
+            StmtKind.Assign(target=target, value=value) => {
+                self.check_nested_values(target);
+                match target.kind {
+                    ExprKind.Name(_) => { self.check_value_root(value); }
+                    _ => { self.check_nested_values(value); }
+                }
+            }
+            StmtKind.AugAssign(target=target, value=value, ..) => {
+                self.check_nested_values(target);
+                self.check_nested_values(value);
+            }
+            StmtKind.Expr(expr) => {
+                if is_const_build(expr) {
+                    report_discarded_build(self, expr);
+                } else {
+                    self.check_nested_values(expr);
+                }
+            }
+            StmtKind.While(cond=expr, ..) => {
+                self.check_nested_values(expr);
+            }
+            StmtKind.For(iter=expr, ..) => {
+                self.check_nested_values(expr);
+            }
+            StmtKind.Match(subject=expr, ..) => {
+                self.check_nested_values(expr);
+            }
+            StmtKind.If(cond=cond, elifs=elifs, ..) => {
+                check_conditions(self, cond, elifs);
+            }
+            StmtKind.Break | StmtKind.Continue => {}
+            StmtKind.Reflect(reflect) => {
+                match reflect {
+                    ReflectStmt.ConstMatch(dispatch) => {
+                        check_dispatch_subject(self, dispatch);
+                    }
+                    ReflectStmt.ConstIf(chain) => {
+                        check_conditions(self, chain.cond, chain.elifs);
+                    }
+                    ReflectStmt.ConstFor(_) => {}
+                }
+            }
+        }
+    }
+
+    fn check_value_root(self, expr: Expr) {
+        match expr.kind {
+            ExprKind.If(cond=cond, elifs=elifs, ..) => {
+                check_conditions(self, cond, elifs);
+            }
+            ExprKind.Match(subject=subject, ..) => {
+                self.check_nested_values(subject);
+            }
+            ExprKind.Reflect(reflect) => {
+                match reflect {
+                    ReflectExpr.ConstMatch(dispatch) => {
+                        check_dispatch_subject(self, dispatch);
+                    }
+                    ReflectExpr.ConstIf(chain) => {
+                        check_conditions(self, chain.cond, chain.elifs);
+                    }
+                    ReflectExpr.ConstBuild(_) => {}
+                    ReflectExpr.Meta(_) => {
+                        self.check_nested_values(expr);
+                    }
+                }
+            }
+            _ => {
+                self.check_nested_values(expr);
+            }
+        }
+    }
+
+    fn parse_decl_expr(self) -> Expr {
+        let expr = self.parse_expr();
+        self.check_nested_values(expr);
+        return expr;
+    }
+
+    fn check_nested_values(self, expr: Expr) {
+        misplaced_values(self, expr, Evaluation.Once);
+    }
+}

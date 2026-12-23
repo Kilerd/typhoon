@@ -1,0 +1,375 @@
+# Primary expressions: literals, containers, comprehensions, and f-string sub-parsing.
+
+import ast.nodes.CompClause;
+import ast.nodes.DictEntry;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.FStringPart;
+import ast.ops.Variant;
+import ast.types.Ident;
+import diag.types as diag_types;
+import lexer.mod as lexer_mod;
+import lexer.token.RawFStringPart;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+import support.checked;
+
+pub trait PrimaryExprParse {
+    fn parse_primary(self) -> Expr;
+}
+
+fn parse_int_min(p: Parser) -> Expr {
+    let sp = p.span();
+    if p.eat(TokenKind.Minus) {
+        let merged = diag_types.span_merge(sp, p.span());
+        let _ = p.bump();
+        return Expr.new(ExprKind.Int(checked.INT_MIN), merged);
+    }
+    p.report(lexer_mod.int_too_large(sp));
+    let _ = p.bump();
+    return Expr.new(ExprKind.Int(0), sp);
+}
+
+fn parse_paren_or_tuple(p: Parser) -> Expr {
+    let start = p.span();
+    let _ = p.bump();
+    if p.at(TokenKind.RParen) {
+        let _ = p.bump();
+        let empty: list<Expr> = [];
+        return Expr.new(ExprKind.Tuple(empty), p.span_from(start));
+    }
+    let first = p.parse_expr();
+    if not p.at(TokenKind.Comma) {
+        let _ = p.expect(TokenKind.RParen, "`)`");
+        return first;
+    }
+    let items: list<Expr> = [first];
+    while p.eat(TokenKind.Comma) {
+        if p.at(TokenKind.RParen) or p.at(TokenKind.RBrace) or p.at_eof() {
+            break;
+        }
+        let before = p.pos;
+        items.append(p.parse_expr());
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RParen, "`)`");
+    return Expr.new(ExprKind.Tuple(items), p.span_from(start));
+}
+
+fn parse_comma_list(p: Parser, close: TokenKind) -> list<Expr> {
+    let items: list<Expr> = [];
+    while not p.at(close) and not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        items.append(p.parse_expr());
+        if not p.eat(TokenKind.Comma) {
+            break;
+        }
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    return items;
+}
+
+fn parse_comp_clauses(p: Parser) -> list<CompClause> {
+    let clauses: list<CompClause> = [];
+    while True {
+        let start = p.span();
+        if p.at(TokenKind.For) {
+            let _ = p.bump();
+            if p.at(TokenKind.Mut) {
+                let sp = p.span();
+                let d = diag_types.Diagnostic.error("a comprehension variable cannot be `mut`");
+                d.add_label(sp, "remove this `mut`");
+                d.add_note("comprehension variables are always immutable");
+                p.report(d);
+                let _ = p.bump();
+            }
+            let var = p.expect_ident("a comprehension variable name");
+            if var is None {
+                break;
+            }
+            if not p.expect(TokenKind.In, "`in` after the comprehension variable") {
+                break;
+            }
+            let iter = p.parse_expr();
+            let sp = p.span_from(start);
+            clauses.append(CompClause.For(var=var, iter=iter, span=sp));
+        } else if p.at(TokenKind.If) {
+            let _ = p.bump();
+            let cond = p.parse_expr();
+            let sp = p.span_from(start);
+            clauses.append(CompClause.If(cond=cond, span=sp));
+        } else {
+            break;
+        }
+    }
+    return clauses;
+}
+
+fn parse_list(p: Parser) -> Expr {
+    let start = p.span();
+    let _ = p.bump();
+    let items: list<Expr> = [];
+    if not p.at(TokenKind.RBracket) and not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let first = p.parse_expr();
+        if p.at(TokenKind.For) {
+            let clauses = parse_comp_clauses(p);
+            let _ = p.expect(TokenKind.RBracket, "`]`");
+            return Expr.new(
+                ExprKind.ListComp(elem=first, clauses=clauses),
+                p.span_from(start),
+            );
+        }
+        items.append(first);
+        if p.eat(TokenKind.Comma) {
+            let rest = parse_comma_list(p, TokenKind.RBracket);
+            for item in rest {
+                items.append(item);
+            }
+        }
+    }
+    let _ = p.expect(TokenKind.RBracket, "`]`");
+    return Expr.new(ExprKind.List(items), p.span_from(start));
+}
+
+fn parse_dict_rest(p: Parser, start: tuple<int, int, int>, first: Expr) -> Expr {
+    let value = p.parse_expr();
+    if p.at(TokenKind.For) {
+        let clauses = parse_comp_clauses(p);
+        let _ = p.expect(TokenKind.RBrace, "`}`");
+        return Expr.new(
+            ExprKind.DictComp(key=first, value=value, clauses=clauses),
+            p.span_from(start),
+        );
+    }
+    let entries: list<DictEntry> = [DictEntry(key=first, value=value)];
+    while p.eat(TokenKind.Comma) {
+        if p.at(TokenKind.RBrace) or p.at_eof() {
+            break;
+        }
+        let before = p.pos;
+        let key = p.parse_expr();
+        let _ = p.expect(TokenKind.Colon, "`:` after a dict key");
+        let val = p.parse_expr();
+        entries.append(DictEntry(key=key, value=val));
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}`");
+    return Expr.new(ExprKind.Dict(entries), p.span_from(start));
+}
+
+fn parse_dict_or_set(p: Parser) -> Expr {
+    let start = p.span();
+    let _ = p.bump();
+    if p.eat(TokenKind.RBrace) {
+        let empty: list<DictEntry> = [];
+        return Expr.new(ExprKind.Dict(empty), p.span_from(start));
+    }
+    let first = p.parse_expr();
+    if p.at(TokenKind.For) {
+        let clauses = parse_comp_clauses(p);
+        let _ = p.expect(TokenKind.RBrace, "`}`");
+        return Expr.new(
+            ExprKind.SetComp(elem=first, clauses=clauses),
+            p.span_from(start),
+        );
+    }
+    if p.eat(TokenKind.Colon) {
+        return parse_dict_rest(p, start, first);
+    }
+    let items: list<Expr> = [first];
+    while p.eat(TokenKind.Comma) {
+        if p.at(TokenKind.RBrace) or p.at_eof() {
+            break;
+        }
+        let before = p.pos;
+        items.append(p.parse_expr());
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}`");
+    return Expr.new(ExprKind.Set(items), p.span_from(start));
+}
+
+fn parse_brace_expr(p: Parser) -> Expr {
+    let cp = p.save_checkpoint();
+    let expr = parse_dict_or_set(p);
+    if p.diag_count() == cp.diag_count or not p.braces_hold_statement(cp) {
+        return expr;
+    }
+    p.restore_checkpoint(cp);
+    let start = p.span();
+    let d = diag_types.Diagnostic.error("block expressions are not supported");
+    d.add_label(start, "this `{` starts a `dict` or `set` literal");
+    d.add_help(
+        "move the statements before this expression, or use `if c { a } else { b }` for a conditional value",
+    );
+    p.report(d);
+    p.skip_block();
+    return Expr.new(ExprKind.Error, p.span_from(start));
+}
+
+fn parse_fragment(p: Parser, text: str, sp: tuple<int, int, int>) -> Expr {
+    let file_id = p.file_id;
+    let base_offset = diag_types.span_start(sp);
+    if p.is_silenced() {
+        let scratch = diag_types.DiagnosticBag.new();
+        let tokens = lexer_mod.tokenize_fragment(file_id, text, base_offset, scratch);
+        let sub = Parser.new(file_id, tokens, scratch);
+        return sub.parse_expr();
+    }
+    let tokens = lexer_mod.tokenize_fragment(file_id, text, base_offset, p.diags);
+    let sub = Parser.new(file_id, tokens, p.diags);
+    let expr = sub.parse_expr();
+    if not sub.at_eof() {
+        let _ = sub.expected("the end of the f-string expression");
+    }
+    return expr;
+}
+
+fn parse_fstring_parts(p: Parser, raw: list<RawFStringPart>) -> list<FStringPart> {
+    let parts: list<FStringPart> = [];
+    for part in raw {
+        match part {
+            RawFStringPart.Literal(value=value, span=sp) => {
+                parts.append(FStringPart.Literal(value=value, span=sp));
+            }
+            RawFStringPart.Expr(
+                text=text,
+                span=sp,
+                spec=spec,
+                spec_span=spec_span,
+                full_span=full_span,
+            ) => {
+                let expr = parse_fragment(p, text, sp);
+                parts.append(
+                    FStringPart.Expr(
+                        expr=expr,
+                        spec=spec,
+                        spec_span=spec_span,
+                        span=full_span,
+                    ),
+                );
+            }
+        }
+    }
+    return parts;
+}
+
+fn parse_bracketed_primary(p: Parser, kind: int) -> Expr {
+    let saved = p.enter_brackets();
+    let res = if kind == 0 {
+        parse_paren_or_tuple(p)
+    } else if kind == 1 {
+        parse_list(p)
+    } else {
+        parse_brace_expr(p)
+    };
+    p.restore_bare_tuple(saved);
+    return res;
+}
+
+fn parse_primary_keyword_or_err(p: Parser, sp: tuple<int, int, int>) -> Expr {
+    match p.peek_kind() {
+        TokenKind.KwOk => { return p.parse_result_ctor(Variant.Ok_); }
+        TokenKind.KwErr => { return p.parse_result_ctor(Variant.Err_); }
+        TokenKind.Question => {
+            if p.line_start() {
+                return p.parse_stray_question();
+            }
+            let _ = p.expected("an expression");
+            return Expr.new(ExprKind.Error, sp);
+        }
+        TokenKind.LParen => { return parse_bracketed_primary(p, 0); }
+        TokenKind.LBracket => { return parse_bracketed_primary(p, 1); }
+        TokenKind.LBrace => { return parse_bracketed_primary(p, 2); }
+        TokenKind.If => { return p.parse_if_expr(); }
+        TokenKind.Elif => {
+            p.report_retired_elif();
+            let _ = p.bump();
+            return Expr.new(ExprKind.Error, sp);
+        }
+        TokenKind.Pass => {
+            p.report_retired_pass();
+            let _ = p.bump();
+            return Expr.new(ExprKind.Error, sp);
+        }
+        TokenKind.Match => { return p.parse_match_expr(); }
+        TokenKind.At | TokenKind.Const => { return p.parse_reflect_expr(); }
+        TokenKind.Case => {
+            p.report_case();
+            let _ = p.bump();
+            return Expr.new(ExprKind.Error, sp);
+        }
+        TokenKind.Enum | TokenKind.Union => {
+            let _ = p.expected("an expression");
+            let _ = p.bump();
+            return Expr.new(ExprKind.Error, sp);
+        }
+        _ => {
+            let _ = p.expected("an expression");
+            return Expr.new(ExprKind.Error, sp);
+        }
+    }
+}
+
+impl PrimaryExprParse for Parser {
+    fn parse_primary(self) -> Expr {
+        let sp = self.span();
+        match self.peek_kind() {
+            TokenKind.Int(value) => {
+                let _ = self.bump();
+                return Expr.new(ExprKind.Int(value), sp);
+            }
+            TokenKind.Minus => {
+                if token_kind_eq(self.peek_at(1), TokenKind.IntMinMagnitude) {
+                    return parse_int_min(self);
+                }
+                let _ = self.expected("an expression");
+                return Expr.new(ExprKind.Error, sp);
+            }
+            TokenKind.IntMinMagnitude => { return parse_int_min(self); }
+            TokenKind.Float(value) => {
+                let _ = self.bump();
+                return Expr.new(ExprKind.Float(value), sp);
+            }
+            TokenKind.Str(value) => {
+                let _ = self.bump();
+                return Expr.new(ExprKind.Str(value), sp);
+            }
+            TokenKind.Bytes(value) => {
+                let _ = self.bump();
+                return Expr.new(ExprKind.Bytes(value), sp);
+            }
+            TokenKind.FString(raw_parts) => {
+                let _ = self.bump();
+                let parts = parse_fstring_parts(self, raw_parts);
+                return Expr.new(ExprKind.FString(parts), sp);
+            }
+            TokenKind.KwTrue => {
+                let _ = self.bump();
+                return Expr.new(ExprKind.Bool(True), sp);
+            }
+            TokenKind.KwFalse => {
+                let _ = self.bump();
+                return Expr.new(ExprKind.Bool(False), sp);
+            }
+            TokenKind.KwNone => {
+                let _ = self.bump();
+                return Expr.new(ExprKind.None_, sp);
+            }
+            TokenKind.Ident(name) => {
+                let _ = self.bump();
+                return Expr.new(ExprKind.Name(Ident.new(name, sp)), sp);
+            }
+            _ => { return parse_primary_keyword_or_err(self, sp); }
+        }
+    }
+}

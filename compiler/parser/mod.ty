@@ -1,27 +1,36 @@
-# Parser facade importing all P1 parser modules and exposing entry points.
+# Parser facade importing all parser modules and exposing entry points.
 
 import ast.items.ImportDecl;
 import ast.items.Item;
 import ast.items.Module;
+import ast.nodes.Expr;
 import ast.types.TypeExpr;
 import ast.types.TypePattern;
 import diag.types as diag_types;
 import lexer.mod as lexer_mod;
 import lexer.token.TokenKind;
-import parser.body_stub;
 import parser.cursor;
 import parser.enum_decl;
+import parser.exprs;
+import parser.exprs_primary;
 import parser.extern_block;
 import parser.imports;
 import parser.imports.TopDecl;
 import parser.items;
 import parser.items_decl;
+import parser.match_stmt;
+import parser.meta_exprs;
 import parser.recovery;
+import parser.reflect;
+import parser.results;
 import parser.state.Parser;
+import parser.stmts;
+import parser.stmts_decl;
 import parser.type_patterns;
 import parser.types;
+import parser.value_positions;
 
-pub fn parse_source_p1(file_id: int, text: str, diags: diag_types.DiagnosticBag) -> Module {
+pub fn parse_module(file_id: int, text: str, diags: diag_types.DiagnosticBag) -> Module {
     let tokens = lexer_mod.tokenize(file_id, text, diags);
     let parser = Parser.new(file_id, tokens, diags);
     let imports_list: list<ImportDecl> = [];
@@ -56,6 +65,20 @@ pub fn parse_source_p1(file_id: int, text: str, diags: diag_types.DiagnosticBag)
         items=items_list,
         span=diag_types.span_new(file_id, 0, byte_len),
     );
+}
+
+pub fn parse_expr(file_id: int, text: str, diags: diag_types.DiagnosticBag) -> Expr {
+    let tokens = lexer_mod.tokenize(file_id, text, diags);
+    let parser = Parser.new(file_id, tokens, diags);
+    let expr = parser.parse_expr();
+    if not parser.at_eof() {
+        let _ = parser.expected("end of input");
+    }
+    return expr;
+}
+
+pub fn parse_source_p1(file_id: int, text: str, diags: diag_types.DiagnosticBag) -> Module {
+    return parse_module(file_id, text, diags);
 }
 
 pub fn parse_type_p1(file_id: int, text: str, diags: diag_types.DiagnosticBag) -> TypeExpr {

@@ -1,0 +1,438 @@
+# Block, control-flow, return/jump, and expression-statement parsing.
+
+import ast.nodes.Block;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.meta_exprs.is_field_meta;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+import parser.stmts_decl.aug_assign_op;
+
+pub trait StmtParse {
+    fn parse_body_checked(self, header: str, top_level: bool) -> tuple<Block, bool>;
+    fn parse_block(self, lbrace_span: tuple<int, int, int>) -> Block;
+    fn parse_stmt(self) -> Stmt | None;
+    fn parse_expr_or_bare_tuple(self) -> Expr;
+    fn parse_stmt_after_expr(self, start: tuple<int, int, int>, expr: Expr) -> Stmt | None;
+    fn parse_header_expr(self, what: str) -> Expr;
+    fn parse_if_expr(self) -> Expr;
+}
+
+struct IfChain {
+    cond: Expr
+    then: Block
+    elifs: list<ElifBranch>
+    else_: Block | None
+    span: tuple<int, int, int>
+    opened: bool
+}
+
+fn ends_open(stmt: Stmt) -> bool {
+    match stmt.kind {
+        StmtKind.If(..) | StmtKind.Match(..) => { return True; }
+        StmtKind.Reflect(reflect) => {
+            match reflect {
+                ReflectStmt.ConstFor(_) => { return False; }
+                _ => { return True; }
+            }
+        }
+        _ => { return False; }
+    }
+}
+
+fn semi_after(p: Parser, sp: tuple<int, int, int>) -> tuple<int, int, int> | None {
+    let prev = p.prev_kind();
+    if prev is None {
+        return None;
+    }
+    if not token_kind_eq(prev, TokenKind.Semi) {
+        return None;
+    }
+    let semi = p.prev_span();
+    if diag_types.span_start(semi) >= diag_types.span_end(sp) {
+        return semi;
+    }
+    return None;
+}
+
+fn parse_block_inner(p: Parser, lbrace_span: tuple<int, int, int>) -> Block {
+    let stmts: list<Stmt> = [];
+    let mut tail: Expr | None = None;
+    while not p.at(TokenKind.RBrace) and not p.at_eof() {
+        if p.at(TokenKind.Semi) {
+            p.reject_stray_semi();
+            continue;
+        }
+        let before = p.pos;
+        let stmt = p.parse_stmt();
+        if stmt is not None {
+            stmt.semi = semi_after(p, stmt.span);
+            p.check_value_positions(stmt);
+            stmts.append(stmt);
+        }
+        let pending = p.pending_tail;
+        if pending is not None {
+            p.pending_tail = None;
+            p.check_value_root(pending);
+            tail = pending;
+        }
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let mut open_end = False;
+    if tail is None and len(stmts) > 0 {
+        let last = stmts[len(stmts) - 1];
+        open_end = last.semi is None and ends_open(last);
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}`");
+    let sp = diag_types.span_merge(lbrace_span, p.prev_span());
+    return Block(stmts=stmts, tail=tail, open_end=open_end, span=sp);
+}
+
+fn parse_jump(p: Parser, kind: StmtKind, what: str) -> Stmt {
+    let start = p.span();
+    let _ = p.bump();
+    let sp = p.span_from(start);
+    p.expect_terminator(what);
+    return Stmt.new(kind, sp);
+}
+
+fn parse_return(p: Parser) -> Stmt {
+    let start = p.span();
+    let _ = p.bump();
+    let ends = p.at(TokenKind.Semi) or p.at(TokenKind.RBrace) or p.at_eof();
+    let mut value: Expr | None = None;
+    if not ends and not p.line_start() {
+        value = p.parse_expr_or_bare_tuple();
+    }
+    let sp = p.span_from(start);
+    if value is None and not ends and p.line_start() {
+        if not p.current_token_reported() {
+            let d = p.missing_semi_without_note("`return`");
+            d.add_note("the value of `return` must start on the same line as `return`");
+            p.report(d);
+        }
+    } else {
+        p.expect_terminator("`return`");
+    }
+    return Stmt.new(StmtKind.Return(value), sp);
+}
+
+fn parse_lbrace_stmt(p: Parser, start: tuple<int, int, int>) -> Stmt | None {
+    let cp = p.save_checkpoint();
+    let expr = p.parse_expr_or_bare_tuple();
+    if p.diag_count() > cp.diag_count {
+        p.restore_checkpoint(cp);
+        let sp = p.span();
+        let d = diag_types.Diagnostic.error("standalone blocks are not supported");
+        d.add_label(sp, "unexpected `{` at start of statement");
+        d.add_help("remove the surrounding `{` and `}`");
+        p.report(d);
+        p.skip_block();
+        let _ = p.eat(TokenKind.Semi);
+        return None;
+    }
+    return p.parse_stmt_after_expr(start, expr);
+}
+
+fn parse_bare_tuple(p: Parser) -> Expr {
+    let first = p.parse_expr();
+    if not p.at(TokenKind.Comma) {
+        return first;
+    }
+    let start = first.span;
+    let items: list<Expr> = [first];
+    while p.eat(TokenKind.Comma) {
+        let stop = p.at(TokenKind.Semi)
+            or p.at(TokenKind.RBrace)
+            or p.at_eof()
+            or p.at(TokenKind.Eq)
+            or aug_assign_op(p.peek_kind()) is not None
+            or p.line_start();
+        if stop {
+            break;
+        }
+        let before = p.pos;
+        items.append(p.parse_expr());
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    return Expr.new(ExprKind.Tuple(items), diag_types.span_merge(start, p.prev_span()));
+}
+
+fn parse_if_chain(p: Parser) -> IfChain {
+    let start = p.span();
+    let _ = p.bump();
+    let cond = p.parse_header_expr("condition");
+    let (then, mut opened) = p.parse_body_checked("the `if` condition", False);
+    let elifs: list<ElifBranch> = [];
+    let mut else_: Block | None = None;
+    let mut end = then.span;
+    while True {
+        let mut header = "";
+        if p.at(TokenKind.Else) and token_kind_eq(p.peek_at(1), TokenKind.If) {
+            header = "the `else if` condition";
+        } else if p.at(TokenKind.Else) {
+            let _ = p.bump();
+            let (body, branch_opened) = p.parse_body_checked("`else`", False);
+            opened = branch_opened;
+            end = body.span;
+            else_ = body;
+            break;
+        } else if p.at(TokenKind.Elif) {
+            p.report_retired_elif();
+            header = "the `elif` condition";
+        } else {
+            break;
+        }
+        let branch_start = p.span();
+        let _ = p.eat(TokenKind.Else);
+        let _ = p.bump();
+        let branch_cond = p.parse_header_expr("condition");
+        let (body, branch_opened) = p.parse_body_checked(header, False);
+        opened = branch_opened;
+        end = body.span;
+        elifs.append(
+            ElifBranch(
+                cond=branch_cond,
+                body=body,
+                span=diag_types.span_merge(branch_start, end),
+            ),
+        );
+    }
+    return IfChain(
+        cond=cond,
+        then=then,
+        elifs=elifs,
+        else_=else_,
+        span=diag_types.span_merge(start, end),
+        opened=opened,
+    );
+}
+
+fn parse_if(p: Parser) -> Stmt {
+    let chain = parse_if_chain(p);
+    if chain.opened {
+        p.end_block_stmt(TokenKind.If);
+    }
+    let kind = StmtKind.If(
+        cond=chain.cond,
+        then=chain.then,
+        elifs=chain.elifs,
+        else_=chain.else_,
+    );
+    return Stmt.new(kind, chain.span);
+}
+
+fn parse_while(p: Parser) -> Stmt {
+    let start = p.span();
+    let _ = p.bump();
+    let cond = p.parse_header_expr("condition");
+    let (body, opened) = p.parse_body_checked("the `while` condition", False);
+    if opened {
+        p.end_block_stmt(TokenKind.While);
+    }
+    return Stmt.new(StmtKind.While(cond=cond, body=body), diag_types.span_merge(start, body.span));
+}
+
+fn parse_for(p: Parser) -> Stmt | None {
+    let start = p.span();
+    let _ = p.bump();
+    let mutable = p.eat(TokenKind.Mut);
+    let var = p.expect_ident("a loop variable name");
+    if var is None {
+        p.recover_from_broken_header();
+        return None;
+    }
+    if not p.expect(TokenKind.In, "`in` after the loop variable") {
+        p.recover_from_broken_header();
+        return None;
+    }
+    let iter = p.parse_header_expr("iterable");
+    let (body, opened) = p.parse_body_checked("the `for` header", False);
+    if opened {
+        p.end_block_stmt(TokenKind.For);
+    }
+    let sp = diag_types.span_merge(start, body.span);
+    return Stmt.new(StmtKind.For(var=var, mutable=mutable, iter=iter, body=body), sp);
+}
+
+fn is_retired_class_stmt(p: Parser) -> bool {
+    match p.peek_kind() {
+        TokenKind.Ident(name) => {
+            if name != "class" {
+                return False;
+            }
+            match p.peek_at(1) {
+                TokenKind.Ident(_) => { return True; }
+                _ => { return False; }
+            }
+        }
+        _ => { return False; }
+    }
+}
+
+fn parse_stmt_expr_fallback(p: Parser, start: tuple<int, int, int>) -> Stmt | None {
+    let expr = p.parse_expr_or_bare_tuple();
+    return p.parse_stmt_after_expr(start, expr);
+}
+
+impl StmtParse for Parser {
+    fn parse_body_checked(self, header: str, top_level: bool) -> tuple<Block, bool> {
+        if not self.expect_lbrace(header, top_level) {
+            let empty: list<Stmt> = [];
+            return (Block.new(empty, self.prev_span()), False);
+        }
+        let lbrace_span = self.prev_span();
+        return (self.parse_block(lbrace_span), True);
+    }
+
+    fn parse_block(self, lbrace_span: tuple<int, int, int>) -> Block {
+        if not self.enter_nesting() {
+            self.skip_remaining_braces();
+            let empty: list<Stmt> = [];
+            return Block.new(empty, diag_types.span_merge(lbrace_span, self.prev_span()));
+        }
+        let block = parse_block_inner(self, lbrace_span);
+        self.leave_nesting();
+        return block;
+    }
+
+    fn parse_stmt(self) -> Stmt | None {
+        let start = self.span();
+        if is_retired_class_stmt(self) {
+            return self.reject_retired_class();
+        }
+        match self.peek_kind() {
+            TokenKind.Pass => {
+                self.reject_retired_pass();
+                return None;
+            }
+            TokenKind.Break => { return parse_jump(self, StmtKind.Break, "`break`"); }
+            TokenKind.Continue => { return parse_jump(self, StmtKind.Continue, "`continue`"); }
+            TokenKind.Return => { return parse_return(self); }
+            TokenKind.Let => { return self.parse_let(); }
+            TokenKind.Const => { return self.parse_const_stmt(start); }
+            TokenKind.If => { return parse_if(self); }
+            TokenKind.While => { return parse_while(self); }
+            TokenKind.For => { return parse_for(self); }
+            TokenKind.Match => { return self.parse_match(); }
+            TokenKind.Elif => {
+                self.report_retired_elif();
+                self.recover_from_stray_header();
+                return None;
+            }
+            TokenKind.Else => { return self.reject_stray_else(); }
+            TokenKind.Fn => { return self.reject_nested_decl("functions", "a `fn`", "function"); }
+            TokenKind.Struct => {
+                return self.reject_nested_decl("structs", "a `struct`", "struct");
+            }
+            TokenKind.Union => {
+                return self.reject_nested_decl("`union` declarations", "a `union`", "`union`");
+            }
+            TokenKind.Enum => {
+                return self.reject_nested_decl("`enum` declarations", "an `enum`", "`enum`");
+            }
+            TokenKind.Impl => {
+                return self.reject_nested_decl("impl blocks", "an `impl` block", "`impl` block");
+            }
+            TokenKind.Trait => { return self.reject_nested_decl("traits", "a `trait`", "trait"); }
+            TokenKind.Extern => { return self.reject_nested_extern(); }
+            TokenKind.At => { return self.parse_at_stmt(start); }
+            TokenKind.Import => { return self.reject_nested_import(); }
+            TokenKind.From => {
+                self.reject_from();
+                return None;
+            }
+            TokenKind.Pub => {
+                self.reject_pub_in_body();
+                return self.parse_stmt();
+            }
+            TokenKind.Try | TokenKind.Except | TokenKind.Finally | TokenKind.Raise => {
+                self.unsupported_keyword();
+                return None;
+            }
+            TokenKind.Case => {
+                self.reject_case();
+                return None;
+            }
+            TokenKind.LBrace => { return parse_lbrace_stmt(self, start); }
+            _ => { return parse_stmt_expr_fallback(self, start); }
+        }
+    }
+
+    fn parse_expr_or_bare_tuple(self) -> Expr {
+        let saved = self.enter_bare_tuple();
+        let expr = parse_bare_tuple(self);
+        self.restore_bare_tuple(saved);
+        return expr;
+    }
+
+    fn parse_stmt_after_expr(self, start: tuple<int, int, int>, expr: Expr) -> Stmt | None {
+        if self.at(TokenKind.Colon) {
+            return self.parse_legacy_annotation(start, expr);
+        }
+        if self.at(TokenKind.Eq) {
+            let _ = self.bump();
+            let value = self.parse_expr_or_bare_tuple();
+            let sp = self.span_from(start);
+            self.expect_terminator("an assignment");
+            if not expr.is_assign_target() and not is_field_meta(expr) {
+                let d = diag_types.Diagnostic.error("invalid assignment target");
+                d.add_label(expr.span, "cannot assign to this expression");
+                d.add_help("assign to a variable, an attribute (`p.x`) or an index (`xs[0]`)");
+                self.report(d);
+            }
+            return Stmt.new(StmtKind.Assign(target=expr, value=value), sp);
+        }
+        if self.at(TokenKind.RBrace) {
+            self.reject_bare_tuple_tail(expr);
+            self.pending_tail = expr;
+            return None;
+        }
+        let op = aug_assign_op(self.peek_kind());
+        if op is not None {
+            return self.parse_aug_assign(start, expr, op);
+        }
+        let sp = self.span_from(start);
+        self.expect_terminator("an expression statement");
+        return Stmt.new(StmtKind.Expr(expr), sp);
+    }
+
+    fn parse_header_expr(self, what: str) -> Expr {
+        if not self.at(TokenKind.LBrace) {
+            return self.parse_expr();
+        }
+        let cp = self.save_checkpoint();
+        let expr = self.parse_expr();
+        let followed_by_body = self.at(TokenKind.LBrace) or self.at(TokenKind.Colon);
+        if self.diag_count() == cp.diag_count and followed_by_body {
+            return expr;
+        }
+        self.restore_checkpoint(cp);
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error(f"missing {what} before `{{`");
+        d.add_label(sp, f"expected {what} before `{{`");
+        self.report(d);
+        return Expr.new(ExprKind.Error, sp);
+    }
+
+    fn parse_if_expr(self) -> Expr {
+        let chain = parse_if_chain(self);
+        let kind = ExprKind.If(
+            cond=chain.cond,
+            then=chain.then,
+            elifs=chain.elifs,
+            else_=chain.else_,
+        );
+        return Expr.new(kind, chain.span);
+    }
+}

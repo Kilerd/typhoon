@@ -459,10 +459,10 @@ fn test_extern_blocks() {
 
 fn test_nesting_and_stray_semi() {
     let b = ByteBuf.new();
-    b.push_str("fn deep() ");
+    b.push_str("fn deep() { ");
     let mut i = 0;
     while i < 140 {
-        b.push_str("{ ");
+        b.push_str("if True { ");
         i += 1;
     }
     i = 0;
@@ -470,6 +470,7 @@ fn test_nesting_and_stray_semi() {
         b.push_str("} ");
         i += 1;
     }
+    b.push_str("}");
     let diags = diag_types.DiagnosticBag.new();
     let _ = parser_mod.parse_source_p1(0, b.to_str(), diags);
     check_eq_int(diags.error_count(), 1, "nesting limit reported once");

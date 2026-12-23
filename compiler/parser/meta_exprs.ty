@@ -1,0 +1,270 @@
+# Compile-time meta-primitives (`@field`, `@type_name`, `@union_tag`, `@compile_error`)
+# and `const for` iterables (`@fields`, `@tuple_fields`, `@variants`, `@variant_fields`, `@members`).
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import ast.nodes.Stmt;
+import ast.types.ConstIter;
+import diag.types as diag_types;
+import lexer.token;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+
+pub trait MetaExprParse {
+    fn parse_at_stmt(self, start: tuple<int, int, int>) -> Stmt | None;
+    fn parse_meta_expr(self) -> Expr;
+    fn parse_const_iter(self) -> tuple<ConstIter, tuple<int, int, int>> | None;
+}
+
+pub fn is_field_meta(expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.Reflect(reflect) => {
+            match reflect {
+                ReflectExpr.Meta(meta) => {
+                    match meta {
+                        MetaExpr.Field(..) => { return True; }
+                        _ => { return False; }
+                    }
+                }
+                _ => { return False; }
+            }
+        }
+        _ => { return False; }
+    }
+}
+
+fn is_meta_primitive(name: str) -> bool {
+    return name == "field"
+        or name == "type_name"
+        or name == "union_tag"
+        or name == "compile_error";
+}
+
+fn is_const_iterable(name: str) -> bool {
+    return name == "fields"
+        or name == "tuple_fields"
+        or name == "variants"
+        or name == "variant_fields"
+        or name == "members";
+}
+
+fn unknown_primitive(name: str, sp: tuple<int, int, int>) -> diag_types.Diagnostic {
+    let d = diag_types.Diagnostic.error(f"unknown compile-time primitive `@{name}`");
+    d.add_label(sp, "not a compile-time primitive");
+    d.add_help(
+        "the compile-time primitives are `@field`, `@type_name`, `@union_tag`, `@compile_error`, and, as the iterable of `const for`, `@fields`, `@tuple_fields`, `@variants`, `@variant_fields` and `@members`",
+    );
+    return d;
+}
+
+fn skip_to_close_paren(p: Parser) {
+    let mut depth = 0;
+    while True {
+        match p.peek_kind() {
+            TokenKind.Eof => { return; }
+            TokenKind.LBrace | TokenKind.RBrace | TokenKind.Semi => {
+                if depth == 0 {
+                    return;
+                }
+            }
+            TokenKind.RParen => {
+                if depth == 0 {
+                    let _ = p.bump();
+                    return;
+                }
+                depth -= 1;
+            }
+            TokenKind.LParen => {
+                depth += 1;
+            }
+            _ => {}
+        }
+        let _ = p.bump();
+    }
+}
+
+fn skip_unknown_primitive(p: Parser) -> tuple<int, int, int> {
+    let start = p.span();
+    let _ = p.bump();
+    let _ = p.bump();
+    let sp = p.span_from(start);
+    if p.at(TokenKind.LParen) and not p.line_start() {
+        let _ = p.bump();
+        skip_to_close_paren(p);
+    }
+    return sp;
+}
+
+fn report_iterable_outside_const_for(p: Parser, name: str, sp: tuple<int, int, int>) {
+    let d = diag_types.Diagnostic.error(
+        f"`@{name}(...)` can only be used as the iterable of `const for`",
+    );
+    d.add_label(sp, "a compile-time iterable used as a value");
+    d.add_help(f"iterate over it: `const for f in @{name}(...) {{ ... }}`");
+    p.report(d);
+}
+
+fn reject_unknown_primitive_stmt(p: Parser) {
+    let raw_name = token.ident_name(p.peek_at(1));
+    let name = if raw_name is not None { raw_name } else { "" };
+    let sp = skip_unknown_primitive(p);
+    p.recover_from_broken_header();
+    let d = unknown_primitive(name, sp);
+    let decl_offset = if p.at(TokenKind.Pub) { 1 } else { 0 };
+    match p.peek_at(decl_offset) {
+        TokenKind.Struct | TokenKind.Union | TokenKind.Enum | TokenKind.Extern => {
+            d.add_help(
+                "attributes are only allowed at the top level, on the line above a `struct`, a `union`, an `enum` or an `extern` block",
+            );
+        }
+        _ => {}
+    }
+    p.report(d);
+}
+
+fn parse_meta_body(p: Parser, name: str) -> MetaExpr | None {
+    if name == "field" {
+        let target = p.parse_expr();
+        if not p.expect(TokenKind.Comma, "`,` after the `@field` target") {
+            return None;
+        }
+        let desc = p.expect_ident("a field descriptor name");
+        if desc is None {
+            return None;
+        }
+        return MetaExpr.Field(target=target, desc=desc);
+    }
+    if name == "type_name" {
+        return MetaExpr.TypeName(p.parse_type());
+    }
+    if name == "union_tag" {
+        return MetaExpr.UnionTag(p.parse_expr());
+    }
+    return MetaExpr.CompileError(p.parse_expr());
+}
+
+fn parse_meta_args(p: Parser, name: str) -> MetaExpr | None {
+    let _ = p.bump();
+    let _ = p.bump();
+    if not p.at(TokenKind.LParen) {
+        let _ = p.expected(f"`(` after `@{name}`");
+        return None;
+    }
+    let _ = p.bump();
+    let saved = p.enter_brackets();
+    let meta = parse_meta_body(p, name);
+    p.restore_bare_tuple(saved);
+    if meta is not None and p.eat(TokenKind.RParen) {
+        return meta;
+    }
+    if meta is not None {
+        let _ = p.expected("`)`");
+    }
+    skip_to_close_paren(p);
+    return None;
+}
+
+fn parse_const_iter_body(p: Parser, name: str) -> ConstIter | None {
+    if name == "variant_fields" {
+        let desc = p.expect_ident("a variant descriptor name");
+        if desc is None {
+            return None;
+        }
+        return ConstIter.VariantFields(desc);
+    }
+    if name == "fields" {
+        return ConstIter.Fields(p.parse_type());
+    }
+    if name == "tuple_fields" {
+        return ConstIter.TupleFields(p.parse_type());
+    }
+    if name == "members" {
+        return ConstIter.Members(p.parse_type());
+    }
+    return ConstIter.Variants(p.parse_type());
+}
+
+impl MetaExprParse for Parser {
+    fn parse_at_stmt(self, start: tuple<int, int, int>) -> Stmt | None {
+        let name = token.ident_name(self.peek_at(1));
+        if name is None {
+            return self.reject_nested_attribute();
+        }
+        if name == "derive" or name == "link" {
+            return self.reject_nested_attribute();
+        }
+        if is_meta_primitive(name) or is_const_iterable(name) {
+            let expr = self.parse_expr_or_bare_tuple();
+            return self.parse_stmt_after_expr(start, expr);
+        }
+        reject_unknown_primitive_stmt(self);
+        return None;
+    }
+
+    fn parse_meta_expr(self) -> Expr {
+        let start = self.span();
+        let name = token.ident_name(self.peek_at(1));
+        if name is None {
+            let _ = self.expected("an expression");
+            return Expr.new(ExprKind.Error, start);
+        }
+        let mut meta: MetaExpr | None = None;
+        if is_meta_primitive(name) {
+            meta = parse_meta_args(self, name);
+        } else if is_const_iterable(name) {
+            let parsed = self.parse_const_iter();
+            if parsed is not None {
+                let (_, sp) = parsed;
+                report_iterable_outside_const_for(self, name, sp);
+            }
+        } else {
+            let sp = skip_unknown_primitive(self);
+            self.report(unknown_primitive(name, sp));
+        }
+        let kind = if meta is not None {
+            ExprKind.Reflect(ReflectExpr.Meta(meta))
+        } else {
+            ExprKind.Error
+        };
+        return Expr.new(kind, self.span_from(start));
+    }
+
+    fn parse_const_iter(self) -> tuple<ConstIter, tuple<int, int, int>> | None {
+        let start = self.span();
+        let mut valid_name: str | None = None;
+        if self.at(TokenKind.At) {
+            let cand = token.ident_name(self.peek_at(1));
+            if cand is not None {
+                if is_const_iterable(cand) {
+                    valid_name = cand;
+                }
+            }
+        }
+        if valid_name is None {
+            let _ = self.expected_with_help(
+                "a compile-time iterable",
+                "`const for` iterates over `@fields(T)`, `@tuple_fields(T)`, `@variants(T)`, `@variant_fields(v)`, or `@members(T)`",
+            );
+            return None;
+        }
+        let _ = self.bump();
+        let _ = self.bump();
+        if not self.expect(TokenKind.LParen, f"`(` after `@{valid_name}`") {
+            return None;
+        }
+        let saved = self.enter_brackets();
+        let iter = parse_const_iter_body(self, valid_name);
+        self.restore_bare_tuple(saved);
+        let closed = iter is not None and self.expect(TokenKind.RParen, "`)`");
+        if not closed {
+            skip_to_close_paren(self);
+            return None;
+        }
+        if iter is None {
+            return None;
+        }
+        return (iter, self.span_from(start));
+    }
+}

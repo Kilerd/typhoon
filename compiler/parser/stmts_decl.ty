@@ -1,0 +1,400 @@
+# Local `let` declarations, compound assignments, and statement-level rejection helpers.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.ops.BinOp;
+import ast.patterns.LetElem;
+import ast.patterns.LetPattern;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+import support.buf.ByteBuf;
+
+pub trait StmtDeclParse {
+    fn parse_let(self) -> Stmt | None;
+    fn parse_legacy_annotation(self, start: tuple<int, int, int>, expr: Expr) -> Stmt | None;
+    fn parse_aug_assign(self, start: tuple<int, int, int>, target: Expr, op: BinOp) -> Stmt | None;
+    fn reject_bare_tuple_tail(self, expr: Expr);
+    fn reject_nested_const(self) -> Stmt | None;
+    fn reject_retired_class(self) -> Stmt | None;
+    fn reject_nested_attribute(self) -> Stmt | None;
+    fn reject_nested_decl(self, plural: str, subject: str, singular: str) -> Stmt | None;
+    fn reject_nested_extern(self) -> Stmt | None;
+    fn reject_stray_else(self) -> Stmt | None;
+    fn reject_nested_import(self) -> Stmt | None;
+}
+
+pub fn aug_assign_op(kind: TokenKind) -> BinOp | None {
+    match kind {
+        TokenKind.PlusEq => { return BinOp.Add; }
+        TokenKind.MinusEq => { return BinOp.Sub; }
+        TokenKind.StarEq => { return BinOp.Mul; }
+        TokenKind.SlashEq => { return BinOp.Div; }
+        TokenKind.SlashSlashEq => { return BinOp.FloorDiv; }
+        TokenKind.PercentEq => { return BinOp.Mod; }
+        TokenKind.StarStarEq => { return BinOp.Pow; }
+        TokenKind.AmpEq => { return BinOp.BitAnd; }
+        TokenKind.PipeEq => { return BinOp.BitOr; }
+        TokenKind.CaretEq => { return BinOp.BitXor; }
+        TokenKind.LtLtEq => { return BinOp.Shl; }
+        TokenKind.GtGtEq => { return BinOp.Shr; }
+        _ => { return None; }
+    }
+}
+
+fn join_let_names(elems: list<LetElem>) -> str {
+    let buf = ByteBuf.new();
+    let mut i = 0;
+    while i < len(elems) {
+        if i > 0 {
+            buf.push_str(", ");
+        }
+        buf.push_str(elems[i].name.as_str());
+        i += 1;
+    }
+    return buf.to_str();
+}
+
+fn parse_let_elem(p: Parser) -> LetElem | None {
+    let mutable = p.eat(TokenKind.Mut);
+    let name = p.expect_ident("a variable name");
+    if name is None {
+        return None;
+    }
+    return LetElem(name=name, mutable=mutable);
+}
+
+fn parse_let_tuple(p: Parser) -> LetPattern | None {
+    let open = p.span();
+    let _ = p.bump();
+    let elems: list<LetElem> = [];
+    let mut commas = 0;
+    let mut parsed = True;
+    while not p.at(TokenKind.RParen) and not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let elem = parse_let_elem(p);
+        if elem is None {
+            parsed = False;
+            break;
+        }
+        elems.append(elem);
+        if not p.eat(TokenKind.Comma) {
+            break;
+        }
+        commas += 1;
+    }
+    if not parsed {
+        while not p.at(TokenKind.RParen)
+            and not p.at(TokenKind.LBrace)
+            and not p.at(TokenKind.RBrace)
+            and not p.at_eof() {
+            let _ = p.bump();
+        }
+        let _ = p.eat(TokenKind.RParen);
+        return None;
+    }
+    if not p.expect(TokenKind.RParen, "`)` to close the tuple pattern") {
+        return None;
+    }
+    if len(elems) == 0 {
+        let d = diag_types.Diagnostic.error("expected a variable name in the tuple pattern");
+        d.add_label(diag_types.span_merge(open, p.prev_span()), "this pattern binds nothing");
+        p.report(d);
+        return None;
+    }
+    if commas == 0 {
+        let name = elems[0].name.as_str();
+        let d = diag_types.Diagnostic.error("expected `,` in tuple destructuring pattern");
+        d.add_label(diag_types.span_merge(open, p.prev_span()), "a single name in parentheses");
+        d.add_help(f"write `let {name} = ...`, or `let ({name},) = ...` for a 1-tuple");
+        p.report(d);
+        return LetPattern.Single(elems[0]);
+    }
+    return LetPattern.Tuple(elems);
+}
+
+fn parse_let_pattern(p: Parser) -> LetPattern | None {
+    if p.at(TokenKind.Mut) and token_kind_eq(p.peek_at(1), TokenKind.LParen) {
+        let sp = p.span();
+        let d = diag_types.Diagnostic.error(
+            "`mut` applies to individual bindings inside the tuple",
+        );
+        d.add_label(sp, "`mut` before a tuple pattern");
+        d.add_help("write `let (mut a, mut b) = ...`");
+        p.report(d);
+        let _ = p.bump();
+    }
+    if p.at(TokenKind.LParen) {
+        return parse_let_tuple(p);
+    }
+    let first = parse_let_elem(p);
+    if first is None {
+        return None;
+    }
+    if not p.at(TokenKind.Comma) {
+        return LetPattern.Single(first);
+    }
+    let sp = p.span();
+    let elems: list<LetElem> = [first];
+    while p.eat(TokenKind.Comma) {
+        if p.at(TokenKind.Eq) or p.at(TokenKind.Colon) or p.line_start() {
+            break;
+        }
+        let next = parse_let_elem(p);
+        if next is None {
+            return None;
+        }
+        elems.append(next);
+    }
+    let joined = join_let_names(elems);
+    let d = diag_types.Diagnostic.error("tuple destructuring requires parentheses");
+    d.add_label(sp, "a comma after the name");
+    d.add_help(f"write `let ({joined}) = ...`");
+    p.report(d);
+    return LetPattern.Tuple(elems);
+}
+
+fn finish_let_terminator(
+    p: Parser,
+    pattern: LetPattern,
+    ty: TypeExpr | None,
+    value: Expr | None,
+) {
+    if value is None {
+        match pattern {
+            LetPattern.Single(_) => {
+                if ty is None {
+                    let sp = p.error_span();
+                    let d = diag_types.Diagnostic.error(
+                        "expected `:` or `=` in `let` declaration",
+                    );
+                    d.add_label(sp, "expected a type or a value");
+                    d.add_help(
+                        "write `let x = value`, or `let x: T` to assign it on a later line",
+                    );
+                    p.report(d);
+                    p.skip_stmt_rest();
+                    return;
+                }
+            }
+            LetPattern.Tuple(_) => {
+                let sp = p.error_span();
+                let d = diag_types.Diagnostic.error("a tuple destructuring `let` needs a value");
+                d.add_label(sp, "expected `=` here");
+                d.add_help("only a single name can be declared without a value: `let x: T`");
+                p.report(d);
+                p.skip_stmt_rest();
+                return;
+            }
+        }
+    }
+    p.expect_terminator("a `let` declaration");
+}
+
+fn is_error_expr(expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.Error => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_tuple_expr(expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.Tuple(_) => { return True; }
+        _ => { return False; }
+    }
+}
+
+impl StmtDeclParse for Parser {
+    fn parse_let(self) -> Stmt | None {
+        let start = self.span();
+        let _ = self.bump();
+        let pattern = parse_let_pattern(self);
+        if pattern is None {
+            self.skip_stmt_rest();
+            return None;
+        }
+        let mut ty: TypeExpr | None = None;
+        if self.eat(TokenKind.Colon) {
+            ty = self.parse_type();
+        }
+        let mut value: Expr | None = None;
+        if self.eat(TokenKind.Eq) {
+            value = self.parse_expr_or_bare_tuple();
+        }
+        let sp = self.span_from(start);
+        finish_let_terminator(self, pattern, ty, value);
+        return Stmt.new(StmtKind.Let(pattern=pattern, ty=ty, value=value), sp);
+    }
+
+    fn parse_legacy_annotation(self, start: tuple<int, int, int>, expr: Expr) -> Stmt | None {
+        let _ = self.bump();
+        let ty = self.parse_type();
+        let mut value: Expr | None = None;
+        if self.eat(TokenKind.Eq) {
+            value = self.parse_expr_or_bare_tuple();
+        }
+        let sp = self.span_from(start);
+        self.expect_terminator("a variable declaration");
+        match expr.kind {
+            ExprKind.Name(name) => {
+                let text = name.as_str();
+                let value_text = if value is not None { " = ..." } else { "" };
+                let d = diag_types.Diagnostic.error(
+                    f"expected `let` to declare local variable `{text}`",
+                );
+                d.add_label(name.span, "a declaration without `let`");
+                d.add_help(
+                    f"write `let {text}: T{value_text}` or `let mut {text}: T{value_text}`",
+                );
+                self.report(d);
+                let pattern = LetPattern.Single(LetElem(name=name, mutable=True));
+                return Stmt.new(StmtKind.Let(pattern=pattern, ty=ty, value=value), sp);
+            }
+            _ => {
+                let d = diag_types.Diagnostic.error("invalid annotation target");
+                d.add_label(expr.span, "only a simple variable name can be annotated");
+                self.report(d);
+                return Stmt.new(StmtKind.Expr(expr), sp);
+            }
+        }
+    }
+
+    fn parse_aug_assign(
+        self,
+        start: tuple<int, int, int>,
+        target: Expr,
+        op: BinOp,
+    ) -> Stmt | None {
+        let op_span = self.span();
+        let _ = self.bump();
+        if is_tuple_expr(target) {
+            let d = diag_types.Diagnostic.error(
+                "cannot use compound assignment with tuple unpacking",
+            );
+            d.add_label(
+                target.span,
+                f"tuple unpacking is not allowed with `{op.aug_as_str()}`",
+            );
+            d.add_help("update each target on its own line");
+            self.report(d);
+            let _ = self.parse_expr_or_bare_tuple();
+            self.expect_terminator("an assignment");
+            return None;
+        }
+        let value = self.parse_expr();
+        let sp = self.span_from(start);
+        self.expect_terminator("an assignment");
+        if not target.is_aug_assign_target() and not is_error_expr(target) {
+            let d = diag_types.Diagnostic.error("invalid assignment target");
+            d.add_label(target.span, "cannot assign to this expression");
+            d.add_help("assign to a variable, an attribute (`p.x`) or an index (`xs[0]`)");
+            self.report(d);
+        }
+        return Stmt.new(
+            StmtKind.AugAssign(target=target, op=op, op_span=op_span, value=value),
+            sp,
+        );
+    }
+
+    fn reject_bare_tuple_tail(self, expr: Expr) {
+        match expr.kind {
+            ExprKind.Tuple(items) => {
+                if len(items) == 0 {
+                    return;
+                }
+                let first = items[0];
+                if diag_types.span_start(first.span) != diag_types.span_start(expr.span) {
+                    return;
+                }
+                let found_comma = self.consumed_token_after(
+                    diag_types.span_end(first.span),
+                    TokenKind.Comma,
+                );
+                let comma = if found_comma is not None { found_comma } else { expr.span };
+                let d = diag_types.Diagnostic.error(
+                    "a tuple at the end of a block must be in parentheses",
+                );
+                d.add_label(comma, "this `,` makes the last expression a tuple");
+                d.add_help("write `(a, b)`");
+                self.report(d);
+            }
+            _ => {}
+        }
+    }
+
+    fn reject_nested_const(self) -> Stmt | None {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("`const` declarations are only allowed at top level");
+        d.add_label(sp, "a `const` inside a function");
+        d.add_help("use `let` for an immutable local variable or move `const` to top level");
+        self.report(d);
+        self.skip_stmt();
+        return None;
+    }
+
+    fn reject_retired_class(self) -> Stmt | None {
+        self.report_retired_class();
+        self.recover_from_stray_header();
+        return None;
+    }
+
+    fn reject_nested_attribute(self) -> Stmt | None {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error(
+            "attributes are only allowed on top-level structs, unions and enums",
+        );
+        d.add_label(sp, "an attribute inside a function");
+        d.add_help(
+            "write `@derive(...)` on the line above a top-level `struct`, `union`, or `enum`",
+        );
+        self.report(d);
+        self.recover_from_stray_header();
+        return None;
+    }
+
+    fn reject_nested_decl(self, plural: str, subject: str, singular: str) -> Stmt | None {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error(f"nested {plural} are not supported");
+        d.add_label(sp, f"{subject} cannot be declared inside a function");
+        d.add_help(f"declare the {singular} at the top level");
+        self.report(d);
+        self.recover_from_stray_header();
+        return None;
+    }
+
+    fn reject_nested_extern(self) -> Stmt | None {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error(
+            "an `extern` block must be at the top level of a module",
+        );
+        d.add_label(sp, "an `extern` block inside a function");
+        d.add_help("move the `extern` block to the top level of the file");
+        self.report(d);
+        self.recover_from_stray_header();
+        return None;
+    }
+
+    fn reject_stray_else(self) -> Stmt | None {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("`else` without a matching `if`");
+        d.add_label(sp, "no `if` block precedes this `else`");
+        d.add_help("an `else` must directly follow the body of an `if` or `else if`");
+        self.report(d);
+        self.recover_from_stray_header();
+        return None;
+    }
+
+    fn reject_nested_import(self) -> Stmt | None {
+        let sp = self.span();
+        let d = diag_types.Diagnostic.error("imports are only allowed at the top of a module");
+        d.add_label(sp, "an `import` inside a function");
+        d.add_help("move the `import` to the top of the file");
+        self.report(d);
+        self.skip_stmt();
+        return None;
+    }
+}

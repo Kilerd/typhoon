@@ -1,0 +1,151 @@
+# Error-handling syntax: `Ok(value)` / `Err(value)`, postfix `?`, and `is Ok` / `is Err`.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.ops.Variant;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+
+pub struct VariantTest {
+    variant: Variant
+    negated: bool
+    span: tuple<int, int, int>
+}
+
+pub trait ResultParse {
+    fn variant_test_keyword(self) -> Variant | None;
+    fn parse_result_ctor(self, variant: Variant) -> Expr;
+    fn parse_propagate(self, operand: Expr) -> Expr;
+    fn parse_stray_question(self) -> Expr;
+    fn finish_variant_test(
+        self,
+        left: Expr,
+        test: VariantTest,
+        chained: bool,
+        end: tuple<int, int, int>,
+    ) -> Expr;
+}
+
+fn report_question_on_new_line(p: Parser, sp: tuple<int, int, int>) {
+    let d = diag_types.Diagnostic.error(
+        "a `?` must be on the same line as the expression it applies to",
+    );
+    d.add_label(sp, "this `?` starts a new line");
+    d.add_help("move the `?` to the end of the previous line");
+    p.report(d);
+}
+
+fn is_stray_question_stop(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Semi
+            | TokenKind.Eof
+            | TokenKind.RBrace
+            | TokenKind.RParen
+            | TokenKind.RBracket
+            | TokenKind.Comma => {
+            return True;
+        }
+        _ => { return False; }
+    }
+}
+
+impl ResultParse for Parser {
+    fn variant_test_keyword(self) -> Variant | None {
+        let mut variant: Variant | None = None;
+        match self.peek_kind() {
+            TokenKind.KwOk => { variant = Variant.Ok_; }
+            TokenKind.KwErr => { variant = Variant.Err_; }
+            _ => { return None; }
+        }
+        if token_kind_eq(self.peek_at(1), TokenKind.LParen) {
+            return None;
+        }
+        return variant;
+    }
+
+    fn parse_result_ctor(self, variant: Variant) -> Expr {
+        let start = self.span();
+        let vname = variant.as_str();
+        let _ = self.bump();
+        if not self.at(TokenKind.LParen) {
+            let d = diag_types.Diagnostic.error(f"expected `(` after `{vname}`");
+            d.add_label(start, f"`{vname}` builds a `Result` from one value");
+            d.add_help("to test a result, write `r is Ok`");
+            self.report(d);
+            return Expr.new(ExprKind.Error, start);
+        }
+        let open = self.span();
+        let args = self.parse_call_args();
+        let sp = self.span_from(start);
+        let arg_count = len(args);
+        let well_formed = arg_count == 1 and args[0].name is None;
+        if not well_formed {
+            let label = if arg_count == 0 {
+                "no value given"
+            } else if arg_count == 1 and args[0].name is not None {
+                "the value cannot be a keyword argument"
+            } else {
+                f"{arg_count} values given"
+            };
+            let d = diag_types.Diagnostic.error(
+                f"`{vname}(...)` takes exactly one positional argument",
+            );
+            d.add_label(diag_types.span_merge(open, sp), label);
+            d.add_help("use `Ok(None)` for `Result<None, E>`");
+            self.report(d);
+        }
+        if arg_count != 1 {
+            return Expr.new(ExprKind.Error, sp);
+        }
+        return Expr.new(
+            ExprKind.ResultCtor(variant=variant, value=args[0].value),
+            sp,
+        );
+    }
+
+    fn parse_propagate(self, operand: Expr) -> Expr {
+        let on_new_line = self.line_start();
+        let sp = self.span();
+        let _ = self.bump();
+        if on_new_line {
+            report_question_on_new_line(self, sp);
+        }
+        let whole = diag_types.span_merge(operand.span, sp);
+        return Expr.new(ExprKind.Propagate(operand), whole);
+    }
+
+    fn parse_stray_question(self) -> Expr {
+        let sp = self.span();
+        let _ = self.bump();
+        report_question_on_new_line(self, sp);
+        if self.line_start() or is_stray_question_stop(self.peek_kind()) {
+            return Expr.new(ExprKind.Error, sp);
+        }
+        return self.parse_primary();
+    }
+
+    fn finish_variant_test(
+        self,
+        left: Expr,
+        test: VariantTest,
+        chained: bool,
+        end: tuple<int, int, int>,
+    ) -> Expr {
+        let sp = diag_types.span_merge(left.span, end);
+        if chained {
+            let d = diag_types.Diagnostic.error("a variant test cannot be chained");
+            d.add_label(test.span, "this variant test is part of a comparison chain");
+            d.add_help(
+                "test the variant on its own, e.g. `(r is Ok) == flag` or `x < y and r is Ok`",
+            );
+            self.report(d);
+            return Expr.new(ExprKind.Error, sp);
+        }
+        return Expr.new(
+            ExprKind.IsVariant(value=left, variant=test.variant, negated=test.negated),
+            sp,
+        );
+    }
+}
