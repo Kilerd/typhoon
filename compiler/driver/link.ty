@@ -4,6 +4,7 @@
 import std.fs;
 import std.process;
 
+import driver.temp as temp_mod;
 import driver.toolchain as toolchain_mod;
 import driver.toolchain.Toolchain;
 import support.buf.ByteBuf;
@@ -195,15 +196,6 @@ pub fn allowed_system_libs_for_os(os_name: str) -> list<str> {
     return empty;
 }
 
-fn list_contains_str(items: list<str>, needle: str) -> bool {
-    for item in items {
-        if item == needle {
-            return True;
-        }
-    }
-    return False;
-}
-
 fn contains_nul_byte(s: str) -> bool {
     let raw = s.encode();
     let mut i = 0;
@@ -233,7 +225,7 @@ fn format_allowed_libs(libs: list<str>) -> str {
 
 fn validate_link_files(files: list<str>, os_name: str) -> Result<list<str>, str> {
     let out: list<str> = [];
-    let seen: list<str> = [];
+    let seen: set<str> = set();
     for raw in files {
         if raw == "" or contains_nul_byte(raw) {
             return Err(f"invalid link input `{raw}`: path must be non-empty without NUL bytes");
@@ -249,7 +241,7 @@ fn validate_link_files(files: list<str>, os_name: str) -> Result<list<str>, str>
         }
         let canon = fs.canonicalize(raw);
         let dedup_key = if canon is Ok { canon } else { raw };
-        if list_contains_str(seen, dedup_key) {
+        if dedup_key in seen {
             continue;
         }
         if ext == "a" {
@@ -273,7 +265,7 @@ fn validate_link_files(files: list<str>, os_name: str) -> Result<list<str>, str>
                 );
             }
         }
-        seen.append(dedup_key);
+        seen.add(dedup_key);
         out.append(safe_clang_file_path(raw));
     }
     return Ok(out);
@@ -292,6 +284,14 @@ fn validate_extra_libs(
     if len(allowed) == 0 {
         return Err(f"no allowed system libraries known for target `{os_name}`");
     }
+    let allowed_set: set<str> = set();
+    for name in allowed {
+        allowed_set.add(name);
+    }
+    let seen_flags: set<str> = set();
+    for flag in existing_flags {
+        seen_flags.add(flag);
+    }
     for lib in extra_libs {
         if lib == "" or contains_nul_byte(lib) {
             return Err("invalid system library ``: library name must not be empty");
@@ -301,14 +301,15 @@ fn validate_extra_libs(
                 f"invalid system library `{lib}`: arbitrary compiler/linker flags are not allowed; pass a bare system library name",
             );
         }
-        if not list_contains_str(allowed, lib) {
+        if lib not in allowed_set {
             let allowed_list = format_allowed_libs(allowed);
             return Err(
                 f"linking `{lib}` would add a dynamic dependency; allowed system libraries on `{os_name}`: {allowed_list}",
             );
         }
         let flag = f"-l{lib}";
-        if not list_contains_str(existing_flags, flag) and not list_contains_str(out, flag) {
+        if flag not in seen_flags {
+            seen_flags.add(flag);
             out.append(flag);
         }
     }
@@ -387,18 +388,29 @@ pub fn build_clang_args(
     return build_clang_args_for_os(tc, output_path, opts, toolchain_mod.detect_host_os());
 }
 
-fn verify_linked_output(clang_path: str, output_path: str) -> Result<None, str> {
-    if not fs.is_file(output_path) {
+fn resolve_mv_binary() -> str {
+    if fs.is_file("/bin/mv") {
+        return "/bin/mv";
+    }
+    if fs.is_file("/usr/bin/mv") {
+        return "/usr/bin/mv";
+    }
+    return "mv";
+}
+
+fn verify_staged_output(clang_path: str, stage_path: str, output_path: str) -> Result<None, str> {
+    if not fs.is_file(stage_path) {
         return Err(
             f"linking failed: `{clang_path}` exited with status 0 but did not produce `{output_path}`",
         );
     }
-    let content = fs.read_bytes(output_path);
+    let content = fs.read_bytes(stage_path);
     if content is Err {
-        return Err(f"linking failed: cannot read output `{output_path}`: {content.message()}");
+        return Err(
+            f"linking failed: cannot read staged output for `{output_path}`: {content.message()}",
+        );
     }
     if len(content) == 0 {
-        let _ = fs.remove_file(output_path);
         return Err(f"linking failed: `{clang_path}` produced an empty output `{output_path}`");
     }
     # Note: full ELF/Mach-O dynamic dependency inspection (`crates/driver/src/deps.rs`)
@@ -406,19 +418,7 @@ fn verify_linked_output(clang_path: str, output_path: str) -> Result<None, str> 
     return Ok(None);
 }
 
-# Optimises and links textual LLVM IR into a native executable at `output_path`
-# by piping `ir_text` into `clang -x ir -` via stdin.
-pub fn link_ir(
-    tc: Toolchain,
-    ir_text: str,
-    output_path: str,
-    opts: LinkOptions,
-) -> Result<None, str> {
-    let args = build_clang_args(tc, output_path, opts);
-    if args is Err {
-        return Err(args);
-    }
-
+fn publish_staged_output(stage_path: str, output_path: str) -> Result<None, str> {
     let out_parent = path_util.parent(output_path);
     if out_parent != "" {
         let mk = fs.create_dir_all(out_parent);
@@ -426,9 +426,58 @@ pub fn link_ir(
             return Err(mk.message());
         }
     }
+    let mv_bin = resolve_mv_binary();
+    let res = process.command(mv_bin).args(["-f", "--", stage_path, output_path]).output();
+    if res is Err {
+        return Err(f"linking failed: cannot publish output `{output_path}`: {res.message()}");
+    }
+    if not res.status().success() {
+        let msg = res.stderr().decode_lossy().strip();
+        if msg == "" {
+            return Err(
+                f"linking failed: `{mv_bin}` exited with {res.status().exit_code()} publishing `{output_path}`",
+            );
+        }
+        return Err(f"linking failed: cannot publish output `{output_path}`: {msg}");
+    }
+    return Ok(None);
+}
+
+# Optimises and links textual LLVM IR into a native executable at `output_path`
+# by piping `ir_text` into `clang -x ir -` via stdin.
+#
+# Links into an exclusive scratch output file first, verifies non-empty output,
+# and then publishes into `output_path` while preserving executable permissions.
+# Any failure cleans up only the scratch file and never modifies or deletes an
+# existing `output_path`.
+pub fn link_ir(
+    tc: Toolchain,
+    ir_text: str,
+    output_path: str,
+    opts: LinkOptions,
+) -> Result<None, str> {
+    if output_path == "" or contains_nul_byte(output_path) {
+        return Err("output path must not be empty");
+    }
+    if fs.is_dir(output_path) {
+        return Err(f"output path `{output_path}` is a directory");
+    }
+
+    let stage_dir = temp_mod.make_temp_dir("typhoon-link-stage");
+    if stage_dir is Err {
+        return Err(stage_dir);
+    }
+    let stage_out = stage_dir.join("out");
+
+    let args = build_clang_args(tc, stage_out, opts);
+    if args is Err {
+        stage_dir.cleanup_ignore_errors();
+        return Err(args);
+    }
 
     let out = process.command(tc.clang).args(args).stdin(ir_text).output();
     if out is Err {
+        stage_dir.cleanup_ignore_errors();
         if out.not_found() {
             return Err(toolchain_mod.clang_not_found_message(tc.clang));
         }
@@ -436,6 +485,7 @@ pub fn link_ir(
     }
 
     if not out.status().success() {
+        stage_dir.cleanup_ignore_errors();
         let combined = ByteBuf.new();
         combined.push_str(out.stderr().decode_lossy());
         combined.push_str(out.stdout().decode_lossy());
@@ -446,7 +496,15 @@ pub fn link_ir(
         return Err(f"linking failed:\n{msg}");
     }
 
-    return verify_linked_output(tc.clang, output_path);
+    let verified = verify_staged_output(tc.clang, stage_out, output_path);
+    if verified is Err {
+        stage_dir.cleanup_ignore_errors();
+        return Err(verified);
+    }
+
+    let published = publish_staged_output(stage_out, output_path);
+    stage_dir.cleanup_ignore_errors();
+    return published;
 }
 
 # Runs a compiled native executable with `args` and captures stdout/stderr.

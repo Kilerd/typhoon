@@ -419,11 +419,12 @@ fn test_clang_args_valid_and_dedup() {
     );
 
     let dir = temp.make_temp_dir("typhoon-link-inputs").expect("temp inputs");
-    let spaced = dir.join("dir with space");
+    let dir_root = fs.canonicalize(dir.path()).expect("canonicalize temp inputs");
+    let spaced = path_util.join(dir_root, "dir with space");
     fs.create_dir_all(spaced).expect("mkdir spaced");
     let obj = path_util.join(spaced, "helper.o");
-    let arch = dir.join("libfoo.a");
-    let csrc = dir.join("extra.c");
+    let arch = path_util.join(dir_root, "libfoo.a");
+    let csrc = path_util.join(dir_root, "extra.c");
     fs.write_bytes(obj, minimal_elf64_relocatable()).expect("write elf obj");
     fs.write_bytes(arch, b"!<arch>\n").expect("write archive");
     fs.write_text(csrc, "int f(void) { return 0; }\n").expect("write c file");
@@ -505,6 +506,16 @@ fn test_clang_args_negative_validation() {
     dir.cleanup_ignore_errors();
 }
 
+fn resolve_true_binary() -> str {
+    if fs.is_file("/usr/bin/true") {
+        return "/usr/bin/true";
+    }
+    if fs.is_file("/bin/true") {
+        return "/bin/true";
+    }
+    return "true";
+}
+
 fn test_link_errors_and_archive_checks() {
     let missing_tc = Toolchain.new("/definitely/no/such/clang", "", [], []);
     let spawn_err = driver_mod.link_ir(
@@ -520,20 +531,35 @@ fn test_link_errors_and_archive_checks() {
         check_contains(spawn_err, "TYPHOON_CLANG", "missing clang hint");
     }
 
-    # Simulated clang exiting 0 without producing the output file must fail.
+    # Simulated clang exiting 0 without writing output must fail for missing,
+    # pre-existing empty, and pre-existing non-empty targets without altering
+    # or deleting the caller's existing files.
     let dir = temp.make_temp_dir("typhoon-no-output").expect("temp no output");
-    let silent_tc = Toolchain.new("true", "", [], []);
-    let missing_out = driver_mod.link_ir(
-        silent_tc,
-        "define i32 @main() { ret i32 0 }\n",
-        dir.join("never_written"),
-        driver_mod.default_link_options(),
-    );
+    let dir_root = fs.canonicalize(dir.path()).expect("canonicalize temp no output");
+    let silent_tc = Toolchain.new(resolve_true_binary(), "", [], []);
+    let sample_ir = "define i32 @main() { ret i32 0 }\n";
+
+    let missing_path = path_util.join(dir_root, "never_written");
+    let missing_out = driver_mod.link_ir(silent_tc, sample_ir, missing_path, driver_mod.default_link_options());
     if missing_out is Ok {
         fail("clang exit 0 without output file must fail");
     } else {
         check_contains(missing_out, "did not produce", "missing output err");
     }
+    check_true(not fs.exists(missing_path), "missing output still absent");
+
+    let empty_path = path_util.join(dir_root, "existing_empty");
+    fs.write_bytes(empty_path, bytes()).expect("seed empty file");
+    let empty_out = driver_mod.link_ir(silent_tc, sample_ir, empty_path, driver_mod.default_link_options());
+    check_true(empty_out is Err, "clang exit 0 with pre-existing empty target must fail");
+    check_true(fs.is_file(empty_path), "pre-existing empty target not deleted");
+    check_eq_int(len(fs.read_bytes(empty_path).expect("read empty target")), 0, "pre-existing empty target unchanged");
+
+    let old_path = path_util.join(dir_root, "existing_old");
+    fs.write_text(old_path, "old").expect("seed old file");
+    let old_out = driver_mod.link_ir(silent_tc, sample_ir, old_path, driver_mod.default_link_options());
+    check_true(old_out is Err, "clang exit 0 with pre-existing non-empty target must fail");
+    check_eq_str(fs.read_text(old_path).expect("read old target"), "old", "pre-existing old target unchanged");
     dir.cleanup_ignore_errors();
 
     check_true(link.is_valid_static_archive(b"!<arch>\nrest"), "valid archive magic");
