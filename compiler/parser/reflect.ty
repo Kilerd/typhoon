@@ -1,0 +1,484 @@
+# Compile-time reflection statements and expressions (`const match`, `const if`, `const for`, `const build`).
+
+import ast.nodes.Block;
+import ast.nodes.BuildFields;
+import ast.nodes.ConstBuild;
+import ast.nodes.ConstFor;
+import ast.nodes.ConstIf;
+import ast.nodes.ConstMatch;
+import ast.nodes.ConstMatchArm;
+import ast.nodes.ConstMatchKind;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import ast.types.TypePatternKind;
+import diag.types as diag_types;
+import lexer.token;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+
+pub trait ReflectParse {
+    fn parse_const_stmt(self, start: tuple<int, int, int>) -> Stmt | None;
+    fn parse_reflect_expr(self) -> Expr;
+}
+
+pub fn is_const_build(expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.Reflect(reflect) => {
+            match reflect {
+                ReflectExpr.ConstBuild(_) => { return True; }
+                _ => { return False; }
+            }
+        }
+        _ => { return False; }
+    }
+}
+
+fn at_const_build(p: Parser) -> bool {
+    let name = token.ident_name(p.peek_at(1));
+    if name is None or name != "build" {
+        return False;
+    }
+    let k2 = p.peek_at(2);
+    return not token_kind_eq(k2, TokenKind.Colon) and not token_kind_eq(k2, TokenKind.Eq);
+}
+
+fn end_const_stmt(p: Parser, stmt: ReflectStmt) {
+    match stmt {
+        ReflectStmt.ConstMatch(_) => {
+            p.end_statement_block(
+                "a",
+                "`const match`",
+                "to use its value, bind it first: `let v = const match ... { ... };`",
+            );
+        }
+        ReflectStmt.ConstIf(_) => {
+            p.end_statement_block(
+                "a",
+                "`const if`",
+                "to use its value, bind it first: `let v = const if ... { ... } else { ... };`",
+            );
+        }
+        ReflectStmt.ConstFor(_) => {
+            p.end_statement_block("a", "`const for`", None);
+        }
+    }
+}
+
+fn parse_const_build_stmt(p: Parser, start: tuple<int, int, int>) -> Stmt | None {
+    let expr = p.parse_expr_or_bare_tuple();
+    let ends = match p.peek_kind() {
+        TokenKind.RBrace => { False }
+        TokenKind.Semi | TokenKind.Eof => { True }
+        _ => { p.line_start() }
+    };
+    if not ends or not is_const_build(expr) {
+        return p.parse_stmt_after_expr(start, expr);
+    }
+    let sp = p.span_from(start);
+    let _ = p.eat(TokenKind.Semi);
+    return Stmt.new(StmtKind.Expr(expr), sp);
+}
+
+fn const_match_has_as(p: Parser) -> bool {
+    let mut depth = 0;
+    let mut offset = 2;
+    let limit = len(p.tokens);
+    while p.pos + offset < limit {
+        match p.peek_at(offset) {
+            TokenKind.As => {
+                if depth == 0 {
+                    return True;
+                }
+            }
+            TokenKind.LParen | TokenKind.LBracket => {
+                depth += 1;
+            }
+            TokenKind.RParen | TokenKind.RBracket => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            TokenKind.LBrace | TokenKind.RBrace | TokenKind.Semi => {
+                if depth == 0 {
+                    return False;
+                }
+            }
+            TokenKind.Eof => {
+                return False;
+            }
+            _ => {}
+        }
+        offset += 1;
+    }
+    return False;
+}
+
+fn parse_const_match_arm(p: Parser) -> ConstMatchArm | None {
+    let before = p.pos;
+    let pattern = p.parse_type_pattern();
+    if not p.at(TokenKind.FatArrow) {
+        let is_err = match pattern.kind {
+            TypePatternKind.Error => { True }
+            _ => { False }
+        };
+        if not is_err {
+            let _ = p.expected("`=>` after the pattern");
+        }
+        if p.pos == before {
+            p.recover_from_stray_header();
+        } else {
+            p.recover_from_broken_header();
+        }
+        return None;
+    }
+    let _ = p.bump();
+    let (body, opened) = p.parse_body_checked("`=>`", False);
+    if opened {
+        p.expect_line_break("the match arm", "a line break between match arms");
+    }
+    return ConstMatchArm(
+        pattern=pattern,
+        body=body,
+        span=diag_types.span_merge(pattern.span, body.span),
+    );
+}
+
+fn parse_type_dispatch(p: Parser) -> ConstMatchKind | None {
+    let subject = p.parse_type();
+    match subject.kind {
+        TypeExprKind.Error => {
+            p.recover_from_broken_header();
+            return None;
+        }
+        _ => {}
+    }
+    if not p.expect_lbrace("the `const match` type", False) {
+        return None;
+    }
+    let arms: list<ConstMatchArm> = [];
+    while not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        let arm = parse_const_match_arm(p);
+        if arm is not None {
+            arms.append(arm);
+        }
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}` to close the `const match`");
+    return ConstMatchKind.Type(subject=subject, arms=arms);
+}
+
+fn parse_variant_binding(p: Parser) -> tuple<Ident, Ident> | None {
+    if not p.expect(TokenKind.As, "`as` after the `const match` subject") {
+        return None;
+    }
+    let variant = p.expect_ident("a variant descriptor name");
+    if variant is None {
+        return None;
+    }
+    if not p.expect(TokenKind.LParen, "`(` after the variant descriptor") {
+        return None;
+    }
+    let payload = p.expect_ident("a payload name");
+    if payload is None {
+        return None;
+    }
+    if not p.expect(TokenKind.RParen, "`)` after the payload name") {
+        return None;
+    }
+    return (variant, payload);
+}
+
+fn parse_variant_dispatch(p: Parser) -> ConstMatchKind | None {
+    let subject = p.parse_expr();
+    let binding = parse_variant_binding(p);
+    if binding is None {
+        p.recover_from_broken_header();
+        return None;
+    }
+    let (variant, payload) = binding;
+    let (body, opened) = p.parse_body_checked("the `const match` header", False);
+    if not opened {
+        return None;
+    }
+    return ConstMatchKind.Variant(
+        subject=subject,
+        variant=variant,
+        payload=payload,
+        body=body,
+    );
+}
+
+fn parse_const_match(p: Parser) -> ConstMatch | None {
+    let start = p.span();
+    let variant = const_match_has_as(p);
+    let _ = p.bump();
+    let _ = p.bump();
+    let keyword = p.span_from(start);
+    let kind = if variant {
+        parse_variant_dispatch(p)
+    } else {
+        parse_type_dispatch(p)
+    };
+    if kind is None {
+        return None;
+    }
+    return ConstMatch(kind=kind, keyword=keyword);
+}
+
+fn report_else_after_const_if(p: Parser) {
+    let _ = p.expected_with_help(
+        "`{` or `const if` after `else` in `const if`",
+        "write `else const if` for a compile-time branch, or `else { if ... { ... } }` for a runtime branch",
+    );
+}
+
+fn parse_const_if(p: Parser) -> tuple<ConstIf, tuple<int, int, int>, bool> {
+    let start = p.span();
+    let _ = p.bump();
+    let _ = p.bump();
+    let keyword = p.span_from(start);
+    let cond = p.parse_header_expr("condition");
+    let (then, mut opened) = p.parse_body_checked("the `const if` condition", False);
+    let mut end = then.span;
+    let elifs: list<ElifBranch> = [];
+    let mut else_: Block | None = None;
+    while p.at(TokenKind.Else) {
+        let branch_start = p.span();
+        let k1 = p.peek_at(1);
+        let k2 = p.peek_at(2);
+        if token_kind_eq(k1, TokenKind.LBrace) {
+            let _ = p.bump();
+            let (body, branch_opened) = p.parse_body_checked("`else`", False);
+            opened = branch_opened;
+            end = body.span;
+            else_ = body;
+            break;
+        }
+        if token_kind_eq(k1, TokenKind.Const) and token_kind_eq(k2, TokenKind.If) {
+            let _ = p.bump();
+            let _ = p.bump();
+        } else if token_kind_eq(k1, TokenKind.If) {
+            let _ = p.bump();
+            report_else_after_const_if(p);
+        } else {
+            let _ = p.bump();
+            report_else_after_const_if(p);
+            p.recover_from_broken_header();
+            opened = False;
+            break;
+        }
+        let _ = p.bump();
+        let branch_cond = p.parse_header_expr("condition");
+        let (body, branch_opened) = p.parse_body_checked("the `else const if` condition", False);
+        opened = branch_opened;
+        end = body.span;
+        elifs.append(
+            ElifBranch(
+                cond=branch_cond,
+                body=body,
+                span=diag_types.span_merge(branch_start, end),
+            ),
+        );
+    }
+    let chain = ConstIf(
+        cond=cond,
+        then=then,
+        elifs=elifs,
+        else_=else_,
+        keyword=keyword,
+    );
+    return (chain, diag_types.span_merge(start, end), opened);
+}
+
+fn parse_const_for(p: Parser) -> tuple<ConstFor, tuple<int, int, int>, bool> | None {
+    let start = p.span();
+    let _ = p.bump();
+    let _ = p.bump();
+    let keyword = p.span_from(start);
+    let var = p.expect_ident("a loop variable name");
+    if var is None {
+        p.recover_from_broken_header();
+        return None;
+    }
+    if not p.expect(TokenKind.In, "`in` after the loop variable") {
+        p.recover_from_broken_header();
+        return None;
+    }
+    let parsed_iter = p.parse_const_iter();
+    if parsed_iter is None {
+        p.recover_from_broken_header();
+        return None;
+    }
+    let (iter, iter_span) = parsed_iter;
+    let (body, opened) = p.parse_body_checked("the `const for` header", False);
+    let sp = diag_types.span_merge(start, body.span);
+    let unrolled = ConstFor(
+        var=var,
+        iter=iter,
+        iter_span=iter_span,
+        body=body,
+        keyword=keyword,
+    );
+    return (unrolled, sp, opened);
+}
+
+fn reject_const_for_value(p: Parser) {
+    let start = p.span();
+    let parsed = parse_const_for(p);
+    let sp = if parsed is not None { parsed[1] } else { start };
+    let d = diag_types.Diagnostic.error("a `const for` loop cannot be used as a value");
+    d.add_label(sp, "a `const for` is a statement");
+    d.add_help("move the `const for` before this statement");
+    p.report(d);
+}
+
+fn is_descriptor_type(target: TypeExpr) -> bool {
+    match target.kind {
+        TypeExprKind.Named(name=name, args=args) => {
+            return name.as_ident() is not None and len(args) == 0;
+        }
+        _ => { return False; }
+    }
+}
+
+fn parse_unit_build(p: Parser, target: TypeExpr) -> bool {
+    let descriptor = is_descriptor_type(target);
+    if not p.at(TokenKind.LBrace) {
+        let _ = p.expected("`for` or `{}` after the `const build` target");
+        return False;
+    }
+    if not descriptor {
+        let _ = p.expected_with_help(
+            "`for` after the `const build` type",
+            "only a variant or enum member descriptor is built with `{}`: `const build v {}` or `const build m {}`",
+        );
+        return False;
+    }
+    if not p.expect_lbrace("the `const build` variant", False) {
+        return False;
+    }
+    if not p.eat(TokenKind.RBrace) {
+        let _ = p.expected_with_help(
+            "`}`",
+            "`const build d {}` builds a unit variant or pure enum member; give a payload with `const build v for f { ... }`",
+        );
+        p.skip_remaining_braces();
+    }
+    return True;
+}
+
+fn parse_const_build(p: Parser) -> ConstBuild | None {
+    let start = p.span();
+    let _ = p.bump();
+    let _ = p.bump();
+    let keyword = p.span_from(start);
+    let target = p.parse_type();
+    match target.kind {
+        TypeExprKind.Error => { return None; }
+        _ => {}
+    }
+    let mut fields: BuildFields | None = None;
+    if p.eat(TokenKind.For) {
+        let var = p.expect_ident("a field descriptor name");
+        if var is None {
+            return None;
+        }
+        let (body, opened) = p.parse_body_checked("the `const build` header", False);
+        if not opened {
+            return None;
+        }
+        fields = BuildFields(var=var, body=body);
+    } else if not parse_unit_build(p, target) {
+        return None;
+    }
+    return ConstBuild(target=target, fields=fields, keyword=keyword);
+}
+
+impl ReflectParse for Parser {
+    fn parse_const_stmt(self, start: tuple<int, int, int>) -> Stmt | None {
+        let k1 = self.peek_at(1);
+        let mut stmt: ReflectStmt | None = None;
+        let mut sp = start;
+        let mut opened = False;
+        if token_kind_eq(k1, TokenKind.Match) {
+            let dispatch = parse_const_match(self);
+            if dispatch is None {
+                return None;
+            }
+            stmt = ReflectStmt.ConstMatch(dispatch);
+            sp = self.span_from(start);
+            opened = True;
+        } else if token_kind_eq(k1, TokenKind.If) {
+            let (chain, chain_span, chain_opened) = parse_const_if(self);
+            stmt = ReflectStmt.ConstIf(chain);
+            sp = chain_span;
+            opened = chain_opened;
+        } else if token_kind_eq(k1, TokenKind.For) {
+            let parsed = parse_const_for(self);
+            if parsed is None {
+                return None;
+            }
+            let (unrolled, for_span, for_opened) = parsed;
+            stmt = ReflectStmt.ConstFor(unrolled);
+            sp = for_span;
+            opened = for_opened;
+        } else if at_const_build(self) {
+            return parse_const_build_stmt(self, start);
+        } else {
+            return self.reject_nested_const();
+        }
+        if stmt is None {
+            return None;
+        }
+        if opened {
+            end_const_stmt(self, stmt);
+        }
+        return Stmt.new(StmtKind.Reflect(stmt), sp);
+    }
+
+    fn parse_reflect_expr(self) -> Expr {
+        if self.at(TokenKind.At) {
+            return self.parse_meta_expr();
+        }
+        let start = self.span();
+        let k1 = self.peek_at(1);
+        let mut reflect: ReflectExpr | None = None;
+        if token_kind_eq(k1, TokenKind.Match) {
+            let dispatch = parse_const_match(self);
+            if dispatch is not None {
+                reflect = ReflectExpr.ConstMatch(dispatch);
+            }
+        } else if token_kind_eq(k1, TokenKind.If) {
+            let parsed_if = parse_const_if(self);
+            reflect = ReflectExpr.ConstIf(parsed_if[0]);
+        } else if token_kind_eq(k1, TokenKind.For) {
+            reject_const_for_value(self);
+        } else if at_const_build(self) {
+            let built = parse_const_build(self);
+            if built is not None {
+                reflect = ReflectExpr.ConstBuild(built);
+            }
+        } else {
+            let _ = self.expected("an expression");
+            return Expr.new(ExprKind.Error, start);
+        }
+        let kind = if reflect is not None {
+            ExprKind.Reflect(reflect)
+        } else {
+            ExprKind.Error
+        };
+        return Expr.new(kind, self.span_from(start));
+    }
+}

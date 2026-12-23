@@ -1,0 +1,435 @@
+# `match` statements, `match` expressions, and pattern parsing.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MatchArm;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.ops.Variant;
+import ast.patterns.NamedPatField;
+import ast.patterns.Pattern;
+import ast.patterns.PatternKind;
+import ast.patterns.VariantPatArgs;
+import ast.types.Ident;
+import ast.types.Path;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+import support.checked;
+
+pub trait MatchParse {
+    fn parse_match(self) -> Stmt | None;
+    fn parse_match_expr(self) -> Expr;
+    fn reject_case(self);
+}
+
+struct MatchParts {
+    subject: Expr
+    arms: list<MatchArm>
+    keyword: tuple<int, int, int>
+    span: tuple<int, int, int>
+}
+
+fn report_float_pattern(p: Parser, sp: tuple<int, int, int>) {
+    let d = diag_types.Diagnostic.error("floating-point literals cannot be used in patterns");
+    d.add_label(sp, "a `float` literal");
+    d.add_note(
+        "floating-point `NaN` and `-0.0` do not have structural pattern equality; use `if` comparisons instead",
+    );
+    p.report(d);
+}
+
+fn at_named_pattern_field(p: Parser) -> bool {
+    let is_name = match p.peek_kind() {
+        TokenKind.Ident(_) | TokenKind.Enum | TokenKind.Union => { True }
+        _ => { False }
+    };
+    return is_name and token_kind_eq(p.peek_at(1), TokenKind.Eq);
+}
+
+fn skip_rest_of_pattern_args(p: Parser) {
+    let mut depth = 0;
+    while True {
+        match p.peek_kind() {
+            TokenKind.FatArrow | TokenKind.LBrace | TokenKind.RBrace | TokenKind.Eof => {
+                return;
+            }
+            TokenKind.RParen => {
+                if depth == 0 {
+                    let _ = p.bump();
+                    return;
+                }
+                depth -= 1;
+            }
+            TokenKind.LParen => {
+                depth += 1;
+            }
+            _ => {}
+        }
+        let _ = p.bump();
+    }
+}
+
+fn binding_pattern(p: Parser, name: str, sp: tuple<int, int, int>, mutable: bool) -> PatternKind {
+    if name == "_" {
+        if mutable {
+            let d = diag_types.Diagnostic.error("wildcard `_` cannot be marked `mut`");
+            d.add_label(sp, "`_` binds nothing");
+            d.add_help("remove `mut`");
+            p.report(d);
+            return PatternKind.Error;
+        }
+        return PatternKind.Wildcard;
+    }
+    if name == "Self" {
+        let d = diag_types.Diagnostic.error("`Self` cannot be used as a pattern binding");
+        d.add_label(sp, "`Self` names a type");
+        d.add_help("match a variant with `Self.Variant`, or use another name");
+        p.report(d);
+        return PatternKind.Error;
+    }
+    return PatternKind.Binding(name=Ident.new(name, sp), mutable=mutable);
+}
+
+fn parse_mut_binding(p: Parser) -> Pattern {
+    let start = p.span();
+    let _ = p.bump();
+    let name = p.expect_ident("a name after `mut`");
+    if name is None {
+        return Pattern.new(PatternKind.Error, start);
+    }
+    let kind = binding_pattern(p, name.name, name.span, True);
+    return Pattern.new(kind, diag_types.span_merge(start, name.span));
+}
+
+fn parse_negative_pattern(p: Parser) -> Pattern {
+    let start = p.span();
+    let _ = p.bump();
+    let sp = diag_types.span_merge(start, p.span());
+    let mut kind = PatternKind.Error;
+    match p.peek_kind() {
+        TokenKind.Int(value) => {
+            let neg = checked.checked_neg(value);
+            if neg is not None {
+                kind = PatternKind.Int(neg);
+            } else {
+                let d = diag_types.Diagnostic.error("integer literal is out of range for `int`");
+                d.add_label(sp, "below the smallest `int`");
+                p.report(d);
+            }
+        }
+        TokenKind.IntMinMagnitude => {
+            kind = PatternKind.Int(checked.INT_MIN);
+        }
+        TokenKind.Float(_) => {
+            report_float_pattern(p, sp);
+        }
+        _ => {
+            let _ = p.expected("an integer literal after `-`");
+            return Pattern.new(PatternKind.Error, start);
+        }
+    }
+    let _ = p.bump();
+    return Pattern.new(kind, sp);
+}
+
+fn parse_result_pattern(p: Parser, variant: Variant) -> Pattern {
+    let start = p.span();
+    let _ = p.bump();
+    if not p.at(TokenKind.LParen) {
+        let _ = p.expected(f"`(` after `{variant.as_str()}` in a pattern");
+        return Pattern.new(PatternKind.Error, start);
+    }
+    let _ = p.bump();
+    let inner = parse_or_pattern(p);
+    let _ = p.expect(TokenKind.RParen, "`)`");
+    let kind = PatternKind.Result(variant=variant, inner=inner);
+    return Pattern.new(kind, diag_types.span_merge(start, p.prev_span()));
+}
+
+fn parse_paren_pattern(p: Parser) -> Pattern {
+    let start = p.span();
+    let _ = p.bump();
+    let first = parse_or_pattern(p);
+    if not p.at(TokenKind.Comma) {
+        let _ = p.expect(TokenKind.RParen, "`)`");
+        return first;
+    }
+    let items: list<Pattern> = [first];
+    while p.eat(TokenKind.Comma) {
+        if p.at(TokenKind.RParen) {
+            break;
+        }
+        let before = p.pos;
+        items.append(parse_or_pattern(p));
+        if p.pos == before {
+            break;
+        }
+    }
+    let _ = p.expect(TokenKind.RParen, "`)`");
+    return Pattern.new(PatternKind.Tuple(items), diag_types.span_merge(start, p.prev_span()));
+}
+
+fn parse_pattern_arg(
+    p: Parser,
+    named: bool,
+    items: list<Pattern>,
+    fields: list<NamedPatField>,
+) {
+    let is_named = at_named_pattern_field(p);
+    if is_named != named {
+        let sp = p.span();
+        let d = diag_types.Diagnostic.error("cannot mix positional and named fields in a variant");
+        d.add_label(sp, "every field must be positional, or every one named");
+        p.report(d);
+    }
+    if not is_named {
+        let item = parse_or_pattern(p);
+        if not named {
+            items.append(item);
+        }
+        return;
+    }
+    let name = p.expect_ident("a field name");
+    if name is None {
+        return;
+    }
+    let _ = p.bump();
+    let item = parse_or_pattern(p);
+    if named {
+        fields.append(NamedPatField(name=name, pattern=item));
+    }
+}
+
+fn parse_variant_pattern_args(p: Parser) -> VariantPatArgs {
+    let _ = p.bump();
+    if p.eat(TokenKind.DotDot) {
+        if not p.expect(TokenKind.RParen, "`)` after `..`") {
+            skip_rest_of_pattern_args(p);
+        }
+        let empty: list<NamedPatField> = [];
+        return VariantPatArgs.Named(fields=empty, rest=True);
+    }
+    let named = at_named_pattern_field(p);
+    let items: list<Pattern> = [];
+    let fields: list<NamedPatField> = [];
+    let mut rest = False;
+    while not p.at(TokenKind.RParen) and not p.at(TokenKind.RBrace) and not p.at_eof() {
+        if p.at(TokenKind.DotDot) {
+            if not named {
+                let _ = p.expected("a pattern");
+            }
+            let _ = p.bump();
+            rest = named;
+            let _ = p.eat(TokenKind.Comma);
+            break;
+        }
+        let before = p.pos;
+        parse_pattern_arg(p, named, items, fields);
+        if p.pos == before or not p.eat(TokenKind.Comma) {
+            break;
+        }
+    }
+    if not p.expect(TokenKind.RParen, "`)` to close the variant pattern") {
+        skip_rest_of_pattern_args(p);
+    }
+    if named {
+        return VariantPatArgs.Named(fields=fields, rest=rest);
+    }
+    return VariantPatArgs.Tuple(items);
+}
+
+fn parse_variant_pattern(p: Parser, first: Ident) -> Pattern {
+    let start = first.span;
+    let _ = p.bump();
+    let segments: list<Ident> = [first];
+    while p.eat(TokenKind.Dot) {
+        let name = p.expect_ident("a variant name after `.`");
+        if name is None {
+            return Pattern.new(PatternKind.Error, diag_types.span_merge(start, p.prev_span()));
+        }
+        segments.append(name);
+    }
+    if len(segments) < 2 {
+        return Pattern.new(PatternKind.Error, start);
+    }
+    let variant = segments.pop();
+    let type_path = Path.new(segments);
+    let args = if p.at(TokenKind.LParen) {
+        parse_variant_pattern_args(p)
+    } else {
+        VariantPatArgs.Unit
+    };
+    let kind = PatternKind.Variant(type_path=type_path, variant=variant, args=args);
+    return Pattern.new(kind, diag_types.span_merge(start, p.prev_span()));
+}
+
+fn parse_pattern_inner(p: Parser) -> Pattern {
+    let sp = p.span();
+    let mut kind = PatternKind.Error;
+    match p.peek_kind() {
+        TokenKind.Ident(name) => {
+            if token_kind_eq(p.peek_at(1), TokenKind.Dot) {
+                return parse_variant_pattern(p, Ident.new(name, sp));
+            }
+            kind = binding_pattern(p, name, sp, False);
+        }
+        TokenKind.Mut => { return parse_mut_binding(p); }
+        TokenKind.Int(value) => { kind = PatternKind.Int(value); }
+        TokenKind.Minus => { return parse_negative_pattern(p); }
+        TokenKind.KwTrue => { kind = PatternKind.Bool(True); }
+        TokenKind.KwFalse => { kind = PatternKind.Bool(False); }
+        TokenKind.KwNone => { kind = PatternKind.None_; }
+        TokenKind.Str(value) => { kind = PatternKind.Str(value); }
+        TokenKind.KwOk => { return parse_result_pattern(p, Variant.Ok_); }
+        TokenKind.KwErr => { return parse_result_pattern(p, Variant.Err_); }
+        TokenKind.LParen => { return parse_paren_pattern(p); }
+        TokenKind.Float(_) => {
+            report_float_pattern(p, sp);
+            kind = PatternKind.Error;
+        }
+        TokenKind.FString(_) => {
+            let d = diag_types.Diagnostic.error(
+                "f-strings cannot be used in patterns; use a plain string literal",
+            );
+            d.add_label(sp, "an f-string in a pattern");
+            p.report(d);
+            kind = PatternKind.Error;
+        }
+        TokenKind.Case => {
+            p.report_case();
+            kind = PatternKind.Error;
+        }
+        TokenKind.Enum | TokenKind.Union | TokenKind.DotDot => {
+            let _ = p.expected("a pattern");
+            kind = PatternKind.Error;
+        }
+        _ => {
+            let _ = p.expected("a pattern");
+            return Pattern.new(PatternKind.Error, sp);
+        }
+    }
+    let _ = p.bump();
+    return Pattern.new(kind, sp);
+}
+
+fn parse_pattern(p: Parser) -> Pattern {
+    if not p.enter_nesting() {
+        return Pattern.new(PatternKind.Error, p.span());
+    }
+    let pat = parse_pattern_inner(p);
+    p.leave_nesting();
+    return pat;
+}
+
+fn parse_or_pattern(p: Parser) -> Pattern {
+    let first = parse_pattern(p);
+    if not p.at(TokenKind.Pipe) {
+        return first;
+    }
+    let start = first.span;
+    let alts: list<Pattern> = [first];
+    while p.eat(TokenKind.Pipe) {
+        alts.append(parse_pattern(p));
+    }
+    return Pattern.new(PatternKind.Or(alts), diag_types.span_merge(start, p.prev_span()));
+}
+
+fn parse_match_arm(p: Parser) -> MatchArm | None {
+    let pattern = parse_or_pattern(p);
+    if not p.expect(TokenKind.FatArrow, "`=>` after the pattern") {
+        p.recover_from_broken_header();
+        return None;
+    }
+    let (body, opened) = p.parse_body_checked("`=>`", False);
+    if opened {
+        p.expect_line_break("the match arm", "a line break between match arms");
+    }
+    return MatchArm(
+        pattern=pattern,
+        body=body,
+        span=diag_types.span_merge(pattern.span, body.span),
+    );
+}
+
+fn parse_match_body(p: Parser) -> tuple<list<MatchArm>, tuple<int, int, int>> {
+    let arms: list<MatchArm> = [];
+    while not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        if p.at(TokenKind.Case) {
+            p.report_case();
+            p.recover_from_stray_header();
+        } else {
+            let arm = parse_match_arm(p);
+            if arm is not None {
+                arms.append(arm);
+            }
+        }
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RBrace, "`}` to close the `match`");
+    return (arms, p.prev_span());
+}
+
+fn parse_match_parts(p: Parser) -> MatchParts | None {
+    let start = p.span();
+    let _ = p.bump();
+    let subject = p.parse_header_expr("match subject");
+    if not p.expect_lbrace("the `match` subject", False) {
+        return None;
+    }
+    let open = p.prev_span();
+    let errors = p.diag_count();
+    let (arms, end) = parse_match_body(p);
+    if len(arms) == 0 and p.diag_count() == errors {
+        let d = diag_types.Diagnostic.error("`match` must have at least one arm");
+        d.add_label(diag_types.span_merge(open, end), "no arms");
+        d.add_secondary(start, "this `match`");
+        d.add_help("add an arm such as `_ => { ... }`");
+        p.report(d);
+    }
+    return MatchParts(
+        subject=subject,
+        arms=arms,
+        keyword=start,
+        span=diag_types.span_merge(start, end),
+    );
+}
+
+impl MatchParse for Parser {
+    fn parse_match(self) -> Stmt | None {
+        let parts = parse_match_parts(self);
+        if parts is None {
+            return None;
+        }
+        self.end_block_stmt(TokenKind.Match);
+        let kind = StmtKind.Match(
+            subject=parts.subject,
+            arms=parts.arms,
+            span=parts.keyword,
+        );
+        return Stmt.new(kind, parts.span);
+    }
+
+    fn parse_match_expr(self) -> Expr {
+        let start = self.span();
+        let parts = parse_match_parts(self);
+        if parts is None {
+            return Expr.new(ExprKind.Error, diag_types.span_merge(start, self.prev_span()));
+        }
+        let kind = ExprKind.Match(
+            subject=parts.subject,
+            arms=parts.arms,
+            span=parts.keyword,
+        );
+        return Expr.new(kind, parts.span);
+    }
+
+    fn reject_case(self) {
+        self.report_case();
+        self.recover_from_stray_header();
+    }
+}

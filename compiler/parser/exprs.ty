@@ -1,0 +1,565 @@
+# Expression precedence climbing, postfix operations, calls, and generic instantiation.
+
+import ast.nodes.Arg;
+import ast.nodes.AssocCall;
+import ast.nodes.AssocValue;
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.ops.BinOp;
+import ast.ops.BoolOp;
+import ast.ops.CmpOp;
+import ast.ops.UnaryOp;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import lexer.token.TokenKind;
+import parser.results.VariantTest;
+import parser.state.Parser;
+import parser.state.token_kind_eq;
+
+pub trait ExprParse {
+    fn parse_expr(self) -> Expr;
+    fn parse_call_args(self) -> list<Arg>;
+}
+
+enum TypeArgsEnd {
+    Call
+    AssocCall
+}
+
+struct TypeArgsResult {
+    args: list<TypeExpr>
+    end: TypeArgsEnd
+}
+
+fn bin_op(op: BinOp, op_span: tuple<int, int, int>, lhs: Expr, rhs: Expr) -> Expr {
+    let sp = diag_types.span_merge(lhs.span, rhs.span);
+    return Expr.new(ExprKind.Binary(op=op, op_span=op_span, lhs=lhs, rhs=rhs), sp);
+}
+
+fn bool_op(op: BoolOp, op_span: tuple<int, int, int>, lhs: Expr, rhs: Expr) -> Expr {
+    let sp = diag_types.span_merge(lhs.span, rhs.span);
+    return Expr.new(ExprKind.BoolOp(op=op, op_span=op_span, lhs=lhs, rhs=rhs), sp);
+}
+
+fn dotted_path(expr: Expr) -> Path | None {
+    match expr.kind {
+        ExprKind.Name(name) => { return Path.from_ident(name); }
+        ExprKind.Attribute(base=base, attr=attr) => {
+            let path = dotted_path(base);
+            if path is None {
+                return None;
+            }
+            let segs: list<Ident> = [];
+            for seg in path.segments {
+                segs.append(seg);
+            }
+            segs.append(attr);
+            return Path.new(segs);
+        }
+        _ => { return None; }
+    }
+}
+
+fn is_name_or_attr(expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.Name(_) | ExprKind.Attribute(..) => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn parse_arg_list(p: Parser) -> list<Arg> {
+    let args: list<Arg> = [];
+    let mut keyword_span: tuple<int, int, int> | None = None;
+    while not p.at(TokenKind.RParen) and not p.at(TokenKind.RBrace) and not p.at_eof() {
+        let before = p.pos;
+        let start = p.span();
+        let mut kw_ident: Ident | None = None;
+        match p.peek_kind() {
+            TokenKind.Ident(name) => {
+                if token_kind_eq(p.peek_at(1), TokenKind.Eq) {
+                    kw_ident = Ident.new(name, start);
+                }
+            }
+            _ => {}
+        }
+        if kw_ident is not None {
+            let _ = p.bump();
+            let _ = p.bump();
+            let value = p.parse_expr();
+            keyword_span = kw_ident.span;
+            args.append(Arg(name=kw_ident, value=value, span=p.span_from(start)));
+        } else {
+            let value = p.parse_expr();
+            let sp = p.span_from(start);
+            let prev_kw = keyword_span;
+            if prev_kw is not None {
+                let d = diag_types.Diagnostic.error("positional argument follows keyword argument");
+                d.add_label(sp, "positional argument");
+                d.add_secondary(prev_kw, "keyword argument used here");
+                d.add_help("move positional arguments before keyword arguments");
+                p.report(d);
+            }
+            args.append(Arg(name=None, value=value, span=sp));
+        }
+        if not p.eat(TokenKind.Comma) {
+            break;
+        }
+        if p.pos == before {
+            let _ = p.bump();
+        }
+    }
+    let _ = p.expect(TokenKind.RParen, "`)`");
+    return args;
+}
+
+fn parse_slice_rest(p: Parser, base: Expr, start: Expr | None) -> Expr {
+    let _ = p.bump();
+    let mut stop: Expr | None = None;
+    if not p.at(TokenKind.RBracket)
+        and not p.at(TokenKind.Colon)
+        and not p.at(TokenKind.RBrace)
+        and not p.at_eof() {
+        stop = p.parse_expr();
+    }
+    if p.at(TokenKind.Colon) {
+        let step_span = p.span();
+        let _ = p.bump();
+        if not p.at(TokenKind.RBracket) and not p.at(TokenKind.RBrace) and not p.at_eof() {
+            let _ = p.parse_expr();
+        }
+        let d = diag_types.Diagnostic.error("a slice step is not supported");
+        d.add_label(step_span, "only `[start:stop]` slices are supported");
+        d.add_help("slice without a step, e.g. `s[a:b]`");
+        p.report(d);
+    }
+    let _ = p.expect(TokenKind.RBracket, "`]`");
+    let sp = p.span_from(base.span);
+    return Expr.new(ExprKind.Slice(base=base, start=start, stop=stop), sp);
+}
+
+fn parse_index(p: Parser, base: Expr) -> Expr {
+    let mut start: Expr | None = None;
+    if not p.at(TokenKind.Colon) {
+        start = p.parse_expr();
+    }
+    if start is not None {
+        if not p.at(TokenKind.Colon) {
+            let _ = p.expect(TokenKind.RBracket, "`]`");
+            let sp = p.span_from(base.span);
+            return Expr.new(ExprKind.Index(base=base, index=start), sp);
+        }
+    }
+    return parse_slice_rest(p, base, start);
+}
+
+fn try_type_args_inner(p: Parser, assoc: bool) -> TypeArgsResult | None {
+    if not p.eat(TokenKind.Lt) {
+        return None;
+    }
+    let args: list<TypeExpr> = [];
+    while True {
+        if p.at_eof() {
+            return None;
+        }
+        let ty = p.try_parse_type();
+        if ty is None {
+            return None;
+        }
+        args.append(ty);
+        if p.eat(TokenKind.Comma) {
+            if p.comma_ended_line() {
+                return None;
+            }
+            if p.eat_type_args_close() {
+                break;
+            }
+            continue;
+        }
+        if p.eat_type_args_close() {
+            break;
+        }
+        return None;
+    }
+    if len(args) == 0 {
+        return None;
+    }
+    if p.at(TokenKind.LParen) and not p.line_start() {
+        return TypeArgsResult(args=args, end=TypeArgsEnd.Call);
+    }
+    if assoc and p.at(TokenKind.Dot) {
+        match p.peek_at(1) {
+            TokenKind.Ident(_) => {
+                return TypeArgsResult(args=args, end=TypeArgsEnd.AssocCall);
+            }
+            _ => {}
+        }
+    }
+    return None;
+}
+
+fn try_type_args(p: Parser, assoc: bool) -> TypeArgsResult | None {
+    let cp = p.save_checkpoint();
+    p.enter_speculate();
+    let res = try_type_args_inner(p, assoc);
+    p.leave_speculate();
+    if res is None {
+        p.restore_checkpoint(cp);
+    }
+    return res;
+}
+
+fn parse_assoc_call(
+    p: Parser,
+    target: Path,
+    type_args: list<TypeExpr>,
+    start: tuple<int, int, int>,
+) -> Expr {
+    let _ = p.bump();
+    let method = p.expect_ident("an associated function name");
+    if method is None {
+        return Expr.new(ExprKind.Error, p.span_from(start));
+    }
+    if p.at(TokenKind.LParen) and not p.line_start() {
+        let args = p.parse_call_args();
+        return Expr.new(
+            ExprKind.AssocCall(
+                AssocCall(target=target, type_args=type_args, method=method, args=args),
+            ),
+            p.span_from(start),
+        );
+    }
+    return Expr.new(
+        ExprKind.AssocValue(
+            AssocValue(target=target, type_args=type_args, member=method),
+        ),
+        p.span_from(start),
+    );
+}
+
+fn parse_type_arg_call(p: Parser, callee: Expr) -> Expr | None {
+    let target = dotted_path(callee);
+    let parsed = try_type_args(p, target is not None);
+    if parsed is None {
+        return None;
+    }
+    if parsed.end == TypeArgsEnd.AssocCall {
+        if target is not None {
+            return parse_assoc_call(p, target, parsed.args, callee.span);
+        }
+    }
+    let args = p.parse_call_args();
+    let sp = p.span_from(callee.span);
+    return Expr.new(
+        ExprKind.Call(callee=callee, type_args=parsed.args, args=args),
+        sp,
+    );
+}
+
+fn parse_postfix(p: Parser) -> Expr {
+    let mut bracketed = p.at(TokenKind.LParen);
+    let mut expr = p.parse_primary();
+    while True {
+        let was_bracketed = bracketed;
+        bracketed = False;
+        if (p.at(TokenKind.LBracket) or p.at(TokenKind.LParen)) and p.line_start() {
+            break;
+        }
+        if p.at(TokenKind.Dot) {
+            let _ = p.bump();
+            let attr = p.expect_ident("an attribute name");
+            if attr is None {
+                break;
+            }
+            let sp = diag_types.span_merge(expr.span, attr.span);
+            expr = Expr.new(ExprKind.Attribute(base=expr, attr=attr), sp);
+        } else if p.at(TokenKind.LBracket) {
+            let _ = p.bump();
+            let saved = p.enter_brackets();
+            expr = parse_index(p, expr);
+            p.restore_bare_tuple(saved);
+        } else if p.at(TokenKind.LParen) {
+            let args = p.parse_call_args();
+            let sp = p.span_from(expr.span);
+            expr = Expr.new(ExprKind.Call(callee=expr, type_args=None, args=args), sp);
+        } else if p.at(TokenKind.Question) {
+            expr = p.parse_propagate(expr);
+        } else if p.at(TokenKind.Lt) and not was_bracketed and is_name_or_attr(expr) {
+            let call = parse_type_arg_call(p, expr);
+            if call is None {
+                return expr;
+            }
+            expr = call;
+        } else {
+            break;
+        }
+    }
+    return expr;
+}
+
+fn parse_power(p: Parser) -> Expr {
+    let base = parse_postfix(p);
+    if not p.at(TokenKind.StarStar) {
+        return base;
+    }
+    let op_span = p.span();
+    let _ = p.bump();
+    let rhs = parse_unary(p);
+    return bin_op(BinOp.Pow, op_span, base, rhs);
+}
+
+fn peek_mul_op(p: Parser) -> BinOp | None {
+    match p.peek_kind() {
+        TokenKind.Star => { return BinOp.Mul; }
+        TokenKind.Slash => { return BinOp.Div; }
+        TokenKind.SlashSlash => { return BinOp.FloorDiv; }
+        TokenKind.Percent => { return BinOp.Mod; }
+        _ => { return None; }
+    }
+}
+
+fn peek_add_op(p: Parser) -> BinOp | None {
+    match p.peek_kind() {
+        TokenKind.Plus => { return BinOp.Add; }
+        TokenKind.Minus => { return BinOp.Sub; }
+        _ => { return None; }
+    }
+}
+
+fn peek_shift_op(p: Parser) -> BinOp | None {
+    match p.peek_kind() {
+        TokenKind.LtLt => { return BinOp.Shl; }
+        TokenKind.GtGt => { return BinOp.Shr; }
+        _ => { return None; }
+    }
+}
+
+fn parse_unary(p: Parser) -> Expr {
+    let op = match p.peek_kind() {
+        TokenKind.Minus => {
+            if token_kind_eq(p.peek_at(1), TokenKind.IntMinMagnitude) {
+                return parse_power(p);
+            }
+            UnaryOp.Neg
+        }
+        TokenKind.Plus => { UnaryOp.Pos }
+        TokenKind.Tilde => { UnaryOp.BitNot }
+        _ => { return parse_power(p); }
+    };
+    let op_span = p.span();
+    let _ = p.bump();
+    let expr = parse_unary(p);
+    let sp = diag_types.span_merge(op_span, expr.span);
+    return Expr.new(ExprKind.Unary(op=op, op_span=op_span, expr=expr), sp);
+}
+
+fn parse_multiplicative(p: Parser) -> Expr {
+    let mut lhs = parse_unary(p);
+    while True {
+        let op = peek_mul_op(p);
+        if op is None {
+            break;
+        }
+        let op_span = p.span();
+        let _ = p.bump();
+        let rhs = parse_unary(p);
+        lhs = bin_op(op, op_span, lhs, rhs);
+    }
+    return lhs;
+}
+
+fn parse_additive(p: Parser) -> Expr {
+    let mut lhs = parse_multiplicative(p);
+    while True {
+        let op = peek_add_op(p);
+        if op is None {
+            break;
+        }
+        let op_span = p.span();
+        let _ = p.bump();
+        let rhs = parse_multiplicative(p);
+        lhs = bin_op(op, op_span, lhs, rhs);
+    }
+    return lhs;
+}
+
+fn parse_shift(p: Parser) -> Expr {
+    let mut lhs = parse_additive(p);
+    while True {
+        let op = peek_shift_op(p);
+        if op is None {
+            break;
+        }
+        let op_span = p.span();
+        let _ = p.bump();
+        let rhs = parse_additive(p);
+        lhs = bin_op(op, op_span, lhs, rhs);
+    }
+    return lhs;
+}
+
+fn parse_bit_and(p: Parser) -> Expr {
+    let mut lhs = parse_shift(p);
+    while p.at(TokenKind.Amp) {
+        let op_span = p.span();
+        let _ = p.bump();
+        let rhs = parse_shift(p);
+        lhs = bin_op(BinOp.BitAnd, op_span, lhs, rhs);
+    }
+    return lhs;
+}
+
+fn parse_bit_xor(p: Parser) -> Expr {
+    let mut lhs = parse_bit_and(p);
+    while p.at(TokenKind.Caret) {
+        let op_span = p.span();
+        let _ = p.bump();
+        let rhs = parse_bit_and(p);
+        lhs = bin_op(BinOp.BitXor, op_span, lhs, rhs);
+    }
+    return lhs;
+}
+
+fn parse_bit_or(p: Parser) -> Expr {
+    let mut lhs = parse_bit_xor(p);
+    while p.at(TokenKind.Pipe) {
+        let op_span = p.span();
+        let _ = p.bump();
+        let rhs = parse_bit_xor(p);
+        lhs = bin_op(BinOp.BitOr, op_span, lhs, rhs);
+    }
+    return lhs;
+}
+
+fn peek_cmp_op(p: Parser) -> CmpOp | None {
+    match p.peek_kind() {
+        TokenKind.EqEq => { return CmpOp.Eq; }
+        TokenKind.BangEq => { return CmpOp.Ne; }
+        TokenKind.Lt => { return CmpOp.Lt; }
+        TokenKind.LtEq => { return CmpOp.Le; }
+        TokenKind.Gt => { return CmpOp.Gt; }
+        TokenKind.GtEq => { return CmpOp.Ge; }
+        TokenKind.In => { return CmpOp.In; }
+        TokenKind.Is => { return CmpOp.Is; }
+        TokenKind.Not => {
+            if token_kind_eq(p.peek_at(1), TokenKind.In) {
+                return CmpOp.NotIn;
+            }
+            return None;
+        }
+        _ => { return None; }
+    }
+}
+
+fn parse_comparison(p: Parser) -> Expr {
+    let left = parse_bit_or(p);
+    let tail: list<CompareTail> = [];
+    let mut variant_test: VariantTest | None = None;
+    let mut chained = False;
+    while True {
+        let start = p.span();
+        let raw_op = peek_cmp_op(p);
+        if raw_op is None {
+            break;
+        }
+        let _ = p.bump();
+        let mut op = raw_op;
+        let mut op_span = start;
+        if op == CmpOp.Is and p.at(TokenKind.Not) {
+            op_span = diag_types.span_merge(start, p.span());
+            let _ = p.bump();
+            op = CmpOp.IsNot;
+        } else if op == CmpOp.NotIn {
+            op_span = diag_types.span_merge(start, p.span());
+            let _ = p.bump();
+        }
+        if op == CmpOp.Is or op == CmpOp.IsNot {
+            let variant = p.variant_test_keyword();
+            if variant is not None {
+                let sp = diag_types.span_merge(op_span, p.span());
+                let _ = p.bump();
+                if variant_test is not None or len(tail) > 0 {
+                    chained = True;
+                }
+                if variant_test is None {
+                    variant_test = VariantTest(
+                        variant=variant,
+                        negated=op == CmpOp.IsNot,
+                        span=sp,
+                    );
+                }
+                continue;
+            }
+        }
+        if variant_test is not None {
+            chained = True;
+        }
+        let rhs = parse_bit_or(p);
+        tail.append(CompareTail(op=op, op_span=op_span, rhs=rhs));
+    }
+    if variant_test is not None {
+        return p.finish_variant_test(left, variant_test, chained, p.prev_span());
+    }
+    if len(tail) == 0 {
+        return left;
+    }
+    let sp = diag_types.span_merge(left.span, tail[len(tail) - 1].rhs.span);
+    return Expr.new(ExprKind.Compare(left=left, tail=tail), sp);
+}
+
+fn parse_not(p: Parser) -> Expr {
+    if p.at(TokenKind.Not) and not token_kind_eq(p.peek_at(1), TokenKind.In) {
+        let op_span = p.span();
+        let _ = p.bump();
+        let expr = parse_not(p);
+        let sp = diag_types.span_merge(op_span, expr.span);
+        return Expr.new(ExprKind.Unary(op=UnaryOp.Not, op_span=op_span, expr=expr), sp);
+    }
+    return parse_comparison(p);
+}
+
+fn parse_and(p: Parser) -> Expr {
+    let mut lhs = parse_not(p);
+    while p.at(TokenKind.And) {
+        let op_span = p.span();
+        let _ = p.bump();
+        let rhs = parse_not(p);
+        lhs = bool_op(BoolOp.And, op_span, lhs, rhs);
+    }
+    return lhs;
+}
+
+fn parse_or(p: Parser) -> Expr {
+    let mut lhs = parse_and(p);
+    while p.at(TokenKind.Or) {
+        let op_span = p.span();
+        let _ = p.bump();
+        let rhs = parse_and(p);
+        lhs = bool_op(BoolOp.Or, op_span, lhs, rhs);
+    }
+    return lhs;
+}
+
+impl ExprParse for Parser {
+    fn parse_expr(self) -> Expr {
+        if not self.enter_nesting() {
+            return Expr.new(ExprKind.Error, self.span());
+        }
+        let expr = parse_or(self);
+        self.leave_nesting();
+        return expr;
+    }
+
+    fn parse_call_args(self) -> list<Arg> {
+        if not self.eat(TokenKind.LParen) {
+            let empty: list<Arg> = [];
+            return empty;
+        }
+        let saved = self.enter_brackets();
+        let args = parse_arg_list(self);
+        self.restore_bare_tuple(saved);
+        return args;
+    }
+}

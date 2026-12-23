@@ -4,13 +4,17 @@ import std.env;
 import std.fs;
 import std.process;
 
+import ast.dump as ast_dump;
 import ast.dump_test;
 import ast.self_test;
 import diag.render;
+import diag.source_map;
 import diag.types;
 import lexer.mod as lexer_mod;
 import lexer.tests as lexer_tests;
+import parser.mod as parser_mod;
 import parser.p1_tests;
+import parser.p2_tests;
 import support.buf;
 import support.checked;
 import support.keys;
@@ -487,24 +491,45 @@ fn run_self_test() {
     dump_test.run_ast_dump_self_test();
     render.run_render_self_test();
     p1_tests.run_parser_p1_self_test();
+    p2_tests.run_parser_p2_self_test();
     print("bootstrap self-test ok");
 }
 
 fn run_dump_tokens(file_path: str) {
     let content = fs.read_text(file_path);
     if content is Err {
-        eprint(f"error: {content.message()}");
+        eprint(f"error: cannot read `{file_path}`: {content.message()}");
         process.exit(2);
     }
+    let sm = source_map.SourceMap.new();
+    let file_id = sm.add(file_path, content);
     let diags = types.DiagnosticBag.new();
-    let tokens = lexer_mod.tokenize(0, content, diags);
+    let tokens = lexer_mod.tokenize(file_id, content, diags);
     if diags.has_errors() {
-        for d in diags.items {
-            eprint(f"error: {d.message}");
-        }
+        eprint(render.render_all_cli(diags.items, sm));
         process.exit(1);
     }
     let text = lexer_mod.dump_tokens(tokens);
+    if len(text) > 0 {
+        print(text);
+    }
+}
+
+fn run_dump_ast(file_path: str) {
+    let content = fs.read_text(file_path);
+    if content is Err {
+        eprint(f"error: cannot read `{file_path}`: {content.message()}");
+        process.exit(2);
+    }
+    let sm = source_map.SourceMap.new();
+    let file_id = sm.add(file_path, content);
+    let diags = types.DiagnosticBag.new();
+    let module = parser_mod.parse_module(file_id, content, diags);
+    if diags.has_errors() {
+        eprint(render.render_all_cli(diags.items, sm));
+        process.exit(1);
+    }
+    let text = ast_dump.dump(module);
     if len(text) > 0 {
         print(text);
     }
@@ -524,8 +549,16 @@ fn main() {
         run_dump_tokens(args[1]);
         return;
     }
+    if len(args) >= 1 and args[0] == "dump-ast" {
+        if len(args) != 2 {
+            eprint("usage: typhoon-stage1 dump-ast <path>");
+            process.exit(2);
+        }
+        run_dump_ast(args[1]);
+        return;
+    }
     if len(args) == 0 {
-        print("usage: typhoon-stage1 [--self-test | dump-tokens <path>]");
+        print("usage: typhoon-stage1 [--self-test | dump-tokens <path> | dump-ast <path>]");
         return;
     }
     eprint(f"unknown argument: {args[0]}");
