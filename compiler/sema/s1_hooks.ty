@@ -1,0 +1,552 @@
+# Stand-ins for the checking passes that the modules of this slice call and that
+# are not ported yet.
+#
+# Each trait below stands for one of those passes, with the method names and the
+# signatures it will have. The callers find the methods on `Checker`, never
+# through this module, so a pass replaces its stand-in when it lands by deleting
+# the trait and its `impl` here; no caller changes.
+#
+# A stand-in never accepts what it cannot check. `ExpressionChecks` covers the
+# expressions this slice can lower, and every form that needs a missing pass is
+# reported as such.
+
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.ops.BinOp;
+import ast.ops.CmpOp as AstCmpOp;
+import ast.ops.UnaryOp;
+import ast.patterns.LetElem;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.bindings;
+import sema.bindings_assign;
+import sema.builtin_args;
+import sema.chain;
+import sema.consts;
+import sema.consts.ConstAttempt;
+import sema.exprs_compare;
+import sema.exprs_fstring;
+import sema.exprs_ops;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.mod_names;
+import sema.narrow;
+import sema.resolve;
+import sema.state.Checker;
+import sema.state_fn.Flow;
+import sema.state_traits;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+
+# Reports `what`, which needs a pass that is not ported yet.
+fn not_ported(c: Checker, what: str, span: tuple<int, int, int>) {
+    let diag = diag_types.Diagnostic.error(f"{what} cannot be checked by this compiler yet");
+    diag.add_label(span, "the checking pass for this is not ported");
+    c.error(diag);
+}
+
+# ---- Expressions ----
+
+pub trait ExpressionChecks {
+    fn check_expr(self, expr: Expr) -> HirExpr;
+    fn check_expr_hint(self, expr: Expr, expected: int | None) -> HirExpr;
+}
+
+impl ExpressionChecks for Checker {
+    # Checks one expression and lowers it.
+    fn check_expr(self, expr: Expr) -> HirExpr {
+        return self.check_expr_hint(expr, None);
+    }
+
+    # Checks one expression whose value is expected to have the type `expected`.
+    fn check_expr_hint(self, expr: Expr, expected: int | None) -> HirExpr {
+        if not self.chain_operands.is_empty() {
+            let operand = self.chain_operand(expr, expected);
+            if operand is not None {
+                return operand;
+            }
+        }
+        let span = expr.span;
+        match expr.kind {
+            ExprKind.Error => { return self.error_expr(span); }
+            ExprKind.Int(v) => { return literal(HirExprKind.Int(v), types_defs.TYPE_INT, span); }
+            ExprKind.Float(v) => {
+                return literal(HirExprKind.Float(v), types_defs.TYPE_FLOAT, span);
+            }
+            ExprKind.Bool(v) => { return literal(HirExprKind.Bool(v), types_defs.TYPE_BOOL, span); }
+            ExprKind.Str(v) => { return literal(HirExprKind.Str(v), types_defs.TYPE_STR, span); }
+            ExprKind.None_ => { return none_literal(self, expected, span); }
+            ExprKind.Name(name) => { return read_name(self, name); }
+            ExprKind.FString(parts) => { return self.check_fstring(parts, span); }
+            ExprKind.Unary(op=op, op_span=op_span, expr=operand) => {
+                return self.check_unary(op, op_span, operand, span);
+            }
+            ExprKind.Binary(op=op, op_span=op_span, lhs=lhs, rhs=rhs) => {
+                return self.check_binary(op, op_span, lhs, rhs, span);
+            }
+            ExprKind.BoolOp(op=op, lhs=lhs, rhs=rhs, ..) => {
+                return self.check_bool_op(op, lhs, rhs, span);
+            }
+            ExprKind.Compare(left=left, tail=tail) => {
+                return self.check_compare(left, tail, span);
+            }
+            ExprKind.IsVariant(value=value, variant=variant, negated=negated) => {
+                return self.check_is_variant(value, variant, negated, span);
+            }
+            _ => {
+                not_ported(self, "this expression", span);
+                return self.error_expr(span);
+            }
+        }
+    }
+}
+
+fn literal(kind: HirExprKind, ty: int, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(kind, ty, span);
+}
+
+fn none_literal(c: Checker, expected: int | None, span: tuple<int, int, int>) -> HirExpr {
+    if expected is not None {
+        if c.types.as_optional(expected) is not None {
+            return HirExpr.new(HirExprKind.NoneRef, expected, span);
+        }
+    }
+    return HirExpr.new(HirExprKind.Unit, types_defs.TYPE_UNIT, span);
+}
+
+# A name that is a local or a constant.
+fn read_name(c: Checker, name: Ident) -> HirExpr {
+    let id = c.fn_state.scope.get(name.as_str());
+    if id is not None {
+        return read_local(c, id, name);
+    }
+    let key = c.key_of(name);
+    if key in c.consts {
+        return c.consts[key].value.to_expr(name.span);
+    }
+    if key not in c.poisoned {
+        let diag = diag_types.Diagnostic.error(
+            f"cannot find value `{name.as_str()}` in this scope",
+        );
+        diag.add_label(name.span, "not found in this scope");
+        c.error(diag);
+    }
+    return c.error_expr(name.span);
+}
+
+fn read_local(c: Checker, id: int, name: Ident) -> HirExpr {
+    let local = c.fn_state.locals[id];
+    if local.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(name.span);
+    }
+    let deferred = c.generics.validating and c.fn_state.reflect.saw_deferred_const;
+    if not c.fn_state.assigned.is_definite(id) and not deferred {
+        let text = name.as_str();
+        let diag = diag_types.Diagnostic.error(
+            f"use of possibly-uninitialized variable `{text}`",
+        );
+        diag.add_label(name.span, f"`{text}` may be uninitialized here");
+        diag.add_secondary(local.span, "it is only assigned on some paths");
+        diag.add_note("every path reaching a read must assign the variable, see DESIGN.md section 3.4");
+        c.error(diag);
+        return c.error_expr(name.span);
+    }
+    return c.narrowed_read(id, HirExpr.new(HirExprKind.Local(id), local.ty, name.span));
+}
+
+# ---- `if` and `match` values ----
+
+pub trait BranchingChecks {
+    fn check_branching_flow(self, value: Expr) -> Flow;
+    fn check_let_branching(
+        self,
+        elem: LetElem,
+        declared: int | None,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow>;
+    fn check_let_tuple_branching(
+        self,
+        elems: list<LetElem>,
+        ty: TypeExpr | None,
+        value: Expr,
+        span: tuple<int, int, int>,
+    ) -> tuple<HirStmt | None, Flow>;
+    fn check_name_assign_branching(
+        self,
+        target_span: tuple<int, int, int>,
+        name: Ident,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow>;
+}
+
+impl BranchingChecks for Checker {
+    # Checks the branches of `value` with no use for their values, and returns how
+    # they end.
+    fn check_branching_flow(self, value: Expr) -> Flow {
+        not_ported(self, "a value with branches", value.span);
+        return Flow.Falls;
+    }
+
+    # `let x = value` for a `value` with branches; `declared` is the annotation.
+    fn check_let_branching(
+        self,
+        elem: LetElem,
+        declared: int | None,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow> {
+        let flow = self.check_branching_flow(value);
+        self.bind_poisoned(elem.name);
+        return (None, flow);
+    }
+
+    # `let (a, b) = value` for a `value` with branches.
+    fn check_let_tuple_branching(
+        self,
+        elems: list<LetElem>,
+        ty: TypeExpr | None,
+        value: Expr,
+        span: tuple<int, int, int>,
+    ) -> tuple<HirStmt | None, Flow> {
+        let flow = self.check_branching_flow(value);
+        for elem in elems {
+            self.bind_poisoned(elem.name);
+        }
+        return (None, flow);
+    }
+
+    # `name = value` for a `value` with branches.
+    fn check_name_assign_branching(
+        self,
+        target_span: tuple<int, int, int>,
+        name: Ident,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow> {
+        let flow = self.check_branching_flow(value);
+        self.declare_poisoned_local(name);
+        return (None, flow);
+    }
+}
+
+# ---- Operators that are methods ----
+
+pub trait OperatorMethods {
+    fn class_unary(
+        self,
+        op: UnaryOp,
+        op_span: tuple<int, int, int>,
+        value: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn class_binary(
+        self,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn class_compare(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn class_compare_checked(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn reversed_compare(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn tuple_ordering(
+        self,
+        op: CmpOp,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl OperatorMethods for Checker {
+    # `-a` and the other prefix operators on a struct or enum value `a`.
+    fn class_unary(
+        self,
+        op: UnaryOp,
+        op_span: tuple<int, int, int>,
+        value: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return operator_method(self, op.as_str(), op_span, span);
+    }
+
+    # `a + b` and the other binary operators on a struct or enum value `a`.
+    fn class_binary(
+        self,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let _ = self.check_expr(rhs);
+        return operator_method(self, op.as_str(), op_span, span);
+    }
+
+    # `a == b`, `a < b` and the like on a struct or enum value `a`.
+    fn class_compare(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let _ = self.check_expr(rhs);
+        return operator_method(self, ast_op.as_str(), op_span, span);
+    }
+
+    # `class_compare` when the right operand was checked first.
+    fn class_compare_checked(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return operator_method(self, ast_op.as_str(), op_span, span);
+    }
+
+    # `a > b` and `a <= b` through `b.__lt__(a)`.
+    fn reversed_compare(
+        self,
+        ast_op: AstCmpOp,
+        op: CmpOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return operator_method(self, ast_op.as_str(), op_span, span);
+    }
+
+    # The lexicographic order of two tuples, which a function written by the checker
+    # decides.
+    fn tuple_ordering(
+        self,
+        op: CmpOp,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        not_ported(self, "the order of two tuples", span);
+        return self.error_expr(span);
+    }
+}
+
+fn operator_method(
+    c: Checker,
+    op: str,
+    op_span: tuple<int, int, int>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    not_ported(c, f"`{op}` on a struct, union or enum value", op_span);
+    return c.error_expr(span);
+}
+
+# ---- Traits and their methods ----
+
+pub trait TraitQueries {
+    fn proto_method(
+        self,
+        nominal: Nominal,
+        builtin: BuiltinTrait,
+        at: tuple<int, int, int>,
+    ) -> int | None;
+    fn satisfies(self, ty: int, trait_id: int) -> bool;
+}
+
+impl TraitQueries for Checker {
+    # The method of the builtin trait `builtin` on `nominal`, when one is filed: no
+    # pass checks its signature yet, or writes a derived one. Filing the pair as a
+    # failed derivation keeps the caller from reporting the missing method a second
+    # time.
+    fn proto_method(
+        self,
+        nominal: Nominal,
+        builtin: BuiltinTrait,
+        at: tuple<int, int, int>,
+    ) -> int | None {
+        let key = state_traits.nominal_trait_key(nominal, builtin);
+        if key in self.traits.derive_failed {
+            return None;
+        }
+        let filed = self.methods.get(nominal, builtin.method());
+        if filed is None {
+            not_ported(self, f"`{builtin.name}` of a struct, union or enum", at);
+            self.traits.derive_failed.add(key);
+        }
+        return filed;
+    }
+
+    # Whether the struct, union or enum `ty` implements the trait `trait_id`: a type
+    # parameter when it is bounded by it, any other type when it declares it.
+    fn satisfies(self, ty: int, trait_id: int) -> bool {
+        match self.types.get(ty) {
+            TypeKind.Struct(id) => {
+                if id in self.traits.opaque {
+                    return trait_id in self.traits.opaque[id];
+                }
+            }
+            _ => {}
+        }
+        let nominal = self.types.nominal_of(ty);
+        if nominal is None {
+            return False;
+        }
+        if nominal in self.traits.declared {
+            for declared in self.traits.declared[nominal] {
+                if declared.trait_id == trait_id {
+                    return True;
+                }
+            }
+        }
+        return False;
+    }
+}
+
+# ---- Enum operands ----
+
+pub trait EnumOperands {
+    fn enum_ctor_needs_hint(self, expr: Expr) -> bool;
+    fn reject_is_variant(
+        self,
+        left: Expr,
+        right: Expr,
+        op_span: tuple<int, int, int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+}
+
+impl EnumOperands for Checker {
+    # Whether `expr` constructs a generic union whose type arguments it does not
+    # fix. Such a constructor is an expression no stand-in accepts.
+    fn enum_ctor_needs_hint(self, expr: Expr) -> bool {
+        return False;
+    }
+
+    # Rejects `x is E.V`; `None` when neither operand is written as a variant, which
+    # no stand-in accepts as an expression either.
+    fn reject_is_variant(
+        self,
+        left: Expr,
+        right: Expr,
+        op_span: tuple<int, int, int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        return None;
+    }
+}
+
+# ---- Generic types ----
+
+pub trait GenericTypes {
+    fn resolve_generic_class(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
+    fn resolve_generic_enum(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
+}
+
+impl GenericTypes for Checker {
+    # The instance of the generic struct `name` for `args`.
+    fn resolve_generic_class(
+        self,
+        name: Ident,
+        args: list<int>,
+        span: tuple<int, int, int>,
+    ) -> int {
+        not_ported(self, f"the generic struct `{name.as_str()}`", span);
+        return types_defs.TYPE_ERROR;
+    }
+
+    # The instance of the generic union `name` for `args`.
+    fn resolve_generic_enum(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int {
+        not_ported(self, f"the generic union `{name.as_str()}`", span);
+        return types_defs.TYPE_ERROR;
+    }
+}
+
+# ---- Compile-time reflection ----
+
+pub trait ReflectionConstants {
+    fn resolve_descriptor_type(
+        self,
+        path: Path,
+        args: list<int>,
+        span: tuple<int, int, int>,
+    ) -> int;
+    fn try_eval_reflect_const(self, expr: Expr) -> ConstAttempt;
+    fn try_eval_type_compare(
+        self,
+        left: Expr,
+        tail: list<CompareTail>,
+        span: tuple<int, int, int>,
+    ) -> ConstAttempt;
+}
+
+impl ReflectionConstants for Checker {
+    # `f.Type` for a compile-time name `f`.
+    fn resolve_descriptor_type(
+        self,
+        path: Path,
+        args: list<int>,
+        span: tuple<int, int, int>,
+    ) -> int {
+        not_ported(self, f"the compile-time type `{path.text()}`", span);
+        return types_defs.TYPE_ERROR;
+    }
+
+    # `@type_name(T)` and the properties of a compile-time name.
+    fn try_eval_reflect_const(self, expr: Expr) -> ConstAttempt {
+        match expr.kind {
+            ExprKind.Reflect(_) => {
+                not_ported(self, "compile-time reflection", expr.span);
+                return ConstAttempt.Evaluated(None);
+            }
+            _ => { return ConstAttempt.NotReflective; }
+        }
+    }
+
+    # `T == U` on types. Without this pass a type is no constant, so the ordinary
+    # comparison rejects it.
+    fn try_eval_type_compare(
+        self,
+        left: Expr,
+        tail: list<CompareTail>,
+        span: tuple<int, int, int>,
+    ) -> ConstAttempt {
+        return ConstAttempt.NotReflective;
+    }
+}

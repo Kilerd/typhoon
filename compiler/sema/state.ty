@@ -9,6 +9,7 @@ import diag.types as diag_types;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_program.HirLocal;
+import sema.state_chain.ChainOperands;
 import sema.state_fn.Binding;
 import sema.state_fn.BindingKind;
 import sema.state_fn.FlowSnapshot;
@@ -51,10 +52,8 @@ const MAX_LABELS: int = 3;
 # the field defaults of a struct by struct id, for compile-time reflection.
 #
 # `poisoned` are the names whose declaration was rejected; reading one is
-# silent. `chain_operands` holds the middle operands of the comparison chain
-# being checked, by span: `None` until the operand is lowered, then the
-# expression that reads its value again. `const_unreached` is above zero while
-# a constant expression is checked that is never evaluated.
+# silent. `const_unreached` is above zero while a constant expression is checked
+# that is never evaluated.
 #
 # `std_sources` are the embedded source `std` modules, and `std_table` the
 # virtual ones.
@@ -71,7 +70,7 @@ pub struct Checker {
     poisoned: set<str>
     fn_state: FnState
     generics: Generics
-    chain_operands: dict<tuple<int, int, int>, HirExpr | None>
+    chain_operands: ChainOperands
     const_unreached: int
     traits: Traits
     modules: Modules
@@ -107,7 +106,7 @@ impl Checker {
             poisoned=set(),
             fn_state=FnState.new("", types_defs.TYPE_UNIT),
             generics=Generics.new(),
-            chain_operands={},
+            chain_operands=ChainOperands.new(),
             const_unreached=0,
             traits=Traits.new(),
             modules=Modules.new(),

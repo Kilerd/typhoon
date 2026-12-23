@@ -1,0 +1,276 @@
+# Self-tests of the rules that depend on more than how a type is written: type
+# parameters, failed derivations, and the operators and `repr` of each type.
+
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import sema.bindings;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_tests_support;
+import sema.s1a_tests_open.missing;
+import sema.s1a_tests_open.open;
+import sema.s1a_tests_support as tests;
+import sema.state_fn.ConstDescriptor;
+import sema.state_traits;
+import sema.state_traits.BuiltinTrait;
+import sema.symbols.FnSig;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+# ---- Type parameters ----
+
+fn test_type_params() {
+    let hint = "`T` may stand for a value type such as `int`; compare with `==` and the bound `T: Eq`";
+    let no_identity = f"`is` cannot compare values of the type parameter `T` / ^[is] `is` compares struct and `bytes` references / note: see DESIGN.md section 3.11 / help: {hint}";
+    tests.rejects(
+        "a value of a type parameter",
+        [],
+        "<T: Eq>(a: T, b: T, o: T | None)",
+        ["let c = a is b;", "let d = 1 is a;", "let e = a is None;", "let g = o is None;"],
+        [
+            no_identity,
+            no_identity,
+            "`T` can never be `None` / ^[a] `T` is a type parameter / help: declare it `T | None` if it may be absent",
+        ],
+    );
+    tests.rejects(
+        "arguments of a type parameter",
+        [],
+        "<T: Eq>(a: T<int>)",
+        [],
+        ["the type parameter `T` takes no type arguments / ^[T<int>] unexpected type arguments"],
+    );
+    tests.rejects(
+        "a key of a type parameter",
+        [],
+        "<T: Eq>(a: set<T>)",
+        [],
+        [
+            "`T` cannot be a set element / ^[set<T>] `T` is not hashable / note: bound the type parameter: `T: Hash`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+        ],
+    );
+    # The name was reported where the parameter is declared.
+    tests.rejects("a type parameter named `Result`", [], "<Result: Eq>(a: Result)", ["let b: int = a;"], []);
+}
+
+# The innermost binding of a name is what it stands for.
+fn test_nested_type_params() {
+    let c = open([], "()", []).checker();
+    c.generics.env.append(("T", types_defs.TYPE_INT));
+    c.generics.env.append(("U", types_defs.TYPE_BOOL));
+    c.generics.env.append(("T", types_defs.TYPE_STR));
+    mod_tests_support.check_true(c.type_param("T") == types_defs.TYPE_STR, "the inner `T`");
+    mod_tests_support.check_true(c.type_param("U") == types_defs.TYPE_BOOL, "`U`");
+    mod_tests_support.check_true(c.type_param("V") is None, "no `V`");
+}
+
+# What a type parameter stands for may be optional itself, and `v.Type` of a
+# compile-time name is a type.
+fn test_types_behind_names() {
+    let f = open([], "()", ["let a: T | None = b;", "let c: T | int = b;"]);
+    let c = f.checker();
+    let maybe = c.types.optional_of(types_defs.TYPE_INT);
+    c.generics.env.append(("T", maybe));
+    c.fn_state.reflect.bindings.push(
+        "v",
+        ConstDescriptor.StructField(struct_id=0, field_idx=0),
+        f.decl.span,
+    );
+    let at = f.annotation(0).span;
+    let path = Path.new([Ident.new("v", at), Ident.new("Type", at)]);
+    let of_name = TypeExpr.new(TypeExprKind.Named(name=path, args=[]), at);
+    let types = [c.resolve_type(ty) for ty in [f.annotation(0), f.annotation(1), of_name]];
+    mod_tests_support.check_true(types == [maybe, maybe, types_defs.TYPE_ERROR], f"{types}");
+    f.check_diags([missing("the compile-time type `v.Type`", "T | None")], "`v.Type`");
+}
+
+# A type whose derivation failed was reported there, and is quiet elsewhere.
+fn test_failed_derivations() {
+    let sig = "(a: list<P>, b: list<P>, p: P, q: set<P>)";
+    let body = ["let c = a == b;", "let d = p in a;", "let e: int = q;"];
+    let merged = tests.declare_source(
+        tests.program(["struct P {", "    n: int", "}"], sig, body),
+    );
+    for builtin in [BuiltinTrait.Eq, BuiltinTrait.Hash] {
+        let key = state_traits.nominal_trait_key(Nominal.Struct(0), builtin);
+        merged.program.checker.traits.derive_failed.add(key);
+    }
+    let checked = tests.check_functions(merged);
+    mod_tests_support.check_lines(checked.diags(), [], "failed derivations");
+}
+
+# A failed derivation is found inside every type that holds the struct.
+fn test_failed_derivations_inside() {
+    let held = ["P", "P | None", "list<P>", "set<P>", "dict<P, int>", "dict<int, P>", "tuple<int, P>"];
+    let clean = ["int", "list<int>", "dict<int, str>", "tuple<int, Q>", "Q"];
+    let decls = ["@derive(Eq, Hash)", "struct P {", "    n: int", "}", "struct Q {", "    n: int", "}"];
+    let f = open(decls, "()", [f"let a: {ty} = b;" for ty in held + clean]);
+    let c = f.checker();
+    c.traits.derive_failed.add(state_traits.nominal_trait_key(Nominal.Struct(0), BuiltinTrait.Eq));
+    for i in range(len(held) + len(clean)) {
+        let ty = c.resolve_type(f.annotation(i));
+        let name = c.types.name(ty);
+        let found = c.derive_failed_in(ty, [BuiltinTrait.Hash, BuiltinTrait.Eq]);
+        mod_tests_support.check_true(found == (i < len(held)), f"`Eq` of `{name}`");
+        mod_tests_support.check_true(not c.derive_failed_in(ty, [BuiltinTrait.Repr]), name);
+    }
+    f.check_diags([], "types that hold a struct");
+}
+
+fn test_reserved_name() {
+    let f = open([], "(n: int)", []);
+    let at = f.decl.params[0].name.span;
+    mod_tests_support.check_true(not f.checker().reserved_name("Results", at), "`Results`");
+    mod_tests_support.check_true(f.checker().reserved_name("Result", at), "`Result`");
+    f.check_diags(
+        ["the name `Result` is reserved for the builtin type / ^[n] pick another name"],
+        "a reserved name",
+    );
+}
+
+# A struct has the operators whose methods are filed, and what the code generator
+# calls inside containers is recorded.
+fn test_protocols_of_structs() {
+    let decls = ["struct P {", "    n: int", "}", "struct Q {", "    n: int", "}"];
+    let f = open(decls, "()", ["let a: list<P> = b;", "let c: tuple<P, int> = b;", "let d: Q = b;"]);
+    let c = f.checker();
+    let at = f.decl.span;
+    let (p, q) = (Nominal.Struct(0), Nominal.Struct(1));
+    c.methods.insert(p, "__eq__", 5);
+    c.methods.insert(p, "__repr__", 6);
+    c.methods.insert(p, "__lt__", 7);
+    c.methods.insert(q, "__lt__", 8);
+    let types = [c.resolve_type(f.annotation(i)) for i in range(3)];
+    mod_tests_support.check_true(c.ensure_eq(types[0], at), "`==` of `list<P>`");
+    mod_tests_support.check_true(c.traits.eq_fns.get(p) == 5, "the `__eq__` of `P`");
+    mod_tests_support.check_true(c.ensure_repr(types[0], at), "`repr` of `list<P>`");
+    mod_tests_support.check_true(c.traits.repr_fns.get(p) == 6, "the `__repr__` of `P`");
+    mod_tests_support.check_true(c.ensure_ord(types[1], at), "`<` of `tuple<P, int>`");
+    f.check_diags([], "filed methods");
+    mod_tests_support.check_true(not c.ensure_ord(types[2], at), "`<` of `Q` needs `==`");
+    mod_tests_support.check_true(c.traits.eq_fns.get(q) is None, "no `__eq__` of `Q`");
+    mod_tests_support.check_true(not c.ensure_repr(types[2], at), "no `repr` of `Q`");
+    mod_tests_support.check_true(c.traits.repr_fns.get(q) is None, "no `__repr__` of `Q`");
+}
+
+# How `repr(v)` is lowered for each kind of value.
+fn test_repr_value() {
+    let f = open(["struct P {", "    n: int", "}"], "(n: int, s: str, xs: list<int>, p: P)", []);
+    let c = f.checker();
+    let at = f.decl.span;
+    c.methods.insert(Nominal.Struct(0), "__repr__", 0);
+    c.sigs.append(FnSig(
+        name="__repr__",
+        symbol="",
+        params=[],
+        ret=types_defs.TYPE_STR,
+        name_span=at,
+        self_ty=None,
+        has_receiver=True,
+    ));
+    let shown: list<str> = [];
+    for id in range(4) {
+        let value = HirExpr.new(HirExprKind.Local(id), c.fn_state.locals[id].ty, at);
+        let text = c.repr_value(value, at);
+        mod_tests_support.check_true(text.ty == types_defs.TYPE_STR, "`repr` gives a `str`");
+        let how = match text.kind {
+            HirExprKind.StrFrom(_) => { "the text of a scalar" }
+            HirExprKind.Repr(_) => { "a representation" }
+            HirExprKind.Call(func=func, args=args, eval_order=order) => {
+                f"function {func} on {len(args)} in order {order}"
+            }
+            _ => { "something else" }
+        };
+        shown.append(how);
+    }
+    mod_tests_support.check_lines(
+        shown,
+        [
+            "the text of a scalar",
+            "a representation",
+            "a representation",
+            "function 0 on 1 in order [0]",
+        ],
+        "`repr` of a value",
+    );
+}
+
+fn test_descriptor_shadowed() {
+    let f = open([], "(n: int)", ["let v = n;"]);
+    let c = f.checker();
+    let bound = f.decl.params[0].name.span;
+    let at = f.value(0).span;
+    c.fn_state.reflect.bindings.push("v", ConstDescriptor.StructField(struct_id=0, field_idx=0), bound);
+    let id = c.declare_local("v", types_defs.TYPE_INT, at, c.let_binding(False), True);
+    mod_tests_support.check_true(
+        c.fn_state.locals[id].ty == types_defs.TYPE_ERROR,
+        "a local named like a descriptor has the error type",
+    );
+    f.check_diags(
+        [
+            "local variable `v` cannot shadow compile-time descriptor `v` / ^[n] `v` is an active compile-time descriptor / -[n] descriptor bound here / help: pick a different variable name",
+        ],
+        "a local named like a descriptor",
+    );
+}
+
+# Which of `==`, `repr` and `<` the values of each type have.
+fn test_protocols_of_types() {
+    let table = [
+        ("int", "== repr <"),
+        ("float", "== repr <"),
+        ("bool", "== repr <"),
+        ("str", "== repr <"),
+        ("bytes", "== repr"),
+        ("c_ptr", ""),
+        ("IoError", "repr"),
+        ("Command", ""),
+        ("None", ""),
+        ("int | None", "== repr"),
+        ("c_ptr | None", ""),
+        ("list<int>", "== repr"),
+        ("list<c_ptr>", ""),
+        ("set<int>", "repr"),
+        ("dict<str, int>", "repr"),
+        ("dict<str, c_ptr>", ""),
+        ("tuple<int, str>", "== repr <"),
+        ("tuple<int, bytes>", "== repr"),
+        ("tuple<c_ptr, int>", ""),
+        ("Result<int, str>", "== repr"),
+        ("Result<None, None>", "== repr"),
+        ("Result<c_ptr, int>", ""),
+        ("Result<int, c_ptr>", ""),
+    ];
+    let decls = ["import std.io.IoError;", "import std.process.Command;"];
+    let f = open(decls, "()", [f"let a: {row[0]} = b;" for row in table]);
+    let c = f.checker();
+    for i in range(len(table)) {
+        let ty = c.resolve_type(f.annotation(i));
+        let found: list<str> = [];
+        if c.ensure_eq(ty, f.decl.span) {
+            found.append("==");
+        }
+        if c.ensure_repr(ty, f.decl.span) {
+            found.append("repr");
+        }
+        if c.ensure_ord(ty, f.decl.span) {
+            found.append("<");
+        }
+        mod_tests_support.check_str(" ".join(found), table[i][1], table[i][0]);
+    }
+}
+
+pub fn run() {
+    test_type_params();
+    test_nested_type_params();
+    test_types_behind_names();
+    test_failed_derivations();
+    test_failed_derivations_inside();
+    test_reserved_name();
+    test_protocols_of_types();
+    test_protocols_of_structs();
+    test_repr_value();
+    test_descriptor_shadowed();
+}

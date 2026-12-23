@@ -1,0 +1,104 @@
+# The rules for `T | None` operands: comparing with `None`, `==` between a
+# `T | None` and a `T`, and refusing a value that is not narrowed where a `T` is
+# required. Narrowing itself lives in `sema.narrow`.
+
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.ops.CmpOp;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.state.Checker;
+import sema.types_defs;
+
+pub trait OptionalOperands {
+    fn reject_optional_operand(self, value: HirExpr) -> bool;
+    fn widen_to_optional(self, lhs: HirExpr, rhs: HirExpr) -> tuple<HirExpr, HirExpr>;
+    fn compare_with_none(
+        self,
+        left: Expr,
+        entry: CompareTail,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn ref_eq(
+        self,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        negated: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl OptionalOperands for Checker {
+    # Reports `value` when it is a `T | None` used where a `T` is required, such
+    # as an operand of `+` or `<`. Returns whether it did.
+    fn reject_optional_operand(self, value: HirExpr) -> bool {
+        if self.types.as_optional(value.ty) is None {
+            return False;
+        }
+        self.require_narrowed(value.span, value.ty);
+        return True;
+    }
+
+    # Widens the plain side of `a == b` when the other side is its `T | None`, so
+    # that `x == 3` asks whether `x` is the value 3, as in Python.
+    fn widen_to_optional(self, lhs: HirExpr, rhs: HirExpr) -> tuple<HirExpr, HirExpr> {
+        if lhs.ty == rhs.ty {
+            return (lhs, rhs);
+        }
+        if self.types.as_optional(lhs.ty) == rhs.ty {
+            return (lhs, self.coerce(rhs, lhs.ty));
+        }
+        if self.types.as_optional(rhs.ty) == lhs.ty {
+            return (self.coerce(lhs, rhs.ty), rhs);
+        }
+        return (lhs, rhs);
+    }
+
+    # `x == None` and `x != None`: always an error that points at `is None`, the
+    # identity test that also narrows `x`.
+    fn compare_with_none(
+        self,
+        left: Expr,
+        entry: CompareTail,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let other = if is_none(left) { entry.rhs } else { left };
+        if not is_none(other) {
+            let _ = self.check_expr(other);
+        }
+        let negated = entry.op == CmpOp.Ne;
+        let right = if negated { "is not" } else { "is" };
+        let wrong = if negated { "!=" } else { "==" };
+        let diag = diag_types.Diagnostic.error(
+            f"use `{right} None` to compare with `None`, not `{wrong}`",
+        );
+        diag.add_label(entry.op_span, f"write `{right}` here");
+        diag.add_help(f"`None` is tested by identity: `x {right} None`, which also narrows `x` inside an `if`");
+        diag.add_note("see DESIGN.md section 3.8");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # `is` or `is not` on two references: structs or `bytes`.
+    fn ref_eq(
+        self,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        negated: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let kind = HirExprKind.RefEq(lhs=lhs, rhs=rhs, negated=negated);
+        return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+    }
+}
+
+# Whether `expr` is written as the literal `None`.
+pub fn is_none(expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.None_ => { return True; }
+        _ => { return False; }
+    }
+}

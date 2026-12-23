@@ -1,0 +1,303 @@
+# Flow-sensitive narrowing: what a condition proves about a local, and how a read
+# of a narrowed local is lowered.
+#
+# A local holds at most one `NarrowState`, for the outermost layer of its
+# *declared* type only. States never stack; an inner layer is narrowed through a
+# new local (`let inner = x`).
+
+import ast.nodes.Block;
+import ast.nodes.ConstBuild;
+import ast.nodes.ConstFor;
+import ast.nodes.ConstIf;
+import ast.nodes.ConstMatch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MatchArm;
+import ast.ops.CmpOp;
+import ast.ops.UnaryOp;
+import ast.ops.Variant;
+import ast.types.Ident;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.narrow_names.AssignedNames;
+import sema.optional;
+import sema.state.Checker;
+import sema.state_fn.NarrowState;
+
+# The narrowing a condition performs: the local it talks about, and its state
+# when the condition holds and when it fails, `None` to forget what was known.
+pub struct Narrowing {
+    local: int
+    when_true: NarrowState | None
+    when_false: NarrowState | None
+}
+
+impl Narrowing {
+    # The narrowing of the negated condition.
+    fn negated(self) -> Narrowing {
+        return Narrowing(
+            local=self.local,
+            when_true=self.when_false,
+            when_false=self.when_true,
+        );
+    }
+}
+
+pub trait ConditionNarrowing {
+    fn narrowing_of(self, cond: Expr) -> Narrowing | None;
+    fn apply_narrowing(self, narrow: Narrowing | None, holds: bool);
+    fn forget_narrowing_assigned_in(self, body: Block, loop_var: Ident | None);
+    fn assume_arms_ran(self, arms: list<MatchArm>);
+    fn assume_const_match_ran(self, dispatch: ConstMatch);
+    fn assume_const_if_ran(self, chain: ConstIf);
+    fn assume_const_for_ran(self, unrolled: ConstFor);
+    fn assume_const_build_ran(self, build: ConstBuild);
+    fn narrowed_read(self, id: int, read: HirExpr) -> HirExpr;
+    fn narrowed_local(self, value: HirExpr) -> int | None;
+    fn unnarrowed(self, value: HirExpr) -> HirExpr;
+    fn inner_layer_help(self, id: int) -> str;
+}
+
+impl ConditionNarrowing for Checker {
+    # The narrowing the condition of an `if`, a `while` or a comprehension
+    # performs. Only `x is None`, `x is Ok`, `x is Err` and their `is not` forms
+    # are recognised, behind any number of `not`s, on a local whose declared type
+    # has the tested layer outermost.
+    fn narrowing_of(self, cond: Expr) -> Narrowing | None {
+        match cond.kind {
+            ExprKind.Unary(op=op, expr=inner, ..) => {
+                if op != UnaryOp.Not {
+                    return None;
+                }
+                let narrow = self.narrowing_of(inner);
+                if narrow is None {
+                    return None;
+                }
+                return narrow.negated();
+            }
+            ExprKind.Compare(left=left, tail=tail) => {
+                if len(tail) != 1 {
+                    return None;
+                }
+                return none_test(self, left, tail[0].op, tail[0].rhs);
+            }
+            ExprKind.IsVariant(value=value, variant=variant, negated=negated) => {
+                return variant_test(self, value, variant, negated);
+            }
+            _ => { return None; }
+        }
+    }
+
+    # Applies the narrowing of a condition that is known to be `holds` on this
+    # path.
+    fn apply_narrowing(self, narrow: Narrowing | None, holds: bool) {
+        if narrow is None {
+            return;
+        }
+        let state = if holds { narrow.when_true } else { narrow.when_false };
+        if state is None {
+            self.fn_state.narrowed.remove(narrow.local);
+        } else {
+            self.fn_state.narrowed.insert(narrow.local, state);
+        }
+    }
+
+    # Forgets what is known about every local a loop body assigns, because the
+    # body runs an unknown number of times. `loop_var` is the variable of a `for`
+    # loop. The names mean what they mean at the loop header.
+    fn forget_narrowing_assigned_in(self, body: Block, loop_var: Ident | None) {
+        let shadowed: list<str> = [];
+        if loop_var is not None {
+            shadowed.append(loop_var.as_str());
+        }
+        let walk = AssignedNames.new(shadowed);
+        walk.block(body);
+        for name in walk.names {
+            let id = self.fn_state.scope.get(name);
+            if id is not None {
+                self.fn_state.narrowed.remove(id);
+            }
+        }
+    }
+
+    # The state after the arms of a `match` that was too complex to check: a local
+    # that one of them might assign counts as assigned and loses its narrowing;
+    # every other local keeps what was known of it.
+    fn assume_arms_ran(self, arms: list<MatchArm>) {
+        let walk = AssignedNames.new([]);
+        walk.arms(arms);
+        assume_assigned(self, walk);
+    }
+
+    # The state after a `const match` that was deferred or rejected without being
+    # checked.
+    fn assume_const_match_ran(self, dispatch: ConstMatch) {
+        let walk = AssignedNames.new([]);
+        walk.dispatch(dispatch);
+        assume_assigned(self, walk);
+    }
+
+    # The state after a `const if` that was deferred without being checked.
+    fn assume_const_if_ran(self, chain: ConstIf) {
+        let walk = AssignedNames.new([]);
+        walk.branches(chain.then, chain.elifs, chain.else_);
+        assume_assigned(self, walk);
+    }
+
+    # The state after a `const for` that was deferred or rejected without being
+    # checked.
+    fn assume_const_for_ran(self, unrolled: ConstFor) {
+        let walk = AssignedNames.new([]);
+        walk.block(unrolled.body);
+        assume_assigned(self, walk);
+    }
+
+    # The state after a `const build` that was deferred or rejected without being
+    # checked.
+    fn assume_const_build_ran(self, build: ConstBuild) {
+        let fields = build.fields;
+        if fields is not None {
+            let walk = AssignedNames.new([]);
+            walk.block(fields.body);
+            assume_assigned(self, walk);
+        }
+    }
+
+    # `read`, a read of the local `id`, as the flow has narrowed it: the payload of
+    # a `T | None` proved not `None`, the same pointer for a reference, or the
+    # payload of a `Result` whose variant is known.
+    fn narrowed_read(self, id: int, read: HirExpr) -> HirExpr {
+        let state = self.fn_state.narrowed.get(id);
+        if state is None {
+            return read;
+        }
+        if state == NarrowState.NotNone {
+            let inner = self.types.as_optional(read.ty);
+            if inner is None {
+                return read;
+            }
+            if not self.types.is_tagged_optional(read.ty) {
+                return HirExpr.new(read.kind, inner, read.span);
+            }
+            return HirExpr.new(HirExprKind.OptionalValue(read), inner, read.span);
+        }
+        let payloads = self.types.as_result(read.ty);
+        if payloads is None {
+            return read;
+        }
+        let is_ok = state == NarrowState.IsOk;
+        let variant = if is_ok { Variant.Ok_ } else { Variant.Err_ };
+        let ty = if is_ok { payloads[0] } else { payloads[1] };
+        return HirExpr.new(HirExprKind.ResultPayload(value=read, variant=variant), ty, read.span);
+    }
+
+    # The local behind `value` when `value` is a narrowed read of it.
+    fn narrowed_local(self, value: HirExpr) -> int | None {
+        match value.kind {
+            # A narrowed reference `T | None` reads as the same pointer.
+            HirExprKind.Local(id) => {
+                let declared = self.fn_state.locals[id].ty;
+                if self.types.as_optional(declared) == value.ty {
+                    return id;
+                }
+                return None;
+            }
+            HirExprKind.OptionalValue(inner) => { return local_id(inner); }
+            HirExprKind.ResultPayload(value=inner, ..) => { return local_id(inner); }
+            _ => { return None; }
+        }
+    }
+
+    # `value`, or the local itself with its declared type when `value` is a
+    # narrowed read of one: a `None` or variant test applies to the declared layer.
+    fn unnarrowed(self, value: HirExpr) -> HirExpr {
+        let id = self.narrowed_local(value);
+        if id is None {
+            return value;
+        }
+        return HirExpr.new(HirExprKind.Local(id), self.fn_state.locals[id].ty, value.span);
+    }
+
+    # The help a failed `None` or variant test on the narrowed local `id` adds.
+    fn inner_layer_help(self, id: int) -> str {
+        let name = self.fn_state.locals[id].name;
+        return f"`{name}` is narrowed, and a test always applies to its declared type; to test the narrowed value, bind it to a new local first (`let inner = {name}`) and test that local";
+    }
+}
+
+fn local_id(expr: HirExpr) -> int | None {
+    match expr.kind {
+        HirExprKind.Local(id) => { return id; }
+        _ => { return None; }
+    }
+}
+
+fn name_of(expr: Expr) -> Ident | None {
+    match expr.kind {
+        ExprKind.Name(name) => { return name; }
+        _ => { return None; }
+    }
+}
+
+# The narrowing of `x is None` or `x is not None`, written either way round.
+fn none_test(c: Checker, left: Expr, op: CmpOp, right: Expr) -> Narrowing | None {
+    if op != CmpOp.Is and op != CmpOp.IsNot {
+        return None;
+    }
+    let on_left = name_of(left);
+    let name: Ident | None = if on_left is None { name_of(right) } else { on_left };
+    let other = if on_left is None { left } else { right };
+    if name is None {
+        return None;
+    }
+    if not optional.is_none(other) {
+        return None;
+    }
+    let local = c.fn_state.scope.get(name.as_str());
+    if local is None {
+        return None;
+    }
+    if c.types.as_optional(c.fn_state.locals[local].ty) is None {
+        return None;
+    }
+    let narrow = Narrowing(local=local, when_true=None, when_false=NarrowState.NotNone);
+    if op == CmpOp.IsNot {
+        return narrow.negated();
+    }
+    return narrow;
+}
+
+# The narrowing of `x is Ok`, `x is Err` and their `is not` forms.
+fn variant_test(c: Checker, value: Expr, variant: Variant, negated: bool) -> Narrowing | None {
+    let name = name_of(value);
+    if name is None {
+        return None;
+    }
+    let local = c.fn_state.scope.get(name.as_str());
+    if local is None {
+        return None;
+    }
+    if c.types.as_result(c.fn_state.locals[local].ty) is None {
+        return None;
+    }
+    let (holds, fails) = match variant {
+        Variant.Ok_ => { (NarrowState.IsOk, NarrowState.IsErr) }
+        Variant.Err_ => { (NarrowState.IsErr, NarrowState.IsOk) }
+    };
+    let narrow = Narrowing(local=local, when_true=holds, when_false=fails);
+    if negated {
+        return narrow.negated();
+    }
+    return narrow;
+}
+
+# Counts every local `walk` found as assigned, and forgets its narrowing.
+fn assume_assigned(c: Checker, walk: AssignedNames) {
+    for name in walk.names {
+        let id = c.fn_state.scope.get(name);
+        if id is not None {
+            c.fn_state.narrowed.remove(id);
+            c.fn_state.assigned.assume_assigned(id);
+        }
+    }
+}

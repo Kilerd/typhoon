@@ -1,0 +1,420 @@
+# Local bindings: the names a block declares, and `let`.
+#
+# Every `{ ... }` block is a scope. A `let` binds fresh locals in the innermost
+# one only after its initializer was checked, so `let x = x + 1` reads the `x`
+# that was visible before. The scopes themselves, and which locals hold a value
+# at a point, are in `sema.state_fn`.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.ReflectExpr;
+import ast.patterns.LetElem;
+import ast.patterns.LetPattern;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirLocal;
+import sema.resolve;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_fn.Binding;
+import sema.state_fn.BindingKind;
+import sema.state_fn.Flow;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait LocalBindings {
+    fn declare_local(
+        self,
+        name: str,
+        ty: int,
+        span: tuple<int, int, int>,
+        binding: Binding,
+        assigned: bool,
+    ) -> int;
+    fn bind_poisoned(self, name: Ident);
+    fn declare_poisoned_local(self, name: Ident);
+    fn mark_assigned(self, local: int, value: HirExpr);
+    fn check_let(
+        self,
+        pattern: LetPattern,
+        ty: TypeExpr | None,
+        value: Expr | None,
+        span: tuple<int, int, int>,
+    ) -> tuple<HirStmt | None, Flow>;
+    fn bind_let_members(
+        self,
+        elems: list<LetElem>,
+        temp: int,
+        tuple_ty: int,
+        members: list<int>,
+    ) -> list<HirStmt>;
+    fn distinct_let_names(self, elems: list<LetElem>) -> bool;
+    fn is_tuple_of(self, declared: int, count: int, span: tuple<int, int, int>) -> bool;
+    fn tuple_members(
+        self,
+        value: tuple<int, int, int>,
+        ty: int,
+        count: int,
+        span: tuple<int, int, int>,
+    ) -> list<int> | None;
+}
+
+impl LocalBindings for Checker {
+    # Declares the local `name` in the innermost scope, shadowing any local of that
+    # name until the scope ends.
+    fn declare_local(
+        self,
+        name: str,
+        ty: int,
+        span: tuple<int, int, int>,
+        binding: Binding,
+        assigned: bool,
+    ) -> int {
+        let is_param = binding.kind == BindingKind.Param or binding.kind == BindingKind.SelfParam;
+        let mut local_ty = ty;
+        # A parameter named `Result` is reported with its signature.
+        if not is_param {
+            let _ = self.reserved_name(name, span);
+            if binding.kind != BindingKind.Hidden {
+                if self.check_local_shadows_descriptor(name, span) {
+                    local_ty = types_defs.TYPE_ERROR;
+                }
+            }
+        }
+        let local = HirLocal(
+            name=name,
+            ty=local_ty,
+            span=span,
+            is_param=is_param,
+            members_in_place=False,
+        );
+        let id = self.push_local(local, binding, assigned);
+        self.fn_state.scope.bind(name, id);
+        return id;
+    }
+
+    # Binds `name` with the error type in the innermost scope. A rejected
+    # declaration must still bind its name, so that later reads of it, and
+    # assignments to it, are silent: one mistake stays one diagnostic.
+    fn bind_poisoned(self, name: Ident) {
+        let hidden = Binding.hidden();
+        let _ = self.declare_local(name.as_str(), types_defs.TYPE_ERROR, name.span, hidden, True);
+    }
+
+    # `bind_poisoned`, unless a local of that name is in scope.
+    fn declare_poisoned_local(self, name: Ident) {
+        if not self.fn_state.scope.contains(name.as_str()) {
+            self.bind_poisoned(name);
+        }
+    }
+
+    # Records that `local` now holds `value`.
+    fn mark_assigned(self, local: int, value: HirExpr) {
+        self.mark_assigned_ty(local, value.ty);
+    }
+
+    # `let [mut] x [: T] [= value]` or `let (a, mut b) [: T] = value`. Its flow is
+    # that of an `if` or `match` initializer.
+    fn check_let(
+        self,
+        pattern: LetPattern,
+        ty: TypeExpr | None,
+        value: Expr | None,
+        span: tuple<int, int, int>,
+    ) -> tuple<HirStmt | None, Flow> {
+        if value is not None {
+            if is_branching(value) {
+                match pattern {
+                    LetPattern.Single(elem) => {
+                        return let_single_branching(self, elem, ty, value);
+                    }
+                    LetPattern.Tuple(elems) => {
+                        return self.check_let_tuple_branching(elems, ty, value, span);
+                    }
+                }
+            }
+        }
+        match pattern {
+            LetPattern.Single(elem) => { return (let_single(self, elem, ty, value), Flow.Falls); }
+            LetPattern.Tuple(elems) => {
+                return (let_tuple(self, elems, ty, value, span), Flow.Falls);
+            }
+        }
+    }
+
+    # Binds each name of a tuple pattern to a fresh local holding its member of the
+    # tuple in `temp`, of type `tuple_ty` with `members`.
+    fn bind_let_members(
+        self,
+        elems: list<LetElem>,
+        temp: int,
+        tuple_ty: int,
+        members: list<int>,
+    ) -> list<HirStmt> {
+        let stmts: list<HirStmt> = [];
+        for index in range(len(elems)) {
+            let name = elems[index].name;
+            let whole = HirExpr.new(HirExprKind.Local(temp), tuple_ty, name.span);
+            let kind = HirExprKind.TupleGet(tuple=whole, index=index);
+            let member = HirExpr.new(kind, members[index], name.span);
+            let binding = self.let_binding(elems[index].mutable);
+            let id = self.declare_local(name.as_str(), members[index], name.span, binding, False);
+            self.mark_assigned(id, member);
+            stmts.append(HirStmt.Assign(local=id, value=member));
+        }
+        return stmts;
+    }
+
+    # Whether a tuple pattern binds every name once, reporting the first that it
+    # does not, as in `let (x, x) = t`.
+    fn distinct_let_names(self, elems: list<LetElem>) -> bool {
+        let first_at: dict<str, tuple<int, int, int>> = {};
+        for elem in elems {
+            let name = elem.name.as_str();
+            if name in first_at {
+                let diag = diag_types.Diagnostic.error(
+                    f"the name `{name}` is bound more than once in this pattern",
+                );
+                diag.add_label(elem.name.span, "bound again here");
+                diag.add_secondary(first_at[name], "first bound here");
+                self.error(diag);
+                return False;
+            }
+            first_at[name] = elem.name.span;
+        }
+        return True;
+    }
+
+    # Whether the annotation of a tuple pattern of `count` names is a `tuple<...>`
+    # of `count` members, reporting it when it is not.
+    fn is_tuple_of(self, declared: int, count: int, span: tuple<int, int, int>) -> bool {
+        if declared == types_defs.TYPE_ERROR {
+            return False;
+        }
+        let members = self.types.as_tuple(declared);
+        if members is not None {
+            if len(members) == count {
+                return True;
+            }
+        }
+        let s = if count == 1 { "" } else { "s" };
+        let diag = diag_types.Diagnostic.error(
+            f"a tuple pattern of {count} name{s} needs a `tuple` of {count} member{s}",
+        );
+        diag.add_label(span, f"this is `{self.types.name(declared)}`");
+        self.error(diag);
+        return False;
+    }
+
+    # The member types of `ty`, the type of the value at `value`, when it is a tuple
+    # of exactly `count` members; reports why it cannot be unpacked otherwise.
+    # `span` covers the targets.
+    fn tuple_members(
+        self,
+        value: tuple<int, int, int>,
+        ty: int,
+        count: int,
+        span: tuple<int, int, int>,
+    ) -> list<int> | None {
+        if ty == types_defs.TYPE_ERROR {
+            return None;
+        }
+        let name = self.types.name(ty);
+        let members = self.types.as_tuple(ty);
+        if members is None {
+            let diag = diag_types.Diagnostic.error(f"cannot unpack {assign.a_type(name)}");
+            diag.add_label(value, f"this is {assign.a_type(name)}");
+            diag.add_help("only a tuple can be unpacked");
+            self.error(diag);
+            return None;
+        }
+        if len(members) != count {
+            let s = if count == 1 { "" } else { "s" };
+            let diag = diag_types.Diagnostic.error(
+                f"expected {count} value{s} to unpack, found {len(members)}",
+            );
+            diag.add_label(span, f"{count} target(s) here");
+            diag.add_secondary(value, f"this is `{name}`");
+            self.error(diag);
+            return None;
+        }
+        return [member for member in members];
+    }
+}
+
+# Whether `expr` is an `if`, `match`, `const if`, `const match` or `const build`
+# expression: the positions that take one check it themselves, branch by branch.
+pub fn is_branching(expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.If(..) | ExprKind.Match(..) => { return True; }
+        ExprKind.Reflect(reflect) => {
+            match reflect {
+                ReflectExpr.Meta(_) => { return False; }
+                _ => { return True; }
+            }
+        }
+        _ => { return False; }
+    }
+}
+
+# The type of the annotation `ty`, when there is one.
+fn declared_type(c: Checker, ty: TypeExpr | None) -> int | None {
+    if ty is None {
+        return None;
+    }
+    return c.resolve_type(ty);
+}
+
+# Reports `let name: None`, and binds `name`.
+fn reject_none_declaration(c: Checker, name: Ident, ty: TypeExpr | None) {
+    let diag = diag_types.Diagnostic.error(
+        f"cannot declare `{name.as_str()}` with type `None`",
+    );
+    if ty is not None {
+        diag.add_label(ty.span, "`None` is not a value type");
+    }
+    c.error(diag);
+    c.bind_poisoned(name);
+}
+
+# `let x [: T] = if ...;` or `= match ...;`, once `T` is known not to be `None`.
+fn let_single_branching(
+    c: Checker,
+    elem: LetElem,
+    ty: TypeExpr | None,
+    value: Expr,
+) -> tuple<HirStmt | None, Flow> {
+    let declared = declared_type(c, ty);
+    if declared == types_defs.TYPE_UNIT {
+        reject_none_declaration(c, elem.name, ty);
+        return (None, c.check_branching_flow(value));
+    }
+    return c.check_let_branching(elem, declared, value);
+}
+
+fn let_single(
+    c: Checker,
+    elem: LetElem,
+    ty: TypeExpr | None,
+    init: Expr | None,
+) -> HirStmt | None {
+    let name = elem.name;
+    let declared = declared_type(c, ty);
+    if declared == types_defs.TYPE_UNIT {
+        if init is not None {
+            let _ = c.check_expr(init);
+        }
+        reject_none_declaration(c, name, ty);
+        return None;
+    }
+    let binding = c.let_binding(elem.mutable);
+    if init is None {
+        # `let x: T`, assigned later. Without the type the parser has already
+        # reported the declaration.
+        if declared is None {
+            c.bind_poisoned(name);
+        } else {
+            let _ = c.declare_local(name.as_str(), declared, name.span, binding, False);
+        }
+        return None;
+    }
+    # The initializer sees the names as they were before this `let`.
+    let value = c.check_expr_hint(init, declared);
+    let target = if declared is None { value.ty } else { declared };
+    if not c.assignable(target, value.ty) {
+        c.mismatch(value.span, target, value.ty);
+        # Bind the name anyway, so that reading it later is silent.
+        let _ = c.declare_local(name.as_str(), target, name.span, binding, True);
+        return None;
+    }
+    if target == types_defs.TYPE_UNIT {
+        let diag = diag_types.Diagnostic.error(
+            f"cannot declare `{name.as_str()}` with type `None`",
+        );
+        diag.add_label(value.span, "this expression produces no value");
+        diag.add_help("a variable must hold a value; annotate it to store `None`");
+        c.error(diag);
+        c.bind_poisoned(name);
+        return None;
+    }
+    let stored = c.coerce(value, target);
+    let id = c.declare_local(name.as_str(), target, name.span, binding, False);
+    c.mark_assigned(id, stored);
+    if target == types_defs.TYPE_ERROR or stored.ty == types_defs.TYPE_ERROR {
+        return None;
+    }
+    return HirStmt.Assign(local=id, value=stored);
+}
+
+# `let (a, mut b) [: tuple<A, B>] = value`: the value is evaluated once into a
+# temporary, then each member is bound to a fresh local.
+fn let_tuple(
+    c: Checker,
+    elems: list<LetElem>,
+    ty: TypeExpr | None,
+    init: Expr | None,
+    span: tuple<int, int, int>,
+) -> HirStmt | None {
+    let declared = declared_type(c, ty);
+    if init is not None {
+        let value = c.check_expr_hint(init, declared);
+        let ty_span = if ty is None { span } else { ty.span };
+        let tuple_ty = pattern_type(c, elems, declared, ty_span, value);
+        if tuple_ty is not None {
+            let members = c.tuple_members(value.span, tuple_ty, len(elems), targets(elems, span));
+            if members is not None {
+                let stored = c.coerce(value, tuple_ty);
+                let temp = c.declare_temp(tuple_ty, span);
+                let stmts: list<HirStmt> = [HirStmt.Assign(local=temp, value=stored)];
+                for stmt in c.bind_let_members(elems, temp, tuple_ty, members) {
+                    stmts.append(stmt);
+                }
+                return HirStmt.Group(HirBlock(stmts=stmts));
+            }
+        }
+    }
+    for elem in elems {
+        c.bind_poisoned(elem.name);
+    }
+    return None;
+}
+
+# The tuple type a tuple pattern unpacks: that of the annotation at `ty_span`,
+# which `value` must be assignable to, or that of `value`. `None` after an error.
+fn pattern_type(
+    c: Checker,
+    elems: list<LetElem>,
+    declared: int | None,
+    ty_span: tuple<int, int, int>,
+    value: HirExpr,
+) -> int | None {
+    if not c.distinct_let_names(elems) {
+        return None;
+    }
+    if declared is None {
+        return value.ty;
+    }
+    if not c.is_tuple_of(declared, len(elems), ty_span) {
+        return None;
+    }
+    if not c.assignable(declared, value.ty) {
+        c.mismatch(value.span, declared, value.ty);
+        return None;
+    }
+    return declared;
+}
+
+# Where the names of a tuple pattern are, for a count mismatch; `span` when there
+# are none.
+fn targets(elems: list<LetElem>, span: tuple<int, int, int>) -> tuple<int, int, int> {
+    if len(elems) == 0 {
+        return span;
+    }
+    return diag_types.span_merge(elems[0].name.span, elems[len(elems) - 1].name.span);
+}

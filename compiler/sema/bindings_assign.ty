@@ -1,0 +1,193 @@
+# Assignments to a name: which local it denotes, and whether its binding lets the
+# assignment write it.
+
+import ast.nodes.Expr;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.bindings;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirStmt;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.state_fn.BindingKind;
+import sema.state_fn.Flow;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait NameAssignment {
+    fn check_name_assign(
+        self,
+        target_span: tuple<int, int, int>,
+        name: Ident,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow>;
+    fn assign_checked_name(
+        self,
+        name: Ident,
+        target_span: tuple<int, int, int>,
+        value: HirExpr,
+    ) -> HirStmt | None;
+    fn reject_unbound_target(self, name: Ident, span: tuple<int, int, int>);
+    fn check_rebind(self, id: int, name: Ident);
+}
+
+impl NameAssignment for Checker {
+    # `name = value`: `name` must be a local in scope that its binding lets this
+    # assignment write. Its flow is that of an `if` or `match` value.
+    fn check_name_assign(
+        self,
+        target_span: tuple<int, int, int>,
+        name: Ident,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow> {
+        if bindings.is_branching(value) {
+            return self.check_name_assign_branching(target_span, name, value);
+        }
+        return (assign_value(self, target_span, name, value), Flow.Falls);
+    }
+
+    # Stores an already checked `value` into the local `name` denotes, as one target
+    # of a tuple assignment.
+    fn assign_checked_name(
+        self,
+        name: Ident,
+        target_span: tuple<int, int, int>,
+        value: HirExpr,
+    ) -> HirStmt | None {
+        let id = self.fn_state.scope.get(name.as_str());
+        if id is None {
+            self.reject_unbound_target(name, target_span);
+            return None;
+        }
+        self.check_rebind(id, name);
+        let declared = self.fn_state.locals[id].ty;
+        if not self.assignable(declared, value.ty) {
+            self.mismatch(value.span, declared, value.ty);
+            return None;
+        }
+        return store(self, id, value);
+    }
+
+    # Reports an assignment to a name that no local in scope has: a constant, or a
+    # variable that was never declared.
+    fn reject_unbound_target(self, name: Ident, span: tuple<int, int, int>) {
+        let text = name.as_str();
+        if self.key_of(name) in self.consts {
+            let diag = diag_types.Diagnostic.error(f"cannot assign to the constant `{text}`");
+            diag.add_label(span, "constants are immutable");
+            diag.add_note("top-level constants are not variables, see DESIGN.md section 3.3");
+            self.error(diag);
+            return;
+        }
+        let diag = diag_types.Diagnostic.error(f"cannot assign to undeclared variable `{text}`");
+        diag.add_label(span, "not declared in this scope");
+        diag.add_help(f"declare it with `let {text} = ...` or `let mut {text} = ...`");
+        self.error(diag);
+        # Later reads and assignments of the name stay silent.
+        self.bind_poisoned(name);
+    }
+
+    # Reports an assignment to `id` that its binding does not allow: a second one to
+    # an immutable binding, or the initialization of an outer immutable binding
+    # inside a loop.
+    fn check_rebind(self, id: int, name: Ident) {
+        let binding = self.fn_state.bindings[id];
+        let ty = self.fn_state.locals[id].ty;
+        if binding.mutable or ty == types_defs.TYPE_ERROR {
+            return;
+        }
+        if self.fn_state.assigned.is_maybe(id) {
+            report_rebind(self, id, name, binding.kind);
+            return;
+        }
+        if self.fn_state.loop_depth <= binding.loop_depth {
+            return;
+        }
+        let text = name.as_str();
+        let diag = diag_types.Diagnostic.error(
+            f"cannot initialize outer immutable variable `{text}` inside a loop",
+        );
+        diag.add_label(name.span, "this loop may assign it more than once");
+        let decl = self.fn_state.locals[id].span;
+        diag.add_secondary(decl, f"`{text}` is declared outside the loop");
+        diag.add_help(f"declare `let mut {text}` before the loop or initialize `{text}` outside the loop");
+        self.error(diag);
+    }
+}
+
+fn assign_value(
+    c: Checker,
+    target_span: tuple<int, int, int>,
+    name: Ident,
+    expr: Expr,
+) -> HirStmt | None {
+    let id = c.fn_state.scope.get(name.as_str());
+    if id is None {
+        let _ = c.check_expr(expr);
+        c.reject_unbound_target(name, target_span);
+        return None;
+    }
+    let declared = c.fn_state.locals[id].ty;
+    # The value is checked before the local counts as assigned, so a deferred
+    # `let x: int` followed by `x = x + 1` reads it too early.
+    let value = c.check_expr_hint(expr, declared);
+    c.check_rebind(id, name);
+    if c.assignable(declared, value.ty) {
+        return store(c, id, value);
+    }
+    let (want, found) = (c.types.name(declared), c.types.name(value.ty));
+    let diag = diag_types.Diagnostic.error(
+        f"mismatched types: expected `{want}`, found `{found}`",
+    );
+    diag.add_label(value.span, f"expected `{want}`, found `{found}`");
+    let decl = c.fn_state.locals[id].span;
+    diag.add_secondary(decl, f"`{name.as_str()}` was declared with type `{want}` here");
+    diag.add_note("a variable's type is fixed where it is declared, see DESIGN.md section 3.4");
+    c.error(diag);
+    return None;
+}
+
+# The store of `value`, which is assignable to the local `id`.
+fn store(c: Checker, id: int, value: HirExpr) -> HirStmt {
+    let stored = c.coerce(value, c.fn_state.locals[id].ty);
+    c.mark_assigned(id, stored);
+    return HirStmt.Assign(local=id, value=stored);
+}
+
+# Reports a second assignment to the immutable local `id`, named `name` here.
+fn report_rebind(c: Checker, id: int, name: Ident, kind: BindingKind) {
+    let text = name.as_str();
+    let mut what = "cannot assign twice to immutable variable";
+    let mut declared = "declared here";
+    let mut help = f"consider making this binding mutable: `let mut {text}`";
+    match kind {
+        BindingKind.Let => {}
+        BindingKind.Param => {
+            what = "cannot assign to immutable parameter";
+            let ty = c.types.name(c.fn_state.locals[id].ty);
+            help = f"consider making this parameter mutable: `mut {text}: {ty}`";
+        }
+        BindingKind.LoopVar => {
+            what = "cannot assign to immutable loop variable";
+            help = f"consider making this binding mutable: `for mut {text} in ...`";
+        }
+        BindingKind.Pattern => {
+            declared = "bound by this pattern";
+            help = f"consider making this binding mutable: `mut {text}`";
+        }
+        BindingKind.SelfParam => {
+            let diag = diag_types.Diagnostic.error("cannot assign to `self`");
+            diag.add_label(name.span, "`self` cannot be rebound");
+            diag.add_help("assign to a field instead, e.g. `self.x = ...`");
+            c.error(diag);
+            return;
+        }
+        BindingKind.Hidden => { return; }
+    }
+    let diag = diag_types.Diagnostic.error(f"{what} `{text}`");
+    diag.add_label(name.span, what);
+    diag.add_secondary(c.fn_state.locals[id].span, f"`{text}` is {declared}");
+    diag.add_help(help);
+    c.error(diag);
+}

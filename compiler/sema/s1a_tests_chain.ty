@@ -1,0 +1,133 @@
+# Self-tests of comparison chains.
+
+import sema.s1a_tests_support as tests;
+
+fn test_a_chain() {
+    tests.accepts(
+        "a chain",
+        [],
+        "(a: int, b: int, c: int)",
+        ["let d = a < b <= c;", "let e = a < 5 < b != 7;"],
+        [
+            "  local d: bool",
+            "  local e: bool",
+            "  d = ((a:int < b:int):bool and (b:int <= c:int):bool):bool",
+            "  e = ((a:int < 5:int):bool and ((5:int < b:int):bool and (b:int != 7:int):bool):bool):bool",
+        ],
+    );
+}
+
+fn test_a_middle_operand_runs_once() {
+    tests.accepts(
+        "a middle operand runs once",
+        [],
+        "(a: int, b: int)",
+        ["let c = a < b + 1 < 9;", "let d = a < b + 1 <= b * 2 < a - 1;"],
+        [
+            "  local chain.2: int",
+            "  local c: bool",
+            "  local chain.4: int",
+            "  local chain.5: int",
+            "  local d: bool",
+            "  c = ((a:int < { chain.2 = (b:int + 1:int):int; chain.2:int }:int):bool and (chain.2:int < 9:int):bool):bool",
+            "  d = ((a:int < { chain.4 = (b:int + 1:int):int; chain.4:int }:int):bool and ((chain.4:int <= { chain.5 = (b:int * 2:int):int; chain.5:int }:int):bool and (chain.5:int < (a:int - 1:int):int):bool):bool):bool",
+        ],
+    );
+}
+
+fn test_chained_strings_and_needles() {
+    tests.accepts(
+        "chained strings and needles",
+        [],
+        "(s: str, xs: list<str>)",
+        ["let a = s == s + \"x\" in xs;", "let b = \"a\" < s + \"b\" != \"c\" == s;"],
+        [
+            "  local chain.2: str",
+            "  local a: bool",
+            "  local chain.4: str",
+            "  local b: bool",
+            "  a = ((s:str == { chain.2 = (s:str + \"x\":str):str; chain.2:str }:str):bool and (chain.2:str in xs:list<str>):bool):bool",
+            "  b = ((\"a\":str < { chain.4 = (s:str + \"b\":str):str; chain.4:str }:str):bool and ((chain.4:str != \"c\":str):bool and (\"c\":str == s:str):bool):bool):bool",
+        ],
+    );
+}
+
+fn test_a_narrowed_middle_operand() {
+    tests.accepts(
+        "a narrowed middle operand",
+        [],
+        "(a: int | None, r: Result<int, str>)",
+        [
+            "if a is not None {",
+            "let b = 1 < a < 3;",
+            "}",
+            "if r is Ok {",
+            "let c = 1 < r < 3;",
+            "}",
+        ],
+        [
+            "  local b: bool",
+            "  local c: bool",
+            "  if (a:int | None is not None):bool:",
+            "    b = ((1:int < value(a:int | None):int):bool and (value(a:int | None):int < 3:int):bool):bool",
+            "  if (r:Result<int, str> is Ok):bool:",
+            "    c = ((1:int < Ok.payload(r:Result<int, str>):int):bool and (Ok.payload(r:Result<int, str>):int < 3:int):bool):bool",
+        ],
+    );
+}
+
+fn test_nested_chains() {
+    tests.accepts(
+        "nested chains",
+        [],
+        "(a: int, b: bool)",
+        ["let c = b == (a < a + 1 < 3) != b;"],
+        [
+            "  local chain.2: int",
+            "  local chain.3: bool",
+            "  local c: bool",
+            "  c = ((b:bool == { chain.3 = ((a:int < { chain.2 = (a:int + 1:int):int; chain.2:int }:int):bool and (chain.2:int < 3:int):bool):bool; chain.3:bool }:bool):bool and (chain.3:bool != b:bool):bool):bool",
+        ],
+    );
+}
+
+fn test_every_link_is_checked() {
+    tests.rejects(
+        "every link is checked",
+        [],
+        "(a: int, s: str)",
+        ["let b = a < s < a;", "let c = a < nope < s;", "let d = s < a + 1 < s;"],
+        [
+            "mismatched types: expected `int`, found `str` / ^[s] expected `int`, found `str` / -[a] this is an `int`",
+            "mismatched types: expected `str`, found `int` / ^[a] expected `str`, found `int` / -[s] this is a `str`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `str`, found `int` / ^[a + 1] expected `str`, found `int` / -[s] this is a `str`",
+            "mismatched types: expected `int`, found `str` / ^[s] expected `int`, found `str` / -[a + 1] this is an `int`",
+        ],
+    );
+}
+
+fn test_a_chain_narrows_nothing() {
+    tests.accepts(
+        "a chain narrows nothing",
+        [],
+        "(a: int | None, b: int | None)",
+        ["let c = a == b == 1;", "let d = a is None is b;"],
+        [
+            "  local c: bool",
+            "  local d: bool",
+            "  c = ((a:int | None == b:int | None):bool and (b:int | None == some(1:int):int | None):bool):bool",
+            "  d = ((a:int | None is None):bool and (b:int | None is None):bool):bool",
+        ],
+    );
+}
+
+pub fn run() {
+    test_a_chain();
+    test_a_middle_operand_runs_once();
+    test_chained_strings_and_needles();
+    test_a_narrowed_middle_operand();
+    test_nested_chains();
+    test_every_link_is_checked();
+    test_a_chain_narrows_nothing();
+}

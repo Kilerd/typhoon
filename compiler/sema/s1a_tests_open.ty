@@ -1,0 +1,74 @@
+# A function opened for a self-test: declared, but with its body not checked, so that
+# the test can run single steps of the checker on the nodes of the body.
+
+import ast.items.FnDecl;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.StmtKind;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import sema.mod_tests_support;
+import sema.mod_tests_support.Merged;
+import sema.s1a_tests_support as tests;
+import sema.state.Checker;
+
+# The function `f` of a program, with its parameters declared and its body not yet
+# checked.
+pub struct Opened {
+    merged: Merged
+    decl: FnDecl
+}
+
+impl Opened {
+    pub fn checker(self) -> Checker {
+        return self.merged.program.checker;
+    }
+
+    pub fn check_diags(self, expected: list<str>, label: str) {
+        mod_tests_support.check_lines(
+            mod_tests_support.diag_lines(self.merged, 0),
+            expected,
+            label,
+        );
+    }
+
+    # The value of the `let` numbered `index` in the body.
+    pub fn value(self, index: int) -> Expr {
+        match self.decl.body.stmts[index].kind {
+            StmtKind.Let(value=value, ..) => {
+                if value is not None {
+                    return value;
+                }
+            }
+            _ => {}
+        }
+        mod_tests_support.fail(f"statement {index} binds no value");
+        return Expr.new(ExprKind.Error, self.decl.span);
+    }
+
+    # The annotation of the `let` numbered `index` in the body.
+    pub fn annotation(self, index: int) -> TypeExpr {
+        match self.decl.body.stmts[index].kind {
+            StmtKind.Let(ty=ty, ..) => {
+                if ty is not None {
+                    return ty;
+                }
+            }
+            _ => {}
+        }
+        mod_tests_support.fail(f"statement {index} has no annotation");
+        return TypeExpr.new(TypeExprKind.Error, self.decl.span);
+    }
+}
+
+pub fn open(decls: list<str>, sig: str, body: list<str>) -> Opened {
+    let merged = tests.declare_source(tests.program(decls, sig, body));
+    let decl = tests.fn_decls(merged)[0];
+    let _ = tests.open_function(merged.program.checker, decl);
+    return Opened(merged=merged, decl=decl);
+}
+
+# The diagnostic of `text`, which needs a pass that is not ported yet.
+pub fn missing(what: str, text: str) -> str {
+    return f"{what} cannot be checked by this compiler yet / ^[{text}] the checking pass for this is not ported";
+}

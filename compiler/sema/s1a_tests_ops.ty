@@ -1,0 +1,253 @@
+# Self-tests of arithmetic, bitwise and boolean operators.
+
+import sema.s1a_tests_support as tests;
+
+fn test_integer_operators() {
+    tests.accepts(
+        "integer operators",
+        [],
+        "(a: int, b: int)",
+        [
+            "let c = a + b - a * b;",
+            "let d = a // b % a;",
+            "let e = a ** b;",
+            "let g = a & b | a ^ b;",
+            "let h = a << b >> a;",
+            "let i = -a + +b + ~a;",
+            "let j = a / b;",
+            "let k = a ** 2;",
+            "let l = 2 ** b;",
+            "let m = b ** 3;",
+        ],
+        [
+            "  local c: int",
+            "  local d: int",
+            "  local e: int",
+            "  local g: int",
+            "  local h: int",
+            "  local i: int",
+            "  local j: float",
+            "  local k: int",
+            "  local l: int",
+            "  local m: int",
+            "  c = ((a:int + b:int):int - (a:int * b:int):int):int",
+            "  d = ((a:int // b:int):int % a:int):int",
+            "  e = (a:int ** b:int):int",
+            "  g = ((a:int & b:int):int | (a:int ^ b:int):int):int",
+            "  h = ((a:int << b:int):int >> a:int):int",
+            "  i = ((-a:int:int + b:int):int + ~a:int:int):int",
+            "  j = (a:int / b:int):float",
+            "  k = square(a:int):int",
+            "  l = (2:int ** b:int):int",
+            "  m = (b:int ** 3:int):int",
+        ],
+    );
+}
+
+fn test_float_operators() {
+    tests.accepts(
+        "float operators",
+        ["const HALF: float = 0.5;"],
+        "(a: float, b: float)",
+        [
+            "let c = a + b - a * b / a;",
+            "let d = a // b % a;",
+            "let e = a ** b;",
+            "let g = a ** 2.0;",
+            "let h = a ** 0.5;",
+            "let i = -a + +b;",
+            "let j = a ** HALF;",
+        ],
+        [
+            "  local c: float",
+            "  local d: float",
+            "  local e: float",
+            "  local g: float",
+            "  local h: float",
+            "  local i: float",
+            "  local j: float",
+            "  c = ((a:float + b:float):float - ((a:float * b:float):float / a:float):float):float",
+            "  d = ((a:float // b:float):float % a:float):float",
+            "  e = (a:float ** b:float):float",
+            "  g = square(a:float):float",
+            "  h = sqrt(a:float):float",
+            "  i = (-a:float:float + b:float):float",
+            "  j = sqrt(a:float):float",
+        ],
+    );
+}
+
+fn test_concatenation() {
+    tests.accepts(
+        "concatenation",
+        [],
+        "(s: str, a: bytes, b: bytes, xs: list<int>, ys: list<int>)",
+        ["let c = s + \"x\";", "let d = a + b;", "let e = xs + ys;"],
+        [
+            "  local c: str",
+            "  local d: bytes",
+            "  local e: list<int>",
+            "  c = (s:str + \"x\":str):str",
+            "  d = (a:bytes + b:bytes):bytes",
+            "  e = (xs:list<int> + ys:list<int>):list<int>",
+        ],
+    );
+}
+
+fn test_boolean_operators() {
+    tests.accepts(
+        "boolean operators",
+        [],
+        "(a: bool, b: bool)",
+        ["let c = a and b or not a;"],
+        ["  local c: bool", "  c = ((a:bool and b:bool):bool or not a:bool:bool):bool"],
+    );
+}
+
+fn test_mixed_operands() {
+    tests.rejects(
+        "mixed operands",
+        [],
+        "(a: int, b: float, s: str, y: bytes)",
+        ["let c = a + b;", "let d = b * a;", "let e = s + a;", "let g = s + y;", "let h = y + s;"],
+        [
+            "mismatched types: expected `int`, found `float` / ^[b] expected `int`, found `float` / -[a] this is an `int` / note: there are no implicit numeric conversions, see DESIGN.md section 4.3 / help: use `float(x)` to convert an `int` to a `float`",
+            "mismatched types: expected `float`, found `int` / ^[a] expected `float`, found `int` / -[b] this is a `float` / note: there are no implicit numeric conversions, see DESIGN.md section 4.3 / help: use `float(x)` to convert an `int` to a `float`",
+            "mismatched types: expected `str`, found `int` / ^[a] expected `str`, found `int` / -[s] this is a `str`",
+            "mismatched types: expected `str`, found `bytes` / ^[y] expected `str`, found `bytes` / -[s] this is a `str` / help: decode it with `b.decode()`, which returns a `Result`, or with `b.decode_lossy()`",
+            "mismatched types: expected `bytes`, found `str` / ^[s] expected `bytes`, found `str` / -[y] this is a `bytes` / help: convert with `s.encode()`",
+        ],
+    );
+}
+
+fn test_undefined_operators() {
+    tests.rejects(
+        "undefined operators",
+        [],
+        "(a: float, s: str, xs: list<int>, b: bool, y: bytes)",
+        [
+            "let c = a & a;",
+            "let d = s - s;",
+            "let e = xs * xs;",
+            "let g = b + b;",
+            "let h = y - y;",
+            "let i = s % s;",
+            "let j = a << a;",
+        ],
+        [
+            "`&` cannot be applied to `float` and `float` / ^[&] bitwise operators require `int` operands / note: see DESIGN.md section 3.6",
+            "`-` cannot be applied to `str` and `str` / ^[-] no `-` operator for `str`",
+            "`*` cannot be applied to `list<int>` and `list<int>` / ^[*] no `*` operator for `list<int>`",
+            "`+` cannot be applied to `bool` and `bool` / ^[+] no `+` operator for `bool`",
+            "`-` cannot be applied to `bytes` and `bytes` / ^[-] no `-` operator for `bytes`",
+            "`%` cannot be applied to `str` and `str` / ^[%] no `%` operator for `str`",
+            "`<<` cannot be applied to `float` and `float` / ^[<<] bitwise operators require `int` operands / note: see DESIGN.md section 3.6",
+        ],
+    );
+}
+
+fn test_repetition() {
+    tests.rejects(
+        "repetition",
+        [],
+        "(s: str, n: int, xs: list<int>)",
+        ["let a = s * n;", "let b = n * s;", "let c = xs * n;"],
+        [
+            "mismatched types: expected `str`, found `int` / ^[n] expected `str`, found `int` / -[s] this is a `str`",
+            "mismatched types: expected `int`, found `str` / ^[s] expected `int`, found `str` / -[n] this is an `int`",
+            "mismatched types: expected `list<int>`, found `int` / ^[n] expected `list<int>`, found `int` / -[xs] this is a `list<int>`",
+        ],
+    );
+}
+
+fn test_undefined_prefix_operators() {
+    tests.rejects(
+        "undefined prefix operators",
+        [],
+        "(a: float, s: str, b: bool, n: int)",
+        ["let c = ~a;", "let d = -s;", "let e = -b;", "let g = not n;", "let h = +s;"],
+        [
+            "`~` cannot be applied to a value of type `float` / ^[~] no `~` operator for `float` / -[a] this is a `float` / help: bitwise operators only apply to `int`",
+            "`-` cannot be applied to a value of type `str` / ^[-] no `-` operator for `str` / -[s] this is a `str`",
+            "`-` cannot be applied to a value of type `bool` / ^[-] no `-` operator for `bool` / -[b] this is a `bool`",
+            "`not` cannot be applied to a value of type `int` / ^[not] no `not` operator for `int` / -[n] this is an `int` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "`+` cannot be applied to a value of type `str` / ^[+] no `+` operator for `str` / -[s] this is a `str`",
+        ],
+    );
+}
+
+fn test_optional_operands() {
+    tests.rejects(
+        "optional operands",
+        [],
+        "(a: int | None, s: str | None)",
+        [
+            "let b = a + 1;",
+            "let c = 1 + a;",
+            "let d = -a;",
+            "let e = a < 1;",
+            "let g = 1 < a;",
+            "let h = \"x\" + s;",
+        ],
+        [
+            tests.may_be_none("a", "int"),
+            tests.may_be_none("a", "int"),
+            tests.may_be_none("a", "int"),
+            tests.may_be_none("a", "int"),
+            tests.may_be_none("a", "int"),
+            tests.may_be_none("s", "str"),
+        ],
+    );
+}
+
+fn test_conditions_of_and() {
+    tests.rejects(
+        "conditions of and",
+        [],
+        "(a: int, b: bool, o: bool | None)",
+        ["let c = a and b;", "let d = b or a;", "let e = o and b;"],
+        [
+            "mismatched types: expected `bool`, found `int` / ^[a] the operands of `and` must be `bool` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "mismatched types: expected `bool`, found `int` / ^[a] the operands of `or` must be `bool` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "mismatched types: expected `bool`, found `bool | None` / ^[o] the operands of `and` must be `bool` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+        ],
+    );
+}
+
+fn test_an_error_is_reported_once() {
+    tests.rejects(
+        "an error is reported once",
+        [],
+        "(a: int)",
+        [
+            "let b = nope + 1;",
+            "let c = -nope;",
+            "let d = nope < a;",
+            "let e = not nope;",
+            "let g: int = nope and True;",
+            "let h: int = True or nope;",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+pub fn run() {
+    test_integer_operators();
+    test_float_operators();
+    test_concatenation();
+    test_boolean_operators();
+    test_mixed_operands();
+    test_undefined_operators();
+    test_repetition();
+    test_undefined_prefix_operators();
+    test_optional_operands();
+    test_conditions_of_and();
+    test_an_error_is_reported_once();
+}

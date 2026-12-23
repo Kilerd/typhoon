@@ -1,0 +1,393 @@
+# Self-tests of the steps on parts of an expression or a block: the operands of
+# chains, the arguments of builtin calls, the names that code may assign, and the
+# forms that no ported pass checks.
+
+import ast.nodes.Arg;
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import sema.bindings;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_tests_support;
+import sema.narrow_names.AssignedNames;
+import sema.s1a_tests_open.Opened;
+import sema.s1a_tests_open.missing;
+import sema.s1a_tests_open.open;
+import sema.s1a_tests_support as tests;
+import sema.state.Checker;
+import sema.state_chain.ChainOperand;
+import sema.state_fn.NarrowState;
+import sema.types_defs;
+
+# ---- Chain operands ----
+
+# Nodes that share a span are still two operands: neither reads the value of the
+# other.
+fn test_chain_operands_that_share_a_span() {
+    let label = "operands that share a span";
+    let merged = tests.declare_source(
+        tests.program([], "(a: int, b: int)", ["let r = a < b + 1 < b + 2 < 9;"]),
+    );
+    let decl = tests.fn_decls(merged)[0];
+    let tail = links(Opened(merged=merged, decl=decl).value(0));
+    tail[0].rhs.span = tail[1].rhs.span;
+    let (_, lines) = tests.lowered(label, tests.check_functions(merged));
+    mod_tests_support.check_lines(
+        lines,
+        [
+            "  local chain.2: int",
+            "  local chain.3: int",
+            "  local r: bool",
+            "  r = ((a:int < { chain.2 = (b:int + 1:int):int; chain.2:int }:int):bool and ((chain.2:int < { chain.3 = (b:int + 2:int):int; chain.3:int }:int):bool and (chain.3:int < 9:int):bool):bool):bool",
+        ],
+        label,
+    );
+    let known = merged.program.checker.chain_operands;
+    mod_tests_support.check_true(known.is_empty(), "a checked chain leaves no operand");
+}
+
+fn links(expr: Expr) -> list<CompareTail> {
+    match expr.kind {
+        ExprKind.Compare(tail=tail, ..) => { return tail; }
+        _ => {}
+    }
+    mod_tests_support.fail("not a comparison");
+    return [];
+}
+
+fn test_chain_operand_table() {
+    let f = open([], "(a: int, b: int)", ["let r = a < b;", "let s = b < a;"]);
+    let known = f.checker().chain_operands;
+    let (one, two) = (f.value(0), f.value(1));
+    let (first, second) = (hir_int(1), hir_int(2));
+    two.span = one.span;
+    known.insert(one, None);
+    known.insert(two, None);
+    known.insert(two, second);
+    mod_tests_support.check_true(reread(known.get(one)) is None, "`one` is not lowered yet");
+    known.insert(one, first);
+    mod_tests_support.check_true(reread(known.get(one)) is first, "`one` reads its value");
+    mod_tests_support.check_true(reread(known.get(two)) is second, "`two` reads its value");
+    mod_tests_support.check_true(known.get(links(one)[0].rhs) is None, "an operand never recorded");
+    known.remove(one);
+    known.remove(one);
+    mod_tests_support.check_true(known.get(one) is None, "`one` is forgotten");
+    mod_tests_support.check_true(reread(known.get(two)) is second, "`two` is not");
+    mod_tests_support.check_true(not known.is_empty(), "`two` is left");
+    known.remove(two);
+    mod_tests_support.check_true(known.is_empty(), "nothing is left");
+}
+
+fn hir_int(value: int) -> HirExpr {
+    return HirExpr.new(HirExprKind.Int(value), types_defs.TYPE_INT, (0, 0, 0));
+}
+
+fn reread(operand: ChainOperand | None) -> HirExpr | None {
+    if operand is None {
+        return None;
+    }
+    return operand.reread;
+}
+
+# ---- Builtin arguments ----
+
+fn call_args(expr: Expr) -> list<Arg> {
+    match expr.kind {
+        ExprKind.Call(args=args, ..) => { return args; }
+        _ => {}
+    }
+    mod_tests_support.fail("not a call");
+    return [];
+}
+
+fn test_one_argument() {
+    let f = open([], "(s: str)", ["let a = g(s);", "let b = g();", "let c = g(s, nope);"]);
+    let c = f.checker();
+    let args = call_args(f.value(0));
+    let found = c.one_arg_ast("len", args, f.value(0).span);
+    mod_tests_support.check_true(found is args[0].value, "the only argument");
+    for i in range(1, 3) {
+        let none = c.one_arg_ast("len", call_args(f.value(i)), f.value(i).span);
+        mod_tests_support.check_true(none is None, "no only argument");
+    }
+    f.check_diags(
+        [
+            "`len` takes 1 argument but 0 were supplied / ^[g()] wrong number of arguments",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`len` takes 1 argument but 2 were supplied / ^[g(s, nope)] wrong number of arguments",
+        ],
+        "one argument",
+    );
+}
+
+# The types of the checked arguments, or `rejected`.
+fn shown(c: Checker, checked: list<HirExpr> | None) -> str {
+    if checked is None {
+        return "rejected";
+    }
+    return ", ".join([c.types.name(value.ty) for value in checked]);
+}
+
+fn test_typed_arguments() {
+    let f = open([], "(s: str, n: int)", [
+        "let a = g(s, n);",
+        "let b = g(n, s);",
+        "let c = g(s);",
+        "let d = g(s, n, nope);",
+        "let e = g(nope, count=n);",
+    ]);
+    let c = f.checker();
+    let wanted = [types_defs.TYPE_STR, c.types.optional_of(types_defs.TYPE_INT)];
+    let results = [
+        shown(c, c.builtin_args("dict<str, int>", "get", call_args(call), wanted, call.span))
+        for call in [f.value(i) for i in range(5)]
+    ];
+    mod_tests_support.check_lines(
+        results,
+        ["str, int | None", "rejected", "rejected", "rejected", "rejected"],
+        "typed arguments",
+    );
+    f.check_diags(
+        [
+            "mismatched types: expected `str`, found `int` / ^[n] expected `str`, found `int`",
+            "mismatched types: expected `int | None`, found `str` / ^[s] expected `int | None`, found `str`",
+            "`dict<str, int>.get` takes 2 arguments but 1 was supplied / ^[g(s)] wrong number of arguments",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`dict<str, int>.get` takes 2 arguments but 3 were supplied / ^[g(s, n, nope)] wrong number of arguments",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`dict<str, int>.get` does not take keyword arguments / ^[count=n] unexpected keyword argument",
+        ],
+        "typed arguments",
+    );
+}
+
+fn test_bytes_or_str_arguments() {
+    let f = open([], "(s: str, b: bytes, n: int)", [
+        "let c = g(b);",
+        "let d = g(s);",
+        "let e = g(n);",
+        "let h = g();",
+        "let i = g(b, n);",
+        "let j = g(n, s);",
+        "let k = g(nope, s);",
+    ]);
+    let c = f.checker();
+    let results: list<str> = [];
+    for i in range(4) {
+        let call = f.value(i);
+        let found = c.check_bytes_or_str_arg("bytes", "startswith", call_args(call), call.span);
+        let ty = if found is None { "rejected" } else { c.types.name(found.ty) };
+        results.append(ty);
+    }
+    for i in range(4, 7) {
+        let (call, tail) = (f.value(i), [types_defs.TYPE_INT]);
+        let found = c.check_bytes_or_str_plus_args("bytes", "find", call_args(call), tail, call.span);
+        results.append(shown(c, found));
+    }
+    mod_tests_support.check_lines(
+        results,
+        ["bytes", "str", "rejected", "rejected", "bytes, int", "rejected", "rejected"],
+        "`bytes` or `str`",
+    );
+    let not_bytes = "expected `bytes` or `str`, found `int`";
+    let not_int = "mismatched types: expected `int`, found `str` / ^[s] expected `int`, found `str`";
+    f.check_diags(
+        [
+            f"{not_bytes} / ^[n] {not_bytes}",
+            "`bytes.startswith` takes 1 argument but 0 were supplied / ^[g()] wrong number of arguments",
+            f"{not_bytes} / ^[n] {not_bytes}",
+            not_int,
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            not_int,
+        ],
+        "`bytes` or `str`",
+    );
+}
+
+# ---- Assigned names ----
+
+fn test_assigned_names() {
+    let f = open([], "()", [
+        "a = 1;",
+        "a = 2;",
+        "if c { let b = 1; b = 2; } else if c { b = 3; } else { d = 4; }",
+        "(e, (g, _)) = t;",
+        "match a {",
+        "    1 => { h = 1; }",
+        "    i => { i = 2; }",
+        "}",
+        "let j = if c { k = 1; 2 } else { 3 };",
+        "for l in range(3) { l = 1; m = 2; }",
+        "while c { l = 1; }",
+        "n += 1;",
+        "p.q = 1;",
+        "xs[0] = 1;",
+        "let r = 1;",
+        "r = 2;",
+        "u = if c { v = 1; 2 } else { if c { w = 1; 2 } else { 3 } };",
+        "let x = const build T for f { y = 1; 1 };",
+        "let z = if c { const build T for f { aa = 1; 1 } } else { 2 };",
+        "return if c { s = 1; 2 } else { 3 };",
+    ]);
+    let walk = AssignedNames.new(["d"]);
+    walk.block(f.decl.body);
+    mod_tests_support.check_lines(
+        walk.names,
+        ["a", "b", "e", "g", "_", "h", "k", "m", "l", "v", "w", "u", "y", "aa", "s"],
+        "assigned names",
+    );
+}
+
+fn test_assigned_names_in_patterns() {
+    let f = open([], "()", [
+        "match u {",
+        "    Ok((a, b)) => { a = 1; b = 1; c = 1; }",
+        "    Err(d) | Ok(d) => { d = 1; }",
+        "    S.A(e, S.B) => { e = 1; }",
+        "    S.C(x=g, ..) => { g = 1; x = 1; }",
+        "    _ => { e = 1; }",
+        "}",
+    ]);
+    let walk = AssignedNames.new([]);
+    walk.block(f.decl.body);
+    mod_tests_support.check_lines(walk.names, ["c", "x", "e"], "names bound by patterns");
+}
+
+# Applies the state after `stmt` when it is skipped without being checked.
+fn skip(c: Checker, stmt: Stmt) {
+    match stmt.kind {
+        StmtKind.Match(arms=arms, ..) => { c.assume_arms_ran(arms); }
+        StmtKind.Reflect(ReflectStmt.ConstMatch(dispatch)) => {
+            c.assume_const_match_ran(dispatch);
+        }
+        StmtKind.Reflect(ReflectStmt.ConstIf(chain)) => { c.assume_const_if_ran(chain); }
+        StmtKind.Reflect(ReflectStmt.ConstFor(unrolled)) => { c.assume_const_for_ran(unrolled); }
+        StmtKind.Let(value=value, ..) => {
+            if value is not None {
+                match value.kind {
+                    ExprKind.Reflect(ReflectExpr.ConstBuild(build)) => {
+                        c.assume_const_build_ran(build);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+# Skipped code counts as having assigned the outer locals it writes: they may be
+# read and assigned, and lose their narrowing.
+fn test_skipped_code() {
+    let body = "x = 1; o = None; let mut y = 1; y = 2;";
+    for line in [
+        f"match x {{\n1 => {{ {body} }}\n_ => {{}}\n}}",
+        f"const match T {{\nint => {{ {body} }}\n_ => {{}}\n}}",
+        f"const if T == int {{}} else {{ {body} }}",
+        f"const for v in @fields(T) {{ {body} }}",
+        f"let z = const build T for v {{ {body} 1 }};",
+    ] {
+        let sig = "(mut x: int, mut y: int, mut o: int | None, p: int | None)";
+        let f = open([], sig, [line]);
+        let state = f.checker().fn_state;
+        for id in range(2) {
+            state.assigned.declare(id, False);
+        }
+        for id in range(2, 4) {
+            state.narrowed.insert(id, NarrowState.NotNone);
+        }
+        skip(f.checker(), f.decl.body.stmts[0]);
+        mod_tests_support.check_true(state.assigned.is_definite(0), f"`x` is assigned: {line}");
+        mod_tests_support.check_true(not state.assigned.is_maybe(0), f"`x` may be assigned: {line}");
+        mod_tests_support.check_true(not state.assigned.is_definite(1), f"`y` is not: {line}");
+        mod_tests_support.check_true(state.narrowed.get(2) is None, f"`o` is not narrowed: {line}");
+        mod_tests_support.check_true(state.narrowed.get(3) is not None, f"`p` still is: {line}");
+    }
+}
+
+# ---- What is not ported ----
+
+# Nothing that needs a missing pass is accepted, and its result is quiet.
+fn test_not_ported() {
+    let branches = "if c { 1 } else { 2 }";
+    let method = "on a struct, union or enum value";
+    tests.rejects(
+        "passes that are not ported",
+        ["struct P {", "    n: int", "}"],
+        "(c: bool, p: P, t: tuple<int, int>, mut n: int)",
+        [
+            "let a = [1];",
+            f"let mut b: int = {branches};",
+            f"let (d, e) = {branches};",
+            f"n = {branches};",
+            f"z = {branches};",
+            f"let u: None = {branches};",
+            "let v: str = u;",
+            "let g: str = a + z + d + e;",
+            "let q: str = n;",
+            "let h = -p;",
+            "let i = p + nope;",
+            "let j = p == p;",
+            "let k = 1 > p;",
+            "let l = t < t;",
+            "let m = f\"{p}\";",
+            "let r = Ok(1) == nope;",
+            "let s = Ok(1) == Err(2);",
+        ],
+        [
+            missing("this expression", "[1]"),
+            missing("a value with branches", branches),
+            missing("a value with branches", branches),
+            missing("a value with branches", branches),
+            missing("a value with branches", branches),
+            "cannot declare `u` with type `None` / ^[None] `None` is not a value type",
+            missing("a value with branches", branches),
+            "mismatched types: expected `str`, found `int` / ^[n] expected `str`, found `int`",
+            missing(f"`-` {method}", "-"),
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            missing(f"`+` {method}", "+"),
+            missing(f"`==` {method}", "=="),
+            missing(f"`>` {method}", ">"),
+            missing("the order of two tuples", "t < t"),
+            missing("`Repr` of a struct, union or enum", "p"),
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            missing("this expression", "Ok(1)"),
+            missing("this expression", "Ok(1)"),
+            missing("this expression", "Err(2)"),
+        ],
+    );
+}
+
+# The expressions whose branches the statement checks itself.
+fn test_branching_values() {
+    let f = open([], "()", [
+        "let a = if c { 1 } else { 2 };",
+        "let b = match c {\n1 => { 1 }\n_ => { 2 }\n};",
+        "let d = const if c { 1 } else { 2 };",
+        "let e = const match T {\nint => { 1 }\n_ => { 2 }\n};",
+        "let g = const build T for v { 1 };",
+        "let h = @type_name(T);",
+        "let i = c;",
+    ]);
+    let found = [bindings.is_branching(f.value(i)) for i in range(7)];
+    let expected = [True, True, True, True, True, False, False];
+    mod_tests_support.check_true(found == expected, f"branching values: {found}");
+}
+
+pub fn run() {
+    test_chain_operands_that_share_a_span();
+    test_chain_operand_table();
+    test_one_argument();
+    test_typed_arguments();
+    test_bytes_or_str_arguments();
+    test_assigned_names();
+    test_assigned_names_in_patterns();
+    test_skipped_code();
+    test_not_ported();
+    test_branching_values();
+}

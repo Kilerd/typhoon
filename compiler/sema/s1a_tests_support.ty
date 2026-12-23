@@ -1,0 +1,540 @@
+# Shared parts of the self-tests of names, types, operators and local bindings:
+# checking a small program held in memory, and writing what came out.
+#
+# The passes that collect declarations and check statements are not ported yet.
+# The walker below stands in for them, with only what the tests write: structs,
+# unions, enums, constants and functions, whose bounded type parameters are
+# checked as at the definition of a generic function; and in a body `let`,
+# `x = v`, `if`, `while`, `for x in range(...)`, `return`, `break` and `continue`.
+# Anything else fails the self-test.
+
+import ast.items.ConstDecl;
+import ast.items.EnumDecl;
+import ast.items.EnumKind;
+import ast.items.FnDecl;
+import ast.items.Item;
+import ast.items.StructDecl;
+import ast.items.VariantPayload;
+import ast.nodes.Arg;
+import ast.nodes.Block;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import parser.mod as parser_mod;
+import sema.dump;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.hir_program.HirProtocols;
+import sema.mod_names;
+import sema.mod_tests_support;
+import sema.mod_tests_support.Merged;
+import sema.s1_hooks;
+import sema.state.Checker;
+import sema.state_fn.Binding;
+import sema.state_fn.BindingKind;
+import sema.state_fn.Flow;
+import sema.state_fn.FlowSnapshot;
+import sema.state_fn.FnState;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitImpl;
+import sema.state_traits.TraitInfo;
+import sema.symbols;
+import sema.symbols.ConstEntry;
+import sema.symbols.EnumEntry;
+import sema.symbols.ExternBlockEntry;
+import sema.symbols.StructEntry;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.Nominal;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+import stdsrc.mod.StdSources;
+
+# A checked program: its declarations and diagnostics, and its functions.
+pub struct Checked {
+    merged: Merged
+    functions: list<HirFunction>
+}
+
+impl Checked {
+    pub fn checker(self) -> Checker {
+        return self.merged.program.checker;
+    }
+
+    # The program as `dump-hir` prints it.
+    pub fn dump(self) -> str {
+        return dump.dump(HirProgram(
+            types=self.checker().types,
+            functions=self.functions,
+            main=0,
+            protocols=HirProtocols.new(),
+            links=[],
+            native_only_uses=[],
+        ));
+    }
+
+    # The diagnostics, one line each.
+    pub fn diags(self) -> list<str> {
+        return mod_tests_support.diag_lines(self.merged, 0);
+    }
+}
+
+# ---- The tests ----
+
+# A program with a function `f` that has the signature `sig` and the lines `body`.
+pub fn program(decls: list<str>, sig: str, body: list<str>) -> str {
+    let lines = decls + [f"fn f{sig} {{"] + body + ["}"];
+    return mod_tests_support.text(lines);
+}
+
+# The program must be accepted, `f` lowered to the lines `expected`: its locals,
+# then its statements.
+pub fn accepts(label: str, decls: list<str>, sig: str, body: list<str>, expected: list<str>) {
+    let (_, lines) = lowered(label, check_source(program(decls, sig, body)));
+    mod_tests_support.check_lines(lines, expected, label);
+}
+
+# The program must be accepted, `f` having the signature `expected`.
+pub fn resolves(label: str, decls: list<str>, sig: str, expected: str) {
+    let (header, _) = lowered(label, check_source(program(decls, sig, [])));
+    mod_tests_support.check_str(header.split(" [id=")[0], expected, label);
+}
+
+# What `f` was lowered to: its header, then one line for each local and statement.
+pub fn lowered(label: str, checked: Checked) -> tuple<str, list<str>> {
+    mod_tests_support.check_lines(checked.diags(), [], label);
+    let mut header = "";
+    let body: list<str> = [];
+    for line in checked.dump().strip().split("\n") {
+        if line.startswith("fn f(") {
+            header = line;
+        } else if header != "" {
+            body.append(line);
+        }
+    }
+    return (header, body);
+}
+
+# The program must be rejected with the diagnostics `expected`.
+pub fn rejects(label: str, decls: list<str>, sig: str, body: list<str>, expected: list<str>) {
+    let checked = check_source(program(decls, sig, body));
+    mod_tests_support.check_lines(checked.diags(), expected, label);
+}
+
+# The diagnostic of `text`, which has the type `inner | None`, where an `inner` is
+# needed.
+pub fn may_be_none(text: str, inner: str) -> str {
+    let ty = f"`{inner} | None`";
+    let note = "narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8";
+    let help = "narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`";
+    return f"{ty} may be `None` here / ^[{text}] this is {ty}, not `{inner}` / note: {note} / help: {help}";
+}
+
+# Checks the program `source`.
+pub fn check_source(source: str) -> Checked {
+    return check_functions(declare_source(source));
+}
+
+# Checks the functions of a program whose types and constants are filed.
+pub fn check_functions(merged: Merged) -> Checked {
+    let c = merged.program.checker;
+    let functions: list<HirFunction> = [];
+    for decl in fn_decls(merged) {
+        functions.append(check_function(c, decl));
+    }
+    return Checked(merged=merged, functions=functions);
+}
+
+pub fn fn_decls(merged: Merged) -> list<FnDecl> {
+    let out: list<FnDecl> = [];
+    for item in merged.program.module.items {
+        match item {
+            Item.Fn(decl) => { out.append(decl); }
+            _ => {}
+        }
+    }
+    return out;
+}
+
+# ---- Declarations ----
+
+# Files the types and the constants of `source`: type names, constants, then what
+# the types implement and the types of their fields.
+pub fn declare_source(source: str) -> Merged {
+    let syntax = diag_types.DiagnosticBag.new();
+    let _ = parser_mod.parse_module(0, source, syntax);
+    if syntax.has_errors() {
+        mod_tests_support.fail(f"{syntax.items[0].message} in {repr(source)}");
+    }
+    let merged = mod_tests_support.merge_single(source, StdSources.production());
+    let c = merged.program.checker;
+    let items = merged.program.module.items;
+    register_builtin_traits(c);
+    for item in items {
+        match item {
+            Item.Struct(decl) => { declare_struct(c, decl); }
+            Item.Enum(decl) => { declare_enum(c, decl); }
+            Item.Extern(decl) => { declare_extern(c, decl.name); }
+            _ => {}
+        }
+    }
+    for item in items {
+        match item {
+            Item.Const(decl) => { declare_const(c, decl); }
+            _ => {}
+        }
+    }
+    for item in items {
+        match item {
+            Item.Struct(decl) => { set_fields(c, decl); }
+            Item.Enum(decl) => { set_variants(c, decl); }
+            _ => {}
+        }
+    }
+    c.types.freeze_layouts();
+    return merged;
+}
+
+fn register_builtin_traits(c: Checker) {
+    for builtin in BuiltinTrait.values() {
+        c.traits.by_name[builtin.name] = len(c.traits.infos);
+        c.traits.infos.append(TraitInfo(
+            name=builtin.name,
+            span=diag_types.span_dummy(),
+            builtin=builtin,
+            methods=[],
+            poisoned=False,
+        ));
+    }
+}
+
+# Records the traits `nominal` implements. Their methods are not written: calling
+# one is reported as not ported.
+fn declare_impls(c: Checker, nominal: Nominal, names: list<str>, at: tuple<int, int, int>) {
+    c.traits.declared[nominal] = [
+        TraitImpl(trait_id=c.traits.by_name[name], span=at) for name in names
+    ];
+}
+
+fn declare_struct(c: Checker, decl: StructDecl) {
+    let key = c.decl_key(decl.name);
+    let (id, _) = c.types.declare_struct(c.instance_path(key, []));
+    c.classes.insert(key, StructEntry(id=id, name_span=decl.name.span, defaults=[]));
+}
+
+fn set_fields(c: Checker, decl: StructDecl) {
+    let entry = c.classes.get(c.decl_key(decl.name));
+    if entry is not None {
+        let derives = [name.as_str() for name in decl.derives];
+        declare_impls(c, Nominal.Struct(entry.id), derives, decl.span);
+        c.types.set_fields(entry.id, [
+            FieldInfo(name=field.name.as_str(), ty=c.resolve_type(field.ty))
+            for field in decl.fields
+        ]);
+    }
+}
+
+fn declare_enum(c: Checker, decl: EnumDecl) {
+    let key = c.decl_key(decl.name);
+    let (id, _) = c.types.declare_enum(c.instance_path(key, []));
+    c.types.set_enum_kind(id, decl.kind);
+    c.enums[key] = EnumEntry(id=id, name_span=decl.name.span);
+}
+
+fn set_variants(c: Checker, decl: EnumDecl) {
+    let id = c.enums[c.decl_key(decl.name)].id;
+    # What every pure enum implements.
+    let mut impls = ["Eq", "Hash", "Repr"];
+    if decl.kind == EnumKind.Union {
+        impls = [name.as_str() for name in decl.derives];
+    }
+    declare_impls(c, Nominal.Enum(id), impls, decl.span);
+    c.types.set_variants(id, [
+        VariantInfo(name=variant.name.as_str(), shape=payload_shape(c, variant.payload))
+        for variant in decl.variants
+    ]);
+}
+
+fn payload_shape(c: Checker, payload: VariantPayload) -> VariantShape {
+    match payload {
+        VariantPayload.Unit => {}
+        VariantPayload.Tuple(types) => {
+            return VariantShape.Tuple([c.resolve_type(ty) for ty in types]);
+        }
+        VariantPayload.Named(_) => {
+            mod_tests_support.fail("the self-tests declare no named payload");
+        }
+    }
+    return VariantShape.Unit;
+}
+
+# Files an `extern` block without its functions.
+fn declare_extern(c: Checker, name: Ident) {
+    c.ffi.blocks[c.decl_key(name)] = ExternBlockEntry(
+        name=name.as_str(),
+        name_span=name.span,
+        fns={},
+        first_fn=None,
+    );
+}
+
+fn declare_const(c: Checker, decl: ConstDecl) {
+    let key = c.decl_key(decl.name);
+    let declared = c.resolve_type(decl.ty);
+    let value = c.eval_const(decl.value);
+    if value is None or declared == types_defs.TYPE_ERROR {
+        c.poisoned.add(key);
+        return;
+    }
+    if value is not None {
+        if c.types.as_optional(declared) is None and value.ty() != declared {
+            c.mismatch(decl.value.span, declared, value.ty());
+            c.poisoned.add(key);
+            return;
+        }
+        c.consts[key] = ConstEntry(value=value, span=decl.name.span);
+    }
+}
+
+# ---- Functions and statements ----
+
+fn check_function(c: Checker, decl: FnDecl) -> HirFunction {
+    let name = decl.name.as_str();
+    let params = open_function(c, decl);
+    let (body, _) = check_block(c, decl.body);
+    c.generics.env.clear();
+    return HirFunction(
+        name=name,
+        symbol=symbols.mangle(name),
+        module="",
+        params=params,
+        ret=c.fn_state.ret_ty,
+        locals=c.fn_state.locals,
+        body=body,
+        span=decl.span,
+        tree_slots=0,
+    );
+}
+
+# Starts the check of `decl`, up to its body: what its type parameters stand for,
+# and its parameters, whose ids it returns.
+pub fn open_function(c: Checker, decl: FnDecl) -> list<int> {
+    c.generics.validating = len(decl.generics) > 0;
+    declare_type_params(c, decl.generics);
+    let types = [resolve_param(c, param.ty) for param in decl.params];
+    let ret_ty = decl.ret;
+    let ret = if ret_ty is None { types_defs.TYPE_UNIT } else { c.resolve_type(ret_ty) };
+    c.fn_state = FnState.new(decl.name.as_str(), ret);
+    let params: list<int> = [];
+    for i in range(len(types)) {
+        let param = decl.params[i];
+        let (name, binding) = (param.name, Binding.param(param));
+        params.append(c.declare_local(name.as_str(), types[i], name.span, binding, True));
+    }
+    return params;
+}
+
+# A type parameter stands for an opaque struct with the traits that bound it; a
+# trait that requires `Eq` brings it along.
+fn declare_type_params(c: Checker, params: list<GenericParam>) {
+    for param in params {
+        let name = param.name.as_str();
+        let (id, ty) = c.types.declare_class(name);
+        let bounds: list<int> = [];
+        for bound in param.bounds {
+            let builtin = BuiltinTrait.of_id(c.traits.by_name[bound.text()]);
+            if builtin is not None {
+                bounds.append(builtin.ordinal);
+                if builtin.requires_eq() {
+                    bounds.append(BuiltinTrait.Eq.ordinal);
+                }
+            }
+        }
+        c.traits.opaque[id] = bounds;
+        c.generics.env.append((name, ty));
+    }
+}
+
+fn resolve_param(c: Checker, ty: TypeExpr | None) -> int {
+    if ty is None {
+        return types_defs.TYPE_ERROR;
+    }
+    return c.resolve_type(ty);
+}
+
+fn check_block(c: Checker, block: Block) -> tuple<HirBlock, Flow> {
+    let mark = c.push_scope();
+    let stmts: list<HirStmt> = [];
+    let mut flow = Flow.Falls;
+    for stmt in block.stmts {
+        let (lowered, end) = check_stmt(c, stmt);
+        if lowered is not None {
+            if flow == Flow.Falls {
+                stmts.append(lowered);
+            }
+        }
+        if end.diverges() {
+            flow = Flow.Diverges;
+        }
+    }
+    if block.tail is not None {
+        mod_tests_support.fail("the self-tests check no block value");
+    }
+    c.pop_scope(mark);
+    return (HirBlock(stmts=stmts), flow);
+}
+
+fn check_stmt(c: Checker, stmt: Stmt) -> tuple<HirStmt | None, Flow> {
+    match stmt.kind {
+        StmtKind.Let(pattern=pattern, ty=ty, value=value) => {
+            return c.check_let(pattern, ty, value, stmt.span);
+        }
+        StmtKind.Assign(target=target, value=value) => {
+            match target.kind {
+                ExprKind.Name(name) => { return c.check_name_assign(target.span, name, value); }
+                _ => {}
+            }
+        }
+        StmtKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+            return check_if(c, cond, then, elifs, 0, else_);
+        }
+        StmtKind.While(cond=cond, body=body) => { return (check_while(c, cond, body), Flow.Falls); }
+        StmtKind.For(var=var, mutable=mutable, iter=iter, body=body) => {
+            return (check_for(c, var, mutable, iter, body), Flow.Falls);
+        }
+        StmtKind.Return(value) => { return (check_return(c, value), Flow.Diverges); }
+        StmtKind.Break => { return (HirStmt.Break, Flow.Diverges); }
+        StmtKind.Continue => { return (HirStmt.Continue, Flow.Diverges); }
+        _ => {}
+    }
+    mod_tests_support.fail("the self-tests check no such statement");
+    return (None, Flow.Falls);
+}
+
+fn check_condition(c: Checker, cond: Expr) -> HirExpr {
+    let value = c.check_expr(cond);
+    if value.ty != types_defs.TYPE_BOOL and value.ty != types_defs.TYPE_ERROR {
+        mod_tests_support.fail("a condition of the self-tests is not a `bool`");
+    }
+    return value;
+}
+
+fn check_if(
+    c: Checker,
+    cond: Expr,
+    then: Block,
+    elifs: list<ElifBranch>,
+    next: int,
+    else_: Block | None,
+) -> tuple<HirStmt | None, Flow> {
+    let narrow = c.narrowing_of(cond);
+    let test = check_condition(c, cond);
+    let entry = c.save_flow_snapshot();
+    c.apply_narrowing(narrow, True);
+    let (then_block, then_flow) = check_block(c, then);
+    let after_then = c.swap_flow_snapshot(entry);
+    c.apply_narrowing(narrow, False);
+    let mut else_block: HirBlock | None = None;
+    let mut else_flow = Flow.Falls;
+    if next < len(elifs) {
+        let branch = elifs[next];
+        let (stmt, flow) = check_if(c, branch.cond, branch.body, elifs, next + 1, else_);
+        let stmts: list<HirStmt> = [];
+        if stmt is not None {
+            stmts.append(stmt);
+        }
+        else_block = HirBlock(stmts=stmts);
+        else_flow = flow;
+    } else if else_ is not None {
+        let (block, flow) = check_block(c, else_);
+        else_block = block;
+        else_flow = flow;
+    }
+    let after_else = c.save_flow_snapshot();
+    c.restore_flow_snapshot(FlowSnapshot.join(then_flow, after_then, else_flow, after_else));
+    let ends = then_flow.diverges() and else_flow.diverges() and else_block is not None;
+    let flow = if ends { Flow.Diverges } else { Flow.Falls };
+    return (HirStmt.If(cond=test, then=then_block, else_=else_block), flow);
+}
+
+fn check_while(c: Checker, cond: Expr, body: Block) -> HirStmt {
+    let narrow = c.narrowing_of(cond);
+    c.forget_narrowing_assigned_in(body, None);
+    let test = check_condition(c, cond);
+    let entry = c.save_flow_snapshot();
+    c.apply_narrowing(narrow, True);
+    c.forget_narrowing_assigned_in(body, None);
+    let block = check_loop_body(c, body);
+    c.restore_flow_snapshot(entry);
+    return HirStmt.While(cond=test, body=block);
+}
+
+fn check_loop_body(c: Checker, body: Block) -> HirBlock {
+    c.fn_state.loop_depth += 1;
+    let (block, _) = check_block(c, body);
+    c.fn_state.loop_depth -= 1;
+    return block;
+}
+
+fn check_for(c: Checker, var: Ident, mutable: bool, iter: Expr, body: Block) -> HirStmt {
+    let bounds: list<HirExpr> = [];
+    for arg in range_args(iter) {
+        bounds.append(c.expect_ty(c.check_expr(arg.value), types_defs.TYPE_INT));
+    }
+    if len(bounds) == 1 {
+        bounds.insert(0, int_expr(0, iter.span));
+    }
+    if len(bounds) == 2 {
+        bounds.append(int_expr(1, iter.span));
+    }
+    c.forget_narrowing_assigned_in(body, var);
+    let entry = c.save_flow_snapshot();
+    let binding = Binding(
+        kind=BindingKind.LoopVar,
+        mutable=mutable,
+        loop_depth=c.fn_state.loop_depth,
+    );
+    let mark = c.push_scope();
+    let id = c.declare_local(var.as_str(), types_defs.TYPE_INT, var.span, binding, True);
+    let block = check_loop_body(c, body);
+    c.pop_scope(mark);
+    c.restore_flow_snapshot(entry);
+    return HirStmt.ForRange(var=id, start=bounds[0], stop=bounds[1], step=bounds[2], body=block);
+}
+
+fn range_args(iter: Expr) -> list<Arg> {
+    match iter.kind {
+        ExprKind.Call(args=args, ..) => { return args; }
+        _ => {}
+    }
+    mod_tests_support.fail("the self-tests loop only over `range`");
+    return [];
+}
+
+fn int_expr(value: int, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.Int(value), types_defs.TYPE_INT, span);
+}
+
+fn check_return(c: Checker, value: Expr | None) -> HirStmt | None {
+    if value is None {
+        return HirStmt.Return(None);
+    }
+    let ret = c.fn_state.ret_ty;
+    let result = c.check_expr_hint(value, ret);
+    if not c.assignable(ret, result.ty) {
+        c.mismatch(result.span, ret, result.ty);
+        return None;
+    }
+    return HirStmt.Return(c.coerce(result, ret));
+}

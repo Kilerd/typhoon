@@ -1,0 +1,378 @@
+# Self-tests of narrowing by a condition.
+
+import sema.s1a_tests_support as tests;
+
+fn test_is_not_none() {
+    tests.accepts(
+        "is not None",
+        [],
+        "(a: int | None, b: str | None)",
+        [
+            "if a is not None {",
+            "let x: int = a;",
+            "} else {",
+            "let y = a;",
+            "}",
+            "if None is b {",
+            "return;",
+            "}",
+            "let z: str = b;",
+        ],
+        [
+            "  local x: int",
+            "  local y: int | None",
+            "  local z: str",
+            "  if (a:int | None is not None):bool:",
+            "    x = value(a:int | None):int",
+            "  else:",
+            "    y = a:int | None",
+            "  if (b:str | None is None):bool:",
+            "    return",
+            "  z = b:str",
+        ],
+    );
+}
+
+fn test_references_keep_the_pointer() {
+    tests.accepts(
+        "references keep the pointer",
+        ["struct P {", "    n: int", "}"],
+        "(p: P | None, b: bytes | None)",
+        [
+            "if p is not None {",
+            "let q: P = p;",
+            "}",
+            "if b is not None {",
+            "let c: bytes = b;",
+            "}",
+        ],
+        [
+            "  local q: P",
+            "  local c: bytes",
+            "  if (p:P | None is not None):bool:",
+            "    q = p:P",
+            "  if (b:bytes | None is not None):bool:",
+            "    c = b:bytes",
+        ],
+    );
+}
+
+fn test_behind_not() {
+    tests.accepts(
+        "behind not",
+        [],
+        "(a: int | None)",
+        [
+            "if not (a is None) {",
+            "let x: int = a;",
+            "}",
+            "if not not (a is None) {",
+            "return;",
+            "}",
+            "let y: int = a;",
+        ],
+        [
+            "  local x: int",
+            "  local y: int",
+            "  if not (a:int | None is None):bool:bool:",
+            "    x = value(a:int | None):int",
+            "  if not not (a:int | None is None):bool:bool:bool:",
+            "    return",
+            "  y = value(a:int | None):int",
+        ],
+    );
+}
+
+fn test_variants() {
+    tests.accepts(
+        "variants",
+        [],
+        "(r: Result<int, str>)",
+        [
+            "if r is Ok {",
+            "let x: int = r;",
+            "} else {",
+            "let y: str = r;",
+            "}",
+            "if r is not Err {",
+            "let z: int = r;",
+            "}",
+        ],
+        [
+            "  local x: int",
+            "  local y: str",
+            "  local z: int",
+            "  if (r:Result<int, str> is Ok):bool:",
+            "    x = Ok.payload(r:Result<int, str>):int",
+            "  else:",
+            "    y = Err.payload(r:Result<int, str>):str",
+            "  if (r:Result<int, str> is not Err):bool:",
+            "    z = Ok.payload(r:Result<int, str>):int",
+        ],
+    );
+}
+
+fn test_else_if() {
+    tests.rejects(
+        "else if",
+        [],
+        "(a: int | None, b: str | None)",
+        [
+            "if a is not None {",
+            "let x: int = a;",
+            "} else if b is not None {",
+            "let y: str = b;",
+            "let z: int = a;",
+            "}",
+        ],
+        [
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+        ],
+    );
+}
+
+fn test_both_branches_must_agree() {
+    tests.rejects(
+        "both branches must agree",
+        [],
+        "(a: int | None, c: bool)",
+        [
+            "if c {",
+            "if a is None {",
+            "return;",
+            "}",
+            "} else {",
+            "let u = a;",
+            "}",
+            "let v: int = a;",
+        ],
+        [
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+        ],
+    );
+}
+
+fn test_no_other_form_narrows() {
+    tests.rejects(
+        "no other form narrows",
+        [],
+        "(a: int | None, b: int | None)",
+        [
+            "if a is not None and b is not None {",
+            "let x: int = a;",
+            "}",
+            "let mut n = 0;",
+            "if a is not None and a > 1 {",
+            "n = 1;",
+            "}",
+        ],
+        [
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+            tests.may_be_none("a", "int"),
+        ],
+    );
+}
+
+fn test_an_assignment_forgets() {
+    tests.rejects(
+        "an assignment forgets",
+        [],
+        "(mut a: int | None)",
+        ["a = 1;", "let x: int = a;", "a = None;", "let y: int = a;"],
+        [
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+        ],
+    );
+}
+
+fn test_the_last_test_decides() {
+    tests.rejects(
+        "the last test decides",
+        [],
+        "(a: int | None)",
+        [
+            "if a is not None {",
+            "if a is None {",
+            "let x: int = a;",
+            "} else {",
+            "let y: int = a;",
+            "}",
+            "}",
+        ],
+        [
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+        ],
+    );
+}
+
+fn test_a_loop_forgets() {
+    tests.rejects(
+        "a loop forgets",
+        [],
+        "(mut a: int | None, mut b: int | None)",
+        [
+            "if a is None {",
+            "return;",
+            "}",
+            "if b is None {",
+            "return;",
+            "}",
+            "for i in range(3) {",
+            "let x: int = a;",
+            "let y: int = b;",
+            "a = None;",
+            "}",
+            "let z: int = b;",
+            "let w: int = a;",
+        ],
+        [
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+        ],
+    );
+}
+
+fn test_a_loop_condition() {
+    tests.rejects(
+        "a loop condition",
+        [],
+        "(mut a: int | None)",
+        ["while a is not None {", "let x: int = a;", "a = None;", "}", "let y = a;"],
+        [
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+        ],
+    );
+}
+
+fn test_an_untouched_loop_condition() {
+    tests.accepts(
+        "an untouched loop condition",
+        [],
+        "(a: int | None)",
+        ["while a is not None {", "let x: int = a;", "}"],
+        [
+            "  local x: int",
+            "  while (a:int | None is not None):bool:",
+            "    x = value(a:int | None):int",
+        ],
+    );
+}
+
+fn test_a_shadowed_name_is_not_forgotten() {
+    tests.accepts(
+        "a shadowed name is not forgotten",
+        [],
+        "(a: int | None)",
+        [
+            "if a is None {",
+            "return;",
+            "}",
+            "while True {",
+            "let mut a = 1;",
+            "a = 2;",
+            "}",
+            "for mut a in range(2) {",
+            "a = 3;",
+            "}",
+            "let x: int = a;",
+        ],
+        [
+            "  local a-1: int",
+            "  local a-2: int",
+            "  local x: int",
+            "  if (a:int | None is None):bool:",
+            "    return",
+            "  while True:bool:",
+            "    a-1 = 1:int",
+            "    a-1 = 2:int",
+            "  for a-2 in range(0:int, 2:int, 1:int):",
+            "    a-2 = 3:int",
+            "  x = value(a:int | None):int",
+        ],
+    );
+}
+
+fn test_nested_loops() {
+    tests.rejects(
+        "nested loops",
+        [],
+        "(mut a: int | None, c: bool)",
+        [
+            "if a is None {",
+            "return;",
+            "}",
+            "while c {",
+            "if c {",
+            "for i in range(2) {",
+            "a = None;",
+            "}",
+            "} else {",
+            "break;",
+            "}",
+            "}",
+            "let x: int = a;",
+        ],
+        [
+            "mismatched types: expected `int`, found `int | None` / ^[a] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+        ],
+    );
+}
+
+fn test_testing_a_narrowed_local() {
+    tests.accepts(
+        "testing a narrowed local",
+        [],
+        "(a: int | None, r: Result<int, str>)",
+        ["if a is not None {", "let x = a is None;", "}", "if r is Ok {", "let y = r is Err;", "}"],
+        [
+            "  local x: bool",
+            "  local y: bool",
+            "  if (a:int | None is not None):bool:",
+            "    x = (a:int | None is None):bool",
+            "  if (r:Result<int, str> is Ok):bool:",
+            "    y = (r:Result<int, str> is Err):bool",
+        ],
+    );
+}
+
+fn test_an_inner_layer() {
+    tests.rejects(
+        "an inner layer",
+        [],
+        "(r: Result<int | None, str>, o: Result<int, str> | None)",
+        [
+            "if r is Ok {",
+            "let x = r is None;",
+            "}",
+            "if o is not None {",
+            "let y = o is Ok;",
+            "}",
+            "let z = o is Ok;",
+        ],
+        [
+            "`Result<int | None, str>` can never be `None` / ^[r] this is a `Result<int | None, str>` / help: `r` is narrowed, and a test always applies to its declared type; to test the narrowed value, bind it to a new local first (`let inner = r`) and test that local",
+            "`is Ok` applies to `Result<T, E>`, found `Result<int, str> | None` / ^[o] this is a `Result<int, str> | None` / help: `o` is narrowed, and a test always applies to its declared type; to test the narrowed value, bind it to a new local first (`let inner = o`) and test that local",
+            "`is Ok` applies to `Result<T, E>`, found `Result<int, str> | None` / ^[o] this is a `Result<int, str> | None` / help: test it with `is None` first, then bind the `Result` to a new local (`let inner = x`) and test that local",
+        ],
+    );
+}
+
+pub fn run() {
+    test_is_not_none();
+    test_references_keep_the_pointer();
+    test_behind_not();
+    test_variants();
+    test_else_if();
+    test_both_branches_must_agree();
+    test_no_other_form_narrows();
+    test_an_assignment_forgets();
+    test_the_last_test_decides();
+    test_a_loop_forgets();
+    test_a_loop_condition();
+    test_an_untouched_loop_condition();
+    test_a_shadowed_name_is_not_forgotten();
+    test_nested_loops();
+    test_testing_a_narrowed_local();
+    test_an_inner_layer();
+}

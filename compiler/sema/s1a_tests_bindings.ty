@@ -1,0 +1,439 @@
+# Self-tests of local bindings, scopes and definite assignment.
+
+import sema.s1a_tests_support as tests;
+
+fn test_let() {
+    tests.accepts(
+        "let",
+        [],
+        "(n: int)",
+        ["let a = n;", "let mut b: str = \"x\";", "let _ = 1.5;", "let _ = n;"],
+        [
+            "  local a: int",
+            "  local b: str",
+            "  local _: float",
+            "  local _-4: int",
+            "  a = n:int",
+            "  b = \"x\":str",
+            "  _ = 1.5:float",
+            "  _-4 = n:int",
+        ],
+    );
+}
+
+fn test_the_initializer_sees_the_outer_name() {
+    tests.accepts(
+        "the initializer sees the outer name",
+        [],
+        "(n: int)",
+        ["let n = n + 1;", "let n = n * 2;"],
+        [
+            "  local n-1: int",
+            "  local n-2: int",
+            "  n-1 = (n:int + 1:int):int",
+            "  n-2 = (n-1:int * 2:int):int",
+        ],
+    );
+}
+
+fn test_scopes_end() {
+    tests.rejects(
+        "scopes end",
+        [],
+        "(c: bool)",
+        ["if c {", "let x = 1;", "}", "let y = x;"],
+        ["cannot find value `x` in this scope / ^[x] not found in this scope"],
+    );
+}
+
+fn test_shadowing_ends() {
+    tests.accepts(
+        "shadowing ends",
+        [],
+        "(n: int, c: bool)",
+        ["if c {", "let n = \"a\";", "let s: str = n;", "}", "let m: int = n;"],
+        [
+            "  local n-2: str",
+            "  local s: str",
+            "  local m: int",
+            "  if c:bool:",
+            "    n-2 = \"a\":str",
+            "    s = n-2:str",
+            "  m = n:int",
+        ],
+    );
+}
+
+fn test_tuple_pattern() {
+    tests.accepts(
+        "tuple pattern",
+        [],
+        "(t: tuple<int, str>)",
+        [
+            "let (a, mut b) = t;",
+            "b = \"x\";",
+            "let (_, d) = t;",
+            "let (e, f): tuple<int, str> = t;",
+            "let g: str = d + b;",
+            "let h: int = a + e;",
+        ],
+        [
+            "  local unpack.1: tuple<int, str>",
+            "  local a: int",
+            "  local b: str",
+            "  local unpack.4: tuple<int, str>",
+            "  local _: int",
+            "  local d: str",
+            "  local unpack.7: tuple<int, str>",
+            "  local e: int",
+            "  local f: str",
+            "  local g: str",
+            "  local h: int",
+            "  unpack.1 = t:tuple<int, str>",
+            "  a = unpack.1:tuple<int, str>[0]:int",
+            "  b = unpack.1:tuple<int, str>[1]:str",
+            "  b = \"x\":str",
+            "  unpack.4 = t:tuple<int, str>",
+            "  _ = unpack.4:tuple<int, str>[0]:int",
+            "  d = unpack.4:tuple<int, str>[1]:str",
+            "  unpack.7 = t:tuple<int, str>",
+            "  e = unpack.7:tuple<int, str>[0]:int",
+            "  f = unpack.7:tuple<int, str>[1]:str",
+            "  g = (d:str + b:str):str",
+            "  h = (a:int + e:int):int",
+        ],
+    );
+}
+
+fn test_widening_members() {
+    tests.rejects(
+        "widening members",
+        ["struct P {", "    n: int", "}"],
+        "(t: tuple<int, P>)",
+        ["let (a, b): tuple<int | None, P | None> = t;"],
+        [
+            "mismatched types: expected `tuple<int | None, P | None>`, found `tuple<int, P>` / ^[t] expected `tuple<int | None, P | None>`, found `tuple<int, P>`",
+        ],
+    );
+}
+
+fn test_tuple_pattern_arity() {
+    tests.rejects(
+        "tuple pattern arity",
+        [],
+        "(t: tuple<int, str>, n: int)",
+        ["let (a, b, c) = t;", "let (d,) = t;", "let (e, f) = n;"],
+        [
+            "expected 3 values to unpack, found 2 / ^[a, b, c] 3 target(s) here / -[t] this is `tuple<int, str>`",
+            "expected 1 value to unpack, found 2 / ^[d] 1 target(s) here / -[t] this is `tuple<int, str>`",
+            "cannot unpack an `int` / ^[n] this is an `int` / help: only a tuple can be unpacked",
+        ],
+    );
+}
+
+fn test_tuple_pattern_annotation() {
+    tests.rejects(
+        "tuple pattern annotation",
+        [],
+        "(t: tuple<int, str>)",
+        [
+            "let (a, b): int = t;",
+            "let (c, d, e): tuple<int, str> = t;",
+            "let (f, g): tuple<int, int> = t;",
+        ],
+        [
+            "a tuple pattern of 2 names needs a `tuple` of 2 members / ^[int] this is `int`",
+            "a tuple pattern of 3 names needs a `tuple` of 3 members / ^[tuple<int, str>] this is `tuple<int, str>`",
+            "mismatched types: expected `tuple<int, int>`, found `tuple<int, str>` / ^[t] expected `tuple<int, int>`, found `tuple<int, str>`",
+        ],
+    );
+}
+
+fn test_optional_tuple() {
+    tests.rejects(
+        "optional tuple",
+        [],
+        "(t: tuple<int, str> | None)",
+        ["let (a, b) = t;", "let c: int = a;"],
+        [
+            "cannot unpack a `tuple<int, str> | None` / ^[t] this is a `tuple<int, str> | None` / help: only a tuple can be unpacked",
+        ],
+    );
+}
+
+fn test_repeated_names() {
+    tests.rejects(
+        "repeated names",
+        [],
+        "(t: tuple<int, int>)",
+        ["let (a, a) = t;", "let (_, _) = t;", "let c: str = a;"],
+        [
+            "the name `a` is bound more than once in this pattern / ^[a] bound again here / -[a] first bound here",
+            "the name `_` is bound more than once in this pattern / ^[_] bound again here / -[_] first bound here",
+        ],
+    );
+}
+
+fn test_no_value_to_bind() {
+    tests.rejects(
+        "no value to bind",
+        [],
+        "()",
+        [
+            "let a = None;",
+            "let b: None = None;",
+            "let c: None;",
+            "let d: int = a;",
+            "let e: str = b;",
+            "let g: str = c;",
+        ],
+        [
+            "cannot declare `a` with type `None` / ^[None] this expression produces no value / help: a variable must hold a value; annotate it to store `None`",
+            "cannot declare `b` with type `None` / ^[None] `None` is not a value type",
+            "cannot declare `c` with type `None` / ^[None] `None` is not a value type",
+        ],
+    );
+}
+
+fn test_an_underscore_is_written_never_read() {
+    tests.accepts(
+        "an underscore is written, never read",
+        [],
+        "(n: int)",
+        ["let _ = n;", "let a = _;"],
+        ["  local _: int", "  local a: int", "  _ = n:int", "  a = _:int"],
+    );
+}
+
+fn test_a_reserved_name() {
+    tests.rejects(
+        "a reserved name",
+        [],
+        "()",
+        ["let Result = 1;"],
+        ["the name `Result` is reserved for the builtin type / ^[Result] pick another name"],
+    );
+}
+
+fn test_definite_assignment() {
+    tests.accepts(
+        "definite assignment",
+        [],
+        "(c: bool) -> int",
+        ["let x: int;", "if c {", "x = 1;", "} else {", "x = 2;", "}", "return x;"],
+        [
+            "  local x: int",
+            "  if c:bool:",
+            "    x = 1:int",
+            "  else:",
+            "    x = 2:int",
+            "  return x:int",
+        ],
+    );
+}
+
+fn test_assigned_on_some_paths() {
+    tests.rejects(
+        "assigned on some paths",
+        [],
+        "(c: bool)",
+        ["let x: int;", "if c {", "x = 1;", "}", "let y = x;"],
+        [
+            "use of possibly-uninitialized variable `x` / ^[x] `x` may be uninitialized here / -[x] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+        ],
+    );
+}
+
+fn test_a_branch_that_returns() {
+    tests.accepts(
+        "a branch that returns",
+        [],
+        "(c: bool)",
+        ["let x: int;", "if c {", "x = 1;", "} else {", "return;", "}", "let y = x;"],
+        [
+            "  local x: int",
+            "  local y: int",
+            "  if c:bool:",
+            "    x = 1:int",
+            "  else:",
+            "    return",
+            "  y = x:int",
+        ],
+    );
+}
+
+fn test_assigned_twice() {
+    tests.rejects(
+        "assigned twice",
+        [],
+        "(c: bool)",
+        ["let x: int;", "if c {", "x = 1;", "}", "x = 2;"],
+        [
+            "cannot assign twice to immutable variable `x` / ^[x] cannot assign twice to immutable variable / -[x] `x` is declared here / help: consider making this binding mutable: `let mut x`",
+        ],
+    );
+}
+
+fn test_assigned_in_a_loop() {
+    tests.rejects(
+        "assigned in a loop",
+        [],
+        "(n: int)",
+        ["let x: int;", "for i in range(n) {", "x = i;", "}", "let y = x;"],
+        [
+            "cannot initialize outer immutable variable `x` inside a loop / ^[x] this loop may assign it more than once / -[x] `x` is declared outside the loop / help: declare `let mut x` before the loop or initialize `x` outside the loop",
+            "use of possibly-uninitialized variable `x` / ^[x] `x` may be uninitialized here / -[x] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+        ],
+    );
+}
+
+fn test_a_loop_declares_its_own() {
+    tests.accepts(
+        "a loop declares its own",
+        [],
+        "(n: int)",
+        ["while n > 0 {", "let x: int;", "x = n;", "let y = x;", "}"],
+        [
+            "  local x: int",
+            "  local y: int",
+            "  while (n:int > 0:int):bool:",
+            "    x = n:int",
+            "    y = x:int",
+        ],
+    );
+}
+
+fn test_immutable_bindings() {
+    tests.rejects(
+        "immutable bindings",
+        [],
+        "(n: int, s: str)",
+        ["let a = 1;", "a = 2;", "n = 3;", "for i in range(4) {", "i = 5;", "}", "s = \"a\";"],
+        [
+            "cannot assign twice to immutable variable `a` / ^[a] cannot assign twice to immutable variable / -[a] `a` is declared here / help: consider making this binding mutable: `let mut a`",
+            "cannot assign to immutable parameter `n` / ^[n] cannot assign to immutable parameter / -[n] `n` is declared here / help: consider making this parameter mutable: `mut n: int`",
+            "cannot assign to immutable loop variable `i` / ^[i] cannot assign to immutable loop variable / -[i] `i` is declared here / help: consider making this binding mutable: `for mut i in ...`",
+            "cannot assign to immutable parameter `s` / ^[s] cannot assign to immutable parameter / -[s] `s` is declared here / help: consider making this parameter mutable: `mut s: str`",
+        ],
+    );
+}
+
+fn test_mutable_bindings() {
+    tests.accepts(
+        "mutable bindings",
+        [],
+        "(mut n: int)",
+        ["let mut a = 1;", "a = n;", "n = a;", "for mut i in range(1, n) {", "i = a;", "}"],
+        [
+            "  local a: int",
+            "  local i: int",
+            "  a = 1:int",
+            "  a = n:int",
+            "  n = a:int",
+            "  for i in range(1:int, n:int, 1:int):",
+            "    i = a:int",
+        ],
+    );
+}
+
+fn test_assigned_type() {
+    tests.rejects(
+        "assigned type",
+        [],
+        "(mut n: int | None, mut s: str)",
+        ["n = 1;", "n = None;", "s = 1;", "n = s;"],
+        [
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / -[s] `s` was declared with type `str` here / note: a variable's type is fixed where it is declared, see DESIGN.md section 3.4",
+            "mismatched types: expected `int | None`, found `str` / ^[s] expected `int | None`, found `str` / -[n] `n` was declared with type `int | None` here / note: a variable's type is fixed where it is declared, see DESIGN.md section 3.4",
+        ],
+    );
+}
+
+fn test_no_such_variable() {
+    tests.rejects(
+        "no such variable",
+        ["const LIMIT: int = 1;"],
+        "(n: int)",
+        ["m = n;", "LIMIT = 2;", "let a = m;"],
+        [
+            "cannot assign to undeclared variable `m` / ^[m] not declared in this scope / help: declare it with `let m = ...` or `let mut m = ...`",
+            "cannot assign to the constant `LIMIT` / ^[LIMIT] constants are immutable / note: top-level constants are not variables, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_a_function_is_no_variable() {
+    tests.rejects(
+        "a function is no variable",
+        [],
+        "()",
+        ["f = 1;", "print = 2;"],
+        [
+            "cannot assign to undeclared variable `f` / ^[f] not declared in this scope / help: declare it with `let f = ...` or `let mut f = ...`",
+            "cannot assign to undeclared variable `print` / ^[print] not declared in this scope / help: declare it with `let print = ...` or `let mut print = ...`",
+        ],
+    );
+}
+
+fn test_an_unknown_annotation() {
+    tests.rejects(
+        "an unknown annotation",
+        [],
+        "(t: tuple<int, str>)",
+        ["let a: Foo = 1;", "let b = a;", "a = \"x\";", "let (c, d): Foo = t;", "let e: int = d;"],
+        [
+            "cannot find type `Foo` in this scope / ^[Foo] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Foo` in this scope / ^[Foo] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_a_rejected_initializer() {
+    tests.rejects(
+        "a rejected initializer",
+        [],
+        "(t: tuple<int, str>)",
+        [
+            "let a: int = \"x\";",
+            "let b: int = a;",
+            "let c = nope;",
+            "let d: int = c;",
+            "let (e, g) = nope;",
+            "let h: int = g;",
+        ],
+        [
+            "mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+pub fn run() {
+    test_let();
+    test_the_initializer_sees_the_outer_name();
+    test_scopes_end();
+    test_shadowing_ends();
+    test_tuple_pattern();
+    test_widening_members();
+    test_tuple_pattern_arity();
+    test_tuple_pattern_annotation();
+    test_optional_tuple();
+    test_repeated_names();
+    test_no_value_to_bind();
+    test_an_underscore_is_written_never_read();
+    test_a_reserved_name();
+    test_definite_assignment();
+    test_assigned_on_some_paths();
+    test_a_branch_that_returns();
+    test_assigned_twice();
+    test_assigned_in_a_loop();
+    test_a_loop_declares_its_own();
+    test_immutable_bindings();
+    test_mutable_bindings();
+    test_assigned_type();
+    test_no_such_variable();
+    test_a_function_is_no_variable();
+    test_an_unknown_annotation();
+    test_a_rejected_initializer();
+}

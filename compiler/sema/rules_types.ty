@@ -1,0 +1,328 @@
+# The rules for type names and declared names that belong to the passes for
+# generics, traits, `Result`, tables, C functions and reflection, as far as
+# resolving a type or declaring a local needs them.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.state_traits;
+import sema.state_traits.BuiltinTrait;
+import sema.std_items.StdItemKind;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_keys;
+import sema.types_layout;
+import sema.types_names;
+import sema.types_opaque.OpaqueKind;
+
+pub trait TypeNameRules {
+    fn type_param(self, name: str) -> int | None;
+    fn resolve_type_param(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
+    fn nominal_by_key(self, key: str) -> Nominal | None;
+    fn opaque_type_by_key(self, key: str) -> OpaqueKind | None;
+    fn resolve_result(self, args: list<int>, span: tuple<int, int, int>) -> int;
+    fn resolve_hash_type(self, name: str, args: list<int>, span: tuple<int, int, int>) -> int;
+    fn is_key_type(self, ty: int) -> bool;
+    fn require_key_type(self, ty: int, span: tuple<int, int, int>, container: str) -> bool;
+    fn reject_signature_only_type(self, name: str, span: tuple<int, int, int>) -> int;
+    fn is_extern_call_expr(self, expr: Expr) -> bool;
+    fn trait_as_type(self, name: str, span: tuple<int, int, int>) -> bool;
+    fn is_opaque(self, struct_id: int) -> bool;
+    fn derive_failed_in(self, ty: int, builtins: list<BuiltinTrait>) -> bool;
+    fn reserved_name(self, name: str, span: tuple<int, int, int>) -> bool;
+    fn check_local_shadows_descriptor(self, name: str, span: tuple<int, int, int>) -> bool;
+}
+
+impl TypeNameRules for Checker {
+    # What the type parameter `name` currently stands for, if one is in scope.
+    fn type_param(self, name: str) -> int | None {
+        let env = self.generics.env;
+        let mut i = len(env) - 1;
+        while i >= 0 {
+            if env[i][0] == name {
+                return env[i][1];
+            }
+            i -= 1;
+        }
+        return None;
+    }
+
+    # Resolves a use of a type parameter.
+    fn resolve_type_param(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int {
+        if len(args) > 0 {
+            let diag = diag_types.Diagnostic.error(
+                f"the type parameter `{name.as_str()}` takes no type arguments",
+            );
+            diag.add_label(span, "unexpected type arguments");
+            self.error(diag);
+            return types_defs.TYPE_ERROR;
+        }
+        let ty = self.type_param(name.as_str());
+        if ty is None {
+            return types_defs.TYPE_ERROR;
+        }
+        return ty;
+    }
+
+    # The non-generic struct or enum declared under `key`.
+    fn nominal_by_key(self, key: str) -> Nominal | None {
+        let entry = self.classes.get(key);
+        if entry is not None {
+            return Nominal.Struct(entry.id);
+        }
+        if key in self.enums {
+            return Nominal.Enum(self.enums[key].id);
+        }
+        return None;
+    }
+
+    # The opaque standard library type with the key `key`.
+    fn opaque_type_by_key(self, key: str) -> OpaqueKind | None {
+        let item = self.std_table.lookup_key(key);
+        if item is None {
+            return None;
+        }
+        match item.kind {
+            StdItemKind.Type(kind) => { return kind; }
+            StdItemKind.Fn(_) => { return None; }
+        }
+    }
+
+    # `Result<T, E>` as a written type.
+    fn resolve_result(self, args: list<int>, span: tuple<int, int, int>) -> int {
+        if len(args) != 2 {
+            let diag = diag_types.Diagnostic.error(
+                "`Result` takes exactly two type arguments, e.g. `Result<int, str>`",
+            );
+            diag.add_label(span, "wrong number of type arguments");
+            diag.add_help("use `None` for a side without a value, e.g. `Result<None, str>`");
+            self.error(diag);
+            return types_defs.TYPE_ERROR;
+        }
+        if types_defs.TYPE_ERROR in args {
+            return types_defs.TYPE_ERROR;
+        }
+        return self.types.result_of(args[0], args[1]);
+    }
+
+    # `dict<K, V>` and `set<T>` as written types.
+    fn resolve_hash_type(self, name: str, args: list<int>, span: tuple<int, int, int>) -> int {
+        let wanted = if name == "dict" { 2 } else { 1 };
+        if len(args) != wanted {
+            let example = if name == "dict" {
+                "exactly two type arguments, e.g. `dict<str, int>`"
+            } else {
+                "exactly one type argument, e.g. `set<int>`"
+            };
+            let diag = diag_types.Diagnostic.error(f"`{name}` takes {example}");
+            diag.add_label(span, "wrong number of type arguments");
+            self.error(diag);
+            return types_defs.TYPE_ERROR;
+        }
+        if types_defs.TYPE_ERROR in args or not self.require_key_type(args[0], span, name) {
+            return types_defs.TYPE_ERROR;
+        }
+        if name == "set" {
+            return self.types.set_of(args[0]);
+        }
+        if args[1] == types_defs.TYPE_UNIT {
+            let diag = diag_types.Diagnostic.error("a dict value cannot have type `None`");
+            diag.add_label(span, "`None` is not a value type");
+            self.error(diag);
+            return types_defs.TYPE_ERROR;
+        }
+        return self.types.dict_of(args[0], args[1]);
+    }
+
+    # Whether `ty` may be a dict key or a set element: a type the runtime hashes
+    # itself, or a struct, union or enum that implements `Hash` and `Eq`.
+    fn is_key_type(self, ty: int) -> bool {
+        if self.types.is_hashable(ty) {
+            return True;
+        }
+        if self.types.nominal_of(ty) is None {
+            return False;
+        }
+        return self.satisfies(ty, BuiltinTrait.Hash.ordinal)
+            and self.satisfies(ty, BuiltinTrait.Eq.ordinal);
+    }
+
+    # Reports `ty` when it cannot be a dict key or a set element.
+    fn require_key_type(self, ty: int, span: tuple<int, int, int>, container: str) -> bool {
+        if ty == types_defs.TYPE_ERROR or self.is_key_type(ty) {
+            return True;
+        }
+        if self.derive_failed_in(ty, [BuiltinTrait.Hash, BuiltinTrait.Eq]) {
+            return False;
+        }
+        let name = self.types.name(ty);
+        let what = if container == "set" { "a set element" } else { "a dict key" };
+        let diag = diag_types.Diagnostic.error(f"`{name}` cannot be {what}");
+        diag.add_label(span, f"`{name}` is not hashable");
+        diag.add_help("keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`");
+        let note = key_type_note(self, ty, name);
+        if note is not None {
+            diag.add_note(note);
+        }
+        self.error(diag);
+        return False;
+    }
+
+    # Reports `c_int` or `c_str` written outside an `extern` signature.
+    fn reject_signature_only_type(self, name: str, span: tuple<int, int, int>) -> int {
+        let replacement = if name == "c_int" { "int" } else { "str" };
+        let diag = diag_types.Diagnostic.error(
+            f"`{name}` can only be used in an `extern` function signature",
+        );
+        diag.add_label(span, "only valid in an `extern` signature");
+        diag.add_help(f"use `{replacement}`");
+        self.error(diag);
+        return types_defs.TYPE_ERROR;
+    }
+
+    # Whether `expr` is a call to a C function.
+    fn is_extern_call_expr(self, expr: Expr) -> bool {
+        match expr.kind {
+            ExprKind.Call(callee=callee, ..) => {
+                match callee.kind {
+                    ExprKind.Attribute(base=base, ..) => {
+                        match base.kind {
+                            ExprKind.Name(name) => { return self.key_of(name) in self.ffi.blocks; }
+                            _ => { return False; }
+                        }
+                    }
+                    _ => { return False; }
+                }
+            }
+            _ => { return False; }
+        }
+    }
+
+    # Reports a trait written where a type is expected, returning whether `name`
+    # is a trait: traits are only bounds.
+    fn trait_as_type(self, name: str, span: tuple<int, int, int>) -> bool {
+        if self.trait_id(name) is None {
+            return False;
+        }
+        let diag = diag_types.Diagnostic.error(f"the trait `{name}` cannot be used as a type");
+        diag.add_label(span, "a trait is not a type");
+        diag.add_help(f"take a type parameter bounded by it instead: `fn f<T: {name}>(x: T)`");
+        diag.add_note("traits are dispatched statically and have no values of their own, see DESIGN.md section 3.11");
+        self.error(diag);
+        return True;
+    }
+
+    # Whether the struct stands for a type parameter during a definition-time
+    # check.
+    fn is_opaque(self, struct_id: int) -> bool {
+        return struct_id in self.traits.opaque;
+    }
+
+    # Whether `ty` holds a type whose derivation of one of `builtins` failed: that
+    # was reported, so an operation needing the missing method adds no second
+    # error.
+    fn derive_failed_in(self, ty: int, builtins: list<BuiltinTrait>) -> bool {
+        match self.types.get(ty) {
+            TypeKind.Struct(id) => {
+                return nominal_derive_failed(self, Nominal.Struct(id), builtins);
+            }
+            TypeKind.Enum(id) => { return nominal_derive_failed(self, Nominal.Enum(id), builtins); }
+            TypeKind.List(elem) => { return self.derive_failed_in(elem, builtins); }
+            TypeKind.Set(elem) => { return self.derive_failed_in(elem, builtins); }
+            TypeKind.Optional(elem) => { return self.derive_failed_in(elem, builtins); }
+            TypeKind.Dict(key, value) => {
+                return self.derive_failed_in(key, builtins)
+                    or self.derive_failed_in(value, builtins);
+            }
+            TypeKind.Tuple(id) => {
+                for member in self.types.tuple_members(id) {
+                    if self.derive_failed_in(member, builtins) {
+                        return True;
+                    }
+                }
+                return False;
+            }
+            _ => { return False; }
+        }
+    }
+
+    # Reports a declaration named `Result`, which is reserved for the builtin
+    # type. Returns whether it did.
+    fn reserved_name(self, name: str, span: tuple<int, int, int>) -> bool {
+        if name != "Result" {
+            return False;
+        }
+        let diag = diag_types.Diagnostic.error("the name `Result` is reserved for the builtin type");
+        diag.add_label(span, "pick another name");
+        self.error(diag);
+        return True;
+    }
+
+    # Reports a local named like an active compile-time descriptor. Returns whether
+    # it did.
+    fn check_local_shadows_descriptor(self, name: str, span: tuple<int, int, int>) -> bool {
+        let active = self.fn_state.reflect.bindings.get(name);
+        if active is None {
+            return False;
+        }
+        let diag = diag_types.Diagnostic.error(
+            f"local variable `{name}` cannot shadow compile-time descriptor `{name}`",
+        );
+        diag.add_label(span, f"`{name}` is an active compile-time descriptor");
+        diag.add_secondary(active.span, "descriptor bound here");
+        diag.add_help("pick a different variable name");
+        self.error(diag);
+        return True;
+    }
+}
+
+fn nominal_derive_failed(c: Checker, nominal: Nominal, builtins: list<BuiltinTrait>) -> bool {
+    for builtin in builtins {
+        if state_traits.nominal_trait_key(nominal, builtin) in c.traits.derive_failed {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Why `ty`, spelled `name`, cannot be a table key.
+fn key_type_note(c: Checker, ty: int, name: str) -> str | None {
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => {
+            if c.is_opaque(id) {
+                return f"bound the type parameter: `{name}: Hash`, see DESIGN.md section 3.11";
+            }
+            return f"`{name}` does not implement `Hash`; derive it on the struct, e.g. `@derive(Eq, Hash)` above `struct {name}`, see DESIGN.md section 3.11";
+        }
+        TypeKind.Enum(id) => {
+            let kind = c.types.enum_info(id).kind.noun();
+            return f"`{name}` does not implement `Hash`; derive it on the {kind}, e.g. `@derive(Eq, Hash)` above `{kind} {name}`, see DESIGN.md section 3.11";
+        }
+        TypeKind.Tuple(id) => { return tuple_key_note(c.types, c.types.tuple_members(id)); }
+        TypeKind.Optional(_) => { return "a `T | None` key is not supported"; }
+        TypeKind.Float => { return "`float` keys are not supported; use an `int` key"; }
+        TypeKind.Bytes => {
+            return "`bytes` is mutable and does not implement `Hash`; use a `str` key, such as the `Ok` value of `b.decode()`, or `repr(b)` for arbitrary binary data";
+        }
+        _ => { return None; }
+    }
+}
+
+fn tuple_key_note(types: TypeArena, members: list<int>) -> str | None {
+    for member in members {
+        if types.class_of(member) is not None {
+            return "a tuple key cannot contain a struct instance yet";
+        }
+    }
+    for member in members {
+        if types.enum_of(member) is not None {
+            return "a tuple key cannot contain a union or enum value yet";
+        }
+    }
+    return None;
+}

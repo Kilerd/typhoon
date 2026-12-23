@@ -1,0 +1,213 @@
+# Which names a piece of code may assign, at any depth, so that a loop, or code
+# that is skipped, can forget what was known about them.
+
+import ast.nodes.Block;
+import ast.nodes.ConstMatch;
+import ast.nodes.ConstMatchKind;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MatchArm;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.patterns.Pattern;
+import ast.patterns.PatternKind;
+import ast.patterns.VariantPatArgs;
+
+# Collects assigned names into `names`, each once, in the order they are found.
+#
+# `shadowed` holds the names bound inside the code at the current point, by a
+# `let`, a nested `for`, or a pattern: an assignment to one of them writes that
+# inner local, never an outer one, so it is not collected. Every block drops what
+# it added, so an inner `let x` never hides a later assignment to an outer `x`.
+pub struct AssignedNames {
+    shadowed: list<str>
+    names: list<str>
+    seen: set<str>
+}
+
+impl AssignedNames {
+    # A walk of code in which the names of `shadowed` are already bound.
+    pub fn new(shadowed: list<str>) -> Self {
+        return AssignedNames(shadowed=shadowed, names=[], seen=set());
+    }
+
+    fn unshadow(self, mark: int) {
+        while len(self.shadowed) > mark {
+            let _ = self.shadowed.pop();
+        }
+    }
+
+    pub fn block(self, block: Block) {
+        let mark = len(self.shadowed);
+        for stmt in block.stmts {
+            self.stmt(stmt);
+        }
+        let tail = block.tail;
+        if tail is not None {
+            self.value(tail);
+        }
+        self.unshadow(mark);
+    }
+
+    fn stmt(self, stmt: Stmt) {
+        match stmt.kind {
+            StmtKind.Assign(target=target, value=value) => {
+                self.value(value);
+                self.target(target);
+            }
+            # The initializer sees the names before the pattern binds them.
+            StmtKind.Let(pattern=pattern, value=value, ..) => {
+                if value is not None {
+                    self.value(value);
+                }
+                for elem in pattern.elems() {
+                    self.shadowed.append(elem.name.as_str());
+                }
+            }
+            StmtKind.Return(value) => {
+                if value is not None {
+                    self.value(value);
+                }
+            }
+            StmtKind.If(then=then, elifs=elifs, else_=else_, ..) => {
+                self.branches(then, elifs, else_);
+            }
+            StmtKind.While(body=body, ..) => { self.block(body); }
+            StmtKind.For(var=var, body=body, ..) => {
+                self.shadowed.append(var.as_str());
+                self.block(body);
+                let _ = self.shadowed.pop();
+            }
+            StmtKind.Match(arms=arms, ..) => { self.arms(arms); }
+            StmtKind.Reflect(reflect) => { self.reflect_stmt(reflect); }
+            # A valid `x op= v` on a narrowed `T | None` local writes a `T` back,
+            # never `None`, and one on a narrowed `Result` is rejected, so a loop
+            # keeps what it knew.
+            StmtKind.AugAssign(..) => {}
+            StmtKind.Expr(_) | StmtKind.Break | StmtKind.Continue => {}
+        }
+    }
+
+    fn target(self, expr: Expr) {
+        match expr.kind {
+            ExprKind.Name(name) => {
+                let text = name.as_str();
+                if text not in self.shadowed and text not in self.seen {
+                    self.seen.add(text);
+                    self.names.append(text);
+                }
+            }
+            ExprKind.Tuple(items) => {
+                for item in items {
+                    self.target(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    # The names the branches of an `if` assign.
+    pub fn branches(self, then: Block, elifs: list<ElifBranch>, else_: Block | None) {
+        self.block(then);
+        for branch in elifs {
+            self.block(branch.body);
+        }
+        if else_ is not None {
+            self.block(else_);
+        }
+    }
+
+    # The names the arms of a `match` assign; an arm body sees the bindings of its
+    # pattern.
+    pub fn arms(self, arms: list<MatchArm>) {
+        for arm in arms {
+            let mark = len(self.shadowed);
+            self.pattern(arm.pattern);
+            self.block(arm.body);
+            self.unshadow(mark);
+        }
+    }
+
+    # The names a value assigns: only an `if` or a `match` expression, the whole
+    # value of its statement, holds statements.
+    fn value(self, value: Expr) {
+        match value.kind {
+            ExprKind.If(then=then, elifs=elifs, else_=else_, ..) => {
+                self.branches(then, elifs, else_);
+            }
+            ExprKind.Match(arms=arms, ..) => { self.arms(arms); }
+            ExprKind.Reflect(reflect) => { self.reflect_expr(reflect); }
+            _ => {}
+        }
+    }
+
+    # The names a compile-time statement assigns, in every arm, branch and body,
+    # whichever ones an instance takes. Compile-time names are no locals, so they
+    # shadow nothing.
+    fn reflect_stmt(self, stmt: ReflectStmt) {
+        match stmt {
+            ReflectStmt.ConstMatch(dispatch) => { self.dispatch(dispatch); }
+            ReflectStmt.ConstIf(chain) => { self.branches(chain.then, chain.elifs, chain.else_); }
+            ReflectStmt.ConstFor(unrolled) => { self.block(unrolled.body); }
+        }
+    }
+
+    fn reflect_expr(self, expr: ReflectExpr) {
+        match expr {
+            ReflectExpr.ConstMatch(dispatch) => { self.dispatch(dispatch); }
+            ReflectExpr.ConstIf(chain) => { self.branches(chain.then, chain.elifs, chain.else_); }
+            ReflectExpr.ConstBuild(build) => {
+                let fields = build.fields;
+                if fields is not None {
+                    self.block(fields.body);
+                }
+            }
+            ReflectExpr.Meta(_) => {}
+        }
+    }
+
+    # The names the arms of a `const match`, or the body of one on a variant,
+    # assign.
+    pub fn dispatch(self, dispatch: ConstMatch) {
+        match dispatch.kind {
+            ConstMatchKind.Type(arms=arms, ..) => {
+                for arm in arms {
+                    self.block(arm.body);
+                }
+            }
+            ConstMatchKind.Variant(body=body, ..) => { self.block(body); }
+        }
+    }
+
+    # Shadows the names `pattern` binds.
+    fn pattern(self, pattern: Pattern) {
+        match pattern.kind {
+            PatternKind.Binding(name=name, ..) => { self.shadowed.append(name.as_str()); }
+            PatternKind.Result(inner=inner, ..) => { self.pattern(inner); }
+            PatternKind.Tuple(items) => { self.patterns(items); }
+            PatternKind.Or(items) => { self.patterns(items); }
+            PatternKind.Variant(args=args, ..) => {
+                match args {
+                    VariantPatArgs.Unit => {}
+                    VariantPatArgs.Tuple(items) => { self.patterns(items); }
+                    VariantPatArgs.Named(fields=fields, ..) => {
+                        for field in fields {
+                            self.pattern(field.pattern);
+                        }
+                    }
+                }
+            }
+            PatternKind.Wildcard | PatternKind.Int(_) | PatternKind.Bool(_) => {}
+            PatternKind.Str(_) | PatternKind.None_ | PatternKind.Error => {}
+        }
+    }
+
+    fn patterns(self, items: list<Pattern>) {
+        for item in items {
+            self.pattern(item);
+        }
+    }
+}

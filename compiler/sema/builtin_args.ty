@@ -1,0 +1,197 @@
+# The arguments of builtin functions and methods and of standard library calls:
+# how many there are, that none is a keyword argument, and their types.
+
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirExpr;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait BuiltinArguments {
+    fn one_arg_ast(
+        self,
+        builtin: str,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> Expr | None;
+    fn builtin_args(
+        self,
+        receiver: str,
+        method: str,
+        args: list<Arg>,
+        wanted: list<int>,
+        span: tuple<int, int, int>,
+    ) -> list<HirExpr> | None;
+    fn check_bytes_or_str_arg(
+        self,
+        receiver: str,
+        method: str,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn check_bytes_or_str_plus_args(
+        self,
+        receiver: str,
+        method: str,
+        args: list<Arg>,
+        tail_wanted: list<int>,
+        span: tuple<int, int, int>,
+    ) -> list<HirExpr> | None;
+}
+
+impl BuiltinArguments for Checker {
+    # The argument of a call to a builtin function that takes exactly one, not
+    # checked yet, so that a caller such as `ord("a")` can inspect a literal first.
+    fn one_arg_ast(
+        self,
+        builtin: str,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> Expr | None {
+        if len(args) == 1 {
+            return args[0].value;
+        }
+        check_all(self, args);
+        let diag = diag_types.Diagnostic.error(
+            f"`{builtin}` takes 1 argument but {len(args)} were supplied",
+        );
+        diag.add_label(span, "wrong number of arguments");
+        self.error(diag);
+        return None;
+    }
+
+    # The checked arguments of a builtin method that takes `wanted`, when their
+    # number and types match.
+    fn builtin_args(
+        self,
+        receiver: str,
+        method: str,
+        args: list<Arg>,
+        wanted: list<int>,
+        span: tuple<int, int, int>,
+    ) -> list<HirExpr> | None {
+        if not check_arity(self, f"{receiver}.{method}", args, len(wanted), span) {
+            return None;
+        }
+        let checked: list<HirExpr> = [];
+        if not check_typed(self, args, 0, wanted, checked) {
+            return None;
+        }
+        return checked;
+    }
+
+    # The checked argument of a method that takes one `bytes | str`.
+    fn check_bytes_or_str_arg(
+        self,
+        receiver: str,
+        method: str,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        let checked = self.check_bytes_or_str_plus_args(receiver, method, args, [], span);
+        if checked is None {
+            return None;
+        }
+        return checked[0];
+    }
+
+    # The checked arguments of a method that takes a `bytes | str`, then
+    # `tail_wanted`.
+    fn check_bytes_or_str_plus_args(
+        self,
+        receiver: str,
+        method: str,
+        args: list<Arg>,
+        tail_wanted: list<int>,
+        span: tuple<int, int, int>,
+    ) -> list<HirExpr> | None {
+        if not check_arity(self, f"{receiver}.{method}", args, 1 + len(tail_wanted), span) {
+            return None;
+        }
+        let checked: list<HirExpr> = [];
+        let mut ok = True;
+        let first = self.check_expr(args[0].value);
+        if first.ty == types_defs.TYPE_ERROR or is_bytes_or_str(first.ty) {
+            checked.append(first);
+        } else {
+            let message = f"expected `bytes` or `str`, found `{self.types.name(first.ty)}`";
+            let diag = diag_types.Diagnostic.error(message);
+            diag.add_label(first.span, message);
+            self.error(diag);
+            ok = False;
+        }
+        if not check_typed(self, args, 1, tail_wanted, checked) or not ok {
+            return None;
+        }
+        return checked;
+    }
+}
+
+fn is_bytes_or_str(ty: int) -> bool {
+    return ty == types_defs.TYPE_BYTES or ty == types_defs.TYPE_STR;
+}
+
+# Checks every argument of a rejected call, so that mistakes inside them are still
+# reported.
+fn check_all(c: Checker, args: list<Arg>) {
+    for arg in args {
+        let _ = c.check_expr(arg.value);
+    }
+}
+
+# Whether `args` are exactly `wanted` positional arguments of the method `callee`,
+# reporting it when they are not.
+fn check_arity(
+    c: Checker,
+    callee: str,
+    args: list<Arg>,
+    wanted: int,
+    span: tuple<int, int, int>,
+) -> bool {
+    for arg in args {
+        if arg.name is not None {
+            check_all(c, args);
+            let diag = diag_types.Diagnostic.error(f"`{callee}` does not take keyword arguments");
+            diag.add_label(arg.span, "unexpected keyword argument");
+            c.error(diag);
+            return False;
+        }
+    }
+    if len(args) == wanted {
+        return True;
+    }
+    check_all(c, args);
+    let plural = if wanted == 1 { "" } else { "s" };
+    let verb = if len(args) == 1 { "was" } else { "were" };
+    let diag = diag_types.Diagnostic.error(
+        f"`{callee}` takes {wanted} argument{plural} but {len(args)} {verb} supplied",
+    );
+    diag.add_label(span, "wrong number of arguments");
+    c.error(diag);
+    return False;
+}
+
+# Checks the arguments from the one numbered `start` on against `wanted`,
+# appending each to `checked`. Returns whether all matched.
+fn check_typed(
+    c: Checker,
+    args: list<Arg>,
+    start: int,
+    wanted: list<int>,
+    checked: list<HirExpr>,
+) -> bool {
+    let mut ok = True;
+    for i in range(len(wanted)) {
+        let value = c.check_expr_hint(args[start + i].value, wanted[i]);
+        if c.assignable(wanted[i], value.ty) {
+            checked.append(c.coerce(value, wanted[i]));
+        } else {
+            c.mismatch(value.span, wanted[i], value.ty);
+            ok = False;
+        }
+    }
+    return ok;
+}
