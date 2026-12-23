@@ -96,6 +96,26 @@ fn ensure_note(diag: diag_types.Diagnostic, note: str) {
     diag.add_note(note);
 }
 
+fn strip_trailing_curdir(p: str) -> str {
+    let raw = p.encode();
+    let mut end = len(raw);
+    while end > 0 {
+        while end > 1 and raw[end - 1] == 0x2F {
+            end -= 1;
+        }
+        if end >= 2 and raw[end - 1] == 0x2E and raw[end - 2] == 0x2F {
+            if end == 2 {
+                end = 1;
+                break;
+            }
+            end -= 2;
+            continue;
+        }
+        break;
+    }
+    return raw[0:end].decode().expect("utf8");
+}
+
 fn list_contains_str(items: list<str>, needle: str) -> bool {
     for item in items {
         if item == needle {
@@ -125,9 +145,10 @@ impl Loader {
         sources: source_map.SourceMap,
         diags: diag_types.DiagnosticBag,
     ) -> Self {
-        let root = path_util.parent(entry_path);
-        let entry_file = path_util.file_name(entry_path);
-        let stem = path_util.file_stem(entry_path);
+        let clean = strip_trailing_curdir(entry_path);
+        let root = path_util.parent(clean);
+        let entry_file = path_util.file_name(clean);
+        let stem = path_util.file_stem(clean);
         let resolver = Resolver.new(provider, LoadMode.Path, std_sources, root, diags);
         let seen: set<str> = set();
         let stack: list<StackFrame> = [];
@@ -152,7 +173,7 @@ impl Loader {
         sources: source_map.SourceMap,
         diags: diag_types.DiagnosticBag,
     ) -> Self {
-        let stem = path_util.file_stem(name);
+        let stem = path_util.file_stem(strip_trailing_curdir(name));
         let resolver = Resolver.new(provider, LoadMode.SingleSource, std_sources, "", diags);
         let seen: set<str> = set();
         let stack: list<StackFrame> = [];

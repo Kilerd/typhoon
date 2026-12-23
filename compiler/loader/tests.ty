@@ -493,10 +493,45 @@ fn test_fs_load_compiler_main() {
     );
 }
 
+fn test_memory_provider_utf8_and_edge_paths() {
+    let mp = MemoryProvider.from_entries([
+        ("中/f.ty", "pub fn a() {}\n"),
+        ("éx/f.ty", "pub fn b() {}\n"),
+        ("../outside.ty", "pub fn bad() {}\n"),
+    ]);
+    let root = mp.list_dir("").expect("utf8 root");
+    check_eq_int(len(root), 2, "utf8 root skips .. and keeps both dirs");
+    check_true(root[0] == DirEntry.new("éx", EntryKind.Dir), "utf8 dir éx");
+    check_true(root[1] == DirEntry.new("中", EntryKind.Dir), "utf8 dir 中");
+    let sub_cjk = mp.list_dir("中").expect("list 中");
+    check_eq_int(len(sub_cjk), 1, "list 中 count");
+    check_true(sub_cjk[0] == DirEntry.new("f.ty", EntryKind.File), "list 中/f.ty");
+    let sub_lat = mp.list_dir("éx").expect("list éx");
+    check_eq_int(len(sub_lat), 1, "list éx count");
+    check_true(sub_lat[0] == DirEntry.new("f.ty", EntryKind.File), "list éx/f.ty");
+
+    # Trailing `/.` and redundant separators match Rust `Path` parent/file_name/file_stem.
+    let (m_dot, d_dot, sm_dot) = load_mem([
+        ("app/main.ty", "import geo;\n\nfn main() {}\n"),
+        ("app/geo.ty", "pub fn x() {}\n"),
+    ], "app//main.ty/.");
+    check_true(d_dot.is_empty(), "trailing /. no diags");
+    check_eq_str_list(module_paths(m_dot), ["geo", "main"], "trailing /. paths");
+    check_eq_str(sm_dot.name(m_dot[1].file), "app/main.ty", "trailing /. display");
+
+    let sm_ss = source_map.SourceMap.new();
+    let d_ss = diag_types.DiagnosticBag.new();
+    let ss = loader_mod.load_single_source("a//b.ty/.", "fn main() {}\n", sm_ss, d_ss);
+    check_true(d_ss.is_empty(), "single source trailing /. no diags");
+    check_eq_str(ss[0].path, "b", "single source trailing /. stem");
+    check_eq_str(sm_ss.name(ss[0].file), "a//b.ty/.", "single source trailing /. verbatim");
+}
+
 pub fn run_loader_self_test() {
     test_stdsrc_table_and_helpers();
     test_stdsrc_texts();
     test_memory_provider_and_order();
+    test_memory_provider_utf8_and_edge_paths();
     test_resolution_errors_and_helps();
     test_case_sensitivity();
     test_cycles_conflicts_and_entry();

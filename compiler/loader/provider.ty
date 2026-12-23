@@ -44,6 +44,12 @@ impl FsProvider {
         return Ok(res);
     }
 
+    # Note on non-UTF-8 directory entries: `std.fs.list_dir` (RFC-0010 §4.9)
+    # returns `Err` for the whole directory if any entry name is invalid UTF-8,
+    # whereas Rust's `std::fs::read_dir` skips individual non-UTF-8 entries.
+    # We intentionally do NOT fall back to probing candidate paths directly,
+    # because probing would bypass exact byte-for-byte case matching on
+    # case-insensitive filesystems.
     pub fn list_dir(self, dir_path: str) -> Result<list<DirEntry>, str> {
         let dir = if dir_path == "" { "." } else { dir_path };
         let names = fs.list_dir(dir);
@@ -131,6 +137,18 @@ fn strip_dir_prefix(file: str, dir: str) -> str | None {
         return None;
     }
     return raw[plen:len(raw)].decode().expect("utf8");
+}
+
+fn find_first_byte(raw: bytes, target: int) -> int {
+    let n = len(raw);
+    let mut i = 0;
+    while i < n {
+        if raw[i] == target {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
 }
 
 fn has_entry_named(entries: list<DirEntry>, name: str) -> bool {
@@ -229,6 +247,12 @@ impl MemoryProvider {
         return Err("no such file");
     }
 
+    # Note on non-UTF-8 directory entries: `std.fs.list_dir` (RFC-0010 §4.9)
+    # returns `Err` for the whole directory if any entry name is invalid UTF-8,
+    # whereas Rust's `std::fs::read_dir` skips individual non-UTF-8 entries.
+    # We intentionally do NOT fall back to probing candidate paths directly,
+    # because probing would bypass exact byte-for-byte case matching on
+    # case-insensitive filesystems.
     pub fn list_dir(self, dir_path: str) -> Result<list<DirEntry>, str> {
         let dir = self.resolve_key(dir_path);
         let entries: list<DirEntry> = [];
@@ -238,13 +262,16 @@ impl MemoryProvider {
             if rest is None {
                 continue;
             }
-            let slash = rest.find("/");
+            let raw = rest.encode();
+            let slash = find_first_byte(raw, 0x2F);
             let mut name = rest;
             let mut kind = EntryKind.File;
             if slash >= 0 {
-                let raw = rest.encode();
                 name = raw[0:slash].decode().expect("utf8");
                 kind = EntryKind.Dir;
+            }
+            if name == "" or name == "." or name == ".." {
+                continue;
             }
             if not has_entry_named(entries, name) {
                 entries.append(DirEntry(name=name, kind=kind));
@@ -279,6 +306,12 @@ impl SourceProvider {
         }
     }
 
+    # Note on non-UTF-8 directory entries: `std.fs.list_dir` (RFC-0010 §4.9)
+    # returns `Err` for the whole directory if any entry name is invalid UTF-8,
+    # whereas Rust's `std::fs::read_dir` skips individual non-UTF-8 entries.
+    # We intentionally do NOT fall back to probing candidate paths directly,
+    # because probing would bypass exact byte-for-byte case matching on
+    # case-insensitive filesystems.
     pub fn list_dir(self, dir_path: str) -> Result<list<DirEntry>, str> {
         match self {
             SourceProvider.Fs(p) => { return p.list_dir(dir_path); }
