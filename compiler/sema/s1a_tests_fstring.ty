@@ -1,0 +1,137 @@
+# Self-tests of f-strings.
+
+import sema.s1a_tests_support as tests;
+
+fn test_parts() {
+    tests.accepts(
+        "parts",
+        [],
+        "(n: int, x: float, b: bool, s: str)",
+        ["let a = f\"n={n} {x} {b} {s}\";", "let c = f\"\";", "let d = f\"{{{n}}}\";"],
+        [
+            "  local a: str",
+            "  local c: str",
+            "  local d: str",
+            "  a = f(\"n=\", {n:int}, \" \", {x:float}, \" \", {b:bool}, \" \", {s:str}):str",
+            "  c = f():str",
+            "  d = f(\"{\", {n:int}, \"}\"):str",
+        ],
+    );
+}
+
+fn test_values_with_a_repr() {
+    tests.accepts(
+        "values with a repr",
+        [],
+        "(xs: list<int>, o: int | None, b: bytes, r: Result<int, None>, d: dict<str, int>)",
+        ["let a = f\"{xs}{o}{b}{r}{d}\";"],
+        [
+            "  local a: str",
+            "  a = f({repr(xs:list<int>):str}, {o:int | None}, {repr(b:bytes):str}, {repr(r:Result<int, None>):str}, {repr(d:dict<str, int>):str}):str",
+        ],
+    );
+}
+
+fn test_precision() {
+    tests.accepts(
+        "precision",
+        [],
+        "(x: float)",
+        ["let a = f\"{x:.2f}{x:.0f}{x:.007f}{x:.+3f}{x:.19f}{x:.32f}\";"],
+        [
+            "  local a: str",
+            "  a = f({x:float:.2f}, {x:float:.0f}, {x:float:.7f}, {x:float:.3f}, {x:float:.19f}, {x:float:.32f}):str",
+        ],
+    );
+}
+
+fn test_format_specs_of_other_types() {
+    tests.rejects(
+        "format specs of other types",
+        [],
+        "(n: int, s: str)",
+        ["let a = f\"{n:.2f}\";", "let b = f\"{s:.2f}\";", "let c = f\"{n:d}\";"],
+        [
+            "the format spec `.2f` requires a `float`, found `int` / ^[{n:.2f}] this is an `int` / help: use `float(x)` to convert an `int` to a `float`",
+            "the format spec `.2f` requires a `float`, found `str` / ^[{s:.2f}] this is a `str`",
+        ],
+    );
+}
+
+fn test_invalid_format_specs() {
+    tests.rejects(
+        "invalid format specs",
+        [],
+        "(x: float)",
+        [
+            "let a = f\"{x:.f}\";",
+            "let b = f\"{x:2f}\";",
+            "let c = f\"{x:.2}\";",
+            "let d = f\"{x:.33f}{x:.99999999999999999999f}\";",
+            "let e = f\"{x:>5}\";",
+            "let g = f\"{x:.-1f}\";",
+            "let h = f\"{x: .2f}\";",
+            "let i = f\"{x:.+f}\";",
+        ],
+        [
+            "invalid format spec `.f` / ^[{x:.f}] expected `.Nf` with N between 0 and 32",
+            "unsupported format spec `2f` / ^[{x:2f}] not a supported format spec / note: M1 supports `{x}`, `{x:d}`, `{x:s}` and `{x:.Nf}`, see DESIGN.md section 3.7",
+            "unsupported format spec `.2` / ^[{x:.2}] not a supported format spec / note: M1 supports `{x}`, `{x:d}`, `{x:s}` and `{x:.Nf}`, see DESIGN.md section 3.7",
+            "invalid format spec `.33f` / ^[{x:.33f}] expected `.Nf` with N between 0 and 32",
+            "invalid format spec `.99999999999999999999f` / ^[{x:.99999999999999999999f}] expected `.Nf` with N between 0 and 32",
+            "unsupported format spec `>5` / ^[{x:>5}] not a supported format spec / note: M1 supports `{x}`, `{x:d}`, `{x:s}` and `{x:.Nf}`, see DESIGN.md section 3.7",
+            "invalid format spec `.-1f` / ^[{x:.-1f}] expected `.Nf` with N between 0 and 32",
+            "unsupported format spec ` .2f` / ^[{x: .2f}] not a supported format spec / note: M1 supports `{x}`, `{x:d}`, `{x:s}` and `{x:.Nf}`, see DESIGN.md section 3.7",
+            "invalid format spec `.+f` / ^[{x:.+f}] expected `.Nf` with N between 0 and 32",
+        ],
+    );
+}
+
+fn test_no_representation() {
+    tests.rejects(
+        "no representation",
+        ["import std.process.Command;"],
+        "(p: c_ptr, q: list<c_ptr>, r: Command)",
+        ["let a = f\"{p}\";", "let b = f\"{None}\";", "let c = f\"{q}\";", "let d = f\"{r}\";"],
+        [
+            "cannot interpolate a `c_ptr` / ^[p] this is a `c_ptr` / note: see DESIGN.md sections 3.7 and 3.11 / help: an f-string hole takes any value `print` can render; a struct needs `__repr__` (derive or implement `Repr`), also inside a container",
+            "cannot interpolate a value of type `None` / ^[None] this expression produces no value",
+            "cannot interpolate a `list<c_ptr>` / ^[q] this is a `list<c_ptr>` / note: see DESIGN.md sections 3.7 and 3.11 / help: an f-string hole takes any value `print` can render; a struct needs `__repr__` (derive or implement `Repr`), also inside a container",
+            "cannot interpolate a `std.process.Command` / ^[r] this is a `std.process.Command` / note: see DESIGN.md sections 3.7 and 3.11 / help: an f-string hole takes any value `print` can render; a struct needs `__repr__` (derive or implement `Repr`), also inside a container",
+        ],
+    );
+}
+
+fn test_an_error_value() {
+    tests.accepts(
+        "an error value",
+        ["import std.io.IoError;"],
+        "(e: IoError)",
+        ["let a = f\"{e}\";"],
+        ["  local a: str", "  a = f({repr(e:std.io.IoError):str}):str"],
+    );
+}
+
+fn test_an_error_inside() {
+    tests.rejects(
+        "an error inside",
+        [],
+        "(o: float | None)",
+        ["let a = f\"{nope}{1}\";", "let b = f\"{o:.2f}\";"],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "the format spec `.2f` requires a `float`, found `float | None` / ^[{o:.2f}] this is a `float | None`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_parts();
+    test_values_with_a_repr();
+    test_precision();
+    test_format_specs_of_other_types();
+    test_invalid_format_specs();
+    test_no_representation();
+    test_an_error_value();
+    test_an_error_inside();
+}

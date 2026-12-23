@@ -1,0 +1,436 @@
+# The rules for operands and operators that belong to the passes for protocols,
+# `Result`, tables, enums and `bytes`, as far as operators and f-strings need
+# them.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.ops.Variant;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+import sema.types_opaque.OpaqueKind;
+
+pub trait ValueRules {
+    fn is_bytes_or_opt(self, ty: int) -> bool;
+    fn bytes_str_mismatch_help(self, expected: int, found: int) -> str | None;
+    fn bytes_concat_expr(self, lhs: HirExpr, rhs: HirExpr, span: tuple<int, int, int>) -> HirExpr;
+    fn bytes_eq_kind(self, op: CmpOp, lhs: HirExpr, rhs: HirExpr) -> HirExprKind;
+    fn ctor_first_operands(self, left: Expr, right: Expr) -> tuple<HirExpr, HirExpr> | None;
+    fn reject_is_ctor(
+        self,
+        left: Expr,
+        right: Expr,
+        op_span: tuple<int, int, int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn check_is_variant(
+        self,
+        value: Expr,
+        variant: Variant,
+        negated: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn is_on_enums(self, enum_id: int, op_span: tuple<int, int, int>);
+    fn check_key(self, key: Expr, want: int) -> HirExpr | None;
+    fn check_hash_in(
+        self,
+        table: HirExpr,
+        key_ty: int,
+        left: Expr,
+        negated: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn opaque_compare_error(
+        self,
+        kind: OpaqueKind,
+        op: str,
+        op_span: tuple<int, int, int>,
+    ) -> diag_types.Diagnostic;
+    fn report_operand_mismatch(
+        self,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        numeric_note: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn ensure_eq(self, ty: int, at: tuple<int, int, int>) -> bool;
+    fn ensure_repr(self, ty: int, at: tuple<int, int, int>) -> bool;
+    fn ensure_ord(self, ty: int, at: tuple<int, int, int>) -> bool;
+    fn call_fn(
+        self,
+        func: int,
+        args: list<HirExpr>,
+        eval_order: list<int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn repr_value(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr;
+}
+
+impl ValueRules for Checker {
+    # ---- bytes ----
+
+    # Whether `ty` is `bytes` or `bytes | None`.
+    fn is_bytes_or_opt(self, ty: int) -> bool {
+        return ty == types_defs.TYPE_BYTES or self.types.as_optional(ty) == types_defs.TYPE_BYTES;
+    }
+
+    # How to convert when one of `str` and `bytes` is given for the other.
+    fn bytes_str_mismatch_help(self, expected: int, found: int) -> str | None {
+        if expected == types_defs.TYPE_BYTES and found == types_defs.TYPE_STR {
+            return "convert with `s.encode()`";
+        }
+        if expected == types_defs.TYPE_STR and found == types_defs.TYPE_BYTES {
+            return "decode it with `b.decode()`, which returns a `Result`, or with `b.decode_lossy()`";
+        }
+        return None;
+    }
+
+    # Lowers `a + b` on `bytes`.
+    fn bytes_concat_expr(self, lhs: HirExpr, rhs: HirExpr, span: tuple<int, int, int>) -> HirExpr {
+        let kind = HirExprKind.Bytes(HirBytesExpr.Concat(lhs=lhs, rhs=rhs));
+        return HirExpr.new(kind, types_defs.TYPE_BYTES, span);
+    }
+
+    # Lowers `a == b` and `a != b` on `bytes`.
+    fn bytes_eq_kind(self, op: CmpOp, lhs: HirExpr, rhs: HirExpr) -> HirExprKind {
+        return HirExprKind.Bytes(HirBytesExpr.Eq(op=op, lhs=lhs, rhs=rhs));
+    }
+
+    # ---- Result and enum operands ----
+
+    # The operands of `Ok(1) == r` and `Either.Left(1) == x`: a constructor on the
+    # left takes its type from the right operand, which is therefore checked
+    # first. `None` unless the left operand alone needs a hint.
+    fn ctor_first_operands(self, left: Expr, right: Expr) -> tuple<HirExpr, HirExpr> | None {
+        if not needs_hint(self, left) or needs_hint(self, right) {
+            return None;
+        }
+        let rhs = self.check_expr(right);
+        let lhs = self.check_expr_hint(left, rhs.ty);
+        return (lhs, rhs);
+    }
+
+    # Rejects `r is Ok(1)`, which is an `is` comparison and never a variant test
+    # or a payload comparison. `None` when neither operand is a constructor.
+    fn reject_is_ctor(
+        self,
+        left: Expr,
+        right: Expr,
+        op_span: tuple<int, int, int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        let rejected = self.reject_is_variant(left, right, op_span, span);
+        if rejected is not None {
+            return rejected;
+        }
+        let (in_left, in_right) = (ctor_variant(left), ctor_variant(right));
+        let found: Variant | None = if in_left is None { in_right } else { in_left };
+        if found is None {
+            return None;
+        }
+        if in_left is None {
+            let _ = self.check_expr(left);
+        }
+        if in_right is None {
+            let _ = self.check_expr(right);
+        }
+        let variant = found.as_str();
+        let diag = diag_types.Diagnostic.error(
+            f"`is` cannot compare a value with `{variant}(...)`",
+        );
+        diag.add_label(op_span, "`is` compares struct and `bytes` references");
+        diag.add_help(f"compare payloads with `r == {variant}(...)`, or test the variant with `r is {variant}`");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # `value is [not] Ok` and `value is [not] Err`: the operand, tested with its
+    # declared type, must be exactly a `Result<T, E>`.
+    fn check_is_variant(
+        self,
+        value: Expr,
+        variant: Variant,
+        negated: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let checked = self.check_expr(value);
+        if checked.ty == types_defs.TYPE_ERROR {
+            return self.error_expr(span);
+        }
+        let narrowed = self.narrowed_local(checked);
+        let tested = self.unnarrowed(checked);
+        if self.types.as_result(tested.ty) is not None {
+            let kind = HirExprKind.IsVariant(value=tested, variant=variant, negated=negated);
+            return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+        }
+        let found = self.types.name(tested.ty);
+        let op = if negated { "is not" } else { "is" };
+        let diag = diag_types.Diagnostic.error(
+            f"`{op} {variant.as_str()}` applies to `Result<T, E>`, found `{found}`",
+        );
+        diag.add_label(tested.span, f"this is {assign.a_type(found)}");
+        if narrowed is not None {
+            diag.add_help(self.inner_layer_help(narrowed));
+        } else if is_optional_result(self, tested.ty) {
+            diag.add_help("test it with `is None` first, then bind the `Result` to a new local (`let inner = x`) and test that local");
+        }
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # Reports `is` between union or enum values.
+    fn is_on_enums(self, enum_id: int, op_span: tuple<int, int, int>) {
+        let kind = self.types.enum_info(enum_id).kind;
+        let diag = diag_types.Diagnostic.error(f"`is` cannot compare {kind.noun()} values");
+        diag.add_label(op_span, f"{kind.article()} value has no identity");
+        diag.add_help("use `==` or `match` instead");
+        self.error(diag);
+    }
+
+    # ---- Tables ----
+
+    # Checks a key expression against the key type `want`.
+    fn check_key(self, key: Expr, want: int) -> HirExpr | None {
+        let value = self.check_expr_hint(key, want);
+        if value.ty == types_defs.TYPE_ERROR {
+            return None;
+        }
+        if not self.assignable(want, value.ty) {
+            self.mismatch(value.span, want, value.ty);
+            return None;
+        }
+        return self.coerce(value, want);
+    }
+
+    # `k in d` and `x in s`.
+    fn check_hash_in(
+        self,
+        table: HirExpr,
+        key_ty: int,
+        left: Expr,
+        negated: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let key = self.check_key(left, key_ty);
+        if key is None {
+            return self.error_expr(span);
+        }
+        let kind = HirExprKind.HashContains(table=table, key=key, negated=negated);
+        return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+    }
+
+    # ---- Mismatched operands ----
+
+    # The error for comparing two values of an opaque standard library type.
+    fn opaque_compare_error(
+        self,
+        kind: OpaqueKind,
+        op: str,
+        op_span: tuple<int, int, int>,
+    ) -> diag_types.Diagnostic {
+        let name = kind.qualified_name();
+        let diag = diag_types.Diagnostic.error(f"`{name}` values cannot be compared with `{op}`");
+        diag.add_label(op_span, f"`{name}` implements neither `Eq` nor `Ord`");
+        if kind == OpaqueKind.IoError {
+            diag.add_help("compare their messages instead: `a.message() == b.message()`");
+        }
+        return diag;
+    }
+
+    # Reports two operands of different types; `numeric_note` adds the rule about
+    # numeric conversions to a mix of `int` and `float`.
+    fn report_operand_mismatch(
+        self,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        numeric_note: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let (l, r) = (self.types.name(lhs.ty), self.types.name(rhs.ty));
+        let diag = diag_types.Diagnostic.error(f"mismatched types: expected `{l}`, found `{r}`");
+        diag.add_label(rhs.span, f"expected `{l}`, found `{r}`");
+        diag.add_secondary(lhs.span, f"this is {assign.a_type(l)}");
+        let (int_ty, float_ty) = (types_defs.TYPE_INT, types_defs.TYPE_FLOAT);
+        if (lhs.ty == float_ty and rhs.ty == int_ty) or (lhs.ty == int_ty and rhs.ty == float_ty) {
+            diag.add_help("use `float(x)` to convert an `int` to a `float`");
+            if numeric_note {
+                diag.add_note("there are no implicit numeric conversions, see DESIGN.md section 4.3");
+            }
+        } else {
+            let help = self.bytes_str_mismatch_help(lhs.ty, rhs.ty);
+            if help is not None {
+                diag.add_help(help);
+            }
+        }
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # ---- Protocols ----
+
+    # Whether `==` is defined on `ty`, recording the `__eq__` methods the code
+    # generator needs inside containers.
+    fn ensure_eq(self, ty: int, at: tuple<int, int, int>) -> bool {
+        match self.types.get(ty) {
+            TypeKind.Error | TypeKind.Int | TypeKind.Float | TypeKind.Bool => { return True; }
+            TypeKind.Str | TypeKind.Bytes => { return True; }
+            TypeKind.Unit | TypeKind.Dict(_, _) | TypeKind.Set(_) => { return False; }
+            TypeKind.Opaque(_) | TypeKind.CPtr => { return False; }
+            TypeKind.List(elem) => { return self.ensure_eq(elem, at); }
+            TypeKind.Optional(elem) => { return self.ensure_eq(elem, at); }
+            TypeKind.Tuple(id) => {
+                for member in self.types.tuple_members(id) {
+                    if not self.ensure_eq(member, at) {
+                        return False;
+                    }
+                }
+                return True;
+            }
+            # When both payloads are `Eq`; unit counts.
+            TypeKind.Result(ok, err) => {
+                return (ok == types_defs.TYPE_UNIT or self.ensure_eq(ok, at))
+                    and (err == types_defs.TYPE_UNIT or self.ensure_eq(err, at));
+            }
+            TypeKind.Struct(_) | TypeKind.Enum(_) => {
+                let nominal = self.types.nominal_of(ty);
+                if nominal is None {
+                    return False;
+                }
+                let func = self.proto_method(nominal, BuiltinTrait.Eq, at);
+                if func is None {
+                    return False;
+                }
+                self.traits.eq_fns.insert(nominal, func);
+                return True;
+            }
+        }
+    }
+
+    # Whether `print` can render `ty`, recording the `__repr__` methods the code
+    # generator needs inside containers.
+    fn ensure_repr(self, ty: int, at: tuple<int, int, int>) -> bool {
+        match self.types.get(ty) {
+            TypeKind.Error | TypeKind.Int | TypeKind.Float | TypeKind.Bool => { return True; }
+            TypeKind.Str | TypeKind.Bytes => { return True; }
+            TypeKind.Opaque(kind) => { return kind.has_repr(); }
+            TypeKind.Unit | TypeKind.CPtr => { return False; }
+            TypeKind.List(elem) => { return self.ensure_repr(elem, at); }
+            TypeKind.Optional(elem) => { return self.ensure_repr(elem, at); }
+            TypeKind.Set(elem) => { return self.ensure_repr(elem, at); }
+            TypeKind.Dict(key, value) => {
+                return self.ensure_repr(key, at) and self.ensure_repr(value, at);
+            }
+            TypeKind.Tuple(id) => {
+                for member in self.types.tuple_members(id) {
+                    if not self.ensure_repr(member, at) {
+                        return False;
+                    }
+                }
+                return True;
+            }
+            TypeKind.Result(ok, err) => {
+                return (ok == types_defs.TYPE_UNIT or self.ensure_repr(ok, at))
+                    and (err == types_defs.TYPE_UNIT or self.ensure_repr(err, at));
+            }
+            TypeKind.Struct(_) | TypeKind.Enum(_) => {
+                let nominal = self.types.nominal_of(ty);
+                if nominal is None {
+                    return False;
+                }
+                let func = self.proto_method(nominal, BuiltinTrait.Repr, at);
+                if func is None {
+                    return False;
+                }
+                self.traits.repr_fns.insert(nominal, func);
+                return True;
+            }
+        }
+    }
+
+    # Whether `<`, and with it `==`, is defined on `ty`: lexicographically on
+    # tuples, through `__lt__` and `__eq__` on a struct or enum.
+    fn ensure_ord(self, ty: int, at: tuple<int, int, int>) -> bool {
+        match self.types.get(ty) {
+            TypeKind.Error | TypeKind.Int | TypeKind.Float => { return True; }
+            TypeKind.Bool | TypeKind.Str => { return True; }
+            TypeKind.Tuple(id) => {
+                for member in self.types.tuple_members(id) {
+                    if not self.ensure_ord(member, at) or not self.ensure_eq(member, at) {
+                        return False;
+                    }
+                }
+                return True;
+            }
+            TypeKind.Struct(_) | TypeKind.Enum(_) => {
+                let nominal = self.types.nominal_of(ty);
+                if nominal is None {
+                    return False;
+                }
+                if self.proto_method(nominal, BuiltinTrait.Ord, at) is None {
+                    return False;
+                }
+                return self.ensure_eq(ty, at);
+            }
+            _ => { return False; }
+        }
+    }
+
+    # A call of a protocol method or helper with `args` in parameter order,
+    # evaluated in `eval_order`.
+    fn call_fn(
+        self,
+        func: int,
+        args: list<HirExpr>,
+        eval_order: list<int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let kind = HirExprKind.Call(func=func, args=args, eval_order=eval_order);
+        return HirExpr.new(kind, self.sigs[func].ret, span);
+    }
+
+    # `repr(v)` as a `str`, after `ensure_repr` accepted it: what `print` writes
+    # for `v` inside a container.
+    fn repr_value(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr {
+        if value.ty != types_defs.TYPE_STR and assign.is_scalar(value.ty) {
+            return HirExpr.new(HirExprKind.StrFrom(value), types_defs.TYPE_STR, span);
+        }
+        let nominal = self.types.nominal_of(value.ty);
+        if nominal is None {
+            return HirExpr.new(HirExprKind.Repr(value), types_defs.TYPE_STR, span);
+        }
+        let func = self.proto_method(nominal, BuiltinTrait.Repr, span);
+        if func is None {
+            return HirExpr.new(HirExprKind.Str(""), types_defs.TYPE_STR, span);
+        }
+        return self.call_fn(func, [value], [0], span);
+    }
+}
+
+fn ctor_variant(expr: Expr) -> Variant | None {
+    match expr.kind {
+        ExprKind.ResultCtor(variant=variant, ..) => { return variant; }
+        _ => { return None; }
+    }
+}
+
+fn is_optional_result(c: Checker, ty: int) -> bool {
+    let inner = c.types.as_optional(ty);
+    if inner is None {
+        return False;
+    }
+    return c.types.as_result(inner) is not None;
+}
+
+# Whether `expr` is a constructor that cannot infer its whole type on its own.
+fn needs_hint(c: Checker, expr: Expr) -> bool {
+    return ctor_variant(expr) is not None or c.enum_ctor_needs_hint(expr);
+}

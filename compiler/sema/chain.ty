@@ -1,0 +1,108 @@
+# Comparison chains, `a < b < c`.
+#
+# A chain means `a < b and b < c`, except that `b` is evaluated exactly once: the
+# links run left to right and the first false one skips the rest. Every link is
+# checked by the rules of a single comparison, so a chain accepts exactly the
+# operators and operand types a lone comparison does, and narrows nothing.
+#
+# The middle operands are remembered in `Checker.chain_operands`: the first link
+# to lower one stores its value into a hidden temporary and yields it, and the
+# next link reads the temporary back. A literal, a local or the payload of a
+# narrowed local needs no temporary, because reading it twice has no effect.
+
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.state.Checker;
+import sema.types_defs;
+
+pub trait ComparisonChains {
+    fn check_compare_chain(
+        self,
+        left: Expr,
+        tail: list<CompareTail>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn chain_operand(self, expr: Expr, expected: int | None) -> HirExpr | None;
+}
+
+impl ComparisonChains for Checker {
+    # Checks a chain of two or more comparisons.
+    fn check_compare_chain(
+        self,
+        left: Expr,
+        tail: list<CompareTail>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let last = len(tail) - 1;
+        for i in range(last) {
+            self.chain_operands.insert(tail[i].rhs, None);
+        }
+        let links: list<HirExpr> = [];
+        let mut lhs = left;
+        for entry in tail {
+            let link_span = diag_types.span_merge(lhs.span, entry.rhs.span);
+            links.append(self.check_compare(lhs, [entry], link_span));
+            lhs = entry.rhs;
+        }
+        for i in range(last) {
+            self.chain_operands.remove(tail[i].rhs);
+        }
+        for link in links {
+            if link.ty == types_defs.TYPE_ERROR {
+                return self.error_expr(span);
+            }
+        }
+        # `l1 and (l2 and (… and ln))`: the first false link skips the rest.
+        let mut chain = links[last];
+        for i in range(last - 1, -1, -1) {
+            let kind = HirExprKind.And(lhs=links[i], rhs=chain);
+            chain = HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+        }
+        return chain;
+    }
+
+    # Lowers `expr` when it is a middle operand of a chain being checked; `None`
+    # when it is not one. The first visit lowers it for real, every later one reads
+    # its value again.
+    fn chain_operand(self, expr: Expr, expected: int | None) -> HirExpr | None {
+        let known = self.chain_operands.get(expr);
+        if known is None {
+            return None;
+        }
+        let reread = known.reread;
+        if reread is not None {
+            return copy_of(reread);
+        }
+        self.chain_operands.remove(expr);
+        let value = self.check_expr_hint(expr, expected);
+        let (first, later) = stash_operand(self, value);
+        self.chain_operands.insert(expr, later);
+        return first;
+    }
+}
+
+fn copy_of(expr: HirExpr) -> HirExpr {
+    return HirExpr.new(expr.kind, expr.ty, expr.span);
+}
+
+# The first use of the middle operand `value`, and its later reads. A unit operand
+# is an error in every link, so it needs no temporary either.
+fn stash_operand(c: Checker, value: HirExpr) -> tuple<HirExpr, HirExpr> {
+    if assign.is_effect_free(value) or value.ty == types_defs.TYPE_ERROR {
+        return (value, copy_of(value));
+    }
+    if value.ty == types_defs.TYPE_UNIT {
+        return (value, copy_of(value));
+    }
+    let temp = c.declare_hidden("chain", value.ty, value.span);
+    let read = HirExpr.new(HirExprKind.Local(temp), value.ty, value.span);
+    let stmts = HirBlock(stmts=[HirStmt.Assign(local=temp, value=value)]);
+    let kind = HirExprKind.Seq(stmts=stmts, value=copy_of(read));
+    return (HirExpr.new(kind, value.ty, value.span), read);
+}

@@ -1,0 +1,308 @@
+# Constant expressions: top-level constants and default parameter values, which
+# are folded here and substituted at every use.
+#
+# The supported forms are literals, references to constants declared earlier, the
+# unary, arithmetic, bitwise and comparison operators, and `and` / `or` / `not`.
+# Anything else, in particular any function call, is rejected.
+
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.ops.BinOp;
+import ast.ops.BoolOp;
+import ast.ops.CmpOp;
+import ast.ops.UnaryOp;
+import diag.types as diag_types;
+import sema.assign;
+import sema.consts_ops;
+import sema.consts_ops.Folded;
+import sema.consts_ops.Order;
+import sema.mod_names;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.symbols.ConstValue;
+
+# What compile-time reflection makes of a constant expression: not a form of its
+# own, or evaluated, to `None` when that was an error.
+pub union ConstAttempt {
+    NotReflective
+    Evaluated(ConstValue | None)
+}
+
+pub trait ConstEvaluation {
+    fn eval_const(self, expr: Expr) -> ConstValue | None;
+}
+
+impl ConstEvaluation for Checker {
+    # Evaluates `expr` as a constant, reporting why it is not one. An error node is
+    # no constant without a diagnostic of its own.
+    fn eval_const(self, expr: Expr) -> ConstValue | None {
+        match self.try_eval_reflect_const(expr) {
+            ConstAttempt.Evaluated(value) => { return value; }
+            ConstAttempt.NotReflective => {}
+        }
+        match expr.kind {
+            ExprKind.Error => { return None; }
+            # Only usable as the default of a `T | None`; every other use is
+            # rejected by the type check that follows.
+            ExprKind.None_ => { return ConstValue.Unit; }
+            ExprKind.Int(v) => { return ConstValue.Int(v); }
+            ExprKind.Float(v) => { return ConstValue.Float(v); }
+            ExprKind.Bool(v) => { return ConstValue.Bool(v); }
+            ExprKind.Str(v) => { return ConstValue.Str(v); }
+            ExprKind.Name(name) => {
+                let key = self.key_of(name);
+                if key in self.consts {
+                    return self.consts[key].value;
+                }
+                not_constant(self, expr.span, "only constants declared earlier may be used");
+                return None;
+            }
+            ExprKind.Unary(op=op, expr=inner, ..) => {
+                return eval_unary(self, op, inner, expr.span);
+            }
+            ExprKind.Binary(op=op, lhs=lhs, rhs=rhs, ..) => {
+                return eval_binary(self, op, lhs, rhs, expr.span);
+            }
+            ExprKind.BoolOp(op=op, lhs=lhs, rhs=rhs, ..) => {
+                return eval_bool_op(self, op, lhs, rhs, expr.span);
+            }
+            ExprKind.Compare(left=left, tail=tail) => {
+                return eval_compare(self, left, tail, expr.span);
+            }
+            _ => {
+                report_other(self, expr);
+                return None;
+            }
+        }
+    }
+}
+
+# Reports a form that is never constant.
+fn report_other(c: Checker, expr: Expr) {
+    if not c.is_extern_call_expr(expr) {
+        not_constant(c, expr.span, "this is not a constant expression");
+        return;
+    }
+    let diag = diag_types.Diagnostic.error(
+        "a C function cannot be called in a constant initializer",
+    );
+    diag.add_label(expr.span, "C calls cannot run at compile time");
+    c.error(diag);
+}
+
+fn eval_unary(
+    c: Checker,
+    op: UnaryOp,
+    inner: Expr,
+    span: tuple<int, int, int>,
+) -> ConstValue | None {
+    let value = c.eval_const(inner);
+    if value is None {
+        return None;
+    }
+    match (op, value) {
+        (UnaryOp.Neg, ConstValue.Int(v)) => { return ConstValue.Int(-v); }
+        (UnaryOp.Neg, ConstValue.Float(v)) => { return ConstValue.Float(-v); }
+        (UnaryOp.Pos, ConstValue.Int(_)) => { return value; }
+        (UnaryOp.Pos, ConstValue.Float(_)) => { return value; }
+        (UnaryOp.BitNot, ConstValue.Int(v)) => { return ConstValue.Int(~v); }
+        (UnaryOp.Not, ConstValue.Bool(v)) => { return ConstValue.Bool(not v); }
+        _ => {
+            const_type_error(c, span, op.as_str(), value, value);
+            return None;
+        }
+    }
+}
+
+fn eval_bool_op(
+    c: Checker,
+    op: BoolOp,
+    lhs: Expr,
+    rhs: Expr,
+    span: tuple<int, int, int>,
+) -> ConstValue | None {
+    let a = c.eval_const(lhs);
+    if a is None {
+        return None;
+    }
+    # `False and x` and `True or x` never evaluate `x`, as at run time.
+    let decided = a == ConstValue.Bool(op == BoolOp.Or);
+    let b = eval_reached(c, rhs, not decided);
+    if b is None {
+        return None;
+    }
+    match (a, b) {
+        (ConstValue.Bool(x), ConstValue.Bool(y)) => {
+            let holds = if op == BoolOp.And { x and y } else { x or y };
+            return ConstValue.Bool(holds);
+        }
+        _ => {
+            const_type_error(c, span, op.as_str(), a, b);
+            return None;
+        }
+    }
+}
+
+# A chain holds when every link does, and stops at the first link that does not:
+# the operands after it are checked but never evaluated, as at run time.
+fn eval_compare(
+    c: Checker,
+    left: Expr,
+    tail: list<CompareTail>,
+    span: tuple<int, int, int>,
+) -> ConstValue | None {
+    match c.try_eval_type_compare(left, tail, span) {
+        ConstAttempt.Evaluated(value) => { return value; }
+        ConstAttempt.NotReflective => {}
+    }
+    let first = c.eval_const(left);
+    if first is None {
+        return None;
+    }
+    let mut lhs: ConstValue = first;
+    let mut holds = True;
+    for link in tail {
+        let rhs = eval_reached(c, link.rhs, holds);
+        if rhs is None {
+            return None;
+        }
+        let value = const_compare(c, link.op, lhs, rhs, span);
+        if value is None {
+            return None;
+        }
+        holds = holds and value;
+        lhs = rhs;
+    }
+    return ConstValue.Bool(holds);
+}
+
+# Evaluates `expr` or, when a short-circuit means it is never reached, only checks
+# it: an error in its value, such as a division by zero, is then not an error,
+# while one in its types still is.
+fn eval_reached(c: Checker, expr: Expr, reached: bool) -> ConstValue | None {
+    if reached {
+        return c.eval_const(expr);
+    }
+    c.const_unreached += 1;
+    let value = c.eval_const(expr);
+    c.const_unreached -= 1;
+    return value;
+}
+
+# Reports an error in the value of a constant expression or, in an operand that is
+# never evaluated, gives `stand_in`, so that the rest of the expression is still
+# checked.
+fn const_fault(c: Checker, diag: diag_types.Diagnostic, stand_in: ConstValue) -> ConstValue | None {
+    if c.const_unreached > 0 {
+        return stand_in;
+    }
+    c.error(diag);
+    return None;
+}
+
+fn not_constant(c: Checker, span: tuple<int, int, int>, label: str) {
+    let diag = diag_types.Diagnostic.error("expected a constant expression");
+    diag.add_label(span, label);
+    diag.add_note("constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3");
+    c.error(diag);
+}
+
+fn const_type_error(
+    c: Checker,
+    span: tuple<int, int, int>,
+    op: str,
+    a: ConstValue,
+    b: ConstValue,
+) {
+    let (x, y) = (consts_ops.const_type_name(a), consts_ops.const_type_name(b));
+    let diag = diag_types.Diagnostic.error(f"`{op}` cannot be applied to `{x}` and `{y}`");
+    diag.add_label(span, "invalid constant expression");
+    c.error(diag);
+}
+
+# Whether `expr` lowers directly to a `float` literal at run time: a literal, a
+# named constant, or unary `+` or `-` around one.
+fn is_literal_or_const_name(expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.Float(_) | ExprKind.Name(_) => { return True; }
+        ExprKind.Unary(op=op, expr=inner, ..) => {
+            return (op == UnaryOp.Pos or op == UnaryOp.Neg) and is_literal_or_const_name(inner);
+        }
+        _ => { return False; }
+    }
+}
+
+fn eval_binary(
+    c: Checker,
+    op: BinOp,
+    lhs: Expr,
+    rhs: Expr,
+    span: tuple<int, int, int>,
+) -> ConstValue | None {
+    let a = c.eval_const(lhs);
+    if a is None {
+        return None;
+    }
+    let b = c.eval_const(rhs);
+    if b is None {
+        return None;
+    }
+    let folded = match (a, b) {
+        (ConstValue.Int(x), ConstValue.Int(y)) => { consts_ops.fold_int(op, x, y) }
+        (ConstValue.Float(x), ConstValue.Float(y)) => {
+            consts_ops.fold_float(op, x, y, is_literal_or_const_name(rhs))
+        }
+        (ConstValue.Str(x), ConstValue.Str(y)) => {
+            if op == BinOp.Add { Folded.Value(ConstValue.Str(x + y)) } else { Folded.NoOperator }
+        }
+        _ => { Folded.NoOperator }
+    };
+    match folded {
+        Folded.Value(value) => { return value; }
+        Folded.NoOperator => {
+            const_type_error(c, span, op.as_str(), a, b);
+            return None;
+        }
+        Folded.DivisionByZero(stand_in=stand_in) => {
+            let diag = diag_types.Diagnostic.error("division by zero in a constant expression");
+            diag.add_label(span, "this divides by zero");
+            return const_fault(c, diag, stand_in);
+        }
+        Folded.NegativeExponent(stand_in=stand_in) => {
+            let diag = diag_types.Diagnostic.error("negative exponent in an integer power");
+            diag.add_label(span, "`int ** int` needs a non-negative exponent");
+            diag.add_help("use `float(x) ** float(y)` for a negative exponent");
+            return const_fault(c, diag, stand_in);
+        }
+        Folded.NegativeShift(stand_in=stand_in) => {
+            let diag = diag_types.Diagnostic.error("negative shift amount");
+            diag.add_label(span, "a shift amount must not be negative");
+            return const_fault(c, diag, stand_in);
+        }
+    }
+}
+
+fn const_compare(
+    c: Checker,
+    op: CmpOp,
+    a: ConstValue,
+    b: ConstValue,
+    span: tuple<int, int, int>,
+) -> bool | None {
+    match consts_ops.order_of(a, b) {
+        Order.Known(order) => {
+            let value = consts_ops.compare_holds(op, order);
+            if value is None {
+                c.unsupported(span, "the `is` operator", "M3");
+            }
+            return value;
+        }
+        # A NaN differs from everything, and no other comparison holds.
+        Order.Unordered => { return op == CmpOp.Ne; }
+        Order.Mixed => {
+            const_type_error(c, span, op.as_str(), a, b);
+            return None;
+        }
+    }
+}

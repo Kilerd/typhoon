@@ -1,0 +1,87 @@
+# Self-tests of storing one type where another is required.
+
+import sema.s1a_tests_support as tests;
+
+fn test_widening() {
+    tests.accepts(
+        "widening",
+        ["struct P {", "    n: int", "}"],
+        "(n: int, p: P, b: bytes) -> int | None",
+        [
+            "let a: int | None = n;",
+            "let q: P | None = p;",
+            "let c: bytes | None = b;",
+            "let d: str | None = None;",
+            "return 1;",
+        ],
+        [
+            "  local a: int | None",
+            "  local q: P | None",
+            "  local c: bytes | None",
+            "  local d: str | None",
+            "  a = some(n:int):int | None",
+            "  q = p:P | None",
+            "  c = b:bytes | None",
+            "  d = None:str | None",
+            "  return some(1:int):int | None",
+        ],
+    );
+}
+
+fn test_mismatches() {
+    tests.rejects(
+        "mismatches",
+        [],
+        "(n: int, x: float, o: int | None, b: bytes, s: str)",
+        [
+            "let a: float = n;",
+            "let c: int = x;",
+            "let d: int = o;",
+            "let e: bool = n;",
+            "let f: str = b;",
+            "let g: bytes = s;",
+            "let h: int = None;",
+            "let i: str | None = n;",
+        ],
+        [
+            "mismatched types: expected `float`, found `int` / ^[n] expected `float`, found `int` / help: use `float(x)` to convert an `int`",
+            "mismatched types: expected `int`, found `float` / ^[x] expected `int`, found `float` / help: use `int(x)` to convert a `float`",
+            "mismatched types: expected `int`, found `int | None` / ^[o] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+            "mismatched types: expected `bool`, found `int` / ^[n] expected `bool`, found `int` / help: compare explicitly, e.g. `x != 0`",
+            "mismatched types: expected `str`, found `bytes` / ^[b] expected `str`, found `bytes` / help: decode it with `b.decode()`, which returns a `Result`, or with `b.decode_lossy()`",
+            "mismatched types: expected `bytes`, found `str` / ^[s] expected `bytes`, found `str` / help: convert with `s.encode()`",
+            "mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None`",
+            "mismatched types: expected `str | None`, found `int` / ^[n] expected `str | None`, found `int`",
+        ],
+    );
+}
+
+fn test_a_loop_bound() {
+    tests.rejects(
+        "a loop bound",
+        [],
+        "(n: int)",
+        ["for i in range(\"a\") {", "let a: int = i;", "}", "for i in range(n, nope) {", "}"],
+        [
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_a_wrong_result() {
+    tests.rejects(
+        "a wrong result",
+        [],
+        "(s: str) -> int",
+        ["return s;"],
+        ["mismatched types: expected `int`, found `str` / ^[s] expected `int`, found `str`"],
+    );
+}
+
+pub fn run() {
+    test_widening();
+    test_mismatches();
+    test_a_loop_bound();
+    test_a_wrong_result();
+}

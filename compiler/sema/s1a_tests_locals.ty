@@ -1,0 +1,246 @@
+# Self-tests of single steps on locals and values, apart from any statement: a
+# conversion to `T | None`, the state a declaration leaves, a second assignment,
+# and the constants of each comparison.
+
+import ast.ops.CmpOp;
+import ast.types.Ident;
+import sema.assign;
+import sema.bindings;
+import sema.bindings_assign;
+import sema.consts_ops;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_tests_support;
+import sema.mod_tests_support.Merged;
+import sema.s1a_tests_support as tests;
+import sema.state_fn.Binding;
+import sema.state_fn.BindingKind;
+import sema.state_fn.NarrowState;
+import sema.symbols.ConstValue;
+import sema.types_defs;
+
+# A checker inside a function `f(n: int)`, and the program it checks.
+fn open() -> Merged {
+    let merged = tests.declare_source(tests.program([], "(n: int)", []));
+    let _ = tests.open_function(merged.program.checker, tests.fn_decls(merged)[0]);
+    return merged;
+}
+
+fn check_diags(merged: Merged, expected: list<str>, label: str) {
+    mod_tests_support.check_lines(mod_tests_support.diag_lines(merged, 0), expected, label);
+}
+
+# The place of the parameter `n`, which the diagnostics of these tests point at.
+fn place(merged: Merged) -> tuple<int, int, int> {
+    return tests.fn_decls(merged)[0].params[0].name.span;
+}
+
+fn hir(kind: HirExprKind, ty: int, merged: Merged) -> HirExpr {
+    return HirExpr.new(kind, ty, place(merged));
+}
+
+# ---- Conversions ----
+
+fn test_coerce() {
+    let m = open();
+    let c = m.program.checker;
+    let (int_ty, error) = (types_defs.TYPE_INT, types_defs.TYPE_ERROR);
+    let maybe = c.types.optional_of(int_ty);
+    let one = hir(HirExprKind.Int(1), int_ty, m);
+    let failed = c.error_expr(place(m));
+    let unit = hir(HirExprKind.Unit, types_defs.TYPE_UNIT, m);
+    mod_tests_support.check_true(c.coerce(one, int_ty) is one, "the same type");
+    mod_tests_support.check_true(c.coerce(failed, int_ty) is failed, "an error stays one");
+    mod_tests_support.check_true(c.coerce(one, error) is one, "nothing is known to be needed");
+    mod_tests_support.check_true(c.coerce(one, maybe).ty == maybe, "`int` as `int | None`");
+    mod_tests_support.check_true(c.coerce(unit, maybe).ty == maybe, "`None` as `int | None`");
+    c.mismatch(place(m), int_ty, error);
+    c.mismatch(place(m), error, int_ty);
+    check_diags(m, [], "accepted conversions");
+    let label = "rejected conversions";
+    mod_tests_support.check_true(c.coerce(one, types_defs.TYPE_STR).ty == error, label);
+    let text = hir(HirExprKind.Str("a"), types_defs.TYPE_STR, m);
+    mod_tests_support.check_true(c.coerce(text, maybe).ty == error, label);
+    check_diags(
+        m,
+        [
+            "mismatched types: expected `str`, found `int` / ^[n] expected `str`, found `int`",
+            "mismatched types: expected `int | None`, found `str` / ^[n] expected `int | None`, found `str`",
+        ],
+        label,
+    );
+}
+
+# A call that returns nothing still runs where its `None` is stored.
+fn test_coerce_unit_call() {
+    let m = open();
+    let c = m.program.checker;
+    let maybe = c.types.optional_of(types_defs.TYPE_INT);
+    let call = hir(HirExprKind.Call(func=0, args=[], eval_order=[]), types_defs.TYPE_UNIT, m);
+    match c.coerce(call, maybe).kind {
+        HirExprKind.Seq(stmts=stmts, value=value) => {
+            mod_tests_support.check_true(len(stmts.stmts) == 1, "the call runs once");
+            mod_tests_support.check_true(value.ty == maybe, "then gives `None`");
+        }
+        _ => { mod_tests_support.fail("a call that returns nothing was dropped"); }
+    }
+}
+
+# While a generic function is checked, a value that code deferred to its instances
+# may have narrowed is not reported.
+fn test_deferred_narrowing() {
+    let m = open();
+    let c = m.program.checker;
+    let maybe = c.types.optional_of(types_defs.TYPE_INT);
+    c.fn_state.reflect.saw_deferred_const = True;
+    c.generics.validating = True;
+    c.require_narrowed(place(m), maybe);
+    check_diags(m, [], "deferred narrowing");
+    c.fn_state.reflect.saw_deferred_const = False;
+    c.require_narrowed(place(m), maybe);
+    c.fn_state.reflect.saw_deferred_const = True;
+    c.generics.validating = False;
+    c.require_narrowed(place(m), maybe);
+    let expected = tests.may_be_none("n", "int");
+    check_diags(m, [expected, expected], "nothing was deferred");
+}
+
+fn test_effect_free() {
+    let m = open();
+    let int_ty = types_defs.TYPE_INT;
+    let local = hir(HirExprKind.Local(0), int_ty, m);
+    let sum = hir(HirExprKind.And(lhs=local, rhs=local), int_ty, m);
+    for kind in [
+        HirExprKind.Local(0),
+        HirExprKind.Int(1),
+        HirExprKind.Float(1.0),
+        HirExprKind.Bool(True),
+        HirExprKind.Str("a"),
+        HirExprKind.Unit,
+        HirExprKind.NoneRef,
+        HirExprKind.OptionalValue(local),
+    ] {
+        mod_tests_support.check_true(assign.is_effect_free(hir(kind, int_ty, m)), "no effect");
+    }
+    for kind in [HirExprKind.And(lhs=local, rhs=local), HirExprKind.OptionalValue(sum)] {
+        mod_tests_support.check_true(not assign.is_effect_free(hir(kind, int_ty, m)), "an effect");
+    }
+}
+
+# ---- Declarations and assignments ----
+
+fn test_poisoned_names() {
+    let m = open();
+    let c = m.program.checker;
+    let state = c.fn_state;
+    c.declare_poisoned_local(Ident.new("n", place(m)));
+    mod_tests_support.check_true(len(state.locals) == 1, "a name in scope keeps its local");
+    c.declare_poisoned_local(Ident.new("x", place(m)));
+    let id = state.scope.get("x");
+    mod_tests_support.check_true(id == 1, "a new name gets a local");
+    mod_tests_support.check_true(state.locals[1].ty == types_defs.TYPE_ERROR, "of the error type");
+    mod_tests_support.check_true(state.assigned.is_definite(1), "that holds a value");
+    mod_tests_support.check_true(
+        not state.locals[1].members_in_place and not state.locals[1].is_param,
+        "and is an ordinary one",
+    );
+}
+
+# One target of a tuple assignment, whose value was checked already.
+fn test_assign_checked_name() {
+    let m = open();
+    let c = m.program.checker;
+    let at = place(m);
+    let maybe = c.types.optional_of(types_defs.TYPE_INT);
+    let id = c.declare_local("x", maybe, at, c.let_binding(False), False);
+    let one = hir(HirExprKind.Int(1), types_defs.TYPE_INT, m);
+    let text = hir(HirExprKind.Str("a"), types_defs.TYPE_STR, m);
+    let x = Ident.new("x", at);
+    c.fn_state.narrowed.insert(id, NarrowState.NotNone);
+    mod_tests_support.check_true(c.assign_checked_name(x, at, one) is not None, "a store");
+    mod_tests_support.check_true(c.fn_state.assigned.is_definite(id), "`x` is assigned");
+    mod_tests_support.check_true(c.fn_state.narrowed.get(id) is None, "`x` may be `None` again");
+    mod_tests_support.check_true(c.assign_checked_name(x, at, text) is None, "a mismatch");
+    let y = Ident.new("y", at);
+    mod_tests_support.check_true(c.assign_checked_name(y, at, one) is None, "no variable");
+    check_diags(
+        m,
+        [
+            "cannot assign twice to immutable variable `x` / ^[n] cannot assign twice to immutable variable / -[n] `x` is declared here / help: consider making this binding mutable: `let mut x`",
+            "mismatched types: expected `int | None`, found `str` / ^[n] expected `int | None`, found `str`",
+            "cannot assign to undeclared variable `y` / ^[n] not declared in this scope / help: declare it with `let y = ...` or `let mut y = ...`",
+        ],
+        "assigning a checked value",
+    );
+}
+
+fn test_rebind_other_bindings() {
+    let m = open();
+    let c = m.program.checker;
+    let at = place(m);
+    for kind in [BindingKind.Pattern, BindingKind.SelfParam, BindingKind.Hidden] {
+        let binding = Binding(kind=kind, mutable=False, loop_depth=0);
+        let id = c.declare_local("v", types_defs.TYPE_INT, at, binding, True);
+        c.check_rebind(id, Ident.new("v", at));
+    }
+    check_diags(
+        m,
+        [
+            "cannot assign twice to immutable variable `v` / ^[n] cannot assign twice to immutable variable / -[n] `v` is bound by this pattern / help: consider making this binding mutable: `mut v`",
+            "cannot assign to `self` / ^[n] `self` cannot be rebound / help: assign to a field instead, e.g. `self.x = ...`",
+        ],
+        "assigning other bindings",
+    );
+}
+
+# ---- Constants ----
+
+# Which of `==`, `!=`, `<`, `<=`, `>` and `>=` hold of `a` and `b`.
+fn holding(a: ConstValue, b: ConstValue) -> str {
+    match consts_ops.order_of(a, b) {
+        consts_ops.Order.Known(order) => {
+            let held: list<str> = [];
+            for op in [CmpOp.Eq, CmpOp.Ne, CmpOp.Lt, CmpOp.Le, CmpOp.Gt, CmpOp.Ge] {
+                if consts_ops.compare_holds(op, order) == True {
+                    held.append(op.as_str());
+                }
+            }
+            return " ".join(held);
+        }
+        consts_ops.Order.Unordered => { return "unordered"; }
+        consts_ops.Order.Mixed => { return "mixed"; }
+    }
+}
+
+fn test_const_order() {
+    let nan = 0.0 / 0.0;
+    for pair in [
+        (ConstValue.Int(-1), ConstValue.Int(1)),
+        (ConstValue.Float(-1.5), ConstValue.Float(2.5)),
+        (ConstValue.Str("a"), ConstValue.Str("b")),
+        (ConstValue.Bool(False), ConstValue.Bool(True)),
+    ] {
+        let (low, high) = pair;
+        let label = consts_ops.const_type_name(low);
+        mod_tests_support.check_str(holding(low, high), "!= < <=", label);
+        mod_tests_support.check_str(holding(high, low), "!= > >=", label);
+        mod_tests_support.check_str(holding(low, low), "== <= >=", label);
+        mod_tests_support.check_str(holding(high, high), "== <= >=", label);
+    }
+    let one = ConstValue.Float(1.0);
+    mod_tests_support.check_str(holding(ConstValue.Float(nan), one), "unordered", "NaN first");
+    mod_tests_support.check_str(holding(one, ConstValue.Float(nan)), "unordered", "NaN second");
+    mod_tests_support.check_str(holding(one, ConstValue.Int(1)), "mixed", "two types");
+    mod_tests_support.check_str(holding(ConstValue.Unit, ConstValue.Unit), "mixed", "`None`");
+}
+
+pub fn run() {
+    test_coerce();
+    test_coerce_unit_call();
+    test_deferred_narrowing();
+    test_effect_free();
+    test_poisoned_names();
+    test_assign_checked_name();
+    test_rebind_other_bindings();
+    test_const_order();
+}

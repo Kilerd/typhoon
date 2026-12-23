@@ -1,0 +1,189 @@
+# f-strings and their format specs.
+
+import ast.nodes.Expr;
+import ast.nodes.FStringPart;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirFStringPart;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_names;
+
+# The largest precision of a `.Nf` spec.
+const MAX_PRECISION: int = 32;
+
+pub trait FStringChecks {
+    fn check_fstring(self, parts: list<FStringPart>, span: tuple<int, int, int>) -> HirExpr;
+}
+
+impl FStringChecks for Checker {
+    fn check_fstring(self, parts: list<FStringPart>, span: tuple<int, int, int>) -> HirExpr {
+        let out: list<HirFStringPart> = [];
+        for part in parts {
+            match part {
+                FStringPart.Literal(value=text, ..) => {
+                    if text != "" {
+                        out.append(HirFStringPart.Literal(text));
+                    }
+                }
+                FStringPart.Expr(expr=expr, spec=spec, span=hole, ..) => {
+                    let value = check_hole(self, expr, spec, hole);
+                    if value is not None {
+                        out.append(value);
+                    }
+                }
+            }
+        }
+        return HirExpr.new(HirExprKind.FString(out), types_defs.TYPE_STR, span);
+    }
+}
+
+# One `{expr:spec}` at `span`; `None` after an error.
+fn check_hole(
+    c: Checker,
+    expr: Expr,
+    spec: str | None,
+    span: tuple<int, int, int>,
+) -> HirFStringPart | None {
+    let value = c.check_expr(expr);
+    if value.ty == types_defs.TYPE_ERROR {
+        return None;
+    }
+    if value.ty == types_defs.TYPE_UNIT {
+        let diag = diag_types.Diagnostic.error("cannot interpolate a value of type `None`");
+        diag.add_label(value.span, "this expression produces no value");
+        c.error(diag);
+        return None;
+    }
+    let scalar = renders_directly(c, value);
+    # A container, or a `T | None` of one, renders exactly as `print` writes it,
+    # through `repr`.
+    if not scalar and not c.ensure_repr(value.ty, value.span) {
+        if not c.derive_failed_in(value.ty, [BuiltinTrait.Repr]) {
+            report_not_renderable(c, value);
+        }
+        return None;
+    }
+    let checked_spec = check_format_spec(c, spec, span, value.ty);
+    if checked_spec is None {
+        return None;
+    }
+    let rendered = if scalar { value } else { c.repr_value(value, value.span) };
+    return HirFStringPart.Value(expr=rendered, spec=checked_spec);
+}
+
+# Whether `value` needs no `repr`: a scalar, a `T | None` of one, which renders as
+# its value or `None`, or a struct instance with a `__repr__`.
+fn renders_directly(c: Checker, value: HirExpr) -> bool {
+    if assign.is_scalar(value.ty) {
+        return True;
+    }
+    let payload = c.types.as_optional(value.ty);
+    if payload is not None {
+        if assign.is_scalar(payload) {
+            return True;
+        }
+    }
+    return c.types.class_of(value.ty) is not None and c.ensure_repr(value.ty, value.span);
+}
+
+fn report_not_renderable(c: Checker, value: HirExpr) {
+    let found = assign.a_type(c.types.name(value.ty));
+    let diag = diag_types.Diagnostic.error(f"cannot interpolate {found}");
+    diag.add_label(value.span, f"this is {found}");
+    diag.add_help("an f-string hole takes any value `print` can render; a struct needs `__repr__` (derive or implement `Repr`), also inside a container");
+    diag.add_note("see DESIGN.md sections 3.7 and 3.11");
+    c.error(diag);
+}
+
+# The format of a value of type `ty` under `spec`, the text after the `:` of the
+# hole at `span`; `None` after an error.
+fn check_format_spec(
+    c: Checker,
+    spec: str | None,
+    span: tuple<int, int, int>,
+    ty: int,
+) -> FormatSpec | None {
+    if spec is None {
+        return FormatSpec.Display;
+    }
+    if spec == "d" {
+        return typed_spec(c, spec, span, ty, types_defs.TYPE_INT, FormatSpec.Display);
+    }
+    if spec == "s" {
+        return typed_spec(c, spec, span, ty, types_defs.TYPE_STR, FormatSpec.Display);
+    }
+    if spec.startswith(".") and spec.endswith("f") {
+        let precision = parse_precision(spec);
+        if precision is not None {
+            let fixed = FormatSpec.Fixed(precision);
+            return typed_spec(c, spec, span, ty, types_defs.TYPE_FLOAT, fixed);
+        }
+        let diag = diag_types.Diagnostic.error(f"invalid format spec `{spec}`");
+        diag.add_label(span, "expected `.Nf` with N between 0 and 32");
+        c.error(diag);
+        return None;
+    }
+    let diag = diag_types.Diagnostic.error(f"unsupported format spec `{spec}`");
+    diag.add_label(span, "not a supported format spec");
+    diag.add_note("M1 supports `{x}`, `{x:d}`, `{x:s}` and `{x:.Nf}`, see DESIGN.md section 3.7");
+    c.error(diag);
+    return None;
+}
+
+# `format` when `ty` is the type `wanted` that `spec` requires, reporting it when
+# it is not.
+fn typed_spec(
+    c: Checker,
+    spec: str,
+    span: tuple<int, int, int>,
+    ty: int,
+    wanted: int,
+    format: FormatSpec,
+) -> FormatSpec | None {
+    if ty == wanted {
+        return format;
+    }
+    let found = c.types.name(ty);
+    let diag = diag_types.Diagnostic.error(
+        f"the format spec `{spec}` requires {assign.a_type(c.types.name(wanted))}, found `{found}`",
+    );
+    diag.add_label(span, f"this is {assign.a_type(found)}");
+    if wanted == types_defs.TYPE_FLOAT and ty == types_defs.TYPE_INT {
+        diag.add_help("use `float(x)` to convert an `int` to a `float`");
+    }
+    c.error(diag);
+    return None;
+}
+
+# The `N` of the spec `.Nf`: decimal digits, which a `+` may precede, for a number
+# up to the largest precision. `None` for anything else.
+fn parse_precision(spec: str) -> int | None {
+    let raw = spec.encode();
+    let end = len(raw) - 1;
+    let mut i = 1;
+    if raw[i] == 0x2B {
+        i += 1;
+    }
+    if i == end {
+        return None;
+    }
+    let mut precision = 0;
+    while i < end {
+        if raw[i] < 0x30 or raw[i] > 0x39 {
+            return None;
+        }
+        # Capped, so that many digits do not overflow.
+        precision = min(precision * 10 + raw[i] - 0x30, MAX_PRECISION + 1);
+        i += 1;
+    }
+    if precision > MAX_PRECISION {
+        return None;
+    }
+    return precision;
+}

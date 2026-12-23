@@ -1,0 +1,183 @@
+# Storing a value of one type where another is required.
+#
+# The only widening is `T` to `T | None`; everything else must match exactly,
+# because there are no implicit conversions.
+
+import diag.types as diag_types;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait Assignability {
+    fn unsupported(self, span: tuple<int, int, int>, what: str, milestone: str);
+    fn mismatch(self, span: tuple<int, int, int>, expected: int, found: int);
+    fn expect_ty(self, expr: HirExpr, expected: int) -> HirExpr;
+    fn coerce(self, expr: HirExpr, expected: int) -> HirExpr;
+    fn require_narrowed(self, span: tuple<int, int, int>, ty: int);
+    fn assignable(self, expected: int, found: int) -> bool;
+}
+
+impl Assignability for Checker {
+    # Reports a feature that parses but has no meaning before `milestone`.
+    fn unsupported(self, span: tuple<int, int, int>, what: str, milestone: str) {
+        let diag = diag_types.Diagnostic.error(
+            f"{what} is not supported yet (planned for {milestone})",
+        );
+        diag.add_label(span, "not supported yet");
+        diag.add_note("see DESIGN.md section 3.10 for the roadmap");
+        self.error(diag);
+    }
+
+    # Reports `expected <a>, found <b>` at `span`.
+    fn mismatch(self, span: tuple<int, int, int>, expected: int, found: int) {
+        if expected == types_defs.TYPE_ERROR or found == types_defs.TYPE_ERROR {
+            return;
+        }
+        let (e, f) = (self.types.name(expected), self.types.name(found));
+        let diag = diag_types.Diagnostic.error(f"mismatched types: expected `{e}`, found `{f}`");
+        diag.add_label(span, f"expected `{e}`, found `{f}`");
+        let help = mismatch_help(self, expected, found);
+        if help is not None {
+            diag.add_help(help);
+        }
+        self.error(diag);
+    }
+
+    # Reports a mismatch unless `expr` already has type `expected`.
+    fn expect_ty(self, expr: HirExpr, expected: int) -> HirExpr {
+        if expr.ty != expected {
+            self.mismatch(expr.span, expected, expr.ty);
+        }
+        return expr;
+    }
+
+    # Adapts `expr` to `expected`, reporting a mismatch when it cannot. Widening
+    # keeps the pointer of a reference, and makes `None` the null one; any other
+    # `T` gets a tag.
+    fn coerce(self, expr: HirExpr, expected: int) -> HirExpr {
+        if expected == types_defs.TYPE_ERROR or expr.ty == types_defs.TYPE_ERROR {
+            return expr;
+        }
+        if expr.ty == expected {
+            return expr;
+        }
+        let want = self.types.as_optional(expected);
+        if want is not None {
+            if expr.ty == want {
+                if not self.types.is_tagged_optional(expected) {
+                    return HirExpr.new(expr.kind, expected, expr.span);
+                }
+                return HirExpr.new(HirExprKind.OptionalSome(expr), expected, expr.span);
+            }
+            if expr.ty == types_defs.TYPE_UNIT {
+                return none_value(expr, expected);
+            }
+        }
+        self.mismatch(expr.span, expected, expr.ty);
+        return HirExpr.new(expr.kind, types_defs.TYPE_ERROR, expr.span);
+    }
+
+    # Reports the use of a possibly-`None` value where a `T` is required, and how
+    # to narrow it.
+    fn require_narrowed(self, span: tuple<int, int, int>, ty: int) {
+        if self.generics.validating and self.fn_state.reflect.saw_deferred_const {
+            return;
+        }
+        let name = self.types.name(ty);
+        let inner = self.types.as_optional(ty);
+        let payload = if inner is None { name } else { self.types.name(inner) };
+        let diag = diag_types.Diagnostic.error(f"`{name}` may be `None` here");
+        diag.add_label(span, f"this is `{name}`, not `{payload}`");
+        diag.add_help("narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`");
+        diag.add_note("narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8");
+        self.error(diag);
+    }
+
+    # Whether a value of type `found` may be stored where `expected` is required.
+    fn assignable(self, expected: int, found: int) -> bool {
+        if expected == found {
+            return True;
+        }
+        if expected == types_defs.TYPE_ERROR or found == types_defs.TYPE_ERROR {
+            return True;
+        }
+        let want = self.types.as_optional(expected);
+        if want is None {
+            return False;
+        }
+        return want == found or found == types_defs.TYPE_UNIT;
+    }
+}
+
+fn mismatch_help(c: Checker, expected: int, found: int) -> str | None {
+    if c.types.as_optional(found) == expected {
+        return "narrow it first: test it with `x is None` / `x is not None` in an `if`";
+    }
+    if expected == types_defs.TYPE_FLOAT and found == types_defs.TYPE_INT {
+        return "use `float(x)` to convert an `int`";
+    }
+    if expected == types_defs.TYPE_INT and found == types_defs.TYPE_FLOAT {
+        return "use `int(x)` to convert a `float`";
+    }
+    if expected == types_defs.TYPE_BOOL {
+        return "compare explicitly, e.g. `x != 0`";
+    }
+    return c.bytes_str_mismatch_help(expected, found);
+}
+
+# The `None` of the optional type `expected`, in place of the unit value `expr`:
+# a call of a unit function still has to run.
+fn none_value(expr: HirExpr, expected: int) -> HirExpr {
+    let none = HirExpr.new(HirExprKind.NoneRef, expected, expr.span);
+    match expr.kind {
+        HirExprKind.Unit => { return none; }
+        _ => {}
+    }
+    let stmts = HirBlock(stmts=[HirStmt.Expr(expr)]);
+    return HirExpr.new(HirExprKind.Seq(stmts=stmts, value=none), expected, expr.span);
+}
+
+# `an `int`` / `a `float``: the article a type name needs in a sentence.
+pub fn a_type(name: str) -> str {
+    for vowel in "iaeou" {
+        if name.startswith(vowel) {
+            return f"an `{name}`";
+        }
+    }
+    return f"a `{name}`";
+}
+
+# Whether `ty` is one of the four scalars `print` and f-strings render directly.
+pub fn is_scalar(ty: int) -> bool {
+    return (
+        ty == types_defs.TYPE_INT
+        or ty == types_defs.TYPE_FLOAT
+        or ty == types_defs.TYPE_BOOL
+        or ty == types_defs.TYPE_STR
+    );
+}
+
+# Whether evaluating `expr` can have no effect, so that when it runs relative to
+# its neighbours does not matter: a literal, a local, or the payload of a
+# narrowed local.
+pub fn is_effect_free(expr: HirExpr) -> bool {
+    match expr.kind {
+        HirExprKind.OptionalValue(inner) => { return is_local(inner); }
+        HirExprKind.ResultPayload(value=inner, ..) => { return is_local(inner); }
+        HirExprKind.Local(_) | HirExprKind.Int(_) | HirExprKind.Float(_) => { return True; }
+        HirExprKind.Bool(_) | HirExprKind.Str(_) => { return True; }
+        HirExprKind.Unit | HirExprKind.NoneRef => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_local(expr: HirExpr) -> bool {
+    match expr.kind {
+        HirExprKind.Local(_) => { return True; }
+        _ => { return False; }
+    }
+}

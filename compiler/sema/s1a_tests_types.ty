@@ -1,0 +1,314 @@
+# Self-tests of written types.
+
+import sema.s1a_tests_support as tests;
+
+fn test_every_written_type() {
+    tests.resolves(
+        "every written type",
+        [],
+        "(a: list<tuple<int, str>>, b: dict<str, set<int>>, c: Result<int, str> | None, d: bytes, e: float | None)",
+        "fn f(a: list<tuple<int, str>>, b: dict<str, set<int>>, c: Result<int, str> | None, d: bytes, e: float | None) -> None",
+    );
+}
+
+fn test_declared_types() {
+    tests.resolves(
+        "declared types",
+        [
+            "struct P {",
+            "    n: int",
+            "}",
+            "enum Color {",
+            "    Red",
+            "    Green",
+            "}",
+            "union Shape {",
+            "    Dot",
+            "    Line(int)",
+            "}",
+        ],
+        "(p: P, q: Color, r: list<Shape | None>)",
+        "fn f(p: P, q: Color, r: list<Shape | None>) -> None",
+    );
+}
+
+fn test_optional_of_optional() {
+    tests.resolves(
+        "optional of optional",
+        [],
+        "(a: int | None | None, b: None | int, c: int | int | None)",
+        "fn f(a: int | None, b: int | None, c: int | None) -> None",
+    );
+}
+
+fn test_result_of_units() {
+    tests.resolves(
+        "result of units",
+        [],
+        "(a: Result<None, None>, b: Result<int | None, str>)",
+        "fn f(a: Result<None, None>, b: Result<int | None, str>) -> None",
+    );
+}
+
+fn test_key_types() {
+    tests.resolves(
+        "key types",
+        [
+            "enum Color {",
+            "    Red",
+            "    Green",
+            "}",
+            "@derive(Eq, Hash)",
+            "struct K {",
+            "    n: int",
+            "}",
+        ],
+        "(a: set<tuple<int, str>>, b: dict<Color, bool>, c: set<K>)",
+        "fn f(a: set<tuple<int, str>>, b: dict<Color, bool>, c: set<K>) -> None",
+    );
+}
+
+fn test_no_such_type() {
+    tests.rejects(
+        "no such type",
+        [],
+        "(a: Foo, b: Foo<int>, c: list<Foo>)",
+        [],
+        [
+            "cannot find type `Foo` in this scope / ^[Foo] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Foo` in this scope / ^[Foo<int>] not a known type",
+            "cannot find type `Foo` in this scope / ^[Foo] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_two_real_members() {
+    tests.rejects(
+        "two real members",
+        [],
+        "(a: int | str, b: int | str | None, c: None | None | None, e: int | int, d: Foo | None)",
+        [],
+        [
+            "`int | str` is not a valid optional type / ^[int | str] only `T | None` is allowed with `|` / note: `|` only forms optional types `T | None`; see DESIGN.md section 3.10 / help: use `T | None` for an optional value, or declare a `union` for other sum types",
+            "`int | str` is not a valid optional type / ^[int | str | None] only `T | None` is allowed with `|` / note: `|` only forms optional types `T | None`; see DESIGN.md section 3.10 / help: use `T | None` for an optional value, or declare a `union` for other sum types",
+            "`None | None` is not a type / ^[None | None | None] an optional type needs a member besides `None` / note: `|` only forms optional types `T | None`; see DESIGN.md section 3.10 / help: use `T | None` for an optional value, or declare a `union` for other sum types",
+            "`int` is not a valid optional type / ^[int | int] only `T | None` is allowed with `|` / note: `|` only forms optional types `T | None`; see DESIGN.md section 3.10 / help: use `T | None` for an optional value, or declare a `union` for other sum types",
+            "cannot find type `Foo` in this scope / ^[Foo] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_list_arity() {
+    tests.rejects(
+        "list arity",
+        [],
+        "(a: list, b: list<int, str>, c: list<None>)",
+        [],
+        [
+            "`list` takes exactly one type argument, e.g. `list<int>` / ^[list] wrong number of type arguments",
+            "`list` takes exactly one type argument, e.g. `list<int>` / ^[list<int, str>] wrong number of type arguments",
+            "`list<None>` has no values / ^[list<None>] `None` is not a value type",
+        ],
+    );
+}
+
+fn test_tuple_arity() {
+    tests.rejects(
+        "tuple arity",
+        [],
+        "(a: tuple, b: tuple<int, None>)",
+        [],
+        [
+            "`tuple` takes at least one type argument, e.g. `tuple<int, str>` / ^[tuple] wrong number of type arguments",
+            "a tuple member cannot have type `None` / ^[tuple<int, None>] `None` is not a value type",
+        ],
+    );
+}
+
+fn test_scalar_arity() {
+    tests.rejects(
+        "scalar arity",
+        [],
+        "(a: int<str>, b: bytes<int>)",
+        [],
+        [
+            "`int` takes no type arguments / ^[int<str>] wrong number of type arguments",
+            "`bytes` takes no type arguments / ^[bytes<int>] wrong number of type arguments",
+        ],
+    );
+}
+
+fn test_table_arity() {
+    tests.rejects(
+        "table arity",
+        [],
+        "(a: dict<int>, b: set<int, int>, c: dict<str, None>)",
+        [],
+        [
+            "`dict` takes exactly two type arguments, e.g. `dict<str, int>` / ^[dict<int>] wrong number of type arguments",
+            "`set` takes exactly one type argument, e.g. `set<int>` / ^[set<int, int>] wrong number of type arguments",
+            "a dict value cannot have type `None` / ^[dict<str, None>] `None` is not a value type",
+        ],
+    );
+}
+
+fn test_result_arity() {
+    tests.rejects(
+        "result arity",
+        [],
+        "(a: Result<int>, b: Result<Foo, int>)",
+        [],
+        [
+            "`Result` takes exactly two type arguments, e.g. `Result<int, str>` / ^[Result<int>] wrong number of type arguments / help: use `None` for a side without a value, e.g. `Result<None, str>`",
+            "cannot find type `Foo` in this scope / ^[Foo] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_table_keys() {
+    tests.rejects(
+        "table keys",
+        [],
+        "(a: set<float>, b: set<bytes>, c: set<int | None>, d: dict<list<int>, int>)",
+        [],
+        [
+            "`float` cannot be a set element / ^[set<float>] `float` is not hashable / note: `float` keys are not supported; use an `int` key / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`bytes` cannot be a set element / ^[set<bytes>] `bytes` is not hashable / note: `bytes` is mutable and does not implement `Hash`; use a `str` key, such as the `Ok` value of `b.decode()`, or `repr(b)` for arbitrary binary data / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`int | None` cannot be a set element / ^[set<int | None>] `int | None` is not hashable / note: a `T | None` key is not supported / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`list<int>` cannot be a dict key / ^[dict<list<int>, int>] `list<int>` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+        ],
+    );
+}
+
+fn test_nominal_keys() {
+    tests.rejects(
+        "nominal keys",
+        ["struct P {", "    n: int", "}", "union Shape {", "    Dot", "    Line(int)", "}"],
+        "(a: set<P>, b: dict<Shape, int>, c: set<tuple<int, P>>, d: set<tuple<Shape, int>>, e: set<tuple<int, float>>)",
+        [],
+        [
+            "`P` cannot be a set element / ^[set<P>] `P` is not hashable / note: `P` does not implement `Hash`; derive it on the struct, e.g. `@derive(Eq, Hash)` above `struct P`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`Shape` cannot be a dict key / ^[dict<Shape, int>] `Shape` is not hashable / note: `Shape` does not implement `Hash`; derive it on the union, e.g. `@derive(Eq, Hash)` above `union Shape`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`tuple<int, P>` cannot be a set element / ^[set<tuple<int, P>>] `tuple<int, P>` is not hashable / note: a tuple key cannot contain a struct instance yet / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`tuple<Shape, int>` cannot be a set element / ^[set<tuple<Shape, int>>] `tuple<Shape, int>` is not hashable / note: a tuple key cannot contain a union or enum value yet / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`tuple<int, float>` cannot be a set element / ^[set<tuple<int, float>>] `tuple<int, float>` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+        ],
+    );
+}
+
+fn test_fixed_widths() {
+    tests.rejects(
+        "fixed widths",
+        [],
+        "(a: i8, b: i16, c: i32, d: i64, e: u8, g: u16, h: list<u32>, i: u64, j: f32, k: f64<int>)",
+        [],
+        [
+            "the fixed-width type `i8` is not supported yet (planned for M3) / ^[i8] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `i16` is not supported yet (planned for M3) / ^[i16] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `i32` is not supported yet (planned for M3) / ^[i32] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `i64` is not supported yet (planned for M3) / ^[i64] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `u8` is not supported yet (planned for M3) / ^[u8] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `u16` is not supported yet (planned for M3) / ^[u16] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `u32` is not supported yet (planned for M3) / ^[u32] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `u64` is not supported yet (planned for M3) / ^[u64] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `f32` is not supported yet (planned for M3) / ^[f32] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `f64` is not supported yet (planned for M3) / ^[f64<int>] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+        ],
+    );
+}
+
+fn test_signature_types() {
+    tests.rejects(
+        "signature types",
+        [],
+        "(a: c_int, b: c_str)",
+        [],
+        [
+            "`c_int` can only be used in an `extern` function signature / ^[c_int] only valid in an `extern` signature / help: use `int`",
+            "`c_str` can only be used in an `extern` function signature / ^[c_str] only valid in an `extern` signature / help: use `str`",
+        ],
+    );
+}
+
+fn test_a_trait_is_no_type() {
+    tests.rejects(
+        "a trait is no type",
+        [],
+        "(a: Hash, b: Eq<int>)",
+        [],
+        [
+            "the trait `Hash` cannot be used as a type / ^[Hash] a trait is not a type / note: traits are dispatched statically and have no values of their own, see DESIGN.md section 3.11 / help: take a type parameter bounded by it instead: `fn f<T: Hash>(x: T)`",
+            "cannot find type `Eq` in this scope / ^[Eq<int>] not a known type",
+        ],
+    );
+}
+
+fn test_arguments_of_a_declared_type() {
+    tests.rejects(
+        "arguments of a declared type",
+        ["struct P {", "    n: int", "}", "enum Color {", "    Red", "    Green", "}"],
+        "(a: P<int>, b: Color<int, str>)",
+        [],
+        [
+            "`P` takes no type arguments; it is not generic / ^[P<int>] wrong number of type arguments",
+            "`Color` takes no type arguments; it is not generic / ^[Color<int, str>] wrong number of type arguments",
+        ],
+    );
+}
+
+fn test_an_opaque_type() {
+    tests.rejects(
+        "an opaque type",
+        ["import std.process.Command;"],
+        "(a: Command, b: Command<int>)",
+        [],
+        ["`Command` takes no type arguments / ^[Command<int>] wrong number of type arguments"],
+    );
+}
+
+fn test_a_rejected_type_is_quiet() {
+    tests.rejects(
+        "a rejected type is quiet",
+        [],
+        "(a: set<float>, b: Foo, c: list<None>, d: int | str, e: dict<list<int>, int>, g: i32)",
+        [
+            "let h: str = a;",
+            "let i: str = b;",
+            "let j: str = c;",
+            "let k: str = d;",
+            "let l: str = e;",
+            "let m: str = g;",
+        ],
+        [
+            "`float` cannot be a set element / ^[set<float>] `float` is not hashable / note: `float` keys are not supported; use an `int` key / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "cannot find type `Foo` in this scope / ^[Foo] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`list<None>` has no values / ^[list<None>] `None` is not a value type",
+            "`int | str` is not a valid optional type / ^[int | str] only `T | None` is allowed with `|` / note: `|` only forms optional types `T | None`; see DESIGN.md section 3.10 / help: use `T | None` for an optional value, or declare a `union` for other sum types",
+            "`list<int>` cannot be a dict key / ^[dict<list<int>, int>] `list<int>` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "the fixed-width type `i32` is not supported yet (planned for M3) / ^[i32] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+        ],
+    );
+}
+
+pub fn run() {
+    test_every_written_type();
+    test_declared_types();
+    test_optional_of_optional();
+    test_result_of_units();
+    test_key_types();
+    test_no_such_type();
+    test_two_real_members();
+    test_list_arity();
+    test_tuple_arity();
+    test_scalar_arity();
+    test_table_arity();
+    test_result_arity();
+    test_table_keys();
+    test_nominal_keys();
+    test_fixed_widths();
+    test_signature_types();
+    test_a_trait_is_no_type();
+    test_arguments_of_a_declared_type();
+    test_an_opaque_type();
+    test_a_rejected_type_is_quiet();
+}

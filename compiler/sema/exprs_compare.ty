@@ -1,0 +1,373 @@
+# Comparisons (`==`, `<` and the like) and identity tests (`is`).
+
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import ast.ops.CmpOp as AstCmpOp;
+import diag.types as diag_types;
+import sema.assign;
+import sema.chain;
+import sema.exprs_membership;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.narrow;
+import sema.optional;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_layout;
+import sema.types_names;
+
+pub trait Comparisons {
+    fn check_compare(
+        self,
+        left: Expr,
+        tail: list<CompareTail>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl Comparisons for Checker {
+    # A comparison, or a chain of them when `tail` has more than one link.
+    fn check_compare(
+        self,
+        left: Expr,
+        tail: list<CompareTail>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if len(tail) > 1 {
+            return self.check_compare_chain(left, tail, span);
+        }
+        let entry = tail[0];
+        match entry.op {
+            AstCmpOp.Eq | AstCmpOp.Ne => {
+                if optional.is_none(left) or optional.is_none(entry.rhs) {
+                    return self.compare_with_none(left, entry, span);
+                }
+                let op = if entry.op == AstCmpOp.Eq { CmpOp.Eq } else { CmpOp.Ne };
+                return check_values(self, left, entry, op, span);
+            }
+            AstCmpOp.Lt => { return check_values(self, left, entry, CmpOp.Lt, span); }
+            AstCmpOp.Le => { return check_values(self, left, entry, CmpOp.Le, span); }
+            AstCmpOp.Gt => { return check_values(self, left, entry, CmpOp.Gt, span); }
+            AstCmpOp.Ge => { return check_values(self, left, entry, CmpOp.Ge, span); }
+            AstCmpOp.Is => { return check_is(self, left, entry, False, span); }
+            AstCmpOp.IsNot => { return check_is(self, left, entry, True, span); }
+            AstCmpOp.In => { return self.check_in(left, entry, False, span); }
+            AstCmpOp.NotIn => { return self.check_in(left, entry, True, span); }
+        }
+    }
+}
+
+# The six operators that compare values.
+fn check_values(
+    c: Checker,
+    left: Expr,
+    entry: CompareTail,
+    op: CmpOp,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    # `Ok(1) == r` and `Either.Left(1) == x` check the right operand first.
+    let checked_first = c.ctor_first_operands(left, entry.rhs);
+    if checked_first is not None {
+        let (lhs, rhs) = checked_first;
+        if c.types.nominal_of(lhs.ty) is not None and c.types.as_optional(rhs.ty) is None {
+            return c.class_compare_checked(entry.op, op, entry.op_span, lhs, rhs, span);
+        }
+        return compare_checked(c, entry, op, lhs, rhs, span);
+    }
+    let lhs = c.check_expr(left);
+    # On a struct or enum value a comparison calls `__eq__` or `__lt__`.
+    if c.types.nominal_of(lhs.ty) is not None {
+        return c.class_compare(entry.op, op, entry.op_span, lhs, entry.rhs, span);
+    }
+    return compare_checked(c, entry, op, lhs, c.check_expr_hint(entry.rhs, lhs.ty), span);
+}
+
+fn compare_checked(
+    c: Checker,
+    entry: CompareTail,
+    op: CmpOp,
+    lhs: HirExpr,
+    rhs: HirExpr,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    if lhs.ty == types_defs.TYPE_ERROR or rhs.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    # `3 > p` is `p < 3`.
+    if (op == CmpOp.Gt or op == CmpOp.Le) and c.types.nominal_of(rhs.ty) is not None {
+        return c.reversed_compare(entry.op, op, entry.op_span, lhs, rhs, span);
+    }
+    # `==` between a `T | None` and a `T` widens the `T`, as in Python; ordering a
+    # value that may be `None` needs narrowing first.
+    let mut a = lhs;
+    let mut b = rhs;
+    if op == CmpOp.Eq or op == CmpOp.Ne {
+        a, b = c.widen_to_optional(lhs, rhs);
+    } else if c.reject_optional_operand(lhs) or c.reject_optional_operand(rhs) {
+        return c.error_expr(span);
+    }
+    if a.ty != b.ty {
+        return c.report_operand_mismatch(a, b, False, span);
+    }
+    return lower_compare(c, entry, op, a, b, span);
+}
+
+# Lowers a comparison whose operands have the same type, or reports that the type
+# lacks it.
+fn lower_compare(
+    c: Checker,
+    entry: CompareTail,
+    op: CmpOp,
+    lhs: HirExpr,
+    rhs: HirExpr,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let ordered = op != CmpOp.Eq and op != CmpOp.Ne;
+    let ty = c.types.get(lhs.ty);
+    match ty {
+        TypeKind.Int => { return truth(HirExprKind.IntCmp(op=op, lhs=lhs, rhs=rhs), span); }
+        TypeKind.Float => { return truth(HirExprKind.FloatCmp(op=op, lhs=lhs, rhs=rhs), span); }
+        # `False < True`, as in Python.
+        TypeKind.Bool => { return truth(HirExprKind.BoolCmp(op=op, lhs=lhs, rhs=rhs), span); }
+        # Byte-wise, which for UTF-8 is code point order.
+        TypeKind.Str => { return truth(HirExprKind.StrCmp(op=op, lhs=lhs, rhs=rhs), span); }
+        TypeKind.Bytes => {
+            if not ordered {
+                return truth(c.bytes_eq_kind(op, lhs, rhs), span);
+            }
+        }
+        TypeKind.List(_) | TypeKind.Result(_, _) => {
+            if not ordered {
+                return check_struct_eq(c, entry, op, lhs, rhs, span);
+            }
+        }
+        TypeKind.Tuple(_) => {
+            if not ordered {
+                return check_struct_eq(c, entry, op, lhs, rhs, span);
+            }
+            # Tuples order lexicographically.
+            if c.ensure_ord(lhs.ty, entry.op_span) {
+                return c.tuple_ordering(op, lhs, rhs, span);
+            }
+        }
+        # Compares as `None == None`, else the payloads.
+        TypeKind.Optional(_) => {
+            if not ordered and c.ensure_eq(lhs.ty, entry.op_span) {
+                return truth(HirExprKind.StructEq(op=op, lhs=lhs, rhs=rhs), span);
+            }
+        }
+        _ => {}
+    }
+    compare_rejected(c, entry, lhs.ty);
+    return c.error_expr(span);
+}
+
+fn truth(kind: HirExprKind, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+}
+
+# `==` or `!=` on two lists, tuples or results, defined when the values they hold
+# have `==`.
+fn check_struct_eq(
+    c: Checker,
+    entry: CompareTail,
+    op: CmpOp,
+    lhs: HirExpr,
+    rhs: HirExpr,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    if c.ensure_eq(lhs.ty, entry.op_span) {
+        return truth(HirExprKind.StructEq(op=op, lhs=lhs, rhs=rhs), span);
+    }
+    if not c.derive_failed_in(lhs.ty, [BuiltinTrait.Eq]) {
+        let name = c.types.name(lhs.ty);
+        let diag = diag_types.Diagnostic.error(f"`{name}` values cannot be compared");
+        diag.add_label(entry.op_span, "no `==` for this type");
+        diag.add_help("a struct element needs `__eq__(self, other: S) -> bool` (derive or implement `Eq`), see DESIGN.md section 3.11");
+        c.error(diag);
+    }
+    return c.error_expr(span);
+}
+
+# Reports a comparison the operands' type `ty` does not have.
+fn compare_rejected(c: Checker, entry: CompareTail, ty: int) {
+    let op = entry.op.as_str();
+    let name = c.types.name(ty);
+    let diag = diag_types.Diagnostic.error(f"`{name}` values cannot be compared with `{op}`");
+    match c.types.get(ty) {
+        TypeKind.Dict(_, _) | TypeKind.Set(_) => {
+            diag.add_label(entry.op_span, "no comparison for dicts and sets yet");
+            diag.add_help("compare `len(...)` and the keys explicitly");
+        }
+        TypeKind.Enum(id) => {
+            let kind = c.types.enum_info(id).kind.noun();
+            diag.add_label(entry.op_span, f"no equality for {kind} values");
+            diag.add_help(f"derive or implement `Eq` for the {kind}");
+            diag.add_note("see DESIGN.md section 3.11");
+        }
+        TypeKind.Struct(_) | TypeKind.Optional(_) => {
+            diag.add_label(entry.op_span, "no equality for struct instances");
+            diag.add_help("derive or implement `Eq` for the struct, or use `is` to compare identity");
+            diag.add_note("see DESIGN.md section 3.11");
+        }
+        other => {
+            c.error(unsupported_comparison(c, entry, ty, other));
+            return;
+        }
+    }
+    c.error(diag);
+}
+
+# The error for an ordering of a type that has only `==`, or any comparison of an
+# opaque standard library type or a C pointer, which have neither.
+fn unsupported_comparison(
+    c: Checker,
+    entry: CompareTail,
+    ty: int,
+    kind: TypeKind,
+) -> diag_types.Diagnostic {
+    let op = entry.op.as_str();
+    match kind {
+        TypeKind.Opaque(opaque) => { return c.opaque_compare_error(opaque, op, entry.op_span); }
+        TypeKind.CPtr => {
+            let diag = diag_types.Diagnostic.error(
+                f"`c_ptr` values cannot be compared with `{op}`",
+            );
+            diag.add_label(entry.op_span, "`c_ptr` implements neither `Eq` nor `Ord`");
+            return diag;
+        }
+        _ => {}
+    }
+    let noun = c.types.type_kind_name(kind);
+    let name = if noun == "list" or noun == "tuple" { c.types.name(ty) } else { noun };
+    let diag = diag_types.Diagnostic.error(
+        f"`{op}` cannot be applied to `{name}` and `{name}`",
+    );
+    diag.add_label(entry.op_span, f"`{name}` values cannot be ordered");
+    diag.add_help("only `==` and `!=` are defined for this type");
+    return diag;
+}
+
+# `a is b` and `a is not b`: reference identity, and the `is None` test.
+fn check_is(
+    c: Checker,
+    left: Expr,
+    entry: CompareTail,
+    negated: bool,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let right = entry.rhs;
+    let rejected = c.reject_is_ctor(left, right, entry.op_span, span);
+    if rejected is not None {
+        return rejected;
+    }
+    let (left_none, right_none) = (optional.is_none(left), optional.is_none(right));
+    if left_none and right_none {
+        let _ = c.check_expr(left);
+        let _ = c.check_expr(right);
+        return truth(HirExprKind.Bool(not negated), span);
+    }
+    if left_none or right_none {
+        let operand = if left_none { right } else { left };
+        return check_is_none(c, c.check_expr(operand), negated, span);
+    }
+    let lhs = c.check_expr(left);
+    let rhs = c.check_expr(right);
+    if lhs.ty == types_defs.TYPE_ERROR or rhs.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    if c.is_bytes_or_opt(lhs.ty) and c.is_bytes_or_opt(rhs.ty) {
+        return c.ref_eq(lhs, rhs, negated, span);
+    }
+    let (a, b) = (c.types.class_of(lhs.ty), c.types.class_of(rhs.ty));
+    # A type parameter may stand for a value type, which has no identity.
+    for side in [a, b] {
+        if side is not None {
+            if c.is_opaque(side) {
+                report_is_on_type_param(c, side, entry.op_span);
+                return c.error_expr(span);
+            }
+        }
+    }
+    if a is not None and a == b {
+        return c.ref_eq(lhs, rhs, negated, span);
+    }
+    report_is_on_values(c, lhs.ty, rhs.ty, entry.op_span);
+    return c.error_expr(span);
+}
+
+# `value is None` or `value is not None`.
+fn check_is_none(
+    c: Checker,
+    value: HirExpr,
+    negated: bool,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    if value.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    # Testing a local the flow has narrowed already tests the local itself, not
+    # its narrowed reading.
+    let narrowed = c.narrowed_local(value);
+    let tested = c.unnarrowed(value);
+    let found = c.types.name(tested.ty);
+    let diag = diag_types.Diagnostic.error(f"`{found}` can never be `None`");
+    match c.types.get(tested.ty) {
+        TypeKind.Optional(_) => {
+            return truth(HirExprKind.IsNone(value=tested, negated=negated), span);
+        }
+        TypeKind.Struct(id) => {
+            if not c.is_opaque(id) {
+                return truth(HirExprKind.IsNone(value=tested, negated=negated), span);
+            }
+            # A type parameter may stand for `int`: only `T | None` may be absent.
+            diag.add_label(tested.span, f"`{found}` is a type parameter");
+            diag.add_help(f"declare it `{found} | None` if it may be absent");
+        }
+        _ => {
+            diag.add_label(tested.span, f"this is {assign.a_type(found)}");
+            if narrowed is None {
+                diag.add_help("only a value whose type is written `T | None` may be absent");
+            } else {
+                diag.add_help(c.inner_layer_help(narrowed));
+            }
+        }
+    }
+    c.error(diag);
+    return c.error_expr(span);
+}
+
+# Reports `is` on two values that are not references to the same struct.
+fn report_is_on_values(c: Checker, lhs: int, rhs: int, op_span: tuple<int, int, int>) {
+    let (a, b) = (c.types.enum_of(lhs), c.types.enum_of(rhs));
+    if a is not None {
+        c.is_on_enums(a, op_span);
+        return;
+    }
+    if b is not None {
+        c.is_on_enums(b, op_span);
+        return;
+    }
+    let (l, r) = (c.types.name(lhs), c.types.name(rhs));
+    let diag = diag_types.Diagnostic.error(f"`is` cannot compare `{l}` and `{r}`");
+    diag.add_label(op_span, "`is` compares struct and `bytes` references");
+    diag.add_help("use `==` to compare values");
+    diag.add_note("see DESIGN.md section 3.6");
+    c.error(diag);
+}
+
+# Reports `is` on a value of the type parameter that the struct `param` stands for.
+fn report_is_on_type_param(c: Checker, param: int, op_span: tuple<int, int, int>) {
+    let name = c.types.class_info(param).name;
+    let diag = diag_types.Diagnostic.error(
+        f"`is` cannot compare values of the type parameter `{name}`",
+    );
+    diag.add_label(op_span, "`is` compares struct and `bytes` references");
+    diag.add_help(f"`{name}` may stand for a value type such as `int`; compare with `==` and the bound `{name}: Eq`");
+    diag.add_note("see DESIGN.md section 3.11");
+    c.error(diag);
+}

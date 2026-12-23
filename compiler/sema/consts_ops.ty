@@ -1,0 +1,178 @@
+# The arithmetic and comparisons of constant values.
+#
+# Every operation gives what the same operator gives at run time. The compiler
+# runs on the same runtime as the programs it compiles, so the operators here are
+# the operators of the program: `int` wraps, `//` and `%` round towards negative
+# infinity, and a power of `float`s is the shared implementation of the runtime.
+
+import ast.ops.BinOp;
+import ast.ops.CmpOp;
+import sema.symbols.ConstValue;
+
+# How `x ** y` on `float`s is computed when `y` is a literal or a named constant.
+pub enum FloatPowSpecial {
+    Sqrt
+    Square
+}
+
+# The special form for the exponent `value`, for constant folding and for
+# lowering alike.
+pub fn special_float_pow_exp(value: float) -> FloatPowSpecial | None {
+    if value == 0.5 {
+        return FloatPowSpecial.Sqrt;
+    }
+    if value == 2.0 {
+        return FloatPowSpecial.Square;
+    }
+    return None;
+}
+
+# What an operator gives on two constants: a value, an error in the value, with
+# one of the right type to stand in for it, or `NoOperator` for the types.
+pub union Folded {
+    Value(ConstValue)
+    DivisionByZero(stand_in: ConstValue)
+    NegativeExponent(stand_in: ConstValue)
+    NegativeShift(stand_in: ConstValue)
+    NoOperator
+}
+
+# `a op b` on two `int`s; `/` gives a `float`.
+pub fn fold_int(op: BinOp, x: int, y: int) -> Folded {
+    match op {
+        BinOp.Add => { return int_value(x + y); }
+        BinOp.Sub => { return int_value(x - y); }
+        BinOp.Mul => { return int_value(x * y); }
+        BinOp.Div => {
+            if y == 0 {
+                return Folded.DivisionByZero(stand_in=ConstValue.Float(0.0));
+            }
+            return Folded.Value(ConstValue.Float(x / y));
+        }
+        BinOp.FloorDiv => {
+            if y == 0 {
+                return Folded.DivisionByZero(stand_in=ConstValue.Int(0));
+            }
+            return int_value(x // y);
+        }
+        BinOp.Mod => {
+            if y == 0 {
+                return Folded.DivisionByZero(stand_in=ConstValue.Int(0));
+            }
+            return int_value(x % y);
+        }
+        BinOp.Pow => {
+            if y < 0 {
+                return Folded.NegativeExponent(stand_in=ConstValue.Int(0));
+            }
+            return int_value(x ** y);
+        }
+        BinOp.BitAnd => { return int_value(x & y); }
+        BinOp.BitOr => { return int_value(x | y); }
+        BinOp.BitXor => { return int_value(x ^ y); }
+        BinOp.Shl | BinOp.Shr => {
+            if y < 0 {
+                return Folded.NegativeShift(stand_in=ConstValue.Int(0));
+            }
+            if op == BinOp.Shl {
+                return int_value(x << y);
+            }
+            return int_value(x >> y);
+        }
+    }
+}
+
+fn int_value(value: int) -> Folded {
+    return Folded.Value(ConstValue.Int(value));
+}
+
+# `a op b` on two `float`s. `literal_exponent` is whether the right operand is
+# written so that a power of it would be lowered specially.
+pub fn fold_float(op: BinOp, x: float, y: float, literal_exponent: bool) -> Folded {
+    match op {
+        BinOp.Add => { return float_value(x + y); }
+        BinOp.Sub => { return float_value(x - y); }
+        BinOp.Mul => { return float_value(x * y); }
+        BinOp.Div => { return float_value(x / y); }
+        BinOp.FloorDiv => { return float_value(x // y); }
+        # Written out: the `%` of the runtime gives a zero the sign of `y`, which
+        # folding does not.
+        BinOp.Mod => { return float_value(x - y * (x // y)); }
+        BinOp.Pow => {
+            if not literal_exponent {
+                return float_value(x ** y);
+            }
+            let special = special_float_pow_exp(y);
+            if special is None {
+                return float_value(x ** y);
+            }
+            match special {
+                FloatPowSpecial.Sqrt => { return float_value(x ** 0.5); }
+                FloatPowSpecial.Square => { return float_value(x * x); }
+            }
+        }
+        _ => { return Folded.NoOperator; }
+    }
+}
+
+fn float_value(value: float) -> Folded {
+    return Folded.Value(ConstValue.Float(value));
+}
+
+# How two constants of the same type are ordered: negative, zero or positive.
+# `Unordered` when one is a NaN, `Mixed` when their types differ or have no
+# order.
+pub union Order {
+    Known(int)
+    Unordered
+    Mixed
+}
+
+pub fn order_of(a: ConstValue, b: ConstValue) -> Order {
+    match (a, b) {
+        (ConstValue.Int(x), ConstValue.Int(y)) => { return Order.Known(sign(x < y, x == y)); }
+        (ConstValue.Float(x), ConstValue.Float(y)) => {
+            if x != x or y != y {
+                return Order.Unordered;
+            }
+            return Order.Known(sign(x < y, x == y));
+        }
+        (ConstValue.Str(x), ConstValue.Str(y)) => { return Order.Known(sign(x < y, x == y)); }
+        (ConstValue.Bool(x), ConstValue.Bool(y)) => {
+            return Order.Known(sign(not x and y, x == y));
+        }
+        _ => { return Order.Mixed; }
+    }
+}
+
+fn sign(less: bool, equal: bool) -> int {
+    if less {
+        return -1;
+    }
+    return if equal { 0 } else { 1 };
+}
+
+# Whether `op` holds of two values ordered as `order`; `None` for an operator that
+# does not compare.
+pub fn compare_holds(op: CmpOp, order: int) -> bool | None {
+    match op {
+        CmpOp.Eq => { return order == 0; }
+        CmpOp.Ne => { return order != 0; }
+        CmpOp.Lt => { return order < 0; }
+        CmpOp.Le => { return order <= 0; }
+        CmpOp.Gt => { return order > 0; }
+        CmpOp.Ge => { return order >= 0; }
+        CmpOp.Is | CmpOp.IsNot | CmpOp.In | CmpOp.NotIn => { return None; }
+    }
+}
+
+# The name of the type of a constant, for diagnostics.
+pub fn const_type_name(value: ConstValue) -> str {
+    match value {
+        ConstValue.Int(_) => { return "int"; }
+        ConstValue.Float(_) => { return "float"; }
+        ConstValue.Bool(_) => { return "bool"; }
+        ConstValue.Str(_) => { return "str"; }
+        ConstValue.Unit => { return "None"; }
+    }
+}

@@ -1,0 +1,335 @@
+# Unary, binary, and boolean operators.
+
+import ast.nodes.Expr;
+import ast.ops.BinOp;
+import ast.ops.BoolOp;
+import ast.ops.UnaryOp;
+import diag.types as diag_types;
+import sema.assign;
+import sema.consts_ops;
+import sema.consts_ops.FloatPowSpecial;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.optional;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait OperatorChecks {
+    fn check_unary(
+        self,
+        op: UnaryOp,
+        op_span: tuple<int, int, int>,
+        operand: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn unary_value(
+        self,
+        op: UnaryOp,
+        op_span: tuple<int, int, int>,
+        value: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_binary(
+        self,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        lhs: Expr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn binary_values(
+        self,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_bool_op(
+        self,
+        op: BoolOp,
+        lhs: Expr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl OperatorChecks for Checker {
+    fn check_unary(
+        self,
+        op: UnaryOp,
+        op_span: tuple<int, int, int>,
+        operand: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return self.unary_value(op, op_span, self.check_expr(operand), span);
+    }
+
+    # A prefix operator applied to an operand that was checked already.
+    fn unary_value(
+        self,
+        op: UnaryOp,
+        op_span: tuple<int, int, int>,
+        value: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if value.ty == types_defs.TYPE_ERROR {
+            return self.error_expr(span);
+        }
+        # `-x` on a struct or enum value calls `x.__neg__()`.
+        if self.types.nominal_of(value.ty) is not None {
+            return self.class_unary(op, op_span, value, span);
+        }
+        let kind = unary_kind(op, value);
+        if kind is not None {
+            return HirExpr.new(kind, value.ty, span);
+        }
+        if not self.reject_optional_operand(value) {
+            report_unary(self, op, op_span, value);
+        }
+        return self.error_expr(span);
+    }
+
+    fn check_binary(
+        self,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        lhs: Expr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let left = self.check_expr(lhs);
+        # On a struct or enum value the operator is its method, whose parameter
+        # type the right operand is checked against.
+        if self.types.nominal_of(left.ty) is not None {
+            return self.class_binary(op, op_span, left, rhs, span);
+        }
+        let right = self.check_expr_hint(rhs, left.ty);
+        return self.binary_values(op, op_span, left, right, span);
+    }
+
+    # An arithmetic or bitwise operator on two operands that were checked already.
+    fn binary_values(
+        self,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if lhs.ty == types_defs.TYPE_ERROR or rhs.ty == types_defs.TYPE_ERROR {
+            return self.error_expr(span);
+        }
+        if self.reject_optional_operand(lhs) or self.reject_optional_operand(rhs) {
+            return self.error_expr(span);
+        }
+        if lhs.ty != rhs.ty {
+            return self.report_operand_mismatch(lhs, rhs, True, span);
+        }
+        let ty = lhs.ty;
+        if ty == types_defs.TYPE_INT {
+            return int_binary(op, lhs, rhs, span);
+        }
+        if ty == types_defs.TYPE_FLOAT and not is_bitwise(op) {
+            return HirExpr.new(float_kind(op, lhs, rhs), ty, span);
+        }
+        if op == BinOp.Add {
+            if ty == types_defs.TYPE_STR {
+                return HirExpr.new(HirExprKind.StrConcat(lhs=lhs, rhs=rhs), ty, span);
+            }
+            if ty == types_defs.TYPE_BYTES {
+                return self.bytes_concat_expr(lhs, rhs, span);
+            }
+            if self.types.as_list(ty) is not None {
+                return HirExpr.new(HirExprKind.ListConcat(lhs=lhs, rhs=rhs), ty, span);
+            }
+        }
+        report_no_operator(self, op, op_span, ty);
+        return self.error_expr(span);
+    }
+
+    # `and` and `or`, whose operands must be `bool`.
+    fn check_bool_op(
+        self,
+        op: BoolOp,
+        lhs: Expr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let left = bool_operand(self, lhs, op);
+        let right = bool_operand(self, rhs, op);
+        if left.ty == types_defs.TYPE_ERROR or right.ty == types_defs.TYPE_ERROR {
+            return self.error_expr(span);
+        }
+        let kind = match op {
+            BoolOp.And => { HirExprKind.And(lhs=left, rhs=right) }
+            BoolOp.Or => { HirExprKind.Or(lhs=left, rhs=right) }
+        };
+        return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+    }
+}
+
+# What the prefix operator `op` computes on `value`, whose type it keeps; `None`
+# when it does not apply to it.
+#
+# `-1` is a negated literal, because there are no negative literals. Folding it
+# here keeps `range(10, 0, -2)` and `x // -1` on the constant paths of codegen.
+fn unary_kind(op: UnaryOp, value: HirExpr) -> HirExprKind | None {
+    let is_int = value.ty == types_defs.TYPE_INT;
+    let is_float = value.ty == types_defs.TYPE_FLOAT;
+    match op {
+        UnaryOp.Neg => {
+            match value.kind {
+                HirExprKind.Int(v) => { return HirExprKind.Int(-v); }
+                HirExprKind.Float(v) => { return HirExprKind.Float(-v); }
+                _ => {}
+            }
+            if is_int {
+                return HirExprKind.IntNeg(value);
+            }
+            if is_float {
+                return HirExprKind.FloatNeg(value);
+            }
+        }
+        UnaryOp.Pos => {
+            if is_int or is_float {
+                return value.kind;
+            }
+        }
+        UnaryOp.BitNot => {
+            if is_int {
+                return HirExprKind.IntNot(value);
+            }
+        }
+        UnaryOp.Not => {
+            if value.ty == types_defs.TYPE_BOOL {
+                return HirExprKind.Not(value);
+            }
+        }
+    }
+    return None;
+}
+
+fn report_unary(c: Checker, op: UnaryOp, op_span: tuple<int, int, int>, value: HirExpr) {
+    let found = c.types.name(value.ty);
+    let diag = diag_types.Diagnostic.error(
+        f"`{op.as_str()}` cannot be applied to a value of type `{found}`",
+    );
+    diag.add_label(op_span, f"no `{op.as_str()}` operator for `{found}`");
+    diag.add_secondary(value.span, f"this is {assign.a_type(found)}");
+    if op == UnaryOp.Not {
+        diag.add_help("compare explicitly, e.g. `x != 0`");
+        diag.add_note("typhoon has no truthiness, see DESIGN.md section 3.6");
+    }
+    if op == UnaryOp.BitNot {
+        diag.add_help("bitwise operators only apply to `int`");
+    }
+    c.error(diag);
+}
+
+fn is_bitwise(op: BinOp) -> bool {
+    match op {
+        BinOp.BitAnd | BinOp.BitOr | BinOp.BitXor | BinOp.Shl | BinOp.Shr => { return True; }
+        _ => { return False; }
+    }
+}
+
+# An arithmetic or bitwise operator on two `int`s; `/` gives a `float`.
+fn int_binary(op: BinOp, lhs: HirExpr, rhs: HirExpr, span: tuple<int, int, int>) -> HirExpr {
+    let int_op = match op {
+        BinOp.Div => {
+            let kind = HirExprKind.IntDiv(lhs=lhs, rhs=rhs);
+            return HirExpr.new(kind, types_defs.TYPE_FLOAT, span);
+        }
+        BinOp.Add => { IntOp.Add }
+        BinOp.Sub => { IntOp.Sub }
+        BinOp.Mul => { IntOp.Mul }
+        BinOp.FloorDiv => { IntOp.FloorDiv }
+        BinOp.Mod => { IntOp.Mod }
+        BinOp.Pow => {
+            # `x ** 2` is a multiplication, not a runtime call.
+            if is_int_literal(rhs, 2) {
+                return HirExpr.new(HirExprKind.IntSquare(lhs), types_defs.TYPE_INT, span);
+            }
+            IntOp.Pow
+        }
+        BinOp.BitAnd => { IntOp.BitAnd }
+        BinOp.BitOr => { IntOp.BitOr }
+        BinOp.BitXor => { IntOp.BitXor }
+        BinOp.Shl => { IntOp.Shl }
+        BinOp.Shr => { IntOp.Shr }
+    };
+    let kind = HirExprKind.IntBin(op=int_op, lhs=lhs, rhs=rhs);
+    return HirExpr.new(kind, types_defs.TYPE_INT, span);
+}
+
+fn is_int_literal(expr: HirExpr, wanted: int) -> bool {
+    match expr.kind {
+        HirExprKind.Int(v) => { return v == wanted; }
+        _ => { return False; }
+    }
+}
+
+# An arithmetic operator on two `float`s; `op` is not a bitwise one.
+fn float_kind(op: BinOp, lhs: HirExpr, rhs: HirExpr) -> HirExprKind {
+    let float_op = match op {
+        BinOp.Add => { FloatOp.Add }
+        BinOp.Sub => { FloatOp.Sub }
+        BinOp.Mul => { FloatOp.Mul }
+        BinOp.Div => { FloatOp.Div }
+        BinOp.FloorDiv => { FloatOp.FloorDiv }
+        BinOp.Mod => { FloatOp.Mod }
+        BinOp.Pow => {
+            # A square root or a multiplication when the exponent is a literal or
+            # a named constant.
+            match special_exponent(rhs) {
+                None => {}
+                FloatPowSpecial.Sqrt => { return HirExprKind.FloatSqrt(lhs); }
+                FloatPowSpecial.Square => { return HirExprKind.FloatSquare(lhs); }
+            }
+            FloatOp.Pow
+        }
+        _ => { panic(f"`{op.as_str()}` is a bitwise operator") }
+    };
+    return HirExprKind.FloatBin(op=float_op, lhs=lhs, rhs=rhs);
+}
+
+fn special_exponent(rhs: HirExpr) -> FloatPowSpecial | None {
+    match rhs.kind {
+        HirExprKind.Float(v) => { return consts_ops.special_float_pow_exp(v); }
+        _ => { return None; }
+    }
+}
+
+# Reports `op` on two operands of the type `ty`, which does not have it.
+fn report_no_operator(c: Checker, op: BinOp, op_span: tuple<int, int, int>, ty: int) {
+    let name = c.types.name(ty);
+    let diag = diag_types.Diagnostic.error(
+        f"`{op.as_str()}` cannot be applied to `{name}` and `{name}`",
+    );
+    if is_bitwise(op) {
+        diag.add_label(op_span, "bitwise operators require `int` operands");
+        diag.add_note("see DESIGN.md section 3.6");
+    } else {
+        diag.add_label(op_span, f"no `{op.as_str()}` operator for `{name}`");
+    }
+    c.error(diag);
+}
+
+fn bool_operand(c: Checker, expr: Expr, op: BoolOp) -> HirExpr {
+    let value = c.check_expr(expr);
+    if value.ty == types_defs.TYPE_BOOL or value.ty == types_defs.TYPE_ERROR {
+        return value;
+    }
+    let found = c.types.name(value.ty);
+    let diag = diag_types.Diagnostic.error(f"mismatched types: expected `bool`, found `{found}`");
+    diag.add_label(value.span, f"the operands of `{op.as_str()}` must be `bool`");
+    diag.add_help("compare explicitly, e.g. `x != 0`");
+    diag.add_note("typhoon has no truthiness, see DESIGN.md section 3.6");
+    c.error(diag);
+    return c.error_expr(value.span);
+}

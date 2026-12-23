@@ -1,0 +1,72 @@
+# The middle operands of the comparison chains being checked.
+#
+# An operand is recognised by its identity: a span alone could be shared by two
+# nodes, which would then read each other's value. The span only selects the
+# bucket to search.
+
+import ast.nodes.Expr;
+import sema.hir_nodes.HirExpr;
+
+# One middle operand. `reread` is `None` until the operand is lowered, then the
+# expression that reads its value again.
+pub struct ChainOperand {
+    node: Expr
+    reread: HirExpr | None
+}
+
+pub struct ChainOperands {
+    buckets: dict<tuple<int, int, int>, list<ChainOperand>>
+}
+
+impl ChainOperands {
+    pub fn new() -> Self {
+        return ChainOperands(buckets={});
+    }
+
+    pub fn is_empty(self) -> bool {
+        return len(self.buckets) == 0;
+    }
+
+    pub fn get(self, node: Expr) -> ChainOperand | None {
+        if node.span in self.buckets {
+            for operand in self.buckets[node.span] {
+                if operand.node is node {
+                    return operand;
+                }
+            }
+        }
+        return None;
+    }
+
+    # Records `node`, replacing what was known of it.
+    pub fn insert(self, node: Expr, reread: HirExpr | None) {
+        let known = self.get(node);
+        if known is not None {
+            known.reread = reread;
+            return;
+        }
+        let operand = ChainOperand(node=node, reread=reread);
+        if node.span in self.buckets {
+            self.buckets[node.span].append(operand);
+        } else {
+            self.buckets[node.span] = [operand];
+        }
+    }
+
+    pub fn remove(self, node: Expr) {
+        if node.span not in self.buckets {
+            return;
+        }
+        let kept: list<ChainOperand> = [];
+        for operand in self.buckets[node.span] {
+            if operand.node is not node {
+                kept.append(operand);
+            }
+        }
+        if len(kept) == 0 {
+            let _ = self.buckets.pop(node.span);
+        } else {
+            self.buckets[node.span] = kept;
+        }
+    }
+}

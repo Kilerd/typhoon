@@ -1,0 +1,167 @@
+# Membership tests, `in` and `not in`.
+
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait MembershipTests {
+    fn check_in(
+        self,
+        left: Expr,
+        entry: CompareTail,
+        negated: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl MembershipTests for Checker {
+    # `v in xs`, `v in s` and their `not in` forms.
+    fn check_in(
+        self,
+        left: Expr,
+        entry: CompareTail,
+        negated: bool,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        return needle_first(self, check_operands(self, left, entry, negated, span));
+    }
+}
+
+# Makes a membership test evaluate its needle before its haystack, as Python
+# does. The checker needs the haystack first, because its element type is the
+# needle's expected type, so when both operands may have an effect the needle is
+# run first, into a hidden temporary.
+fn needle_first(c: Checker, test: HirExpr) -> HirExpr {
+    match test.kind {
+        HirExprKind.Contains(haystack=haystack, needle=needle, negated=negated) => {
+            if assign.is_effect_free(haystack) or assign.is_effect_free(needle) {
+                return test;
+            }
+            let (temp, read) = hold_needle(c, needle);
+            let kind = HirExprKind.Contains(haystack=haystack, needle=read, negated=negated);
+            return after_needle(temp, needle, HirExpr.new(kind, test.ty, test.span));
+        }
+        HirExprKind.HashContains(table=table, key=key, negated=negated) => {
+            if assign.is_effect_free(table) or assign.is_effect_free(key) {
+                return test;
+            }
+            let (temp, read) = hold_needle(c, key);
+            let kind = HirExprKind.HashContains(table=table, key=read, negated=negated);
+            return after_needle(temp, key, HirExpr.new(kind, test.ty, test.span));
+        }
+        _ => { return test; }
+    }
+}
+
+# The temporary for `needle`, and the read of it.
+fn hold_needle(c: Checker, needle: HirExpr) -> tuple<int, HirExpr> {
+    let temp = c.declare_hidden("needle", needle.ty, needle.span);
+    return (temp, HirExpr.new(HirExprKind.Local(temp), needle.ty, needle.span));
+}
+
+fn after_needle(temp: int, needle: HirExpr, test: HirExpr) -> HirExpr {
+    let stmts = HirBlock(stmts=[HirStmt.Assign(local=temp, value=needle)]);
+    let kind = HirExprKind.Seq(stmts=stmts, value=test);
+    return HirExpr.new(kind, types_defs.TYPE_BOOL, test.span);
+}
+
+fn check_operands(
+    c: Checker,
+    left: Expr,
+    entry: CompareTail,
+    negated: bool,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let haystack = c.check_expr(entry.rhs);
+    match c.types.get(haystack.ty) {
+        TypeKind.Error => { let _ = c.check_expr(left); }
+        TypeKind.List(elem) => { return in_list(c, left, entry, haystack, elem, negated, span); }
+        TypeKind.Dict(key, _) => { return c.check_hash_in(haystack, key, left, negated, span); }
+        TypeKind.Set(key) => { return c.check_hash_in(haystack, key, left, negated, span); }
+        TypeKind.Str => { return in_str(c, left, haystack, negated, span); }
+        TypeKind.Optional(_) => {
+            let _ = c.check_expr(left);
+            c.require_narrowed(haystack.span, haystack.ty);
+        }
+        _ => {
+            let _ = c.check_expr(left);
+            let found = c.types.name(haystack.ty);
+            let diag = diag_types.Diagnostic.error(f"`in` is not defined for `{found}`");
+            diag.add_label(entry.op_span, f"cannot search {assign.a_type(found)}");
+            diag.add_help("`in` works on a `list<T>`, a `str`, a `dict<K, V>` and a `set<T>`");
+            c.error(diag);
+        }
+    }
+    return c.error_expr(span);
+}
+
+# `left in haystack` for a `list` of `elem`, which must have `==`.
+fn in_list(
+    c: Checker,
+    left: Expr,
+    entry: CompareTail,
+    haystack: HirExpr,
+    elem: int,
+    negated: bool,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let needle = c.check_expr_hint(left, elem);
+    if needle.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    if not c.ensure_eq(elem, entry.op_span) {
+        if not c.derive_failed_in(elem, [BuiltinTrait.Eq]) {
+            let name = c.types.name(haystack.ty);
+            let diag = diag_types.Diagnostic.error(f"`in` is not defined for `{name}`");
+            diag.add_label(entry.op_span, "no membership test for this element type");
+            diag.add_help("`in` over a list needs `int`, `float`, `bool` or `str` elements, or elements with `__eq__`");
+            diag.add_note("see DESIGN.md section 3.11");
+            c.error(diag);
+        }
+        return c.error_expr(span);
+    }
+    if not c.assignable(elem, needle.ty) {
+        c.mismatch(needle.span, elem, needle.ty);
+        return c.error_expr(span);
+    }
+    # A `list<T | None>` is searched for the widened value.
+    let wanted = c.coerce(needle, elem);
+    let kind = HirExprKind.Contains(haystack=haystack, needle=wanted, negated=negated);
+    return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+}
+
+# `left in haystack` for a `str`: whether it is a substring.
+fn in_str(
+    c: Checker,
+    left: Expr,
+    haystack: HirExpr,
+    negated: bool,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let needle = c.check_expr(left);
+    if needle.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    if needle.ty != types_defs.TYPE_STR {
+        let found = c.types.name(needle.ty);
+        let diag = diag_types.Diagnostic.error(
+            f"`in` on a `str` tests for a substring, found `{found}`",
+        );
+        diag.add_label(needle.span, f"this is {assign.a_type(found)}");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    let kind = HirExprKind.Contains(haystack=haystack, needle=needle, negated=negated);
+    return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+}

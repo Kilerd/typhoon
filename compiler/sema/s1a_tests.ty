@@ -1,0 +1,30 @@
+# Self-tests of the base of the type checker: written types, stores, local
+# bindings, narrowing, constants, operators, comparisons and f-strings.
+
+import sema.s1a_tests_bindings;
+import sema.s1a_tests_chain;
+import sema.s1a_tests_compare;
+import sema.s1a_tests_consts;
+import sema.s1a_tests_fstring;
+import sema.s1a_tests_locals;
+import sema.s1a_tests_narrow;
+import sema.s1a_tests_nodes;
+import sema.s1a_tests_ops;
+import sema.s1a_tests_rules;
+import sema.s1a_tests_stores;
+import sema.s1a_tests_types;
+
+pub fn run_s1a_self_test() {
+    s1a_tests_types.run();
+    s1a_tests_stores.run();
+    s1a_tests_bindings.run();
+    s1a_tests_narrow.run();
+    s1a_tests_consts.run();
+    s1a_tests_ops.run();
+    s1a_tests_compare.run();
+    s1a_tests_chain.run();
+    s1a_tests_fstring.run();
+    s1a_tests_rules.run();
+    s1a_tests_locals.run();
+    s1a_tests_nodes.run();
+}

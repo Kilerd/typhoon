@@ -1,0 +1,448 @@
+# Self-tests of constant expressions.
+
+import sema.s1a_tests_support as tests;
+
+fn test_integers() {
+    tests.accepts(
+        "integers",
+        [
+            "const C0: int = 1 + 2 * 3;",
+            "const C1: int = 7 // -2;",
+            "const C2: int = -7 % 3;",
+            "const C3: int = 2 ** 10;",
+            "const C4: int = ~5 & 0xff | 1 ^ 8;",
+            "const C5: int = 1 << 62;",
+            "const C6: int = 1 << 64;",
+            "const C7: int = -8 >> 70;",
+            "const C8: int = +3 - -4;",
+            "const C9: int = 2 ** 0;",
+            "const C10: int = 3 << 0;",
+            "const C11: int = 3 >> 0;",
+        ],
+        "()",
+        [
+            "let c0 = C0;",
+            "let c1 = C1;",
+            "let c2 = C2;",
+            "let c3 = C3;",
+            "let c4 = C4;",
+            "let c5 = C5;",
+            "let c6 = C6;",
+            "let c7 = C7;",
+            "let c8 = C8;",
+            "let c9 = C9;",
+            "let c10 = C10;",
+            "let c11 = C11;",
+        ],
+        [
+            "  local c0: int",
+            "  local c1: int",
+            "  local c2: int",
+            "  local c3: int",
+            "  local c4: int",
+            "  local c5: int",
+            "  local c6: int",
+            "  local c7: int",
+            "  local c8: int",
+            "  local c9: int",
+            "  local c10: int",
+            "  local c11: int",
+            "  c0 = 7:int",
+            "  c1 = -4:int",
+            "  c2 = 2:int",
+            "  c3 = 1024:int",
+            "  c4 = 251:int",
+            "  c5 = 4611686018427387904:int",
+            "  c6 = 0:int",
+            "  c7 = -1:int",
+            "  c8 = 7:int",
+            "  c9 = 1:int",
+            "  c10 = 3:int",
+            "  c11 = 3:int",
+        ],
+    );
+}
+
+fn test_integers_wrap() {
+    tests.accepts(
+        "integers wrap",
+        [
+            "const C0: int = 9223372036854775807 + 1;",
+            "const C1: int = 4611686018427387904 * 2;",
+            "const C2: int = -(-9223372036854775807 - 1);",
+            "const C3: int = 3 ** 41;",
+            "const C4: int = (-9223372036854775807 - 1) // -1;",
+        ],
+        "()",
+        ["let c0 = C0;", "let c1 = C1;", "let c2 = C2;", "let c3 = C3;", "let c4 = C4;"],
+        [
+            "  local c0: int",
+            "  local c1: int",
+            "  local c2: int",
+            "  local c3: int",
+            "  local c4: int",
+            "  c0 = -9223372036854775808:int",
+            "  c1 = -9223372036854775808:int",
+            "  c2 = -9223372036854775808:int",
+            "  c3 = -420491770248316829:int",
+            "  c4 = -9223372036854775808:int",
+        ],
+    );
+}
+
+fn test_floats() {
+    tests.accepts(
+        "floats",
+        [
+            "const C0: float = 1.5 + 2.25;",
+            "const C1: float = 7.0 // -2.0;",
+            "const C2: float = -7.0 % 3.0;",
+            "const C3: float = 4.0 % -2.0;",
+            "const C4: float = 2.0 ** 0.5;",
+            "const C5: float = 3.0 ** 2.0;",
+            "const C6: float = 1.0 / 0.0;",
+            "const C7: float = -(1.0 / 0.0);",
+            "const C8: float = 7 / 2;",
+        ],
+        "()",
+        [
+            "let c0 = C0;",
+            "let c1 = C1;",
+            "let c2 = C2;",
+            "let c3 = C3;",
+            "let c4 = C4;",
+            "let c5 = C5;",
+            "let c6 = C6;",
+            "let c7 = C7;",
+            "let c8 = C8;",
+        ],
+        [
+            "  local c0: float",
+            "  local c1: float",
+            "  local c2: float",
+            "  local c3: float",
+            "  local c4: float",
+            "  local c5: float",
+            "  local c6: float",
+            "  local c7: float",
+            "  local c8: float",
+            "  c0 = 3.75:float",
+            "  c1 = -4.0:float",
+            "  c2 = 2.0:float",
+            "  c3 = 0.0:float",
+            "  c4 = 1.4142135623730951:float",
+            "  c5 = 9.0:float",
+            "  c6 = inf:float",
+            "  c7 = -inf:float",
+            "  c8 = 3.5:float",
+        ],
+    );
+}
+
+fn test_special_exponents() {
+    tests.accepts(
+        "special exponents",
+        [
+            "const C0: float = 0.5;",
+            "const C1: float = (-0.0) ** 0.5;",
+            "const C2: float = (-0.0) ** C0;",
+            "const C3: float = (-0.0) ** +0.5;",
+            "const C4: float = (-0.0) ** -(-0.5);",
+            "const C5: float = (-0.0) ** (0.25 + 0.25);",
+            "const C6: float = (-0.0) ** -(0.25 - 0.75);",
+            "const C7: float = 3.0 ** 2.0;",
+        ],
+        "()",
+        [
+            "let c0 = C0;",
+            "let c1 = C1;",
+            "let c2 = C2;",
+            "let c3 = C3;",
+            "let c4 = C4;",
+            "let c5 = C5;",
+            "let c6 = C6;",
+            "let c7 = C7;",
+        ],
+        [
+            "  local c0: float",
+            "  local c1: float",
+            "  local c2: float",
+            "  local c3: float",
+            "  local c4: float",
+            "  local c5: float",
+            "  local c6: float",
+            "  local c7: float",
+            "  c0 = 0.5:float",
+            "  c1 = -0.0:float",
+            "  c2 = -0.0:float",
+            "  c3 = -0.0:float",
+            "  c4 = -0.0:float",
+            "  c5 = 0.0:float",
+            "  c6 = 0.0:float",
+            "  c7 = 9.0:float",
+        ],
+    );
+}
+
+fn test_strings() {
+    tests.accepts(
+        "strings",
+        ["const C0: str = \"a\" + \"b\";", "const C1: str = \"\" + \"\\n\";"],
+        "()",
+        ["let c0 = C0;", "let c1 = C1;"],
+        ["  local c0: str", "  local c1: str", "  c0 = \"ab\":str", "  c1 = \"\\n\":str"],
+    );
+}
+
+fn test_booleans() {
+    tests.accepts(
+        "booleans",
+        [
+            "const C0: bool = not True;",
+            "const C1: bool = True and False;",
+            "const C2: bool = False or True;",
+            "const C3: bool = 1 < 2 <= 2 != 3;",
+            "const C4: bool = 1 < 3 < 2;",
+            "const C5: bool = 3 > 1 < 2;",
+            "const C6: bool = \"a\" < \"b\";",
+            "const C7: bool = False < True;",
+            "const C8: bool = 1.5 >= 1.5;",
+            "const C9: bool = (0.0 / 0.0) == (0.0 / 0.0);",
+            "const C10: bool = (0.0 / 0.0) != 1.0;",
+        ],
+        "()",
+        [
+            "let c0 = C0;",
+            "let c1 = C1;",
+            "let c2 = C2;",
+            "let c3 = C3;",
+            "let c4 = C4;",
+            "let c5 = C5;",
+            "let c6 = C6;",
+            "let c7 = C7;",
+            "let c8 = C8;",
+            "let c9 = C9;",
+            "let c10 = C10;",
+        ],
+        [
+            "  local c0: bool",
+            "  local c1: bool",
+            "  local c2: bool",
+            "  local c3: bool",
+            "  local c4: bool",
+            "  local c5: bool",
+            "  local c6: bool",
+            "  local c7: bool",
+            "  local c8: bool",
+            "  local c9: bool",
+            "  local c10: bool",
+            "  c0 = False:bool",
+            "  c1 = False:bool",
+            "  c2 = True:bool",
+            "  c3 = True:bool",
+            "  c4 = False:bool",
+            "  c5 = True:bool",
+            "  c6 = True:bool",
+            "  c7 = True:bool",
+            "  c8 = True:bool",
+            "  c9 = False:bool",
+            "  c10 = True:bool",
+        ],
+    );
+}
+
+fn test_short_circuits() {
+    tests.accepts(
+        "short circuits",
+        [
+            "const C0: bool = False and 1 // 0 == 1;",
+            "const C1: bool = True or 1 % 0 == 1;",
+            "const C2: bool = 2 < 1 < 1 // 0;",
+            "const C3: bool = True or 2 ** -1 == 0;",
+            "const C4: bool = True or 1 << -1 == 0;",
+            "const C5: bool = True or 1 / 0 == 0.5;",
+        ],
+        "()",
+        [
+            "let c0 = C0;",
+            "let c1 = C1;",
+            "let c2 = C2;",
+            "let c3 = C3;",
+            "let c4 = C4;",
+            "let c5 = C5;",
+        ],
+        [
+            "  local c0: bool",
+            "  local c1: bool",
+            "  local c2: bool",
+            "  local c3: bool",
+            "  local c4: bool",
+            "  local c5: bool",
+            "  c0 = False:bool",
+            "  c1 = True:bool",
+            "  c2 = False:bool",
+            "  c3 = True:bool",
+            "  c4 = True:bool",
+            "  c5 = True:bool",
+        ],
+    );
+}
+
+fn test_an_optional_constant() {
+    tests.rejects(
+        "an optional constant",
+        ["const A: int | None = None;", "const B: int | None = 3;", "const C: str = 1;"],
+        "()",
+        [],
+        ["mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`"],
+    );
+}
+
+fn test_a_use_before_its_declaration() {
+    tests.rejects(
+        "a use before its declaration",
+        ["const A: int = B;", "const B: int = 1;", "const C: int = B;", "const D: int = A;"],
+        "()",
+        [],
+        [
+            "expected a constant expression / ^[B] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[A] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_no_constant_expression() {
+    tests.rejects(
+        "no constant expression",
+        [
+            "const A: list<int> = [1];",
+            "const B: str = f\"x\";",
+            "const C: int = -len(\"a\");",
+            "const F: int = \"a\".find(\"b\");",
+            "const D: Foo = 1;",
+            "const E: int = D + 1;",
+        ],
+        "()",
+        [],
+        [
+            "expected a constant expression / ^[[1]] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[f\"x\"] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[len(\"a\")] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[\"a\".find(\"b\")] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "cannot find type `Foo` in this scope / ^[Foo] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "expected a constant expression / ^[D] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_division_by_zero() {
+    tests.rejects(
+        "division by zero",
+        [
+            "const Z: bool = False and 1 // 0 == 1;",
+            "const A: int = 1 // 0;",
+            "const B: int = 1 % 0;",
+            "const C: float = 1 / 0;",
+            "const D: float = 1.0 // 0.0;",
+        ],
+        "()",
+        [],
+        [
+            "division by zero in a constant expression / ^[1 // 0] this divides by zero",
+            "division by zero in a constant expression / ^[1 % 0] this divides by zero",
+            "division by zero in a constant expression / ^[1 / 0] this divides by zero",
+        ],
+    );
+}
+
+fn test_negative_operands() {
+    tests.rejects(
+        "negative operands",
+        ["const A: int = 2 ** -1;", "const B: int = 1 << -1;", "const C: int = 1 >> -1;"],
+        "()",
+        [],
+        [
+            "negative exponent in an integer power / ^[2 ** -1] `int ** int` needs a non-negative exponent / help: use `float(x) ** float(y)` for a negative exponent",
+            "negative shift amount / ^[1 << -1] a shift amount must not be negative",
+            "negative shift amount / ^[1 >> -1] a shift amount must not be negative",
+        ],
+    );
+}
+
+fn test_operand_types() {
+    tests.rejects(
+        "operand types",
+        [
+            "const A: int = 1 + \"a\";",
+            "const B: str = \"a\" - \"b\";",
+            "const C: bool = not 1;",
+            "const D: int = -\"a\";",
+            "const E: float = 1.5 & 2.5;",
+            "const F: int = +True;",
+            "const G: bool = 1 and True;",
+        ],
+        "()",
+        [],
+        [
+            "`+` cannot be applied to `int` and `str` / ^[1 + \"a\"] invalid constant expression",
+            "`-` cannot be applied to `str` and `str` / ^[\"a\" - \"b\"] invalid constant expression",
+            "`not` cannot be applied to `int` and `int` / ^[not 1] invalid constant expression",
+            "`-` cannot be applied to `str` and `str` / ^[-\"a\"] invalid constant expression",
+            "`&` cannot be applied to `float` and `float` / ^[1.5 & 2.5] invalid constant expression",
+            "`+` cannot be applied to `bool` and `bool` / ^[+True] invalid constant expression",
+            "`and` cannot be applied to `int` and `bool` / ^[1 and True] invalid constant expression",
+        ],
+    );
+}
+
+fn test_compared_types() {
+    tests.rejects(
+        "compared types",
+        [
+            "const A: bool = 1 < \"a\";",
+            "const B: bool = 1 is 1;",
+            "const C: bool = 1.0 == 1;",
+            "const D: bool = None == None;",
+            "const E: bool = False and 1 < \"a\";",
+        ],
+        "()",
+        [],
+        [
+            "`<` cannot be applied to `int` and `str` / ^[1 < \"a\"] invalid constant expression",
+            "the `is` operator is not supported yet (planned for M3) / ^[1 is 1] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "`==` cannot be applied to `float` and `int` / ^[1.0 == 1] invalid constant expression",
+            "`==` cannot be applied to `None` and `None` / ^[None == None] invalid constant expression",
+            "`<` cannot be applied to `int` and `str` / ^[1 < \"a\"] invalid constant expression",
+        ],
+    );
+}
+
+fn test_a_c_function() {
+    tests.rejects(
+        "a C function",
+        ["extern libc {", "    fn abs(n: c_int) -> c_int;", "}", "const A: int = libc.abs(1);"],
+        "()",
+        [],
+        [
+            "a C function cannot be called in a constant initializer / ^[libc.abs(1)] C calls cannot run at compile time",
+        ],
+    );
+}
+
+pub fn run() {
+    test_integers();
+    test_integers_wrap();
+    test_floats();
+    test_special_exponents();
+    test_strings();
+    test_booleans();
+    test_short_circuits();
+    test_an_optional_constant();
+    test_a_use_before_its_declaration();
+    test_no_constant_expression();
+    test_division_by_zero();
+    test_negative_operands();
+    test_operand_types();
+    test_compared_types();
+    test_a_c_function();
+}
