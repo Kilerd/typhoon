@@ -1,0 +1,211 @@
+# The keys of a `dict` or a `set`, and finding their entries.
+#
+# A table is a pointer to a header of the runtime, which starts with the number
+# of entries; a `set` is a table with values of no bytes. A lookup takes the key
+# as one word and returns the address of the value. The word is the key itself
+# for an `int` or a `bool`, its address for a `str`, a struct or a heap-allocated
+# enum value, and the address of a stack slot holding it for the rest. The table
+# is told the kind of its keys when it is made.
+#
+# The runtime hashes and compares those keys itself, except for structs and for
+# enums with a `__hash__` and `__eq__` of their own. For these the program calls
+# `__hash__`, then the probe function the checker wrote for the type, which finds
+# the position of the key, and the runtime only turns that into an address.
+
+import codegen.dict_slice.TableOp;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.types;
+import codegen.values;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.TargetLayout;
+import sema.types_keys;
+import sema.types_names;
+
+pub trait EmitKeys {
+    fn table_alloc(self, key: int, value: int | None) -> str;
+    fn key_slot(self, op: TableOp, table: str, key_ty: int, key: str) -> str;
+    fn key_present(self, table: str, key_ty: int, key: str, negated: bool) -> str;
+}
+
+impl EmitKeys for Emitter {
+    # A new table with keys of type `key` and values of type `value`, a `set`
+    # when that is `None`.
+    fn table_alloc(self, key: int, value: int | None) -> str {
+        let desc = self.types.table_key_desc(key, TargetLayout.ptr64());
+        if desc is None {
+            panic(f"codegen: `{self.types.name(key)}` is not the type of a key");
+        }
+        let mut layout = "i64 0, i64 1, i8 1";
+        if value is not None {
+            layout = f"i64 {self.size_of(value)}, i64 {self.align_of(value)}, i8 {self.atomic_flag(value)}";
+        }
+        return self.call_runtime(runtime.DICT_NEW, "ptr", f"@ty_dict_new(i64 {desc}, {layout})");
+    }
+
+    # The address of the value of the entry of `key`, for the lookup `op`.
+    fn key_slot(self, op: TableOp, table: str, key_ty: int, key: str) -> str {
+        let nominal = probed_nominal(self, key_ty);
+        if nominal is not None {
+            return probed_slot(self, op, table, nominal, key_ty, key);
+        }
+        let word = key_word(self, key_ty, key);
+        match self.types.get(key_ty) {
+            # The runtime cannot name a value of an enum in its panic.
+            TypeKind.Enum(id) => {
+                if op.must_exist() {
+                    let quiet = if op == TableOp.Get { TableOp.Find } else { TableOp.Remove };
+                    let slot = table_call(self, quiet, table, word);
+                    panic_if_missing(self, slot, Nominal.Enum(id), key_ty, key);
+                    return slot;
+                }
+            }
+            _ => {}
+        }
+        return table_call(self, op, table, word);
+    }
+
+    # Whether the table holds `key`, or whether it does not when `negated`.
+    fn key_present(self, table: str, key_ty: int, key: str, negated: bool) -> str {
+        let nominal = probed_nominal(self, key_ty);
+        if nominal is not None {
+            let (_, position) = probe(self, nominal, table, key_ty, key);
+            let pred = if negated { "slt" } else { "sge" };
+            return self.binop(f"icmp {pred}", "i64", position, "0");
+        }
+        let slot = table_call(self, TableOp.Find, table, key_word(self, key_ty, key));
+        let pred = if negated { "eq" } else { "ne" };
+        return self.binop(f"icmp {pred}", "ptr", slot, "null");
+    }
+}
+
+fn table_call(e: Emitter, op: TableOp, table: str, word: str) -> str {
+    return e.call_runtime(op.decl(), "ptr", f"@{op.symbol()}(ptr {table}, i64 {word})");
+}
+
+# ---- Key words ----
+
+# `%t = <op> <value> to i64`.
+fn to_word(e: Emitter, op: str, value: str) -> str {
+    let out = e.fresh();
+    e.emit(f"{out} = {op} {value} to i64");
+    return out;
+}
+
+# The word the runtime takes for the key `value`.
+fn key_word(e: Emitter, ty: int, value: str) -> str {
+    match e.types.get(ty) {
+        TypeKind.Int => { return value; }
+        TypeKind.Bool => { return to_word(e, "zext i1", value); }
+        TypeKind.Str | TypeKind.Struct(_) => { return to_word(e, "ptrtoint ptr", value); }
+        TypeKind.Enum(id) => {
+            if e.types.enum_info(id).layout == EnumLayout.Heap {
+                return to_word(e, "ptrtoint ptr", value);
+            }
+        }
+        # A tuple of one has the layout and the kind of its member, so the
+        # runtime takes it for that member.
+        TypeKind.Tuple(id) => {
+            let members = e.types.tuple_members(id);
+            if len(members) == 1 {
+                return member_word(e, ty, members[0], value);
+            }
+        }
+        _ => {}
+    }
+    let llvm = e.llvm_ty(ty);
+    let slot = e.scratch(llvm, e.align_of(ty));
+    e.emit(f"store {llvm} {value}, ptr {slot}, align {e.align_of(ty)}");
+    return to_word(e, "ptrtoint ptr", slot);
+}
+
+# The word of the tuple `value` of type `ty`, whose only member is a `member`. In
+# a tuple a `bool` is a byte.
+fn member_word(e: Emitter, ty: int, member: int, value: str) -> str {
+    let out = e.fresh();
+    e.emit(f"{out} = extractvalue {e.llvm_ty(ty)} {value}, 0");
+    if member == types_defs.TYPE_BOOL {
+        return to_word(e, "zext i8", out);
+    }
+    return key_word(e, member, out);
+}
+
+# ---- Keys with a `__hash__` of their own ----
+
+# The type `ty` when its keys are hashed and compared by functions of the
+# program. An enum of plain names with the derived `__hash__` and `__eq__` is
+# left to the runtime.
+fn probed_nominal(e: Emitter, ty: int) -> Nominal | None {
+    match e.types.get(ty) {
+        TypeKind.Struct(id) => { return Nominal.Struct(id); }
+        TypeKind.Enum(id) => { return if e.types.enum_info(id).is_derived_unit() { None } else { Nominal.Enum(id) }; }
+        _ => { return None; }
+    }
+}
+
+# The hash of `key` and its position in the table, -1 when it is absent.
+fn probe(e: Emitter, nominal: Nominal, table: str, key_ty: int, key: str) -> tuple<str, str> {
+    let hash_fn = e.program.protocols.hash_of(nominal);
+    let probe_fn = e.program.protocols.probe_of(nominal);
+    if hash_fn is None {
+        panic(f"codegen: no `__hash__` for `{e.types.name(key_ty)}`");
+    }
+    if probe_fn is None {
+        panic(f"codegen: no probe function for `{e.types.name(key_ty)}`");
+    }
+    let target = e.program.function(probe_fn);
+    let table_ty = target.locals[target.params[0]].ty;
+    let hash = e.call_protocol(hash_fn, [(key_ty, key)]);
+    let position = e.call_protocol(probe_fn, [(table_ty, table), (key_ty, key), (types_defs.TYPE_INT, hash)]);
+    return (hash, position);
+}
+
+# `key_slot` for a key with a `__hash__` of its own.
+fn probed_slot(e: Emitter, op: TableOp, table: str, nominal: Nominal, key_ty: int, key: str) -> str {
+    let (hash, position) = probe(e, nominal, table, key_ty, key);
+    let slot = e.fresh();
+    match op {
+        TableOp.Insert => {
+            let word = key_word(e, key_ty, key);
+            e.declare(runtime.DICT_PROBE_INSERT);
+            let operands = f"ptr {table}, i64 {word}, i64 {hash}, i64 {position}";
+            e.emit(f"{slot} = call ptr @ty_dict_probe_insert({operands})");
+        }
+        TableOp.Remove | TableOp.Pop => {
+            e.declare(runtime.DICT_PROBE_REMOVE);
+            e.emit(f"{slot} = call ptr @ty_dict_probe_remove(ptr {table}, i64 {hash}, i64 {position})");
+        }
+        TableOp.Find | TableOp.Get => {
+            e.declare(runtime.DICT_PROBE_SLOT);
+            e.emit(f"{slot} = call ptr @ty_dict_probe_slot(ptr {table}, i64 {hash}, i64 {position})");
+        }
+    }
+    if op.must_exist() {
+        panic_if_missing(e, slot, nominal, key_ty, key);
+    }
+    return slot;
+}
+
+# Panics with `key not found: <key>` when `slot` is null. The key is written by
+# its `__repr__`, or as `<Name object>` when it has none.
+fn panic_if_missing(e: Emitter, slot: str, nominal: Nominal, key_ty: int, key: str) {
+    let missing = e.binop("icmp eq", "ptr", slot, "null");
+    let fail = e.fresh_label("key.missing");
+    let found = e.fresh_label("key.found");
+    e.cond_br(missing, fail, found);
+    e.start_block(fail);
+    let repr_fn = e.program.protocols.repr_of(nominal);
+    let text = if repr_fn is None {
+        e.string_literal(f"<{e.types.nominal_bare_name(nominal)} object>")
+    } else {
+        e.call_protocol(repr_fn, [(key_ty, key)])
+    };
+    e.declare(runtime.DICT_KEY_MISSING);
+    e.emit(f"call void @ty_dict_key_missing(ptr {text})");
+    e.emit("unreachable");
+    e.terminated = True;
+    e.start_block(found);
+}

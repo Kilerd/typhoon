@@ -6,6 +6,8 @@ import ast.ops.Variant;
 import codegen.m1_programs;
 import codegen.m1_support as hir;
 import codegen.m1_support.check_text;
+import codegen.m2_programs;
+import codegen.m2_programs_tables;
 import codegen.walk.first_pending;
 import sema.hir_kinds.BytesMethod;
 import sema.hir_kinds.CmpOp;
@@ -15,6 +17,7 @@ import sema.hir_kinds.NumberKind;
 import sema.hir_kinds.PropagateKind;
 import sema.hir_kinds.StrMethod;
 import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirDictEntry;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_nodes.HirExternCall;
@@ -22,9 +25,13 @@ import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirProgram;
 import sema.hir_std.StdFn;
 import sema.types_core.TypeArena;
+import sema.types_defs.TYPE_BOOL;
 import sema.types_defs.TYPE_INT;
 import sema.types_defs.TYPE_STR;
 import sema.types_defs.TYPE_UNIT;
+
+const BYTES_TEXT: str = "`bytes` operations, `ord`, `chr` and `float` bit conversions";
+const SWITCH_TEXT: str = "a `match` on integers or enum tags";
 
 # Checks what is refused in `prog` first, or that nothing is when `expected` is
 # empty.
@@ -60,6 +67,17 @@ fn test_supported_programs() {
         m1_programs.calls(),
         m1_programs.containers(),
         m1_programs.structs(),
+        m2_programs.lists(),
+        m2_programs.walks(),
+        m2_programs.texts(),
+        m2_programs.records(),
+        m2_programs.equality(),
+        m2_programs.order(),
+        m2_programs_tables.tables(),
+        m2_programs_tables.slices(),
+        m2_programs_tables.keys(),
+        m2_programs_tables.shapes(),
+        m2_programs_tables.nested(),
     ];
     for i in range(len(programs)) {
         check_pending(programs[i], "", f"program {i}");
@@ -70,42 +88,72 @@ fn test_dead_loops() {
     let types = TypeArena.new();
     let ints = types.list_of(TYPE_INT);
     let i = hir.get(0, TYPE_INT);
-    let xs = hir.ex(HirExprKind.ListNew(elem=TYPE_INT, items=[i]), ints);
-    let each = HirStmt.ForEach(var=0, iter=hir.get(1, ints), over=IterKind.List, body=hir.block([]));
-    let loop_text = "a `for` loop over a `list`, `str` or `bytes`";
-    check_pending(body(types, ints, [dead_loop([hir.print_([xs])])]), "`list` construction", "a dead loop");
-    check_pending(body(types, ints, [dead_loop([each])]), loop_text, "a dead loop with a loop");
-    let nested = dead_loop([hir.if_(hir.bool_(True), [dead_loop([hir.print_([i]), each])])]);
-    check_pending(body(types, ints, [nested]), loop_text, "a dead loop in a dead loop");
-    check_pending(body(types, ints, [dead_loop([hir.print_([i])])]), "", "a dead loop that prints");
+    let code = hir.ex(HirExprKind.Bytes(HirBytesExpr.Ord(hir.str_("a"))), TYPE_INT);
+    let xs = hir.new_list(TYPE_INT, [i, code], ints);
+    let choose = HirStmt.Switch(scrutinee=i, cases=[], default=hir.block([]));
+    let each = hir.for_each(0, hir.get(1, ints), IterKind.List, [choose]);
+    check_pending(body(types, ints, [dead_loop([hir.print_([xs])])]), BYTES_TEXT, "a dead loop");
+    check_pending(body(types, ints, [dead_loop([each])]), SWITCH_TEXT, "a loop in a dead loop");
+    let nested = dead_loop([hir.if_(hir.bool_(True), [dead_loop([hir.print_([i]), choose])])]);
+    check_pending(body(types, ints, [nested]), SWITCH_TEXT, "a dead loop in a dead loop");
+    let fine = hir.for_each(0, hir.new_list(TYPE_INT, [i], ints), IterKind.List, [hir.print_([i])]);
+    check_pending(body(types, ints, [dead_loop([fine])]), "", "a dead loop that prints");
     # The first of two is named.
-    check_pending(body(types, ints, [each, dead_loop([hir.print_([xs])])]), loop_text, "two places");
+    check_pending(body(types, ints, [choose, dead_loop([hir.print_([xs])])]), SWITCH_TEXT, "two places");
 }
 
-# The types of the values `print` and `repr` write.
-fn test_printed_types() {
+# The types of the values that `print` and `repr` write and that `==` and `in`
+# compare.
+fn test_types_of_values() {
     let types = TypeArena.new();
-    let table = types.dict_of(TYPE_STR, TYPE_INT);
-    let names = types.set_of(TYPE_STR);
     let outcome = types.result_of(TYPE_INT, TYPE_STR);
+    let (point, _) = types.declare_class("Point");
     let cases = [
-        (TYPE_INT, ""),
-        (types.optional_of(types.list_of(TYPE_INT)), ""),
-        (table, "printing a `dict`"),
-        (names, "printing a `set`"),
-        (outcome, "printing a `Result`"),
-        (types.list_of(table), "printing a `dict`"),
-        (types.optional_of(names), "printing a `set`"),
-        (types.tuple_of([TYPE_INT, types.list_of(outcome)]), "printing a `Result`"),
+        (TYPE_INT, False),
+        (types.optional_of(types.list_of(TYPE_INT)), False),
+        (types.dict_of(TYPE_STR, types.set_of(TYPE_INT)), False),
+        (types.class_ty(point), False),
+        (outcome, True),
+        (types.list_of(outcome), True),
+        (types.optional_of(outcome), True),
+        (types.dict_of(TYPE_STR, outcome), True),
+        (types.tuple_of([TYPE_INT, types.list_of(outcome)]), True),
     ];
     for entry in cases {
-        let (ty, expected) = entry;
+        let (ty, holds) = entry;
         let v = hir.get(1, ty);
         let name = types.name(ty);
-        check_pending(body(types, ty, [dead_loop([hir.print_([hir.int_(1), v])])]), expected, f"printing {name}");
-        check_pending(body(types, ty, [hir.eprint_([v])]), expected, f"printing {name} to stderr");
+        let printed = if holds { "printing a `Result`" } else { "" };
+        check_pending(body(types, ty, [dead_loop([hir.print_([hir.int_(1), v])])]), printed, f"printing {name}");
+        check_pending(body(types, ty, [hir.eprint_([v])]), printed, f"printing {name} to stderr");
         let text = hir.ex(HirExprKind.Repr(v), TYPE_STR);
-        check_pending(body(types, ty, [HirStmt.Expr(text)]), expected, f"`repr` of {name}");
+        check_pending(body(types, ty, [HirStmt.Expr(text)]), printed, f"`repr` of {name}");
+        let compared = if holds { "equality of `Result`s" } else { "" };
+        let equal = hir.ex(HirExprKind.StructEq(op=CmpOp.Eq, lhs=v, rhs=v), TYPE_BOOL);
+        check_pending(body(types, ty, [dead_loop([HirStmt.Expr(equal)])]), compared, f"equality of {name}");
+        let xs = hir.new_list(ty, [], types.list_of(ty));
+        let member = hir.ex(HirExprKind.Contains(haystack=xs, needle=v, negated=False), TYPE_BOOL);
+        check_pending(body(types, ty, [HirStmt.Expr(member)]), compared, f"{name} in a list");
+    }
+}
+
+# The entry point of a `main` that returns a `Result` is looked at after what the
+# functions hold.
+fn test_entry_points() {
+    let types = TypeArena.new();
+    for ok in [TYPE_UNIT, TYPE_INT] {
+        let outcome = types.result_of(ok, TYPE_STR);
+        let name = f"a `main` that returns {types.name(outcome)}";
+        let locals = [hir.local("r", outcome)];
+        let done = [hir.ret(hir.get(0, outcome))];
+        let helper = hir.function("helper", outcome, locals, done);
+        let main = hir.function("main", outcome, locals, done);
+        check_pending(hir.program(types, [helper, main]), "a `main` that returns a `Result`", name);
+        let choose = HirStmt.Switch(scrutinee=hir.int_(1), cases=[], default=hir.block([]));
+        let busy = hir.function("main", outcome, locals, [choose] + done);
+        check_pending(hir.program(types, [helper, busy]), SWITCH_TEXT, f"{name} after a `match`");
+        let plain = hir.function("main", TYPE_UNIT, [], []);
+        check_pending(hir.program(types, [helper, plain]), "", "another function that returns a `Result`");
     }
 }
 
@@ -116,13 +164,16 @@ fn check_exprs(kinds: list<HirExprKind>, expected: str) {
     }
 }
 
-fn test_text_and_calls(k: HirExpr) {
+fn test_pending_exprs(k: HirExpr) {
     check_exprs([
         HirExprKind.Bytes(HirBytesExpr.Ord(k)),
         HirExprKind.Bytes(HirBytesExpr.Method(op=BytesMethod.Extend, recv=k, args=[k])),
-    ], "`bytes` operations, `ord`, `chr` and `float` bit conversions");
-    check_exprs([HirExprKind.StrMethod(op=StrMethod.Upper, recv=k, args=[])], "`str` methods");
-    check_exprs([HirExprKind.StrSlice(string=k, start=k, stop=k)], "`str` slices");
+    ], BYTES_TEXT);
+    check_exprs([
+        HirExprKind.EnumCtor(enum_id=0, variant_idx=0, args=[], eval_order=[]),
+        HirExprKind.EnumTag(k),
+        HirExprKind.EnumField(value=k, enum_id=0, variant_idx=0, field_idx=0),
+    ], "enums");
     check_exprs([HirExprKind.ParseNumber(kind=NumberKind.Int, text=k)], "`int.parse` and `float.parse`");
     check_exprs([HirExprKind.StdCall(func=StdFn.EnvGet, args=[k])], "standard library calls");
     let c = HirExternCall(symbol="f", display="f", params=[], ret=ExternRet.Void, args=[k]);
@@ -137,77 +188,75 @@ fn test_text_and_calls(k: HirExpr) {
     check_exprs([HirExprKind.Propagate(value=k, kind=PropagateKind.Result)], "`?`");
 }
 
-fn test_containers(k: HirExpr) {
-    check_exprs([
-        HirExprKind.ListNew(elem=TYPE_INT, items=[]),
+# The nodes on containers and structs, each with `k` as one of its operands.
+fn container_exprs(k: HirExpr) -> list<HirExprKind> {
+    let one = hir.int_(1);
+    return [
+        HirExprKind.StrMethod(op=StrMethod.Upper, recv=k, args=[]),
+        HirExprKind.StrSlice(string=k, start=one, stop=one),
+        HirExprKind.ListNew(elem=TYPE_INT, items=[one, k]),
         HirExprKind.ListWithCapacity(elem=TYPE_INT, cap=k),
-    ], "`list` construction");
-    check_exprs([HirExprKind.ListGet(list=k, index=k)], "`list` indexing");
-    check_exprs([HirExprKind.ListLen(k)], "the length of a `list`");
-    check_exprs([
-        HirExprKind.ListAppend(list=k, value=k),
+        HirExprKind.ListGet(list=one, index=k),
+        HirExprKind.ListLen(k),
+        HirExprKind.ListAppend(list=one, value=k),
         HirExprKind.ListPop(k),
-        HirExprKind.ListInsert(list=k, index=k, value=k),
+        HirExprKind.ListInsert(list=one, index=one, value=k),
         HirExprKind.ListClear(k),
-    ], "`list` methods");
-    check_exprs([HirExprKind.ListConcat(lhs=k, rhs=k)], "`list` concatenation");
-    check_exprs([HirExprKind.Sorted(k)], "`sorted`");
-    check_exprs([
-        HirExprKind.Contains(haystack=k, needle=k, negated=False),
-        HirExprKind.HashContains(table=k, key=k, negated=False),
-    ], "`in`");
-    check_exprs([HirExprKind.StructEq(op=CmpOp.Eq, lhs=k, rhs=k)], "equality of containers and optional values");
-    check_exprs([HirExprKind.TupleNew([k]), HirExprKind.TupleGet(tuple=k, index=0)], "tuples");
-    check_exprs([
-        HirExprKind.New(struct_id=0, fields=[], eval_order=[]),
+        HirExprKind.ListConcat(lhs=one, rhs=k),
+        HirExprKind.Sorted(k),
+        HirExprKind.Contains(haystack=k, needle=one, negated=False),
+        HirExprKind.StructEq(op=CmpOp.Eq, lhs=one, rhs=k),
+        HirExprKind.TupleNew([one, k]),
+        HirExprKind.TupleGet(tuple=k, index=0),
+        HirExprKind.New(struct_id=0, fields=[k], eval_order=[]),
         HirExprKind.GetField(obj=k, struct_id=0, field=0),
-    ], "structs");
-    check_exprs([
-        HirExprKind.EnumCtor(enum_id=0, variant_idx=0, args=[], eval_order=[]),
-        HirExprKind.EnumTag(k),
-        HirExprKind.EnumField(value=k, enum_id=0, variant_idx=0, field_idx=0),
-    ], "enums");
-}
-
-fn test_tables(k: HirExpr) {
-    check_exprs([
-        HirExprKind.DictNew(key=TYPE_STR, value=TYPE_INT, entries=[]),
-        HirExprKind.DictGet(dict=k, key=k),
-        HirExprKind.DictGetOr(dict=k, key=k, default=k),
-        HirExprKind.DictPop(dict=k, key=k, default=None),
+        HirExprKind.DictNew(key=TYPE_STR, value=TYPE_INT, entries=[HirDictEntry(key=one, value=k)]),
+        HirExprKind.DictGet(dict=one, key=k),
+        HirExprKind.DictGetOr(dict=one, key=one, default=k),
+        HirExprKind.DictPop(dict=one, key=one, default=k),
         HirExprKind.DictValues(k),
         HirExprKind.DictItems(k),
-    ], "`dict`");
-    check_exprs([
         HirExprKind.HashLen(k),
         HirExprKind.HashKeys(k),
-        HirExprKind.TableProbe(table=k, hash=k, after=k),
-        HirExprKind.TableKey(table=k, pos=k),
-    ], "`dict` and `set`");
-    check_exprs([
-        HirExprKind.SetNew(elem=TYPE_INT, items=[]),
-        HirExprKind.SetAdd(set=k, value=k),
-        HirExprKind.SetRemove(set=k, value=k, strict=True),
-    ], "`set`");
+        HirExprKind.HashContains(table=one, key=k, negated=False),
+        HirExprKind.TableProbe(table=one, hash=k, after=one),
+        HirExprKind.TableKey(table=k, pos=one),
+        HirExprKind.SetNew(elem=TYPE_INT, items=[k]),
+        HirExprKind.SetAdd(set=one, value=k),
+        HirExprKind.SetRemove(set=one, value=k, strict=True),
+    ];
+}
+
+# They are accepted themselves, and what is in them is looked at.
+fn test_container_exprs(k: HirExpr) {
+    check_exprs(container_exprs(k), "");
+    check_exprs(container_exprs(hir.ex(HirExprKind.Bytes(HirBytesExpr.Ord(k)), TYPE_INT)), BYTES_TEXT);
 }
 
 fn test_stmts(k: HirExpr) {
     let empty = hir.block([]);
-    let slice = hir.ex(HirExprKind.StrSlice(string=hir.str_("a"), start=k, stop=k), TYPE_STR);
+    let code = hir.ex(HirExprKind.Bytes(HirBytesExpr.Ord(k)), TYPE_INT);
+    let slice = hir.slice(hir.str_("a"), k, code);
+    let choose = HirStmt.Switch(scrutinee=k, cases=[], default=empty);
     let cases = [
-        (HirStmt.ForEach(var=0, iter=k, over=IterKind.Str, body=empty), "a `for` loop over a `list`, `str` or `bytes`"),
-        (HirStmt.SetIndex(list=k, index=k, value=k), "a `list` element assignment"),
         (HirStmt.SetByte(bytes=k, index=k, value=k), "a `bytes` element assignment"),
-        (HirStmt.DictSet(dict=k, key=k, value=k), "a `dict` item assignment"),
-        (HirStmt.SetField(obj=k, struct_id=0, field=0, value=k), "a field assignment"),
-        (HirStmt.Switch(scrutinee=k, cases=[], default=empty), "a `match` on integers or enum tags"),
-        (hir.set_(1, slice), "`str` slices"),
+        (choose, SWITCH_TEXT),
+        (hir.for_each(0, k, IterKind.Str, []), ""),
+        (hir.for_each(0, code, IterKind.Str, []), BYTES_TEXT),
+        (hir.for_each(0, k, IterKind.Bytes, [choose]), SWITCH_TEXT),
+        (HirStmt.SetIndex(list=k, index=k, value=k), ""),
+        (HirStmt.SetIndex(list=k, index=code, value=k), BYTES_TEXT),
+        (HirStmt.DictSet(dict=k, key=k, value=k), ""),
+        (HirStmt.DictSet(dict=k, key=code, value=k), BYTES_TEXT),
+        (HirStmt.SetField(obj=k, struct_id=0, field=0, value=k), ""),
+        (HirStmt.SetField(obj=k, struct_id=0, field=0, value=code), BYTES_TEXT),
+        (hir.set_(1, slice), BYTES_TEXT),
         (HirStmt.ProcessExit(k), ""),
         (HirStmt.If(cond=hir.bool_(True), then=empty, else_=empty), ""),
     ];
-    for entry in cases {
-        let (stmt, expected) = entry;
-        check_pending(body(TypeArena.new(), TYPE_STR, [stmt]), expected, f"a statement: {expected}");
+    for i in range(len(cases)) {
+        let (stmt, expected) = cases[i];
+        check_pending(body(TypeArena.new(), TYPE_STR, [stmt]), expected, f"statement {i}");
     }
 }
 
@@ -215,9 +264,9 @@ pub fn run_pending_tests() {
     let k = hir.get(0, TYPE_INT);
     test_supported_programs();
     test_dead_loops();
-    test_printed_types();
-    test_text_and_calls(k);
-    test_containers(k);
-    test_tables(k);
+    test_types_of_values();
+    test_entry_points();
+    test_pending_exprs(k);
+    test_container_exprs(k);
     test_stmts(k);
 }

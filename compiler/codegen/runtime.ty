@@ -11,6 +11,11 @@ pub const RT_SET_ARGS: str = "declare void @ty_rt_set_args(i32, ptr) nounwind";
 pub const PANIC: str = "declare void @ty_panic(ptr, i64) noreturn nounwind";
 pub const PROCESS_EXIT: str = "declare void @ty_process_exit(i64) noreturn nounwind";
 
+# ---- Memory ----
+
+pub const ALLOC: str = "declare noalias ptr @ty_alloc(i64) nounwind";
+pub const ALLOC_ATOMIC: str = "declare noalias ptr @ty_alloc_atomic(i64) nounwind";
+
 # ---- Arithmetic ----
 
 pub const INT_POW: str = "declare i64 @ty_int_pow(i64, i64) nounwind";
@@ -34,6 +39,59 @@ pub const STR_FROM_INT: str = "declare noalias ptr @ty_str_from_int(i64) nounwin
 pub const STR_FROM_FLOAT: str = "declare noalias ptr @ty_str_from_float(double) nounwind";
 pub const STR_FROM_FLOAT_FIXED: str = "declare noalias ptr @ty_str_from_float_fixed(double, i64) nounwind";
 pub const STR_FROM_BOOL: str = "declare noalias ptr @ty_str_from_bool(i8) nounwind";
+pub const STR_UPPER: str = "declare noalias ptr @ty_str_upper(ptr nocapture readonly) nounwind";
+pub const STR_LOWER: str = "declare noalias ptr @ty_str_lower(ptr nocapture readonly) nounwind";
+pub const STR_STRIP: str = "declare noalias ptr @ty_str_strip(ptr nocapture readonly) nounwind";
+pub const STR_SPLIT: str = "declare ptr @ty_str_split(ptr nocapture readonly, ptr nocapture readonly) nounwind";
+pub const STR_JOIN: str = "declare noalias ptr @ty_str_join(ptr nocapture readonly, ptr nocapture readonly) nounwind";
+pub const STR_STARTSWITH: str = "declare i8 @ty_str_startswith(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn";
+pub const STR_ENDSWITH: str = "declare i8 @ty_str_endswith(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn";
+pub const STR_FIND: str = "declare i64 @ty_str_find(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn";
+pub const STR_REPLACE: str = "declare noalias ptr @ty_str_replace(ptr nocapture readonly, ptr nocapture readonly, ptr nocapture readonly) nounwind";
+pub const STR_CONTAINS: str = "declare i8 @ty_str_contains(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn";
+pub const STR_SLICE: str = "declare ptr @ty_str_slice(ptr readonly, i64, i64) nounwind";
+pub const STR_CHAR_AT: str = "declare ptr @ty_str_char_at(ptr, i64) nounwind";
+
+# ---- bytes ----
+
+pub const BYTES_FROM: str = "declare ptr @ty_bytes_from(ptr nocapture readonly, i64) nounwind";
+pub const BYTES_EQ: str = "declare i8 @ty_bytes_eq(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn";
+
+# ---- list ----
+
+pub const LIST_NEW: str = "declare ptr @ty_list_new(i64, i8, i64) nounwind";
+pub const LIST_GROW: str = "declare void @ty_list_grow(ptr, i64, i8, i64) nounwind";
+pub const LIST_INSERT_SLOT: str = "declare ptr @ty_list_insert_slot(ptr, i64, i64, i8) nounwind";
+pub const LIST_CONCAT: str = "declare ptr @ty_list_concat(ptr, ptr, i64, i8) nounwind";
+pub const LIST_SORTED: str = "declare ptr @ty_list_sorted(ptr, i64) nounwind";
+
+# ---- dict and set ----
+#
+# The lookups take the key as one word, or as the slice `s[start:stop]` of a
+# `str`. The `probe` functions serve the keys whose hash and equality are
+# functions of the program.
+
+pub const DICT_NEW: str = "declare noalias ptr @ty_dict_new(i64, i64, i64, i8) nounwind";
+pub const DICT_FIND: str = "declare ptr @ty_dict_find(ptr, i64) nounwind";
+pub const DICT_GET: str = "declare ptr @ty_dict_get(ptr, i64) nounwind";
+pub const DICT_INSERT: str = "declare ptr @ty_dict_insert(ptr, i64) nounwind";
+pub const DICT_REMOVE: str = "declare ptr @ty_dict_remove(ptr, i64) nounwind";
+pub const DICT_POP: str = "declare ptr @ty_dict_pop(ptr, i64) nounwind";
+pub const DICT_FIND_SLICE: str = "declare ptr @ty_dict_find_str_slice(ptr, ptr readonly, i64, i64) nounwind";
+pub const DICT_GET_SLICE: str = "declare ptr @ty_dict_get_str_slice(ptr, ptr readonly, i64, i64) nounwind";
+pub const DICT_INSERT_SLICE: str = "declare ptr @ty_dict_insert_str_slice(ptr, ptr readonly, i64, i64) nounwind";
+pub const DICT_REMOVE_SLICE: str = "declare ptr @ty_dict_remove_str_slice(ptr, ptr readonly, i64, i64) nounwind";
+pub const DICT_POP_SLICE: str = "declare ptr @ty_dict_pop_str_slice(ptr, ptr readonly, i64, i64) nounwind";
+pub const DICT_KEYS: str = "declare ptr @ty_dict_keys(ptr) nounwind";
+pub const DICT_VALUES: str = "declare ptr @ty_dict_values(ptr) nounwind";
+pub const DICT_ITEMS: str = "declare ptr @ty_dict_items(ptr) nounwind";
+pub const DICT_PROBE: str = "declare i64 @ty_dict_probe(ptr, i64, i64) nounwind";
+pub const DICT_PROBE_SLOT: str = "declare ptr @ty_dict_probe_slot(ptr, i64, i64) nounwind";
+pub const DICT_PROBE_INSERT: str = "declare ptr @ty_dict_probe_insert(ptr, i64, i64, i64) nounwind";
+pub const DICT_PROBE_REMOVE: str = "declare ptr @ty_dict_probe_remove(ptr, i64, i64) nounwind";
+pub const DICT_PROBE_KEY: str = "declare ptr @ty_dict_probe_key(ptr, i64) nounwind";
+pub const DICT_PROBE_KEY_PTR: str = "declare ptr @ty_dict_probe_key_ptr(ptr, i64) nounwind";
+pub const DICT_KEY_MISSING: str = "declare void @ty_dict_key_missing(ptr) noreturn nounwind";
 
 # ---- Output ----
 

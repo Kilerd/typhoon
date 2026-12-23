@@ -1,6 +1,7 @@
 # Output and text: `print` and `eprint`, f-strings, and the writer and the
 # formatter of every type.
 
+import codegen.dict_ops;
 import codegen.exprs;
 import codegen.exprs_ops;
 import codegen.hooks;
@@ -98,8 +99,8 @@ impl EmitPrint for Emitter {
             TypeKind.Struct(id) => { print_class(self, ty, Nominal.Struct(id), value, ctx); }
             TypeKind.Enum(id) => { print_class(self, ty, Nominal.Enum(id), value, ctx); }
             TypeKind.Result(_, _) => { self.print_result(ty, value); }
-            TypeKind.Dict(key, value_ty) => { self.print_dict(key, value_ty, value); }
-            TypeKind.Set(elem) => { self.print_set(elem, value); }
+            TypeKind.Dict(key, value_ty) => { print_dict(self, key, value_ty, value); }
+            TypeKind.Set(elem) => { print_set(self, elem, value); }
             TypeKind.Opaque(kind) => {
                 if kind == OpaqueKind.IoError {
                     print_call(self, runtime.PRINT_IO_ERROR, f"@ty_print_io_error(ptr {value})");
@@ -266,9 +267,47 @@ fn print_class(e: Emitter, ty: int, nominal: Nominal, value: str, ctx: PrintCont
     print_str(e, text);
 }
 
-# `[1, 2]`: a loop over the elements.
+# `[1, 2]`.
 fn print_list(e: Emitter, elem: int, xs: str) {
     e.print_raw("[");
+    print_elements(e, xs, elem, None);
+    e.print_raw("]");
+}
+
+# `{"a": 1, "b": 2}`, from the lists of the keys and of the values.
+fn print_dict(e: Emitter, key: int, value: int, table: str) {
+    let keys = e.table_keys(table);
+    let items = e.table_values(table);
+    e.print_raw("{");
+    print_elements(e, keys, key, (items, value));
+    e.print_raw("}");
+}
+
+# `{1, 2}`, and `set()` when it is empty: `{}` is an empty `dict`.
+fn print_set(e: Emitter, elem: int, table: str) {
+    let keys = e.table_keys(table);
+    let empty = e.binop("icmp eq", "i64", e.list_len(keys), "0");
+    let empty_label = e.fresh_label("set.empty");
+    let full_label = e.fresh_label("set.full");
+    let end = e.fresh_label("set.end");
+    e.cond_br(empty, empty_label, full_label);
+
+    e.start_block(empty_label);
+    e.print_raw("set()");
+    e.br(end);
+
+    e.start_block(full_label);
+    e.print_raw("{");
+    print_elements(e, keys, elem, None);
+    e.print_raw("}");
+    e.br(end);
+    e.start_block(end);
+}
+
+# Writes the elements of `xs`, of type `elem`, with `, ` between two. With
+# `paired`, a second list and the type of its elements, writes `key: value`
+# pairs.
+fn print_elements(e: Emitter, xs: str, elem: int, paired: tuple<str, int> | None) {
     let count = e.list_len(xs);
     let cursor = e.entry_slot("repr.iv", "i64", 8);
     e.emit(f"store i64 0, ptr {cursor}, align 8");
@@ -294,14 +333,21 @@ fn print_list(e: Emitter, elem: int, xs: str) {
     e.br(item);
 
     e.start_block(item);
-    let data = e.list_data(xs);
-    let slot = e.elem_slot(data, elem, index);
-    let value = e.load_slot(slot, elem, Tbaa.ListData);
+    let element = load_at(e, xs, elem, index);
+    let value = if paired is None { "" } else { load_at(e, paired[0], paired[1], index) };
     let step = e.binop("add", "i64", index, "1");
     e.emit(f"store i64 {step}, ptr {cursor}, align 8");
-    e.print_value(elem, value, PrintContext.Repr);
+    e.print_value(elem, element, PrintContext.Repr);
+    if paired is not None {
+        e.print_raw(": ");
+        e.print_value(paired[1], value, PrintContext.Repr);
+    }
     e.br(head);
-
     e.start_block(end);
-    e.print_raw("]");
+}
+
+# The element `index` of `xs`, which is in range.
+fn load_at(e: Emitter, xs: str, elem: int, index: str) -> str {
+    let slot = e.elem_slot(e.list_data(xs), elem, index);
+    return e.load_slot(slot, elem, Tbaa.ListData);
 }

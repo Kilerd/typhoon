@@ -1,0 +1,113 @@
+# Structs and tuples, and where the nodes that work on containers go: those on a
+# `list` to `codegen.data_list`, on a `str` to `codegen.data_str`, comparisons to
+# `codegen.data_eq`, those on a `dict` or a `set` to `codegen.dict_ops`.
+#
+#   struct    ptr -> %C.<id>, the fields in order, in their storage types
+#   tuple     an LLVM aggregate, held and passed by value
+#
+# What a program does in its loops is written inline: bounds checks, loads and
+# stores of elements and fields, lengths, and the `append` that has room. The
+# runtime grows, allocates, hashes and searches.
+
+import codegen.data_eq;
+import codegen.data_list;
+import codegen.data_str;
+import codegen.dict_ops;
+import codegen.exprs;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.state.Tbaa;
+import codegen.types;
+import codegen.values;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_program.HirFunction;
+
+pub trait EmitData {
+    fn data_expr(self, func: HirFunction, expr: HirExpr) -> str;
+    fn set_field(self, func: HirFunction, obj: HirExpr, struct_id: int, field: int, value: HirExpr);
+    fn alloc_object(self, size: int, atomic: bool) -> str;
+}
+
+impl EmitData for Emitter {
+    fn data_expr(self, func: HirFunction, expr: HirExpr) -> str {
+        match expr.kind {
+            HirExprKind.StrMethod(op=op, recv=recv, args=args) => { return self.str_method(func, op, recv, args); }
+            HirExprKind.StrSlice(string=string, start=start, stop=stop) => {
+                return self.str_slice(func, string, start, stop);
+            }
+            HirExprKind.Contains(haystack=haystack, needle=needle, negated=negated) => {
+                return self.contains(func, haystack, needle, negated);
+            }
+            HirExprKind.StructEq(op=op, lhs=lhs, rhs=rhs) => { return self.compare(func, op, lhs, rhs); }
+            HirExprKind.TupleNew(items) => { return tuple_new(self, func, expr.ty, items); }
+            HirExprKind.TupleGet(tuple=tuple, index=index) => {
+                let value = self.expr(func, tuple);
+                let raw = self.fresh();
+                self.emit(f"{raw} = extractvalue {self.llvm_ty(tuple.ty)} {value}, {index}");
+                return self.narrow(expr.ty, raw);
+            }
+            HirExprKind.New(struct_id=struct_id, fields=fields, eval_order=eval_order) => {
+                return struct_new(self, func, struct_id, fields, eval_order);
+            }
+            HirExprKind.GetField(obj=obj, struct_id=struct_id, field=field) => {
+                let slot = field_slot(self, self.expr(func, obj), struct_id, field);
+                return self.load_slot(slot, expr.ty, Tbaa.ClassField);
+            }
+            _ => { return self.list_expr(func, expr); }
+        }
+    }
+
+    # `obj.field = value`.
+    fn set_field(self, func: HirFunction, obj: HirExpr, struct_id: int, field: int, value: HirExpr) {
+        let object = self.expr(func, obj);
+        let stored = self.expr(func, value);
+        let slot = field_slot(self, object, struct_id, field);
+        let ty = self.types.class_info(struct_id).fields[field].ty;
+        self.store_slot(slot, ty, stored, Tbaa.ClassField);
+    }
+
+    # A new heap block of `size` bytes, which the collector does not scan when it
+    # is `atomic`.
+    fn alloc_object(self, size: int, atomic: bool) -> str {
+        if atomic {
+            return self.call_runtime(runtime.ALLOC_ATOMIC, "ptr", f"@ty_alloc_atomic(i64 {size})");
+        }
+        return self.call_runtime(runtime.ALLOC, "ptr", f"@ty_alloc(i64 {size})");
+    }
+}
+
+fn field_slot(e: Emitter, obj: str, struct_id: int, field: int) -> str {
+    let out = e.fresh();
+    e.emit(f"{out} = getelementptr inbounds {types.struct_type_name(struct_id)}, ptr {obj}, i32 0, i32 {field}");
+    return out;
+}
+
+# `S(field=...)`: one allocation, then every field stored in order.
+fn struct_new(e: Emitter, func: HirFunction, id: int, fields: list<HirExpr>, eval_order: list<int>) -> str {
+    let operands = e.eval_in_order(func, fields, eval_order);
+    let info = e.types.class_info(id);
+    let size = e.struct_size([field.ty for field in info.fields]);
+    let obj = e.alloc_object(max(size, 1), not info.has_pointers);
+    let mut index = 0;
+    for value in operands {
+        let slot = field_slot(e, obj, id, index);
+        e.store_slot(slot, info.fields[index].ty, value, Tbaa.ClassField);
+        index += 1;
+    }
+    return obj;
+}
+
+fn tuple_new(e: Emitter, func: HirFunction, ty: int, items: list<HirExpr>) -> str {
+    let llvm = e.llvm_ty(ty);
+    let mut built = "poison";
+    let mut index = 0;
+    for item in items {
+        let member = e.widen(item.ty, e.expr(func, item));
+        let out = e.fresh();
+        e.emit(f"{out} = insertvalue {llvm} {built}, {e.store_ty(item.ty)} {member}, {index}");
+        built = out;
+        index += 1;
+    }
+    return built;
+}

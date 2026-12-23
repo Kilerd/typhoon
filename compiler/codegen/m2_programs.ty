@@ -1,0 +1,606 @@
+# Programs on lists, strings, structs, tuples and the order of operands.
+# `codegen.m2_tests` compares the text generated for them with that of stage0. Each
+# function is built as the checker lowers the source above it.
+
+import codegen.m1_support as hir;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.StrMethod;
+import sema.hir_nodes.HirDictEntry;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.types_core.TypeArena;
+import sema.types_defs.Nominal;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_BYTES;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_layout;
+
+# fn edit(xs: list<int>, flags: list<bool>) {
+#     xs.append(xs[0] + xs[-1]);
+#     flags.append(xs[1] == 1);
+#     xs[1] = 9;
+#     xs.insert(0, xs.pop());
+# }
+fn lists_edit(types: TypeArena) -> HirFunction {
+    let int_list = types.list_of(TYPE_INT);
+    let bool_list = types.list_of(TYPE_BOOL);
+    let xs = hir.get(0, int_list);
+    let flags = hir.get(1, bool_list);
+    return hir.function("edit", TYPE_UNIT, [hir.param("xs", int_list), hir.param("flags", bool_list)], [
+        hir.do_(HirExprKind.ListAppend(list=xs, value=hir.add(
+            hir.item(xs, hir.int_(0), TYPE_INT),
+            hir.item(xs, hir.int_(-1), TYPE_INT),
+        ))),
+        hir.do_(HirExprKind.ListAppend(
+            list=flags,
+            value=hir.int_cmp(CmpOp.Eq, hir.item(xs, hir.int_(1), TYPE_INT), hir.int_(1)),
+        )),
+        HirStmt.SetIndex(list=xs, index=hir.int_(1), value=hir.int_(9)),
+        hir.do_(HirExprKind.ListInsert(list=xs, index=hir.int_(0), value=hir.ex(HirExprKind.ListPop(
+            xs,
+        ), TYPE_INT))),
+    ]);
+}
+
+# fn main() {
+#     let xs = [3, 1, 2];
+#     let flags: list<bool> = [];
+#     edit(xs, flags);
+#     let more = [x * 2 for x in xs + [4]];
+#     print(len(xs), sorted(more), flags.pop());
+#     xs.clear();
+#     print(xs.pop());
+# }
+fn lists_main(types: TypeArena) -> HirFunction {
+    let int_list = types.list_of(TYPE_INT);
+    let bool_list = types.list_of(TYPE_BOOL);
+    let xs = hir.get(0, int_list);
+    let flags = hir.get(1, bool_list);
+    let comp_2 = hir.get(2, int_list);
+    let x_3 = hir.get(3, TYPE_INT);
+    let iter_4 = hir.get(4, int_list);
+    let more = hir.get(5, int_list);
+    let locals = [
+        hir.local("xs", int_list),
+        hir.local("flags", bool_list),
+        hir.local("comp.2", int_list),
+        hir.local("x.3", TYPE_INT),
+        hir.local("iter.4", int_list),
+        hir.local("more", int_list),
+    ];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.new_list(TYPE_INT, [hir.int_(3), hir.int_(1), hir.int_(2)], int_list)),
+        hir.set_(1, hir.new_list(TYPE_BOOL, [], bool_list)),
+        HirStmt.Expr(hir.call(0, [xs, flags], TYPE_UNIT)),
+        hir.set_(5, hir.ex(HirExprKind.Seq(stmts=hir.block([
+            hir.set_(4, hir.ex(HirExprKind.ListConcat(lhs=xs, rhs=hir.new_list(TYPE_INT, [
+                hir.int_(4),
+            ], int_list)), int_list)),
+            hir.set_(2, hir.ex(HirExprKind.ListWithCapacity(elem=TYPE_INT, cap=hir.length(iter_4)), int_list)),
+            hir.for_each(3, iter_4, IterKind.List, [hir.do_(
+                HirExprKind.ListAppend(list=comp_2, value=hir.int_bin(IntOp.Mul, x_3, hir.int_(2))),
+            )]),
+        ]), value=comp_2), int_list)),
+        hir.print_([
+            hir.length(xs),
+            hir.ex(HirExprKind.Sorted(more), int_list),
+            hir.ex(HirExprKind.ListPop(flags), TYPE_BOOL),
+        ]),
+        hir.do_(HirExprKind.ListClear(xs)),
+        hir.print_([hir.ex(HirExprKind.ListPop(xs), TYPE_INT)]),
+    ]);
+}
+
+pub fn lists() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [lists_edit(types), lists_main(types)]);
+}
+
+# fn spell(text: str) {
+#     for c in text {
+#         print(c);
+#     }
+#     for b in text.encode() {
+#         print(b);
+#     }
+# }
+fn walks_spell() -> HirFunction {
+    let text = hir.get(0, TYPE_STR);
+    let c = hir.get(1, TYPE_STR);
+    let b = hir.get(2, TYPE_INT);
+    let locals = [hir.param("text", TYPE_STR), hir.local("c", TYPE_STR), hir.local("b", TYPE_INT)];
+    return hir.function("spell", TYPE_UNIT, locals, [
+        hir.for_each(1, text, IterKind.Str, [hir.print_([c])]),
+        hir.for_each(2, hir.method(StrMethod.Encode, text, [], TYPE_BYTES), IterKind.Bytes, [hir.print_([b])]),
+    ]);
+}
+
+# fn main() {
+#     spell("aé");
+#     for flag in [True, False, True] {
+#         if flag {
+#             continue;
+#         }
+#         print(flag);
+#         break;
+#     }
+# }
+fn walks_main(types: TypeArena) -> HirFunction {
+    let bool_list = types.list_of(TYPE_BOOL);
+    let flag = hir.get(0, TYPE_BOOL);
+    return hir.function("main", TYPE_UNIT, [hir.local("flag", TYPE_BOOL)], [
+        HirStmt.Expr(hir.call(0, [hir.str_("aé")], TYPE_UNIT)),
+        hir.for_each(
+            0,
+            hir.new_list(TYPE_BOOL, [hir.bool_(True), hir.bool_(False), hir.bool_(True)], bool_list),
+            IterKind.List,
+            [hir.if_(flag, [HirStmt.Continue]), hir.print_([flag]), HirStmt.Break],
+        ),
+    ]);
+}
+
+pub fn walks() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [walks_spell(), walks_main(types)]);
+}
+
+# fn main() {
+#     let s = " Ab,cD ";
+#     print(s.upper(), s.lower(), s.strip(), s.byte_len());
+#     print("+".join(s.split(",")), s.replace(" ", "_"));
+#     print(s.startswith(" A"), s.endswith("x"), s.find("c"));
+#     print(s[1:3], s[:-1], "b," in s, "z" not in s);
+# }
+fn texts_main(types: TypeArena) -> HirFunction {
+    let str_list = types.list_of(TYPE_STR);
+    let s = hir.get(0, TYPE_STR);
+    return hir.function("main", TYPE_UNIT, [hir.local("s", TYPE_STR)], [
+        hir.set_(0, hir.str_(" Ab,cD ")),
+        hir.print_([
+            hir.method(StrMethod.Upper, s, [], TYPE_STR),
+            hir.method(StrMethod.Lower, s, [], TYPE_STR),
+            hir.method(StrMethod.Strip, s, [], TYPE_STR),
+            hir.method(StrMethod.ByteLen, s, [], TYPE_INT),
+        ]),
+        hir.print_([
+            hir.method(StrMethod.Join, hir.str_("+"), [hir.method(StrMethod.Split, s, [
+                hir.str_(","),
+            ], str_list)], TYPE_STR),
+            hir.method(StrMethod.Replace, s, [hir.str_(" "), hir.str_("_")], TYPE_STR),
+        ]),
+        hir.print_([
+            hir.method(StrMethod.StartsWith, s, [hir.str_(" A")], TYPE_BOOL),
+            hir.method(StrMethod.EndsWith, s, [hir.str_("x")], TYPE_BOOL),
+            hir.method(StrMethod.Find, s, [hir.str_("c")], TYPE_INT),
+        ]),
+        hir.print_([
+            hir.slice(s, hir.int_(1), hir.int_(3)),
+            hir.slice(s, hir.int_(0), hir.int_(-1)),
+            hir.ex(HirExprKind.Contains(haystack=s, needle=hir.str_("b,"), negated=False), TYPE_BOOL),
+            hir.ex(HirExprKind.Contains(haystack=s, needle=hir.str_("z"), negated=True), TYPE_BOOL),
+        ]),
+    ]);
+}
+
+pub fn texts() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [texts_main(types)]);
+}
+
+# fn swap(t: tuple<bool, int>) -> tuple<int, bool> {
+#     return (t[1], t[0]);
+# }
+fn records_swap(types: TypeArena) -> HirFunction {
+    let int_bool_tuple = types.tuple_of([TYPE_INT, TYPE_BOOL]);
+    let bool_int_tuple = types.tuple_of([TYPE_BOOL, TYPE_INT]);
+    let t = hir.get(0, bool_int_tuple);
+    return hir.function("swap", int_bool_tuple, [hir.param("t", bool_int_tuple)], [hir.ret(
+        hir.tuple_([hir.member(t, 1, TYPE_INT), hir.member(t, 0, TYPE_BOOL)], int_bool_tuple),
+    )]);
+}
+
+# fn main() {
+#     let p = Point(x=4);
+#     let q = Named(at=Point(on=False, x=p.x), name="q");
+#     q.at = p;
+#     p.on = q.at.x > 4;
+#     let e = Empty();
+#     print(q.name, p.on, swap((True, 7)), (e is e,));
+# }
+fn records_main(types: TypeArena) -> HirFunction {
+    let point_ty = types.class_ty(0);
+    let named_ty = types.class_ty(1);
+    let empty_ty = types.class_ty(2);
+    let bool_int_tuple = types.tuple_of([TYPE_BOOL, TYPE_INT]);
+    let int_bool_tuple = types.tuple_of([TYPE_INT, TYPE_BOOL]);
+    let bool_tuple = types.tuple_of([TYPE_BOOL]);
+    let p = hir.get(0, point_ty);
+    let q = hir.get(1, named_ty);
+    let e = hir.get(2, empty_ty);
+    let locals = [hir.local("p", point_ty), hir.local("q", named_ty), hir.local("e", empty_ty)];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.new_(0, [hir.int_(4), hir.bool_(True)], [0], point_ty)),
+        hir.set_(1, hir.new_(
+            1,
+            [hir.str_("q"), hir.new_(0, [hir.field(p, 0, 0, TYPE_INT), hir.bool_(False)], [1, 0], point_ty)],
+            [1, 0],
+            named_ty,
+        )),
+        HirStmt.SetField(obj=q, struct_id=1, field=1, value=p),
+        HirStmt.SetField(obj=p, struct_id=0, field=1, value=hir.int_cmp(
+            CmpOp.Gt,
+            hir.field(hir.field(q, 1, 1, point_ty), 0, 0, TYPE_INT),
+            hir.int_(4),
+        )),
+        hir.set_(2, hir.new_(2, [], [], empty_ty)),
+        hir.print_([
+            hir.field(q, 1, 0, TYPE_STR),
+            hir.field(p, 0, 1, TYPE_BOOL),
+            hir.call(0, [hir.tuple_([hir.bool_(True), hir.int_(7)], bool_int_tuple)], int_bool_tuple),
+            hir.tuple_([hir.ex(HirExprKind.RefEq(lhs=e, rhs=e, negated=False), TYPE_BOOL)], bool_tuple),
+        ]),
+    ]);
+}
+
+# struct Point {
+#     x: int
+#     on: bool = True
+# }
+# struct Named {
+#     name: str
+#     at: Point
+# }
+# struct Empty {
+# }
+pub fn records() -> HirProgram {
+    let types = TypeArena.new();
+    hir.declare_struct(types, "Point", [("x", TYPE_INT), ("on", TYPE_BOOL)]);
+    let point_ty = types.class_ty(0);
+    hir.declare_struct(types, "Named", [("name", TYPE_STR), ("at", point_ty)]);
+    hir.declare_struct(types, "Empty", []);
+    types.freeze_layouts();
+    return hir.program(types, [records_swap(types), records_main(types)]);
+}
+
+# fn same(a: Tag | None, b: Tag | None) -> bool {
+#     return a == b;
+# }
+fn equality_same(types: TypeArena) -> HirFunction {
+    let tag_ty = types.class_ty(0);
+    let opt_tag = types.optional_of(tag_ty);
+    let a = hir.get(0, opt_tag);
+    let b = hir.get(1, opt_tag);
+    return hir.function("same", TYPE_BOOL, [hir.param("a", opt_tag), hir.param("b", opt_tag)], [hir.ret(
+        hir.ex(HirExprKind.StructEq(op=CmpOp.Eq, lhs=a, rhs=b), TYPE_BOOL),
+    )]);
+}
+
+# fn within(rows: list<list<float>>, row: list<float>, tag: Tag) -> bool {
+#     return row in rows and tag not in [Tag(id=2)];
+# }
+fn equality_within(types: TypeArena) -> HirFunction {
+    let float_list = types.list_of(TYPE_FLOAT);
+    let float_list_list = types.list_of(float_list);
+    let tag_ty = types.class_ty(0);
+    let tag_list = types.list_of(tag_ty);
+    let rows = hir.get(0, float_list_list);
+    let row = hir.get(1, float_list);
+    let tag = hir.get(2, tag_ty);
+    let locals = [hir.param("rows", float_list_list), hir.param("row", float_list), hir.param("tag", tag_ty)];
+    return hir.function("within", TYPE_BOOL, locals, [hir.ret(hir.ex(HirExprKind.And(
+        lhs=hir.ex(HirExprKind.Contains(haystack=rows, needle=row, negated=False), TYPE_BOOL),
+        rhs=hir.ex(HirExprKind.Contains(haystack=hir.new_list(tag_ty, [
+            hir.new_(0, [hir.int_(2)], [0], tag_ty),
+        ], tag_list), needle=tag, negated=True), TYPE_BOOL),
+    ), TYPE_BOOL))]);
+}
+
+# fn main() {
+#     let t = Tag(id=1);
+#     print((1, True, "a") != (1, False, "a"), same(t, t), same(t, None));
+#     print(within([[], [1.5]], [1.5], t), "a".encode() in ["b".encode()]);
+# }
+fn equality_main(types: TypeArena) -> HirFunction {
+    let tag_ty = types.class_ty(0);
+    let int_bool_str_tuple = types.tuple_of([TYPE_INT, TYPE_BOOL, TYPE_STR]);
+    let opt_tag = types.optional_of(tag_ty);
+    let float_list = types.list_of(TYPE_FLOAT);
+    let float_list_list = types.list_of(float_list);
+    let bytes_list = types.list_of(TYPE_BYTES);
+    let t = hir.get(0, tag_ty);
+    let needle_1 = hir.get(1, TYPE_BYTES);
+    return hir.function("main", TYPE_UNIT, [hir.local("t", tag_ty), hir.local("needle.1", TYPE_BYTES)], [
+        hir.set_(0, hir.new_(0, [hir.int_(1)], [0], tag_ty)),
+        hir.print_([
+            hir.ex(HirExprKind.StructEq(
+                op=CmpOp.Ne,
+                lhs=hir.tuple_([hir.int_(1), hir.bool_(True), hir.str_("a")], int_bool_str_tuple),
+                rhs=hir.tuple_([hir.int_(1), hir.bool_(False), hir.str_("a")], int_bool_str_tuple),
+            ), TYPE_BOOL),
+            hir.call(0, [hir.get(0, opt_tag), hir.get(0, opt_tag)], TYPE_BOOL),
+            hir.call(0, [hir.get(0, opt_tag), hir.ex(HirExprKind.NoneRef, opt_tag)], TYPE_BOOL),
+        ]),
+        hir.print_([
+            hir.call(1, [
+                hir.new_list(float_list, [
+                    hir.new_list(TYPE_FLOAT, [], float_list),
+                    hir.new_list(TYPE_FLOAT, [hir.float_(1.5)], float_list),
+                ], float_list_list),
+                hir.new_list(TYPE_FLOAT, [hir.float_(1.5)], float_list),
+                t,
+            ], TYPE_BOOL),
+            hir.ex(HirExprKind.Seq(
+                stmts=hir.block([hir.set_(1, hir.method(StrMethod.Encode, hir.str_("a"), [], TYPE_BYTES))]),
+                value=hir.ex(HirExprKind.Contains(haystack=hir.new_list(TYPE_BYTES, [
+                    hir.method(StrMethod.Encode, hir.str_("b"), [], TYPE_BYTES),
+                ], bytes_list), needle=needle_1, negated=False), TYPE_BOOL),
+            ), TYPE_BOOL),
+        ]),
+    ]);
+}
+
+# What the checker writes for `Tag.__eq__`.
+fn equality_tag_eq(types: TypeArena) -> HirFunction {
+    let tag_ty = types.class_ty(0);
+    let this = hir.get(0, tag_ty);
+    let other = hir.get(1, tag_ty);
+    return hir.method_fn("Tag.__eq__", TYPE_BOOL, [hir.param("self", tag_ty), hir.param("other", tag_ty)], [
+        hir.ret(hir.int_cmp(CmpOp.Eq, hir.field(this, 0, 0, TYPE_INT), hir.field(other, 0, 0, TYPE_INT))),
+    ]);
+}
+
+# @derive(Eq)
+# struct Tag {
+#     id: int
+# }
+pub fn equality() -> HirProgram {
+    let types = TypeArena.new();
+    hir.declare_struct(types, "Tag", [("id", TYPE_INT)]);
+    types.freeze_layouts();
+    let prog = hir.program(
+        types,
+        [equality_same(types), equality_within(types), equality_main(types), equality_tag_eq(types)],
+    );
+    prog.main = 2;
+    prog.protocols.eq.insert(Nominal.Struct(0), 3);
+    return prog;
+}
+
+# fn put(xs: list<int>, i: int, v: int) {
+#     xs[i] = v;
+#     xs.insert(i, v);
+# }
+fn order_put(types: TypeArena) -> HirFunction {
+    let int_list = types.list_of(TYPE_INT);
+    let xs = hir.get(0, int_list);
+    let i = hir.get(1, TYPE_INT);
+    let v = hir.get(2, TYPE_INT);
+    let locals = [hir.param("xs", int_list), hir.param("i", TYPE_INT), hir.param("v", TYPE_INT)];
+    return hir.function("put", TYPE_UNIT, locals, [
+        HirStmt.SetIndex(list=xs, index=i, value=v),
+        hir.do_(HirExprKind.ListInsert(list=xs, index=i, value=v)),
+    ]);
+}
+
+# fn cut(s: str, a: int, b: int) -> bytes {
+#     print(s[a:b]);
+#     return s.encode();
+# }
+fn order_cut() -> HirFunction {
+    let s = hir.get(0, TYPE_STR);
+    let a = hir.get(1, TYPE_INT);
+    let b = hir.get(2, TYPE_INT);
+    let locals = [hir.param("s", TYPE_STR), hir.param("a", TYPE_INT), hir.param("b", TYPE_INT)];
+    return hir.function("cut", TYPE_BYTES, locals, [
+        hir.print_([hir.slice(s, a, b)]),
+        hir.ret(hir.method(StrMethod.Encode, s, [], TYPE_BYTES)),
+    ]);
+}
+
+# fn enter(d: dict<str, int | None>, s: str, a: int, b: int, other: int | None) -> int | None {
+#     let found = d.get(s[a:b], other);
+#     d[s[a:b]] = other;
+#     return found;
+# }
+fn order_enter(types: TypeArena) -> HirFunction {
+    let opt_int = types.optional_of(TYPE_INT);
+    let str_opt_int_dict = types.dict_of(TYPE_STR, opt_int);
+    let d = hir.get(0, str_opt_int_dict);
+    let s = hir.get(1, TYPE_STR);
+    let a = hir.get(2, TYPE_INT);
+    let b = hir.get(3, TYPE_INT);
+    let other = hir.get(4, opt_int);
+    let found = hir.get(5, opt_int);
+    let locals = [
+        hir.param("d", str_opt_int_dict),
+        hir.param("s", TYPE_STR),
+        hir.param("a", TYPE_INT),
+        hir.param("b", TYPE_INT),
+        hir.param("other", opt_int),
+        hir.local("found", opt_int),
+    ];
+    return hir.function("enter", opt_int, locals, [
+        hir.set_(5, hir.ex(HirExprKind.DictGetOr(dict=d, key=hir.slice(s, a, b), default=other), opt_int)),
+        HirStmt.DictSet(dict=d, key=hir.slice(s, a, b), value=other),
+        hir.ret(found),
+    ]);
+}
+
+# fn pick(d: dict<str, int>, k: str, other: int) -> int {
+#     let e = {k: other};
+#     print(len(e));
+#     return d.pop(k, other);
+# }
+fn order_pick(types: TypeArena) -> HirFunction {
+    let str_int_dict = types.dict_of(TYPE_STR, TYPE_INT);
+    let d = hir.get(0, str_int_dict);
+    let k = hir.get(1, TYPE_STR);
+    let other = hir.get(2, TYPE_INT);
+    let e = hir.get(3, str_int_dict);
+    let locals = [
+        hir.param("d", str_int_dict),
+        hir.param("k", TYPE_STR),
+        hir.param("other", TYPE_INT),
+        hir.local("e", str_int_dict),
+    ];
+    return hir.function("pick", TYPE_INT, locals, [
+        hir.set_(3, hir.ex(HirExprKind.DictNew(key=TYPE_STR, value=TYPE_INT, entries=[
+            HirDictEntry(key=k, value=other),
+        ]), str_int_dict)),
+        hir.print_([hir.ex(HirExprKind.HashLen(e), TYPE_INT)]),
+        hir.ret(hir.ex(HirExprKind.DictPop(dict=d, key=k, default=other), TYPE_INT)),
+    ]);
+}
+
+# fn total(a: int, b: int, c: int) -> int {
+#     let mut sum = 0;
+#     for i in range(a, b, c) {
+#         if i == 1 {
+#             break;
+#         }
+#         if i == 9 {
+#             continue;
+#         }
+#         sum += i;
+#     }
+#     return sum;
+# }
+fn order_total() -> HirFunction {
+    let a = hir.get(0, TYPE_INT);
+    let b = hir.get(1, TYPE_INT);
+    let c = hir.get(2, TYPE_INT);
+    let sum = hir.get(3, TYPE_INT);
+    let i = hir.get(4, TYPE_INT);
+    let locals = [
+        hir.param("a", TYPE_INT),
+        hir.param("b", TYPE_INT),
+        hir.param("c", TYPE_INT),
+        hir.local("sum", TYPE_INT),
+        hir.local("i", TYPE_INT),
+    ];
+    return hir.function("total", TYPE_INT, locals, [
+        hir.set_(3, hir.int_(0)),
+        hir.for_range(4, a, b, c, [
+            hir.if_(hir.int_cmp(CmpOp.Eq, i, hir.int_(1)), [HirStmt.Break]),
+            hir.if_(hir.int_cmp(CmpOp.Eq, i, hir.int_(9)), [HirStmt.Continue]),
+            hir.set_(3, hir.add(sum, i)),
+        ]),
+        hir.ret(sum),
+    ]);
+}
+
+# fn stuck(n: int) {
+#     for i in range(0, n, 0) {
+#         print(i);
+#     }
+#     while True {
+#         print(n);
+#     }
+# }
+fn order_stuck() -> HirFunction {
+    let n = hir.get(0, TYPE_INT);
+    let i = hir.get(1, TYPE_INT);
+    return hir.function("stuck", TYPE_UNIT, [hir.param("n", TYPE_INT), hir.local("i", TYPE_INT)], [
+        hir.for_range(1, hir.int_(0), n, hir.int_(0), [hir.print_([i])]),
+        HirStmt.While(cond=hir.bool_(True), body=hir.block([hir.print_([n])])),
+    ]);
+}
+
+# fn alike(a: int | None, b: int | None) -> bool {
+#     return a == b;
+# }
+fn order_alike(types: TypeArena) -> HirFunction {
+    let opt_int = types.optional_of(TYPE_INT);
+    let a = hir.get(0, opt_int);
+    let b = hir.get(1, opt_int);
+    return hir.function("alike", TYPE_BOOL, [hir.param("a", opt_int), hir.param("b", opt_int)], [hir.ret(
+        hir.ex(HirExprKind.StructEq(op=CmpOp.Eq, lhs=a, rhs=b), TYPE_BOOL),
+    )]);
+}
+
+# fn main() {
+#     let xs = [1, 2, 3];
+#     put(xs, 1, 7);
+#     print(xs[1], xs[2], len(xs), cut("typhoon", 2, 5));
+#     let d: dict<str, int | None> = {"ph": 4};
+#     print(enter(d, "typhoon", 2, 4, None), enter(d, "typhoon", 2, 4, 6));
+#     print(pick({"a": 1}, "a", 2), pick({"a": 1}, "b", 2), total(9, 0, -4), alike(4, None));
+# }
+fn order_main(types: TypeArena) -> HirFunction {
+    let int_list = types.list_of(TYPE_INT);
+    let opt_int = types.optional_of(TYPE_INT);
+    let str_opt_int_dict = types.dict_of(TYPE_STR, opt_int);
+    let str_int_dict = types.dict_of(TYPE_STR, TYPE_INT);
+    let xs = hir.get(0, int_list);
+    let d = hir.get(1, str_opt_int_dict);
+    let locals = [hir.local("xs", int_list), hir.local("d", str_opt_int_dict)];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.new_list(TYPE_INT, [hir.int_(1), hir.int_(2), hir.int_(3)], int_list)),
+        HirStmt.Expr(hir.call(0, [xs, hir.int_(1), hir.int_(7)], TYPE_UNIT)),
+        hir.print_([
+            hir.item(xs, hir.int_(1), TYPE_INT),
+            hir.item(xs, hir.int_(2), TYPE_INT),
+            hir.length(xs),
+            hir.call(1, [hir.str_("typhoon"), hir.int_(2), hir.int_(5)], TYPE_BYTES),
+        ]),
+        hir.set_(1, hir.ex(HirExprKind.DictNew(key=TYPE_STR, value=opt_int, entries=[
+            HirDictEntry(key=hir.str_("ph"), value=hir.ex(HirExprKind.OptionalSome(hir.int_(4)), opt_int)),
+        ]), str_opt_int_dict)),
+        hir.print_([
+            hir.call(
+                2,
+                [d, hir.str_("typhoon"), hir.int_(2), hir.int_(4), hir.ex(HirExprKind.NoneRef, opt_int)],
+                opt_int,
+            ),
+            hir.call(2, [
+                d,
+                hir.str_("typhoon"),
+                hir.int_(2),
+                hir.int_(4),
+                hir.ex(HirExprKind.OptionalSome(hir.int_(6)), opt_int),
+            ], opt_int),
+        ]),
+        hir.print_([
+            hir.call(3, [
+                hir.ex(HirExprKind.DictNew(key=TYPE_STR, value=TYPE_INT, entries=[
+                    HirDictEntry(key=hir.str_("a"), value=hir.int_(1)),
+                ]), str_int_dict),
+                hir.str_("a"),
+                hir.int_(2),
+            ], TYPE_INT),
+            hir.call(3, [
+                hir.ex(HirExprKind.DictNew(key=TYPE_STR, value=TYPE_INT, entries=[
+                    HirDictEntry(key=hir.str_("a"), value=hir.int_(1)),
+                ]), str_int_dict),
+                hir.str_("b"),
+                hir.int_(2),
+            ], TYPE_INT),
+            hir.call(4, [hir.int_(9), hir.int_(0), hir.int_(-4)], TYPE_INT),
+            hir.call(6, [
+                hir.ex(HirExprKind.OptionalSome(hir.int_(4)), opt_int),
+                hir.ex(HirExprKind.NoneRef, opt_int),
+            ], TYPE_BOOL),
+        ]),
+    ]);
+}
+
+pub fn order() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [
+        order_put(types),
+        order_cut(),
+        order_enter(types),
+        order_pick(types),
+        order_total(),
+        order_stuck(),
+        order_alike(types),
+        order_main(types),
+    ]);
+}

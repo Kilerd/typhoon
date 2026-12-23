@@ -1,0 +1,233 @@
+# Checks of what no whole program of `codegen.m2_programs` shows: tables with
+# other keys and values, keys of a pure `enum`, and values without an `__eq__`.
+
+import ast.items.EnumKind;
+import codegen.m1_support as hir;
+import codegen.m1_support.check_text;
+import codegen.mod as codegen_mod;
+import codegen.print.PrintContext;
+import codegen.state.Emitter;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirProgram;
+import sema.types_core.TypeArena;
+import sema.types_defs.Nominal;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+
+fn emitter(types: TypeArena) -> Emitter {
+    return Emitter.new(hir.program(types, [hir.function("main", TYPE_UNIT, [], [])]));
+}
+
+fn check_table(e: Emitter, key: int, value: int | None, operands: str) {
+    e.begin_function();
+    check_text(e.table_alloc(key, value), "%t1", "a new table");
+    check_text(e.body.to_str(), f"  %t1 = call ptr @ty_dict_new({operands})\n", "the call that makes a table");
+}
+
+# The kind of the keys, then the size and the alignment of the values and whether
+# they hold no pointer.
+fn test_new_tables() {
+    let types = TypeArena.new();
+    let e = emitter(types);
+    check_table(e, TYPE_INT, TYPE_BOOL, "i64 1, i64 1, i64 1, i8 1");
+    check_table(e, TYPE_STR, TYPE_STR, "i64 4, i64 8, i64 8, i8 0");
+    check_table(e, TYPE_BOOL, types.optional_of(TYPE_INT), "i64 3, i64 16, i64 8, i8 1");
+    let mixed = types.tuple_of([TYPE_INT, TYPE_BOOL, TYPE_STR]);
+    check_table(e, mixed, types.tuple_of([TYPE_FLOAT, TYPE_BOOL]), "i64 1073, i64 16, i64 8, i8 1");
+    check_table(e, mixed, None, "i64 1073, i64 0, i64 1, i8 1");
+}
+
+# enum Mark {
+#     Red
+#     Blue
+# }
+# fn count(marks: dict<Mark, int>, m: Mark) -> int {
+#     marks[m] = marks.get(m, 0) + 1;
+#     return marks[m] + marks.pop(m);
+# }
+# print("ok");
+#
+# `Mark.__repr__` stands for the one the checker derives.
+fn count_marks() -> HirProgram {
+    let types = TypeArena.new();
+    hir.declare_union(types, "Mark", [("Red", []), ("Blue", [])]);
+    types.enum_info(0).kind = EnumKind.Pure;
+    types.freeze_layouts();
+    let mark = types.enum_ty(0);
+    let table = types.dict_of(mark, TYPE_INT);
+    let marks = hir.get(0, table);
+    let m = hir.get(1, mark);
+    let old = hir.ex(HirExprKind.DictGetOr(dict=marks, key=m, default=hir.int_(0)), TYPE_INT);
+    let now = hir.ex(HirExprKind.DictGet(dict=marks, key=m), TYPE_INT);
+    let popped = hir.ex(HirExprKind.DictPop(dict=marks, key=m, default=None), TYPE_INT);
+    let prog = hir.program(types, [
+        hir.function("count", TYPE_INT, [hir.param("marks", table), hir.param("m", mark)], [
+            HirStmt.DictSet(dict=marks, key=m, value=hir.add(old, hir.int_(1))),
+            hir.ret(hir.add(now, popped)),
+        ]),
+        hir.method_fn("Mark.__repr__", TYPE_STR, [hir.param("self", mark)], [hir.ret(hir.str_("Mark"))]),
+        hir.function("main", TYPE_UNIT, [], [hir.print_([hir.str_("ok")])]),
+    ]);
+    prog.protocols.repr.insert(Nominal.Enum(0), 1);
+    return prog;
+}
+
+# The text of `count`, as stage0 `emit-ir` writes it.
+fn count_marks_text() -> str {
+    return "\n".join([
+        "",
+        "; fn count(marks: dict<Mark, int>, m: Mark) -> int",
+        "define internal i64 @ty_user_count(ptr %marks.arg, i32 %m.arg) nounwind {",
+        "entry:",
+        "  %marks.addr = alloca ptr, align 8",
+        "  %m.addr = alloca i32, align 4",
+        "  store ptr %marks.arg, ptr %marks.addr, align 8",
+        "  store i32 %m.arg, ptr %m.addr, align 4",
+        "  %scratch.1 = alloca i32, align 4",
+        "  %scratch.2 = alloca i64, align 8",
+        "  %scratch.6 = alloca i32, align 4",
+        "  %scratch.7 = alloca i32, align 4",
+        "  %scratch.10 = alloca i32, align 4",
+        "  %t1 = load ptr, ptr %marks.addr, align 8",
+        "  %t2 = load i32, ptr %m.addr, align 4",
+        "  %t3 = load ptr, ptr %marks.addr, align 8",
+        "  %t4 = load i32, ptr %m.addr, align 4",
+        "  store i32 %t4, ptr %scratch.1, align 4",
+        "  %t5 = ptrtoint ptr %scratch.1 to i64",
+        "  %t6 = call ptr @ty_dict_find(ptr %t3, i64 %t5)",
+        "  %t7 = icmp ne ptr %t6, null",
+        "  br i1 %t7, label %get.hit.3, label %get.miss.4",
+        "",
+        "get.hit.3:",
+        "  %t8 = load i64, ptr %t6, align 8",
+        "  store i64 %t8, ptr %scratch.2, align 8",
+        "  br label %get.end.5",
+        "",
+        "get.miss.4:",
+        "  store i64 0, ptr %scratch.2, align 8",
+        "  br label %get.end.5",
+        "",
+        "get.end.5:",
+        "  %t9 = load i64, ptr %scratch.2, align 8",
+        "  %t10 = add i64 %t9, 1",
+        "  store i32 %t2, ptr %scratch.6, align 4",
+        "  %t11 = ptrtoint ptr %scratch.6 to i64",
+        "  %t12 = call ptr @ty_dict_insert(ptr %t1, i64 %t11)",
+        "  store i64 %t10, ptr %t12, align 8",
+        "  %t13 = load ptr, ptr %marks.addr, align 8",
+        "  %t14 = load i32, ptr %m.addr, align 4",
+        "  store i32 %t14, ptr %scratch.7, align 4",
+        "  %t15 = ptrtoint ptr %scratch.7 to i64",
+        "  %t16 = call ptr @ty_dict_find(ptr %t13, i64 %t15)",
+        "  %t17 = icmp eq ptr %t16, null",
+        "  br i1 %t17, label %key.missing.8, label %key.found.9",
+        "",
+        "key.missing.8:",
+        "  %t18 = call ptr @ty_method_Mark.__repr__(i32 %t14)",
+        "  call void @ty_dict_key_missing(ptr %t18)",
+        "  unreachable",
+        "",
+        "key.found.9:",
+        "  %t19 = load i64, ptr %t16, align 8",
+        "  %t20 = load ptr, ptr %marks.addr, align 8",
+        "  %t21 = load i32, ptr %m.addr, align 4",
+        "  store i32 %t21, ptr %scratch.10, align 4",
+        "  %t22 = ptrtoint ptr %scratch.10 to i64",
+        "  %t23 = call ptr @ty_dict_remove(ptr %t20, i64 %t22)",
+        "  %t24 = icmp eq ptr %t23, null",
+        "  br i1 %t24, label %key.missing.11, label %key.found.12",
+        "",
+        "key.missing.11:",
+        "  %t25 = call ptr @ty_method_Mark.__repr__(i32 %t21)",
+        "  call void @ty_dict_key_missing(ptr %t25)",
+        "  unreachable",
+        "",
+        "key.found.12:",
+        "  %t26 = load i64, ptr %t23, align 8",
+        "  %t27 = add i64 %t19, %t26",
+        "  ret i64 %t27",
+        "}",
+        "",
+    ]);
+}
+
+# The runtime hashes the values of a pure `enum` from a stack slot, but cannot
+# name one, so the panic for a key that is not there is made here.
+fn test_enum_keys() {
+    let chunks = codegen_mod.emit_program_chunks(count_marks());
+    for chunk in chunks {
+        let text = chunk.decode_lossy();
+        if text.startswith("\n; fn count(") {
+            check_text(text, count_marks_text(), "keys of a pure `enum`");
+            return;
+        }
+    }
+    hir.fail("keys of a pure `enum`: no function `count`");
+}
+
+# Values without an `__eq__` are never equal. The checker refuses to compare them.
+fn test_incomparable_values() {
+    let types = TypeArena.new();
+    hir.declare_struct(types, "Plain", [("n", TYPE_INT)]);
+    hir.declare_union(types, "Shape", [("Dot", []), ("Line", [TYPE_INT])]);
+    let incomparable = [types.class_ty(0), types.enum_ty(0), types.dict_of(TYPE_INT, TYPE_INT)];
+    let e = emitter(types);
+    for ty in incomparable {
+        check_text(e.values_equal(ty, "%a", "%b"), "false", f"equality of {types.name(ty)}");
+    }
+    check_text(e.body.to_str(), "", "nothing to compare");
+}
+
+# What follows the end of a block goes into a block of its own, whose label is
+# numbered when the first instruction is written.
+fn test_dead_code() {
+    let types = TypeArena.new();
+    let e = emitter(types);
+    e.begin_function();
+    e.emit_panic("");
+    e.print_value(types.optional_of(TYPE_INT), "zeroinitializer", PrintContext.Stdout);
+    let text = e.body.to_str();
+    check_text(text[text.find("dead.1:"):text.find("print.some.2:")], "\n".join([
+        "dead.1:",
+        "  %t1 = extractvalue { i8, i64 } zeroinitializer, 0",
+        "  %t2 = icmp ne i8 %t1, 0",
+        "  br i1 %t2, label %print.some.2, label %print.none.3",
+        "",
+        "",
+    ]), "an optional value printed after a panic");
+}
+
+# fn main() {
+#     let sum: list<int> | None = [1] + [2];
+# }
+#
+# The checker gives the sum the type of what it is stored in.
+fn test_sum_stored_as_optional() {
+    let types = TypeArena.new();
+    let ints = types.list_of(TYPE_INT);
+    let slot = types.optional_of(ints);
+    let one = hir.new_list(TYPE_INT, [hir.int_(1)], ints);
+    let two = hir.new_list(TYPE_INT, [hir.int_(2)], ints);
+    let sum = hir.ex(HirExprKind.ListConcat(lhs=one, rhs=two), slot);
+    let main = hir.function("main", TYPE_UNIT, [hir.local("sum", slot)], [hir.set_(0, sum)]);
+    let text = codegen_mod.emit_program_chunks(hir.program(types, [main]))[1].decode_lossy();
+    check_text(text[text.find("  %t9 = "):], "\n".join([
+        "  %t9 = call ptr @ty_list_concat(ptr %t1, ptr %t5, i64 8, i8 1)",
+        "  store ptr %t9, ptr %sum.addr, align 8",
+        "  ret void",
+        "}",
+        "",
+    ]), "a sum of lists stored as an optional value");
+}
+
+pub fn run_container_unit_tests() {
+    test_new_tables();
+    test_enum_keys();
+    test_incomparable_values();
+    test_dead_code();
+    test_sum_stored_as_optional();
+}
