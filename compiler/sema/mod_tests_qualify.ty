@@ -510,6 +510,31 @@ fn test_shadowed_in_reflection() {
     ], "shadowed in reflection: names");
 }
 
+# `_` and the receiver of a method clash with no alias or `extern` block.
+fn test_exempt_names() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo as _;",
+            "",
+            "extern self {",
+            "    fn sin(x: float) -> float;",
+            "}",
+            "",
+            "trait Show {",
+            "    fn show(self) {",
+            "        const for _ in @fields(int) {}",
+            "    }",
+            "}",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub fn go() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [], "exempt names: diagnostics");
+}
+
 pub fn run() {
     test_declarations();
     test_statements();
@@ -519,4 +544,5 @@ pub fn run() {
     test_failed_imports();
     test_shadowed_aliases();
     test_shadowed_in_reflection();
+    test_exempt_names();
 }

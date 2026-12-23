@@ -253,6 +253,37 @@ fn test_portable_std() {
     ], "portable std: native-only uses");
 }
 
+# A descriptor named like an imported `extern` block hides it, though it may not
+# have that name.
+fn test_extern_as_descriptor() {
+    let std = t.std_table([
+        ("std.sys", t.text([
+            "pub extern libm {",
+            "    fn sin(x: float) -> float;",
+            "}",
+        ]), True),
+    ]);
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import std.sys.libm;",
+            "",
+            "fn show<T>(x: T) {",
+            "    const for libm in @fields(T) { libm(1); }",
+            "    libm(2);",
+            "}",
+            "",
+            "fn main() {}",
+        ])),
+    ], std);
+    t.check_lines(t.diag_lines(m, 0), [
+        "compile-time descriptor `libm` cannot share a name with extern block `libm` / ^[libm] `libm` names an extern block / help: pick another descriptor name",
+    ], "extern as descriptor: diagnostics");
+    t.check_lines(t.use_lines(m), [
+        "std.sys.libm from std.sys: StdSource ItemImport [std.sys.libm] entry",
+        "sys.libm from std.sys: StdSource Call [libm(2)] entry",
+    ], "extern as descriptor: native-only uses");
+}
+
 pub fn run() {
     test_native_imports();
     test_native_calls();
@@ -260,4 +291,5 @@ pub fn run() {
     test_embedded_twice();
     test_native_externs();
     test_portable_std();
+    test_extern_as_descriptor();
 }
