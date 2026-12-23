@@ -1,0 +1,301 @@
+# Self-tests of C functions and native-only uses in several modules.
+
+import sema.s1b_tests_support as tests;
+
+fn test_blocks_of_other_modules() {
+    tests.accepts_files(
+        "blocks of other modules",
+        [
+            ("main.ty", [
+                "import posix;",
+                "import posix.libc;",
+                "import posix.libm as m;",
+                "import deep;",
+                "fn main() {",
+                "    print(posix.libc.abs(1), libc.abs(2), m.cos(1.5), posix.size(\"a\"), deep.go());",
+                "}",
+            ]),
+            ("posix.ty", [
+                "@link(\"m\")",
+                "pub extern libm { fn cos(x: float) -> float; }",
+                "@link(\"a.c\")",
+                "@link(\"m\")",
+                "pub extern libc {",
+                "    fn strlen(s: c_str) -> int;",
+                "    fn abs(n: c_int) -> c_int;",
+                "}",
+                "pub fn size(s: str) -> int { libc.strlen(s) }",
+            ]),
+            ("deep.ty", [
+                "import std.net;",
+                "import std.net.TcpStream;",
+                "import std.process as p;",
+                "import posix.libc as c;",
+                "pub fn go() -> int {",
+                "    let s = net.connect(\"a\", 1);",
+                "    if s is Ok { s.close(); }",
+                "    return p.command(\"a\").output().unwrap().status().exit_code() + c.abs(1);",
+                "}",
+                "fn take(s: TcpStream, d: p.Command) { s.close(); let _ = d.arg(\"a\"); }",
+            ]),
+        ],
+        [
+            "fn posix.size(s: str) -> int [id=0, sym=ty_user_posix$size, mod=posix]",
+            "  return extern libc.strlen(s:str):int",
+            "fn deep.go() -> int [id=1, sym=ty_user_deep$go, mod=deep]",
+            "  local s: Result<std.net.TcpStream, std.io.IoError>",
+            "  s = std.net.connect(\"a\":str, 1:int):Result<std.net.TcpStream, std.io.IoError>",
+            "  if (s:Result<std.net.TcpStream, std.io.IoError> is Ok):bool:",
+            "    std.net.TcpStream.close(Ok.payload(s:Result<std.net.TcpStream, std.io.IoError>):std.net.TcpStream):None",
+            "  return (std.process.ExitStatus.exit_code(std.process.Output.status(std.process.Command.output(std.process.command(\"a\":str):std.process.Command):Result<std.process.Output, std.io.IoError>.unwrap():std.process.Output):std.process.ExitStatus):int + extern libc.abs(1:int):int):int",
+            "fn deep.take(s: std.net.TcpStream, d: std.process.Command) -> None [id=2, sym=ty_user_deep$take, mod=deep]",
+            "  local _: std.process.Command",
+            "  std.net.TcpStream.close(s:std.net.TcpStream):None",
+            "  _ = std.process.Command.arg(d:std.process.Command, \"a\":str):std.process.Command",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+            "  print(extern libc.abs(1:int):int, extern libc.abs(2:int):int, extern libm.cos(1.5:float):float, posix.size(\"a\":str):int, deep.go():int):None",
+            "link SystemLib [m] at [@link(\"m\")]",
+            "link CSource [a.c] at [@link(\"a.c\")]",
+            "link SystemLib [m] at [@link(\"m\")]",
+            "native libc.strlen from libc: ExternCall Call [libc.strlen(s)] import posix",
+            "native std.net from std.net: StdVirtual ModuleImport [std.net] import deep",
+            "native std.net.TcpStream from std.net: StdVirtual ItemImport [std.net.TcpStream] import deep",
+            "native net.connect from std.net: StdVirtual Call [net.connect(\"a\", 1)] import deep",
+            "native net.TcpStream.close from std.net: StdVirtual Call [s.close()] import deep",
+            "native p.command from std.process: StdVirtual Call [p.command(\"a\")] import deep",
+            "native process.Command.output from std.process: StdVirtual Call [p.command(\"a\").output()] import deep",
+            "native process.Output.status from std.process: StdVirtual Call [p.command(\"a\").output().unwrap().status()] import deep",
+            "native process.ExitStatus.exit_code from std.process: StdVirtual Call [p.command(\"a\").output().unwrap().status().exit_code()] import deep",
+            "native libc.abs from libc: ExternCall Call [c.abs(1)] import deep",
+            "native p.Command from std.process: StdVirtual TypeRef [p.Command] import deep",
+            "native net.TcpStream.close from std.net: StdVirtual Call [s.close()] import deep",
+            "native process.Command.arg from std.process: StdVirtual Call [d.arg(\"a\")] import deep",
+            "native libc.abs from libc: ExternCall Call [posix.libc.abs(1)] entry",
+            "native libc.abs from libc: ExternCall Call [libc.abs(2)] entry",
+            "native libm.cos from libm: ExternCall Call [m.cos(1.5)] entry",
+        ],
+    );
+}
+
+fn test_uses_that_only_the_native_target_has() {
+    tests.accepts(
+        "uses that only the native target has",
+        [
+            "import std.env;",
+            "import std.fs;",
+            "import std.fs.remove_file as rm;",
+            "import std.io;",
+            "import std.signal;",
+            "fn main() {",
+            "    print(env.args(), fs.exists(\"a\"));",
+            "    if env.current_exe() is Ok { rm(\"a\").unwrap(); fs.remove_file(\"a\").unwrap(); }",
+            "    signal.catch_shutdown();",
+            "    io.flush();",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  print(std.env.args():list<str>, std.fs.exists(\"a\":str):bool):None",
+            "  if (std.env.current_exe():Result<str, std.io.IoError> is Ok):bool:",
+            "    std.fs.remove_file(\"a\":str):Result<None, std.io.IoError>.unwrap():None",
+            "    std.fs.remove_file(\"a\":str):Result<None, std.io.IoError>.unwrap():None",
+            "  std.signal.catch_shutdown():None",
+            "  std.io.flush():None",
+            "native std.fs.remove_file from std.fs: StdVirtual ItemImport [std.fs.remove_file] entry",
+            "native std.signal from std.signal: StdVirtual ModuleImport [std.signal] entry",
+            "native env.current_exe from std.env: StdVirtual Call [env.current_exe()] entry",
+            "native fs.remove_file from std.fs: StdVirtual Call [rm(\"a\")] entry",
+            "native fs.remove_file from std.fs: StdVirtual Call [fs.remove_file(\"a\")] entry",
+            "native signal.catch_shutdown from std.signal: StdVirtual Call [signal.catch_shutdown()] entry",
+        ],
+    );
+}
+
+fn test_links_count_only_in_the_order_of_the_modules() {
+    tests.accepts_files(
+        "links count only in the order of the modules",
+        [
+            ("main.ty", [
+                "import b;",
+                "import a;",
+                "@link(\"main.c\")",
+                "extern z { fn f(); }",
+                "fn main() { a.go(); b.go(); }",
+            ]),
+            ("a.ty", [
+                "import b;",
+                "@link(\"a.c\")",
+                "extern x { fn f(); }",
+                "pub fn go() { b.go(); x.f(); }",
+            ]),
+            ("b.ty", [
+                "@link(\"b.c\")",
+                "extern x { fn f(); }",
+                "pub fn go() {}",
+            ]),
+        ],
+        [
+            "fn b.go() -> None [id=0, sym=ty_user_b$go, mod=b]",
+            "fn a.go() -> None [id=1, sym=ty_user_a$go, mod=a]",
+            "  b.go():None",
+            "  extern x.f():None",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  a.go():None",
+            "  b.go():None",
+            "link CSource [b.c] at [@link(\"b.c\")]",
+            "link CSource [a.c] at [@link(\"a.c\")]",
+            "link CSource [main.c] at [@link(\"main.c\")]",
+            "native x.f from x: ExternCall Call [x.f()] import a",
+        ],
+    );
+}
+
+fn test_names_of_blocks_across_modules() {
+    tests.rejects_files(
+        "names of blocks across modules",
+        [
+            ("main.ty", [
+                "import a;",
+                "import a.hidden;",
+                "import a.open;",
+                "extern open { fn f(); }",
+                "fn main() {",
+                "    a.hidden.f();",
+                "    a.open.g();",
+                "    a.open.nope();",
+                "    a.nope.f();",
+                "    let x = a.open;",
+                "    let y = a.open.f;",
+                "    a.open.f(1);",
+                "}",
+            ]),
+            ("a.ty", [
+                "extern hidden { fn f(); }",
+                "pub extern open { fn f(); fn g(p: P); }",
+                "pub struct P { n: int }",
+            ]),
+        ],
+        [
+            "extern block `hidden` is private to module `a` / ^[a.hidden] `hidden` is not `pub` / -[hidden] declared here / help: mark it `pub`",
+            "the name `open` is defined multiple times / ^[open] `open` imported here / -[open] `open` declared here / help: rename one with `as`",
+            "extern block `hidden` is private to module `a` / ^[a.hidden] `hidden` is not `pub` / -[hidden] declared here / help: mark it `pub`",
+            "module `a` has no item `nope` / ^[nope] `nope` is not declared in `a` / note: no file `a/nope.ty` exists either",
+            "type `P` cannot be passed to or returned from C / ^[P] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "extern block `open` has no function `nope` / ^[nope] unknown C function / -[open] extern block `open` declared here",
+            "extern block `open` is not a value / ^[a.open] an extern block cannot be used as a value / help: call one of its functions, as in `open.f(...)`",
+            "C function `open.f` must be called / ^[a.open.f] C functions cannot be used as values / help: call it: `open.f(...)`",
+            "`open.f` takes 0 arguments but 1 was supplied / ^[a.open.f(1)] wrong number of arguments / -[fn f()] `open.f` declared here",
+        ],
+    );
+}
+
+fn test_a_signature_that_clashes_in_another_module() {
+    tests.rejects_files(
+        "a signature that clashes in another module",
+        [
+            ("main.ty", [
+                "import a;",
+                "extern c { fn f(n: int, p: a.P); fn g() -> float; fn h() -> a.P; }",
+                "fn main() { a.c.g(); c.g(); }",
+            ]),
+            ("a.ty", [
+                "pub extern c { fn f(n: int); fn g() -> int; fn h() -> P; }",
+                "pub struct P { n: int }",
+            ]),
+        ],
+        [
+            "type `P` cannot be passed to or returned from C / ^[P] not a C boundary type / note: the layout of Typhoon values is not part of the C ABI / note: permitted C boundary types are `int`, `float`, `bool`, `c_int`, `c_str`, `c_str | None`, `c_ptr`, and `c_ptr | None`",
+            "cannot find type `P` in this scope / ^[a.P] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "C function `g` is declared with two different signatures / ^[fn g() -> float] incompatible signature here / -[fn g() -> int] first declared here",
+            "cannot find type `P` in this scope / ^[a.P] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_default_methods_that_call_c_and_use_opaque_types() {
+    tests.accepts_files(
+        "default methods that call C and use opaque types",
+        [
+            ("main.ty", [
+                "import std.net;",
+                "import std.process;",
+                "import shapes;",
+                "import shapes.Closer;",
+                "@link(\"a.c\")",
+                "extern c { fn f(n: int) -> int; }",
+                "trait Runner {",
+                "    fn cmd(self) -> process.Command;",
+                "    fn run(self) -> int { c.f(self.cmd().arg(\"a\").status().unwrap().exit_code()) }",
+                "    fn unused(self, s: net.TcpStream) { s.close(); }",
+                "}",
+                "struct A { n: int }",
+                "struct B { n: int }",
+                "impl Runner for A { fn cmd(self) -> process.Command { process.command(\"a\") } }",
+                "impl Runner for B {",
+                "    fn cmd(self) -> process.Command { process.command(\"b\").env_clear() }",
+                "    fn unused(self, s: net.TcpStream) { print(s.peer_addr().unwrap()); }",
+                "}",
+                "impl Closer for A {}",
+                "fn main() { print(A(n=1).run(), B(n=1).run()); A(n=2).close(net.connect(\"a\", 1).unwrap()); }",
+            ]),
+            ("shapes.ty", [
+                "import std.net.TcpStream;",
+                "extern d { fn g(s: c_str); }",
+                "pub trait Closer {",
+                "    fn close(self, s: TcpStream) { d.g(\"x\"); s.shutdown_write().unwrap(); s.close(); }",
+                "}",
+            ]),
+        ],
+        [
+            "fn A.cmd(self: A) -> std.process.Command [id=0, sym=ty_method_A.cmd, mod=<entry>]",
+            "  return std.process.command(\"a\":str):std.process.Command",
+            "fn A.run(self: A) -> int [id=1, sym=ty_method_A.run, mod=<entry>]",
+            "  return extern c.f(std.process.ExitStatus.exit_code(std.process.Command.status(std.process.Command.arg(A.cmd(self:A):std.process.Command, \"a\":str):std.process.Command):Result<std.process.ExitStatus, std.io.IoError>.unwrap():std.process.ExitStatus):int):int",
+            "fn A.unused(self: A, s: std.net.TcpStream) -> None [id=2, sym=ty_method_A.unused, mod=<entry>]",
+            "  std.net.TcpStream.close(s:std.net.TcpStream):None",
+            "fn A.close(self: A, s: std.net.TcpStream) -> None [id=3, sym=ty_method_A.close, mod=shapes]",
+            "  extern d.g(\"x\":str):None",
+            "  std.net.TcpStream.shutdown_write(s:std.net.TcpStream):Result<None, std.io.IoError>.unwrap():None",
+            "  std.net.TcpStream.close(s:std.net.TcpStream):None",
+            "fn B.cmd(self: B) -> std.process.Command [id=4, sym=ty_method_B.cmd, mod=<entry>]",
+            "  return std.process.Command.env_clear(std.process.command(\"b\":str):std.process.Command):std.process.Command",
+            "fn B.unused(self: B, s: std.net.TcpStream) -> None [id=5, sym=ty_method_B.unused, mod=<entry>]",
+            "  print(std.net.TcpStream.peer_addr(s:std.net.TcpStream):Result<str, std.io.IoError>.unwrap():str):None",
+            "fn B.run(self: B) -> int [id=6, sym=ty_method_B.run, mod=<entry>]",
+            "  return extern c.f(std.process.ExitStatus.exit_code(std.process.Command.status(std.process.Command.arg(B.cmd(self:B):std.process.Command, \"a\":str):std.process.Command):Result<std.process.ExitStatus, std.io.IoError>.unwrap():std.process.ExitStatus):int):int",
+            "fn main() -> None [id=7, sym=ty_user_main, mod=<entry>]",
+            "  print(A.run(A(n=1:int):A):int, B.run(B(n=1:int):B):int):None",
+            "  A.close(A(n=2:int):A, std.net.connect(\"a\":str, 1:int):Result<std.net.TcpStream, std.io.IoError>.unwrap():std.net.TcpStream):None",
+            "link CSource [a.c] at [@link(\"a.c\")]",
+            "native std.net.TcpStream from std.net: StdVirtual ItemImport [std.net.TcpStream] import shapes",
+            "native d.g from d: ExternCall Call [d.g(\"x\")] import shapes",
+            "native net.TcpStream.shutdown_write from std.net: StdVirtual Call [s.shutdown_write()] import shapes",
+            "native net.TcpStream.close from std.net: StdVirtual Call [s.close()] import shapes",
+            "native std.net from std.net: StdVirtual ModuleImport [std.net] entry",
+            "native process.Command from std.process: StdVirtual TypeRef [process.Command] entry",
+            "native c.f from c: ExternCall Call [c.f(self.cmd().arg(\"a\").status().unwrap().exit_code())] entry",
+            "native process.Command.arg from std.process: StdVirtual Call [self.cmd().arg(\"a\")] entry",
+            "native process.Command.status from std.process: StdVirtual Call [self.cmd().arg(\"a\").status()] entry",
+            "native process.ExitStatus.exit_code from std.process: StdVirtual Call [self.cmd().arg(\"a\").status().unwrap().exit_code()] entry",
+            "native net.TcpStream from std.net: StdVirtual TypeRef [net.TcpStream] entry",
+            "native net.TcpStream.close from std.net: StdVirtual Call [s.close()] entry",
+            "native process.Command from std.process: StdVirtual TypeRef [process.Command] entry",
+            "native process.command from std.process: StdVirtual Call [process.command(\"a\")] entry",
+            "native process.Command from std.process: StdVirtual TypeRef [process.Command] entry",
+            "native process.command from std.process: StdVirtual Call [process.command(\"b\")] entry",
+            "native process.Command.env_clear from std.process: StdVirtual Call [process.command(\"b\").env_clear()] entry",
+            "native net.TcpStream from std.net: StdVirtual TypeRef [net.TcpStream] entry",
+            "native net.TcpStream.peer_addr from std.net: StdVirtual Call [s.peer_addr()] entry",
+            "native net.connect from std.net: StdVirtual Call [net.connect(\"a\", 1)] entry",
+        ],
+    );
+}
+
+pub fn run() {
+    test_blocks_of_other_modules();
+    test_uses_that_only_the_native_target_has();
+    test_links_count_only_in_the_order_of_the_modules();
+    test_names_of_blocks_across_modules();
+    test_a_signature_that_clashes_in_another_module();
+    test_default_methods_that_call_c_and_use_opaque_types();
+}

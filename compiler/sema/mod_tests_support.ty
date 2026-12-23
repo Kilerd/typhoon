@@ -14,6 +14,7 @@ import diag.types as diag_types;
 import loader.mod as loader_mod;
 import loader.provider.MemoryProvider;
 import loader.provider.SourceProvider;
+import sema.hir_program.HirNativeOnlyUse;
 import sema.mod_driver;
 import sema.mod_driver.MergedProgram;
 import sema.mod_imports.ImportMode;
@@ -137,7 +138,7 @@ pub fn merge_single(source: str, std: StdSources) -> Merged {
 # ---- Writing results ----
 
 # The source text of `span`, or `file:start` for an empty one.
-fn span_text(sources: source_map.SourceMap, span: tuple<int, int, int>) -> str {
+pub fn span_text(sources: source_map.SourceMap, span: tuple<int, int, int>) -> str {
     let source = sources.span_text(span);
     if source is not None {
         if source != "" {
@@ -197,11 +198,19 @@ pub fn binding_lines(m: Merged) -> list<str> {
 
 # The recorded native-only uses, each with the entry `import` that reaches it.
 pub fn use_lines(m: Merged) -> list<str> {
+    return native_use_lines(m.program.checker.ffi.native_only_uses, m.sources);
+}
+
+# `use_lines` for the uses `uses` in the files `sources`.
+pub fn native_use_lines(
+    uses: list<HirNativeOnlyUse>,
+    sources: source_map.SourceMap,
+) -> list<str> {
     let out: list<str> = [];
-    for item in m.program.checker.ffi.native_only_uses {
+    for item in uses {
         let via = item.entry_import;
-        let reached = if via is None { "entry" } else { span_text(m.sources, via) };
-        out.append(f"{item.display} from {item.source}: {item.kind.name} {item.form.name} [{span_text(m.sources, item.span)}] {reached}");
+        let reached = if via is None { "entry" } else { span_text(sources, via) };
+        out.append(f"{item.display} from {item.source}: {item.kind.name} {item.form.name} [{span_text(sources, item.span)}] {reached}");
     }
     return out;
 }

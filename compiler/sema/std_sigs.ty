@@ -1,0 +1,148 @@
+# The types of the parameters and of the result of the standard library functions. The
+# receiver of a method is its first parameter.
+#
+# A function that takes `bytes | str`, such as `std.io.write`, is listed with `bytes`;
+# the caller checks that argument itself.
+#
+# The types of one signature are interned from left to right, the parameters first and
+# the inner type of a composite one before it: ids depend on the order.
+
+import sema.hir_std.NetFn;
+import sema.hir_std.ProcessFn;
+import sema.hir_std.StdFn;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_opaque.OpaqueKind;
+
+# `Result<ok, IoError>`
+fn io_result(types: TypeArena, ok: int) -> int {
+    let err = types.opaque_ty(OpaqueKind.IoError);
+    return types.result_of(ok, err);
+}
+
+# The parameter types and the result type of `func`.
+pub fn signature(types: TypeArena, func: StdFn) -> tuple<list<int>, int> {
+    let (unit, int_ty, bool_ty) = (types_defs.TYPE_UNIT, types_defs.TYPE_INT, types_defs.TYPE_BOOL);
+    let (text, data) = (types_defs.TYPE_STR, types_defs.TYPE_BYTES);
+    match func {
+        StdFn.EnvArgs => { return ([], types.list_of(text)); }
+        StdFn.EnvGet => { return ([text], types.optional_of(text)); }
+        StdFn.EnvCurrentExe | StdFn.IoReadStdin => { return ([], io_result(types, text)); }
+        StdFn.IoReadStdinBytes => { return ([], io_result(types, data)); }
+        StdFn.IoReadLine => { return ([], io_result(types, types.optional_of(text))); }
+        StdFn.IoWrite | StdFn.IoWriteErr => { return ([data], unit); }
+        StdFn.IoFlush | StdFn.SignalCatchShutdown => { return ([], unit); }
+        StdFn.FsReadText | StdFn.FsMakeTempDir | StdFn.FsCanonicalize => {
+            return ([text], io_result(types, text));
+        }
+        StdFn.FsReadBytes => { return ([text], io_result(types, data)); }
+        StdFn.FsWriteText => { return ([text, text], io_result(types, unit)); }
+        StdFn.FsWriteBytes => { return ([text, data], io_result(types, unit)); }
+        StdFn.FsListDir => { return ([text], io_result(types, types.list_of(text))); }
+        StdFn.FsExists | StdFn.FsIsFile | StdFn.FsIsDir => { return ([text], bool_ty); }
+        StdFn.FsCreateDirAll | StdFn.FsRemoveFile | StdFn.FsRemoveDirAll => {
+            return ([text], io_result(types, unit));
+        }
+        StdFn.IoErrorMessage => { return ([types.opaque_ty(OpaqueKind.IoError)], text); }
+        StdFn.IoErrorWouldBlock | StdFn.IoErrorNotFound => {
+            return ([types.opaque_ty(OpaqueKind.IoError)], bool_ty);
+        }
+        StdFn.Net(net) => { return net_signature(types, net); }
+        StdFn.Process(process) => { return process_signature(types, process); }
+        StdFn.ProcessExit => { return ([int_ty], unit); }
+        StdFn.SignalShutdownRequested => { return ([], bool_ty); }
+        StdFn.TimeTime | StdFn.TimeMonotonic => { return ([], types_defs.TYPE_FLOAT); }
+        StdFn.TimeTimeNs | StdFn.TimeMonotonicNs => { return ([], int_ty); }
+    }
+}
+
+# ---- `std.net` ----
+
+fn listener(types: TypeArena) -> int {
+    return types.opaque_ty(OpaqueKind.TcpListener);
+}
+
+fn stream(types: TypeArena) -> int {
+    return types.opaque_ty(OpaqueKind.TcpStream);
+}
+
+fn poller(types: TypeArena) -> int {
+    return types.opaque_ty(OpaqueKind.Poller);
+}
+
+fn event(types: TypeArena) -> int {
+    return types.opaque_ty(OpaqueKind.PollEvent);
+}
+
+fn net_signature(types: TypeArena, func: NetFn) -> tuple<list<int>, int> {
+    let (unit, int_ty, bool_ty) = (types_defs.TYPE_UNIT, types_defs.TYPE_INT, types_defs.TYPE_BOOL);
+    let (text, data) = (types_defs.TYPE_STR, types_defs.TYPE_BYTES);
+    match func {
+        NetFn.Listen => { return ([text], io_result(types, listener(types))); }
+        NetFn.Connect => { return ([text, int_ty], io_result(types, stream(types))); }
+        NetFn.Poller => { return ([], io_result(types, poller(types))); }
+        NetFn.ListenerAccept => { return ([listener(types)], io_result(types, stream(types))); }
+        NetFn.ListenerLocalAddr => { return ([listener(types)], io_result(types, text)); }
+        NetFn.ListenerClose => { return ([listener(types)], unit); }
+        NetFn.StreamReadInto | NetFn.StreamWriteFrom => {
+            return ([stream(types), data, int_ty], io_result(types, int_ty));
+        }
+        NetFn.StreamWrite => { return ([stream(types), data], io_result(types, int_ty)); }
+        NetFn.StreamShutdownWrite => { return ([stream(types)], io_result(types, unit)); }
+        NetFn.StreamPeerAddr => { return ([stream(types)], io_result(types, text)); }
+        NetFn.StreamClose => { return ([stream(types)], unit); }
+        NetFn.PollerRegisterListener => {
+            return ([poller(types), listener(types), int_ty], io_result(types, unit));
+        }
+        NetFn.PollerRegister => {
+            let params = [poller(types), stream(types), int_ty, bool_ty, bool_ty];
+            return (params, io_result(types, unit));
+        }
+        NetFn.PollerModify => {
+            return ([poller(types), int_ty, bool_ty, bool_ty], io_result(types, unit));
+        }
+        NetFn.PollerUnregister => { return ([poller(types), int_ty], unit); }
+        NetFn.PollerWait => {
+            return ([poller(types), int_ty], io_result(types, types.list_of(event(types))));
+        }
+        NetFn.PollerClose => { return ([poller(types)], unit); }
+        NetFn.EventToken => { return ([event(types)], int_ty); }
+        NetFn.EventIsReadable | NetFn.EventIsWritable => { return ([event(types)], bool_ty); }
+    }
+}
+
+# ---- `std.process` ----
+
+fn command(types: TypeArena) -> int {
+    return types.opaque_ty(OpaqueKind.Command);
+}
+
+fn output(types: TypeArena) -> int {
+    return types.opaque_ty(OpaqueKind.Output);
+}
+
+fn status(types: TypeArena) -> int {
+    return types.opaque_ty(OpaqueKind.ExitStatus);
+}
+
+fn process_signature(types: TypeArena, func: ProcessFn) -> tuple<list<int>, int> {
+    let (int_ty, text, data) = (types_defs.TYPE_INT, types_defs.TYPE_STR, types_defs.TYPE_BYTES);
+    match func {
+        ProcessFn.Command => { return ([text], command(types)); }
+        ProcessFn.CmdArg | ProcessFn.CmdStdin => {
+            return ([command(types), data], command(types));
+        }
+        ProcessFn.CmdArgs => { return ([command(types), types.list_of(text)], command(types)); }
+        ProcessFn.CmdEnv => { return ([command(types), text, text], command(types)); }
+        ProcessFn.CmdEnvClear => { return ([command(types)], command(types)); }
+        ProcessFn.CmdOutput => { return ([command(types)], io_result(types, output(types))); }
+        ProcessFn.CmdStatus => { return ([command(types)], io_result(types, status(types))); }
+        ProcessFn.OutputStatus => { return ([output(types)], status(types)); }
+        ProcessFn.OutputStdout | ProcessFn.OutputStderr => { return ([output(types)], data); }
+        ProcessFn.StatusCode | ProcessFn.StatusSignal => {
+            return ([status(types)], types.optional_of(int_ty));
+        }
+        ProcessFn.StatusSuccess => { return ([status(types)], types_defs.TYPE_BOOL); }
+        ProcessFn.StatusExitCode => { return ([status(types)], int_ty); }
+    }
+}

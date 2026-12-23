@@ -7,6 +7,8 @@
 import ast.items.Item;
 import ast.items.ParsedModule;
 import diag.types as diag_types;
+import sema.hir_kinds.NativeOnlyForm;
+import sema.hir_kinds.NativeOnlyKind;
 import sema.hir_program.HirNativeOnlyUse;
 import sema.state.Checker;
 import stdsrc.mod as stdsrc_mod;
@@ -17,6 +19,13 @@ pub const STD_INTERNAL_NOTE: str = "this item is internal to the standard librar
 pub trait StdRules {
     fn check_std_invariants(self, modules: list<ParsedModule>);
     fn record_native_only(self, using_module: int, use_info: HirNativeOnlyUse);
+    fn record_native_call(
+        self,
+        display: str,
+        source: str,
+        span: tuple<int, int, int>,
+        kind: NativeOnlyKind,
+    );
 }
 
 impl StdRules for Checker {
@@ -50,6 +59,27 @@ impl StdRules for Checker {
             self.error(diag);
         }
         self.ffi.record_native_only(use_info);
+    }
+
+    # Records the checked call at `span` of something only the native target has. Most were
+    # recorded while names were qualified; a call of a method is known only once its receiver
+    # is checked.
+    fn record_native_call(
+        self,
+        display: str,
+        source: str,
+        span: tuple<int, int, int>,
+        kind: NativeOnlyKind,
+    ) {
+        let module = self.modules.of_span(span);
+        self.record_native_only(module, HirNativeOnlyUse(
+            display=display,
+            source=source,
+            span=span,
+            entry_import=self.modules.entry_import_of(module),
+            kind=kind,
+            form=NativeOnlyForm.Call,
+        ));
     }
 }
 

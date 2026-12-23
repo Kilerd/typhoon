@@ -1,0 +1,177 @@
+# `extern` blocks: their `@link(...)` inputs, and the names and signatures of the C
+# functions they declare.
+
+import ast.items.ExternDecl;
+import ast.items.ExternFn;
+import ast.items.ExternParam;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.collect_decls;
+import sema.ffi_links;
+import sema.ffi_types;
+import sema.hir_kinds.ExternRet;
+import sema.hir_kinds.ExternType;
+import sema.hir_program.HirLinkInput;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.symbols.ExternBlockEntry;
+import sema.symbols.ExternFnSig;
+import sema.symbols.ExternSymbolSig;
+import sema.types_defs;
+
+pub trait ExternDeclarations {
+    fn collect_extern(self, decl: ExternDecl);
+}
+
+impl ExternDeclarations for Checker {
+    # Registers an `extern` block. One in a standard library module takes no name, nor
+    # does one whose name is taken.
+    fn collect_extern(self, decl: ExternDecl) {
+        self.display_from(decl.name.span);
+        let key = self.decl_key(decl.name);
+        if self.modules.get(self.module_of(decl.span)).is_std {
+            let diag = diag_types.Diagnostic.error(
+                "`extern` blocks are not allowed in standard library modules",
+            );
+            diag.add_label(decl.keyword_span, "standard library modules call runtime primitives through virtual `std` modules");
+            self.error(diag);
+            self.poisoned.add(key);
+            return;
+        }
+        if self.duplicate_name(key, decl.name.span) {
+            self.poisoned.add(key);
+            return;
+        }
+        for link in decl.links {
+            let kind = ffi_links.classify_link(link.value, link.span);
+            if kind is Ok {
+                self.ffi.links.append(HirLinkInput(kind=kind, raw=link.value, span=link.span));
+            } else {
+                self.error(kind);
+            }
+        }
+        let name = decl.name.as_str();
+        let fns: dict<str, ExternFnSig> = {};
+        for func in decl.fns {
+            collect_function(self, func, name, fns);
+        }
+        let first: str | None = if len(decl.fns) == 0 { None } else { decl.fns[0].name.as_str() };
+        self.ffi.blocks[key] = ExternBlockEntry(
+            name=name,
+            name_span=decl.name.span,
+            fns=fns,
+            first_fn=first,
+        );
+    }
+}
+
+# Checks the declaration `func` in the block named `block`, and adds it to `fns`, where a
+# later one of the same name does not replace it.
+fn collect_function(c: Checker, func: ExternFn, block: str, fns: dict<str, ExternFnSig>) {
+    let name = func.name.as_str();
+    check_reserved_name(c, func.name);
+    if name in fns {
+        let diag = diag_types.Diagnostic.error(
+            f"C function `{name}` is declared twice in extern block `{block}`",
+        );
+        diag.add_label(func.name.span, "duplicate C function declaration");
+        diag.add_secondary(fns[name].span, "first declared here");
+        c.error(diag);
+        return;
+    }
+    let params = resolve_params(c, func.params);
+    let mut ret = ExternRet.Void;
+    let mut ret_ty = types_defs.TYPE_UNIT;
+    let written = func.ret;
+    if written is not None {
+        let resolved = c.resolve_extern_type(written);
+        if resolved is None {
+            ret_ty = types_defs.TYPE_ERROR;
+        } else {
+            ret = ExternRet.Value(resolved[0]);
+            ret_ty = resolved[1];
+        }
+    }
+    if len(params) == len(func.params) and ret_ty != types_defs.TYPE_ERROR {
+        check_symbol(c, name, ExternSymbolSig(
+            params=[param[0].abi() for param in params],
+            ret=ret.abi(),
+            span=func.span,
+        ));
+    }
+    fns[name] = ExternFnSig(
+        symbol=name,
+        display=f"{block}.{name}",
+        params=params,
+        ret=ret,
+        ret_ty=ret_ty,
+        span=func.span,
+    );
+}
+
+# The types of the parameters `written`, without those that C cannot take, which are
+# reported.
+fn resolve_params(c: Checker, written: list<ExternParam>) -> list<tuple<ExternType, int>> {
+    let params: list<tuple<ExternType, int>> = [];
+    let seen: set<str> = set();
+    for param in written {
+        let name = param.name.as_str();
+        if name in seen {
+            let diag = diag_types.Diagnostic.error(f"the parameter `{name}` is declared twice");
+            diag.add_label(param.name.span, "duplicate parameter");
+            c.error(diag);
+        }
+        seen.add(name);
+        let resolved = c.resolve_extern_type(param.ty);
+        if resolved is not None {
+            params.append(resolved);
+        }
+    }
+    return params;
+}
+
+# Records how the C function `name` is called. The whole program shares one symbol, so
+# every declaration of it must agree with the first, whichever block it is in.
+fn check_symbol(c: Checker, name: str, sig: ExternSymbolSig) {
+    if name not in c.ffi.symbols {
+        c.ffi.symbols[name] = sig;
+        return;
+    }
+    let first = c.ffi.symbols[name];
+    if first.params == sig.params and first.ret == sig.ret {
+        return;
+    }
+    let diag = diag_types.Diagnostic.error(
+        f"C function `{name}` is declared with two different signatures",
+    );
+    diag.add_label(sig.span, "incompatible signature here");
+    diag.add_secondary(first.span, "first declared here");
+    c.error(diag);
+}
+
+# Reports a C name that the program cannot define or call.
+fn check_reserved_name(c: Checker, name: Ident) {
+    let text = name.as_str();
+    let mut message = f"the C name `{text}` is reserved by C";
+    if text == "main" {
+        message = "the C name `main` is reserved: the program entry point is generated by the compiler";
+    } else if text.startswith("ty_") {
+        message = f"the C name `{text}` is reserved for the Typhoon runtime";
+    } else if text.startswith("GC_") {
+        message = f"the C name `{text}` is reserved for the garbage collector";
+    } else if not is_reserved_by_c(text) {
+        return;
+    }
+    let diag = diag_types.Diagnostic.error(message);
+    diag.add_label(name.span, "reserved C symbol name");
+    c.error(diag);
+}
+
+# Whether `name` starts with `__`, or with `_` and an ASCII capital letter.
+fn is_reserved_by_c(name: str) -> bool {
+    let raw = name.encode();
+    if len(raw) < 2 {
+        return False;
+    }
+    return raw[0] == 0x5F and (raw[1] == 0x5F or (raw[1] >= 0x41 and raw[1] <= 0x5A));
+}

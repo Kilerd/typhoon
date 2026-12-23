@@ -9,7 +9,6 @@ import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_program.HirFunction;
 import sema.mod_tests_support as t;
-import sema.pipeline;
 import sema.s1a_tests_open.Opened;
 import sema.s1a_tests_open.missing;
 import sema.s1a_tests_open.open;
@@ -263,7 +262,7 @@ fn test_names_that_are_no_value() {
     t.check_true(c.is_generic_call(callee_of(f.value(6)), False), "a generic function");
     t.check_true(c.is_generic_call(callee_of(f.value(7)), False), "a generic union");
     t.check_true(not c.is_generic_call(callee_of(f.value(8)), False), "no generic function");
-    let block = "extern block `c` is not a value / ^[c] an extern block cannot be used as a value / help: call one of its functions, as in `c.name(...)`";
+    let block = "extern block `c` is not a value / ^[c] an extern block cannot be used as a value / help: call one of its functions, as in `c.go(...)`";
     f.check_diags(
         [
             "enum `E` is a type, not a value / ^[E] a type cannot be used as a value / help: access a member such as `E.A`",
@@ -309,20 +308,19 @@ fn test_types() {
 }
 
 fn test_methods() {
-    let decls = ["import std.io.IoError;", "enum E { A }", "extern c {", "    fn go();", "}"];
-    let f = open(decls, "(e: E, i: IoError)", ["let a = e.name();", "let b = i.message();", "let d = c.go();", "let g = c.go;", "let h = E.A;", "let j = E.of(1);"]);
-    for i in range(6) {
+    let decls = ["enum E { A }", "extern c {", "    fn go();", "}"];
+    let f = open(decls, "(e: E)", ["let a = e.name();", "let h = E.A;", "let j = E.of(1);", "let k = go<int>(1);", "let l = c.go<int>(1);"]);
+    for i in range(5) {
         let value = f.checker().check_expr(f.value(i));
         t.check_true(value.ty == types_defs.TYPE_ERROR, "a method that no pass checks");
     }
     f.check_diags(
         [
             missing("the method `name` of a union or enum", "name"),
-            missing("the method `message` of `std.io.IoError`", "message"),
-            missing("the C function `go`", "go"),
-            missing("the C function `go`", "c.go"),
             missing("the member `A` of a union or enum", "E.A"),
             missing("the member `of` of a union or enum", "E.of(1)"),
+            missing("a generic call", "go"),
+            "C function `c.go` cannot take type arguments / ^[int] C functions are not generic",
         ],
         "methods",
     );
@@ -364,30 +362,6 @@ fn test_names_of_generic_functions() {
             missing("the generic function `main`", "main"),
             "the name `main` is defined multiple times / ^[main] `main` redefined here / -[main] previous definition here",
         ],
-    );
-}
-
-# An `extern` block in a standard library module is a mistake of its own, and takes no
-# name.
-fn test_extern_block_in_std() {
-    let source = t.text([
-        "extern libc { fn abs(n: c_int) -> c_int; }",
-        "extern libm { fn abs(n: c_int) -> c_int; }",
-        "pub fn libc() -> int { return libm.abs(1); }",
-        "pub fn go() -> int {",
-        "    let x = libm;",
-        "    return libc();",
-        "}",
-    ]);
-    let forbidden = "`extern` blocks are not allowed in standard library modules / ^[extern] standard library modules call runtime primitives through virtual `std` modules / -[import std.ext] reached through this import / note: this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
-    let std = t.std_table([("std.ext", source, True)]);
-    let loaded = tests.load_with([("main.ty", ["import std.ext;", "fn main() {}"])], std);
-    let program = pipeline.check_program(loaded.modules, loaded.std, loaded.diags);
-    t.check_true(program is None, "the program is rejected");
-    t.check_lines(
-        t.bag_lines(loaded.diags, loaded.sources, 0),
-        [forbidden, forbidden],
-        "an extern block in a standard library module",
     );
 }
 
@@ -475,7 +449,6 @@ pub fn run() {
     test_types();
     test_names_of_rejected_declarations();
     test_names_of_generic_functions();
-    test_extern_block_in_std();
     test_requested_functions();
     test_enum_protocols();
     test_generic_members();

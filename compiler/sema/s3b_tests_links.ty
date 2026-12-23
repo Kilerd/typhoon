@@ -1,0 +1,157 @@
+# Self-tests of the inputs of `@link`.
+
+import sema.s1b_tests_support as tests;
+
+fn test_every_kind_of_input() {
+    tests.accepts(
+        "every kind of input",
+        [
+            "@link(\"a.c\")",
+            "@link(\"./b/lib.a\")",
+            "@link(\"../c.o\")",
+            "@link(\"m\")",
+            "@link(\"Zlib_9\")",
+            "@link(\"A\")",
+            "@link(\"z\")",
+            "@link(\"aAZz_09\")",
+            "@link(\".c\")",
+            "@link(\"lib.a\")",
+            "@link(\"x-/libm.a.c\")",
+            "@link(\"a.c\")",
+            "extern c {}",
+            "@link(\"lib\")",
+            "@link(\"lib9\")",
+            "@link(\"lib_x\")",
+            "@link(\"x.so.a\")",
+            "extern d {}",
+            "fn main() {}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "link CSource [a.c] at [@link(\"a.c\")]",
+            "link Archive [./b/lib.a] at [@link(\"./b/lib.a\")]",
+            "link Object [../c.o] at [@link(\"../c.o\")]",
+            "link SystemLib [m] at [@link(\"m\")]",
+            "link SystemLib [Zlib_9] at [@link(\"Zlib_9\")]",
+            "link SystemLib [A] at [@link(\"A\")]",
+            "link SystemLib [z] at [@link(\"z\")]",
+            "link SystemLib [aAZz_09] at [@link(\"aAZz_09\")]",
+            "link CSource [.c] at [@link(\".c\")]",
+            "link Archive [lib.a] at [@link(\"lib.a\")]",
+            "link CSource [x-/libm.a.c] at [@link(\"x-/libm.a.c\")]",
+            "link CSource [a.c] at [@link(\"a.c\")]",
+            "link SystemLib [lib] at [@link(\"lib\")]",
+            "link SystemLib [lib9] at [@link(\"lib9\")]",
+            "link SystemLib [lib_x] at [@link(\"lib_x\")]",
+            "link Archive [x.so.a] at [@link(\"x.so.a\")]",
+        ],
+    );
+}
+
+fn test_flags_prefixes_and_files_that_cannot_be_linked() {
+    tests.rejects(
+        "flags, prefixes and files that cannot be linked",
+        [
+            "@link(\"\")",
+            "@link(\"-lm\")",
+            "@link(\"-l\")",
+            "@link(\"-lfoo_1\")",
+            "@link(\"-l/x\")",
+            "@link(\"-lx\\\\y\")",
+            "@link(\"-la.b\")",
+            "@link(\"-O2\")",
+            "@link(\"-\")",
+            "@link(\"-a.c\")",
+            "@link(\"libm\")",
+            "@link(\"libfoo_1\")",
+            "@link(\"libm/x\")",
+            "@link(\"a.so\")",
+            "@link(\"a.so.6\")",
+            "@link(\".so.6\")",
+            "@link(\"a.dylib\")",
+            "@link(\"a.tbd\")",
+            "@link(\"a.dll\")",
+            "@link(\"a.cc\")",
+            "@link(\"a.cpp\")",
+            "@link(\"a.cxx\")",
+            "@link(\"a.m\")",
+            "@link(\"a.mm\")",
+            "extern c { fn f(); }",
+            "fn main() { c.f(); }",
+        ],
+        [
+            "`@link` path cannot be empty / ^[@link(\"\")] expected a C source, archive, object, or system library",
+            "write the library name alone: `@link(\"m\")` / ^[@link(\"-lm\")] do not include `-l`",
+            "write the library name alone: `@link(\"m\")` / ^[@link(\"-l\")] do not include `-l`",
+            "write the library name alone: `@link(\"foo_1\")` / ^[@link(\"-lfoo_1\")] do not include `-l`",
+            "`@link` input `-l/x` cannot start with `-` / ^[@link(\"-l/x\")] linker and compiler flags are not allowed in `@link` / help: pass a relative path such as `./name.c`, or a plain library name",
+            "`@link` input `-lx\\y` cannot start with `-` / ^[@link(\"-lx\\\\y\")] linker and compiler flags are not allowed in `@link` / help: pass a relative path such as `./name.c`, or a plain library name",
+            "`@link` input `-la.b` cannot start with `-` / ^[@link(\"-la.b\")] linker and compiler flags are not allowed in `@link` / help: pass a relative path such as `./name.c`, or a plain library name",
+            "`@link` input `-O2` cannot start with `-` / ^[@link(\"-O2\")] linker and compiler flags are not allowed in `@link` / help: pass a relative path such as `./name.c`, or a plain library name",
+            "`@link` input `-` cannot start with `-` / ^[@link(\"-\")] linker and compiler flags are not allowed in `@link` / help: pass a relative path such as `./name.c`, or a plain library name",
+            "`@link` input `-a.c` cannot start with `-` / ^[@link(\"-a.c\")] linker and compiler flags are not allowed in `@link` / help: pass a relative path such as `./name.c`, or a plain library name",
+            "write the library name alone: `@link(\"m\")` / ^[@link(\"libm\")] do not include the `lib` prefix",
+            "write the library name alone: `@link(\"foo_1\")` / ^[@link(\"libfoo_1\")] do not include the `lib` prefix",
+            "invalid `@link` input `libm/x` / ^[@link(\"libm/x\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "a dynamic library cannot be linked into a Typhoon binary / ^[@link(\"a.so\")] dynamic libraries are not accepted / help: link the static archive, such as `libfoo.a`, instead",
+            "a dynamic library cannot be linked into a Typhoon binary / ^[@link(\"a.so.6\")] dynamic libraries are not accepted / help: link the static archive, such as `libfoo.a`, instead",
+            "a dynamic library cannot be linked into a Typhoon binary / ^[@link(\".so.6\")] dynamic libraries are not accepted / help: link the static archive, such as `libfoo.a`, instead",
+            "a dynamic library cannot be linked into a Typhoon binary / ^[@link(\"a.dylib\")] dynamic libraries are not accepted / help: link the static archive, such as `libfoo.a`, instead",
+            "a dynamic library cannot be linked into a Typhoon binary / ^[@link(\"a.tbd\")] dynamic libraries are not accepted / help: link the static archive, such as `libfoo.a`, instead",
+            "a dynamic library cannot be linked into a Typhoon binary / ^[@link(\"a.dll\")] dynamic libraries are not accepted / help: link the static archive, such as `libfoo.a`, instead",
+            "only C sources (`.c`) can be compiled / ^[@link(\"a.cc\")] unsupported source file suffix",
+            "only C sources (`.c`) can be compiled / ^[@link(\"a.cpp\")] unsupported source file suffix",
+            "only C sources (`.c`) can be compiled / ^[@link(\"a.cxx\")] unsupported source file suffix",
+            "only C sources (`.c`) can be compiled / ^[@link(\"a.m\")] unsupported source file suffix",
+            "only C sources (`.c`) can be compiled / ^[@link(\"a.mm\")] unsupported source file suffix",
+        ],
+    );
+}
+
+fn test_names_that_are_no_system_library() {
+    tests.rejects(
+        "names that are no system library",
+        [
+            "@link(\"a.rs\")",
+            "@link(\"9m\")",
+            "@link(\"_m\")",
+            "@link(\"m-x\")",
+            "@link(\"m.\")",
+            "@link(\"é\")",
+            "@link(\"mé\")",
+            "@link(\"m x\")",
+            "@link(\"@\")",
+            "@link(\"[\")",
+            "@link(\"`\")",
+            "@link(\"{\")",
+            "@link(\"m/\")",
+            "@link(\"m:\")",
+            "@link(\"m^\")",
+            "extern c { fn f(); }",
+            "fn main() { c.f(); }",
+        ],
+        [
+            "invalid `@link` input `a.rs` / ^[@link(\"a.rs\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `9m` / ^[@link(\"9m\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `_m` / ^[@link(\"_m\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `m-x` / ^[@link(\"m-x\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `m.` / ^[@link(\"m.\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `é` / ^[@link(\"é\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `mé` / ^[@link(\"mé\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `m x` / ^[@link(\"m x\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `@` / ^[@link(\"@\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `[` / ^[@link(\"[\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input ``` / ^[@link(\"`\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `{` / ^[@link(\"{\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `m/` / ^[@link(\"m/\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `m:` / ^[@link(\"m:\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+            "invalid `@link` input `m^` / ^[@link(\"m^\")] expected a `.c`, `.a`, or `.o` file, or a system library name",
+        ],
+    );
+}
+
+pub fn run() {
+    test_every_kind_of_input();
+    test_flags_prefixes_and_files_that_cannot_be_linked();
+    test_names_that_are_no_system_library();
+}

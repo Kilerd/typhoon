@@ -1,0 +1,234 @@
+# Calls of C functions, `block.f(...)`, and other uses of their names.
+#
+# An `extern` block is no value, so each check here first asks whether the base of an
+# attribute is a name that means a block; `sema.rules_names` reports a block used alone.
+
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_kinds.ExternType;
+import sema.hir_kinds.NativeOnlyKind;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirExternCall;
+import sema.mod_names;
+import sema.mod_std_diag;
+import sema.state.Checker;
+import sema.symbols.ExternBlockEntry;
+
+pub trait ExternCalls {
+    fn try_check_extern_call(
+        self,
+        base: Expr,
+        attr: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn extern_fn_as_value(
+        self,
+        base: Expr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn try_reject_extern_type_args(
+        self,
+        callee: Expr,
+        type_args: list<TypeExpr>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+}
+
+impl ExternCalls for Checker {
+    # `base.attr(args)` where `base` is an `extern` block; `None` for any other base.
+    fn try_check_extern_call(
+        self,
+        base: Expr,
+        attr: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        let block = block_named(self, base);
+        if block is None {
+            return None;
+        }
+        return check_extern_call(self, block, attr, args, span);
+    }
+
+    # The error for a C function used as a value, `base.attr` without a call; `None` when
+    # `base` is no `extern` block.
+    fn extern_fn_as_value(
+        self,
+        base: Expr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        let block = block_named(self, base);
+        if block is None {
+            return None;
+        }
+        if attr.as_str() in block.fns {
+            let display = block.fns[attr.as_str()].display;
+            let diag = diag_types.Diagnostic.error(f"C function `{display}` must be called");
+            diag.add_label(span, "C functions cannot be used as values");
+            diag.add_help(f"call it: `{display}(...)`");
+            self.error(diag);
+        } else {
+            self.error(unknown_function(block, attr));
+        }
+        return self.error_expr(span);
+    }
+
+    # The error for a call of a C function with type arguments, `block.f<T>(args)`; `None`
+    # when `callee` is no function of an `extern` block.
+    fn try_reject_extern_type_args(
+        self,
+        callee: Expr,
+        type_args: list<TypeExpr>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        match callee.kind {
+            ExprKind.Attribute(base=base, attr=attr) => {
+                let block = block_named(self, base);
+                if block is None {
+                    return None;
+                }
+                let mut at = callee.span;
+                if len(type_args) > 0 {
+                    let last = type_args[len(type_args) - 1];
+                    at = diag_types.span_merge(type_args[0].span, last.span);
+                }
+                check_all(self, args);
+                let diag = diag_types.Diagnostic.error(
+                    f"C function `{block.name}.{attr.as_str()}` cannot take type arguments",
+                );
+                diag.add_label(at, "C functions are not generic");
+                self.error(diag);
+                return self.error_expr(span);
+            }
+            _ => { return None; }
+        }
+    }
+}
+
+# The `extern` block that `base` names, unless a local shadows it.
+fn block_named(c: Checker, base: Expr) -> ExternBlockEntry | None {
+    match base.kind {
+        ExprKind.Name(name) => {
+            if c.fn_state.scope.contains(name.as_str()) {
+                return None;
+            }
+            let key = c.key_of(name);
+            if key not in c.ffi.blocks {
+                return None;
+            }
+            return c.ffi.blocks[key];
+        }
+        _ => { return None; }
+    }
+}
+
+fn unknown_function(block: ExternBlockEntry, name: Ident) -> diag_types.Diagnostic {
+    let diag = diag_types.Diagnostic.error(
+        f"extern block `{block.name}` has no function `{name.as_str()}`",
+    );
+    diag.add_label(name.span, "unknown C function");
+    diag.add_secondary(block.name_span, f"extern block `{block.name}` declared here");
+    return diag;
+}
+
+fn check_all(c: Checker, args: list<Arg>) {
+    for arg in args {
+        let _ = c.check_expr(arg.value);
+    }
+}
+
+# A call of the function `name` of `block`.
+fn check_extern_call(
+    c: Checker,
+    block: ExternBlockEntry,
+    name: Ident,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let mistake = wrong_call(block, name, args, span);
+    if mistake is not None {
+        check_all(c, args);
+        c.error(mistake);
+        return c.error_expr(span);
+    }
+    let sig = block.fns[name.as_str()];
+    let checked = check_args(c, args, sig.params);
+    if checked is None {
+        return c.error_expr(span);
+    }
+    c.record_native_call(sig.display, block.name, span, NativeOnlyKind.ExternCall);
+    let call = HirExternCall(
+        symbol=sig.symbol,
+        display=sig.display,
+        params=[param[0] for param in sig.params],
+        ret=sig.ret,
+        args=checked,
+    );
+    return HirExpr.new(HirExprKind.ExternCall(call), sig.ret_ty, span);
+}
+
+# What is wrong with a call of `name` before its arguments are looked at: there is no such
+# function, or `args` are not as many positional arguments as it takes.
+fn wrong_call(
+    block: ExternBlockEntry,
+    name: Ident,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> diag_types.Diagnostic | None {
+    if name.as_str() not in block.fns {
+        return unknown_function(block, name);
+    }
+    for arg in args {
+        if arg.name is not None {
+            let diag = diag_types.Diagnostic.error(
+                "C functions take positional arguments only",
+            );
+            diag.add_label(arg.span, "keyword argument not allowed in a C call");
+            return diag;
+        }
+    }
+    let sig = block.fns[name.as_str()];
+    let (wanted, found) = (len(sig.params), len(args));
+    if found == wanted {
+        return None;
+    }
+    let plural = if wanted == 1 { "" } else { "s" };
+    let verb = if found == 1 { "was" } else { "were" };
+    let diag = diag_types.Diagnostic.error(
+        f"`{sig.display}` takes {wanted} argument{plural} but {found} {verb} supplied",
+    );
+    diag.add_label(span, "wrong number of arguments");
+    diag.add_secondary(sig.span, f"`{sig.display}` declared here");
+    return diag;
+}
+
+# The arguments `args`, converted to the types of `params`; `None` after reporting one of
+# a wrong type.
+fn check_args(
+    c: Checker,
+    args: list<Arg>,
+    params: list<tuple<ExternType, int>>,
+) -> list<HirExpr> | None {
+    let checked: list<HirExpr> = [];
+    for i in range(len(args)) {
+        let wanted = params[i][1];
+        let value = c.check_expr_hint(args[i].value, wanted);
+        if c.assignable(wanted, value.ty) {
+            checked.append(c.coerce(value, wanted));
+        } else {
+            c.mismatch(value.span, wanted, value.ty);
+        }
+    }
+    return if len(checked) == len(args) { checked } else { None };
+}

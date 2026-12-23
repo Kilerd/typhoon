@@ -1,0 +1,274 @@
+# Self-tests of calls of C functions, and other uses of their names.
+
+import sema.s1b_tests_support as tests;
+
+fn test_arguments_and_results() {
+    tests.accepts(
+        "arguments and results",
+        [
+            "extern libc {",
+            "    fn abs(n: c_int) -> c_int;",
+            "    fn puts(s: c_str) -> c_int;",
+            "    fn getenv(s: c_str) -> c_str | None;",
+            "    fn malloc(n: int) -> c_ptr | None;",
+            "    fn free(p: c_ptr);",
+            "    fn fflush(p: c_ptr | None);",
+            "}",
+            "struct Block { raw: c_ptr, size: int }",
+            "impl Block {",
+            "    fn close(self) { libc.free(self.raw); }",
+            "}",
+            "fn alloc(size: int) -> Block | None {",
+            "    let raw = libc.malloc(size);",
+            "    if raw is None { return None; }",
+            "    libc.free(raw);",
+            "    return Block(raw=raw, size=size);",
+            "}",
+            "fn main() {",
+            "    let n = libc.abs(libc.abs(-1)) + 1;",
+            "    libc.puts(\"a\");",
+            "    let _ = libc.puts(f\"{n}\");",
+            "    libc.fflush(None);",
+            "    let p = libc.malloc(1);",
+            "    if p is not None { libc.free(p); }",
+            "    let b = alloc(8);",
+            "    if b is not None { b.close(); }",
+            "    print(libc.getenv(\"A\"));",
+            "}",
+        ],
+        [
+            "fn Block.close(self: Block) -> None [id=0, sym=ty_method_Block.close, mod=<entry>]",
+            "  extern libc.free(self:Block.raw:c_ptr):None",
+            "fn alloc(size: int) -> Block | None [id=1, sym=ty_user_alloc, mod=<entry>]",
+            "  local raw: c_ptr | None",
+            "  raw = extern libc.malloc(size:int):c_ptr | None",
+            "  if (raw:c_ptr | None is None):bool:",
+            "    return None:Block | None",
+            "  extern libc.free(raw:c_ptr):None",
+            "  return Block(raw=raw:c_ptr, size=size:int):Block | None",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  local n: int",
+            "  local _: int",
+            "  local p: c_ptr | None",
+            "  local b: Block | None",
+            "  n = (extern libc.abs(extern libc.abs(-1:int):int):int + 1:int):int",
+            "  extern libc.puts(\"a\":str):int",
+            "  _ = extern libc.puts(f({n:int}):str):int",
+            "  extern libc.fflush(None:c_ptr | None):None",
+            "  p = extern libc.malloc(1:int):c_ptr | None",
+            "  if (p:c_ptr | None is not None):bool:",
+            "    extern libc.free(p:c_ptr):None",
+            "  b = alloc(8:int):Block | None",
+            "  if (b:Block | None is not None):bool:",
+            "    Block.close(b:Block):None",
+            "  print(extern libc.getenv(\"A\":str):str | None):None",
+            "native libc.free from libc: ExternCall Call [libc.free(self.raw)] entry",
+            "native libc.malloc from libc: ExternCall Call [libc.malloc(size)] entry",
+            "native libc.free from libc: ExternCall Call [libc.free(raw)] entry",
+            "native libc.abs from libc: ExternCall Call [libc.abs(libc.abs(-1))] entry",
+            "native libc.abs from libc: ExternCall Call [libc.abs(-1)] entry",
+            "native libc.puts from libc: ExternCall Call [libc.puts(\"a\")] entry",
+            "native libc.puts from libc: ExternCall Call [libc.puts(f\"{n}\")] entry",
+            "native libc.fflush from libc: ExternCall Call [libc.fflush(None)] entry",
+            "native libc.malloc from libc: ExternCall Call [libc.malloc(1)] entry",
+            "native libc.free from libc: ExternCall Call [libc.free(p)] entry",
+            "native libc.getenv from libc: ExternCall Call [libc.getenv(\"A\")] entry",
+        ],
+    );
+}
+
+fn test_a_local_hides_a_block() {
+    tests.accepts(
+        "a local hides a block",
+        [
+            "extern c { fn len(s: c_str) -> int; }",
+            "struct S { n: int }",
+            "impl S { fn len(self, s: str) -> int { self.n } }",
+            "fn main() { let s = S(n=2); print(c.len(\"a\"), s.len(\"a\")); }",
+        ],
+        [
+            "fn S.len(self: S, s: str) -> int [id=0, sym=ty_method_S.len, mod=<entry>]",
+            "  return self:S.n:int",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  local s: S",
+            "  s = S(n=2:int):S",
+            "  print(extern c.len(\"a\":str):int, S.len(s:S, \"a\":str):int):None",
+            "native c.len from c: ExternCall Call [c.len(\"a\")] entry",
+        ],
+    );
+}
+
+fn test_wrong_calls() {
+    tests.rejects(
+        "wrong calls",
+        [
+            "extern c {",
+            "    fn f(a: c_int, b: c_str) -> c_int;",
+            "    fn g(p: c_ptr | None) -> c_ptr | None;",
+            "    fn h(a: int);",
+            "}",
+            "fn main() {",
+            "    let a = c.nope(nope, 1);",
+            "    let b = c.f();",
+            "    let d = c.f(1);",
+            "    let e = c.f(1, \"a\", nope);",
+            "    let g = c.f(\"a\", 1);",
+            "    let h = c.f(a=1, b=\"a\");",
+            "    let i = c.f(1, b=nope);",
+            "    let j = c.f(1.5, None);",
+            "    let k: str = c.f(1, \"a\");",
+            "    let l = c.h();",
+            "    let m = c.h(1, 2);",
+            "    c.h(None);",
+            "    let n = c.h(1);",
+            "    let p = c.g(1);",
+            "    let q: c_ptr = c.g(None);",
+            "    c.g(None);",
+            "    c.f(nope, 1);",
+            "}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "extern block `c` has no function `nope` / ^[nope] unknown C function / -[c] extern block `c` declared here",
+            "`c.f` takes 2 arguments but 0 were supplied / ^[c.f()] wrong number of arguments / -[fn f(a: c_int, b: c_str) -> c_int] `c.f` declared here",
+            "`c.f` takes 2 arguments but 1 was supplied / ^[c.f(1)] wrong number of arguments / -[fn f(a: c_int, b: c_str) -> c_int] `c.f` declared here",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`c.f` takes 2 arguments but 3 were supplied / ^[c.f(1, \"a\", nope)] wrong number of arguments / -[fn f(a: c_int, b: c_str) -> c_int] `c.f` declared here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "C functions take positional arguments only / ^[a=1] keyword argument not allowed in a C call",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "C functions take positional arguments only / ^[b=nope] keyword argument not allowed in a C call",
+            "mismatched types: expected `int`, found `float` / ^[1.5] expected `int`, found `float` / help: use `int(x)` to convert a `float`",
+            "mismatched types: expected `str`, found `None` / ^[None] expected `str`, found `None`",
+            "mismatched types: expected `str`, found `int` / ^[c.f(1, \"a\")] expected `str`, found `int`",
+            "`c.h` takes 1 argument but 0 were supplied / ^[c.h()] wrong number of arguments / -[fn h(a: int)] `c.h` declared here",
+            "`c.h` takes 1 argument but 2 were supplied / ^[c.h(1, 2)] wrong number of arguments / -[fn h(a: int)] `c.h` declared here",
+            "mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None`",
+            "cannot declare `n` with type `None` / ^[c.h(1)] this expression produces no value / help: a variable must hold a value; annotate it to store `None`",
+            "mismatched types: expected `c_ptr | None`, found `int` / ^[1] expected `c_ptr | None`, found `int`",
+            "mismatched types: expected `c_ptr`, found `c_ptr | None` / ^[c.g(None)] expected `c_ptr`, found `c_ptr | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+        ],
+    );
+}
+
+fn test_a_block_and_its_functions_are_no_values() {
+    tests.rejects(
+        "a block and its functions are no values",
+        [
+            "extern c { fn f(a: int) -> int; }",
+            "extern empty {}",
+            "const K: int = c.f(1);",
+            "fn main() {",
+            "    let a = c;",
+            "    let b = c.f;",
+            "    let d = c.nope;",
+            "    let e = c(1, nope);",
+            "    let g = empty;",
+            "    let h = c.f<int>(nope);",
+            "    let i = c.f<int, Nope, str>(1);",
+            "    let j = c.nope<int>(1);",
+            "    let k = c.f(1).x;",
+            "    let l = [c];",
+            "    c.f = 1;",
+            "    c.f(1)(2);",
+            "}",
+        ],
+        [
+            "a C function cannot be called in a constant initializer / ^[c.f(1)] C calls cannot run at compile time",
+            "extern block `c` is not a value / ^[c] an extern block cannot be used as a value / help: call one of its functions, as in `c.f(...)`",
+            "C function `c.f` must be called / ^[c.f] C functions cannot be used as values / help: call it: `c.f(...)`",
+            "extern block `c` has no function `nope` / ^[nope] unknown C function / -[c] extern block `c` declared here",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "extern block `c` is not a value / ^[c] an extern block cannot be used as a value / help: call one of its functions, as in `c.f(...)`",
+            "extern block `empty` is not a value / ^[empty] an extern block cannot be used as a value / help: call one of its functions, as in `empty.name(...)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "C function `c.f` cannot take type arguments / ^[int] C functions are not generic",
+            "C function `c.f` cannot take type arguments / ^[int, Nope, str] C functions are not generic",
+            "C function `c.nope` cannot take type arguments / ^[int] C functions are not generic",
+            "`int` has no field `x` / ^[x] this is an `int` / help: only struct instances have fields",
+            "extern block `c` is not a value / ^[c] an extern block cannot be used as a value / help: call one of its functions, as in `c.f(...)`",
+            "extern block `c` is not a value / ^[c] an extern block cannot be used as a value / help: call one of its functions, as in `c.f(...)`",
+            "this expression is not callable / ^[c.f(1)] not a function",
+        ],
+    );
+}
+
+fn test_pointers_have_no_operators() {
+    tests.rejects(
+        "pointers have no operators",
+        [
+            "extern c { fn p() -> c_ptr; }",
+            "@derive(Eq)",
+            "struct S { p: c_ptr }",
+            "fn main() {",
+            "    let p = c.p();",
+            "    print(p);",
+            "    print(p == p, p < p);",
+            "    let a = {p};",
+            "    let b = p.get();",
+            "    let d = repr([p]);",
+            "    let e = p is p;",
+            "    let f: int = p;",
+            "}",
+        ],
+        [
+            "cannot derive `Eq` for `S`: the field `p` has type `c_ptr`, which does not implement `Eq` / ^[Eq] `Eq` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__eq__` in `impl Eq for S { ... }`",
+            "cannot print a `c_ptr` / ^[p] this is a `c_ptr` / note: `c_ptr` is an opaque C pointer and cannot be printed",
+            "`c_ptr` values cannot be compared with `==` / ^[==] `c_ptr` implements neither `Eq` nor `Ord`",
+            "`c_ptr` values cannot be compared with `<` / ^[<] `c_ptr` implements neither `Eq` nor `Ord`",
+            "`c_ptr` cannot be a set element / ^[p] `c_ptr` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`c_ptr` has no method `get` / ^[get] `c_ptr` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+            "`repr` is not defined for `list<c_ptr>` / ^[[p]] this is a `list<c_ptr>` / note: see DESIGN.md section 3.11 / help: a struct needs `__repr__` (derive or implement `Repr`)",
+            "`is` cannot compare `c_ptr` and `c_ptr` / ^[is] `is` compares struct and `bytes` references / note: see DESIGN.md section 3.6 / help: use `==` to compare values",
+            "mismatched types: expected `int`, found `c_ptr` / ^[p] expected `int`, found `c_ptr`",
+        ],
+    );
+}
+
+fn test_the_same_mistake_twice_in_a_default_method() {
+    tests.rejects(
+        "the same mistake twice in a default method",
+        [
+            "extern c { fn f(n: int) -> int; }",
+            "trait T {",
+            "    fn a(self) { c.f(); c.f(); }",
+            "    fn b(self) { c.g(); c.g(); }",
+            "    fn d(self) { let x = c.f; let y = c.f; let z = c.g; let w = c.g; }",
+            "    fn e(self) { c.f<int>(1); c.f<int>(1); }",
+            "    fn g(self) { c.f(n=1); c.f(n=1); c.f(\"a\"); c.f(\"a\"); }",
+            "    fn h(self) { let x = c; let y = c; }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`c.f` takes 1 argument but 0 were supplied / ^[c.f()] wrong number of arguments / -[fn f(n: int) -> int] `c.f` declared here",
+            "`c.f` takes 1 argument but 0 were supplied / ^[c.f()] wrong number of arguments / -[fn f(n: int) -> int] `c.f` declared here",
+            "extern block `c` has no function `g` / ^[g] unknown C function / -[c] extern block `c` declared here",
+            "extern block `c` has no function `g` / ^[g] unknown C function / -[c] extern block `c` declared here",
+            "C function `c.f` must be called / ^[c.f] C functions cannot be used as values / help: call it: `c.f(...)`",
+            "C function `c.f` must be called / ^[c.f] C functions cannot be used as values / help: call it: `c.f(...)`",
+            "extern block `c` has no function `g` / ^[g] unknown C function / -[c] extern block `c` declared here",
+            "extern block `c` has no function `g` / ^[g] unknown C function / -[c] extern block `c` declared here",
+            "C function `c.f` cannot take type arguments / ^[int] C functions are not generic",
+            "C function `c.f` cannot take type arguments / ^[int] C functions are not generic",
+            "C functions take positional arguments only / ^[n=1] keyword argument not allowed in a C call",
+            "C functions take positional arguments only / ^[n=1] keyword argument not allowed in a C call",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "extern block `c` is not a value / ^[c] an extern block cannot be used as a value / help: call one of its functions, as in `c.f(...)`",
+            "extern block `c` is not a value / ^[c] an extern block cannot be used as a value / help: call one of its functions, as in `c.f(...)`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_arguments_and_results();
+    test_a_local_hides_a_block();
+    test_wrong_calls();
+    test_a_block_and_its_functions_are_no_values();
+    test_pointers_have_no_operators();
+    test_the_same_mistake_twice_in_a_default_method();
+}

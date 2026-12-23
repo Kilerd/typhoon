@@ -1,0 +1,129 @@
+# What an `@link("...")` input names, told by its text alone. The driver looks at the
+# file later, and only if the program calls C at all.
+
+import diag.types.Diagnostic;
+import sema.hir_kinds.LinkKind;
+
+# The kind of the input `raw` written at `span`, or what is wrong with it.
+pub fn classify_link(raw: str, span: tuple<int, int, int>) -> Result<LinkKind, Diagnostic> {
+    if raw == "" {
+        return Err(problem(
+            "`@link` path cannot be empty",
+            "expected a C source, archive, object, or system library",
+            span,
+        ));
+    }
+    let flag = flag_problem(raw, span);
+    if flag is not None {
+        return Err(flag);
+    }
+    if raw.endswith(".c") {
+        return Ok(LinkKind.CSource);
+    }
+    if raw.endswith(".a") {
+        return Ok(LinkKind.Archive);
+    }
+    if raw.endswith(".o") {
+        return Ok(LinkKind.Object);
+    }
+    let file = file_problem(raw, span);
+    if file is not None {
+        return Err(file);
+    }
+    if raw.startswith("lib") and is_system_lib_name(raw[3:]) {
+        return Err(problem(
+            f"write the library name alone: `@link(\"{raw[3:]}\")`",
+            "do not include the `lib` prefix",
+            span,
+        ));
+    }
+    if is_system_lib_name(raw) {
+        return Ok(LinkKind.SystemLib);
+    }
+    return Err(problem(
+        f"invalid `@link` input `{raw}`",
+        "expected a `.c`, `.a`, or `.o` file, or a system library name",
+        span,
+    ));
+}
+
+fn problem(message: str, label: str, span: tuple<int, int, int>) -> Diagnostic {
+    let diag = Diagnostic.error(message);
+    diag.add_label(span, label);
+    return diag;
+}
+
+# Whether `raw` is neither a path nor a file with a suffix.
+fn is_plain(raw: str) -> bool {
+    return raw.find("/") < 0 and raw.find("\\") < 0 and raw.find(".") < 0;
+}
+
+# What is wrong with an input that looks like an argument of the linker: `-lname`, or
+# any other flag.
+fn flag_problem(raw: str, span: tuple<int, int, int>) -> Diagnostic | None {
+    if not raw.startswith("-") {
+        return None;
+    }
+    if raw.startswith("-l") and is_plain(raw) {
+        let name = if raw == "-l" { "m" } else { raw[2:] };
+        return problem(
+            f"write the library name alone: `@link(\"{name}\")`",
+            "do not include `-l`",
+            span,
+        );
+    }
+    let diag = problem(
+        f"`@link` input `{raw}` cannot start with `-`",
+        "linker and compiler flags are not allowed in `@link`",
+        span,
+    );
+    diag.add_help("pass a relative path such as `./name.c`, or a plain library name");
+    return diag;
+}
+
+# What is wrong with a dynamic library, or a source file in another language than C.
+fn file_problem(raw: str, span: tuple<int, int, int>) -> Diagnostic | None {
+    if has_suffix(raw, [".so", ".dylib", ".tbd", ".dll"]) or raw.find(".so.") >= 0 {
+        let diag = problem(
+            "a dynamic library cannot be linked into a Typhoon binary",
+            "dynamic libraries are not accepted",
+            span,
+        );
+        diag.add_help("link the static archive, such as `libfoo.a`, instead");
+        return diag;
+    }
+    if has_suffix(raw, [".cc", ".cpp", ".cxx", ".m", ".mm"]) {
+        return problem(
+            "only C sources (`.c`) can be compiled",
+            "unsupported source file suffix",
+            span,
+        );
+    }
+    return None;
+}
+
+fn has_suffix(raw: str, suffixes: list<str>) -> bool {
+    for suffix in suffixes {
+        if raw.endswith(suffix) {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Whether `name` is an ASCII letter followed by ASCII letters, digits and `_`.
+fn is_system_lib_name(name: str) -> bool {
+    let raw = name.encode();
+    if len(raw) == 0 {
+        return False;
+    }
+    for i in range(len(raw)) {
+        let b = raw[i];
+        let letter = (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A);
+        let digit = b >= 0x30 and b <= 0x39;
+        if not letter and (i == 0 or not (digit or b == 0x5F)) {
+            return False;
+        }
+    }
+    return True;
+}

@@ -1,0 +1,228 @@
+# Self-tests of `std.process`: commands, their results, and `exit`.
+
+import sema.s1b_tests_support as tests;
+
+fn test_a_command_and_its_result() {
+    tests.accepts(
+        "a command and its result",
+        [
+            "import std.io;",
+            "import std.process;",
+            "fn show(st: process.ExitStatus) -> int {",
+            "    let code = st.code();",
+            "    let signal = st.signal();",
+            "    print(code, signal, st.success());",
+            "    return st.exit_code();",
+            "}",
+            "fn main() -> Result<None, io.IoError> {",
+            "    let cmd = process.command(\"sh\");",
+            "    let out = cmd.args([\"-c\", \"true\"]).arg(\"a\").arg(b\"b\").stdin(\"in\").stdin(b\"in\").env(\"A\", \"1\").env_clear().output()?;",
+            "    let text = out.stdout().decode_lossy() + out.stderr().decode_lossy();",
+            "    print(text, show(out.status()), show(cmd.status()?));",
+            "    return Ok(None);",
+            "}",
+        ],
+        [
+            "fn show(st: std.process.ExitStatus) -> int [id=0, sym=ty_user_show, mod=<entry>]",
+            "  local code: int | None",
+            "  local signal: int | None",
+            "  code = std.process.ExitStatus.code(st:std.process.ExitStatus):int | None",
+            "  signal = std.process.ExitStatus.signal(st:std.process.ExitStatus):int | None",
+            "  print(code:int | None, signal:int | None, std.process.ExitStatus.success(st:std.process.ExitStatus):bool):None",
+            "  return std.process.ExitStatus.exit_code(st:std.process.ExitStatus):int",
+            "fn main() -> Result<None, std.io.IoError> [id=1, sym=ty_user_main, mod=<entry>]",
+            "  local cmd: std.process.Command",
+            "  local out: std.process.Output",
+            "  local text: str",
+            "  cmd = std.process.command(\"sh\":str):std.process.Command",
+            "  out = std.process.Command.output(std.process.Command.env_clear(std.process.Command.env(std.process.Command.stdin(std.process.Command.stdin(std.process.Command.arg(std.process.Command.arg(std.process.Command.args(cmd:std.process.Command, [\"-c\":str, \"true\":str]:list<str>):std.process.Command, \"a\":str):std.process.Command, bytes([98]):bytes):std.process.Command, \"in\":str):std.process.Command, bytes([105, 110]):bytes):std.process.Command, \"A\":str, \"1\":str):std.process.Command):std.process.Command):Result<std.process.Output, std.io.IoError>?:std.process.Output",
+            "  text = (std.process.Output.stdout(out:std.process.Output):bytes.decode_lossy():str + std.process.Output.stderr(out:std.process.Output):bytes.decode_lossy():str):str",
+            "  print(text:str, show(std.process.Output.status(out:std.process.Output):std.process.ExitStatus):int, show(std.process.Command.status(cmd:std.process.Command):Result<std.process.ExitStatus, std.io.IoError>?:std.process.ExitStatus):int):None",
+            "  return Ok(None:None):Result<None, std.io.IoError>",
+            "native process.ExitStatus from std.process: StdVirtual TypeRef [process.ExitStatus] entry",
+            "native process.ExitStatus.code from std.process: StdVirtual Call [st.code()] entry",
+            "native process.ExitStatus.signal from std.process: StdVirtual Call [st.signal()] entry",
+            "native process.ExitStatus.success from std.process: StdVirtual Call [st.success()] entry",
+            "native process.ExitStatus.exit_code from std.process: StdVirtual Call [st.exit_code()] entry",
+            "native process.command from std.process: StdVirtual Call [process.command(\"sh\")] entry",
+            "native process.Command.args from std.process: StdVirtual Call [cmd.args([\"-c\", \"true\"])] entry",
+            "native process.Command.arg from std.process: StdVirtual Call [cmd.args([\"-c\", \"true\"]).arg(\"a\")] entry",
+            "native process.Command.arg from std.process: StdVirtual Call [cmd.args([\"-c\", \"true\"]).arg(\"a\").arg(b\"b\")] entry",
+            "native process.Command.stdin from std.process: StdVirtual Call [cmd.args([\"-c\", \"true\"]).arg(\"a\").arg(b\"b\").stdin(\"in\")] entry",
+            "native process.Command.stdin from std.process: StdVirtual Call [cmd.args([\"-c\", \"true\"]).arg(\"a\").arg(b\"b\").stdin(\"in\").stdin(b\"in\")] entry",
+            "native process.Command.env from std.process: StdVirtual Call [cmd.args([\"-c\", \"true\"]).arg(\"a\").arg(b\"b\").stdin(\"in\").stdin(b\"in\").env(\"A\", \"1\")] entry",
+            "native process.Command.env_clear from std.process: StdVirtual Call [cmd.args([\"-c\", \"true\"]).arg(\"a\").arg(b\"b\").stdin(\"in\").stdin(b\"in\").env(\"A\", \"1\").env_clear()] entry",
+            "native process.Command.output from std.process: StdVirtual Call [cmd.args([\"-c\", \"true\"]).arg(\"a\").arg(b\"b\").stdin(\"in\").stdin(b\"in\").env(\"A\", \"1\").env_clear().output()] entry",
+            "native process.Output.stdout from std.process: StdVirtual Call [out.stdout()] entry",
+            "native process.Output.stderr from std.process: StdVirtual Call [out.stderr()] entry",
+            "native process.Output.status from std.process: StdVirtual Call [out.status()] entry",
+            "native process.Command.status from std.process: StdVirtual Call [cmd.status()] entry",
+        ],
+    );
+}
+
+fn test_the_end_of_a_program() {
+    tests.accepts(
+        "the end of a program",
+        [
+            "import std.process;",
+            "import std.process.exit;",
+            "fn f(n: int) -> int {",
+            "    if n > 1 { process.exit(n); }",
+            "    if n > 0 { return n; }",
+            "    exit(0)",
+            "}",
+            "fn main() {",
+            "    let a = if f(1) > 0 { 1 } else { exit(2) };",
+            "    print(a);",
+            "    process.exit(3);",
+            "}",
+        ],
+        [
+            "fn f(n: int) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  if (n:int > 1:int):bool:",
+            "    std.process.exit(n:int)",
+            "  if (n:int > 0:int):bool:",
+            "    return n:int",
+            "  std.process.exit(0:int)",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  local a: int",
+            "  if (f(1:int):int > 0:int):bool:",
+            "    a = 1:int",
+            "  else:",
+            "    std.process.exit(2:int)",
+            "  print(a:int):None",
+            "  std.process.exit(3:int)",
+        ],
+    );
+}
+
+fn test_the_end_of_a_program_is_no_value() {
+    tests.rejects(
+        "the end of a program is no value",
+        [
+            "import std.process;",
+            "import std.process.exit;",
+            "fn main() {",
+            "    let a = process.exit(1);",
+            "    let b = exit(nope, nope2);",
+            "    print(exit(1));",
+            "    process.exit(\"a\");",
+            "    exit();",
+            "    exit(code=1);",
+            "    let c = [process.exit(0)];",
+            "    let d = process.exit;",
+            "}",
+        ],
+        [
+            "`process.exit(...)` can only be used as a statement / ^[process.exit(1)] `exit` produces no value",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope2` in this scope / ^[nope2] not found in this scope",
+            "`process.exit(...)` can only be used as a statement / ^[exit(nope, nope2)] `exit` produces no value",
+            "`process.exit(...)` can only be used as a statement / ^[exit(1)] `exit` produces no value",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`std.process.exit` takes 1 argument but 0 were supplied / ^[exit()] wrong number of arguments",
+            "`std.process.exit` does not take keyword arguments / ^[code=1] unexpected keyword argument",
+            "`process.exit(...)` can only be used as a statement / ^[process.exit(0)] `exit` produces no value",
+            "`std.process.exit` is a function, not a value / ^[process.exit] functions cannot be used as values / help: call it: `std.process.exit(...)`",
+        ],
+    );
+}
+
+fn test_wrong_calls_of_commands() {
+    tests.rejects(
+        "wrong calls of commands",
+        [
+            "import std.process;",
+            "import std.process.Command;",
+            "fn f(c: Command, o: process.Output, s: process.ExitStatus) {",
+            "    let a = process.command(1);",
+            "    let b = process.command();",
+            "    let d = c.arg(1);",
+            "    let e = c.arg(\"a\", \"b\");",
+            "    let g = c.args(\"a\");",
+            "    let h = c.args([1]);",
+            "    let i = c.stdin(True);",
+            "    let j = c.env(\"a\");",
+            "    let k = c.env(\"a\", b\"b\");",
+            "    let l = c.env_clear(1);",
+            "    let m = c.output(\"a\");",
+            "    let n = c.stdout();",
+            "    let p = o.stdout(1);",
+            "    let q = o.code();",
+            "    let r: int = s.code();",
+            "    let t = s.exit_code(nope);",
+            "    let u = Command(\"a\");",
+            "    let v = process.ExitStatus();",
+            "    let w = c == c;",
+            "    c.arg(\"a\");",
+            "    c.output();",
+            "    c.status();",
+            "    print(c, o, s);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "`std.process.command` takes 1 argument but 0 were supplied / ^[process.command()] wrong number of arguments",
+            "expected `bytes` or `str`, found `int` / ^[1] expected `bytes` or `str`, found `int`",
+            "`std.process.Command.arg` takes 1 argument but 2 were supplied / ^[c.arg(\"a\", \"b\")] wrong number of arguments",
+            "mismatched types: expected `list<str>`, found `str` / ^[\"a\"] expected `list<str>`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / note: every element of a list literal must have the same type",
+            "expected `bytes` or `str`, found `bool` / ^[True] expected `bytes` or `str`, found `bool`",
+            "`std.process.Command.env` takes 2 arguments but 1 was supplied / ^[c.env(\"a\")] wrong number of arguments",
+            "mismatched types: expected `str`, found `bytes` / ^[b\"b\"] expected `str`, found `bytes` / help: decode it with `b.decode()`, which returns a `Result`, or with `b.decode_lossy()`",
+            "`std.process.Command.env_clear` takes 0 arguments but 1 was supplied / ^[c.env_clear(1)] wrong number of arguments",
+            "`std.process.Command.output` takes 0 arguments but 1 was supplied / ^[c.output(\"a\")] wrong number of arguments",
+            "`std.process.Command` has no method `stdout` / ^[stdout] unknown method",
+            "`std.process.Output.stdout` takes 0 arguments but 1 was supplied / ^[o.stdout(1)] wrong number of arguments",
+            "`std.process.Output` has no method `code` / ^[code] unknown method",
+            "mismatched types: expected `int`, found `int | None` / ^[s.code()] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`std.process.ExitStatus.exit_code` takes 0 arguments but 1 was supplied / ^[s.exit_code(nope)] wrong number of arguments",
+            "the type `std.process.Command` has no constructor / ^[Command] cannot be constructed",
+            "the type `std.process.ExitStatus` has no constructor / ^[process.ExitStatus] cannot be constructed",
+            "`std.process.Command` values cannot be compared with `==` / ^[==] `std.process.Command` implements neither `Eq` nor `Ord`",
+            "unused `Result` value / ^[c.output()] this `Result<std.process.Output, std.io.IoError>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[c.status()] this `Result<std.process.ExitStatus, std.io.IoError>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "cannot print a `std.process.Command` / ^[c] this is a `std.process.Command` / note: see DESIGN.md section 3.8 / help: derive or implement `Repr` for the struct",
+            "cannot print a `std.process.Output` / ^[o] this is a `std.process.Output` / note: see DESIGN.md section 3.8 / help: derive or implement `Repr` for the struct",
+            "cannot print a `std.process.ExitStatus` / ^[s] this is a `std.process.ExitStatus` / note: see DESIGN.md section 3.8 / help: derive or implement `Repr` for the struct",
+        ],
+    );
+}
+
+fn test_the_same_mistake_twice_in_a_default_method() {
+    tests.rejects(
+        "the same mistake twice in a default method",
+        [
+            "import std.io;",
+            "import std.process;",
+            "trait T {",
+            "    fn a(self) { process.Command(\"a\"); process.Command(\"a\"); }",
+            "    fn b(self, c: process.Command) { let x = c.nope(); let y = c.nope(); }",
+            "    fn d(self) { let x = process.exit(1); let y = process.exit(1); }",
+            "    fn e(self) { io.write(1); io.write(1); }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "the type `std.process.Command` has no constructor / ^[process.Command] cannot be constructed",
+            "the type `std.process.Command` has no constructor / ^[process.Command] cannot be constructed",
+            "`std.process.Command` has no method `nope` / ^[nope] unknown method",
+            "`std.process.Command` has no method `nope` / ^[nope] unknown method",
+            "`process.exit(...)` can only be used as a statement / ^[process.exit(1)] `exit` produces no value",
+            "`process.exit(...)` can only be used as a statement / ^[process.exit(1)] `exit` produces no value",
+            "expected `bytes` or `str`, found `int` / ^[1] expected `bytes` or `str`, found `int`",
+            "expected `bytes` or `str`, found `int` / ^[1] expected `bytes` or `str`, found `int`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_a_command_and_its_result();
+    test_the_end_of_a_program();
+    test_the_end_of_a_program_is_no_value();
+    test_wrong_calls_of_commands();
+    test_the_same_mistake_twice_in_a_default_method();
+}
