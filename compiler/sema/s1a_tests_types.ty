@@ -200,11 +200,18 @@ fn test_fixed_widths() {
     tests.rejects(
         "fixed widths",
         [],
-        "(a: i32, b: list<u8>, c: f64<int>)",
+        "(a: i8, b: i16, c: i32, d: i64, e: u8, g: u16, h: list<u32>, i: u64, j: f32, k: f64<int>)",
         [],
         [
+            "the fixed-width type `i8` is not supported yet (planned for M3) / ^[i8] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `i16` is not supported yet (planned for M3) / ^[i16] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
             "the fixed-width type `i32` is not supported yet (planned for M3) / ^[i32] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `i64` is not supported yet (planned for M3) / ^[i64] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
             "the fixed-width type `u8` is not supported yet (planned for M3) / ^[u8] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `u16` is not supported yet (planned for M3) / ^[u16] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `u32` is not supported yet (planned for M3) / ^[u32] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `u64` is not supported yet (planned for M3) / ^[u64] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the fixed-width type `f32` is not supported yet (planned for M3) / ^[f32] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
             "the fixed-width type `f64` is not supported yet (planned for M3) / ^[f64<int>] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
         ],
     );
