@@ -121,7 +121,9 @@ fn test_rejected_lines() {
         check_line(f"{name} a.ty -xh", "2 error: unexpected argument '-x' found");
         check_line(f"{name} --help=1", "2 error: unexpected value '1' for '--help' found; no more were expected");
     }
-    check_line("check a.ty -- b.ty", "2 error: unexpected argument 'b.ty' found");
+    for name in ["build", "emit-ir", "check", "dump-tokens", "dump-ast", "dump-hir"] {
+        check_line(f"{name} a.ty -- b.ty", "2 error: unexpected argument 'b.ty' found");
+    }
     check_line("check a.ty -O2", "2 error: unexpected argument '-O' found");
     check_line("run a.ty -o x", "2 error: unexpected argument '-o' found");
     check_line("emit-ir a.ty --emit-ir", "2 error: unexpected argument '--emit-ir' found");
@@ -164,6 +166,43 @@ fn test_help_lines() {
     check_line("help nope", "2 error: unrecognized subcommand 'nope'");
     check_line("--nope", "2 error: unexpected argument '--nope' found");
     check_line("--self-test a.ty", "2 error: unexpected argument '--self-test' found");
+}
+
+fn help_text(args: list<str>) -> str {
+    let command = cli.parse_args(args);
+    if command is Err {
+        return command.text;
+    }
+    match command {
+        Command.Show(text) => { return text; }
+        _ => { return ""; }
+    }
+}
+
+fn test_help_text() {
+    let expected = "\n".join([
+        "Compile a program and run it",
+        "",
+        "Usage: typhoon-stage1 run [OPTIONS] <FILE> [-- <ARGS>...]",
+        "",
+        "Arguments:",
+        "  <FILE>                  The entry `.ty` file",
+        "  <ARGS>...               Arguments passed to the program, after `--`",
+        "",
+        "Options:",
+        "  -O <LEVEL>              Optimisation level passed to clang, 0 to 3 [default: 2]",
+        "  -h, --help              Print help",
+    ]);
+    check_text(help_text(["run", "--help"]), expected, "the help of run");
+    let options = help_text(["build", "--help"]);
+    for row in ["  -o, --output <OUT>      Where", "      --target <TARGET>   What", "      --emit-ir           Also"] {
+        check_true(options.find(f"\n{row}") >= 0, f"the help of build has {repr(row)}");
+    }
+    let main = help_text([]);
+    for row in ["  build                   Compile", "  dump-hir                Print", "  help         "] {
+        check_true(main.find(f"\n{row}") >= 0, f"the help has {repr(row)}");
+    }
+    check_text(help_text(["--help"]), main, "the help asked for and the help without arguments");
 }
 
 fn check_failure(result: Result<None, Failure>, expected: str, label: str) {
@@ -247,6 +286,7 @@ fn test_link_inputs() {
     let span = (0, 0, 0);
     loaded.links.append(HirLinkInput(kind=LinkKind.CSource, raw="a.c", span=span));
     check_true(program.native_ir(loaded) is Ok, "an unused `@link` input is ignored");
+    loaded.links.clear();
     loaded.native_only_uses.append(HirNativeOnlyUse(
         display="a.f",
         source="a",
@@ -255,6 +295,8 @@ fn test_link_inputs() {
         kind=NativeOnlyKind.ExternCall,
         form=NativeOnlyForm.Call,
     ));
+    check_true(program.native_ir(loaded) is Ok, "C without an `@link` input is linked");
+    loaded.links.append(HirLinkInput(kind=LinkKind.CSource, raw="a.c", span=span));
     let refused = program.native_ir(loaded);
     if refused is Ok {
         fail("a program that needs `@link` must be refused");
@@ -352,6 +394,14 @@ impl Child {
     }
 }
 
+fn text_of(result: Result<str, Failure>) -> str {
+    if result is Err {
+        fail(result.text);
+        return "";
+    }
+    return result;
+}
+
 fn test_child_exit_codes() {
     let child = Child.new();
     let (good, bad, absent) = (child.path("a.ty"), child.path("bad.ty"), child.path("no.ty"));
@@ -376,8 +426,10 @@ fn test_child_exit_codes() {
     child.check(["build", good, "--target", "wasm"], 2, "", wasm);
     child.check(["build", good, "--target=x"], 2, "", "error: unknown target `x`: expected `native` or `wasm`");
     child.check(["dump-tokens", good, "x"], 2, "", "error: unexpected argument 'x' found");
-    check_true(child.start(["dump-tokens", good]).out.endswith("\n"), "the tokens end in a line break");
-    check_true(child.start(["dump-ast", good]).out.endswith("\n"), "the tree ends in a line break");
+    # Every form is printed with exactly one line break at its end.
+    child.check(["dump-tokens", good], 0, f"{text_of(program.dump_tokens(good)).strip()}\n", "");
+    child.check(["dump-ast", good], 0, f"{text_of(program.dump_ast(good)).strip()}\n", "");
+    child.check(["dump-hir", good], 0, f"{text_of(program.dump_hir(good)).strip()}\n", "");
     # An entry file that is a pipe can be read only once.
     for name in ["check", "emit-ir", "build", "run", "dump-hir", "dump-ast", "dump-tokens"] {
         let args = if name == "build" { [name, "/dev/stdin", "-o", child.path("piped")] } else { [name, "/dev/stdin"] };
@@ -391,6 +443,8 @@ fn test_child_build() {
     let child = Child.new();
     let (good, out) = (child.path("a.ty"), child.path("new/prog"));
     let ir = child.start(["emit-ir", good]).out;
+    child.check(["emit-ir", good, "-o", child.path("only.ll")], 0, "", "");
+    check_text(child.read("only.ll"), ir, "emit-ir writes the same to a file");
     child.check(["build", good, "-o", out], 0, "", "");
     check_true(fs.is_file(out) and not fs.exists(f"{out}.ll"), "build writes only the executable");
     check_text(child.read("ir.txt"), ir, "clang reads what emit-ir prints");
@@ -401,22 +455,24 @@ fn test_child_build() {
 
     # Without `-o` the executable goes to the current directory.
     let enter = "cd \"$0\" && exec \"$@\"";
-    let here = process.command("sh").args(["-c", enter, child.path("tmp"), child.exe, "build", good]);
+    let here = process.command("sh").args(["-c", enter, child.path("tmp"), child.exe, "build", good, "--keep-temps"]);
     for pair in child.vars {
         let _ = here.env(pair[0], pair[1]);
     }
     check_true(here.status().expect("start sh").success(), "build without an output");
-    fs.remove_file(child.path("tmp/a")).expect("the executable in the current directory");
+    for name in ["tmp/a", "tmp/a.ll"] {
+        fs.remove_file(child.path(name)).expect(f"remove {name}, written by build");
+    }
 
     # When linking fails, only `--keep-temps` leaves the IR, and nothing else changes.
     let failing = ["build", good, "-o", child.path("sub/late"), "--emit-ir"];
     let failed = child.start_with("CLANG_FAILS", "1", "", failing);
     check_text(f"{failed.code} {failed.out}{failed.err}", "1 linking failed:\nno such luck\n\n", "clang fails");
     check_true(not fs.exists(child.path("sub/late.ll")), "--emit-ir leaves no IR when linking fails");
-    failing.append("--keep-temps");
-    check_true(child.start_with("CLANG_FAILS", "1", "", failing).code == 1, "clang fails with --keep-temps");
-    check_text(child.read("sub/late.ll"), ir, "--keep-temps leaves the IR when linking fails");
-    check_true(len(fs.list_dir(child.path("sub")).expect("list sub")) == 1, "a failed build leaves no other file");
+    let keeping = ["build", good, "-o", child.path("kept/late"), "--emit-ir", "--keep-temps"];
+    check_true(child.start_with("CLANG_FAILS", "1", "", keeping).code == 1, "clang fails with --keep-temps");
+    check_text(child.read("kept/late.ll"), ir, "--keep-temps leaves the IR when linking fails");
+    check_true(len(fs.list_dir(child.path("kept")).expect("list kept")) == 1, "a failed build leaves no other file");
 
     # Outputs that would destroy something are refused before anything is written.
     let taken = child.path("new");
@@ -482,6 +538,7 @@ pub fn run_cli_self_test() {
     test_accepted_lines();
     test_rejected_lines();
     test_help_lines();
+    test_help_text();
     test_entry_paths();
     test_emit_ir_to();
     test_link_inputs();
