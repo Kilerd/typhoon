@@ -1,0 +1,286 @@
+# Self-tests of the positions of what containers and comprehensions lower to. The other
+# tables show the text of a node, which leaves out where it is and what a new container
+# holds, and also cannot show that two places of a body share one node, which a later pass
+# would then change twice.
+
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as tests;
+import sema.types_core.TypeArena;
+
+fn place(span: tuple<int, int, int>) -> str {
+    return f"{span[1]}-{span[2]}";
+}
+
+# The nodes of a body in the order `dump-hir` prints them, operands first.
+struct Walk {
+    nodes: list<HirExpr>
+}
+
+impl Walk {
+    fn all(self, exprs: list<HirExpr>) {
+        for expr in exprs {
+            self.expr(expr);
+        }
+    }
+
+    fn expr(self, expr: HirExpr) {
+        match expr.kind {
+            HirExprKind.Seq(stmts=stmts, value=value) => {
+                self.block(stmts);
+                self.expr(value);
+            }
+            _ => { self.all(operands(expr)); }
+        }
+        self.nodes.append(expr);
+    }
+
+    fn block(self, block: HirBlock) {
+        for stmt in block.stmts {
+            self.stmt(stmt);
+        }
+    }
+
+    fn stmt(self, stmt: HirStmt) {
+        match stmt {
+            HirStmt.Assign(value=value, ..) => { self.expr(value); }
+            HirStmt.Expr(value) => { self.expr(value); }
+            HirStmt.Return(value) => {
+                if value is not None {
+                    self.expr(value);
+                }
+            }
+            HirStmt.If(cond=cond, then=then, else_=else_) => {
+                self.expr(cond);
+                self.block(then);
+                if else_ is not None {
+                    self.block(else_);
+                }
+            }
+            HirStmt.While(cond=cond, body=body) => {
+                self.expr(cond);
+                self.block(body);
+            }
+            HirStmt.ForRange(start=start, stop=stop, step=step, body=body, ..) => {
+                self.all([start, stop, step]);
+                self.block(body);
+            }
+            HirStmt.ForEach(iter=iter, body=body, ..) => {
+                self.expr(iter);
+                self.block(body);
+            }
+            HirStmt.DictSet(dict=dict, key=key, value=value) => { self.all([dict, key, value]); }
+            HirStmt.SetIndex(list=xs, index=index, value=value) => { self.all([xs, index, value]); }
+            HirStmt.Group(block) => { self.block(block); }
+            _ => { t.fail("a statement no program here has"); }
+        }
+    }
+}
+
+# The operands of `expr` in the order `dump-hir` prints them.
+fn operands(expr: HirExpr) -> list<HirExpr> {
+    match expr.kind {
+        HirExprKind.Local(_) | HirExprKind.Int(_) | HirExprKind.Str(_) => { return []; }
+        HirExprKind.Bool(_) | HirExprKind.NoneRef | HirExprKind.Unit => { return []; }
+        HirExprKind.ListNew(items=items, ..) => { return items; }
+        HirExprKind.SetNew(items=items, ..) => { return items; }
+        HirExprKind.TupleNew(items) => { return items; }
+        HirExprKind.Print(args=args, ..) => { return args; }
+        HirExprKind.Call(args=args, ..) => { return args; }
+        HirExprKind.StrMethod(recv=recv, args=args, ..) => { return [recv] + args; }
+        HirExprKind.ListInsert(list=xs, index=index, value=value) => { return [xs, index, value]; }
+        HirExprKind.DictGetOr(dict=d, key=key, default=default) => { return [d, key, default]; }
+        HirExprKind.StrSlice(string=s, start=start, stop=stop) => { return [s, start, stop]; }
+        HirExprKind.Bytes(HirBytesExpr.Slice(bytes=b, start=start, stop=stop)) => {
+            return [b, start, stop];
+        }
+        HirExprKind.DictNew(entries=entries, ..) => {
+            t.check_true(len(entries) == 0, "a dict a comprehension fills");
+            return [];
+        }
+        HirExprKind.DictPop(dict=d, key=key, default=default) => {
+            return if default is None { [d, key] } else { [d, key, default] };
+        }
+        _ => {}
+    }
+    let inner = only_operand(expr);
+    return if inner is None { two_operands(expr) } else { [inner] };
+}
+
+fn only_operand(expr: HirExpr) -> HirExpr | None {
+    match expr.kind {
+        HirExprKind.Not(value) => { return value; }
+        HirExprKind.OptionalSome(value) => { return value; }
+        HirExprKind.StrLen(value) => { return value; }
+        HirExprKind.ListLen(value) => { return value; }
+        HirExprKind.ListPop(value) => { return value; }
+        HirExprKind.ListClear(value) => { return value; }
+        HirExprKind.HashKeys(value) => { return value; }
+        HirExprKind.DictValues(value) => { return value; }
+        HirExprKind.DictItems(value) => { return value; }
+        HirExprKind.Sorted(value) => { return value; }
+        HirExprKind.Bytes(HirBytesExpr.Len(value)) => { return value; }
+        HirExprKind.ListWithCapacity(cap=value, ..) => { return value; }
+        HirExprKind.TupleGet(tuple=value, ..) => { return value; }
+        HirExprKind.GetField(obj=value, ..) => { return value; }
+        _ => { return None; }
+    }
+}
+
+fn two_operands(expr: HirExpr) -> list<HirExpr> {
+    match expr.kind {
+        HirExprKind.And(lhs=a, rhs=b) => { return [a, b]; }
+        HirExprKind.Or(lhs=a, rhs=b) => { return [a, b]; }
+        HirExprKind.IntBin(lhs=a, rhs=b, ..) => { return [a, b]; }
+        HirExprKind.IntCmp(lhs=a, rhs=b, ..) => { return [a, b]; }
+        HirExprKind.StrCmp(lhs=a, rhs=b, ..) => { return [a, b]; }
+        HirExprKind.IntMinMax(lhs=a, rhs=b, ..) => { return [a, b]; }
+        HirExprKind.StrConcat(lhs=a, rhs=b) => { return [a, b]; }
+        HirExprKind.ListConcat(lhs=a, rhs=b) => { return [a, b]; }
+        HirExprKind.ListGet(list=xs, index=index) => { return [xs, index]; }
+        HirExprKind.ListAppend(list=xs, value=value) => { return [xs, value]; }
+        HirExprKind.DictGet(dict=d, key=key) => { return [d, key]; }
+        HirExprKind.HashContains(table=table, key=key, ..) => { return [key, table]; }
+        HirExprKind.Contains(haystack=xs, needle=needle, ..) => { return [needle, xs]; }
+        HirExprKind.SetAdd(set=set_, value=value) => { return [set_, value]; }
+        HirExprKind.SetRemove(set=set_, value=value, ..) => { return [set_, value]; }
+        _ => {
+            t.fail("an expression no program here has");
+            return [];
+        }
+    }
+}
+
+# Whether `node`, when it is a new container, is for the elements its type names.
+fn holds_its_elements(types: TypeArena, node: HirExpr) -> bool {
+    let found: int | None = match node.kind {
+        HirExprKind.ListNew(elem=elem, ..) => { types.list_of(elem) }
+        HirExprKind.ListWithCapacity(elem=elem, ..) => { types.list_of(elem) }
+        HirExprKind.SetNew(elem=elem, ..) => { types.set_of(elem) }
+        HirExprKind.DictNew(key=key, value=value, ..) => { types.dict_of(key, value) }
+        _ => { None }
+    };
+    let optional = types.as_optional(node.ty);
+    return found is None or found == node.ty or found == optional;
+}
+
+# `name: locals | nodes`; a position that follows itself is written once, with how often.
+fn describe(types: TypeArena, made: HirFunction) -> str {
+    let walk = Walk(nodes=[]);
+    walk.block(made.body);
+    let nodes = walk.nodes;
+    for i in range(len(nodes)) {
+        t.check_true(holds_its_elements(types, nodes[i]), f"{made.name}: a new container");
+        for j in range(i) {
+            t.check_true(nodes[i] is not nodes[j], f"{made.name}: a node in two places");
+        }
+    }
+    let locals = " ".join([f"{local.name}@{place(local.span)}" for local in made.locals]);
+    let places = " ".join(counted([place(node.span) for node in nodes]));
+    return f"{made.name}: {locals} | {places}";
+}
+
+# `items` with every run of equal ones written once, as `item*count`.
+fn counted(items: list<str>) -> list<str> {
+    let out: list<str> = [];
+    let mut count = 0;
+    for i in range(len(items)) {
+        count += 1;
+        if i + 1 < len(items) {
+            if items[i + 1] == items[i] {
+                continue;
+            }
+        }
+        let run = if count == 1 { items[i] } else { f"{items[i]}*{count}" };
+        out.append(run);
+        count = 0;
+    }
+    return out;
+}
+
+fn program() -> list<str> {
+    return [
+        "@derive(Eq, Ord)",
+        "struct P { n: int }",
+        "fn main() {}",
+        "fn lists(xs: list<int>, d: dict<str, int>, b: bytes) {",
+        "    let a: list<int | None> = [x + 1 for x in xs];",
+        "    let c = [k for k in d];",
+        "    let e = [x for x in b[1:]];",
+        "    let g = [w for w in \"ab\"];",
+        "    let h = [y for x in xs if x > 1 for y in range(x)];",
+        "}",
+        "fn ranges(n: int, w: str) {",
+        "    let a = [i for i in range(n)];",
+        "    let b = [i for i in range(len(w), n, 3)];",
+        "    let c = [i for i in range(n, len(w), -2)];",
+        "    let d = [i for i in range(0, len(w), n)];",
+        "}",
+        "fn tables(xs: list<int>, w: str) {",
+        "    let a = {c for c in w if c != \"a\"};",
+        "    let b: dict<int, int | None> = {x: x for x in xs};",
+        "    let e = {x: \"v\" for x in xs};",
+        "}",
+        "fn lookups(d: dict<str, int>, n: int | None, k: str) {",
+        "    let a = d.get(k);",
+        "    let b = d.get(k + \"x\", n);",
+        "    let c = d.get(k, 1);",
+        "    let e = 1 in d.values() or k in d;",
+        "}",
+        "fn stores(mut d: dict<str, int>, mut xs: list<int>, mut s: set<int>) {",
+        "    d[\"a\"] = d.pop(\"b\", 1) + d.pop(\"c\");",
+        "    d[\"c\"] += 2;",
+        "    for e in d.items() { print(e[-1], d.keys()); }",
+        "    xs.insert(0, xs.pop());",
+        "    xs[1] = xs[0];",
+        "    xs.append(4);",
+        "    xs.clear();",
+        "    s.add(1);",
+        "    s.remove(xs[2]);",
+        "}",
+        "fn slices(s: str, b: bytes) {",
+        "    let a = s[:2];",
+        "    let c = b[1:];",
+        "    let d = s.replace(\"a\", s[:]).upper();",
+        "}",
+        "fn orders(ps: list<P>, d: dict<str, int>) {",
+        "    let a = sorted(ps);",
+        "    let b = sorted(d);",
+        "    let c = sorted(ps + []);",
+        "}",
+    ];
+}
+
+fn test_places() {
+    let checked = tests.check_files([("main.ty", program())]);
+    let made = checked.program;
+    if made is None {
+        t.fail(f"the program is accepted: {checked.diag_lines()}");
+        return;
+    }
+    t.check_lines(
+        [describe(made.types, each) for each in made.functions if each.name != "main"],
+        [
+            "lists: xs@59-61 d@74-75 b@93-94 comp.3@135-154 x.4@146-147 a@113-114 comp.6@168-182 k.7@175-176 iter.8@180-181 c@164-165 comp.10@196-214 x.11@203-204 iter.12@208-213 e@192-193 comp.14@228-245 w.15@235-236 g@224-225 comp.17@259-301 x.18@266-267 y.19@287-288 h@255-256 | 151-153*2 135-154 151-153 136-141 136-137 140-141 136-141*3 135-154*2 180-181*4 168-182 180-181 169-170*3 168-182*2 208-209 210-211 208-213*4 196-214 208-213 197-198*3 196-214*2 240-244*2 228-245 240-244 229-230*3 228-245*2 259-301 271-273 277-278 281-282 277-282 292-300 298-299 292-300 260-261*3 259-301*2",
+            "ranges: n@315-316 w@323-324 comp.2@345-366 i.3@352-353 a@341-342 comp.5@380-412 i.6@387-388 iter.7@398-404 b@376-377 comp.9@426-459 i.10@433-434 iter.11@447-453 c@422-423 comp.13@473-505 i.14@480-481 d@469-470 | 363-364 357-365 363-364 345-366 357-365 363-364 357-365 346-347*3 345-366*2 402-403 398-404 406-407 398-404 406-407*5 380-412 398-404 406-407 409-410 381-382*3 380-412*2 451-452 447-453 444-445 447-453*6 426-459 444-445 447-453 455-457 427-428*3 426-459*2 473-505 491-492 498-499 494-500 502-503 474-475*3 473-505*2",
+            "tables: xs@519-521 w@534-535 comp.2@556-582 c.3@563-564 a@552-553 comp.5@619-637 x.6@629-630 b@592-593 comp.8@651-671 x.9@663-664 e@647-648 | 556-582 568-569 573-574 578-581 573-581 557-558*3 556-582*2 619-637 634-636 620-621*2 623-624*2 619-637*2 651-671 668-670 652-653*2 655-658 651-671*2",
+            "lookups: d@686-687 n@705-706 k@720-721 dict.3@742-750 key.4@742-750 default.5@742-750 get.6@742-750 a@738-739 dict.8@764-781 key.9@764-781 default.10@764-781 get.11@764-781 b@760-761 c@791-792 e@816-817 | 742-743 748-749 742-750*11 764-765 770-771 774-777 770-777 779-780 764-781*10 795-796 801-802 804-805 795-806 820-821 825-826 825-835 820-835 839-840 844-845 839-845 820-845",
+            "stores: d@863-864 xs@886-888 s@905-906 aug.3@965-966 aug.4@967-970 aug.5@965-971 e@986-987 | 924-925 926-929 933-934 939-942 944-945 933-946 949-950 955-958 949-959 933-959 965-966 967-970 965-966 967-970 965-971 965-966 967-970 965-971 975-976 965-976 991-992 991-1000 1009-1010 1009-1014 1016-1017 1016-1024 1003-1025 1033-1035 1043-1044 1046-1048 1046-1054 1033-1055 1061-1063 1064-1065 1069-1071 1072-1073 1069-1074 1080-1082 1090-1091 1080-1092 1098-1100 1098-1108 1114-1115 1120-1121 1114-1122 1128-1129 1137-1139 1140-1141 1137-1142 1128-1143",
+            "slices: s@1157-1158 b@1165-1166 a@1185-1186 c@1204-1205 d@1223-1224 | 1189-1190 1189-1194 1192-1193 1189-1194 1208-1209 1210-1211 1208-1213*2 1227-1228 1237-1240 1242-1243 1242-1246*3 1227-1247 1227-1255",
+            "orders: ps@1269-1271 d@1282-1283 a@1311-1312 b@1335-1336 c@1358-1359 | 1322-1324 1315-1325 1346-1347*2 1339-1348 1369-1371 1374-1376 1369-1376 1362-1377",
+            "P.__eq__: self@8-10 other@8-10 | 8-10*5",
+            "P.__lt__: self@12-15 other@12-15 | 12-15*12",
+            "sorted<P>: xs@1315-1325 n@1315-1325 width@1315-1325 i@1315-1325 mid@1315-1325 hi@1315-1325 l@1315-1325 r@1315-1325 k@1315-1325 a@1315-1325 b@1315-1325 tmp@1315-1325 | 1315-1325*75",
+        ],
+        "places",
+    );
+}
+
+pub fn run() {
+    test_places();
+}

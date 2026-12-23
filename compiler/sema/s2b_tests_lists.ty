@@ -1,0 +1,204 @@
+# Self-tests of the methods of `list<T>`.
+
+import sema.s1b_tests_support as tests;
+
+fn test_the_methods_of_a_list() {
+    tests.accepts(
+        "the methods of a list",
+        [
+            "struct P { x: int }",
+            "fn main() {}",
+            "fn f(mut xs: list<int>, mut os: list<int | None>, mut ss: list<str | None>, mut ps: list<P>, mut ls: list<list<int>>) {",
+            "    xs.append(1);",
+            "    xs.append(xs.pop());",
+            "    xs.insert(0, 2);",
+            "    xs.insert(len(xs), xs[0]);",
+            "    xs.clear();",
+            "    os.append(None);",
+            "    os.append(3);",
+            "    os.insert(-1, 4);",
+            "    ss.append(\"a\");",
+            "    ss.insert(0, None);",
+            "    ps.append(P(x=1));",
+            "    ls.append([]);",
+            "    ls.insert(1, [2]);",
+            "    ls[0].append(5);",
+            "    let last = ps.pop().x;",
+            "    let first: int | None = xs.pop();",
+            "    let o = os.pop();",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "fn f(xs: list<int>, os: list<int | None>, ss: list<str | None>, ps: list<P>, ls: list<list<int>>) -> None [id=1, sym=ty_user_f, mod=<entry>]",
+            "  local last: int",
+            "  local first: int | None",
+            "  local o: int | None",
+            "  xs:list<int>.append(1:int):None",
+            "  xs:list<int>.append(xs:list<int>.pop():int):None",
+            "  xs:list<int>.insert(0:int, 2:int):None",
+            "  xs:list<int>.insert(len(xs:list<int>):int, xs:list<int>[0:int]:int):None",
+            "  xs:list<int>.clear():None",
+            "  os:list<int | None>.append(None:int | None):None",
+            "  os:list<int | None>.append(some(3:int):int | None):None",
+            "  os:list<int | None>.insert(-1:int, some(4:int):int | None):None",
+            "  ss:list<str | None>.append(\"a\":str | None):None",
+            "  ss:list<str | None>.insert(0:int, None:str | None):None",
+            "  ps:list<P>.append(P(x=1:int):P):None",
+            "  ls:list<list<int>>.append([]:list<int>):None",
+            "  ls:list<list<int>>.insert(1:int, [2:int]:list<int>):None",
+            "  ls:list<list<int>>[0:int]:list<int>.append(5:int):None",
+            "  last = ps:list<P>.pop():P.x:int",
+            "  first = some(xs:list<int>.pop():int):int | None",
+            "  o = os:list<int | None>.pop():int | None",
+        ],
+    );
+}
+
+fn test_wrong_arguments_of_the_methods() {
+    tests.rejects(
+        "wrong arguments of the methods",
+        [
+            "fn main() {}",
+            "fn f(mut xs: list<int>) {",
+            "    xs.append();",
+            "    xs.append(1, nope);",
+            "    xs.append(\"a\");",
+            "    xs.append(x=1);",
+            "    xs.append(None);",
+            "    xs.append(nope);",
+            "    xs.pop(0);",
+            "    xs.pop(i=nope);",
+            "    xs.insert(1);",
+            "    xs.insert(\"a\", \"b\");",
+            "    xs.insert(1, 2, 3);",
+            "    xs.insert(1, value=2);",
+            "    xs.clear(1);",
+            "}",
+        ],
+        [
+            "`list<int>.append` takes 1 argument but 0 were supplied / ^[xs.append()] wrong number of arguments",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`list<int>.append` takes 1 argument but 2 were supplied / ^[xs.append(1, nope)] wrong number of arguments",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`list<int>.append` does not take keyword arguments / ^[x=1] unexpected keyword argument",
+            "mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`list<int>.pop` takes 0 arguments but 1 was supplied / ^[xs.pop(0)] wrong number of arguments",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`list<int>.pop` does not take keyword arguments / ^[i=nope] unexpected keyword argument",
+            "`list<int>.insert` takes 2 arguments but 1 was supplied / ^[xs.insert(1)] wrong number of arguments",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str`",
+            "`list<int>.insert` takes 2 arguments but 3 were supplied / ^[xs.insert(1, 2, 3)] wrong number of arguments",
+            "`list<int>.insert` does not take keyword arguments / ^[value=2] unexpected keyword argument",
+            "`list<int>.clear` takes 0 arguments but 1 was supplied / ^[xs.clear(1)] wrong number of arguments",
+        ],
+    );
+}
+
+fn test_methods_that_a_list_does_not_have() {
+    tests.rejects(
+        "methods that a list does not have",
+        [
+            "fn main() {}",
+            "fn f(mut xs: list<str>, e: list<tuple<int, str>>) {",
+            "    xs.extend([\"a\"]);",
+            "    xs.sort(nope, key=nope);",
+            "    e.remove(1);",
+            "    xs.len;",
+            "}",
+        ],
+        [
+            "`list<str>` has no method `extend` / ^[extend] unknown method / note: see DESIGN.md section 4.6 / help: `list` has `append`, `pop`, `insert` and `clear`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`list<str>` has no method `sort` / ^[sort] unknown method / note: see DESIGN.md section 4.6 / help: `list` has `append`, `pop`, `insert` and `clear`",
+            "`list<tuple<int, str>>` has no method `remove` / ^[remove] unknown method / note: see DESIGN.md section 4.6 / help: `list` has `append`, `pop`, `insert` and `clear`",
+            "`list<str>` has no field `len` / ^[len] this is a `list<str>` / help: only struct instances have fields",
+        ],
+    );
+}
+
+fn test_the_value_of_a_method_without_one() {
+    tests.rejects(
+        "the value of a method without one",
+        [
+            "fn main() {}",
+            "fn f(mut xs: list<int>) -> int {",
+            "    let a = xs.append(1);",
+            "    let b: int = xs.insert(0, 1);",
+            "    let c = xs.clear() + 1;",
+            "    xs.pop();",
+            "    xs.pop() + xs.pop();",
+            "    [xs.clear()];",
+            "    let d: str = xs.pop();",
+            "    xs.append(2)",
+            "}",
+        ],
+        [
+            "cannot declare `a` with type `None` / ^[xs.append(1)] this expression produces no value / help: a variable must hold a value; annotate it to store `None`",
+            "mismatched types: expected `int`, found `None` / ^[xs.insert(0, 1)] expected `int`, found `None`",
+            "mismatched types: expected `None`, found `int` / ^[1] expected `None`, found `int` / -[xs.clear()] this is a `None`",
+            "value is not used / ^[xs.pop() + xs.pop()] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "a list element cannot have type `None` / ^[[xs.clear()]] these expressions produce no value",
+            "mismatched types: expected `str`, found `int` / ^[xs.pop()] expected `str`, found `int`",
+            "mismatched types: expected `int`, found `None` / ^[xs.append(2)] expected `int`, found `None`",
+        ],
+    );
+}
+
+fn test_a_list_that_may_be_none() {
+    tests.rejects(
+        "a list that may be `None`",
+        [
+            "fn main() {}",
+            "fn f(xs: list<int> | None, ys: int) {",
+            "    xs.append(1);",
+            "    xs.pop(nope);",
+            "    if xs is not None { xs.append(2); }",
+            "    ys.append(nope);",
+            "    nope.append(nope2);",
+            "}",
+        ],
+        [
+            "`list<int> | None` may be `None` here / ^[xs] this is `list<int> | None`, not `list<int>` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`list<int> | None` may be `None` here / ^[xs] this is `list<int> | None`, not `list<int>` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`int` has no method `append` / ^[append] `int` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope2` in this scope / ^[nope2] not found in this scope",
+        ],
+    );
+}
+
+fn test_an_immutable_list_keeps_its_name_not_its_elements() {
+    tests.rejects(
+        "an immutable list keeps its name, not its elements",
+        [
+            "fn main() {}",
+            "fn f(xs: list<int>) {",
+            "    xs.append(1);",
+            "    xs[0] = 2;",
+            "    xs = [];",
+            "    let ys = xs;",
+            "    ys.clear();",
+            "    ys = xs;",
+            "}",
+        ],
+        [
+            "cannot assign to immutable parameter `xs` / ^[xs] cannot assign to immutable parameter / -[xs] `xs` is declared here / help: consider making this parameter mutable: `mut xs: list<int>`",
+            "cannot assign twice to immutable variable `ys` / ^[ys] cannot assign twice to immutable variable / -[ys] `ys` is declared here / help: consider making this binding mutable: `let mut ys`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_the_methods_of_a_list();
+    test_wrong_arguments_of_the_methods();
+    test_methods_that_a_list_does_not_have();
+    test_the_value_of_a_method_without_one();
+    test_a_list_that_may_be_none();
+    test_an_immutable_list_keeps_its_name_not_its_elements();
+}

@@ -1,0 +1,258 @@
+# Dicts: `d[k]` read and stored, and the methods of `dict<K, V>`.
+#
+# `d[k]` panics on a missing key and `d.get(k, default)` does not. `d.get(k)` means
+# `d.get(k, None)`, whose value is a `V | None`.
+
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.types.Ident;
+import sema.assign;
+import sema.builtin_args;
+import sema.hir_build;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait DictChecks {
+    fn check_dict_index(
+        self,
+        dict: HirExpr,
+        key_ty: int,
+        value_ty: int,
+        index: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_dict_assign(self, dict: HirExpr, index: Expr, value: Expr) -> HirStmt | None;
+    fn dict_store(self, dict: HirExpr, key: HirExpr, value: HirExpr) -> HirStmt | None;
+    fn check_dict_key_of(self, dict: HirExpr, index: Expr) -> HirExpr | None;
+    fn check_dict_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl DictChecks for Checker {
+    # `d[k]` on a dict from `key_ty` to `value_ty`.
+    fn check_dict_index(
+        self,
+        dict: HirExpr,
+        key_ty: int,
+        value_ty: int,
+        index: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let key = self.check_key(index, key_ty);
+        if key is None {
+            return self.error_expr(span);
+        }
+        return HirExpr.new(HirExprKind.DictGet(dict=dict, key=key), value_ty, span);
+    }
+
+    # `d[index] = value`, neither of which is checked yet.
+    fn check_dict_assign(self, dict: HirExpr, index: Expr, value: Expr) -> HirStmt | None {
+        let entry = self.types.as_dict(dict.ty);
+        if entry is None {
+            return None;
+        }
+        let key = self.check_key(index, entry[0]);
+        let stored = self.check_expr_hint(value, entry[1]);
+        if key is None {
+            return None;
+        }
+        return self.dict_store(dict, key, stored);
+    }
+
+    # `d[key] = value` with every part checked, also for the unpacking form
+    # `a, d[k] = t`.
+    fn dict_store(self, dict: HirExpr, key: HirExpr, value: HirExpr) -> HirStmt | None {
+        let entry = self.types.as_dict(dict.ty);
+        if entry is None {
+            return None;
+        }
+        if not self.assignable(entry[1], value.ty) {
+            self.mismatch(value.span, entry[1], value.ty);
+            return None;
+        }
+        return HirStmt.DictSet(dict=dict, key=key, value=self.coerce(value, entry[1]));
+    }
+
+    # `index` as a key of `dict`.
+    fn check_dict_key_of(self, dict: HirExpr, index: Expr) -> HirExpr | None {
+        let entry = self.types.as_dict(dict.ty);
+        if entry is None {
+            return None;
+        }
+        return self.check_key(index, entry[0]);
+    }
+
+    # The methods of `dict<K, V>`.
+    fn check_dict_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let entry = self.types.as_dict(recv.ty);
+        if entry is None {
+            return self.error_expr(span);
+        }
+        let (key_ty, value_ty) = entry;
+        let dict_name = self.types.name(recv.ty);
+        match name.as_str() {
+            "get" => {
+                if (len(args) == 1 or len(args) == 2) and all_positional(args) {
+                    return check_get(self, recv, key_ty, value_ty, args, span);
+                }
+                let _ = self.builtin_args(dict_name, "get", args, [key_ty, value_ty], span);
+                return self.error_expr(span);
+            }
+            "pop" => {
+                let wanted = if len(args) == 2 { [key_ty, value_ty] } else { [key_ty] };
+                let checked = self.builtin_args(dict_name, "pop", args, wanted, span);
+                if checked is None {
+                    return self.error_expr(span);
+                }
+                let default: HirExpr | None = if len(checked) == 2 { checked[1] } else { None };
+                let kind = HirExprKind.DictPop(dict=recv, key=checked[0], default=default);
+                return HirExpr.new(kind, value_ty, span);
+            }
+            "keys" | "values" | "items" => {
+                if self.builtin_args(dict_name, name.as_str(), args, [], span) is None {
+                    return self.error_expr(span);
+                }
+                return entries_list(self, recv, name.as_str(), key_ty, value_ty, span);
+            }
+            _ => {
+                let known = "`dict` has `get`, `pop`, `keys`, `values` and `items`";
+                return self.unknown_builtin_method(dict_name, name, args, known, span);
+            }
+        }
+    }
+}
+
+fn all_positional(args: list<Arg>) -> bool {
+    for arg in args {
+        if arg.name is not None {
+            return False;
+        }
+    }
+    return True;
+}
+
+# `d.keys()`, `d.values()` or `d.items()`: a list, in the order of insertion.
+fn entries_list(
+    c: Checker,
+    dict: HirExpr,
+    method: str,
+    key_ty: int,
+    value_ty: int,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    match method {
+        "keys" => {
+            return HirExpr.new(HirExprKind.HashKeys(dict), c.types.list_of(key_ty), span);
+        }
+        "values" => {
+            return HirExpr.new(HirExprKind.DictValues(dict), c.types.list_of(value_ty), span);
+        }
+        _ => {
+            let pair = c.types.tuple_of([key_ty, value_ty]);
+            return HirExpr.new(HirExprKind.DictItems(dict), c.types.list_of(pair), span);
+        }
+    }
+}
+
+# ---- `d.get` ----
+
+# `d.get(k, default)`, and `d.get(k)` for `d.get(k, None)`.
+#
+# A default of the type `V` gives a `V`. One that only fits `V | None`, which is `None`
+# itself or another `V | None`, gives a `V | None` for the caller to narrow. The default
+# is evaluated whether or not it is used, as in Python.
+fn check_get(
+    c: Checker,
+    dict: HirExpr,
+    key_ty: int,
+    value_ty: int,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let key = c.check_key(args[0].value, key_ty);
+    let mut default = HirExpr.new(HirExprKind.Unit, types_defs.TYPE_UNIT, span);
+    if len(args) > 1 {
+        default = c.check_expr_hint(args[1].value, value_ty);
+    }
+    if key is None {
+        return c.error_expr(span);
+    }
+    if default.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    if c.assignable(value_ty, default.ty) {
+        let fallback = c.coerce(default, value_ty);
+        let kind = HirExprKind.DictGetOr(dict=dict, key=key, default=fallback);
+        return HirExpr.new(kind, value_ty, span);
+    }
+    let optional = c.types.optional_of(value_ty);
+    if not c.assignable(optional, default.ty) {
+        c.mismatch(default.span, value_ty, default.ty);
+        return c.error_expr(span);
+    }
+    return get_optional(c, dict, key, c.coerce(default, optional), value_ty, optional, span);
+}
+
+# `d.get(k, default)` as the `V | None` type `optional`:
+#
+#     { d' = d; k' = k; dv = default;
+#       if k' in d' { r = d'[k']; } else { r = dv; }
+#       r }
+#
+# where `d'[k']` is widened the way any `V` is widened to `V | None`.
+fn get_optional(
+    c: Checker,
+    dict: HirExpr,
+    key: HirExpr,
+    default: HirExpr,
+    value_ty: int,
+    optional: int,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let (dict_ty, key_ty) = (dict.ty, key.ty);
+    let held_dict = c.declare_hidden("dict", dict_ty, span);
+    let held_key = c.declare_hidden("key", key_ty, span);
+    let held_default = c.declare_hidden("default", optional, span);
+    let result = c.declare_hidden("get", optional, span);
+    let read = HirExprKind.DictGet(
+        dict=hir_build.local(held_dict, dict_ty, span),
+        key=hir_build.local(held_key, key_ty, span),
+    );
+    let found = c.coerce(HirExpr.new(read, value_ty, span), optional);
+    let has_key = HirExprKind.HashContains(
+        table=hir_build.local(held_dict, dict_ty, span),
+        key=hir_build.local(held_key, key_ty, span),
+        negated=False,
+    );
+    let missing = hir_build.local(held_default, optional, span);
+    let stmts = [
+        hir_build.assign(held_dict, dict),
+        hir_build.assign(held_key, key),
+        hir_build.assign(held_default, default),
+        HirStmt.If(
+            cond=HirExpr.new(has_key, types_defs.TYPE_BOOL, span),
+            then=HirBlock(stmts=[hir_build.assign(result, found)]),
+            else_=HirBlock(stmts=[hir_build.assign(result, missing)]),
+        ),
+    ];
+    let value = hir_build.local(result, optional, span);
+    let kind = HirExprKind.Seq(stmts=HirBlock(stmts=stmts), value=value);
+    return HirExpr.new(kind, optional, span);
+}

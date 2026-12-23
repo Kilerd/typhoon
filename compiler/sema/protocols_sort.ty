@@ -1,0 +1,186 @@
+# The body of `sorted<T>`, which the checker writes for the elements that the runtime
+# cannot order itself (`sema.protocols_synth`).
+
+import sema.hir_build;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.MinMax;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirLocal;
+import sema.state.Checker;
+import sema.types_defs;
+
+# The nodes the body is made of. Every call makes a new one.
+struct SortNodes {
+    elem: int
+    list_ty: int
+    span: tuple<int, int, int>
+}
+
+impl SortNodes {
+    # The local `id`, an `int`.
+    fn num(self, id: int) -> HirExpr {
+        return hir_build.local(id, types_defs.TYPE_INT, self.span);
+    }
+
+    fn plus(self, lhs: HirExpr, rhs: HirExpr) -> HirExpr {
+        let kind = HirExprKind.IntBin(op=IntOp.Add, lhs=lhs, rhs=rhs);
+        return HirExpr.new(kind, types_defs.TYPE_INT, self.span);
+    }
+
+    # `min(start + width, n)` of three locals.
+    fn run_end(self, start: int, width: int, n: int) -> HirExpr {
+        let end = self.plus(self.num(start), self.num(width));
+        let kind = HirExprKind.IntMinMax(op=MinMax.Min, lhs=end, rhs=self.num(n));
+        return HirExpr.new(kind, types_defs.TYPE_INT, self.span);
+    }
+
+    # `id = id + 1`
+    fn bump(self, id: int) -> HirStmt {
+        return hir_build.assign(id, self.plus(self.num(id), hir_build.int_lit(1, self.span)));
+    }
+
+    # The local `id`, a list.
+    fn items(self, id: int) -> HirExpr {
+        return hir_build.local(id, self.list_ty, self.span);
+    }
+
+    # `list[index]` of two locals.
+    fn at(self, list_: int, index: int) -> HirExpr {
+        let kind = HirExprKind.ListGet(list=self.items(list_), index=self.num(index));
+        return HirExpr.new(kind, self.elem, self.span);
+    }
+
+    # `list + []`, a copy.
+    fn copy_of(self, list_: int) -> HirExpr {
+        let empty = HirExprKind.ListNew(elem=self.elem, items=[]);
+        let kind = HirExprKind.ListConcat(
+            lhs=self.items(list_),
+            rhs=HirExpr.new(empty, self.list_ty, self.span),
+        );
+        return HirExpr.new(kind, self.list_ty, self.span);
+    }
+}
+
+# The locals of the merge, by what the text below calls them.
+struct MergeLocals {
+    a: int
+    b: int
+    mid: int
+    hi: int
+    left: int
+    right: int
+    out: int
+}
+
+# `sorted(xs)` over the ordered type `elem`: a merge sort from the bottom up between two
+# copies of `xs`. It is stable because a run only yields to the next one when the element
+# there is strictly smaller. The only comparison is `__lt__`, as in Python.
+#
+#     n = len(xs); a = xs + []; b = xs + []; width = 1;
+#     while width < n {
+#         i = 0;
+#         while i < n {
+#             mid = min(i + width, n); hi = min(mid + width, n);
+#             l = i; r = mid; k = i;
+#             <merge a[i:mid] and a[mid:hi] into b[i:hi]>
+#             i = hi;
+#         }
+#         a, b = (b, a); width = width + width;
+#     }
+#     return a;
+pub fn sort(
+    c: Checker,
+    elem: int,
+    locals: list<HirLocal>,
+    span: tuple<int, int, int>,
+) -> list<HirStmt> {
+    let list_ty = locals[0].ty;
+    let int_ty = types_defs.TYPE_INT;
+    let n = hir_build.push_local(locals, "n", int_ty, span);
+    let width = hir_build.push_local(locals, "width", int_ty, span);
+    let i = hir_build.push_local(locals, "i", int_ty, span);
+    let mid = hir_build.push_local(locals, "mid", int_ty, span);
+    let hi = hir_build.push_local(locals, "hi", int_ty, span);
+    let left = hir_build.push_local(locals, "l", int_ty, span);
+    let right = hir_build.push_local(locals, "r", int_ty, span);
+    let out = hir_build.push_local(locals, "k", int_ty, span);
+    let a = hir_build.push_local(locals, "a", list_ty, span);
+    let b = hir_build.push_local(locals, "b", list_ty, span);
+    let tmp = hir_build.push_local(locals, "tmp", list_ty, span);
+
+    let nodes = SortNodes(elem=elem, list_ty=list_ty, span=span);
+    let used = MergeLocals(a=a, b=b, mid=mid, hi=hi, left=left, right=right, out=out);
+    let merges = [
+        hir_build.assign(mid, nodes.run_end(i, width, n)),
+        hir_build.assign(hi, nodes.run_end(mid, width, n)),
+        hir_build.assign(left, nodes.num(i)),
+        hir_build.assign(right, nodes.num(mid)),
+        hir_build.assign(out, nodes.num(i)),
+        merge(c, nodes, used),
+        hir_build.assign(i, nodes.num(hi)),
+    ];
+    let round = [
+        hir_build.assign(i, hir_build.int_lit(0, span)),
+        below(nodes, i, n, merges),
+        hir_build.assign(tmp, nodes.items(a)),
+        hir_build.assign(a, nodes.items(b)),
+        hir_build.assign(b, nodes.items(tmp)),
+        hir_build.assign(width, nodes.plus(nodes.num(width), nodes.num(width))),
+    ];
+    let length = HirExpr.new(HirExprKind.ListLen(nodes.items(0)), int_ty, span);
+    return [
+        hir_build.assign(n, length),
+        hir_build.assign(a, nodes.copy_of(0)),
+        hir_build.assign(b, nodes.copy_of(0)),
+        hir_build.assign(width, hir_build.int_lit(1, span)),
+        below(nodes, width, n, round),
+        hir_build.ret(nodes.items(a)),
+    ];
+}
+
+# `while x < limit { body }`
+fn below(nodes: SortNodes, x: int, limit: int, body: list<HirStmt>) -> HirStmt {
+    let cond = hir_build.int_cmp(CmpOp.Lt, nodes.num(x), nodes.num(limit));
+    return HirStmt.While(cond=cond, body=HirBlock(stmts=body));
+}
+
+# The merge of two sorted runs of `a` into `b`:
+#
+#     while k < hi {
+#         if l < mid and (r >= hi or not (a[r] < a[l])) { b[k] = a[l]; l = l + 1; }
+#         else { b[k] = a[r]; r = r + 1; }
+#         k = k + 1;
+#     }
+fn merge(c: Checker, nodes: SortNodes, used: MergeLocals) -> HirStmt {
+    let (left, right) = (used.left, used.right);
+    let right_first = c.ordered_values(
+        CmpOp.Lt,
+        nodes.at(used.a, right),
+        nodes.at(used.a, left),
+        nodes.span,
+    );
+    let right_done = hir_build.int_cmp(CmpOp.Ge, nodes.num(right), nodes.num(used.hi));
+    let take_left = hir_build.and_(
+        hir_build.int_cmp(CmpOp.Lt, nodes.num(left), nodes.num(used.mid)),
+        hir_build.or_(right_done, hir_build.not_(right_first)),
+    );
+    let step = HirStmt.If(
+        cond=take_left,
+        then=HirBlock(stmts=[put(nodes, used, left), nodes.bump(left)]),
+        else_=HirBlock(stmts=[put(nodes, used, right), nodes.bump(right)]),
+    );
+    return below(nodes, used.out, used.hi, [step, nodes.bump(used.out)]);
+}
+
+# `b[k] = a[from_]`
+fn put(nodes: SortNodes, used: MergeLocals, from_: int) -> HirStmt {
+    return HirStmt.SetIndex(
+        list=nodes.items(used.b),
+        index=nodes.num(used.out),
+        value=nodes.at(used.a, from_),
+    );
+}

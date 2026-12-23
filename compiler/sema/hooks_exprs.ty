@@ -1,10 +1,8 @@
 # Stand-ins for the passes that check expressions and are not ported yet: unions and
-# enums, containers, generic calls, `Result`, the methods of the builtin types, the
-# standard library and C functions. As in `sema.s1_hooks`, each reports what it cannot
-# check.
+# enums, generic calls, `Result`, `bytes`, the standard library and C functions. As in
+# `sema.s1_hooks`, each reports what it cannot check.
 
 import ast.nodes.Arg;
-import ast.nodes.CompClause;
 import ast.nodes.Expr;
 import ast.nodes.ExprKind;
 import ast.ops.Variant;
@@ -256,118 +254,23 @@ impl GenericMembers for Checker {
     }
 }
 
-# ---- Containers ----
+# ---- `bytes` ----
 
-pub trait ContainerChecks {
-    fn check_list_comp(
-        self,
-        elem: Expr,
-        clauses: list<CompClause>,
-        hint: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_set_comp(
-        self,
-        elem: Expr,
-        clauses: list<CompClause>,
-        hint: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_dict_comp(
-        self,
-        key: Expr,
-        value: Expr,
-        clauses: list<CompClause>,
-        hint: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_index(self, base: Expr, index: Expr, span: tuple<int, int, int>) -> HirExpr;
-    fn check_slice(
-        self,
-        base: Expr,
-        start: Expr | None,
-        stop: Expr | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_dict_assign(self, dict: HirExpr, index: Expr, value: Expr) -> HirStmt | None;
-    fn dict_store(self, dict: HirExpr, key: HirExpr, value: HirExpr) -> HirStmt | None;
-    fn check_dict_key_of(self, dict: HirExpr, index: Expr) -> HirExpr | None;
+pub trait BytesIndexing {
+    fn check_bytes_index(self, value: HirExpr, index: Expr, span: tuple<int, int, int>) -> HirExpr;
     fn finish_bytes_index_assign(
         self,
         bytes: HirExpr,
         index: Expr,
         value: HirExpr,
     ) -> HirStmt | None;
-    fn check_sorted(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr;
 }
 
-impl ContainerChecks for Checker {
-    # `[e for x in xs]`
-    fn check_list_comp(
-        self,
-        elem: Expr,
-        clauses: list<CompClause>,
-        hint: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, "a comprehension", span);
-    }
-
-    # `{e for x in xs}`
-    fn check_set_comp(
-        self,
-        elem: Expr,
-        clauses: list<CompClause>,
-        hint: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, "a comprehension", span);
-    }
-
-    # `{k: v for x in xs}`
-    fn check_dict_comp(
-        self,
-        key: Expr,
-        value: Expr,
-        clauses: list<CompClause>,
-        hint: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, "a comprehension", span);
-    }
-
-    # `base[index]`
-    fn check_index(self, base: Expr, index: Expr, span: tuple<int, int, int>) -> HirExpr {
-        return rejected(self, "an index", span);
-    }
-
-    # `base[start:stop]`
-    fn check_slice(
-        self,
-        base: Expr,
-        start: Expr | None,
-        stop: Expr | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, "a slice", span);
-    }
-
-    # `d[index] = value`
-    fn check_dict_assign(self, dict: HirExpr, index: Expr, value: Expr) -> HirStmt | None {
-        s1_hooks.not_ported(self, "an assignment into a dict", index.span);
-        return None;
-    }
-
-    # The store of a checked value under a checked key.
-    fn dict_store(self, dict: HirExpr, key: HirExpr, value: HirExpr) -> HirStmt | None {
-        s1_hooks.not_ported(self, "an assignment into a dict", key.span);
-        return None;
-    }
-
-    # `index` as a key of `dict`.
-    fn check_dict_key_of(self, dict: HirExpr, index: Expr) -> HirExpr | None {
-        s1_hooks.not_ported(self, "the key of a dict", index.span);
-        return None;
+impl BytesIndexing for Checker {
+    # `b[index]` on `bytes`.
+    fn check_bytes_index(self, value: HirExpr, index: Expr, span: tuple<int, int, int>) -> HirExpr {
+        let _ = self.check_expr(index);
+        return rejected(self, "an index into `bytes`", span);
     }
 
     # `b[index] = value` on `bytes`, once the value is checked.
@@ -377,49 +280,16 @@ impl ContainerChecks for Checker {
         index: Expr,
         value: HirExpr,
     ) -> HirStmt | None {
+        let _ = self.check_expr(index);
         s1_hooks.not_ported(self, "an assignment into `bytes`", index.span);
         return None;
     }
-
-    # `sorted(xs)`
-    fn check_sorted(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
-        return rejected(self, "`sorted`", span);
-    }
 }
 
-# ---- Methods of the builtin types ----
+# ---- Methods of `bytes`, `Result` and opaque types ----
 
 pub trait BuiltinMethods {
-    fn check_list_method(
-        self,
-        recv: HirExpr,
-        elem: int,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_str_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
     fn check_bytes_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_dict_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_set_method(
         self,
         recv: HirExpr,
         name: Ident,
@@ -456,29 +326,6 @@ fn method(
 }
 
 impl BuiltinMethods for Checker {
-    # The methods of `list<T>`.
-    fn check_list_method(
-        self,
-        recv: HirExpr,
-        elem: int,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return method(self, "a list", name, args, span);
-    }
-
-    # The methods of `str`.
-    fn check_str_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return method(self, "a `str`", name, args, span);
-    }
-
     # The methods of `bytes`.
     fn check_bytes_method(
         self,
@@ -488,28 +335,6 @@ impl BuiltinMethods for Checker {
         span: tuple<int, int, int>,
     ) -> HirExpr {
         return method(self, "`bytes`", name, args, span);
-    }
-
-    # The methods of `dict<K, V>`.
-    fn check_dict_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return method(self, "a dict", name, args, span);
-    }
-
-    # The methods of `set<T>`.
-    fn check_set_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return method(self, "a set", name, args, span);
     }
 
     # The methods of `Result<T, E>`.

@@ -2,7 +2,8 @@
 # helpers behind an operation no single node can express, such as `<` on two tuples.
 #
 # The signature of one is registered when it is first needed, and its body
-# (`sema.protocols_bodies`) is built when the queue of requested functions is drained,
+# (`sema.protocols_bodies` and
+# `sema.protocols_sort`) is built when the queue of requested functions is drained,
 # so a backend never learns that traits exist.
 
 import sema.hir_kinds.CmpOp;
@@ -11,6 +12,7 @@ import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirFunction;
 import sema.hir_program.HirLocal;
 import sema.protocols_bodies;
+import sema.protocols_sort;
 import sema.state.Checker;
 import sema.state_traits.BuiltinTrait;
 import sema.state_traits.SynthJob;
@@ -182,6 +184,10 @@ fn helper_shape(
             let params = [("table", table), ("key", ty), ("hash", int_ty)];
             return HelperShape(label="probe", params=params, ret=int_ty);
         }
+        SynthKind.Sort => {
+            let items = c.types.list_of(ty);
+            return HelperShape(label="sorted", params=[("xs", items)], ret=items);
+        }
         _ => { return c.other_helper_shape(kind, ty, span); }
     }
 }
@@ -206,6 +212,7 @@ fn body_of(c: Checker, job: SynthJob, locals: list<HirLocal>) -> list<HirStmt> {
         SynthKind.Min => { return protocols_bodies.extreme(c, False, ty, span); }
         SynthKind.Max => { return protocols_bodies.extreme(c, True, ty, span); }
         SynthKind.KeyProbe => { return protocols_bodies.key_probe(c, ty, locals, span); }
+        SynthKind.Sort => { return protocols_sort.sort(c, ty, locals, span); }
         _ => { return c.other_helper_body(job, locals); }
     }
 }

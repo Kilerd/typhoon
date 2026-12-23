@@ -1,0 +1,224 @@
+# Self-tests of programs that use containers together.
+
+import sema.s1b_tests_support as tests;
+
+fn test_word_counts() {
+    tests.accepts(
+        "word counts",
+        [
+            "struct Word { text: str, count: int }",
+            "impl Word {",
+            "    fn label(self) -> str { f\"{self.text}: {self.count}\" }",
+            "}",
+            "fn count(text: str) -> dict<str, int> {",
+            "    let mut out: dict<str, int> = {};",
+            "    for word in text.lower().split(\" \") { out[word] = out.get(word, 0) + 1; }",
+            "    out",
+            "}",
+            "fn main() {",
+            "    let counts = count(\"a b a\");",
+            "    let words = [Word(text=k, count=counts[k]) for k in sorted(counts)];",
+            "    print(\"\\n\".join([w.label() for w in words if w.count > 1]));",
+            "    let total = counts.get(\"a\");",
+            "    if total is not None { print(total + 1); }",
+            "}",
+        ],
+        [
+            "fn Word.label(self: Word) -> str [id=0, sym=ty_method_Word.label, mod=<entry>]",
+            "  return f({self:Word.text:str}, \": \", {self:Word.count:int}):str",
+            "fn count(text: str) -> dict<str, int> [id=1, sym=ty_user_count, mod=<entry>]",
+            "  local out: dict<str, int>",
+            "  local word: str",
+            "  out = {}:dict<str, int>",
+            "  for word in list text:str.lower():str.split(\" \":str):list<str>:",
+            "    out:dict<str, int>[word:str] = (out:dict<str, int>.get(word:str, 0:int):int + 1:int):int",
+            "  return out:dict<str, int>",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  local counts: dict<str, int>",
+            "  local comp.1: list<Word>",
+            "  local k.2: str",
+            "  local iter.3: list<str>",
+            "  local words: list<Word>",
+            "  local comp.5: list<str>",
+            "  local w.6: Word",
+            "  local dict.7: dict<str, int>",
+            "  local key.8: str",
+            "  local default.9: int | None",
+            "  local get.10: int | None",
+            "  local total: int | None",
+            "  counts = count(\"a b a\":str):dict<str, int>",
+            "  words = { iter.3 = sorted(keys(counts:dict<str, int>):list<str>):list<str>; comp.1 = list(capacity=len(iter.3:list<str>):int):list<Word>; for k.2 in list iter.3:list<str>:; comp.1:list<Word>.append(Word(text=k.2:str, count=counts:dict<str, int>[k.2:str]:int):Word):None; comp.1:list<Word> }:list<Word>",
+            "  print(\"\\n\":str.join({ comp.5 = []:list<str>; for w.6 in list words:list<Word>:; if (w.6:Word.count:int > 1:int):bool:; comp.5:list<str>.append(Word.label(w.6:Word):str):None; comp.5:list<str> }:list<str>):str):None",
+            "  total = { dict.7 = counts:dict<str, int>; key.8 = \"a\":str; default.9 = None:int | None; if (key.8:str in dict.7:dict<str, int>):bool:; get.10 = some(dict.7:dict<str, int>[key.8:str]:int):int | None; else:; get.10 = default.9:int | None; get.10:int | None }:int | None",
+            "  if (total:int | None is not None):bool:",
+            "    print((value(total:int | None):int + 1:int):int):None",
+        ],
+    );
+}
+
+fn test_groups() {
+    tests.accepts(
+        "groups",
+        [
+            "fn group(words: list<str>) -> dict<int, list<str>> {",
+            "    let out: dict<int, list<str>> = {};",
+            "    for w in words {",
+            "        if len(w) not in out { out[len(w)] = []; }",
+            "        out[len(w)].append(w);",
+            "    }",
+            "    out",
+            "}",
+            "fn main() {",
+            "    let groups = group([\"a\", \"bb\", \"c\"]);",
+            "    for e in groups.items() { let (size, ws) = e; print(size, ws); }",
+            "}",
+        ],
+        [
+            "fn group(words: list<str>) -> dict<int, list<str>> [id=0, sym=ty_user_group, mod=<entry>]",
+            "  local out: dict<int, list<str>>",
+            "  local w: str",
+            "  out = {}:dict<int, list<str>>",
+            "  for w in list words:list<str>:",
+            "    if (len(w:str):int not in out:dict<int, list<str>>):bool:",
+            "      out:dict<int, list<str>>[len(w:str):int] = []:list<str>",
+            "    out:dict<int, list<str>>[len(w:str):int]:list<str>.append(w:str):None",
+            "  return out:dict<int, list<str>>",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  local groups: dict<int, list<str>>",
+            "  local e: tuple<int, list<str>>",
+            "  local unpack.2: tuple<int, list<str>>",
+            "  local size: int",
+            "  local ws: list<str>",
+            "  groups = group([\"a\":str, \"bb\":str, \"c\":str]:list<str>):dict<int, list<str>>",
+            "  for e in list groups:dict<int, list<str>>.items():list<tuple<int, list<str>>>:",
+            "    unpack.2 = e:tuple<int, list<str>>",
+            "    size = unpack.2:tuple<int, list<str>>[0]:int",
+            "    ws = unpack.2:tuple<int, list<str>>[1]:list<str>",
+            "    print(size:int, ws:list<str>):None",
+        ],
+    );
+}
+
+fn test_one_mistake_in_each_place_is_reported_once() {
+    tests.rejects(
+        "one mistake in each place is reported once",
+        [
+            "struct P { xs: list<int>, d: dict<str, int> }",
+            "fn main() {}",
+            "fn f(p: P, bad: nope) {",
+            "    p.xs.append(\"a\");",
+            "    p.d[\"a\"] = \"b\";",
+            "    p.xs[0].y;",
+            "    p.nope[0];",
+            "    p.nope.append(nope2);",
+            "    bad[0];",
+            "    bad.append(nope3);",
+            "    bad[nope4] = nope5;",
+            "    bad[0] += nope6;",
+            "    bad[0:\"a\"];",
+            "    [x for x in bad];",
+            "    let a = [nope7 for x in bad];",
+            "    let b = {x: nope8 for x in bad.items()};",
+            "    sorted(bad);",
+            "    1 in bad;",
+            "    p.d.get(\"a\").x;",
+            "    p.xs.pop().x;",
+            "}",
+        ],
+        [
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str`",
+            "`int` has no field `y` / ^[y] this is an `int` / help: only struct instances have fields",
+            "`P` has no field `nope` / ^[nope] unknown field / help: `P` has the fields `xs`, `d`",
+            "`P` has no field `nope` / ^[nope] unknown field / help: `P` has the fields `xs`, `d`",
+            "cannot find value `nope2` in this scope / ^[nope2] not found in this scope",
+            "cannot find value `nope3` in this scope / ^[nope3] not found in this scope",
+            "cannot find value `nope4` in this scope / ^[nope4] not found in this scope",
+            "cannot find value `nope5` in this scope / ^[nope5] not found in this scope",
+            "cannot find value `nope6` in this scope / ^[nope6] not found in this scope",
+            "a slice bound must be an `int`, found `str` / ^[\"a\"] this is a `str`",
+            "cannot find value `nope7` in this scope / ^[nope7] not found in this scope",
+            "cannot find value `nope8` in this scope / ^[nope8] not found in this scope",
+            "`int | None` may be `None` here / ^[p.d.get(\"a\")] this is `int | None`, not `int` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "`int` has no field `x` / ^[x] this is an `int` / help: only struct instances have fields",
+        ],
+    );
+}
+
+fn test_modules() {
+    tests.accepts_files(
+        "modules",
+        [
+            ("main.ty", [
+                "import geo;",
+                "import geo.P;",
+                "fn main() {",
+                "    let ps = geo.all();",
+                "    let a = [p.x for p in ps];",
+                "    let b = {p.x: p for p in ps};",
+                "    let c = b[1].x + b.get(2, P(x=3)).x;",
+                "    ps.append(P(x=2));",
+                "    let d = geo.SIZE + ps[0].x;",
+                "}",
+            ]),
+            ("geo.ty", [
+                "pub const SIZE: int = 4;",
+                "pub struct P { x: int }",
+                "pub fn all() -> list<P> { [P(x=i) for i in range(SIZE)] }",
+            ]),
+        ],
+        [
+            "fn geo.all() -> list<geo.P> [id=0, sym=ty_user_geo$all, mod=geo]",
+            "  local comp.0: list<geo.P>",
+            "  local i.1: int",
+            "  return { comp.0 = list(capacity=(4:int - 0:int):int):list<geo.P>; for i.1 in range(0:int, 4:int, 1:int):; comp.0:list<geo.P>.append(P(x=i.1:int):geo.P):None; comp.0:list<geo.P> }:list<geo.P>",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  local ps: list<geo.P>",
+            "  local comp.1: list<int>",
+            "  local p.2: geo.P",
+            "  local a: list<int>",
+            "  local comp.4: dict<int, geo.P>",
+            "  local p.5: geo.P",
+            "  local b: dict<int, geo.P>",
+            "  local c: int",
+            "  local d: int",
+            "  ps = geo.all():list<geo.P>",
+            "  a = { comp.1 = list(capacity=len(ps:list<geo.P>):int):list<int>; for p.2 in list ps:list<geo.P>:; comp.1:list<int>.append(p.2:geo.P.x:int):None; comp.1:list<int> }:list<int>",
+            "  b = { comp.4 = {}:dict<int, geo.P>; for p.5 in list ps:list<geo.P>:; comp.4:dict<int, geo.P>[p.5:geo.P.x:int] = p.5:geo.P; comp.4:dict<int, geo.P> }:dict<int, geo.P>",
+            "  c = (b:dict<int, geo.P>[1:int]:geo.P.x:int + b:dict<int, geo.P>.get(2:int, P(x=3:int):geo.P):geo.P.x:int):int",
+            "  ps:list<geo.P>.append(P(x=2:int):geo.P):None",
+            "  d = (4:int + ps:list<geo.P>[0:int]:geo.P.x:int):int",
+        ],
+    );
+}
+
+fn test_names_that_hide_the_builtin_functions() {
+    tests.rejects(
+        "names that hide the builtin functions",
+        [
+            "fn main() {}",
+            "fn sorted(x: int) -> int { x }",
+            "fn f(range: list<int>, len: int) {",
+            "    let a = sorted(1);",
+            "    let b = [x for x in range(3)];",
+            "    let c = [x for x in range];",
+            "    for x in range(2) {}",
+            "    let d = sorted([1]);",
+            "}",
+        ],
+        [
+            "cannot call a value of type `list<int>` / ^[range] `range` is a variable",
+            "cannot call a value of type `list<int>` / ^[range] `range` is a variable",
+            "mismatched types: expected `int`, found `list<int>` / ^[[1]] expected `int`, found `list<int>`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_word_counts();
+    test_groups();
+    test_one_mistake_in_each_place_is_reported_once();
+    test_modules();
+    test_names_that_hide_the_builtin_functions();
+}

@@ -1,0 +1,187 @@
+# Lists, sets, and what a dict and a set share: the methods of `list<T>` and `set<T>`,
+# `sorted`, and the keys a loop walks. Dicts are in `sema.collections_dict`, literals in
+# `sema.exprs_literals` and `sema.exprs_tables`.
+
+import ast.items.EnumKind;
+import ast.nodes.Arg;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.builtin_args;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.protocols_synth;
+import sema.rules_types;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthKind;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_keys;
+import sema.types_names;
+
+pub trait CollectionChecks {
+    fn keys_snapshot(self, value: HirExpr) -> HirExpr;
+    fn check_list_method(
+        self,
+        recv: HirExpr,
+        elem: int,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_set_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_sorted(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr;
+}
+
+impl CollectionChecks for Checker {
+    # A dict or a set as the list of its keys, which is what a loop and `sorted` walk;
+    # anything else as it is. The list is a snapshot, so a loop may change the table.
+    fn keys_snapshot(self, value: HirExpr) -> HirExpr {
+        let mut key = self.types.as_set(value.ty);
+        let entry = self.types.as_dict(value.ty);
+        if entry is not None {
+            key = entry[0];
+        }
+        if key is None {
+            return value;
+        }
+        return HirExpr.new(HirExprKind.HashKeys(value), self.types.list_of(key), value.span);
+    }
+
+    # `xs.append(x)`, `xs.pop()`, `xs.insert(i, x)` and `xs.clear()` on a `list` of
+    # `elem`.
+    fn check_list_method(
+        self,
+        recv: HirExpr,
+        elem: int,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let method = name.as_str();
+        let list_name = self.types.name(recv.ty);
+        let wanted: list<int> = [];
+        match method {
+            "append" => { wanted.append(elem); }
+            "insert" => {
+                wanted.append(types_defs.TYPE_INT);
+                wanted.append(elem);
+            }
+            "pop" | "clear" => {}
+            _ => {
+                let known = "`list` has `append`, `pop`, `insert` and `clear`";
+                return self.unknown_builtin_method(list_name, name, args, known, span);
+            }
+        }
+        let checked = self.builtin_args(list_name, method, args, wanted, span);
+        if checked is None {
+            return self.error_expr(span);
+        }
+        let unit = types_defs.TYPE_UNIT;
+        match method {
+            "append" => {
+                let kind = HirExprKind.ListAppend(list=recv, value=checked[0]);
+                return HirExpr.new(kind, unit, span);
+            }
+            "insert" => {
+                let kind = HirExprKind.ListInsert(list=recv, index=checked[0], value=checked[1]);
+                return HirExpr.new(kind, unit, span);
+            }
+            "pop" => { return HirExpr.new(HirExprKind.ListPop(recv), elem, span); }
+            _ => { return HirExpr.new(HirExprKind.ListClear(recv), unit, span); }
+        }
+    }
+
+    # `s.add(x)`, `s.remove(x)` and `s.discard(x)` on a set.
+    fn check_set_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let method = name.as_str();
+        let set_name = self.types.name(recv.ty);
+        if method != "add" and method != "remove" and method != "discard" {
+            let known = "`set` has `add`, `remove` and `discard`";
+            return self.unknown_builtin_method(set_name, name, args, known, span);
+        }
+        let elem = self.types.as_set(recv.ty);
+        if elem is None {
+            return self.error_expr(span);
+        }
+        let checked = self.builtin_args(set_name, method, args, [elem], span);
+        if checked is None {
+            return self.error_expr(span);
+        }
+        let kind = if method == "add" {
+            HirExprKind.SetAdd(set=recv, value=checked[0])
+        } else {
+            HirExprKind.SetRemove(set=recv, value=checked[0], strict=method == "remove")
+        };
+        return HirExpr.new(kind, types_defs.TYPE_UNIT, span);
+    }
+
+    # `sorted(xs)`: a sorted copy of a list, or the sorted keys of a dict or a set.
+    fn check_sorted(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+        let value = self.one_arg("sorted", args, span);
+        if value is None {
+            return self.error_expr(span);
+        }
+        if value.ty == types_defs.TYPE_ERROR {
+            return self.error_expr(span);
+        }
+        let list_ = self.keys_snapshot(value);
+        let elem = self.types.as_list(list_.ty);
+        if elem is None {
+            let found = self.types.name(list_.ty);
+            let diag = diag_types.Diagnostic.error(f"`sorted` is not defined for `{found}`");
+            diag.add_label(list_.span, f"this is {assign.a_type(found)}");
+            diag.add_help("`sorted` takes a `list<T>`, a `set<T>` or a `dict<K, V>`");
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        if self.types.is_sortable(elem) {
+            return HirExpr.new(HirExprKind.Sorted(list_), list_.ty, span);
+        }
+        # Any other ordered type, such as a struct with `__lt__` and `__eq__` or a tuple
+        # holding one, goes through a merge sort that calls `__lt__`.
+        if self.ensure_ord(elem, list_.span) {
+            let func = self.synth_fn(SynthKind.Sort, elem, span);
+            return self.call_fn(func, [list_], [0], span);
+        }
+        if not self.derive_failed_in(elem, [BuiltinTrait.Ord, BuiltinTrait.Eq]) {
+            report_unordered(self, elem, list_.span);
+        }
+        return self.error_expr(span);
+    }
+}
+
+# Reports `sorted` over elements of the type `elem`, which has no order.
+fn report_unordered(c: Checker, elem: int, span: tuple<int, int, int>) {
+    let structural = "`sorted` orders `int`, `float`, `bool`, `str`, tuples, and structs, unions and enums with `__lt__` and `__eq__` (derive `Eq` and `Ord`)";
+    let help = match c.types.get(elem) {
+        TypeKind.Enum(id) => {
+            if c.types.enum_info(id).kind == EnumKind.Pure {
+                "`sorted` orders `int`, `float`, `bool`, `str`, tuples, and pure enums with `__lt__` (derive or implement `Ord`)"
+            } else {
+                structural
+            }
+        }
+        _ => { structural }
+    };
+    let name = c.types.name(elem);
+    let diag = diag_types.Diagnostic.error(f"`sorted` cannot order `{name}` values");
+    diag.add_label(span, f"the elements are `{name}`");
+    diag.add_help(help);
+    diag.add_note("see DESIGN.md section 3.11");
+    c.error(diag);
+}

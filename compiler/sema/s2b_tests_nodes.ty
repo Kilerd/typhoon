@@ -1,0 +1,145 @@
+# Self-tests of the rules for containers that no whole program reaches yet: elements that
+# are unions, enums or type parameters, whose declarations no ported pass accepts, and
+# receivers that a caller has already ruled out.
+
+import ast.types.Ident;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_tests_support as t;
+import sema.s1a_tests_open.Opened;
+import sema.s1a_tests_open.missing;
+import sema.s1a_tests_open.open;
+import sema.types_defs;
+
+fn check_values(f: Opened, count: int) {
+    for i in range(count) {
+        let _ = f.checker().check_expr(f.value(i));
+    }
+}
+
+fn unordered(name: str, value: str, help: str) -> str {
+    return f"`sorted` cannot order `{name}` values / ^[{value}] the elements are `{name}` / note: see DESIGN.md section 3.11 / help: `sorted` orders `int`, `float`, `bool`, `str`, tuples, and {help}";
+}
+
+# The help of `sorted` names what an element can do about it.
+fn test_sorted_elements_without_an_order() {
+    let decls = ["union U {", "    One(int)", "}", "enum E { A }"];
+    let f = open(decls, "<T>(us: list<U>, es: list<E>, ts: list<T>, ps: list<tuple<int, E>>)", [
+        "let a = sorted(us);",
+        "let b = sorted(es);",
+        "let c = sorted(ts);",
+        "let d = sorted(ps);",
+    ]);
+    check_values(f, 4);
+    let structural = "structs, unions and enums with `__lt__` and `__eq__` (derive `Eq` and `Ord`)";
+    f.check_diags(
+        [
+            unordered("U", "us", structural),
+            unordered("E", "es", "pure enums with `__lt__` (derive or implement `Ord`)"),
+            unordered("T", "ts", structural),
+            unordered("tuple<int, E>", "ps", structural),
+        ],
+        "elements without an order",
+    );
+}
+
+# Keys and elements of a type parameter, and of a union.
+fn test_keys_that_are_no_struct() {
+    let f = open(["union U {", "    One(int)", "}"], "<T, K: Hash + Eq>(ts: list<T>, ks: list<K>, us: list<U>)", [
+        "let a = {x for x in ts};",
+        "let b = {x for x in ks};",
+        "let c = {x: 1 for x in us};",
+        "let d = [x for x in ts];",
+    ]);
+    check_values(f, 4);
+    let keys = "help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`";
+    f.check_diags(
+        [
+            f"`T` cannot be a set element / ^[x] `T` is not hashable / note: bound the type parameter: `T: Hash`, see DESIGN.md section 3.11 / {keys}",
+            f"`U` cannot be a dict key / ^[x] `U` is not hashable / note: `U` does not implement `Hash`; derive it on the union, e.g. `@derive(Eq, Hash)` above `union U`, see DESIGN.md section 3.11 / {keys}",
+        ],
+        "keys that are no struct",
+    );
+}
+
+# A list whose elements were rejected: its loop is checked, and nothing is built or
+# reported again. An expected type that was rejected is no expectation.
+fn test_rejected_elements() {
+    let f = open([], "(xs: list<int>, ys: list<int>)", [
+        "let a = [x for x in xs];",
+        "let b = [nope for x in xs];",
+        "let d = [1 for x in xs];",
+        "let e = [None for y in ys];",
+    ]);
+    let c = f.checker();
+    let broken = c.types.list_of(types_defs.TYPE_ERROR);
+    let hinted = c.check_expr_hint(f.value(0), broken);
+    t.check_true(hinted.ty == c.fn_state.locals[1].ty, "the type of the elements is their own");
+    f.check_diags([], "a rejected expectation");
+    c.fn_state.locals[0].ty = broken;
+    t.check_true(c.check_expr(f.value(0)).ty == types_defs.TYPE_ERROR, "nothing is built");
+    t.check_true(c.check_expr(f.value(2)).ty == types_defs.TYPE_ERROR, "nor of other elements");
+    f.check_diags([], "a rejected element type");
+    let _ = c.check_expr(f.value(1));
+    let _ = c.check_expr_hint(f.value(3), broken);
+    f.check_diags(
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "a list element cannot have type `None` / ^[None] this expression produces no value",
+        ],
+        "the element is checked all the same",
+    );
+}
+
+fn local(id: int, ty: int, at: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.Local(id), ty, at);
+}
+
+# The methods of a table on a value that is none, which `check_method_call` and the
+# assignments rule out: nothing is built.
+fn test_receivers_of_another_type() {
+    let f = open([], "(n: int, s: str)", ["let a = n;", "let b = 1;"]);
+    let c = f.checker();
+    let name = f.decl.params[0].name;
+    let n = local(0, types_defs.TYPE_INT, name.span);
+    let error = types_defs.TYPE_ERROR;
+    let add = Ident.new("add", name.span);
+    let get = Ident.new("get", name.span);
+    t.check_true(c.check_set_method(n, add, [], name.span).ty == error, "no set");
+    t.check_true(c.check_dict_method(n, get, [], name.span).ty == error, "no dict");
+    t.check_true(c.check_dict_assign(n, f.value(0), f.value(1)) is None, "no store");
+    t.check_true(c.dict_store(n, n, n) is None, "no store of checked values");
+    t.check_true(c.check_dict_key_of(n, f.value(0)) is None, "no key");
+    f.check_diags([], "nothing is reported");
+    t.check_true(c.keys_snapshot(n) is n, "a value that is no table is walked itself");
+}
+
+# What `bytes` cannot do yet is rejected after the index was checked.
+fn test_bytes() {
+    let f = open([], "(b: bytes)", ["let a = b[nope];", "let c = b[0:1][1];"]);
+    let c = f.checker();
+    check_values(f, 2);
+    let at = f.decl.params[0].name;
+    let b = local(0, types_defs.TYPE_BYTES, at.span);
+    t.check_true(c.finish_bytes_index_assign(b, f.value(0), b) is None, "no store");
+    let none = "cannot find value `nope` in this scope / ^[nope] not found in this scope";
+    f.check_diags(
+        [
+            none,
+            missing("an index into `bytes`", "b[nope]"),
+            missing("an index into `bytes`", "b[0:1][1]"),
+            none,
+            missing("an index into `bytes`", "b[nope]"),
+            missing("an assignment into `bytes`", "b[nope]"),
+        ],
+        "`bytes`",
+    );
+}
+
+pub fn run() {
+    test_sorted_elements_without_an_order();
+    test_keys_that_are_no_struct();
+    test_rejected_elements();
+    test_receivers_of_another_type();
+    test_bytes();
+}

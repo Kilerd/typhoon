@@ -1,0 +1,206 @@
+# Indexing, `xs[i]`, `t[0]` and `d[k]`, and slicing, `s[a:b]`.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.ops.UnaryOp;
+import diag.types as diag_types;
+import sema.assign;
+import sema.collections_dict;
+import sema.hir_build;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# The bound of a slice that goes to the end.
+const SLICE_END: int = 9223372036854775807;
+
+pub trait IndexChecks {
+    fn check_index(self, base: Expr, index: Expr, span: tuple<int, int, int>) -> HirExpr;
+    fn check_slice(
+        self,
+        base: Expr,
+        start: Expr | None,
+        stop: Expr | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl IndexChecks for Checker {
+    # `base[index]`. A `str` has no positional indexing.
+    fn check_index(self, base: Expr, index: Expr, span: tuple<int, int, int>) -> HirExpr {
+        let value = self.check_expr(base);
+        match self.types.get(value.ty) {
+            TypeKind.List(elem) => { return list_index(self, value, elem, index, span); }
+            TypeKind.Tuple(id) => {
+                return tuple_index(self, value, self.types.tuple_members(id), index, span);
+            }
+            TypeKind.Dict(key, entry) => {
+                return self.check_dict_index(value, key, entry, index, span);
+            }
+            TypeKind.Bytes => { return self.check_bytes_index(value, index, span); }
+            _ => {}
+        }
+        let _ = self.check_expr(index);
+        report_not_indexable(self, value, base.span, span);
+        return self.error_expr(span);
+    }
+
+    # `base[start:stop]` on a `str`, in code points, or on `bytes`.
+    fn check_slice(
+        self,
+        base: Expr,
+        start: Expr | None,
+        stop: Expr | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let value = self.check_expr(base);
+        let from_ = slice_bound(self, start, 0, span);
+        let to = slice_bound(self, stop, SLICE_END, span);
+        let error = types_defs.TYPE_ERROR;
+        if value.ty == error or from_.ty == error or to.ty == error {
+            return self.error_expr(span);
+        }
+        if value.ty == types_defs.TYPE_STR {
+            let kind = HirExprKind.StrSlice(string=value, start=from_, stop=to);
+            return HirExpr.new(kind, types_defs.TYPE_STR, span);
+        }
+        if value.ty == types_defs.TYPE_BYTES {
+            let slice = HirBytesExpr.Slice(bytes=value, start=from_, stop=to);
+            return HirExpr.new(HirExprKind.Bytes(slice), types_defs.TYPE_BYTES, span);
+        }
+        let found = self.types.name(value.ty);
+        let diag = diag_types.Diagnostic.error(f"`{found}` cannot be sliced");
+        diag.add_label(base.span, f"this is {assign.a_type(found)}");
+        diag.add_help("only `str` and `bytes` support `[start:stop]` slicing");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+}
+
+# `xs[i]` on a list of `elem`.
+fn list_index(
+    c: Checker,
+    value: HirExpr,
+    elem: int,
+    index: Expr,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let at = c.check_expr(index);
+    if at.ty != types_defs.TYPE_ERROR and at.ty != types_defs.TYPE_INT {
+        let found = c.types.name(at.ty);
+        let diag = diag_types.Diagnostic.error(f"a list index must be an `int`, found `{found}`");
+        diag.add_label(at.span, f"this is {assign.a_type(found)}");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    return HirExpr.new(HirExprKind.ListGet(list=value, index=at), elem, span);
+}
+
+# `t[k]` on a tuple of `members`, where `k` must be a constant.
+fn tuple_index(
+    c: Checker,
+    value: HirExpr,
+    members: list<int>,
+    index: Expr,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let constant = constant_index(index);
+    if constant is None {
+        let _ = c.check_expr(index);
+        let diag = diag_types.Diagnostic.error("a tuple index must be a constant");
+        diag.add_label(index.span, "expected an integer literal");
+        diag.add_help("a tuple's members may have different types, so the index has to be known at compile time");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    let arity = len(members);
+    let at = if constant < 0 { constant + arity } else { constant };
+    if at < 0 or at >= arity {
+        let name = c.types.name(value.ty);
+        let diag = diag_types.Diagnostic.error(
+            f"tuple index {constant} is out of range for `{name}`",
+        );
+        diag.add_label(index.span, f"this tuple has {arity} member(s)");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    return HirExpr.new(HirExprKind.TupleGet(tuple=value, index=at), members[at], span);
+}
+
+# The integer `expr` is written as, if it is one. The members of a tuple may have
+# different types, so its index must be known when it is compiled; `-1` is the last.
+fn constant_index(expr: Expr) -> int | None {
+    match expr.kind {
+        ExprKind.Int(v) => { return v; }
+        ExprKind.Unary(op=op, expr=operand, ..) => {
+            if op != UnaryOp.Neg {
+                return None;
+            }
+            match operand.kind {
+                ExprKind.Int(v) => { return -v; }
+                _ => { return None; }
+            }
+        }
+        _ => { return None; }
+    }
+}
+
+# Reports an index into `value`, written at `base_span`, whose type has none; `span` is
+# the whole expression.
+fn report_not_indexable(
+    c: Checker,
+    value: HirExpr,
+    base_span: tuple<int, int, int>,
+    span: tuple<int, int, int>,
+) {
+    let mut help = "only `list<T>` and `tuple<...>` support `[...]`";
+    match c.types.get(value.ty) {
+        TypeKind.Error => { return; }
+        TypeKind.Optional(_) => {
+            c.require_narrowed(value.span, value.ty);
+            return;
+        }
+        TypeKind.Str => {
+            let diag = diag_types.Diagnostic.error(
+                "indexing a str by position is not supported yet; iterate over it or use find/split",
+            );
+            diag.add_label(span, "`str` has no positional indexing");
+            diag.add_help("to read bytes, use `s.encode()[i]`");
+            diag.add_note("indexing UTF-8 by code point is O(n), so the semantics are still open, see DESIGN.md section 9 item 5");
+            c.error(diag);
+            return;
+        }
+        TypeKind.Set(_) => { help = "test membership with `x in s`"; }
+        _ => {}
+    }
+    let found = c.types.name(value.ty);
+    let diag = diag_types.Diagnostic.error(f"`{found}` cannot be indexed");
+    diag.add_label(base_span, f"this is {assign.a_type(found)}");
+    diag.add_help(help);
+    c.error(diag);
+}
+
+# A bound of the slice written at `span`: an `int`, or `default` when it is left out.
+fn slice_bound(
+    c: Checker,
+    expr: Expr | None,
+    default: int,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    if expr is None {
+        return hir_build.int_lit(default, span);
+    }
+    let checked = c.check_expr(expr);
+    if checked.ty == types_defs.TYPE_ERROR or checked.ty == types_defs.TYPE_INT {
+        return checked;
+    }
+    let found = c.types.name(checked.ty);
+    let diag = diag_types.Diagnostic.error(f"a slice bound must be an `int`, found `{found}`");
+    diag.add_label(checked.span, f"this is {assign.a_type(found)}");
+    c.error(diag);
+    return c.error_expr(checked.span);
+}

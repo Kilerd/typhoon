@@ -3,6 +3,7 @@
 
 import ast.nodes.Arg;
 import ast.nodes.Expr;
+import ast.types.Ident;
 import diag.types as diag_types;
 import sema.assign;
 import sema.hir_nodes.HirExpr;
@@ -40,6 +41,14 @@ pub trait BuiltinArguments {
         tail_wanted: list<int>,
         span: tuple<int, int, int>,
     ) -> list<HirExpr> | None;
+    fn unknown_builtin_method(
+        self,
+        receiver: str,
+        name: Ident,
+        args: list<Arg>,
+        known: str,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
 }
 
 impl BuiltinArguments for Checker {
@@ -127,6 +136,27 @@ impl BuiltinArguments for Checker {
             return None;
         }
         return checked;
+    }
+
+    # The error for a method `name` that the builtin type `receiver` does not have,
+    # once the arguments are checked; `known` says which it has.
+    fn unknown_builtin_method(
+        self,
+        receiver: str,
+        name: Ident,
+        args: list<Arg>,
+        known: str,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        check_all(self, args);
+        let diag = diag_types.Diagnostic.error(
+            f"`{receiver}` has no method `{name.as_str()}`",
+        );
+        diag.add_label(name.span, "unknown method");
+        diag.add_help(known);
+        diag.add_note("see DESIGN.md section 4.6");
+        self.error(diag);
+        return self.error_expr(span);
     }
 }
 

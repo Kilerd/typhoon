@@ -10,6 +10,7 @@ import ast.types.Ident;
 import diag.types as diag_types;
 import sema.assign;
 import sema.block_types.Discarded;
+import sema.collections;
 import sema.hir_kinds.IterKind;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
@@ -140,10 +141,9 @@ impl FlowChecks for Checker {
             return (stmt, Flow.Falls);
         }
 
-        let value = self.check_expr(iter);
         # A dict or a set is iterated through a snapshot of its keys.
-        let iterable = keys_snapshot(self, value);
-        let walked = iteration_of(self, iterable, iter.span);
+        let iterable = self.keys_snapshot(self.check_expr(iter));
+        let walked = iteration_of(self, iterable, iter.span, "`for`", "3.5");
         if walked is None {
             check_dead_loop_body(self, var, body);
             return (None, Flow.Falls);
@@ -251,26 +251,15 @@ fn int_at(value: int, span: tuple<int, int, int>) -> HirExpr {
     return HirExpr.new(HirExprKind.Int(value), types_defs.TYPE_INT, span);
 }
 
-# A dict or a set as the list of its keys, which a loop walks; anything else as it
-# is.
-fn keys_snapshot(c: Checker, value: HirExpr) -> HirExpr {
-    let mut key = c.types.as_set(value.ty);
-    let entry = c.types.as_dict(value.ty);
-    if entry is not None {
-        key = entry[0];
-    }
-    if key is None {
-        return value;
-    }
-    return HirExpr.new(HirExprKind.HashKeys(value), c.types.list_of(key), value.span);
-}
-
-# How a loop walks `iterable`, written at `span`, and the type of its elements;
-# `None` after reporting that nothing can.
-fn iteration_of(
+# How the loop `what`, described in the section `section` of DESIGN.md, walks `iterable`,
+# written at `span`, and the type of its elements; `None` after reporting that nothing
+# can.
+pub fn iteration_of(
     c: Checker,
     iterable: HirExpr,
     span: tuple<int, int, int>,
+    what: str,
+    section: str,
 ) -> tuple<IterKind, int> | None {
     match c.types.get(iterable.ty) {
         TypeKind.List(elem) => { return (IterKind.List, elem); }
@@ -286,8 +275,8 @@ fn iteration_of(
     let found = assign.a_type(c.types.name(iterable.ty));
     let diag = diag_types.Diagnostic.error(f"cannot iterate over {found}");
     diag.add_label(span, f"this is {found}");
-    diag.add_help("`for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`");
-    diag.add_note("see DESIGN.md section 3.5");
+    diag.add_help(f"{what} walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`");
+    diag.add_note(f"see DESIGN.md section {section}");
     c.error(diag);
     return None;
 }
