@@ -1,5 +1,6 @@
-# Reading what a value holds: the header of a `str` or a `list`, a list element,
-# the payload of a `T | None`, and the text of a struct or enum value.
+# Reading and writing what a value holds: the header of a `str` or a `list`, a
+# slot of a container, the payload of a `T | None`, and the text of a struct or
+# enum value.
 #
 #   list<T>   ptr -> { i64 len, i64 cap, ptr data }
 #   str       ptr -> { i64 byte_len, i64 char_len, [n x i8] }
@@ -20,7 +21,12 @@ pub trait EmitValues {
     fn list_len(self, xs: str) -> str;
     fn list_data(self, xs: str) -> str;
     fn elem_slot(self, data: str, elem: int, index: str) -> str;
+    fn set_list_len(self, xs: str, count: str);
+    fn load_byte_at(self, data: str, index: str) -> str;
     fn load_slot(self, slot: str, ty: int, tag: Tbaa) -> str;
+    fn store_slot(self, slot: str, ty: int, value: str, tag: Tbaa);
+    fn load_value_slot(self, slot: str, ty: int) -> str;
+    fn store_value_slot(self, slot: str, ty: int, value: str);
     fn widen(self, ty: int, value: str) -> str;
     fn narrow(self, ty: int, stored: str) -> str;
     fn optional_some(self, ty: int, inner: int, value: str) -> str;
@@ -81,14 +87,42 @@ impl EmitValues for Emitter {
         return out;
     }
 
+    fn set_list_len(self, xs: str, count: str) {
+        self.emit(f"store i64 {count}, ptr {xs}, align 8{self.tbaa(Tbaa.ListHeader)}");
+    }
+
+    # The byte `index` of the element buffer `data` of a `bytes`, as an `int`.
+    fn load_byte_at(self, data: str, index: str) -> str {
+        let slot = self.fresh();
+        self.emit(f"{slot} = getelementptr inbounds i8, ptr {data}, i64 {index}");
+        let raw = self.fresh();
+        self.emit(f"{raw} = load i8, ptr {slot}, align 1{self.tbaa(Tbaa.ListData)}");
+        let out = self.fresh();
+        self.emit(f"{out} = zext i8 {raw} to i64");
+        return out;
+    }
+
     # ---- Memory ----
 
-    # Loads a `ty` out of a container slot.
+    # Loads a `ty` out of a list element or a struct field.
     fn load_slot(self, slot: str, ty: int, tag: Tbaa) -> str {
-        let raw = self.fresh();
-        let access = f"align {self.align_of(ty)}{self.tbaa(tag)}";
-        self.emit(f"{raw} = load {self.store_ty(ty)}, ptr {slot}, {access}");
-        return self.narrow(ty, raw);
+        return load(self, slot, ty, self.tbaa(tag));
+    }
+
+    # Stores `value`, a `ty` in a register, into a list element or a struct
+    # field.
+    fn store_slot(self, slot: str, ty: int, value: str, tag: Tbaa) {
+        store(self, slot, ty, value, self.tbaa(tag));
+    }
+
+    # Loads a `ty` out of an entry of a table. The access has no alias class:
+    # none describes the entries, which belong to the runtime.
+    fn load_value_slot(self, slot: str, ty: int) -> str {
+        return load(self, slot, ty, "");
+    }
+
+    fn store_value_slot(self, slot: str, ty: int, value: str) {
+        store(self, slot, ty, value, "");
     }
 
     # `value`, a `ty` in a register, as it is stored in memory.
@@ -181,4 +215,16 @@ impl EmitValues for Emitter {
         }
         return self.call_protocol(func, [(ty, value)]);
     }
+}
+
+# Loads a `ty` from memory; `tag` is the metadata suffix of the access.
+fn load(e: Emitter, slot: str, ty: int, tag: str) -> str {
+    let raw = e.fresh();
+    e.emit(f"{raw} = load {e.store_ty(ty)}, ptr {slot}, align {e.align_of(ty)}{tag}");
+    return e.narrow(ty, raw);
+}
+
+fn store(e: Emitter, slot: str, ty: int, value: str, tag: str) {
+    let stored = e.widen(ty, value);
+    e.emit(f"store {e.store_ty(ty)} {stored}, ptr {slot}, align {e.align_of(ty)}{tag}");
 }

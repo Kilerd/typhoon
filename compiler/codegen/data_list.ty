@@ -1,0 +1,185 @@
+# `list`: construction, elements and methods.
+#
+#   list<T>   ptr -> { i64 len, i64 cap, ptr data }
+#
+# An index may be negative and counts from the end then. One unsigned comparison
+# with the length lets every other valid index through; only what it rejects goes
+# on to the block that adds the length and checks again.
+
+import codegen.exprs;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.state.Tbaa;
+import codegen.types;
+import codegen.values;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_program.HirFunction;
+import sema.types_core.TypeArena;
+
+pub trait EmitLists {
+    fn list_expr(self, func: HirFunction, expr: HirExpr) -> str;
+    fn checked_index(self, index: str, count: str, message: str) -> str;
+    fn set_index(self, func: HirFunction, xs: HirExpr, index: HirExpr, value: HirExpr);
+}
+
+impl EmitLists for Emitter {
+    fn list_expr(self, func: HirFunction, expr: HirExpr) -> str {
+        match expr.kind {
+            HirExprKind.ListNew(elem=elem, items=items) => { return list_new(self, func, elem, items); }
+            HirExprKind.ListWithCapacity(elem=elem, cap=cap) => {
+                return list_alloc(self, elem, self.expr(func, cap));
+            }
+            HirExprKind.ListGet(list=xs, index=index) => {
+                let slot = list_slot(self, self.expr(func, xs), expr.ty, self.expr(func, index));
+                return self.load_slot(slot, expr.ty, Tbaa.ListData);
+            }
+            HirExprKind.ListLen(xs) => { return self.list_len(self.expr(func, xs)); }
+            HirExprKind.ListAppend(list=xs, value=value) => {
+                let target = self.expr(func, xs);
+                list_append(self, target, value.ty, self.expr(func, value));
+                return "";
+            }
+            HirExprKind.ListPop(xs) => { return list_pop(self, self.expr(func, xs), expr.ty); }
+            HirExprKind.ListInsert(list=xs, index=index, value=value) => {
+                list_insert(self, func, xs, index, value);
+                return "";
+            }
+            # The element buffer is kept.
+            HirExprKind.ListClear(xs) => {
+                self.set_list_len(self.expr(func, xs), "0");
+                return "";
+            }
+            HirExprKind.ListConcat(lhs=lhs, rhs=rhs) => {
+                let a = self.expr(func, lhs);
+                let b = self.expr(func, rhs);
+                let call = f"@ty_list_concat(ptr {a}, ptr {b}, {elem_args(self, element_ty(self.types, expr.ty))})";
+                return self.call_runtime(runtime.LIST_CONCAT, "ptr", call);
+            }
+            _ => { return self.table_expr(func, expr); }
+        }
+    }
+
+    # `index` as a position known to be in `0..count`; panics with `message` when
+    # it is out of range.
+    fn checked_index(self, index: str, count: str, message: str) -> str {
+        let slot = self.scratch("i64", 8);
+        self.emit(f"store i64 {index}, ptr {slot}, align 8");
+        let in_range = self.binop("icmp ult", "i64", index, count);
+        let adjust = self.fresh_label("index.neg");
+        let done = self.fresh_label("index.ok");
+        self.cond_br(in_range, done, adjust);
+
+        self.start_block(adjust);
+        let negative = self.binop("icmp slt", "i64", index, "0");
+        let wrapped = self.binop("add", "i64", index, count);
+        self.emit(f"store i64 {wrapped}, ptr {slot}, align 8");
+        let wrapped_ok = self.binop("icmp ult", "i64", wrapped, count);
+        let valid = self.binop("and", "i1", negative, wrapped_ok);
+        let bad = self.binop("xor", "i1", valid, "true");
+        self.panic_if(bad, message);
+        self.br(done);
+
+        self.start_block(done);
+        let out = self.fresh();
+        self.emit(f"{out} = load i64, ptr {slot}, align 8");
+        return out;
+    }
+
+    # `xs[index] = value`.
+    fn set_index(self, func: HirFunction, xs: HirExpr, index: HirExpr, value: HirExpr) {
+        let target = self.expr(func, xs);
+        let at = self.expr(func, index);
+        let stored = self.expr(func, value);
+        let slot = list_slot(self, target, value.ty, at);
+        self.store_slot(slot, value.ty, stored, Tbaa.ListData);
+    }
+}
+
+# The type of the elements of the `list` type `ty`.
+pub fn element_ty(arena: TypeArena, ty: int) -> int {
+    let elem = arena.as_list(ty);
+    if elem is None {
+        panic("codegen: a list operation on another type");
+    }
+    return elem;
+}
+
+# The size of an element and whether it holds no pointer, as the runtime takes
+# them.
+fn elem_args(e: Emitter, elem: int) -> str {
+    return f"i64 {e.size_of(elem)}, i8 {e.atomic_flag(elem)}";
+}
+
+fn list_alloc(e: Emitter, elem: int, cap: str) -> str {
+    return e.call_runtime(runtime.LIST_NEW, "ptr", f"@ty_list_new({elem_args(e, elem)}, i64 {cap})");
+}
+
+# A list literal: one allocation, then the elements stored in order.
+fn list_new(e: Emitter, func: HirFunction, elem: int, items: list<HirExpr>) -> str {
+    let operands = [e.expr(func, item) for item in items];
+    let xs = list_alloc(e, elem, f"{len(items)}");
+    if len(items) == 0 {
+        return xs;
+    }
+    let data = e.list_data(xs);
+    let mut index = 0;
+    for value in operands {
+        let slot = e.elem_slot(data, elem, f"{index}");
+        e.store_slot(slot, elem, value, Tbaa.ListData);
+        index += 1;
+    }
+    e.emit(f"store i64 {len(items)}, ptr {xs}, align 8");
+    return xs;
+}
+
+# The address of the element `index` of `xs`, after the bounds check.
+fn list_slot(e: Emitter, xs: str, elem: int, index: str) -> str {
+    let position = e.checked_index(index, e.list_len(xs), "list index out of range");
+    return e.elem_slot(e.list_data(xs), elem, position);
+}
+
+# `xs.append(value)`, which calls the runtime only when the buffer is full.
+fn list_append(e: Emitter, xs: str, elem: int, value: str) {
+    let count = e.list_len(xs);
+    let field = e.fresh();
+    let cap = e.fresh();
+    e.emit(f"{field} = getelementptr inbounds {e.list_type()}, ptr {xs}, i32 0, i32 1");
+    e.emit(f"{cap} = load i64, ptr {field}, align 8{e.tbaa(Tbaa.ListHeader)}");
+    let next = e.binop("add", "i64", count, "1");
+    let full = e.binop("icmp sge", "i64", count, cap);
+
+    let grow = e.fresh_label("append.grow");
+    let store = e.fresh_label("append.store");
+    e.cond_br(full, grow, store);
+    e.start_block(grow);
+    e.declare(runtime.LIST_GROW);
+    e.emit(f"call void @ty_list_grow(ptr {xs}, {elem_args(e, elem)}, i64 {next})");
+    e.br(store);
+
+    e.start_block(store);
+    let slot = e.elem_slot(e.list_data(xs), elem, count);
+    e.store_slot(slot, elem, value, Tbaa.ListData);
+    e.set_list_len(xs, next);
+}
+
+fn list_pop(e: Emitter, xs: str, elem: int) -> str {
+    let count = e.list_len(xs);
+    let empty = e.binop("icmp sle", "i64", count, "0");
+    e.panic_if(empty, "pop from empty list");
+    let last = e.binop("sub", "i64", count, "1");
+    let slot = e.elem_slot(e.list_data(xs), elem, last);
+    let value = e.load_slot(slot, elem, Tbaa.ListData);
+    e.set_list_len(xs, last);
+    return value;
+}
+
+# `xs.insert(index, value)`: the runtime makes room and returns the slot.
+fn list_insert(e: Emitter, func: HirFunction, xs: HirExpr, index: HirExpr, value: HirExpr) {
+    let target = e.expr(func, xs);
+    let at = e.expr(func, index);
+    let stored = e.expr(func, value);
+    let call = f"@ty_list_insert_slot(ptr {target}, i64 {at}, {elem_args(e, value.ty)})";
+    let slot = e.call_runtime(runtime.LIST_INSERT_SLOT, "ptr", call);
+    e.store_slot(slot, value.ty, stored, Tbaa.ListData);
+}

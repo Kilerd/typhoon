@@ -1,0 +1,205 @@
+# `dict` and `set`: construction, items, methods, and `sorted`.
+
+import codegen.data_list;
+import codegen.dict;
+import codegen.dict_slice;
+import codegen.dict_slice.KeyEval;
+import codegen.dict_slice.TableOp;
+import codegen.exprs;
+import codegen.hooks;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.types;
+import codegen.values;
+import sema.hir_nodes.HirDictEntry;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_program.HirFunction;
+import sema.types_keys;
+import sema.types_names;
+
+pub trait EmitTables {
+    fn table_expr(self, func: HirFunction, expr: HirExpr) -> str;
+    fn dict_set(self, func: HirFunction, table: HirExpr, key: HirExpr, value: HirExpr);
+    fn table_keys(self, table: str) -> str;
+    fn table_values(self, table: str) -> str;
+}
+
+impl EmitTables for Emitter {
+    fn table_expr(self, func: HirFunction, expr: HirExpr) -> str {
+        match expr.kind {
+            HirExprKind.DictNew(key=key, value=value, entries=entries) => {
+                return dict_new(self, func, key, value, entries);
+            }
+            HirExprKind.SetNew(elem=elem, items=items) => { return set_new(self, func, elem, items); }
+            HirExprKind.DictGet(dict=table, key=key) => {
+                return self.load_value_slot(lookup(self, func, TableOp.Get, table, key), expr.ty);
+            }
+            HirExprKind.DictGetOr(dict=table, key=key, default=default) => {
+                return lookup_or(self, func, TableOp.Find, [table, key, default], expr.ty);
+            }
+            HirExprKind.DictPop(dict=table, key=key, default=default) => {
+                if default is not None {
+                    return lookup_or(self, func, TableOp.Remove, [table, key, default], expr.ty);
+                }
+                return self.load_value_slot(lookup(self, func, TableOp.Pop, table, key), expr.ty);
+            }
+            HirExprKind.HashContains(table=table, key=key, negated=negated) => {
+                return hash_contains(self, func, table, key, negated);
+            }
+            # The first field of the header.
+            HirExprKind.HashLen(table) => {
+                let header = self.expr(func, table);
+                let out = self.fresh();
+                self.emit(f"{out} = load i64, ptr {header}, align 8");
+                return out;
+            }
+            HirExprKind.HashKeys(table) => { return self.table_keys(self.expr(func, table)); }
+            HirExprKind.DictValues(table) => { return self.table_values(self.expr(func, table)); }
+            HirExprKind.DictItems(table) => {
+                return self.call_runtime(runtime.DICT_ITEMS, "ptr", f"@ty_dict_items(ptr {self.expr(func, table)})");
+            }
+            HirExprKind.SetAdd(set=table, value=key) => {
+                let _ = lookup(self, func, TableOp.Insert, table, key);
+                return "";
+            }
+            HirExprKind.SetRemove(set=table, value=key, strict=strict) => {
+                let op = if strict { TableOp.Pop } else { TableOp.Remove };
+                let _ = lookup(self, func, op, table, key);
+                return "";
+            }
+            HirExprKind.TableProbe(table=table, hash=hash, after=after) => {
+                return table_probe(self, func, table, hash, after);
+            }
+            HirExprKind.TableKey(table=table, pos=pos) => { return table_key(self, func, table, pos, expr.ty); }
+            HirExprKind.Sorted(xs) => { return sorted_list(self, func, xs); }
+            _ => {
+                hooks.unsupported_expr(expr.kind);
+                return "";
+            }
+        }
+    }
+
+    # `table[key] = value`.
+    fn dict_set(self, func: HirFunction, table: HirExpr, key: HirExpr, value: HirExpr) {
+        let header = self.expr(func, table);
+        let evaluated = self.eval_key(func, key);
+        let stored = self.expr(func, value);
+        let slot = self.eval_key_slot(TableOp.Insert, header, key.ty, evaluated);
+        self.store_value_slot(slot, value.ty, stored);
+    }
+
+    # The keys of a `dict` or the elements of a `set`, as a new list.
+    fn table_keys(self, table: str) -> str {
+        return self.call_runtime(runtime.DICT_KEYS, "ptr", f"@ty_dict_keys(ptr {table})");
+    }
+
+    fn table_values(self, table: str) -> str {
+        return self.call_runtime(runtime.DICT_VALUES, "ptr", f"@ty_dict_values(ptr {table})");
+    }
+}
+
+# A `dict` literal: one allocation, then the entries inserted in order.
+fn dict_new(e: Emitter, func: HirFunction, key: int, value: int, entries: list<HirDictEntry>) -> str {
+    let table = e.table_alloc(key, value);
+    for entry in entries {
+        let k = e.expr(func, entry.key);
+        let v = e.expr(func, entry.value);
+        e.store_value_slot(e.key_slot(TableOp.Insert, table, key, k), value, v);
+    }
+    return table;
+}
+
+fn set_new(e: Emitter, func: HirFunction, elem: int, items: list<HirExpr>) -> str {
+    let table = e.table_alloc(elem, None);
+    for item in items {
+        let _ = e.key_slot(TableOp.Insert, table, elem, e.expr(func, item));
+    }
+    return table;
+}
+
+# Evaluates `table` and `key`, and looks the key up.
+fn lookup(e: Emitter, func: HirFunction, op: TableOp, table: HirExpr, key: HirExpr) -> str {
+    let header = e.expr(func, table);
+    return e.eval_key_slot(op, header, key.ty, e.eval_key(func, key));
+}
+
+# `d.get(k, default)` and `d.pop(k, default)`: `operands` are the table, the key
+# and the default, which is evaluated whether or not it is needed. The value of a
+# removed entry can be read until the next insertion.
+fn lookup_or(e: Emitter, func: HirFunction, op: TableOp, operands: list<HirExpr>, ty: int) -> str {
+    let table = e.expr(func, operands[0]);
+    let key = e.eval_key(func, operands[1]);
+    let default = e.expr(func, operands[2]);
+    let slot = e.eval_key_slot(op, table, operands[1].ty, key);
+
+    let llvm = e.llvm_ty(ty);
+    let align = e.align_of(ty);
+    let result = e.scratch(llvm, align);
+    let found = e.binop("icmp ne", "ptr", slot, "null");
+    let hit = e.fresh_label("get.hit");
+    let miss = e.fresh_label("get.miss");
+    let end = e.fresh_label("get.end");
+    e.cond_br(found, hit, miss);
+
+    e.start_block(hit);
+    e.emit(f"store {llvm} {e.load_value_slot(slot, ty)}, ptr {result}, align {align}");
+    e.br(end);
+    e.start_block(miss);
+    e.emit(f"store {llvm} {default}, ptr {result}, align {align}");
+    e.br(end);
+
+    e.start_block(end);
+    let out = e.fresh();
+    e.emit(f"{out} = load {llvm}, ptr {result}, align {align}");
+    return out;
+}
+
+# `key in table`, or `not in` when `negated`.
+fn hash_contains(e: Emitter, func: HirFunction, table: HirExpr, key: HirExpr, negated: bool) -> str {
+    let header = e.expr(func, table);
+    match e.eval_key(func, key) {
+        KeyEval.Slice(slice) => {
+            let slot = e.slice_slot(TableOp.Find, header, slice);
+            let pred = if negated { "eq" } else { "ne" };
+            return e.binop(f"icmp {pred}", "ptr", slot, "null");
+        }
+        KeyEval.Value(value) => { return e.key_present(header, key.ty, value, negated); }
+    }
+}
+
+# ---- Probe functions ----
+
+fn table_probe(e: Emitter, func: HirFunction, table: HirExpr, hash: HirExpr, after: HirExpr) -> str {
+    let header = e.expr(func, table);
+    let h = e.expr(func, hash);
+    let position = e.expr(func, after);
+    return e.call_runtime(runtime.DICT_PROBE, "i64", f"@ty_dict_probe(ptr {header}, i64 {h}, i64 {position})");
+}
+
+# The key at the position `pos`: the runtime returns a reference itself, and the
+# address of any other key.
+fn table_key(e: Emitter, func: HirFunction, table: HirExpr, pos: HirExpr, key_ty: int) -> str {
+    let header = e.expr(func, table);
+    let position = e.expr(func, pos);
+    let operands = f"ptr {header}, i64 {position}";
+    if e.types.is_reference(key_ty) {
+        return e.call_runtime(runtime.DICT_PROBE_KEY, "ptr", f"@ty_dict_probe_key({operands})");
+    }
+    let slot = e.call_runtime(runtime.DICT_PROBE_KEY_PTR, "ptr", f"@ty_dict_probe_key_ptr({operands})");
+    return e.load_value_slot(slot, key_ty);
+}
+
+# ---- `sorted` ----
+
+# A sorted copy, made by the runtime from the kind of the elements. The checker
+# sorts lists of other elements with a function of the program.
+fn sorted_list(e: Emitter, func: HirFunction, xs: HirExpr) -> str {
+    let elem = data_list.element_ty(e.types, xs.ty);
+    let value = e.expr(func, xs);
+    let desc = e.types.key_desc(elem);
+    if desc is None {
+        panic(f"codegen: `{e.types.name(elem)}` is not a type the runtime sorts");
+    }
+    return e.call_runtime(runtime.LIST_SORTED, "ptr", f"@ty_list_sorted(ptr {value}, i64 {desc})");
+}

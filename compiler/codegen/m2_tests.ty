@@ -1,0 +1,30 @@
+# Self-tests of the code generated for containers and structs.
+#
+# Every program of `codegen.m2_programs` and `codegen.m2_programs_tables` must
+# give the text stage0 `emit-ir` writes for its source, byte for byte. Called by
+# `codegen.m1_tests`, which links and runs the programs too when asked to.
+
+import codegen.m1_support.check_module;
+import codegen.m2_golden_data;
+import codegen.m2_golden_equality;
+import codegen.m2_golden_keys;
+import codegen.m2_golden_order;
+import codegen.m2_golden_shapes;
+import codegen.m2_golden_tables;
+import codegen.m2_programs;
+import codegen.m2_programs_tables;
+import codegen.m2_units;
+
+pub fn run_codegen_m2_self_test() {
+    check_module(m2_programs.lists(), m2_golden_data.lists(), "lists");
+    check_module(m2_programs.walks(), m2_golden_data.walks(), "walks");
+    check_module(m2_programs.texts(), m2_golden_data.texts(), "texts");
+    check_module(m2_programs.records(), m2_golden_data.records(), "records");
+    check_module(m2_programs.equality(), m2_golden_equality.equality(), "equality");
+    check_module(m2_programs.order(), m2_golden_order.order(), "order");
+    check_module(m2_programs_tables.tables(), m2_golden_tables.tables(), "tables");
+    check_module(m2_programs_tables.slices(), m2_golden_tables.slices(), "slices");
+    check_module(m2_programs_tables.keys(), m2_golden_keys.keys(), "keys");
+    check_module(m2_programs_tables.shapes(), m2_golden_shapes.shapes(), "shapes");
+    m2_units.run_container_unit_tests();
+}

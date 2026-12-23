@@ -7,7 +7,8 @@
 # through the runtime. The text depends on the program alone, byte for byte.
 #
 # `codegen.state` holds the emitter. The other modules extend it through one
-# trait each: types, reading values, operators, expressions, output, statements.
+# trait each: types, reading and writing values, operators, expressions,
+# containers and structs (`data*`, `dict*`), output, statements.
 # Nothing is ever dropped: a program that needs what has no lowering yet is
 # refused before anything is emitted, see `codegen.walk` and `codegen.hooks`.
 

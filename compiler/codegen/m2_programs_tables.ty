@@ -1,0 +1,628 @@
+# Programs on `dict` and `set`.
+# `codegen.m2_tests` compares the text generated for them with that of stage0. Each
+# function is built as the checker lowers the source above it.
+
+import codegen.m1_support as hir;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.StrMethod;
+import sema.hir_nodes.HirDictEntry;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.types_core.TypeArena;
+import sema.types_defs.Nominal;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_layout;
+
+# What the checker writes to find a key of the type `name`: it goes from one entry
+# with the same hash to the next until the stored key is equal, by the function
+# `equal`. A key held by reference is equal to itself without asking it.
+fn probe_fn(types: TypeArena, name: str, key_ty: int, equal: int) -> HirFunction {
+    let table_ty = types.set_of(key_ty);
+    let table = hir.get(0, table_ty);
+    let key = hir.get(1, key_ty);
+    let hash_ = hir.get(2, TYPE_INT);
+    let pos = hir.get(3, TYPE_INT);
+    let stored = hir.get(4, key_ty);
+    let same = hir.ex(HirExprKind.RefEq(lhs=stored, rhs=key, negated=False), TYPE_BOOL);
+    let mut found = hir.call(equal, [stored, key], TYPE_BOOL);
+    if types.is_reference(key_ty) {
+        found = hir.ex(HirExprKind.Or(lhs=same, rhs=found), TYPE_BOOL);
+    }
+    let locals = [
+        hir.param("table", table_ty),
+        hir.param("key", key_ty),
+        hir.param("hash", TYPE_INT),
+        hir.local("pos", TYPE_INT),
+        hir.local("stored", key_ty),
+    ];
+    let func = hir.function(f"probe<{name}>", TYPE_INT, locals, [
+        hir.set_(3, hir.ex(HirExprKind.TableProbe(table=table, hash=hash_, after=hir.int_(-1)), TYPE_INT)),
+        HirStmt.While(cond=hir.int_cmp(CmpOp.Ge, pos, hir.int_(0)), body=hir.block([
+            hir.set_(4, hir.ex(HirExprKind.TableKey(table=table, pos=pos), key_ty)),
+            hir.if_(found, [hir.ret(pos)]),
+            hir.set_(3, hir.ex(HirExprKind.TableProbe(table=table, hash=hash_, after=pos), TYPE_INT)),
+        ])),
+        hir.ret(hir.int_(-1)),
+    ]);
+    func.symbol = f"ty_builtin_probe.L{name}.G";
+    return func;
+}
+
+# fn ages() -> dict<str, int> {
+#     let ages: dict<str, int> = {"ann": 30, "bob": 25};
+#     ages["cy"] = ages["ann"] + ages.get("dan", 1);
+#     print(len(ages), ages.pop("bob"), ages.pop("eve", -1), "ann" in ages, "bob" not in ages);
+#     return ages;
+# }
+fn tables_ages(types: TypeArena) -> HirFunction {
+    let str_int_dict = types.dict_of(TYPE_STR, TYPE_INT);
+    let ages = hir.get(0, str_int_dict);
+    return hir.function("ages", str_int_dict, [hir.local("ages", str_int_dict)], [
+        hir.set_(0, hir.ex(HirExprKind.DictNew(key=TYPE_STR, value=TYPE_INT, entries=[
+            HirDictEntry(key=hir.str_("ann"), value=hir.int_(30)),
+            HirDictEntry(key=hir.str_("bob"), value=hir.int_(25)),
+        ]), str_int_dict)),
+        HirStmt.DictSet(dict=ages, key=hir.str_("cy"), value=hir.add(
+            hir.ex(HirExprKind.DictGet(dict=ages, key=hir.str_("ann")), TYPE_INT),
+            hir.ex(HirExprKind.DictGetOr(dict=ages, key=hir.str_("dan"), default=hir.int_(1)), TYPE_INT),
+        )),
+        hir.print_([
+            hir.ex(HirExprKind.HashLen(ages), TYPE_INT),
+            hir.ex(HirExprKind.DictPop(dict=ages, key=hir.str_("bob"), default=None), TYPE_INT),
+            hir.ex(HirExprKind.DictPop(dict=ages, key=hir.str_("eve"), default=hir.int_(-1)), TYPE_INT),
+            hir.ex(HirExprKind.HashContains(table=ages, key=hir.str_("ann"), negated=False), TYPE_BOOL),
+            hir.ex(HirExprKind.HashContains(table=ages, key=hir.str_("bob"), negated=True), TYPE_BOOL),
+        ]),
+        hir.ret(ages),
+    ]);
+}
+
+# fn flags(seen: set<bool>) {
+#     seen.add(True);
+#     seen.discard(False);
+#     print(seen, len(seen));
+#     seen.remove(False);
+# }
+fn tables_flags(types: TypeArena) -> HirFunction {
+    let bool_set = types.set_of(TYPE_BOOL);
+    let seen = hir.get(0, bool_set);
+    return hir.function("flags", TYPE_UNIT, [hir.param("seen", bool_set)], [
+        hir.do_(HirExprKind.SetAdd(set=seen, value=hir.bool_(True))),
+        hir.do_(HirExprKind.SetRemove(set=seen, value=hir.bool_(False), strict=False)),
+        hir.print_([seen, hir.ex(HirExprKind.HashLen(seen), TYPE_INT)]),
+        hir.do_(HirExprKind.SetRemove(set=seen, value=hir.bool_(False), strict=True)),
+    ]);
+}
+
+# fn main() {
+#     let a = ages();
+#     print(a, len(a.keys()), len(a.values()), len(a.items()));
+#     let empty: set<bool> = set();
+#     print(repr(empty));
+#     flags(empty);
+# }
+fn tables_main(types: TypeArena) -> HirFunction {
+    let str_int_dict = types.dict_of(TYPE_STR, TYPE_INT);
+    let bool_set = types.set_of(TYPE_BOOL);
+    let str_list = types.list_of(TYPE_STR);
+    let int_list = types.list_of(TYPE_INT);
+    let str_int_tuple = types.tuple_of([TYPE_STR, TYPE_INT]);
+    let str_int_tuple_list = types.list_of(str_int_tuple);
+    let a = hir.get(0, str_int_dict);
+    let empty = hir.get(1, bool_set);
+    return hir.function("main", TYPE_UNIT, [hir.local("a", str_int_dict), hir.local("empty", bool_set)], [
+        hir.set_(0, hir.call(0, [], str_int_dict)),
+        hir.print_([
+            a,
+            hir.length(hir.ex(HirExprKind.HashKeys(a), str_list)),
+            hir.length(hir.ex(HirExprKind.DictValues(a), int_list)),
+            hir.length(hir.ex(HirExprKind.DictItems(a), str_int_tuple_list)),
+        ]),
+        hir.set_(1, hir.ex(HirExprKind.SetNew(elem=TYPE_BOOL, items=[]), bool_set)),
+        hir.print_([hir.ex(HirExprKind.Repr(empty), TYPE_STR)]),
+        HirStmt.Expr(hir.call(1, [empty], TYPE_UNIT)),
+    ]);
+}
+
+pub fn tables() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [tables_ages(types), tables_flags(types), tables_main(types)]);
+}
+
+# fn count(line: str, counts: dict<str, int>) -> int {
+#     let at = line.find("=");
+#     let k = line[:at];
+#     counts[k] = counts.get(k, 0) + 1;
+#     counts[line[at + 1:]] = 2;
+#     print(k in counts, line[1:] not in counts, counts.pop(line[0:0], 7));
+#     return counts[k] + counts.pop(line[4:]);
+# }
+fn slices_count(types: TypeArena) -> HirFunction {
+    let str_int_dict = types.dict_of(TYPE_STR, TYPE_INT);
+    let line = hir.get(0, TYPE_STR);
+    let counts = hir.get(1, str_int_dict);
+    let at = hir.get(2, TYPE_INT);
+    let k = hir.get(3, TYPE_STR);
+    let locals = [
+        hir.param("line", TYPE_STR),
+        hir.param("counts", str_int_dict),
+        hir.local("at", TYPE_INT),
+        hir.local("k", TYPE_STR),
+    ];
+    return hir.function("count", TYPE_INT, locals, [
+        hir.set_(2, hir.method(StrMethod.Find, line, [hir.str_("=")], TYPE_INT)),
+        hir.set_(3, hir.slice(line, hir.int_(0), at)),
+        HirStmt.DictSet(dict=counts, key=k, value=hir.add(hir.ex(
+            HirExprKind.DictGetOr(dict=counts, key=k, default=hir.int_(0)),
+            TYPE_INT,
+        ), hir.int_(1))),
+        HirStmt.DictSet(dict=counts, key=hir.slice(line, hir.add(
+            at,
+            hir.int_(1),
+        ), hir.int_(9223372036854775807)), value=hir.int_(2)),
+        hir.print_([
+            hir.ex(HirExprKind.HashContains(table=counts, key=k, negated=False), TYPE_BOOL),
+            hir.ex(HirExprKind.HashContains(table=counts, key=hir.slice(
+                line,
+                hir.int_(1),
+                hir.int_(9223372036854775807),
+            ), negated=True), TYPE_BOOL),
+            hir.ex(HirExprKind.DictPop(dict=counts, key=hir.slice(
+                line,
+                hir.int_(0),
+                hir.int_(0),
+            ), default=hir.int_(7)), TYPE_INT),
+        ]),
+        hir.ret(hir.add(
+            hir.ex(HirExprKind.DictGet(dict=counts, key=k), TYPE_INT),
+            hir.ex(HirExprKind.DictPop(dict=counts, key=hir.slice(
+                line,
+                hir.int_(4),
+                hir.int_(9223372036854775807),
+            ), default=None), TYPE_INT),
+        )),
+    ]);
+}
+
+# fn main() {
+#     let line = "key=value";
+#     let counts: dict<str, int> = {};
+#     print(count(line, counts), len(counts));
+#     let words = {"key"};
+#     words.add(line[4:]);
+#     words.discard(line[:3]);
+#     print(words);
+#     words.remove(line[:2]);
+# }
+fn slices_main(types: TypeArena) -> HirFunction {
+    let str_int_dict = types.dict_of(TYPE_STR, TYPE_INT);
+    let str_set = types.set_of(TYPE_STR);
+    let line = hir.get(0, TYPE_STR);
+    let counts = hir.get(1, str_int_dict);
+    let words = hir.get(2, str_set);
+    let locals = [hir.local("line", TYPE_STR), hir.local("counts", str_int_dict), hir.local("words", str_set)];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.str_("key=value")),
+        hir.set_(1, hir.ex(HirExprKind.DictNew(key=TYPE_STR, value=TYPE_INT, entries=[]), str_int_dict)),
+        hir.print_([hir.call(0, [line, counts], TYPE_INT), hir.ex(HirExprKind.HashLen(counts), TYPE_INT)]),
+        hir.set_(2, hir.ex(HirExprKind.SetNew(elem=TYPE_STR, items=[hir.str_("key")]), str_set)),
+        hir.do_(
+            HirExprKind.SetAdd(set=words, value=hir.slice(line, hir.int_(4), hir.int_(9223372036854775807))),
+        ),
+        hir.do_(
+            HirExprKind.SetRemove(set=words, value=hir.slice(line, hir.int_(0), hir.int_(3)), strict=False),
+        ),
+        hir.print_([words]),
+        hir.do_(HirExprKind.SetRemove(set=words, value=hir.slice(line, hir.int_(0), hir.int_(2)), strict=True)),
+    ]);
+}
+
+pub fn slices() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [slices_count(types), slices_main(types)]);
+}
+
+# impl Repr for Cell {
+#     fn __repr__(self) -> str {
+#         return "cell";
+#     }
+# }
+fn keys_cell_repr(types: TypeArena) -> HirFunction {
+    let cell_ty = types.class_ty(0);
+    return hir.method_fn("Cell.__repr__", TYPE_STR, [hir.param("self", cell_ty)], [hir.ret(hir.str_("cell"))]);
+}
+
+# fn cells(grid: dict<Cell, bool>, a: Cell) {
+#     grid[Cell(row=2)] = False;
+#     print(grid[a], grid.get(Cell(row=3), True), a in grid, grid.pop(a), a not in grid);
+# }
+fn keys_cells(types: TypeArena) -> HirFunction {
+    let cell_ty = types.class_ty(0);
+    let cell_bool_dict = types.dict_of(cell_ty, TYPE_BOOL);
+    let grid = hir.get(0, cell_bool_dict);
+    let a = hir.get(1, cell_ty);
+    return hir.function("cells", TYPE_UNIT, [hir.param("grid", cell_bool_dict), hir.param("a", cell_ty)], [
+        HirStmt.DictSet(dict=grid, key=hir.new_(0, [hir.int_(2)], [0], cell_ty), value=hir.bool_(False)),
+        hir.print_([
+            hir.ex(HirExprKind.DictGet(dict=grid, key=a), TYPE_BOOL),
+            hir.ex(HirExprKind.DictGetOr(
+                dict=grid,
+                key=hir.new_(0, [hir.int_(3)], [0], cell_ty),
+                default=hir.bool_(True),
+            ), TYPE_BOOL),
+            hir.ex(HirExprKind.HashContains(table=grid, key=a, negated=False), TYPE_BOOL),
+            hir.ex(HirExprKind.DictPop(dict=grid, key=a, default=None), TYPE_BOOL),
+            hir.ex(HirExprKind.HashContains(table=grid, key=a, negated=True), TYPE_BOOL),
+        ]),
+    ]);
+}
+
+# fn tuples(pairs: dict<tuple<int, str>, float>, ids: dict<tuple<int>, str>) {
+#     let singles = {(True,)};
+#     print(pairs[(1, "a")], (False,) in singles, ids[(7,)]);
+# }
+fn keys_tuples(types: TypeArena) -> HirFunction {
+    let int_str_tuple = types.tuple_of([TYPE_INT, TYPE_STR]);
+    let int_str_tuple_float_dict = types.dict_of(int_str_tuple, TYPE_FLOAT);
+    let int_tuple = types.tuple_of([TYPE_INT]);
+    let int_tuple_str_dict = types.dict_of(int_tuple, TYPE_STR);
+    let bool_tuple = types.tuple_of([TYPE_BOOL]);
+    let bool_tuple_set = types.set_of(bool_tuple);
+    let pairs = hir.get(0, int_str_tuple_float_dict);
+    let ids = hir.get(1, int_tuple_str_dict);
+    let singles = hir.get(2, bool_tuple_set);
+    let locals = [
+        hir.param("pairs", int_str_tuple_float_dict),
+        hir.param("ids", int_tuple_str_dict),
+        hir.local("singles", bool_tuple_set),
+    ];
+    return hir.function("tuples", TYPE_UNIT, locals, [
+        hir.set_(2, hir.ex(HirExprKind.SetNew(elem=bool_tuple, items=[hir.tuple_([
+            hir.bool_(True),
+        ], bool_tuple)]), bool_tuple_set)),
+        hir.print_([
+            hir.ex(HirExprKind.DictGet(dict=pairs, key=hir.tuple_([
+                hir.int_(1),
+                hir.str_("a"),
+            ], int_str_tuple)), TYPE_FLOAT),
+            hir.ex(HirExprKind.HashContains(table=singles, key=hir.tuple_([
+                hir.bool_(False),
+            ], bool_tuple), negated=False), TYPE_BOOL),
+            hir.ex(HirExprKind.DictGet(dict=ids, key=hir.tuple_([hir.int_(7)], int_tuple)), TYPE_STR),
+        ]),
+    ]);
+}
+
+# fn main() {
+#     let a = Cell(row=1);
+#     cells({a: True}, a);
+#     tuples({(1, "a"): 0.5}, {(7,): "seven"});
+#     let names = {Name(text="x")};
+#     names.remove(Name(text="y"));
+# }
+fn keys_main(types: TypeArena) -> HirFunction {
+    let cell_ty = types.class_ty(0);
+    let name_ty = types.class_ty(1);
+    let name_set = types.set_of(name_ty);
+    let cell_bool_dict = types.dict_of(cell_ty, TYPE_BOOL);
+    let int_str_tuple = types.tuple_of([TYPE_INT, TYPE_STR]);
+    let int_str_tuple_float_dict = types.dict_of(int_str_tuple, TYPE_FLOAT);
+    let int_tuple = types.tuple_of([TYPE_INT]);
+    let int_tuple_str_dict = types.dict_of(int_tuple, TYPE_STR);
+    let a = hir.get(0, cell_ty);
+    let names = hir.get(1, name_set);
+    return hir.function("main", TYPE_UNIT, [hir.local("a", cell_ty), hir.local("names", name_set)], [
+        hir.set_(0, hir.new_(0, [hir.int_(1)], [0], cell_ty)),
+        HirStmt.Expr(hir.call(1, [
+            hir.ex(HirExprKind.DictNew(key=cell_ty, value=TYPE_BOOL, entries=[
+                HirDictEntry(key=a, value=hir.bool_(True)),
+            ]), cell_bool_dict),
+            a,
+        ], TYPE_UNIT)),
+        HirStmt.Expr(hir.call(2, [
+            hir.ex(HirExprKind.DictNew(key=int_str_tuple, value=TYPE_FLOAT, entries=[HirDictEntry(
+                key=hir.tuple_([hir.int_(1), hir.str_("a")], int_str_tuple),
+                value=hir.float_(0.5),
+            )]), int_str_tuple_float_dict),
+            hir.ex(HirExprKind.DictNew(key=int_tuple, value=TYPE_STR, entries=[HirDictEntry(key=hir.tuple_([
+                hir.int_(7),
+            ], int_tuple), value=hir.str_("seven"))]), int_tuple_str_dict),
+        ], TYPE_UNIT)),
+        hir.set_(1, hir.ex(HirExprKind.SetNew(elem=name_ty, items=[
+            hir.new_(1, [hir.str_("x")], [0], name_ty),
+        ]), name_set)),
+        hir.do_(
+            HirExprKind.SetRemove(set=names, value=hir.new_(1, [hir.str_("y")], [0], name_ty), strict=True),
+        ),
+    ]);
+}
+
+# What the checker writes for `Cell.__eq__`.
+fn keys_cell_eq(types: TypeArena) -> HirFunction {
+    let cell_ty = types.class_ty(0);
+    let this = hir.get(0, cell_ty);
+    let other = hir.get(1, cell_ty);
+    return hir.method_fn("Cell.__eq__", TYPE_BOOL, [hir.param("self", cell_ty), hir.param("other", cell_ty)], [
+        hir.ret(hir.int_cmp(CmpOp.Eq, hir.field(this, 0, 0, TYPE_INT), hir.field(other, 0, 0, TYPE_INT))),
+    ]);
+}
+
+# What the checker writes for `Cell.__hash__`.
+fn keys_cell_hash(types: TypeArena) -> HirFunction {
+    let cell_ty = types.class_ty(0);
+    let this = hir.get(0, cell_ty);
+    return hir.method_fn("Cell.__hash__", TYPE_INT, [hir.param("self", cell_ty)], [hir.ret(hir.int_bin(
+        IntOp.Mul,
+        hir.int_bin(IntOp.BitXor, hir.int_(-3750763034362895579), hir.field(this, 0, 0, TYPE_INT)),
+        hir.int_(1099511628211),
+    ))]);
+}
+
+# What the checker writes for `Name.__eq__`.
+fn keys_name_eq(types: TypeArena) -> HirFunction {
+    let name_ty = types.class_ty(1);
+    let this = hir.get(0, name_ty);
+    let other = hir.get(1, name_ty);
+    return hir.method_fn("Name.__eq__", TYPE_BOOL, [hir.param("self", name_ty), hir.param("other", name_ty)], [
+        hir.ret(hir.ex(HirExprKind.StrCmp(
+            op=CmpOp.Eq,
+            lhs=hir.field(this, 1, 0, TYPE_STR),
+            rhs=hir.field(other, 1, 0, TYPE_STR),
+        ), TYPE_BOOL)),
+    ]);
+}
+
+# What the checker writes for `Name.__hash__`.
+fn keys_name_hash(types: TypeArena) -> HirFunction {
+    let name_ty = types.class_ty(1);
+    let this = hir.get(0, name_ty);
+    return hir.method_fn("Name.__hash__", TYPE_INT, [hir.param("self", name_ty)], [hir.ret(
+        hir.int_bin(IntOp.Mul, hir.int_bin(IntOp.BitXor, hir.int_(-3750763034362895579), hir.ex(
+            HirExprKind.Hash(hir.field(this, 1, 0, TYPE_STR)),
+            TYPE_INT,
+        )), hir.int_(1099511628211)),
+    )]);
+}
+
+# @derive(Eq, Hash)
+# struct Cell {
+#     row: int
+# }
+# @derive(Eq, Hash)
+# struct Name {
+#     text: str
+# }
+pub fn keys() -> HirProgram {
+    let types = TypeArena.new();
+    hir.declare_struct(types, "Cell", [("row", TYPE_INT)]);
+    hir.declare_struct(types, "Name", [("text", TYPE_STR)]);
+    types.freeze_layouts();
+    let prog = hir.program(types, [
+        keys_cell_repr(types),
+        keys_cells(types),
+        keys_tuples(types),
+        keys_main(types),
+        keys_cell_eq(types),
+        keys_cell_hash(types),
+        keys_name_eq(types),
+        keys_name_hash(types),
+        probe_fn(types, "Cell", types.class_ty(0), 4),
+        probe_fn(types, "Name", types.class_ty(1), 6),
+    ]);
+    prog.main = 3;
+    prog.protocols.repr.insert(Nominal.Struct(0), 0);
+    prog.protocols.hash.insert(Nominal.Struct(0), 5);
+    prog.protocols.hash.insert(Nominal.Struct(1), 7);
+    prog.protocols.key_probe.insert(Nominal.Struct(0), 8);
+    prog.protocols.key_probe.insert(Nominal.Struct(1), 9);
+    return prog;
+}
+
+# impl Eq for Mode {
+#     fn __eq__(self, other: Self) -> bool {
+#         return True;
+#     }
+# }
+fn shapes_mode_eq(types: TypeArena) -> HirFunction {
+    let mode_ty = types.enum_ty(0);
+    return hir.method_fn("Mode.__eq__", TYPE_BOOL, [hir.param("self", mode_ty), hir.param("other", mode_ty)], [
+        hir.ret(hir.bool_(True)),
+    ]);
+}
+
+# impl Hash for Mode {
+#     fn __hash__(self) -> int {
+#         return 1;
+#     }
+# }
+fn shapes_mode_hash(types: TypeArena) -> HirFunction {
+    let mode_ty = types.enum_ty(0);
+    return hir.method_fn("Mode.__hash__", TYPE_INT, [hir.param("self", mode_ty)], [hir.ret(hir.int_(1))]);
+}
+
+# impl Eq for Shape {
+#     fn __eq__(self, other: Self) -> bool {
+#         return True;
+#     }
+# }
+fn shapes_shape_eq(types: TypeArena) -> HirFunction {
+    let shape_ty = types.enum_ty(1);
+    return hir.method_fn(
+        "Shape.__eq__",
+        TYPE_BOOL,
+        [hir.param("self", shape_ty), hir.param("other", shape_ty)],
+        [hir.ret(hir.bool_(True))],
+    );
+}
+
+# impl Hash for Shape {
+#     fn __hash__(self) -> int {
+#         return 2;
+#     }
+# }
+fn shapes_shape_hash(types: TypeArena) -> HirFunction {
+    let shape_ty = types.enum_ty(1);
+    return hir.method_fn("Shape.__hash__", TYPE_INT, [hir.param("self", shape_ty)], [hir.ret(hir.int_(2))]);
+}
+
+# impl Eq for Tree {
+#     fn __eq__(self, other: Self) -> bool {
+#         return True;
+#     }
+# }
+fn shapes_tree_eq(types: TypeArena) -> HirFunction {
+    let tree_ty = types.enum_ty(2);
+    return hir.method_fn("Tree.__eq__", TYPE_BOOL, [hir.param("self", tree_ty), hir.param("other", tree_ty)], [
+        hir.ret(hir.bool_(True)),
+    ]);
+}
+
+# impl Hash for Tree {
+#     fn __hash__(self) -> int {
+#         return 3;
+#     }
+# }
+fn shapes_tree_hash(types: TypeArena) -> HirFunction {
+    let tree_ty = types.enum_ty(2);
+    return hir.method_fn("Tree.__hash__", TYPE_INT, [hir.param("self", tree_ty)], [hir.ret(hir.int_(3))]);
+}
+
+# fn modes(all: set<Mode>, m: Mode, n: Mode) -> bool {
+#     all.add(m);
+#     return [m] == [n];
+# }
+fn shapes_modes(types: TypeArena) -> HirFunction {
+    let mode_ty = types.enum_ty(0);
+    let mode_set = types.set_of(mode_ty);
+    let mode_list = types.list_of(mode_ty);
+    let all = hir.get(0, mode_set);
+    let m = hir.get(1, mode_ty);
+    let n = hir.get(2, mode_ty);
+    let locals = [hir.param("all", mode_set), hir.param("m", mode_ty), hir.param("n", mode_ty)];
+    return hir.function("modes", TYPE_BOOL, locals, [
+        hir.do_(HirExprKind.SetAdd(set=all, value=m)),
+        hir.ret(hir.ex(HirExprKind.StructEq(
+            op=CmpOp.Eq,
+            lhs=hir.new_list(mode_ty, [m], mode_list),
+            rhs=hir.new_list(mode_ty, [n], mode_list),
+        ), TYPE_BOOL)),
+    ]);
+}
+
+# fn shapes(sizes: dict<Shape, int>, s: Shape) -> int {
+#     return sizes[s];
+# }
+fn shapes_shapes(types: TypeArena) -> HirFunction {
+    let shape_ty = types.enum_ty(1);
+    let shape_int_dict = types.dict_of(shape_ty, TYPE_INT);
+    let sizes = hir.get(0, shape_int_dict);
+    let s = hir.get(1, shape_ty);
+    let locals = [hir.param("sizes", shape_int_dict), hir.param("s", shape_ty)];
+    return hir.function("shapes", TYPE_INT, locals, [hir.ret(
+        hir.ex(HirExprKind.DictGet(dict=sizes, key=s), TYPE_INT),
+    )]);
+}
+
+# fn trees(names: dict<Tree, str>, t: Tree) -> str {
+#     names[t] = "tree";
+#     return names.pop(t, "none");
+# }
+fn shapes_trees(types: TypeArena) -> HirFunction {
+    let tree_ty = types.enum_ty(2);
+    let tree_str_dict = types.dict_of(tree_ty, TYPE_STR);
+    let names = hir.get(0, tree_str_dict);
+    let t = hir.get(1, tree_ty);
+    return hir.function("trees", TYPE_STR, [hir.param("names", tree_str_dict), hir.param("t", tree_ty)], [
+        HirStmt.DictSet(dict=names, key=t, value=hir.str_("tree")),
+        hir.ret(hir.ex(HirExprKind.DictPop(dict=names, key=t, default=hir.str_("none")), TYPE_STR)),
+    ]);
+}
+
+# fn main() {
+#     let all: set<Mode> = set();
+#     let sizes: dict<Shape, bool> = {};
+#     let names: dict<Tree, tuple<bool, int>> = {};
+#     print(len(all), len(sizes), len(names));
+# }
+fn shapes_main(types: TypeArena) -> HirFunction {
+    let mode_ty = types.enum_ty(0);
+    let mode_set = types.set_of(mode_ty);
+    let shape_ty = types.enum_ty(1);
+    let shape_bool_dict = types.dict_of(shape_ty, TYPE_BOOL);
+    let tree_ty = types.enum_ty(2);
+    let bool_int_tuple = types.tuple_of([TYPE_BOOL, TYPE_INT]);
+    let tree_bool_int_tuple_dict = types.dict_of(tree_ty, bool_int_tuple);
+    let all = hir.get(0, mode_set);
+    let sizes = hir.get(1, shape_bool_dict);
+    let names = hir.get(2, tree_bool_int_tuple_dict);
+    let locals = [
+        hir.local("all", mode_set),
+        hir.local("sizes", shape_bool_dict),
+        hir.local("names", tree_bool_int_tuple_dict),
+    ];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.ex(HirExprKind.SetNew(elem=mode_ty, items=[]), mode_set)),
+        hir.set_(1, hir.ex(HirExprKind.DictNew(key=shape_ty, value=TYPE_BOOL, entries=[]), shape_bool_dict)),
+        hir.set_(2, hir.ex(
+            HirExprKind.DictNew(key=tree_ty, value=bool_int_tuple, entries=[]),
+            tree_bool_int_tuple_dict,
+        )),
+        hir.print_([
+            hir.ex(HirExprKind.HashLen(all), TYPE_INT),
+            hir.ex(HirExprKind.HashLen(sizes), TYPE_INT),
+            hir.ex(HirExprKind.HashLen(names), TYPE_INT),
+        ]),
+    ]);
+}
+
+# union Mode {
+#     On
+#     Off
+# }
+# union Shape {
+#     Dot
+#     Line(int, bool)
+# }
+# union Tree {
+#     Leaf
+#     Node(Tree, str)
+# }
+pub fn shapes() -> HirProgram {
+    let types = TypeArena.new();
+    hir.declare_union(types, "Mode", [("On", []), ("Off", [])]);
+    hir.declare_union(types, "Shape", [("Dot", []), ("Line", [TYPE_INT, TYPE_BOOL])]);
+    let tree_ty = types.enum_ty(2);
+    hir.declare_union(types, "Tree", [("Leaf", []), ("Node", [tree_ty, TYPE_STR])]);
+    types.freeze_layouts();
+    let prog = hir.program(types, [
+        shapes_mode_eq(types),
+        shapes_mode_hash(types),
+        shapes_shape_eq(types),
+        shapes_shape_hash(types),
+        shapes_tree_eq(types),
+        shapes_tree_hash(types),
+        shapes_modes(types),
+        shapes_shapes(types),
+        shapes_trees(types),
+        shapes_main(types),
+        probe_fn(types, "Mode", types.enum_ty(0), 0),
+        probe_fn(types, "Shape", types.enum_ty(1), 2),
+        probe_fn(types, "Tree", types.enum_ty(2), 4),
+    ]);
+    prog.main = 9;
+    prog.protocols.eq.insert(Nominal.Enum(0), 0);
+    prog.protocols.hash.insert(Nominal.Enum(0), 1);
+    prog.protocols.hash.insert(Nominal.Enum(1), 3);
+    prog.protocols.hash.insert(Nominal.Enum(2), 5);
+    prog.protocols.key_probe.insert(Nominal.Enum(0), 10);
+    prog.protocols.key_probe.insert(Nominal.Enum(1), 11);
+    prog.protocols.key_probe.insert(Nominal.Enum(2), 12);
+    return prog;
+}

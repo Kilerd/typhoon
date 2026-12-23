@@ -1,0 +1,64 @@
+# The methods and slices of `str`: calls of the runtime, except for the length in
+# bytes, which the header holds.
+
+import codegen.exprs;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.values;
+import sema.hir_kinds.StrMethod;
+import sema.hir_nodes.HirExpr;
+import sema.hir_program.HirFunction;
+
+pub trait EmitText {
+    fn str_method(self, func: HirFunction, op: StrMethod, recv: HirExpr, args: list<HirExpr>) -> str;
+    fn str_slice(self, func: HirFunction, string: HirExpr, start: HirExpr, stop: HirExpr) -> str;
+}
+
+impl EmitText for Emitter {
+    fn str_method(self, func: HirFunction, op: StrMethod, recv: HirExpr, args: list<HirExpr>) -> str {
+        let value = self.expr(func, recv);
+        if op == StrMethod.ByteLen {
+            return self.str_byte_len(value);
+        }
+        if op == StrMethod.Encode {
+            let (data, count) = self.str_parts(value);
+            return self.call_runtime(runtime.BYTES_FROM, "ptr", f"@ty_bytes_from(ptr {data}, i64 {count})");
+        }
+        let operands = [f"ptr {value}"];
+        for arg in args {
+            operands.append(f"ptr {self.expr(func, arg)}");
+        }
+        let list_text = ", ".join(operands);
+        let (decl, ret) = method_decl(op);
+        let raw = self.call_runtime(decl, ret, f"@ty_str_{op.as_str()}({list_text})");
+        if ret == "i8" {
+            return self.binop("icmp ne", "i8", raw, "0");
+        }
+        return raw;
+    }
+
+    # `string[start:stop]`, a new `str`.
+    fn str_slice(self, func: HirFunction, string: HirExpr, start: HirExpr, stop: HirExpr) -> str {
+        let s = self.expr(func, string);
+        let lo = self.expr(func, start);
+        let hi = self.expr(func, stop);
+        return self.call_runtime(runtime.STR_SLICE, "ptr", f"@ty_str_slice(ptr {s}, i64 {lo}, i64 {hi})");
+    }
+}
+
+# The runtime function `ty_str_<name>` of a method, and the LLVM type it returns.
+fn method_decl(op: StrMethod) -> tuple<str, str> {
+    match op {
+        StrMethod.Upper => { return (runtime.STR_UPPER, "ptr"); }
+        StrMethod.Lower => { return (runtime.STR_LOWER, "ptr"); }
+        StrMethod.Strip => { return (runtime.STR_STRIP, "ptr"); }
+        StrMethod.Split => { return (runtime.STR_SPLIT, "ptr"); }
+        StrMethod.Join => { return (runtime.STR_JOIN, "ptr"); }
+        StrMethod.StartsWith => { return (runtime.STR_STARTSWITH, "i8"); }
+        StrMethod.EndsWith => { return (runtime.STR_ENDSWITH, "i8"); }
+        StrMethod.Find => { return (runtime.STR_FIND, "i64"); }
+        StrMethod.Replace => { return (runtime.STR_REPLACE, "ptr"); }
+        StrMethod.Encode => { return (runtime.BYTES_FROM, "ptr"); }
+        StrMethod.ByteLen => { panic("codegen: `byte_len` is read from the header"); }
+    }
+}

@@ -1,16 +1,18 @@
 # Statements, functions, and the whole program.
 
+import codegen.data as data_mod;
 import codegen.exprs;
 import codegen.hooks;
 import codegen.runtime;
 import codegen.state.Emitter;
 import codegen.state.LoopTargets;
+import codegen.state.Tbaa;
 import codegen.types;
 import codegen.values;
 import codegen.walk;
+import sema.hir_kinds.IterKind;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
-import sema.hir_nodes.HirExprKind;
 import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirFunction;
 import sema.types_defs;
@@ -161,6 +163,14 @@ fn emit_stmt(e: Emitter, func: HirFunction, stmt: HirStmt) {
         HirStmt.ForRange(var=var, start=start, stop=stop, step=step, body=body) => {
             emit_for_range(e, func, var, [start, stop, step], body);
         }
+        HirStmt.ForEach(var=var, iter=iter, over=over, body=body) => {
+            emit_for_each(e, func, var, iter, over, body);
+        }
+        HirStmt.SetIndex(list=xs, index=index, value=value) => { e.set_index(func, xs, index, value); }
+        HirStmt.DictSet(dict=table, key=key, value=value) => { e.dict_set(func, table, key, value); }
+        HirStmt.SetField(obj=obj, struct_id=struct_id, field=field, value=value) => {
+            e.set_field(func, obj, struct_id, field, value);
+        }
         HirStmt.Group(block) => { e.block(func, block); }
         HirStmt.Break => { e.br(e.loops[-1].on_break); }
         HirStmt.Continue => { e.br(e.loops[-1].on_continue); }
@@ -181,19 +191,12 @@ fn emit_stmt(e: Emitter, func: HirFunction, stmt: HirStmt) {
 }
 
 fn emit_assign(e: Emitter, func: HirFunction, local: int, value: HirExpr) {
-    let slice = e.slots.slices[local];
-    if slice is not None {
-        match value.kind {
-            HirExprKind.StrSlice(string=s, start=start, stop=stop) => {
-                let base = e.expr(func, s);
-                let lo = e.expr(func, start);
-                let hi = e.expr(func, stop);
-                e.emit(f"store ptr {base}, ptr {slice.base}, align 8");
-                e.emit(f"store i64 {lo}, ptr {slice.start}, align 8");
-                e.emit(f"store i64 {hi}, ptr {slice.stop}, align 8");
-                return;
-            }
-            _ => {}
+    let slots = e.slots.slices[local];
+    if slots is not None {
+        let args = e.slice_key(func, value);
+        if args is not None {
+            e.store_slice_local(slots, args);
+            return;
         }
     }
     let ty = func.locals[local].ty;
@@ -325,4 +328,67 @@ fn advance_range(e: Emitter, iv: str, step: str, literal: int | None, head: str,
     e.emit(f"{overflow} = extractvalue {{ i64, i1 }} {sum}, 1");
     e.emit(f"store i64 {inc}, ptr {iv}, align 8");
     e.cond_br(overflow, end, head);
+}
+
+# ---- `for x in xs` ----
+
+# A loop over a `list`, a `str` or a `bytes`. The cursor, an index or for a `str`
+# a byte offset, moves on before the body runs, so `continue` has nothing to do.
+fn emit_for_each(e: Emitter, func: HirFunction, var: int, iter: HirExpr, over: IterKind, body: HirBlock) {
+    let iterable = e.expr(func, iter);
+    # The length of a `str` never changes, that of the others is read again for
+    # every element.
+    let fixed = if over == IterKind.Str { e.str_byte_len(iterable) } else { "" };
+    let cursor = e.entry_slot("iter", "i64", 8);
+    e.emit(f"store i64 0, ptr {cursor}, align 8");
+
+    let head = e.fresh_label("each.cond");
+    let body_label = e.fresh_label("each.body");
+    let next = e.fresh_label("each.step");
+    let end = e.fresh_label("each.end");
+
+    e.br(head);
+    e.start_block(head);
+    let position = e.fresh();
+    e.emit(f"{position} = load i64, ptr {cursor}, align 8");
+    let limit = if over == IterKind.Str { fixed } else { e.list_len(iterable) };
+    let more = e.binop("icmp slt", "i64", position, limit);
+    e.cond_br(more, body_label, end);
+
+    e.start_block(body_label);
+    let step = load_element(e, over, iterable, position, func.locals[var].ty, e.slots.addrs[var]);
+    let after = e.binop("add", "i64", position, step);
+    e.emit(f"store i64 {after}, ptr {cursor}, align 8");
+    e.loops.append(LoopTargets(on_break=end, on_continue=next));
+    emit_body(e, func, body, next);
+    let _ = e.loops.pop();
+
+    e.start_block(next);
+    e.br(head);
+    e.start_block(end);
+}
+
+# Stores the element of `iterable` at `position` in `slot`, the slot of a loop
+# variable of type `ty`, and returns how far the next one is.
+fn load_element(e: Emitter, over: IterKind, iterable: str, position: str, ty: int, slot: str) -> str {
+    match over {
+        IterKind.List => {
+            let element = e.elem_slot(e.list_data(iterable), ty, position);
+            let value = e.load_slot(element, ty, Tbaa.ListData);
+            e.emit(f"store {e.llvm_ty(ty)} {value}, ptr {slot}, align {e.align_of(ty)}");
+            return "1";
+        }
+        IterKind.Bytes => {
+            let value = e.load_byte_at(e.list_data(iterable), position);
+            e.emit(f"store i64 {value}, ptr {slot}, align 8");
+            return "1";
+        }
+        # A `str` of one character. The runtime keeps those of ASCII.
+        IterKind.Str => {
+            let call = f"@ty_str_char_at(ptr {iterable}, i64 {position})";
+            let char = e.call_runtime(runtime.STR_CHAR_AT, "ptr", call);
+            e.emit(f"store ptr {char}, ptr {slot}, align 8");
+            return e.str_byte_len(char);
+        }
+    }
 }
