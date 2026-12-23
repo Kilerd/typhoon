@@ -48,15 +48,27 @@ pub fn check_text(actual: str, expected: str, label: str) {
     fail(f"{label}: got {len(got)} lines, expected {len(want)}");
 }
 
+# Checks that `chunks`, one after another, are `expected`. They are compared one
+# by one and never joined.
+pub fn check_chunks(chunks: list<bytes>, expected: str, label: str) {
+    let want = expected.encode();
+    let mut start = 0;
+    for i in range(len(chunks)) {
+        let stop = start + len(chunks[i]);
+        let part = want[start:stop];
+        if chunks[i] != part {
+            check_text(chunks[i].decode_lossy(), part.decode_lossy(), f"{label}, piece {i}");
+            fail(f"{label}, piece {i}: not the bytes expected");
+        }
+        start = stop;
+    }
+    check_int(start, len(want), f"{label}, bytes in all pieces");
+}
+
 # Checks the module generated for `prog`, in pieces and as one text.
 pub fn check_module(prog: HirProgram, expected: str, label: str) {
-    let text = codegen_mod.emit_program(prog);
-    check_text(text, expected, label);
-    let joined = bytes();
-    for chunk in codegen_mod.emit_program_chunks(prog) {
-        joined.extend(chunk);
-    }
-    check_text(joined.decode_lossy(), text, f"{label}, in pieces");
+    check_text(codegen_mod.emit_program(prog), expected, label);
+    check_chunks(codegen_mod.emit_program_chunks(prog), expected, label);
 }
 
 # A module with the constants and types `defs`, the functions `body` and the

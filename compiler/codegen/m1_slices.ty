@@ -1,4 +1,4 @@
-# Checks of `codegen.slots.slice_locals`: a local is kept as a slice only while
+# Checks of `codegen.walk.slice_locals`: a local is kept as a slice only while
 # every read of it is the key of a table, so each place a node can read a local
 # from is tried once.
 
@@ -6,9 +6,9 @@ import ast.ops.Variant;
 import codegen.m1_support as hir;
 import codegen.m1_support.check_int;
 import codegen.m1_support.check_text;
-import codegen.slots.slice_locals;
 import codegen.state.Emitter;
 import codegen.stmts.alloc_locals;
+import codegen.walk.slice_locals;
 import sema.hir_kinds.BytesMethod;
 import sema.hir_kinds.CmpOp;
 import sema.hir_kinds.ExternRet;

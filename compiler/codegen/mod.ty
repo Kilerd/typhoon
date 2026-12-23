@@ -8,8 +8,8 @@
 #
 # `codegen.state` holds the emitter. The other modules extend it through one
 # trait each: types, reading values, operators, expressions, output, statements.
-# Nothing is ever dropped: what has no lowering yet ends the compiler, see
-# `codegen.hooks`.
+# Nothing is ever dropped: a program that needs what has no lowering yet is
+# refused before anything is emitted, see `codegen.walk` and `codegen.hooks`.
 
 import codegen.print as print_mod;
 import codegen.state.Emitter;
@@ -23,20 +23,24 @@ const LIST_TYPE: str = "%TyList = type { i64, i64, ptr }\n";
 
 # The LLVM module of `prog`, in pieces to be written one after another: the
 # types, the constants, one piece per function, the declarations. Feed them to a
-# file or a pipe as they are; joining them needs a buffer as large as the module.
+# file or a pipe as they are; joining them needs a block as large as the module.
+# Every piece ends at the end of a line.
 pub fn emit_program_chunks(prog: HirProgram) -> list<bytes> {
     let emitter = Emitter.new(prog);
     emitter.emit_program();
     return module_chunks(emitter);
 }
 
-# The LLVM module of `prog` as one text.
+# The LLVM module of `prog` as one text. `join` measures the texts first and
+# allocates once; each piece is let go as soon as it has become text.
 pub fn emit_program(prog: HirProgram) -> str {
-    let out = ByteBuf.new();
-    for chunk in emit_program_chunks(prog) {
-        out.data.extend(chunk);
+    let chunks = emit_program_chunks(prog);
+    let texts: list<str> = [];
+    for i in range(len(chunks)) {
+        texts.append(chunks[i].decode_lossy());
+        chunks[i] = b"";
     }
-    return out.to_str();
+    return "".join(texts);
 }
 
 # Puts together the module `e` has emitted.

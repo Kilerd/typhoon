@@ -11,6 +11,7 @@ import codegen.m1_golden_calls;
 import codegen.m1_golden_control;
 import codegen.m1_golden_output;
 import codegen.m1_golden_scalars;
+import codegen.m1_pending;
 import codegen.m1_programs;
 import codegen.m1_slices;
 import codegen.m1_support;
@@ -89,5 +90,6 @@ pub fn run_codegen_m1_self_test() {
     check_module(m1_programs.structs(), m1_golden_output.structs(), "structs");
     m1_units.run_unit_tests();
     m1_slices.run_slice_tests();
+    m1_pending.run_pending_tests();
     test_live_link();
 }

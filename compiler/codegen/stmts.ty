@@ -3,11 +3,11 @@
 import codegen.exprs;
 import codegen.hooks;
 import codegen.runtime;
-import codegen.slots;
 import codegen.state.Emitter;
 import codegen.state.LoopTargets;
 import codegen.types;
 import codegen.values;
+import codegen.walk;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
@@ -24,7 +24,13 @@ pub trait EmitStmts {
 }
 
 impl EmitStmts for Emitter {
+    # Refuses a program that needs what has no lowering yet before it emits
+    # anything.
     fn emit_program(self) {
+        let missing = walk.first_pending(self.program);
+        if missing is not None {
+            hooks.unsupported(missing);
+        }
         self.emit_type_defs();
         for func in self.program.functions {
             emit_function(self, func);
@@ -98,7 +104,7 @@ fn emit_function(e: Emitter, func: HirFunction) {
 # One `alloca` per local, in the order of their ids; three for a local kept as
 # a slice.
 pub fn alloc_locals(e: Emitter, func: HirFunction, names: list<str>) {
-    let as_slice = slots.slice_locals(func);
+    let as_slice = walk.slice_locals(func);
     let mut id = 0;
     for local in func.locals {
         e.slots.push(names[id], as_slice[id]);
@@ -247,6 +253,7 @@ fn emit_for_range(e: Emitter, func: HirFunction, var: int, bounds: list<HirExpr>
         let zero = e.binop("icmp eq", "i64", step, "0");
         e.panic_if(zero, "range() step must not be zero");
     } else if literal == 0 {
+        # The body never runs, and nothing is written for it.
         e.emit_panic("range() step must not be zero");
         return;
     }

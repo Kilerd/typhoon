@@ -155,9 +155,13 @@ impl EmitValues for Emitter {
 
     # ---- Protocol methods ----
 
-    # Calls the protocol method `func` on operands of the given types.
+    # Calls the protocol method `func` on operands of the given types. Every
+    # protocol method returns a value.
     fn call_protocol(self, func: int, args: list<tuple<int, str>>) -> str {
         let target = self.program.function(func);
+        if target.ret == types_defs.TYPE_UNIT {
+            panic(f"codegen: the protocol method `{target.name}` returns no value");
+        }
         let operands: list<str> = [];
         for arg in args {
             let (ty, value) = arg;
