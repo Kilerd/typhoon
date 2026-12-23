@@ -61,9 +61,10 @@ pub fn judge_files(label: str, files: list<tuple<str, list<str>>>, expected: lis
 
 # `judge_files` for a program whose declarations are filed already.
 pub fn judge_declared(label: str, declared: programs.Declared, expected: list<str>) {
-    t.check_lines(said(declared, match_budget.MAX_WORK), expected, label);
-    for id in range(len(declared.decls)) {
-        let whole = said_within(declared, id, [match_budget.MAX_WORK])[0];
+    let (lines, summaries) = said_of_each(declared, match_budget.MAX_WORK);
+    t.check_lines(lines, expected, label);
+    for id in range(len(summaries)) {
+        let whole = summaries[id];
         let spent = spent_in(whole);
         if spent is not None {
             let less = said_within(declared, id, [spent - 1])[0];
@@ -119,21 +120,31 @@ pub fn spent_in(said: str) -> int | None {
 
 # `judged` for a program whose declarations are filed already.
 pub fn said(declared: programs.Declared, limit: int) -> list<str> {
+    return said_of_each(declared, limit)[0];
+}
+
+# `said`, and the first line of what is said about each function without its name: empty for one
+# without a body.
+fn said_of_each(declared: programs.Declared, limit: int) -> tuple<list<str>, list<str>> {
     let c = declared.checker;
     let out = bag_lines(c.diags, declared.sources, 0);
+    let summaries: list<str> = [];
     for id in range(len(declared.decls)) {
         let decl = declared.decls[id];
-        if len(decl.body.stmts) > 0 {
-            let start = c.diags.len();
-            let summary = judge_function(c, decl, id, limit);
-            c.types.set_display_module("");
-            out.append(f"{decl.name.as_str()}: {summary}");
-            for line in bag_lines(c.diags, declared.sources, start) {
-                out.append(line);
-            }
+        if len(decl.body.stmts) == 0 {
+            summaries.append("");
+            continue;
+        }
+        let start = c.diags.len();
+        let summary = judge_function(c, decl, id, limit);
+        c.types.set_display_module("");
+        summaries.append(summary);
+        out.append(f"{decl.name.as_str()}: {summary}");
+        for line in bag_lines(c.diags, declared.sources, start) {
+            out.append(line);
         }
     }
-    return out;
+    return (out, summaries);
 }
 
 # The first lines of what the checks of one function say with each budget of `limits`; the

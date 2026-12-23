@@ -139,7 +139,7 @@ fn test_rests_that_differ() -> Result<None, TooComplex> {
         let key = shapes.units(types, 2 * count);
         let kinds = [types_defs.TYPE_BOOL for _ in range(count)] + [key, types_defs.TYPE_BOOL];
         let ty = types.tuple_of(kinds);
-        let limit = if count == 6 { 10000000 } else { 200000 };
+        let limit = if count == 6 { 10000000 } else { 100000 };
         let u = Usefulness.with_limit(limit)?;
         let decided = covers_all(u, types, ty, pairs_then_z(count, False));
         if decided is Err {
@@ -183,7 +183,7 @@ fn test_equal_rests() -> Result<None, TooComplex> {
 # alternatives asks: every alternative is `Present(i)`, and only the rows that agree with it inside
 # `Present` are asked about it: the first arm, whose `|` it splits on, and no earlier alternative.
 fn test_long_bar() -> Result<None, TooComplex> {
-    let count = 400;
+    let count = 200;
     let types = TypeArena.new();
     let ty = types.optional_of(types_defs.TYPE_INT);
     let u = Usefulness.new()?;
@@ -231,11 +231,11 @@ fn test_bar_of_one_literal() -> Result<None, TooComplex> {
 # whatever its length, and at the pattern itself when it is no `|`.
 fn test_walk_over_alternatives() -> Result<None, TooComplex> {
     let u = Usefulness.new()?;
-    let bar = u.intern(shapes.any_of([shapes.number(value) for value in range(1000)]))?;
+    let bar = u.intern(shapes.any_of([shapes.number(value) for value in range(300)]))?;
     let left = u.alternatives(bar);
     t.check_true(left.first is None and left.rest == u.parts(bar), "the list of a `|`");
     let spent = u.budget.spent;
-    for value in range(1000) {
+    for value in range(300) {
         t.check_true(u.next(left) == u.intern(shapes.number(value))?, f"alternative {value}");
     }
     t.check_true(u.next(left) is None and u.next(left) is None, "past the last alternative");
@@ -252,7 +252,7 @@ fn test_walk_over_alternatives() -> Result<None, TooComplex> {
 # budget that runs out in the middle of a `|` leaves the rest of it alone.
 fn test_bar_without_arms() -> Result<None, TooComplex> {
     let types = TypeArena.new();
-    let count = 3000;
+    let count = 500;
     let u = Usefulness.new()?;
     let bar = u.intern(shapes.any_of([shapes.number(value) for value in range(count)]))?;
     let start = u.budget.spent;

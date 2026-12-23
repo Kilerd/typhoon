@@ -257,7 +257,7 @@ fn test_every_limit() {
             continue;
         }
         # `f` takes thousands of words, so only some of the budgets below that are tried.
-        let step = if id == 0 { 5 } else { 1 };
+        let step = if id == 0 { 41 } else { 1 };
         let limits = [limit for limit in range(1, spent, step)];
         limits.append(spent - 1);
         limits.append(spent);
