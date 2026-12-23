@@ -1,9 +1,12 @@
-# Keys of a table that are slices of a `str`, looked up without making the slice.
+# Keys of a table that are slices of a `str`. The code generated makes no slice.
 #
-# `d[s[a:b]]` hands `s`, `a` and `b` to the runtime, which copies the characters
-# only when it has to insert them. So does `d[k]` when `k` is a local kept as a
-# slice (`codegen.walk` says which are): its three slots hold what `s`, `a` and
-# `b` were when `k` was assigned.
+# `d[s[a:b]]` hands `s`, `a` and `b` to the runtime as they are. So does `d[k]`
+# when `k` is a local kept as a slice (`codegen.walk` says which are): its three
+# slots hold what `s`, `a` and `b` were when `k` was assigned.
+#
+# What the runtime does with them is its own choice. In an `s` of ASCII alone it
+# reads the key in place, and makes a `str` of it only to insert it; of any other
+# `s` it may make the slice for a lookup too.
 
 import codegen.exprs;
 import codegen.runtime;

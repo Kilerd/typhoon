@@ -53,7 +53,9 @@ impl EmitLists for Emitter {
             HirExprKind.ListConcat(lhs=lhs, rhs=rhs) => {
                 let a = self.expr(func, lhs);
                 let b = self.expr(func, rhs);
-                let call = f"@ty_list_concat(ptr {a}, ptr {b}, {elem_args(self, element_ty(self.types, expr.ty))})";
+                # `expr.ty` is a `list | None` where the sum is stored as one.
+                let args = elem_args(self, element_ty(self.types, lhs.ty));
+                let call = f"@ty_list_concat(ptr {a}, ptr {b}, {args})";
                 return self.call_runtime(runtime.LIST_CONCAT, "ptr", call);
             }
             _ => { return self.table_expr(func, expr); }

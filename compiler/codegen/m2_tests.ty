@@ -8,6 +8,7 @@ import codegen.m1_support.check_module;
 import codegen.m2_golden_data;
 import codegen.m2_golden_equality;
 import codegen.m2_golden_keys;
+import codegen.m2_golden_nested;
 import codegen.m2_golden_order;
 import codegen.m2_golden_shapes;
 import codegen.m2_golden_tables;
@@ -26,5 +27,6 @@ pub fn run_codegen_m2_self_test() {
     check_module(m2_programs_tables.slices(), m2_golden_tables.slices(), "slices");
     check_module(m2_programs_tables.keys(), m2_golden_keys.keys(), "keys");
     check_module(m2_programs_tables.shapes(), m2_golden_shapes.shapes(), "shapes");
+    check_module(m2_programs_tables.nested(), m2_golden_nested.nested(), "nested");
     m2_units.run_container_unit_tests();
 }

@@ -73,7 +73,8 @@ pub fn slice_locals(func: HirFunction) -> list<bool> {
     return [local.is_slice_key() for local in walk_body(func, None).stats];
 }
 
-# The first thing in `prog` that has no lowering yet. The code generator writes
+# The first thing in `prog` that has no lowering yet: what the functions hold, in
+# order, then the entry point, which is generated last. The code generator writes
 # nothing for a loop that cannot run, so it would not notice what is in one.
 pub fn first_pending(prog: HirProgram) -> str | None {
     for func in prog.functions {
@@ -82,7 +83,7 @@ pub fn first_pending(prog: HirProgram) -> str | None {
             return what;
         }
     }
-    return None;
+    return hooks.pending_entry_point(prog.function(prog.main).ret);
 }
 
 fn visit_block(w: Walk, block: HirBlock) {

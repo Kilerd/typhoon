@@ -17,10 +17,12 @@ import codegen.state.Emitter;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_nodes.HirStmt;
 import sema.types_core.TypeArena;
+import sema.types_defs;
 import sema.types_defs.TypeKind;
 
 const PRINT_RESULT: str = "printing a `Result`";
 const RESULTS_EQUAL: str = "equality of `Result`s";
+const RESULT_MAIN: str = "a `main` that returns a `Result`";
 
 # Reports that `what` has no lowering and exits.
 pub fn unsupported(what: str) {
@@ -47,8 +49,14 @@ impl PendingPasses for Emitter {
 
     # The entry point of a program whose `main` returns a `Result`.
     fn emit_result_entry_point(self, ret: int) {
-        unsupported("a `main` that returns a `Result`");
+        unsupported(RESULT_MAIN);
     }
+}
+
+# What has no lowering in the entry point of a program whose `main` returns `ret`,
+# if anything.
+pub fn pending_entry_point(ret: int) -> str | None {
+    return if ret == types_defs.TYPE_UNIT { None } else { RESULT_MAIN };
 }
 
 # What of the statement itself has no lowering, if anything; what it holds is not

@@ -60,6 +60,28 @@ fn run_containers(tc: Toolchain, dir: str) {
     let keys = "True True True True True\n0.5 False seven\n";
     check_run(tc, dir, m2_programs_tables.keys(), keys, "panic: key not found: <Name object>\n", 101);
     check_run(tc, dir, m2_programs_tables.shapes(), "0 0 0\n", "", 0);
+    # What `__repr__` prints goes to stdout, also while the text it is for is built.
+    let nested = "\n".join([
+        "{\"a\": \"b\\n\", \"c\": \"d\"} set() asked for 1",
+        "<1 2>",
+        "asked for 1",
+        "[<1 2>] asked for 1",
+        "(<1 2>, \"a\") asked for 1",
+        "<1 2>",
+        "asked for 1",
+        "{} {\"s\"} asked for 1",
+        "<1 2>",
+        "asked for 1",
+        "[<1 2>] asked for 1",
+        "(<1 2>, \"a\") None",
+        "asked for 1",
+        "asked for 1",
+        "asked for 1",
+        "asked for 1",
+        "{\"a\": \"b\\n\", \"c\": \"d\"} set() <1 2> [<1 2>, <1 2>] (None, 1) None [{\"a\": \"b\\n\", \"c\": \"d\"}]",
+        "",
+    ]);
+    check_run(tc, dir, m2_programs_tables.nested(), nested, "{\"p\": <1 2>}\n{\"p\": <1 2>}\n", 0);
 }
 
 fn test_live_link() {

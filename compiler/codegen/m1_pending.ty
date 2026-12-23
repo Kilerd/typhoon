@@ -77,6 +77,7 @@ fn test_supported_programs() {
         m2_programs_tables.slices(),
         m2_programs_tables.keys(),
         m2_programs_tables.shapes(),
+        m2_programs_tables.nested(),
     ];
     for i in range(len(programs)) {
         check_pending(programs[i], "", f"program {i}");
@@ -133,6 +134,26 @@ fn test_types_of_values() {
         let xs = hir.new_list(ty, [], types.list_of(ty));
         let member = hir.ex(HirExprKind.Contains(haystack=xs, needle=v, negated=False), TYPE_BOOL);
         check_pending(body(types, ty, [HirStmt.Expr(member)]), compared, f"{name} in a list");
+    }
+}
+
+# The entry point of a `main` that returns a `Result` is looked at after what the
+# functions hold.
+fn test_entry_points() {
+    let types = TypeArena.new();
+    for ok in [TYPE_UNIT, TYPE_INT] {
+        let outcome = types.result_of(ok, TYPE_STR);
+        let name = f"a `main` that returns {types.name(outcome)}";
+        let locals = [hir.local("r", outcome)];
+        let done = [hir.ret(hir.get(0, outcome))];
+        let helper = hir.function("helper", outcome, locals, done);
+        let main = hir.function("main", outcome, locals, done);
+        check_pending(hir.program(types, [helper, main]), "a `main` that returns a `Result`", name);
+        let choose = HirStmt.Switch(scrutinee=hir.int_(1), cases=[], default=hir.block([]));
+        let busy = hir.function("main", outcome, locals, [choose] + done);
+        check_pending(hir.program(types, [helper, busy]), SWITCH_TEXT, f"{name} after a `match`");
+        let plain = hir.function("main", TYPE_UNIT, [], []);
+        check_pending(hir.program(types, [helper, plain]), "", "another function that returns a `Result`");
     }
 }
 
@@ -244,6 +265,7 @@ pub fn run_pending_tests() {
     test_supported_programs();
     test_dead_loops();
     test_types_of_values();
+    test_entry_points();
     test_pending_exprs(k);
     test_container_exprs(k);
     test_stmts(k);

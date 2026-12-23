@@ -1,13 +1,15 @@
-# Programs on `dict` and `set`.
+# Programs on `dict` and `set`, and on values written inside others.
 # `codegen.m2_tests` compares the text generated for them with that of stage0. Each
 # function is built as the checker lowers the source above it.
 
 import codegen.m1_support as hir;
 import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.FormatSpec;
 import sema.hir_kinds.IntOp;
 import sema.hir_kinds.StrMethod;
 import sema.hir_nodes.HirDictEntry;
 import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirFStringPart;
 import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirFunction;
 import sema.hir_program.HirProgram;
@@ -624,5 +626,163 @@ pub fn shapes() -> HirProgram {
     prog.protocols.key_probe.insert(Nominal.Enum(0), 10);
     prog.protocols.key_probe.insert(Nominal.Enum(1), 11);
     prog.protocols.key_probe.insert(Nominal.Enum(2), 12);
+    return prog;
+}
+
+# impl Repr for Point {
+#     fn __repr__(self) -> str {
+#         print("asked for", self.x);
+#         return f"<{self.x} {self.y}>";
+#     }
+# }
+fn nested_point_repr(types: TypeArena) -> HirFunction {
+    let point_ty = types.class_ty(0);
+    let this = hir.get(0, point_ty);
+    return hir.method_fn("Point.__repr__", TYPE_STR, [hir.param("self", point_ty)], [
+        hir.print_([hir.str_("asked for"), hir.field(this, 0, 0, TYPE_INT)]),
+        hir.ret(hir.ex(HirExprKind.FString([
+            HirFStringPart.Literal("<"),
+            HirFStringPart.Value(expr=hir.field(this, 0, 0, TYPE_INT), spec=FormatSpec.Display),
+            HirFStringPart.Literal(" "),
+            HirFStringPart.Value(expr=hir.field(this, 0, 1, TYPE_INT), spec=FormatSpec.Display),
+            HirFStringPart.Literal(">"),
+        ]), TYPE_STR)),
+    ]);
+}
+
+# fn plain(names: dict<str, str>, none: set<str>, p: Point, q: Point | None) {
+#     print(names, none, p);
+#     print([p], (p, "a"), q);
+#     eprint({"p": p});
+# }
+fn nested_plain(types: TypeArena) -> HirFunction {
+    let str_str_dict = types.dict_of(TYPE_STR, TYPE_STR);
+    let str_set = types.set_of(TYPE_STR);
+    let point_ty = types.class_ty(0);
+    let opt_point = types.optional_of(point_ty);
+    let point_list = types.list_of(point_ty);
+    let point_str_tuple = types.tuple_of([point_ty, TYPE_STR]);
+    let str_point_dict = types.dict_of(TYPE_STR, point_ty);
+    let names = hir.get(0, str_str_dict);
+    let none = hir.get(1, str_set);
+    let p = hir.get(2, point_ty);
+    let q = hir.get(3, opt_point);
+    let locals = [
+        hir.param("names", str_str_dict),
+        hir.param("none", str_set),
+        hir.param("p", point_ty),
+        hir.param("q", opt_point),
+    ];
+    return hir.function("plain", TYPE_UNIT, locals, [
+        hir.print_([names, none, p]),
+        hir.print_(
+            [hir.new_list(point_ty, [p], point_list), hir.tuple_([p, hir.str_("a")], point_str_tuple), q],
+        ),
+        hir.eprint_([hir.ex(HirExprKind.DictNew(key=TYPE_STR, value=point_ty, entries=[
+            HirDictEntry(key=hir.str_("p"), value=p),
+        ]), str_point_dict)]),
+    ]);
+}
+
+# fn text(names: dict<str, str>, none: set<str>, p: Point, q: Point | None) -> str {
+#     let inner = f"{[p, p]} {(q, 1)} {q}";
+#     return f"{names} {none} {p} {inner} {repr([names])}";
+# }
+fn nested_text(types: TypeArena) -> HirFunction {
+    let str_str_dict = types.dict_of(TYPE_STR, TYPE_STR);
+    let str_set = types.set_of(TYPE_STR);
+    let point_ty = types.class_ty(0);
+    let opt_point = types.optional_of(point_ty);
+    let point_list = types.list_of(point_ty);
+    let opt_point_int_tuple = types.tuple_of([opt_point, TYPE_INT]);
+    let str_str_dict_list = types.list_of(str_str_dict);
+    let names = hir.get(0, str_str_dict);
+    let none = hir.get(1, str_set);
+    let p = hir.get(2, point_ty);
+    let q = hir.get(3, opt_point);
+    let inner = hir.get(4, TYPE_STR);
+    let locals = [
+        hir.param("names", str_str_dict),
+        hir.param("none", str_set),
+        hir.param("p", point_ty),
+        hir.param("q", opt_point),
+        hir.local("inner", TYPE_STR),
+    ];
+    return hir.function("text", TYPE_STR, locals, [
+        hir.set_(4, hir.ex(HirExprKind.FString([
+            HirFStringPart.Value(expr=hir.ex(HirExprKind.Repr(
+                hir.new_list(point_ty, [p, p], point_list),
+            ), TYPE_STR), spec=FormatSpec.Display),
+            HirFStringPart.Literal(" "),
+            HirFStringPart.Value(expr=hir.ex(HirExprKind.Repr(
+                hir.tuple_([q, hir.int_(1)], opt_point_int_tuple),
+            ), TYPE_STR), spec=FormatSpec.Display),
+            HirFStringPart.Literal(" "),
+            HirFStringPart.Value(expr=q, spec=FormatSpec.Display),
+        ]), TYPE_STR)),
+        hir.ret(hir.ex(HirExprKind.FString([
+            HirFStringPart.Value(expr=hir.ex(HirExprKind.Repr(names), TYPE_STR), spec=FormatSpec.Display),
+            HirFStringPart.Literal(" "),
+            HirFStringPart.Value(expr=hir.ex(HirExprKind.Repr(none), TYPE_STR), spec=FormatSpec.Display),
+            HirFStringPart.Literal(" "),
+            HirFStringPart.Value(expr=p, spec=FormatSpec.Display),
+            HirFStringPart.Literal(" "),
+            HirFStringPart.Value(expr=inner, spec=FormatSpec.Display),
+            HirFStringPart.Literal(" "),
+            HirFStringPart.Value(expr=hir.ex(HirExprKind.Repr(hir.new_list(str_str_dict, [
+                names,
+            ], str_str_dict_list)), TYPE_STR), spec=FormatSpec.Display),
+        ]), TYPE_STR)),
+    ]);
+}
+
+# fn main() {
+#     let names = {"a": "b\n", "c": "d"};
+#     let none: set<str> = set();
+#     let p = Point(x=1, y=2);
+#     plain(names, none, p, p);
+#     plain({}, {"s"}, p, None);
+#     print(text(names, none, p, None));
+# }
+fn nested_main(types: TypeArena) -> HirFunction {
+    let str_str_dict = types.dict_of(TYPE_STR, TYPE_STR);
+    let str_set = types.set_of(TYPE_STR);
+    let point_ty = types.class_ty(0);
+    let opt_point = types.optional_of(point_ty);
+    let names = hir.get(0, str_str_dict);
+    let none = hir.get(1, str_set);
+    let p = hir.get(2, point_ty);
+    let locals = [hir.local("names", str_str_dict), hir.local("none", str_set), hir.local("p", point_ty)];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.ex(HirExprKind.DictNew(key=TYPE_STR, value=TYPE_STR, entries=[
+            HirDictEntry(key=hir.str_("a"), value=hir.str_("b\n")),
+            HirDictEntry(key=hir.str_("c"), value=hir.str_("d")),
+        ]), str_str_dict)),
+        hir.set_(1, hir.ex(HirExprKind.SetNew(elem=TYPE_STR, items=[]), str_set)),
+        hir.set_(2, hir.new_(0, [hir.int_(1), hir.int_(2)], [0, 1], point_ty)),
+        HirStmt.Expr(hir.call(1, [names, none, p, hir.get(2, opt_point)], TYPE_UNIT)),
+        HirStmt.Expr(hir.call(1, [
+            hir.ex(HirExprKind.DictNew(key=TYPE_STR, value=TYPE_STR, entries=[]), str_str_dict),
+            hir.ex(HirExprKind.SetNew(elem=TYPE_STR, items=[hir.str_("s")]), str_set),
+            p,
+            hir.ex(HirExprKind.NoneRef, opt_point),
+        ], TYPE_UNIT)),
+        hir.print_([hir.call(2, [names, none, p, hir.ex(HirExprKind.NoneRef, opt_point)], TYPE_STR)]),
+    ]);
+}
+
+# struct Point {
+#     x: int
+#     y: int
+# }
+pub fn nested() -> HirProgram {
+    let types = TypeArena.new();
+    hir.declare_struct(types, "Point", [("x", TYPE_INT), ("y", TYPE_INT)]);
+    types.freeze_layouts();
+    let prog = hir.program(
+        types,
+        [nested_point_repr(types), nested_plain(types), nested_text(types), nested_main(types)],
+    );
+    prog.protocols.repr.insert(Nominal.Struct(0), 0);
     return prog;
 }

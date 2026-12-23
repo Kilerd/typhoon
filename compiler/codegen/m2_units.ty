@@ -201,9 +201,33 @@ fn test_dead_code() {
     ]), "an optional value printed after a panic");
 }
 
+# fn main() {
+#     let sum: list<int> | None = [1] + [2];
+# }
+#
+# The checker gives the sum the type of what it is stored in.
+fn test_sum_stored_as_optional() {
+    let types = TypeArena.new();
+    let ints = types.list_of(TYPE_INT);
+    let slot = types.optional_of(ints);
+    let one = hir.new_list(TYPE_INT, [hir.int_(1)], ints);
+    let two = hir.new_list(TYPE_INT, [hir.int_(2)], ints);
+    let sum = hir.ex(HirExprKind.ListConcat(lhs=one, rhs=two), slot);
+    let main = hir.function("main", TYPE_UNIT, [hir.local("sum", slot)], [hir.set_(0, sum)]);
+    let text = codegen_mod.emit_program_chunks(hir.program(types, [main]))[1].decode_lossy();
+    check_text(text[text.find("  %t9 = "):], "\n".join([
+        "  %t9 = call ptr @ty_list_concat(ptr %t1, ptr %t5, i64 8, i8 1)",
+        "  store ptr %t9, ptr %sum.addr, align 8",
+        "  ret void",
+        "}",
+        "",
+    ]), "a sum of lists stored as an optional value");
+}
+
 pub fn run_container_unit_tests() {
     test_new_tables();
     test_enum_keys();
     test_incomparable_values();
     test_dead_code();
+    test_sum_stored_as_optional();
 }
