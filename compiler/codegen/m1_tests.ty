@@ -1,0 +1,93 @@
+# Self-tests of the code generator.
+#
+# Every program of `codegen.m1_programs` must give the text stage0 `emit-ir`
+# writes for its source, byte for byte. With `TYPHOON_CODEGEN_LIVE_LINK_TEST=1`
+# the programs are also linked with `clang` and run, which needs the toolchain
+# and the runtime archive.
+
+import std.env;
+
+import codegen.m1_golden_calls;
+import codegen.m1_golden_control;
+import codegen.m1_golden_output;
+import codegen.m1_golden_scalars;
+import codegen.m1_programs;
+import codegen.m1_slices;
+import codegen.m1_support;
+import codegen.m1_support.check_module;
+import codegen.m1_units;
+import codegen.mod as codegen_mod;
+import driver.mod as driver_mod;
+import driver.toolchain.Toolchain;
+import sema.hir_program.HirProgram;
+import support.path as path_util;
+
+# Links `prog` in `dir`, runs it, and checks what it writes and its exit code.
+fn check_run(tc: Toolchain, dir: str, prog: HirProgram, stdout: str, stderr: str, status: int) {
+    let path = path_util.join(dir, "prog");
+    let ir = codegen_mod.emit_program(prog);
+    let linked = driver_mod.link_ir(tc, ir, path, driver_mod.default_link_options());
+    if linked is Err {
+        m1_support.fail(f"linking: {linked}");
+        return;
+    }
+    let run = driver_mod.run_binary(path, []).expect("run a linked program");
+    m1_support.check_text(run.stdout_text(), stdout, "stdout of a linked program");
+    m1_support.check_text(run.stderr_text(), stderr, "stderr of a linked program");
+    m1_support.check_int(run.status, status, "exit code of a linked program");
+}
+
+fn test_live_link() {
+    let enabled = env.get("TYPHOON_CODEGEN_LIVE_LINK_TEST");
+    if enabled is None {
+        return;
+    }
+    if enabled != "1" {
+        return;
+    }
+    let tc = driver_mod.find_toolchain().expect("find the toolchain");
+    let temp = driver_mod.make_temp_dir("typhoon-codegen").expect("a temporary directory");
+    let dir = temp.path();
+    check_run(tc, dir, m1_programs.hello(), "Hello, Typhoon!\n", "", 0);
+    check_run(tc, dir, m1_programs.fibonacci(), "6765\n", "", 0);
+    let integers = "-4 3 -6 0\n-3.4 289 3125 4\n-68 -1 40 -1\n17 -17 5 -17.0\n";
+    check_run(tc, dir, m1_programs.integers(), integers, "", 0);
+    let floats = "\n".join([
+        "5.5 9.5 -15.0 -3.75",
+        "-4.0 -0.5 2.7386127875258306 56.25 0.017777777777777778",
+        "-7.5 7.5 2.0 7 -2.0 7.5",
+        "0.1 1e+300 0.30000000000000004",
+        "",
+    ]);
+    check_run(tc, dir, m1_programs.floats(), floats, "", 0);
+    check_run(tc, dir, m1_programs.edges(), "0 é\\\n\t\n", "panic: negative shift amount\n", 101);
+    let logic = "1\n0\n2\nTrue\n-1\nTrue True True True 3\n3\nTrue False True\n";
+    check_run(tc, dir, m1_programs.logic(), logic, "", 0);
+    check_run(tc, dir, m1_programs.optionals(), "6\nNone True None 5\n", "", 0);
+    check_run(tc, dir, m1_programs.loops(), "1\n3\n4\n0\n1\n2\n10\n6\n2\n2\n1\n0\n5\n", "", 0);
+    let output = "\n2 1.5 True é\"\nn=2 x=1.50 é\"{} 1.5 False\n\"é\\\"\" 1.5é\"\n";
+    check_run(tc, dir, m1_programs.output(), output, "é\" 2\n", 0);
+    check_run(tc, dir, m1_programs.calls(), "x 1.0\n2.0\nx 2.0\nk 4.0\n12.0\n", "", 3);
+    check_run(tc, dir, m1_programs.containers(), "ok\n", "", 0);
+    check_run(tc, dir, m1_programs.structs(), "ok\n", "", 0);
+    temp.cleanup_ignore_errors();
+    print("codegen live link test ok");
+}
+
+pub fn run_codegen_m1_self_test() {
+    check_module(m1_programs.hello(), m1_golden_calls.hello(), "hello");
+    check_module(m1_programs.fibonacci(), m1_golden_calls.fibonacci(), "fibonacci");
+    check_module(m1_programs.logic(), m1_golden_calls.logic(), "logic");
+    check_module(m1_programs.calls(), m1_golden_calls.calls(), "calls");
+    check_module(m1_programs.loops(), m1_golden_control.loops(), "loops");
+    check_module(m1_programs.optionals(), m1_golden_control.optionals(), "optionals");
+    check_module(m1_programs.integers(), m1_golden_scalars.integers(), "integers");
+    check_module(m1_programs.floats(), m1_golden_scalars.floats(), "floats");
+    check_module(m1_programs.edges(), m1_golden_scalars.edges(), "edges");
+    check_module(m1_programs.output(), m1_golden_output.output(), "output");
+    check_module(m1_programs.containers(), m1_golden_output.containers(), "containers");
+    check_module(m1_programs.structs(), m1_golden_output.structs(), "structs");
+    m1_units.run_unit_tests();
+    m1_slices.run_slice_tests();
+    test_live_link();
+}

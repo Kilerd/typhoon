@@ -1,0 +1,315 @@
+# Checks of what no whole program of `codegen.m1_programs` shows: layouts,
+# constants, single nodes, and how a module is put together.
+
+import codegen.m1_programs;
+import codegen.m1_support as hir;
+import codegen.m1_support.check_int;
+import codegen.m1_support.check_text;
+import codegen.mod as codegen_mod;
+import codegen.print.PrintContext;
+import codegen.state.Emitter;
+import codegen.state.Tbaa;
+import codegen.stmts.alloc_locals;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.types_core.TypeArena;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_opaque.OpaqueKind;
+
+fn emitter(types: TypeArena) -> Emitter {
+    return Emitter.new(hir.program(types, [hir.function("main", TYPE_UNIT, [], [])]));
+}
+
+# What the expression `value` generates in a function whose locals 0 and 1 are a
+# `float` and an `int`: the instructions, then the operand.
+fn body_of(value: HirExpr) -> str {
+    let locals = [hir.local("x", TYPE_FLOAT), hir.local("n", TYPE_INT)];
+    let main = hir.function("main", TYPE_UNIT, locals, []);
+    let callee = hir.function("f", TYPE_INT, [hir.param("a", TYPE_FLOAT), hir.param("b", TYPE_INT)], []);
+    let e = Emitter.new(hir.program(TypeArena.new(), [callee, main]));
+    alloc_locals(e, main, main.slot_names());
+    let operand = e.expr(main, value);
+    return f"{e.body.to_str()}{operand}";
+}
+
+fn check_layout(e: Emitter, ty: int, llvm: str, size: int, align: int) {
+    let name = e.types.name(ty);
+    check_text(e.llvm_ty(ty), llvm, f"type of {name}");
+    check_int(e.size_of(ty), size, f"size of {name}");
+    check_int(e.align_of(ty), align, f"alignment of {name}");
+}
+
+fn test_layouts() {
+    let types = TypeArena.new();
+    let named = m1_programs.declare_types(types);
+    let e = emitter(types);
+    check_layout(e, TYPE_INT, "i64", 8, 8);
+    check_layout(e, TYPE_FLOAT, "double", 8, 8);
+    check_layout(e, TYPE_BOOL, "i1", 1, 1);
+    check_layout(e, TYPE_STR, "ptr", 8, 8);
+    check_layout(e, TYPE_UNIT, "void", 0, 8);
+    check_layout(e, types.c_ptr(), "ptr", 8, 8);
+    check_layout(e, types.dict_of(TYPE_STR, TYPE_INT), "ptr", 8, 8);
+    check_layout(e, types.set_of(TYPE_INT), "ptr", 8, 8);
+    check_layout(e, types.optional_of(TYPE_INT), "{ i8, i64 }", 16, 8);
+    check_layout(e, types.optional_of(TYPE_BOOL), "{ i8, i8 }", 2, 1);
+    check_layout(e, types.optional_of(TYPE_STR), "ptr", 8, 8);
+    check_layout(e, types.result_of(TYPE_UNIT, TYPE_BOOL), "{ i8, i8 }", 2, 1);
+    check_layout(e, types.result_of(TYPE_BOOL, TYPE_STR), "{ i8, i8, ptr }", 16, 8);
+    check_layout(e, types.tuple_of([TYPE_BOOL]), "{ i8 }", 1, 1);
+    check_layout(e, types.tuple_of([TYPE_BOOL, TYPE_INT, TYPE_BOOL]), "{ i8, i64, i8 }", 24, 8);
+    check_layout(e, named[0], "ptr", 8, 8);
+    check_layout(e, named[1], "i32", 4, 4);
+    check_layout(e, named[2], "%E.1", 16, 8);
+    check_layout(e, named[3], "ptr", 8, 8);
+    check_layout(e, types.tuple_of([named[1], TYPE_BOOL]), "{ i32, i8 }", 8, 4);
+    check_layout(e, types.optional_of(named[1]), "{ i8, i32 }", 8, 4);
+    check_int(e.atomic_flag(TYPE_INT), 1, "an int holds no pointer");
+    check_int(e.atomic_flag(TYPE_STR), 0, "a str is a pointer");
+    let (pair, _) = types.declare_class("Pair");
+    types.set_fields(pair, [FieldInfo(name="a", ty=TYPE_STR), FieldInfo(name="b", ty=types.optional_of(TYPE_INT))]);
+    let (mixed, _) = types.declare_enum(StructPath.bare("Mixed"));
+    let payload = VariantShape.Tuple([TYPE_INT, TYPE_STR, named[1], TYPE_BOOL]);
+    types.set_variants(mixed, [VariantInfo(name="All", shape=payload)]);
+    types.freeze_layouts();
+    e.emit_type_defs();
+    check_text(e.type_defs.to_str(), "\n".join([
+        "%C.0 = type { i64, i8 }",
+        "%C.1 = type { ptr, { i8, i64 } }",
+        "%E.1 = type { i32, i8, double }",
+        "%E.2.0 = type { i32 }",
+        "%E.2.1 = type { i32, ptr, { i8, i64 } }",
+        "%E.3 = type { i32, i8, i32, ptr, i64 }",
+        "",
+    ]), "type definitions");
+    check_text(Tbaa.ClassField.suffix(), ", !tbaa !7", "the tag of a field");
+    check_text(e.store_ty(TYPE_BOOL), "i8", "a bool in memory");
+    check_text(e.llvm_ret_ty(TYPE_UNIT), "void", "no result");
+}
+
+fn test_constants() {
+    # `str` spells these powers of two with too few digits to read them back.
+    check_text(body_of(hir.float_(2.0 ** -791.0)), "0x0E80000000000000", "2^-791");
+    check_text(body_of(hir.float_(2.0 ** 863.0)), "0x75E0000000000000", "2^863");
+    check_text(body_of(hir.float_(1e15)), "0x430C6BF526340000", "1e15");
+    check_text(body_of(hir.float_(1e16)), "1.0e16", "1e16");
+    check_text(body_of(hir.float_(-0.0)), "-0.0", "negative zero");
+    check_text(body_of(hir.float_(1e-5)), "1.0e-5", "1e-5");
+    check_text(body_of(hir.int_(-9223372036854775807 - 1)), "-9223372036854775808", "smallest int");
+    check_text(body_of(hir.ex(HirExprKind.Unit, TYPE_UNIT)), "", "unit");
+}
+
+fn test_scalar_nodes() {
+    let neg = hir.ex(HirExprKind.IntNeg(hir.int_(3)), TYPE_INT);
+    check_text(body_of(neg), "  %t1 = sub i64 0, 3\n%t1", "negation");
+    let hash_bool = hir.ex(HirExprKind.Hash(hir.bool_(True)), TYPE_INT);
+    check_text(body_of(hash_bool), "  %t1 = zext i1 true to i64\n%t1", "hash of a bool");
+    let hash_str = hir.ex(HirExprKind.Hash(hir.str_("k")), TYPE_INT);
+    check_text(body_of(hash_str), "  %t1 = call i64 @ty_str_hash(ptr @str.0)\n%t1", "hash of a str");
+    let same = HirExprKind.RefEq(lhs=hir.str_("a"), rhs=hir.str_("b"), negated=True);
+    check_text(body_of(hir.ex(same, TYPE_BOOL)), "  %t1 = icmp ne ptr @str.0, @str.1\n%t1", "`is not`");
+    let stmts = hir.block([HirStmt.Group(hir.block([HirStmt.Expr(neg)]))]);
+    let seq = hir.ex(HirExprKind.Seq(stmts=stmts, value=hir.int_(4)), TYPE_INT);
+    check_text(body_of(seq), "  %t1 = sub i64 0, 3\n4", "statements before a value");
+}
+
+fn check_op(value: HirExpr, op: str, ty: str, lhs: str, rhs: str) {
+    check_text(body_of(value), f"  %t1 = {op} {ty} {lhs}, {rhs}\n%t1", op);
+}
+
+fn test_operators() {
+    let one = hir.int_(1);
+    let two = hir.int_(2);
+    check_op(hir.int_bin(IntOp.Mul, one, two), "mul", "i64", "1", "2");
+    check_op(hir.int_bin(IntOp.Shl, one, hir.int_(0)), "shl", "i64", "1", "0");
+    check_op(hir.int_bin(IntOp.Shl, one, hir.int_(63)), "shl", "i64", "1", "63");
+    check_text(body_of(hir.int_bin(IntOp.Shl, one, hir.int_(64))), "0", "a shift by 64");
+    check_op(hir.int_bin(IntOp.Shr, two, hir.int_(0)), "ashr", "i64", "2", "0");
+    let ops = [CmpOp.Eq, CmpOp.Ne, CmpOp.Lt, CmpOp.Le, CmpOp.Gt, CmpOp.Ge];
+    let ints = ["eq", "ne", "slt", "sle", "sgt", "sge"];
+    let bools = ["eq", "ne", "ult", "ule", "ugt", "uge"];
+    let floats = ["oeq", "une", "olt", "ole", "ogt", "oge"];
+    for i in range(len(ops)) {
+        let op = ops[i];
+        check_op(hir.int_cmp(op, one, two), f"icmp {ints[i]}", "i64", "1", "2");
+        let on_bools = HirExprKind.BoolCmp(op=op, lhs=hir.bool_(True), rhs=hir.bool_(False));
+        check_op(hir.ex(on_bools, TYPE_BOOL), f"icmp {bools[i]}", "i1", "true", "false");
+        let on_floats = HirExprKind.FloatCmp(op=op, lhs=hir.float_(1.5), rhs=hir.float_(2.5));
+        check_op(hir.ex(on_floats, TYPE_BOOL), f"fcmp {floats[i]}", "double", "1.5", "2.5");
+    }
+}
+
+# Written arguments are evaluated in source order, the others after them, and
+# all are passed in parameter order.
+fn test_argument_order() {
+    let args = [hir.get(0, TYPE_FLOAT), hir.get(1, TYPE_INT)];
+    let x = "load double, ptr %x.addr, align 8";
+    let n = "load i64, ptr %n.addr, align 8";
+    let swapped = HirExprKind.Call(func=0, args=args, eval_order=[1, 0]);
+    check_text(body_of(hir.ex(swapped, TYPE_INT)), "\n".join([
+        f"  %t1 = {n}",
+        f"  %t2 = {x}",
+        "  %t3 = call i64 @ty_user_f(double %t2, i64 %t1)",
+        "%t3",
+    ]), "keyword arguments in another order");
+    let partial = HirExprKind.Call(func=0, args=args, eval_order=[1]);
+    check_text(body_of(hir.ex(partial, TYPE_INT)), "\n".join([
+        f"  %t1 = {n}",
+        f"  %t2 = {x}",
+        "  %t3 = call i64 @ty_user_f(double %t2, i64 %t1)",
+        "%t3",
+    ]), "a default before a written argument");
+    let e = emitter(TypeArena.new());
+    let _ = e.call_protocol(0, [(TYPE_INT, "7"), (TYPE_BOOL, "true")]);
+    check_text(e.body.to_str(), "  %t1 = call void @ty_user_main(i64 7, i1 true)\n", "a protocol call");
+}
+
+# Of the opaque types only an `IoError` can be printed.
+fn test_opaque_values() {
+    let types = TypeArena.new();
+    let e = emitter(types);
+    e.print_value(types.opaque_ty(OpaqueKind.IoError), "%e", PrintContext.Stdout);
+    e.print_value(types.opaque_ty(OpaqueKind.Command), "%c", PrintContext.Stdout);
+    check_text(e.body.to_str(), "  call void @ty_print_io_error(ptr %e)\n", "an opaque value");
+    check_text(e.decls.lines[0], "declare void @ty_print_io_error(ptr) nounwind", "printing an IoError");
+    let _ = e.expr(e.program.functions[0], hir.ex(HirExprKind.Hash(hir.str_("k")), TYPE_INT));
+    let hash = "declare i64 @ty_str_hash(ptr nocapture readonly) nounwind willreturn";
+    check_text(e.decls.lines[1], hash, "hashing a str");
+}
+
+# `if` with an `else`, neither of which falls through, and what comes after a
+# function's last statement when it has a result.
+fn test_dead_ends() {
+    let cond = hir.get(0, TYPE_BOOL);
+    let either = HirStmt.If(
+        cond=cond,
+        then=hir.block([hir.ret(hir.int_(1))]),
+        else_=hir.block([hir.ret(hir.int_(2))]),
+    );
+    let pick = hir.function("pick", TYPE_INT, [hir.param("c", TYPE_BOOL)], [either]);
+    let main = hir.function("main", TYPE_UNIT, [], []);
+    let chunks = codegen_mod.emit_program_chunks(hir.program(TypeArena.new(), [pick, main]));
+    check_int(len(chunks), 5, "a piece per function");
+    check_text(chunks[1].decode_lossy(), "\n".join([
+        "",
+        "; fn pick(c: bool) -> int",
+        "define internal i64 @ty_user_pick(i1 %c.arg) nounwind {",
+        "entry:",
+        "  %c.addr = alloca i1, align 1",
+        "  store i1 %c.arg, ptr %c.addr, align 1",
+        "  %t1 = load i1, ptr %c.addr, align 1",
+        "  br i1 %t1, label %if.then.1, label %if.else.2",
+        "",
+        "if.then.1:",
+        "  ret i64 1",
+        "",
+        "if.else.2:",
+        "  ret i64 2",
+        "",
+        "if.end.3:",
+        "  unreachable",
+        "}",
+        "",
+    ]), "a branch that returns either way");
+}
+
+# ---- Modules ----
+
+fn joined(chunks: list<bytes>) -> str {
+    let out = bytes();
+    for chunk in chunks {
+        out.extend(chunk);
+    }
+    return out.decode_lossy();
+}
+
+# A C function the runtime declares too keeps the declaration of the runtime.
+fn test_declarations() {
+    let e = Emitter.new(hir.program(TypeArena.new(), [hir.function("main", TYPE_UNIT, [], [])]));
+    e.uses_env_args = True;
+    e.extern_decls.add("declare void @ty_rt_init(i64)");
+    e.extern_decls.add("declare i64 @strlen(ptr)");
+    e.extern_decls.add("declare i64 @strlen(ptr)");
+    e.emit_program();
+    check_text(joined(codegen_mod.module_chunks(e)), "\n".join([
+        "; Generated by the typhoon compiler (DESIGN.md section 6.2).",
+        "; LLVM 18+ textual IR, opaque pointers.",
+        "",
+        "",
+        "; fn main() -> None",
+        "define internal void @ty_user_main() nounwind {",
+        "entry:",
+        "  ret void",
+        "}",
+        "",
+        "; the process entry point",
+        "define i32 @main(i32 %argc, ptr %argv) nounwind {",
+        "entry:",
+        "  call void @ty_rt_init()",
+        "  call void @ty_rt_set_args(i32 %argc, ptr %argv)",
+        "  call void @ty_user_main()",
+        "  call void @ty_rt_exit(i32 0)",
+        "  unreachable",
+        "}",
+        "",
+        "; -- runtime and intrinsics ---------------------------------------",
+        "declare void @ty_rt_exit(i32) noreturn nounwind",
+        "declare void @ty_rt_init()",
+        "declare void @ty_rt_set_args(i32, ptr) nounwind",
+        "",
+        "; -- extern C declarations ----------------------------------------",
+        "declare i64 @strlen(ptr)",
+        "",
+    ]), "declarations");
+}
+
+# No piece grows with the program: many functions are many pieces, and many
+# constants are cut into pieces too.
+fn test_pieces() {
+    let functions: list<HirFunction> = [];
+    let pad = "x".encode();
+    while len(pad) < 1000 {
+        pad.extend(pad[:]);
+    }
+    let filler = pad.decode_lossy();
+    for i in range(200) {
+        functions.append(hir.function(f"f{i}", TYPE_UNIT, [], [hir.print_([hir.str_(f"{i}{filler}")])]));
+    }
+    functions.append(hir.function("main", TYPE_UNIT, [], []));
+    let prog: HirProgram = hir.program(TypeArena.new(), functions);
+    let chunks = codegen_mod.emit_program_chunks(prog);
+    let mut longest = 0;
+    for chunk in chunks {
+        longest = max(longest, len(chunk));
+    }
+    if longest > 70000 {
+        hir.fail(f"a piece of {longest} bytes");
+    }
+    check_int(len(chunks), 209, "pieces of a module of 200 functions");
+    check_text(joined(chunks), codegen_mod.emit_program(prog), "pieces make up the module");
+}
+
+pub fn run_unit_tests() {
+    test_layouts();
+    test_constants();
+    test_scalar_nodes();
+    test_operators();
+    test_argument_order();
+    test_opaque_values();
+    test_dead_ends();
+    test_declarations();
+    test_pieces();
+}

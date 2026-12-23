@@ -1,0 +1,273 @@
+# Checks of `codegen.slots.slice_locals`: a local is kept as a slice only while
+# every read of it is the key of a table, so each place a node can read a local
+# from is tried once.
+
+import ast.ops.Variant;
+import codegen.m1_support as hir;
+import codegen.m1_support.check_int;
+import codegen.m1_support.check_text;
+import codegen.slots.slice_locals;
+import codegen.state.Emitter;
+import codegen.stmts.alloc_locals;
+import sema.hir_kinds.BytesMethod;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.ExternRet;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.MinMax;
+import sema.hir_kinds.NumberKind;
+import sema.hir_kinds.PropagateKind;
+import sema.hir_kinds.StrMethod;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirDictEntry;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirExternCall;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_nodes.HirSwitchArm;
+import sema.hir_program.HirFunction;
+import sema.hir_std.StdFn;
+import sema.types_core.TypeArena;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+
+# `let k = "abc"[0:n]`, for the local 1.
+fn slice_assign() -> HirStmt {
+    let slice = HirExprKind.StrSlice(string=hir.str_("abc"), start=hir.int_(0), stop=hir.get(0, TYPE_INT));
+    return hir.set_(1, hir.ex(slice, TYPE_STR));
+}
+
+# The nodes with one operand, applied to `k`.
+fn unary_reads(k: HirExpr) -> list<HirExprKind> {
+    return [
+        HirExprKind.IntNeg(k),
+        HirExprKind.IntNot(k),
+        HirExprKind.IntSquare(k),
+        HirExprKind.IntAbs(k),
+        HirExprKind.IntToFloat(k),
+        HirExprKind.Not(k),
+        HirExprKind.FloatNeg(k),
+        HirExprKind.FloatAbs(k),
+        HirExprKind.FloatSqrt(k),
+        HirExprKind.FloatSquare(k),
+        HirExprKind.FloatFence(k),
+        HirExprKind.FloatToInt(k),
+        HirExprKind.StrLen(k),
+        HirExprKind.StrFrom(k),
+        HirExprKind.Repr(k),
+        HirExprKind.Hash(k),
+        HirExprKind.ParseNumber(kind=NumberKind.Int, text=k),
+        HirExprKind.ListLen(k),
+        HirExprKind.ListPop(k),
+        HirExprKind.ListClear(k),
+        HirExprKind.ListWithCapacity(elem=TYPE_INT, cap=k),
+        HirExprKind.Sorted(k),
+        HirExprKind.HashLen(k),
+        HirExprKind.HashKeys(k),
+        HirExprKind.DictValues(k),
+        HirExprKind.DictItems(k),
+        HirExprKind.TupleGet(tuple=k, index=0),
+        HirExprKind.GetField(obj=k, struct_id=0, field=0),
+        HirExprKind.IsNone(value=k, negated=False),
+        HirExprKind.OptionalSome(k),
+        HirExprKind.OptionalValue(k),
+        HirExprKind.EnumTag(k),
+        HirExprKind.EnumField(value=k, enum_id=0, variant_idx=0, field_idx=0),
+        HirExprKind.ResultCtor(variant=Variant.Ok_, value=k),
+        HirExprKind.IsVariant(value=k, variant=Variant.Ok_, negated=False),
+        HirExprKind.ResultPayload(value=k, variant=Variant.Ok_),
+        HirExprKind.Propagate(value=k, kind=PropagateKind.Result),
+        HirExprKind.Bytes(HirBytesExpr.Len(k)),
+        HirExprKind.Bytes(HirBytesExpr.Ord(k)),
+        HirExprKind.Bytes(HirBytesExpr.Chr(k)),
+        HirExprKind.Bytes(HirBytesExpr.FloatToBits(k)),
+        HirExprKind.Bytes(HirBytesExpr.FloatFromBits(k)),
+    ];
+}
+
+# The nodes with two operands, applied to `a` and `b`.
+fn binary_reads(a: HirExpr, b: HirExpr) -> list<HirExprKind> {
+    return [
+        HirExprKind.IntBin(op=IntOp.Add, lhs=a, rhs=b),
+        HirExprKind.IntDiv(lhs=a, rhs=b),
+        HirExprKind.IntCmp(op=CmpOp.Eq, lhs=a, rhs=b),
+        HirExprKind.IntMinMax(op=MinMax.Min, lhs=a, rhs=b),
+        HirExprKind.FloatBin(op=FloatOp.Add, lhs=a, rhs=b),
+        HirExprKind.FloatCmp(op=CmpOp.Eq, lhs=a, rhs=b),
+        HirExprKind.FloatMinMax(op=MinMax.Min, lhs=a, rhs=b),
+        HirExprKind.BoolCmp(op=CmpOp.Eq, lhs=a, rhs=b),
+        HirExprKind.StrCmp(op=CmpOp.Eq, lhs=a, rhs=b),
+        HirExprKind.StrConcat(lhs=a, rhs=b),
+        HirExprKind.And(lhs=a, rhs=b),
+        HirExprKind.Or(lhs=a, rhs=b),
+        HirExprKind.ListConcat(lhs=a, rhs=b),
+        HirExprKind.ListGet(list=a, index=b),
+        HirExprKind.ListAppend(list=a, value=b),
+        HirExprKind.Contains(haystack=a, needle=b, negated=False),
+        HirExprKind.RefEq(lhs=a, rhs=b, negated=False),
+        HirExprKind.StructEq(op=CmpOp.Eq, lhs=a, rhs=b),
+        HirExprKind.TableKey(table=a, pos=b),
+        HirExprKind.ResultUnwrapOr(value=a, default=b),
+        HirExprKind.Bytes(HirBytesExpr.Get(bytes=a, index=b)),
+        HirExprKind.Bytes(HirBytesExpr.Concat(lhs=a, rhs=b)),
+        HirExprKind.Bytes(HirBytesExpr.Eq(op=CmpOp.Eq, lhs=a, rhs=b)),
+        HirExprKind.Call(func=0, args=[a, b], eval_order=[]),
+        HirExprKind.Print(args=[a, b], stderr=False),
+        HirExprKind.ListNew(elem=TYPE_STR, items=[a, b]),
+        HirExprKind.TupleNew([a, b]),
+        HirExprKind.New(struct_id=0, fields=[a, b], eval_order=[]),
+        HirExprKind.SetNew(elem=TYPE_STR, items=[a, b]),
+        HirExprKind.EnumCtor(enum_id=0, variant_idx=0, args=[a, b], eval_order=[]),
+        HirExprKind.StdCall(func=StdFn.EnvGet, args=[a, b]),
+        HirExprKind.ExternCall(HirExternCall(symbol="f", display="f", params=[], ret=ExternRet.Void, args=[a, b])),
+    ];
+}
+
+# The other ways to read `k` than as the key of a table.
+fn other_reads(k: HirExpr) -> list<HirExprKind> {
+    let one = hir.int_(1);
+    let block = hir.block([]);
+    return [
+        HirExprKind.StrMethod(op=StrMethod.Upper, recv=k, args=[]),
+        HirExprKind.StrMethod(op=StrMethod.Find, recv=one, args=[k]),
+        HirExprKind.StrSlice(string=k, start=one, stop=one),
+        HirExprKind.ListInsert(list=one, index=one, value=k),
+        HirExprKind.Seq(stmts=block, value=k),
+        HirExprKind.Seq(stmts=hir.block([HirStmt.Expr(k)]), value=one),
+        HirExprKind.ResultUnwrap(value=k, expected=Variant.Ok_, message=None),
+        HirExprKind.ResultUnwrap(value=one, expected=Variant.Ok_, message=k),
+        HirExprKind.FString([HirFStringPart.Value(expr=k, spec=FormatSpec.Display)]),
+        HirExprKind.Bytes(HirBytesExpr.Slice(bytes=k, start=one, stop=one)),
+        HirExprKind.Bytes(HirBytesExpr.Method(op=BytesMethod.Extend, recv=k, args=[])),
+        HirExprKind.Bytes(HirBytesExpr.Method(op=BytesMethod.Extend, recv=one, args=[k])),
+        HirExprKind.DictNew(key=TYPE_STR, value=TYPE_INT, entries=[HirDictEntry(key=k, value=one)]),
+        HirExprKind.DictGet(dict=k, key=one),
+        HirExprKind.HashContains(table=k, key=one, negated=False),
+        HirExprKind.SetAdd(set=k, value=one),
+        HirExprKind.SetRemove(set=k, value=one, strict=True),
+        HirExprKind.DictGet(dict=one, key=hir.ex(HirExprKind.StrFrom(k), TYPE_STR)),
+        HirExprKind.DictGetOr(dict=k, key=one, default=one),
+        HirExprKind.DictGetOr(dict=one, key=one, default=k),
+        HirExprKind.DictPop(dict=k, key=one, default=None),
+        HirExprKind.DictPop(dict=one, key=one, default=k),
+        HirExprKind.TableProbe(table=one, hash=one, after=k),
+    ];
+}
+
+# Statements that read `k`, the local 1, in each of the places a statement has, or
+# that use it as their loop variable.
+fn reading_stmts(k: HirExpr) -> list<HirStmt> {
+    let one = hir.int_(1);
+    let empty = hir.block([]);
+    let read = hir.block([HirStmt.Expr(k)]);
+    let arm = HirSwitchArm(value=0, body=read);
+    return [
+        HirStmt.If(cond=k, then=empty, else_=None),
+        HirStmt.If(cond=one, then=read, else_=None),
+        HirStmt.If(cond=one, then=empty, else_=read),
+        HirStmt.While(cond=k, body=empty),
+        HirStmt.While(cond=one, body=read),
+        hir.for_range(0, one, k, one, []),
+        hir.for_range(0, one, one, one, [HirStmt.Expr(k)]),
+        hir.for_range(1, one, one, one, []),
+        HirStmt.ForEach(var=0, iter=k, over=IterKind.Str, body=empty),
+        HirStmt.ForEach(var=0, iter=one, over=IterKind.Str, body=read),
+        HirStmt.ForEach(var=1, iter=one, over=IterKind.Str, body=empty),
+        HirStmt.SetIndex(list=one, index=one, value=k),
+        HirStmt.SetByte(bytes=one, index=one, value=k),
+        HirStmt.DictSet(dict=one, key=one, value=k),
+        HirStmt.DictSet(dict=k, key=one, value=one),
+        HirStmt.SetField(obj=one, struct_id=0, field=0, value=k),
+        HirStmt.Switch(scrutinee=k, cases=[], default=empty),
+        HirStmt.Switch(scrutinee=one, cases=[arm], default=empty),
+        HirStmt.Switch(scrutinee=one, cases=[], default=read),
+        HirStmt.Group(read),
+        HirStmt.Return(k),
+        HirStmt.Panic(k),
+        HirStmt.ProcessExit(k),
+        hir.set_(0, k),
+        hir.set_(0, hir.ex(HirExprKind.StrSlice(string=k, start=one, stop=one), TYPE_STR)),
+    ];
+}
+
+fn slice_fn(table: int, rest: list<HirStmt>) -> HirFunction {
+    let locals = [hir.param("n", TYPE_INT), hir.local("k", TYPE_STR), hir.local("d", table), hir.local("n", TYPE_INT)];
+    return hir.function("main", TYPE_UNIT, locals, [slice_assign()] + rest);
+}
+
+fn is_slice(func: HirFunction) -> int {
+    let kept = slice_locals(func);
+    return if kept[1] { 1 } else { 0 };
+}
+
+pub fn run_slice_tests() {
+    let types = TypeArena.new();
+    let table = types.dict_of(TYPE_STR, TYPE_INT);
+    let k = hir.get(1, TYPE_STR);
+    let d = hir.get(2, table);
+    let lookup = HirStmt.Expr(hir.ex(HirExprKind.DictGet(dict=d, key=k), TYPE_INT));
+    let member = HirExprKind.HashContains(table=d, key=k, negated=False);
+    let store = HirStmt.DictSet(dict=d, key=k, value=hir.int_(1));
+    check_int(is_slice(slice_fn(table, [lookup])), 1, "read as a key");
+    check_int(is_slice(slice_fn(table, [hir.if_(hir.ex(member, TYPE_BOOL), [store])])), 1, "tested and stored");
+    check_int(is_slice(slice_fn(table, [])), 0, "never read");
+    check_int(is_slice(slice_fn(table, [lookup, hir.print_([k])])), 0, "also printed");
+    check_int(is_slice(slice_fn(table, [lookup, slice_assign()])), 0, "assigned twice");
+    check_int(is_slice(slice_fn(table, [lookup, hir.set_(1, hir.str_("x"))])), 0, "assigned a literal");
+    let mut n = 0;
+    let one = hir.int_(1);
+    for kind in unary_reads(k) + binary_reads(k, one) + binary_reads(one, k) + other_reads(k) {
+        n += 1;
+        check_int(is_slice(slice_fn(table, [lookup, HirStmt.Expr(hir.ex(kind, TYPE_INT))])), 0, f"plain read {n}");
+    }
+    n = 0;
+    for stmt in reading_stmts(k) {
+        n += 1;
+        check_int(is_slice(slice_fn(table, [lookup, stmt])), 0, f"reading statement {n}");
+    }
+    let keyed = [
+        HirExprKind.DictGetOr(dict=d, key=k, default=hir.int_(1)),
+        HirExprKind.DictPop(dict=d, key=k, default=None),
+        HirExprKind.SetAdd(set=d, value=k),
+        HirExprKind.SetRemove(set=d, value=k, strict=True),
+    ];
+    for kind in keyed {
+        check_int(is_slice(slice_fn(table, [HirStmt.Expr(hir.ex(kind, TYPE_INT))])), 1, "only read as a key");
+    }
+    let literal = slice_fn(table, [lookup]);
+    literal.body.stmts[0] = hir.set_(1, hir.str_("x"));
+    check_int(is_slice(literal), 0, "not a slice");
+    let whole = slice_fn(table, [lookup]);
+    whole.locals[1].is_param = True;
+    check_int(is_slice(whole), 0, "a parameter");
+    test_slice_slots(types, slice_fn(table, [lookup]));
+}
+
+# The three slots of a slice and what an assignment stores in them.
+fn test_slice_slots(types: TypeArena, func: HirFunction) {
+    let e = Emitter.new(hir.program(types, [func]));
+    e.begin_function();
+    alloc_locals(e, func, func.slot_names());
+    e.block(func, hir.block([slice_assign()]));
+    check_text(e.allocas.to_str(), "\n".join([
+        "  %n.addr = alloca i64, align 8",
+        "  %k.slice.s = alloca ptr, align 8",
+        "  %k.slice.a = alloca i64, align 8",
+        "  %k.slice.b = alloca i64, align 8",
+        "  %d.addr = alloca ptr, align 8",
+        "  %n-3.addr = alloca i64, align 8",
+        "",
+    ]), "slots of a slice");
+    check_text(e.body.to_str(), "\n".join([
+        "  %t1 = load i64, ptr %n.addr, align 8",
+        "  store ptr @str.0, ptr %k.slice.s, align 8",
+        "  store i64 0, ptr %k.slice.a, align 8",
+        "  store i64 %t1, ptr %k.slice.b, align 8",
+        "",
+    ]), "assignment of a slice");
+}

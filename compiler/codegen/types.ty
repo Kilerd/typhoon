@@ -1,0 +1,245 @@
+# LLVM types, sizes and alignments of values, and the named types a module
+# defines.
+#
+# `bool` is `i1` in a register or an `alloca` and `i8` in memory: a struct
+# field, a list element or a tuple member. `store_ty` answers for memory,
+# `llvm_ty` for registers; the alignment is the same in both.
+
+import codegen.state.Emitter;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_enums;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.SlotClass;
+import sema.types_enums.TargetLayout;
+
+pub trait EmitTypes {
+    fn llvm_ty(self, ty: int) -> str;
+    fn store_ty(self, ty: int) -> str;
+    fn llvm_ret_ty(self, ty: int) -> str;
+    fn align_of(self, ty: int) -> int;
+    fn size_of(self, ty: int) -> int;
+    fn struct_size(self, members: list<int>) -> int;
+    fn atomic_flag(self, ty: int) -> int;
+    fn emit_type_defs(self);
+}
+
+impl EmitTypes for Emitter {
+    fn llvm_ty(self, ty: int) -> str {
+        match self.types.get(ty) {
+            TypeKind.Int => { return "i64"; }
+            TypeKind.Float => { return "double"; }
+            TypeKind.Bool => { return "i1"; }
+            TypeKind.Str | TypeKind.Bytes | TypeKind.List(_) | TypeKind.Struct(_) => { return "ptr"; }
+            TypeKind.Dict(_, _) | TypeKind.Set(_) => { return "ptr"; }
+            TypeKind.Opaque(_) | TypeKind.CPtr => { return "ptr"; }
+            # A `T | None` whose `T` is not a reference is a tag and a `T`.
+            TypeKind.Optional(inner) => {
+                if self.types.is_tagged_optional(ty) {
+                    return aggregate(self, ["i8"], [inner]);
+                }
+                return "ptr";
+            }
+            TypeKind.Tuple(id) => { return aggregate(self, [], self.types.tuple_members(id)); }
+            # A unit payload takes no room.
+            TypeKind.Result(ok, err) => {
+                return aggregate(self, ["i8"], [p for p in [ok, err] if p != types_defs.TYPE_UNIT]);
+            }
+            TypeKind.Enum(id) => {
+                match self.types.enum_info(id).layout {
+                    EnumLayout.Unit => { return "i32"; }
+                    EnumLayout.Inline(_) => { return enum_type_name(id); }
+                    EnumLayout.Heap => { return "ptr"; }
+                }
+            }
+            TypeKind.Unit | TypeKind.Error => { return "void"; }
+        }
+    }
+
+    fn store_ty(self, ty: int) -> str {
+        if ty == types_defs.TYPE_BOOL {
+            return "i8";
+        }
+        return self.llvm_ty(ty);
+    }
+
+    fn llvm_ret_ty(self, ty: int) -> str {
+        if ty == types_defs.TYPE_UNIT {
+            return "void";
+        }
+        return self.llvm_ty(ty);
+    }
+
+    fn align_of(self, ty: int) -> int {
+        match self.types.get(ty) {
+            TypeKind.Bool => { return 1; }
+            TypeKind.Optional(inner) => {
+                if self.types.is_tagged_optional(ty) {
+                    return self.align_of(inner);
+                }
+                return 8;
+            }
+            TypeKind.Tuple(id) => { return max_align(self, self.types.tuple_members(id)); }
+            TypeKind.Result(ok, err) => { return max_align(self, result_members(ok, err)); }
+            TypeKind.Enum(id) => {
+                let (_, align) = enum_size_align(self.types.enum_info(id).layout);
+                return align;
+            }
+            _ => { return 8; }
+        }
+    }
+
+    # The number of bytes a value takes in memory: the C layout, which is the
+    # one LLVM gives the types written here.
+    fn size_of(self, ty: int) -> int {
+        match self.types.get(ty) {
+            TypeKind.Bool => { return 1; }
+            TypeKind.Optional(inner) => {
+                if self.types.is_tagged_optional(ty) {
+                    return self.struct_size([types_defs.TYPE_BOOL, inner]);
+                }
+                return 8;
+            }
+            TypeKind.Tuple(id) => { return self.struct_size(self.types.tuple_members(id)); }
+            TypeKind.Result(ok, err) => { return self.struct_size(result_members(ok, err)); }
+            TypeKind.Enum(id) => {
+                let (size, _) = enum_size_align(self.types.enum_info(id).layout);
+                return size;
+            }
+            TypeKind.Unit | TypeKind.Error => { return 0; }
+            _ => { return 8; }
+        }
+    }
+
+    # The size of a struct holding `members` one after another.
+    fn struct_size(self, members: list<int>) -> int {
+        let mut size = 0;
+        let mut align = 1;
+        for member in members {
+            let member_align = self.align_of(member);
+            align = max(align, member_align);
+            size = round_up(size, member_align) + self.size_of(member);
+        }
+        return round_up(size, align);
+    }
+
+    # The flag the allocator and the list runtime take: 1 when a value of `ty`
+    # holds no pointer, so that its block needs no scan.
+    fn atomic_flag(self, ty: int) -> int {
+        return if self.types.is_pointer_free(ty) { 1 } else { 0 };
+    }
+
+    # Defines a named type for every struct, and the types of the enums.
+    fn emit_type_defs(self) {
+        let mut id = 0;
+        for info in self.types.structs {
+            let fields = aggregate(self, [], [field.ty for field in info.fields]);
+            self.type_defs.push_str(f"{struct_type_name(id)} = type {fields}\n");
+            id += 1;
+        }
+        id = 0;
+        for info in self.types.enums {
+            match info.layout {
+                EnumLayout.Unit => {}
+                EnumLayout.Inline(inline) => {
+                    let slots = ", ".join(["i32"] + [slot_ty(slot) for slot in inline.slots]);
+                    self.type_defs.push_str(f"{enum_type_name(id)} = type {{ {slots} }}\n");
+                }
+                EnumLayout.Heap => { define_heap_variants(self, id); }
+            }
+            id += 1;
+        }
+    }
+}
+
+# Defines the object type of every variant of the heap-allocated enum `id`, and
+# the shared instance of those that carry nothing.
+fn define_heap_variants(e: Emitter, id: int) {
+    let mut tag = 0;
+    for variant in e.types.enum_info(id).variants {
+        let name = variant_type_name(id, tag);
+        let fields = variant.shape.field_types();
+        let object = aggregate(e, ["i32"], fields);
+        e.type_defs.push_str(f"{name} = type {object}\n");
+        if len(fields) == 0 {
+            let global = singleton_name(id, tag);
+            e.globals.cur.push_str(f"{global} = private unnamed_addr constant {name} {{ i32 {tag} }}, align 8");
+            e.globals.end_line();
+        }
+        tag += 1;
+    }
+}
+
+# `{ <first...>, <members...> }`, the members in their storage types.
+fn aggregate(e: Emitter, first: list<str>, members: list<int>) -> str {
+    let parts = [part for part in first];
+    for member in members {
+        parts.append(e.store_ty(member));
+    }
+    let text = ", ".join(parts);
+    return f"{{ {text} }}";
+}
+
+fn max_align(e: Emitter, members: list<int>) -> int {
+    let mut align = 1;
+    for member in members {
+        align = max(align, e.align_of(member));
+    }
+    return align;
+}
+
+fn enum_size_align(layout: EnumLayout) -> tuple<int, int> {
+    match layout {
+        EnumLayout.Unit => { return (4, 4); }
+        EnumLayout.Inline(inline) => {
+            return types_enums.inline_target_size_align(inline, TargetLayout.ptr64());
+        }
+        EnumLayout.Heap => { return (8, 8); }
+    }
+}
+
+fn round_up(size: int, align: int) -> int {
+    return (size + align - 1) // align * align;
+}
+
+# The members of the struct of `Result<ok, err>`, whose tag is laid out like a
+# `bool`.
+pub fn result_members(ok: int, err: int) -> list<int> {
+    let members = [types_defs.TYPE_BOOL];
+    for payload in [ok, err] {
+        if payload != types_defs.TYPE_UNIT {
+            members.append(payload);
+        }
+    }
+    return members;
+}
+
+# The type of the instances of the struct `id`.
+pub fn struct_type_name(id: int) -> str {
+    return f"%C.{id}";
+}
+
+# The type of the values of an enum stored inline.
+pub fn enum_type_name(id: int) -> str {
+    return f"%E.{id}";
+}
+
+# The object type of the variant `tag` of a heap-allocated enum.
+pub fn variant_type_name(id: int, tag: int) -> str {
+    return f"%E.{id}.{tag}";
+}
+
+# The one instance of a heap-allocated variant without fields.
+pub fn singleton_name(id: int, tag: int) -> str {
+    return f"@E.{id}.{tag}";
+}
+
+pub fn slot_ty(slot: SlotClass) -> str {
+    match slot {
+        SlotClass.I8 => { return "i8"; }
+        SlotClass.I32 => { return "i32"; }
+        SlotClass.Ptr => { return "ptr"; }
+        SlotClass.I64 => { return "i64"; }
+        SlotClass.F64 => { return "double"; }
+    }
+}

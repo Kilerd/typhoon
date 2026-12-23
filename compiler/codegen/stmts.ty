@@ -1,0 +1,321 @@
+# Statements, functions, and the whole program.
+
+import codegen.exprs;
+import codegen.hooks;
+import codegen.runtime;
+import codegen.slots;
+import codegen.state.Emitter;
+import codegen.state.LoopTargets;
+import codegen.types;
+import codegen.values;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.types_defs;
+import sema.types_names;
+import support.buf.ByteBuf;
+
+pub trait EmitStmts {
+    fn emit_program(self);
+    fn block(self, func: HirFunction, block: HirBlock);
+    fn emit_return(self, ty: int, value: str | None);
+}
+
+impl EmitStmts for Emitter {
+    fn emit_program(self) {
+        self.emit_type_defs();
+        for func in self.program.functions {
+            emit_function(self, func);
+        }
+        emit_entry_point(self);
+    }
+
+    fn block(self, func: HirFunction, block: HirBlock) {
+        for stmt in block.stmts {
+            emit_stmt(self, func, stmt);
+        }
+    }
+
+    # Leaves the current function, with `value` of type `ty` if it returns one.
+    fn emit_return(self, ty: int, value: str | None) {
+        if value is None {
+            self.emit("ret void");
+        } else {
+            self.emit(f"ret {self.llvm_ty(ty)} {value}");
+        }
+        self.terminated = True;
+    }
+}
+
+# ---- Functions ----
+
+# The C `main`: starts the runtime, runs the user's `main`, and exits through
+# the runtime, which flushes stdout.
+fn emit_entry_point(e: Emitter) {
+    let user_main = e.program.function(e.program.main);
+    if user_main.ret != types_defs.TYPE_UNIT {
+        e.emit_result_entry_point(user_main.ret);
+        return;
+    }
+    e.declare(runtime.RT_INIT);
+    e.declare(runtime.RT_EXIT);
+    let out = ByteBuf.new();
+    out.push_str("\n; the process entry point\n");
+    if e.uses_env_args {
+        e.declare(runtime.RT_SET_ARGS);
+        out.push_str("define i32 @main(i32 %argc, ptr %argv) nounwind {\nentry:\n");
+        out.push_str("  call void @ty_rt_init()\n");
+        out.push_str("  call void @ty_rt_set_args(i32 %argc, ptr %argv)\n");
+    } else {
+        out.push_str("define i32 @main() nounwind {\nentry:\n");
+        out.push_str("  call void @ty_rt_init()\n");
+    }
+    out.push_str(f"  call void @{user_main.symbol}()\n");
+    out.push_str("  call void @ty_rt_exit(i32 0)\n  unreachable\n}\n");
+    e.functions.append(out.to_bytes());
+}
+
+fn emit_function(e: Emitter, func: HirFunction) {
+    e.begin_function();
+    let names = func.slot_names();
+    alloc_locals(e, func, names);
+    for id in func.params {
+        let ty = func.locals[id].ty;
+        let slot = e.slots.addrs[id];
+        e.allocas.push_str(f"  store {e.llvm_ty(ty)} %{names[id]}.arg, ptr {slot}, align {e.align_of(ty)}\n");
+    }
+    e.block(func, func.body);
+    # A function with a result cannot fall off its end; the checker proved it.
+    if not e.terminated {
+        let last = if func.ret == types_defs.TYPE_UNIT { "ret void" } else { "unreachable" };
+        e.emit(last);
+    }
+    e.functions.append(function_text(e, func, names));
+}
+
+# One `alloca` per local, in the order of their ids; three for a local kept as
+# a slice.
+pub fn alloc_locals(e: Emitter, func: HirFunction, names: list<str>) {
+    let as_slice = slots.slice_locals(func);
+    let mut id = 0;
+    for local in func.locals {
+        e.slots.push(names[id], as_slice[id]);
+        let slice = e.slots.slices[id];
+        if slice is None {
+            let slot = e.slots.addrs[id];
+            e.allocas.push_str(f"  {slot} = alloca {e.llvm_ty(local.ty)}, align {e.align_of(local.ty)}\n");
+        } else {
+            e.allocas.push_str(f"  {slice.base} = alloca ptr, align 8\n");
+            e.allocas.push_str(f"  {slice.start} = alloca i64, align 8\n");
+            e.allocas.push_str(f"  {slice.stop} = alloca i64, align 8\n");
+        }
+        id += 1;
+    }
+}
+
+# The `define` of `func`, whose body has been emitted, under a comment with its
+# signature.
+fn function_text(e: Emitter, func: HirFunction, names: list<str>) -> bytes {
+    let signature: list<str> = [];
+    let params: list<str> = [];
+    for id in func.params {
+        let local = func.locals[id];
+        signature.append(f"{local.name}: {e.types.name(local.ty)}");
+        params.append(f"{e.llvm_ty(local.ty)} %{names[id]}.arg");
+    }
+    let signature_text = ", ".join(signature);
+    let params_text = ", ".join(params);
+    let out = ByteBuf.new();
+    out.push_str(f"\n; fn {func.name}({signature_text}) -> {e.types.name(func.ret)}\n");
+    out.push_str(f"define internal {e.llvm_ret_ty(func.ret)} @{func.symbol}({params_text}) nounwind {{\n");
+    out.push_str("entry:\n");
+    out.data.extend(e.allocas.data);
+    out.data.extend(e.body.data);
+    out.push_str("}\n");
+    return out.data;
+}
+
+# ---- Statements ----
+
+fn emit_stmt(e: Emitter, func: HirFunction, stmt: HirStmt) {
+    match stmt {
+        HirStmt.Assign(local=local, value=value) => { emit_assign(e, func, local, value); }
+        HirStmt.Expr(expr) => { let _ = e.expr(func, expr); }
+        HirStmt.Return(value) => {
+            if value is None {
+                e.emit_return(types_defs.TYPE_UNIT, None);
+            } else {
+                e.emit_return(value.ty, e.expr(func, value));
+            }
+        }
+        HirStmt.If(cond=cond, then=then, else_=else_) => { emit_if(e, func, cond, then, else_); }
+        HirStmt.While(cond=cond, body=body) => { emit_while(e, func, cond, body); }
+        HirStmt.ForRange(var=var, start=start, stop=stop, step=step, body=body) => {
+            emit_for_range(e, func, var, [start, stop, step], body);
+        }
+        HirStmt.Group(block) => { e.block(func, block); }
+        HirStmt.Break => { e.br(e.loops[-1].on_break); }
+        HirStmt.Continue => { e.br(e.loops[-1].on_continue); }
+        # Both flush stdout; neither falls through.
+        HirStmt.Panic(message) => {
+            let (data, count) = e.str_parts(e.expr(func, message));
+            e.panic_with(data, count);
+        }
+        HirStmt.ProcessExit(code) => {
+            let value = e.expr(func, code);
+            e.declare(runtime.PROCESS_EXIT);
+            e.emit(f"call void @ty_process_exit(i64 {value})");
+            e.emit("unreachable");
+            e.terminated = True;
+        }
+        _ => { hooks.unsupported_stmt(stmt); }
+    }
+}
+
+fn emit_assign(e: Emitter, func: HirFunction, local: int, value: HirExpr) {
+    let slice = e.slots.slices[local];
+    if slice is not None {
+        match value.kind {
+            HirExprKind.StrSlice(string=s, start=start, stop=stop) => {
+                let base = e.expr(func, s);
+                let lo = e.expr(func, start);
+                let hi = e.expr(func, stop);
+                e.emit(f"store ptr {base}, ptr {slice.base}, align 8");
+                e.emit(f"store i64 {lo}, ptr {slice.start}, align 8");
+                e.emit(f"store i64 {hi}, ptr {slice.stop}, align 8");
+                return;
+            }
+            _ => {}
+        }
+    }
+    let ty = func.locals[local].ty;
+    let operand = e.expr(func, value);
+    e.emit(f"store {e.llvm_ty(ty)} {operand}, ptr {e.slots.addrs[local]}, align {e.align_of(ty)}");
+}
+
+# Emits `body`, then a jump to `next` unless it ends in a jump of its own.
+fn emit_body(e: Emitter, func: HirFunction, body: HirBlock, next: str) {
+    e.block(func, body);
+    if not e.terminated {
+        e.br(next);
+    }
+}
+
+fn emit_if(e: Emitter, func: HirFunction, cond: HirExpr, then: HirBlock, else_: HirBlock | None) {
+    let test = e.expr(func, cond);
+    let then_label = e.fresh_label("if.then");
+    let else_label = e.fresh_label("if.else");
+    let end_label = e.fresh_label("if.end");
+    let otherwise = if else_ is None { end_label } else { else_label };
+    e.cond_br(test, then_label, otherwise);
+    e.start_block(then_label);
+    emit_body(e, func, then, end_label);
+    if else_ is not None {
+        e.start_block(else_label);
+        emit_body(e, func, else_, end_label);
+    }
+    e.start_block(end_label);
+}
+
+fn emit_while(e: Emitter, func: HirFunction, cond: HirExpr, body: HirBlock) {
+    let head = e.fresh_label("while.cond");
+    let body_label = e.fresh_label("while.body");
+    let end = e.fresh_label("while.end");
+    e.br(head);
+    e.start_block(head);
+    let test = e.expr(func, cond);
+    e.cond_br(test, body_label, end);
+    e.start_block(body_label);
+    e.loops.append(LoopTargets(on_break=end, on_continue=head));
+    emit_body(e, func, body, head);
+    let _ = e.loops.pop();
+    e.start_block(end);
+}
+
+# ---- `for i in range(start, stop, step)` ----
+
+# A counting loop that allocates nothing. `bounds` are the start, the stop and
+# the step.
+fn emit_for_range(e: Emitter, func: HirFunction, var: int, bounds: list<HirExpr>, body: HirBlock) {
+    let start = e.expr(func, bounds[0]);
+    let stop = e.expr(func, bounds[1]);
+    let literal = exprs.constant_int(bounds[2]);
+    let step = e.expr(func, bounds[2]);
+    if literal is None {
+        let zero = e.binop("icmp eq", "i64", step, "0");
+        e.panic_if(zero, "range() step must not be zero");
+    } else if literal == 0 {
+        e.emit_panic("range() step must not be zero");
+        return;
+    }
+    let iv = e.entry_slot("for.iv", "i64", 8);
+    e.emit(f"store i64 {start}, ptr {iv}, align 8");
+
+    let head = e.fresh_label("for.cond");
+    let body_label = e.fresh_label("for.body");
+    let next = e.fresh_label("for.step");
+    let end = e.fresh_label("for.end");
+
+    e.br(head);
+    e.start_block(head);
+    let i = e.fresh();
+    e.emit(f"{i} = load i64, ptr {iv}, align 8");
+    let cond = range_test(e, i, stop, step, literal);
+    e.cond_br(cond, body_label, end);
+
+    e.start_block(body_label);
+    e.emit(f"store i64 {i}, ptr {e.slots.addrs[var]}, align 8");
+    e.loops.append(LoopTargets(on_break=end, on_continue=next));
+    emit_body(e, func, body, next);
+    let _ = e.loops.pop();
+
+    e.start_block(next);
+    advance_range(e, iv, step, literal, head, end);
+    e.start_block(end);
+}
+
+# Whether `i` is still in the range. A literal step decides the direction of the
+# test now, any other when the loop runs.
+fn range_test(e: Emitter, i: str, stop: str, step: str, literal: int | None) -> str {
+    if literal is not None {
+        let op = if literal > 0 { "icmp slt" } else { "icmp sgt" };
+        return e.binop(op, "i64", i, stop);
+    }
+    let up = e.fresh();
+    let lt = e.fresh();
+    let gt = e.fresh();
+    let out = e.fresh();
+    e.emit(f"{up} = icmp sgt i64 {step}, 0");
+    e.emit(f"{lt} = icmp slt i64 {i}, {stop}");
+    e.emit(f"{gt} = icmp sgt i64 {i}, {stop}");
+    e.emit(f"{out} = select i1 {up}, i1 {lt}, i1 {gt}");
+    return out;
+}
+
+# Moves on to the next value and jumps back to `head`.
+#
+# The test let the current value in only when it lies before `stop`, so a step of
+# 1 or -1 cannot overflow. A wider step can jump past the end of `i64`: the next
+# value would lie beyond `stop`, so the range is over and does not wrap around.
+fn advance_range(e: Emitter, iv: str, step: str, literal: int | None, head: str, end: str) {
+    let cur = e.fresh();
+    let inc = e.fresh();
+    e.emit(f"{cur} = load i64, ptr {iv}, align 8");
+    if literal is not None and (literal == 1 or literal == -1) {
+        e.emit(f"{inc} = add i64 {cur}, {step}");
+        e.emit(f"store i64 {inc}, ptr {iv}, align 8");
+        e.br(head);
+        return;
+    }
+    e.declare(runtime.INT_ADD_OVERFLOW);
+    let sum = e.fresh();
+    let overflow = e.fresh();
+    let operands = f"i64 {cur}, i64 {step}";
+    e.emit(f"{sum} = call {{ i64, i1 }} @llvm.sadd.with.overflow.i64({operands})");
+    e.emit(f"{inc} = extractvalue {{ i64, i1 }} {sum}, 0");
+    e.emit(f"{overflow} = extractvalue {{ i64, i1 }} {sum}, 1");
+    e.emit(f"store i64 {inc}, ptr {iv}, align 8");
+    e.cond_br(overflow, end, head);
+}

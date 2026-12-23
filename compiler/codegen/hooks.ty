@@ -1,0 +1,94 @@
+# What this backend cannot generate yet, and the stand-ins for the passes that
+# will.
+#
+# Every form that has no lowering ends the compiler here with a message naming
+# it, so that no program is ever compiled with a part left out. A pass that
+# lands takes its variants out of the lists below and handles them where
+# `codegen.exprs` and `codegen.stmts` dispatch. The methods of
+# `PendingPasses` are called by modules that are complete themselves: such a
+# pass replaces its stand-in by deleting the method here, and no caller changes.
+
+import std.process;
+
+import codegen.state.Emitter;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+
+# Reports that `what` has no lowering and exits.
+pub fn unsupported(what: str) {
+    eprint(f"error: code generation for {what} is not implemented in this compiler yet");
+    process.exit(1);
+}
+
+pub trait PendingPasses {
+    fn print_result(self, ty: int, value: str);
+    fn print_dict(self, key: int, value_ty: int, value: str);
+    fn print_set(self, elem: int, value: str);
+    fn emit_result_entry_point(self, ret: int);
+}
+
+impl PendingPasses for Emitter {
+    fn print_result(self, ty: int, value: str) {
+        unsupported("printing a `Result`");
+    }
+
+    fn print_dict(self, key: int, value_ty: int, value: str) {
+        unsupported("printing a `dict`");
+    }
+
+    fn print_set(self, elem: int, value: str) {
+        unsupported("printing a `set`");
+    }
+
+    # The entry point of a program whose `main` returns a `Result`.
+    fn emit_result_entry_point(self, ret: int) {
+        unsupported("a `main` that returns a `Result`");
+    }
+}
+
+pub fn unsupported_stmt(stmt: HirStmt) {
+    let what = match stmt {
+        HirStmt.ForEach(..) => { "a `for` loop over a `list`, `str` or `bytes`" }
+        HirStmt.SetIndex(..) => { "a `list` element assignment" }
+        HirStmt.SetByte(..) => { "a `bytes` element assignment" }
+        HirStmt.DictSet(..) => { "a `dict` item assignment" }
+        HirStmt.SetField(..) => { "a field assignment" }
+        HirStmt.Switch(..) => { "a `match` on integers or enum tags" }
+        _ => { "this statement" }
+    };
+    unsupported(what);
+}
+
+pub fn unsupported_expr(kind: HirExprKind) {
+    let what = match kind {
+        HirExprKind.Bytes(_) => { "`bytes` operations, `ord`, `chr` and `float` bit conversions" }
+        HirExprKind.StrMethod(..) => { "`str` methods" }
+        HirExprKind.StrSlice(..) => { "`str` slices" }
+        HirExprKind.ListNew(..) | HirExprKind.ListWithCapacity(..) => { "`list` construction" }
+        HirExprKind.ListGet(..) => { "`list` indexing" }
+        HirExprKind.ListLen(_) => { "the length of a `list`" }
+        HirExprKind.ListAppend(..) | HirExprKind.ListPop(_) => { "`list` methods" }
+        HirExprKind.ListInsert(..) | HirExprKind.ListClear(_) => { "`list` methods" }
+        HirExprKind.ListConcat(..) => { "`list` concatenation" }
+        HirExprKind.Sorted(_) => { "`sorted`" }
+        HirExprKind.Contains(..) | HirExprKind.HashContains(..) => { "`in`" }
+        HirExprKind.StructEq(..) => { "equality of containers and optional values" }
+        HirExprKind.TupleNew(_) | HirExprKind.TupleGet(..) => { "tuples" }
+        HirExprKind.New(..) | HirExprKind.GetField(..) => { "structs" }
+        HirExprKind.EnumCtor(..) | HirExprKind.EnumTag(_) | HirExprKind.EnumField(..) => { "enums" }
+        HirExprKind.DictNew(..) | HirExprKind.DictGet(..) | HirExprKind.DictGetOr(..) => { "`dict`" }
+        HirExprKind.DictPop(..) | HirExprKind.DictValues(_) | HirExprKind.DictItems(_) => { "`dict`" }
+        HirExprKind.HashLen(_) | HirExprKind.HashKeys(_) => { "`dict` and `set`" }
+        HirExprKind.TableProbe(..) | HirExprKind.TableKey(..) => { "`dict` and `set`" }
+        HirExprKind.SetNew(..) | HirExprKind.SetAdd(..) | HirExprKind.SetRemove(..) => { "`set`" }
+        HirExprKind.ResultCtor(..) | HirExprKind.IsVariant(..) => { "`Result`" }
+        HirExprKind.ResultPayload(..) | HirExprKind.ResultUnwrap(..) => { "`Result`" }
+        HirExprKind.ResultUnwrapOr(..) => { "`Result`" }
+        HirExprKind.Propagate(..) => { "`?`" }
+        HirExprKind.ParseNumber(..) => { "`int.parse` and `float.parse`" }
+        HirExprKind.StdCall(..) => { "standard library calls" }
+        HirExprKind.ExternCall(_) => { "calls of C functions" }
+        _ => { "this expression" }
+    };
+    unsupported(what);
+}
