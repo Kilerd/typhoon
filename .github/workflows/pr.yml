@@ -278,6 +278,11 @@ jobs:
       - name: Install clang and Boehm GC (Linux)
         run: sudo apt-get update && sudo apt-get install -y clang llvm libgc-dev
 
+      - name: Check embedded stdsrc table drift
+        run: |
+          python3 .github/scripts/gen_stdsrc.py --self-test
+          python3 .github/scripts/gen_stdsrc.py --check
+
       - name: Build stage0 compiler and runtime (release)
         run: cargo build --release --locked -p typhoon -p typhoon-runtime
 

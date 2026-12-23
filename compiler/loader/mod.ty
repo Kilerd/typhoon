@@ -1,0 +1,63 @@
+# Module loader facade: finds, reads, and parses the modules of a program
+# (1:1 port of crates/loader/src/lib.rs).
+
+import ast.items.ParsedModule;
+import diag.source_map;
+import diag.types as diag_types;
+import loader.graph.Loader;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import stdsrc.mod.StdSources;
+
+# Loads the program whose entry file is `entry`, adding every file it reads to
+# `sources` and every problem it finds to `diags`.
+pub fn load(
+    provider: SourceProvider,
+    entry: str,
+    sources: source_map.SourceMap,
+    diags: diag_types.DiagnosticBag,
+) -> Result<list<ParsedModule>, str> {
+    return load_with_std_sources(provider, entry, StdSources.production(), sources, diags);
+}
+
+# Like `load`, resolving source-written `std` modules against an explicit
+# `StdSources` table.
+pub fn load_with_std_sources(
+    provider: SourceProvider,
+    entry: str,
+    std_sources: StdSources,
+    sources: source_map.SourceMap,
+    diags: diag_types.DiagnosticBag,
+) -> Result<list<ParsedModule>, str> {
+    return Loader.new(provider, entry, std_sources, sources, diags).run();
+}
+
+# Loads one in-memory Typhoon source file without touching the file system.
+pub fn load_single_source(
+    name: str,
+    source: str,
+    sources: source_map.SourceMap,
+    diags: diag_types.DiagnosticBag,
+) -> list<ParsedModule> {
+    return load_single_source_with_std_sources(
+        name,
+        source,
+        StdSources.production(),
+        sources,
+        diags,
+    );
+}
+
+# Like `load_single_source`, resolving source-written `std` modules against an
+# explicit `StdSources` table.
+pub fn load_single_source_with_std_sources(
+    name: str,
+    source: str,
+    std_sources: StdSources,
+    sources: source_map.SourceMap,
+    diags: diag_types.DiagnosticBag,
+) -> list<ParsedModule> {
+    let provider = SourceProvider.memory(MemoryProvider.new());
+    return Loader.new_single_source(provider, name, std_sources, sources, diags)
+        .run_single_source(source);
+}

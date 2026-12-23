@@ -1,0 +1,167 @@
+# Embedded Typhoon source standard library manifest, target classification,
+# shared diagnostic texts, and import-segment rules (1:1 port of
+# crates/std-sources/src/lib.rs).
+
+import stdsrc.generated_table;
+import support.sets;
+
+# Which compilation targets support a standard library module or item.
+pub enum Targets {
+    Both
+    NativeOnly
+}
+
+# Metadata and embedded source text for one source-written standard library module.
+pub struct StdSourceModule {
+    path: str
+    display_name: str
+    source: str
+    targets: Targets
+}
+
+# A table of embedded source `std` modules passed to `loader` and `sema`.
+pub struct StdSources {
+    modules: list<StdSourceModule>
+}
+
+fn strip_prefix_exact(text: str, prefix: str) -> str | None {
+    if not text.startswith(prefix) {
+        return None;
+    }
+    let raw = text.encode();
+    let plen = len(prefix.encode());
+    return raw[plen:len(raw)].decode().expect("utf8");
+}
+
+impl StdSources {
+    # Builds a table from an explicit module list (primarily for tests).
+    pub fn from_modules(modules: list<StdSourceModule>) -> Self {
+        return StdSources(modules=modules);
+    }
+
+    # Returns the production embedded standard library table.
+    pub fn production() -> Self {
+        let raw = generated_table.raw_entries();
+        let out: list<StdSourceModule> = [];
+        for entry in raw {
+            let targets = if entry.native_only {
+                Targets.NativeOnly
+            } else {
+                Targets.Both
+            };
+            out.append(StdSourceModule(
+                path=entry.path,
+                display_name=entry.display_name,
+                source=entry.source,
+                targets=targets,
+            ));
+        }
+        return StdSources(modules=out);
+    }
+
+    # Looks up the embedded module with exact dotted `path`.
+    pub fn find(self, path: str) -> StdSourceModule | None {
+        for entry in self.modules {
+            if entry.path == path {
+                return entry;
+            }
+        }
+        return None;
+    }
+
+    # Returns the first embedded module whose path lies strictly beneath `prefix`
+    # (i.e. starts with `"{prefix}."`), sorted by path when the table is sorted.
+    pub fn first_with_prefix(self, prefix: str) -> StdSourceModule | None {
+        let dotted = f"{prefix}.";
+        for entry in self.modules {
+            if entry.path.startswith(dotted) {
+                return entry;
+            }
+        }
+        return None;
+    }
+
+    # Returns the sorted, deduplicated names of direct child submodules of
+    # `parent` in this table.
+    pub fn direct_submodules(self, parent: str) -> list<str> {
+        let prefix = f"{parent}.";
+        let children: list<str> = [];
+        for entry in self.modules {
+            let rest = strip_prefix_exact(entry.path, prefix);
+            if rest is not None {
+                if rest.find(".") < 0 {
+                    children.append(rest);
+                }
+            }
+        }
+        return sets.sorted_unique_str(children);
+    }
+}
+
+# Note attached to internal diagnostics whose primary span lies inside an
+# embedded `<std>/...` source file.
+pub const STD_BUG_NOTE: str = "this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
+
+# Secondary label message attached to the entry module's `import` statement
+# when an internal diagnostic originates in an embedded `<std>/...` file.
+pub const REACHED_THROUGH_IMPORT_LABEL: str = "reached through this import";
+
+# Names of the built-in traits that no import path segment may match.
+pub fn builtin_trait_names() -> list<str> {
+    return [
+        "Eq",
+        "Ord",
+        "Hash",
+        "Repr",
+        "Add",
+        "Sub",
+        "Mul",
+        "Div",
+        "FloorDiv",
+        "Mod",
+        "Neg",
+    ];
+}
+
+# Returns whether `segment` is the name of a built-in trait.
+pub fn is_builtin_trait_name(segment: str) -> bool {
+    for name in builtin_trait_names() {
+        if segment == name {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Returns why `segment` cannot appear in an import path, or `None` when allowed.
+pub fn invalid_import_segment_reason(segment: str) -> str | None {
+    if is_builtin_trait_name(segment) {
+        return "the name of a builtin trait";
+    }
+    if segment == "self" or segment == "Self" {
+        return "a keyword";
+    }
+    return None;
+}
+
+# Formats the canonical `<std>/<rel>/<item>.ty` virtual path for a submodule
+# colliding with an item of `module_path`.
+pub fn std_submodule_display_path(module_path: str, item: str) -> str {
+    let stripped = strip_prefix_exact(module_path, "std.");
+    let base = if stripped is not None { stripped } else { module_path };
+    let rel = base.replace(".", "/");
+    return f"<std>/{rel}/{item}.ty";
+}
+
+# Formats `(headline, label, help)` for the one-meaning-per-path error when
+# item `item` of `module_path` collides with module file `file`.
+pub fn item_file_conflict_texts(
+    module_path: str,
+    item: str,
+    file: str,
+) -> tuple<str, str, str> {
+    let headline = f"item `{item}` of module `{module_path}` has the same path as the module file `{file}`";
+    let label = f"`{module_path}.{item}` would also name `{file}`";
+    let help = "rename the item or the file";
+    return (headline, label, help);
+}

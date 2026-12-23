@@ -12,6 +12,7 @@ import diag.source_map;
 import diag.types;
 import lexer.mod as lexer_mod;
 import lexer.tests as lexer_tests;
+import loader.tests as loader_tests;
 import parser.mod as parser_mod;
 import parser.p1_tests;
 import parser.p2_tests;
@@ -493,6 +494,7 @@ fn run_self_test() {
     render.run_render_self_test();
     p1_tests.run_parser_p1_self_test();
     p2_tests.run_parser_p2_self_test();
+    loader_tests.run_loader_self_test();
     check_eq_str(
         format_read_error("missing.ty", "read missing.ty: not found"),
         "error: cannot read `missing.ty`: not found",
