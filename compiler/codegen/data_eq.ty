@@ -1,0 +1,228 @@
+# Equality of two values of one type, and the search of a `list` or a `str`.
+#
+# Containers are compared member by member; a `list` needs a loop, and a loop in
+# that loop for a `list` of `list`s. Struct and enum values are compared by their
+# `__eq__`, a function of the program.
+
+import codegen.exprs;
+import codegen.hooks;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.state.Tbaa;
+import codegen.types;
+import codegen.values;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirExpr;
+import sema.hir_program.HirFunction;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+
+pub trait EmitEquality {
+    fn compare(self, func: HirFunction, op: CmpOp, lhs: HirExpr, rhs: HirExpr) -> str;
+    fn values_equal(self, ty: int, lhs: str, rhs: str) -> str;
+    fn bytes_equal(self, lhs: str, rhs: str) -> str;
+    fn contains(self, func: HirFunction, haystack: HirExpr, needle: HirExpr, negated: bool) -> str;
+}
+
+impl EmitEquality for Emitter {
+    # `lhs == rhs` or `lhs != rhs` on two containers or optional values.
+    fn compare(self, func: HirFunction, op: CmpOp, lhs: HirExpr, rhs: HirExpr) -> str {
+        let a = self.expr(func, lhs);
+        let b = self.expr(func, rhs);
+        let equal = self.values_equal(lhs.ty, a, b);
+        if op == CmpOp.Ne {
+            return self.binop("xor", "i1", equal, "true");
+        }
+        return equal;
+    }
+
+    # Whether two values of type `ty` are equal, as an `i1`.
+    fn values_equal(self, ty: int, lhs: str, rhs: str) -> str {
+        match self.types.get(ty) {
+            TypeKind.Int => { return self.binop("icmp eq", "i64", lhs, rhs); }
+            TypeKind.Float => { return self.binop("fcmp oeq", "double", lhs, rhs); }
+            TypeKind.Bool => { return self.binop("icmp eq", "i1", lhs, rhs); }
+            TypeKind.Str => {
+                let raw = self.call_runtime(runtime.STR_EQ, "i8", f"@ty_str_eq(ptr {lhs}, ptr {rhs})");
+                return self.binop("icmp ne", "i8", raw, "0");
+            }
+            TypeKind.Bytes => { return self.bytes_equal(lhs, rhs); }
+            TypeKind.Tuple(id) => { return tuples_equal(self, ty, self.types.tuple_members(id), lhs, rhs); }
+            TypeKind.List(elem) => { return lists_equal(self, elem, lhs, rhs); }
+            TypeKind.Optional(inner) => { return optionals_equal(self, ty, inner, lhs, rhs); }
+            TypeKind.Result(_, _) => { return self.results_equal(ty, lhs, rhs); }
+            TypeKind.Struct(id) => {
+                let func = self.program.protocols.eq_of(Nominal.Struct(id));
+                return if func is None { "false" } else { same_or_equal(self, func, ty, lhs, rhs) };
+            }
+            # An enum value has no identity: its `__eq__` alone decides.
+            TypeKind.Enum(id) => {
+                let func = self.program.protocols.eq_of(Nominal.Enum(id));
+                return if func is None { "false" } else { self.call_protocol(func, [(ty, lhs), (ty, rhs)]) };
+            }
+            _ => { return "false"; }
+        }
+    }
+
+    fn bytes_equal(self, lhs: str, rhs: str) -> str {
+        let raw = self.call_runtime(runtime.BYTES_EQ, "i8", f"@ty_bytes_eq(ptr {lhs}, ptr {rhs})");
+        return self.binop("icmp ne", "i8", raw, "0");
+    }
+
+    # `needle in haystack` on a `list` or a `str`, or `not in` when `negated`.
+    fn contains(self, func: HirFunction, haystack: HirExpr, needle: HirExpr, negated: bool) -> str {
+        let container = self.expr(func, haystack);
+        let value = self.expr(func, needle);
+        let found = if haystack.ty == types_defs.TYPE_STR {
+            str_contains(self, container, value)
+        } else {
+            list_contains(self, container, needle.ty, value)
+        };
+        if negated {
+            return self.binop("xor", "i1", found, "true");
+        }
+        return found;
+    }
+}
+
+fn load_flag(e: Emitter, slot: str) -> str {
+    let out = e.fresh();
+    e.emit(f"{out} = load i1, ptr {slot}, align 1");
+    return out;
+}
+
+fn tuples_equal(e: Emitter, ty: int, members: list<int>, lhs: str, rhs: str) -> str {
+    let llvm = e.llvm_ty(ty);
+    let mut all: str | None = None;
+    let mut index = 0;
+    for member in members {
+        let raw_a = e.fresh();
+        let raw_b = e.fresh();
+        e.emit(f"{raw_a} = extractvalue {llvm} {lhs}, {index}");
+        e.emit(f"{raw_b} = extractvalue {llvm} {rhs}, {index}");
+        let a = e.narrow(member, raw_a);
+        let b = e.narrow(member, raw_b);
+        let equal = e.values_equal(member, a, b);
+        all = if all is None { equal } else { e.binop("and", "i1", all, equal) };
+        index += 1;
+    }
+    return if all is None { "true" } else { all };
+}
+
+# Two struct instances inside a container: the same one, or equal by the
+# `__eq__` `func`, which is not called for the same one.
+fn same_or_equal(e: Emitter, func: int, ty: int, lhs: str, rhs: str) -> str {
+    let result = e.scratch("i1", 1);
+    e.emit(f"store i1 true, ptr {result}, align 1");
+    let same = e.binop("icmp eq", "ptr", lhs, rhs);
+    let call = e.fresh_label("cls.eq");
+    let end = e.fresh_label("cls.end");
+    e.cond_br(same, end, call);
+    e.start_block(call);
+    let equal = e.call_protocol(func, [(ty, lhs), (ty, rhs)]);
+    e.emit(f"store i1 {equal}, ptr {result}, align 1");
+    e.br(end);
+    e.start_block(end);
+    return load_flag(e, result);
+}
+
+# Both `None`, or both present and equal. The payloads are looked at only when
+# both are present: that of a `None` may be a null pointer.
+fn optionals_equal(e: Emitter, ty: int, inner: int, lhs: str, rhs: str) -> str {
+    let result = e.scratch("i1", 1);
+    let a = e.optional_present(ty, lhs);
+    let b = e.optional_present(ty, rhs);
+    let either = e.binop("or", "i1", a, b);
+    let neither = e.binop("xor", "i1", either, "true");
+    e.emit(f"store i1 {neither}, ptr {result}, align 1");
+    let both = e.binop("and", "i1", a, b);
+    let compare = e.fresh_label("opt.eq");
+    let end = e.fresh_label("opt.end");
+    e.cond_br(both, compare, end);
+    e.start_block(compare);
+    let x = e.optional_payload(ty, lhs);
+    let y = e.optional_payload(ty, rhs);
+    let equal = e.values_equal(inner, x, y);
+    e.emit(f"store i1 {equal}, ptr {result}, align 1");
+    e.br(end);
+    e.start_block(end);
+    return load_flag(e, result);
+}
+
+# Two lists of one length, element by element until two differ.
+fn lists_equal(e: Emitter, elem: int, lhs: str, rhs: str) -> str {
+    let result = e.scratch("i1", 1);
+    e.emit(f"store i1 false, ptr {result}, align 1");
+    let count = e.list_len(lhs);
+    let other = e.list_len(rhs);
+    let same_len = e.binop("icmp eq", "i64", count, other);
+    let head = e.fresh_label("eq.cond");
+    let body = e.fresh_label("eq.body");
+    let equal = e.fresh_label("eq.true");
+    let end = e.fresh_label("eq.end");
+    let cursor = e.entry_slot("eq.iv", "i64", 8);
+    e.emit(f"store i64 0, ptr {cursor}, align 8");
+    e.cond_br(same_len, head, end);
+
+    e.start_block(head);
+    let index = e.fresh();
+    e.emit(f"{index} = load i64, ptr {cursor}, align 8");
+    let more = e.binop("icmp slt", "i64", index, count);
+    e.cond_br(more, body, equal);
+
+    e.start_block(body);
+    let left = e.list_data(lhs);
+    let right = e.list_data(rhs);
+    let left_slot = e.elem_slot(left, elem, index);
+    let right_slot = e.elem_slot(right, elem, index);
+    let a = e.load_slot(left_slot, elem, Tbaa.ListData);
+    let b = e.load_slot(right_slot, elem, Tbaa.ListData);
+    let step = e.binop("add", "i64", index, "1");
+    e.emit(f"store i64 {step}, ptr {cursor}, align 8");
+    e.cond_br(e.values_equal(elem, a, b), head, end);
+
+    e.start_block(equal);
+    e.emit(f"store i1 true, ptr {result}, align 1");
+    e.br(end);
+    e.start_block(end);
+    return load_flag(e, result);
+}
+
+fn str_contains(e: Emitter, text: str, part: str) -> str {
+    let raw = e.call_runtime(runtime.STR_CONTAINS, "i8", f"@ty_str_contains(ptr {text}, ptr {part})");
+    return e.binop("icmp ne", "i8", raw, "0");
+}
+
+# A search from the first element on.
+fn list_contains(e: Emitter, xs: str, elem: int, value: str) -> str {
+    let result = e.scratch("i1", 1);
+    e.emit(f"store i1 false, ptr {result}, align 1");
+    let count = e.list_len(xs);
+    let cursor = e.entry_slot("in.iv", "i64", 8);
+    e.emit(f"store i64 0, ptr {cursor}, align 8");
+    let head = e.fresh_label("in.cond");
+    let body = e.fresh_label("in.body");
+    let hit = e.fresh_label("in.found");
+    let end = e.fresh_label("in.end");
+
+    e.br(head);
+    e.start_block(head);
+    let index = e.fresh();
+    e.emit(f"{index} = load i64, ptr {cursor}, align 8");
+    let more = e.binop("icmp slt", "i64", index, count);
+    e.cond_br(more, body, end);
+
+    e.start_block(body);
+    let slot = e.elem_slot(e.list_data(xs), elem, index);
+    let element = e.load_slot(slot, elem, Tbaa.ListData);
+    let step = e.binop("add", "i64", index, "1");
+    e.emit(f"store i64 {step}, ptr {cursor}, align 8");
+    e.cond_br(e.values_equal(elem, element, value), hit, head);
+
+    e.start_block(hit);
+    e.emit(f"store i1 true, ptr {result}, align 1");
+    e.br(end);
+    e.start_block(end);
+    return load_flag(e, result);
+}

@@ -1,0 +1,152 @@
+# Keys of a table that are slices of a `str`. The code generated makes no slice.
+#
+# `d[s[a:b]]` hands `s`, `a` and `b` to the runtime as they are. So does `d[k]`
+# when `k` is a local kept as a slice (`codegen.walk` says which are): its three
+# slots hold what `s`, `a` and `b` were when `k` was assigned.
+#
+# What the runtime does with them is its own choice. In an `s` of ASCII alone it
+# reads the key in place, and makes a `str` of it only to insert it; of any other
+# `s` it may make the slice for a lookup too.
+
+import codegen.exprs;
+import codegen.runtime;
+import codegen.slots.SliceSlots;
+import codegen.state.Emitter;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_program.HirFunction;
+import sema.types_defs;
+
+# A lookup of a key in a table. It returns the address of the value of the entry:
+# `Find` and `Remove` null when the key is absent, where `Get` and `Pop` panic;
+# `Insert` adds the key.
+pub enum TableOp {
+    Find
+    Get
+    Insert
+    Remove
+    Pop
+}
+
+impl TableOp {
+    pub fn symbol(self) -> str {
+        match self {
+            Self.Find => { return "ty_dict_find"; }
+            Self.Get => { return "ty_dict_get"; }
+            Self.Insert => { return "ty_dict_insert"; }
+            Self.Remove => { return "ty_dict_remove"; }
+            Self.Pop => { return "ty_dict_pop"; }
+        }
+    }
+
+    # The declaration for a key passed as a word.
+    pub fn decl(self) -> str {
+        match self {
+            Self.Find => { return runtime.DICT_FIND; }
+            Self.Get => { return runtime.DICT_GET; }
+            Self.Insert => { return runtime.DICT_INSERT; }
+            Self.Remove => { return runtime.DICT_REMOVE; }
+            Self.Pop => { return runtime.DICT_POP; }
+        }
+    }
+
+    # The declaration for a key passed as a slice.
+    pub fn slice_decl(self) -> str {
+        match self {
+            Self.Find => { return runtime.DICT_FIND_SLICE; }
+            Self.Get => { return runtime.DICT_GET_SLICE; }
+            Self.Insert => { return runtime.DICT_INSERT_SLICE; }
+            Self.Remove => { return runtime.DICT_REMOVE_SLICE; }
+            Self.Pop => { return runtime.DICT_POP_SLICE; }
+        }
+    }
+
+    # Whether an absent key ends the program.
+    pub fn must_exist(self) -> bool {
+        return self == Self.Get or self == Self.Pop;
+    }
+}
+
+# The operands of a slice that has not been made, its bounds as written.
+pub struct SliceArgs {
+    base: str
+    start: str
+    stop: str
+}
+
+# A key that has been evaluated.
+pub union KeyEval {
+    Slice(SliceArgs)
+    Value(str)
+}
+
+pub trait EmitSliceKeys {
+    fn slice_key(self, func: HirFunction, key: HirExpr) -> SliceArgs | None;
+    fn store_slice_local(self, slots: SliceSlots, args: SliceArgs);
+    fn eval_key(self, func: HirFunction, key: HirExpr) -> KeyEval;
+    fn eval_key_slot(self, op: TableOp, table: str, key_ty: int, key: KeyEval) -> str;
+    fn slice_slot(self, op: TableOp, table: str, key: SliceArgs) -> str;
+}
+
+impl EmitSliceKeys for Emitter {
+    # Evaluates the operands of `key` when it is a slice, or a local kept as one.
+    fn slice_key(self, func: HirFunction, key: HirExpr) -> SliceArgs | None {
+        if key.ty != types_defs.TYPE_STR {
+            return None;
+        }
+        match key.kind {
+            HirExprKind.StrSlice(string=string, start=start, stop=stop) => {
+                let base = self.expr(func, string);
+                let lo = self.expr(func, start);
+                let hi = self.expr(func, stop);
+                return SliceArgs(base=base, start=lo, stop=hi);
+            }
+            HirExprKind.Local(id) => {
+                let slots = self.slots.slices[id];
+                if slots is None {
+                    return None;
+                }
+                return load_slice_local(self, slots);
+            }
+            _ => { return None; }
+        }
+    }
+
+    # Keeps the operands of the slice assigned to a local in its slots.
+    fn store_slice_local(self, slots: SliceSlots, args: SliceArgs) {
+        self.emit(f"store ptr {args.base}, ptr {slots.base}, align 8");
+        self.emit(f"store i64 {args.start}, ptr {slots.start}, align 8");
+        self.emit(f"store i64 {args.stop}, ptr {slots.stop}, align 8");
+    }
+
+    fn eval_key(self, func: HirFunction, key: HirExpr) -> KeyEval {
+        let slice = self.slice_key(func, key);
+        if slice is not None {
+            return KeyEval.Slice(slice);
+        }
+        return KeyEval.Value(self.expr(func, key));
+    }
+
+    # The address of the value of the entry of `key`, for the lookup `op`.
+    fn eval_key_slot(self, op: TableOp, table: str, key_ty: int, key: KeyEval) -> str {
+        match key {
+            KeyEval.Slice(slice) => { return self.slice_slot(op, table, slice); }
+            KeyEval.Value(value) => { return self.key_slot(op, table, key_ty, value); }
+        }
+    }
+
+    fn slice_slot(self, op: TableOp, table: str, key: SliceArgs) -> str {
+        let operands = f"ptr {table}, ptr {key.base}, i64 {key.start}, i64 {key.stop}";
+        return self.call_runtime(op.slice_decl(), "ptr", f"@{op.symbol()}_str_slice({operands})");
+    }
+}
+
+fn load_slice_local(e: Emitter, slots: SliceSlots) -> SliceArgs {
+    let base = e.fresh();
+    let start = e.fresh();
+    let stop = e.fresh();
+    e.emit(f"{base} = load ptr, ptr {slots.base}, align 8");
+    e.emit(f"{start} = load i64, ptr {slots.start}, align 8");
+    e.emit(f"{stop} = load i64, ptr {slots.stop}, align 8");
+    return SliceArgs(base=base, start=start, stop=stop);
+}

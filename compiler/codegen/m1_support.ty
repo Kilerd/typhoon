@@ -9,6 +9,8 @@ import codegen.mod as codegen_mod;
 import sema.hir_kinds.CmpOp;
 import sema.hir_kinds.FloatOp;
 import sema.hir_kinds.IntOp;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.StrMethod;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
@@ -19,6 +21,11 @@ import sema.hir_program.HirProgram;
 import sema.hir_program.HirProtocols;
 import sema.types_core.TypeArena;
 import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
 
 # ---- Checks ----
 
@@ -150,6 +157,30 @@ pub fn function(name: str, ret: int, locals: list<HirLocal>, stmts: list<HirStmt
     );
 }
 
+# The method `name`, spelled `Type.method`.
+pub fn method_fn(name: str, ret: int, locals: list<HirLocal>, stmts: list<HirStmt>) -> HirFunction {
+    let method = function(name, ret, locals, stmts);
+    method.symbol = f"ty_method_{name}";
+    return method;
+}
+
+pub fn declare_struct(types: TypeArena, name: str, fields: list<tuple<str, int>>) {
+    let (id, _) = types.declare_class(name);
+    types.set_fields(id, [FieldInfo(name=field[0], ty=field[1]) for field in fields]);
+}
+
+# Declares a union with `variants`, a name and the types of the fields of each.
+pub fn declare_union(types: TypeArena, name: str, variants: list<tuple<str, list<int>>>) {
+    let (id, _) = types.declare_enum(StructPath.bare(name));
+    let infos: list<VariantInfo> = [];
+    for variant in variants {
+        let (label, fields) = variant;
+        let shape = if len(fields) == 0 { VariantShape.Unit } else { VariantShape.Tuple(fields) };
+        infos.append(VariantInfo(name=label, shape=shape));
+    }
+    types.set_variants(id, infos);
+}
+
 # A program whose last function is `main`.
 pub fn program(types: TypeArena, functions: list<HirFunction>) -> HirProgram {
     return HirProgram(
@@ -226,7 +257,48 @@ pub fn call(func: int, args: list<HirExpr>, ret: int) -> HirExpr {
     return ex(HirExprKind.Call(func=func, args=args, eval_order=order), ret);
 }
 
+pub fn new_list(elem: int, items: list<HirExpr>, ty: int) -> HirExpr {
+    return ex(HirExprKind.ListNew(elem=elem, items=items), ty);
+}
+
+pub fn item(xs: HirExpr, index: HirExpr, ty: int) -> HirExpr {
+    return ex(HirExprKind.ListGet(list=xs, index=index), ty);
+}
+
+pub fn length(xs: HirExpr) -> HirExpr {
+    return ex(HirExprKind.ListLen(xs), types_defs.TYPE_INT);
+}
+
+pub fn tuple_(items: list<HirExpr>, ty: int) -> HirExpr {
+    return ex(HirExprKind.TupleNew(items), ty);
+}
+
+pub fn member(value: HirExpr, index: int, ty: int) -> HirExpr {
+    return ex(HirExprKind.TupleGet(tuple=value, index=index), ty);
+}
+
+pub fn new_(struct_id: int, fields: list<HirExpr>, eval_order: list<int>, ty: int) -> HirExpr {
+    return ex(HirExprKind.New(struct_id=struct_id, fields=fields, eval_order=eval_order), ty);
+}
+
+pub fn field(obj: HirExpr, struct_id: int, index: int, ty: int) -> HirExpr {
+    return ex(HirExprKind.GetField(obj=obj, struct_id=struct_id, field=index), ty);
+}
+
+pub fn method(op: StrMethod, recv: HirExpr, args: list<HirExpr>, ty: int) -> HirExpr {
+    return ex(HirExprKind.StrMethod(op=op, recv=recv, args=args), ty);
+}
+
+pub fn slice(string: HirExpr, start: HirExpr, stop: HirExpr) -> HirExpr {
+    return ex(HirExprKind.StrSlice(string=string, start=start, stop=stop), types_defs.TYPE_STR);
+}
+
 # ---- Statements ----
+
+# An expression without a value.
+pub fn do_(kind: HirExprKind) -> HirStmt {
+    return HirStmt.Expr(ex(kind, types_defs.TYPE_UNIT));
+}
 
 pub fn set_(id: int, value: HirExpr) -> HirStmt {
     return HirStmt.Assign(local=id, value=value);
@@ -250,4 +322,8 @@ pub fn eprint_(args: list<HirExpr>) -> HirStmt {
 
 pub fn for_range(id: int, start: HirExpr, stop: HirExpr, step: HirExpr, body: list<HirStmt>) -> HirStmt {
     return HirStmt.ForRange(var=id, start=start, stop=stop, step=step, body=block(body));
+}
+
+pub fn for_each(id: int, iter: HirExpr, over: IterKind, body: list<HirStmt>) -> HirStmt {
+    return HirStmt.ForEach(var=id, iter=iter, over=over, body=block(body));
 }
