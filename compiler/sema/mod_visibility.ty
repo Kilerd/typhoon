@@ -1,0 +1,209 @@
+# Who may call a method or use a field.
+#
+# A method or associated function of an inherent `impl` is private to the module
+# of its type unless both it and the type are `pub`, and a field is exactly as
+# visible as its struct. A method that comes from a trait is as visible as the
+# trait; derived methods and those of the builtin traits are visible everywhere.
+#
+# Each method is recorded under the span of the name in its declaration, which
+# every signature, instance and default copy of it keeps, and checked where it is
+# called: by name, through an operator, or by a builtin that dispatches to it. A
+# use inside a template or a trait default is judged from the module that
+# declares the body.
+
+import ast.items.FnDecl;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.mod_std_diag.STD_INTERNAL_NOTE;
+import sema.state.Checker;
+import sema.state_modules.Member;
+import sema.state_modules.MemberVis;
+import sema.state_modules.ModuleInfo;
+import sema.state_traits.BuiltinTrait;
+import sema.type_decl.TypeDecl;
+
+pub trait MemberVisibility {
+    fn record_member(self, method: FnDecl, owner: TypeDecl, via: int | None);
+    fn check_member(self, func: int, at: tuple<int, int, int>);
+    fn visible_field(self, struct_id: int, name: Ident) -> int | None;
+}
+
+impl MemberVisibility for Checker {
+    # Records `method` of the type `owner`, from the trait `via` when it comes
+    # from one, unless every module may call it.
+    fn record_member(self, method: FnDecl, owner: TypeDecl, via: int | None) {
+        let mut vis = MemberVis.Public;
+        let mut key = "";
+        if via is not None {
+            if BuiltinTrait.of_id(via) is not None {
+                return;
+            }
+            vis = MemberVis.Trait(via);
+            key = self.trait_name(via);
+        } else {
+            if method.is_pub and owner.is_pub() {
+                return;
+            }
+            let home = self.module_of(owner.name().span);
+            vis = if method.is_pub { MemberVis.Struct(home) } else { MemberVis.Private(home) };
+            key = self.decl_key(owner.name());
+        }
+        self.modules.members[method.name.span] = Member(
+            vis=vis,
+            name=method.name.name,
+            owner=key,
+            has_receiver=method.is_method(),
+        );
+    }
+
+    # Reports a call at `at` of the function `func` that the module of `at` may
+    # not make.
+    fn check_member(self, func: int, at: tuple<int, int, int>) {
+        let decl = self.sigs[func].name_span;
+        if decl not in self.modules.members {
+            return;
+        }
+        let member = self.modules.members[decl];
+        if self.modules.exempt or diag_types.span_is_dummy(at) or is_visible(self, member, at) {
+            return;
+        }
+        if first_report(self, at, decl) {
+            self.error(hidden_member_diag(self, member, decl, at));
+        }
+    }
+
+    # The index of the field `name` of the struct `struct_id`, reporting a use from a
+    # module that may not see the struct.
+    fn visible_field(self, struct_id: int, name: Ident) -> int | None {
+        let index = self.types.field_index(struct_id, name.as_str());
+        if index is None {
+            return None;
+        }
+        let hidden = hidden_struct(self, struct_id, name.span);
+        if hidden is not None {
+            let (home, decl) = hidden;
+            if first_report(self, name.span, decl) {
+                self.error(hidden_field_diag(self, struct_id, name, home, decl));
+            }
+        }
+        return index;
+    }
+}
+
+# Whether the use at `at` of what is declared at `decl` was not reported yet: a
+# builtin may dispatch twice at one place.
+fn first_report(c: Checker, at: tuple<int, int, int>, decl: tuple<int, int, int>) -> bool {
+    let key = (at[0], at[1], at[2], decl[0], decl[1], decl[2]);
+    if key in c.modules.reported {
+        return False;
+    }
+    c.modules.reported.add(key);
+    return True;
+}
+
+fn is_visible(c: Checker, member: Member, at: tuple<int, int, int>) -> bool {
+    let here = c.module_of(at);
+    match member.vis {
+        MemberVis.Public => { return True; }
+        MemberVis.Private(home) => { return home == here; }
+        MemberVis.Struct(home) => { return home == here; }
+        MemberVis.Trait(_) => { return c.trait_visible_in(member.owner, here); }
+    }
+}
+
+# How to fix a use of something private to `home`: an item of `std` cannot be
+# changed.
+fn add_fix(diag: diag_types.Diagnostic, home: ModuleInfo, help: str) {
+    if home.is_std {
+        diag.add_note(STD_INTERNAL_NOTE);
+    } else {
+        diag.add_help(help);
+    }
+}
+
+fn hidden_member_diag(
+    c: Checker,
+    member: Member,
+    decl: tuple<int, int, int>,
+    at: tuple<int, int, int>,
+) -> diag_types.Diagnostic {
+    let kind = if member.has_receiver { "method" } else { "associated function" };
+    let what = f"{kind} `{member.name}`";
+    let owner = c.display_item(member.owner, at);
+    match member.vis {
+        MemberVis.Trait(_) => {
+            let span = c.trait_name_span(member.owner);
+            let trait_span = if span is None { decl } else { span };
+            let diag = diag_types.Diagnostic.error(f"{what} comes from the private trait `{owner}`");
+            diag.add_label(at, f"`{owner}` is not `pub`");
+            diag.add_secondary(trait_span, "the trait is declared here");
+            add_fix(diag, c.modules.get(c.module_of(trait_span)), "mark the trait `pub`");
+            return diag;
+        }
+        MemberVis.Struct(id) => {
+            let home = c.modules.get(id);
+            let diag = diag_types.Diagnostic.error(f"{what} of `{owner}` is private to module `{home.path}`");
+            diag.add_label(at, f"`{owner}` is not `pub`");
+            diag.add_secondary(decl, "declared here");
+            add_fix(diag, home, f"make `{owner}` pub; a `pub` method is only visible where its struct is");
+            return diag;
+        }
+        MemberVis.Private(id) => {
+            let diag = diag_types.Diagnostic.error(f"{what} of `{owner}` is private");
+            diag.add_label(at, f"`{member.name}` is not `pub`");
+            diag.add_secondary(decl, "declared here");
+            add_fix(diag, c.modules.get(id), "mark it `pub`");
+            return diag;
+        }
+        MemberVis.Public => { return diag_types.Diagnostic.error(what); }
+    }
+}
+
+# The module and the declaration of the struct `struct_id` when it is private to a
+# module other than the one of the code at `at`.
+fn hidden_struct(
+    c: Checker,
+    struct_id: int,
+    at: tuple<int, int, int>,
+) -> tuple<int, tuple<int, int, int>> | None {
+    let path = c.types.class_info(struct_id).path;
+    let mut home = c.modules.entry();
+    if path.module != "" {
+        let module = c.modules.by_path(path.module);
+        if module is None {
+            return None;
+        }
+        home = module;
+    }
+    let items = c.modules.get(home).items;
+    if path.base not in items {
+        return None;
+    }
+    let item = items[path.base];
+    if item.is_pub or home == c.module_of(at) {
+        return None;
+    }
+    if c.modules.exempt or diag_types.span_is_dummy(at) {
+        return None;
+    }
+    return (home, item.span);
+}
+
+fn hidden_field_diag(
+    c: Checker,
+    struct_id: int,
+    name: Ident,
+    home: int,
+    decl: tuple<int, int, int>,
+) -> diag_types.Diagnostic {
+    let key = c.modules.key(home, c.types.class_info(struct_id).path.base);
+    let owner = c.display_item(key, name.span);
+    let info = c.modules.get(home);
+    let diag = diag_types.Diagnostic.error(
+        f"field `{name.as_str()}` of `{owner}` is private to module `{info.path}`",
+    );
+    diag.add_label(name.span, f"`{owner}` is not `pub`");
+    diag.add_secondary(decl, f"`{owner}` declared here");
+    add_fix(diag, info, f"make `{owner}` pub; every field of a `pub struct` is public");
+    return diag;
+}

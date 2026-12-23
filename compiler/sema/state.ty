@@ -24,6 +24,7 @@ import sema.state_tables.StructTable;
 import sema.state_traits.ConformanceQueue;
 import sema.state_traits.SynthQueue;
 import sema.state_traits.Traits;
+import sema.std_items.StdTable;
 import sema.symbols.ConstEntry;
 import sema.symbols.ConstValue;
 import sema.symbols.EnumEntry;
@@ -35,15 +36,14 @@ import sema.types_defs.Nominal;
 import sema.types_keys;
 import sema.types_layout;
 import sema.types_names;
+import stdsrc.mod as stdsrc_mod;
+import stdsrc.mod.StdSources;
 import support.buf.ByteBuf;
 
 # How many frames of the instantiation stack a diagnostic lists, and how many
 # of them get a secondary label.
 const MAX_NOTES: int = 8;
 const MAX_LABELS: int = 3;
-
-const STD_BUG_NOTE: str = "this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler";
-const REACHED_THROUGH_IMPORT_LABEL: str = "reached through this import";
 
 # `sigs` is indexed by function id. `fn_index`, `consts`, `classes` and `enums`
 # are by item key, and `methods` by nominal type and name; a method is an
@@ -56,8 +56,8 @@ const REACHED_THROUGH_IMPORT_LABEL: str = "reached through this import";
 # expression that reads its value again. `const_unreached` is above zero while
 # a constant expression is checked that is never evaluated.
 #
-# `std_module_paths` are the paths of the embedded source `std` modules, in
-# table order.
+# `std_sources` are the embedded source `std` modules, and `std_table` the
+# virtual ones.
 pub struct Checker {
     diags: diag_types.DiagnosticBag
     types: TypeArena
@@ -76,7 +76,8 @@ pub struct Checker {
     traits: Traits
     modules: Modules
     ffi: Ffi
-    std_module_paths: list<str>
+    std_sources: StdSources
+    std_table: StdTable
 }
 
 # The state a definition-time check rolls back to. The queues are set aside
@@ -92,7 +93,7 @@ pub struct CheckerMark {
 }
 
 impl Checker {
-    pub fn new(diags: diag_types.DiagnosticBag, std_module_paths: list<str>) -> Self {
+    pub fn new(diags: diag_types.DiagnosticBag, std_sources: StdSources) -> Self {
         return Checker(
             diags=diags,
             types=TypeArena.new(),
@@ -111,7 +112,8 @@ impl Checker {
             traits=Traits.new(),
             modules=Modules.new(),
             ffi=Ffi.new(),
-            std_module_paths=std_module_paths,
+            std_sources=std_sources,
+            std_table=StdTable.new(),
         );
     }
 
@@ -422,11 +424,11 @@ fn finalize_std_diag(c: Checker, diag: diag_types.Diagnostic) {
     let import_span = c.modules.entry_import_of(module);
     if import_span is not None {
         if not has_label_at(diag, import_span) {
-            diag.add_secondary(import_span, REACHED_THROUGH_IMPORT_LABEL);
+            diag.add_secondary(import_span, stdsrc_mod.REACHED_THROUGH_IMPORT_LABEL);
         }
     }
-    if STD_BUG_NOTE not in diag.notes {
-        diag.add_note(STD_BUG_NOTE);
+    if stdsrc_mod.STD_BUG_NOTE not in diag.notes {
+        diag.add_note(stdsrc_mod.STD_BUG_NOTE);
     }
 }
 

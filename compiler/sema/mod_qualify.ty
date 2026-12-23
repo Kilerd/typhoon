@@ -1,0 +1,413 @@
+# Qualified names, `alias.Item`.
+#
+# Before the checker runs, every qualified name of a module is looked up and
+# replaced by a plain name whose text is the key of the item, so that the checker
+# never sees a module alias. A name that cannot be resolved becomes an error
+# node, or the poisoned name `UNRESOLVED` where the tree has no error node, after
+# one diagnostic; so does every use of a name whose import failed, which was
+# reported with the import.
+#
+# This file holds the state of the walk and the declarations; expressions,
+# reflection and native-only uses are `Qualify*` traits in modules of their own.
+
+import ast.items.EnumDecl;
+import ast.items.FnDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.VariantPayload;
+import ast.nodes.Block;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import sema.state.Checker;
+import sema.state_modules.ImportBinding;
+import sema.state_modules.ItemKind;
+import sema.state_modules.UNRESOLVED;
+import sema.types_defs;
+
+# A set of names that grows as scopes open and shrinks as they close.
+pub struct NameScope {
+    order: list<str>
+    names: set<str>
+}
+
+impl NameScope {
+    pub fn new() -> Self {
+        return NameScope(order=[], names=set());
+    }
+
+    pub fn contains(self, name: str) -> bool {
+        return name in self.names;
+    }
+
+    pub fn add(self, name: str) {
+        if name not in self.names {
+            self.names.add(name);
+            self.order.append(name);
+        }
+    }
+
+    # What `restore` takes to forget every name added from now on.
+    pub fn mark(self) -> int {
+        return len(self.order);
+    }
+
+    pub fn restore(self, mark: int) {
+        while len(self.order) > mark {
+            self.names.discard(self.order.pop());
+        }
+    }
+}
+
+# The walk over the tree of one module.
+#
+# `shadowed` are the module aliases and `extern` block names that a local of the
+# function being walked was declared with: that was reported, and the name reads
+# as the local from then on. `locals` are the variables and parameters in scope,
+# so that one shadowing an imported `std` item is not taken for it.
+# `descriptors` and `type_binders` are the compile-time names in scope: `f` of
+# `const for f in ...`, and `E` of a `const match` arm `list<E>`. `in_fn_body` is
+# whether the walk is inside a function body, where C calls count as native-only
+# uses.
+pub struct Qualify {
+    checker: Checker
+    module: int
+    shadowed: NameScope
+    locals: NameScope
+    descriptors: list<str>
+    type_binders: list<str>
+    in_fn_body: bool
+}
+
+impl Qualify {
+    pub fn new(checker: Checker, module: int) -> Self {
+        return Qualify(
+            checker=checker,
+            module=module,
+            shadowed=NameScope.new(),
+            locals=NameScope.new(),
+            descriptors=[],
+            type_binders=[],
+            in_fn_body=False,
+        );
+    }
+
+    # Rewrites every qualified name of `module` in place.
+    pub fn run(self, module: Module) {
+        self.record_native_only_std_imports(module.imports);
+        for item in module.items {
+            match item {
+                Item.Fn(decl) => { self.function(decl); }
+                Item.Struct(decl) => {
+                    self.generics(decl.generics);
+                    for field in decl.fields {
+                        self.ty(field.ty);
+                        self.opt_expr(field.default);
+                    }
+                }
+                Item.Impl(decl) => {
+                    self.generics(decl.generics);
+                    let trait_name = decl.trait_name;
+                    if trait_name is not None {
+                        self.path(trait_name);
+                    }
+                    self.path(decl.target_name);
+                    self.types(decl.target_args);
+                    for method in decl.methods {
+                        self.function(method);
+                    }
+                }
+                Item.Trait(decl) => {
+                    for method in decl.methods {
+                        self.function(method.decl);
+                    }
+                }
+                Item.Const(decl) => {
+                    self.ty(decl.ty);
+                    self.expr(decl.value);
+                }
+                Item.Enum(decl) => { self.enum_decl(decl); }
+                Item.Extern(_) => {}
+            }
+        }
+    }
+
+    fn enum_decl(self, decl: EnumDecl) {
+        self.generics(decl.generics);
+        let backing = decl.backing;
+        if backing is not None {
+            self.ty(backing);
+        }
+        for variant in decl.variants {
+            match variant.payload {
+                VariantPayload.Unit => {}
+                VariantPayload.Tuple(types) => { self.types(types); }
+                VariantPayload.Named(fields) => {
+                    for field in fields {
+                        self.ty(field.ty);
+                    }
+                }
+            }
+            self.opt_expr(variant.value);
+        }
+    }
+
+    fn function(self, decl: FnDecl) {
+        self.clear_scopes();
+        self.generics(decl.generics);
+        for param in decl.params {
+            if not param.is_self {
+                self.declare(param.name);
+            }
+            let ty = param.ty;
+            if ty is not None {
+                self.ty(ty);
+            }
+            self.opt_expr(param.default);
+        }
+        let ret = decl.ret;
+        if ret is not None {
+            self.ty(ret);
+        }
+        self.in_fn_body = True;
+        self.block(decl.body);
+        self.in_fn_body = False;
+        self.clear_scopes();
+    }
+
+    fn clear_scopes(self) {
+        self.shadowed.restore(0);
+        self.locals.restore(0);
+        self.descriptors.clear();
+        self.type_binders.clear();
+    }
+
+    fn generics(self, generics: list<GenericParam>) {
+        for param in generics {
+            self.declare(param.name);
+            for bound in param.bounds {
+                self.path(bound);
+            }
+        }
+    }
+
+    pub fn block(self, block: Block) {
+        let mark = self.locals.mark();
+        for stmt in block.stmts {
+            self.stmt(stmt);
+        }
+        self.opt_expr(block.tail);
+        self.locals.restore(mark);
+    }
+
+    # ---- Names in scope ----
+
+    # The module alias or failed import `name` stands for in this module, unless
+    # a local, a descriptor, or a type binder shadows it.
+    pub fn alias(self, name: Ident) -> ImportBinding | None {
+        let text = name.as_str();
+        if self.shadowed.contains(text) or self.is_descriptor(text) or self.is_type_binder(text) {
+            return None;
+        }
+        let bindings = self.checker.modules.get(self.module).bindings;
+        if text not in bindings {
+            return None;
+        }
+        let binding = bindings[text];
+        match binding {
+            ImportBinding.Module(..) | ImportBinding.Poisoned(..) => { return binding; }
+            ImportBinding.Item(..) => { return None; }
+        }
+    }
+
+    # The id of the module `name` is an alias of.
+    pub fn module_alias(self, name: Ident) -> int | None {
+        let binding = self.alias(name);
+        if binding is None {
+            return None;
+        }
+        match binding {
+            ImportBinding.Module(module=module, ..) => { return module; }
+            _ => { return None; }
+        }
+    }
+
+    # The bare name of the `extern` block `name` stands for in this module,
+    # declared here or imported as an item, unless a local shadows it.
+    pub fn local_extern_block(self, name: Ident) -> str | None {
+        let text = name.as_str();
+        if self.shadowed.contains(text) {
+            return None;
+        }
+        let modules = self.checker.modules;
+        let info = modules.get(self.module);
+        if text in info.items and info.items[text].kind == ItemKind.Extern {
+            return text;
+        }
+        if text in info.bindings {
+            match info.bindings[text] {
+                ImportBinding.Item(key=key, ..) => { return modules.extern_block_name_of_key(key); }
+                _ => {}
+            }
+        }
+        return None;
+    }
+
+    # Brings a local, parameter or type parameter into scope, reporting one named
+    # like a module alias or an `extern` block of this module.
+    pub fn declare(self, name: Ident) {
+        let text = name.as_str();
+        let module = self.module_alias(name);
+        if module is not None {
+            let path = self.checker.modules.get(module).path;
+            let diag = diag_types.Diagnostic.error(
+                f"the name `{text}` already refers to the module `{path}`",
+            );
+            diag.add_label(name.span, f"`{text}` is imported as a module");
+            diag.add_help("rename the variable, or import the module under another name with `as`");
+            self.checker.error(diag);
+            self.shadowed.add(text);
+            return;
+        }
+        let block_name = self.local_extern_block(name);
+        if block_name is not None {
+            let diag = diag_types.Diagnostic.error(
+                f"the name `{text}` already refers to the extern block `{block_name}`",
+            );
+            diag.add_label(name.span, f"`{text}` names an extern block");
+            diag.add_help("pick another name");
+            self.checker.error(diag);
+            self.shadowed.add(text);
+        }
+        self.locals.add(text);
+    }
+
+    # ---- Types and paths ----
+
+    pub fn types(self, types: list<TypeExpr>) {
+        for ty in types {
+            self.ty(ty);
+        }
+    }
+
+    pub fn ty(self, ty: TypeExpr) {
+        match ty.kind {
+            TypeExprKind.Named(name=path, args=args) => {
+                self.types(args);
+                if self.is_descriptor_type_proj(path) {
+                    return;
+                }
+                let name = path.as_ident();
+                if name is not None {
+                    if not self.plain_type(name) {
+                        ty.kind = TypeExprKind.Error;
+                    }
+                    return;
+                }
+                let (written, span) = (path.text(), path.span());
+                if self.resolve(path) {
+                    self.record_native_only_type_ref(path.last().as_str(), written, span);
+                } else {
+                    ty.kind = TypeExprKind.Error;
+                }
+            }
+            TypeExprKind.Union(members) => { self.types(members); }
+            TypeExprKind.None_ | TypeExprKind.Error => {}
+        }
+    }
+
+    # Whether the plain type name `name` may stand: a builtin type, which
+    # resolves before any name of the module, or a name that is neither a module
+    # alias, which is reported, nor a failed import.
+    fn plain_type(self, name: Ident) -> bool {
+        let text = name.as_str();
+        if types_defs.is_builtin_type(text) or text == "Result" or self.is_type_binder(text) {
+            return True;
+        }
+        if self.module_alias(name) is not None {
+            let diag = diag_types.Diagnostic.error(f"module `{text}` is not a type");
+            diag.add_label(name.span, "a module cannot be used as a type");
+            diag.add_help(f"name a struct of it: `{text}.Name`");
+            self.checker.error(diag);
+            return False;
+        }
+        return self.alias(name) is None;
+    }
+
+    # Rewrites a qualified trait bound, `impl` header or pattern path; an
+    # unresolved one becomes the poisoned name.
+    pub fn path(self, path: Path) {
+        if len(path.segments) > 1 and not self.resolve(path) {
+            path.segments = [Ident.new(UNRESOLVED, path.span())];
+        }
+    }
+
+    # Rewrites the qualified `path` into its key, returning `False` after
+    # reporting a path that names no item.
+    fn resolve(self, path: Path) -> bool {
+        let span = path.span();
+        let (alias, name) = (path.segments[0], path.segments[1]);
+        let binding = self.alias(alias);
+        if binding is None {
+            self.unknown_module(alias);
+            return False;
+        }
+        let mut key: str | None = UNRESOLVED;
+        match binding {
+            ImportBinding.Module(module=module, ..) => {
+                key = self.item(module, name, span);
+                if key is not None and len(path.segments) > 2 {
+                    self.not_a_module(path, name);
+                    return False;
+                }
+            }
+            _ => {}
+        }
+        if key is None {
+            return False;
+        }
+        path.segments = [Ident.new(key, span)];
+        return True;
+    }
+
+    # The key of the item `name` of `module`, written in this module at `at`;
+    # `None` after reporting an item that does not exist. A private item is
+    # reported and still resolved, which keeps its uses quiet.
+    pub fn item(self, module: int, name: Ident, at: tuple<int, int, int>) -> str | None {
+        let items = self.checker.modules.get(module).items;
+        if name.as_str() not in items {
+            self.checker.no_such_item(module, name, name.span);
+            return None;
+        }
+        let info = items[name.as_str()];
+        if not info.is_pub and module != self.module {
+            self.checker.private_item(info, name, module, at);
+        }
+        return self.checker.modules.key(module, name.as_str());
+    }
+
+    # Reports `geo.Point.Inner`: a qualified name is exactly `alias.Item`.
+    fn not_a_module(self, path: Path, item: Ident) {
+        let diag = diag_types.Diagnostic.error(f"cannot find `{path.text()}`");
+        diag.add_label(item.span, f"`{item.as_str()}` is an item, not a module");
+        diag.add_note("a qualified name is `module.Item`");
+        self.checker.error(diag);
+    }
+
+    # Reports the base of a qualified name that is no module alias.
+    fn unknown_module(self, alias: Ident) {
+        let text = alias.as_str();
+        let info = self.checker.modules.get(self.module);
+        let diag = diag_types.Diagnostic.error(f"cannot find module `{text}`");
+        if text in info.items or text in info.bindings {
+            diag.add_label(alias.span, f"`{text}` is not a module");
+        } else {
+            diag.add_label(alias.span, "not an imported module");
+            diag.add_help(f"import it with `import {text}`");
+        }
+        self.checker.error(diag);
+    }
+}

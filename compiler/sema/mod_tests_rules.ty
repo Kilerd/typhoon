@@ -1,0 +1,304 @@
+# Self-tests of the module phase: public interfaces, who may use a member, and
+# where an `impl` block may be written.
+
+import sema.mod_tests_support as t;
+import stdsrc.mod.StdSources;
+
+# A type parameter hides the item of its name.
+fn test_interfaces() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "struct Hid {}",
+            "",
+            "trait Low {",
+            "    fn low(self);",
+            "}",
+            "",
+            "union Un {",
+            "    A",
+            "}",
+            "",
+            "enum En {",
+            "    A",
+            "}",
+            "",
+            "fn quiet(a: Hid) {}",
+            "",
+            "pub fn go<T: Low>(a: list<Hid>, b: Un | None) -> En {}",
+            "",
+            "pub struct Open<T: Low> {",
+            "    a: Hid",
+            "    b: T",
+            "}",
+            "",
+            "pub union Sum<Hid> {",
+            "    One(En)",
+            "    Two(r: Un)",
+            "    Three(Hid)",
+            "}",
+            "",
+            "impl Open {",
+            "    pub fn get(self) -> Hid {}",
+            "    fn own(self) -> Hid {}",
+            "}",
+            "",
+            "impl<Hid> Open<Hid> {",
+            "    pub fn own(self) -> Hid {}",
+            "}",
+            "",
+            "impl Hid {",
+            "    pub fn get(self) -> Hid {}",
+            "}",
+            "",
+            "pub trait Up {",
+            "    fn up(self, a: Hid);",
+            "}",
+            "",
+            "pub const N: Hid = 1;",
+            "",
+            "pub fn free<Hid>(a: Hid) {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "private trait `Low` in the public interface of `go` / ^[Low] `Low` is not `pub` / -[Low] `Low` declared here / help: make `Low` pub, or make `go` private",
+        "private struct `Hid` in the public interface of `go` / ^[Hid] `Hid` is not `pub` / -[Hid] `Hid` declared here / help: make `Hid` pub, or make `go` private",
+        "private union `Un` in the public interface of `go` / ^[Un] `Un` is not `pub` / -[Un] `Un` declared here / help: make `Un` pub, or make `go` private",
+        "private enum `En` in the public interface of `go` / ^[En] `En` is not `pub` / -[En] `En` declared here / help: make `En` pub, or make `go` private",
+        "private trait `Low` in the public interface of `Open` / ^[Low] `Low` is not `pub` / -[Low] `Low` declared here / help: make `Low` pub, or make `Open` private",
+        "private struct `Hid` in the public interface of `Open` / ^[Hid] `Hid` is not `pub` / -[Hid] `Hid` declared here / help: make `Hid` pub, or make `Open` private",
+        "private enum `En` in the public interface of `Sum` / ^[En] `En` is not `pub` / -[En] `En` declared here / help: make `En` pub, or make `Sum` private",
+        "private union `Un` in the public interface of `Sum` / ^[Un] `Un` is not `pub` / -[Un] `Un` declared here / help: make `Un` pub, or make `Sum` private",
+        "private struct `Hid` in the public interface of `Open.get` / ^[Hid] `Hid` is not `pub` / -[Hid] `Hid` declared here / help: make `Hid` pub, or make `Open.get` private",
+        "private struct `Hid` in the public interface of `Up` / ^[Hid] `Hid` is not `pub` / -[Hid] `Hid` declared here / help: make `Hid` pub, or make `Up` private",
+        "private struct `Hid` in the public interface of `N` / ^[Hid] `Hid` is not `pub` / -[Hid] `Hid` declared here / help: make `Hid` pub, or make `N` private",
+    ], "interfaces: diagnostics");
+}
+
+fn test_private_members() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub struct Open {",
+            "    a: int",
+            "}",
+            "",
+            "struct Shut {",
+            "    b: int",
+            "}",
+            "",
+            "impl Open {",
+            "    pub fn show(self) {}",
+            "    fn hide(self) {}",
+            "    fn make() {}",
+            "}",
+            "",
+            "impl Shut {",
+            "    pub fn show(self) {}",
+            "    fn hide(self) {}",
+            "}",
+            "",
+            "trait Low {",
+            "    fn low(self);",
+            "}",
+            "",
+            "pub trait Up {",
+            "    fn up(self);",
+            "}",
+            "",
+            "impl Low for Open {",
+            "    fn low(self) {}",
+            "}",
+            "",
+            "impl Up for Shut {",
+            "    fn up(self) {}",
+            "}",
+            "",
+            "impl Repr for Shut {",
+            "    fn __repr__(self) {}",
+            "}",
+        ])),
+    ], StdSources.production());
+    let before = m.diags.len();
+    t.check_lines(t.use_everything(m), [
+        "geo.Open True",
+        "geo.Shut True",
+        "geo.Open True",
+        "geo.Shut True",
+        "geo.Shut True",
+    ], "private members: verdicts");
+    t.check_lines(t.diag_lines(m, before), [
+        "method `hide` of `geo.Open` is private / ^[main] `hide` is not `pub` / -[hide] declared here / help: mark it `pub`",
+        "associated function `make` of `geo.Open` is private / ^[main] `make` is not `pub` / -[make] declared here / help: mark it `pub`",
+        "method `show` of `geo.Shut` is private to module `geo` / ^[main] `geo.Shut` is not `pub` / -[show] declared here / help: make `geo.Shut` pub; a `pub` method is only visible where its struct is",
+        "method `hide` of `geo.Shut` is private / ^[main] `hide` is not `pub` / -[hide] declared here / help: mark it `pub`",
+        "method `low` comes from the private trait `geo.Low` / ^[main] `geo.Low` is not `pub` / -[Low] the trait is declared here / help: mark the trait `pub`",
+        "field `b` of `geo.Shut` is private to module `geo` / ^[main] `geo.Shut` is not `pub` / -[Shut] `geo.Shut` declared here / help: make `geo.Shut` pub; every field of a `pub struct` is public",
+    ], "private members: uses");
+}
+
+# An item of `std` cannot be changed, so there is no help.
+fn test_private_std_members() {
+    let std = t.std_table([
+        ("std.text", t.text([
+            "struct Shut {",
+            "    b: int",
+            "}",
+            "",
+            "impl Shut {",
+            "    pub fn show(self) {}",
+            "    fn hide(self) {}",
+            "}",
+            "",
+            "trait Low {",
+            "    fn low(self);",
+            "}",
+            "",
+            "impl Low for Shut {",
+            "    fn low(self) {}",
+            "}",
+        ]), False),
+    ]);
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import std.text;",
+            "",
+            "fn main() {}",
+        ])),
+    ], std);
+    let before = m.diags.len();
+    t.check_lines(t.use_everything(m), [
+        "std.text.Shut True",
+        "std.text.Shut True",
+    ], "private std members: verdicts");
+    t.check_lines(t.diag_lines(m, before), [
+        "method `show` of `std.text.Shut` is private to module `std.text` / ^[main] `std.text.Shut` is not `pub` / -[show] declared here / note: this item is internal to the standard library",
+        "method `hide` of `std.text.Shut` is private / ^[main] `hide` is not `pub` / -[hide] declared here / note: this item is internal to the standard library",
+        "method `low` comes from the private trait `std.text.Low` / ^[main] `std.text.Low` is not `pub` / -[Low] the trait is declared here / note: this item is internal to the standard library",
+        "field `b` of `std.text.Shut` is private to module `std.text` / ^[main] `std.text.Shut` is not `pub` / -[Shut] `std.text.Shut` declared here / note: this item is internal to the standard library",
+    ], "private std members: uses");
+}
+
+# An `impl` lives with its type or with its trait.
+fn test_impl_homes() {
+    let std = t.std_table([
+        ("std.text", t.text([
+            "pub struct Buf {}",
+        ]), False),
+    ]);
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "import geo.Point;",
+            "import std.text.Buf;",
+            "",
+            "impl Point {",
+            "    pub fn a() {}",
+            "}",
+            "",
+            "impl Buf {}",
+            "",
+            "impl geo.Draw for Point {",
+            "    fn draw(self) {}",
+            "}",
+            "",
+            "impl Repr for Point {}",
+            "",
+            "impl geo.Draw for Buf {}",
+            "",
+            "struct Local {}",
+            "",
+            "impl geo.Draw for Local {",
+            "    fn __ok__(self) {}",
+            "}",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub struct Point {}",
+            "",
+            "pub trait Draw {",
+            "    fn draw(self);",
+            "}",
+            "",
+            "impl Point {}",
+        ])),
+    ], std);
+    let before = m.diags.len();
+    t.check_lines(t.use_everything(m), [
+        "geo.Point True",
+        "geo.Point False",
+        "std.text.Buf False",
+        "geo.Point False",
+        "geo.Point False",
+        "std.text.Buf False",
+        "Local True",
+    ], "impl homes: verdicts");
+    t.check_lines(t.diag_lines(m, before), [
+        "inherent `impl` for `geo.Point` must be in module `geo` / ^[Point] declared in another module / help: move this `impl` block into module `geo`",
+        "inherent `impl` for `std.text.Buf` must be in module `std.text` / ^[Buf] declared in another module / help: wrap the struct in a local struct",
+        "neither `geo.Draw` nor `geo.Point` is defined in this module / ^[impl geo.Draw for Point] an `impl` of a foreign trait for a foreign struct / help: implement it in module `geo`, or wrap the struct in a local struct",
+        "neither `Repr` nor `geo.Point` is defined in this module / ^[impl Repr for Point] an `impl` of a foreign trait for a foreign struct / help: implement it in module `geo`, or wrap the struct in a local struct",
+        "neither `geo.Draw` nor `std.text.Buf` is defined in this module / ^[impl geo.Draw for Buf] an `impl` of a foreign trait for a foreign struct / help: wrap the struct in a local struct",
+    ], "impl homes: uses");
+}
+
+# Written or adopted, a dunder method comes from the module of its type.
+fn test_foreign_dunders() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "",
+            "pub trait Own {",
+            "    fn own(self);",
+            "    fn __mine__(self) {}",
+            "    fn __late__(self);",
+            "    fn ____(self) {}",
+            "}",
+            "",
+            "impl Own for geo.Point {",
+            "    fn own(self) {}",
+            "    fn __bad__(self) {}",
+            "}",
+            "",
+            "impl Own for geo.Kind {",
+            "    fn __mine__(self) {}",
+            "}",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub struct Point {}",
+            "",
+            "pub enum Kind {",
+            "    Dot",
+            "}",
+        ])),
+    ], StdSources.production());
+    let before = m.diags.len();
+    t.check_lines(t.use_everything(m), [
+        "geo.Point False",
+        "geo.Kind False",
+    ], "foreign dunders: verdicts");
+    t.check_lines(t.diag_lines(m, before), [
+        "dunder method `__bad__` of `geo.Point` must be defined in module `geo` / ^[__bad__] defined outside the struct's module / note: how a struct prints, compares and hashes is fixed by its own module",
+        "dunder method `__mine__` of `geo.Point` must be defined in module `geo` / ^[Own] defined outside the struct's module / note: how a struct prints, compares and hashes is fixed by its own module",
+        "dunder method `__mine__` of `geo.Kind` must be defined in module `geo` / ^[__mine__] defined outside the struct's module / note: how a struct prints, compares and hashes is fixed by its own module",
+    ], "foreign dunders: uses");
+}
+
+pub fn run() {
+    test_interfaces();
+    test_private_members();
+    test_private_std_members();
+    test_impl_homes();
+    test_foreign_dunders();
+}

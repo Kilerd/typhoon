@@ -1,0 +1,377 @@
+# Self-tests of the module phase: what imports bind, and the diagnostics about
+# them.
+
+import sema.mod_tests_support as t;
+import stdsrc.mod.StdSources;
+
+fn test_aliases_and_items() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "import geo as g;",
+            "import geo.PI;",
+            "import geo.Point as P;",
+            "import geo.shapes;",
+            "import std.io;",
+            "import std.fs.read_text as read;",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub const PI: float = 3.0;",
+            "",
+            "pub struct Point {",
+            "    x: int",
+            "}",
+            "",
+            "fn hidden() {}",
+        ])),
+        ("geo/shapes.ty", t.text([
+            "import geo.PI as pi;",
+            "",
+            "pub fn area() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [], "aliases and items: diagnostics");
+    t.check_lines(t.binding_lines(m), [
+        "geo.shapes: pi -> item geo.PI",
+        "main: P -> item geo.Point",
+        "main: PI -> item geo.PI",
+        "main: g -> module geo",
+        "main: geo -> module geo",
+        "main: io -> module std.io",
+        "main: read -> item std.fs.read_text",
+        "main: shapes -> module geo.shapes",
+    ], "aliases and items: bindings");
+}
+
+# A name is bound once; the item or the first import keeps it.
+fn test_taken_names() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "import util as geo;",
+            "import geo.PI;",
+            "import util.PI;",
+            "import util.go;",
+            "",
+            "fn go() {}",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub const PI: float = 3.0;",
+            "",
+            "pub struct Point {",
+            "    x: int",
+            "}",
+            "",
+            "fn hidden() {}",
+        ])),
+        ("util.ty", t.text([
+            "pub const PI: float = 3.1;",
+            "",
+            "pub fn go() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "the name `geo` is defined multiple times / ^[geo] `geo` imported here / -[geo] `geo` imported here first / help: rename one with `as`",
+        "the name `PI` is defined multiple times / ^[PI] `PI` imported here / -[PI] `PI` imported here first / help: rename one with `as`",
+        "the name `go` is defined multiple times / ^[go] `go` imported here / -[go] `go` declared here / help: rename one with `as`",
+    ], "taken names: diagnostics");
+    t.check_lines(t.binding_lines(m), [
+        "main: PI -> item geo.PI",
+        "main: geo -> module geo",
+    ], "taken names: bindings");
+}
+
+# `bytes` may name a function, but not a type.
+fn test_reserved_names() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo as Eq;",
+            "import geo.PI as Self;",
+            "import geo.Point as bytes;",
+            "import std.io.IoError as bytes;",
+            "import geo.Draw as bytes;",
+            "import geo.Kind as bytes;",
+            "import geo.make as bytes;",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub const PI: float = 3.0;",
+            "",
+            "pub struct Point {}",
+            "",
+            "pub trait Draw {",
+            "    fn draw(self);",
+            "}",
+            "",
+            "pub enum Kind {",
+            "    Dot",
+            "}",
+            "",
+            "pub fn make() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "`Eq` is the name of a builtin trait / ^[Eq] pick another name with `as` / note: see DESIGN.md section 3.11",
+        "`Self` cannot be the name of an import / ^[Self] pick another name with `as`",
+        "the name `bytes` is reserved for the builtin type / ^[bytes] pick another name with `as`",
+        "the name `bytes` is reserved for the builtin type / ^[bytes] pick another name with `as`",
+        "the name `bytes` is reserved for the builtin type / ^[bytes] pick another name with `as`",
+        "the name `bytes` is reserved for the builtin type / ^[bytes] pick another name with `as`",
+    ], "reserved names: diagnostics");
+    t.check_lines(t.binding_lines(m), [
+        "main: bytes -> item geo.make",
+    ], "reserved names: bindings");
+}
+
+# Every kind of item is private without `pub`; the import still binds. The first
+# item of a name counts.
+fn test_private_items() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo.go;",
+            "import geo.Point;",
+            "import geo.Shape;",
+            "import geo.Kind;",
+            "import geo.Draw;",
+            "import geo.PI;",
+            "import geo.libm;",
+            "",
+            "fn main() {}",
+        ])),
+        ("geo.ty", t.text([
+            "fn go() {}",
+            "",
+            "struct Point {}",
+            "",
+            "union Shape {",
+            "    Dot",
+            "}",
+            "",
+            "enum Kind {",
+            "    Dot",
+            "}",
+            "",
+            "trait Draw {",
+            "    fn draw(self);",
+            "}",
+            "",
+            "const PI: float = 3.0;",
+            "",
+            "extern libm {",
+            "    fn sin(x: float) -> float;",
+            "}",
+            "",
+            "pub const Point: int = 1;",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "function `go` is private to module `geo` / ^[geo.go] `go` is not `pub` / -[go] declared here / help: mark it `pub`",
+        "struct `Point` is private to module `geo` / ^[geo.Point] `Point` is not `pub` / -[Point] declared here / help: mark it `pub`",
+        "union `Shape` is private to module `geo` / ^[geo.Shape] `Shape` is not `pub` / -[Shape] declared here / help: mark it `pub`",
+        "enum `Kind` is private to module `geo` / ^[geo.Kind] `Kind` is not `pub` / -[Kind] declared here / help: mark it `pub`",
+        "trait `Draw` is private to module `geo` / ^[geo.Draw] `Draw` is not `pub` / -[Draw] declared here / help: mark it `pub`",
+        "constant `PI` is private to module `geo` / ^[geo.PI] `PI` is not `pub` / -[PI] declared here / help: mark it `pub`",
+        "extern block `libm` is private to module `geo` / ^[geo.libm] `libm` is not `pub` / -[libm] declared here / help: mark it `pub`",
+    ], "private items: diagnostics");
+    t.check_lines(t.binding_lines(m), [
+        "main: Draw -> item geo.Draw",
+        "main: Kind -> item geo.Kind",
+        "main: PI -> item geo.PI",
+        "main: Point -> item geo.Point",
+        "main: Shape -> item geo.Shape",
+        "main: go -> item geo.go",
+        "main: libm -> item geo.libm",
+    ], "private items: bindings");
+}
+
+# The help says where the name may be meant to come from.
+fn test_missing_items() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "import geo.PI;",
+            "import geo.area;",
+            "import std.env.read_text;",
+            "import std.fs.nope;",
+            "import std.json.parse_request;",
+            "import std.http.proto;",
+            "",
+            "fn main() {",
+            "    geo.area();",
+            "    geo.shapes.area();",
+            "}",
+        ])),
+        ("geo.ty", t.text([
+            "import consts.PI;",
+            "",
+            "pub fn go() {}",
+        ])),
+        ("consts.ty", t.text([
+            "pub const PI: float = 3.0;",
+        ])),
+        ("geo/shapes.ty", t.text([
+            "pub fn area() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "module `geo` has no item `PI` / ^[geo.PI] `PI` is not declared in `geo` / help: `PI` is imported into `geo`; write `import consts.PI`",
+        "module `geo` has no item `area` / ^[geo.area] `area` is not declared in `geo` / note: no file `geo/area.ty` exists either",
+        "module `std.env` has no item `read_text` / ^[std.env.read_text] `read_text` is not declared in `std.env` / help: `read_text` is in `std.fs`; write `import std.fs.read_text`",
+        "module `std.fs` has no item `nope` / ^[std.fs.nope] `nope` is not declared in `std.fs`",
+        "module `std.json` has no item `parse_request` / ^[std.json.parse_request] `parse_request` is not declared in `std.json` / help: `parse_request` is in `std.http.proto`; write `import std.http.proto.parse_request`",
+        "module `geo` has no item `area` / ^[area] `area` is not declared in `geo` / note: no file `geo/area.ty` exists either",
+        "module `geo` has no item `shapes` / ^[shapes] `shapes` is not declared in `geo` / help: import it with `import geo.shapes`",
+    ], "missing items: diagnostics");
+    t.check_lines(t.binding_lines(m), [
+        "geo: PI -> item consts.PI",
+        "main: PI -> nothing",
+        "main: area -> nothing",
+        "main: geo -> module geo",
+        "main: nope -> nothing",
+        "main: parse_request -> nothing",
+        "main: proto -> module std.http.proto",
+        "main: read_text -> nothing",
+    ], "missing items: bindings");
+}
+
+# What an import of a virtual `std` module can get wrong.
+fn test_virtual_std() {
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import std;",
+            "import std.nope;",
+            "import std.io.write;",
+            "import std.io.IoError.message;",
+            "import std.io.write.now;",
+            "import std.io.IoError.message.more;",
+            "import std.nope.thing;",
+            "import std.time as clock;",
+            "",
+            "fn main() {}",
+        ])),
+    ], StdSources.production());
+    t.check_lines(t.diag_lines(m, 0), [
+        "the standard library is not a module / ^[std] not a module / help: import one of its modules, such as `import std.io`",
+        "cannot find module `std.nope` / ^[std.nope] no standard library module at this path / note: available standard library modules: `std.env`, `std.fs`, `std.http`, `std.http.proto`, `std.io`, `std.json`, `std.net`, `std.process`, `std.signal`, `std.time`",
+        "cannot find module or item `std.io.IoError.message` / ^[std.io.IoError.message] no module or item at this path / help: methods cannot be imported; write `import std.io.IoError` and call the method on a value: `e.message()`",
+        "cannot find module or item `std.io.write.now` / ^[std.io.write.now] no module or item at this path",
+        "cannot find module or item `std.io.IoError.message.more` / ^[std.io.IoError.message.more] no module or item at this path",
+        "cannot find module `std.nope` / ^[std.nope.thing] no standard library module at this path / note: available standard library modules: `std.env`, `std.fs`, `std.http`, `std.http.proto`, `std.io`, `std.json`, `std.net`, `std.process`, `std.signal`, `std.time`",
+    ], "virtual std: diagnostics");
+    t.check_lines(t.binding_lines(m), [
+        "main: clock -> module std.time",
+        "main: message -> nothing",
+        "main: more -> nothing",
+        "main: nope -> nothing",
+        "main: now -> nothing",
+        "main: std -> nothing",
+        "main: thing -> nothing",
+        "main: write -> item std.io.write",
+    ], "virtual std: bindings");
+}
+
+# A single file loads no module but `std` ones.
+fn test_single_file() {
+    let std = t.std_table([
+        ("std.far.mid.deep", t.text([
+            "pub fn go() {}",
+        ]), False),
+        ("std.ns.deep", t.text([
+            "pub fn go() {}",
+        ]), False),
+        ("std.text", t.text([
+            "pub fn up() {}",
+            "",
+            "fn low() {}",
+        ]), False),
+    ]);
+    let m = t.merge_single(t.text([
+        "import geo;",
+        "import geo.Point as P;",
+        "import std.io;",
+        "import std.Eq.x;",
+        "import std.text;",
+        "import std.text.up;",
+        "import std.text.low;",
+        "import std.ns;",
+        "import std.far.mid;",
+        "",
+        "fn main() {}",
+    ]), std);
+    t.check_lines(t.diag_lines(m, 0), [
+        "cannot find module `geo` / ^[geo] no modules are loaded / help: compile the entry file by path to load its imports",
+        "cannot find module `geo.Point` / ^[geo.Point] no modules are loaded / help: compile the entry file by path to load its imports",
+        "`Eq` cannot appear in an import path / ^[Eq] `Eq` is the name of a builtin trait",
+        "function `low` is private to module `std.text` / ^[std.text.low] `low` is not `pub` / -[low] declared here / note: this item is internal to the standard library",
+        "cannot find module `std.ns` / ^[std.ns] no standard library module at this path / note: available standard library modules: `std.env`, `std.far.mid.deep`, `std.fs`, `std.io`, `std.net`, `std.ns.deep`, `std.process`, `std.signal`, `std.text`, `std.time` / help: `std.ns` is a namespace containing submodules; import one, such as `import std.ns.deep`",
+        "cannot find module `std.far.mid` / ^[std.far.mid] no standard library module at this path / note: available standard library modules: `std.env`, `std.far.mid.deep`, `std.fs`, `std.io`, `std.net`, `std.ns.deep`, `std.process`, `std.signal`, `std.text`, `std.time` / help: `std.far.mid` is a namespace containing submodules; import one, such as `import std.far.mid.deep`",
+    ], "single file: diagnostics");
+    t.check_lines(t.binding_lines(m), [
+        "main: P -> nothing",
+        "main: geo -> nothing",
+        "main: io -> module std.io",
+        "main: low -> item std.text.low",
+        "main: mid -> nothing",
+        "main: ns -> nothing",
+        "main: text -> module std.text",
+        "main: up -> item std.text.up",
+        "main: x -> nothing",
+    ], "single file: bindings");
+}
+
+# A module both embedded and virtual, reported once at its file.
+fn test_std_tables() {
+    let std = t.std_table([
+        ("std.io", t.text([
+            "pub fn write() {}",
+        ]), False),
+        ("std.text", t.text([
+            "pub fn up() {}",
+            "",
+            "fn own() {}",
+        ]), False),
+        ("std.text.sub", t.text([
+            "pub fn go() {}",
+        ]), False),
+    ]);
+    let m = t.merge([
+        ("main.ty", t.text([
+            "import std.io;",
+            "import std.text.write;",
+            "import std.text.sub;",
+            "import std.text.sub.up as a;",
+            "import std.text.sub.own as b;",
+            "",
+            "fn main() {}",
+        ])),
+    ], std);
+    t.check_lines(t.diag_lines(m, 0), [
+        "module `std.text` has no item `write` / ^[std.text.write] `write` is not declared in `std.text` / help: `write` is in `std.io`; write `import std.io.write`",
+        "module `std.text.sub` has no item `up` / ^[std.text.sub.up] `up` is not declared in `std.text.sub` / help: `up` is in `std.text`; write `import std.text.up`",
+        "module `std.text.sub` has no item `own` / ^[std.text.sub.own] `own` is not declared in `std.text.sub`",
+        "standard library module `std.io` is defined as both a source module and a virtual module / ^[<std>/io.ty:0] collides with a built-in virtual standard library module / -[import std.io] reached through this import / note: this error occurred inside the built-in standard library; this is a bug in the Typhoon compiler",
+    ], "std tables: diagnostics");
+    t.check_lines(t.binding_lines(m), [
+        "main: a -> nothing",
+        "main: b -> nothing",
+        "main: io -> module std.io",
+        "main: sub -> module std.text.sub",
+        "main: write -> nothing",
+    ], "std tables: bindings");
+}
+
+pub fn run() {
+    test_aliases_and_items();
+    test_taken_names();
+    test_reserved_names();
+    test_private_items();
+    test_missing_items();
+    test_virtual_std();
+    test_single_file();
+    test_std_tables();
+}

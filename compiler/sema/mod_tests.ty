@@ -1,0 +1,299 @@
+# Self-tests of the module phase of `compiler/sema/`: from the parsed modules of
+# a program to one list of items. This file covers name lookup, the `std` tables
+# and the compiler's own sources; the `mod_tests_*` modules cover each rule.
+
+import std.env;
+import std.fs;
+
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.ParsedModule;
+import ast.types.Ident;
+import ast.types.Path;
+import diag.source_map;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.SourceProvider;
+import sema.data_tests_support as data_support;
+import sema.mod_driver;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_imports;
+import sema.mod_tests_native;
+import sema.mod_tests_qualify;
+import sema.mod_tests_rules;
+import sema.mod_tests_support as t;
+import sema.state_generics.StructTemplate;
+import sema.state_tables.InstanceTable;
+import sema.std_items.StdTable;
+import sema.types_defs.TYPE_INT;
+import stdsrc.mod.StdSources;
+
+# The file ids of `geo_program`. Its module ids are the other way round: a module
+# is loaded after the ones it imports.
+const MAIN: int = 0;
+const GEO: int = 1;
+
+fn geo_program() -> t.Merged {
+    return t.merge([
+        ("main.ty", t.text([
+            "import geo;",
+            "import geo.Draw as D;",
+            "import geo.nope;",
+            "import std.io.write;",
+            "import std.io.IoError;",
+            "",
+            "fn go() {}",
+        ])),
+        ("geo.ty", t.text([
+            "pub struct Point {",
+            "    x: int",
+            "}",
+            "",
+            "pub trait Draw {",
+            "    fn draw(self);",
+            "}",
+            "",
+            "trait Low {",
+            "    fn low(self);",
+            "}",
+            "",
+            "impl Low for Point {",
+            "    fn low(self) {}",
+            "}",
+        ])),
+    ], StdSources.production());
+}
+
+fn named(text: str, file: int) -> Ident {
+    return Ident.new(text, (file, 0, 0));
+}
+
+fn test_keys() {
+    let c = geo_program().program.checker;
+    t.check_str(c.key_of(named("go", MAIN)), "go", "an item of the entry module");
+    t.check_str(c.key_of(named("Point", GEO)), "geo.Point", "an item of another module");
+    t.check_str(c.key_of(named("D", MAIN)), "geo.Draw", "an imported item");
+    t.check_str(c.key_of(named("nope", MAIN)), "{unresolved}", "a failed import");
+    t.check_str(c.key_of(named("{unresolved}", GEO)), "{unresolved}", "a poisoned name");
+    t.check_true("{unresolved}" in c.poisoned, "whose uses are silent");
+    t.check_str(c.key_of(named("geo", MAIN)), "geo", "an alias is no item");
+    t.check_str(c.key_of(named("std.io.write", GEO)), "std.io.write", "a rewritten name");
+    t.check_str(c.decl_key(named("D", MAIN)), "D", "a declaration ignores imports");
+    t.check_str(c.decl_key(named("D", GEO)), "geo.D", "a declaration of another module");
+    t.check_str(c.display_item("geo.Point", (GEO, 0, 0)), "Point", "as its module reads it");
+    t.check_str(c.display_item("geo.Point", (MAIN, 0, 0)), "geo.Point", "as the entry reads it");
+
+    let path = c.instance_path("geo.Box", [TYPE_INT]);
+    t.check_str(f"{path.module} {path.base} {len(path.args)}", "geo Box 1", "an instance");
+    let (_, ty) = c.types.declare_struct(c.instance_path("geo.Point", []));
+    t.check_str(c.symbol_list([TYPE_INT, ty]), "int, geo$Point", "symbol names");
+    c.display_from((GEO, 0, 0));
+    t.check_str(c.types.name(ty), "Point", "displayed from its module");
+    c.display_module(1);
+    t.check_str(c.types.name(ty), "geo.Point", "displayed from the entry module");
+}
+
+fn test_called_names() {
+    let c = geo_program().program.checker;
+    t.check_true(c.means_builtin(named("print", MAIN)), "a builtin");
+    t.check_true(not c.means_builtin(named("nope", MAIN)), "a failed import");
+    t.check_true(not c.means_builtin(named("write", MAIN)), "an imported `std` function");
+    t.check_true(not c.means_builtin(named("IoError", MAIN)), "an imported `std` type");
+    t.check_true(c.names_fn(named("write", MAIN)), "a `std` function is a function");
+    t.check_true(not c.names_fn(named("IoError", MAIN)), "a `std` type is not");
+    c.fn_index["print"] = 0;
+    t.check_true(not c.means_builtin(named("print", MAIN)), "a function of the entry module");
+    t.check_true(c.means_builtin(named("print", GEO)), "which no other module sees");
+    t.check_true(c.names_fn(named("print", MAIN)), "it is a function");
+    c.fn_state.scope.bind("print", 0);
+    t.check_true(not c.means_builtin(named("print", GEO)), "a local hides a builtin");
+    t.check_true(not c.has_type_template(named("Point", GEO)), "a struct is no template");
+    c.generics.classes["geo.Point"] = StructTemplate(
+        decl=data_support.struct_decl("Point", 0),
+        methods=[],
+        poisoned=False,
+        instances=InstanceTable.new(),
+    );
+    t.check_true(c.has_template(named("Point", GEO)), "a generic struct");
+    t.check_true(c.has_type_template(named("Point", GEO)), "a generic type");
+    t.check_true(not c.has_enum_template(named("Point", GEO)), "but no generic enum");
+    t.check_true(not c.has_template(named("Point", MAIN)), "nor one of the entry module");
+}
+
+fn test_trait_names() {
+    let m = geo_program();
+    let c = m.program.checker;
+    let _ = t.use_everything(m);
+    t.check_true(c.trait_of(named("Eq", GEO)) == 0, "a builtin trait has one name everywhere");
+    t.check_true(c.trait_of(named("D", MAIN)) == c.trait_id("geo.Draw"), "an imported trait");
+    t.check_true(c.trait_of(named("Draw", MAIN)) is None, "not imported by that name");
+    t.check_true(c.trait_visible_in("geo.Low", 0), "a private trait at home");
+    t.check_true(not c.trait_visible_in("geo.Low", 1), "a private trait elsewhere");
+    t.check_true(c.trait_visible_in("geo.Draw", 1), "a public trait elsewhere");
+    let imported = Path.from_ident(named("D", MAIN));
+    let key = Path.from_ident(named("geo.Draw", MAIN));
+    let unknown = Path.from_ident(named("Draw", MAIN));
+    let other = Path.from_ident(named("Low", MAIN));
+    t.check_true(c.same_trait(imported, key), "one trait by two names");
+    t.check_true(not c.same_trait(key, unknown), "an unknown trait compares by name");
+    t.check_true(c.same_trait(unknown, unknown), "and equals itself");
+    t.check_true(not c.same_trait(unknown, other), "but no other one");
+}
+
+# A use is reported once per place, and never for the compiler's own calls.
+fn test_repeated_uses() {
+    let m = geo_program();
+    let c = m.program.checker;
+    let before = m.diags.len();
+    let _ = t.use_everything(m);
+    let entry = m.sites[1];
+    t.check_true(m.diags.len() == before + 1, "`low` is reported");
+    c.check_member(0, entry);
+    t.check_true(m.diags.len() == before + 1, "only once at one place");
+    c.modules.exempt = True;
+    c.check_member(0, (MAIN, 0, 3));
+    c.modules.exempt = False;
+    c.check_member(0, diag_types.span_dummy());
+    t.check_true(m.diags.len() == before + 1, "exempt uses are silent");
+    c.check_member(0, (MAIN, 0, 3));
+    t.check_true(m.diags.len() == before + 2, "and do not count as reported");
+}
+
+fn test_std_items() {
+    let table = StdTable.new();
+    t.check_true(len(table.items) == 41, "the number of virtual items");
+    t.check_true(table.has_module("std.fs") and not table.has_module("std.json"), "virtual modules");
+    t.check_true(table.is_native_only_module("std.net"), "std.net is native-only");
+    t.check_true(not table.is_native_only_module("std.fs"), "std.fs is not");
+    t.check_true(not table.is_native_only_module("std.nope"), "nor is a module there is not");
+    let item = table.lookup_item("std.net", "TcpStream");
+    if item is None {
+        t.fail("std.net.TcpStream is missing");
+    } else {
+        t.check_str(f"{item.module} {item.name} {item.targets.name}", "std.net TcpStream NativeOnly", "an item");
+    }
+    t.check_true(table.lookup_key("std.fs") is None, "a module is no item");
+    t.check_true(table.lookup_fn("std.net.TcpStream") is None, "a type is no function");
+    t.check_true(table.find_item_elsewhere("exit", "std.process") is None, "only elsewhere");
+}
+
+# A module with the path `std` that declares `io` and `go`. The loader never
+# produces one, but an item of it would collide with a virtual module.
+fn std_root(is_std: bool) -> ParsedModule {
+    return ParsedModule(
+        path="std",
+        is_entry=True,
+        is_std=is_std,
+        native_only=False,
+        file=7,
+        module=Module(imports=[], items=[
+            Item.Fn(data_support.fn_decl("io", 3)),
+            Item.Fn(data_support.fn_decl("go", 9)),
+        ], span=(7, 0, 20)),
+        submodules=["zoo", "io"],
+    );
+}
+
+fn test_std_root() {
+    let std = StdSources.from_modules([]);
+    let diags = diag_types.DiagnosticBag.new();
+    let program = mod_driver.merge_modules([std_root(True)], ImportMode.Program, std, diags);
+    t.check_true(diags.len() == 1, "one item has the path of a virtual module");
+    t.check_str(
+        diags.items[0].message,
+        "item `io` of module `std` has the same path as the module file `<std>/std/io.ty`",
+        "the path conflict",
+    );
+    t.check_true(diags.items[0].labels[0].span == (0, 3, 5), "where the item is named");
+    t.check_true(program.entry_file == 7, "the file of the entry module");
+    t.check_lines(
+        program.checker.modules.get(0).submodules,
+        ["env", "fs", "io", "net", "process", "signal", "time", "zoo"],
+        "submodules, virtual ones included",
+    );
+    let user = mod_driver.merge_modules([std_root(False)], ImportMode.Program, std, diags);
+    t.check_true(diags.len() == 1, "a module of the program may do so");
+    t.check_lines(user.checker.modules.get(0).submodules, ["zoo", "io"], "its submodules");
+}
+
+# A later pass records a use again when it checks the same call; a portable `std`
+# module is told once.
+fn test_repeated_native_use() {
+    let std = t.std_table([("std.text", "import std.net;\n\npub fn up() {}\n", False)]);
+    let m = t.merge([("main.ty", "import std.text;\n\nfn main() {}\n")], std);
+    let c = m.program.checker;
+    t.check_true(m.diags.len() == 1, "the import is reported");
+    c.record_native_only(0, c.ffi.native_only_uses[0]);
+    t.check_true(m.diags.len() == 1 and len(c.ffi.native_only_uses) == 1, "only once");
+    let net = c.modules.by_path("std.net");
+    if net is None {
+        t.fail("std.net is not registered");
+    } else {
+        t.check_true(c.modules.get(net).native_only, "a virtual module may be native-only");
+    }
+}
+
+fn test_empty_program() {
+    let diags = diag_types.DiagnosticBag.new();
+    let program = mod_driver.merge_modules([], ImportMode.Program, StdSources.production(), diags);
+    t.check_true(len(program.module.items) == 0 and diags.is_empty(), "an empty program");
+}
+
+# The compiler merges its own sources: no diagnostic, and no two items share a
+# key.
+fn test_compiler_sources() {
+    if env.get("TYPHOON_GC_STRESS") is not None or not fs.is_file("compiler/main.ty") {
+        return;
+    }
+    let sources = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load(SourceProvider.fs(), "compiler/main.ty", sources, diags);
+    if modules is Err {
+        t.fail(f"cannot read compiler/main.ty: {modules}");
+        return;
+    }
+    let count = len(modules);
+    t.check_true(count >= 90, f"expected at least 90 modules, got {count}");
+    let mut items = 0;
+    for parsed in modules {
+        items += len(parsed.module.items);
+    }
+    let program = mod_driver.merge_modules(
+        modules,
+        ImportMode.Program,
+        StdSources.production(),
+        diags,
+    );
+    if not diags.is_empty() {
+        t.fail(f"compiler/main.ty does not merge: {diags.items[0].message}");
+    }
+    t.check_true(len(program.module.items) == items, "every item is kept");
+    let keys: set<str> = set();
+    for item in program.module.items {
+        match item {
+            Item.Impl(_) => { continue; }
+            _ => {}
+        }
+        let key = program.checker.decl_key(item.name());
+        t.check_true(key not in keys, f"two items have the key {key}");
+        keys.add(key);
+    }
+    t.check_true("sema.mod_driver.merge_modules" in keys, "an item of a nested module");
+    t.check_true("main" in keys, "the entry point keeps its bare name");
+}
+
+pub fn run_sema_modules_self_test() {
+    test_keys();
+    test_called_names();
+    test_trait_names();
+    test_repeated_uses();
+    test_std_items();
+    test_std_root();
+    test_repeated_native_use();
+    test_empty_program();
+    mod_tests_imports.run();
+    mod_tests_native.run();
+    mod_tests_qualify.run();
+    mod_tests_rules.run();
+    test_compiler_sources();
+}

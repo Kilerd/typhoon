@@ -1,0 +1,171 @@
+# Filling the module table: the modules the loader parsed with the items each
+# one declares, the virtual `std` modules on first use, and the import of the
+# entry module that reaches each module.
+
+import ast.items.ImportDecl;
+import ast.items.ImportKind;
+import ast.items.Item;
+import ast.items.ParsedModule;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.state_modules;
+import sema.state_modules.ItemInfo;
+import sema.state_modules.ItemKind;
+import sema.state_modules.ModuleInfo;
+import sema.state_modules.Modules;
+import sema.std_items.StdItemKind;
+import sema.std_items.StdTable;
+import stdsrc.mod.StdSources;
+import support.sets;
+
+# What `item` declares, or `None` for an `impl` block, which declares no name.
+fn item_info(item: Item) -> ItemInfo | None {
+    let span = item.name().span;
+    match item {
+        Item.Fn(d) => { return ItemInfo(kind=ItemKind.Fn, is_pub=d.is_pub, span=span); }
+        Item.Struct(d) => { return ItemInfo(kind=ItemKind.Struct, is_pub=d.is_pub, span=span); }
+        Item.Enum(d) => { return ItemInfo(kind=ItemKind.Enum(d.kind), is_pub=d.is_pub, span=span); }
+        Item.Trait(d) => { return ItemInfo(kind=ItemKind.Trait, is_pub=d.is_pub, span=span); }
+        Item.Const(d) => { return ItemInfo(kind=ItemKind.Const, is_pub=d.is_pub, span=span); }
+        Item.Extern(d) => { return ItemInfo(kind=ItemKind.Extern, is_pub=d.is_pub, span=span); }
+        Item.Impl(_) => { return None; }
+    }
+}
+
+# The items of a module by name. The first of a repeated name wins; the repeat
+# is reported when the items are collected.
+fn declared_items(items: list<Item>) -> dict<str, ItemInfo> {
+    let out: dict<str, ItemInfo> = {};
+    for item in items {
+        let info = item_info(item);
+        if info is None {
+            continue;
+        }
+        let name = item.name().name;
+        if name not in out {
+            out[name] = info;
+        }
+    }
+    return out;
+}
+
+# The modules directly below `parsed`. Those of a `std` module may be virtual
+# ones, which the loader knows nothing about.
+fn submodules_of(parsed: ParsedModule, std_table: StdTable) -> list<str> {
+    if not parsed.is_std {
+        return parsed.submodules;
+    }
+    let out = [name for name in parsed.submodules];
+    for path in std_table.modules {
+        let parts = state_modules.split_last_dot(path);
+        if parts is None {
+            continue;
+        }
+        if parts[0] == parsed.path {
+            out.append(parts[1]);
+        }
+    }
+    return sets.sorted_unique_str(out);
+}
+
+# The module table of `modules`, given in load order. No import is bound yet.
+pub fn module_table(modules: list<ParsedModule>, std_table: StdTable) -> Modules {
+    let table = Modules.new();
+    for parsed in modules {
+        let info = ModuleInfo(
+            path=parsed.path,
+            is_entry=parsed.is_entry,
+            is_std=parsed.is_std,
+            native_only=parsed.native_only,
+            items=declared_items(parsed.module.items),
+            bindings={},
+            imported_from={},
+            submodules=submodules_of(parsed, std_table),
+        );
+        let _ = table.add(info, parsed.file);
+    }
+    return table;
+}
+
+# The id of the virtual `std` module `path`, registered on first use.
+pub fn register_std_module(
+    table: Modules,
+    path: str,
+    std_sources: StdSources,
+    std_table: StdTable,
+) -> int {
+    let known = table.by_path(path);
+    if known is not None {
+        return known;
+    }
+    let items: dict<str, ItemInfo> = {};
+    for item in std_table.items {
+        if item.module != path {
+            continue;
+        }
+        let kind = match item.kind {
+            StdItemKind.Fn(_) => { ItemKind.Fn }
+            StdItemKind.Type(_) => { ItemKind.Type }
+        };
+        items[item.name] = ItemInfo(kind=kind, is_pub=True, span=diag_types.span_dummy());
+    }
+    return table.add(ModuleInfo(
+        path=path,
+        is_entry=False,
+        is_std=True,
+        native_only=std_table.is_native_only_module(path),
+        items=items,
+        bindings={},
+        imported_from={},
+        submodules=std_sources.direct_submodules(path),
+    ), None);
+}
+
+# The loaded module an `import` reads: the module itself, or the one an item is
+# imported from.
+fn import_target(table: Modules, imp: ImportDecl) -> int | None {
+    match imp.kind {
+        ImportKind.Module => { return table.by_path(imp.path.text()); }
+        ImportKind.Item => { return table.by_path(state_modules.path_of_key(imp.path.text())); }
+        ImportKind.Std | ImportKind.Unresolved => { return None; }
+    }
+}
+
+# Records, for every non-entry module, the `import` of the entry module through
+# which it is first reached.
+pub fn compute_entry_imports(table: Modules, modules: list<ParsedModule>) {
+    let entry = table.entry();
+    if entry >= len(modules) {
+        return;
+    }
+    let edges: list<list<int>> = [];
+    for parsed in modules {
+        let targets: list<int> = [];
+        for imp in parsed.module.imports {
+            let target = import_target(table, imp);
+            if target is not None {
+                targets.append(target);
+            }
+        }
+        edges.append(targets);
+    }
+    for imp in modules[entry].module.imports {
+        let start = import_target(table, imp);
+        if start is None {
+            continue;
+        }
+        # A module an earlier import reached is skipped with everything below
+        # it, which that import reached too.
+        let stack = [start];
+        while len(stack) > 0 {
+            let id = stack.pop();
+            if id in table.entry_imports {
+                continue;
+            }
+            table.entry_imports[id] = imp.span;
+            for next in edges[id] {
+                stack.append(next);
+            }
+        }
+    }
+}

@@ -1,0 +1,140 @@
+# `impl` blocks across modules.
+#
+# An inherent `impl` lives with its type; an `impl Trait for S` lives with the
+# trait or with the type (the orphan rule); and every dunder method of a type
+# comes from the type's own module, so that how it prints, compares and hashes is
+# fixed where it is declared.
+
+import ast.items.ImplDecl;
+import ast.types.Ident;
+import ast.types.Path;
+import diag.types as diag_types;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.type_decl.TypeDecl;
+
+pub trait ImplCoherence {
+    fn impl_at_home(self, decl: ImplDecl, target: TypeDecl) -> bool;
+    fn trait_impl_allowed(self, id: int, trait_ident: Ident, decl: ImplDecl, target: TypeDecl) -> bool;
+    fn same_trait(self, a: Path, b: Path) -> bool;
+}
+
+impl ImplCoherence for Checker {
+    # Whether an inherent `impl` for `target` is in the module that declares it,
+    # reporting one that is not. A trait `impl` is judged by
+    # `trait_impl_allowed`.
+    fn impl_at_home(self, decl: ImplDecl, target: TypeDecl) -> bool {
+        let home = self.module_of(target.name().span);
+        if decl.trait_name is not None or self.module_of(decl.span) == home {
+            return True;
+        }
+        let name = self.display_item(self.decl_key(target.name()), decl.span);
+        let info = self.modules.get(home);
+        let diag = diag_types.Diagnostic.error(
+            f"inherent `impl` for `{name}` must be in module `{info.path}`",
+        );
+        diag.add_label(decl.target_name.span(), "declared in another module");
+        if info.is_std {
+            diag.add_help("wrap the struct in a local struct");
+        } else {
+            diag.add_help(f"move this `impl` block into module `{info.path}`");
+        }
+        self.error(diag);
+        return False;
+    }
+
+    # Whether `impl Trait for target` may be written where `decl` is: the trait
+    # `id` or the type is declared in this module, and no dunder method comes
+    # from it unless the type is.
+    fn trait_impl_allowed(self, id: int, trait_ident: Ident, decl: ImplDecl, target: TypeDecl) -> bool {
+        let here = self.module_of(decl.span);
+        let home = self.module_of(target.name().span);
+        if home == here {
+            return True;
+        }
+        let name = self.display_item(self.decl_key(target.name()), decl.span);
+        if not declared_in(self, id, here) {
+            report_orphan(self, trait_ident, decl, name, home);
+            return False;
+        }
+        let mut allowed = True;
+        for pair in provided_methods(self, id, trait_ident, decl) {
+            if not is_dunder(pair[0]) {
+                continue;
+            }
+            allowed = False;
+            let diag = diag_types.Diagnostic.error(
+                f"dunder method `{pair[0]}` of `{name}` must be defined in module `{self.modules.get(home).path}`",
+            );
+            diag.add_label(pair[1], "defined outside the struct's module");
+            diag.add_note("how a struct prints, compares and hashes is fixed by its own module");
+            self.error(diag);
+        }
+        return allowed;
+    }
+
+    # Whether the bounds `a` and `b` name the same trait, however each is
+    # written.
+    fn same_trait(self, a: Path, b: Path) -> bool {
+        let first = self.trait_of(a.last());
+        let second = self.trait_of(b.last());
+        if first is None or second is None {
+            return a.last().name == b.last().name;
+        }
+        return first == second;
+    }
+}
+
+# Whether the trait `id` is declared in `module`, which no builtin trait is.
+fn declared_in(c: Checker, id: int, module: int) -> bool {
+    if BuiltinTrait.of_id(id) is not None {
+        return False;
+    }
+    let span = c.trait_name_span(c.trait_name(id));
+    if span is None {
+        return False;
+    }
+    return c.module_of(span) == module;
+}
+
+fn report_orphan(c: Checker, trait_ident: Ident, decl: ImplDecl, name: str, home: int) {
+    let info = c.modules.get(home);
+    let diag = diag_types.Diagnostic.error(
+        f"neither `{trait_ident.as_str()}` nor `{name}` is defined in this module",
+    );
+    diag.add_label(decl.header_span(), "an `impl` of a foreign trait for a foreign struct");
+    if info.is_std {
+        diag.add_help("wrap the struct in a local struct");
+    } else {
+        diag.add_help(f"implement it in module `{info.path}`, or wrap the struct in a local struct");
+    }
+    c.error(diag);
+}
+
+# The methods `decl` gives its type, each with where to report it: the written
+# ones, then the defaults of the trait `id` it adopts.
+fn provided_methods(
+    c: Checker,
+    id: int,
+    trait_ident: Ident,
+    decl: ImplDecl,
+) -> list<tuple<str, tuple<int, int, int>>> {
+    let out: list<tuple<str, tuple<int, int, int>>> = [];
+    let written: set<str> = set();
+    for method in decl.methods {
+        out.append((method.name.as_str(), method.name.span));
+        written.add(method.name.as_str());
+    }
+    for method in c.traits.infos[id].methods {
+        let name = method.decl.name.as_str();
+        if method.has_body and name not in written {
+            out.append((name, trait_ident.span));
+        }
+    }
+    return out;
+}
+
+# Whether `name` is a dunder method name, such as `__repr__`.
+fn is_dunder(name: str) -> bool {
+    return name.byte_len() > 4 and name.startswith("__") and name.endswith("__");
+}

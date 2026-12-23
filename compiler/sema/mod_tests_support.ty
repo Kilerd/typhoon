@@ -1,0 +1,329 @@
+# Shared parts of the self-tests of the module phase: merging a program held in
+# memory, and writing what came out as lists of one-line strings.
+
+import std.process;
+
+import ast.dump as ast_dump;
+import ast.items.ImplDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.ParsedModule;
+import ast.types.Ident;
+import diag.source_map;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.mod_driver;
+import sema.mod_driver.MergedProgram;
+import sema.mod_imports.ImportMode;
+import sema.state.Checker;
+import sema.state_modules;
+import sema.state_modules.ImportBinding;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitInfo;
+import sema.state_traits.TraitMethodInfo;
+import sema.symbols.FnSig;
+import sema.type_decl.TypeDecl;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import stdsrc.mod.StdSourceModule;
+import stdsrc.mod.StdSources;
+import stdsrc.mod.Targets;
+
+pub fn fail(msg: str) {
+    eprint(f"sema modules self-test failed: {msg}");
+    process.exit(1);
+}
+
+pub fn check_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+pub fn check_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+pub fn check_lines(actual: list<str>, expected: list<str>, label: str) {
+    for i in range(min(len(actual), len(expected))) {
+        check_str(actual[i], expected[i], f"{label}, line {i}");
+    }
+    if len(actual) != len(expected) {
+        fail(f"{label}: got {len(actual)} lines, expected {len(expected)}: {actual}");
+    }
+}
+
+# The text of a file with these lines.
+pub fn text(lines: list<str>) -> str {
+    let body = "\n".join(lines);
+    return f"{body}\n";
+}
+
+# An embedded `std` table; each entry is a path, the source, and whether the
+# module is native-only.
+pub fn std_table(entries: list<tuple<str, str, bool>>) -> StdSources {
+    let out: list<StdSourceModule> = [];
+    for entry in entries {
+        let name = entry[0].replace("std.", "").replace(".", "/");
+        let targets = if entry[2] { Targets.NativeOnly } else { Targets.Both };
+        out.append(StdSourceModule(
+            path=entry[0],
+            display_name=f"<std>/{name}.ty",
+            source=entry[1],
+            targets=targets,
+        ));
+    }
+    return StdSources.from_modules(out);
+}
+
+# A merged program. `sites` holds one place per loaded module, the name of its
+# first item before it was rewritten.
+pub struct Merged {
+    program: MergedProgram
+    sources: source_map.SourceMap
+    diags: diag_types.DiagnosticBag
+    sites: list<tuple<int, int, int>>
+}
+
+fn merge_loaded(
+    modules: list<ParsedModule>,
+    mode: ImportMode,
+    std: StdSources,
+    sources: source_map.SourceMap,
+) -> Merged {
+    let sites: list<tuple<int, int, int>> = [];
+    for parsed in modules {
+        sites.append(parsed.module.items[0].name().span);
+    }
+    let diags = diag_types.DiagnosticBag.new();
+    let program = mod_driver.merge_modules(modules, mode, std, diags);
+    return Merged(program=program, sources=sources, diags=diags, sites=sites);
+}
+
+# Loads and merges the program whose entry file is `main.ty`.
+pub fn merge(files: list<tuple<str, str>>, std: StdSources) -> Merged {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let sources = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags);
+    if modules is Err {
+        fail(f"cannot load the program: {modules}");
+        process.exit(1);
+    }
+    if diags.has_errors() {
+        fail(f"the program does not load: {diags.items[0].message}");
+    }
+    return merge_loaded(modules, ImportMode.Program, std, sources);
+}
+
+# Merges one in-memory source file with the `std` modules it imports.
+pub fn merge_single(source: str, std: StdSources) -> Merged {
+    let sources = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load_single_source_with_std_sources(
+        "main.ty",
+        source,
+        std,
+        sources,
+        diags,
+    );
+    return merge_loaded(modules, ImportMode.SingleFile, std, sources);
+}
+
+# ---- Writing results ----
+
+# The source text of `span`, or `file:start` for an empty one.
+fn span_text(m: Merged, span: tuple<int, int, int>) -> str {
+    let source = m.sources.span_text(span);
+    if source is not None {
+        if source != "" {
+            return source;
+        }
+    }
+    return f"{m.sources.name(span[0])}:{span[1]}";
+}
+
+# The diagnostics from the one numbered `start` on: the message, each label as
+# `^` (primary) or `-` with the text it covers, then the notes and the helps.
+pub fn diag_lines(m: Merged, start: int) -> list<str> {
+    let out: list<str> = [];
+    for i in range(start, m.diags.len()) {
+        let diag = m.diags.items[i];
+        let parts = [diag.message];
+        for label in diag.labels {
+            let mark = if label.style == diag_types.LabelStyle.Primary { "^" } else { "-" };
+            parts.append(f"{mark}[{span_text(m, label.span)}] {label.message}");
+        }
+        for note in diag.notes {
+            parts.append(f"note: {note}");
+        }
+        for help in diag.helps {
+            parts.append(f"help: {help}");
+        }
+        out.append(" / ".join(parts));
+    }
+    return out;
+}
+
+# What the imports of every module bind: `path: name -> what`.
+pub fn binding_lines(m: Merged) -> list<str> {
+    let out: list<str> = [];
+    let modules = m.program.checker.modules;
+    for info in modules.infos {
+        for name in sorted(info.bindings.keys()) {
+            let what = match info.bindings[name] {
+                ImportBinding.Module(module=id, ..) => { f"module {modules.get(id).path}" }
+                ImportBinding.Item(key=key, ..) => { f"item {key}" }
+                ImportBinding.Poisoned(..) => { "nothing" }
+            };
+            out.append(f"{info.path}: {name} -> {what}");
+        }
+    }
+    return out;
+}
+
+# The recorded native-only uses, each with the entry `import` that reaches it.
+pub fn use_lines(m: Merged) -> list<str> {
+    let out: list<str> = [];
+    for item in m.program.checker.ffi.native_only_uses {
+        let via = item.entry_import;
+        let reached = if via is None { "entry" } else { span_text(m, via) };
+        out.append(f"{item.display} from {item.source}: {item.kind.name} {item.form.name} [{span_text(m, item.span)}] {reached}");
+    }
+    return out;
+}
+
+# The lines of the tree dump that hold a qualified, a poisoned or an error name.
+pub fn name_lines(m: Merged) -> list<str> {
+    let out: list<str> = [];
+    for line in ast_dump.dump(m.program.module).split("\n") {
+        let shown = line.split(" @")[0].strip();
+        let quoted = shown.split("`");
+        if len(quoted) > 1 and quoted[1].find(".") > 0 {
+            out.append(shown);
+        } else if shown.find("Error") >= 0 or shown.find("{unresolved}") >= 0 {
+            out.append(shown);
+        }
+    }
+    return out;
+}
+
+# ---- Using what is declared ----
+
+# Files the builtin traits and the declared ones, as the trait pass will.
+fn register_traits(c: Checker, module: Module) {
+    for builtin in BuiltinTrait.values() {
+        c.traits.by_name[builtin.name] = len(c.traits.infos);
+        c.traits.infos.append(TraitInfo(
+            name=builtin.name,
+            span=diag_types.span_dummy(),
+            builtin=builtin,
+            methods=[],
+            poisoned=False,
+        ));
+    }
+    for item in module.items {
+        match item {
+            Item.Trait(decl) => {
+                let key = c.decl_key(decl.name);
+                c.traits.by_name[key] = len(c.traits.infos);
+                c.traits.infos.append(TraitInfo(
+                    name=key,
+                    span=decl.name.span,
+                    builtin=None,
+                    methods=[
+                        TraitMethodInfo(decl=method.decl, has_body=method.has_body, poisoned=False)
+                        for method in decl.methods
+                    ],
+                    poisoned=False,
+                ));
+            }
+            _ => {}
+        }
+    }
+}
+
+# Declares every struct of the program with `int` fields, and returns every type
+# declaration by key.
+fn declare_types(c: Checker, module: Module) -> dict<str, TypeDecl> {
+    let out: dict<str, TypeDecl> = {};
+    for item in module.items {
+        match item {
+            Item.Struct(decl) => {
+                let key = c.decl_key(decl.name);
+                let (id, _) = c.types.declare_struct(c.instance_path(key, []));
+                c.types.set_fields(id, [
+                    FieldInfo(name=field.name.name, ty=types_defs.TYPE_INT)
+                    for field in decl.fields
+                ]);
+                out[key] = TypeDecl.Struct(decl);
+            }
+            Item.Enum(decl) => { out[c.decl_key(decl.name)] = TypeDecl.Enum(decl); }
+            _ => {}
+        }
+    }
+    return out;
+}
+
+# Judges every `impl` block, records its methods, then uses every method and
+# every struct field once from every module. Returns the verdict on each block.
+pub fn use_everything(m: Merged) -> list<str> {
+    let c = m.program.checker;
+    register_traits(c, m.program.module);
+    let decls = declare_types(c, m.program.module);
+    let verdicts: list<str> = [];
+    for item in m.program.module.items {
+        match item {
+            Item.Impl(decl) => { verdicts.append(judge_impl(c, decl, decls)); }
+            _ => {}
+        }
+    }
+    for at in m.sites {
+        for func in range(len(c.sigs)) {
+            c.check_member(func, at);
+        }
+        for id in range(len(c.types.structs)) {
+            for field in c.types.class_info(id).fields {
+                let _ = c.visible_field(id, Ident.new(field.name, at));
+            }
+        }
+    }
+    return verdicts;
+}
+
+fn judge_impl(c: Checker, decl: ImplDecl, decls: dict<str, TypeDecl>) -> str {
+    let key = c.key_of(decl.target_name.last());
+    let target = decls[key];
+    let mut allowed = c.impl_at_home(decl, target);
+    let mut via: int | None = None;
+    let trait_name = decl.trait_name;
+    if trait_name is not None {
+        via = c.trait_of(trait_name.last());
+        if via is None {
+            fail(f"no trait {trait_name.text()}");
+        } else {
+            allowed = c.trait_impl_allowed(via, trait_name.last(), decl, target);
+        }
+    }
+    for method in decl.methods {
+        c.record_member(method, target, via);
+        add_sig(c, method.name);
+    }
+    return f"{key} {allowed}";
+}
+
+fn add_sig(c: Checker, name: Ident) {
+    c.sigs.append(FnSig(
+        name=name.name,
+        symbol="",
+        params=[],
+        ret=types_defs.TYPE_INT,
+        name_span=name.span,
+        self_ty=None,
+        has_receiver=False,
+    ));
+}

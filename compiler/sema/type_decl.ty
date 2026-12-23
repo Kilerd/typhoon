@@ -1,0 +1,27 @@
+# The declaration of a type with members of its own: a `struct`, a `union`, or
+# an `enum`.
+
+import ast.items.EnumDecl;
+import ast.items.StructDecl;
+import ast.types.Ident;
+
+pub union TypeDecl {
+    Struct(StructDecl)
+    Enum(EnumDecl)
+}
+
+impl TypeDecl {
+    pub fn name(self) -> Ident {
+        match self {
+            TypeDecl.Struct(decl) => { return decl.name; }
+            TypeDecl.Enum(decl) => { return decl.name; }
+        }
+    }
+
+    pub fn is_pub(self) -> bool {
+        match self {
+            TypeDecl.Struct(decl) => { return decl.is_pub; }
+            TypeDecl.Enum(decl) => { return decl.is_pub; }
+        }
+    }
+}
