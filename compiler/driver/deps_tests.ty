@@ -1,0 +1,445 @@
+# Self-tests of `driver.deps` with files made up byte by byte (port of the same tests in
+# crates/driver/src/deps_tests.rs). `driver.native_tests` looks at real executables.
+
+import driver.deps;
+import driver.deps_bytes;
+import driver.deps_elf;
+import driver.deps_macho;
+import driver.tests_support.check_text;
+import driver.tests_support.check_true;
+
+const LOAD: int = 1;
+const DYNAMIC: int = 2;
+const STRTAB: int = 5;
+const NEEDED: int = 1;
+
+# A file being made, all zero at first.
+struct Image {
+    data: bytes
+    little_endian: bool
+}
+
+impl Image {
+    fn new(size: int, little_endian: bool) -> Self {
+        let data = bytes();
+        for _ in range(size) {
+            data.append(0);
+        }
+        return Image(data=data, little_endian=little_endian);
+    }
+
+    fn put(self, off: int, size: int, value: int) {
+        for i in range(size) {
+            let at = if self.little_endian { off + i } else { off + size - 1 - i };
+            self.data[at] = (value >> (8 * i)) & 0xFF;
+        }
+    }
+
+    fn put_text(self, off: int, text: bytes) {
+        for i in range(len(text)) {
+            self.data[off + i] = text[i];
+        }
+    }
+}
+
+# The names that `data` asks for, or the reason why it is refused.
+fn outcome(data: bytes) -> str {
+    let names = deps.parse_dynamic_deps(data);
+    return if names is Err { f"error: {names}" } else { str(names) };
+}
+
+# An ELF file of 512 bytes, all loaded at 0x400000, that needs two libraries:
+#
+#   0: header   64: PT_LOAD   120: PT_DYNAMIC   256: dynamic section   384: names
+fn sample_elf(little_endian: bool) -> Image {
+    let image = Image.new(512, little_endian);
+    image.put_text(0, b"\x7fELF\x02");
+    let encoding = if little_endian { 1 } else { 2 };
+    image.put(5, 1, encoding);
+    image.put(32, 8, 64);
+    image.put(54, 2, 56);
+    image.put(56, 2, 2);
+    put_segment(image, 64, LOAD, 0x400000, 0, 512);
+    put_segment(image, 120, DYNAMIC, 0, 256, 64);
+    for entry in [(256, STRTAB, 0x400180), (272, NEEDED, 1), (288, NEEDED, 11), (304, 0, 0)] {
+        image.put(entry[0], 8, entry[1]);
+        image.put(entry[0] + 8, 8, entry[2]);
+    }
+    image.put_text(384, b"\0libc.so.6\0libssl.so.3\0");
+    return image;
+}
+
+fn put_segment(image: Image, at: int, kind: int, address: int, offset: int, size: int) {
+    image.put(at, 4, kind);
+    image.put(at + 8, 8, offset);
+    image.put(at + 16, 8, address);
+    image.put(at + 32, 8, size);
+}
+
+# Changes numbers of `sample_elf`, each given as `(offset, size, value)`, for both byte
+# orders, and checks what comes out.
+fn check_elf(changes: list<tuple<int, int, int>>, expected: str) {
+    for little_endian in [True, False] {
+        let image = sample_elf(little_endian);
+        for change in changes {
+            image.put(change[0], change[1], change[2]);
+        }
+        check_text(outcome(image.data), expected, f"an ELF file with {changes}, little-endian: {little_endian}");
+    }
+}
+
+fn test_elf_headers() {
+    check_elf([], "[\"libc.so.6\", \"libssl.so.3\"]");
+    check_elf([(4, 1, 1)], "error: invalid ELF64 header");
+    for encoding in [0, 3] {
+        check_elf([(5, 1, encoding)], "error: invalid ELF endianness");
+    }
+    check_elf([(54, 2, 55)], "error: invalid ELF64 program header size");
+    check_elf([(54, 2, 55), (56, 2, 1)], "error: invalid ELF64 program header size");
+    check_elf([(54, 2, 0), (56, 2, 0)], "[]");
+    # The second entry of the table starts at 440, at 472 and at 473.
+    check_elf([(54, 2, 376)], "[]");
+    check_elf([(54, 2, 408)], "[]");
+    check_elf([(54, 2, 409)], "error: truncated ELF program header");
+    for table in [473, 512, 1 << 40, 1 << 63, -8, -1] {
+        check_elf([(32, 8, table)], "error: truncated ELF program header");
+    }
+    let empty = sample_elf(True);
+    empty.put(56, 2, 0);
+    check_text(outcome(empty.data[:64]), "[]", "an ELF header alone");
+    let whole = sample_elf(True).data;
+    check_text(outcome(whole[:63]), "error: invalid ELF64 header", "a cut ELF header");
+    check_text(outcome(whole[:448]), "error: truncated ELF PT_LOAD segment", "an ELF file without its last bytes");
+}
+
+fn test_elf_segments() {
+    let names = "[\"libc.so.6\", \"libssl.so.3\"]";
+    let cut = "error: truncated ELF PT_LOAD segment";
+    for change in [(72, 8, 1), (72, 8, -1), (96, 8, 513), (96, 8, -1), (96, 8, 1 << 63)] {
+        check_elf([change], cut);
+    }
+    # A segment without bytes in the file may be said to start anywhere.
+    let outside = "error: ELF DT_STRTAB outside PT_LOAD segments";
+    check_elf([(72, 8, 4096), (96, 8, 0)], outside);
+    check_elf([(72, 8, -1), (96, 8, 0), (120, 4, 9)], "[]");
+    for change in [(128, 8, 449), (128, 8, -1), (152, 8, 257), (152, 8, -256)] {
+        check_elf([change], "error: truncated ELF dynamic segment");
+    }
+    check_elf([(128, 8, 513), (152, 8, 0)], "error: truncated ELF dynamic segment");
+    check_elf([(128, 8, 512), (152, 8, 0)], "[]");
+
+    # Where the names are found, up to both ends of the segment and of the addresses.
+    for address in [0x3FFFFF, 0x400200, 0, -1] {
+        check_elf([(264, 8, address)], outside);
+    }
+    check_elf([(264, 8, 0x4001FF), (280, 8, 0), (296, 8, 0)], "[\"\", \"\"]");
+    for start in [0, 0x7FFFFFFFFFFFFF00, 1 << 63, -0x200] {
+        check_elf([(80, 8, start), (264, 8, start + 0x180)], names);
+    }
+    # An address below the segment stays outside when their distance wraps around.
+    check_elf([(80, 8, -0x180), (264, 8, 0)], outside);
+    check_elf([(80, 8, 0x180), (264, 8, 0x180), (280, 8, 385), (296, 8, 395)], names);
+}
+
+fn test_elf_dynamic() {
+    check_elf([(152, 8, 15)], "[]");
+    check_elf([(152, 8, 31)], "[]");
+    check_elf([(152, 8, 32)], "[\"libc.so.6\"]");
+    check_elf([(256, 8, 0)], "[]");
+    check_elf([(256, 8, 6)], "error: ELF dynamic segment missing DT_STRTAB");
+    check_elf([(256, 8, (1 << 32) + STRTAB)], "error: ELF dynamic segment missing DT_STRTAB");
+    # The last string table counts.
+    check_elf([(304, 8, STRTAB), (312, 8, 0x400181)], "[\"ibc.so.6\", \"ibssl.so.3\"]");
+    for off in [128, 1 << 63, -1] {
+        check_elf([(296, 8, off)], "error: ELF DT_NEEDED string offset out of bounds");
+    }
+    check_elf([(296, 8, 127)], "[\"libc.so.6\", \"\"]");
+    check_elf([(296, 8, 127), (511, 1, 0x61)], "error: unterminated ELF DT_NEEDED string");
+    check_elf([(385, 1, 0xFF)], "[\"\u{FFFD}ibc.so.6\", \"libssl.so.3\"]");
+
+    # The first of two segments with the address of the names is the one that counts.
+    let image = sample_elf(True);
+    image.put(56, 2, 3);
+    put_segment(image, 176, LOAD, 0x400180, 385, 127);
+    check_text(outcome(image.data), "[\"libc.so.6\", \"libssl.so.3\"]", "two segments, the sample first");
+    put_segment(image, 64, LOAD, 0x400180, 385, 127);
+    check_text(outcome(image.data), "[\"ibc.so.6\", \"ibssl.so.3\"]", "two segments, another first");
+}
+
+# A Mach-O file with these load commands and `rest` more bytes.
+fn macho(is_64: bool, commands: list<bytes>, rest: int) -> Image {
+    let header = if is_64 { 32 } else { 28 };
+    let mut size = 0;
+    for command in commands {
+        size += len(command);
+    }
+    let image = Image.new(header + size + rest, True);
+    let magic = if is_64 { 0xFEEDFACF } else { 0xFEEDFACE };
+    image.put(0, 4, magic);
+    image.put(16, 4, len(commands));
+    image.put(20, 4, size);
+    let mut at = header;
+    for command in commands {
+        image.put_text(at, command);
+        at += len(command);
+    }
+    return image;
+}
+
+fn library_command(command: int, name: bytes) -> bytes {
+    let image = Image.new((24 + len(name) + 8) // 8 * 8, True);
+    image.put(0, 4, command);
+    image.put(4, 4, len(image.data));
+    image.put(8, 4, 24);
+    image.put_text(24, name);
+    return image.data;
+}
+
+fn check_macho(image: Image, changes: list<tuple<int, int, int>>, expected: str, label: str) {
+    for change in changes {
+        image.put(change[0], change[1], change[2]);
+    }
+    check_text(outcome(image.data), expected, f"a Mach-O file with {label} and {changes}");
+}
+
+fn test_macho_libraries() {
+    let system = library_command(0xC, b"/usr/lib/libSystem.B.dylib");
+    let others = [0x80000018, 0x8000001F, 0x20, 0x80000023];
+    for is_64 in [True, False] {
+        let commands = [system];
+        for other in others {
+            commands.append(library_command(other, b"/opt/libfoo.dylib"));
+        }
+        # Commands that do not load a library: its own name, and the weak one without the
+        # bit that marks it as required.
+        commands.append(library_command(0xD, b"/opt/own.dylib"));
+        commands.append(library_command(0x18, b"/opt/libbar.dylib"));
+        let foo = "\"/opt/libfoo.dylib\"";
+        let all = f"[\"/usr/lib/libSystem.B.dylib\", {foo}, {foo}, {foo}, {foo}]";
+        check_macho(macho(is_64, commands, 0), [], all, "all commands");
+        check_macho(macho(is_64, [], 0), [], "[]", "no commands");
+    }
+
+    # The command is at 32, its name at 56, and it has 56 bytes.
+    let one = "[\"/usr/lib/libSystem.B.dylib\"]";
+    let cases = [
+        ([(20, 4, 57)], "error: truncated Mach-O load commands"),
+        ([(20, 4, 0xFFFFFFFF)], "error: truncated Mach-O load commands"),
+        ([(20, 4, 7)], "error: truncated Mach-O load command"),
+        ([(20, 4, 55)], "error: invalid Mach-O load command size"),
+        ([(16, 4, 0)], "[]"),
+        ([(16, 4, 2)], "error: truncated Mach-O load command"),
+        ([(16, 4, 0xFFFFFFFF)], "error: truncated Mach-O load command"),
+        ([(36, 4, 7)], "error: invalid Mach-O load command size"),
+        ([(36, 4, 57)], "error: invalid Mach-O load command size"),
+        ([(36, 4, 0xFFFFFFFF)], "error: invalid Mach-O load command size"),
+        ([(36, 4, 23)], "error: truncated Mach-O dylib_command"),
+        ([(36, 4, 24)], "error: Mach-O dylib name offset out of bounds"),
+        ([(40, 4, 56)], "error: Mach-O dylib name offset out of bounds"),
+        ([(40, 4, 0xFFFFFFFF)], "error: Mach-O dylib name offset out of bounds"),
+        ([(40, 4, 55)], "[\"\"]"),
+        ([(40, 4, 25)], "[\"usr/lib/libSystem.B.dylib\"]"),
+        ([(36, 4, 25)], "error: unterminated Mach-O dylib name"),
+        ([(36, 4, 8), (32, 4, 2)], "[]"),
+        ([(36, 4, 8), (32, 4, 2), (20, 4, 8)], "[]"),
+        ([(56, 1, 0xC0)], "[\"\u{FFFD}usr/lib/libSystem.B.dylib\"]"),
+    ];
+    check_macho(macho(True, [system], 0), [], one, "one command");
+    for sample in cases {
+        let (changes, expected) = sample;
+        check_macho(macho(True, [system], 0), changes, expected, "one command");
+    }
+    let whole = macho(True, [], 0).data;
+    check_text(outcome(whole[:27]), "error: truncated Mach-O header", "27 bytes of Mach-O");
+    check_text(outcome(whole[:31]), "error: truncated Mach-O header", "31 bytes of 64-bit Mach-O");
+    check_text(outcome(macho(False, [], 0).data[:28]), "[]", "28 bytes of 32-bit Mach-O");
+}
+
+# A command that describes a segment of `stored` bytes at `offset`, itself `size` bytes.
+fn segment_command(is_64: bool, size: int, offset: int, stored: int) -> bytes {
+    let image = Image.new(size, True);
+    let command = if is_64 { 0x19 } else { 0x1 };
+    image.put(0, 4, command);
+    image.put(4, 4, size);
+    let (at, width) = if is_64 { (40, 8) } else { (32, 4) };
+    if size >= at + 2 * width {
+        image.put(at, width, offset);
+        image.put(at + width, width, stored);
+    }
+    return image.data;
+}
+
+fn test_macho_segments() {
+    let cut = "error: truncated Mach-O segment";
+    for sample in [
+        # Both files have 256 bytes.
+        (0, 256, "[]"), (0, 257, cut), (1, 256, cut), (256, 0, "[]"), (4096, 0, "[]"), (255, 1, "[]"),
+        (256, 1, cut), (0xFFFFFFFF, 1, cut), (1, 0xFFFFFFFF, cut),
+    ] {
+        let (offset, stored, expected) = sample;
+        let label = f"{stored} bytes at {offset}";
+        check_macho(macho(True, [segment_command(True, 72, offset, stored)], 152), [], expected, label);
+        check_macho(macho(False, [segment_command(False, 56, offset, stored)], 172), [], expected, label);
+    }
+    for sample in [(-1, 1), (-1, 2), (1, -1), (0, 1 << 63), (1 << 63, 1 << 63)] {
+        let command = segment_command(True, 72, sample[0], sample[1]);
+        check_macho(macho(True, [command], 152), [], cut, f"{sample[1]} bytes at {sample[0]}");
+    }
+    # The two commands are told apart by their number, not by the magic number.
+    check_macho(macho(False, [segment_command(True, 72, 0, 200)], 100), [], "[]", "a 64-bit segment in 32 bits");
+    let short_64 = macho(True, [segment_command(True, 71, 0, 0)], 1);
+    check_macho(short_64, [], "error: truncated Mach-O segment_command_64", "a short 64-bit segment");
+    let short_32 = macho(False, [segment_command(False, 55, 0, 0)], 1);
+    check_macho(short_32, [], "error: truncated Mach-O segment_command", "a short 32-bit segment");
+}
+
+fn test_other_formats() {
+    let unknown = "error: unrecognised native executable format";
+    for data in [b"", b"\x7f", b"\x7fEL", b"not a binary", b"#!/bin/sh\n", b"!<arch>\n", b"MZ\x90\x00"] {
+        check_text(outcome(data), unknown, f"the file {data}");
+    }
+    check_text(outcome(b"\x7fELF"), "error: invalid ELF64 header", "an ELF magic number");
+    # Universal files, and Mach-O files in the other byte order.
+    for magic in [b"\xCA\xFE\xBA\xBE", b"\xCA\xFE\xBA\xBF", b"\xBE\xBA\xFE\xCA", b"\xFE\xED\xFA\xCF", b"\xFE\xED\xFA\xCE"] {
+        let image = Image.new(64, True);
+        image.put_text(0, magic);
+        check_text(outcome(image.data), unknown, f"a file that starts with {magic}");
+    }
+    let elf = deps_elf.parse_elf_needed(macho(True, [], 40).data);
+    check_true(elf is Err, "Mach-O is not ELF");
+    let macho = deps_macho.parse_macho_dylibs(sample_elf(True).data);
+    let reason = if macho is Err { macho } else { "" };
+    check_text(reason, "unsupported Mach-O magic", "ELF is not Mach-O");
+    let short = deps_macho.parse_macho_dylibs(sample_elf(True).data[:27]);
+    let too_short = if short is Err { short } else { "" };
+    check_text(too_short, "truncated Mach-O header", "27 bytes of ELF");
+}
+
+fn test_link_input_formats() {
+    check_true(deps.is_valid_static_archive(b"!<arch>\nrest"), "a static archive");
+    for data in [b"!<thin>\nrest", b"GROUP ( /usr/lib/libfoo.so )\n", b"INPUT(libfoo.so)", b"!<arch>", b""] {
+        check_true(not deps.is_valid_static_archive(data), f"not a static archive: {data}");
+    }
+    for little_endian in [True, False] {
+        let object = sample_elf(little_endian);
+        object.put(16, 2, 1);
+        let start = object.data[:20];
+        check_true(deps.is_valid_relocatable_object(start, "linux"), "an ELF object on Linux");
+        check_true(deps.is_valid_relocatable_object(start, "other"), "an ELF object elsewhere");
+        check_true(not deps.is_valid_relocatable_object(start, "macos"), "an ELF object on macOS");
+        check_true(not deps_elf.is_elf_relocatable(start[:19]), "19 bytes of an ELF object");
+        # A shared library, a 32-bit file, and one with an unknown byte order.
+        for change in [(16, 2, 3), (16, 2, 0x101), (4, 1, 1), (5, 1, 3)] {
+            object.put(change[0], change[1], change[2]);
+            check_true(not deps_elf.is_elf_relocatable(object.data), f"not an ELF object: {change}");
+            object.data = sample_elf(little_endian).data;
+            object.put(16, 2, 1);
+        }
+    }
+    for is_64 in [True, False] {
+        let object = macho(is_64, [], 0);
+        object.put(12, 4, 1);
+        let start = object.data[:16];
+        check_true(deps.is_valid_relocatable_object(start, "macos"), "a Mach-O object on macOS");
+        check_true(deps.is_valid_relocatable_object(start, "other"), "a Mach-O object elsewhere");
+        check_true(not deps.is_valid_relocatable_object(start, "linux"), "a Mach-O object on Linux");
+        check_true(not deps_macho.is_macho_relocatable(start[:15]), "15 bytes of a Mach-O object");
+        for kind in [0, 6, 0x101] {
+            object.put(12, 4, kind);
+            check_true(not deps_macho.is_macho_relocatable(object.data), f"not a Mach-O object: {kind}");
+        }
+    }
+}
+
+# A 64-bit ELF file that needs the libraries `names`.
+pub fn elf_needing(names: list<str>) -> bytes {
+    let table = b"\0";
+    let places: list<int> = [];
+    for name in names {
+        places.append(len(table));
+        table.extend(name);
+        table.append(0);
+    }
+    let section = 16 * (len(names) + 2);
+    let image = Image.new(176 + section + len(table), True);
+    image.put_text(0, sample_elf(True).data[:64]);
+    put_segment(image, 64, LOAD, 0, 0, len(image.data));
+    put_segment(image, 120, DYNAMIC, 0, 176, section);
+    image.put(176, 8, STRTAB);
+    image.put(184, 8, 176 + section);
+    for i in range(len(places)) {
+        image.put(192 + 16 * i, 8, NEEDED);
+        image.put(200 + 16 * i, 8, places[i]);
+    }
+    image.put_text(176 + section, table);
+    return image.data;
+}
+
+fn refusal(data: bytes, inputs: list<str>, os_name: str) -> str {
+    let checked = deps.check_binary_deps(data, inputs, os_name);
+    return if checked is Err { checked } else { "" };
+}
+
+fn test_allowed_libraries() {
+    let linux = [
+        "libc.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libutil.so.1",
+        "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1",
+    ];
+    check_text(refusal(elf_needing(linux), [], "linux"), "", "the libraries of Linux");
+    check_text(refusal(elf_needing([]), [], "linux"), "", "an executable without libraries");
+    let system = macho(True, [library_command(0xC, b"/usr/lib/libSystem.B.dylib")], 0).data;
+    check_text(refusal(system, [], "macos"), "", "the library of macOS");
+
+    let depends = "error: the linked binary depends on `libssl.so.3`, which a Typhoon binary may not depend on\n";
+    let only = "note: on this target, a Typhoon binary may depend only on ";
+    let on_linux = f"{depends}{only}libc.so.6, libm.so.6, libgcc_s.so.1, libpthread.so.0, libdl.so.2, librt.so.1, libutil.so.1, ld-linux-x86-64.so.2, ld-linux-aarch64.so.1\n";
+    let rule = "link only static code that needs no other shared library";
+    let needs_ssl = elf_needing(["libc.so.6", "libssl.so.3", "libz.so.1"]);
+    let nothing: list<str> = [];
+    for sample in [
+        (nothing, ""),
+        (["a.c"], "the program links `a.c`; "),
+        (["a.c", "b/c.a"], "the program links `a.c` and `b/c.a`; "),
+        (["a.c", "b/c.a", "d.o"], "the program links `a.c`, `b/c.a`, and `d.o`; "),
+        (["a.c", "b/c.a", "d.o", "e.o"], "the program links `a.c`, `b/c.a`, `d.o`, and `e.o`; "),
+    ] {
+        let (inputs, start) = sample;
+        check_text(refusal(needs_ssl, inputs, "linux"), f"{on_linux}help: {start}{rule}", f"libssl with {inputs}");
+    }
+    let on_macos = f"{depends}{only}/usr/lib/libSystem.B.dylib\nhelp: {rule}";
+    check_text(refusal(elf_needing(["libssl.so.3"]), [], "Darwin"), on_macos, "libssl on macOS");
+    check_true(refusal(system, [], "linux").find("`/usr/lib/libSystem.B.dylib`") > 0, "a macOS library on Linux");
+    # Only whole names count.
+    for name in ["libc.so", "libc.so.6.1", "/lib/libc.so.6", "LIBC.SO.6", "", " libc.so.6"] {
+        check_true(refusal(elf_needing([name]), [], "linux").find(f"depends on `{name}`,") > 0, f"the library {repr(name)}");
+    }
+    check_text(refusal(b"junk", [], "linux"), "unrecognised native executable format", "a file of another format");
+    check_text(refusal(b"junk", [], "other"), "", "a system without a list");
+}
+
+fn test_u64() {
+    let max = 0x7FFFFFFFFFFFFFFF;
+    for pair in [(0, 1), (1, max), (max, 1 << 63), (0, -1), (1 << 63, -1), (-2, -1)] {
+        check_true(deps_bytes.less_u64(pair[0], pair[1]), f"{pair} are in order");
+        check_true(not deps_bytes.less_u64(pair[1], pair[0]), f"{pair} are not in the other order");
+        check_true(not deps_bytes.less_u64(pair[0], pair[0]), f"{pair[0]} is not less than itself");
+    }
+    for sample in [(0, 0), (0, 8), (8, 0), (3, 5)] {
+        check_true(deps_bytes.fits(sample[0], sample[1], 8), f"{sample} fits in 8");
+    }
+    for sample in [(0, 9), (9, 0), (3, 6), (-1, 1), (1, -1), (max, max), (1, max)] {
+        check_true(not deps_bytes.fits(sample[0], sample[1], 8), f"{sample} does not fit in 8");
+    }
+}
+
+pub fn run_deps_self_test() {
+    test_u64();
+    test_elf_headers();
+    test_elf_segments();
+    test_elf_dynamic();
+    test_macho_libraries();
+    test_macho_segments();
+    test_other_formats();
+    test_link_input_formats();
+    test_allowed_libraries();
+}

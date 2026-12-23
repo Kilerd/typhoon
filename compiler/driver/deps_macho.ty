@@ -1,0 +1,129 @@
+# The shared libraries a little-endian Mach-O file asks for (part of the port of
+# crates/driver/src/deps.rs). A universal file, which holds one Mach-O file for each of
+# several architectures, is refused: `clang` writes one only when it is asked to.
+
+import driver.deps_bytes.fits;
+import driver.deps_bytes.need;
+import driver.deps_bytes.read_c_str;
+import driver.deps_bytes.read_uint;
+
+const MAGIC_64: int = 0xFEEDFACF;
+const MAGIC_32: int = 0xFEEDFACE;
+
+# The file type of a relocatable object.
+const MH_OBJECT: int = 1;
+
+# Load commands: the segments of the file, and all the ways to ask for a library.
+const LC_SEGMENT: int = 0x1;
+const LC_SEGMENT_64: int = 0x19;
+const LC_LOAD_DYLIB: int = 0xC;
+const LC_LOAD_WEAK_DYLIB: int = 0x80000018;
+const LC_REEXPORT_DYLIB: int = 0x8000001F;
+const LC_LAZY_LOAD_DYLIB: int = 0x20;
+const LC_LOAD_UPWARD_DYLIB: int = 0x80000023;
+
+fn read_u32(data: bytes, off: int) -> int | None {
+    return read_uint(data, off, 4, True);
+}
+
+fn read_u64(data: bytes, off: int) -> int | None {
+    return read_uint(data, off, 8, True);
+}
+
+pub fn is_macho(data: bytes) -> bool {
+    let magic = read_u32(data, 0);
+    return magic == MAGIC_64 or magic == MAGIC_32;
+}
+
+# Whether `data` starts like a relocatable object file.
+pub fn is_macho_relocatable(data: bytes) -> bool {
+    return is_macho(data) and read_u32(data, 12) == MH_OBJECT;
+}
+
+fn loads_library(command: int) -> bool {
+    return command == LC_LOAD_DYLIB
+        or command == LC_LOAD_WEAK_DYLIB
+        or command == LC_REEXPORT_DYLIB
+        or command == LC_LAZY_LOAD_DYLIB
+        or command == LC_LOAD_UPWARD_DYLIB;
+}
+
+# The install names of the libraries an executable or a shared library asks for, in the
+# order of the file. Every segment must be complete, as in an ELF file.
+pub fn parse_macho_dylibs(data: bytes) -> Result<list<str>, str> {
+    if len(data) < 28 {
+        return Err("truncated Mach-O header");
+    }
+    if not is_macho(data) {
+        return Err("unsupported Mach-O magic");
+    }
+    let header_size = if read_u32(data, 0) == MAGIC_64 { 32 } else { 28 };
+    if len(data) < header_size {
+        return Err("truncated Mach-O header");
+    }
+    let count = need(read_u32(data, 16), "truncated Mach-O header")?;
+    let end = header_size + need(read_u32(data, 20), "truncated Mach-O header")?;
+    if end > len(data) {
+        return Err("truncated Mach-O load commands");
+    }
+
+    let names: list<str> = [];
+    let mut off = header_size;
+    for _ in range(count) {
+        if off + 8 > end {
+            return Err("truncated Mach-O load command");
+        }
+        let command = need(read_u32(data, off), "truncated Mach-O load command")?;
+        let size = need(read_u32(data, off + 4), "truncated Mach-O load command")?;
+        if size < 8 or off + size > end {
+            return Err("invalid Mach-O load command size");
+        }
+        if command == LC_SEGMENT or command == LC_SEGMENT_64 {
+            check_segment(data, off, size, command)?;
+        } else if loads_library(command) {
+            names.append(library_name(data, off, size)?);
+        }
+        off += size;
+    }
+    return Ok(names);
+}
+
+# The name in the command of `size` bytes at `off`, which loads a library.
+fn library_name(data: bytes, off: int, size: int) -> Result<str, str> {
+    if size < 24 {
+        return Err("truncated Mach-O dylib_command");
+    }
+    let name_off = need(read_u32(data, off + 8), "truncated dylib name")?;
+    if name_off >= size {
+        return Err("Mach-O dylib name offset out of bounds");
+    }
+    let name = read_c_str(data, off + name_off, off + size);
+    if name is None {
+        return Err("unterminated Mach-O dylib name");
+    }
+    return Ok(name);
+}
+
+# Checks that the file has all the bytes of the segment that the command of `size` bytes
+# at `off` describes.
+fn check_segment(data: bytes, off: int, size: int, command: int) -> Result<None, str> {
+    let mut start: int | None = None;
+    let mut length: int | None = None;
+    let mut cut = "truncated Mach-O segment_command";
+    if command == LC_SEGMENT_64 {
+        cut = "truncated Mach-O segment_command_64";
+        if size >= 72 {
+            start = read_u64(data, off + 40);
+            length = read_u64(data, off + 48);
+        }
+    } else if size >= 56 {
+        start = read_u32(data, off + 32);
+        length = read_u32(data, off + 36);
+    }
+    let offset = need(start, cut)?;
+    let stored = need(length, cut)?;
+    if stored != 0 and not fits(offset, stored, len(data)) {
+        return Err("truncated Mach-O segment");
+    }
+    return Ok(None);
+}

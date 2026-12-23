@@ -3,14 +3,24 @@
 # `driver.cli_child_tests` runs the commands as users do.
 
 import std.fs;
-import std.process;
 
 import driver.cli;
 import driver.cli.Command;
 import driver.files;
 import driver.program;
+import driver.program.Checked;
 import driver.program.Failure;
 import driver.temp;
+import driver.tests_support.check;
+import driver.tests_support.check_text;
+import driver.tests_support.check_true;
+import driver.tests_support.fail;
+import driver.tests_support.first_line;
+import driver.tests_support.fixture_dir;
+import driver.tests_support.run_tool;
+import driver.tests_support.want;
+import driver.tests_support.want_text;
+import driver.tests_support.write_file;
 import sema.hir_kinds.LinkKind;
 import sema.hir_kinds.NativeOnlyForm;
 import sema.hir_kinds.NativeOnlyKind;
@@ -20,27 +30,6 @@ import support.path as path_util;
 
 pub const HELLO: str = "fn main() {\n    print(\"Hello, Typhoon!\");\n}\n";
 const REJECTED: str = "fn main() {\n    print(total);\n}\n";
-
-pub fn fail(msg: str) {
-    eprint(f"cli self-test failed: {msg}");
-    process.exit(1);
-}
-
-pub fn check_true(cond: bool, label: str) {
-    if not cond {
-        fail(label);
-    }
-}
-
-pub fn check_text(actual: str, expected: str, label: str) {
-    if actual != expected {
-        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
-    }
-}
-
-pub fn first_line(text: str) -> str {
-    return text.split("\n")[0];
-}
 
 fn describe_failure(failure: Failure) -> str {
     return f"{failure.code} {first_line(failure.text)}";
@@ -207,6 +196,9 @@ fn test_help_text() {
         check_true(main.find(f"\n  {name}   ") >= 0, f"the help lists {name}");
     }
     check_true(main.find("\n  build                   Compile") >= 0, "the help says what a command does");
+    for name in ["TYPHOON_MEMORY_LIMIT", "TYPHOON_TIMINGS     "] {
+        check_true(main.find(f"\n  {name}    ") >= 0, f"the help lists {name}");
+    }
     check_true(main.find("dump-") < 0, "the help leaves out the dump commands");
     check_text(help_text(["--help"]), main, "the help asked for and the help without arguments");
 }
@@ -235,16 +227,10 @@ fn test_entry_paths() {
 # A directory with `a.ty`, a program that prints one line, and `bad.ty`, which does not
 # check.
 pub fn sample_dir() -> temp.TempDir {
-    let dir = temp.make_temp_dir("typhoon-cli").expect("a directory for the test programs");
+    let dir = fixture_dir("typhoon-cli");
     fs.write_text(dir.join("a.ty"), HELLO).expect("write a.ty");
     fs.write_text(dir.join("bad.ty"), REJECTED).expect("write bad.ty");
     return dir;
-}
-
-# Runs one of the utilities that prepare a test.
-pub fn run_tool(name: str, args: list<str>) {
-    let ended = process.command(name).args(args).status().expect(f"run {name}");
-    check_true(ended.success(), f"{name} {args}");
 }
 
 fn is_same(a: str, b: str) -> bool {
@@ -363,40 +349,62 @@ fn test_emit_ir_to() {
     dir.cleanup_ignore_errors();
 }
 
-# The driver does not resolve `@link` yet, so a program that needs it is refused rather
-# than linked without its inputs.
-fn test_link_inputs() {
-    let dir = sample_dir();
-    let loaded = program.load_program(dir.join("a.ty"));
-    dir.cleanup_ignore_errors();
-    if loaded is Err {
-        fail(f"load a.ty: {loaded.text}");
-        return;
-    }
-    let span = (0, 0, 0);
-    loaded.links.append(HirLinkInput(kind=LinkKind.CSource, raw="a.c", span=span));
-    check_true(program.native_ir(loaded) is Ok, "an unused `@link` input is ignored");
-    loaded.links.clear();
-    loaded.native_only_uses.append(HirNativeOnlyUse(
+# Marks `checked` as a program that calls C.
+pub fn use_c(checked: Checked) {
+    checked.program.native_only_uses.append(HirNativeOnlyUse(
         display="a.f",
         source="a",
-        span=span,
+        span=(0, 0, 0),
         entry_import=None,
         kind=NativeOnlyKind.ExternCall,
         form=NativeOnlyForm.Call,
     ));
-    check_true(program.native_ir(loaded) is Ok, "C without an `@link` input is linked");
-    loaded.links.append(HirLinkInput(kind=LinkKind.CSource, raw="a.c", span=span));
-    let refused = program.native_ir(loaded);
-    if refused is Ok {
-        fail("a program that needs `@link` must be refused");
-        return;
+}
+
+pub fn add_link(checked: Checked, kind: LinkKind, raw: str) {
+    checked.program.links.append(HirLinkInput(kind=kind, raw=raw, span=(0, 0, 2)));
+}
+
+pub fn load_sample(dir: temp.TempDir) -> Result<Checked, str> {
+    let loaded = program.load_checked(dir.join("a.ty"));
+    if loaded is Err {
+        return Err(f"load a.ty: {loaded.text}");
     }
-    check_text(
-        describe_failure(refused),
-        "1 error: linking the inputs of `@link` is not implemented in this compiler yet",
-        "a program that needs `@link`",
-    );
+    return Ok(loaded);
+}
+
+# The inputs of `checked`, or the first line of what is wrong with them.
+fn inputs_of(checked: Checked) -> str {
+    let compiled = program.compile_checked(checked, 0);
+    if compiled is Err {
+        return describe_failure(compiled);
+    }
+    return f"{compiled.inputs.labels} {compiled.inputs.libs}";
+}
+
+# The checker does not accept C calls yet, so the inputs are added to a checked program.
+fn test_link_inputs(dir: temp.TempDir) -> Result<None, str> {
+    write_file(dir.join("a.c"), "")?;
+    let checked = load_sample(dir)?;
+    add_link(checked, LinkKind.CSource, "absent.c");
+    want_text(inputs_of(checked), "[] []", "an unused `@link` input is ignored")?;
+    checked.program.links.clear();
+    use_c(checked);
+    want_text(inputs_of(checked), "[] []", "a program that uses C without `@link`")?;
+    add_link(checked, LinkKind.CSource, "a.c");
+    add_link(checked, LinkKind.SystemLib, "m");
+    want_text(inputs_of(checked), "[\"a.c\"] [\"m\"]", "the inputs of a program that uses C")?;
+    add_link(checked, LinkKind.CSource, "absent.c");
+    add_link(checked, LinkKind.SystemLib, "ssl");
+    let refused = program.compile_checked(checked, 0);
+    if refused is Ok {
+        return Err("wrong `@link` inputs must be refused");
+    }
+    let main = dir.join("a.ty");
+    want_text(str(refused.code), "1", "the exit code for wrong inputs")?;
+    want_text(first_line(refused.text), "error: cannot find `absent.c`", "the first wrong input")?;
+    want(refused.text.find(f" --> {main}:1:1\n") > 0, "the place of the attribute")?;
+    return want(refused.text.find("\nerror: linking `ssl` would add a dynamic") > 0, "the second wrong input");
 }
 
 pub fn run_cli_self_test() {
@@ -408,5 +416,8 @@ pub fn run_cli_self_test() {
     test_stream_names();
     test_file_kinds();
     test_emit_ir_to();
-    test_link_inputs();
+    let dir = sample_dir();
+    let linked = test_link_inputs(dir);
+    dir.cleanup_ignore_errors();
+    check(linked);
 }

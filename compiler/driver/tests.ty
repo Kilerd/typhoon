@@ -1,4 +1,5 @@
-# Self-tests for `compiler/driver/` (temp, toolchain, link, mod).
+# Self-tests for `compiler/driver/`: temp, toolchain, link and mod here, the rest in the
+# modules that `run_driver_self_test` calls.
 
 import std.env;
 import std.fs;
@@ -6,13 +7,17 @@ import std.process;
 
 import driver.cli_child_tests;
 import driver.cli_tests;
+import driver.deps_tests;
 import driver.link;
 import driver.link.LinkOptions;
 import driver.link.OptLevel;
+import driver.links_tests;
 import driver.mod as driver_mod;
 import driver.mod.BuildOptions;
 import driver.mod.MemoryLimit;
+import driver.native_tests;
 import driver.temp;
+import driver.timings_tests;
 import driver.toolchain;
 import driver.toolchain.Toolchain;
 import support.path as path_util;
@@ -436,6 +441,7 @@ fn test_clang_args_valid_and_dedup() {
         opt_level="-O0",
         extra_libs=["pthread", "m", "m"],
         link_files=[obj, arch, obj, csrc],
+        link_labels=[],
     );
     let custom_args = link.build_clang_args_for_os(tc, "demo", custom_opts, "linux").expect("custom args");
     check_eq_str_list(
@@ -463,7 +469,7 @@ fn test_clang_args_negative_validation() {
 
     # Reject option injection and disallowed libs in extra_libs.
     for bad_lib in ["-O0", "-lz", "z", "", "-Wl,--as-needed"] {
-        let opts = LinkOptions(opt_level="-O2", extra_libs=[bad_lib], link_files=[]);
+        let opts = LinkOptions(opt_level="-O2", extra_libs=[bad_lib], link_files=[], link_labels=[]);
         check_true(
             link.build_clang_args_for_os(tc, "out", opts, "linux") is Err,
             f"extra_libs rejects {repr(bad_lib)}",
@@ -472,11 +478,22 @@ fn test_clang_args_negative_validation() {
 
     # Reject bad link_files: fake .a, fake .o, .so, missing file, empty, flag string.
     for bad_file in [fake_a, fake_o, bogus_so, dir.join("missing.o"), "", "-O0"] {
-        let opts = LinkOptions(opt_level="-O2", extra_libs=[], link_files=[bad_file]);
+        let opts = LinkOptions(opt_level="-O2", extra_libs=[], link_files=[bad_file], link_labels=[]);
         check_true(
             link.build_clang_args_for_os(tc, "out", opts, "linux") is Err,
             f"link_files rejects {repr(bad_file)}",
         );
+    }
+
+    for sample in [
+        (fake_a, f"`{fake_a}` is not a valid static archive (expected `!<arch>`)"),
+        (fake_o, f"`{fake_o}` is not a valid relocatable object file for `linux`"),
+        (bogus_so, f"unsupported link input `{bogus_so}`: expected a `.c`, `.a`, or `.o` file"),
+    ] {
+        let opts = LinkOptions(opt_level="-O2", extra_libs=[], link_files=[sample[0]], link_labels=[]);
+        let refused = link.build_clang_args_for_os(tc, "out", opts, "linux");
+        let reason = if refused is Err { refused } else { "" };
+        check_eq_str(reason, sample[1], "what is wrong with a link input");
     }
 
     # ELF .o rejected on macOS; Mach-O .o accepted on macOS and rejected on Linux.
@@ -485,15 +502,15 @@ fn test_clang_args_negative_validation() {
     fs.write_bytes(elf_o, minimal_elf64_relocatable()).expect("write elf");
     fs.write_bytes(macho_o, minimal_macho64_relocatable()).expect("write macho");
     check_true(
-        link.build_clang_args_for_os(tc, "out", LinkOptions(opt_level="-O2", extra_libs=[], link_files=[elf_o]), "macos") is Err,
+        link.build_clang_args_for_os(tc, "out", LinkOptions(opt_level="-O2", extra_libs=[], link_files=[elf_o], link_labels=[]), "macos") is Err,
         "ELF object rejected on macOS",
     );
     check_true(
-        link.build_clang_args_for_os(tc, "out", LinkOptions(opt_level="-O2", extra_libs=[], link_files=[macho_o]), "macos") is Ok,
+        link.build_clang_args_for_os(tc, "out", LinkOptions(opt_level="-O2", extra_libs=[], link_files=[macho_o], link_labels=[]), "macos") is Ok,
         "Mach-O object accepted on macOS",
     );
     check_true(
-        link.build_clang_args_for_os(tc, "out", LinkOptions(opt_level="-O2", extra_libs=[], link_files=[macho_o]), "linux") is Err,
+        link.build_clang_args_for_os(tc, "out", LinkOptions(opt_level="-O2", extra_libs=[], link_files=[macho_o], link_labels=[]), "linux") is Err,
         "Mach-O object rejected on Linux",
     );
 
@@ -564,9 +581,6 @@ fn test_link_errors_and_archive_checks() {
     check_eq_str(fs.read_text(old_path).expect("read old target"), "old", "pre-existing old target unchanged");
     dir.cleanup_ignore_errors();
 
-    check_true(link.is_valid_static_archive(b"!<arch>\nrest"), "valid archive magic");
-    check_true(not link.is_valid_static_archive(b"!<thin>\nrest"), "thin archive rejected");
-    check_true(not link.is_valid_static_archive(b"GROUP ( /lib/libc.so )"), "linker script rejected");
     check_eq_str(link.safe_clang_file_path("/abs/foo.o"), "/abs/foo.o", "safe path abs");
     check_eq_str(link.safe_clang_file_path("./rel.o"), "./rel.o", "safe path dot-slash");
     check_eq_str(link.safe_clang_file_path("-dash.c"), "./-dash.c", "safe path leading dash");
@@ -705,6 +719,10 @@ pub fn run_driver_self_test() {
     test_link_errors_and_archive_checks();
     test_same_volume_staging_and_dir_rejection();
     test_optional_live_link_determinism();
+    deps_tests.run_deps_self_test();
+    timings_tests.run_timings_self_test();
+    links_tests.run_links_self_test();
+    native_tests.run_native_self_test();
     cli_tests.run_cli_self_test();
     cli_child_tests.run_cli_child_self_test();
 }

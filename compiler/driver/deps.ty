@@ -1,0 +1,94 @@
+# What an executable needs from the system when it starts, and what the inputs of a link
+# are (port of crates/driver/src/deps.rs). The file is read directly, without `ldd` or
+# `otool`: `ldd` may run the program it is asked about.
+
+import driver.deps_elf;
+import driver.deps_macho;
+import driver.toolchain;
+
+# Whether `data` starts like a static archive. A thin archive, which only names other
+# files, does not, and neither does a linker script.
+pub fn is_valid_static_archive(data: bytes) -> bool {
+    return data.startswith(b"!<arch>\n");
+}
+
+# Whether `data` starts like a relocatable object file of `os_name`.
+pub fn is_valid_relocatable_object(data: bytes, os_name: str) -> bool {
+    match toolchain.normalize_os_name(os_name) {
+        "macos" => { return deps_macho.is_macho_relocatable(data); }
+        "linux" => { return deps_elf.is_elf_relocatable(data); }
+        _ => { return deps_elf.is_elf_relocatable(data) or deps_macho.is_macho_relocatable(data); }
+    }
+}
+
+# The shared libraries an executable may need on `os_name`, all part of the system. None
+# are known for another system, where nothing is checked: `driver.link` refuses to link
+# there.
+pub fn allowed_dynamic_deps(os_name: str) -> list<str> {
+    match toolchain.normalize_os_name(os_name) {
+        "macos" => { return ["/usr/lib/libSystem.B.dylib"]; }
+        "linux" => {
+            return [
+                "libc.so.6",
+                "libm.so.6",
+                "libgcc_s.so.1",
+                "libpthread.so.0",
+                "libdl.so.2",
+                "librt.so.1",
+                "libutil.so.1",
+                "ld-linux-x86-64.so.2",
+                "ld-linux-aarch64.so.1",
+            ];
+        }
+        _ => { return []; }
+    }
+}
+
+# The names of the shared libraries that the executable `data` asks for.
+pub fn parse_dynamic_deps(data: bytes) -> Result<list<str>, str> {
+    if deps_elf.is_elf(data) {
+        return deps_elf.parse_elf_needed(data);
+    }
+    if deps_macho.is_macho(data) {
+        return deps_macho.parse_macho_dylibs(data);
+    }
+    return Err("unrecognised native executable format");
+}
+
+# `` `a` ``, `` `a` and `b` ``, or `` `a`, `b`, and `c` ``.
+fn format_input_list(inputs: list<str>) -> str {
+    let quoted = [f"`{input}`" for input in inputs];
+    if len(quoted) <= 2 {
+        return " and ".join(quoted);
+    }
+    let last = quoted.pop();
+    let others = ", ".join(quoted);
+    return f"{others}, and {last}";
+}
+
+fn dependency_error(name: str, allowed: list<str>, inputs: list<str>) -> str {
+    let names = ", ".join(allowed);
+    let rule = "link only static code that needs no other shared library";
+    let help = if len(inputs) == 0 { rule } else { f"the program links {format_input_list(inputs)}; {rule}" };
+    return "\n".join([
+        f"error: the linked binary depends on `{name}`, which a Typhoon binary may not depend on",
+        f"note: on this target, a Typhoon binary may depend only on {names}",
+        f"help: {help}",
+    ]);
+}
+
+# Checks that the executable `data` needs nothing but `allowed_dynamic_deps`. `inputs`
+# are the files the program links, as it writes them. The caller must not leave a file
+# that fails the check where someone could run it.
+pub fn check_binary_deps(data: bytes, inputs: list<str>, os_name: str) -> Result<None, str> {
+    let allowed = allowed_dynamic_deps(os_name);
+    if len(allowed) == 0 {
+        return Ok(None);
+    }
+    for name in parse_dynamic_deps(data)? {
+        if name not in allowed {
+            return Err(dependency_error(name, allowed, inputs));
+        }
+    }
+    return Ok(None);
+}

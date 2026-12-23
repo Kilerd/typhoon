@@ -1,0 +1,82 @@
+# How long the two halves of a build took, on stderr when `TYPHOON_TIMINGS` asks for it
+# (port of the timings of crates/driver/src/lib.rs).
+
+import std.env;
+
+pub const TIMINGS_ENV: str = "TYPHOON_TIMINGS";
+
+pub enum TimingsFormat {
+    Text
+    Json
+}
+
+# Whether Unicode counts the character `code` as white space.
+fn is_space(code: int) -> bool {
+    return (code >= 0x09 and code <= 0x0D)
+        or (code >= 0x2000 and code <= 0x200A)
+        or code in [0x20, 0x85, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000];
+}
+
+# `text` without white space at its ends. `str.strip` only knows that of ASCII.
+fn trim(text: str) -> str {
+    let mut start = 0;
+    let mut end = 0;
+    let mut at = 0;
+    for ch in text {
+        at += 1;
+        if not is_space(ord(ch)) {
+            end = at;
+        } else if end == 0 {
+            start = at;
+        }
+    }
+    return if end == 0 { "" } else { text[start:end] };
+}
+
+# What the value of the variable asks for: nothing when it is unset, blank or `0`.
+pub fn parse_timings_format(raw: str | None) -> TimingsFormat | None {
+    if raw is None {
+        return None;
+    }
+    let value = trim(raw).lower();
+    if value == "" or value == "0" {
+        return None;
+    }
+    return if value == "json" { TimingsFormat.Json } else { TimingsFormat.Text };
+}
+
+# The seconds and the rest are divided apart, as in Rust, so that both compilers round to
+# the same digits.
+fn milliseconds(ns: int) -> float {
+    return (float(ns // 1000000000) + float(ns % 1000000000) / 1e9) * 1000.0;
+}
+
+# One line about a build: `frontend_ns` for making the LLVM IR, `link_ns` for `clang`.
+pub fn format_timings(format: TimingsFormat, frontend_ns: int, link_ns: int, opt_level: int) -> str {
+    let frontend = milliseconds(frontend_ns);
+    let clang = milliseconds(link_ns);
+    let total = frontend + clang;
+    match format {
+        TimingsFormat.Text => {
+            return f"timings: frontend_ir={frontend:.2f}ms clang_link={clang:.2f}ms total={total:.2f}ms (O{opt_level})";
+        }
+        TimingsFormat.Json => {
+            let fields = [
+                f"\"frontend_ir_ms\":{frontend:.3f}",
+                f"\"clang_link_ms\":{clang:.3f}",
+                f"\"total_ms\":{total:.3f}",
+                f"\"opt_level\":{opt_level}",
+            ];
+            let joined = ",".join(fields);
+            return f"{{{joined}}}";
+        }
+    }
+}
+
+# Reports a finished build, if it was asked for.
+pub fn report_timings(frontend_ns: int, link_ns: int, opt_level: int) {
+    let format = parse_timings_format(env.get(TIMINGS_ENV));
+    if format is not None {
+        eprint(format_timings(format, frontend_ns, link_ns, opt_level));
+    }
+}

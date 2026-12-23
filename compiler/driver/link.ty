@@ -1,9 +1,10 @@
 # Native LLVM IR linker (`clang -x ir -`) and binary execution helpers
-# (port of native linking in crates/driver/src/lib.rs, link.rs, and deps.rs).
+# (port of native linking in crates/driver/src/lib.rs).
 
 import std.fs;
 import std.process;
 
+import driver.deps;
 import driver.files as files_mod;
 import driver.toolchain as toolchain_mod;
 import driver.toolchain.Toolchain;
@@ -79,34 +80,26 @@ pub fn clang_compile_flags(opt_flag: str) -> Result<list<str>, str> {
 #   validated against `allowed_system_libs_for_os` and deduplicated.
 # - `link_files`: existing `.c`, `.a`, or `.o` file paths, format-checked and
 #   deduplicated before being passed to `clang`.
+# - `link_labels`: what the program calls `link_files`, for error messages.
 pub struct LinkOptions {
     opt_level: str
     extra_libs: list<str>
     link_files: list<str>
+    link_labels: list<str>
 }
 
 impl LinkOptions {
     # Default linking options: `-O2` with no extra libraries or C/object inputs.
     pub fn default() -> Self {
-        let libs: list<str> = [];
-        let files: list<str> = [];
-        return LinkOptions(opt_level="-O2", extra_libs=libs, link_files=files);
+        return LinkOptions.with_opt_level(OptLevel.O2);
     }
 
     pub fn with_opt_level(level: OptLevel) -> Self {
-        let libs: list<str> = [];
-        let files: list<str> = [];
-        return LinkOptions(
-            opt_level=opt_level_flag(level),
-            extra_libs=libs,
-            link_files=files,
-        );
+        return LinkOptions.with_opt_flag(opt_level_flag(level));
     }
 
     pub fn with_opt_flag(opt_level: str) -> Self {
-        let libs: list<str> = [];
-        let files: list<str> = [];
-        return LinkOptions(opt_level=opt_level, extra_libs=libs, link_files=files);
+        return LinkOptions(opt_level=opt_level, extra_libs=[], link_files=[], link_labels=[]);
     }
 }
 
@@ -129,58 +122,6 @@ impl RunOutput {
     pub fn stderr_text(self) -> str {
         return self.stderr.decode_lossy();
     }
-}
-
-# Returns whether `data` starts with the standard Unix static archive magic
-# `!<arch>\n` (rejecting thin archives and linker scripts).
-pub fn is_valid_static_archive(data: bytes) -> bool {
-    return data.startswith(b"!<arch>\n");
-}
-
-# Returns whether `data` is an ELF64 relocatable object (`ET_REL`).
-pub fn is_elf_relocatable(data: bytes) -> bool {
-    if len(data) < 20 {
-        return False;
-    }
-    if data[0] != 0x7F or data[1] != 0x45 or data[2] != 0x4C or data[3] != 0x46 {
-        return False;
-    }
-    if data[4] != 2 {
-        return False;
-    }
-    let enc = data[5];
-    if enc == 1 {
-        return (data[16] + (data[17] << 8)) == 1;
-    }
-    if enc == 2 {
-        return ((data[16] << 8) + data[17]) == 1;
-    }
-    return False;
-}
-
-# Returns whether `data` is a little-endian Mach-O relocatable object (`MH_OBJECT`).
-pub fn is_macho_relocatable(data: bytes) -> bool {
-    if len(data) < 16 {
-        return False;
-    }
-    let is_64 = data[0] == 0xCF and data[1] == 0xFA and data[2] == 0xED and data[3] == 0xFE;
-    let is_32 = data[0] == 0xCE and data[1] == 0xFA and data[2] == 0xED and data[3] == 0xFE;
-    if not is_64 and not is_32 {
-        return False;
-    }
-    return data[12] == 1 and data[13] == 0 and data[14] == 0 and data[15] == 0;
-}
-
-# Returns whether `data` is a valid relocatable object file for `os_name`.
-pub fn is_valid_relocatable_object_for_os(data: bytes, os_name: str) -> bool {
-    let norm = toolchain_mod.normalize_os_name(os_name);
-    if norm == "macos" {
-        return is_macho_relocatable(data);
-    }
-    if norm == "linux" {
-        return is_elf_relocatable(data);
-    }
-    return is_elf_relocatable(data) or is_macho_relocatable(data);
 }
 
 # Allowed system library names per target OS in canonical display order.
@@ -223,6 +164,23 @@ fn format_allowed_libs(libs: list<str>) -> str {
     return ", ".join(quoted);
 }
 
+# Checks what `file_path`, an archive or an object file, starts with.
+fn validate_link_format(file_path: str, os_name: str) -> Result<None, str> {
+    let is_archive = file_path.endswith(".a");
+    let start = files_mod.read_prefix(file_path, 32);
+    if start is Err {
+        let kind = if is_archive { "static archive" } else { "object file" };
+        return Err(f"cannot read {kind} `{file_path}`: {start}");
+    }
+    if is_archive and not deps.is_valid_static_archive(start) {
+        return Err(f"`{file_path}` is not a valid static archive (expected `!<arch>`)");
+    }
+    if not is_archive and not deps.is_valid_relocatable_object(start, os_name) {
+        return Err(f"`{file_path}` is not a valid relocatable object file for `{os_name}`");
+    }
+    return Ok(None);
+}
+
 fn validate_link_files(files: list<str>, os_name: str) -> Result<list<str>, str> {
     let out: list<str> = [];
     let seen: set<str> = set();
@@ -230,8 +188,7 @@ fn validate_link_files(files: list<str>, os_name: str) -> Result<list<str>, str>
         if raw == "" or contains_nul_byte(raw) {
             return Err(f"invalid link input `{raw}`: path must be non-empty without NUL bytes");
         }
-        let ext = path_util.extension(raw);
-        if ext != "c" and ext != "a" and ext != "o" {
+        if not (raw.endswith(".c") or raw.endswith(".a") or raw.endswith(".o")) {
             return Err(
                 f"unsupported link input `{raw}`: expected a `.c`, `.a`, or `.o` file",
             );
@@ -244,26 +201,8 @@ fn validate_link_files(files: list<str>, os_name: str) -> Result<list<str>, str>
         if dedup_key in seen {
             continue;
         }
-        if ext == "a" {
-            let data = fs.read_bytes(raw);
-            if data is Err {
-                return Err(f"cannot read static archive `{raw}`: {data.message()}");
-            }
-            if not is_valid_static_archive(data) {
-                return Err(
-                    f"`{raw}` is not a valid static archive (expected `!<arch>`)",
-                );
-            }
-        } else if ext == "o" {
-            let data = fs.read_bytes(raw);
-            if data is Err {
-                return Err(f"cannot read object file `{raw}`: {data.message()}");
-            }
-            if not is_valid_relocatable_object_for_os(data, os_name) {
-                return Err(
-                    f"`{raw}` is not a valid relocatable object file for `{os_name}`",
-                );
-            }
+        if not raw.endswith(".c") {
+            validate_link_format(raw, os_name)?;
         }
         seen.add(dedup_key);
         out.append(safe_clang_file_path(raw));
@@ -477,7 +416,24 @@ pub fn create_stage_dir_for_output(output_path: str) -> Result<str, str> {
     return Ok(created);
 }
 
-fn verify_staged_output(clang_path: str, stage_path: str, output_path: str) -> Result<None, str> {
+# Checks what `clang` wrote before it gets the name `output_path`: there is something,
+# and it runs with no shared library that is not part of the system `os_name`. It must be
+# the file itself: a symbolic link could lead to a file that is removed with the staging
+# directory, or that changes after this check.
+fn verify_staged_output(
+    clang_path: str,
+    stage_path: str,
+    output_path: str,
+    labels: list<str>,
+    os_name: str,
+) -> Result<None, str> {
+    let linked = files_mod.is_symlink(stage_path);
+    if linked is Err {
+        return Err(f"linking failed: cannot examine staged output for `{output_path}`: {linked}");
+    }
+    if linked {
+        return Err(f"linking failed: `{clang_path}` produced a symbolic link for `{output_path}`");
+    }
     if not fs.is_file(stage_path) {
         return Err(
             f"linking failed: `{clang_path}` exited with status 0 but did not produce `{output_path}`",
@@ -492,9 +448,7 @@ fn verify_staged_output(clang_path: str, stage_path: str, output_path: str) -> R
     if len(content) == 0 {
         return Err(f"linking failed: `{clang_path}` produced an empty output `{output_path}`");
     }
-    # Note: full ELF/Mach-O dynamic dependency inspection (`crates/driver/src/deps.rs`)
-    # will be added in the full stage1 driver phase.
-    return Ok(None);
+    return deps.check_binary_deps(content, labels, os_name);
 }
 
 # Atomically publishes a same-volume staged file as `output_path`, with the permissions
@@ -526,8 +480,8 @@ pub fn publish_staged_output(stage_path: str, output_path: str) -> Result<None, 
 # by piping `ir_text` into `clang -x ir -` via stdin.
 #
 # Links into an exclusive staging directory inside `output_path`'s own parent
-# directory (same filesystem), verifies non-empty output, and atomically
-# publishes into `output_path` while preserving executable permissions. Any
+# directory (same filesystem), checks the output and the shared libraries it needs, and
+# atomically publishes into `output_path` while preserving executable permissions. Any
 # failure cleans up only the staging directory and never modifies or deletes an
 # existing `output_path`.
 pub fn link_ir(
@@ -536,11 +490,27 @@ pub fn link_ir(
     output_path: str,
     opts: LinkOptions,
 ) -> Result<None, str> {
+    return link_ir_for_os(tc, ir_text, output_path, opts, toolchain_mod.detect_host_os());
+}
+
+# `link_ir` on the system `os_name`. An unknown one is refused before anything else: the
+# shared libraries an executable may need there are not known, so it could not be checked.
+pub fn link_ir_for_os(
+    tc: Toolchain,
+    ir_text: str,
+    output_path: str,
+    opts: LinkOptions,
+    os_name: str,
+) -> Result<None, str> {
+    let known = toolchain_mod.resolve_native_static_libs(os_name);
+    if known is Err {
+        return Err(known);
+    }
     let out_ok = check_replaceable_path(output_path);
     if out_ok is Err {
         return Err(out_ok);
     }
-    let precheck = build_clang_args(tc, output_path, opts);
+    let precheck = build_clang_args_for_os(tc, output_path, opts, os_name);
     if precheck is Err {
         return Err(precheck);
     }
@@ -550,7 +520,7 @@ pub fn link_ir(
         return Err(f"linking failed: {stage_dir}");
     }
     let stage_out = path_util.join(stage_dir, "out");
-    let args = build_clang_args(tc, stage_out, opts);
+    let args = build_clang_args_for_os(tc, stage_out, opts, os_name);
     if args is Err {
         let _ = fs.remove_dir_all(stage_dir);
         return Err(args);
@@ -577,7 +547,7 @@ pub fn link_ir(
         return Err(f"linking failed:\n{msg}");
     }
 
-    let verified = verify_staged_output(tc.clang, stage_out, output_path);
+    let verified = verify_staged_output(tc.clang, stage_out, output_path, opts.link_labels, os_name);
     if verified is Err {
         let _ = fs.remove_dir_all(stage_dir);
         return Err(verified);
