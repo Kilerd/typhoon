@@ -1,0 +1,110 @@
+# Scratch directory and temporary file helpers (port of crates/driver/src/temp.rs).
+
+import std.fs;
+
+import support.path as path_util;
+
+# Returns whether `prefix` is safe for `std.fs.make_temp_dir`: must not
+# contain `/`, NUL bytes, or `..`.
+pub fn is_valid_temp_prefix(prefix: str) -> bool {
+    let raw = prefix.encode();
+    let n = len(raw);
+    let mut i = 0;
+    while i < n {
+        let b = raw[i];
+        if b == 0x2F or b == 0x00 {
+            return False;
+        }
+        if b == 0x2E and i + 1 < n and raw[i + 1] == 0x2E {
+            return False;
+        }
+        i += 1;
+    }
+    return True;
+}
+
+# A uniquely named directory under the system temporary directory.
+#
+# Because Typhoon uses garbage collection without destructors, callers remove
+# the directory explicitly with `cleanup()` (or `cleanup_ignore_errors()`) once
+# finished, unless `keep()` has been called.
+pub struct TempDir {
+    dir_path: str
+    keep_dir: bool
+    cleaned: bool
+}
+
+impl TempDir {
+    # Creates a new uniquely named scratch directory whose name starts with
+    # `prefix`. Uses `std.fs.make_temp_dir` (`mkdtemp`) to prevent races across
+    # concurrent processes.
+    pub fn new(prefix: str) -> Result<TempDir, str> {
+        if not is_valid_temp_prefix(prefix) {
+            return Err(f"invalid temporary directory prefix `{prefix}`");
+        }
+        let formatted = if prefix == "" or prefix.endswith("-") {
+            prefix
+        } else {
+            f"{prefix}-"
+        };
+        let created = fs.make_temp_dir(formatted);
+        if created is Err {
+            return Err(created.message());
+        }
+        return Ok(TempDir(dir_path=created, keep_dir=False, cleaned=False));
+    }
+
+    # Returns the directory's path.
+    pub fn path(self) -> str {
+        return self.dir_path;
+    }
+
+    # Joins `name` onto this scratch directory's path.
+    pub fn join(self, name: str) -> str {
+        return path_util.join(self.dir_path, name);
+    }
+
+    # Marks this scratch directory to be preserved when `cleanup()` is called.
+    pub fn keep(self) {
+        self.keep_dir = True;
+    }
+
+    # Removes the scratch directory recursively unless `keep()` was called or
+    # it has already been cleaned up. Missing directories are treated as clean.
+    pub fn cleanup(self) -> Result<None, str> {
+        if self.keep_dir or self.cleaned {
+            return Ok(None);
+        }
+        self.cleaned = True;
+        let res = fs.remove_dir_all(self.dir_path);
+        if res is Err {
+            if res.not_found() {
+                return Ok(None);
+            }
+            return Err(res.message());
+        }
+        return Ok(None);
+    }
+
+    # Best-effort cleanup matching Rust's `Drop` semantics.
+    pub fn cleanup_ignore_errors(self) {
+        let _ = self.cleanup();
+    }
+}
+
+# Convenience wrapper around `TempDir.new`.
+pub fn make_temp_dir(prefix: str) -> Result<TempDir, str> {
+    return TempDir.new(prefix);
+}
+
+# Removes a single temporary file, ignoring `NotFound`.
+pub fn remove_temp_file(file_path: str) -> Result<None, str> {
+    let res = fs.remove_file(file_path);
+    if res is Err {
+        if res.not_found() {
+            return Ok(None);
+        }
+        return Err(res.message());
+    }
+    return Ok(None);
+}

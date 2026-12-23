@@ -1,0 +1,526 @@
+# Self-tests for `compiler/driver/` (temp, toolchain, link, mod).
+
+import std.env;
+import std.fs;
+import std.process;
+
+import driver.link;
+import driver.link.LinkOptions;
+import driver.link.OptLevel;
+import driver.mod as driver_mod;
+import driver.mod.BuildOptions;
+import driver.mod.MemoryLimit;
+import driver.mod.Target;
+import driver.temp;
+import driver.toolchain;
+import driver.toolchain.Toolchain;
+import support.path as path_util;
+
+fn fail(msg: str) {
+    eprint(f"driver self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+fn check_eq_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+fn check_eq_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+fn check_contains(haystack: str, needle: str, label: str) {
+    if haystack.find(needle) < 0 {
+        fail(f"{label}: expected {repr(needle)} in {repr(haystack)}");
+    }
+}
+
+fn check_eq_str_list(actual: list<str>, expected: list<str>, label: str) {
+    if len(actual) != len(expected) {
+        fail(f"{label}: length {len(actual)} != {len(expected)} ({actual} vs {expected})");
+    }
+    let mut i = 0;
+    while i < len(actual) {
+        if actual[i] != expected[i] {
+            fail(f"{label}: index {i} got {repr(actual[i])}, expected {repr(expected[i])}");
+        }
+        i += 1;
+    }
+}
+
+fn check_mem_grows(raw: str | None, label: str) {
+    let res = driver_mod.parse_memory_limit(raw);
+    if res is Err {
+        fail(f"{label}: unexpected err {res}");
+    } else {
+        match res {
+            MemoryLimit.Grows => {}
+            _ => { fail(f"{label}: expected Grows"); }
+        }
+    }
+}
+
+fn check_mem_off(raw: str, label: str) {
+    let res = driver_mod.parse_memory_limit(raw);
+    if res is Err {
+        fail(f"{label}: unexpected err {res}");
+    } else {
+        match res {
+            MemoryLimit.Off => {}
+            _ => { fail(f"{label}: expected Off"); }
+        }
+    }
+}
+
+fn check_mem_fixed(raw: str, expected_mib: int, label: str) {
+    let res = driver_mod.parse_memory_limit(raw);
+    if res is Err {
+        fail(f"{label}: unexpected err {res}");
+    } else {
+        match res {
+            MemoryLimit.Fixed(mib) => { check_eq_int(mib, expected_mib, label); }
+            _ => { fail(f"{label}: expected Fixed({expected_mib})"); }
+        }
+    }
+}
+
+fn test_memory_limit_syntax() {
+    check_mem_grows(None, "memlimit None");
+    check_mem_grows("", "memlimit empty");
+
+    for v in ["off", "OFF", "Off", "oFf"] {
+        check_mem_off(v, f"memlimit {v}");
+    }
+
+    check_mem_fixed("1", 1, "memlimit 1");
+    check_mem_fixed("48", 48, "memlimit 48");
+    check_mem_fixed("0048", 48, "memlimit 0048");
+    check_mem_fixed("1000000", 1000000, "memlimit 1000000");
+    check_mem_fixed(
+        "17592186044415",
+        driver_mod.MAX_MEMORY_LIMIT_MIB,
+        "memlimit max 64-bit",
+    );
+
+    let invalid_grammar: list<str> = [
+        " ",
+        " 1",
+        "1 ",
+        "\t1",
+        "+1",
+        "-1",
+        "0",
+        "000",
+        "1.5",
+        "1e3",
+        "1_000",
+        "12MiB",
+        "512M",
+        "2G",
+        "1024K",
+        "unlimited",
+        "lots",
+        " off",
+        "off ",
+        "o ff",
+        "１",
+    ];
+    for bad in invalid_grammar {
+        let res = driver_mod.parse_memory_limit(bad);
+        if res is Ok {
+            fail(f"memlimit invalid {repr(bad)} unexpectedly succeeded");
+        } else {
+            check_eq_str(
+                res,
+                f"TYPHOON_MEMORY_LIMIT must be a positive whole number of MiB, or `off`, not `{bad}`",
+                f"memlimit bad msg {repr(bad)}",
+            );
+        }
+    }
+
+    for huge in [
+        "17592186044416",
+        "18446744073709551616",
+        "99999999999999999999999",
+    ] {
+        let res = driver_mod.parse_memory_limit(huge);
+        if res is Ok {
+            fail(f"memlimit overflow {huge} unexpectedly succeeded");
+        } else {
+            check_eq_str(
+                res,
+                f"TYPHOON_MEMORY_LIMIT is too large: `{huge}` MiB, where the most is 17592186044415 MiB",
+                f"memlimit huge msg {huge}",
+            );
+        }
+    }
+}
+
+fn test_targets_and_options() {
+    let native = driver_mod.parse_target("native");
+    if native is Err {
+        fail(f"parse_target native failed: {native}");
+    } else {
+        check_eq_str(driver_mod.target_as_str(native), "native", "target native str");
+    }
+
+    let wasm = driver_mod.parse_target("wasm");
+    if wasm is Ok {
+        fail("parse_target wasm must be rejected");
+    } else {
+        check_contains(wasm, "wasm", "wasm rejected mentions wasm");
+        check_contains(wasm, "not supported", "wasm rejected mentions not supported");
+    }
+
+    let bogus = driver_mod.parse_target("llvm");
+    if bogus is Ok {
+        fail("parse_target llvm must be rejected");
+    } else {
+        check_contains(bogus, "unknown target `llvm`", "bogus target msg");
+        check_contains(bogus, "`native` or `wasm`", "bogus target expected");
+    }
+
+    let opts = BuildOptions.default();
+    check_eq_int(opts.opt_level, 2, "BuildOptions default opt_level");
+    check_true(not opts.emit_ir, "BuildOptions default emit_ir");
+    check_true(not opts.keep_temps, "BuildOptions default keep_temps");
+    check_true(opts.output is None, "BuildOptions default output");
+
+    let link_opts = opts.to_link_options();
+    if link_opts is Err {
+        fail(f"BuildOptions.to_link_options failed: {link_opts}");
+    } else {
+        check_eq_str(link_opts.opt_level, "-O2", "BuildOptions default link flag");
+    }
+
+    let bad_opts = BuildOptions(opt_level=4, emit_ir=False, keep_temps=False, output=None);
+    let bad_res = bad_opts.to_link_options();
+    if bad_res is Ok {
+        fail("opt_level 4 must be rejected");
+    } else {
+        check_eq_str(
+            bad_res,
+            "invalid optimisation level `4`: expected 0, 1, 2 or 3",
+            "invalid opt_level msg",
+        );
+    }
+    check_true(link.opt_level_from_int(-1) is Err, "opt_level -1 rejected");
+    check_eq_int(link.opt_level_to_int(OptLevel.O0), 0, "opt O0 int");
+    check_eq_int(link.opt_level_to_int(OptLevel.O1), 1, "opt O1 int");
+    check_eq_int(link.opt_level_to_int(OptLevel.O2), 2, "opt O2 int");
+    check_eq_int(link.opt_level_to_int(OptLevel.O3), 3, "opt O3 int");
+}
+
+fn test_temp_dir_lifecycle() {
+    check_true(temp.is_valid_temp_prefix("typhoon-driver"), "valid prefix");
+    check_true(temp.is_valid_temp_prefix(""), "empty prefix valid");
+    check_true(not temp.is_valid_temp_prefix("a/b"), "slash prefix invalid");
+    check_true(not temp.is_valid_temp_prefix("a..b"), "dotdot prefix invalid");
+    check_true(temp.make_temp_dir("bad/prefix") is Err, "make_temp_dir bad prefix");
+
+    let d1 = driver_mod.make_temp_dir("typhoon-driver-test").expect("temp d1");
+    let d2 = driver_mod.make_temp_dir("typhoon-driver-test").expect("temp d2");
+    check_true(d1.path() != d2.path(), "temp dirs have unique paths");
+    check_true(fs.is_dir(d1.path()), "d1 exists");
+    check_true(fs.is_dir(d2.path()), "d2 exists");
+
+    let file_in_d1 = d1.join("probe.txt");
+    fs.write_text(file_in_d1, "hello").expect("write probe");
+    check_true(fs.is_file(file_in_d1), "probe file created");
+
+    d1.cleanup().expect("cleanup d1");
+    check_true(not fs.exists(d1.path()), "d1 removed by cleanup");
+    d1.cleanup().expect("cleanup d1 idempotent");
+
+    d2.keep();
+    d2.cleanup().expect("cleanup kept d2 is no-op");
+    check_true(fs.is_dir(d2.path()), "kept d2 remains on disk");
+    fs.remove_dir_all(d2.path()).expect("manual remove d2");
+    check_true(not fs.exists(d2.path()), "manual remove d2 succeeded");
+}
+
+fn test_toolchain_runtime_resolution() {
+    let missing = toolchain.resolve_runtime_lib("/definitely/not/here.a", None);
+    if missing is Ok {
+        fail("explicit missing runtime must fail");
+    } else {
+        check_contains(missing, "/definitely/not/here.a", "missing rt path");
+        check_contains(missing, "TYPHOON_RUNTIME_LIB", "missing rt env name");
+    }
+
+    let dir = temp.make_temp_dir("typhoon-tc-rt").expect("temp rt");
+    let lib = dir.join(toolchain.RUNTIME_LIB_NAME);
+    fs.write_bytes(lib, b"!<arch>\n").expect("write fake rt");
+
+    let explicit_ok = toolchain.resolve_runtime_lib(lib, None).expect("explicit rt");
+    check_eq_str(explicit_ok, lib, "explicit rt verbatim");
+
+    let next_to_exe = toolchain.resolve_runtime_lib(None, dir.join("typhoon")).expect("rt next to exe");
+    check_eq_str(next_to_exe, lib, "rt next to exe path");
+
+    let deps_dir = dir.join("deps");
+    fs.create_dir_all(deps_dir).expect("mkdir deps");
+    let one_up = toolchain.resolve_runtime_lib(None, path_util.join(deps_dir, "golden-abc")).expect("rt one up");
+    check_eq_str(one_up, lib, "rt one dir up path");
+
+    let cargo_out = dir.join("build/typhoon-driver/abc123/out");
+    fs.create_dir_all(cargo_out).expect("mkdir cargo out");
+    let cargo_found = toolchain.resolve_runtime_lib(None, path_util.join(cargo_out, "golden-abc")).expect("rt cargo 1.100");
+    check_eq_str(cargo_found, lib, "rt cargo build out layout");
+
+    let empty_dir = temp.make_temp_dir("typhoon-tc-rt-empty").expect("temp empty");
+    let not_found = toolchain.resolve_runtime_lib(None, empty_dir.join("deps/t"));
+    if not_found is Ok {
+        fail("missing runtime must fail");
+    } else {
+        check_contains(not_found, "cargo build -p typhoon-runtime", "missing rt help");
+        check_contains(not_found, "TYPHOON_RUNTIME_LIB", "missing rt env hint");
+    }
+
+    let extra_found = toolchain.resolve_runtime_lib_with_dirs(
+        None,
+        empty_dir.join("bin/stage1"),
+        [dir.path()],
+    ).expect("rt extra dir");
+    check_eq_str(extra_found, lib, "rt extra search dir");
+
+    dir.cleanup_ignore_errors();
+    empty_dir.cleanup_ignore_errors();
+}
+
+fn test_toolchain_gc_and_platform() {
+    let empty_list: list<str> = [];
+    let bad_dir = toolchain.resolve_gc_static_lib(None, "/definitely/not/a/dir", empty_list, False);
+    if bad_dir is Ok {
+        fail("non-dir TYPHOON_GC_LIB_DIR must fail");
+    } else {
+        check_contains(bad_dir, "TYPHOON_GC_LIB_DIR", "bad gc dir msg");
+        check_contains(bad_dir, "not a directory", "bad gc dir reason");
+    }
+
+    let bad_file = toolchain.resolve_gc_static_lib("/definitely/not/libgc.a", None, empty_list, False);
+    if bad_file is Ok {
+        fail("missing TYPHOON_GC_LIB must fail");
+    } else {
+        check_contains(bad_file, "TYPHOON_GC_LIB", "bad gc file msg");
+    }
+
+    let shared_only = temp.make_temp_dir("typhoon-gc-so").expect("temp gc so");
+    fs.write_bytes(shared_only.join("libgc.so"), bytes()).expect("write libgc.so");
+    let no_static = toolchain.resolve_gc_static_lib(None, shared_only.path(), empty_list, False);
+    if no_static is Ok {
+        fail("shared-only gc dir must fail");
+    } else {
+        check_contains(no_static, "TYPHOON_GC_LIB_DIR", "no static env");
+        check_contains(no_static, "libgc.a", "no static name");
+        check_contains(no_static, "libgc-dev", "no static apt");
+        check_contains(no_static, "brew install bdw-gc", "no static brew");
+    }
+
+    let with_static = temp.make_temp_dir("typhoon-gc-a").expect("temp gc a");
+    let archive = with_static.join(toolchain.GC_STATIC_LIB_NAME);
+    fs.write_bytes(archive, b"!<arch>\n").expect("write fake libgc.a");
+
+    let by_lib = toolchain.resolve_gc_static_lib(archive, None, empty_list, False).expect("gc by file");
+    check_eq_str(by_lib, archive, "gc explicit file");
+
+    let by_lib_dir = toolchain.resolve_gc_static_lib(with_static.path(), None, empty_list, False).expect("gc by lib dir");
+    check_eq_str(by_lib_dir, archive, "gc explicit lib dir");
+
+    let by_dir = toolchain.resolve_gc_static_lib(None, with_static.path(), empty_list, False).expect("gc by dir");
+    check_eq_str(by_dir, archive, "gc explicit dir");
+
+    let by_fallback = toolchain.resolve_gc_static_lib(
+        None,
+        None,
+        [shared_only.path(), with_static.path()],
+        False,
+    ).expect("gc fallback");
+    check_eq_str(by_fallback, archive, "gc fallback skips shared-only");
+
+    let missing_all = toolchain.resolve_gc_static_lib(None, None, [shared_only.path()], False);
+    if missing_all is Ok {
+        fail("missing all gc must fail");
+    } else {
+        check_contains(missing_all, "libgc.a", "missing gc name");
+        check_contains(missing_all, "brew install bdw-gc", "missing gc brew");
+        check_contains(missing_all, "libgc-dev", "missing gc apt");
+        check_contains(missing_all, "TYPHOON_GC_LIB_DIR", "missing gc env");
+    }
+
+    check_eq_str_list(
+        toolchain.native_static_libs_for_os("macos"),
+        ["-lSystem", "-lc", "-lm"],
+        "macos static libs",
+    );
+    check_eq_str_list(
+        toolchain.native_static_libs_for_os("linux"),
+        ["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"],
+        "linux static libs",
+    );
+    let cnf = toolchain.clang_not_found_message("/no/such/clang");
+    check_contains(cnf, "/no/such/clang", "clang not found path");
+    check_contains(cnf, "TYPHOON_CLANG", "clang not found env");
+    check_contains(cnf, "brew install llvm", "clang not found help");
+
+    shared_only.cleanup_ignore_errors();
+    with_static.cleanup_ignore_errors();
+}
+
+fn test_clang_args_assembly() {
+    let tc = Toolchain.new(
+        "/usr/bin/clang",
+        "/path/to/libtyphoon_runtime.a",
+        ["/usr/lib/x86_64-linux-gnu/libgc.a"],
+        ["-lgcc_s", "-lpthread", "-lm", "-lc"],
+    );
+
+    let def_args = driver_mod.build_clang_args(
+        tc,
+        "/tmp/out/app",
+        driver_mod.default_link_options(),
+    ).expect("default clang args");
+    check_eq_str_list(
+        def_args,
+        [
+            "-O2", "-Wno-override-module", "-x", "ir", "-", "-x", "none",
+            "/path/to/libtyphoon_runtime.a", "/usr/lib/x86_64-linux-gnu/libgc.a",
+            "-lgcc_s", "-lpthread", "-lm", "-lc", "-o", "/tmp/out/app",
+        ],
+        "default clang args order",
+    );
+
+    let custom_opts = LinkOptions(
+        opt_level="-O0",
+        extra_libs=["-lz"],
+        link_files=["/work/helper.o", "/work/libfoo.a"],
+    );
+    let custom_args = driver_mod.build_clang_args(tc, "demo", custom_opts).expect("custom clang args");
+    check_eq_str_list(
+        custom_args,
+        [
+            "-O0", "-Wno-override-module", "-x", "ir", "-", "-x", "none",
+            "/work/helper.o", "/work/libfoo.a", "/path/to/libtyphoon_runtime.a",
+            "/usr/lib/x86_64-linux-gnu/libgc.a", "-lgcc_s", "-lpthread", "-lm",
+            "-lc", "-lz", "-o", "demo",
+        ],
+        "custom clang args order",
+    );
+
+    check_true(
+        driver_mod.build_clang_args(tc, "out", LinkOptions.with_opt_flag("-O4")) is Err,
+        "invalid -O4 rejected",
+    );
+    check_true(
+        driver_mod.build_clang_args(tc, "", driver_mod.default_link_options()) is Err,
+        "empty output rejected",
+    );
+}
+
+fn test_link_errors_and_archive_checks() {
+    let missing_tc = Toolchain.new("/definitely/no/such/clang", "", [], []);
+    let spawn_err = driver_mod.link_ir(
+        missing_tc,
+        "define i32 @main() { ret i32 0 }\n",
+        "/tmp/should-not-exist",
+        driver_mod.default_link_options(),
+    );
+    if spawn_err is Ok {
+        fail("missing clang must fail");
+    } else {
+        check_contains(spawn_err, "cannot run the C compiler", "missing clang err");
+        check_contains(spawn_err, "TYPHOON_CLANG", "missing clang hint");
+    }
+
+    check_true(link.is_valid_static_archive(b"!<arch>\nrest"), "valid archive magic");
+    check_true(not link.is_valid_static_archive(b"!<thin>\nrest"), "thin archive rejected");
+    check_true(not link.is_valid_static_archive(b"GROUP ( /lib/libc.so )"), "linker script rejected");
+    check_eq_str_list(
+        link.allowed_system_libs_for_os("macos"),
+        ["System", "c", "m"],
+        "allowed sys libs macos",
+    );
+    check_eq_str_list(
+        link.allowed_system_libs_for_os("linux"),
+        ["c", "m", "dl", "pthread", "rt", "util", "gcc_s"],
+        "allowed sys libs linux",
+    );
+}
+
+# Optional end-to-end live linker & determinism test enabled via
+# `TYPHOON_DRIVER_LIVE_LINK_DIR=<dir>` (or `TYPHOON_DRIVER_LIVE_LINK_TEST=1`).
+# Feeds minimal LLVM IR over stdin (`-x ir -`) to `clang -O2` twice into two
+# distinct outputs, executes both binaries to verify stdout == `"driver link ok\n"`,
+# and verifies the resulting binaries are byte-for-byte identical.
+fn test_optional_live_link_determinism() {
+    let keep_dir_opt = env.get("TYPHOON_DRIVER_LIVE_LINK_DIR");
+    let flag_opt = env.get("TYPHOON_DRIVER_LIVE_LINK_TEST");
+    let mut keep_dir = "";
+    if keep_dir_opt is not None {
+        keep_dir = keep_dir_opt;
+    }
+    let mut flag_on = False;
+    if flag_opt is not None {
+        flag_on = flag_opt == "1";
+    }
+    if keep_dir == "" and not flag_on {
+        return;
+    }
+
+    let tc = driver_mod.find_toolchain().expect("live find_toolchain");
+    let ir = "@.str = private unnamed_addr constant [15 x i8] c\"driver link ok\\00\"\n\ndeclare i32 @puts(ptr)\n\ndefine i32 @main() {\nentry:\n  %0 = call i32 @puts(ptr @.str)\n  ret i32 0\n}\n";
+
+    let mut scratch: temp.TempDir | None = None;
+    let out_dir = if keep_dir != "" {
+        fs.create_dir_all(keep_dir).expect("mkdir live dir");
+        keep_dir
+    } else {
+        let td = driver_mod.make_temp_dir("typhoon-live-link").expect("temp live");
+        let p = td.path();
+        scratch = td;
+        p
+    };
+
+    let bin_a = path_util.join(out_dir, "driver_smoke_a");
+    let bin_b = path_util.join(out_dir, "driver_smoke_b");
+    let opts = driver_mod.default_link_options();
+    driver_mod.link_ir(tc, ir, bin_a, opts).expect("live link_ir bin_a");
+    driver_mod.link_ir(tc, ir, bin_b, opts).expect("live link_ir bin_b");
+
+    let run_a = driver_mod.run_binary(bin_a, []).expect("run bin_a");
+    let run_b = driver_mod.run_binary(bin_b, []).expect("run bin_b");
+    check_eq_int(run_a.status, 0, "live bin_a exit code");
+    check_eq_int(run_b.status, 0, "live bin_b exit code");
+    check_eq_str(run_a.stdout_text(), "driver link ok\n", "live bin_a stdout");
+    check_eq_str(run_b.stdout_text(), "driver link ok\n", "live bin_b stdout");
+
+    let bytes_a = fs.read_bytes(bin_a).expect("read bin_a");
+    let bytes_b = fs.read_bytes(bin_b).expect("read bin_b");
+    check_true(len(bytes_a) > 0, "live bin_a non-empty");
+    check_true(bytes_a == bytes_b, "live bin_a and bin_b byte-identical");
+
+    if scratch is not None {
+        scratch.cleanup_ignore_errors();
+    }
+}
+
+pub fn run_driver_self_test() {
+    test_memory_limit_syntax();
+    test_targets_and_options();
+    test_temp_dir_lifecycle();
+    test_toolchain_runtime_resolution();
+    test_toolchain_gc_and_platform();
+    test_clang_args_assembly();
+    test_link_errors_and_archive_checks();
+    test_optional_live_link_determinism();
+}

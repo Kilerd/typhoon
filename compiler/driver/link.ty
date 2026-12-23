@@ -1,0 +1,269 @@
+# Native LLVM IR linker (`clang -x ir -`) and binary execution helpers
+# (port of native linking in crates/driver/src/lib.rs and link.rs).
+
+import std.fs;
+import std.process;
+
+import driver.toolchain as toolchain_mod;
+import driver.toolchain.Toolchain;
+import support.buf.ByteBuf;
+import support.path as path_util;
+
+# Optimisation levels accepted by `clang`.
+pub enum OptLevel {
+    O0
+    O1
+    O2
+    O3
+}
+
+# Converts an `OptLevel` to the `clang` flag string (`"-O0"` .. `"-O3"`).
+pub fn opt_level_flag(level: OptLevel) -> str {
+    match level {
+        OptLevel.O0 => { return "-O0"; }
+        OptLevel.O1 => { return "-O1"; }
+        OptLevel.O2 => { return "-O2"; }
+        OptLevel.O3 => { return "-O3"; }
+    }
+}
+
+# Converts an `OptLevel` to its integer level (`0` .. `3`).
+pub fn opt_level_to_int(level: OptLevel) -> int {
+    match level {
+        OptLevel.O0 => { return 0; }
+        OptLevel.O1 => { return 1; }
+        OptLevel.O2 => { return 2; }
+        OptLevel.O3 => { return 3; }
+    }
+}
+
+# Parses an integer optimisation level in `0..=3`.
+pub fn opt_level_from_int(n: int) -> Result<OptLevel, str> {
+    if n == 0 {
+        return Ok(OptLevel.O0);
+    }
+    if n == 1 {
+        return Ok(OptLevel.O1);
+    }
+    if n == 2 {
+        return Ok(OptLevel.O2);
+    }
+    if n == 3 {
+        return Ok(OptLevel.O3);
+    }
+    return Err(f"invalid optimisation level `{n}`: expected 0, 1, 2 or 3");
+}
+
+# Validates a `clang` optimisation flag string (`"-O0"` .. `"-O3"`).
+pub fn validate_opt_level_flag(flag: str) -> Result<str, str> {
+    if flag == "-O0" or flag == "-O1" or flag == "-O2" or flag == "-O3" {
+        return Ok(flag);
+    }
+    return Err(f"invalid optimisation level `{flag}`: expected -O0, -O1, -O2 or -O3");
+}
+
+# Base `clang` compilation flags: `-O<n>` plus `-Wno-override-module`.
+pub fn clang_compile_flags(opt_flag: str) -> Result<list<str>, str> {
+    let validated = validate_opt_level_flag(opt_flag);
+    if validated is Err {
+        return Err(validated);
+    }
+    return Ok([validated, "-Wno-override-module"]);
+}
+
+# Options for linking textual LLVM IR with `clang`.
+pub struct LinkOptions {
+    opt_level: str
+    extra_libs: list<str>
+    link_files: list<str>
+}
+
+impl LinkOptions {
+    # Default linking options: `-O2` with no extra libraries or C/object inputs.
+    pub fn default() -> Self {
+        let libs: list<str> = [];
+        let files: list<str> = [];
+        return LinkOptions(opt_level="-O2", extra_libs=libs, link_files=files);
+    }
+
+    pub fn with_opt_level(level: OptLevel) -> Self {
+        let libs: list<str> = [];
+        let files: list<str> = [];
+        return LinkOptions(
+            opt_level=opt_level_flag(level),
+            extra_libs=libs,
+            link_files=files,
+        );
+    }
+
+    pub fn with_opt_flag(opt_level: str) -> Self {
+        let libs: list<str> = [];
+        let files: list<str> = [];
+        return LinkOptions(opt_level=opt_level, extra_libs=libs, link_files=files);
+    }
+}
+
+# Captured output of running a native executable.
+pub struct RunOutput {
+    status: int
+    stdout: bytes
+    stderr: bytes
+}
+
+impl RunOutput {
+    pub fn success(self) -> bool {
+        return self.status == 0;
+    }
+
+    pub fn stdout_text(self) -> str {
+        return self.stdout.decode_lossy();
+    }
+
+    pub fn stderr_text(self) -> str {
+        return self.stderr.decode_lossy();
+    }
+}
+
+# Returns whether `data` starts with the standard Unix static archive magic
+# `!<arch>\n` (rejecting thin archives and linker scripts).
+pub fn is_valid_static_archive(data: bytes) -> bool {
+    return data.startswith(b"!<arch>\n");
+}
+
+# Allowed system library names per target OS in canonical display order.
+pub fn allowed_system_libs_for_os(os_name: str) -> list<str> {
+    let norm = os_name.lower();
+    if norm == "macos" or norm == "darwin" {
+        return ["System", "c", "m"];
+    }
+    if norm == "linux" {
+        return ["c", "m", "dl", "pthread", "rt", "util", "gcc_s"];
+    }
+    let empty: list<str> = [];
+    return empty;
+}
+
+# Assembles the exact `clang` argv for linking LLVM IR piped over stdin.
+#
+# Argument order is load-bearing for single-pass linkers (GNU ld):
+# compile flags -> `-x ir - -x none` -> user link files -> `libtyphoon_runtime.a`
+# -> `libgc.a` -> platform native static libs -> extra libs -> `-o <output>`.
+pub fn build_clang_args(
+    tc: Toolchain,
+    output_path: str,
+    opts: LinkOptions,
+) -> Result<list<str>, str> {
+    if output_path == "" {
+        return Err("output path must not be empty");
+    }
+    let base_flags = clang_compile_flags(opts.opt_level);
+    if base_flags is Err {
+        return Err(base_flags);
+    }
+
+    let args: list<str> = [];
+    for f in base_flags {
+        args.append(f);
+    }
+    # Always feed LLVM IR over stdin (`-x ir -`) so clang never embeds a
+    # temporary `.ll` filename into ELF FILE symbols, preserving byte-for-byte
+    # deterministic binaries. `-x none` resets input type detection for all
+    # following archives, objects, and C files.
+    args.append("-x");
+    args.append("ir");
+    args.append("-");
+    args.append("-x");
+    args.append("none");
+
+    for file in opts.link_files {
+        args.append(file);
+    }
+    if tc.runtime_lib != "" {
+        args.append(tc.runtime_lib);
+    }
+    for flag in tc.gc_flags {
+        args.append(flag);
+    }
+    for flag in tc.extra_flags {
+        args.append(flag);
+    }
+    for lib in opts.extra_libs {
+        args.append(lib);
+    }
+    args.append("-o");
+    args.append(output_path);
+    return Ok(args);
+}
+
+# Optimises and links textual LLVM IR into a native executable at `output_path`
+# by piping `ir_text` into `clang -x ir -` via stdin.
+pub fn link_ir(
+    tc: Toolchain,
+    ir_text: str,
+    output_path: str,
+    opts: LinkOptions,
+) -> Result<None, str> {
+    let args = build_clang_args(tc, output_path, opts);
+    if args is Err {
+        return Err(args);
+    }
+
+    let out_parent = path_util.parent(output_path);
+    if out_parent != "" {
+        let mk = fs.create_dir_all(out_parent);
+        if mk is Err {
+            return Err(mk.message());
+        }
+    }
+
+    let out = process.command(tc.clang).args(args).stdin(ir_text).output();
+    if out is Err {
+        if out.not_found() {
+            return Err(toolchain_mod.clang_not_found_message(tc.clang));
+        }
+        return Err(out.message());
+    }
+
+    if not out.status().success() {
+        let combined = ByteBuf.new();
+        combined.push_str(out.stderr().decode_lossy());
+        combined.push_str(out.stdout().decode_lossy());
+        let mut msg = combined.to_str();
+        if msg.strip() == "" {
+            msg = f"`{tc.clang}` exited with {out.status().exit_code()}";
+        }
+        return Err(f"linking failed:\n{msg}");
+    }
+    return Ok(None);
+}
+
+# Runs a compiled native executable with `args` and captures stdout/stderr.
+pub fn run_binary(bin_path: str, args: list<str>) -> Result<RunOutput, str> {
+    return run_binary_with_stdin(bin_path, args, bytes());
+}
+
+# Runs a compiled native executable with `args` and piped `stdin_data`.
+pub fn run_binary_with_stdin(
+    bin_path: str,
+    args: list<str>,
+    stdin_data: bytes,
+) -> Result<RunOutput, str> {
+    let out = process.command(bin_path).args(args).stdin(stdin_data).output();
+    if out is Err {
+        return Err(out.message());
+    }
+    return Ok(RunOutput(
+        status=out.status().exit_code(),
+        stdout=out.stdout(),
+        stderr=out.stderr(),
+    ));
+}
+
+# Runs a compiled native executable inheriting stdio and returning its exit code.
+pub fn run_binary_inherit(bin_path: str, args: list<str>) -> Result<int, str> {
+    let st = process.command(bin_path).args(args).status();
+    if st is Err {
+        return Err(st.message());
+    }
+    return Ok(st.exit_code());
+}

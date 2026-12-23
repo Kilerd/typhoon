@@ -1,0 +1,350 @@
+# External toolchain discovery: `clang`, `libtyphoon_runtime.a`, static Boehm
+# GC (`libgc.a`), and platform static link libraries
+# (port of crates/driver/src/toolchain.rs).
+
+import std.env;
+import std.fs;
+import std.process;
+
+import support.path as path_util;
+
+# File name of the Typhoon runtime static archive.
+pub const RUNTIME_LIB_NAME: str = "libtyphoon_runtime.a";
+
+# File name of the static Boehm GC archive linked into native executables.
+pub const GC_STATIC_LIB_NAME: str = "libgc.a";
+
+# Resolved native toolchain configuration passed to `link_ir`.
+pub struct Toolchain {
+    clang: str
+    runtime_lib: str
+    gc_flags: list<str>
+    extra_flags: list<str>
+}
+
+impl Toolchain {
+    pub fn new(
+        clang: str,
+        runtime_lib: str,
+        gc_flags: list<str>,
+        extra_flags: list<str>,
+    ) -> Self {
+        return Toolchain(
+            clang=clang,
+            runtime_lib=runtime_lib,
+            gc_flags=gc_flags,
+            extra_flags=extra_flags,
+        );
+    }
+}
+
+# Reads an environment variable, treating an empty value as unset.
+fn env_var(name: str) -> str | None {
+    let val = env.get(name);
+    if val is None {
+        return None;
+    }
+    if val == "" {
+        return None;
+    }
+    return val;
+}
+
+# Returns the `clang` executable used for optimisation and linking.
+# `TYPHOON_CLANG` wins; otherwise bare `clang` is resolved via `PATH`.
+pub fn clang() -> str {
+    let explicit = env_var("TYPHOON_CLANG");
+    if explicit is not None {
+        return explicit;
+    }
+    return "clang";
+}
+
+# Actionable diagnostic when the C compiler cannot be spawned.
+pub fn clang_not_found_message(clang_path: str) -> str {
+    return f"cannot run the C compiler `{clang_path}`\nhelp: install clang (`brew install llvm` / `apt-get install clang`), or set TYPHOON_CLANG to its path";
+}
+
+# Detects the current Unix host OS (`"linux"`, `"macos"`, or `"unknown"`).
+pub fn detect_host_os() -> str {
+    if fs.exists("/proc/self") {
+        return "linux";
+    }
+    if fs.is_dir("/System/Library") {
+        return "macos";
+    }
+    let res = process.command("uname").arg("-s").output();
+    if res is Ok {
+        if res.status().success() {
+            let decoded = res.stdout().decode();
+            if decoded is Ok {
+                let name = decoded.strip().lower();
+                if name == "darwin" {
+                    return "macos";
+                }
+                if name == "linux" {
+                    return "linux";
+                }
+                return name;
+            }
+        }
+    }
+    return "unknown";
+}
+
+# Platform libraries that `libtyphoon_runtime.a` needs at the final link.
+pub fn native_static_libs_for_os(os_name: str) -> list<str> {
+    let norm = os_name.lower();
+    if norm == "macos" or norm == "darwin" {
+        return ["-lSystem", "-lc", "-lm"];
+    }
+    if norm == "linux" {
+        return ["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"];
+    }
+    let empty: list<str> = [];
+    return empty;
+}
+
+# Platform libraries for the current host OS.
+pub fn native_static_libs() -> list<str> {
+    return native_static_libs_for_os(detect_host_os());
+}
+
+# Directories searched for `libgc.a` when no explicit override is set.
+pub fn gc_fallback_dirs() -> list<str> {
+    return [
+        "/opt/homebrew/opt/bdw-gc/lib",
+        "/opt/homebrew/lib",
+        "/usr/local/opt/bdw-gc/lib",
+        "/usr/local/lib",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/usr/lib64",
+        "/usr/lib",
+    ];
+}
+
+fn static_libgc_in_dir(dir: str) -> str | None {
+    let archive = path_util.join(dir, GC_STATIC_LIB_NAME);
+    if fs.is_file(archive) {
+        return archive;
+    }
+    return None;
+}
+
+fn brew_gc_static_lib() -> str | None {
+    let out = process.command("brew").args(["--prefix", "bdw-gc"]).output();
+    if out is Err {
+        return None;
+    }
+    if not out.status().success() {
+        return None;
+    }
+    let decoded = out.stdout().decode();
+    if decoded is Err {
+        return None;
+    }
+    let prefix = decoded.strip();
+    if prefix == "" {
+        return None;
+    }
+    return static_libgc_in_dir(path_util.join(prefix, "lib"));
+}
+
+fn append_unique_dir(dirs: list<str>, candidate: str) {
+    if candidate == "" {
+        return;
+    }
+    for existing in dirs {
+        if existing == candidate {
+            return;
+        }
+    }
+    dirs.append(candidate);
+}
+
+fn runtime_candidate_dirs(current_exe: str | None, extra_dirs: list<str>) -> list<str> {
+    let dirs: list<str> = [];
+    if current_exe is not None {
+        if current_exe != "" {
+            let d1 = path_util.parent(current_exe);
+            append_unique_dir(dirs, d1);
+            let d2 = if d1 != "" { path_util.parent(d1) } else { "" };
+            append_unique_dir(dirs, d2);
+            # Cargo 1.100+ places test binaries in `<profile>/build/<pkg>/<hash>/out/<bin>`.
+            let d3 = if d2 != "" { path_util.parent(d2) } else { "" };
+            let d4 = if d3 != "" { path_util.parent(d3) } else { "" };
+            if d4 != "" and path_util.file_name(d4) == "build" {
+                append_unique_dir(dirs, path_util.parent(d4));
+            }
+        }
+    }
+    for extra in extra_dirs {
+        append_unique_dir(dirs, extra);
+    }
+    return dirs;
+}
+
+# Pure core of `runtime_lib` with explicit search directories for testing.
+pub fn resolve_runtime_lib_with_dirs(
+    explicit: str | None,
+    current_exe: str | None,
+    extra_dirs: list<str>,
+) -> Result<str, str> {
+    if explicit is not None {
+        if explicit != "" {
+            if fs.is_file(explicit) {
+                return Ok(explicit);
+            }
+            return Err(f"TYPHOON_RUNTIME_LIB points at `{explicit}`, which does not exist");
+        }
+    }
+
+    let searched: list<str> = [];
+    let candidates = runtime_candidate_dirs(current_exe, extra_dirs);
+    for dir in candidates {
+        let lib = path_util.join(dir, RUNTIME_LIB_NAME);
+        if fs.is_file(lib) {
+            return Ok(lib);
+        }
+        searched.append(lib);
+    }
+
+    let joined = ", ".join(searched);
+    return Err(
+        f"cannot find the Typhoon runtime `{RUNTIME_LIB_NAME}`\nsearched: {joined}\nhelp: run `cargo build -p typhoon-runtime`, or set TYPHOON_RUNTIME_LIB to the archive",
+    );
+}
+
+# Pure core of `runtime_lib`, matching `crates/driver/src/toolchain.rs`.
+pub fn resolve_runtime_lib(
+    explicit: str | None,
+    current_exe: str | None,
+) -> Result<str, str> {
+    let empty: list<str> = [];
+    return resolve_runtime_lib_with_dirs(explicit, current_exe, empty);
+}
+
+# Locates `libtyphoon_runtime.a` using `TYPHOON_RUNTIME_LIB`, executable
+# proximity, and standard Cargo target directories.
+pub fn runtime_lib() -> Result<str, str> {
+    let exe_res = env.current_exe();
+    let exe_opt: str | None = if exe_res is Ok { exe_res } else { None };
+    return resolve_runtime_lib_with_dirs(
+        env_var("TYPHOON_RUNTIME_LIB"),
+        exe_opt,
+        ["target/release", "target/debug"],
+    );
+}
+
+fn resolve_explicit_gc_lib(explicit_lib: str) -> Result<str, str> {
+    if fs.is_file(explicit_lib) {
+        return Ok(explicit_lib);
+    }
+    if fs.is_dir(explicit_lib) {
+        let found = static_libgc_in_dir(explicit_lib);
+        if found is not None {
+            return Ok(found);
+        }
+        return Err(
+            f"TYPHOON_GC_LIB points at `{explicit_lib}`, which does not contain `{GC_STATIC_LIB_NAME}`\nhelp: install the static Boehm GC archive (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB to the path of {GC_STATIC_LIB_NAME}",
+        );
+    }
+    return Err(f"TYPHOON_GC_LIB points at `{explicit_lib}`, which does not exist");
+}
+
+fn resolve_explicit_gc_dir(explicit_dir: str) -> Result<str, str> {
+    if not fs.is_dir(explicit_dir) {
+        return Err(
+            f"TYPHOON_GC_LIB_DIR points at `{explicit_dir}`, which is not a directory",
+        );
+    }
+    let found = static_libgc_in_dir(explicit_dir);
+    if found is not None {
+        return Ok(found);
+    }
+    return Err(
+        f"TYPHOON_GC_LIB_DIR points at `{explicit_dir}`, which does not contain `{GC_STATIC_LIB_NAME}`\nhelp: install the static Boehm GC archive (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB_DIR to the directory containing {GC_STATIC_LIB_NAME}",
+    );
+}
+
+# Pure core of `gc_static_lib`, parameterised over explicit overrides,
+# fallback directories, and whether `brew` may be queried as a last resort.
+pub fn resolve_gc_static_lib(
+    explicit_lib: str | None,
+    explicit_dir: str | None,
+    fallback_dirs: list<str>,
+    allow_brew: bool,
+) -> Result<str, str> {
+    if explicit_lib is not None {
+        if explicit_lib != "" {
+            return resolve_explicit_gc_lib(explicit_lib);
+        }
+    }
+    if explicit_dir is not None {
+        if explicit_dir != "" {
+            return resolve_explicit_gc_dir(explicit_dir);
+        }
+    }
+
+    for candidate in fallback_dirs {
+        let archive = static_libgc_in_dir(candidate);
+        if archive is not None {
+            return Ok(archive);
+        }
+    }
+
+    if allow_brew {
+        let brewed = brew_gc_static_lib();
+        if brewed is not None {
+            return Ok(brewed);
+        }
+    }
+
+    let searched = ", ".join(fallback_dirs);
+    return Err(
+        f"cannot find the static Boehm GC archive `{GC_STATIC_LIB_NAME}`\nsearched: {searched}\nhelp: install it (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB_DIR to the directory containing {GC_STATIC_LIB_NAME}",
+    );
+}
+
+# Locates the static Boehm GC archive (`libgc.a`).
+pub fn gc_static_lib() -> Result<str, str> {
+    return resolve_gc_static_lib(
+        env_var("TYPHOON_GC_LIB"),
+        env_var("TYPHOON_GC_LIB_DIR"),
+        gc_fallback_dirs(),
+        True,
+    );
+}
+
+# Locates the directory containing the static Boehm GC archive (`libgc.a`).
+pub fn gc_lib_dir() -> Result<str, str> {
+    let archive = gc_static_lib();
+    if archive is Err {
+        return Err(archive);
+    }
+    let dir = path_util.parent(archive);
+    if dir == "" {
+        return Err(f"resolved Boehm GC archive `{archive}` has no parent directory");
+    }
+    return Ok(dir);
+}
+
+# Discovers the complete native toolchain (`clang`, runtime archive, static
+# Boehm GC archive, and platform static link flags).
+pub fn find_toolchain() -> Result<Toolchain, str> {
+    let rt = runtime_lib();
+    if rt is Err {
+        return Err(rt);
+    }
+    let gc = gc_static_lib();
+    if gc is Err {
+        return Err(gc);
+    }
+    return Ok(Toolchain.new(
+        clang(),
+        rt,
+        [gc],
+        native_static_libs(),
+    ));
+}
