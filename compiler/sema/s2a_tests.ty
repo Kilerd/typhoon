@@ -14,6 +14,7 @@ import sema.s2a_tests_modules;
 import sema.s2a_tests_nodes;
 import sema.s2a_tests_operators;
 import sema.s2a_tests_protocols;
+import sema.s2a_tests_spans;
 import sema.s2a_tests_traits;
 
 pub fn run() {
@@ -30,4 +31,5 @@ pub fn run() {
     s2a_tests_keys.run();
     s2a_tests_modules.run();
     s2a_tests_nodes.run();
+    s2a_tests_spans.run();
 }

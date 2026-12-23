@@ -63,6 +63,11 @@ impl TraitRecords for Checker {
             return;
         }
         require_eq(self, def);
+        # Those of a generic type are its template's. They are never the traits of a
+        # struct with the same name.
+        if len(def.decl.generics()) > 0 {
+            return;
+        }
         let nominal = self.nominal_by_key(self.decl_key(def.decl.name()));
         if nominal is not None {
             self.traits.derived[nominal] = def.derived;

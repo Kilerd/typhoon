@@ -152,18 +152,21 @@ fn previous_definition(c: Checker, key: str) -> tuple<int, int, int> | None {
             return builtin;
         }
     }
+    if key in c.unported {
+        return c.unported[key];
+    }
     return None;
 }
 
 # Registers a struct name, before any field type is resolved.
 fn collect_struct_name(c: Checker, decl: StructDecl, def: TypeDef) {
-    if len(decl.generics) > 0 {
-        c.collect_generic_class(decl, def.methods);
-        return;
-    }
     let key = c.decl_key(decl.name);
     if c.duplicate_name(key, decl.name.span) {
         c.poisoned.add(key);
+        return;
+    }
+    if len(decl.generics) > 0 {
+        c.collect_generic_class(decl, def.methods);
         return;
     }
     let path = StructPath(

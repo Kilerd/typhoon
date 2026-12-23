@@ -30,10 +30,15 @@ import sema.types_defs;
 import sema.types_defs.Nominal;
 import sema.types_names;
 
-# Reports the declaration `what` of the item `name`, and poisons the name.
+# Reports the declaration `what` of the item `name`, and poisons the name, which no
+# later item may take.
 fn reject_item(c: Checker, what: str, name: Ident) {
     s1_hooks.not_ported(c, f"{what} `{name.as_str()}`", name.span);
-    c.poisoned.add(c.decl_key(name));
+    let key = c.decl_key(name);
+    c.poisoned.add(key);
+    if key not in c.unported {
+        c.unported[key] = name.span;
+    }
 }
 
 # ---- Declared traits ----

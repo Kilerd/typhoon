@@ -333,6 +333,33 @@ fn test_methods() {
     );
 }
 
+# ---- Names of rejected declarations ----
+
+# A declaration no pass registers yet takes its name: a later struct is the second one,
+# whose derivations are not checked, and no diagnostic is about its fields.
+fn test_names_of_rejected_declarations() {
+    let later = ["@derive(Eq, Hash)", "struct P { x: float }", "fn main() {}"];
+    let taken = "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here";
+    for entry in [
+        ("the generic struct", "struct P<T> { x: float }"),
+        ("the union", "union P { A }"),
+        ("the enum", "enum P { A }"),
+        ("the trait", "trait P {}"),
+    ] {
+        let (what, first) = entry;
+        tests.rejects(f"{what} first", [first] + later, [missing(f"{what} `P`", "P"), taken]);
+    }
+    # The trait keeps the name of the builtin one for itself.
+    tests.rejects(
+        "the name of a builtin trait",
+        ["trait Eq {}", "struct Eq { x: int }", "fn main() {}"],
+        [
+            missing("the trait `Eq`", "Eq"),
+            "`Eq` is the name of a builtin trait / ^[Eq] pick another name / note: see DESIGN.md section 3.11",
+        ],
+    );
+}
+
 # ---- Functions that other passes request ----
 
 fn test_requested_functions() {
@@ -415,6 +442,7 @@ pub fn run() {
     test_methods();
     test_names_that_are_no_value();
     test_types();
+    test_names_of_rejected_declarations();
     test_requested_functions();
     test_enum_protocols();
     test_generic_members();

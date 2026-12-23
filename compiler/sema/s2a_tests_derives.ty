@@ -321,6 +321,43 @@ fn test_a_type_that_is_declared_twice() {
     );
 }
 
+fn test_a_generic_struct_with_the_name_of_a_struct_derives_less() {
+    tests.rejects(
+        "a generic struct with the name of a struct derives less",
+        [
+            "@derive(Eq, Hash)",
+            "struct P { x: float }",
+            "@derive(Eq)",
+            "struct P<T> { x: float }",
+            "fn main() {}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "cannot derive `Hash` for `P`: the field `x` has type `float`, which does not implement `Hash` / ^[Hash] `Hash` is derived field by field / note: see DESIGN.md section 3.11 / help: write `__hash__` in `impl Hash for P { ... }`",
+        ],
+    );
+}
+
+fn test_a_generic_struct_with_the_name_of_a_struct_derives_more() {
+    tests.rejects(
+        "a generic struct with the name of a struct derives more",
+        [
+            "@derive(Eq)",
+            "struct P { x: float }",
+            "@derive(Eq, Hash)",
+            "struct P<T> { x: float }",
+            "fn main() {",
+            "    let p = P(x=1.0);",
+            "    print(p == p, hash(p));",
+            "}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "`P` is not hashable / ^[p] this is a `P` / note: see DESIGN.md section 3.11 / help: a struct needs `__hash__` (derive or implement `Eq` and `Hash`)",
+        ],
+    );
+}
+
 pub fn run() {
     test_every_derived_method();
     test_derived_methods_called_by_name();
@@ -331,4 +368,6 @@ pub fn run() {
     test_a_derived_method_that_a_block_writes_too();
     test_a_field_with_its_own_methods();
     test_a_type_that_is_declared_twice();
+    test_a_generic_struct_with_the_name_of_a_struct_derives_less();
+    test_a_generic_struct_with_the_name_of_a_struct_derives_more();
 }

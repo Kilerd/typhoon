@@ -1,0 +1,206 @@
+# Self-tests of positions. The other tables show the text a label points at, which is
+# the same for two `impl` blocks of one trait, and leave out where the functions are
+# that the checker writes itself. Here every position is a number: file, start and end.
+
+import diag.types as diag_types;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as tests;
+
+fn place(span: tuple<int, int, int>) -> str {
+    return f"{span[0]}:{span[1]}-{span[2]}";
+}
+
+# ---- Labels ----
+
+# Each diagnostic for `lines`, which must be rejected: `^` and the primary position,
+# then `-` and each secondary one.
+fn label_places(lines: list<str>) -> list<str> {
+    let checked = tests.check_files([("main.ty", lines)]);
+    t.check_true(checked.program is None, "the program is rejected");
+    return [
+        " ".join([
+            f"{mark(label)}{place(label.span)}"
+            for label in diag.labels
+        ])
+        for diag in checked.diags.items
+    ];
+}
+
+fn mark(label: diag_types.Label) -> str {
+    return if label.style == diag_types.LabelStyle.Primary { "^" } else { "-" };
+}
+
+# Every later block of a trait points back at the first, and an `impl` of a derived
+# trait at its name in `@derive`.
+fn test_blocks_of_one_trait() {
+    let lines = [
+        "@derive(Eq, Hash)",
+        "struct P { x: int }",
+        "impl Repr for P { fn __repr__(self) -> str { \"a\" } }",
+        "impl Repr for P { fn __repr__(self) -> str { \"b\" } }",
+        "impl Repr for P { fn __repr__(self) -> str { \"c\" } }",
+        "impl Hash for P { fn __hash__(self) -> int { 1 } }",
+        "fn main() {}",
+    ];
+    t.check_lines(
+        label_places(lines),
+        [
+            "^0:91-106 -0:38-53",
+            "^0:144-159 -0:38-53",
+            "^0:202-206 -0:12-16",
+        ],
+        "blocks of one trait",
+    );
+}
+
+# ---- Functions the checker writes ----
+
+fn visit_all(values: list<HirExpr>, found: list<str>) {
+    for value in values {
+        visit(value, found);
+    }
+}
+
+# Adds the position of `expr` and of its operands to `found`, each once.
+fn visit(expr: HirExpr, found: list<str>) {
+    let at = place(expr.span);
+    if at not in found {
+        found.append(at);
+    }
+    match expr.kind {
+        HirExprKind.Int(_) | HirExprKind.Bool(_) | HirExprKind.Local(_) => {}
+        HirExprKind.Not(value) => { visit(value, found); }
+        HirExprKind.StrFrom(value) => { visit(value, found); }
+        HirExprKind.Repr(value) => { visit(value, found); }
+        HirExprKind.Hash(value) => { visit(value, found); }
+        HirExprKind.TupleGet(tuple=value, ..) => { visit(value, found); }
+        HirExprKind.GetField(obj=value, ..) => { visit(value, found); }
+        HirExprKind.And(lhs=lhs, rhs=rhs) => { visit_all([lhs, rhs], found); }
+        HirExprKind.Or(lhs=lhs, rhs=rhs) => { visit_all([lhs, rhs], found); }
+        HirExprKind.IntBin(lhs=lhs, rhs=rhs, ..) => { visit_all([lhs, rhs], found); }
+        HirExprKind.IntCmp(lhs=lhs, rhs=rhs, ..) => { visit_all([lhs, rhs], found); }
+        HirExprKind.StrCmp(lhs=lhs, rhs=rhs, ..) => { visit_all([lhs, rhs], found); }
+        HirExprKind.StructEq(lhs=lhs, rhs=rhs, ..) => { visit_all([lhs, rhs], found); }
+        HirExprKind.RefEq(lhs=lhs, rhs=rhs, ..) => { visit_all([lhs, rhs], found); }
+        HirExprKind.TableKey(table=table, pos=pos) => { visit_all([table, pos], found); }
+        HirExprKind.TableProbe(table=table, hash=hash, after=after) => {
+            visit_all([table, hash, after], found);
+        }
+        HirExprKind.Call(args=args, ..) => { visit_all(args, found); }
+        HirExprKind.FString(parts) => {
+            for part in parts {
+                match part {
+                    HirFStringPart.Literal(_) => {}
+                    HirFStringPart.Value(expr=value, ..) => { visit(value, found); }
+                }
+            }
+        }
+        _ => { t.fail("an expression no written function has"); }
+    }
+}
+
+fn visit_block(block: HirBlock, found: list<str>) {
+    for stmt in block.stmts {
+        match stmt {
+            HirStmt.Assign(value=value, ..) => { visit(value, found); }
+            HirStmt.Return(value) => {
+                if value is not None {
+                    visit(value, found);
+                }
+            }
+            HirStmt.If(cond=cond, then=then, ..) => {
+                visit(cond, found);
+                visit_block(then, found);
+            }
+            HirStmt.While(cond=cond, body=body) => {
+                visit(cond, found);
+                visit_block(body, found);
+            }
+            _ => { t.fail("a statement no written function has"); }
+        }
+    }
+}
+
+# `name at, params, locals, body` for a function the checker wrote.
+fn describe(made: HirFunction) -> str {
+    let locals = ", ".join([f"{local.name} {place(local.span)}" for local in made.locals]);
+    let found: list<str> = [];
+    visit_block(made.body, found);
+    let body = " ".join(found);
+    return f"{made.name} {place(made.span)}, params {made.params}, locals {locals}, body {body}";
+}
+
+fn program() -> list<str> {
+    return [
+        "@derive(Eq, Ord, Hash, Repr)",
+        "struct P { n: int, t: tuple<int, str> }",
+        "fn main() {",
+        "    let p = P(n=1, t=(2, \"a\"));",
+        "    print(min(p, p), {p}, hash((1, 2)), (1, 2) >= (2, 1));",
+        "}",
+    ];
+}
+
+# A derived method is where the trait is named in `@derive`, with all it holds. A
+# helper is where it is first requested, and the probe of a table key, which no place
+# of the program requests, at the start of the entry file.
+fn test_written_functions() {
+    let checked = tests.check_files([("main.ty", program())]);
+    let made = checked.program;
+    if made is None {
+        t.fail("the program is accepted");
+        return;
+    }
+    t.check_lines(
+        [describe(each) for each in made.functions if each.module == "<builtin>"],
+        [
+            "P.__eq__ 0:8-10, params [0, 1], locals self 0:8-10, other 0:8-10, body 0:8-10",
+            "P.__lt__ 0:12-15, params [0, 1], locals self 0:12-15, other 0:12-15, body 0:12-15",
+            "P.__hash__ 0:17-21, params [0], locals self 0:17-21, body 0:17-21",
+            "P.__repr__ 0:23-27, params [0], locals self 0:23-27, body 0:23-27",
+            "min<P> 0:123-132, params [0, 1], locals a 0:123-132, b 0:123-132, body 0:123-132",
+            "hash<tuple<int, int>> 0:139-151, params [0], locals x 0:139-151, body 0:139-151",
+            "ge<tuple<int, int>> 0:153-169, params [0, 1], locals a 0:153-169, b 0:153-169, body 0:153-169",
+            "lt<tuple<int, str>> 0:12-15, params [0, 1], locals a 0:12-15, b 0:12-15, body 0:12-15",
+            "hash<tuple<int, str>> 0:17-21, params [0], locals x 0:17-21, body 0:17-21",
+            "probe<P> 0:0-0, params [0, 1, 2], locals table 0:0-0, key 0:0-0, hash 0:0-0, pos 0:0-0, stored 0:0-0, body 0:0-0",
+        ],
+        "written functions",
+    );
+}
+
+# The signature of a derived method, which a diagnostic about it points at.
+fn test_signatures_of_derived_methods() {
+    let declared = tests.declare([("main.ty", program())]);
+    let c = declared.checker;
+    c.check_conformance(declared.defs);
+    let found: list<str> = [];
+    for sig in c.sigs {
+        if sig.has_receiver {
+            let params = ", ".join([f"{param.name} {place(param.span)}" for param in sig.params]);
+            found.append(f"{sig.name} {place(sig.name_span)}: {params}");
+        }
+    }
+    t.check_lines(
+        found,
+        [
+            "P.__eq__ 0:8-10: self 0:8-10, other 0:8-10",
+            "P.__lt__ 0:12-15: self 0:12-15, other 0:12-15",
+            "P.__hash__ 0:17-21: self 0:17-21",
+            "P.__repr__ 0:23-27: self 0:23-27",
+        ],
+        "signatures of derived methods",
+    );
+}
+
+pub fn run() {
+    test_blocks_of_one_trait();
+    test_written_functions();
+    test_signatures_of_derived_methods();
+}

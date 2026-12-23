@@ -299,6 +299,24 @@ fn test_self_after_the_methods_of_a_trait_were_compared() {
     );
 }
 
+fn test_a_missing_method_of_a_struct_whose_name_a_generic_one_repeats() {
+    tests.rejects(
+        "a missing method of a struct whose name a generic one repeats",
+        [
+            "struct P { x: int }",
+            "impl Add for P {}",
+            "struct P<T> { x: int }",
+            "struct P<T, U> { x: int }",
+            "fn main() {}",
+        ],
+        [
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "the name `P` is defined multiple times / ^[P] `P` redefined here / -[P] previous definition here",
+            "`P` does not implement the method `__add__` required by the trait `Add` / ^[Add] `__add__` is missing / help: add `fn __add__(self, other: P) -> P` to `impl Add for P { ... }`",
+        ],
+    );
+}
+
 pub fn run() {
     test_builtin_traits_written_by_hand();
     test_methods_that_are_missing();
@@ -308,4 +326,5 @@ pub fn run() {
     test_names_that_are_no_trait();
     test_traits_that_need_eq();
     test_self_after_the_methods_of_a_trait_were_compared();
+    test_a_missing_method_of_a_struct_whose_name_a_generic_one_repeats();
 }
