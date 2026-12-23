@@ -2,6 +2,7 @@
 
 import std.env;
 import std.fs;
+import std.io;
 import std.process;
 
 import ast.dump as ast_dump;
@@ -14,14 +15,21 @@ import diag.types;
 import driver.tests as driver_tests;
 import lexer.mod as lexer_mod;
 import lexer.tests as lexer_tests;
+import loader.mod as loader_mod;
+import loader.provider.SourceProvider;
 import loader.tests as loader_tests;
 import parser.mod as parser_mod;
 import parser.p1_tests;
 import parser.p2_tests;
 import sema.data_tests;
+import sema.dump as sema_dump;
 import sema.dump_tests;
+import sema.hir_program.HirProgram;
 import sema.mod_tests;
+import sema.pipeline;
 import sema.s1a_tests;
+import sema.s1b_tests;
+import stdsrc.mod.StdSources;
 import support.buf;
 import support.checked;
 import support.keys;
@@ -515,10 +523,17 @@ fn run_self_test() {
         "error: cannot read `other.ty`: unexpected error",
         "format_read_error passthrough",
     );
+    for name in [".", "..", "/", "a.ty/", "a.ty//", "a.ty/.", "a.ty/..", "a.ty/./"] {
+        check_true(is_dir_only_path(name), f"a directory path: {name}");
+    }
+    for name in ["", "a.ty", "./a.ty", "../a.ty", "b/./a.ty", "b/../a.ty", "b//a.ty", "a.", "a..", "b/.a"] {
+        check_true(not is_dir_only_path(name), f"a file path: {name}");
+    }
     data_tests.run_sema_data_self_test();
     dump_tests.run_hir_dump_self_test();
     mod_tests.run_sema_modules_self_test();
     s1a_tests.run_s1a_self_test();
+    s1b_tests.run_s1b_self_test();
     driver_tests.run_driver_self_test();
     m1_tests.run_codegen_m1_self_test();
     print("bootstrap self-test ok");
@@ -576,6 +591,47 @@ fn run_dump_ast(file_path: str) {
     }
 }
 
+# Whether `file_path` is written as the path of a directory: `.`, `..`, or a path that
+# ends in `/`, `/.` or `/..`. The system never opens a regular file by such a path.
+fn is_dir_only_path(file_path: str) -> bool {
+    if file_path == "." or file_path == ".." {
+        return True;
+    }
+    return file_path.endswith("/") or file_path.endswith("/.") or file_path.endswith("/..");
+}
+
+# Loads the program whose entry file is `file_path`, checks it, and prints its typed
+# form. Only the loader reads the file, once, so that the path may name a pipe.
+fn run_dump_hir(file_path: str) {
+    # The loader drops a trailing `/` or `/.`, so it would open `a.ty` for `a.ty/`.
+    if is_dir_only_path(file_path) {
+        let content = fs.read_text(file_path);
+        let reason = if content is Err { content.message() } else { "is a directory" };
+        eprint(format_read_error(file_path, reason));
+        process.exit(2);
+    }
+    let std_sources = StdSources.production();
+    let sm = source_map.SourceMap.new();
+    let diags = types.DiagnosticBag.new();
+    let provider = SourceProvider.fs();
+    let modules = loader_mod.load_with_std_sources(provider, file_path, std_sources, sm, diags);
+    if modules is Err {
+        eprint(format_read_error(file_path, modules));
+        process.exit(2);
+    }
+    let mut program: HirProgram | None = None;
+    # A program that does not parse is not checked.
+    if not diags.has_errors() {
+        program = pipeline.check_program(modules, std_sources, diags);
+    }
+    if program is None {
+        eprint(render.render_all_cli(diags.items, sm));
+        process.exit(1);
+    }
+    # The text ends in a line break.
+    io.write(sema_dump.dump(program));
+}
+
 fn main() {
     let args = env.args();
     if len(args) == 1 and args[0] == "--self-test" {
@@ -598,8 +654,16 @@ fn main() {
         run_dump_ast(args[1]);
         return;
     }
+    if len(args) >= 1 and args[0] == "dump-hir" {
+        if len(args) != 2 {
+            eprint("usage: typhoon-stage1 dump-hir <path>");
+            process.exit(2);
+        }
+        run_dump_hir(args[1]);
+        return;
+    }
     if len(args) == 0 {
-        print("usage: typhoon-stage1 [--self-test | dump-tokens <path> | dump-ast <path>]");
+        print("usage: typhoon-stage1 [--self-test | dump-tokens <path> | dump-ast <path> | dump-hir <path>]");
         return;
     }
     eprint(f"unknown argument: {args[0]}");

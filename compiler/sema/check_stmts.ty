@@ -1,0 +1,160 @@
+# Statements: what checks each kind of one, and `return`.
+
+import ast.nodes.Expr;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import diag.types as diag_types;
+import sema.block_types;
+import sema.block_types.MatchParts;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.state.Checker;
+import sema.state_fn.Flow;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait StatementChecks {
+    fn check_stmt(self, stmt: Stmt) -> tuple<HirStmt | None, Flow>;
+    fn returned_value(self, expr: Expr, value: HirExpr, ret: int) -> HirExpr | None;
+}
+
+impl StatementChecks for Checker {
+    # Checks one statement: what it lowers to, and whether control can fall out of it.
+    fn check_stmt(self, stmt: Stmt) -> tuple<HirStmt | None, Flow> {
+        match stmt.kind {
+            StmtKind.Expr(expr) => { return self.check_expr_stmt(expr); }
+            StmtKind.Assign(target=target, value=value) => {
+                return self.check_assign(target, value);
+            }
+            StmtKind.AugAssign(target=target, op=op, op_span=op_span, value=value) => {
+                let lowered = self.check_aug_assign(target, op, op_span, value, stmt.span);
+                return (lowered, Flow.Falls);
+            }
+            StmtKind.Let(pattern=pattern, ty=ty, value=value) => {
+                return self.check_let(pattern, ty, value, stmt.span);
+            }
+            StmtKind.Return(value) => {
+                return (check_return(self, stmt.span, value), Flow.Diverges);
+            }
+            StmtKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+                return self.check_if(cond, then, elifs, 0, else_);
+            }
+            StmtKind.While(cond=cond, body=body) => { return self.check_while(cond, body); }
+            StmtKind.For(var=var, mutable=mutable, iter=iter, body=body) => {
+                return self.check_for(var, mutable, iter, body);
+            }
+            StmtKind.Break => { return check_jump(self, "break", HirStmt.Break, stmt.span); }
+            StmtKind.Continue => {
+                return check_jump(self, "continue", HirStmt.Continue, stmt.span);
+            }
+            StmtKind.Match(subject=subject, arms=arms, span=keyword) => {
+                return self.check_match(MatchParts(
+                    subject=subject,
+                    arms=arms,
+                    keyword=keyword,
+                    span=stmt.span,
+                ));
+            }
+            StmtKind.Reflect(reflect) => { return self.check_reflect_stmt(reflect); }
+        }
+    }
+
+    # `value`, checked from `expr`, as the result of a function returning `ret`,
+    # coerced to it; a mismatch is reported as for `return`, with a help that wraps
+    # the value when that would fit.
+    fn returned_value(self, expr: Expr, value: HirExpr, ret: int) -> HirExpr | None {
+        if self.assignable(ret, value.ty) {
+            return self.coerce(value, ret);
+        }
+        let help = self.wrap_help(ret, value.ty, expr);
+        if help is None {
+            self.mismatch(value.span, ret, value.ty);
+            return None;
+        }
+        let (want, found) = (self.types.name(ret), self.types.name(value.ty));
+        let diag = diag_types.Diagnostic.error(
+            f"mismatched types: expected `{want}`, found `{found}`",
+        );
+        diag.add_label(value.span, f"expected `{want}`, found `{found}`");
+        diag.add_help(help);
+        self.error(diag);
+        return None;
+    }
+}
+
+# `break` or `continue`, which `lowered` stands for, written at `span`.
+fn check_jump(
+    c: Checker,
+    keyword: str,
+    lowered: HirStmt,
+    span: tuple<int, int, int>,
+) -> tuple<HirStmt | None, Flow> {
+    if c.fn_state.loop_depth != 0 {
+        return (lowered, Flow.Diverges);
+    }
+    let diag = diag_types.Diagnostic.error(f"`{keyword}` outside of a loop");
+    diag.add_label(span, "not inside a `while` or `for` loop");
+    if c.fn_state.reflect.const_for_depth > 0 {
+        diag.add_note("`const for` is unrolled at compile time and is not a loop target");
+    }
+    c.error(diag);
+    return (None, Flow.Falls);
+}
+
+fn check_return(c: Checker, span: tuple<int, int, int>, expr: Expr | None) -> HirStmt | None {
+    if expr is None {
+        return return_nothing(c, span);
+    }
+    let parts = block_types.branching_expr(expr);
+    if parts is not None {
+        return c.check_return_branching(parts);
+    }
+    let ret = c.fn_state.ret_ty;
+    if ret == types_defs.TYPE_UNIT {
+        return return_unit(c, expr);
+    }
+    let value = c.returned_value(expr, c.check_expr_hint(expr, ret), ret);
+    if value is None {
+        return None;
+    }
+    return HirStmt.Return(value);
+}
+
+# `return;` at `span`.
+fn return_nothing(c: Checker, span: tuple<int, int, int>) -> HirStmt | None {
+    let ret = c.fn_state.ret_ty;
+    if ret == types_defs.TYPE_UNIT {
+        return HirStmt.Return(None);
+    }
+    let name = c.types.name(ret);
+    let diag = diag_types.Diagnostic.error(
+        f"`return` with no value in function `{c.fn_state.fn_name}` returning `{name}`",
+    );
+    diag.add_label(span, f"expected a `{name}` value");
+    diag.add_help(f"write `return <{name}>`");
+    c.error(diag);
+    return None;
+}
+
+# `return expr;` in a function that returns no value: a `None` operand is still
+# evaluated, e.g. `return r.unwrap()` or `return log(x)`.
+fn return_unit(c: Checker, expr: Expr) -> HirStmt | None {
+    let value = c.check_expr(expr);
+    if value.ty != types_defs.TYPE_ERROR and value.ty != types_defs.TYPE_UNIT {
+        let fn_name = c.fn_state.fn_name;
+        let ty = c.types.name(value.ty);
+        let diag = diag_types.Diagnostic.error(
+            f"cannot return a value from function `{fn_name}`, which returns no value",
+        );
+        diag.add_label(expr.span, f"this is a `{ty}` value");
+        diag.add_help(f"add `-> {ty}` to the signature of `{fn_name}`");
+        c.error(diag);
+        return None;
+    }
+    match value.kind {
+        HirExprKind.Unit => { return HirStmt.Return(None); }
+        _ => { return HirStmt.Group(HirBlock(stmts=[HirStmt.Expr(value), HirStmt.Return(None)])); }
+    }
+}

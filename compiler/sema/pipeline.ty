@@ -1,0 +1,179 @@
+# The whole checker: from the parsed modules of a program to its typed one.
+#
+# The passes are traits implemented for `Checker`. This module loads every one of
+# them, so that each finds the methods of the others.
+
+import ast.items.FnDecl;
+import ast.items.Module;
+import ast.items.ParsedModule;
+import diag.types as diag_types;
+import sema.aug_assign;
+import sema.bindings;
+import sema.bindings_assign;
+import sema.block_branches;
+import sema.block_ifs;
+import sema.block_reports;
+import sema.block_stores;
+import sema.blocks;
+import sema.chain;
+import sema.check_flow;
+import sema.check_stmts;
+import sema.check_stores;
+import sema.collect_decls;
+import sema.collect_fns;
+import sema.exprs_args;
+import sema.exprs_builtins;
+import sema.exprs_calls;
+import sema.exprs_compare;
+import sema.exprs_core;
+import sema.exprs_fstring;
+import sema.exprs_literals;
+import sema.exprs_membership;
+import sema.exprs_names;
+import sema.exprs_ops;
+import sema.exprs_tables;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirNativeOnlyUse;
+import sema.hir_program.HirProgram;
+import sema.hir_program.HirProtocols;
+import sema.hooks_decls;
+import sema.hooks_exprs;
+import sema.hooks_flow;
+import sema.mod_driver;
+import sema.mod_imports.ImportMode;
+import sema.must_use;
+import sema.rules_builtins;
+import sema.rules_decls;
+import sema.rules_names;
+import sema.s1_hooks;
+import sema.state.Checker;
+import sema.types_names;
+import stdsrc.mod.StdSources;
+
+# Checks a whole program, the modules the loader produced in load order, and lowers
+# it to one typed program. `None` when it has errors, which are added to `diags`.
+#
+# The trees are rewritten in place, so `modules` must not be checked again.
+pub fn check_program(
+    modules: list<ParsedModule>,
+    std_sources: StdSources,
+    diags: diag_types.DiagnosticBag,
+) -> HirProgram | None {
+    return check_modules(modules, ImportMode.Program, std_sources, diags);
+}
+
+# Checks a program made of one source and the embedded `std` modules it imports. Any
+# other import is reported where it is written.
+pub fn check_program_single_file(
+    modules: list<ParsedModule>,
+    std_sources: StdSources,
+    diags: diag_types.DiagnosticBag,
+) -> HirProgram | None {
+    return check_modules(modules, ImportMode.SingleFile, std_sources, diags);
+}
+
+fn check_modules(
+    modules: list<ParsedModule>,
+    mode: ImportMode,
+    std_sources: StdSources,
+    diags: diag_types.DiagnosticBag,
+) -> HirProgram | None {
+    let errors_before = diags.error_count();
+    let merged = mod_driver.merge_modules(modules, mode, std_sources, diags);
+    let c = merged.checker;
+    # Diagnostics about the program as a whole point at the start of the entry file.
+    let whole_file = diag_types.span_new(merged.entry_file, 0, 0);
+    let decls = collect(c, merged.module);
+    let functions: list<HirFunction> = [];
+    for id in range(len(decls)) {
+        functions.append(c.check_function(decls[id], id));
+    }
+    # The instances of generic functions and methods requested so far, and the ones
+    # those request in turn.
+    c.check_instances(functions);
+    let seen_keys: set<tuple<int, int>> = set();
+    register_key_protocols(c, seen_keys, functions, whole_file);
+    let main = c.check_entry_point(decls, whole_file);
+    # The `Repr` of the error type of a `main` returning `Result` may be a derived or
+    # generic method still to build, and its body may introduce another key type.
+    c.check_instances(functions);
+    register_key_protocols(c, seen_keys, functions, whole_file);
+    return finish(c, functions, main, errors_before);
+}
+
+# Runs the passes over the declarations of `module`, and returns the functions whose
+# bodies are to be checked.
+fn collect(c: Checker, module: Module) -> list<FnDecl> {
+    # Trait names first, so that `impl Trait for S` and `@derive(...)` resolve; then
+    # every type gathers its `impl` blocks.
+    c.register_traits(module);
+    c.check_reserved_names(module);
+    let defs = c.lower_types(module);
+    let decls = c.collect_items(module, defs);
+    # The traits each type implements and its derived methods; then the
+    # definition-time checks of trait defaults and generic items.
+    c.check_conformance(defs);
+    c.check_definitions();
+    c.check_template_must_use();
+    return decls;
+}
+
+# Gives every struct, union or enum used as a table key the functions the runtime
+# calls for it; building one may instantiate a derived method or a nested table key
+# in turn.
+fn register_key_protocols(
+    c: Checker,
+    seen: set<tuple<int, int>>,
+    functions: list<HirFunction>,
+    whole_file: tuple<int, int, int>,
+) {
+    let mut added = True;
+    while added {
+        c.modules.exempt = True;
+        added = c.register_class_keys(seen, whole_file);
+        c.modules.exempt = False;
+        if added {
+            c.check_instances(functions);
+        }
+    }
+}
+
+fn finish(
+    c: Checker,
+    functions: list<HirFunction>,
+    main: int | None,
+    errors_before: int,
+) -> HirProgram | None {
+    c.types.set_display_module("");
+    if c.diags.error_count() > errors_before {
+        return None;
+    }
+    if main is None {
+        return None;
+    }
+    return HirProgram(
+        types=c.types,
+        functions=functions,
+        main=main,
+        protocols=HirProtocols(
+            eq=c.traits.eq_fns,
+            repr=c.traits.repr_fns,
+            hash=c.traits.hash_fns,
+            key_probe=c.traits.key_probes,
+        ),
+        links=c.ffi.links,
+        native_only_uses=sorted_uses(c),
+    );
+}
+
+# The native-only uses in module order, then source order. Each is recorded once per
+# span, so no two are equal.
+pub fn sorted_uses(c: Checker) -> list<HirNativeOnlyUse> {
+    let keys: list<tuple<int, int, int, int>> = [];
+    let uses = c.ffi.native_only_uses;
+    for index in range(len(uses)) {
+        let span = uses[index].span;
+        keys.append((c.modules.of_span(span), span[1], span[2], index));
+    }
+    return [uses[key[3]] for key in sorted(keys)];
+}

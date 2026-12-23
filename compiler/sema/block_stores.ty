@@ -1,0 +1,257 @@
+# The statements whose whole value is an `if` or a `match`: `let x [: T] = if ...;`
+# and `x = if ...;` assign the local in each branch, `return if ...;` returns from
+# each branch, and `match` does the same in each arm. The branches are checked
+# before the store is committed, and the store is recorded as every store is, after
+# coercion to the local's type.
+
+import ast.nodes.Expr;
+import ast.patterns.LetElem;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.block_types;
+import sema.block_types.Branching;
+import sema.block_types.Checked;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.Discarded;
+import sema.block_types.Outcome;
+import sema.block_types.Sink;
+import sema.hir_nodes.HirStmt;
+import sema.resolve;
+import sema.state.Checker;
+import sema.state_fn.Flow;
+import sema.types_defs;
+
+pub trait BranchingChecks {
+    fn check_branching_flow(self, value: Expr) -> Flow;
+    fn check_let_branching(
+        self,
+        elem: LetElem,
+        declared: int | None,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow>;
+    fn check_let_tuple_branching(
+        self,
+        elems: list<LetElem>,
+        ty: TypeExpr | None,
+        value: Expr,
+        span: tuple<int, int, int>,
+    ) -> tuple<HirStmt | None, Flow>;
+    fn check_name_assign_branching(
+        self,
+        target_span: tuple<int, int, int>,
+        name: Ident,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow>;
+    fn check_return_branching(self, parts: Branching) -> HirStmt | None;
+}
+
+impl BranchingChecks for Checker {
+    # Checks the branches of `value` with no use for their values, and returns how
+    # they end.
+    fn check_branching_flow(self, value: Expr) -> Flow {
+        return self.check_branching(parts_of(value), Context.unknown()).outcome.flow();
+    }
+
+    # `let [mut] x [: T] = if ...;`, where `declared` is the annotation: the branches
+    # are checked against it, or fix the type of `x` without one, before `x` is
+    # declared as a deferred `let x: T`.
+    fn check_let_branching(
+        self,
+        elem: LetElem,
+        declared: int | None,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow> {
+        let parts = parts_of(value);
+        let checked = self.check_branching(parts, initializer_context(declared));
+        let flow = checked.outcome.flow();
+        let name = elem.name;
+        let mut ty = declared;
+        if declared is None {
+            ty = branches_type(self, checked.outcome, parts);
+        }
+        if ty is None {
+            self.bind_poisoned(name);
+            return (None, flow);
+        }
+        if not can_hold(self, name.as_str(), ty, parts) {
+            self.bind_poisoned(name);
+            return (None, flow);
+        }
+        let binding = self.let_binding(elem.mutable);
+        let id = self.declare_local(name.as_str(), ty, name.span, binding, False);
+        let block = self.store(checked, Sink.Assign(id));
+        self.mark_assigned_ty(id, ty);
+        return (block_types.into_stmt(block), flow);
+    }
+
+    # `let (a, mut b) [: tuple<A, B>] = if ...;`: the branches store the tuple into a
+    # hidden local, which the members are then unpacked from.
+    fn check_let_tuple_branching(
+        self,
+        elems: list<LetElem>,
+        ty: TypeExpr | None,
+        value: Expr,
+        span: tuple<int, int, int>,
+    ) -> tuple<HirStmt | None, Flow> {
+        let parts = parts_of(value);
+        let declared: int | None = if ty is None { None } else { self.resolve_type(ty) };
+        let checked = self.check_branching(parts, initializer_context(declared));
+        let flow = checked.outcome.flow();
+        let mut tuple_ty = declared;
+        if ty is None {
+            tuple_ty = branches_type(self, checked.outcome, parts);
+        } else if declared is not None {
+            if not self.is_tuple_of(declared, len(elems), ty.span) {
+                tuple_ty = None;
+            }
+        }
+        if tuple_ty is not None {
+            if self.distinct_let_names(elems) {
+                let targets = targets_span(elems, span);
+                let members = self.tuple_members(parts.span(), tuple_ty, len(elems), targets);
+                if members is not None {
+                    return (unpack(self, checked, elems, tuple_ty, members, span), flow);
+                }
+            }
+        }
+        for elem in elems {
+            self.bind_poisoned(elem.name);
+        }
+        return (None, flow);
+    }
+
+    # `x = if ...;`: the branches are checked against the declared type of `x`, never
+    # its narrowed one.
+    fn check_name_assign_branching(
+        self,
+        target_span: tuple<int, int, int>,
+        name: Ident,
+        value: Expr,
+    ) -> tuple<HirStmt | None, Flow> {
+        let id = self.fn_state.scope.get(name.as_str());
+        if id is None {
+            let flow = self.check_branching_flow(value);
+            self.reject_unbound_target(name, target_span);
+            return (None, flow);
+        }
+        let declared = self.fn_state.locals[id].ty;
+        let assigned_before = self.fn_state.assigned.is_maybe(id);
+        let ctx = Context.Target(ty=declared, returns=False);
+        let checked = self.check_branching(parts_of(value), ctx);
+        let flow = checked.outcome.flow();
+        # When every branch exits, the join counts nothing as assigned; a local
+        # assigned before the `if` or `match` still cannot be rebound.
+        if assigned_before {
+            self.fn_state.assigned.assign(id);
+        }
+        self.check_rebind(id, name);
+        let block = self.store(checked, Sink.Assign(id));
+        self.mark_assigned_ty(id, declared);
+        return (block_types.into_stmt(block), flow);
+    }
+
+    # `return if ...;`, which always diverges. In a function that returns `None`, the
+    # branches are in discard context and the paths that fall through return
+    # afterwards.
+    fn check_return_branching(self, parts: Branching) -> HirStmt | None {
+        let ret = self.fn_state.ret_ty;
+        if ret != types_defs.TYPE_UNIT {
+            let checked = self.check_branching(parts, Context.Target(ty=ret, returns=True));
+            return block_types.into_stmt(self.store(checked, Sink.Return));
+        }
+        let checked = self.check_branching(parts, Context.Discard(Discarded.Return));
+        let falls = not checked.outcome.diverges();
+        let block = self.store(checked, Sink.Discard);
+        if falls {
+            block.stmts.append(HirStmt.Return(None));
+        }
+        return block_types.into_stmt(block);
+    }
+}
+
+# The parts of `value`, which `bindings.is_branching` accepted.
+fn parts_of(value: Expr) -> Branching {
+    let parts = block_types.branching_expr(value);
+    if parts is None {
+        panic("the value of this statement has no branches")
+    }
+    return parts;
+}
+
+fn initializer_context(declared: int | None) -> Context {
+    if declared is None {
+        return Context.NoTarget;
+    }
+    return Context.Target(ty=declared, returns=False);
+}
+
+# The type of a value without an annotation, `None` after reporting that no branch
+# has one. A `const build` whose fields all exit keeps the type it names.
+fn branches_type(c: Checker, outcome: Outcome, parts: Branching) -> int | None {
+    match outcome {
+        Outcome.Value(ty=ty, ..) => { return ty; }
+        Outcome.Diverges => {
+            if parts.construct() == Construct.ConstBuild {
+                let built = c.fn_state.reflect.last_build_ty;
+                c.fn_state.reflect.last_build_ty = None;
+                return built;
+            }
+        }
+        Outcome.NoValue(_) => {}
+    }
+    c.report_uninferred(parts);
+    return None;
+}
+
+# Whether a variable can hold the value `parts` of type `ty`, reporting `None`; an
+# error was reported already.
+fn can_hold(c: Checker, name: str, ty: int, parts: Branching) -> bool {
+    if ty == types_defs.TYPE_UNIT {
+        let diag = diag_types.Diagnostic.error(f"cannot declare `{name}` with type `None`");
+        diag.add_label(parts.span(), "this expression produces no value");
+        diag.add_help("a variable must hold a value; annotate it to store `None`");
+        c.error(diag);
+        return False;
+    }
+    return ty != types_defs.TYPE_ERROR;
+}
+
+# Binds the names of a tuple pattern to the members of `checked`, a value of the
+# type `tuple_ty`.
+fn unpack(
+    c: Checker,
+    checked: Checked,
+    elems: list<LetElem>,
+    tuple_ty: int,
+    members: list<int>,
+    span: tuple<int, int, int>,
+) -> HirStmt | None {
+    if checked.outcome.diverges() {
+        # Nothing after the `if` or `match` runs: the names are bound for the dead
+        # code that follows, with no store and no unpacking.
+        for i in range(len(elems)) {
+            let name = elems[i].name;
+            let binding = c.let_binding(elems[i].mutable);
+            let id = c.declare_local(name.as_str(), members[i], name.span, binding, False);
+            c.mark_assigned_ty(id, members[i]);
+        }
+        return block_types.into_stmt(c.store(checked, Sink.Discard));
+    }
+    let temp = c.declare_temp(tuple_ty, span);
+    let block = c.store(checked, Sink.Assign(temp));
+    for stmt in c.bind_let_members(elems, temp, tuple_ty, members) {
+        block.stmts.append(stmt);
+    }
+    return HirStmt.Group(block);
+}
+
+# Where the names of a tuple pattern are, for a count mismatch; `span` when there
+# are none.
+fn targets_span(elems: list<LetElem>, span: tuple<int, int, int>) -> tuple<int, int, int> {
+    if len(elems) == 0 {
+        return span;
+    }
+    return diag_types.span_merge(elems[0].name.span, elems[len(elems) - 1].name.span);
+}

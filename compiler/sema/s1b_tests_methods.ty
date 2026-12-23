@@ -1,0 +1,231 @@
+# Self-tests of methods: their signatures, their bodies and their calls.
+
+import sema.s1b_tests_support as tests;
+
+fn test_methods_and_associated_functions() {
+    tests.accepts_methods(
+        "methods and associated functions",
+        [("main.ty", [
+            "struct P { n: int }",
+            "fn before(p: P) -> int { p.twice() }",
+            "impl P {",
+            "    pub fn get(self) -> int { 1 }",
+            "    pub fn add(self, a: int, b: int = 2) -> int { a + b }",
+            "    fn twice(self) -> int { self.add(1) + self.add(b=self.get(), a=2) }",
+            "    pub fn zero() -> int { 0 }",
+            "    fn same(self, other: Self) -> Self { if True { self } else { other } }",
+            "}",
+            "struct Q { n: int }",
+            "impl Q {",
+            "    fn get(self) -> str { \"q\" }",
+            "}",
+            "impl P {",
+            "    fn quiet(self) { self.get(); }",
+            "}",
+            "fn after(p: P, q: Q) -> str {",
+            "    p.same(p).same(other=p).quiet();",
+            "    q.get()",
+            "}",
+            "fn main() {}",
+        ])],
+        [
+            "fn P.get(self: P) -> int [id=0, sym=ty_method_P.get, mod=<entry>]",
+            "  return 1:int",
+            "fn P.add(self: P, a: int, b: int) -> int [id=1, sym=ty_method_P.add, mod=<entry>]",
+            "  return (a:int + b:int):int",
+            "fn P.twice(self: P) -> int [id=2, sym=ty_method_P.twice, mod=<entry>]",
+            "  return (P.add(self:P, 1:int, 2:int):int [eval=0,1] + P.add(self:P, 2:int, P.get(self:P):int):int [eval=0,2,1]):int",
+            "fn P.zero() -> int [id=3, sym=ty_method_P.zero, mod=<entry>]",
+            "  return 0:int",
+            "fn P.same(self: P, other: P) -> P [id=4, sym=ty_method_P.same, mod=<entry>]",
+            "  if True:bool:",
+            "    return self:P",
+            "  else:",
+            "    return other:P",
+            "fn P.quiet(self: P) -> None [id=5, sym=ty_method_P.quiet, mod=<entry>]",
+            "  P.get(self:P):int",
+            "fn before(p: P) -> int [id=6, sym=ty_user_before, mod=<entry>]",
+            "  return P.twice(p:P):int",
+            "fn Q.get(self: Q) -> str [id=7, sym=ty_method_Q.get, mod=<entry>]",
+            "  return \"q\":str",
+            "fn after(p: P, q: Q) -> str [id=8, sym=ty_user_after, mod=<entry>]",
+            "  P.quiet(P.same(P.same(p:P, p:P):P, p:P):P):None",
+            "  return Q.get(q:Q):str",
+            "fn main() -> None [id=9, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_method_calls_that_are_wrong() {
+    tests.rejects_methods(
+        "method calls that are wrong",
+        [("main.ty", [
+            "struct P { n: int, size: int }",
+            "impl P {",
+            "    fn get(self) -> int { 1 }",
+            "    fn add(self, a: int, b: int = 2) -> int { a + b }",
+            "    fn zero(n: int) -> int { 0 }",
+            "}",
+            "fn f(p: P, o: P | None) {",
+            "    p.nope();",
+            "    p.size();",
+            "    p.nope(missing);",
+            "    p.get(1);",
+            "    p.add();",
+            "    p.add(\"a\", c=1);",
+            "    p.zero(1);",
+            "    p.zero(missing);",
+            "    o.get();",
+            "    let a: str = p.get();",
+            "    p.get(self=p);",
+            "}",
+            "fn main() {}",
+        ])],
+        [
+            "`P` has no method `nope` / ^[nope] unknown method",
+            "`P` has no method `size` / ^[size] unknown method / help: `size` is a field; drop the `()`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`P` has no method `nope` / ^[nope] unknown method",
+            "`P.get` takes 0 arguments but 1 was supplied / ^[1] unexpected argument / -[get] `P.get` declared here",
+            "missing argument `a` in the call to `P.add` / ^[p.add()] call is missing arguments / -[add] `P.add` declared here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`P.add` has no parameter named `c` / ^[c] unknown keyword argument / -[add] `P.add` declared here",
+            "`zero` is an associated function of `P`, not a method / ^[zero] called on an instance / help: call it on the type: `P.zero(...)`",
+            "`zero` is an associated function of `P`, not a method / ^[zero] called on an instance / help: call it on the type: `P.zero(...)`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`P | None` may be `None` here / ^[o] this is `P | None`, not `P` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "mismatched types: expected `str`, found `int` / ^[p.get()] expected `str`, found `int`",
+            "`P.get` has no parameter named `self` / ^[self] unknown keyword argument / -[get] `P.get` declared here",
+        ],
+    );
+}
+
+fn test_signatures_of_methods() {
+    tests.rejects_methods(
+        "signatures of methods",
+        [("main.ty", [
+            "struct P { n: int }",
+            "impl P {",
+            "    fn twice(self, a: int, a: str) {}",
+            "    fn order(self, a: int = 1, b: int) {}",
+            "    fn unknown(self, a: Nope) -> Missing { a }",
+            "    fn default(self, a: int = \"x\") {}",
+            "    fn wrong(self) -> Self { 1 }",
+            "    fn own<T>(self, x: T) {}",
+            "    fn late(self) -> int { self.missing() }",
+            "}",
+            "fn alone(self) {}",
+            "fn f(p: P) {",
+            "    p.twice(1, \"a\");",
+            "    p.order(b=1);",
+            "    p.unknown(1);",
+            "    p.default();",
+            "}",
+            "fn main() {}",
+        ])],
+        [
+            "the parameter `a` is declared twice / ^[a] duplicate parameter",
+            "parameter `b` has no default but follows one that has / ^[b] add a default, or move this parameter earlier",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Missing` in this scope / ^[Missing] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str`",
+            "the method `own` cannot have type parameters of its own / ^[T] type parameter on a method / note: see DESIGN.md section 3.9 / help: make the struct generic instead, or write a generic free function that takes the instance as a parameter",
+            "`self` is only allowed on a method of a struct / ^[self] not inside an `impl` block / help: declare this function in an `impl Name { ... }` block",
+            "mismatched types: expected `P`, found `int` / ^[1] expected `P`, found `int`",
+            "`P` has no method `missing` / ^[missing] unknown method",
+            "missing argument `a` in the call to `P.default` / ^[p.default()] call is missing arguments / -[default] `P.default` declared here",
+        ],
+    );
+}
+
+fn test_private_methods_of_another_module() {
+    tests.rejects_methods(
+        "private methods of another module",
+        [
+            ("main.ty", [
+                "import lib;",
+                "import lib.P;",
+                "struct Q { n: int }",
+                "impl Q {",
+                "    fn hidden(self) -> int { 1 }",
+                "}",
+                "fn f(p: P, q: Q) -> int {",
+                "    p.hidden();",
+                "    p.open();",
+                "    p.hidden(missing);",
+                "    q.hidden()",
+                "}",
+                "fn main() {}",
+            ]),
+            ("lib.ty", [
+                "pub struct P { n: int }",
+                "impl P {",
+                "    fn hidden(self) -> int { 1 }",
+                "    pub fn open(self) -> int { self.hidden() }",
+                "}",
+            ]),
+        ],
+        [
+            "method `hidden` of `lib.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / help: mark it `pub`",
+            "method `hidden` of `lib.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / help: mark it `pub`",
+            "`lib.P.hidden` takes 0 arguments but 1 was supplied / ^[missing] unexpected argument / -[hidden] `lib.P.hidden` declared here",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+        ],
+    );
+}
+
+fn test_calls_whose_result_is_no_value() {
+    tests.rejects_methods(
+        "calls whose result is no value",
+        [("main.ty", [
+            "struct P { n: int }",
+            "impl P {",
+            "    fn quiet(self) {}",
+            "    fn same(self) -> Self { self }",
+            "}",
+            "fn f(p: P) -> int | None { p.quiet() }",
+            "fn g(p: P) -> int | None { p.same().quiet() }",
+            "fn h(p: P) -> int { p.quiet() }",
+            "fn k(p: P) { p.same() }",
+            "fn main() {}",
+        ])],
+        [
+            "`p.quiet(...)` returns no value, so it cannot be the value of this block / ^[p.quiet()] a value of type `int | None` is expected here / help: add `;` and end the block with `None`",
+            "this expression has type `None`, so it cannot be the value of this block / ^[p.same().quiet()] a value of type `int | None` is expected here / help: add `;` and end the block with `None`",
+            "mismatched types: expected `int`, found `None` / ^[p.quiet()] expected `int`, found `None`",
+            "cannot return a value from function `k`, which returns no value / ^[p.same()] this is a `P` value / help: add `;` to discard the result",
+        ],
+    );
+}
+
+fn test_the_type_itself_as_a_value() {
+    tests.rejects_methods(
+        "the type itself as a value",
+        [("main.ty", [
+            "struct P { n: int }",
+            "impl P {",
+            "    fn a(self) -> int {",
+            "        let x = Self;",
+            "        let y = P;",
+            "        1",
+            "    }",
+            "}",
+            "fn f() { let z = Self; }",
+            "fn main() {}",
+        ])],
+        [
+            "`Self` is a type, not a value / ^[Self] a type cannot be used as a value / help: construct one with `Self(...)`, or call an associated function with `Self.name(...)`",
+            "struct `P` is a type, not a value / ^[P] a type cannot be used as a value / help: construct one with `P(...)`, or call an associated function with `P.name(...)`",
+            "cannot find value `Self` in this scope / ^[Self] not found in this scope",
+        ],
+    );
+}
+
+pub fn run() {
+    test_methods_and_associated_functions();
+    test_method_calls_that_are_wrong();
+    test_signatures_of_methods();
+    test_private_methods_of_another_module();
+    test_calls_whose_result_is_no_value();
+    test_the_type_itself_as_a_value();
+}

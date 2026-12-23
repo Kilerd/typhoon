@@ -1,0 +1,318 @@
+# Expression statements, and the rule that a `Result` may not be dropped.
+#
+# That rule is judged on a statement's type before substitution: a type parameter
+# never triggers it. Code that is not generic and the definition-time check of a
+# generic item judge every statement; an instance with concrete type arguments
+# judges only those its template's definition-time pass could not type.
+
+import ast.nodes.Arg;
+import ast.nodes.CompClause;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.FStringPart;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import diag.types as diag_types;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirStmt;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_fn.Flow;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# The message of the diagnostic for a dropped `Result`.
+pub const UNUSED_RESULT: str = "unused `Result` value";
+
+# A checked expression statement: what it lowers to, how it ends, the type of its
+# expression, and what it reports for a value that may not be dropped, not yet
+# reported.
+pub struct ExprStmt {
+    stmt: HirStmt | None
+    flow: Flow
+    ty: int
+    unused: diag_types.Diagnostic | None
+}
+
+pub trait ExpressionStatements {
+    fn check_expr_stmt(self, expr: Expr) -> tuple<HirStmt | None, Flow>;
+    fn check_expr_stmt_parts(self, expr: Expr) -> ExprStmt;
+    fn check_diverging(self, expr: Expr) -> ExprStmt | None;
+    fn unused_result_diag(self, value: HirExpr) -> diag_types.Diagnostic;
+}
+
+impl ExpressionStatements for Checker {
+    # An expression statement: a call that never returns, or a call (possibly behind
+    # `?`) whose value is dropped, which must not be a `Result`.
+    fn check_expr_stmt(self, expr: Expr) -> tuple<HirStmt | None, Flow> {
+        let checked = self.check_expr_stmt_parts(expr);
+        let unused = checked.unused;
+        if unused is not None {
+            self.error(unused);
+        }
+        return (checked.stmt, checked.flow);
+    }
+
+    # `check_expr_stmt` with the diagnostic of its dropped value returned instead of
+    # reported: the last statement of a block may get one that replaces it.
+    fn check_expr_stmt_parts(self, expr: Expr) -> ExprStmt {
+        let diverging = self.check_diverging(expr);
+        if diverging is not None {
+            return diverging;
+        }
+        match expr.kind {
+            ExprKind.Error => { return without_value(None, Flow.Falls); }
+            _ => {}
+        }
+        let value = self.check_expr(expr);
+        let unused = if discardable(expr) {
+            must_use_diag(self, value)
+        } else {
+            unused_value_diag(expr, value.ty)
+        };
+        return ExprStmt(
+            stmt=HirStmt.Expr(value),
+            flow=Flow.Falls,
+            ty=value.ty,
+            unused=unused,
+        );
+    }
+
+    # Checks `expr` when it is a call that never returns, known by what its callee
+    # resolves to: the builtin `panic`, `std.process.exit`, or `@compile_error`.
+    # `None` for anything else.
+    fn check_diverging(self, expr: Expr) -> ExprStmt | None {
+        let message = self.compile_error_arg(expr);
+        if message is not None {
+            self.check_compile_error(message, expr.span);
+            return without_value(None, Flow.Diverges);
+        }
+        let panic_args = self.builtin_panic_args(expr);
+        if panic_args is not None {
+            return without_value(self.check_panic(panic_args, expr.span), Flow.Diverges);
+        }
+        let exit_args = self.std_process_exit_args(expr);
+        if exit_args is not None {
+            return without_value(self.check_process_exit(exit_args, expr.span), Flow.Diverges);
+        }
+        return None;
+    }
+
+    # The diagnostic of the dropped `Result` `value`.
+    fn unused_result_diag(self, value: HirExpr) -> diag_types.Diagnostic {
+        let name = self.types.name(value.ty);
+        let diag = diag_types.Diagnostic.error(UNUSED_RESULT);
+        diag.add_label(
+            value.span,
+            f"this `{name}` may hold an error that would be silently dropped",
+        );
+        diag.add_help("propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`");
+        return diag;
+    }
+}
+
+fn without_value(stmt: HirStmt | None, flow: Flow) -> ExprStmt {
+    return ExprStmt(stmt=stmt, flow=flow, ty=types_defs.TYPE_ERROR, unused=None);
+}
+
+# The diagnostic of the dropped call `value` when it is a `Result`, which is
+# counted as reported. Only the top level counts: a `Result<T, E> | None` or a
+# tuple holding a `Result` is not flagged.
+fn must_use_diag(c: Checker, value: HirExpr) -> diag_types.Diagnostic | None {
+    let rule = c.generics.must_use;
+    if value.ty == types_defs.TYPE_ERROR {
+        if rule.in_pass {
+            rule.recheck.add(value.span);
+        }
+        return None;
+    }
+    if c.types.as_result(value.ty) is None or not judges_must_use(c, value.span) {
+        return None;
+    }
+    if value.span in rule.reported {
+        return None;
+    }
+    rule.reported.add(value.span);
+    return c.unused_result_diag(value);
+}
+
+# Whether the body being checked judges the statement at `span`: it is not generic,
+# or every type parameter is opaque, as in a definition-time check, or the
+# statement is one its template could not type.
+fn judges_must_use(c: Checker, span: tuple<int, int, int>) -> bool {
+    if len(c.generics.stack) == 0 or span in c.generics.must_use.recheck {
+        return True;
+    }
+    for binding in c.generics.env {
+        if binding[0] != "Self" and not is_opaque_param(c, binding[1]) {
+            return False;
+        }
+    }
+    return True;
+}
+
+fn is_opaque_param(c: Checker, ty: int) -> bool {
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => { return c.is_opaque(id); }
+        _ => { return False; }
+    }
+}
+
+# The diagnostic of the expression statement `expr`, of type `ty`, that may not
+# stand alone.
+fn unused_value_diag(expr: Expr, ty: int) -> diag_types.Diagnostic | None {
+    if ty == types_defs.TYPE_ERROR {
+        return None;
+    }
+    let diag = diag_types.Diagnostic.error("value is not used");
+    diag.add_label(expr.span, "this expression's value is discarded");
+    diag.add_help("only a call, or `?` applied to a call, can stand alone as a statement");
+    let keep = keep_unused_help(expr, ty);
+    if keep is not None {
+        diag.add_help(keep);
+    }
+    return diag;
+}
+
+# How to keep, or whether to drop, an expression statement of type `ty` that may not
+# stand alone: a value of type `None` cannot be bound, even to `_`, and removing a
+# `?` would drop its error check.
+fn keep_unused_help(expr: Expr, ty: int) -> str | None {
+    if ty != types_defs.TYPE_UNIT {
+        return "write `let _ = ...;` to evaluate it and discard the value";
+    }
+    if contains(expr, Seek.Propagate) {
+        return "check it explicitly, e.g. `if r is Err { ... }`";
+    }
+    if contains(expr, Seek.Call) {
+        return None;
+    }
+    return "remove it";
+}
+
+# Whether an expression may stand as a statement: a call, or `?` on one.
+pub fn discardable(expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.Call(..) | ExprKind.AssocCall(_) => { return True; }
+        ExprKind.Propagate(inner) => { return discardable(inner); }
+        _ => { return False; }
+    }
+}
+
+# ---- Looking inside an expression ----
+
+# What `contains` looks for: a `?`, a call, or either.
+pub enum Seek {
+    Propagate
+    Call
+    Effect
+}
+
+# Whether `expr` or an expression inside it is what `seek` names. The blocks of an
+# `if` or a `match` are not looked into.
+pub fn contains(expr: Expr, seek: Seek) -> bool {
+    match expr.kind {
+        ExprKind.Propagate(_) => {
+            if seek != Seek.Call {
+                return True;
+            }
+        }
+        ExprKind.Call(..) | ExprKind.AssocCall(_) => {
+            if seek != Seek.Propagate {
+                return True;
+            }
+        }
+        _ => {}
+    }
+    for part in parts_of(expr) {
+        if contains(part, seek) {
+            return True;
+        }
+    }
+    return False;
+}
+
+# The expressions directly inside `expr`.
+fn parts_of(expr: Expr) -> list<Expr> {
+    match expr.kind {
+        ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Str(_) | ExprKind.Bytes(_) => { return []; }
+        ExprKind.Bool(_) | ExprKind.None_ | ExprKind.Name(_) => { return []; }
+        ExprKind.AssocValue(_) | ExprKind.Error => { return []; }
+        ExprKind.Reflect(reflect) => { return parts_of_reflect(reflect); }
+        ExprKind.FString(parts) => { return parts_of_fstring(parts); }
+        ExprKind.Attribute(base=inner, ..) => { return [inner]; }
+        ExprKind.Unary(expr=inner, ..) => { return [inner]; }
+        ExprKind.Propagate(inner) => { return [inner]; }
+        ExprKind.ResultCtor(value=inner, ..) => { return [inner]; }
+        ExprKind.IsVariant(value=inner, ..) => { return [inner]; }
+        ExprKind.If(cond=inner, ..) => { return [inner]; }
+        ExprKind.Match(subject=inner, ..) => { return [inner]; }
+        ExprKind.Call(callee=callee, args=args, ..) => { return with_args([callee], args); }
+        ExprKind.AssocCall(call) => { return with_args([], call.args); }
+        ExprKind.Index(base=base, index=index) => { return [base, index]; }
+        ExprKind.Slice(base=base, start=start, stop=stop) => {
+            let out = [base];
+            if start is not None {
+                out.append(start);
+            }
+            if stop is not None {
+                out.append(stop);
+            }
+            return out;
+        }
+        ExprKind.Binary(lhs=lhs, rhs=rhs, ..) => { return [lhs, rhs]; }
+        ExprKind.BoolOp(lhs=lhs, rhs=rhs, ..) => { return [lhs, rhs]; }
+        ExprKind.Compare(left=left, tail=tail) => {
+            return [left] + [entry.rhs for entry in tail];
+        }
+        ExprKind.List(items) => { return items; }
+        ExprKind.Set(items) => { return items; }
+        ExprKind.Tuple(items) => { return items; }
+        ExprKind.Dict(entries) => {
+            return [entry.key for entry in entries] + [entry.value for entry in entries];
+        }
+        ExprKind.ListComp(elem=elem, clauses=clauses) => { return with_clauses([elem], clauses); }
+        ExprKind.SetComp(elem=elem, clauses=clauses) => { return with_clauses([elem], clauses); }
+        ExprKind.DictComp(key=key, value=value, clauses=clauses) => {
+            return with_clauses([key, value], clauses);
+        }
+    }
+}
+
+fn parts_of_reflect(reflect: ReflectExpr) -> list<Expr> {
+    match reflect {
+        ReflectExpr.Meta(MetaExpr.Field(target=target, ..)) => { return [target]; }
+        ReflectExpr.Meta(MetaExpr.UnionTag(target)) => { return [target]; }
+        ReflectExpr.Meta(MetaExpr.CompileError(target)) => { return [target]; }
+        _ => { return []; }
+    }
+}
+
+fn parts_of_fstring(parts: list<FStringPart>) -> list<Expr> {
+    let out: list<Expr> = [];
+    for part in parts {
+        match part {
+            FStringPart.Expr(expr=inner, ..) => { out.append(inner); }
+            FStringPart.Literal(..) => {}
+        }
+    }
+    return out;
+}
+
+fn with_args(out: list<Expr>, args: list<Arg>) -> list<Expr> {
+    for arg in args {
+        out.append(arg.value);
+    }
+    return out;
+}
+
+fn with_clauses(out: list<Expr>, clauses: list<CompClause>) -> list<Expr> {
+    for clause in clauses {
+        match clause {
+            CompClause.For(iter=iter, ..) => { out.append(iter); }
+            CompClause.If(cond=cond, ..) => { out.append(cond); }
+        }
+    }
+    return out;
+}

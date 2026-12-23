@@ -1,0 +1,139 @@
+# `if` values: the branches of an `if` that is a value are blocks checked in the
+# context of its position, with the narrowing and definite-assignment rules of an
+# `if` statement, and the `if` has one result for all of them.
+
+import ast.nodes.Block;
+import diag.types as diag_types;
+import sema.block_branches;
+import sema.block_branches.Branch;
+import sema.block_types.Checked;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.IfParts;
+import sema.block_types.NoValue;
+import sema.block_types.Outcome;
+import sema.block_types.Sink;
+import sema.block_types.Tail;
+import sema.check_flow;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirStmt;
+import sema.narrow;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait IfValues {
+    fn check_if_value(self, parts: IfParts, ctx: Context) -> Checked;
+}
+
+impl IfValues for Checker {
+    # Checks the `if` value `parts`, whose branches are in `ctx`: its value has the
+    # target's type in a target context, and that of its first branch with a value in
+    # the no-target one. It diverges when every branch, a required `else` included,
+    # does.
+    fn check_if_value(self, parts: IfParts, ctx: Context) -> Checked {
+        let branches: list<Branch> = [];
+        let chain = check_chain(self, parts, ctx, "`if` branch", branches);
+        if parts.else_ is None {
+            report_missing_else(self, parts.span, block_branches.first_type(branches), ctx);
+        }
+        let ty = self.judge_branches(Construct.If, ctx, branches);
+        return checked_if(self, chain, parts.span, ty);
+    }
+}
+
+# The condition and the two sides of a checked `if`.
+struct Chain {
+    cond: HirExpr
+    then: Checked
+    else_: Checked
+}
+
+# Checks the condition and the branches of an `if` chain like those of a statement:
+# the condition narrows the first branch and its negation the rest of the chain,
+# and the branches that fall through join afterwards.
+fn check_chain(
+    c: Checker,
+    parts: IfParts,
+    ctx: Context,
+    kind: str,
+    branches: list<Branch>,
+) -> Chain {
+    let narrowing = c.narrowing_of(parts.cond);
+    let cond = c.check_condition(parts.cond);
+    let entry = c.save_flow_snapshot();
+    c.apply_narrowing(narrowing, True);
+    let then = check_branch(c, parts.then, ctx, kind, branches);
+    let after_then = c.swap_flow_snapshot(entry);
+    c.apply_narrowing(narrowing, False);
+    let else_ = check_else(c, parts, ctx, branches);
+    check_flow.join_branches(c, then.outcome.flow(), after_then, else_.outcome.flow());
+    return Chain(cond=cond, then=then, else_=else_);
+}
+
+# What follows the first branch of `parts`; `else if` arms nest in it, as they do
+# for a statement.
+fn check_else(c: Checker, parts: IfParts, ctx: Context, branches: list<Branch>) -> Checked {
+    let rest = parts.rest();
+    if rest is not None {
+        let chain = check_chain(c, rest, ctx, "`else if` branch", branches);
+        return checked_if(c, chain, rest.span, types_defs.TYPE_ERROR);
+    }
+    let body = parts.else_;
+    if body is None {
+        return Checked.bare(Outcome.NoValue(NoValue.Plain));
+    }
+    return check_branch(c, body, ctx, "`else` branch", branches);
+}
+
+# Checks one branch in `ctx` and records what it produces.
+fn check_branch(
+    c: Checker,
+    block: Block,
+    ctx: Context,
+    kind: str,
+    branches: list<Branch>,
+) -> Checked {
+    let checked = c.check_block_in(block, ctx);
+    branches.append(Branch.of(kind, block, checked));
+    return checked;
+}
+
+# Reports the `if` value at `span` without an `else`; `first` is the type of its
+# first branch with a value.
+fn report_missing_else(
+    c: Checker,
+    span: tuple<int, int, int>,
+    first: int | None,
+    ctx: Context,
+) {
+    let wanted: int | None = match ctx {
+        Context.Target(ty=ty, ..) => { ty }
+        Context.NoTarget => { first }
+        Context.Discard(_) => { None }
+    };
+    let mut help = "add `else { ... }` with a value";
+    if wanted is not None {
+        if wanted != types_defs.TYPE_ERROR {
+            help = f"add `else {{ ... }}` with a value of type `{c.types.name(wanted)}`";
+        }
+    }
+    let diag = diag_types.Diagnostic.error("an `if` used as a value must have an `else` branch");
+    diag.add_label(span, "this `if` has no `else`");
+    diag.add_help(help);
+    c.error(diag);
+}
+
+# The checked `if` made of `chain`: a tail that stores the value of each branch, or,
+# when both diverge, a statement that keeps them. A missing `else` never diverges.
+fn checked_if(c: Checker, chain: Chain, span: tuple<int, int, int>, ty: int) -> Checked {
+    if not chain.then.outcome.diverges() or not chain.else_.outcome.diverges() {
+        let tail = Tail.If(cond=chain.cond, then=chain.then, else_=chain.else_, span=span);
+        return Checked.bare(Outcome.Value(tail=tail, ty=ty));
+    }
+    let then = c.store(chain.then, Sink.Discard);
+    let else_ = c.store(chain.else_, Sink.Discard);
+    let stmt = HirStmt.If(cond=chain.cond, then=then, else_=else_);
+    return Checked(block=HirBlock(stmts=[stmt]), outcome=Outcome.Diverges);
+}

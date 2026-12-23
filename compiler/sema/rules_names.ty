@@ -1,0 +1,279 @@
+# The rules for names and callees in expressions that belong to the passes for
+# associated functions, generics, `Result`, tables and C functions: what a type name
+# used as a value reports, and which calls those passes take.
+
+import ast.items.EnumKind;
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import diag.types as diag_types;
+import lexer.format as lex_format;
+import sema.hir_kinds.NumberKind;
+import sema.hir_nodes.HirExpr;
+import sema.mod_names;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.types_defs.Nominal;
+import sema.types_names;
+import support.buf.ByteBuf;
+
+pub trait NameRules {
+    fn type_as_value(self, name: Ident) -> HirExpr | None;
+    fn result_as_value(self, span: tuple<int, int, int>) -> HirExpr;
+    fn extern_block_as_value(self, name: Ident) -> HirExpr | None;
+    fn check_const_call(
+        self,
+        name: Ident,
+        callee_span: tuple<int, int, int>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn parse_target(self, base: Expr, attr: Ident) -> NumberKind | None;
+    fn is_generic_call(self, callee: Expr, explicit: bool) -> bool;
+    fn empty_ctor_name(self, expr: Expr) -> str | None;
+    fn assoc_on_instance(
+        self,
+        nominal: Nominal,
+        method: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn discard_call(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr;
+    fn wrap_help(self, expected: int, found: int, value: Expr) -> str | None;
+}
+
+impl NameRules for Checker {
+    # ---- Names that are no value ----
+
+    # The error for a struct, a union or enum, or `Self` used as a value; `None` when
+    # `name` does not name a type.
+    fn type_as_value(self, name: Ident) -> HirExpr | None {
+        let text = name.as_str();
+        let key = self.key_of(name);
+        let opaque = self.opaque_type_by_key(key);
+        if opaque is not None {
+            report_type(self, f"`{opaque.qualified_name()}`", name, None);
+            return self.error_expr(name.span);
+        }
+        let build = f"construct one with `{text}(...)`, or call an associated function with `{text}.name(...)`";
+        if text == "Self" and self.type_param("Self") is not None {
+            report_type(self, "`Self`", name, build);
+            return self.error_expr(name.span);
+        }
+        if self.classes.contains(key) or self.has_template(name) {
+            report_type(self, f"struct `{text}`", name, build);
+            return self.error_expr(name.span);
+        }
+        if key in self.enums or self.generics.has_enum(key) {
+            report_enum(self, name, key);
+            return self.error_expr(name.span);
+        }
+        return None;
+    }
+
+    # Reports `Result` used as a value.
+    fn result_as_value(self, span: tuple<int, int, int>) -> HirExpr {
+        let diag = diag_types.Diagnostic.error("`Result` is a type, not a value");
+        diag.add_label(span, "a type cannot be used as a value");
+        diag.add_help("construct one with `Ok(...)` or `Err(...)`");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # The error for a bare `extern` block used as a value.
+    fn extern_block_as_value(self, name: Ident) -> HirExpr | None {
+        let key = self.key_of(name);
+        if key not in self.ffi.blocks {
+            return None;
+        }
+        let block = self.ffi.blocks[key];
+        let first = block.first_fn;
+        let func = if first is None { "name" } else { first };
+        let diag = diag_types.Diagnostic.error(f"extern block `{block.name}` is not a value");
+        diag.add_label(name.span, "an extern block cannot be used as a value");
+        diag.add_help(f"call one of its functions, as in `{block.name}.{func}(...)`");
+        self.error(diag);
+        return self.error_expr(name.span);
+    }
+
+    # The error for calling a constant, such as `ord(...)` where `const ord: int = 1`
+    # is in scope.
+    fn check_const_call(
+        self,
+        name: Ident,
+        callee_span: tuple<int, int, int>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        let key = self.key_of(name);
+        if key not in self.consts {
+            return None;
+        }
+        let ty = self.types.name(self.consts[key].value.ty());
+        let error = self.discard_call(args, span);
+        let diag = diag_types.Diagnostic.error(f"cannot call a value of type `{ty}`");
+        diag.add_label(callee_span, f"`{name.as_str()}` is a constant");
+        self.error(diag);
+        return error;
+    }
+
+    # ---- Which pass takes a call ----
+
+    # The number type `base.attr` parses when it is `int.parse` or `float.parse` and
+    # no local named `int` or `float` is in scope.
+    fn parse_target(self, base: Expr, attr: Ident) -> NumberKind | None {
+        match base.kind {
+            ExprKind.Name(name) => {
+                if attr.as_str() != "parse" or self.fn_state.scope.contains(name.as_str()) {
+                    return None;
+                }
+                match name.as_str() {
+                    "int" => { return NumberKind.Int; }
+                    "float" => { return NumberKind.Float; }
+                    _ => { return None; }
+                }
+            }
+            _ => { return None; }
+        }
+    }
+
+    # Whether a call has to go through `check_generic_call`: it has explicit type
+    # arguments, or it names a generic function, struct or union.
+    fn is_generic_call(self, callee: Expr, explicit: bool) -> bool {
+        if explicit {
+            return True;
+        }
+        match callee.kind {
+            ExprKind.Name(name) => {
+                if self.fn_state.scope.contains(name.as_str()) {
+                    return False;
+                }
+                return self.generics.has_fn(self.key_of(name)) or self.has_type_template(name);
+            }
+            _ => { return False; }
+        }
+    }
+
+    # The name of the builtin `set` or `dict` that `expr` calls, which nothing in
+    # scope shadows.
+    fn empty_ctor_name(self, expr: Expr) -> str | None {
+        match expr.kind {
+            ExprKind.Call(callee=callee, type_args=type_args, ..) => {
+                if type_args is not None {
+                    return None;
+                }
+                match callee.kind {
+                    ExprKind.Name(name) => {
+                        let text = name.as_str();
+                        if text != "set" and text != "dict" {
+                            return None;
+                        }
+                        return if self.means_builtin(name) { text } else { None };
+                    }
+                    _ => { return None; }
+                }
+            }
+            _ => { return None; }
+        }
+    }
+
+    # ---- Rejected calls and returns ----
+
+    # Reports an associated function called on an instance, `p.origin()`, and returns
+    # the error value of the call.
+    fn assoc_on_instance(
+        self,
+        nominal: Nominal,
+        method: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let ty = self.types.nominal_name(nominal);
+        let name = method.as_str();
+        let diag = diag_types.Diagnostic.error(
+            f"`{name}` is an associated function of `{ty}`, not a method",
+        );
+        diag.add_label(method.span, "called on an instance");
+        diag.add_help(f"call it on the type: `{ty}.{name}(...)`");
+        self.error(diag);
+        return self.discard_call(args, span);
+    }
+
+    # The error value of a call that cannot be checked, after checking its arguments
+    # for their own mistakes.
+    fn discard_call(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+        for arg in args {
+            let _ = self.check_expr(arg.value);
+        }
+        return self.error_expr(span);
+    }
+
+    # The help for a `return` of a payload where a `Result` is expected:
+    # `wrap it: return Ok(5);`.
+    fn wrap_help(self, expected: int, found: int, value: Expr) -> str | None {
+        let sides = self.types.as_result(expected);
+        if sides is None {
+            return None;
+        }
+        if found == sides[0] {
+            return f"wrap it: `return Ok({snippet(value)});`";
+        }
+        if found == sides[1] {
+            return f"wrap it: `return Err({snippet(value)});`";
+        }
+        return None;
+    }
+}
+
+# Reports the type `what`, used as a value under the name `name`.
+fn report_type(c: Checker, what: str, name: Ident, help: str | None) {
+    let diag = diag_types.Diagnostic.error(f"{what} is a type, not a value");
+    diag.add_label(name.span, "a type cannot be used as a value");
+    if help is not None {
+        diag.add_help(help);
+    }
+    c.error(diag);
+}
+
+# Reports the union or enum with the key `key`, used as a value.
+fn report_enum(c: Checker, name: Ident, key: str) {
+    let text = name.as_str();
+    let mut kind = EnumKind.Union;
+    let mut first = "Name";
+    if key in c.enums {
+        let info = c.types.enum_info(c.enums[key].id);
+        kind = info.kind;
+        if len(info.variants) > 0 {
+            first = info.variants[0].name;
+        }
+    } else {
+        let variants = c.generics.enums[key].decl.variants;
+        if len(variants) > 0 {
+            first = variants[0].name.as_str();
+        }
+    }
+    let example = f"`{text}.{first}`";
+    if kind == EnumKind.Union {
+        report_type(c, f"union `{text}`", name, f"construct a variant such as {example}");
+    } else {
+        report_type(c, f"enum `{text}`", name, f"access a member such as {example}");
+    }
+}
+
+# A short rendering of a simple expression for a help message, `...` for anything
+# longer than a literal or a name.
+fn snippet(expr: Expr) -> str {
+    match expr.kind {
+        ExprKind.Int(v) => { return str(v); }
+        ExprKind.Float(v) => { return lex_format.format_float_debug(v); }
+        ExprKind.Str(v) => {
+            let out = ByteBuf.new();
+            lex_format.push_escaped_str(out, v);
+            return out.to_str();
+        }
+        ExprKind.Bool(v) => { return if v { "True" } else { "False" }; }
+        ExprKind.Name(name) => { return name.name; }
+        _ => { return "..."; }
+    }
+}

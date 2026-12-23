@@ -1,0 +1,350 @@
+# Block values: where the value of a block goes, what a checked block produces,
+# and the parts of the constructs made of several blocks.
+#
+# Every block is checked in a `Context` and has one `Outcome`. Its value, the
+# tail, is checked where the block is and stored afterwards by the `Sink` its
+# position chooses: dropped, returned, or assigned to a local.
+
+import ast.nodes.Block;
+import ast.nodes.ConstBuild;
+import ast.nodes.ConstIf;
+import ast.nodes.ConstMatch;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MatchArm;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import diag.types as diag_types;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.state_fn.Flow;
+import sema.types_defs;
+
+# ---- Contexts and results ----
+
+# What drops the value of a block in discard context: the body of a function that
+# returns `None` (or a branch of a `return if` in one), a branch of an `if`
+# statement, a loop body, an arm of a `match` statement, or the body of a
+# compile-time statement.
+pub enum Discarded {
+    Return
+    If
+    While
+    For
+    MatchArm
+    ConstMatch
+    ConstIf
+    ConstFor
+}
+
+# Where the value of a block goes.
+#
+# In `Target` the value must be assignable to `ty` and is coerced to it; `returns`
+# is set when it is the result of the function, whose mismatch is reported as that
+# of `return`. In `NoTarget`, the first branch with a value fixes the type: the
+# branches of an `if`, or the arms of a `match`, that initializes a `let` without
+# an annotation.
+@derive(Eq)
+pub union Context {
+    Discard(Discarded)
+    Target(ty: int, returns: bool)
+    NoTarget
+}
+
+impl Context {
+    # The context of code whose value was rejected already.
+    pub fn unknown() -> Context {
+        return Context.Target(ty=types_defs.TYPE_ERROR, returns=False);
+    }
+}
+
+# A checked block. `block` has its statements, without the store of its value.
+pub struct Checked {
+    block: HirBlock
+    outcome: Outcome
+}
+
+# The result of a block: it reaches its tail, a value of the type, which in a
+# target context is the target after coercion; every path leaves it; or it can
+# reach its end without a value.
+pub union Outcome {
+    Value(tail: Tail, ty: int)
+    Diverges
+    NoValue(NoValue)
+}
+
+# What a block without a value ends in, which decides how it is reported: nothing
+# that explains it, or the statement `e;`, which could have been the value.
+pub union NoValue {
+    Plain
+    Semi(SemiStmt)
+}
+
+# The last statement `e;` of a block in a value context: the type of `e`, whether
+# `e` is the literal `None`, and the spans of the statement and of its `;`.
+#
+# `unused` is what the statement reports for its dropped value, held back until
+# the block's result tells whether the "remove this `;`" fix replaces it.
+pub struct SemiStmt {
+    ty: int
+    none_literal: bool
+    stmt: tuple<int, int, int>
+    semi: tuple<int, int, int>
+    unused: diag_types.Diagnostic | None
+}
+
+# A value that ends a block, not stored yet: an expression, or an `if` whose
+# branches store their own values. The tails of `match` and of the compile-time
+# constructs join these with their passes.
+pub union Tail {
+    Expr(HirExpr)
+    If(cond: HirExpr, then: Checked, else_: Checked, span: tuple<int, int, int>)
+}
+
+# Where the value of a block is stored: dropped, as `e;` does, returned from the
+# function, or assigned to the local.
+pub union Sink {
+    Discard
+    Return
+    Assign(int)
+}
+
+impl Outcome {
+    # Whether control can leave the block at its end.
+    pub fn flow(self) -> Flow {
+        match self {
+            Outcome.Diverges => { return Flow.Diverges; }
+            Outcome.Value(..) | Outcome.NoValue(_) => { return Flow.Falls; }
+        }
+    }
+
+    pub fn diverges(self) -> bool {
+        return self.flow().diverges();
+    }
+
+    # A value that a diagnostic already explains.
+    pub fn reported(span: tuple<int, int, int>) -> Outcome {
+        let error = HirExpr.new(HirExprKind.Unit, types_defs.TYPE_ERROR, span);
+        return Outcome.Value(tail=Tail.Expr(error), ty=types_defs.TYPE_ERROR);
+    }
+}
+
+impl Checked {
+    # A block with no statements, whose result is `outcome`.
+    pub fn bare(outcome: Outcome) -> Self {
+        return Checked(block=HirBlock.empty(), outcome=outcome);
+    }
+}
+
+impl Tail {
+    # Where the value is written.
+    pub fn span(self) -> tuple<int, int, int> {
+        match self {
+            Tail.Expr(value) => { return value.span; }
+            Tail.If(span=span, ..) => { return span; }
+        }
+    }
+}
+
+# The statements of `block` as one statement, `None` when there are none.
+pub fn into_stmt(block: HirBlock) -> HirStmt | None {
+    if len(block.stmts) == 0 {
+        return None;
+    }
+    if len(block.stmts) == 1 {
+        return block.stmts[0];
+    }
+    return HirStmt.Group(block);
+}
+
+# ---- Constructs made of several blocks ----
+
+# The parts of an `if` chain, from a statement or an expression. `next` is the
+# index of its first `else if` in `elifs`, and `span` reaches from `if` to the end
+# of the last block.
+pub struct IfParts {
+    cond: Expr
+    then: Block
+    elifs: list<ElifBranch>
+    next: int
+    else_: Block | None
+    span: tuple<int, int, int>
+}
+
+impl IfParts {
+    # The `else if` arms and the `else` after the first branch, as the chain they
+    # form.
+    pub fn rest(self) -> IfParts | None {
+        if self.next >= len(self.elifs) {
+            return None;
+        }
+        let head = self.elifs[self.next];
+        let end = diag_types.span_end(self.span);
+        let at_end = diag_types.span_new(diag_types.span_file(self.span), end, end);
+        return IfParts(
+            cond=head.cond,
+            then=head.body,
+            elifs=self.elifs,
+            next=self.next + 1,
+            else_=self.else_,
+            span=diag_types.span_merge(head.span, at_end),
+        );
+    }
+}
+
+# The parts of a `match`, from a statement or an expression: `keyword` is where
+# exhaustiveness errors point, `span` reaches to its closing `}`.
+pub struct MatchParts {
+    subject: Expr
+    arms: list<MatchArm>
+    keyword: tuple<int, int, int>
+    span: tuple<int, int, int>
+}
+
+# A compile-time construct that produces a value.
+pub union ReflectValue {
+    Match(dispatch: ConstMatch, span: tuple<int, int, int>)
+    If(chain: ConstIf, span: tuple<int, int, int>)
+    Build(expr: Expr, build: ConstBuild)
+}
+
+impl ReflectValue {
+    pub fn span(self) -> tuple<int, int, int> {
+        match self {
+            ReflectValue.Match(span=span, ..) => { return span; }
+            ReflectValue.If(span=span, ..) => { return span; }
+            ReflectValue.Build(expr=expr, ..) => { return expr.span; }
+        }
+    }
+}
+
+# An `if`, a `match`, or a compile-time construct whose value is used.
+pub union Branching {
+    If(IfParts)
+    Match(MatchParts)
+    Reflect(ReflectValue)
+}
+
+impl Branching {
+    # From the keyword to the end of the last block.
+    pub fn span(self) -> tuple<int, int, int> {
+        match self {
+            Branching.If(parts) => { return parts.span; }
+            Branching.Match(parts) => { return parts.span; }
+            Branching.Reflect(value) => { return value.span(); }
+        }
+    }
+
+    pub fn construct(self) -> Construct {
+        match self {
+            Branching.If(_) => { return Construct.If; }
+            Branching.Match(_) => { return Construct.Match; }
+            Branching.Reflect(ReflectValue.Match(..)) => { return Construct.ConstMatch; }
+            Branching.Reflect(ReflectValue.If(..)) => { return Construct.ConstIf; }
+            Branching.Reflect(ReflectValue.Build(..)) => { return Construct.ConstBuild; }
+        }
+    }
+}
+
+# Which construct a diagnostic is about.
+pub enum Construct {
+    If
+    Match
+    ConstMatch
+    ConstIf
+    ConstBuild
+}
+
+impl Construct {
+    # The keyword it is written with.
+    pub fn keyword(self) -> str {
+        match self {
+            Self.If => { return "if"; }
+            Self.Match => { return "match"; }
+            Self.ConstMatch => { return "const match"; }
+            Self.ConstIf => { return "const if"; }
+            Self.ConstBuild => { return "const build"; }
+        }
+    }
+}
+
+# The parts of `stmt` when it is a statement that can be the value of the block it
+# ends: a `const for` cannot.
+pub fn branching_stmt(stmt: Stmt) -> Branching | None {
+    match stmt.kind {
+        StmtKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+            return Branching.If(IfParts(
+                cond=cond,
+                then=then,
+                elifs=elifs,
+                next=0,
+                else_=else_,
+                span=stmt.span,
+            ));
+        }
+        StmtKind.Match(subject=subject, arms=arms, span=keyword) => {
+            return Branching.Match(MatchParts(
+                subject=subject,
+                arms=arms,
+                keyword=keyword,
+                span=stmt.span,
+            ));
+        }
+        StmtKind.Reflect(reflect) => {
+            match reflect {
+                ReflectStmt.ConstMatch(dispatch) => {
+                    return Branching.Reflect(ReflectValue.Match(dispatch=dispatch, span=stmt.span));
+                }
+                ReflectStmt.ConstIf(chain) => {
+                    return Branching.Reflect(ReflectValue.If(chain=chain, span=stmt.span));
+                }
+                ReflectStmt.ConstFor(_) => { return None; }
+            }
+        }
+        _ => { return None; }
+    }
+}
+
+# The parts of `expr` when it is an expression made of several blocks.
+pub fn branching_expr(expr: Expr) -> Branching | None {
+    match expr.kind {
+        ExprKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+            return Branching.If(IfParts(
+                cond=cond,
+                then=then,
+                elifs=elifs,
+                next=0,
+                else_=else_,
+                span=expr.span,
+            ));
+        }
+        ExprKind.Match(subject=subject, arms=arms, span=keyword) => {
+            return Branching.Match(MatchParts(
+                subject=subject,
+                arms=arms,
+                keyword=keyword,
+                span=expr.span,
+            ));
+        }
+        ExprKind.Reflect(reflect) => {
+            match reflect {
+                ReflectExpr.ConstMatch(dispatch) => {
+                    return Branching.Reflect(ReflectValue.Match(dispatch=dispatch, span=expr.span));
+                }
+                ReflectExpr.ConstIf(chain) => {
+                    return Branching.Reflect(ReflectValue.If(chain=chain, span=expr.span));
+                }
+                ReflectExpr.ConstBuild(build) => {
+                    return Branching.Reflect(ReflectValue.Build(expr=expr, build=build));
+                }
+                ReflectExpr.Meta(_) => { return None; }
+            }
+        }
+        _ => { return None; }
+    }
+}

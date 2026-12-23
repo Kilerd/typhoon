@@ -1,0 +1,434 @@
+# Self-tests of calls, builtin functions, and names read as values.
+
+import sema.s1b_tests_support as tests;
+
+fn test_arguments_and_defaults() {
+    tests.accepts(
+        "arguments and defaults",
+        [
+            "const LIMIT: int = 5;",
+            "fn f(a: int, b: str = \"x\", c: int | None = None, d: int = LIMIT) -> int { a }",
+            "fn g() {}",
+            "fn h(o: float | None) {}",
+            "fn main() {",
+            "    f(1);",
+            "    f(1, \"b\");",
+            "    f(1, c=2);",
+            "    f(d=3, a=1);",
+            "    f(1, \"b\", None, 4);",
+            "    f(b=\"q\", c=5, a=2, d=1);",
+            "    h(1.5);",
+            "    h(None);",
+            "    h(o=None);",
+            "    g();",
+            "}",
+        ],
+        [
+            "fn f(a: int, b: str, c: int | None, d: int) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  return a:int",
+            "fn g() -> None [id=1, sym=ty_user_g, mod=<entry>]",
+            "fn h(o: float | None) -> None [id=2, sym=ty_user_h, mod=<entry>]",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+            "  f(1:int, \"x\":str, None:int | None, 5:int):int [eval=0]",
+            "  f(1:int, \"b\":str, None:int | None, 5:int):int [eval=0,1]",
+            "  f(1:int, \"x\":str, some(2:int):int | None, 5:int):int [eval=0,2]",
+            "  f(1:int, \"x\":str, None:int | None, 3:int):int [eval=3,0]",
+            "  f(1:int, \"b\":str, None:int | None, 4:int):int",
+            "  f(2:int, \"q\":str, some(5:int):int | None, 1:int):int [eval=1,2,0,3]",
+            "  h(some(1.5:float):float | None):None",
+            "  h(None:float | None):None",
+            "  h(None:float | None):None",
+            "  g():None",
+        ],
+    );
+}
+
+fn test_wrong_arguments() {
+    tests.rejects(
+        "wrong arguments",
+        [
+            "fn f(a: int, b: str = \"x\") -> int { a }",
+            "fn one(a: int) {}",
+            "fn none() {}",
+            "fn main() {",
+            "    f();",
+            "    f(\"a\");",
+            "    f(1, \"b\", 3, nope);",
+            "    f(1, z=missing);",
+            "    f(1, a=2);",
+            "    f(b=\"a\", b=\"c\", a=1);",
+            "    f(a=\"a\", b=1);",
+            "    none(1);",
+            "    none(x=1);",
+            "    one(1, 2);",
+            "    one();",
+            "    f(nope);",
+            "    f(1, b=nope);",
+            "}",
+        ],
+        [
+            "missing argument `a` in the call to `f` / ^[f()] call is missing arguments / -[f] `f` declared here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`f` takes 2 arguments but 4 were supplied / ^[3] unexpected argument / -[f] `f` declared here",
+            "`f` takes 2 arguments but 4 were supplied / ^[nope] unexpected argument / -[f] `f` declared here",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`f` has no parameter named `z` / ^[z] unknown keyword argument / -[f] `f` declared here",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "argument `a` specified twice / ^[a] already supplied",
+            "argument `b` specified twice / ^[b] already supplied",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "`none` takes 0 arguments but 1 was supplied / ^[1] unexpected argument / -[none] `none` declared here",
+            "`none` has no parameter named `x` / ^[x] unknown keyword argument / -[none] `none` declared here",
+            "`one` takes 1 argument but 2 were supplied / ^[2] unexpected argument / -[one] `one` declared here",
+            "missing argument `a` in the call to `one` / ^[one()] call is missing arguments / -[one] `one` declared here",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_missing_arguments() {
+    tests.rejects(
+        "missing arguments",
+        [
+            "fn f(a: int, b: int, c: int = 1, d: int = 2, e: str = \"a\") {}",
+            "fn main() {",
+            "    f();",
+            "    f(1);",
+            "    f(c=5);",
+            "    f(e=1);",
+            "}",
+        ],
+        [
+            "missing arguments `a`, `b` in the call to `f` / ^[f()] call is missing arguments / -[f] `f` declared here",
+            "missing argument `b` in the call to `f` / ^[f(1)] call is missing arguments / -[f] `f` declared here",
+            "missing arguments `a`, `b` in the call to `f` / ^[f(c=5)] call is missing arguments / -[f] `f` declared here",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+        ],
+    );
+}
+
+fn test_what_cannot_be_called() {
+    tests.rejects(
+        "what cannot be called",
+        [
+            "const K: int = 1;",
+            "fn main() {",
+            "    let v = 1;",
+            "    v(nope);",
+            "    K(nope1);",
+            "    missing(nope2);",
+            "    Result(nope3);",
+            "    (1 + 2)(nope4);",
+            "    \"a\"();",
+            "    main.x(1);",
+            "    list(1);",
+            "    bool(1);",
+            "    tuple(nope5);",
+            "    v.foo(nope6);",
+            "    None.foo();",
+            "    True.foo(1);",
+            "    (1, 2).foo();",
+            "}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot call a value of type `int` / ^[v] `v` is a variable",
+            "cannot find value `nope1` in this scope / ^[nope1] not found in this scope",
+            "cannot call a value of type `int` / ^[K] `K` is a constant",
+            "cannot find value `nope2` in this scope / ^[nope2] not found in this scope",
+            "cannot find function `missing` in this scope / ^[missing] not found in this scope",
+            "cannot find value `nope3` in this scope / ^[nope3] not found in this scope",
+            "`Result` is a type, not a value / ^[Result] a type cannot be used as a value / help: construct one with `Ok(...)` or `Err(...)`",
+            "cannot find value `nope4` in this scope / ^[nope4] not found in this scope",
+            "this expression is not callable / ^[1 + 2] not a function",
+            "this expression is not callable / ^[\"a\"] not a function",
+            "`main` is a function, not a value / ^[main] functions cannot be used as values / help: call it: `main(...)`",
+            "the builtin `list` is not supported yet (planned for M3) / ^[list(1)] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "the builtin `bool` is not supported yet (planned for M3) / ^[bool(1)] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "cannot find value `nope5` in this scope / ^[nope5] not found in this scope",
+            "the builtin `tuple` is not supported yet (planned for M3) / ^[tuple(nope5)] not supported yet / note: see DESIGN.md section 3.10 for the roadmap",
+            "cannot find value `nope6` in this scope / ^[nope6] not found in this scope",
+            "`int` has no method `foo` / ^[foo] `int` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+            "`None` has no method `foo` / ^[foo] `None` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+            "`bool` has no method `foo` / ^[foo] `bool` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+            "`tuple<int, int>` has no method `foo` / ^[foo] `tuple<int, int>` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+        ],
+    );
+}
+
+fn test_names_that_are_no_value() {
+    tests.rejects(
+        "names that are no value",
+        [
+            "import std.process.Command;",
+            "fn f() {}",
+            "struct P {",
+            "    n: int",
+            "}",
+            "fn main() {",
+            "    let a = f;",
+            "    let b = print;",
+            "    let c = int;",
+            "    let d = nope;",
+            "    let e = Result;",
+            "    let g = P;",
+            "    let h = Self;",
+            "    let i = Command;",
+            "    let j = tuple;",
+            "    let k: int;",
+            "    let l = k;",
+            "    let m = l + 1;",
+            "}",
+        ],
+        [
+            "`f` is a function, not a value / ^[f] functions cannot be used as values / help: call it: `f(...)`",
+            "the builtin `print` can only be called / ^[print] expected a value",
+            "the builtin `int` can only be called / ^[int] expected a value",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`Result` is a type, not a value / ^[Result] a type cannot be used as a value / help: construct one with `Ok(...)` or `Err(...)`",
+            "struct `P` is a type, not a value / ^[P] a type cannot be used as a value / help: construct one with `P(...)`, or call an associated function with `P.name(...)`",
+            "cannot find value `Self` in this scope / ^[Self] not found in this scope",
+            "`std.process.Command` is a type, not a value / ^[Command] a type cannot be used as a value",
+            "the builtin `tuple` can only be called / ^[tuple] expected a value",
+            "use of possibly-uninitialized variable `k` / ^[k] `k` may be uninitialized here / -[k] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+        ],
+    );
+}
+
+fn test_builtins_with_the_wrong_arguments() {
+    tests.rejects(
+        "builtins with the wrong arguments",
+        [
+            "fn main() {",
+            "    len(nope, 1);",
+            "    let a = len();",
+            "    let b = len(5);",
+            "    let c = len(None);",
+            "    let d = len(x=1);",
+            "    let e = abs(\"a\");",
+            "    let f = float(\"a\", 1);",
+            "    let g = int([1]);",
+            "    let h = min(1);",
+            "    let i = min(1, 2.5);",
+            "    let j = max([1], [2]);",
+            "    let k = max(nope, 1);",
+            "    let l = min((1, 2.5), None);",
+            "    let m = str(print(1));",
+            "    let n = repr(None);",
+            "    let o = range(3);",
+            "    let p = bytes(1);",
+            "    let q = ord(\"ab\");",
+            "    let r = ord(\"\");",
+            "    let s = ord(5);",
+            "    let t = chr(\"a\");",
+            "    let u = str();",
+            "    let v = ord(nope);",
+            "    let w = chr(nope);",
+            "    let x = chr();",
+            "    let y = len(nope);",
+            "    let z = repr(nope);",
+            "}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`len` takes 1 argument but 2 were supplied / ^[len(nope, 1)] wrong number of arguments",
+            "`len` takes 1 argument but 0 were supplied / ^[len()] wrong number of arguments",
+            "`len` is not defined for `int` / ^[5] this is an `int` / help: `len` takes a `str`, `bytes`, a `list<T>`, a `tuple<...>`, a `dict<K, V>` or a `set<T>`",
+            "`len` is not defined for `None` / ^[None] this is a `None` / help: `len` takes a `str`, `bytes`, a `list<T>`, a `tuple<...>`, a `dict<K, V>` or a `set<T>`",
+            "the builtin `len` does not take keyword arguments / ^[x=1] unexpected keyword argument",
+            "`abs` cannot be applied to a value of type `str` / ^[\"a\"] this is a `str` / help: `float`, `int` and `abs` take an `int` or a `float`",
+            "`float` takes 1 argument but 2 were supplied / ^[float(\"a\", 1)] wrong number of arguments",
+            "`int` cannot be applied to a value of type `list<int>` / ^[[1]] this is a `list<int>` / help: `float`, `int` and `abs` take an `int` or a `float`",
+            "`min` takes 2 arguments but 1 were supplied / ^[min(1)] wrong number of arguments / note: `min` and `max` over a container arrive in M2",
+            "mismatched types: expected `int`, found `float` / ^[2.5] expected `int`, found `float` / help: use `int(x)` to convert a `float`",
+            "`max` cannot be applied to values of type `list<int>` / ^[max([1], [2])] expected an `Ord` type such as `int` or `float` / help: a struct needs `__lt__` and `__eq__` (`@derive(Eq, Ord)`)",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `tuple<int, float>`, found `None` / ^[None] expected `tuple<int, float>`, found `None`",
+            "`str` is not defined for `None` / ^[print(1)] this is a `None` / note: a struct needs `__repr__` (derive or implement `Repr`), also inside a container, see DESIGN.md section 3.11 / help: `str` takes any value `print` can render",
+            "`repr` is not defined for `None` / ^[None] this is a `None` / note: see DESIGN.md section 3.11 / help: a struct needs `__repr__` (derive or implement `Repr`)",
+            "`range` can only be used as the iterable of a `for` loop / ^[range(3)] not a value / note: `range` compiles to a counting loop and never builds an object, see DESIGN.md section 3.5",
+            "bytes() takes no arguments / ^[bytes(1)] expected no arguments / help: build bytes with a `b\"...\"` literal, `s.encode()`, or `append` and `extend`",
+            "ord() expected a character, but string of length 2 found / ^[\"ab\"] string has length 2, expected 1",
+            "ord() expected a character, but string of length 0 found / ^[\"\"] string has length 0, expected 1",
+            "mismatched types: expected `str`, found `int` / ^[5] expected `str`, found `int`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`str` takes 1 argument but 0 were supplied / ^[str()] wrong number of arguments",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`chr` takes 1 argument but 0 were supplied / ^[chr()] wrong number of arguments",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_builtins() {
+    tests.accepts(
+        "builtins",
+        [
+            "fn main() {",
+            "    let xs = [1, 2];",
+            "    let o: int | None = 5;",
+            "    let p: list<int> | None = xs;",
+            "    print(len(\"ab\"), len(xs), len(b\"abc\"), len({1: 2}), len({1}));",
+            "    print(len((1, 2)), len((xs, len(xs))), len((1, \"a\", True)));",
+            "    let t = (1, 2);",
+            "    print(len(t));",
+            "    print(float(1), float(1.5), int(2.5), int(3), abs(1), abs(1.5));",
+            "    print(min(1, 2), max(1.0, 2.0), min(1.5, 2.5), max(3, 4));",
+            "    print(str(1), str(\"a\"), str(1.5), str(True), str(o), str(xs), str(p), str((1, \"a\")));",
+            "    print(repr(1), repr(\"a\"), repr(xs), repr(o));",
+            "    print(ord(\"a\"), ord(\"é\"), ord(str(1)), chr(65), bytes());",
+            "    print(1.5.to_bits(), float.from_bits(5));",
+            "    eprint();",
+            "    eprint(\"a\", 1);",
+            "    print(xs, t, {\"a\": [1]}, b\"x\");",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local xs: list<int>",
+            "  local o: int | None",
+            "  local p: list<int> | None",
+            "  local t: tuple<int, int>",
+            "  xs = [1:int, 2:int]:list<int>",
+            "  o = some(5:int):int | None",
+            "  p = xs:list<int> | None",
+            "  print(len(\"ab\":str):int, len(xs:list<int>):int, len(bytes([97, 98, 99]):bytes):int, len({1:int: 2:int}:dict<int, int>):int, len(set({1:int}):set<int>):int):None",
+            "  print(2:int, { (xs:list<int>, len(xs:list<int>):int):tuple<list<int>, int>; 2:int }:int, 3:int):None",
+            "  t = (1:int, 2:int):tuple<int, int>",
+            "  print(2:int):None",
+            "  print(float(1:int):float, fence(1.5:float):float, int(2.5:float):int, 3:int, abs(1:int):int, abs(1.5:float):float):None",
+            "  print(min(1:int, 2:int):int, max(1.0:float, 2.0:float):float, min(1.5:float, 2.5:float):float, max(3:int, 4:int):int):None",
+            "  print(str(1:int):str, \"a\":str, str(1.5:float):str, str(True:bool):str, str(o:int | None):str, repr(xs:list<int>):str, repr(p:list<int> | None):str, repr((1:int, \"a\":str):tuple<int, str>):str):None",
+            "  print(str(1:int):str, repr(\"a\":str):str, repr(xs:list<int>):str, repr(o:int | None):str):None",
+            "  print(97:int, 233:int, ord(str(1:int):str):int, chr(65:int):str, bytes([]):bytes):None",
+            "  print(1.5:float.to_bits():int, float.from_bits(5:int):float):None",
+            "  eprint():None",
+            "  eprint(\"a\":str, 1:int):None",
+            "  print(xs:list<int>, t:tuple<int, int>, {\"a\":str: [1:int]:list<int>}:dict<str, list<int>>, bytes([120]):bytes):None",
+        ],
+    );
+}
+
+fn test_values_that_cannot_be_printed() {
+    tests.rejects(
+        "values that cannot be printed",
+        [
+            "struct P {",
+            "    n: int",
+            "}",
+            "fn main() {",
+            "    print(None, nope, 1);",
+            "    print(print(1));",
+            "    print(1, end=\"\");",
+            "    let a = 1.5.bits(nope);",
+            "    let b = 1.5.to_bits(1);",
+            "    let c = float.from_bits(\"a\");",
+            "    let d = float.from_bits();",
+            "    let float = 1;",
+            "    let e = float.from_bits(1);",
+            "}",
+        ],
+        [
+            "cannot print a value of type `None` / ^[None] this expression produces no value",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot print a value of type `None` / ^[print(1)] this expression produces no value",
+            "the builtin `print` does not take keyword arguments / ^[end=\"\"] unexpected keyword argument",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`float` has no method `bits` / ^[bits] unknown method / help: `float` has `to_bits`",
+            "`float.to_bits` takes 0 arguments but 1 was supplied / ^[1.5.to_bits(1)] wrong number of arguments",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`float.from_bits` takes 1 argument but 0 were supplied / ^[float.from_bits()] wrong number of arguments",
+            "`int` has no method `from_bits` / ^[from_bits] `int` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+        ],
+    );
+}
+
+fn test_builtins_that_something_shadows() {
+    tests.accepts(
+        "builtins that something shadows",
+        [
+            "fn print(n: int) -> int { n }",
+            "fn len(s: str) -> str { s }",
+            "fn main() {",
+            "    let a = print(1);",
+            "    let b = len(\"a\");",
+            "    let set = 5;",
+            "    let c = set + 1;",
+            "}",
+        ],
+        [
+            "fn print(n: int) -> int [id=0, sym=ty_user_print, mod=<entry>]",
+            "  return n:int",
+            "fn len(s: str) -> str [id=1, sym=ty_user_len, mod=<entry>]",
+            "  return s:str",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  local a: int",
+            "  local b: str",
+            "  local set: int",
+            "  local c: int",
+            "  a = print(1:int):int",
+            "  b = len(\"a\":str):str",
+            "  set = 5:int",
+            "  c = (set:int + 1:int):int",
+        ],
+    );
+}
+
+fn test_constants_that_shadow_a_builtin() {
+    tests.rejects(
+        "constants that shadow a builtin",
+        [
+            "const ord: int = 1;",
+            "fn main() {",
+            "    let a = ord(\"a\");",
+            "    let b = ord + 1;",
+            "    let range = 3;",
+            "    let c: str = range(1);",
+            "}",
+        ],
+        [
+            "cannot call a value of type `int` / ^[ord] `ord` is a constant",
+            "cannot call a value of type `int` / ^[range] `range` is a variable",
+        ],
+    );
+}
+
+fn test_a_t_none_receiver() {
+    tests.rejects(
+        "a `T | None` receiver",
+        [
+            "fn f(o: str | None, p: list<int> | None) {",
+            "    let a = o.upper();",
+            "    let b = len(p);",
+            "    let c = o + \"a\";",
+            "    p.append(nope);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`str | None` may be `None` here / ^[o] this is `str | None`, not `str` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "`list<int> | None` may be `None` here / ^[p] this is `list<int> | None`, not `list<int>` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "`str | None` may be `None` here / ^[o] this is `str | None`, not `str` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`list<int> | None` may be `None` here / ^[p] this is `list<int> | None`, not `list<int>` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_arguments_and_defaults();
+    test_wrong_arguments();
+    test_missing_arguments();
+    test_what_cannot_be_called();
+    test_names_that_are_no_value();
+    test_builtins_with_the_wrong_arguments();
+    test_builtins();
+    test_values_that_cannot_be_printed();
+    test_builtins_that_something_shadows();
+    test_constants_that_shadow_a_builtin();
+    test_a_t_none_receiver();
+}

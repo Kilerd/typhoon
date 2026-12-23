@@ -1,0 +1,97 @@
+# Names read as values: locals and constants, and the names that are no value.
+
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.types_defs;
+
+pub trait NameReads {
+    fn check_name(self, name: Ident) -> HirExpr;
+}
+
+impl NameReads for Checker {
+    # A name read as a value.
+    fn check_name(self, name: Ident) -> HirExpr {
+        let span = name.span;
+        let text = name.as_str();
+        let descriptor = self.check_descriptor_name(name);
+        if descriptor is not None {
+            return descriptor;
+        }
+        let id = self.fn_state.scope.get(text);
+        if id is not None {
+            return check_local_read(self, id, name);
+        }
+        let key = self.key_of(name);
+        if key in self.consts {
+            return self.consts[key].value.to_expr(span);
+        }
+        if key in self.poisoned {
+            return self.error_expr(span);
+        }
+        if self.names_fn(name) {
+            let diag = diag_types.Diagnostic.error(f"`{text}` is a function, not a value");
+            diag.add_label(span, "functions cannot be used as values");
+            diag.add_help(f"call it: `{text}(...)`");
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        if is_builtin(text) {
+            let diag = diag_types.Diagnostic.error(f"the builtin `{text}` can only be called");
+            diag.add_label(span, "expected a value");
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        let block = self.extern_block_as_value(name);
+        if block is not None {
+            return block;
+        }
+        let ty = self.type_as_value(name);
+        if ty is not None {
+            return ty;
+        }
+        if text == "Result" {
+            return self.result_as_value(span);
+        }
+        let diag = diag_types.Diagnostic.error(f"cannot find value `{text}` in this scope");
+        diag.add_label(span, "not found in this scope");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+}
+
+fn check_local_read(c: Checker, id: int, name: Ident) -> HirExpr {
+    let span = name.span;
+    let local = c.fn_state.locals[id];
+    if local.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    let deferred = c.generics.validating and c.fn_state.reflect.saw_deferred_const;
+    if not c.fn_state.assigned.is_definite(id) and not deferred {
+        let text = name.as_str();
+        let diag = diag_types.Diagnostic.error(
+            f"use of possibly-uninitialized variable `{text}`",
+        );
+        diag.add_label(span, f"`{text}` may be uninitialized here");
+        diag.add_secondary(local.span, "it is only assigned on some paths");
+        diag.add_note("every path reaching a read must assign the variable, see DESIGN.md section 3.4");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    # A narrowed local reads as its payload.
+    return c.narrowed_read(id, HirExpr.new(HirExprKind.Local(id), local.ty, span));
+}
+
+# Whether `name` is one of the builtin functions.
+pub fn is_builtin(name: str) -> bool {
+    match name {
+        "print" | "eprint" | "len" | "range" | "float" | "int" | "bool" => { return True; }
+        "str" | "bytes" | "ord" | "chr" | "sorted" | "abs" | "min" => { return True; }
+        "max" | "repr" | "hash" | "panic" | "set" | "list" | "dict" => { return True; }
+        "tuple" => { return True; }
+        _ => { return False; }
+    }
+}

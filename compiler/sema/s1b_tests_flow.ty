@@ -1,0 +1,536 @@
+# Self-tests of conditions, loops, jumps, `return`, and calls that never return.
+
+import sema.s1b_tests_support as tests;
+
+fn test_conditions_and_chains() {
+    tests.accepts(
+        "conditions and chains",
+        [
+            "fn main() {",
+            "    let a = 1;",
+            "    if a > 0 {",
+            "        print(1);",
+            "    } else if a > 1 {",
+            "        print(2);",
+            "    } else if a > 2 {",
+            "        print(3);",
+            "    } else {",
+            "        print(4);",
+            "    }",
+            "    if a > 0 {}",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local a: int",
+            "  a = 1:int",
+            "  if (a:int > 0:int):bool:",
+            "    print(1:int):None",
+            "  else:",
+            "    if (a:int > 1:int):bool:",
+            "      print(2:int):None",
+            "    else:",
+            "      if (a:int > 2:int):bool:",
+            "        print(3:int):None",
+            "      else:",
+            "        print(4:int):None",
+            "  if (a:int > 0:int):bool:",
+        ],
+    );
+}
+
+fn test_early_returns_narrow() {
+    tests.accepts(
+        "early returns narrow",
+        [
+            "fn f(o: int | None, p: int | None) -> int {",
+            "    if o is None {",
+            "        return 0;",
+            "    }",
+            "    if p is not None {",
+            "        print(p + 1);",
+            "    } else {",
+            "        return o;",
+            "    }",
+            "    while p > 5 {",
+            "        return p;",
+            "    }",
+            "    return o + p;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(o: int | None, p: int | None) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  if (o:int | None is None):bool:",
+            "    return 0:int",
+            "  if (p:int | None is not None):bool:",
+            "    print((value(p:int | None):int + 1:int):int):None",
+            "  else:",
+            "    return value(o:int | None):int",
+            "  while (value(p:int | None):int > 5:int):bool:",
+            "    return value(p:int | None):int",
+            "  return (value(o:int | None):int + value(p:int | None):int):int",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_every_branch_exits() {
+    tests.accepts(
+        "every branch exits",
+        [
+            "fn f(n: int) -> int {",
+            "    if n > 0 {",
+            "        return 1;",
+            "    } else if n < 0 {",
+            "        panic(\"x\");",
+            "    } else {",
+            "        return 3;",
+            "    }",
+            "}",
+            "fn main() {",
+            "    let x = 1;",
+            "    while True {",
+            "        if x > 1 { break; } else { continue; }",
+            "    }",
+            "}",
+        ],
+        [
+            "fn f(n: int) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  if (n:int > 0:int):bool:",
+            "    return 1:int",
+            "  else:",
+            "    if (n:int < 0:int):bool:",
+            "      panic(\"x\":str)",
+            "    else:",
+            "      return 3:int",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  local x: int",
+            "  x = 1:int",
+            "  while True:bool:",
+            "    if (x:int > 1:int):bool:",
+            "      break",
+            "    else:",
+            "      continue",
+        ],
+    );
+}
+
+fn test_loops() {
+    tests.accepts(
+        "loops",
+        [
+            "fn main() {",
+            "    let mut n = 3;",
+            "    while n > 0 {",
+            "        n -= 1;",
+            "        if n == 1 { continue; }",
+            "        break;",
+            "    }",
+            "    for i in range(3) { print(i); }",
+            "    for i in range(1, 3) { print(i); }",
+            "    for mut i in range(1, 9, 2) { i += 1; print(i); }",
+            "    for c in \"abc\" { print(c); }",
+            "    for b in b\"abc\" { print(b); }",
+            "    for x in [1, 2] { print(x); }",
+            "    for k in {\"a\": 1} { print(k); }",
+            "    for e in {1, 2} { print(e); }",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local n: int",
+            "  local i: int",
+            "  local i-2: int",
+            "  local i-3: int",
+            "  local c: str",
+            "  local b: int",
+            "  local x: int",
+            "  local k: str",
+            "  local e: int",
+            "  n = 3:int",
+            "  while (n:int > 0:int):bool:",
+            "    n = (n:int - 1:int):int",
+            "    if (n:int == 1:int):bool:",
+            "      continue",
+            "    break",
+            "  for i in range(0:int, 3:int, 1:int):",
+            "    print(i:int):None",
+            "  for i-2 in range(1:int, 3:int, 1:int):",
+            "    print(i-2:int):None",
+            "  for i-3 in range(1:int, 9:int, 2:int):",
+            "    i-3 = (i-3:int + 1:int):int",
+            "    print(i-3:int):None",
+            "  for c in str \"abc\":str:",
+            "    print(c:str):None",
+            "  for b in bytes bytes([97, 98, 99]):bytes:",
+            "    print(b:int):None",
+            "  for x in list [1:int, 2:int]:list<int>:",
+            "    print(x:int):None",
+            "  for k in list keys({\"a\":str: 1:int}:dict<str, int>):list<str>:",
+            "    print(k:str):None",
+            "  for e in list keys(set({1:int, 2:int}):set<int>):list<int>:",
+            "    print(e:int):None",
+        ],
+    );
+}
+
+fn test_what_a_loop_forgets() {
+    tests.accepts(
+        "what a loop forgets",
+        [
+            "fn f(p: int | None) {",
+            "    let mut o: int | None = p;",
+            "    let mut q: int | None = p;",
+            "    if o is None { return; }",
+            "    if q is None { return; }",
+            "    print(q + o);",
+            "    for i in range(3) { o = None; print(q + i); }",
+            "    while q > 0 { print(q); }",
+            "    print(q);",
+            "    for q in [1] { print(q + 1); }",
+            "    print(q + 1);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(p: int | None) -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local o: int | None",
+            "  local q: int | None",
+            "  local i: int",
+            "  local q-4: int",
+            "  o = p:int | None",
+            "  q = p:int | None",
+            "  if (o:int | None is None):bool:",
+            "    return",
+            "  if (q:int | None is None):bool:",
+            "    return",
+            "  print((value(q:int | None):int + value(o:int | None):int):int):None",
+            "  for i in range(0:int, 3:int, 1:int):",
+            "    o = None:int | None",
+            "    print((value(q:int | None):int + i:int):int):None",
+            "  while (value(q:int | None):int > 0:int):bool:",
+            "    print(value(q:int | None):int):None",
+            "  print(value(q:int | None):int):None",
+            "  for q-4 in list [1:int]:list<int>:",
+            "    print((q-4:int + 1:int):int):None",
+            "  print((value(q:int | None):int + 1:int):int):None",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_what_a_loop_leaves() {
+    tests.rejects(
+        "what a loop leaves",
+        [
+            "fn f(p: int | None) {",
+            "    let mut o: int | None = p;",
+            "    let u: int;",
+            "    if o is None { return; }",
+            "    while o > 0 { o = None; }",
+            "    for i in range(3) { u = 1; }",
+            "    let mut v: int;",
+            "    for i in range(3) { v = 1; }",
+            "    print(o + 1);",
+            "    print(v);",
+            "    print(i);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`int | None` may be `None` here / ^[o] this is `int | None`, not `int` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "cannot initialize outer immutable variable `u` inside a loop / ^[u] this loop may assign it more than once / -[u] `u` is declared outside the loop / help: declare `let mut u` before the loop or initialize `u` outside the loop",
+            "`int | None` may be `None` here / ^[o] this is `int | None`, not `int` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "use of possibly-uninitialized variable `v` / ^[v] `v` may be uninitialized here / -[v] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "cannot find value `i` in this scope / ^[i] not found in this scope",
+        ],
+    );
+}
+
+fn test_conditions_that_are_not_bool() {
+    tests.rejects(
+        "conditions that are not `bool`",
+        [
+            "fn main() {",
+            "    let n = 1;",
+            "    if n { print(1); }",
+            "    while \"a\" { print(2); }",
+            "    if nope { print(3); } else if 1.5 { print(4); }",
+            "    if None { print(5); }",
+            "}",
+        ],
+        [
+            "mismatched types: expected `bool`, found `int` / ^[n] expected `bool`, found `int` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "mismatched types: expected `bool`, found `str` / ^[\"a\"] expected `bool`, found `str` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `bool`, found `float` / ^[1.5] expected `bool`, found `float` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "mismatched types: expected `bool`, found `None` / ^[None] expected `bool`, found `None` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+        ],
+    );
+}
+
+fn test_headers_of_counting_loops() {
+    tests.rejects(
+        "headers of counting loops",
+        [
+            "fn main() {",
+            "    for i in range() { print(i); }",
+            "    for i in range(1, 2, 3, 4) { print(i + \"a\"); }",
+            "    for i in range(stop=1) { print(i); }",
+            "    for i in range<int>(1) { print(i); }",
+            "    for i in range(\"a\", 1.5) { print(i + \"b\"); nope(); }",
+            "    let range = 1;",
+            "    for i in range(3) { print(i); }",
+            "}",
+        ],
+        [
+            "`range` takes 1, 2 or 3 arguments, but 0 were supplied / ^[range()] wrong number of arguments / help: `range(stop)`, `range(start, stop)` or `range(start, stop, step)`",
+            "`range` takes 1, 2 or 3 arguments, but 4 were supplied / ^[range(1, 2, 3, 4)] wrong number of arguments / help: `range(stop)`, `range(start, stop)` or `range(start, stop, step)`",
+            "`range` does not take keyword arguments / ^[stop=1] unexpected keyword argument",
+            "`range` is not generic / ^[range<int>(1)] unexpected type arguments / help: remove the `<...>`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `float` / ^[1.5] expected `int`, found `float` / help: use `int(x)` to convert a `float`",
+            "mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str` / -[i] this is an `int`",
+            "cannot find function `nope` in this scope / ^[nope] not found in this scope",
+            "cannot call a value of type `int` / ^[range] `range` is a variable",
+        ],
+    );
+}
+
+fn test_values_that_no_loop_walks() {
+    tests.rejects(
+        "values that no loop walks",
+        [
+            "fn f(o: list<int> | None) {",
+            "    for x in o { print(x + \"a\"); }",
+            "    for x in 5 { print(x); }",
+            "    for x in (1, 2) { print(x); }",
+            "    for x in nope { print(x); missing(); }",
+            "    for x in [1.5] { x = 2.5; }",
+            "    for x in 1.5 { break; }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`list<int> | None` may be `None` here / ^[o] this is `list<int> | None`, not `list<int>` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "cannot iterate over an `int` / ^[5] this is an `int` / note: see DESIGN.md section 3.5 / help: `for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
+            "cannot iterate over a `tuple<int, int>` / ^[(1, 2)] this is a `tuple<int, int>` / note: see DESIGN.md section 3.5 / help: `for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find function `missing` in this scope / ^[missing] not found in this scope",
+            "cannot assign to immutable loop variable `x` / ^[x] cannot assign to immutable loop variable / -[x] `x` is declared here / help: consider making this binding mutable: `for mut x in ...`",
+            "cannot iterate over a `float` / ^[1.5] this is a `float` / note: see DESIGN.md section 3.5 / help: `for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
+        ],
+    );
+}
+
+fn test_jumps_outside_of_a_loop() {
+    tests.rejects(
+        "jumps outside of a loop",
+        [
+            "fn main() {",
+            "    break;",
+            "    continue;",
+            "    if True { break; }",
+            "    for i in range(3) {}",
+            "    continue;",
+            "}",
+        ],
+        [
+            "`break` outside of a loop / ^[break] not inside a `while` or `for` loop",
+            "`continue` outside of a loop / ^[continue] not inside a `while` or `for` loop",
+            "`break` outside of a loop / ^[break] not inside a `while` or `for` loop",
+            "`continue` outside of a loop / ^[continue] not inside a `while` or `for` loop",
+        ],
+    );
+}
+
+fn test_returns() {
+    tests.rejects(
+        "returns",
+        [
+            "fn a() -> int {",
+            "    return;",
+            "}",
+            "fn b() {",
+            "    return 1;",
+            "}",
+            "fn c() -> int {",
+            "    return \"a\";",
+            "}",
+            "fn d() -> Result<int, str> {",
+            "    return 5;",
+            "}",
+            "fn e() -> Result<int, str> {",
+            "    return \"a\\n\\\"b\\\"\";",
+            "}",
+            "fn f(n: int) -> Result<int, float> {",
+            "    if n > 0 { return n; }",
+            "    if n > 1 { return 1.0; }",
+            "    if n > 2 { return n + 1; }",
+            "    if n > 3 { return 0.00001; }",
+            "    return \"a\";",
+            "}",
+            "fn g() -> Result<bool, str> {",
+            "    if True { True } else { False }",
+            "}",
+            "fn h() {",
+            "    return nope;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`return` with no value in function `a` returning `int` / ^[return] expected a `int` value / help: write `return <int>`",
+            "cannot return a value from function `b`, which returns no value / ^[1] this is a `int` value / help: add `-> int` to the signature of `b`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[5] expected `Result<int, str>`, found `int` / help: wrap it: `return Ok(5);`",
+            "mismatched types: expected `Result<int, str>`, found `str` / ^[\"a\\n\\\"b\\\"\"] expected `Result<int, str>`, found `str` / help: wrap it: `return Err(\"a\\n\\\"b\\\"\");`",
+            "mismatched types: expected `Result<int, float>`, found `int` / ^[n] expected `Result<int, float>`, found `int` / help: wrap it: `return Ok(n);`",
+            "mismatched types: expected `Result<int, float>`, found `float` / ^[1.0] expected `Result<int, float>`, found `float` / help: wrap it: `return Err(1.0);`",
+            "mismatched types: expected `Result<int, float>`, found `int` / ^[n + 1] expected `Result<int, float>`, found `int` / help: wrap it: `return Ok(...);`",
+            "mismatched types: expected `Result<int, float>`, found `float` / ^[0.00001] expected `Result<int, float>`, found `float` / help: wrap it: `return Err(1e-5);`",
+            "mismatched types: expected `Result<int, float>`, found `str` / ^[\"a\"] expected `Result<int, float>`, found `str`",
+            "mismatched types: expected `Result<bool, str>`, found `bool` / ^[True] expected `Result<bool, str>`, found `bool` / help: wrap it: `return Ok(True);`",
+            "mismatched types: expected `Result<bool, str>`, found `bool` / ^[False] expected `Result<bool, str>`, found `bool` / help: wrap it: `return Ok(False);`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_returns_of_nothing() {
+    tests.accepts(
+        "returns of nothing",
+        [
+            "fn log() {}",
+            "fn a() { return; }",
+            "fn b() { return None; }",
+            "fn c() { return log(); }",
+            "fn d() -> int | None { return None; }",
+            "fn e() -> int | None { return 1; }",
+            "fn main() {}",
+        ],
+        [
+            "fn log() -> None [id=0, sym=ty_user_log, mod=<entry>]",
+            "fn a() -> None [id=1, sym=ty_user_a, mod=<entry>]",
+            "  return",
+            "fn b() -> None [id=2, sym=ty_user_b, mod=<entry>]",
+            "  return",
+            "fn c() -> None [id=3, sym=ty_user_c, mod=<entry>]",
+            "  log():None",
+            "  return",
+            "fn d() -> int | None [id=4, sym=ty_user_d, mod=<entry>]",
+            "  return None:int | None",
+            "fn e() -> int | None [id=5, sym=ty_user_e, mod=<entry>]",
+            "  return some(1:int):int | None",
+            "fn main() -> None [id=6, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_calls_that_never_return() {
+    tests.rejects(
+        "calls that never return",
+        [
+            "fn f(n: int) -> int {",
+            "    panic(\"a\", 1)",
+            "}",
+            "fn g(n: int) -> int {",
+            "    panic(message=\"a\")",
+            "}",
+            "fn h(n: int) -> int {",
+            "    panic(5)",
+            "}",
+            "fn i(n: int) -> int {",
+            "    panic(nope)",
+            "}",
+            "fn j(n: int) -> int {",
+            "    let x = panic(\"a\");",
+            "    n + panic(\"b\")",
+            "}",
+            "fn k(panic: int) -> int {",
+            "    panic(\"a\")",
+            "}",
+            "fn l() -> int {",
+            "    panic()",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`panic` takes exactly one argument, the message / ^[panic(\"a\", 1)] expected `panic(\"message\")`",
+            "`panic` takes exactly one argument, the message / ^[panic(message=\"a\")] expected `panic(\"message\")`",
+            "mismatched types: expected `str`, found `int` / ^[5] expected `str`, found `int`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`panic(...)` can only be used as a statement / ^[panic(\"a\")] `panic` produces no value / help: call it as a statement, e.g. `if bad { panic(\"...\"); }`",
+            "`panic(...)` can only be used as a statement / ^[panic(\"b\")] `panic` produces no value / help: call it as a statement, e.g. `if bad { panic(\"...\"); }`",
+            "cannot call a value of type `int` / ^[panic] `panic` is a variable",
+            "`panic` takes exactly one argument, the message / ^[panic()] expected `panic(\"message\")`",
+        ],
+    );
+}
+
+fn test_std_process_exit() {
+    tests.accepts(
+        "`std.process.exit`",
+        [
+            "import std.process;",
+            "import std.process.exit;",
+            "fn f(n: int) -> int {",
+            "    if n > 0 { process.exit(1); }",
+            "    if n > 1 { panic(\"x\") }",
+            "    exit(n)",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(n: int) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  if (n:int > 0:int):bool:",
+            "    std.process.exit(1:int)",
+            "  if (n:int > 1:int):bool:",
+            "    panic(\"x\":str)",
+            "  std.process.exit(n:int)",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_wrong_uses_of_std_process_exit() {
+    tests.rejects(
+        "wrong uses of `std.process.exit`",
+        [
+            "import std.process.exit;",
+            "fn f(n: int) -> int {",
+            "    exit(\"a\")",
+            "}",
+            "fn g(n: int) -> int {",
+            "    exit(1, 2);",
+            "}",
+            "fn h(exit: int) -> int {",
+            "    exit(1)",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`std.process.exit` takes 1 argument but 2 were supplied / ^[exit(1, 2)] wrong number of arguments",
+            "cannot call a value of type `int` / ^[exit] `exit` is a variable",
+        ],
+    );
+}
+
+pub fn run() {
+    test_conditions_and_chains();
+    test_early_returns_narrow();
+    test_every_branch_exits();
+    test_loops();
+    test_what_a_loop_forgets();
+    test_what_a_loop_leaves();
+    test_conditions_that_are_not_bool();
+    test_headers_of_counting_loops();
+    test_values_that_no_loop_walks();
+    test_jumps_outside_of_a_loop();
+    test_returns();
+    test_returns_of_nothing();
+    test_calls_that_never_return();
+    test_std_process_exit();
+    test_wrong_uses_of_std_process_exit();
+}

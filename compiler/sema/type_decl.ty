@@ -1,9 +1,13 @@
-# The declaration of a type with members of its own: a `struct`, a `union`, or
-# an `enum`.
+# The declaration of a type with members of its own, a `struct`, a `union`, or an
+# `enum`, and what its `impl` blocks add to it.
 
 import ast.items.EnumDecl;
 import ast.items.StructDecl;
+import ast.types.GenericParam;
 import ast.types.Ident;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitImpl;
+import sema.symbols.MethodDecl;
 
 pub union TypeDecl {
     Struct(StructDecl)
@@ -24,4 +28,22 @@ impl TypeDecl {
             TypeDecl.Enum(decl) => { return decl.is_pub; }
         }
     }
+
+    pub fn generics(self) -> list<GenericParam> {
+        match self {
+            TypeDecl.Struct(decl) => { return decl.generics; }
+            TypeDecl.Enum(decl) => { return decl.generics; }
+        }
+    }
+}
+
+# A type together with everything its `impl` blocks add to it: the traits it
+# implements, each with the span its conformance problems are reported at, the
+# builtin ones among them that are derived, and every method and associated
+# function, `impl` block by `impl` block in source order.
+pub struct TypeDef {
+    decl: TypeDecl
+    traits: list<TraitImpl>
+    derived: list<BuiltinTrait>
+    methods: list<MethodDecl>
 }

@@ -312,25 +312,16 @@ fn test_skipped_code() {
 
 # ---- What is not ported ----
 
-# Nothing that needs a missing pass is accepted, and its result is quiet.
+# No operator that needs a missing pass is accepted, and its result is quiet.
 fn test_not_ported() {
-    let branches = "if c { 1 } else { 2 }";
     let method = "on a struct, union or enum value";
     tests.rejects(
         "passes that are not ported",
         ["struct P {", "    n: int", "}"],
-        "(c: bool, p: P, t: tuple<int, int>, mut n: int)",
+        "(p: P, t: tuple<int, int>)",
         [
-            "let a = [1];",
-            f"let mut b: int = {branches};",
-            f"let (d, e) = {branches};",
-            f"n = {branches};",
-            f"z = {branches};",
-            f"let u: None = {branches};",
-            "let v: str = u;",
-            "let g: str = a + z + d + e;",
-            "let q: str = n;",
             "let h = -p;",
+            "let g: str = h + h;",
             "let i = p + nope;",
             "let j = p == p;",
             "let k = 1 > p;",
@@ -340,14 +331,6 @@ fn test_not_ported() {
             "let s = Ok(1) == Err(2);",
         ],
         [
-            missing("this expression", "[1]"),
-            missing("a value with branches", branches),
-            missing("a value with branches", branches),
-            missing("a value with branches", branches),
-            missing("a value with branches", branches),
-            "cannot declare `u` with type `None` / ^[None] `None` is not a value type",
-            missing("a value with branches", branches),
-            "mismatched types: expected `str`, found `int` / ^[n] expected `str`, found `int`",
             missing(f"`-` {method}", "-"),
             "cannot find value `nope` in this scope / ^[nope] not found in this scope",
             missing(f"`+` {method}", "+"),
@@ -356,9 +339,9 @@ fn test_not_ported() {
             missing("the order of two tuples", "t < t"),
             missing("`Repr` of a struct, union or enum", "p"),
             "cannot find value `nope` in this scope / ^[nope] not found in this scope",
-            missing("this expression", "Ok(1)"),
-            missing("this expression", "Ok(1)"),
-            missing("this expression", "Err(2)"),
+            missing("`Ok(...)`", "Ok(1)"),
+            missing("`Ok(...)`", "Ok(1)"),
+            missing("`Err(...)`", "Err(2)"),
         ],
     );
 }

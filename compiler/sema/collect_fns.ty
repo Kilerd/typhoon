@@ -1,0 +1,273 @@
+# Function signatures, and the second pass, which checks the bodies.
+
+import ast.items.FnDecl;
+import ast.items.Param;
+import diag.types as diag_types;
+import sema.bindings;
+import sema.collect_decls;
+import sema.hir_nodes.HirBlock;
+import sema.hir_program.HirFunction;
+import sema.mod_names;
+import sema.resolve;
+import sema.state.Checker;
+import sema.state_fn.Binding;
+import sema.state_fn.FnState;
+import sema.state_modules;
+import sema.symbols;
+import sema.symbols.FnSig;
+import sema.symbols.ParamSig;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_names;
+
+pub trait FunctionPass {
+    fn collect_fn(self, decl: FnDecl, id: int, nominal: Nominal | None) -> bool;
+    fn self_outside_impl(self, decl: FnDecl);
+    fn check_function(self, decl: FnDecl, id: int) -> HirFunction;
+    fn check_entry_point(self, decls: list<FnDecl>, whole_file: tuple<int, int, int>) -> int | None;
+}
+
+impl FunctionPass for Checker {
+    # Records the signature of `decl` under `id`, returning whether its body should be
+    # checked. A function of an `impl` block of `nominal` is a method when its first
+    # parameter is the untyped `self`, an associated function otherwise.
+    fn collect_fn(self, decl: FnDecl, id: int, nominal: Nominal | None) -> bool {
+        # Generic free functions never get here; a method takes the type parameters of
+        # its struct, never its own.
+        if len(decl.generics) > 0 {
+            self.reject_generic_method(decl);
+            return False;
+        }
+        self.display_from(decl.name.span);
+        let key = self.decl_key(decl.name);
+        let names = fn_names(self, decl, id, nominal, key);
+        if names is None {
+            return False;
+        }
+
+        # `Self` names the type inside its `impl` blocks.
+        let mut self_ty: int | None = None;
+        if nominal is not None {
+            self_ty = self.types.nominal_ty(nominal);
+            self.generics.env.append(("Self", self.types.nominal_ty(nominal)));
+        }
+        let params = collect_params(self, decl, self_ty);
+        let written = decl.ret;
+        let ret = if written is None { types_defs.TYPE_UNIT } else { self.resolve_type(written) };
+        if self_ty is not None {
+            let _ = self.generics.env.pop();
+        }
+        self.sigs.append(FnSig(
+            name=names[0],
+            symbol=names[1],
+            params=params,
+            ret=ret,
+            name_span=decl.name.span,
+            self_ty=self_ty,
+            has_receiver=decl.is_method(),
+        ));
+        if nominal is None {
+            self.fn_index[key] = id;
+        }
+        return True;
+    }
+
+    # Reports `self` on a function outside an `impl` block.
+    fn self_outside_impl(self, decl: FnDecl) {
+        let diag = diag_types.Diagnostic.error(
+            "`self` is only allowed on a method of a struct",
+        );
+        diag.add_label(decl.params[0].span, "not inside an `impl` block");
+        diag.add_help("declare this function in an `impl Name { ... }` block");
+        self.error(diag);
+    }
+
+    # Checks the body of the function `id`.
+    fn check_function(self, decl: FnDecl, id: int) -> HirFunction {
+        self.display_from(decl.span);
+        let sig = self.sigs[id];
+        let module = self.modules.qualifier(self.module_of(decl.span));
+        let shown = state_modules.strip_qualifier(sig.name, module);
+        let ret = sig.ret;
+        self.fn_state = FnState.new(shown, ret);
+        let written = decl.ret;
+        if written is not None {
+            self.fn_state.ret_span = written.span;
+        }
+        self.fn_state.is_main = "main" in self.fn_index and self.fn_index["main"] == id;
+        # A copy of a trait default that failed its own check would only repeat those
+        # diagnostics.
+        if self.is_poisoned_default(decl) {
+            return hir_function(self, decl, sig, module, [], HirBlock.empty());
+        }
+        let self_ty = sig.self_ty;
+        if self_ty is not None {
+            self.generics.env.append(("Self", self_ty));
+        }
+
+        # Parameters are assigned on entry; only a `mut` one may be assigned again.
+        let params: list<int> = [];
+        for index in range(len(sig.params)) {
+            let param = sig.params[index];
+            let mut declared: Param | None = None;
+            if index < len(decl.params) {
+                declared = decl.params[index];
+            }
+            let binding = Binding.param(declared);
+            params.append(self.declare_local(param.name, param.ty, param.span, binding, True));
+        }
+
+        # The value of the body is the result of the function.
+        let checked = self.check_block_in(decl.body, self.body_context());
+        let body = self.finish_body(decl.name, checked);
+        if self_ty is not None {
+            let _ = self.generics.env.pop();
+        }
+        return hir_function(self, decl, sig, module, params, body);
+    }
+
+    # Checks the entry point `fn main() {}` and returns its id.
+    fn check_entry_point(
+        self,
+        decls: list<FnDecl>,
+        whole_file: tuple<int, int, int>,
+    ) -> int | None {
+        if "main" not in self.fn_index {
+            let diag = diag_types.Diagnostic.error("this program has no `main` function");
+            diag.add_label(whole_file, "this file declares no entry point");
+            diag.add_help("add `fn main() {}` as the entry point");
+            diag.add_note("every program needs an entry point, see DESIGN.md section 3.3");
+            self.error(diag);
+            return None;
+        }
+        let id = self.fn_index["main"];
+        let decl = decls[id];
+        if len(decl.params) > 0 {
+            let diag = diag_types.Diagnostic.error("`main` must not take parameters");
+            diag.add_label(decl.params[0].span, "unexpected parameter");
+            self.error(diag);
+        }
+        let ret = decl.ret;
+        if ret is not None {
+            self.check_main_return(self.sigs[id].ret, ret.span);
+        }
+        return id;
+    }
+}
+
+# The name diagnostics and the program give the function `decl`, whose key is `key`,
+# and its symbol; a method of `nominal` is recorded under `id`. `None` after
+# reporting why `decl` gets no signature.
+fn fn_names(
+    c: Checker,
+    decl: FnDecl,
+    id: int,
+    nominal: Nominal | None,
+    key: str,
+) -> tuple<str, str> | None {
+    let name = decl.name.as_str();
+    if nominal is None {
+        if decl.is_method() {
+            c.self_outside_impl(decl);
+            return None;
+        }
+        if c.duplicate_name(key, decl.name.span) {
+            return None;
+        }
+        c.poisoned.discard(key);
+        return (key, symbols.mangle(symbols.symbol_of_key(key)));
+    }
+    # Every repeated name was reported when the `impl` blocks were gathered.
+    if c.methods.contains(nominal, name) {
+        let ty = c.types.nominal_bare_name(nominal);
+        let diag = diag_types.Diagnostic.error(
+            f"the method `{name}` is declared twice on `{ty}`",
+        );
+        diag.add_label(decl.name.span, "duplicate method");
+        c.error(diag);
+        return None;
+    }
+    c.methods.insert(nominal, name, id);
+    let symbol = symbols.method_symbol(c.types.nominal_symbol(nominal), name);
+    return (f"{c.types.qualified_nominal_name(nominal)}.{name}", symbols.symbol_safe(symbol));
+}
+
+# The parameters of `decl`, whose `self` is a `self_ty`.
+fn collect_params(c: Checker, decl: FnDecl, self_ty: int | None) -> list<ParamSig> {
+    let params: list<ParamSig> = [];
+    for param in decl.params {
+        let ty = param_type(c, param, self_ty);
+        let name = param.name.as_str();
+        if names_param(params, name) {
+            let diag = diag_types.Diagnostic.error(f"the parameter `{name}` is declared twice");
+            diag.add_label(param.name.span, "duplicate parameter");
+            c.error(diag);
+        }
+        let default = c.constant_default(param.default, ty);
+        params.append(ParamSig(name=name, ty=ty, span=param.name.span, default=default));
+    }
+    # A parameter without a default may not follow one with a default.
+    let mut defaulted = False;
+    for param in params {
+        if param.default is not None {
+            defaulted = True;
+        } else if defaulted {
+            let diag = diag_types.Diagnostic.error(
+                f"parameter `{param.name}` has no default but follows one that has",
+            );
+            diag.add_label(param.span, "add a default, or move this parameter earlier");
+            c.error(diag);
+            break;
+        }
+    }
+    return params;
+}
+
+fn param_type(c: Checker, param: Param, self_ty: int | None) -> int {
+    let written = param.ty;
+    if written is not None {
+        return c.resolve_type(written);
+    }
+    # `self` is never annotated; its type is the enclosing one.
+    if self_ty is not None {
+        if param.is_self {
+            return self_ty;
+        }
+    }
+    # The parser already reported the missing annotation.
+    return types_defs.TYPE_ERROR;
+}
+
+fn names_param(params: list<ParamSig>, name: str) -> bool {
+    for param in params {
+        if param.name == name {
+            return True;
+        }
+    }
+    return False;
+}
+
+# The checked function `sig` of `module`, which takes the locals of the current
+# state.
+fn hir_function(
+    c: Checker,
+    decl: FnDecl,
+    sig: FnSig,
+    module: str,
+    params: list<int>,
+    body: HirBlock,
+) -> HirFunction {
+    let locals = c.fn_state.locals;
+    c.fn_state.locals = [];
+    return HirFunction(
+        name=sig.name,
+        symbol=sig.symbol,
+        module=module,
+        params=params,
+        ret=c.fn_state.ret_ty,
+        locals=locals,
+        body=body,
+        span=decl.span,
+        tree_slots=c.fn_state.tree_slots,
+    );
+}
