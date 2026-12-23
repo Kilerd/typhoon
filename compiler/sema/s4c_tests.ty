@@ -1,0 +1,28 @@
+# Self-tests of how a `match` is lowered: its decision tree or its arms one by one, the bounds
+# between the two, and what its arms leave behind.
+
+import sema.s4c_tests_arms;
+import sema.s4c_tests_bounds;
+import sema.s4c_tests_counts;
+import sema.s4c_tests_hoists;
+import sema.s4c_tests_mistakes;
+import sema.s4c_tests_paths;
+import sema.s4c_tests_places;
+import sema.s4c_tests_recovery;
+import sema.s4c_tests_rooms;
+import sema.s4c_tests_trees;
+import sema.s4c_tests_values;
+
+pub fn run() {
+    s4c_tests_trees.run();
+    s4c_tests_paths.run();
+    s4c_tests_arms.run();
+    s4c_tests_hoists.run();
+    s4c_tests_places.run();
+    s4c_tests_bounds.run();
+    s4c_tests_counts.run();
+    s4c_tests_rooms.run();
+    s4c_tests_values.run();
+    s4c_tests_mistakes.run();
+    s4c_tests_recovery.run();
+}

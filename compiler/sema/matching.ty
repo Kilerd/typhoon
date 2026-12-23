@@ -1,0 +1,385 @@
+# `match` statements and expressions: the subject is an ordinary expression evaluated once; each
+# arm's pattern is checked against its type, each arm body runs in a scope of its own with the
+# pattern's bindings, and the search over the patterns makes every arm reachable and the whole
+# `match` exhaustive.
+#
+# Every arm starts from the state before the `match`; the states of the arms that fall through are
+# joined afterwards, as for the branches of an `if`.
+
+import ast.nodes.MatchArm;
+import sema.block_branches.Branch;
+import sema.block_types;
+import sema.block_types.ArmValue;
+import sema.block_types.Checked;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.Discarded;
+import sema.block_types.MatchParts;
+import sema.block_types.MatchTail;
+import sema.block_types.Outcome;
+import sema.block_types.Sink;
+import sema.block_types.Tail;
+import sema.hir_build;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.match_analysis;
+import sema.match_arm_by_arm;
+import sema.match_budget.TooComplex;
+import sema.match_check;
+import sema.match_lower;
+import sema.match_parts;
+import sema.match_pats.ArmPattern;
+import sema.match_pats.PatBinding;
+import sema.match_reads.ArmLowering;
+import sema.match_report.Report;
+import sema.match_tree.Tree;
+import sema.match_tree_budget.Room;
+import sema.match_tree_cost;
+import sema.match_tree_emit;
+import sema.match_usefulness.Usefulness;
+import sema.match_variants;
+import sema.state.Checker;
+import sema.state_fn.Binding;
+import sema.state_fn.BindingKind;
+import sema.state_fn.Flow;
+import sema.state_fn.FlowSnapshot;
+import sema.types_defs;
+
+# What the arms checked so far agree on, joined one arm at a time, as each is checked: only one
+# state is kept, however many arms there are. `flow` is whether any of them falls through, and
+# `arms` how many were joined.
+pub struct ArmJoin {
+    flow: Flow
+    state: FlowSnapshot
+    arms: int
+}
+
+impl ArmJoin {
+    pub fn new() -> Self {
+        return ArmJoin(flow=Flow.Diverges, state=FlowSnapshot.empty(), arms=0);
+    }
+
+    # Joins the state an arm left with `flow`, which it takes over, and of which only the locals
+    # before the `match`, the first `visible`, are kept: those an arm declares are gone after it.
+    pub fn add(self, flow: Flow, left: FlowSnapshot, visible: int) {
+        left.assigned.truncate(visible);
+        left.narrowed.truncate(visible);
+        self.state = FlowSnapshot.join(self.flow, self.state, flow, left);
+        if not flow.diverges() {
+            self.flow = Flow.Falls;
+        }
+        self.arms += 1;
+    }
+}
+
+# The patterns of the arms of a `match`, checked before their bodies.
+#
+# `types` has the type of each binding of each arm, narrowed where the arms before it leave no
+# `None`. `found` is what the search found, unreachable arms and `|` alternatives and the missing
+# patterns, held back until it has decided everything, and `failed` whether a pattern failed to
+# check.
+pub struct ArmPatterns {
+    patterns: list<ArmPattern>
+    types: list<list<int>>
+    found: list<Report>
+    failed: bool
+}
+
+# The checked arms of a `match`, whose values are not stored yet, what their diagnostics need, and
+# whether any falls through.
+struct ArmBodies {
+    arms: list<ArmValue>
+    branches: list<Branch>
+    flow: Flow
+}
+
+pub trait MatchChecks {
+    fn check_match(self, parts: MatchParts) -> tuple<HirStmt | None, Flow>;
+    fn check_match_value(self, parts: MatchParts, ctx: Context) -> Checked;
+    fn store_match(self, tail: MatchTail, sink: Sink) -> HirStmt;
+}
+
+impl MatchChecks for Checker {
+    # `match subject { arms }` as a statement: its arms are in discard context.
+    fn check_match(self, parts: MatchParts) -> tuple<HirStmt | None, Flow> {
+        let checked = self.check_match_value(parts, Context.Discard(Discarded.MatchArm));
+        let flow = checked.outcome.flow();
+        return (block_types.into_stmt(self.store(checked, Sink.Discard)), flow);
+    }
+
+    # `match subject { arms }`, whose arm bodies are checked in `ctx`: its value has the target's
+    # type in a target context, and that of its first arm with a value in the no-target one. It
+    # diverges when every arm does.
+    #
+    # The patterns are checked first, and the search asked about them; the arm bodies only once that
+    # is done. When the checks run out of work, the `match` gets that one error and nothing else:
+    # what the patterns and the search found before is dropped, and neither the patterns after nor
+    # any arm body is checked.
+    fn check_match_value(self, parts: MatchParts, ctx: Context) -> Checked {
+        let subject = self.check_expr(parts.subject);
+        let mark = self.diags.len();
+        let checked = patterns_of(self, parts, subject.ty);
+        if checked is Err {
+            while self.diags.len() > mark {
+                let _ = self.diags.items.pop();
+            }
+            return too_complex(self, parts, ctx);
+        }
+        let rejected = checked.failed or len(checked.found) > 0 or len(parts.arms) == 0;
+        for report in checked.found {
+            self.error(report.diag);
+        }
+        # The depth of the trees nested in these arms, from zero.
+        let outer_depth = self.fn_state.tree_depth;
+        self.fn_state.tree_depth = 0;
+        let bodies = check_arm_bodies(self, parts.arms, checked, ctx);
+        let nested = self.fn_state.tree_depth;
+        self.fn_state.tree_depth = outer_depth;
+        let ty = self.judge_branches(Construct.Match, ctx, bodies.branches);
+        if rejected {
+            self.fn_state.tree_depth = max(nested, outer_depth);
+            if bodies.flow.diverges() {
+                return Checked.bare(Outcome.Diverges);
+            }
+            return Checked.bare(Outcome.reported(parts.span));
+        }
+        let tail = MatchTail(
+            subject=subject,
+            arms=bodies.arms,
+            keyword=parts.keyword,
+            span=parts.span,
+            nested=nested,
+        );
+        return checked_match(self, tail, ctx, bodies.flow, ty);
+    }
+
+    # The statement `tail` lowers to once each arm stores its value by `sink`: the trees in the arms
+    # first, then that of the `match`.
+    fn store_match(self, tail: MatchTail, sink: Sink) -> HirStmt {
+        let outer_depth = self.fn_state.tree_depth;
+        self.fn_state.tree_depth = tail.nested;
+        self.fn_state.match_scratch.depth += 1;
+        let arms: list<ArmLowering> = [];
+        for arm in tail.arms {
+            let falls = not arm.body.outcome.diverges();
+            let body = self.store(arm.body, sink);
+            arms.append(ArmLowering(pat=arm.pat, locals=arm.locals, body=body, falls=falls));
+        }
+        self.fn_state.match_scratch.depth -= 1;
+        let stmt = lower_match(self, tail.subject, arms, tail.keyword);
+        self.fn_state.tree_depth = max(self.fn_state.tree_depth, outer_depth);
+        return stmt;
+    }
+}
+
+fn patterns_of(c: Checker, parts: MatchParts, ty: int) -> Result<ArmPatterns, TooComplex> {
+    let usefulness = Usefulness.new()?;
+    return check_arm_patterns(c, parts.arms, ty, parts.keyword, usefulness);
+}
+
+# The result of a `match` whose checks ran out of work. The code after it is checked as after an
+# error: as if a statement did not fall through, and as if its arms assigned each local they might
+# assign, so that nothing they might have done is reported again.
+fn too_complex(c: Checker, parts: MatchParts, ctx: Context) -> Checked {
+    c.report_too_complex(parts.keyword);
+    c.assume_arms_ran(parts.arms);
+    match ctx {
+        Context.Discard(_) => { return Checked.bare(Outcome.Diverges); }
+        _ => { return Checked.bare(Outcome.reported(parts.span)); }
+    }
+}
+
+# The result of the accepted `match` `tail`, whose arms are in `ctx` and leave it with `flow`; its
+# value has the type `ty`.
+fn checked_match(c: Checker, tail: MatchTail, ctx: Context, flow: Flow, ty: int) -> Checked {
+    let is_value = match ctx {
+        Context.Discard(_) => { False }
+        Context.Target(..) | Context.NoTarget => { not flow.diverges() }
+    };
+    if is_value {
+        return Checked.bare(Outcome.Value(tail=Tail.Match(tail), ty=ty));
+    }
+    # A statement, or arms that all exit: nothing is stored, and the tree is built now.
+    let block = HirBlock(stmts=[c.store_match(tail, Sink.Discard)]);
+    if flow.diverges() {
+        return Checked(block=block, outcome=Outcome.Diverges);
+    }
+    let unit = HirExpr.new(HirExprKind.Unit, types_defs.TYPE_UNIT, tail.span);
+    let outcome = Outcome.Value(tail=Tail.Expr(unit), ty=types_defs.TYPE_UNIT);
+    return Checked(block=block, outcome=outcome);
+}
+
+# Checks the pattern of each of `arms` against the subject type `ty`, and asks `usefulness`, which
+# holds no arm yet, whether each is reachable, how its bindings narrow, and, at the `match` keyword
+# `at`, what no arm matches. A pattern that failed to check stands for anything, so past one nothing
+# more is asked; an arm or alternative that no value reaches does not keep the `match` from being
+# checked for exhaustiveness.
+pub fn check_arm_patterns(
+    c: Checker,
+    arms: list<MatchArm>,
+    ty: int,
+    at: tuple<int, int, int>,
+    usefulness: Usefulness,
+) -> Result<ArmPatterns, TooComplex> {
+    let checked = ArmPatterns(patterns=[], types=[], found=[], failed=False);
+    let mut catch_all: ArmPattern | None = None;
+    for arm in arms {
+        let pattern = c.check_arm_pattern(arm.pattern, ty, usefulness)?;
+        checked.patterns.append(pattern);
+        checked.failed = checked.failed or pattern.failed;
+        if checked.failed {
+            checked.types.append([binding.ty for binding in pattern.bindings]);
+        } else {
+            let id = usefulness.intern(pattern.pat)?;
+            for report in c.find_unreachable(usefulness, catch_all, pattern, id, ty)? {
+                checked.found.append(report);
+            }
+            checked.types.append(c.binding_types(usefulness, pattern, id, ty)?);
+            usefulness.add_arm(id)?;
+        }
+        if catch_all is None and pattern.pat.is_catch_all() {
+            catch_all = pattern;
+        }
+    }
+    if not checked.failed and len(arms) > 0 {
+        let missing = c.non_exhaustive(usefulness, ty, at)?;
+        if missing is not None {
+            checked.found.append(missing);
+        }
+    }
+    return Ok(checked);
+}
+
+# Checks the body of each of `arms`, whose patterns were checked into `checked`, in `ctx`: every arm
+# starts from the state before the `match`, and the states of those that fall through are joined
+# after it.
+fn check_arm_bodies(
+    c: Checker,
+    arms: list<MatchArm>,
+    checked: ArmPatterns,
+    ctx: Context,
+) -> ArmBodies {
+    let entry = c.save_flow_snapshot();
+    let visible = len(c.fn_state.locals);
+    let values: list<ArmValue> = [];
+    let branches: list<Branch> = [];
+    let join = ArmJoin.new();
+    c.fn_state.match_scratch.depth += 1;
+    for index in range(len(arms)) {
+        let (arm, pattern) = (arms[index], checked.patterns[index]);
+        c.restore_flow_snapshot(entry);
+        let scope = c.push_scope();
+        let locals = declare_bindings(c, pattern.bindings, checked.types[index]);
+        let body = c.check_block_in(arm.body, ctx);
+        c.pop_scope(scope);
+        branches.append(Branch.of("match arm", arm.body, body));
+        let left = c.swap_flow_snapshot(FlowSnapshot.empty());
+        join.add(body.outcome.flow(), left, visible);
+        values.append(ArmValue(pat=pattern.pat, locals=locals, body=body));
+    }
+    c.fn_state.match_scratch.depth -= 1;
+    return ArmBodies(arms=values, branches=branches, flow=join_arms(c, join, entry));
+}
+
+# Declares the bindings of one arm in the current scope, with their (possibly narrowed) `types`,
+# returning their locals.
+fn declare_bindings(c: Checker, bindings: list<PatBinding>, types: list<int>) -> list<int> {
+    let locals: list<int> = [];
+    for index in range(len(bindings)) {
+        let (binding, ty) = (bindings[index], types[index]);
+        let mut kind = Binding.hidden();
+        if ty != types_defs.TYPE_ERROR {
+            kind = Binding(
+                kind=BindingKind.Pattern,
+                mutable=binding.mutable,
+                loop_depth=c.fn_state.loop_depth,
+            );
+        }
+        locals.append(c.declare_local(binding.name.as_str(), ty, binding.name.span, kind, True));
+    }
+    return locals;
+}
+
+# Makes the state after a `match` whose arms were joined into `join` the live one: what every arm
+# that falls through agrees on. The `match` diverges when every arm does, and then, as after an
+# `if` whose branches all diverge, nothing counts as assigned or narrowed. `entry` is the state
+# before it.
+fn join_arms(c: Checker, join: ArmJoin, entry: FlowSnapshot) -> Flow {
+    if join.arms == 0 {
+        let _ = c.swap_flow_snapshot(entry);
+        return Flow.Falls;
+    }
+    let _ = c.swap_flow_snapshot(join.state);
+    return join.flow;
+}
+
+# The statement a checked `match` lowers to: the subject stored in a hidden local, then its decision
+# tree, or the arms one after another when no tree within the bounds fits them. A `None` subject has
+# one value, so it only runs for its effects.
+fn lower_match(
+    c: Checker,
+    subject: HirExpr,
+    arms: list<ArmLowering>,
+    span: tuple<int, int, int>,
+) -> HirStmt {
+    # The trees in the arms add tests to the paths through this one already.
+    let nested = c.fn_state.tree_depth;
+    let tree = tree_of(c, arms, subject.ty, nested);
+    # The subject of a tree is `match.tree`, so that every local a tree declares is known by its
+    # name.
+    let name = if tree is None { "match" } else { "match.tree" };
+    let (first, at) = store_subject(c, subject, name, span);
+    let stmts = [first];
+    let mut lowered: list<HirStmt> = [];
+    if tree is not None {
+        c.fn_state.tree_slots += tree.slots;
+        c.fn_state.tree_nodes += tree.nodes;
+        # A tree of `d` tests on a path counts as `d - 1` more for the `match` whose arm holds it.
+        c.fn_state.tree_depth = nested + max(tree.depth - 1, 0);
+        lowered = c.emit_tree(tree, at, arms);
+    } else if c.arm_by_arm is not None {
+        lowered = c.lower_counted(at, arms).stmts;
+    } else {
+        lowered = c.lower_arms_linear(at, arms).stmts;
+    }
+    for stmt in lowered {
+        stmts.append(stmt);
+    }
+    return HirStmt.Group(HirBlock(stmts=stmts));
+}
+
+# The decision tree of `arms` on a subject of type `ty`, whose arms hold trees that add `nested`
+# tests to a path; `None` when it would pass a bound, or when every `match` is lowered arm by arm.
+fn tree_of(c: Checker, arms: list<ArmLowering>, ty: int, nested: int) -> Tree | None {
+    if c.arm_by_arm is not None {
+        return None;
+    }
+    let room = Room(
+        slots=max(match_tree_cost.MAX_TREE_SLOTS - c.fn_state.tree_slots, 0),
+        nodes=max(match_tree_cost.MAX_FUNCTION_TREE_NODES - c.fn_state.tree_nodes, 0),
+        depth=max(match_tree_cost.MAX_DECISION_DEPTH - nested, 0),
+    );
+    let built = Tree.build(c.types, arms, ty, room);
+    if built is Err {
+        return None;
+    }
+    return built;
+}
+
+# The statement that evaluates `subject` into the hidden local `name`, and the value the arms read
+# it as.
+fn store_subject(
+    c: Checker,
+    subject: HirExpr,
+    name: str,
+    span: tuple<int, int, int>,
+) -> tuple<HirStmt, HirExpr> {
+    let ty = subject.ty;
+    if ty == types_defs.TYPE_UNIT {
+        return (HirStmt.Expr(subject), HirExpr.new(HirExprKind.Unit, ty, span));
+    }
+    let id = c.declare_match_local(name, ty, span);
+    return (hir_build.assign(id, subject), hir_build.local(id, ty, span));
+}

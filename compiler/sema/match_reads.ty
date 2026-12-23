@@ -1,0 +1,166 @@
+# How the code of a lowered `match` reads its subject: the test that a constructor built a
+# value, the fields of one, and the hidden locals that hold what is read.
+
+import ast.ops.Variant;
+import sema.hir_build;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_layout;
+
+# One arm, checked, ready to be lowered: its pattern, the local of each binding, in binding
+# order, and its body. `falls` is whether the body may fall through to the code after the
+# `match`.
+pub struct ArmLowering {
+    pat: Pat
+    locals: list<int>
+    body: HirBlock
+    falls: bool
+}
+
+# A field of the value numbered `at`, which `ctor` built, as the key of a table.
+@derive(Eq, Hash)
+pub struct FieldKey {
+    at: int
+    ctor: Ctor
+    index: int
+}
+
+pub trait MatchReads {
+    fn ctor_test(self, ctor: Ctor, at: HirExpr) -> HirExpr | None;
+    fn ctor_field(self, ctor: Ctor, at: HirExpr, index: int, ty: int) -> HirExpr;
+    fn binding_value(self, local: int, value: HirExpr) -> HirExpr;
+    fn declare_match_local(self, prefix: str, ty: int, span: tuple<int, int, int>) -> int;
+    fn match_done_local(self, span: tuple<int, int, int>) -> int;
+    fn match_tag_local(self, ty: int, slot: int, span: tuple<int, int, int>) -> int;
+}
+
+impl MatchReads for Checker {
+    # The test that `at` was built by `ctor`, beyond what its type already says; `None` when
+    # the type has no other constructor.
+    fn ctor_test(self, ctor: Ctor, at: HirExpr) -> HirExpr | None {
+        let span = at.span;
+        let kind = match ctor {
+            Ctor.Variant(tag) => {
+                let id = self.types.enum_of(at.ty);
+                if id is None {
+                    return None;
+                }
+                if len(self.types.enum_info(id).variants) == 1 {
+                    return None;
+                }
+                let tag_of = HirExpr.new(HirExprKind.EnumTag(at), types_defs.TYPE_INT, span);
+                return hir_build.int_cmp(CmpOp.Eq, tag_of, hir_build.int_lit(tag, span));
+            }
+            Ctor.Bool(value) => { return if value { at } else { hir_build.not_(at) }; }
+            Ctor.None_ => {
+                if at.ty == types_defs.TYPE_UNIT {
+                    return None;
+                }
+                HirExprKind.IsNone(value=at, negated=False)
+            }
+            Ctor.Present => { HirExprKind.IsNone(value=at, negated=True) }
+            Ctor.Result(variant) => {
+                HirExprKind.IsVariant(value=at, variant=variant, negated=False)
+            }
+            Ctor.Tuple => { return None; }
+            Ctor.Int(value) => {
+                return hir_build.int_cmp(CmpOp.Eq, at, hir_build.int_lit(value, span));
+            }
+            Ctor.Str(value) => {
+                HirExprKind.StrCmp(op=CmpOp.Eq, lhs=at, rhs=hir_build.str_lit(value, span))
+            }
+        };
+        return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+    }
+
+    # Field `index`, of type `ty`, of the value `at`, which `ctor` built.
+    fn ctor_field(self, ctor: Ctor, at: HirExpr, index: int, ty: int) -> HirExpr {
+        let kind = match ctor {
+            Ctor.Variant(tag) => {
+                let id = self.types.enum_of(at.ty);
+                if id is None {
+                    HirExprKind.Unit
+                } else {
+                    HirExprKind.EnumField(value=at, enum_id=id, variant_idx=tag, field_idx=index)
+                }
+            }
+            Ctor.Present => { return present_value(self, at); }
+            Ctor.Result(variant) => { HirExprKind.ResultPayload(value=at, variant=variant) }
+            Ctor.Tuple => { HirExprKind.TupleGet(tuple=at, index=index) }
+            # No field.
+            Ctor.Bool(_) | Ctor.None_ | Ctor.Int(_) | Ctor.Str(_) => { HirExprKind.Unit }
+        };
+        return HirExpr.new(kind, ty, at.span);
+    }
+
+    # The value a binding stores into `local`: `value` itself, or its `T` when `value` is a
+    # `T | None` that the binding was narrowed from.
+    fn binding_value(self, local: int, value: HirExpr) -> HirExpr {
+        if self.fn_state.locals[local].ty == value.ty {
+            return value;
+        }
+        return present_value(self, value);
+    }
+
+    # Declares a hidden local that the arms read the subject, or a part of it, from: a member
+    # of a tuple it holds is read where it is held, so an arm that tests every member of a
+    # wide tuple does not copy the tuple for each.
+    fn declare_match_local(self, prefix: str, ty: int, span: tuple<int, int, int>) -> int {
+        let id = self.declare_hidden(prefix, ty, span);
+        self.fn_state.locals[id].members_in_place = True;
+        return id;
+    }
+
+    # The shared `match.done` local, a `bool`, for the nesting depth of the `match`, declared
+    # on its first use at that depth.
+    fn match_done_local(self, span: tuple<int, int, int>) -> int {
+        let scratch = self.fn_state.match_scratch;
+        while len(scratch.done) <= scratch.depth {
+            scratch.done.append(None);
+        }
+        let known = scratch.done[scratch.depth];
+        if known is not None {
+            return known;
+        }
+        let id = self.declare_hidden("match.done", types_defs.TYPE_BOOL, span);
+        scratch.done[scratch.depth] = id;
+        return id;
+    }
+
+    # The shared `match.tag` local numbered `slot` for the nesting depth of the `match`,
+    # declared on its first use. Its type `ty` is `int` for the tag of a union or enum, and
+    # `bool` for that of a `T | None` or a `Result`.
+    fn match_tag_local(self, ty: int, slot: int, span: tuple<int, int, int>) -> int {
+        let scratch = self.fn_state.match_scratch;
+        let pool = if ty == types_defs.TYPE_INT { scratch.int_tags } else { scratch.bool_tags };
+        while len(pool) <= scratch.depth {
+            pool.append([]);
+        }
+        let slots = pool[scratch.depth];
+        if slot < len(slots) {
+            return slots[slot];
+        }
+        let id = self.declare_hidden("match.tag", ty, span);
+        slots.append(id);
+        return id;
+    }
+}
+
+# The `T` of the `T | None` value `at`, known not to be `None`: the same pointer for a
+# reference, the payload of the pair otherwise.
+fn present_value(c: Checker, at: HirExpr) -> HirExpr {
+    let inner = c.types.as_optional(at.ty);
+    if inner is None {
+        return at;
+    }
+    if c.types.is_tagged_optional(at.ty) {
+        return HirExpr.new(HirExprKind.OptionalValue(at), inner, at.span);
+    }
+    return HirExpr.new(at.kind, inner, at.span);
+}

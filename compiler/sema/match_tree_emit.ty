@@ -1,0 +1,280 @@
+# The code of a decision tree.
+#
+# Each case stores the fields the tree below it reads into hidden locals, then runs that tree. A
+# field several paths read is stored into the same local on each. An arm that one leaf reaches runs
+# inline there. An arm that several leaves reach (through `|`, or patterns that overlap) is not
+# emitted on each of them: each stores the arm's bindings and the arm's index in the hidden
+# `match.arm`, and one `switch` after the tree runs the body, so every arm body is emitted once.
+#
+# Each arm body is one `Group`, so that what is not in one is the tree's own code.
+#
+# No test nests a case inside another case of the same test: an enum tag or an `int` is one
+# `switch`, a type of two constructors one `if`, and a `str` a flat run of `if`s that finds the
+# index of its case, then one `switch` on that index.
+
+import sema.hir_build;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_nodes.HirSwitchArm;
+import sema.match_pats.Ctor;
+import sema.match_reads.ArmLowering;
+import sema.match_tree.Case;
+import sema.match_tree.Node;
+import sema.match_tree.Tree;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+
+# What emitting a tree needs besides the tree.
+#
+# `types` has the type of each occurrence, `values` its value, once the case that reads it has
+# stored it, and `locals` the hidden local a case reads it into, once declared. `inline` has the
+# bodies of the arms one leaf reaches, and `bindings` the locals of each arm's bindings. `chosen`
+# holds the index of the arm a path through the tree chose, for the arms several paths reach.
+struct Emission {
+    types: list<int>
+    values: list<HirExpr | None>
+    locals: list<int | None>
+    inline: list<HirBlock | None>
+    bindings: list<list<int>>
+    chosen: int | None
+    span: tuple<int, int, int>
+}
+
+impl Emission {
+    # The value of the occurrence `occ`; one a test has not read yet has only one value, `None`.
+    fn value(self, occ: int) -> HirExpr {
+        let known = self.values[occ];
+        if known is None {
+            return HirExpr.new(HirExprKind.Unit, self.types[occ], self.span);
+        }
+        return known;
+    }
+}
+
+pub trait TreeEmission {
+    fn emit_tree(self, tree: Tree, subject: HirExpr, arms: list<ArmLowering>) -> list<HirStmt>;
+}
+
+impl TreeEmission for Checker {
+    # The statements of `tree` for the subject `subject`; the arms several leaves reach run from
+    # one `switch` after it.
+    fn emit_tree(self, tree: Tree, subject: HirExpr, arms: list<ArmLowering>) -> list<HirStmt> {
+        let span = subject.span;
+        let int_ty = types_defs.TYPE_INT;
+        let after: list<HirSwitchArm> = [];
+        let inline: list<HirBlock | None> = [];
+        for index in range(len(arms)) {
+            if tree.leaves[index] > 1 {
+                after.append(hir_build.arm(index, [HirStmt.Group(arms[index].body)]));
+                inline.append(None);
+            } else {
+                inline.append(arms[index].body);
+            }
+        }
+        let values: list<HirExpr | None> = [None for _ in tree.occurrences];
+        values[0] = subject;
+        let mut chosen: int | None = None;
+        if len(after) > 0 {
+            chosen = self.declare_hidden("match.arm", int_ty, span);
+        }
+        let em = Emission(
+            types=tree.occurrences,
+            values=values,
+            locals=[None for _ in tree.occurrences],
+            inline=inline,
+            bindings=[arm.locals for arm in arms],
+            chosen=chosen,
+            span=span,
+        );
+        if chosen is None {
+            return emit_node(self, tree.root, em);
+        }
+        let stmts = [hir_build.assign(chosen, hir_build.int_lit(-1, span))];
+        for stmt in emit_node(self, tree.root, em) {
+            stmts.append(stmt);
+        }
+        let scrutinee = hir_build.local(chosen, int_ty, span);
+        stmts.append(HirStmt.Switch(scrutinee=scrutinee, cases=after, default=HirBlock.empty()));
+        return stmts;
+    }
+}
+
+fn emit_node(c: Checker, node: Node, em: Emission) -> list<HirStmt> {
+    match node {
+        Node.Leaf(arm=arm, binds=binds) => { return emit_leaf(c, arm, binds, em); }
+        Node.Test(at=at, cases=cases, default=default) => {
+            return emit_test(c, at, cases, default, em);
+        }
+    }
+}
+
+# The leaf of `arm`: its bindings stored from the occurrences of `binds`, then its body, or its
+# index for the `switch` after the tree.
+fn emit_leaf(
+    c: Checker,
+    arm: int,
+    binds: list<tuple<int, int>>,
+    em: Emission,
+) -> list<HirStmt> {
+    let stmts: list<HirStmt> = [];
+    for bind in binds {
+        let (binding, occ) = bind;
+        let target = em.bindings[arm][binding];
+        stmts.append(hir_build.assign(target, c.binding_value(target, em.value(occ))));
+    }
+    let body = em.inline[arm];
+    let chosen = em.chosen;
+    if body is not None {
+        stmts.append(HirStmt.Group(body));
+    } else if chosen is not None {
+        stmts.append(hir_build.assign(chosen, hir_build.int_lit(arm, em.span)));
+    }
+    return stmts;
+}
+
+# One test of the occurrence `at`: each case stores the fields it reads, then runs its tree.
+fn emit_test(
+    c: Checker,
+    at: int,
+    cases: list<Case>,
+    default: Node | None,
+    em: Emission,
+) -> list<HirStmt> {
+    let value = em.value(at);
+    let blocks: list<tuple<Ctor, HirBlock>> = [];
+    for of in cases {
+        let stmts: list<HirStmt> = [];
+        for read in of.fields {
+            let (field, occ) = read;
+            let hidden = local_of(c, occ, em);
+            let ty = em.types[occ];
+            stmts.append(hir_build.assign(hidden, c.ctor_field(of.ctor, value, field, ty)));
+            em.values[occ] = hir_build.local(hidden, ty, em.span);
+        }
+        for stmt in emit_node(c, of.then, em) {
+            stmts.append(stmt);
+        }
+        blocks.append((of.ctor, HirBlock(stmts=stmts)));
+    }
+    if default is None {
+        return dispatch(c, value, blocks, None);
+    }
+    return dispatch(c, value, blocks, HirBlock(stmts=emit_node(c, default, em)));
+}
+
+# The hidden local of the occurrence `occ`, declared where the first case reads it.
+fn local_of(c: Checker, occ: int, em: Emission) -> int {
+    let known = em.locals[occ];
+    if known is not None {
+        return known;
+    }
+    let hidden = c.declare_match_local("match.field", em.types[occ], em.span);
+    em.locals[occ] = hidden;
+    return hidden;
+}
+
+# The statements that run the block of the constructor that built `value`, or `default`, which is
+# `None` when `blocks` cover every value.
+fn dispatch(
+    c: Checker,
+    value: HirExpr,
+    blocks: list<tuple<Ctor, HirBlock>>,
+    default: HirBlock | None,
+) -> list<HirStmt> {
+    if len(blocks) == 1 and default is None {
+        return blocks[0][1].stmts;
+    }
+    let scrutinee = match c.types.get(value.ty) {
+        TypeKind.Enum(_) => {
+            HirExpr.new(HirExprKind.EnumTag(value), types_defs.TYPE_INT, value.span)
+        }
+        TypeKind.Int => { value }
+        TypeKind.Str => { return dispatch_str(c, value, blocks, default); }
+        # Two constructors at most, or none a pattern names.
+        _ => { return dispatch_if(c, value, blocks, default); }
+    };
+    # With no default, the last case is the default.
+    let otherwise = or_last(blocks, default);
+    let cases: list<HirSwitchArm> = [];
+    for block in blocks {
+        cases.append(HirSwitchArm(value=switch_value(block[0]), body=block[1]));
+    }
+    return [HirStmt.Switch(scrutinee=scrutinee, cases=cases, default=otherwise)];
+}
+
+# `default`, or, when there is none, the last of `blocks`, which is taken out of them.
+fn or_last(blocks: list<tuple<Ctor, HirBlock>>, default: HirBlock | None) -> HirBlock {
+    if default is not None {
+        return default;
+    }
+    if len(blocks) == 0 {
+        return HirBlock.empty();
+    }
+    return blocks.pop()[1];
+}
+
+# A test of a type with two constructors: one `if`.
+fn dispatch_if(
+    c: Checker,
+    value: HirExpr,
+    blocks: list<tuple<Ctor, HirBlock>>,
+    default: HirBlock | None,
+) -> list<HirStmt> {
+    let otherwise = or_last(blocks, default);
+    if len(blocks) == 0 {
+        return otherwise.stmts;
+    }
+    let (ctor, then) = blocks.pop();
+    let cond = c.ctor_test(ctor, value);
+    if cond is None {
+        return then.stmts;
+    }
+    return [HirStmt.If(cond=cond, then=then, else_=otherwise)];
+}
+
+# A test of a `str`: a flat run of `if`s stores the index of the case whose literal `value` equals,
+# while none has, in a hidden `int`, and one `switch` on it runs that case, or `default`.
+fn dispatch_str(
+    c: Checker,
+    value: HirExpr,
+    blocks: list<tuple<Ctor, HirBlock>>,
+    default: HirBlock | None,
+) -> list<HirStmt> {
+    let span = value.span;
+    let int_ty = types_defs.TYPE_INT;
+    let found = c.declare_hidden("match.case", int_ty, span);
+    let stmts = [hir_build.assign(found, hir_build.int_lit(-1, span))];
+    let cases: list<HirSwitchArm> = [];
+    for index in range(len(blocks)) {
+        let (ctor, block) = blocks[index];
+        let test = c.ctor_test(ctor, value);
+        if test is not None {
+            let mut cond = test;
+            if index > 0 {
+                let none = hir_build.int_lit(-1, span);
+                let found_at = hir_build.local(found, int_ty, span);
+                cond = hir_build.and_(hir_build.int_cmp(CmpOp.Eq, found_at, none), test);
+            }
+            let store = hir_build.assign(found, hir_build.int_lit(index, span));
+            stmts.append(hir_build.when(cond, store));
+        }
+        cases.append(HirSwitchArm(value=index, body=block));
+    }
+    let scrutinee = hir_build.local(found, int_ty, span);
+    let otherwise = if default is None { HirBlock.empty() } else { default };
+    stmts.append(HirStmt.Switch(scrutinee=scrutinee, cases=cases, default=otherwise));
+    return stmts;
+}
+
+# The value that the case of `ctor` in a `switch` is for: the tag of a variant, or an `int` literal.
+fn switch_value(ctor: Ctor) -> int {
+    match ctor {
+        Ctor.Variant(tag) => { return tag; }
+        Ctor.Int(value) => { return value; }
+        _ => { return 0; }
+    }
+}

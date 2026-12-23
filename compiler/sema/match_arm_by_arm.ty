@@ -1,0 +1,68 @@
+# Every `match` lowered arm by arm, against what `linear_cost` counted for it, for the self-tests
+# that hold that count to the code: the bound of a tree is set from it, so it must never count more
+# than the arm-by-arm lowering emits.
+#
+# While `Checker.arm_by_arm` is a list, no `match` is given a tree. Each is lowered arm by arm with
+# every arm body set apart as one `Group`, which the lowering itself never emits, and what it
+# emitted besides the bodies is counted in the units of `linear_cost`: each `if`, each test in the
+# condition of one (what is not an `and`, an `or` or a `not` of others), and each store.
+
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.match_reads.ArmLowering;
+import sema.match_tree_cost;
+import sema.state.Checker;
+import sema.state_fn.ArmByArm;
+
+pub trait CountedLowering {
+    fn lower_counted(self, subject: HirExpr, arms: list<ArmLowering>) -> HirBlock;
+}
+
+impl CountedLowering for Checker {
+    # The arms of a `match` whose subject is `subject`, lowered arm by arm and counted.
+    fn lower_counted(self, subject: HirExpr, arms: list<ArmLowering>) -> HirBlock {
+        let counted = match_tree_cost.linear_cost(self.types, arms, subject.ty);
+        let apart: list<ArmLowering> = [];
+        for arm in arms {
+            let body = HirBlock(stmts=[HirStmt.Group(arm.body)]);
+            apart.append(ArmLowering(pat=arm.pat, locals=arm.locals, body=body, falls=arm.falls));
+        }
+        let lowered = self.lower_arms_linear(subject, apart);
+        let seen = self.arm_by_arm;
+        if seen is not None {
+            seen.append(ArmByArm(counted=counted, emitted=emitted(lowered)));
+        }
+        return lowered;
+    }
+}
+
+# The `if`s, the tests in their conditions and the stores in `block`, but for those in an arm body.
+fn emitted(block: HirBlock) -> int {
+    let mut total = 0;
+    for stmt in block.stmts {
+        match stmt {
+            HirStmt.If(cond=cond, then=then, else_=else_) => {
+                total += 1 + tests(cond) + emitted(then);
+                if else_ is not None {
+                    total += emitted(else_);
+                }
+            }
+            HirStmt.Assign(..) => { total += 1; }
+            # An arm body, or what the lowering does not emit.
+            _ => {}
+        }
+    }
+    return total;
+}
+
+# The tests in the condition `cond`: what is not an `and`, an `or` or a `not` of others.
+fn tests(cond: HirExpr) -> int {
+    match cond.kind {
+        HirExprKind.And(lhs=lhs, rhs=rhs) => { return tests(lhs) + tests(rhs); }
+        HirExprKind.Or(lhs=lhs, rhs=rhs) => { return tests(lhs) + tests(rhs); }
+        HirExprKind.Not(value) => { return tests(value); }
+        _ => { return 1; }
+    }
+}

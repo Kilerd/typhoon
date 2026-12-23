@@ -9,6 +9,7 @@ import diag.types as diag_types;
 import sema.match_analysis;
 import sema.match_budget;
 import sema.match_usefulness.Usefulness;
+import sema.matching;
 import sema.mod_tests_support as t;
 import sema.s1b_tests_support as programs;
 import sema.s4b_tests_arms;
@@ -222,7 +223,7 @@ fn judge_arms(
         c.report_too_complex(at);
         return TOO_COMPLEX;
     }
-    let found = s4b_tests_arms.check_arms(c, arms, ty, at, usefulness);
+    let found = matching.check_arm_patterns(c, arms, ty, at, usefulness);
     if found is Err {
         while c.diags.len() > start {
             let _ = c.diags.items.pop();
@@ -230,7 +231,7 @@ fn judge_arms(
         c.report_too_complex(at);
         return TOO_COMPLEX;
     }
-    for report in found.errors {
+    for report in found.found {
         c.error(report.diag);
     }
     let types: list<str> = [];

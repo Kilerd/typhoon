@@ -1,0 +1,112 @@
+# Shared parts of the self-tests of how a `match` is lowered: a function that is one `match`, and
+# its checked arms.
+
+import ast.items.FnDecl;
+import ast.nodes.MatchArm;
+import ast.nodes.StmtKind;
+import sema.hir_nodes.HirBlock;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.hir_program.HirProtocols;
+import sema.match_reads.ArmLowering;
+import sema.match_usefulness.Usefulness;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.state.Checker;
+import sema.state_fn.Binding;
+import sema.state_fn.FnState;
+
+# A function `f(p: subject)` whose body is a `match` on `p` with the arms `arms`, each a pattern.
+# An arm whose pattern ends in `!` returns; the others fall through.
+pub struct Shape {
+    subject: str
+    arms: list<str>
+}
+
+pub fn over(subject: str, arms: list<str>) -> Shape {
+    return Shape(subject=subject, arms=arms);
+}
+
+# `f0`, `f1` and so on, one for each of `shapes`, after the declarations `defs`.
+pub fn program_of(defs: list<str>, shapes: list<Shape>) -> list<str> {
+    let lines = [line for line in defs];
+    for i in range(len(shapes)) {
+        lines.append(f"fn f{i}(p: {shapes[i].subject}) {{");
+        lines.append("    match p {");
+        for arm in shapes[i].arms {
+            if arm.endswith("!") {
+                let pattern = arm.replace("!", "");
+                lines.append(f"        {pattern} => {{ return; }}");
+            } else {
+                lines.append(f"        {arm} => {{}}");
+            }
+        }
+        lines.append("    }");
+        lines.append("}");
+    }
+    lines.append("fn main() {}");
+    return lines;
+}
+
+# The arms of a function of `program_of`, checked, and the type of its subject. Their bindings have
+# no locals.
+pub struct Lowerable {
+    ty: int
+    arms: list<ArmLowering>
+}
+
+pub fn arms_of(declared: programs.Declared, name: str) -> Lowerable {
+    let c = declared.checker;
+    let id = declared.id(name);
+    let ty = c.sigs[id].params[0].ty;
+    c.fn_state = FnState.new(name, c.sigs[id].ret);
+    let usefulness = Usefulness.new().expect("room for no arms");
+    let arms: list<ArmLowering> = [];
+    for arm in match_arms(declared.decls[id]) {
+        let checked = c.check_arm_pattern(arm.pattern, ty, usefulness).expect("a small pattern");
+        t.check_true(not checked.failed, f"a pattern of {name}");
+        let falls = len(arm.body.stmts) == 0;
+        arms.append(ArmLowering(pat=checked.pat, locals=[], body=HirBlock.empty(), falls=falls));
+    }
+    return Lowerable(ty=ty, arms=arms);
+}
+
+fn match_arms(decl: FnDecl) -> list<MatchArm> {
+    match decl.body.stmts[0].kind {
+        StmtKind.Match(arms=arms, ..) => { return arms; }
+        _ => { panic("the function is no `match`"); }
+    }
+}
+
+# The functions of a program, as `dump-hir` prints them, with every `match` lowered arm by arm.
+pub fn one_by_one(lines: list<str>) -> list<str> {
+    let declared = programs.declare([("main.ty", lines)]);
+    let c = declared.checker;
+    c.arm_by_arm = [];
+    let functions: list<HirFunction> = [];
+    for id in range(len(declared.decls)) {
+        functions.append(c.check_function(declared.decls[id], id));
+    }
+    t.check_true(c.diags.is_empty(), "the program is accepted");
+    let program = HirProgram(
+        types=c.types,
+        functions=functions,
+        main=0,
+        protocols=HirProtocols(
+            eq=c.traits.eq_fns,
+            repr=c.traits.repr_fns,
+            hash=c.traits.hash_fns,
+            key_probe=c.traits.key_probes,
+        ),
+        links=[],
+        native_only_uses=[],
+    );
+    let checked = programs.Checked(program=program, diags=c.diags, sources=declared.sources);
+    return checked.function_lines();
+}
+
+# The program must be accepted, its functions lowered to the lines `expected` when every `match`
+# is lowered arm by arm.
+pub fn accepts_one_by_one(label: str, lines: list<str>, expected: list<str>) {
+    t.check_lines(one_by_one(lines), expected, label);
+}

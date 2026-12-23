@@ -106,6 +106,21 @@ fn test_amounts_below_zero() {
     }
 }
 
+# Nor does a list of items that take no words, for which any other count costs nothing.
+fn test_counts_below_zero_of_no_words() {
+    let most = 9223372036854775807;
+    for counts in [(-1, 1), (1, -1), (-1, -1), (-most - 1, 0), (0, -1)] {
+        let (count, more) = counts;
+        let (room, budget) = (ListRoom.new(0), Budget.new(0));
+        let grown = room.grow(budget, count, more);
+        t.check_true(grown is Err, f"{count} items and {more} more, of no words");
+        t.check_true(budget.spent == most, f"{count} and {more} count as the most");
+        t.check_true(room.paid == 0, f"no room for {count} and {more}");
+    }
+    let (room, budget) = (ListRoom.new(0), Budget.new(0));
+    t.check_true(room.grow(budget, 0, 0) is Ok and budget.spent == 0, "no items");
+}
+
 # Rooms whose words do not fit an `int` are past every budget, whichever step they grow in.
 fn test_rooms_too_large() {
     let most = 9223372036854775807;
@@ -418,6 +433,7 @@ pub fn run() {
     test_too_complex_after_unreachable();
     test_large_amounts();
     test_amounts_below_zero();
+    test_counts_below_zero_of_no_words();
     test_rooms_too_large();
     test_left_bytes();
     test_quotes();

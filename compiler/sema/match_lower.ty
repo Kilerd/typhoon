@@ -1,0 +1,208 @@
+# The arms of a `match` one after another.
+#
+# The subject was evaluated once into a hidden local; every test and every binding reads a part
+# of it. The arms are tested in source order, each by one short-circuit condition over the parts
+# of the subject its pattern constrains; the first that holds binds its names and runs its body,
+# so every arm body is emitted exactly once.
+#
+# Nothing here nests deeper than the patterns do: the arms follow each other rather than nest as
+# `else` branches, and the tests of a wide tuple or a long `|` join into a balanced tree. A part
+# of the subject that the arms read more than once is read once, before them, as `match_parts`
+# plans.
+
+import sema.hir_build;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirStmt;
+import sema.match_domain;
+import sema.match_parts.Parts;
+import sema.match_parts.SUBJECT;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
+import sema.match_reads.ArmLowering;
+import sema.state.Checker;
+import sema.types_defs;
+
+pub trait ArmByArmLowering {
+    fn lower_arms_linear(self, subject: HirExpr, arms: list<ArmLowering>) -> HirBlock;
+}
+
+impl ArmByArmLowering for Checker {
+    # The statements of a `match` whose subject was stored in the local `subject`: the parts of
+    # it read more than once, then the arms tested in order (the `match` is exhaustive, so the
+    # last one needs no test). An arm that matches and falls through sets a hidden flag that
+    # skips the tests of the arms after it; when no arm before another falls through, reaching
+    # that arm's test means none of them matched, so it needs no flag.
+    fn lower_arms_linear(self, subject: HirExpr, arms: list<ArmLowering>) -> HirBlock {
+        let span = subject.span;
+        let last = len(arms) - 1;
+        let parts = self.count_parts(subject, arms);
+        let stmts = self.hoist_parts(parts);
+        let mut done: int | None = None;
+        if falls_before(arms, last) {
+            let flag = self.match_done_local(span);
+            stmts.append(hir_build.assign(flag, hir_build.bool_lit(False, span)));
+            done = flag;
+        }
+        let mut fell = False;
+        for index in range(len(arms)) {
+            let arm = arms[index];
+            let test: HirExpr | None = if index == last {
+                None
+            } else {
+                pattern_test(self, arm.pat, SUBJECT, parts)
+            };
+            let body: list<HirStmt> = [];
+            if done is not None {
+                if index != last and arm.falls {
+                    body.append(hir_build.assign(done, hir_build.bool_lit(True, span)));
+                }
+            }
+            bind_arm(self, arm, parts, body);
+            for stmt in arm.body.stmts {
+                body.append(stmt);
+            }
+            let flag: int | None = if fell { done } else { None };
+            let cond = unless_done(flag, test, span);
+            fell = fell or arm.falls;
+            if cond is None {
+                for stmt in body {
+                    stmts.append(stmt);
+                }
+            } else {
+                stmts.append(HirStmt.If(cond=cond, then=HirBlock(stmts=body), else_=None));
+            }
+        }
+        return HirBlock(stmts=stmts);
+    }
+}
+
+# Whether one of the first `count` of `arms` may fall through.
+fn falls_before(arms: list<ArmLowering>, count: int) -> bool {
+    for index in range(count) {
+        if arms[index].falls {
+            return True;
+        }
+    }
+    return False;
+}
+
+# The condition `test`, and before it that the flag `done` is not set, when there is one; `None`
+# when both are.
+fn unless_done(
+    done: int | None,
+    test: HirExpr | None,
+    span: tuple<int, int, int>,
+) -> HirExpr | None {
+    if done is None {
+        return test;
+    }
+    let skip = hir_build.not_(hir_build.local(done, types_defs.TYPE_BOOL, span));
+    if test is None {
+        return skip;
+    }
+    return hir_build.and_(skip, test);
+}
+
+# Adds to `out` the assignments of the bindings of `arm` when it matches the subject.
+fn bind_arm(c: Checker, arm: ArmLowering, parts: Parts, out: list<HirStmt>) {
+    let binds: list<tuple<int, HirExpr>> = [];
+    collect_binds(c, arm.pat, SUBJECT, parts, binds);
+    for bind in binds {
+        let (binding, value) = bind;
+        let local = arm.locals[binding];
+        out.append(hir_build.assign(local, c.binding_value(local, value)));
+    }
+}
+
+# The condition under which `pat` matches the part `at`; `None` when it matches anything. A part
+# is tested for its constructor before its fields are read.
+fn pattern_test(c: Checker, pat: Pat, at: int, parts: Parts) -> HirExpr | None {
+    match pat.kind {
+        PatKind.Wild | PatKind.Bind(_) => { return None; }
+        PatKind.Or(alternatives) => {
+            let tests: list<HirExpr> = [];
+            for alternative in alternatives {
+                let test = pattern_test(c, alternative, at, parts);
+                if test is None {
+                    return None;
+                }
+                tests.append(test);
+            }
+            return balanced(tests, False);
+        }
+        PatKind.Ctor(ctor, fields) => {
+            let tests: list<HirExpr> = [];
+            let own = c.part_test(parts, ctor, at);
+            if own is not None {
+                tests.append(own);
+            }
+            let field_types = match_domain.ctor_fields(c.types, ctor, parts.ty(at));
+            for index in range(len(fields)) {
+                let ty = field_types.at(index);
+                if ty is None {
+                    continue;
+                }
+                if fields[index].is_catch_all() {
+                    continue;
+                }
+                let part = c.field_part(parts, at, ctor, index, ty);
+                let test = pattern_test(c, fields[index], part, parts);
+                if test is not None {
+                    tests.append(test);
+                }
+            }
+            return balanced(tests, True);
+        }
+    }
+}
+
+# Adds to `out` the values the bindings of `pat` take when it matches the part `at`, each with
+# the index of its binding.
+fn collect_binds(
+    c: Checker,
+    pat: Pat,
+    at: int,
+    parts: Parts,
+    out: list<tuple<int, HirExpr>>,
+) {
+    match pat.kind {
+        PatKind.Bind(binding) => { out.append((binding, parts.value(at))); }
+        PatKind.Ctor(ctor, fields) => {
+            let field_types = match_domain.ctor_fields(c.types, ctor, parts.ty(at));
+            for index in range(len(fields)) {
+                let ty = field_types.at(index);
+                if ty is not None {
+                    if fields[index].may_bind() {
+                        let part = c.field_part(parts, at, ctor, index, ty);
+                        collect_binds(c, fields[index], part, parts, out);
+                    }
+                }
+            }
+        }
+        PatKind.Wild | PatKind.Or(_) => {}
+    }
+}
+
+# `items` joined by `and`, or by `or` unless `all`, into a balanced tree, evaluated left to right
+# as a chain would be, but nested only logarithmically deep. `None` when there are none.
+fn balanced(items: list<HirExpr>, all: bool) -> HirExpr | None {
+    let mut level = items;
+    while len(level) > 1 {
+        let joined: list<HirExpr> = [];
+        for index in range(0, len(level), 2) {
+            if index + 1 == len(level) {
+                joined.append(level[index]);
+            } else if all {
+                joined.append(hir_build.and_(level[index], level[index + 1]));
+            } else {
+                joined.append(hir_build.or_(level[index], level[index + 1]));
+            }
+        }
+        level = joined;
+    }
+    if len(level) == 0 {
+        return None;
+    }
+    return level[0];
+}

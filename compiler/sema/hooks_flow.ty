@@ -1,5 +1,5 @@
-# Stand-ins for the passes that check `match` and compile-time reflection, which are
-# not ported yet. As in `sema.s1_hooks`, each reports what it cannot check.
+# Stand-ins for the pass that checks compile-time reflection, which is not ported yet. As in
+# `sema.s1_hooks`, each reports what it cannot check.
 #
 # Of the code after a rejected construct, nothing is reported for what the construct
 # might have done: every local it could assign counts as assigned, and it counts as
@@ -13,7 +13,6 @@ import ast.nodes.ReflectStmt;
 import ast.types.Ident;
 import sema.block_types.Checked;
 import sema.block_types.Context;
-import sema.block_types.MatchParts;
 import sema.block_types.Outcome;
 import sema.block_types.ReflectValue;
 import sema.hir_nodes.HirExpr;
@@ -28,27 +27,6 @@ fn rejected(ctx: Context, span: tuple<int, int, int>) -> Checked {
     match ctx {
         Context.Discard(_) => { return Checked.bare(Outcome.Diverges); }
         _ => { return Checked.bare(Outcome.reported(span)); }
-    }
-}
-
-pub trait MatchChecks {
-    fn check_match(self, parts: MatchParts) -> tuple<HirStmt | None, Flow>;
-    fn check_match_value(self, parts: MatchParts, ctx: Context) -> Checked;
-}
-
-impl MatchChecks for Checker {
-    # A `match` statement.
-    fn check_match(self, parts: MatchParts) -> tuple<HirStmt | None, Flow> {
-        s1_hooks.not_ported(self, "a `match`", parts.keyword);
-        self.assume_arms_ran(parts.arms);
-        return (None, Flow.Diverges);
-    }
-
-    # A `match` whose value is used, whose arms are in `ctx`.
-    fn check_match_value(self, parts: MatchParts, ctx: Context) -> Checked {
-        s1_hooks.not_ported(self, "a `match`", parts.keyword);
-        self.assume_arms_ran(parts.arms);
-        return rejected(ctx, parts.span);
     }
 }
 

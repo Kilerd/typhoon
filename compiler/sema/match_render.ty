@@ -161,11 +161,14 @@ impl Writer {
         }
         let before = self.size;
         self.count(2);
+        if self.is_full() {
+            return;
+        }
         for ch in value {
+            self.count(quoted_size(ch));
             if self.is_full() {
                 return;
             }
-            self.count(quoted_size(ch));
         }
         self.sizes[id] = self.size - before;
     }

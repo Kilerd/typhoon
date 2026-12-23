@@ -135,6 +135,10 @@ impl ListRoom {
     # Pays for `more` items after the first `count`: for as much room as they need, or
     # twice what there is, so that adding items one at a time costs a constant amount each.
     pub fn grow(self, budget: Budget, count: int, more: int) -> Result<None, TooComplex> {
+        # Whatever an item takes: no words of each would make any count cost nothing.
+        if count < 0 or more < 0 {
+            return budget.charge(MOST);
+        }
         let needed = plus(count, more);
         if needed > self.paid {
             let room = max(needed, times(self.paid, 2));

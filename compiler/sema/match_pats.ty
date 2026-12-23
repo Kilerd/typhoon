@@ -65,6 +65,15 @@ impl Pat {
         }
     }
 
+    # Whether the pattern may bind the value at its position or a part of it. A `|` binds
+    # nothing.
+    pub fn may_bind(self) -> bool {
+        match self.kind {
+            PatKind.Bind(_) | PatKind.Ctor(_, _) => { return True; }
+            PatKind.Wild | PatKind.Or(_) => { return False; }
+        }
+    }
+
     # Whether the pattern holds a `|`.
     pub fn has_or(self) -> bool {
         match self.kind {

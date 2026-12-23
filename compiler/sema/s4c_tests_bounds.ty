@@ -1,0 +1,205 @@
+# Self-tests of what a decision tree costs, and of each bound past which a `match` gets none.
+
+import sema.hir_nodes.HirBlock;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_reads.ArmLowering;
+import sema.match_tree.Tree;
+import sema.match_tree_budget.Room;
+import sema.match_tree_budget.TreeBudget;
+import sema.match_tree_cost;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.s4b_tests_shapes as patterns;
+import sema.s4c_tests_shapes;
+import sema.s4c_tests_support.Lowerable;
+import sema.s4c_tests_support.Shape;
+import sema.s4c_tests_support.arms_of;
+import sema.s4c_tests_support.program_of;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import support.buf.ByteBuf;
+
+# The room of a function without trees yet.
+fn whole() -> Room {
+    return Room(
+        slots=match_tree_cost.MAX_TREE_SLOTS,
+        nodes=match_tree_cost.MAX_FUNCTION_TREE_NODES,
+        depth=match_tree_cost.MAX_DECISION_DEPTH,
+    );
+}
+
+# What the tree of `of` has spent, next to what its arms cost one by one.
+fn spent_line(b: TreeBudget) -> str {
+    let counted = f"nodes={b.nodes} holes={b.holes} blocks={b.blocks} work={b.work}";
+    let taken = f"slots={b.slots} depth={b.depth} excess={b.excess()}";
+    return f"tree {counted} {taken} linear={b.limits.linear}/{b.limits.linear_blocks}";
+}
+
+# Whether `of` gets a tree out of `budget`.
+fn fits(types: TypeArena, of: Lowerable, budget: TreeBudget) -> bool {
+    return Tree.within(types, of.arms, of.ty, budget) is Ok;
+}
+
+# A tree that takes all there is of one amount is built, and one that takes one more is not.
+fn check_each_bound(types: TypeArena, of: Lowerable, took: TreeBudget, label: str) {
+    let fresh = TreeBudget.new(types, of.arms, of.ty, whole());
+    for over in [0, 1] {
+        let budgets: list<tuple<str, TreeBudget>> = [];
+        for amount in ["nodes", "work", "slots", "excess", "depth", "cost"] {
+            let budget = TreeBudget.new(types, of.arms, of.ty, whole());
+            budgets.append((amount, budget));
+        }
+        # Jump-table entries fill the nodes and cost nothing.
+        let filled = match_tree_cost.MAX_DECISION_NODES - took.nodes + over;
+        budgets[0][1].nodes = filled;
+        budgets[0][1].holes = filled;
+        budgets[1][1].work = match_tree_cost.MAX_DECISION_WORK - took.work + over;
+        budgets[2][1].limits.room.slots = took.slots - over;
+        budgets[3][1].limits.room.nodes = took.excess() - over;
+        budgets[4][1].limits.room.depth = took.depth - over;
+        budgets[5][1].limits.cost = took.nodes - took.holes - over;
+        for row in budgets {
+            let (amount, budget) = row;
+            # Nothing is asked for what the tree does not take.
+            let took_none = (amount == "slots" and took.slots == 0)
+                or (amount == "depth" and took.depth == 0)
+                or (amount == "work" and took.work == 0);
+            if took_none {
+                continue;
+            }
+            t.check_true(fits(types, of, budget) == (over == 0), f"{label}: {amount}, {over} over");
+        }
+    }
+    t.check_true(fits(types, of, fresh), label);
+}
+
+# What the tree of each of `shapes` spends, `no tree` for one that gets none.
+fn check_spent(defs: list<str>, shapes: list<Shape>, expected: list<str>) {
+    let declared = programs.declare([("main.ty", program_of(defs, shapes))]);
+    let types = declared.checker.types;
+    let lines: list<str> = [];
+    for i in range(len(shapes)) {
+        let of = arms_of(declared, f"f{i}");
+        let budget = TreeBudget.new(types, of.arms, of.ty, whole());
+        if not fits(types, of, budget) {
+            lines.append("no tree");
+            continue;
+        }
+        lines.append(spent_line(budget));
+        check_each_bound(types, of, budget, shapes[i].arms[0]);
+    }
+    t.check_lines(lines, expected, "what the trees spend");
+}
+
+fn test_what_trees_spend() {
+    let expected = [
+        "tree nodes=5 holes=0 blocks=5 work=8 slots=1 depth=1 excess=2 linear=6/3",
+        "tree nodes=5 holes=2 blocks=3 work=5 slots=1 depth=1 excess=1 linear=2/2",
+        "tree nodes=6 holes=2 blocks=7 work=12 slots=3 depth=1 excess=4 linear=3/3",
+        "tree nodes=12 holes=4 blocks=11 work=19 slots=8 depth=2 excess=5 linear=7/6",
+        "tree nodes=11 holes=6 blocks=3 work=8 slots=5 depth=1 excess=2 linear=3/2",
+        "tree nodes=6 holes=0 blocks=5 work=14 slots=1 depth=1 excess=2 linear=7/3",
+        "tree nodes=6 holes=0 blocks=10 work=22 slots=3 depth=1 excess=4 linear=6/6",
+        "tree nodes=8 holes=0 blocks=11 work=30 slots=3 depth=1 excess=3 linear=8/8",
+        "tree nodes=2 holes=0 blocks=0 work=0 slots=0 depth=0 excess=1 linear=1/0",
+        "no tree",
+        "no tree",
+        "tree nodes=9 holes=0 blocks=13 work=30 slots=4 depth=1 excess=10 linear=6/3",
+        "tree nodes=24 holes=0 blocks=32 work=97 slots=12 depth=3 excess=25 linear=9/7",
+        "tree nodes=3 holes=0 blocks=1 work=4 slots=0 depth=1 excess=1 linear=2/2",
+        "tree nodes=3 holes=0 blocks=1 work=5 slots=0 depth=1 excess=1 linear=2/1",
+        "tree nodes=3 holes=0 blocks=3 work=4 slots=1 depth=1 excess=1 linear=2/2",
+        "tree nodes=4 holes=0 blocks=1 work=6 slots=4 depth=1 excess=1 linear=3/2",
+        "tree nodes=7 holes=0 blocks=4 work=20 slots=8 depth=2 excess=1 linear=6/5",
+        "tree nodes=8 holes=0 blocks=5 work=24 slots=5 depth=2 excess=2 linear=6/5",
+        "tree nodes=8 holes=1 blocks=4 work=20 slots=8 depth=2 excess=1 linear=6/5",
+        "tree nodes=9 holes=0 blocks=4 work=31 slots=13 depth=3 excess=3 linear=6/5",
+        "tree nodes=11 holes=0 blocks=8 work=31 slots=14 depth=2 excess=2 linear=9/8",
+        "tree nodes=5 holes=0 blocks=1 work=7 slots=5 depth=1 excess=2 linear=3/2",
+        "tree nodes=12 holes=0 blocks=5 work=36 slots=23 depth=3 excess=1 linear=11/9",
+        "tree nodes=7 holes=0 blocks=3 work=20 slots=9 depth=2 excess=4 linear=3/2",
+        "tree nodes=6 holes=0 blocks=0 work=6 slots=8 depth=1 excess=4 linear=2/0",
+        "tree nodes=14 holes=0 blocks=7 work=45 slots=11 depth=4 excess=9 linear=5/3",
+        "tree nodes=6 holes=0 blocks=3 work=14 slots=2 depth=2 excess=3 linear=3/2",
+        "tree nodes=32 holes=0 blocks=23 work=173 slots=49 depth=6 excess=15 linear=17/15",
+        "tree nodes=12 holes=1 blocks=10 work=47 slots=27 depth=2 excess=4 linear=8/6",
+        "tree nodes=12 holes=2 blocks=3 work=29 slots=19 depth=2 excess=5 linear=5/2",
+        "tree nodes=17 holes=1 blocks=15 work=67 slots=7 depth=3 excess=8 linear=9/7",
+        "tree nodes=27 holes=0 blocks=25 work=99 slots=35 depth=4 excess=13 linear=14/12",
+        "tree nodes=15 holes=0 blocks=8 work=86 slots=5 depth=4 excess=6 linear=9/9",
+        "tree nodes=14 holes=0 blocks=3 work=66 slots=18 depth=3 excess=3 linear=11/7",
+        "tree nodes=36 holes=1 blocks=26 work=151 slots=92 depth=6 excess=18 linear=17/14",
+        "no tree",
+        "tree nodes=2 holes=0 blocks=0 work=0 slots=0 depth=0 excess=1 linear=1/0",
+        "no tree",
+        "tree nodes=2 holes=0 blocks=0 work=0 slots=0 depth=0 excess=1 linear=1/0",
+        "tree nodes=8 holes=0 blocks=1 work=21 slots=3 depth=2 excess=4 linear=4/2",
+        "tree nodes=30 holes=0 blocks=22 work=164 slots=17 depth=7 excess=22 linear=8/4",
+        "tree nodes=139 holes=0 blocks=70 work=1990 slots=13 depth=12 excess=119 linear=20/15",
+        "no tree",
+        "tree nodes=128 holes=0 blocks=131 work=632 slots=3 depth=1 excess=130 linear=2/1",
+        "no tree",
+        "no tree",
+        "tree nodes=9 holes=6 blocks=3 work=6 slots=2 depth=1 excess=1 linear=2/2",
+        "tree nodes=31 holes=2 blocks=31 work=152 slots=38 depth=6 excess=21 linear=10/10",
+        "tree nodes=10 holes=0 blocks=13 work=42 slots=7 depth=3 excess=11 linear=2/2",
+        "tree nodes=14 holes=0 blocks=17 work=62 slots=8 depth=3 excess=15 linear=3/2",
+    ];
+    check_spent(s4c_tests_shapes.defs(), s4c_tests_shapes.all(), expected);
+}
+
+# The bounds are part of the output of this compiler, which prints the same code as stage 0.
+fn test_values() {
+    let nodes = [match_tree_cost.MAX_DECISION_NODES, match_tree_cost.MAX_FUNCTION_TREE_NODES];
+    t.check_true(nodes[0] == 4096 and nodes[1] == 4096, f"the nodes: {nodes}");
+    let cost = [match_tree_cost.MAX_COST_RATIO, match_tree_cost.MIN_COST_LIMIT];
+    t.check_true(cost[0] == 8 and cost[1] == 128, f"the cost: {cost}");
+    let rest = [match_tree_cost.MAX_DECISION_DEPTH, match_tree_cost.MAX_TREE_SLOTS];
+    t.check_true(rest[0] == 32 and rest[1] == 8192, f"the depth and the locals: {rest}");
+    t.check_true(match_tree_cost.MAX_DECISION_WORK == 1048576, "the work");
+}
+
+# The locals a value takes are counted up to the bound, not only some of them.
+fn test_wide_value() {
+    let types = TypeArena.new();
+    let ty = types.optional_of(types.tuple_of([types_defs.TYPE_INT for _ in range(5000)]));
+    let arms = arms_for([patterns.absent(), patterns.wild()]);
+    for slots in [5000, 5001] {
+        let room = whole();
+        room.slots = slots;
+        let built = Tree.build(types, arms, ty, room) is Ok;
+        t.check_true(built == (slots == 5001), f"a value of 5001 locals, {slots} left");
+    }
+}
+
+# Arms of these patterns, which bind nothing.
+fn arms_for(pats: list<Pat>) -> list<ArmLowering> {
+    return [ArmLowering(pat=pat, locals=[], body=HirBlock.empty(), falls=True) for pat in pats];
+}
+
+# A literal of `words` words, then one of one word and `_`: `4 * words + 12` units of work, which
+# is all there is for the first literal here. The second has a byte more, and so a word.
+fn test_long_literal() {
+    let text = ByteBuf.new();
+    for _ in range((match_tree_cost.MAX_DECISION_WORK - 12) // 4) {
+        text.push_str("abcdefgh");
+    }
+    let longest = text.to_str();
+    text.push_str("i");
+    let types = TypeArena.new();
+    for row in [(longest, True), (text.to_str(), False)] {
+        let (long, fits) = row;
+        let literals = [patterns.build(Ctor.Str(one), []) for one in [long, "a"]];
+        let arms = arms_for([literals[0], literals[1], patterns.wild()]);
+        let built = Tree.build(types, arms, types_defs.TYPE_STR, whole());
+        t.check_true((built is Ok) == fits, f"a literal of {long.byte_len()} bytes");
+    }
+}
+
+pub fn run() {
+    test_values();
+    test_wide_value();
+    test_long_literal();
+    test_what_trees_spend();
+}

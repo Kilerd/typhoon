@@ -1,0 +1,154 @@
+# The `match`es whose lowering the self-tests count. The numbers of those that count them are
+# in the same order.
+
+import sema.s4c_tests_support.Shape;
+import sema.s4c_tests_support.over;
+
+pub fn defs() -> list<str> {
+    return [
+        "union Dir { North, East, South, West }",
+        "union One { Only(int, bool) }",
+        "union Shape { Dot, Round(int | None), Box(a: int, b: str | None, c: tuple<int, bool>) }",
+        "struct P { n: int }",
+        "enum Pure { X, Y }",
+        "union Wide { A, B, C, D, E, F, G(int) }",
+    ];
+}
+
+pub fn all() -> list<Shape> {
+    let out = plain();
+    for shape in nested() {
+        out.append(shape);
+    }
+    return out;
+}
+
+# One part of the subject is tested.
+fn plain() -> list<Shape> {
+    return [
+        over("Dir", ["Dir.North!", "Dir.East!", "Dir.South!", "Dir.West!"]),
+        over("Dir", ["Dir.South", "_"]),
+        over("Dir", ["Dir.North | Dir.West", "_!"]),
+        over("Wide", ["Wide.F!", "Wide.B", "Wide.G(1)", "_"]),
+        over("Wide", ["Wide.G(n)", "_"]),
+        over("int", ["1!", "2!", "3!", "n"]),
+        over("int", ["1 | 2", "3 | 4", "_"]),
+        over("int", ["0", "1 | 2 | 3 | 4 | 5", "_"]),
+        over("int", ["n"]),
+        over("str", ["\"a\" | _"]),
+        over("int", ["_"]),
+        over("str", ["\"a\"!", "\"bcdefghi\" | \"12345678\"!", "s"]),
+        over(
+            "tuple<str, str>",
+            ["(\"a\", \"b\")!", "(\"b\", \"a\")!", "(\"\", _) | (_, \"\")", "_!"],
+        ),
+        over("bool", ["True", "False"]),
+        over("bool", ["False!", "_!"]),
+        over("Pure", ["Pure.X", "Pure.Y!"]),
+        over("int | None", ["None", "n"]),
+        over("int | None", ["1", "None", "n!"]),
+        over("str | None", ["\"a\"", "None", "s"]),
+        over("Dir | None", ["Dir.East", "None", "d"]),
+        over("tuple<int, str> | None", ["(1, _)", "None", "p"]),
+        over("Result<int, str>", ["Ok(1)", "Ok(n)", "Err(\"a\")", "Err(_)"]),
+        over("Result<None, int>", ["Ok(None)", "Err(e)"]),
+        over("Result<int | None, P>", ["Ok(None)", "Ok(3)", "Ok(x)", "Err(p)"]),
+        over("One", ["One.Only(1, _)", "One.Only(_, b)"]),
+        over("One", ["One.Only(n, b)"]),
+        over("tuple<One, int>", ["(One.Only(_, True), 1)", "(o, n)"]),
+        over("tuple<int>", ["(1,)", "(n,)"]),
+        over(
+            "Shape",
+            [
+                "Shape.Round(None)",
+                "Shape.Round(r)",
+                "Shape.Box(c=(1, True), ..)",
+                "Shape.Box(b=\"x\", a=a, ..)",
+                "Shape.Dot!",
+                "_!",
+            ],
+        ),
+        over("Shape", ["Shape.Box(a=0, ..) | Shape.Dot", "Shape.Box(b=b, c=c, ..)", "_"]),
+    ];
+}
+
+# More than one part is.
+fn nested() -> list<Shape> {
+    return [
+        over("Shape", ["Shape.Box(a=a, c=(_, b), ..)", "s"]),
+        over(
+            "tuple<Dir, Dir>",
+            ["(Dir.North, _)", "(Dir.East, Dir.North)", "(_, Dir.East)", "(a, b)"],
+        ),
+        over(
+            "tuple<int, Result<int, str>>",
+            ["(1, Ok(0))!", "(2, Ok(0))!", "(3, Ok(0) | Err(\"z\"))", "_"],
+        ),
+        over(
+            "tuple<bool, bool, bool>",
+            ["(True, True, _)", "(_, True, True)!", "(True, _, True)", "_"],
+        ),
+        over(
+            "tuple<int | None, int | None>",
+            ["(None, None)", "(a, None)", "(None, b)!", "(a, b)"],
+        ),
+        over(
+            "tuple<Shape | None, str>",
+            ["(Shape.Round(1 | 2), \"k\")", "(None, k)", "(Shape.Box(a=a, ..), \"\")", "(s, _)"],
+        ),
+        over("float", ["_"]),
+        over("P", ["p"]),
+        over("None", ["None"]),
+        over("list<int>", ["xs"]),
+        over("tuple<float, bytes | None>", ["(_, None)", "(f, b)"]),
+        over(
+            "tuple<tuple<tuple<int, int>, int>, int>",
+            ["(((1, _), 2), _)!", "(((_, 3), _), 4)!", "((t, n), _)"],
+        ),
+        over(
+            "tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>",
+            [
+                "(True, True, True, _, _, _, _, _, _, _, _)!",
+                "(True, _, _, True, True, _, _, _, _, _, _)!",
+                "(True, _, _, _, _, True, True, _, _, _, _)!",
+                "(True, _, _, _, _, _, _, True, True, _, _)!",
+                "(True, _, _, _, _, _, _, _, _, True, True)!",
+                "_!",
+            ],
+        ),
+        over(
+            "tuple<bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>",
+            [
+                "(True, True, True, _, _, _, _, _, _, _, _, _, _)!",
+                "(True, _, _, True, True, _, _, _, _, _, _, _, _)!",
+                "(True, _, _, _, _, True, True, _, _, _, _, _, _)!",
+                "(True, _, _, _, _, _, _, True, True, _, _, _, _)!",
+                "(True, _, _, _, _, _, _, _, _, True, True, _, _)!",
+                "(True, _, _, _, _, _, _, _, _, _, _, True, True)!",
+                "_!",
+            ],
+        ),
+        over(
+            "int",
+            [
+                "0!",
+                "1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 | 98 | 99 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | _",
+            ],
+        ),
+        over(
+            "int",
+            [
+                "0!",
+                "1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 | 98 | 99 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | _",
+            ],
+        ),
+        over("Dir", ["Dir.North | Dir.East | Dir.South | Dir.West"]),
+        over("Wide", ["Wide.G(_)", "_"]),
+        over(
+            "tuple<Shape, int>",
+            ["(Shape.Box(a=1, ..), 0)", "(_, 1)", "(Shape.Box(b=\"x\", ..), _)", "_"],
+        ),
+        over("tuple<int, int>", ["(0 | _, 1)", "_"]),
+        over("tuple<int, int>", ["(100, 100)!", "(1, 2) | (2, 1) | _!"]),
+    ];
+}

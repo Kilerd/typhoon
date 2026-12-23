@@ -1,0 +1,217 @@
+# What a decision tree costs, what testing the arms of its `match` one by one costs, and the
+# bounds that decide between the two.
+#
+# The counts are those of the compiler written in Rust, on which whether a `match` gets a tree
+# depends: a program must lower to the same code here.
+
+import sema.match_domain;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
+import sema.match_reads.ArmLowering;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+
+# The most nodes the tree of one `match` may have: its tests and leaves, the statements its
+# cases and leaves emit to read a field or store a binding, the comparisons of a `str` test, and
+# the entries of an enum test's jump table that no case takes.
+pub const MAX_DECISION_NODES: int = 4096;
+
+# How many times the cost of testing its arms one by one, `linear_cost`, a tree may cost, counted
+# as its nodes but for the jump-table entries.
+pub const MAX_COST_RATIO: int = 8;
+
+# The cost the tree of a `match` of more than one arm may reach, whatever its arms cost one by
+# one. A `match` of one arm is not tested arm by arm, so its tree may cost only `MAX_COST_RATIO`
+# times what storing that arm's bindings does.
+pub const MIN_COST_LIMIT: int = 128;
+
+# The most tests on one path through a tree, less those the trees nested in its arms add to a
+# path. Tests on a path can nest the code below them deeper than the arm-by-arm lowering, which
+# nests no deeper than the patterns, so a tree with more is not built.
+pub const MAX_DECISION_DEPTH: int = 32;
+
+# The most work building one tree may take: one unit for each pattern slot copied into the rows
+# of the matrices below its root, and two for each word of the text of each `str` literal
+# pattern, which is hashed and compared once to number it, and two more each time it is copied
+# into the tree and its code.
+pub const MAX_DECISION_WORK: int = 1048576;
+
+# The most wasm locals the trees of one function may take, counted as wasm lays a value out (one
+# per scalar, a tuple member by member):
+# - the hidden local of each field they read;
+# - the hidden `match.case` of each `str` test, and `match.arm` of a tree that several leaves
+#   reach an arm of;
+# - the `int` local the wasm backend holds the value of a `switch` in, for each one that is not on
+#   an enum tag;
+# - the copy it makes of a value each time it tests or reads a part of one that is not a tuple or
+#   a scalar.
+#
+# Some of these count more than the backend takes: the count only has to cover that.
+pub const MAX_TREE_SLOTS: int = 8192;
+
+# The most that the trees of one function may add together past what their arms cost one by one:
+# each tree pays the larger of the nodes, jump-table entries apart, it has past `linear_cost`, and
+# the wasm control blocks it opens past `linear_blocks`.
+pub const MAX_FUNCTION_TREE_NODES: int = 4096;
+
+# The words of `size` bytes of `str` literal text.
+pub fn literal_words(size: int) -> int {
+    return (size + 7) // 8;
+}
+
+# What the arms of a `match` on a subject of type `ty` cost lowered one by one, as `match_lower`
+# does, counted as the nodes of a tree are, and never more than that lowering emits:
+# - each arm but the last: the `if` it is tested by, and a test for each constructor its pattern
+#   tests whose type has others;
+# - every arm: a store for each binding.
+#
+# The last arm is entered untested, and a `|` with an alternative that tests nothing is not
+# tested. Fields are not counted: the lowering reads one where a test needs it, or once before the
+# arms when several do.
+pub fn linear_cost(types: TypeArena, arms: list<ArmLowering>, ty: int) -> int {
+    let mut total = 0;
+    for index in range(len(arms)) {
+        let pat = arms[index].pat;
+        if index != len(arms) - 1 {
+            let tests = pattern_tests(types, pat, ty);
+            if tests > 0 {
+                total += tests + 1;
+            }
+        }
+        total += pattern_binds(types, pat, ty);
+    }
+    return total;
+}
+
+# The wasm control blocks the arms of a `match` on a subject of type `ty` open when lowered one by
+# one:
+# - each arm before the last: its tests (`n` of them join with `n - 1` short-circuit `if`s inside
+#   the `if` of the arm, plus one more when an earlier arm can fall through);
+# - the last arm: the `if` that skips it when an earlier arm can fall through.
+pub fn linear_blocks(types: TypeArena, arms: list<ArmLowering>, ty: int) -> int {
+    let mut total = 0;
+    let mut fell = False;
+    for index in range(len(arms)) {
+        if index != len(arms) - 1 {
+            total += pattern_tests(types, arms[index].pat, ty);
+        }
+        if fell {
+            total += 1;
+        }
+        fell = fell or arms[index].falls;
+    }
+    return total;
+}
+
+# The tests the arm-by-arm lowering emits for `pat` on a value of type `ty`: one for each
+# constructor whose type has others, and none for a `|` one of whose alternatives tests nothing.
+fn pattern_tests(types: TypeArena, pat: Pat, ty: int) -> int {
+    match pat.kind {
+        PatKind.Wild | PatKind.Bind(_) => { return 0; }
+        PatKind.Or(alternatives) => {
+            let mut total = 0;
+            for alternative in alternatives {
+                let tests = pattern_tests(types, alternative, ty);
+                if tests == 0 {
+                    return 0;
+                }
+                total += tests;
+            }
+            return total;
+        }
+        PatKind.Ctor(ctor, fields) => {
+            let mut total = if match_domain.ctor_count(types, ty) == 1 { 0 } else { 1 };
+            let field_types = match_domain.ctor_fields(types, ctor, ty);
+            for index in range(len(fields)) {
+                let field_ty = field_types.at(index);
+                if field_ty is not None {
+                    total += pattern_tests(types, fields[index], field_ty);
+                }
+            }
+            return total;
+        }
+    }
+}
+
+# The bindings of `pat` that the arm-by-arm lowering stores: all but those in a `|`, which binds
+# nothing.
+fn pattern_binds(types: TypeArena, pat: Pat, ty: int) -> int {
+    match pat.kind {
+        PatKind.Bind(_) => { return 1; }
+        PatKind.Ctor(ctor, fields) => {
+            let mut total = 0;
+            let field_types = match_domain.ctor_fields(types, ctor, ty);
+            for index in range(len(fields)) {
+                let field_ty = field_types.at(index);
+                if field_ty is not None {
+                    total += pattern_binds(types, fields[index], field_ty);
+                }
+            }
+            return total;
+        }
+        PatKind.Wild | PatKind.Or(_) => { return 0; }
+    }
+}
+
+# What a test of a value of type `ty` for `ctors` emits besides its cases: the comparisons of a
+# `str` test, one for each literal, and the entries of an enum test's jump table that no case
+# takes, one for every tag up to the largest a case tests.
+pub fn test_size(ty: int, ctors: list<Ctor>) -> tuple<int, int> {
+    if ty == types_defs.TYPE_STR {
+        return (len(ctors), 0);
+    }
+    let mut entries = 0;
+    for ctor in ctors {
+        match ctor {
+            Ctor.Variant(tag) => { entries = max(entries, tag + 1); }
+            _ => {}
+        }
+    }
+    return (0, max(entries - len(ctors), 0));
+}
+
+# The wasm control blocks a test of a value of type `ty` with `cases` cases opens; `complete` is
+# whether they cover every value.
+pub fn test_blocks(types: TypeArena, ty: int, cases: int, complete: bool) -> int {
+    if complete and cases <= 1 {
+        return 0;
+    }
+    match types.get(ty) {
+        TypeKind.Str => { return cases * 3 + 1; }
+        TypeKind.Enum(_) | TypeKind.Int => {
+            # The last case of a test without a default is the default.
+            return if complete { cases + 1 } else { cases + 2 };
+        }
+        _ => { return 1; }
+    }
+}
+
+# The locals the wasm backend takes for a test of a value of type `ty` besides a copy of it: the
+# `int` local that its `switch` holds an `int` in, and for a `str` also the hidden `match.case`
+# that holds the index of the literal it equals. A `switch` on an enum tag indexes its table with
+# the tag, and a type of two constructors is tested by one `if`.
+pub fn test_locals(ty: int) -> int {
+    if ty == types_defs.TYPE_INT {
+        return 1;
+    }
+    if ty == types_defs.TYPE_STR {
+        return 2;
+    }
+    return 0;
+}
+
+# Whether the wasm backend copies a value of type `ty` to test it or read a part of it: not a
+# scalar, which it tests where it is, nor a tuple, whose members it reads where they are held.
+pub fn is_copied(types: TypeArena, ty: int) -> bool {
+    match types.get(ty) {
+        TypeKind.Int | TypeKind.Bool | TypeKind.Str | TypeKind.Float => { return False; }
+        TypeKind.Unit | TypeKind.Tuple(_) => { return False; }
+        TypeKind.Enum(_) | TypeKind.Optional(_) | TypeKind.Result(_, _) => { return True; }
+        TypeKind.Error | TypeKind.Bytes | TypeKind.List(_) | TypeKind.Struct(_) => { return True; }
+        TypeKind.Dict(_, _) | TypeKind.Set(_) | TypeKind.Opaque(_) | TypeKind.CPtr => {
+            return True;
+        }
+    }
+}

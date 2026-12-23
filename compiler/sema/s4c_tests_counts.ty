@@ -1,0 +1,85 @@
+# Self-tests that a `match` is never counted as costing more arm by arm than that lowering emits,
+# as the bounds of its tree are set from the count.
+
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.s4c_tests_shapes;
+import sema.s4c_tests_support.program_of;
+
+# What each `match` is counted as, and what it emits, with every one lowered arm by arm.
+fn test_counts() {
+    let expected = [
+        "counted 6 emitted 7",
+        "counted 2 emitted 6",
+        "counted 3 emitted 8",
+        "counted 7 emitted 14",
+        "counted 3 emitted 7",
+        "counted 7 emitted 7",
+        "counted 6 emitted 12",
+        "counted 8 emitted 14",
+        "counted 1 emitted 1",
+        "counted 0 emitted 0",
+        "counted 0 emitted 0",
+        "counted 6 emitted 6",
+        "counted 9 emitted 15",
+        "counted 2 emitted 6",
+        "counted 2 emitted 2",
+        "counted 2 emitted 6",
+        "counted 3 emitted 7",
+        "counted 6 emitted 13",
+        "counted 6 emitted 13",
+        "counted 6 emitted 13",
+        "counted 6 emitted 13",
+        "counted 9 emitted 21",
+        "counted 3 emitted 7",
+        "counted 11 emitted 24",
+        "counted 3 emitted 7",
+        "counted 2 emitted 2",
+        "counted 5 emitted 11",
+        "counted 3 emitted 8",
+        "counted 17 emitted 36",
+        "counted 8 emitted 15",
+        "counted 5 emitted 9",
+        "counted 9 emitted 21",
+        "counted 14 emitted 24",
+        "counted 9 emitted 19",
+        "counted 11 emitted 22",
+        "counted 17 emitted 39",
+        "counted 0 emitted 0",
+        "counted 1 emitted 1",
+        "counted 0 emitted 0",
+        "counted 1 emitted 1",
+        "counted 4 emitted 9",
+        "counted 8 emitted 11",
+        "counted 20 emitted 21",
+        "counted 24 emitted 25",
+        "counted 2 emitted 2",
+        "counted 2 emitted 2",
+        "counted 0 emitted 0",
+        "counted 2 emitted 6",
+        "counted 10 emitted 24",
+        "counted 2 emitted 6",
+        "counted 3 emitted 3",
+    ];
+    let lines = program_of(s4c_tests_shapes.defs(), s4c_tests_shapes.all());
+    let declared = programs.declare([("main.ty", lines)]);
+    let c = declared.checker;
+    c.arm_by_arm = [];
+    for id in range(len(declared.decls)) {
+        let _ = c.check_function(declared.decls[id], id);
+    }
+    t.check_true(c.diags.is_empty(), "the shapes are accepted");
+    let found: list<str> = [];
+    let seen = c.arm_by_arm;
+    if seen is not None {
+        for one in seen {
+            t.check_true(one.counted <= one.emitted, f"{one.counted} counted, {one.emitted} emitted");
+            found.append(f"counted {one.counted} emitted {one.emitted}");
+        }
+    }
+    t.check_lines(found, expected, "the arms one by one");
+}
+
+pub fn run() {
+    test_counts();
+}
