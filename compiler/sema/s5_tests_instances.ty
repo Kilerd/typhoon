@@ -124,6 +124,35 @@ fn test_what_only_one_instance_rejects() {
     );
 }
 
+fn test_notes_come_before_the_names_of_the_instances() {
+    tests.rejects(
+        "notes come before the names of the instances",
+        [
+            "fn none<T>() -> T | None { None }",
+            "union Opt<T> { No, Yes(T) }",
+            "struct Box<T> { x: T, n: int }",
+            "fn f<T>(x: T) {",
+            "    none();",
+            "    let a = Opt.No;",
+            "    Box(x);",
+            "    Box(x=x);",
+            "    let b: Box<None> | None = None;",
+            "    if x { none<T>(1); }",
+            "}",
+            "fn main() { f(1); }",
+        ],
+        [
+            "cannot infer the type argument `T` of `none` / ^[none()] cannot infer `T` for this call / -[f(1)] `f<int>` instantiated here / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / note: in instantiation of `f<int>` / help: write the type arguments explicitly, e.g. `none<int>(...)`",
+            "cannot infer type argument `T` for `Opt.No` / ^[Opt.No] cannot infer `T` for this variant / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: annotate the type or write `Opt<T>.No`",
+            "the constructor of `Box` only takes keyword arguments / ^[x] name the field, e.g. `x=1` / -[f(1)] `f<int>` instantiated here / note: the generated constructor is keyword-only, see DESIGN.md 3.8 / note: in instantiation of `f<int>`",
+            "missing field `n` in the constructor of `Box<int>` / ^[Box(x=x)] every field without a default must be supplied / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: write `Box<int>(field=value, …)`",
+            "`None` cannot be a type argument, in `Box<None>` / ^[Box<None>] `None` is not a value type / -[f(1)] `f<int>` instantiated here / note: a type argument must be a type that has values / note: in instantiation of `f<int>`",
+            "mismatched types: expected `bool`, found `int` / ^[x] expected `bool`, found `int` / -[f(1)] `f<int>` instantiated here / note: typhoon has no truthiness, see DESIGN.md section 3.6 / note: in instantiation of `f<int>` / help: compare explicitly, e.g. `x != 0`",
+            "`none` takes 0 arguments but 1 was supplied / ^[1] unexpected argument / -[none] `none` declared here / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+        ],
+    );
+}
+
 pub fn run() {
     test_a_mistake_names_the_instances_around_it();
     test_ever_larger_type_arguments();
@@ -131,4 +160,5 @@ pub fn run() {
     test_a_long_name_is_cut_in_the_middle();
     test_deep_instances_leave_out_the_middle();
     test_what_only_one_instance_rejects();
+    test_notes_come_before_the_names_of_the_instances();
 }

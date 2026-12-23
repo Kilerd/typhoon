@@ -365,6 +365,49 @@ fn checked(c: Checker, nominal: Nominal | None) -> str {
     return f"{answers}";
 }
 
+# The checks where generic items are written leave the checker as it was: no instance, no function
+# and nothing in scope, and the flags as they were set.
+fn test_what_the_checks_of_definitions_leave() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "struct A<T: Eq> { x: T }",
+                "impl<T: Eq> A<T> { fn get(self) -> T { self.x } }",
+                "union B<T: Eq> { No, Yes(T) }",
+                "impl<T: Eq> B<T> { fn size(self) -> int { 1 } }",
+                "struct C<T> { x: T }",
+                "impl<T> C<T> { fn get(self) -> T { same(self.x) } }",
+                "fn same<T>(x: T) -> T { x }",
+                "fn bound<T: Eq>(x: T) -> bool { same(x) == A(x=x).get() }",
+                "fn main() {}",
+            ],
+        ),
+    ]);
+    let c = d.checker;
+    let state = c.generics;
+    let (sigs, count, types) = (len(c.sigs), state.count, len(c.types.types));
+    let outer = Nominal.Struct(9);
+    for flag in [True, False] {
+        state.validating = flag;
+        state.aug.def_check_nominal = outer;
+        c.check_generic_definitions();
+        t.check_true(state.validating == flag, "the flag of a check at a declaration");
+        t.check_true(state.aug.def_check_nominal == outer, "the type that is being checked");
+        c.check_template_must_use();
+        t.check_true(state.validating == flag, "the flag, once dropped values are judged");
+        t.check_true(not state.must_use.in_pass, "no pass is left open");
+        t.check_true(len(state.env) == 0 and len(state.stack) == 0, "nothing stays in scope");
+        t.check_true(len(c.sigs) == sigs and state.count == count, "nothing was made");
+        t.check_true(len(c.types.types) == types, "no type stays either");
+        t.check_true(len(state.pending.items) == state.pending.head, "nothing waits");
+    }
+    for template in state.templates {
+        t.check_true(not template.poisoned, f"`{template.name}` is sound");
+    }
+    t.check_lines(diags(d), [], "definitions");
+}
+
 # ---- Written types ----
 
 fn written_types(tys: list<str>) -> tuple<programs.Declared, list<TypeExpr>> {
@@ -574,6 +617,7 @@ pub fn run() {
     test_what_templates_tell();
     test_a_method_written_and_derived();
     test_checked_instances();
+    test_what_the_checks_of_definitions_leave();
     test_substitution();
     test_substitution_of_none();
     test_unification();

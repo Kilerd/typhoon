@@ -218,6 +218,7 @@ fn test_a_union_that_is_called_and_values_of_rejected_types() {
         "a union that is called, and values of rejected types",
         [
             "union One<T> { A(T) }",
+            "union Sets<T> { S(set<str>, T) }",
             "fn main() {",
             "    One(1);",
             "    One<int>(missing);",
@@ -225,6 +226,8 @@ fn test_a_union_that_is_called_and_values_of_rejected_types() {
             "    let b: Nope = One.A(1);",
             "    let c: Nope = One.B;",
             "    let d: Nope = One.A;",
+            "    nope + Sets.S(set(), 1);",
+            "    nope + One.A([]);",
             "}",
         ],
         [
@@ -238,6 +241,57 @@ fn test_a_union_that_is_called_and_values_of_rejected_types() {
             "`One` has no variant `B` / ^[B] unknown variant / help: `One` has `A`",
             "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
             "variant `One.A` requires arguments / ^[One.A] this variant carries a payload / help: call it as `One.A(...)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer the element type of an empty set / ^[set()] `set()` has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `s: set<int> = set()`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+        ],
+    );
+}
+
+fn test_type_arguments_that_a_variant_leaves_to_the_call_around_it() {
+    tests.rejects(
+        "type arguments that a variant leaves to the call around it",
+        [
+            "union Two<A, B> { L(A), R(B), N }",
+            "union Opt<T> { No, Yes(T) }",
+            "fn g<T, U>(o: Two<T, U>) {}",
+            "fn h<T, U>(x: T, o: Two<T, U>) {}",
+            "fn rest<T>(xs: list<T>, a: T) {}",
+            "fn set1<T>(xs: set<T>, a: T) {}",
+            "fn made<A, B>(n: int, b: B, bs: list<B>) -> list<A> { [] }",
+            "fn void<T>(r: Result<T, int>, d: dict<str, T>) {}",
+            "fn main() {",
+            "    let r: Result<None, int> = Ok(None);",
+            "    let ns = [1];",
+            "    g(Two.L(1));",
+            "    g(Two.L());",
+            "    g(Two.L(1, 2));",
+            "    g(Two.L([]));",
+            "    h(1, Two.L(2));",
+            "    g(Two.N);",
+            "    h(1, Two.R(None));",
+            "    h(\"a\", Two.L(1));",
+            "    rest(Opt.Yes(1), 2);",
+            "    set1(Opt.Yes([]), 2);",
+            "    let x: list<int> = made(1, \"s\", ns);",
+            "    void(r, {});",
+            "}",
+        ],
+        [
+            "cannot infer type argument `B` for `Two.L` / ^[Two.L(1)] cannot infer `B` for this variant / help: annotate the type or write `Two<int, B>.L(...)`",
+            "`Two.L` takes 1 argument but 0 were supplied / ^[L] `Two.L` has 1 field(s)",
+            "`Two.L` takes 1 argument but 2 were supplied / ^[2] `Two.L` has 1 field(s)",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "cannot infer type argument `B` for `Two.L` / ^[Two.L(2)] cannot infer `B` for this variant / help: annotate the type or write `Two<int, B>.L(...)`",
+            "cannot infer type argument `A` for `Two.N` / ^[Two.N] cannot infer `A` for this variant / help: annotate the type or write `Two<A, B>.N`",
+            "`None` cannot be a type argument, in `Two<int, None>` / ^[Two.R(None)] `None` is not a value type / note: a type argument must be a type that has values",
+            "cannot infer type argument `B` for `Two.L` / ^[Two.L(1)] cannot infer `B` for this variant / help: annotate the type or write `Two<str, B>.L(...)`",
+            "mismatched types: expected `list<int>`, found `Opt<int>` / ^[Opt.Yes(1)] expected `list<int>`, found `Opt<int>` / -[2] `T` is inferred as `int` from this argument",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "mismatched types: expected `list<str>`, found `list<int>` / ^[ns] expected `list<str>`, found `list<int>` / -[\"s\"] `B` is inferred as `str` from this argument",
+            "cannot infer the key and value types of an empty dict / ^[{}] this literal has no entries to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `d: dict<str, int> = {}`",
+            "`None` cannot be a type argument, in `void<None>` / ^[void(r, {})] `None` is not a value type / note: a type argument must be a type that has values",
         ],
     );
 }
@@ -249,4 +303,5 @@ pub fn run() {
     test_a_union_that_is_rejected();
     test_patterns_of_a_generic_union();
     test_a_union_that_is_called_and_values_of_rejected_types();
+    test_type_arguments_that_a_variant_leaves_to_the_call_around_it();
 }

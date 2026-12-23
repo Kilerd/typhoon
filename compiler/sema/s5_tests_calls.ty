@@ -291,6 +291,8 @@ fn test_arguments_that_wait_beside_those_that_are_wrong() {
             "fn made<A, B>(n: int, b: B, bs: list<B>) -> list<A> { [] }",
             "fn plain(x: int) -> int { x }",
             "fn main() {",
+            "    let r: Result<None, int> = Ok(None);",
+            "    fails(1, \"s\", r);",
             "    both(zz=1, xs=[both(missing, [])]);",
             "    both(1, [2], 3, [both(missing, [])]);",
             "    keyed(Ok(1));",
@@ -305,6 +307,7 @@ fn test_arguments_that_wait_beside_those_that_are_wrong() {
             "}",
         ],
         [
+            "mismatched types: expected `Result<None, str>`, found `Result<None, int>` / ^[r] expected `Result<None, str>`, found `Result<None, int>` / -[\"s\"] `B` is inferred as `str` from this argument",
             "`both` has no parameter named `zz` / ^[zz] unknown keyword argument / -[both] `both` declared here",
             "cannot find value `missing` in this scope / ^[missing] not found in this scope",
             "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",

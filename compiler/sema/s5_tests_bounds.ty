@@ -364,6 +364,34 @@ fn test_what_a_checked_body_leaves_behind() {
     );
 }
 
+fn test_each_use_of_a_type_that_lacks_a_trait() {
+    tests.rejects(
+        "each use of a type that lacks a trait",
+        [
+            "@derive(Eq)",
+            "struct Half<T> { x: T }",
+            "struct Plain { n: int }",
+            "struct Need<T: Eq> { x: T }",
+            "fn f<T: Eq>(x: T) {}",
+            "fn both<T: Eq + Hash>(x: T) {}",
+            "fn main() {",
+            "    both([1]);",
+            "    f(Half(x=Plain(n=1)));",
+            "    f(Half(x=Plain(n=2)));",
+            "    let a = Need(x=Half(x=Plain(n=1)));",
+            "    let b: Need<Half<Plain>> = a;",
+            "}",
+        ],
+        [
+            "the type `list<int>` does not implement the trait `Hash` / ^[both([1])] required by the bound `T: Hash` of `both` / -[Hash] bound declared here / note: see DESIGN.md section 3.11",
+            "the type `Half<Plain>` does not implement the trait `Eq` / ^[f(Half(x=Plain(n=1)))] required by the bound `T: Eq` of `f` / -[Eq] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq)` or `impl Eq for Half<Plain> { ... }`",
+            "the type `Half<Plain>` does not implement the trait `Eq` / ^[f(Half(x=Plain(n=2)))] required by the bound `T: Eq` of `f` / -[Eq] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq)` or `impl Eq for Half<Plain> { ... }`",
+            "the type `Half<Plain>` does not implement the trait `Eq` / ^[Need(x=Half(x=Plain(n=1)))] required by the bound `T: Eq` of `Need` / -[Eq] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq)` or `impl Eq for Half<Plain> { ... }`",
+            "the type `Half<Plain>` does not implement the trait `Eq` / ^[Need<Half<Plain>>] required by the bound `T: Eq` of `Need` / -[Eq] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Eq)` or `impl Eq for Half<Plain> { ... }`",
+        ],
+    );
+}
+
 pub fn run() {
     test_bounds_of_functions_and_types();
     test_type_arguments_without_the_traits();
@@ -374,4 +402,5 @@ pub fn run() {
     test_instances_inside_a_checked_body();
     test_a_bound_that_a_type_of_the_signature_needs();
     test_what_a_checked_body_leaves_behind();
+    test_each_use_of_a_type_that_lacks_a_trait();
 }

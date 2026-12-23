@@ -218,9 +218,55 @@ fn test_compound_assignment_in_the_methods_of_a_type_with_a_bound() {
     );
 }
 
+fn test_compound_assignment_with_a_bound_that_a_list_has_too() {
+    tests.accepts(
+        "compound assignment with a bound that a list has too",
+        [
+            "struct Sum<T: Add> { n: T }",
+            "impl<T: Add> Sum<T> { fn add(self, y: T) -> T { let mut m = y; m += self.n; m } }",
+            "fn sum<T: Add>(a: T, b: T) -> T { let mut m = a; m += b; m }",
+            "struct Free<T> { n: T }",
+            "impl<T> Free<T> { fn add(self, y: T) -> T { let mut m = y; m += self.n; m } }",
+            "fn main() {",
+            "    print(Sum(n=[1]).add([2]), Sum(n=1).add(2), sum([1], [2]), sum(\"a\", \"b\"), Free(n=1).add(2));",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  print(Sum<list<int>>.add(Sum<list<int>>(n=[1:int]:list<int>):Sum<list<int>>, [2:int]:list<int>):list<int>, Sum<int>.add(Sum<int>(n=1:int):Sum<int>, 2:int):int, sum<list<int>>([1:int]:list<int>, [2:int]:list<int>):list<int>, sum<str>(\"a\":str, \"b\":str):str, Free<int>.add(Free<int>(n=1:int):Free<int>, 2:int):int):None",
+            "fn Sum<list<int>>.add(self: Sum<list<int>>, y: list<int>) -> list<int> [id=1, sym=ty_method_Sum.Llist.Lint.G.G.add, mod=<entry>]",
+            "  local m: list<int>",
+            "  m = y:list<int>",
+            "  m = (m:list<int> + self:Sum<list<int>>.n:list<int>):list<int>",
+            "  return m:list<int>",
+            "fn Sum<int>.add(self: Sum<int>, y: int) -> int [id=2, sym=ty_method_Sum.Lint.G.add, mod=<entry>]",
+            "  local m: int",
+            "  m = y:int",
+            "  m = (m:int + self:Sum<int>.n:int):int",
+            "  return m:int",
+            "fn sum<list<int>>(a: list<int>, b: list<int>) -> list<int> [id=3, sym=ty_user_sum.Llist.Lint.G.G, mod=<entry>]",
+            "  local m: list<int>",
+            "  m = a:list<int>",
+            "  m = (m:list<int> + b:list<int>):list<int>",
+            "  return m:list<int>",
+            "fn sum<str>(a: str, b: str) -> str [id=4, sym=ty_user_sum.Lstr.G, mod=<entry>]",
+            "  local m: str",
+            "  m = a:str",
+            "  m = (m:str + b:str):str",
+            "  return m:str",
+            "fn Free<int>.add(self: Free<int>, y: int) -> int [id=5, sym=ty_method_Free.Lint.G.add, mod=<entry>]",
+            "  local m: int",
+            "  m = y:int",
+            "  m = (m:int + self:Free<int>.n:int):int",
+            "  return m:int",
+        ],
+    );
+}
+
 pub fn run() {
     test_compound_assignment_in_generic_bodies();
     test_compound_assignment_that_an_instance_or_a_bound_rejects();
     test_loops_comprehensions_and_narrowing_in_generic_bodies();
     test_compound_assignment_in_the_methods_of_a_type_with_a_bound();
+    test_compound_assignment_with_a_bound_that_a_list_has_too();
 }
