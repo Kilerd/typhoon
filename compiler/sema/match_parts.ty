@@ -1,0 +1,415 @@
+# The parts of a `match` subject: the subject itself, and each field of a constructor at a
+# part.
+#
+# The wasm backend copies a value into fresh locals each time it reads a field of it or tests
+# which constructor built it, and keeps those locals to the end of the function. Read arm by
+# arm, a part every arm tests would take locals in proportion to the arms, and the parts of a
+# deeply nested pattern, in proportion to the square of its depth. So a part, or the tag that
+# tells its constructors apart, that is read more than once is read once, into a hidden local,
+# before the arms. It is read there under the test of each constructor on the way to it, as the
+# arms read it, so never where it holds no value.
+
+import ast.ops.Variant;
+import sema.hir_build;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.match_domain;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
+import sema.match_reads.ArmLowering;
+import sema.match_reads.FieldKey;
+import sema.state.Checker;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_layout;
+
+# The part that is the subject. A part is an `int`: the subject comes first, and a field after
+# the part it is a field of.
+pub const SUBJECT: int = 0;
+
+# One field of a part that is read: the constructor it is a field of, its index, and its part.
+pub struct PartField {
+    ctor: Ctor
+    index: int
+    part: int
+}
+
+# A part, and how the arms read it.
+#
+# `fields` are those that are read, in the order first read. `reads` is how many times the arms
+# read its value, for a literal, for a binding, or for a field, and `tests` how many times they
+# test which constructor built it. `value` is its value as the arms read it: a hidden local, or
+# the read of a field of the part it belongs to. `tag` is the hidden local that holds its tag,
+# when that is read before the arms.
+pub struct Part {
+    ty: int
+    fields: list<PartField>
+    reads: int
+    tests: int
+    value: HirExpr
+    tag: HirExpr | None
+}
+
+impl Part {
+    fn new(ty: int, value: HirExpr) -> Self {
+        return Part(ty=ty, fields=[], reads=0, tests=0, value=value, tag=None);
+    }
+}
+
+# The parts the arms of a `match` read.
+pub struct Parts {
+    parts: list<Part>
+    ids: dict<FieldKey, int>
+}
+
+impl Parts {
+    # The value of the part `at`, as the arms read it.
+    pub fn value(self, at: int) -> HirExpr {
+        return self.parts[at].value;
+    }
+
+    pub fn ty(self, at: int) -> int {
+        return self.parts[at].ty;
+    }
+}
+
+# What is read before the arms at a part: its value, its tag, or, for `any`, one of those or
+# something below it. `reads` is how many times its value is read, once that is decided below it.
+struct Hoist {
+    value: bool
+    tag: bool
+    any: bool
+    reads: int
+}
+
+# How many hidden locals for tags of each type one `match` has taken, so that no two of its
+# tags share one, while the next `match` at the same depth takes the same ones.
+struct TagSlots {
+    ints: int
+    bools: int
+}
+
+impl TagSlots {
+    fn next(self, ty: int) -> int {
+        if ty == types_defs.TYPE_INT {
+            self.ints += 1;
+            return self.ints - 1;
+        }
+        self.bools += 1;
+        return self.bools - 1;
+    }
+}
+
+# How the constructors of a type are told apart: by the tag of a union or enum, by whether a
+# `Result` is `Ok`, or by whether a `T | None` is present.
+enum Tag {
+    Variant
+    Result
+    Optional
+}
+
+pub trait SubjectParts {
+    fn count_parts(self, subject: HirExpr, arms: list<ArmLowering>) -> Parts;
+    fn hoist_parts(self, parts: Parts) -> list<HirStmt>;
+    fn field_part(self, parts: Parts, at: int, ctor: Ctor, index: int, ty: int) -> int;
+    fn part_test(self, parts: Parts, ctor: Ctor, at: int) -> HirExpr | None;
+}
+
+impl SubjectParts for Checker {
+    # The parts of `subject` that the tests of `arms`, all but the last, and their bindings
+    # read, and how often.
+    fn count_parts(self, subject: HirExpr, arms: list<ArmLowering>) -> Parts {
+        let parts = Parts(parts=[Part.new(subject.ty, subject)], ids={});
+        for index in range(len(arms)) {
+            if index != len(arms) - 1 {
+                count_test(self, parts, arms[index].pat, SUBJECT);
+            }
+            count_binds(self, parts, arms[index].pat, SUBJECT);
+        }
+        return parts;
+    }
+
+    # The statements that read, before the arms, every part and tag read more than once.
+    fn hoist_parts(self, parts: Parts) -> list<HirStmt> {
+        let stmts: list<HirStmt> = [];
+        let slots = TagSlots(ints=0, bools=0);
+        hoist(self, parts, plan(self.types, parts), SUBJECT, slots, stmts);
+        return stmts;
+    }
+
+    # The part that is field `index`, of type `ty`, of the `ctor` at `at`.
+    fn field_part(self, parts: Parts, at: int, ctor: Ctor, index: int, ty: int) -> int {
+        let key = FieldKey(at=at, ctor=ctor, index=index);
+        if key in parts.ids {
+            return parts.ids[key];
+        }
+        let id = len(parts.parts);
+        let value = self.ctor_field(ctor, parts.value(at), index, ty);
+        parts.parts.append(Part.new(ty, value));
+        parts.parts[at].fields.append(PartField(ctor=ctor, index=index, part=id));
+        parts.ids[key] = id;
+        return id;
+    }
+
+    # The test that the part `at` was built by `ctor`: on its tag, when that was read before
+    # the arms. `None` when its type has no other constructor.
+    fn part_test(self, parts: Parts, ctor: Ctor, at: int) -> HirExpr | None {
+        let tag = parts.parts[at].tag;
+        if tag is None {
+            return self.ctor_test(ctor, parts.value(at));
+        }
+        match ctor {
+            Ctor.Variant(n) => {
+                return hir_build.int_cmp(CmpOp.Eq, tag, hir_build.int_lit(n, tag.span));
+            }
+            Ctor.Result(variant) => {
+                return if variant == Variant.Ok_ { tag } else { hir_build.not_(tag) };
+            }
+            Ctor.Present => { return tag; }
+            Ctor.None_ => { return hir_build.not_(tag); }
+            # Told apart by their values, which have no tag.
+            Ctor.Bool(_) | Ctor.Int(_) | Ctor.Str(_) | Ctor.Tuple => {
+                return self.ctor_test(ctor, parts.value(at));
+            }
+        }
+    }
+}
+
+fn count_test(c: Checker, parts: Parts, pat: Pat, at: int) {
+    let ty = parts.ty(at);
+    match pat.kind {
+        PatKind.Wild | PatKind.Bind(_) => {}
+        PatKind.Or(alternatives) => {
+            # A `|` with an alternative that tests nothing is no test.
+            if tests_anything(c.types, pat, ty) {
+                for alternative in alternatives {
+                    count_test(c, parts, alternative, at);
+                }
+            }
+        }
+        PatKind.Ctor(ctor, fields) => {
+            match ctor {
+                Ctor.Bool(_) | Ctor.Int(_) | Ctor.Str(_) => { parts.parts[at].reads += 1; }
+                Ctor.Variant(_) | Ctor.Result(_) | Ctor.None_ | Ctor.Present => {
+                    if tag_kind(c.types, ty) is not None {
+                        parts.parts[at].tests += 1;
+                    }
+                }
+                Ctor.Tuple => {}
+            }
+            let field_types = match_domain.ctor_fields(c.types, ctor, ty);
+            for index in range(len(fields)) {
+                let field_ty = field_types.at(index);
+                if field_ty is not None {
+                    if tests_anything(c.types, fields[index], field_ty) {
+                        let part = c.field_part(parts, at, ctor, index, field_ty);
+                        count_test(c, parts, fields[index], part);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn count_binds(c: Checker, parts: Parts, pat: Pat, at: int) {
+    match pat.kind {
+        PatKind.Bind(_) => { parts.parts[at].reads += 1; }
+        PatKind.Ctor(ctor, fields) => {
+            let field_types = match_domain.ctor_fields(c.types, ctor, parts.ty(at));
+            for index in range(len(fields)) {
+                let field_ty = field_types.at(index);
+                if field_ty is not None {
+                    if fields[index].may_bind() {
+                        let part = c.field_part(parts, at, ctor, index, field_ty);
+                        count_binds(c, parts, fields[index], part);
+                    }
+                }
+            }
+        }
+        # A `|` binds nothing.
+        PatKind.Wild | PatKind.Or(_) => {}
+    }
+}
+
+# Whether `pat` tests anything about a value of type `ty`.
+fn tests_anything(types: TypeArena, pat: Pat, ty: int) -> bool {
+    match pat.kind {
+        PatKind.Wild | PatKind.Bind(_) => { return False; }
+        PatKind.Or(alternatives) => {
+            for alternative in alternatives {
+                if not tests_anything(types, alternative, ty) {
+                    return False;
+                }
+            }
+            return True;
+        }
+        PatKind.Ctor(ctor, fields) => {
+            let own = match ctor {
+                Ctor.Bool(_) | Ctor.Int(_) | Ctor.Str(_) => { True }
+                Ctor.Variant(_) | Ctor.Result(_) | Ctor.None_ | Ctor.Present => {
+                    tag_kind(types, ty) is not None
+                }
+                Ctor.Tuple => { False }
+            };
+            if own {
+                return True;
+            }
+            let field_types = match_domain.ctor_fields(types, ctor, ty);
+            for index in range(len(fields)) {
+                let field_ty = field_types.at(index);
+                if field_ty is not None {
+                    if tests_anything(types, fields[index], field_ty) {
+                        return True;
+                    }
+                }
+            }
+            return False;
+        }
+    }
+}
+
+# How the constructors of `ty` are told apart; `None` when it has one, or is told apart by
+# value.
+fn tag_kind(types: TypeArena, ty: int) -> Tag | None {
+    # A union or enum that may be `None` is first a `T | None`.
+    if types.as_optional(ty) is not None {
+        return Tag.Optional;
+    }
+    if types.as_result(ty) is not None {
+        return Tag.Result;
+    }
+    let id = types.enum_of(ty);
+    if id is None {
+        return None;
+    }
+    if len(types.enum_info(id).variants) > 1 {
+        return Tag.Variant;
+    }
+    return None;
+}
+
+# The tag of `value`, which is what `part_test` tests.
+fn tag_of(types: TypeArena, value: HirExpr) -> HirExpr | None {
+    let tag = tag_kind(types, value.ty);
+    if tag is None {
+        return None;
+    }
+    let kind = match tag {
+        Tag.Variant => {
+            return HirExpr.new(HirExprKind.EnumTag(value), types_defs.TYPE_INT, value.span);
+        }
+        Tag.Result => { HirExprKind.IsVariant(value=value, variant=Variant.Ok_, negated=False) }
+        Tag.Optional => { HirExprKind.IsNone(value=value, negated=True) }
+    };
+    return HirExpr.new(kind, types_defs.TYPE_BOOL, value.span);
+}
+
+# What to read before the arms: a value or a tag read more than once, counting, for a part, one
+# read for each field and the tag read before the arms, and one test for each constructor whose
+# fields are read before the arms. Fields come after their parts, so they are decided first.
+fn plan(types: TypeArena, parts: Parts) -> list<Hoist> {
+    let count = len(parts.parts);
+    let planned = [Hoist(value=False, tag=False, any=False, reads=0) for _ in range(count)];
+    for at in range(count - 1, -1, -1) {
+        let part = parts.parts[at];
+        let mut reads = part.reads;
+        let guards: set<Ctor> = set();
+        for field in part.fields {
+            let below = planned[field.part];
+            if below.value {
+                reads += 1;
+            } else {
+                reads += below.reads;
+            }
+            if below.any {
+                guards.add(field.ctor);
+            }
+        }
+        let tagged = tag_kind(types, part.ty) is not None;
+        let mut tests = part.tests;
+        if tagged {
+            tests += len(guards);
+        }
+        let tag = tagged and tests >= 2;
+        if tag {
+            reads += 1;
+        } else {
+            reads += tests;
+        }
+        let value = at != SUBJECT and reads >= 2;
+        planned[at] = Hoist(
+            value=value,
+            tag=tag,
+            any=value or tag or len(guards) > 0,
+            reads=reads,
+        );
+    }
+    return planned;
+}
+
+# Reads, into `out`, what `planned` reads before the arms at `at` and below, and sets the value
+# that each part below `at` is read as.
+fn hoist(
+    c: Checker,
+    parts: Parts,
+    planned: list<Hoist>,
+    at: int,
+    slots: TagSlots,
+    out: list<HirStmt>,
+) {
+    let span = parts.value(at).span;
+    if planned[at].tag {
+        let tag = tag_of(c.types, parts.value(at));
+        if tag is not None {
+            let id = c.match_tag_local(tag.ty, slots.next(tag.ty), span);
+            out.append(hir_build.assign(id, tag));
+            parts.parts[at].tag = hir_build.local(id, tag.ty, span);
+        }
+    }
+    # The fields of one constructor are read under one test of it.
+    for group in grouped(parts.parts[at].fields) {
+        let ctor = group[0].ctor;
+        let stmts: list<HirStmt> = [];
+        for field in group {
+            let ty = parts.ty(field.part);
+            let mut read = c.ctor_field(ctor, parts.value(at), field.index, ty);
+            if planned[field.part].value {
+                let id = c.declare_match_local("match.part", ty, span);
+                stmts.append(hir_build.assign(id, read));
+                read = hir_build.local(id, ty, span);
+            }
+            parts.parts[field.part].value = read;
+            hoist(c, parts, planned, field.part, slots, stmts);
+        }
+        if len(stmts) == 0 {
+            continue;
+        }
+        let cond = c.part_test(parts, ctor, at);
+        if cond is None {
+            for stmt in stmts {
+                out.append(stmt);
+            }
+        } else {
+            out.append(HirStmt.If(cond=cond, then=HirBlock(stmts=stmts), else_=None));
+        }
+    }
+}
+
+# `fields` by constructor, in the order each first appears.
+fn grouped(fields: list<PartField>) -> list<list<PartField>> {
+    let groups: list<list<PartField>> = [];
+    let group_of: dict<Ctor, int> = {};
+    for field in fields {
+        if field.ctor in group_of {
+            groups[group_of[field.ctor]].append(field);
+        } else {
+            group_of[field.ctor] = len(groups);
+            groups.append([field]);
+        }
+    }
+    return groups;
+}

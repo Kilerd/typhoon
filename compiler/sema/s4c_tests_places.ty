@@ -1,0 +1,139 @@
+# Self-tests of the places of the code a `match` is lowered to: past the subject, all of it is at
+# the `match` keyword. A member of a tuple that a hidden local holds is read where it is held.
+
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.s4c_tests_support.check_apart;
+
+# The expressions of lowered arms with empty bodies.
+struct Walk {
+    seen: list<HirExpr>
+}
+
+impl Walk {
+    fn block(self, block: HirBlock) {
+        for stmt in block.stmts {
+            match stmt {
+                HirStmt.Assign(value=value, ..) => { self.expr(value); }
+                HirStmt.Group(inner) => { self.block(inner); }
+                HirStmt.If(cond=cond, then=then, else_=else_) => {
+                    self.expr(cond);
+                    self.block(then);
+                    if else_ is not None {
+                        self.block(else_);
+                    }
+                }
+                HirStmt.Switch(scrutinee=scrutinee, cases=cases, default=default) => {
+                    self.expr(scrutinee);
+                    for one in cases {
+                        self.block(one.body);
+                    }
+                    self.block(default);
+                }
+                _ => { t.fail("a statement that no `match` is lowered to"); }
+            }
+        }
+    }
+
+    fn expr(self, value: HirExpr) {
+        self.seen.append(value);
+        match value.kind {
+            HirExprKind.And(lhs=lhs, rhs=rhs) => { self.both(lhs, rhs); }
+            HirExprKind.Or(lhs=lhs, rhs=rhs) => { self.both(lhs, rhs); }
+            HirExprKind.IntCmp(lhs=lhs, rhs=rhs, ..) => { self.both(lhs, rhs); }
+            HirExprKind.StrCmp(lhs=lhs, rhs=rhs, ..) => { self.both(lhs, rhs); }
+            HirExprKind.Not(of) => { self.expr(of); }
+            HirExprKind.EnumTag(of) => { self.expr(of); }
+            HirExprKind.IsNone(value=of, ..) => { self.expr(of); }
+            HirExprKind.OptionalValue(of) => { self.expr(of); }
+            HirExprKind.IsVariant(value=of, ..) => { self.expr(of); }
+            HirExprKind.ResultPayload(value=of, ..) => { self.expr(of); }
+            HirExprKind.EnumField(value=of, ..) => { self.expr(of); }
+            HirExprKind.TupleGet(tuple=of, ..) => { self.expr(of); }
+            HirExprKind.Local(_) | HirExprKind.Int(_) | HirExprKind.Str(_) => {}
+            HirExprKind.Bool(_) => {}
+            # The subject.
+            HirExprKind.TupleNew(_) => {}
+            _ => { t.fail("an expression that no `match` is lowered to"); }
+        }
+    }
+
+    fn both(self, lhs: HirExpr, rhs: HirExpr) {
+        self.expr(lhs);
+        self.expr(rhs);
+    }
+}
+
+# The statement `f` ends in, which is a `match` with empty arms: the store of the subject, then
+# what the arms are lowered to.
+fn last_group(function: HirFunction) -> list<HirStmt> {
+    let stmts = function.body.stmts;
+    match stmts[len(stmts) - 1] {
+        HirStmt.Group(inner) => { return inner.stmts; }
+        _ => { panic("no `match`"); }
+    }
+}
+
+# What `lines`, whose first function ends in a `match`, says about places: that text for each
+# expression that is not at `match`, and for each hidden local that is not, or that has its members
+# copied. Every `match` is lowered arm by arm when `apart`.
+fn elsewhere(lines: list<str>, apart: bool) -> list<str> {
+    let declared = programs.declare([("main.ty", lines)]);
+    let c = declared.checker;
+    let function = if apart {
+        check_apart(declared, [0]).functions[0]
+    } else {
+        c.check_function(declared.decls[0], 0)
+    };
+    t.check_true(c.diags.is_empty(), "the program is accepted");
+    let out: list<str> = [];
+    let walk = Walk(seen=[]);
+    walk.block(HirBlock(stmts=last_group(function)));
+    t.check_true(len(walk.seen) > 20, "the arms are lowered to something");
+    for value in walk.seen {
+        let shown = t.span_text(declared.sources, value.span);
+        if shown != "match" {
+            out.append(shown);
+        }
+    }
+    for local in function.locals {
+        let shown = t.span_text(declared.sources, local.span);
+        let held = local.name.startswith("match.tree.") or local.name.startswith("match.part.")
+            or local.name.startswith("match.field.") or len(local.name.split(".")) == 2;
+        let odd = shown != "match" or local.members_in_place != held;
+        if local.name.startswith("match.") and odd {
+            out.append(f"{local.name} at {shown}, members in place: {local.members_in_place}");
+        }
+    }
+    return out;
+}
+
+fn test_places() {
+    let lines = [
+        "union U { A(int | None), B(bool, str), C }",
+        "fn f(u: U, r: Result<int, str>, p: tuple<str, tuple<int, int> | None>) {",
+        "    match (u, r, p) {",
+        "        (U.A(None), Ok(n), _) => {}",
+        "        (U.A(n), Err(\"x\"), (\"a\" | \"b\", _)) => {}",
+        "        (U.B(True, s), Ok(1 | 2), (_, None)) => {}",
+        "        (U.B(b, \"y\"), Err(e), (_, (3, k))) => {}",
+        "        (U.C, _, (s, (4, _))) => {}",
+        "        (_, _, (\"c\", q)) => {}",
+        "        _ => {}",
+        "    }",
+        "}",
+        "fn main() {}",
+    ];
+    let subject = "(u, r, p)";
+    t.check_lines(elsewhere(lines, False), [subject], "a tree");
+    t.check_lines(elsewhere(lines, True), [subject], "arm by arm");
+}
+
+pub fn run() {
+    test_places();
+}

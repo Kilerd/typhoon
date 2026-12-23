@@ -1,0 +1,190 @@
+# Self-tests of what the trees of one function share: the nodes, the wasm locals and the tests on
+# a path that all of them may take. What does not fit is lowered arm by arm, and pays nothing.
+
+import sema.match_tree_cost;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.state.Checker;
+import sema.state_fn.Binding;
+import sema.state_fn.FnState;
+
+# How each `match` of the function being checked was lowered, in the order they were: `T` for a
+# tree, `a` for arm by arm. The hidden local `match.tree.<n>` or `match.<n>` holds its subject.
+fn ways(c: Checker) -> str {
+    let out: list<str> = [];
+    for local in c.fn_state.locals {
+        let parts = local.name.split(".");
+        if local.name.startswith("match.tree.") {
+            out.append("T");
+        } else if len(parts) == 2 and parts[0] == "match" {
+            out.append("a");
+        }
+    }
+    return "".join(out);
+}
+
+# Checks `lines`, which are accepted, as the body of a function of `k: int`, `b: bool` and
+# `p: int | None` whose trees have taken `nodes` nodes and `slots` locals before. Returns how its
+# `match`es were lowered, and the nodes, the locals and the depth its trees have taken after it.
+fn lowered(lines: list<str>, nodes: int, slots: int) -> str {
+    let c = checked(lines, nodes, slots);
+    t.check_true(c.diags.is_empty(), "the body is accepted");
+    return state_line(c);
+}
+
+fn state_line(c: Checker) -> str {
+    let state = c.fn_state;
+    return f"{ways(c)} {state.tree_nodes} {state.tree_slots} {state.tree_depth}";
+}
+
+# The checker after `lines`, which may be rejected, as such a body.
+fn checked(lines: list<str>, nodes: int, slots: int) -> Checker {
+    let text = ["fn f(k: int, b: bool, p: int | None) {"];
+    for line in lines {
+        text.append(line);
+    }
+    text.append("}");
+    let declared = programs.declare([("main.ty", text)]);
+    let c = declared.checker;
+    let decl = declared.decls[0];
+    let sig = c.sigs[0];
+    c.fn_state = FnState.new("f", sig.ret);
+    for i in range(len(sig.params)) {
+        let (param, binding) = (sig.params[i], Binding.param(decl.params[i]));
+        let _ = c.declare_local(param.name, param.ty, param.span, binding, True);
+    }
+    c.fn_state.tree_nodes = nodes;
+    c.fn_state.tree_slots = slots;
+    let _ = c.check_block_in(decl.body, c.body_context());
+    return c;
+}
+
+# A `match` whose tree has four nodes and four blocks, as many as its arms take one by one, and one
+# local.
+const FREE: str = "match k {\n 0 => {}\n 1 => {}\n _ => {}\n }";
+
+# One whose tree has four blocks more than its arms, and three locals.
+const FOUR: str = "match k {\n 0 | 1 => {}\n 2 | 3 => {}\n _ => {}\n }";
+
+# One whose tree has a node and a block more than its arms, and one local.
+const ONE: str = "match k {\n 7 => {}\n _ => {}\n }";
+
+fn test_nodes() {
+    let most = match_tree_cost.MAX_FUNCTION_TREE_NODES;
+    t.check_str(lowered([FREE, FOUR, ONE], 0, 0), "TTT 5 5 0", "a function without trees");
+    t.check_str(lowered([FOUR], most - 4, 0), f"T {most} 3 0", "the last four nodes");
+    t.check_str(lowered([FOUR], most - 3, 0), f"a {most - 3} 0 0", "three nodes left");
+    # What did not fit leaves the nodes to what comes after it.
+    let some = lowered([FOUR, ONE, ONE, ONE, ONE, FREE], most - 3, 0);
+    t.check_str(some, f"aTTTaT {most} 4 0", "no tree of more nodes than are left");
+}
+
+fn test_locals() {
+    let most = match_tree_cost.MAX_TREE_SLOTS;
+    t.check_str(lowered([FOUR], 0, most - 3), f"T 4 {most} 0", "the last three locals");
+    t.check_str(lowered([FOUR], 0, most - 2), f"a 0 {most - 2} 0", "two locals left");
+    let some = lowered([FOUR, FREE, ONE, FREE], 0, most - 2);
+    t.check_str(some, f"aTTa 1 {most} 0", "no tree of more locals than are left");
+}
+
+# The tree of a `match` in an arm is built first, and the one around it gets what is left.
+fn test_order() {
+    let most = match_tree_cost.MAX_FUNCTION_TREE_NODES;
+    let both = [f"match b {{\n True => {{ {FOUR} }}\n False => {{ {ONE} }}\n }}"];
+    t.check_str(lowered(both, 0, 0), "TTT 6 4 0", "nested trees");
+    let around = [f"match k {{\n 5 => {{ {FOUR} }}\n _ => {{}}\n }}"];
+    t.check_str(lowered(around, most - 5, 0), f"TT {most} 4 0", "enough for both");
+    t.check_str(lowered(around, most - 4, 0), f"Ta {most} 3 0", "enough for the inner one");
+    t.check_str(lowered(around, most - 3, 0), f"aT {most - 2} 1 0", "enough for the outer one");
+}
+
+# `count` `match`es on `subject`, each in the first arm of the one around it, whose pattern is
+# `pattern` with its number for `#`.
+fn nested(count: int, subject: str, pattern: str) -> str {
+    let lines: list<str> = [];
+    for i in range(count) {
+        let shown = pattern.replace("#", f"{i}");
+        lines.append(f"match {subject} {{\n {shown} => {{");
+    }
+    for _ in range(count) {
+        lines.append("}\n _ => {}\n }");
+    }
+    return "\n".join(lines);
+}
+
+# A path through nested trees may take 32 tests, of which a tree of `d` tests counts for `d - 1`
+# once it is in an arm: a read of the pair and two tests here, and a single test in the last ones.
+fn test_depth() {
+    let pairs = "(k, b)";
+    t.check_str(lowered([nested(2, pairs, "(#, True)")], 0, 0), "TT 10 10 4", "two nested trees");
+    let deepest = "TTTTTTTTTTTTTTT";
+    let inner = nested(15, pairs, "(#, True)");
+    let whole = lowered([inner], 0, 0);
+    t.check_str(whole, f"{deepest} 75 75 30", "a path of 31 tests");
+    let past = lowered([nested(17, pairs, "(#, True)")], 0, 0);
+    t.check_str(past, f"{deepest}aa 75 75 30", "a path past 32 tests");
+    # A tree of two tests on a path fits where one of three does not.
+    let mixed = [f"match p {{\n 1 => {{ {inner} }}\n _ => {{}}\n }}"];
+    t.check_str(lowered(mixed, 0, 0), f"{deepest}T 79 83 31", "a path of 32 tests");
+    # Each `match` after another starts from no tests.
+    let twice = [nested(17, pairs, "(#, True)"), nested(1, pairs, "(#, True)")];
+    t.check_str(lowered(twice, 0, 0), f"{deepest}aaT 80 80 30", "one after another");
+    let single = lowered([nested(35, "k", "#")], 0, 0);
+    let all = "".join(["T" for _ in range(35)]);
+    t.check_str(single, f"{all} 35 35 0", "trees of one test");
+}
+
+# A `match` that is rejected, for one mistake as for two, gets no tree, while those in its arms do
+# and count as they would in one that is not.
+fn test_rejected() {
+    let inner = nested(2, "(k, b)", "(#, True)");
+    let around = f"match k {{\n 1 => {{ {inner} }}\n 1 => {{}}\n _ => {{}}\n }}";
+    let c = checked([around], 0, 0);
+    t.check_str(f"{state_line(c)} {c.diags.len()}", "TT 10 10 4 1", "an arm that no value reaches");
+    let empty = "match k {\n 1 => {}\n 1 => {}\n }";
+    let c = checked([inner, empty], 0, 0);
+    t.check_str(f"{state_line(c)} {c.diags.len()}", "TT 10 10 4 2", "after deeper trees");
+    let wrong = "match k {\n True => {}\n _ => {}\n }";
+    let c = checked([wrong, FREE], 0, 0);
+    t.check_str(f"{state_line(c)} {c.diags.len()}", "T 0 1 0 1", "a pattern of another type");
+}
+
+# A `match` whose tree takes five nodes more than its arms, and five locals: the last of them are
+# paid for at its last leaf.
+const FIVE: str = "match (k, b) {\n (0, True) => {}\n _ => {}\n }";
+
+fn local_names(c: Checker) -> str {
+    return " ".join([local.name for local in c.fn_state.locals]);
+}
+
+# A tree that passes a bound at its end leaves nothing of itself behind: the hidden locals are those
+# of its arms one by one, and the `match`es after it, at the same depth, get the room, the names and
+# the flag that they would without it.
+fn test_late() {
+    let nodes = match_tree_cost.MAX_FUNCTION_TREE_NODES;
+    let slots = match_tree_cost.MAX_TREE_SLOTS;
+    t.check_str(lowered([FIVE], nodes - 5, slots - 5), f"T {nodes} {slots} 2", "just enough");
+    for row in [(nodes - 4, 0), (0, slots - 4)] {
+        let (used, taken) = row;
+        let label = f"{used} nodes and {taken} locals taken";
+        let c = checked([FIVE], used, taken);
+        t.check_true(c.diags.is_empty() and c.fn_state.match_scratch.depth == 0, label);
+        t.check_str(state_line(c), f"a {used} {taken} 0", label);
+        t.check_str(local_names(c), "k b p match.3 match.done.4", label);
+
+        let c = checked([FIVE, FIVE, FREE], used, taken);
+        t.check_true(c.diags.is_empty() and c.fn_state.match_scratch.depth == 0, label);
+        t.check_str(state_line(c), f"aaT {used} {taken + 1} 0", f"{label}, then more");
+        let names = "k b p match.3 match.done.4 match.5 match.tree.6";
+        t.check_str(local_names(c), names, f"{label}, then more");
+    }
+}
+
+pub fn run() {
+    test_late();
+    test_rejected();
+    test_nodes();
+    test_locals();
+    test_order();
+    test_depth();
+}

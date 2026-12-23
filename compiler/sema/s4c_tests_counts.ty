@@ -1,0 +1,129 @@
+# Self-tests that a `match` is never counted as costing more arm by arm than that lowering emits,
+# as the bounds of its tree are set from the count.
+
+import sema.hir_program.HirFunction;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.s4c_tests_shapes;
+import sema.s4c_tests_support.check_apart;
+import sema.s4c_tests_support.none_over;
+import sema.s4c_tests_support.over;
+import sema.s4c_tests_support.program_of;
+import sema.state_fn.ArmByArm;
+
+# What each `match` is counted as, and what it emits, with every one lowered arm by arm.
+fn test_counts() {
+    let expected = [
+        "counted 6 emitted 7",
+        "counted 2 emitted 6",
+        "counted 3 emitted 8",
+        "counted 7 emitted 14",
+        "counted 3 emitted 7",
+        "counted 7 emitted 7",
+        "counted 6 emitted 12",
+        "counted 8 emitted 14",
+        "counted 1 emitted 1",
+        "counted 0 emitted 0",
+        "counted 0 emitted 0",
+        "counted 6 emitted 6",
+        "counted 9 emitted 15",
+        "counted 2 emitted 6",
+        "counted 2 emitted 2",
+        "counted 2 emitted 6",
+        "counted 3 emitted 7",
+        "counted 6 emitted 13",
+        "counted 6 emitted 13",
+        "counted 6 emitted 13",
+        "counted 6 emitted 13",
+        "counted 9 emitted 21",
+        "counted 3 emitted 7",
+        "counted 11 emitted 24",
+        "counted 3 emitted 7",
+        "counted 2 emitted 2",
+        "counted 5 emitted 11",
+        "counted 3 emitted 8",
+        "counted 17 emitted 36",
+        "counted 8 emitted 15",
+        "counted 5 emitted 9",
+        "counted 9 emitted 21",
+        "counted 14 emitted 24",
+        "counted 9 emitted 19",
+        "counted 11 emitted 22",
+        "counted 17 emitted 39",
+        "counted 0 emitted 0",
+        "counted 1 emitted 1",
+        "counted 0 emitted 0",
+        "counted 1 emitted 1",
+        "counted 4 emitted 9",
+        "counted 8 emitted 11",
+        "counted 20 emitted 21",
+        "counted 24 emitted 25",
+        "counted 2 emitted 2",
+        "counted 2 emitted 2",
+        "counted 0 emitted 0",
+        "counted 2 emitted 6",
+        "counted 10 emitted 24",
+        "counted 2 emitted 6",
+        "counted 3 emitted 3",
+    ];
+    let lines = program_of(s4c_tests_shapes.defs(), s4c_tests_shapes.all());
+    let declared = programs.declare([("main.ty", lines)]);
+    let apart = check_apart(declared, [id for id in range(len(declared.decls))]);
+    let found = [shown(one) for one in apart.counted()];
+    t.check_lines(found, expected, "the arms one by one");
+}
+
+fn shown(one: ArmByArm) -> str {
+    return f"counted {one.counted} emitted {one.emitted}";
+}
+
+# The first `match` that is counted as costing more than it emits is told, wherever it is.
+fn test_over() {
+    let equal = ArmByArm(counted=2, emitted=2);
+    let more = ArmByArm(counted=3, emitted=2);
+    let last = ArmByArm(counted=9, emitted=1);
+    t.check_true(none_over([]) is Ok and none_over([equal, equal]) is Ok, "none costs more");
+    for row in [[more], [equal, more], [equal, more, last]] {
+        let found = none_over(row);
+        t.check_true(found is Err, "one costs more");
+        if found is Err {
+            t.check_str(shown(found), "counted 3 emitted 2", "the first that costs more");
+        }
+    }
+}
+
+# A checker that lowered functions arm by arm goes on as before: with trees, or with the `match`es
+# that were counted before, to which none is added.
+fn test_after_it() {
+    let shape = over("int", ["1", "2 | 3", "_"]);
+    let declared = programs.declare([("main.ty", program_of([], [shape]))]);
+    let c = declared.checker;
+    for _ in range(2) {
+        let apart = check_apart(declared, [0]);
+        t.check_true(len(apart.counted()) == 1, "one `match` is lowered arm by arm");
+        t.check_true(not has_tree(apart.functions[0]), "arm by arm, there is no tree");
+        t.check_true(c.arm_by_arm is None, "nothing is counted after it");
+        t.check_true(has_tree(c.check_function(declared.decls[0], 0)), "a tree after it");
+    }
+    let outer = [ArmByArm(counted=5, emitted=7)];
+    c.arm_by_arm = outer;
+    let _ = check_apart(declared, [0]);
+    t.check_true(len(outer) == 1, "the `match`es counted before stay as they are");
+    let _ = c.check_function(declared.decls[0], 0);
+    t.check_true(len(outer) == 2, "and the next one is counted with them");
+}
+
+fn has_tree(function: HirFunction) -> bool {
+    for local in function.locals {
+        if local.name.startswith("match.tree.") {
+            return True;
+        }
+    }
+    return False;
+}
+
+pub fn run() {
+    test_over();
+    test_after_it();
+    test_counts();
+}

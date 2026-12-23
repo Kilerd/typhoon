@@ -53,35 +53,6 @@ fn test_uses_of_what_was_rejected() {
     );
 }
 
-fn test_a_match() {
-    tests.rejects(
-        "a match",
-        [
-            "fn pick(x: int) -> int {",
-            "    let mut y: int;",
-            "    match x {",
-            "        1 => { y = 1; }",
-            "        _ => { y = 2; }",
-            "    }",
-            "    let z = match y {",
-            "        1 => { \"a\" }",
-            "        _ => { \"b\" }",
-            "    };",
-            "    match z {",
-            "        \"a\" => { 1 }",
-            "        _ => { 2 }",
-            "    }",
-            "}",
-            "fn main() {}",
-        ],
-        [
-            "a `match` cannot be checked by this compiler yet / ^[match] the checking pass for this is not ported",
-            "a `match` cannot be checked by this compiler yet / ^[match] the checking pass for this is not ported",
-            "a `match` cannot be checked by this compiler yet / ^[match] the checking pass for this is not ported",
-        ],
-    );
-}
-
 fn test_compile_time_constructs() {
     tests.rejects(
         "compile-time constructs",
@@ -139,7 +110,6 @@ fn test_compile_time_branches() {
 pub fn run() {
     test_declarations();
     test_uses_of_what_was_rejected();
-    test_a_match();
     test_compile_time_constructs();
     test_compile_time_branches();
 }

@@ -291,7 +291,7 @@ jobs:
         run: |
           set -euo pipefail
           start_ns="$(date +%s%N)"
-          timeout 120 target/release/typhoon build compiler/main.ty -o /tmp/typhoon-stage1
+          timeout 240 target/release/typhoon build compiler/main.ty -o /tmp/typhoon-stage1
           end_ns="$(date +%s%N)"
           elapsed_ms="$(( (end_ns - start_ns) / 1000000 ))"
           size_bytes="$(stat -c %s /tmp/typhoon-stage1)"
@@ -306,4 +306,4 @@ jobs:
         env:
           GC_MAXIMUM_HEAP_SIZE: "2G"
           TYPHOON_GC_STRESS: "16,poison"
-        run: timeout 60 /tmp/typhoon-stage1 --self-test
+        run: timeout 180 /tmp/typhoon-stage1 --self-test

@@ -56,6 +56,7 @@ import sema.hir_program.HirProtocols;
 import sema.hooks_decls;
 import sema.hooks_exprs;
 import sema.hooks_flow;
+import sema.matching;
 import sema.mod_driver;
 import sema.mod_imports.ImportMode;
 import sema.must_use;

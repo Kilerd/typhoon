@@ -1,0 +1,232 @@
+# Self-tests of the `match`es that are rejected.
+
+import sema.s1b_tests_support as tests;
+
+fn test_what_only_some_arms_assign_or_prove() {
+    tests.rejects(
+        "what only some arms assign or prove",
+        [
+            "fn f(n: int, o: int | None) -> int {",
+            "    let x: int;",
+            "    match n {",
+            "0 => { x = 1; }",
+            "_ => {}",
+            "}",
+            "    let y: int;",
+            "    match n {",
+            "0 => { y = 1; }",
+            "_ => { print(y); y = 2; }",
+            "}",
+            "    y = 3;",
+            "    match n {",
+            "0 => { if o is None { return 0; } }",
+            "_ => {}",
+            "}",
+            "    let z = match n {",
+            "v => { v }",
+            "};",
+            "    print(v);",
+            "    x + o + z",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "use of possibly-uninitialized variable `y` / ^[y] `y` may be uninitialized here / -[y] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "cannot assign twice to immutable variable `y` / ^[y] cannot assign twice to immutable variable / -[y] `y` is declared here / help: consider making this binding mutable: `let mut y`",
+            "cannot find value `v` in this scope / ^[v] not found in this scope",
+            "use of possibly-uninitialized variable `x` / ^[x] `x` may be uninitialized here / -[x] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+        ],
+    );
+}
+
+fn test_arms_without_a_value_and_values_that_do_not_fit() {
+    tests.rejects(
+        "arms without a value, and values that do not fit",
+        [
+            "fn f(n: int) -> int {",
+            "    let a = match n {",
+            "0 => { 1 }",
+            "1 => { \"a\" }",
+            "_ => { 2; }",
+            "};",
+            "    let b: str = match n {",
+            "0 => { \"x\" }",
+            "1 => { n }",
+            "_ => {}",
+            "};",
+            "    match n {",
+            "0 => { 1 }",
+            "_ => { \"b\" }",
+            "}",
+            "}",
+            "fn g(n: int) {",
+            "    match n {",
+            "0 => { n + 1 }",
+            "_ => { n }",
+            "}",
+            "    let c = match n {",
+            "0 => { return; }",
+            "_ => { return; }",
+            "};",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`match` arms have incompatible types / ^[\"a\"] expected `int`, found `str` / -[1] this branch is `int`",
+            "value is not used / ^[2] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "this match arm has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "mismatched types: expected `str`, found `int` / ^[n] expected `str`, found `int`",
+            "this match arm has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `str`",
+            "mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str`",
+            "the value of this match arm is not used / ^[n + 1] this `int` value ends the block / help: remove this expression",
+            "the value of this match arm is not used / ^[n] this `int` value ends the block / help: remove this expression",
+            "cannot infer the type of this `match`: every branch exits / ^[match n {\n0 => { return; }\n_ => { return; }\n}] no arm of this `match` produces a value / help: use a `match` statement, or annotate the type",
+        ],
+    );
+}
+
+fn test_what_a_rejected_one_leaves_behind() {
+    tests.rejects(
+        "what a rejected one leaves behind",
+        [
+            "union E { A, B(int) }",
+            "fn f(e: E, n: int) -> int {",
+            "    let x: int;",
+            "    match e {",
+            "E.A => { x = 1; }",
+            "}",
+            "    let y = match n {",
+            "\"a\" => { 1 }",
+            "z => { z.go }",
+            "};",
+            "    let v = match n {",
+            "0 => { return 1; }",
+            "0 => { return 2; }",
+            "_ => { return 3; }",
+            "};",
+            "    match e {",
+            "E.A => { return 1; }",
+            "E.B(0) => { return 2; }",
+            "}",
+            "    print(x);",
+            "    x + y + v",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "non-exhaustive match / ^[match] missing pattern: `E.B(_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+            "`int` has no field `go` / ^[go] this is an `int` / help: only struct instances have fields",
+            "unreachable match arm / ^[0] this pattern is already covered by earlier arms",
+            "cannot infer the type of this `match`: every branch exits / ^[match n {\n0 => { return 1; }\n0 => { return 2; }\n_ => { return 3; }\n}] no arm of this `match` produces a value / help: use a `match` statement, or annotate the type",
+            "use of possibly-uninitialized variable `e` / ^[e] `e` may be uninitialized here / -[e] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "use of possibly-uninitialized variable `x` / ^[x] `x` may be uninitialized here / -[x] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "use of possibly-uninitialized variable `x` / ^[x] `x` may be uninitialized here / -[x] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+        ],
+    );
+}
+
+fn test_a_type_that_no_pattern_can_tell() {
+    tests.rejects(
+        "a type that no pattern can tell",
+        [
+            "struct P { n: int }",
+            "fn f(p: P, x: float, xs: list<int>, unknown: Nope) {",
+            "    match p {",
+            "q => { print(q.n); }",
+            "}",
+            "    match x {",
+            "_ => {}",
+            "}",
+            "    match xs {",
+            "ys => { print(len(ys)); }",
+            "0 => {}",
+            "}",
+            "    match unknown {",
+            "0 => {}",
+            "E.A(z) => { print(z + 1); }",
+            "}",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "mismatched types: expected `list<int>`, found `int` / ^[0] expected `list<int>`, found `int` / note: a pattern must match the type of the value at its position",
+            "cannot find union or enum `E` / ^[E] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+        ],
+    );
+}
+
+fn test_mistakes_in_patterns_with_the_bodies_of_all_arms_checked() {
+    tests.rejects(
+        "mistakes in patterns, with the bodies of all arms checked",
+        [
+            "union U { A(int), B }",
+            "fn f(u: U, n: int) -> int {",
+            "    match u {",
+            "        U.A(True) => { nope; }",
+            "        U.A(x) => { x + \"s\" }",
+            "        U.C(y) => { y + 1 }",
+            "    }",
+            "    let t = match (u, n) {",
+            "        (U.B | U.B, 1) => { 1 }",
+            "        (_, k) => { k + \"s\" }",
+            "        (U.A(_), 2) => { \"s\" }",
+            "    };",
+            "    t",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `int`, found `bool` / ^[True] expected `int`, found `bool` / note: a pattern must match the type of the value at its position",
+            "`U` has no variant `C` / ^[C] unknown variant / help: `U` has `A`, `B`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `int`, found `str` / ^[\"s\"] expected `int`, found `str` / -[x] this is an `int`",
+            "unreachable pattern in `|` / ^[U.B] this pattern is already covered by an earlier pattern",
+            "unreachable match arm / ^[(U.A(_), 2)] this pattern is already covered by earlier arms",
+            "mismatched types: expected `int`, found `str` / ^[\"s\"] expected `int`, found `str` / -[k] this is an `int`",
+            "`match` arms have incompatible types / ^[\"s\"] expected `int`, found `str` / -[1] this branch is `int`",
+        ],
+    );
+}
+
+fn test_a_local_that_no_arm_may_bind_again() {
+    tests.rejects(
+        "a local that no arm may bind again",
+        [
+            "fn f(n: int) -> int {",
+            "    let x = 1;",
+            "    match n {",
+            "        v => { v = 2; }",
+            "        0 => { x = 3; }",
+            "    }",
+            "    let y: int;",
+            "    while n > 0 {",
+            "        match n {",
+            "0 => { y = 1; }",
+            "mut w => { w = 2; y = w; }",
+            "}",
+            "    }",
+            "    y",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "unreachable match arm / ^[0] this pattern is already covered by earlier arms / -[v] this earlier arm already covers all values",
+            "cannot assign twice to immutable variable `v` / ^[v] cannot assign twice to immutable variable / -[v] `v` is bound by this pattern / help: consider making this binding mutable: `mut v`",
+            "cannot assign twice to immutable variable `x` / ^[x] cannot assign twice to immutable variable / -[x] `x` is declared here / help: consider making this binding mutable: `let mut x`",
+            "cannot initialize outer immutable variable `y` inside a loop / ^[y] this loop may assign it more than once / -[y] `y` is declared outside the loop / help: declare `let mut y` before the loop or initialize `y` outside the loop",
+            "cannot initialize outer immutable variable `y` inside a loop / ^[y] this loop may assign it more than once / -[y] `y` is declared outside the loop / help: declare `let mut y` before the loop or initialize `y` outside the loop",
+            "use of possibly-uninitialized variable `y` / ^[y] `y` may be uninitialized here / -[y] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+        ],
+    );
+}
+
+pub fn run() {
+    test_what_only_some_arms_assign_or_prove();
+    test_arms_without_a_value_and_values_that_do_not_fit();
+    test_what_a_rejected_one_leaves_behind();
+    test_a_type_that_no_pattern_can_tell();
+    test_mistakes_in_patterns_with_the_bodies_of_all_arms_checked();
+    test_a_local_that_no_arm_may_bind_again();
+}

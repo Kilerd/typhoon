@@ -11,6 +11,7 @@ import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_program.HirLocal;
 import sema.state_chain.ChainOperands;
+import sema.state_fn.ArmByArm;
 import sema.state_fn.Binding;
 import sema.state_fn.BindingKind;
 import sema.state_fn.FlowSnapshot;
@@ -63,6 +64,9 @@ const INSTANTIATED_HERE: str = "`{}` instantiated here";
 #
 # `std_sources` are the embedded source `std` modules, and `std_table` the
 # virtual ones.
+#
+# While `arm_by_arm` is a list, which only the self-tests make it, every `match`
+# is lowered arm by arm and counted there.
 pub struct Checker {
     diags: diag_types.DiagnosticBag
     types: TypeArena
@@ -84,6 +88,7 @@ pub struct Checker {
     ffi: Ffi
     std_sources: StdSources
     std_table: StdTable
+    arm_by_arm: list<ArmByArm> | None
 }
 
 # The state a definition-time check rolls back to. The queues are set aside
@@ -121,6 +126,7 @@ impl Checker {
             ffi=Ffi.new(),
             std_sources=std_sources,
             std_table=StdTable.new(),
+            arm_by_arm=None,
         );
     }
 

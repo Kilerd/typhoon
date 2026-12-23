@@ -1,0 +1,168 @@
+# What building one decision tree has spent, each amount against its bound.
+
+import sema.match_budget;
+import sema.match_reads.ArmLowering;
+import sema.match_tree_cost;
+import sema.types_core.TypeArena;
+
+# A tree would pass one of the bounds of building it, so its `match` gets none.
+pub enum TooCostly {
+    PastBound
+}
+
+# What one tree may take of what the trees of its function have left: the wasm value slots,
+# toward `MAX_TREE_SLOTS`, the nodes, toward `MAX_FUNCTION_TREE_NODES`, and the tests on one path,
+# toward `MAX_DECISION_DEPTH`.
+pub struct Room {
+    slots: int
+    nodes: int
+    depth: int
+}
+
+# The bounds of one tree that depend on its `match` and its function: the most its nodes, but for
+# the jump-table entries, may cost, what testing the arms one by one costs, in nodes and in wasm
+# control blocks, and what the trees of the function have left.
+pub struct Limits {
+    cost: int
+    linear: int
+    linear_blocks: int
+    room: Room
+}
+
+# What one tree has spent: `holes` are the jump-table entries among `nodes`, which test nothing,
+# `blocks` the wasm control blocks (`block` / `if`) the emitted tree opens, and `depth` the most
+# tests on one path so far.
+pub struct TreeBudget {
+    nodes: int
+    holes: int
+    blocks: int
+    work: int
+    slots: int
+    depth: int
+    limits: Limits
+}
+
+impl TreeBudget {
+    # Nothing spent yet on the tree of `arms` on a subject of type `ty`, which may take `room`.
+    pub fn new(types: TypeArena, arms: list<ArmLowering>, ty: int, room: Room) -> Self {
+        let linear = match_tree_cost.linear_cost(types, arms, ty);
+        # One arm is entered untested, so a tree could only add tests to it.
+        let least = if len(arms) > 1 { match_tree_cost.MIN_COST_LIMIT } else { 0 };
+        let limits = Limits(
+            cost=max(match_budget.times(linear, match_tree_cost.MAX_COST_RATIO), least),
+            linear=linear,
+            linear_blocks=match_tree_cost.linear_blocks(types, arms, ty),
+            room=room,
+        );
+        return TreeBudget(
+            nodes=0,
+            holes=0,
+            blocks=0,
+            work=0,
+            slots=0,
+            depth=0,
+            limits=limits,
+        );
+    }
+
+    # Whether the amounts are ones that a tree may have spent and may be left: none is below zero or
+    # past its bound. Each count below keeps it so, or gives up and counts nothing.
+    pub fn is_sound(self) -> bool {
+        let limits = self.limits;
+        if limits.cost < 0 or limits.linear < 0 or limits.linear_blocks < 0 {
+            return False;
+        }
+        let room = limits.room;
+        return is_within(room.slots, match_tree_cost.MAX_TREE_SLOTS)
+            and is_within(room.nodes, match_tree_cost.MAX_FUNCTION_TREE_NODES)
+            and is_within(room.depth, match_tree_cost.MAX_DECISION_DEPTH)
+            and is_within(self.work, match_tree_cost.MAX_DECISION_WORK)
+            and is_within(self.slots, room.slots)
+            and is_within(self.depth, room.depth)
+            and is_within(self.nodes, match_tree_cost.MAX_DECISION_NODES)
+            and is_within(self.holes, self.nodes)
+            and self.fits(0, 0, 0);
+    }
+
+    # What the tree has cost past the arms one by one: the larger of its nodes past theirs and
+    # its control blocks past theirs.
+    pub fn excess(self) -> int {
+        let nodes = self.nodes - self.holes - self.limits.linear;
+        return max(max(nodes, self.blocks - self.limits.linear_blocks), 0);
+    }
+
+    # Whether `nodes` more nodes, `holes` of them jump-table entries, and `blocks` more control
+    # blocks stay within `MAX_DECISION_NODES`, the cost limit, and what earlier trees left of
+    # `MAX_FUNCTION_TREE_NODES`.
+    pub fn fits(self, nodes: int, holes: int, blocks: int) -> bool {
+        let limits = self.limits;
+        if not has_room(self.nodes, nodes, match_tree_cost.MAX_DECISION_NODES)
+            or not is_within(holes, nodes) {
+            return False;
+        }
+        let tests = self.nodes - self.holes + nodes - holes;
+        return tests <= limits.cost
+            and tests - limits.linear <= limits.room.nodes
+            and has_room(
+                self.blocks,
+                blocks,
+                match_budget.plus(limits.linear_blocks, limits.room.nodes),
+            );
+    }
+
+    # Counts `count` more nodes, `holes` of them jump-table entries.
+    pub fn add_nodes(self, count: int, holes: int) -> Result<None, TooCostly> {
+        if not self.fits(count, holes, 0) {
+            return Err(TooCostly.PastBound);
+        }
+        self.nodes += count;
+        self.holes += holes;
+        return Ok(None);
+    }
+
+    # Counts `count` more wasm control blocks.
+    pub fn add_blocks(self, count: int) -> Result<None, TooCostly> {
+        if not self.fits(0, 0, count) {
+            return Err(TooCostly.PastBound);
+        }
+        self.blocks += count;
+        return Ok(None);
+    }
+
+    # Counts `units` more work.
+    pub fn add_work(self, units: int) -> Result<None, TooCostly> {
+        if not has_room(self.work, units, match_tree_cost.MAX_DECISION_WORK) {
+            return Err(TooCostly.PastBound);
+        }
+        self.work += units;
+        return Ok(None);
+    }
+
+    # Counts `count` more wasm value slots.
+    pub fn add_slots(self, count: int) -> Result<None, TooCostly> {
+        if not has_room(self.slots, count, self.limits.room.slots) {
+            return Err(TooCostly.PastBound);
+        }
+        self.slots += count;
+        return Ok(None);
+    }
+
+    # Counts one more test on a path that has `depth` already.
+    pub fn add_test(self, depth: int) -> Result<None, TooCostly> {
+        if not has_room(depth, 1, self.limits.room.depth) {
+            return Err(TooCostly.PastBound);
+        }
+        self.depth = max(self.depth, depth + 1);
+        return Ok(None);
+    }
+}
+
+# Whether `count` is no less than zero and no more than `most`.
+fn is_within(count: int, most: int) -> bool {
+    return 0 <= count and count <= most;
+}
+
+# Whether `more` can be added to `spent` within `most`. No sum is made, so that none wraps around.
+fn has_room(spent: int, more: int, most: int) -> bool {
+    return is_within(spent, most) and is_within(more, most - spent);
+}

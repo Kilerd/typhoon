@@ -281,6 +281,11 @@ pub struct FlowSnapshot {
 }
 
 impl FlowSnapshot {
+    # The state where nothing is assigned or narrowed.
+    pub fn empty() -> Self {
+        return FlowSnapshot(assigned=Assigned.new(), narrowed=Narrowed.new());
+    }
+
     # The state where two branches meet, each with how it ends.
     pub fn join(a_flow: Flow, a: FlowSnapshot, b_flow: Flow, b: FlowSnapshot) -> FlowSnapshot {
         return FlowSnapshot(
@@ -298,6 +303,13 @@ pub struct MatchScratch {
     done: list<int | None>
     int_tags: list<list<int>>
     bool_tags: list<list<int>>
+}
+
+# One `match` lowered arm by arm: what that was counted as costing, and what it emitted besides the
+# store of the subject and the arm bodies.
+pub struct ArmByArm {
+    counted: int
+    emitted: int
 }
 
 # What a compile-time name bound by `const for`, `const build` or

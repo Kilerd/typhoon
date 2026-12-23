@@ -1,0 +1,101 @@
+# Self-tests of what is left of a `match` whose checks run out of work: one error, whatever its
+# patterns were found to be before, and code after it that is checked as if its arms had run.
+
+import sema.match_budget;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.types_defs.StructPath;
+import support.buf.ByteBuf;
+
+# A name of four mebibytes.
+fn long_name() -> str {
+    let name = ByteBuf.new();
+    for _ in range(1024) {
+        name.push_str("Enum");
+    }
+    let kilobytes = name.to_str();
+    for _ in range(1023) {
+        name.push_str(kilobytes);
+    }
+    return name.to_str();
+}
+
+# The diagnostics of `body`, the body of a function whose parameter `v` is a tuple of 100 `E`s, when
+# the name of `E` is so long that the missing patterns of a `match` on `v` cannot be written. In
+# `body`, `ALL` stands for the pattern that only one value matches.
+fn said(body: list<str>) -> list<str> {
+    let members = ", ".join(["E" for _ in range(100)]);
+    let all = ", ".join(["E.A" for _ in range(100)]);
+    let lines = ["enum E { A, B }", f"fn f(v: tuple<{members}>, w: int | None) -> int {{"];
+    for line in body {
+        lines.append(line.replace("ALL", f"({all})"));
+    }
+    lines.append("}");
+    let declared = programs.declare([("main.ty", lines)]);
+    let info = declared.checker.types.enums[0];
+    info.name = long_name();
+    info.path = StructPath.bare(info.name);
+    let out: list<str> = [];
+    for line in declared.check_one("f") {
+        # The message and the first label.
+        let parts = line.split(" / ");
+        out.append(f"{parts[0]} / {parts[1]}");
+    }
+    return out;
+}
+
+fn complex() -> str {
+    let label = f"checking it would exceed the limit of {match_budget.MAX_WORK} steps";
+    return f"this `match` is too complex to check / ^[match] {label}";
+}
+
+fn check_said(label: str, body: list<str>, expected: list<str>) {
+    t.check_lines(said(body), expected, label);
+}
+
+# The second arm is unreachable, which is not said; nor are the mistakes in the bodies of the arms.
+# As a statement it leaves with its end unreachable, so the function needs no `return`.
+fn test_a_statement() {
+    let body = ["    match v {", "        ALL => { nope; }", "        ALL => {}", "    }"];
+    check_said("a statement", body, [complex()]);
+}
+
+# Its value is taken for one of the right type, and what its arms assign for assigned.
+fn test_a_value() {
+    let body = [
+        "    let x: int;",
+        "    let got: str = match v {\n ALL => { x = 1; \"a\" }\n };",
+        "    x",
+    ];
+    check_said("a value", body, [complex()]);
+    let inferred = [
+        "    let x: int;",
+        "    let got = match v {\n ALL => { x = nope; 1 }\n };",
+        "    let y = got + 1;",
+        "    x + y + \"s\"",
+    ];
+    check_said("a value of no type", inferred, [complex()]);
+}
+
+# What an error before it, or in the subject, said stays, and so do the errors after it.
+fn test_other_errors() {
+    let body = [
+        "    let a: int = \"a\";",
+        "    let x = w;",
+        "    if x is None { return 0; }",
+        "    let b: int = match v {\n ALL => { x = None; 1 }\n };",
+        "    x + 1",
+    ];
+    let expected = [
+        "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+        complex(),
+        "`int | None` may be `None` here / ^[x] this is `int | None`, not `int`",
+    ];
+    check_said("errors around it", body, expected);
+}
+
+pub fn run() {
+    test_a_statement();
+    test_a_value();
+    test_other_errors();
+}

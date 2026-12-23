@@ -1,7 +1,7 @@
 # Stand-ins for the checking passes that operators, type names and constants need and
 # that are not ported yet. `sema.hooks_decls`,
 # `sema.hooks_exprs` and `sema.hooks_flow` hold those for declarations, for the
-# other expressions, and for `match` and compile-time reflection.
+# other expressions, and for compile-time reflection.
 #
 # Each trait below stands for one of those passes, with the method names and the
 # signatures it will have. The callers find the methods on `Checker`, never

@@ -22,6 +22,7 @@ import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_nodes.HirStmt;
+import sema.match_pats.Pat;
 import sema.state_fn.Flow;
 import sema.types_defs;
 
@@ -98,12 +99,34 @@ pub struct SemiStmt {
     unused: diag_types.Diagnostic | None
 }
 
-# A value that ends a block, not stored yet: an expression, or an `if` whose
-# branches store their own values. The tails of `match` and of the compile-time
-# constructs join these with their passes.
+# A value that ends a block, not stored yet: an expression, or an `if` or a `match`
+# whose branches store their own values. The tails of the compile-time constructs
+# join these with their pass.
 pub union Tail {
     Expr(HirExpr)
     If(cond: HirExpr, then: Checked, else_: Checked, span: tuple<int, int, int>)
+    Match(MatchTail)
+}
+
+# A checked `match` whose arms store their own values: its decision tree is built
+# once the store is known. `keyword` is the `match` keyword, and `span` reaches from
+# it to the closing `}`, where the value is written. `nested` is how many tests the
+# trees in the statements of its arms add to a path, as `FnState.tree_depth` counts
+# them.
+pub struct MatchTail {
+    subject: HirExpr
+    arms: list<ArmValue>
+    keyword: tuple<int, int, int>
+    span: tuple<int, int, int>
+    nested: int
+}
+
+# One arm of a checked `match`, whose value is not stored yet: its pattern, the local
+# of each binding, in binding order, and its body.
+pub struct ArmValue {
+    pat: Pat
+    locals: list<int>
+    body: Checked
 }
 
 # Where the value of a block is stored: dropped, as `e;` does, returned from the
@@ -147,6 +170,7 @@ impl Tail {
         match self {
             Tail.Expr(value) => { return value.span; }
             Tail.If(span=span, ..) => { return span; }
+            Tail.Match(tail) => { return tail.span; }
         }
     }
 }
