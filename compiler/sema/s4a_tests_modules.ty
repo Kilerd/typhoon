@@ -1,0 +1,546 @@
+# Self-tests of unions and enums of several modules.
+
+import sema.s1b_tests_support as tests;
+
+fn test_a_union_of_another_module() {
+    tests.accepts_files(
+        "a union of another module",
+        [
+            ("main.ty", [
+                "import shape;",
+                "import shape.Shape;",
+                "struct Holder { s: shape.Shape }",
+                "fn main() {",
+                "    let s = shape.Shape.Rect(w=1, h=2);",
+                "    let t = Shape.Dot;",
+                "    print(s.area(), t.area(), s == t, shape.Shape.unit().area(), repr(Holder(s=s).s));",
+                "}",
+            ]),
+            ("shape.ty", [
+                "@derive(Eq, Repr)",
+                "pub union Shape { Dot, Rect(w: int, h: int) }",
+                "impl Shape {",
+                "    pub fn area(self) -> int { 0 }",
+                "    pub fn unit() -> Self { Self.Rect(w=1, h=1) }",
+                "}",
+            ]),
+        ],
+        [
+            "fn shape.Shape.area(self: shape.Shape) -> int [id=0, sym=ty_method_shape$Shape.area, mod=shape]",
+            "  return 0:int",
+            "fn shape.Shape.unit() -> shape.Shape [id=1, sym=ty_method_shape$Shape.unit, mod=shape]",
+            "  return Shape.Rect(w=1:int, h=1:int):shape.Shape",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  local s: shape.Shape",
+            "  local t: shape.Shape",
+            "  s = Shape.Rect(w=1:int, h=2:int):shape.Shape",
+            "  t = Shape.Dot:shape.Shape",
+            "  print(shape.Shape.area(s:shape.Shape):int, shape.Shape.area(t:shape.Shape):int, shape.Shape.__eq__(s:shape.Shape, t:shape.Shape):bool, shape.Shape.area(shape.Shape.unit():shape.Shape):int, shape.Shape.__repr__(Holder(s=s:shape.Shape):Holder.s:shape.Shape):str):None",
+            "fn shape.Shape.__eq__(self: shape.Shape, other: shape.Shape) -> bool [id=3, sym=ty_method_shape$Shape.__eq__, mod=<builtin>]",
+            "  if (tag(self:shape.Shape):int != tag(other:shape.Shape):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:shape.Shape):int:",
+            "    case 1:",
+            "      return ((self:shape.Shape.Rect.w:int == other:shape.Shape.Rect.w:int):bool and (self:shape.Shape.Rect.h:int == other:shape.Shape.Rect.h:int):bool):bool",
+            "    default:",
+            "      return True:bool",
+            "fn shape.Shape.__repr__(self: shape.Shape) -> str [id=4, sym=ty_method_shape$Shape.__repr__, mod=<builtin>]",
+            "  switch tag(self:shape.Shape):int:",
+            "    case 0:",
+            "      return \"Shape.Dot\":str",
+            "    case 1:",
+            "      return f(\"Shape.Rect(w=\", {str(self:shape.Shape.Rect.w:int):str}, \", h=\", {str(self:shape.Shape.Rect.h:int):str}, \")\"):str",
+            "    default:",
+            "      return \"\":str",
+            "repr shape.Shape = shape.Shape.__repr__",
+        ],
+    );
+}
+
+fn test_enums_of_another_module() {
+    tests.accepts_files(
+        "enums of another module",
+        [
+            ("main.ty", [
+                "import shape;",
+                "import shape.Color;",
+                "fn main() {",
+                "    print(Color.Red, shape.Color.Red == Color.Green, shape.Color.values(), Color.from_name(\"Red\"));",
+                "}",
+            ]),
+            ("shape.ty", ["pub enum Color { Red, Green }"]),
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  print(Color.Red:shape.Color, shape.Color.__eq__(Color.Red:shape.Color, Color.Green:shape.Color):bool, enum_values<shape.Color>():list<shape.Color>, enum_from_name<shape.Color>(\"Red\":str):shape.Color | None):None",
+            "fn shape.Color.__eq__(self: shape.Color, other: shape.Color) -> bool [id=1, sym=ty_method_shape$Color.__eq__, mod=<builtin>]",
+            "  if (tag(self:shape.Color):int != tag(other:shape.Color):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:shape.Color):int:",
+            "    default:",
+            "      return True:bool",
+            "fn shape.Color.__hash__(self: shape.Color) -> int [id=2, sym=ty_method_shape$Color.__hash__, mod=<builtin>]",
+            "  switch tag(self:shape.Color):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:shape.Color):int):int * 1099511628211:int):int",
+            "fn shape.Color.__repr__(self: shape.Color) -> str [id=3, sym=ty_method_shape$Color.__repr__, mod=<builtin>]",
+            "  switch tag(self:shape.Color):int:",
+            "    case 0:",
+            "      return \"Color.Red\":str",
+            "    case 1:",
+            "      return \"Color.Green\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn enum_values<shape.Color>() -> list<shape.Color> [id=4, sym=ty_builtin_enum_values.Lshape$Color.G, mod=<builtin>]",
+            "  return [Color.Red:shape.Color, Color.Green:shape.Color]:list<shape.Color>",
+            "fn enum_from_name<shape.Color>(name: str) -> shape.Color | None [id=5, sym=ty_builtin_enum_from_name.Lshape$Color.G, mod=<builtin>]",
+            "  if (name:str == \"Red\":str):bool:",
+            "    return some(Color.Red:shape.Color):shape.Color | None",
+            "  if (name:str == \"Green\":str):bool:",
+            "    return some(Color.Green:shape.Color):shape.Color | None",
+            "  return None:shape.Color | None",
+            "repr shape.Color = shape.Color.__repr__",
+        ],
+    );
+}
+
+fn test_an_enum_with_values_of_another_module() {
+    tests.accepts_files(
+        "an enum with values of another module",
+        [
+            ("main.ty", [
+                "import shape;",
+                "fn main() {",
+                "    print(shape.Code.from_value(1), shape.Code.A.value, shape.Code.A.name, {shape.Code.A});",
+                "}",
+            ]),
+            ("shape.ty", [
+                "pub enum Code: int { A = ONE, B = ONE + 1 }",
+                "const ONE: int = 1;",
+            ]),
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  print(enum_from_value<shape.Code>(1:int):shape.Code | None, enum_value<shape.Code>(Code.A:shape.Code):int, enum_name<shape.Code>(Code.A:shape.Code):str, set({Code.A:shape.Code}):set<shape.Code>):None",
+            "fn shape.Code.__eq__(self: shape.Code, other: shape.Code) -> bool [id=1, sym=ty_method_shape$Code.__eq__, mod=<builtin>]",
+            "  if (tag(self:shape.Code):int != tag(other:shape.Code):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:shape.Code):int:",
+            "    default:",
+            "      return True:bool",
+            "fn shape.Code.__hash__(self: shape.Code) -> int [id=2, sym=ty_method_shape$Code.__hash__, mod=<builtin>]",
+            "  switch tag(self:shape.Code):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:shape.Code):int):int * 1099511628211:int):int",
+            "fn shape.Code.__repr__(self: shape.Code) -> str [id=3, sym=ty_method_shape$Code.__repr__, mod=<builtin>]",
+            "  switch tag(self:shape.Code):int:",
+            "    case 0:",
+            "      return \"Code.A\":str",
+            "    case 1:",
+            "      return \"Code.B\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn enum_from_value<shape.Code>(value: int) -> shape.Code | None [id=4, sym=ty_builtin_enum_from_value.Lshape$Code.G, mod=<builtin>]",
+            "  switch value:int:",
+            "    case 1:",
+            "      return some(Code.A:shape.Code):shape.Code | None",
+            "    case 2:",
+            "      return some(Code.B:shape.Code):shape.Code | None",
+            "    default:",
+            "      return None:shape.Code | None",
+            "fn enum_value<shape.Code>(self: shape.Code) -> int [id=5, sym=ty_builtin_enum_value.Lshape$Code.G, mod=<builtin>]",
+            "  switch tag(self:shape.Code):int:",
+            "    case 0:",
+            "      return 1:int",
+            "    default:",
+            "      return 2:int",
+            "fn enum_name<shape.Code>(self: shape.Code) -> str [id=6, sym=ty_builtin_enum_name.Lshape$Code.G, mod=<builtin>]",
+            "  switch tag(self:shape.Code):int:",
+            "    case 0:",
+            "      return \"A\":str",
+            "    default:",
+            "      return \"B\":str",
+            "repr shape.Code = shape.Code.__repr__",
+        ],
+    );
+}
+
+fn test_private_types_and_methods() {
+    tests.rejects_files(
+        "private types and methods",
+        [
+            ("main.ty", [
+                "import shape;",
+                "import shape.Hidden;",
+                "import shape.Nope;",
+                "fn f(h: shape.Hidden) {}",
+                "fn main() {",
+                "    let a = shape.Hidden.A;",
+                "    let b = shape.Color.Red;",
+                "    print(b.secret(), shape.Color.make(), b.open(), shape.Shape.Dot.nope());",
+                "    print(shape.Color.Blue, shape.Color.nope(), shape.Shape.Rect(w=1), shape.Shape.Dot());",
+                "    print(shape.Color, shape.Color(), shape.Shape.Rect(1), shape.Nope.A);",
+                "    print(b is shape.Color.Red, shape.Shape.Dot == shape.Shape.Dot, b < b);",
+                "    b.name = \"a\";",
+                "}",
+            ]),
+            ("shape.ty", [
+                "pub union Shape { Dot, Rect(w: int, h: int) }",
+                "pub enum Color { Red, Green }",
+                "enum Hidden { A }",
+                "impl Color {",
+                "    fn secret(self) -> int { 1 }",
+                "    fn make() -> Color { Color.Red }",
+                "    pub fn open(self) -> int { 1 }",
+                "}",
+            ]),
+        ],
+        [
+            "enum `Hidden` is private to module `shape` / ^[shape.Hidden] `Hidden` is not `pub` / -[Hidden] declared here / help: mark it `pub`",
+            "module `shape` has no item `Nope` / ^[shape.Nope] `Nope` is not declared in `shape` / note: no file `shape/Nope.ty` exists either",
+            "enum `Hidden` is private to module `shape` / ^[shape.Hidden] `Hidden` is not `pub` / -[Hidden] declared here / help: mark it `pub`",
+            "enum `Hidden` is private to module `shape` / ^[shape.Hidden] `Hidden` is not `pub` / -[Hidden] declared here / help: mark it `pub`",
+            "module `shape` has no item `Nope` / ^[Nope] `Nope` is not declared in `shape` / note: no file `shape/Nope.ty` exists either",
+            "method `secret` of `shape.Color` is private / ^[secret] `secret` is not `pub` / -[secret] declared here / help: mark it `pub`",
+            "associated function `make` of `shape.Color` is private / ^[make] `make` is not `pub` / -[make] declared here / help: mark it `pub`",
+            "`shape.Shape` has no method `nope` / ^[nope] unknown method",
+            "`shape.Color` has no member `Blue` / ^[Blue] unknown member / help: `shape.Color` has `Red`, `Green`",
+            "`shape.Color` has no associated function `nope` / ^[nope] unknown associated function",
+            "missing field `h` in the constructor of `shape.Shape.Rect` / ^[shape.Shape.Rect(w=1)] every field without a default must be supplied / help: write `shape.Shape.Rect(field=value, …)`",
+            "unit variant `shape.Shape.Dot` takes no arguments / ^[shape.Shape.Dot()] called with `()` / help: write `shape.Shape.Dot` without `()`",
+            "enum `shape.Color` is a type, not a value / ^[shape.Color] a type cannot be used as a value / help: access a member such as `shape.Color.Red`",
+            "enum `shape.Color` cannot be called / ^[shape.Color] an enum is a type, not a function / help: access a member such as `shape.Color.Red`",
+            "named variant `shape.Shape.Rect` requires keyword arguments / ^[1] name the field, e.g. `x=1`",
+            "`is` cannot test enum members; use `match` or `==` / ^[is] `is` compares struct and `bytes` references",
+            "`shape.Shape` values cannot be compared with `==` / ^[==] no equality for union values / note: see DESIGN.md section 3.11 / help: derive or implement `Eq`",
+            "`shape.Color` values cannot be compared with `<` / ^[<] no ordering for enum values / note: see DESIGN.md section 3.11 / help: derive or implement `Ord`",
+            "cannot assign to built-in property `name` of enum `shape.Color` / ^[name] built-in enum properties are read-only",
+        ],
+    );
+}
+
+fn test_private_types_in_a_public_interface() {
+    tests.rejects_files(
+        "private types in a public interface",
+        [
+            ("main.ty", ["import geo;", "fn main() {}"]),
+            ("geo.ty", [
+                "enum Hidden { A }",
+                "union Secret { A }",
+                "pub union U { A(Hidden), B(x: list<Secret>) }",
+                "pub struct S { h: Hidden }",
+                "pub fn f(h: Hidden) -> Secret { Secret.A }",
+                "pub enum E { A }",
+                "impl E { pub fn go(self, s: Secret) -> Hidden { Hidden.A } }",
+            ]),
+        ],
+        [
+            "private enum `Hidden` in the public interface of `U` / ^[Hidden] `Hidden` is not `pub` / -[Hidden] `Hidden` declared here / help: make `Hidden` pub, or make `U` private",
+            "private union `Secret` in the public interface of `U` / ^[Secret] `Secret` is not `pub` / -[Secret] `Secret` declared here / help: make `Secret` pub, or make `U` private",
+            "private enum `Hidden` in the public interface of `S` / ^[Hidden] `Hidden` is not `pub` / -[Hidden] `Hidden` declared here / help: make `Hidden` pub, or make `S` private",
+            "private enum `Hidden` in the public interface of `f` / ^[Hidden] `Hidden` is not `pub` / -[Hidden] `Hidden` declared here / help: make `Hidden` pub, or make `f` private",
+            "private union `Secret` in the public interface of `f` / ^[Secret] `Secret` is not `pub` / -[Secret] `Secret` declared here / help: make `Secret` pub, or make `f` private",
+            "private union `Secret` in the public interface of `E.go` / ^[Secret] `Secret` is not `pub` / -[Secret] `Secret` declared here / help: make `Secret` pub, or make `E.go` private",
+            "private enum `Hidden` in the public interface of `E.go` / ^[Hidden] `Hidden` is not `pub` / -[Hidden] `Hidden` declared here / help: make `Hidden` pub, or make `E.go` private",
+        ],
+    );
+}
+
+fn test_two_types_of_one_name() {
+    tests.accepts_files(
+        "two types of one name",
+        [
+            ("main.ty", [
+                "import a;",
+                "enum E { X }",
+                "@derive(Repr)",
+                "union Pair { P(E, a.E) }",
+                "fn main() { print(E.X, Pair.P(E.X, a.E.X), {a.E.X: E.X}, E.values(), a.E.values()); }",
+            ]),
+            ("a.ty", ["pub enum E { X }"]),
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  print(E.X:E, Pair.P(E.X:E, E.X:a.E):Pair, {E.X:a.E: E.X:E}:dict<a.E, E>, enum_values<E>():list<E>, enum_values<a.E>():list<a.E>):None",
+            "fn a.E.__eq__(self: a.E, other: a.E) -> bool [id=1, sym=ty_method_a$E.__eq__, mod=<builtin>]",
+            "  if (tag(self:a.E):int != tag(other:a.E):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:a.E):int:",
+            "    default:",
+            "      return True:bool",
+            "fn a.E.__hash__(self: a.E) -> int [id=2, sym=ty_method_a$E.__hash__, mod=<builtin>]",
+            "  switch tag(self:a.E):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:a.E):int):int * 1099511628211:int):int",
+            "fn a.E.__repr__(self: a.E) -> str [id=3, sym=ty_method_a$E.__repr__, mod=<builtin>]",
+            "  switch tag(self:a.E):int:",
+            "    case 0:",
+            "      return \"E.X\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn E.__eq__(self: E, other: E) -> bool [id=4, sym=ty_method_E.__eq__, mod=<builtin>]",
+            "  if (tag(self:E):int != tag(other:E):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:E):int:",
+            "    default:",
+            "      return True:bool",
+            "fn E.__hash__(self: E) -> int [id=5, sym=ty_method_E.__hash__, mod=<builtin>]",
+            "  switch tag(self:E):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:E):int):int * 1099511628211:int):int",
+            "fn E.__repr__(self: E) -> str [id=6, sym=ty_method_E.__repr__, mod=<builtin>]",
+            "  switch tag(self:E):int:",
+            "    case 0:",
+            "      return \"E.X\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn Pair.__repr__(self: Pair) -> str [id=7, sym=ty_method_Pair.__repr__, mod=<builtin>]",
+            "  switch tag(self:Pair):int:",
+            "    case 0:",
+            "      return f(\"Pair.P(\", {E.__repr__(self:Pair.P.0:E):str}, \", \", {a.E.__repr__(self:Pair.P.1:a.E):str}, \")\"):str",
+            "    default:",
+            "      return \"\":str",
+            "fn enum_values<E>() -> list<E> [id=8, sym=ty_builtin_enum_values.LE.G, mod=<builtin>]",
+            "  return [E.X:E]:list<E>",
+            "fn enum_values<a.E>() -> list<a.E> [id=9, sym=ty_builtin_enum_values.La$E.G, mod=<builtin>]",
+            "  return [E.X:a.E]:list<a.E>",
+            "repr E = E.__repr__",
+            "repr Pair = Pair.__repr__",
+            "repr a.E = a.E.__repr__",
+        ],
+    );
+}
+
+fn test_the_members_of_two_types_of_one_name() {
+    tests.accepts_files(
+        "the members of two types of one name",
+        [
+            ("main.ty", [
+                "import a;",
+                "enum E { X }",
+                "fn main() {",
+                "    print(E.X.name, a.E.Y.name, a.E.Y.value, a.E.from_value(\"y\"), E.from_name(\"X\"));",
+                "}",
+            ]),
+            ("a.ty", ["pub enum E: str { Y = \"y\" }"]),
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  print(enum_name<E>(E.X:E):str, enum_name<a.E>(E.Y:a.E):str, enum_value<a.E>(E.Y:a.E):str, enum_from_value<a.E>(\"y\":str):a.E | None, enum_from_name<E>(\"X\":str):E | None):None",
+            "fn a.E.__eq__(self: a.E, other: a.E) -> bool [id=1, sym=ty_method_a$E.__eq__, mod=<builtin>]",
+            "  if (tag(self:a.E):int != tag(other:a.E):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:a.E):int:",
+            "    default:",
+            "      return True:bool",
+            "fn a.E.__hash__(self: a.E) -> int [id=2, sym=ty_method_a$E.__hash__, mod=<builtin>]",
+            "  switch tag(self:a.E):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:a.E):int):int * 1099511628211:int):int",
+            "fn a.E.__repr__(self: a.E) -> str [id=3, sym=ty_method_a$E.__repr__, mod=<builtin>]",
+            "  switch tag(self:a.E):int:",
+            "    case 0:",
+            "      return \"E.Y\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn E.__eq__(self: E, other: E) -> bool [id=4, sym=ty_method_E.__eq__, mod=<builtin>]",
+            "  if (tag(self:E):int != tag(other:E):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:E):int:",
+            "    default:",
+            "      return True:bool",
+            "fn E.__hash__(self: E) -> int [id=5, sym=ty_method_E.__hash__, mod=<builtin>]",
+            "  switch tag(self:E):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:E):int):int * 1099511628211:int):int",
+            "fn E.__repr__(self: E) -> str [id=6, sym=ty_method_E.__repr__, mod=<builtin>]",
+            "  switch tag(self:E):int:",
+            "    case 0:",
+            "      return \"E.X\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn enum_name<E>(self: E) -> str [id=7, sym=ty_builtin_enum_name.LE.G, mod=<builtin>]",
+            "  switch tag(self:E):int:",
+            "    default:",
+            "      return \"X\":str",
+            "fn enum_name<a.E>(self: a.E) -> str [id=8, sym=ty_builtin_enum_name.La$E.G, mod=<builtin>]",
+            "  switch tag(self:a.E):int:",
+            "    default:",
+            "      return \"Y\":str",
+            "fn enum_value<a.E>(self: a.E) -> str [id=9, sym=ty_builtin_enum_value.La$E.G, mod=<builtin>]",
+            "  switch tag(self:a.E):int:",
+            "    default:",
+            "      return \"y\":str",
+            "fn enum_from_value<a.E>(value: str) -> a.E | None [id=10, sym=ty_builtin_enum_from_value.La$E.G, mod=<builtin>]",
+            "  if (value:str == \"y\":str):bool:",
+            "    return some(E.Y:a.E):a.E | None",
+            "  return None:a.E | None",
+            "fn enum_from_name<E>(name: str) -> E | None [id=11, sym=ty_builtin_enum_from_name.LE.G, mod=<builtin>]",
+            "  if (name:str == \"X\":str):bool:",
+            "    return some(E.X:E):E | None",
+            "  return None:E | None",
+            "repr a.E = a.E.__repr__",
+            "repr E = E.__repr__",
+        ],
+    );
+}
+
+fn test_two_types_of_one_name_are_not_the_same() {
+    tests.rejects_files(
+        "two types of one name are not the same",
+        [
+            ("main.ty", [
+                "import a;",
+                "enum E { X }",
+                "fn main() {",
+                "    let e: E = a.E.X;",
+                "    let f: a.E = E.X;",
+                "    print(e == f, a.E.Y, E.X.value, a.E.from_value(1), a.E.X.nope, a.E.from_name(1));",
+                "}",
+            ]),
+            ("a.ty", ["pub enum E { X }"]),
+        ],
+        [
+            "mismatched types: expected `E`, found `a.E` / ^[a.E.X] expected `E`, found `a.E`",
+            "mismatched types: expected `a.E`, found `E` / ^[E.X] expected `a.E`, found `E`",
+            "mismatched types: expected `E`, found `a.E` / ^[f] expected `E`, found `a.E` / note: `==` calls `E.__eq__`, whose operand is `E`",
+            "`a.E` has no member `Y` / ^[Y] unknown member / help: `a.E` has `X`",
+            "enum `E` has no backing type, so `.value` is not available / ^[value] no backing type on this enum / help: use `.ordinal` for the 0-based index, or declare a backing type such as `enum E: int` or `enum E: str`",
+            "enum `a.E` has no backing type, so `a.E.from_value` is not available / ^[from_value] no backing type on this enum / help: use `a.E.from_name(...)` or declare a backing type such as `enum E: int` or `enum E: str`",
+            "`a.E` has no field `nope` / ^[nope] unknown field",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+        ],
+    );
+}
+
+fn test_traits_and_impl_blocks_across_modules() {
+    tests.rejects_files(
+        "traits and impl blocks across modules",
+        [
+            ("main.ty", [
+                "import geo;",
+                "import geo.Show;",
+                "enum E { A }",
+                "union U { show, B }",
+                "impl Show for E { fn show(self) -> str { self.name } }",
+                "impl geo.Show for U {}",
+                "impl Show for geo.C { fn show(self) -> str { self.name } }",
+                "impl geo.C { fn X(self) {} fn name(self) {} fn go(self) {} }",
+                "impl Eq for geo.C { fn __eq__(self, other: geo.C) -> bool { True } }",
+                "impl Ord for geo.C { fn __lt__(self, other: geo.C) -> bool { True } }",
+                "fn main() { print(E.A.show(), geo.C.X.show(), geo.C.X < geo.C.X); }",
+            ]),
+            ("geo.ty", [
+                "pub trait Show { fn show(self) -> str; }",
+                "pub enum C { X }",
+            ]),
+        ],
+        [
+            "member `show` conflicts with variant `show` of union `U` / ^[geo.Show] the member is declared here / -[show] the variant is declared here",
+            "neither `Show` nor `geo.C` is defined in this module / ^[impl Show for geo.C] an `impl` of a foreign trait for a foreign struct / help: implement it in module `geo`, or wrap the struct in a local struct",
+            "inherent `impl` for `geo.C` must be in module `geo` / ^[geo.C] declared in another module / help: move this `impl` block into module `geo`",
+            "cannot override built-in `Eq` on pure `enum` `geo.C` / ^[Eq] `Eq` is built in on every pure `enum` / -[C] pure `enum` `geo.C` declared here / help: pure `enum` `geo.C` already implements `Eq` by default",
+            "neither `Ord` nor `geo.C` is defined in this module / ^[impl Ord for geo.C] an `impl` of a foreign trait for a foreign struct / help: implement it in module `geo`, or wrap the struct in a local struct",
+            "`geo.C` has no method `show` / ^[show] unknown method",
+            "`geo.C` values cannot be compared with `<` / ^[<] no ordering for enum values / note: see DESIGN.md section 3.11 / help: derive or implement `Ord`",
+        ],
+    );
+}
+
+fn test_how_a_module_names_its_own_types() {
+    tests.rejects_files(
+        "how a module names its own types",
+        [
+            ("main.ty", [
+                "import geo;",
+                "union W { A(dict<geo.U, int>), B(set<list<geo.E>>) }",
+                "enum F: geo.E { X = 1 }",
+                "fn main() {}",
+            ]),
+            ("geo.ty", [
+                "pub union U { A(dict<U, int>), B(set<list<E>>) }",
+                "pub enum E { A }",
+                "enum F: E { X = 1 }",
+            ]),
+        ],
+        [
+            "`U` cannot be a dict key / ^[dict<U, int>] `U` is not hashable / note: `U` does not implement `Hash`; derive it on the union, e.g. `@derive(Eq, Hash)` above `union U`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`list<E>` cannot be a set element / ^[set<list<E>>] `list<E>` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "invalid backing type `E` for enum `F` / ^[E] expected `int` or `str` / help: an `enum` backing type must be `int` or `str`",
+            "`geo.U` cannot be a dict key / ^[dict<geo.U, int>] `geo.U` is not hashable / note: `geo.U` does not implement `Hash`; derive it on the union, e.g. `@derive(Eq, Hash)` above `union geo.U`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`list<geo.E>` cannot be a set element / ^[set<list<geo.E>>] `list<geo.E>` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "invalid backing type `geo.E` for enum `F` / ^[geo.E] expected `int` or `str` / help: an `enum` backing type must be `int` or `str`",
+        ],
+    );
+}
+
+fn test_messages_that_name_a_type_of_another_module() {
+    tests.rejects_files(
+        "messages that name a type of another module",
+        [
+            ("main.ty", [
+                "import geo;",
+                "import geo.Code;",
+                "fn main() {",
+                "    let c = geo.Code.A;",
+                "    c.name = \"a\";",
+                "    print(c.name(), geo.Code.name, geo.Code.values(1), geo.Code.from_name(1, 2), geo.Code.from_name(s=1));",
+                "    print(geo.Plain.X.value, geo.Plain.from_value(1), geo.Plain.X.nope, geo.Plain.X.X, geo.Plain.X.values);",
+                "    print(geo.U.A.x, geo.U.A.A, geo.U.B, geo.U.B(1), geo.U.A(), geo.U.T(x=1), geo.U.T(), geo.U.C, geo.U());",
+                "    print(Code.B, Code.nope(), c.nope(), c.make(), geo.Code.go(), geo.Code.go);",
+                "}",
+            ]),
+            ("geo.ty", [
+                "pub enum Code: int { A = 1 }",
+                "pub enum Plain { X }",
+                "pub union U { A, B(x: int), T(int) }",
+                "impl Code {",
+                "    pub fn make() -> int { 1 }",
+                "    pub fn go(self) -> int { 1 }",
+                "}",
+            ]),
+        ],
+        [
+            "cannot assign to built-in property `name` of enum `geo.Code` / ^[name] built-in enum properties are read-only",
+            "`name` is a property of enum `geo.Code`, not a method / ^[name] not a method / help: write `c.name` without `()`",
+            "property `name` must be accessed on a value of enum `geo.Code`, not the type / ^[name] accessed on the type / help: read `.name` on a `geo.Code` value",
+            "`geo.Code.values` takes 0 arguments but 1 was supplied / ^[1] unexpected argument",
+            "`geo.Code.from_name` takes 1 argument but 2 were supplied / ^[2] expected 1 argument (`str`)",
+            "`geo.Code.from_name` takes a positional argument only / ^[s=1] unexpected keyword argument / help: write `geo.Code.from_name(\"...\")`",
+            "enum `geo.Plain` has no backing type, so `.value` is not available / ^[value] no backing type on this enum / help: use `.ordinal` for the 0-based index, or declare a backing type such as `enum Plain: int` or `enum Plain: str`",
+            "enum `geo.Plain` has no backing type, so `geo.Plain.from_value` is not available / ^[from_value] no backing type on this enum / help: use `geo.Plain.from_name(...)` or declare a backing type such as `enum Plain: int` or `enum Plain: str`",
+            "`geo.Plain` has no field `nope` / ^[nope] unknown field",
+            "member `X` must be accessed on the type `geo.Plain`, not a value / ^[X] accessed on a value / help: write `geo.Plain.X`",
+            "`geo.Plain` has no field `values` / ^[values] unknown field / help: `values` is an associated function; call it on the type: `geo.Plain.values(...)`",
+            "cannot access variant field `x` directly on union `geo.U` / ^[x] a payload field of one variant / help: extract it with `match`",
+            "variant `A` must be accessed on the type `geo.U`, not a value / ^[A] accessed on a value / help: write `geo.U.A`",
+            "variant `geo.U.B` requires arguments / ^[geo.U.B] this variant carries a payload / help: call it as `geo.U.B(...)`",
+            "named variant `geo.U.B` requires keyword arguments / ^[1] name the field, e.g. `x=1`",
+            "unit variant `geo.U.A` takes no arguments / ^[geo.U.A()] called with `()` / help: write `geo.U.A` without `()`",
+            "tuple variant `geo.U.T` takes positional arguments only / ^[x=1] remove the field name",
+            "`geo.U.T` takes 1 argument but 0 were supplied / ^[T] `geo.U.T` has 1 field(s)",
+            "`geo.U` has no variant `C` / ^[C] unknown variant / help: `geo.U` has `A`, `B`, `T`",
+            "union `geo.U` cannot be called / ^[geo.U] a union is a type, not a function / help: construct a variant such as `geo.U.A`",
+            "`geo.Code` has no member `B` / ^[B] unknown member / help: `geo.Code` has `A`",
+            "`geo.Code` has no associated function `nope` / ^[nope] unknown associated function",
+            "`geo.Code` has no method `nope` / ^[nope] unknown method",
+            "`make` is an associated function of `geo.Code`, not a method / ^[make] called on an instance / help: call it on the type: `geo.Code.make(...)`",
+            "`go` is a method of `geo.Code`, not an associated function / ^[go] needs an instance / help: call it on a `geo.Code` value: `value.go(...)`",
+            "`geo.Code` has no member `go` / ^[go] unknown member / help: `go` is a function; call it",
+        ],
+    );
+}
+
+pub fn run() {
+    test_a_union_of_another_module();
+    test_enums_of_another_module();
+    test_an_enum_with_values_of_another_module();
+    test_private_types_and_methods();
+    test_private_types_in_a_public_interface();
+    test_two_types_of_one_name();
+    test_the_members_of_two_types_of_one_name();
+    test_two_types_of_one_name_are_not_the_same();
+    test_traits_and_impl_blocks_across_modules();
+    test_how_a_module_names_its_own_types();
+    test_messages_that_name_a_type_of_another_module();
+}

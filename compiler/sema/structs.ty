@@ -1,14 +1,15 @@
-# The structs of a program with what their `impl` blocks add to them.
+# The structs, unions and enums of a program with what their `impl` blocks add to them.
 #
 # The checker sees a struct as one record: its fields, every method and associated
 # function of the `impl` blocks that name it, and the traits it implements, derived by
-# `@derive(...)` or written as `impl Trait for S`. The records are built before any
-# type is resolved, and the rules that only need names are enforced here:
+# `@derive(...)` or written as `impl Trait for S`. A union or enum is the same record with
+# variants in place of the fields. The records are built before any type is resolved, and
+# the rules that only need names are enforced here:
 #
-# * an `impl` is for a struct of the program and is written without type arguments;
-# * everything a struct has shares one namespace (`sema.structs_members`);
+# * an `impl` is for a type of the program and is written without type arguments;
+# * everything a type has shares one namespace (`sema.structs_members`);
 # * an `impl Trait for S` holds only methods of the trait, each taking `self`, and
-#   there is one for each trait and struct;
+#   there is one for each trait and type;
 # * `@derive` lists only `Eq`, `Ord`, `Hash` and `Repr`, once each, and never together
 #   with a block for the same trait (`sema.structs_derives`).
 #
@@ -23,6 +24,7 @@ import ast.types.GenericParam;
 import ast.types.Ident;
 import diag.types as diag_types;
 import sema.aug_assign;
+import sema.enums_builtins;
 import sema.mod_coherence;
 import sema.mod_names;
 import sema.mod_visibility;
@@ -48,8 +50,8 @@ pub trait StructPass {
 }
 
 impl StructPass for Checker {
-    # Every struct, union and enum of `module` in order, each struct with its derived
-    # traits and the `impl` blocks for it. The traits must be registered already.
+    # Every struct, union and enum of `module` in order, each with its derived traits and
+    # the `impl` blocks for it. The traits must be registered already.
     fn lower_types(self, module: Module) -> list<TypeDef> {
         let names = TypeNames.new();
         for item in module.items {
@@ -77,20 +79,40 @@ impl StructPass for Checker {
     }
 }
 
-# The record of a type before its `impl` blocks: the fields of a struct and its derived
-# traits. A union or enum gets none: its pass, which rejects it, comes later.
+# The record of a type before its `impl` blocks: its fields or variants, the traits of
+# every pure `enum`, and the ones it derives.
 fn start_type(c: Checker, decl: TypeDecl, names: TypeNames) -> Pending {
     let pending = Pending.new(decl);
     match decl {
         TypeDecl.Struct(written) => {
             for field in written.fields {
-                pending.add_field(field.name.as_str(), field.name.span);
+                pending.add_declared(field.name, Origin.Field);
             }
-            structs_derives.add_derives(c, pending, names);
         }
-        TypeDecl.Enum(_) => {}
+        TypeDecl.Enum(written) => {
+            for variant in written.variants {
+                add_variant(c, pending, variant.name);
+            }
+        }
     }
+    if decl.is_pure_enum() {
+        structs_derives.add_enum_builtins(c, pending);
+    }
+    structs_derives.add_derives(c, pending, names);
     return pending;
+}
+
+# Adds the variant `name`, which a pure `enum` cannot call like one of its built-in
+# members.
+fn add_variant(c: Checker, pending: Pending, name: Ident) {
+    let (decl, text) = (pending.def.decl, name.as_str());
+    if decl.is_pure_enum() and enums_builtins.is_reserved(text) {
+        let owner = decl.name().as_str();
+        let help = "pick another member name";
+        enums_builtins.report_reserved(c, owner, text, name.span, help);
+        return;
+    }
+    pending.add_declared(name, Origin.Variant);
 }
 
 # ---- What an `impl` block is for ----
@@ -168,11 +190,6 @@ fn report_not_generic(
 # Adds the functions of one `impl` block to the type it is for.
 fn add_block(c: Checker, pending: Pending, decl: ImplDecl, names: TypeNames) {
     let target = pending.def.decl;
-    match target {
-        # Rejected with its declaration.
-        TypeDecl.Enum(_) => { return; }
-        TypeDecl.Struct(_) => {}
-    }
     if not c.impl_at_home(decl, target) {
         return;
     }
@@ -202,6 +219,9 @@ fn add_block(c: Checker, pending: Pending, decl: ImplDecl, names: TypeNames) {
 fn add_inherent(c: Checker, pending: Pending, decl: ImplDecl, params: list<GenericParam>) {
     for method in decl.methods {
         if c.reject_reserved_aug_dunder(method.name) {
+            continue;
+        }
+        if structs_derives.reject_enum_override(c, pending, method.name) {
             continue;
         }
         let has_receiver = method.is_method();
@@ -339,9 +359,12 @@ fn impl_trait(
             return None;
         }
     }
-    # Every trait on the record that no block gave it is derived.
+    # Every trait on the record that no block gave it is derived, or built in.
     for entry in pending.def.traits {
         if entry.trait_id == id {
+            if structs_derives.reject_enum_impl(c, pending, id, trait_ident, owner) {
+                return None;
+            }
             let diag = diag_types.Diagnostic.error(
                 f"`{text}` is both derived and implemented for `{owner}`",
             );

@@ -1,0 +1,375 @@
+# What every pure `enum` has without declaring it: the traits `Eq`, `Hash` and `Repr`, the
+# read-only properties `name`, `ordinal` and `value` of its members, and the associated
+# functions `values`, `from_name` and `from_value`.
+#
+# The six names are reserved, so that no member or method hides one. The functions behind
+# them are written by `sema.protocols_enums` when they are first used.
+
+import ast.items.EnumKind;
+import ast.nodes.Arg;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.protocols_synth;
+import sema.rules_names;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthKind;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_layout;
+import sema.types_names;
+
+pub trait PureEnumMembers {
+    fn check_pure_enum_property(
+        self,
+        obj: HirExpr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn reject_pure_enum_prop_assign(self, obj: HirExpr, attr: Ident) -> bool;
+    fn check_pure_enum_assoc_call(
+        self,
+        id: int,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+}
+
+impl PureEnumMembers for Checker {
+    # `e.name`, `e.ordinal` or `e.value` on a member of a pure `enum`; `None` for any
+    # other value or name.
+    fn check_pure_enum_property(
+        self,
+        obj: HirExpr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        let id = pure_enum_of(self, obj.ty);
+        if id is None {
+            return None;
+        }
+        match attr.as_str() {
+            "ordinal" => {
+                return HirExpr.new(HirExprKind.EnumTag(obj), types_defs.TYPE_INT, span);
+            }
+            "name" => {
+                let func = self.synth_fn(SynthKind.EnumName, obj.ty, span);
+                return self.call_fn(func, [obj], [0], span);
+            }
+            "value" => { return check_value(self, id, obj, attr, span); }
+            _ => { return None; }
+        }
+    }
+
+    # Reports an assignment to a property of a member of a pure `enum`, compound or not.
+    # Returns whether it did.
+    fn reject_pure_enum_prop_assign(self, obj: HirExpr, attr: Ident) -> bool {
+        let id = pure_enum_of(self, obj.ty);
+        if id is None {
+            return False;
+        }
+        if not is_property(attr.as_str()) {
+            return False;
+        }
+        let owner = self.types.nominal_name(Nominal.Enum(id));
+        let diag = diag_types.Diagnostic.error(
+            f"cannot assign to built-in property `{attr.as_str()}` of enum `{owner}`",
+        );
+        diag.add_label(attr.span, "built-in enum properties are read-only");
+        self.error(diag);
+        return True;
+    }
+
+    # `E.values()`, `E.from_name(s)` or `E.from_value(v)` on the pure `enum` `id`, or a
+    # property misplaced on the type; `None` for any other name, and for a union.
+    fn check_pure_enum_assoc_call(
+        self,
+        id: int,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        if self.types.enum_info(id).kind != EnumKind.Pure {
+            return None;
+        }
+        let text = name.as_str();
+        if is_property(text) {
+            report_property_on_type(self, id, name);
+            return self.discard_call(args, span);
+        }
+        match text {
+            "values" => { return check_values(self, id, args, span); }
+            "from_name" => {
+                let lookup = Lookup(id=id, name=name, args=args, span=span);
+                return lookup.check(self, types_defs.TYPE_STR, SynthKind.EnumFromName);
+            }
+            "from_value" => { return check_from_value(self, id, name, args, span); }
+            _ => { return None; }
+        }
+    }
+}
+
+# ---- Names ----
+
+# Whether `name` is a property of the members of every pure `enum`.
+pub fn is_property(name: str) -> bool {
+    match name {
+        "name" | "ordinal" | "value" => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Whether `name` is an associated function of every pure `enum`.
+pub fn is_assoc(name: str) -> bool {
+    match name {
+        "values" | "from_name" | "from_value" => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Whether no member or method of a pure `enum` may be called `name`.
+pub fn is_reserved(name: str) -> bool {
+    return is_property(name) or is_assoc(name);
+}
+
+# The traits every pure `enum` implements, in the order their methods are registered.
+pub fn builtin_traits() -> list<BuiltinTrait> {
+    return [BuiltinTrait.Eq, BuiltinTrait.Hash, BuiltinTrait.Repr];
+}
+
+# The pure `enum` whose members have the type `ty`.
+fn pure_enum_of(c: Checker, ty: int) -> int | None {
+    match c.types.get(ty) {
+        TypeKind.Enum(id) => {
+            return if c.types.enum_info(id).kind == EnumKind.Pure { id } else { None };
+        }
+        _ => { return None; }
+    }
+}
+
+# ---- Declarations that clash with a built-in member ----
+
+# Reports `name`, the reserved name of a member or a method of the enum `owner`.
+pub fn report_reserved(
+    c: Checker,
+    owner: str,
+    name: str,
+    span: tuple<int, int, int>,
+    help: str,
+) {
+    let diag = diag_types.Diagnostic.error(
+        f"`{name}` is a reserved built-in member of pure `enum` `{owner}`",
+    );
+    diag.add_label(span, "reserved built-in member name");
+    diag.add_help(help);
+    c.error(diag);
+}
+
+# Reports the names in the `@derive(...)` of the enum `owner` that it implements anyway:
+# one diagnostic for the whole line.
+pub fn report_redundant_derives(
+    c: Checker,
+    owner: str,
+    redundant: list<tuple<BuiltinTrait, tuple<int, int, int>>>,
+) {
+    let listed = ", ".join([f"`{entry[0].name}`" for entry in redundant]);
+    let diag = diag_types.Diagnostic.error(
+        f"pure `enum` `{owner}` already implements {listed} by default",
+    );
+    diag.add_label(redundant[0][1], "redundant in `@derive(...)`");
+    diag.add_help(f"remove {listed} from `@derive(...)`; only `Ord` needs to be derived on an `enum`");
+    for index in range(1, len(redundant)) {
+        diag.add_secondary(redundant[index][1], "also redundant in `@derive(...)`");
+    }
+    c.error(diag);
+}
+
+# Reports an implementation, at `span`, of a trait that the enum `owner`, declared at
+# `decl_span`, implements anyway.
+pub fn report_override(
+    c: Checker,
+    owner: str,
+    builtin: BuiltinTrait,
+    span: tuple<int, int, int>,
+    decl_span: tuple<int, int, int>,
+) {
+    let trait_name = builtin.name;
+    let diag = diag_types.Diagnostic.error(
+        f"cannot override built-in `{trait_name}` on pure `enum` `{owner}`",
+    );
+    diag.add_label(span, f"`{trait_name}` is built in on every pure `enum`");
+    diag.add_help(f"pure `enum` `{owner}` already implements `{trait_name}` by default");
+    diag.add_secondary(decl_span, f"pure `enum` `{owner}` declared here");
+    c.error(diag);
+}
+
+# ---- Properties ----
+
+# `e.value` on the member `obj` of the enum `id`, which needs a backing type.
+fn check_value(
+    c: Checker,
+    id: int,
+    obj: HirExpr,
+    attr: Ident,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let info = c.types.enum_info(id);
+    if info.backing_type() is not None {
+        let func = c.synth_fn(SynthKind.EnumValue, obj.ty, span);
+        return c.call_fn(func, [obj], [0], span);
+    }
+    # A backing type that is no such type was reported where it is written.
+    if not info.backing_invalid {
+        let owner = c.types.nominal_name(Nominal.Enum(id));
+        let diag = diag_types.Diagnostic.error(
+            f"enum `{owner}` has no backing type, so `.value` is not available",
+        );
+        diag.add_label(attr.span, "no backing type on this enum");
+        diag.add_help(f"use `.ordinal` for the 0-based index, or {backing_help(c, id)}");
+        c.error(diag);
+    }
+    return c.error_expr(span);
+}
+
+fn backing_help(c: Checker, id: int) -> str {
+    let bare = c.types.nominal_bare_name(Nominal.Enum(id));
+    return f"declare a backing type such as `enum {bare}: int` or `enum {bare}: str`";
+}
+
+# Reports a property read or called on the enum itself, such as `Color.name`.
+pub fn report_property_on_type(c: Checker, id: int, name: Ident) {
+    let owner = c.types.nominal_name(Nominal.Enum(id));
+    let text = name.as_str();
+    let diag = diag_types.Diagnostic.error(
+        f"property `{text}` must be accessed on a value of enum `{owner}`, not the type",
+    );
+    diag.add_label(name.span, "accessed on the type");
+    diag.add_help(f"read `.{text}` on a `{owner}` value");
+    c.error(diag);
+}
+
+# Reports a property called like a method, `c.name()`. `receiver` is the name the value is
+# written as, when it is one.
+pub fn report_property_called(c: Checker, id: int, receiver: str | None, name: Ident) {
+    let owner = c.types.nominal_name(Nominal.Enum(id));
+    let text = name.as_str();
+    let diag = diag_types.Diagnostic.error(
+        f"`{text}` is a property of enum `{owner}`, not a method",
+    );
+    diag.add_label(name.span, "not a method");
+    if receiver is None {
+        diag.add_help(f"remove `()` to read `.{text}`");
+    } else {
+        diag.add_help(f"write `{receiver}.{text}` without `()`");
+    }
+    c.error(diag);
+}
+
+# ---- Associated functions ----
+
+fn verb_of(count: int) -> str {
+    if count == 1 {
+        return "was";
+    }
+    return "were";
+}
+
+# `E.values()`: a new list of the members in the order they are declared.
+fn check_values(
+    c: Checker,
+    id: int,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    if len(args) > 0 {
+        let owner = c.types.nominal_name(Nominal.Enum(id));
+        let diag = diag_types.Diagnostic.error(
+            f"`{owner}.values` takes 0 arguments but {len(args)} {verb_of(len(args))} supplied",
+        );
+        diag.add_label(args[0].span, "unexpected argument");
+        c.error(diag);
+        return c.discard_call(args, span);
+    }
+    let func = c.synth_fn(SynthKind.EnumValues, c.types.enum_ty(id), span);
+    return c.call_fn(func, [], [], span);
+}
+
+# `E.from_value(v)`, which needs a backing type.
+fn check_from_value(
+    c: Checker,
+    id: int,
+    name: Ident,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let info = c.types.enum_info(id);
+    let want = info.backing_type();
+    if want is not None {
+        let lookup = Lookup(id=id, name=name, args=args, span=span);
+        return lookup.check(c, want, SynthKind.EnumFromValue);
+    }
+    if not info.backing_invalid {
+        let owner = c.types.nominal_name(Nominal.Enum(id));
+        let diag = diag_types.Diagnostic.error(
+            f"enum `{owner}` has no backing type, so `{owner}.from_value` is not available",
+        );
+        diag.add_label(name.span, "no backing type on this enum");
+        diag.add_help(f"use `{owner}.from_name(...)` or {backing_help(c, id)}");
+        c.error(diag);
+    }
+    return c.discard_call(args, span);
+}
+
+# A call that looks a member of the enum `id` up: `E.from_name(s)` or `E.from_value(v)`.
+struct Lookup {
+    id: int
+    name: Ident
+    args: list<Arg>
+    span: tuple<int, int, int>
+}
+
+impl Lookup {
+    # Checks the call, which takes one positional argument of the type `want`, as a call
+    # of the function `kind`.
+    fn check(self, c: Checker, want: int, kind: SynthKind) -> HirExpr {
+        let func_name = f"{c.types.nominal_name(Nominal.Enum(self.id))}.{self.name.as_str()}";
+        for arg in self.args {
+            if arg.name is not None {
+                let example = if want == types_defs.TYPE_STR { "\"...\"" } else { "..." };
+                let diag = diag_types.Diagnostic.error(
+                    f"`{func_name}` takes a positional argument only",
+                );
+                diag.add_label(arg.span, "unexpected keyword argument");
+                diag.add_help(f"write `{func_name}({example})`");
+                c.error(diag);
+                return c.discard_call(self.args, self.span);
+            }
+        }
+        let count = len(self.args);
+        if count != 1 {
+            let at = if count > 1 { self.args[1].span } else { self.name.span };
+            let diag = diag_types.Diagnostic.error(
+                f"`{func_name}` takes 1 argument but {count} were supplied",
+            );
+            diag.add_label(at, f"expected 1 argument (`{c.types.name(want)}`)");
+            c.error(diag);
+            return c.discard_call(self.args, self.span);
+        }
+        let value = c.check_expr_hint(self.args[0].value, want);
+        if value.ty == types_defs.TYPE_ERROR {
+            return c.error_expr(self.span);
+        }
+        if value.ty != want {
+            c.mismatch(value.span, want, value.ty);
+            return c.error_expr(self.span);
+        }
+        let func = c.synth_fn(kind, c.types.enum_ty(self.id), self.span);
+        return c.call_fn(func, [value], [0], self.span);
+    }
+}

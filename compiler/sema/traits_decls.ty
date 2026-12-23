@@ -18,6 +18,8 @@ import sema.state_traits.BuiltinTrait;
 import sema.state_traits.TraitInfo;
 import sema.state_traits.TraitMethodInfo;
 import sema.type_decl.TypeDef;
+import sema.types_defs.Nominal;
+import sema.types_layout;
 
 pub trait TraitRecords {
     fn register_traits(self, module: Module);
@@ -70,6 +72,14 @@ impl TraitRecords for Checker {
         }
         let nominal = self.nominal_by_key(self.decl_key(def.decl.name()));
         if nominal is not None {
+            match nominal {
+                Nominal.Struct(_) => {}
+                Nominal.Enum(id) => {
+                    let (eq, hash) = (BuiltinTrait.Eq, BuiltinTrait.Hash);
+                    let derived = eq in def.derived and hash in def.derived;
+                    self.types.set_enum_derived_eq_hash(id, derived);
+                }
+            }
             self.traits.derived[nominal] = def.derived;
             self.traits.declared[nominal] = def.traits;
         }

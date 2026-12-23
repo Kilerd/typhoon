@@ -1,0 +1,483 @@
+# The members of unions and enums in expressions: the values `E.V`, `E.V(1)` and
+# `E.V(x=1)`, always written through the type or `Self`, the associated functions
+# `E.of(1)`, the methods of a value, and the misuse of a variant or one of its fields.
+
+import ast.items.EnumKind;
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.assoc;
+import sema.assoc_construct;
+import sema.assoc_construct.Callee;
+import sema.enums_builtins;
+import sema.exprs_args;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_names;
+import sema.protocols;
+import sema.rules_names;
+import sema.state.Checker;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_enums.EnumInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+import sema.types_names;
+
+pub trait EnumValues {
+    fn enum_named_by(self, expr: Expr) -> int | None;
+    fn check_variant_value(
+        self,
+        enum_id: int,
+        name: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_enum_call(
+        self,
+        enum_id: int,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn enum_called(
+        self,
+        enum_id: int,
+        callee_span: tuple<int, int, int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn enum_method_call(
+        self,
+        enum_id: int,
+        recv: HirExpr,
+        base_name: str | None,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn enum_member_on_value(self, enum_id: int, name: Ident);
+    fn reject_is_variant(
+        self,
+        left: Expr,
+        right: Expr,
+        op_span: tuple<int, int, int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+}
+
+impl EnumValues for Checker {
+    # The union or enum that `expr` names: the bare name of one, or `Self` standing for
+    # one, unless a local of that name hides it.
+    fn enum_named_by(self, expr: Expr) -> int | None {
+        let name = plain_name(expr);
+        if name is None {
+            return None;
+        }
+        if self.fn_state.scope.contains(name.as_str()) {
+            return None;
+        }
+        if name.as_str() == "Self" {
+            let ty = self.type_param("Self");
+            if ty is None {
+                return None;
+            }
+            match self.types.get(ty) {
+                TypeKind.Enum(id) => { return id; }
+                _ => { return None; }
+            }
+        }
+        let key = self.key_of(name);
+        if key not in self.enums {
+            return None;
+        }
+        return self.enums[key].id;
+    }
+
+    # `E.name` read as a value, which only a variant without a payload is.
+    fn check_variant_value(
+        self,
+        enum_id: int,
+        name: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let info = self.types.enum_info(enum_id);
+        if info.kind == EnumKind.Pure and enums_builtins.is_property(name.as_str()) {
+            enums_builtins.report_property_on_type(self, enum_id, name);
+            return self.error_expr(span);
+        }
+        let index = self.types.variant_index(enum_id, name.as_str());
+        if index is None {
+            report_no_variant(self, enum_id, name);
+            return self.error_expr(span);
+        }
+        match info.variants[index].shape {
+            VariantShape.Unit => { return construct(self, enum_id, index, ([], []), span); }
+            _ => {}
+        }
+        let path = variant_path(self, enum_id, name);
+        let diag = diag_types.Diagnostic.error(f"variant `{path}` requires arguments");
+        diag.add_label(span, "this variant carries a payload");
+        diag.add_help(f"call it as `{path}(...)`");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # `E.name(args)`: constructs the variant `name`, or calls the associated function.
+    fn check_enum_call(
+        self,
+        enum_id: int,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let builtin = self.check_pure_enum_assoc_call(enum_id, name, args, span);
+        if builtin is not None {
+            return builtin;
+        }
+        let index = self.types.variant_index(enum_id, name.as_str());
+        if index is None {
+            return self.call_assoc(Nominal.Enum(enum_id), name, args, span);
+        }
+        let values = check_payload(self, enum_id, index, name, args, span);
+        if values is None {
+            return self.discard_call(args, span);
+        }
+        return construct(self, enum_id, index, values, span);
+    }
+
+    # The error for `E(args)`, whose arguments are checked already: a union or enum is a
+    # type, and its values are its variants.
+    fn enum_called(
+        self,
+        enum_id: int,
+        callee_span: tuple<int, int, int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let info = self.types.enum_info(enum_id);
+        let owner = self.types.nominal_name(Nominal.Enum(enum_id));
+        let first = if len(info.variants) > 0 { info.variants[0].name } else { "Name" };
+        let diag = diag_types.Diagnostic.error(f"{info.kind.noun()} `{owner}` cannot be called");
+        diag.add_label(callee_span, f"{info.kind.article()} is a type, not a function");
+        if info.kind == EnumKind.Union {
+            diag.add_help(f"construct a variant such as `{owner}.{first}`");
+        } else {
+            diag.add_help(f"access a member such as `{owner}.{first}`");
+        }
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # `recv.name(args)` on a value of a union or enum, which `base_name` names when it is
+    # a plain name: a call of a method, or a misuse of another member.
+    fn enum_method_call(
+        self,
+        enum_id: int,
+        recv: HirExpr,
+        base_name: str | None,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let nominal = Nominal.Enum(enum_id);
+        let text = name.as_str();
+        if self.types.enum_info(enum_id).kind == EnumKind.Pure {
+            if enums_builtins.is_property(text) {
+                enums_builtins.report_property_called(self, enum_id, base_name, name);
+                return self.discard_call(args, span);
+            }
+            if enums_builtins.is_assoc(text) {
+                return self.assoc_on_instance(nominal, name, args, span);
+            }
+        }
+        let func = self.class_method(nominal, text, name.span);
+        if func is not None {
+            if not self.sigs[func].has_receiver {
+                return self.assoc_on_instance(nominal, name, args, span);
+            }
+            return self.check_user_call(func, name.span, args, span, recv);
+        }
+        # One that exists but could not be instantiated was reported.
+        if self.is_generic_method(nominal, text) {
+            return self.discard_call(args, span);
+        }
+        if self.types.variant_index(enum_id, text) is not None {
+            self.enum_member_on_value(enum_id, name);
+        } else {
+            let diag = diag_types.Diagnostic.error(
+                f"`{self.types.nominal_name(nominal)}` has no method `{text}`",
+            );
+            diag.add_label(name.span, "unknown method");
+            self.error(diag);
+        }
+        return self.discard_call(args, span);
+    }
+
+    # Reports `value.name` on a value of a union or enum, which has no fields: `name` is a
+    # variant, a field of one, a function, or nothing.
+    fn enum_member_on_value(self, enum_id: int, name: Ident) {
+        let info = self.types.enum_info(enum_id);
+        let owner = self.types.nominal_name(Nominal.Enum(enum_id));
+        let text = name.as_str();
+        if self.types.variant_index(enum_id, text) is not None {
+            let diag = diag_types.Diagnostic.error(
+                f"{info.kind.item_noun()} `{text}` must be accessed on the type `{owner}`, not a value",
+            );
+            diag.add_label(name.span, "accessed on a value");
+            diag.add_help(f"write `{owner}.{text}`");
+            self.error(diag);
+            return;
+        }
+        if is_payload_field(info, text) {
+            let diag = diag_types.Diagnostic.error(
+                f"cannot access variant field `{text}` directly on {info.kind.noun()} `{owner}`",
+            );
+            diag.add_label(name.span, "a payload field of one variant");
+            diag.add_help("extract it with `match`");
+            self.error(diag);
+            return;
+        }
+        let diag = diag_types.Diagnostic.error(f"`{owner}` has no field `{text}`");
+        diag.add_label(name.span, "unknown field");
+        if info.kind == EnumKind.Pure and enums_builtins.is_assoc(text) {
+            diag.add_help(f"`{text}` is an associated function; call it on the type: `{owner}.{text}(...)`");
+        } else if has_function(self, enum_id, text) {
+            diag.add_help(f"`{text}` is a method; call it");
+        }
+        self.error(diag);
+    }
+
+    # Rejects `x is E.V`, `E.V is x` and `x is E.V(...)`, because `is` does not test
+    # variants. `None` when neither operand is written as a variant; `E.of()` is none, and
+    # is checked like any other operand.
+    fn reject_is_variant(
+        self,
+        left: Expr,
+        right: Expr,
+        op_span: tuple<int, int, int>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        let (in_left, in_right) = (variant_kind(self, left), variant_kind(self, right));
+        let kind: EnumKind | None = if in_left is None { in_right } else { in_left };
+        if kind is None {
+            return None;
+        }
+        if in_left is None {
+            let _ = self.check_expr(left);
+        }
+        if in_right is None {
+            let _ = self.check_expr(right);
+        }
+        let what = if kind == EnumKind.Union { "union variants" } else { "enum members" };
+        let diag = diag_types.Diagnostic.error(f"`is` cannot test {what}; use `match` or `==`");
+        diag.add_label(op_span, "`is` compares struct and `bytes` references");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+}
+
+fn plain_name(expr: Expr) -> Ident | None {
+    match expr.kind {
+        ExprKind.Name(name) => { return name; }
+        _ => { return None; }
+    }
+}
+
+# `Color.Red` as a diagnostic writes it.
+fn variant_path(c: Checker, id: int, name: Ident) -> str {
+    return f"{c.types.nominal_name(Nominal.Enum(id))}.{name.as_str()}";
+}
+
+# Whether the union or enum `id` has a method or an associated function `name`.
+fn has_function(c: Checker, id: int, name: str) -> bool {
+    let nominal = Nominal.Enum(id);
+    return c.methods.contains(nominal, name) or c.is_generic_method(nominal, name);
+}
+
+fn is_payload_field(info: EnumInfo, name: str) -> bool {
+    for variant in info.variants {
+        match variant.shape {
+            VariantShape.Named(fields) => {
+                for field in fields {
+                    if field.name == name {
+                        return True;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    return False;
+}
+
+# Reports `E.name` where `E` has no variant `name`.
+fn report_no_variant(c: Checker, id: int, name: Ident) {
+    let info = c.types.enum_info(id);
+    let owner = c.types.nominal_name(Nominal.Enum(id));
+    let (noun, text) = (info.kind.item_noun(), name.as_str());
+    let diag = diag_types.Diagnostic.error(f"`{owner}` has no {noun} `{text}`");
+    diag.add_label(name.span, f"unknown {noun}");
+    let is_builtin = info.kind == EnumKind.Pure and enums_builtins.is_assoc(text);
+    if is_builtin or has_function(c, id, text) {
+        diag.add_help(f"`{text}` is a function; call it");
+    } else {
+        let names = ", ".join([f"`{variant.name}`" for variant in info.variants]);
+        diag.add_help(f"`{owner}` has {names}");
+    }
+    c.error(diag);
+}
+
+# ---- Constructors ----
+
+# The variant `index` of the union or enum `id` with the payload `values`: one value for
+# each field, and the order they are evaluated in.
+fn construct(
+    c: Checker,
+    id: int,
+    index: int,
+    values: tuple<list<HirExpr>, list<int>>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let kind = HirExprKind.EnumCtor(
+        enum_id=id,
+        variant_idx=index,
+        args=values[0],
+        eval_order=values[1],
+    );
+    return HirExpr.new(kind, c.types.enum_ty(id), span);
+}
+
+# The payload that `args` give the variant `index`, written `name`; `None` after
+# reporting that they give none.
+fn check_payload(
+    c: Checker,
+    id: int,
+    index: int,
+    name: Ident,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> tuple<list<HirExpr>, list<int>> | None {
+    let info = c.types.enum_info(id);
+    let path = variant_path(c, id, name);
+    match info.variants[index].shape {
+        VariantShape.Unit => {
+            let what = if info.kind == EnumKind.Union { "unit variant" } else { "enum member" };
+            let diag = diag_types.Diagnostic.error(f"{what} `{path}` takes no arguments");
+            diag.add_label(span, "called with `()`");
+            diag.add_help(f"write `{path}` without `()`");
+            c.error(diag);
+            return None;
+        }
+        VariantShape.Tuple(types) => { return positional_values(c, path, types, name.span, args); }
+        VariantShape.Named(fields) => {
+            for arg in args {
+                if arg.name is None {
+                    let diag = diag_types.Diagnostic.error(
+                        f"named variant `{path}` requires keyword arguments",
+                    );
+                    diag.add_label(arg.span, "name the field, e.g. `x=1`");
+                    c.error(diag);
+                    return None;
+                }
+            }
+            let callee = Callee(name=path, fields=fields, defaults=[], at=name.span);
+            return assoc_construct.keyword_fields(c, callee, args, span);
+        }
+    }
+}
+
+# The values `args` give the fields of the tuple variant `path`, whose types are `types`,
+# in the order they are written.
+fn positional_values(
+    c: Checker,
+    path: str,
+    types: list<int>,
+    at: tuple<int, int, int>,
+    args: list<Arg>,
+) -> tuple<list<HirExpr>, list<int>> | None {
+    for arg in args {
+        if arg.name is not None {
+            let diag = diag_types.Diagnostic.error(
+                f"tuple variant `{path}` takes positional arguments only",
+            );
+            diag.add_label(arg.span, "remove the field name");
+            c.error(diag);
+            return None;
+        }
+    }
+    let count = len(types);
+    if len(args) != count {
+        let plural = if count == 1 { "" } else { "s" };
+        let verb = if len(args) == 1 { "was" } else { "were" };
+        let diag = diag_types.Diagnostic.error(
+            f"`{path}` takes {count} argument{plural} but {len(args)} {verb} supplied",
+        );
+        let surplus = if len(args) > count { args[count].span } else { at };
+        diag.add_label(surplus, f"`{path}` has {count} field(s)");
+        c.error(diag);
+        return None;
+    }
+    let values: list<HirExpr> = [];
+    for index in range(count) {
+        let value = c.check_expr_hint(args[index].value, types[index]);
+        if c.assignable(types[index], value.ty) {
+            values.append(c.coerce(value, types[index]));
+        } else {
+            c.mismatch(value.span, types[index], value.ty);
+        }
+    }
+    if len(values) < count {
+        return None;
+    }
+    return (values, [index for index in range(count)]);
+}
+
+# ---- `is` ----
+
+# What declares the variant that `expr` is written as, `E.V`, `E.V(...)`, `E<T>.V` or
+# `E<T>.V(...)`; `None` for any other expression.
+fn variant_kind(c: Checker, expr: Expr) -> EnumKind | None {
+    let mut target = expr;
+    match expr.kind {
+        ExprKind.AssocValue(value) => {
+            return kind_in_template(c, value.target.last(), value.member);
+        }
+        ExprKind.AssocCall(call) => { return kind_in_template(c, call.target.last(), call.method); }
+        ExprKind.Call(callee=callee, ..) => { target = callee; }
+        _ => {}
+    }
+    match target.kind {
+        ExprKind.Attribute(base=base, attr=attr) => {
+            let id = c.enum_named_by(base);
+            if id is not None {
+                if c.types.variant_index(id, attr.as_str()) is not None {
+                    return c.types.enum_info(id).kind;
+                }
+            }
+            let name = plain_name(base);
+            if name is None {
+                return None;
+            }
+            if c.fn_state.scope.contains(name.as_str()) {
+                return None;
+            }
+            return kind_in_template(c, name, attr);
+        }
+        _ => { return None; }
+    }
+}
+
+# `Union` when `target` names a generic union with the variant `variant`.
+fn kind_in_template(c: Checker, target: Ident, variant: Ident) -> EnumKind | None {
+    let key = c.key_of(target);
+    if key not in c.generics.enums {
+        return None;
+    }
+    for declared in c.generics.enums[key].decl.variants {
+        if declared.name.as_str() == variant.as_str() {
+            return EnumKind.Union;
+        }
+    }
+    return None;
+}

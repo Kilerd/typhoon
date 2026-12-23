@@ -31,47 +31,21 @@ pub fn not_ported(c: Checker, what: str, span: tuple<int, int, int>) {
     c.error(diag);
 }
 
-# ---- Enum operands ----
+# ---- Generic types ----
 
-pub trait EnumOperands {
+pub trait GenericTypes {
     fn enum_ctor_needs_hint(self, expr: Expr) -> bool;
-    fn reject_is_variant(
-        self,
-        left: Expr,
-        right: Expr,
-        op_span: tuple<int, int, int>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None;
+    fn resolve_generic_class(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
+    fn resolve_generic_enum(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
 }
 
-impl EnumOperands for Checker {
+impl GenericTypes for Checker {
     # Whether `expr` constructs a generic union whose type arguments it does not
     # fix. Such a constructor is an expression no stand-in accepts.
     fn enum_ctor_needs_hint(self, expr: Expr) -> bool {
         return False;
     }
 
-    # Rejects `x is E.V`; `None` when neither operand is written as a variant, which
-    # no stand-in accepts as an expression either.
-    fn reject_is_variant(
-        self,
-        left: Expr,
-        right: Expr,
-        op_span: tuple<int, int, int>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr | None {
-        return None;
-    }
-}
-
-# ---- Generic types ----
-
-pub trait GenericTypes {
-    fn resolve_generic_class(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
-    fn resolve_generic_enum(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
-}
-
-impl GenericTypes for Checker {
     # The instance of the generic struct `name` for `args`.
     fn resolve_generic_class(
         self,

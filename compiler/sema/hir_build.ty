@@ -7,6 +7,7 @@ import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_nodes.HirStmt;
+import sema.hir_nodes.HirSwitchArm;
 import sema.hir_program.HirLocal;
 import sema.types_defs;
 
@@ -21,6 +22,10 @@ pub fn local(id: int, ty: int, span: tuple<int, int, int>) -> HirExpr {
 
 pub fn int_lit(value: int, span: tuple<int, int, int>) -> HirExpr {
     return HirExpr.new(HirExprKind.Int(value), types_defs.TYPE_INT, span);
+}
+
+pub fn str_lit(value: str, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.Str(value), types_defs.TYPE_STR, span);
 }
 
 pub fn bool_lit(value: bool, span: tuple<int, int, int>) -> HirExpr {
@@ -67,6 +72,20 @@ pub fn ret(value: HirExpr) -> HirStmt {
 # `if cond { stmt }`
 pub fn when(cond: HirExpr, stmt: HirStmt) -> HirStmt {
     return HirStmt.If(cond=cond, then=HirBlock(stmts=[stmt]), else_=None);
+}
+
+# The case of a `switch` for `value`.
+pub fn arm(value: int, stmts: list<HirStmt>) -> HirSwitchArm {
+    return HirSwitchArm(value=value, body=HirBlock(stmts=stmts));
+}
+
+# Runs the case for the value of `scrutinee`, or `default` when there is none.
+pub fn switch(scrutinee: HirExpr, cases: list<HirSwitchArm>, default: HirStmt) -> HirStmt {
+    return HirStmt.Switch(
+        scrutinee=scrutinee,
+        cases=cases,
+        default=HirBlock(stmts=[default]),
+    );
 }
 
 # Adds a local to a function the checker writes, and returns its id. The names in each

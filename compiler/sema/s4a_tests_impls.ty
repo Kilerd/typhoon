@@ -1,0 +1,448 @@
+# Self-tests of `impl` blocks of unions and enums.
+
+import sema.s1b_tests_support as tests;
+
+fn test_methods_of_a_union() {
+    tests.accepts(
+        "methods of a union",
+        [
+            "union Shape { Dot, Rect(w: int, h: int) }",
+            "impl Shape {",
+            "    fn square(n: int) -> Self { Self.Rect(w=n, h=n) }",
+            "    fn dot() -> Shape { Self.Dot }",
+            "    fn twice(self, other: Self, n: int = 2) -> list<Self> { [self, other, Self.square(n)] }",
+            "}",
+            "fn main() {",
+            "    let s = Shape.square(2);",
+            "    print(len(s.twice(Shape.dot())), len(s.twice(n=3, other=s)));",
+            "}",
+        ],
+        [
+            "fn Shape.square(n: int) -> Shape [id=0, sym=ty_method_Shape.square, mod=<entry>]",
+            "  return Shape.Rect(w=n:int, h=n:int):Shape",
+            "fn Shape.dot() -> Shape [id=1, sym=ty_method_Shape.dot, mod=<entry>]",
+            "  return Shape.Dot:Shape",
+            "fn Shape.twice(self: Shape, other: Shape, n: int) -> list<Shape> [id=2, sym=ty_method_Shape.twice, mod=<entry>]",
+            "  return [self:Shape, other:Shape, Shape.square(n:int):Shape]:list<Shape>",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+            "  local s: Shape",
+            "  s = Shape.square(2:int):Shape",
+            "  print(len(Shape.twice(s:Shape, Shape.dot():Shape, 2:int):list<Shape> [eval=0,1]):int, len(Shape.twice(s:Shape, s:Shape, 3:int):list<Shape> [eval=0,2,1]):int):None",
+        ],
+    );
+}
+
+fn test_methods_of_an_enum() {
+    tests.accepts(
+        "methods of an enum",
+        [
+            "enum Color { Red, Green }",
+            "impl Color {",
+            "    fn next(self) -> Self { Self.values()[(self.ordinal + 1) % len(Self.values())] }",
+            "    fn first() -> Self { Self.Red }",
+            "    fn parse(s: str) -> Self | None { Self.from_name(s) }",
+            "    fn label(self) -> str { f\"{self.ordinal}:{self.name}:{self.next().name}\" }",
+            "}",
+            "impl Color {",
+            "    fn more(self) -> int { self.ordinal + Self.first().ordinal }",
+            "}",
+            "fn main() { print(Color.first().next().label(), Color.parse(\"Red\"), Color.Green.more()); }",
+        ],
+        [
+            "fn Color.next(self: Color) -> Color [id=0, sym=ty_method_Color.next, mod=<entry>]",
+            "  return enum_values<Color>():list<Color>[((tag(self:Color):int + 1:int):int % len(enum_values<Color>():list<Color>):int):int]:Color",
+            "fn Color.first() -> Color [id=1, sym=ty_method_Color.first, mod=<entry>]",
+            "  return Color.Red:Color",
+            "fn Color.parse(s: str) -> Color | None [id=2, sym=ty_method_Color.parse, mod=<entry>]",
+            "  return enum_from_name<Color>(s:str):Color | None",
+            "fn Color.label(self: Color) -> str [id=3, sym=ty_method_Color.label, mod=<entry>]",
+            "  return f({tag(self:Color):int}, \":\", {enum_name<Color>(self:Color):str}, \":\", {enum_name<Color>(Color.next(self:Color):Color):str}):str",
+            "fn Color.more(self: Color) -> int [id=4, sym=ty_method_Color.more, mod=<entry>]",
+            "  return (tag(self:Color):int + tag(Color.first():Color):int):int",
+            "fn main() -> None [id=5, sym=ty_user_main, mod=<entry>]",
+            "  print(Color.label(Color.next(Color.first():Color):Color):str, Color.parse(\"Red\":str):Color | None, Color.more(Color.Green:Color):int):None",
+            "fn Color.__eq__(self: Color, other: Color) -> bool [id=6, sym=ty_method_Color.__eq__, mod=<builtin>]",
+            "  if (tag(self:Color):int != tag(other:Color):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:Color):int:",
+            "    default:",
+            "      return True:bool",
+            "fn Color.__hash__(self: Color) -> int [id=7, sym=ty_method_Color.__hash__, mod=<builtin>]",
+            "  switch tag(self:Color):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:Color):int):int * 1099511628211:int):int",
+            "fn Color.__repr__(self: Color) -> str [id=8, sym=ty_method_Color.__repr__, mod=<builtin>]",
+            "  switch tag(self:Color):int:",
+            "    case 0:",
+            "      return \"Color.Red\":str",
+            "    case 1:",
+            "      return \"Color.Green\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn enum_values<Color>() -> list<Color> [id=9, sym=ty_builtin_enum_values.LColor.G, mod=<builtin>]",
+            "  return [Color.Red:Color, Color.Green:Color]:list<Color>",
+            "fn enum_from_name<Color>(name: str) -> Color | None [id=10, sym=ty_builtin_enum_from_name.LColor.G, mod=<builtin>]",
+            "  if (name:str == \"Red\":str):bool:",
+            "    return some(Color.Red:Color):Color | None",
+            "  if (name:str == \"Green\":str):bool:",
+            "    return some(Color.Green:Color):Color | None",
+            "  return None:Color | None",
+            "fn enum_name<Color>(self: Color) -> str [id=11, sym=ty_builtin_enum_name.LColor.G, mod=<builtin>]",
+            "  switch tag(self:Color):int:",
+            "    case 0:",
+            "      return \"Red\":str",
+            "    default:",
+            "      return \"Green\":str",
+            "repr Color = Color.__repr__",
+        ],
+    );
+}
+
+fn test_uses_of_the_functions_that_go_wrong() {
+    tests.rejects(
+        "uses of the functions that go wrong",
+        [
+            "union U { A, B(int) }",
+            "enum E { A }",
+            "impl U {",
+            "    fn go(self) -> int { 1 }",
+            "    fn make(n: int) -> U { U.B(n) }",
+            "}",
+            "impl E {",
+            "    fn go(self) -> int { 1 }",
+            "    fn make() -> E { E.A }",
+            "}",
+            "fn main() {",
+            "    let u = U.A;",
+            "    print(u.go, U.go, U.go(), U.go(u), U.make, u.make(1), u.make);",
+            "    print(E.A.go, E.go, E.go(), E.make, E.A.make(), E.A.make);",
+            "    print(U.make(), U.make(\"a\"), U.make(1, 2), u.go(1), E.make(1));",
+            "}",
+        ],
+        [
+            "`U` has no field `go` / ^[go] unknown field / help: `go` is a method; call it",
+            "`U` has no variant `go` / ^[go] unknown variant / help: `go` is a function; call it",
+            "`go` is a method of `U`, not an associated function / ^[go] needs an instance / help: call it on a `U` value: `value.go(...)`",
+            "`go` is a method of `U`, not an associated function / ^[go] needs an instance / help: call `u.go()` on an instance",
+            "`U` has no variant `make` / ^[make] unknown variant / help: `make` is a function; call it",
+            "`make` is an associated function of `U`, not a method / ^[make] called on an instance / help: call it on the type: `U.make(...)`",
+            "`U` has no field `make` / ^[make] unknown field / help: `make` is a method; call it",
+            "`E` has no field `go` / ^[go] unknown field / help: `go` is a method; call it",
+            "`E` has no member `go` / ^[go] unknown member / help: `go` is a function; call it",
+            "`go` is a method of `E`, not an associated function / ^[go] needs an instance / help: call it on a `E` value: `value.go(...)`",
+            "`E` has no member `make` / ^[make] unknown member / help: `make` is a function; call it",
+            "`make` is an associated function of `E`, not a method / ^[make] called on an instance / help: call it on the type: `E.make(...)`",
+            "`E` has no field `make` / ^[make] unknown field / help: `make` is a method; call it",
+            "missing argument `n` in the call to `U.make` / ^[U.make()] call is missing arguments / -[make] `U.make` declared here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`U.make` takes 1 argument but 2 were supplied / ^[2] unexpected argument / -[make] `U.make` declared here",
+            "`U.go` takes 0 arguments but 1 was supplied / ^[1] unexpected argument / -[go] `U.go` declared here",
+            "`E.make` takes 0 arguments but 1 was supplied / ^[1] unexpected argument / -[make] `E.make` declared here",
+        ],
+    );
+}
+
+fn test_names_that_clash_with_a_variant() {
+    tests.rejects(
+        "names that clash with a variant",
+        [
+            "union U { A, B(x: int) }",
+            "enum E { A, B }",
+            "impl U {",
+            "    fn A(self) {}",
+            "    fn B() {}",
+            "    fn x(self) -> int { 1 }",
+            "    fn go(self) {}",
+            "    fn go(self) {}",
+            "}",
+            "impl E {",
+            "    fn A(self) {}",
+            "    fn go(self) {}",
+            "    fn B() {}",
+            "    fn go() {}",
+            "}",
+            "trait T { fn A(self); fn go(self); }",
+            "impl T for U { fn A(self) {} fn go(self) {} }",
+            "impl T for E { fn A(self) {} fn go(self) {} }",
+            "fn main() { U.A.A(); E.A.A(); U.A.go(); print(U.B(x=1).x()); }",
+        ],
+        [
+            "member `A` conflicts with variant `A` of union `U` / ^[A] the member is declared here / -[A] the variant is declared here",
+            "member `B` conflicts with variant `B` of union `U` / ^[B] the member is declared here / -[B] the variant is declared here",
+            "the method `go` is declared twice on `U` / ^[go] duplicate method / -[go] first declared here",
+            "member `A` conflicts with member `A` of enum `E` / ^[A] the member is declared here / -[A] the member is declared here",
+            "member `B` conflicts with member `B` of enum `E` / ^[B] the member is declared here / -[B] the member is declared here",
+            "the method `go` is declared twice on `E` / ^[go] duplicate method / -[go] first declared here",
+            "member `A` conflicts with variant `A` of union `U` / ^[A] the member is declared here / -[A] the variant is declared here",
+            "`U` has two members named `go` / ^[go] `go` of `impl T for U` / -[go] the method `go` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "member `A` conflicts with member `A` of enum `E` / ^[A] the member is declared here / -[A] the member is declared here",
+            "`E` has two members named `go` / ^[go] `go` of `impl T for E` / -[go] the method `go` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "variant `A` must be accessed on the type `U`, not a value / ^[A] accessed on a value / help: write `U.A`",
+            "member `A` must be accessed on the type `E`, not a value / ^[A] accessed on a value / help: write `E.A`",
+        ],
+    );
+}
+
+fn test_traits_that_a_member_hides() {
+    tests.rejects(
+        "traits that a member hides",
+        [
+            "enum E { A, go }",
+            "union U { go, B(name: int) }",
+            "trait T { fn go(self); fn name(self) -> str; }",
+            "impl T for E {}",
+            "impl T for U {}",
+            "fn main() {}",
+        ],
+        [
+            "member `go` conflicts with member `go` of enum `E` / ^[T] the member is declared here / -[go] the member is declared here",
+            "`name` is a reserved built-in member of pure `enum` `E` / ^[T] reserved built-in member name / help: pick another method name",
+            "member `go` conflicts with variant `go` of union `U` / ^[T] the member is declared here / -[go] the variant is declared here",
+            "`U` does not implement the method `name` required by the trait `T` / ^[T] `name` is missing / -[name] required by this declaration / help: add `fn name(self) -> str` to `impl T for U { ... }`",
+        ],
+    );
+}
+
+fn test_declared_traits() {
+    tests.accepts(
+        "declared traits",
+        [
+            "trait Area {",
+            "    fn area(self) -> int;",
+            "    fn double(self) -> int { self.area() * 2 }",
+            "    fn same(self, other: Self) -> bool { self.area() == other.area() }",
+            "}",
+            "union Shape { Dot, Rect(int, int) }",
+            "enum Size { Small, Large }",
+            "impl Area for Shape {",
+            "    fn area(self) -> int { 0 }",
+            "}",
+            "impl Area for Size {",
+            "    fn area(self) -> int { self.ordinal }",
+            "    fn double(self) -> int { 7 }",
+            "}",
+            "fn main() {",
+            "    let s = Shape.Rect(1, 2);",
+            "    print(s.area(), s.double(), s.same(Shape.Dot));",
+            "    print(Size.Small.double(), Size.Large.same(Size.Small));",
+            "}",
+        ],
+        [
+            "fn Shape.area(self: Shape) -> int [id=0, sym=ty_method_Shape.area, mod=<entry>]",
+            "  return 0:int",
+            "fn Shape.double(self: Shape) -> int [id=1, sym=ty_method_Shape.double, mod=<entry>]",
+            "  return (Shape.area(self:Shape):int * 2:int):int",
+            "fn Shape.same(self: Shape, other: Shape) -> bool [id=2, sym=ty_method_Shape.same, mod=<entry>]",
+            "  return (Shape.area(self:Shape):int == Shape.area(other:Shape):int):bool",
+            "fn Size.area(self: Size) -> int [id=3, sym=ty_method_Size.area, mod=<entry>]",
+            "  return tag(self:Size):int",
+            "fn Size.double(self: Size) -> int [id=4, sym=ty_method_Size.double, mod=<entry>]",
+            "  return 7:int",
+            "fn Size.same(self: Size, other: Size) -> bool [id=5, sym=ty_method_Size.same, mod=<entry>]",
+            "  return (Size.area(self:Size):int == Size.area(other:Size):int):bool",
+            "fn main() -> None [id=6, sym=ty_user_main, mod=<entry>]",
+            "  local s: Shape",
+            "  s = Shape.Rect(1:int, 2:int):Shape",
+            "  print(Shape.area(s:Shape):int, Shape.double(s:Shape):int, Shape.same(s:Shape, Shape.Dot:Shape):bool):None",
+            "  print(Size.double(Size.Small:Size):int, Size.same(Size.Large:Size, Size.Small:Size):bool):None",
+            "fn Size.__eq__(self: Size, other: Size) -> bool [id=7, sym=ty_method_Size.__eq__, mod=<builtin>]",
+            "  if (tag(self:Size):int != tag(other:Size):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:Size):int:",
+            "    default:",
+            "      return True:bool",
+            "fn Size.__hash__(self: Size) -> int [id=8, sym=ty_method_Size.__hash__, mod=<builtin>]",
+            "  switch tag(self:Size):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:Size):int):int * 1099511628211:int):int",
+            "fn Size.__repr__(self: Size) -> str [id=9, sym=ty_method_Size.__repr__, mod=<builtin>]",
+            "  switch tag(self:Size):int:",
+            "    case 0:",
+            "      return \"Size.Small\":str",
+            "    case 1:",
+            "      return \"Size.Large\":str",
+            "    default:",
+            "      return \"\":str",
+        ],
+    );
+}
+
+fn test_declared_traits_that_are_not_implemented_right() {
+    tests.rejects(
+        "declared traits that are not implemented right",
+        [
+            "trait T {",
+            "    fn a(self) -> int;",
+            "    fn b(self, other: Self) -> Self;",
+            "}",
+            "union U { X, Y(int) }",
+            "enum E { X }",
+            "enum F { a, b }",
+            "impl T for U { fn a(self) -> str { \"a\" } }",
+            "impl T for E {",
+            "    fn a() -> int { 1 }",
+            "    fn b(self, other: U) -> E { self }",
+            "    fn c(self) {}",
+            "}",
+            "impl T for F {}",
+            "fn main() { print(U.X.a()); }",
+        ],
+        [
+            "the trait method `a` must take `self` as its first parameter / ^[a] expected `self` here / note: see DESIGN.md section 3.11",
+            "`c` is not a method of the trait `T` / ^[c] not declared by `T` / note: a method of `E` that is not part of `T` belongs in `impl E { ... }` / help: `T` declares `a`, `b`",
+            "member `a` conflicts with member `a` of enum `F` / ^[T] the member is declared here / -[a] the member is declared here",
+            "member `b` conflicts with member `b` of enum `F` / ^[T] the member is declared here / -[b] the member is declared here",
+            "the method `a` of `U` does not match the trait `T` / ^[a] expected `fn a(self) -> int` / -[a] `T` declares it here / note: found `fn a(self) -> str` / note: `Self` in a trait stands for the implementing struct",
+            "`U` does not implement the method `b` required by the trait `T` / ^[T] `b` is missing / -[b] required by this declaration / help: add `fn b(self, other: U) -> U` to `impl T for U { ... }`",
+            "`E` does not implement the method `a` required by the trait `T` / ^[T] `a` is missing / -[a] required by this declaration / help: add `fn a(self) -> int` to `impl T for E { ... }`",
+            "the method `b` of `E` does not match the trait `T` / ^[b] expected `fn b(self, other: E) -> E` / -[b] `T` declares it here / note: found `fn b(self, other: U) -> E` / note: `Self` in a trait stands for the implementing struct",
+        ],
+    );
+}
+
+fn test_operators() {
+    tests.accepts(
+        "operators",
+        [
+            "union Num { Int(int), Zero }",
+            "impl Add for Num { fn __add__(self, other: Num) -> Num { other } }",
+            "impl Num {",
+            "    fn __mul__(self, n: int) -> Num { self }",
+            "    fn __neg__(self) -> Num { Num.Zero }",
+            "}",
+            "fn main() {",
+            "    let mut a = Num.Int(1);",
+            "    a = -(a + Num.Zero) * 2;",
+            "    a = a * 3;",
+            "}",
+        ],
+        [
+            "fn Num.__add__(self: Num, other: Num) -> Num [id=0, sym=ty_method_Num.__add__, mod=<entry>]",
+            "  return other:Num",
+            "fn Num.__mul__(self: Num, n: int) -> Num [id=1, sym=ty_method_Num.__mul__, mod=<entry>]",
+            "  return self:Num",
+            "fn Num.__neg__(self: Num) -> Num [id=2, sym=ty_method_Num.__neg__, mod=<entry>]",
+            "  return Num.Zero:Num",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+            "  local a: Num",
+            "  a = Num.Int(1:int):Num",
+            "  a = Num.__mul__(Num.__neg__(Num.__add__(a:Num, Num.Zero:Num):Num):Num, 2:int):Num",
+            "  a = Num.__mul__(a:Num, 3:int):Num",
+        ],
+    );
+}
+
+fn test_operators_that_are_missing() {
+    tests.rejects(
+        "operators that are missing",
+        [
+            "union U { A }",
+            "enum E { A }",
+            "fn main() {",
+            "    let mut u = U.A;",
+            "    let mut e = E.A;",
+            "    print(u + u, e - e, -u, ~e, u * 1, 1 + u, not e, u and e);",
+            "    u += U.A;",
+            "    e -= 1;",
+            "    print(1 in u, u[0], len(e), e[0]);",
+            "    u[0] = 1;",
+            "    for x in u { print(x); }",
+            "    for x in e { print(x); }",
+            "    if u { print(1); }",
+            "}",
+        ],
+        [
+            "`+` cannot be applied to `U` / ^[+] `U` has no `+` operator / note: see DESIGN.md section 3.11 / help: define `__add__` on `U`",
+            "`-` cannot be applied to `E` / ^[-] `E` has no `-` operator / note: see DESIGN.md section 3.11 / help: define `__sub__` on `E`",
+            "`-` cannot be applied to `U` / ^[-] `U` has no `-` operator / note: see DESIGN.md section 3.11 / help: define `__neg__` on `U`",
+            "`~` cannot be applied to `E` / ^[~] `E` has no `~` operator / note: see DESIGN.md section 3.11 / help: only `+ - * / // %` and unary `-` can be overloaded",
+            "`*` cannot be applied to `U` / ^[*] `U` has no `*` operator / note: see DESIGN.md section 3.11 / help: define `__mul__` on `U`",
+            "mismatched types: expected `int`, found `U` / ^[u] expected `int`, found `U` / -[1] this is an `int`",
+            "`not` cannot be applied to `E` / ^[not] `E` has no `not` operator / note: see DESIGN.md section 3.11 / help: only `+ - * / // %` and unary `-` can be overloaded",
+            "mismatched types: expected `bool`, found `U` / ^[u] the operands of `and` must be `bool` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "mismatched types: expected `bool`, found `E` / ^[e] the operands of `and` must be `bool` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "`+` cannot be applied to `U` and `U` / ^[+=] no `+` operator for `U`",
+            "mismatched types: expected `E`, found `int` / ^[1] expected `E`, found `int` / -[e] this is a `E`",
+            "`in` is not defined for `U` / ^[in] cannot search a `U` / help: `in` works on a `list<T>`, a `str`, a `dict<K, V>` and a `set<T>`",
+            "`U` cannot be indexed / ^[u] this is a `U` / help: only `list<T>` and `tuple<...>` support `[...]`",
+            "`len` is not defined for `E` / ^[e] this is a `E` / help: `len` takes a `str`, `bytes`, a `list<T>`, a `tuple<...>`, a `dict<K, V>` or a `set<T>`",
+            "`E` cannot be indexed / ^[e] this is a `E` / help: only `list<T>` and `tuple<...>` support `[...]`",
+            "cannot assign through an index into `U` / ^[u] this is a `U` / help: only a `list<T>`, `bytes`, or `dict<K, V>` supports indexed assignment",
+            "cannot iterate over a `U` / ^[u] this is a `U` / note: see DESIGN.md section 3.5 / help: `for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
+            "cannot iterate over a `E` / ^[e] this is a `E` / note: see DESIGN.md section 3.5 / help: `for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
+            "mismatched types: expected `bool`, found `U` / ^[u] expected `bool`, found `U` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+        ],
+    );
+}
+
+fn test_self_in_signatures_and_bodies() {
+    tests.rejects(
+        "`Self` in signatures and bodies",
+        [
+            "union U { A, B(Self) }",
+            "enum E { A }",
+            "impl E {",
+            "    fn a(self) -> Self { Self }",
+            "    fn b(self) -> Self { Self() }",
+            "    fn c(self) -> Self { Self.nope }",
+            "    fn d(self) -> Self { Self.A(1) }",
+            "    fn e(self) -> U { Self.A }",
+            "    fn f(self) -> str { Self.name }",
+            "    fn g() -> str { self.name }",
+            "}",
+            "fn f() -> Self { Self.A }",
+            "fn main() {}",
+        ],
+        [
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`Self` is a type, not a value / ^[Self] a type cannot be used as a value / help: construct one with `Self(...)`, or call an associated function with `Self.name(...)`",
+            "enum `E` cannot be called / ^[Self] `Self` is an enum here / help: access a member such as `Self.Name`",
+            "`E` has no member `nope` / ^[nope] unknown member / help: `E` has `A`",
+            "enum member `E.A` takes no arguments / ^[Self.A(1)] called with `()` / help: write `E.A` without `()`",
+            "mismatched types: expected `U`, found `E` / ^[Self.A] expected `U`, found `E`",
+            "property `name` must be accessed on a value of enum `E`, not the type / ^[name] accessed on the type / help: read `.name` on a `E` value",
+            "cannot find value `self` in this scope / ^[self] not found in this scope",
+            "cannot find value `Self` in this scope / ^[Self] not found in this scope",
+        ],
+    );
+}
+
+fn test_blocks_for_what_is_no_type() {
+    tests.rejects(
+        "blocks for what is no type",
+        [
+            "impl Nope { fn a(self) {} }",
+            "impl Repr for Nope { fn __repr__(self) -> str { \"\" } }",
+            "enum E { A }",
+            "impl E {}",
+            "impl E { fn a(self, self) {} fn b(self, b: int, b: int) {} }",
+            "impl Nope for E { fn a(self) {} }",
+            "impl E.A { fn a(self) {} }",
+            "fn main() {}",
+        ],
+        [
+            "cannot find module `E` / ^[E] `E` is not a module",
+            "cannot find struct `Nope` in this scope / ^[Nope] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+            "cannot find struct `Nope` in this scope / ^[Nope] not a struct of this file / note: an `impl` block is for a struct declared in the same file",
+            "`self` must be the first parameter of `a` / ^[self] `self` in a later position / help: move `self` to the front, or rename this parameter",
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / help: the builtin traits are `Eq`, `Ord`, `Hash`, `Repr`, `Add`, `Sub`, `Mul`, `Div`, `FloorDiv`, `Mod` and `Neg`",
+            "the parameter `self` is declared twice / ^[self] duplicate parameter",
+            "the parameter `b` is declared twice / ^[b] duplicate parameter",
+        ],
+    );
+}
+
+pub fn run() {
+    test_methods_of_a_union();
+    test_methods_of_an_enum();
+    test_uses_of_the_functions_that_go_wrong();
+    test_names_that_clash_with_a_variant();
+    test_traits_that_a_member_hides();
+    test_declared_traits();
+    test_declared_traits_that_are_not_implemented_right();
+    test_operators();
+    test_operators_that_are_missing();
+    test_self_in_signatures_and_bodies();
+    test_blocks_for_what_is_no_type();
+}

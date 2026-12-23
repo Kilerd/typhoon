@@ -12,7 +12,7 @@ import sema.hir_program.HirFunction;
 import sema.mod_tests_support as t;
 import sema.s1b_tests_support as tests;
 
-fn place(span: tuple<int, int, int>) -> str {
+pub fn place(span: tuple<int, int, int>) -> str {
     return f"{span[0]}:{span[1]}-{span[2]}";
 }
 
@@ -20,7 +20,7 @@ fn place(span: tuple<int, int, int>) -> str {
 
 # Each diagnostic for `lines`, which must be rejected: `^` and the primary position,
 # then `-` and each secondary one.
-fn label_places(lines: list<str>) -> list<str> {
+pub fn label_places(lines: list<str>) -> list<str> {
     let checked = tests.check_files([("main.ty", lines)]);
     t.check_true(checked.program is None, "the program is rejected");
     return [
@@ -75,12 +75,18 @@ fn visit(expr: HirExpr, found: list<str>) {
     }
     match expr.kind {
         HirExprKind.Int(_) | HirExprKind.Bool(_) | HirExprKind.Local(_) => {}
+        HirExprKind.Str(_) | HirExprKind.NoneRef => {}
         HirExprKind.Not(value) => { visit(value, found); }
         HirExprKind.StrFrom(value) => { visit(value, found); }
         HirExprKind.Repr(value) => { visit(value, found); }
         HirExprKind.Hash(value) => { visit(value, found); }
         HirExprKind.TupleGet(tuple=value, ..) => { visit(value, found); }
         HirExprKind.GetField(obj=value, ..) => { visit(value, found); }
+        HirExprKind.OptionalSome(value) => { visit(value, found); }
+        HirExprKind.EnumTag(value) => { visit(value, found); }
+        HirExprKind.EnumField(value=value, ..) => { visit(value, found); }
+        HirExprKind.EnumCtor(args=args, ..) => { visit_all(args, found); }
+        HirExprKind.ListNew(items=items, ..) => { visit_all(items, found); }
         HirExprKind.And(lhs=lhs, rhs=rhs) => { visit_all([lhs, rhs], found); }
         HirExprKind.Or(lhs=lhs, rhs=rhs) => { visit_all([lhs, rhs], found); }
         HirExprKind.IntBin(lhs=lhs, rhs=rhs, ..) => { visit_all([lhs, rhs], found); }
@@ -105,7 +111,7 @@ fn visit(expr: HirExpr, found: list<str>) {
     }
 }
 
-fn visit_block(block: HirBlock, found: list<str>) {
+pub fn visit_block(block: HirBlock, found: list<str>) {
     for stmt in block.stmts {
         match stmt {
             HirStmt.Assign(value=value, ..) => { visit(value, found); }
@@ -122,13 +128,20 @@ fn visit_block(block: HirBlock, found: list<str>) {
                 visit(cond, found);
                 visit_block(body, found);
             }
+            HirStmt.Switch(scrutinee=scrutinee, cases=cases, default=default) => {
+                visit(scrutinee, found);
+                for case_ in cases {
+                    visit_block(case_.body, found);
+                }
+                visit_block(default, found);
+            }
             _ => { t.fail("a statement no written function has"); }
         }
     }
 }
 
 # `name at, params, locals, body` for a function the checker wrote.
-fn describe(made: HirFunction) -> str {
+pub fn describe(made: HirFunction) -> str {
     let locals = ", ".join([f"{local.name} {place(local.span)}" for local in made.locals]);
     let found: list<str> = [];
     visit_block(made.body, found);

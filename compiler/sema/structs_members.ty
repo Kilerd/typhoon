@@ -1,31 +1,33 @@
-# The namespace of a struct: its fields, the methods and associated functions of its
-# `impl` blocks, its derived methods, and the methods of the traits it implements all
-# share it, so a name that two of them claim is reported.
-#
-# The variants of a union, and the built-in members of a pure `enum`, join with the
-# pass for unions and enums.
+# The namespace of a struct, union or enum: its fields or variants, the methods and
+# associated functions of its `impl` blocks, its derived methods, and the methods of the
+# traits it implements all share it, so a name that two of them claim is reported.
 
+import ast.types.Ident;
 import diag.types as diag_types;
+import sema.enums_builtins;
 import sema.mod_names;
 import sema.state.Checker;
 import sema.state_traits.BuiltinTrait;
 import sema.type_decl.TypeDecl;
 import sema.type_decl.TypeDef;
 
-# Where a member comes from. `Inherent` is a function of an `impl S`, `Trait` one
+# Where a member comes from. `Builtin` is the method of a trait that every pure `enum`
+# implements, `Inherent` a function of an `impl S`, `Trait` one
 # written in an `impl Trait for S`, `Default` a default method such a block adopts
 # unchanged, and `Required` a method of the trait that it leaves out: the name is
 # still the trait's, so nothing else may provide it.
 pub union Origin {
     Field
+    Variant
     Derived(BuiltinTrait)
+    Builtin(BuiltinTrait)
     Inherent(bool)
     Trait(int)
     Default(int)
     Required(int)
 }
 
-# One name of a struct. `span` is its definition, or what introduced it for a derived
+# One name of a type. `span` is its definition, or what introduced it for a derived
 # or an adopted method.
 pub struct Member {
     name: str
@@ -86,13 +88,14 @@ pub struct Pending {
 }
 
 impl Pending {
-    # A struct with nothing in its namespace yet.
+    # A type with nothing in its namespace yet.
     pub fn new(decl: TypeDecl) -> Self {
         let def = TypeDef(decl=decl, traits=[], derived=[], methods=[]);
         return Pending(def=def, members=[], blocks=[]);
     }
 
-    fn find(self, name: str) -> Member | None {
+    # The member with the name `name`.
+    pub fn find(self, name: str) -> Member | None {
         for member in self.members {
             if member.name == name {
                 return member;
@@ -101,11 +104,11 @@ impl Pending {
         return None;
     }
 
-    # Adds the field `name`. A repeated one is reported when the types of the fields
-    # are resolved.
-    pub fn add_field(self, name: str, span: tuple<int, int, int>) {
-        if self.find(name) is None {
-            self.members.append(Member(name=name, span=span, origin=Origin.Field));
+    # Adds the field or variant `name`. A repeated one is reported when the types of
+    # them are resolved.
+    pub fn add_declared(self, name: Ident, origin: Origin) {
+        if self.find(name.as_str()) is None {
+            self.members.append(Member(name=name.as_str(), span=name.span, origin=origin));
         }
     }
 }
@@ -113,15 +116,49 @@ impl Pending {
 # Adds `member` to the namespace, or reports that its name is taken. Returns whether
 # it was added.
 pub fn add_member(c: Checker, pending: Pending, member: Member) -> bool {
+    let decl = pending.def.decl;
+    # Named as the module of the later member reads it.
+    let owner = c.display_item(c.decl_key(decl.name()), member.span);
+    if decl.is_pure_enum() and enums_builtins.is_reserved(member.name) {
+        let help = "pick another method name";
+        enums_builtins.report_reserved(c, owner, member.name, member.span, help);
+        return False;
+    }
     let earlier = pending.find(member.name);
     if earlier is None {
         pending.members.append(member);
         return True;
     }
-    # Named as the module of the later member reads it.
-    let owner = c.display_item(c.decl_key(pending.def.decl.name()), member.span);
-    c.error(conflict(c, owner, earlier, member));
+    match earlier.origin {
+        Origin.Builtin(builtin) => {
+            enums_builtins.report_override(c, owner, builtin, member.span, earlier.span);
+        }
+        Origin.Variant => { c.error(variant_conflict(decl, owner, earlier, member)); }
+        _ => { c.error(conflict(c, owner, earlier, member)); }
+    }
     return False;
+}
+
+# The diagnostic for `member` using the name of a variant of the union or enum `owner`.
+# The variants are gathered first, so a variant is never the later one of the two.
+fn variant_conflict(
+    decl: TypeDecl,
+    owner: str,
+    variant: Member,
+    member: Member,
+) -> diag_types.Diagnostic {
+    let name = member.name;
+    let (kind, noun) = if decl.is_pure_enum() {
+        ("enum", "member")
+    } else {
+        ("union", "variant")
+    };
+    let diag = diag_types.Diagnostic.error(
+        f"member `{name}` conflicts with {noun} `{name}` of {kind} `{owner}`",
+    );
+    diag.add_label(member.span, "the member is declared here");
+    diag.add_secondary(variant.span, f"the {noun} is declared here");
+    return diag;
 }
 
 # The diagnostic for `later` using the name of `earlier` again. The derived methods
@@ -227,11 +264,13 @@ fn move_help(c: Checker, owner: str, claim: Member) -> str | None {
     }
 }
 
-# How a member reads in a diagnostic about the namespace.
+# How a member reads in a diagnostic about the namespace. A name that a variant or a
+# built-in method has taken is reported in another way.
 fn describe(c: Checker, member: Member, owner: str) -> str {
     let name = member.name;
     match member.origin {
         Origin.Field => { return f"the field `{name}`"; }
+        Origin.Variant | Origin.Builtin(_) => { panic("a conflict with it has its own text"); }
         Origin.Derived(builtin) => { return f"`@derive({builtin.name})` defines `{name}`"; }
         Origin.Inherent(has_receiver) => {
             if has_receiver {

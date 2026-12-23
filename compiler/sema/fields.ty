@@ -29,12 +29,12 @@ impl FieldAccess for Checker {
         if block is not None {
             return block;
         }
-        let variant = self.check_enum_attribute(base, attr, span);
-        if variant is not None {
-            return variant;
+        let enum_id = self.enum_named_by(base);
+        if enum_id is not None {
+            return self.check_variant_value(enum_id, attr, span);
         }
         let obj = self.check_expr(base);
-        let property = self.check_enum_property(obj, attr, span);
+        let property = self.check_pure_enum_property(obj, attr, span);
         if property is not None {
             return property;
         }

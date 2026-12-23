@@ -1,9 +1,11 @@
 # Whether each type has the methods of the traits it implements, with their signatures,
 # and whether the traits it derives can be: a derivation works field by field.
 
+import ast.items.EnumKind;
 import ast.items.FnDecl;
 import ast.items.Param;
 import diag.types as diag_types;
+import sema.enums_builtins;
 import sema.mod_names;
 import sema.protocols_synth;
 import sema.resolve;
@@ -16,6 +18,9 @@ import sema.symbols.ParamSig;
 import sema.type_decl.TypeDef;
 import sema.types_defs;
 import sema.types_defs.Nominal;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
 import sema.types_names;
 
 pub trait Conformance {
@@ -78,7 +83,25 @@ fn check_method(c: Checker, nominal: Nominal, entry: TraitImpl, decl: FnDecl) {
             return;
         }
     }
+    # The conflict with such a member is reported where the `impl` block claims its name.
+    if is_enum_member(c, nominal, decl.name.as_str()) {
+        return;
+    }
     report_missing_method(c, nominal, entry, decl);
+}
+
+# Whether `nominal` is a union or enum with the variant `name`, or an enum that reserves
+# the name.
+fn is_enum_member(c: Checker, nominal: Nominal, name: str) -> bool {
+    match nominal {
+        Nominal.Struct(_) => { return False; }
+        Nominal.Enum(id) => {
+            if c.types.variant_index(id, name) is not None {
+                return True;
+            }
+            return c.types.enum_info(id).kind == EnumKind.Pure and enums_builtins.is_reserved(name);
+        }
+    }
 }
 
 # ---- Derivations ----
@@ -93,7 +116,7 @@ fn can_derive(
     let owner = c.types.nominal_bare_name(nominal);
     let (trait_name, method) = (builtin.name, builtin.method());
     let mut ok = True;
-    for member in member_fields(c, nominal, span) {
+    for member in member_fields(c, nominal) {
         let (field, ty) = member;
         if c.satisfies(ty, builtin.ordinal) {
             continue;
@@ -117,20 +140,37 @@ fn can_derive(
 }
 
 # How a diagnostic names each field a derivation of `nominal` visits, and its type.
-fn member_fields(
-    c: Checker,
-    nominal: Nominal,
-    span: tuple<int, int, int>,
-) -> list<tuple<str, int>> {
+fn member_fields(c: Checker, nominal: Nominal) -> list<tuple<str, int>> {
+    let fields: list<tuple<str, int>> = [];
     match nominal {
         Nominal.Struct(id) => {
-            let fields: list<tuple<str, int>> = [];
             for field in c.types.class_info(id).fields {
                 fields.append((f"the field `{field.name}`", field.ty));
             }
-            return fields;
         }
-        Nominal.Enum(id) => { return c.payload_fields(id, span); }
+        Nominal.Enum(id) => {
+            for variant in c.types.enum_info(id).variants {
+                add_payload_fields(fields, variant);
+            }
+        }
+    }
+    return fields;
+}
+
+fn add_payload_fields(fields: list<tuple<str, int>>, variant: VariantInfo) {
+    let of_variant = f"of variant `{variant.name}`";
+    match variant.shape {
+        VariantShape.Unit => {}
+        VariantShape.Tuple(types) => {
+            for index in range(len(types)) {
+                fields.append((f"field {index} {of_variant}", types[index]));
+            }
+        }
+        VariantShape.Named(named) => {
+            for field in named {
+                fields.append((f"the field `{field.name}` {of_variant}", field.ty));
+            }
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 # `enum`, and what its `impl` blocks add to it.
 
 import ast.items.EnumDecl;
+import ast.items.EnumKind;
 import ast.items.StructDecl;
 import ast.types.GenericParam;
 import ast.types.Ident;
@@ -49,6 +50,14 @@ impl TypeDecl {
         match self {
             TypeDecl.Struct(_) => { return "a struct"; }
             TypeDecl.Enum(decl) => { return decl.kind.article(); }
+        }
+    }
+
+    # Whether this declares a pure `enum`, whose members carry no payload.
+    pub fn is_pure_enum(self) -> bool {
+        match self {
+            TypeDecl.Struct(_) => { return False; }
+            TypeDecl.Enum(decl) => { return decl.kind == EnumKind.Pure; }
         }
     }
 }

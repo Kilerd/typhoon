@@ -1,0 +1,206 @@
+# Self-tests of positions in programs of unions and enums. The other tables show the
+# text a label points at, which two members of one name share, and leave out where the
+# functions are that the checker writes itself. Here every position is a number.
+
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as tests;
+import sema.s2a_tests_spans;
+
+# ---- Labels ----
+
+# Of two things with one name, the later one is reported, and points back at the first.
+fn test_repeated_names() {
+    let lines = [
+        "enum E: int { A = 1, B = 1, C = 1, A = 2 }",
+        "union U {",
+        "    A(x: int, x: int, x: int)",
+        "    B, B, B",
+        "}",
+        "enum F: str { A = \"\", B = \"\" }",
+        "enum E { A }",
+        "fn main() {}",
+    ];
+    t.check_lines(
+        s2a_tests_spans.label_places(lines),
+        [
+            "^0:133-134 -0:5-6",
+            "^0:35-36 -0:14-15",
+            "^0:25-26 -0:18-19",
+            "^0:32-33 -0:18-19",
+            "^0:67-68 -0:59-60",
+            "^0:75-76 -0:59-60",
+            "^0:90-91 -0:87-88",
+            "^0:93-94 -0:87-88",
+            "^0:123-125 -0:115-117",
+        ],
+        "repeated names",
+    );
+}
+
+# A member that clashes with a variant or a built-in method is reported where it is
+# written, and a derivation where the trait is named.
+fn test_clashes() {
+    let lines = [
+        "@derive(Hash, Eq, Hash)",
+        "enum E { A, name }",
+        "impl E { fn A(self) {} fn name(self) {} fn __eq__(self, o: E) -> bool { True } }",
+        "impl Hash for E { fn __hash__(self) -> int { 1 } }",
+        "@derive(Eq, Eq)",
+        "union U { A, B(None, int, None) }",
+        "impl U { fn A(self) {} }",
+        "impl Eq for U { fn __eq__(self, o: U) -> bool { True } }",
+        "fn main() {}",
+    ];
+    t.check_lines(
+        s2a_tests_spans.label_places(lines),
+        [
+            "^0:36-40",
+            "^0:8-12 -0:14-16",
+            "^0:187-189 -0:183-185",
+            "^0:55-56 -0:33-34",
+            "^0:69-73",
+            "^0:86-92 -0:29-30",
+            "^0:129-133 -0:29-30",
+            "^0:237-238 -0:201-202",
+            "^0:255-257 -0:183-185",
+            "^0:206-210",
+            "^0:217-221",
+        ],
+        "clashes",
+    );
+}
+
+# Two members with the same text, which does not print.
+fn test_repeated_text() {
+    let lines = [
+        "enum E: str { A = \"\\u{10ffff}\", B = \"\\u{10ffff}\" }",
+        "fn main() {}",
+    ];
+    t.check_lines(
+        s2a_tests_spans.label_places(lines),
+        [
+            "^0:36-48 -0:18-30",
+        ],
+        "repeated text",
+    );
+}
+
+# ---- Functions the checker writes ----
+
+fn program() -> list<str> {
+    return [
+        "@derive(Eq, Ord, Hash, Repr)",
+        "union U { A, B(int, V), C(x: str) }",
+        "@derive(Eq, Ord, Hash, Repr)",
+        "union V { D }",
+        "enum E: int { F = 1, G = 2 }",
+        "enum S: str { H = \"a\" }",
+        "fn f(e: E, s: S) {",
+        "    let a = e.name;",
+        "    let b = e.value;",
+        "    let c = E.values();",
+        "    let d = E.from_name(a);",
+        "    let g = E.from_value(b);",
+        "    let h = S.from_value(s.value);",
+        "    let i = [U.A, U.B(e.ordinal, V.D), U.C(x=a)];",
+        "    let j = e.next(E.make(2));",
+        "}",
+        "impl E {",
+        "    fn next(self, other: E) -> E { other }",
+        "    fn make(n: int) -> E { E.F }",
+        "}",
+        "fn main() {}",
+    ];
+}
+
+# A derived method is where the trait is named in `@derive`, those of every enum are
+# where it is declared, and a function behind a member where it is first requested.
+fn test_written_functions() {
+    let checked = tests.check_files([("main.ty", program())]);
+    let made = checked.program;
+    if made is None {
+        t.fail("the program is accepted");
+        return;
+    }
+    t.check_lines(
+        [s2a_tests_spans.describe(each) for each in made.functions if each.module == "<builtin>"],
+        [
+            "U.__eq__ 0:8-10, params [0, 1], locals self 0:8-10, other 0:8-10, body 0:8-10",
+            "U.__lt__ 0:12-15, params [0, 1], locals self 0:12-15, other 0:12-15, body 0:12-15",
+            "U.__hash__ 0:17-21, params [0], locals self 0:17-21, body 0:17-21",
+            "U.__repr__ 0:23-27, params [0], locals self 0:23-27, body 0:23-27",
+            "V.__eq__ 0:73-75, params [0, 1], locals self 0:73-75, other 0:73-75, body 0:73-75",
+            "V.__lt__ 0:77-80, params [0, 1], locals self 0:77-80, other 0:77-80, body 0:77-80",
+            "V.__hash__ 0:82-86, params [0], locals self 0:82-86, body 0:82-86",
+            "V.__repr__ 0:88-92, params [0], locals self 0:88-92, body 0:88-92",
+            "E.__eq__ 0:113-114, params [0, 1], locals self 0:113-114, other 0:113-114, body 0:113-114",
+            "E.__hash__ 0:113-114, params [0], locals self 0:113-114, body 0:113-114",
+            "E.__repr__ 0:113-114, params [0], locals self 0:113-114, body 0:113-114",
+            "S.__eq__ 0:142-143, params [0, 1], locals self 0:142-143, other 0:142-143, body 0:142-143",
+            "S.__hash__ 0:142-143, params [0], locals self 0:142-143, body 0:142-143",
+            "S.__repr__ 0:142-143, params [0], locals self 0:142-143, body 0:142-143",
+            "enum_name<E> 0:192-198, params [0], locals self 0:192-198, body 0:192-198",
+            "enum_value<E> 0:212-219, params [0], locals self 0:212-219, body 0:212-219",
+            "enum_values<E> 0:233-243, params [], locals , body 0:233-243",
+            "enum_from_name<E> 0:257-271, params [0], locals name 0:257-271, body 0:257-271",
+            "enum_from_value<E> 0:285-300, params [0], locals value 0:285-300, body 0:285-300",
+            "enum_value<S> 0:327-334, params [0], locals self 0:327-334, body 0:327-334",
+            "enum_from_value<S> 0:314-335, params [0], locals value 0:314-335, body 0:314-335",
+        ],
+        "written functions",
+    );
+}
+
+# The positions of every expression that uses a member.
+fn test_uses() {
+    let checked = tests.check_files([("main.ty", program())]);
+    let made = checked.program;
+    if made is None {
+        t.fail("the program is accepted");
+        return;
+    }
+    let found: list<str> = [];
+    for each in made.functions {
+        if each.name == "f" {
+            s2a_tests_spans.visit_block(each.body, found);
+        }
+    }
+    t.check_lines(
+        sorted(found),
+        [
+            "0:192-193",
+            "0:192-198",
+            "0:212-213",
+            "0:212-219",
+            "0:233-243",
+            "0:257-271",
+            "0:269-270",
+            "0:285-300",
+            "0:298-299",
+            "0:314-335",
+            "0:327-328",
+            "0:327-334",
+            "0:349-385",
+            "0:350-353",
+            "0:355-374",
+            "0:359-360",
+            "0:359-368",
+            "0:370-373",
+            "0:376-384",
+            "0:382-383",
+            "0:399-400",
+            "0:399-416",
+            "0:406-415",
+            "0:413-414",
+        ],
+        "uses",
+    );
+}
+
+pub fn run() {
+    test_repeated_names();
+    test_clashes();
+    test_repeated_text();
+    test_written_functions();
+    test_uses();
+}

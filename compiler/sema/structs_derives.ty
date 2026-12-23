@@ -1,12 +1,12 @@
-# The `@derive(...)` line of a struct.
+# The `@derive(...)` line of a struct, union or enum, and the traits every pure `enum`
+# implements without one.
 #
 # Only the names are judged here. Whether the fields have what a derivation needs is
-# checked with the conformance of the struct, in `sema.traits_conform`. The derivations
-# of a union, and what every pure `enum` has built in, belong to the pass for unions and
-# enums.
+# checked with the conformance of the type, in `sema.traits_conform`.
 
 import ast.types.Ident;
 import diag.types as diag_types;
+import sema.enums_builtins;
 import sema.mod_names;
 import sema.state.Checker;
 import sema.state_traits.BuiltinTrait;
@@ -16,15 +16,90 @@ import sema.structs_members.Member;
 import sema.structs_members.Origin;
 import sema.structs_members.Pending;
 import sema.structs_members.TypeNames;
+import sema.type_decl.TypeDecl;
 
 const DERIVABLE: str = "only `Eq`, `Ord`, `Hash` and `Repr` can be derived";
+const ENUM_DERIVABLE: str = "only `Ord` can be derived on an `enum` (`Eq`, `Hash` and `Repr` are built in)";
 
-# Adds the traits a struct derives, and their methods, to its record.
+# ---- Traits of a pure `enum` ----
+
+# Adds the traits that every pure `enum` implements, and their methods, to the record of
+# one.
+pub fn add_enum_builtins(c: Checker, pending: Pending) {
+    let name = pending.def.decl.name();
+    for builtin in enums_builtins.builtin_traits() {
+        add_trait(pending, builtin, name.span);
+        let taken = pending.find(builtin.method());
+        if taken is not None {
+            enums_builtins.report_override(c, name.as_str(), builtin, taken.span, name.span);
+            continue;
+        }
+        let origin = Origin.Builtin(builtin);
+        pending.members.append(Member(name=builtin.method(), span=name.span, origin=origin));
+    }
+}
+
+# Reports the function `name` of an `impl E` block when it is the method of a trait that
+# the pure `enum` `E` implements anyway. Returns whether it did.
+pub fn reject_enum_override(c: Checker, pending: Pending, name: Ident) -> bool {
+    let decl = pending.def.decl;
+    let builtin = BuiltinTrait.from_method(name.as_str());
+    if builtin is None {
+        return False;
+    }
+    if not decl.is_pure_enum() or builtin not in enums_builtins.builtin_traits() {
+        return False;
+    }
+    let owner = c.display_item(c.decl_key(decl.name()), name.span);
+    enums_builtins.report_override(c, owner, builtin, name.span, decl.name().span);
+    return True;
+}
+
+# Reports an `impl` block of the trait `id`, written `trait_ident`, for the pure `enum`
+# `owner`, which implements it anyway. Returns whether it did.
+pub fn reject_enum_impl(
+    c: Checker,
+    pending: Pending,
+    id: int,
+    trait_ident: Ident,
+    owner: str,
+) -> bool {
+    let decl = pending.def.decl;
+    if not decl.is_pure_enum() {
+        return False;
+    }
+    for builtin in enums_builtins.builtin_traits() {
+        if builtin.ordinal == id {
+            let at = trait_ident.span;
+            enums_builtins.report_override(c, owner, builtin, at, decl.name().span);
+            return True;
+        }
+    }
+    return False;
+}
+
+fn add_trait(pending: Pending, builtin: BuiltinTrait, span: tuple<int, int, int>) {
+    pending.def.traits.append(TraitImpl(trait_id=builtin.ordinal, span=span));
+    pending.def.derived.append(builtin);
+}
+
+# ---- `@derive(...)` ----
+
+# Adds the traits a type derives, and their methods, to its record. Those that a pure
+# `enum` lists although it implements them anyway are reported together.
 pub fn add_derives(c: Checker, pending: Pending, names: TypeNames) {
     let decl = pending.def.decl;
+    let is_pure = decl.is_pure_enum();
+    let redundant: list<tuple<BuiltinTrait, tuple<int, int, int>>> = [];
     for name in decl.derives() {
-        let builtin = derivable(c, name, decl.name().as_str(), names);
+        let builtin = derivable(c, name, decl, names);
         if builtin is None {
+            continue;
+        }
+        if is_pure and builtin in enums_builtins.builtin_traits() {
+            if builtin not in [entry[0] for entry in redundant] {
+                redundant.append((builtin, name.span));
+            }
             continue;
         }
         let first = derived_at(pending, builtin);
@@ -41,9 +116,11 @@ pub fn add_derives(c: Checker, pending: Pending, names: TypeNames) {
             origin=Origin.Derived(builtin),
         );
         if structs_members.add_member(c, pending, member) {
-            pending.def.traits.append(TraitImpl(trait_id=builtin.ordinal, span=name.span));
-            pending.def.derived.append(builtin);
+            add_trait(pending, builtin, name.span);
         }
+    }
+    if len(redundant) > 0 {
+        enums_builtins.report_redundant_derives(c, decl.name().as_str(), redundant);
     }
 }
 
@@ -57,10 +134,16 @@ fn derived_at(pending: Pending, builtin: BuiltinTrait) -> tuple<int, int, int> |
     return None;
 }
 
-# The builtin trait `name` derives for the struct `owner`; `None` after reporting a name
-# that cannot be derived.
-fn derivable(c: Checker, name: Ident, owner: str, names: TypeNames) -> BuiltinTrait | None {
+# The builtin trait `name` derives for the type `decl`; `None` after reporting a name that
+# cannot be derived.
+fn derivable(
+    c: Checker,
+    name: Ident,
+    decl: TypeDecl,
+    names: TypeNames,
+) -> BuiltinTrait | None {
     let text = name.as_str();
+    let rule = if decl.is_pure_enum() { ENUM_DERIVABLE } else { DERIVABLE };
     let id = c.trait_of(name);
     if id is not None {
         let builtin = BuiltinTrait.of_id(id);
@@ -73,8 +156,8 @@ fn derivable(c: Checker, name: Ident, owner: str, names: TypeNames) -> BuiltinTr
         }
         let diag = diag_types.Diagnostic.error(f"the trait `{text}` cannot be derived");
         diag.add_label(name.span, "not derivable");
-        diag.add_help(f"implement it by hand: `impl {text} for {owner} {{ {body} }}`");
-        diag.add_note(DERIVABLE);
+        diag.add_help(f"implement it by hand: `impl {text} for {decl.name().as_str()} {{ {body} }}`");
+        diag.add_note(rule);
         c.error(diag);
         return None;
     }
@@ -87,7 +170,7 @@ fn derivable(c: Checker, name: Ident, owner: str, names: TypeNames) -> BuiltinTr
     }
     let diag = diag_types.Diagnostic.error(message);
     diag.add_label(name.span, label);
-    diag.add_help(DERIVABLE);
+    diag.add_help(rule);
     c.error(diag);
     return None;
 }

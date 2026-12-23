@@ -1,0 +1,47 @@
+# Self-tests of how a diagnostic writes the value of a `str` member.
+
+import sema.debug_text;
+import sema.mod_tests_support as t;
+
+# The ranges, as a number that every bound changes, against those of Unicode 18.0.0.
+fn test_ranges() {
+    let ranges = debug_text.unassigned_ranges();
+    let (mut before, mut total, mut digest) = (0x7F, 0, 0);
+    for entry in ranges {
+        let (first, last) = entry;
+        t.check_true(before + 1 < first and first <= last, f"sorted and apart at {first}");
+        before = last;
+        total += last - first + 1;
+        digest = ((digest * 1000003 + first) % 2147483647 * 1000003 + last) % 2147483647;
+    }
+    t.check_lines([f"{len(ranges)} {total} {digest}"], ["732 797954 1617699594"], "ranges");
+}
+
+fn check_text(text: str, expected: str) {
+    t.check_lines([debug_text.debug_str(text)], [expected], "a text");
+}
+
+fn test_texts() {
+    check_text("", "\"\"");
+    check_text("a b~", "\"a b~\"");
+    check_text("'\"\\", "\"'\\\"\\\\\"");
+    check_text("\0\t\r\n\u{1b}\u{7f}", "\"\\0\\t\\r\\n\\u{1b}\\u{7f}\"");
+    check_text("é世🚀", "\"é世🚀\"");
+    # An accent on its own, a zero-width space and a private character.
+    check_text("\u{301}\u{200b}\u{e000}", "\"\\u{301}\\u{200b}\\u{e000}\"");
+}
+
+# The code points at both ends of a range and those next to it, and those that never
+# become a character.
+fn test_unassigned() {
+    check_text("\u{377}\u{378}\u{379}\u{37a}", "\"\u{377}\\u{378}\\u{379}\u{37a}\"");
+    check_text("\u{38a}\u{38b}\u{38c}\u{38d}", "\"\u{38a}\\u{38b}\u{38c}\\u{38d}\"");
+    check_text("\u{fdcf}\u{fdd0}\u{fffe}", "\"\u{fdcf}\\u{fdd0}\\u{fffe}\"");
+    check_text("\u{1ffff}\u{20000}\u{10ffff}", "\"\\u{1ffff}\u{20000}\\u{10ffff}\"");
+}
+
+pub fn run() {
+    test_ranges();
+    test_texts();
+    test_unassigned();
+}

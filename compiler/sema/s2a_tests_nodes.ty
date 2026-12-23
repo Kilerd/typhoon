@@ -85,7 +85,7 @@ fn test_self_that_is_no_struct() {
         let _ = c.generics.env.pop();
     }
     let opaque = f"`Self` cannot be constructed or called in a trait / ^[Self] `Self` is whatever type implements the trait / {SEE} / help: call a method of the trait on `self` instead";
-    let member = missing("the member `go` of a union or enum", "Self.go(missing)");
+    let member = "has no associated function `go` / ^[go] unknown associated function";
     f.check_diags(
         [
             opaque,
@@ -93,8 +93,9 @@ fn test_self_that_is_no_struct() {
             opaque,
             no_value("missing"),
             "union `U` cannot be called / ^[Self] `Self` is a union here / help: construct a variant such as `Self.Name(...)`",
-            member,
+            f"`U` {member}",
             "enum `E` cannot be called / ^[Self] `Self` is an enum here / help: access a member such as `Self.Name`",
+            f"`E` {member}",
         ],
         "`Self` that is no struct",
     );

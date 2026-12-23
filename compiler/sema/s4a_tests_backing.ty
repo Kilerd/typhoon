@@ -1,0 +1,334 @@
+# Self-tests of the backing values of enums.
+
+import sema.s1b_tests_support as tests;
+
+fn test_numbers_that_are_constants() {
+    tests.accepts(
+        "numbers that are constants",
+        [
+            "const BASE: int = 40;",
+            "const LOW: int = -9223372036854775807 - 1;",
+            "enum Status: int {",
+            "    Ok_ = 200",
+            "    Neg = -1",
+            "    Low = LOW",
+            "    Sum = BASE + 2",
+            "    Big = 1 << 40",
+            "}",
+            "fn main() {",
+            "    let s = Status.Low;",
+            "    print(s.value, Status.Sum.value + 1, Status.from_value(200));",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local s: Status",
+            "  s = Status.Low:Status",
+            "  print(enum_value<Status>(s:Status):int, (enum_value<Status>(Status.Sum:Status):int + 1:int):int, enum_from_value<Status>(200:int):Status | None):None",
+            "fn Status.__eq__(self: Status, other: Status) -> bool [id=1, sym=ty_method_Status.__eq__, mod=<builtin>]",
+            "  if (tag(self:Status):int != tag(other:Status):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:Status):int:",
+            "    default:",
+            "      return True:bool",
+            "fn Status.__hash__(self: Status) -> int [id=2, sym=ty_method_Status.__hash__, mod=<builtin>]",
+            "  switch tag(self:Status):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:Status):int):int * 1099511628211:int):int",
+            "fn Status.__repr__(self: Status) -> str [id=3, sym=ty_method_Status.__repr__, mod=<builtin>]",
+            "  switch tag(self:Status):int:",
+            "    case 0:",
+            "      return \"Status.Ok_\":str",
+            "    case 1:",
+            "      return \"Status.Neg\":str",
+            "    case 2:",
+            "      return \"Status.Low\":str",
+            "    case 3:",
+            "      return \"Status.Sum\":str",
+            "    case 4:",
+            "      return \"Status.Big\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn enum_value<Status>(self: Status) -> int [id=4, sym=ty_builtin_enum_value.LStatus.G, mod=<builtin>]",
+            "  switch tag(self:Status):int:",
+            "    case 0:",
+            "      return 200:int",
+            "    case 1:",
+            "      return -1:int",
+            "    case 2:",
+            "      return -9223372036854775808:int",
+            "    case 3:",
+            "      return 42:int",
+            "    default:",
+            "      return 1099511627776:int",
+            "fn enum_from_value<Status>(value: int) -> Status | None [id=5, sym=ty_builtin_enum_from_value.LStatus.G, mod=<builtin>]",
+            "  switch value:int:",
+            "    case 200:",
+            "      return some(Status.Ok_:Status):Status | None",
+            "    case -1:",
+            "      return some(Status.Neg:Status):Status | None",
+            "    case -9223372036854775808:",
+            "      return some(Status.Low:Status):Status | None",
+            "    case 42:",
+            "      return some(Status.Sum:Status):Status | None",
+            "    case 1099511627776:",
+            "      return some(Status.Big:Status):Status | None",
+            "    default:",
+            "      return None:Status | None",
+            "repr Status = Status.__repr__",
+        ],
+    );
+}
+
+fn test_texts_that_are_constants() {
+    tests.accepts(
+        "texts that are constants",
+        [
+            "const NAME: str = \"n\";",
+            "enum Method: str {",
+            "    Get = \"GET\"",
+            "    Empty = \"\"",
+            "    Quote = \"a\\\"b\\\\\\n\\t\"",
+            "    Wide = \"é🚀\"",
+            "    Named = NAME + \"x\"",
+            "}",
+            "fn main() {",
+            "    let m = Method.Quote;",
+            "    print(m.value, Method.Get.value + \"?\", Method.from_value(m.value));",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local m: Method",
+            "  m = Method.Quote:Method",
+            "  print(enum_value<Method>(m:Method):str, (enum_value<Method>(Method.Get:Method):str + \"?\":str):str, enum_from_value<Method>(enum_value<Method>(m:Method):str):Method | None):None",
+            "fn Method.__eq__(self: Method, other: Method) -> bool [id=1, sym=ty_method_Method.__eq__, mod=<builtin>]",
+            "  if (tag(self:Method):int != tag(other:Method):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:Method):int:",
+            "    default:",
+            "      return True:bool",
+            "fn Method.__hash__(self: Method) -> int [id=2, sym=ty_method_Method.__hash__, mod=<builtin>]",
+            "  switch tag(self:Method):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:Method):int):int * 1099511628211:int):int",
+            "fn Method.__repr__(self: Method) -> str [id=3, sym=ty_method_Method.__repr__, mod=<builtin>]",
+            "  switch tag(self:Method):int:",
+            "    case 0:",
+            "      return \"Method.Get\":str",
+            "    case 1:",
+            "      return \"Method.Empty\":str",
+            "    case 2:",
+            "      return \"Method.Quote\":str",
+            "    case 3:",
+            "      return \"Method.Wide\":str",
+            "    case 4:",
+            "      return \"Method.Named\":str",
+            "    default:",
+            "      return \"\":str",
+            "fn enum_value<Method>(self: Method) -> str [id=4, sym=ty_builtin_enum_value.LMethod.G, mod=<builtin>]",
+            "  switch tag(self:Method):int:",
+            "    case 0:",
+            "      return \"GET\":str",
+            "    case 1:",
+            "      return \"\":str",
+            "    case 2:",
+            "      return \"a\\\"b\\\\\\n\\t\":str",
+            "    case 3:",
+            "      return \"é🚀\":str",
+            "    default:",
+            "      return \"nx\":str",
+            "fn enum_from_value<Method>(value: str) -> Method | None [id=5, sym=ty_builtin_enum_from_value.LMethod.G, mod=<builtin>]",
+            "  if (value:str == \"GET\":str):bool:",
+            "    return some(Method.Get:Method):Method | None",
+            "  if (value:str == \"\":str):bool:",
+            "    return some(Method.Empty:Method):Method | None",
+            "  if (value:str == \"a\\\"b\\\\\\n\\t\":str):bool:",
+            "    return some(Method.Quote:Method):Method | None",
+            "  if (value:str == \"é🚀\":str):bool:",
+            "    return some(Method.Wide:Method):Method | None",
+            "  if (value:str == \"nx\":str):bool:",
+            "    return some(Method.Named:Method):Method | None",
+            "  return None:Method | None",
+            "repr Method = Method.__repr__",
+        ],
+    );
+}
+
+fn test_types_that_no_member_has() {
+    tests.rejects(
+        "types that no member has",
+        [
+            "enum A: float { X = 1.5 }",
+            "enum B: bool { X = True, Y }",
+            "enum C: nope { X = 1 }",
+            "enum D: None { X = 1 }",
+            "enum F: F { X = 1 }",
+            "enum G: int | None { X = 1 }",
+            "enum H: list<int> { X = [1] }",
+            "fn main() {",
+            "    print(A.X.value, B.X.value, C.X.value, D.X.value);",
+            "    print(A.from_value(1.5), C.from_value(nope));",
+            "    let f = F.X;",
+            "    print(f.value, G.X.name, H.X);",
+            "}",
+        ],
+        [
+            "invalid backing type `float` for enum `A` / ^[float] expected `int` or `str` / help: an `enum` backing type must be `int` or `str`",
+            "invalid backing type `bool` for enum `B` / ^[bool] expected `int` or `str` / help: an `enum` backing type must be `int` or `str`",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "invalid backing type `None` for enum `D` / ^[None] expected `int` or `str` / help: an `enum` backing type must be `int` or `str`",
+            "invalid backing type `F` for enum `F` / ^[F] expected `int` or `str` / help: an `enum` backing type must be `int` or `str`",
+            "invalid backing type `int | None` for enum `G` / ^[int | None] expected `int` or `str` / help: an `enum` backing type must be `int` or `str`",
+            "invalid backing type `list<int>` for enum `H` / ^[list<int>] expected `int` or `str` / help: an `enum` backing type must be `int` or `str`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_members_without_a_value_or_with_one_of_another_type() {
+    tests.rejects(
+        "members without a value, or with one of another type",
+        [
+            "enum A: int { X, Y = 1, Z = \"a\", W = True, V = 1.5, U = None }",
+            "enum B: str { X = 1, Y = \"a\", Z, W = 'a', V = b\"a\" }",
+            "fn main() { print(A.X.value, B.X.value, A.from_value(1), B.from_value(\"a\")); }",
+        ],
+        [
+            "enum `A` has backing type `int`, so member `X` must specify a value / ^[X] missing backing value / help: write `X = <int>`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `bool` / ^[True] expected `int`, found `bool`",
+            "mismatched types: expected `int`, found `float` / ^[1.5] expected `int`, found `float` / help: use `int(x)` to convert a `float`",
+            "mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "enum `B` has backing type `str`, so member `Z` must specify a value / ^[Z] missing backing value / help: write `Z = <str>`",
+            "duplicate backing value `\"a\"` in enum `B` / ^['a'] duplicate backing value / -[\"a\"] first used by `Y` here",
+            "expected a constant expression / ^[b\"a\"] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_values_that_are_no_constants() {
+    tests.rejects(
+        "values that are no constants",
+        [
+            "fn f() -> int { 1 }",
+            "enum A: int { X = f(), Y = nope, Z = 1 / 0, W = 1 // 0, V = 9223372036854775807 + 1, U = len(\"a\") }",
+            "enum B: str { X = \"a\" + f(), Y = f\"a\", Z = \"a\" * 2 }",
+            "enum C: int { X = A.X, Y = [1], Z = C.X }",
+            "fn main() { print(A.X, B.X, C.X); }",
+        ],
+        [
+            "expected a constant expression / ^[f()] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[nope] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "division by zero in a constant expression / ^[1 / 0] this divides by zero",
+            "division by zero in a constant expression / ^[1 // 0] this divides by zero",
+            "expected a constant expression / ^[len(\"a\")] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[f()] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[f\"a\"] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "`*` cannot be applied to `str` and `int` / ^[\"a\" * 2] invalid constant expression",
+            "expected a constant expression / ^[A.X] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[[1]] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[C.X] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_repeated_values() {
+    tests.rejects(
+        "repeated values",
+        [
+            "const TWO: int = 2;",
+            "enum A: int { X = 1, Y = 2, Z = 1, W = TWO, V = 3 - 1, U = -1 }",
+            "enum B: str { X = \"a\", Y = \"b\", Z = \"a\", W = \"\" , V = \"\", U = \"é\\n\\\"\", T = \"é\\n\\\"\" }",
+            "enum C: int { X = 0, Y, Z = 0, W = \"0\", V = nope, U = 0 }",
+            "fn main() {}",
+        ],
+        [
+            "duplicate backing value `1` in enum `A` / ^[1] duplicate backing value / -[1] first used by `X` here",
+            "duplicate backing value `2` in enum `A` / ^[TWO] duplicate backing value / -[2] first used by `Y` here",
+            "duplicate backing value `2` in enum `A` / ^[3 - 1] duplicate backing value / -[2] first used by `Y` here",
+            "duplicate backing value `\"a\"` in enum `B` / ^[\"a\"] duplicate backing value / -[\"a\"] first used by `X` here",
+            "duplicate backing value `\"\"` in enum `B` / ^[\"\"] duplicate backing value / -[\"\"] first used by `W` here",
+            "duplicate backing value `\"é\\n\\\"\"` in enum `B` / ^[\"é\\n\\\"\"] duplicate backing value / -[\"é\\n\\\"\"] first used by `U` here",
+            "enum `C` has backing type `int`, so member `Y` must specify a value / ^[Y] missing backing value / help: write `Y = <int>`",
+            "duplicate backing value `0` in enum `C` / ^[0] duplicate backing value / -[0] first used by `X` here",
+            "mismatched types: expected `int`, found `str` / ^[\"0\"] expected `int`, found `str`",
+            "expected a constant expression / ^[nope] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "duplicate backing value `0` in enum `C` / ^[0] duplicate backing value / -[0] first used by `X` here",
+        ],
+    );
+}
+
+fn test_values_without_a_backing_type() {
+    tests.rejects(
+        "values without a backing type",
+        [
+            "enum A { X = 1, Y, Z = \"a\", W = nope }",
+            "fn main() {",
+            "    let a = A.X;",
+            "    print(a.value, A.from_value(1), A.from_value(nope), A.X.value);",
+            "    print(A.from_value(), A.from_value(v=1));",
+            "}",
+        ],
+        [
+            "member `X` cannot have a value without a backing type / ^[1] unexpected member value / help: declare a backing type such as `enum A: int` or `enum A: str`",
+            "member `Z` cannot have a value without a backing type / ^[\"a\"] unexpected member value / help: declare a backing type such as `enum A: int` or `enum A: str`",
+            "member `W` cannot have a value without a backing type / ^[nope] unexpected member value / help: declare a backing type such as `enum A: int` or `enum A: str`",
+            "enum `A` has no backing type, so `.value` is not available / ^[value] no backing type on this enum / help: use `.ordinal` for the 0-based index, or declare a backing type such as `enum A: int` or `enum A: str`",
+            "enum `A` has no backing type, so `A.from_value` is not available / ^[from_value] no backing type on this enum / help: use `A.from_name(...)` or declare a backing type such as `enum A: int` or `enum A: str`",
+            "enum `A` has no backing type, so `A.from_value` is not available / ^[from_value] no backing type on this enum / help: use `A.from_name(...)` or declare a backing type such as `enum A: int` or `enum A: str`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "enum `A` has no backing type, so `.value` is not available / ^[value] no backing type on this enum / help: use `.ordinal` for the 0-based index, or declare a backing type such as `enum A: int` or `enum A: str`",
+            "enum `A` has no backing type, so `A.from_value` is not available / ^[from_value] no backing type on this enum / help: use `A.from_name(...)` or declare a backing type such as `enum A: int` or `enum A: str`",
+            "enum `A` has no backing type, so `A.from_value` is not available / ^[from_value] no backing type on this enum / help: use `A.from_name(...)` or declare a backing type such as `enum A: int` or `enum A: str`",
+        ],
+    );
+}
+
+fn test_repeated_members_and_values_together() {
+    tests.rejects(
+        "repeated members and values together",
+        [
+            "enum A: int { X = 1, X = 1, Y = 1 }",
+            "enum B: str { X = \"a\", X = \"b\", X = \"a\" }",
+            "fn main() { print(A.X.value, B.X.value); }",
+        ],
+        [
+            "the member `X` is declared twice / ^[X] duplicate member / -[X] first declared here",
+            "duplicate backing value `1` in enum `A` / ^[1] duplicate backing value / -[1] first used by `X` here",
+            "duplicate backing value `1` in enum `A` / ^[1] duplicate backing value / -[1] first used by `X` here",
+            "the member `X` is declared twice / ^[X] duplicate member / -[X] first declared here",
+            "the member `X` is declared twice / ^[X] duplicate member / -[X] first declared here",
+            "duplicate backing value `\"a\"` in enum `B` / ^[\"a\"] duplicate backing value / -[\"a\"] first used by `X` here",
+        ],
+    );
+}
+
+fn test_repeated_texts_that_do_not_print() {
+    tests.rejects(
+        "repeated texts that do not print",
+        [
+            "enum E: str { A = \"\\u{10ffff}\", B = \"\\u{10ffff}\" }",
+            "enum F: str { A = \"\\u{378}\\u{301}é\", B = \"'\\\"\\\\\", C = \"\\u{378}\" + \"\\u{301}é\", D = \"'\" + \"\\\"\\\\\" }",
+            "fn main() {}",
+        ],
+        [
+            "duplicate backing value `\"\\u{10ffff}\"` in enum `E` / ^[\"\\u{10ffff}\"] duplicate backing value / -[\"\\u{10ffff}\"] first used by `A` here",
+            "duplicate backing value `\"\\u{378}\\u{301}é\"` in enum `F` / ^[\"\\u{378}\" + \"\\u{301}é\"] duplicate backing value / -[\"\\u{378}\\u{301}é\"] first used by `A` here",
+            "duplicate backing value `\"'\\\"\\\\\"` in enum `F` / ^[\"'\" + \"\\\"\\\\\"] duplicate backing value / -[\"'\\\"\\\\\"] first used by `B` here",
+        ],
+    );
+}
+
+pub fn run() {
+    test_numbers_that_are_constants();
+    test_texts_that_are_constants();
+    test_types_that_no_member_has();
+    test_members_without_a_value_or_with_one_of_another_type();
+    test_values_that_are_no_constants();
+    test_repeated_values();
+    test_values_without_a_backing_type();
+    test_repeated_members_and_values_together();
+    test_repeated_texts_that_do_not_print();
+}
