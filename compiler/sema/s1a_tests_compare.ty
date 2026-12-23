@@ -388,6 +388,21 @@ fn test_the_needle_runs_first() {
     );
 }
 
+fn test_a_computed_key() {
+    tests.accepts(
+        "a computed key",
+        [],
+        "(n: int, s: str, d: dict<str, int>, e: set<int>)",
+        ["let a = n + 1 in e;", "let b = s + \"a\" not in d;"],
+        [
+            "  local a: bool",
+            "  local b: bool",
+            "  a = ((n:int + 1:int):int in e:set<int>):bool",
+            "  b = ((s:str + \"a\":str):str not in d:dict<str, int>):bool",
+        ],
+    );
+}
+
 fn test_nothing_to_search() {
     tests.rejects(
         "nothing to search",
@@ -453,6 +468,7 @@ pub fn run() {
     test_variant_tests_on_others();
     test_membership();
     test_the_needle_runs_first();
+    test_a_computed_key();
     test_nothing_to_search();
     test_the_wrong_needle();
 }
