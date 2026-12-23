@@ -523,6 +523,12 @@ fn run_self_test() {
         "error: cannot read `other.ty`: unexpected error",
         "format_read_error passthrough",
     );
+    for name in [".", "..", "/", "a.ty/", "a.ty//", "a.ty/.", "a.ty/..", "a.ty/./"] {
+        check_true(is_dir_only_path(name), f"a directory path: {name}");
+    }
+    for name in ["", "a.ty", "./a.ty", "../a.ty", "b/./a.ty", "b/../a.ty", "b//a.ty", "a.", "a..", "b/.a"] {
+        check_true(not is_dir_only_path(name), f"a file path: {name}");
+    }
     data_tests.run_sema_data_self_test();
     dump_tests.run_hir_dump_self_test();
     mod_tests.run_sema_modules_self_test();
@@ -585,9 +591,25 @@ fn run_dump_ast(file_path: str) {
     }
 }
 
+# Whether `file_path` is written as the path of a directory: `.`, `..`, or a path that
+# ends in `/`, `/.` or `/..`. The system never opens a regular file by such a path.
+fn is_dir_only_path(file_path: str) -> bool {
+    if file_path == "." or file_path == ".." {
+        return True;
+    }
+    return file_path.endswith("/") or file_path.endswith("/.") or file_path.endswith("/..");
+}
+
 # Loads the program whose entry file is `file_path`, checks it, and prints its typed
 # form. Only the loader reads the file, once, so that the path may name a pipe.
 fn run_dump_hir(file_path: str) {
+    # The loader drops a trailing `/` or `/.`, so it would open `a.ty` for `a.ty/`.
+    if is_dir_only_path(file_path) {
+        let content = fs.read_text(file_path);
+        let reason = if content is Err { content.message() } else { "is a directory" };
+        eprint(format_read_error(file_path, reason));
+        process.exit(2);
+    }
     let std_sources = StdSources.production();
     let sm = source_map.SourceMap.new();
     let diags = types.DiagnosticBag.new();
