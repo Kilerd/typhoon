@@ -1,0 +1,288 @@
+# Where the loader reads files and lists directories from
+# (1:1 port of crates/loader/src/provider.rs).
+
+import std.fs;
+
+import support.buf.ByteBuf;
+import support.lists;
+import support.path as path_util;
+
+# What a directory listing says about one entry.
+pub enum EntryKind {
+    File
+    Dir
+}
+
+# One entry of a directory listing: its name, byte for byte as stored,
+# and whether it is a file or a directory.
+@derive(Eq)
+pub struct DirEntry {
+    name: str
+    kind: EntryKind
+}
+
+impl DirEntry {
+    pub fn new(name: str, kind: EntryKind) -> Self {
+        return DirEntry(name=name, kind=kind);
+    }
+}
+
+# The file system provider, as the command-line compiler sees it.
+pub struct FsProvider {
+}
+
+impl FsProvider {
+    pub fn new() -> Self {
+        return FsProvider();
+    }
+
+    pub fn read_file(self, file_path: str) -> Result<str, str> {
+        let res = fs.read_text(file_path);
+        if res is Err {
+            return Err(res.message());
+        }
+        return Ok(res);
+    }
+
+    pub fn list_dir(self, dir_path: str) -> Result<list<DirEntry>, str> {
+        let dir = if dir_path == "" { "." } else { dir_path };
+        let names = fs.list_dir(dir);
+        if names is Err {
+            return Err(names.message());
+        }
+        let entries: list<DirEntry> = [];
+        for name in names {
+            let full = path_util.join(dir, name);
+            let kind = if fs.is_dir(full) {
+                EntryKind.Dir
+            } else {
+                EntryKind.File
+            };
+            entries.append(DirEntry(name=name, kind=kind));
+        }
+        return Ok(entries);
+    }
+}
+
+# Normalizes `p` by removing `.` and empty interior path components so that
+# `./a.ty`, `a.ty`, and `d//b.ty` agree.
+pub fn normalize_path(p: str) -> str {
+    if p == "" {
+        return "";
+    }
+    let is_abs = p.startswith("/");
+    let parts = p.split("/");
+    let kept: list<str> = [];
+    for part in parts {
+        if part == "" or part == "." {
+            continue;
+        }
+        kept.append(part);
+    }
+    if len(kept) == 0 {
+        if is_abs {
+            return "/";
+        }
+        return "";
+    }
+    let out = ByteBuf.new();
+    if is_abs {
+        out.push_byte(0x2F);
+    }
+    let mut i = 0;
+    while i < len(kept) {
+        if i > 0 {
+            out.push_byte(0x2F);
+        }
+        out.push_str(kept[i]);
+        i += 1;
+    }
+    return out.to_str();
+}
+
+fn split_normal_components(norm: str) -> list<str> {
+    if norm == "" or norm == "/" {
+        let empty: list<str> = [];
+        return empty;
+    }
+    let raw = norm.encode();
+    let trimmed = if raw[0] == 0x2F {
+        raw[1:len(raw)].decode().expect("utf8")
+    } else {
+        norm
+    };
+    return trimmed.split("/");
+}
+
+fn strip_dir_prefix(file: str, dir: str) -> str | None {
+    if dir == "" {
+        if file == "" or file.startswith("/") {
+            return None;
+        }
+        return file;
+    }
+    let prefix = if dir == "/" { "/" } else { f"{dir}/" };
+    if not file.startswith(prefix) {
+        return None;
+    }
+    let raw = file.encode();
+    let plen = len(prefix.encode());
+    if plen >= len(raw) {
+        return None;
+    }
+    return raw[plen:len(raw)].decode().expect("utf8");
+}
+
+fn has_entry_named(entries: list<DirEntry>, name: str) -> bool {
+    for entry in entries {
+        if entry.name == name {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Files held in memory, for tests and `load_single_source`: every directory on
+# the way to a file exists, and nothing else does.
+pub struct MemoryProvider {
+    files: dict<str, str>
+    case_insensitive: bool
+}
+
+impl MemoryProvider {
+    pub fn new() -> Self {
+        let files: dict<str, str> = {};
+        return MemoryProvider(files=files, case_insensitive=False);
+    }
+
+    pub fn new_case_insensitive() -> Self {
+        let files: dict<str, str> = {};
+        return MemoryProvider(files=files, case_insensitive=True);
+    }
+
+    pub fn from_entries(entries: list<tuple<str, str>>) -> Self {
+        let provider = MemoryProvider.new();
+        for pair in entries {
+            provider.add(pair[0], pair[1]);
+        }
+        return provider;
+    }
+
+    pub fn from_entries_case_insensitive(entries: list<tuple<str, str>>) -> Self {
+        let provider = MemoryProvider.new_case_insensitive();
+        for pair in entries {
+            provider.add(pair[0], pair[1]);
+        }
+        return provider;
+    }
+
+    pub fn add(self, file_path: str, text: str) {
+        self.files[normalize_path(file_path)] = text;
+    }
+
+    fn resolve_key(self, file_path: str) -> str {
+        let norm = normalize_path(file_path);
+        if not self.case_insensitive or norm == "" {
+            return norm;
+        }
+        let want = split_normal_components(norm);
+        let want_len = len(want);
+        if want_len == 0 {
+            return norm;
+        }
+        let want_abs = norm.startswith("/");
+        let keys = sorted(self.files.keys());
+        for key in keys {
+            if key.startswith("/") != want_abs {
+                continue;
+            }
+            let parts = split_normal_components(key);
+            if len(parts) < want_len {
+                continue;
+            }
+            let mut matched = True;
+            let mut i = 0;
+            while i < want_len {
+                if parts[i].lower() != want[i].lower() {
+                    matched = False;
+                    break;
+                }
+                i += 1;
+            }
+            if matched {
+                let prefix_parts = lists.slice_str(parts, 0, want_len);
+                let joined = "/".join(prefix_parts);
+                if want_abs {
+                    return f"/{joined}";
+                }
+                return joined;
+            }
+        }
+        return norm;
+    }
+
+    pub fn read_file(self, file_path: str) -> Result<str, str> {
+        let key = self.resolve_key(file_path);
+        if key in self.files {
+            return Ok(self.files[key]);
+        }
+        return Err("no such file");
+    }
+
+    pub fn list_dir(self, dir_path: str) -> Result<list<DirEntry>, str> {
+        let dir = self.resolve_key(dir_path);
+        let entries: list<DirEntry> = [];
+        let keys = sorted(self.files.keys());
+        for file in keys {
+            let rest = strip_dir_prefix(file, dir);
+            if rest is None {
+                continue;
+            }
+            let slash = rest.find("/");
+            let mut name = rest;
+            let mut kind = EntryKind.File;
+            if slash >= 0 {
+                let raw = rest.encode();
+                name = raw[0:slash].decode().expect("utf8");
+                kind = EntryKind.Dir;
+            }
+            if not has_entry_named(entries, name) {
+                entries.append(DirEntry(name=name, kind=kind));
+            }
+        }
+        if len(entries) == 0 and dir != "" {
+            return Err("no such directory");
+        }
+        return Ok(entries);
+    }
+}
+
+# Tagged union of supported `SourceProvider` backends.
+pub union SourceProvider {
+    Fs(FsProvider)
+    Memory(MemoryProvider)
+}
+
+impl SourceProvider {
+    pub fn fs() -> Self {
+        return SourceProvider.Fs(FsProvider.new());
+    }
+
+    pub fn memory(provider: MemoryProvider) -> Self {
+        return SourceProvider.Memory(provider);
+    }
+
+    pub fn read_file(self, file_path: str) -> Result<str, str> {
+        match self {
+            SourceProvider.Fs(p) => { return p.read_file(file_path); }
+            SourceProvider.Memory(p) => { return p.read_file(file_path); }
+        }
+    }
+
+    pub fn list_dir(self, dir_path: str) -> Result<list<DirEntry>, str> {
+        match self {
+            SourceProvider.Fs(p) => { return p.list_dir(dir_path); }
+            SourceProvider.Memory(p) => { return p.list_dir(dir_path); }
+        }
+    }
+}

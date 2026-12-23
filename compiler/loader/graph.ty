@@ -1,0 +1,431 @@
+# The import graph: depth-first post-order walk from the entry module,
+# cycle detection, `<std>/...` internal diagnostic annotation, and the
+# one-meaning-per-path check (1:1 port of crates/loader/src/graph.rs).
+
+import ast.items.ImportDecl;
+import ast.items.ImportKind;
+import ast.items.Item;
+import ast.items.ParsedModule;
+import ast.types.Ident;
+import diag.source_map;
+import diag.types as diag_types;
+import loader.provider.SourceProvider;
+import loader.resolve.LoadMode;
+import loader.resolve.Resolver;
+import loader.resolve.Target;
+import parser.mod as parser_mod;
+import stdsrc.mod as stdsrc_mod;
+import stdsrc.mod.StdSourceModule;
+import stdsrc.mod.StdSources;
+import stdsrc.mod.Targets;
+import support.path as path_util;
+
+enum ModuleOrigin {
+    Entry
+    User
+    StdBoth
+    StdNativeOnly
+}
+
+fn origin_is_entry(origin: ModuleOrigin) -> bool {
+    return origin == ModuleOrigin.Entry;
+}
+
+fn origin_is_std(origin: ModuleOrigin) -> bool {
+    return origin == ModuleOrigin.StdBoth or origin == ModuleOrigin.StdNativeOnly;
+}
+
+fn origin_is_native_only(origin: ModuleOrigin) -> bool {
+    return origin == ModuleOrigin.StdNativeOnly;
+}
+
+struct VisitSpec {
+    path: str
+    display_name: str
+    text: str
+    origin: ModuleOrigin
+    via: tuple<int, int, int> | None
+}
+
+pub struct StackFrame {
+    path: str
+    via: tuple<int, int, int> | None
+}
+
+pub struct StdFileEntry {
+    via: tuple<int, int, int> | None
+}
+
+struct PathConflict {
+    mod_path: str
+    is_std: bool
+    name: Ident
+}
+
+fn diag_primary_span(diag: diag_types.Diagnostic) -> tuple<int, int, int> | None {
+    for lbl in diag.labels {
+        if lbl.style == diag_types.LabelStyle.Primary {
+            return lbl.span;
+        }
+    }
+    if len(diag.labels) > 0 {
+        return diag.labels[0].span;
+    }
+    return None;
+}
+
+fn ensure_secondary(
+    diag: diag_types.Diagnostic,
+    span: tuple<int, int, int>,
+    message: str,
+) {
+    for lbl in diag.labels {
+        if lbl.span == span {
+            return;
+        }
+    }
+    diag.add_secondary(span, message);
+}
+
+fn ensure_note(diag: diag_types.Diagnostic, note: str) {
+    for existing in diag.notes {
+        if existing == note {
+            return;
+        }
+    }
+    diag.add_note(note);
+}
+
+fn list_contains_str(items: list<str>, needle: str) -> bool {
+    for item in items {
+        if item == needle {
+            return True;
+        }
+    }
+    return False;
+}
+
+# The state of one walk over a program's modules.
+pub struct Loader {
+    resolver: Resolver
+    entry: str
+    entry_file: str
+    sources: source_map.SourceMap
+    seen: set<str>
+    stack: list<StackFrame>
+    std_files: dict<int, StdFileEntry>
+    order: list<ParsedModule>
+}
+
+impl Loader {
+    pub fn new(
+        provider: SourceProvider,
+        entry_path: str,
+        std_sources: StdSources,
+        sources: source_map.SourceMap,
+        diags: diag_types.DiagnosticBag,
+    ) -> Self {
+        let root = path_util.parent(entry_path);
+        let entry_file = path_util.file_name(entry_path);
+        let stem = path_util.file_stem(entry_path);
+        let resolver = Resolver.new(provider, LoadMode.Path, std_sources, root, diags);
+        let seen: set<str> = set();
+        let stack: list<StackFrame> = [];
+        let std_files: dict<int, StdFileEntry> = {};
+        let order: list<ParsedModule> = [];
+        return Loader(
+            resolver=resolver,
+            entry=stem,
+            entry_file=entry_file,
+            sources=sources,
+            seen=seen,
+            stack=stack,
+            std_files=std_files,
+            order=order,
+        );
+    }
+
+    pub fn new_single_source(
+        provider: SourceProvider,
+        name: str,
+        std_sources: StdSources,
+        sources: source_map.SourceMap,
+        diags: diag_types.DiagnosticBag,
+    ) -> Self {
+        let stem = path_util.file_stem(name);
+        let resolver = Resolver.new(provider, LoadMode.SingleSource, std_sources, "", diags);
+        let seen: set<str> = set();
+        let stack: list<StackFrame> = [];
+        let std_files: dict<int, StdFileEntry> = {};
+        let order: list<ParsedModule> = [];
+        return Loader(
+            resolver=resolver,
+            entry=stem,
+            entry_file=name,
+            sources=sources,
+            seen=seen,
+            stack=stack,
+            std_files=std_files,
+            order=order,
+        );
+    }
+
+    # Loads every module reachable from the entry module.
+    pub fn run(self) -> Result<list<ParsedModule>, str> {
+        let entry_full = path_util.join(self.resolver.root, self.entry_file);
+        let text = self.resolver.provider.read_file(entry_full);
+        if text is Err {
+            return Err(text);
+        }
+        let diags_start = self.resolver.diags.len();
+        self.visit(VisitSpec(
+            path=self.entry,
+            display_name=entry_full,
+            text=text,
+            origin=ModuleOrigin.Entry,
+            via=None,
+        ));
+        self.check_paths();
+        self.annotate_std_diags(diags_start);
+        return Ok(self.order);
+    }
+
+    # Loads a single in-memory source registered verbatim under `self.entry_file`.
+    pub fn run_single_source(self, source: str) -> list<ParsedModule> {
+        let diags_start = self.resolver.diags.len();
+        self.visit(VisitSpec(
+            path=self.entry,
+            display_name=self.entry_file,
+            text=source,
+            origin=ModuleOrigin.Entry,
+            via=None,
+        ));
+        self.check_paths();
+        self.annotate_std_diags(diags_start);
+        return self.order;
+    }
+
+    fn visit(self, spec: VisitSpec) {
+        let is_std = origin_is_std(spec.origin);
+        let file = self.sources.add(spec.display_name, spec.text);
+        if is_std and file not in self.std_files {
+            let entry_import = if len(self.stack) >= 2 {
+                self.stack[1].via
+            } else {
+                spec.via
+            };
+            self.std_files[file] = StdFileEntry(via=entry_import);
+        }
+        let module = parser_mod.parse_module(file, self.sources.text(file), self.resolver.diags);
+        self.seen.add(spec.path);
+        self.stack.append(StackFrame(path=spec.path, via=spec.via));
+        for imp in module.imports {
+            self.follow_import(imp, spec.path, is_std);
+        }
+        let _ = self.stack.pop();
+        let submodules = self.collect_submodules(spec.path, is_std);
+        self.order.append(ParsedModule(
+            path=spec.path,
+            is_entry=origin_is_entry(spec.origin),
+            is_std=is_std,
+            native_only=origin_is_native_only(spec.origin),
+            file=file,
+            module=module,
+            submodules=submodules,
+        ));
+    }
+
+    fn collect_submodules(self, mod_path: str, is_std: bool) -> list<str> {
+        if is_std {
+            return self.resolver.std_sources.direct_submodules(mod_path);
+        }
+        if self.resolver.mode == LoadMode.SingleSource {
+            let empty: list<str> = [];
+            return empty;
+        }
+        return self.resolver.submodules(mod_path);
+    }
+
+    fn follow_import(self, imp: ImportDecl, current_module: str, is_std: bool) {
+        let target = self.resolver.resolve(imp.path, current_module, is_std);
+        if target is None {
+            return;
+        }
+        match target {
+            Target.Std => {
+                imp.kind = ImportKind.Std;
+            }
+            Target.Module(target_mod) => {
+                self.follow_user_import(imp, ImportKind.Module, target_mod);
+            }
+            Target.Item(target_mod) => {
+                self.follow_user_import(imp, ImportKind.Item, target_mod);
+            }
+            Target.StdSourceModule(entry) => {
+                self.follow_std_source_import(imp, ImportKind.Module, entry);
+            }
+            Target.StdSourceItem(entry) => {
+                self.follow_std_source_import(imp, ImportKind.Item, entry);
+            }
+        }
+    }
+
+    fn stack_index(self, target: str) -> int {
+        let mut i = 0;
+        while i < len(self.stack) {
+            if self.stack[i].path == target {
+                return i;
+            }
+            i += 1;
+        }
+        return -1;
+    }
+
+    fn follow_user_import(self, imp: ImportDecl, kind: ImportKind, mod_path: str) {
+        let at = self.stack_index(mod_path);
+        if at >= 0 {
+            self.cycle(at, mod_path, imp.span);
+            return;
+        }
+        imp.kind = kind;
+        if mod_path in self.seen {
+            return;
+        }
+        let slash_path = mod_path.replace(".", "/");
+        let rel = f"{slash_path}.ty";
+        let full = path_util.join(self.resolver.root, rel);
+        let text = self.resolver.provider.read_file(full);
+        if text is Err {
+            let d = diag_types.Diagnostic.error(f"cannot read module `{mod_path}`: {text}");
+            d.add_label(imp.path.span(), f"`{rel}` could not be read");
+            self.resolver.diags.emit(d);
+            imp.kind = ImportKind.Unresolved;
+            return;
+        }
+        self.visit(VisitSpec(
+            path=mod_path,
+            display_name=full,
+            text=text,
+            origin=ModuleOrigin.User,
+            via=imp.span,
+        ));
+    }
+
+    fn follow_std_source_import(
+        self,
+        imp: ImportDecl,
+        kind: ImportKind,
+        entry: StdSourceModule,
+    ) {
+        let at = self.stack_index(entry.path);
+        if at >= 0 {
+            self.cycle(at, entry.path, imp.span);
+            return;
+        }
+        imp.kind = kind;
+        if entry.path in self.seen {
+            return;
+        }
+        let origin = if entry.targets == Targets.NativeOnly {
+            ModuleOrigin.StdNativeOnly
+        } else {
+            ModuleOrigin.StdBoth
+        };
+        self.visit(VisitSpec(
+            path=entry.path,
+            display_name=entry.display_name,
+            text=entry.source,
+            origin=origin,
+            via=imp.span,
+        ));
+    }
+
+    fn annotate_std_diags(self, start: int) {
+        if len(self.std_files) == 0 {
+            return;
+        }
+        let items = self.resolver.diags.items;
+        let mut i = start;
+        while i < len(items) {
+            let diag = items[i];
+            let sp = diag_primary_span(diag);
+            if sp is not None {
+                let fid = diag_types.span_file(sp);
+                if fid in self.std_files {
+                    let entry_import = self.std_files[fid].via;
+                    if entry_import is not None {
+                        ensure_secondary(diag, entry_import, stdsrc_mod.REACHED_THROUGH_IMPORT_LABEL);
+                    }
+                    ensure_note(diag, stdsrc_mod.STD_BUG_NOTE);
+                }
+            }
+            i += 1;
+        }
+    }
+
+    fn cycle(self, at: int, target: str, closing: tuple<int, int, int>) {
+        let names: list<str> = [];
+        for frame in self.stack {
+            names.append(frame.path);
+        }
+        names.append(target);
+        let chain = " -> ".join(names);
+        let d = diag_types.Diagnostic.error(f"import cycle: {chain}");
+        d.add_label(closing, "this import closes the cycle");
+        let mut i = at;
+        while i + 1 < len(self.stack) {
+            let from_mod = self.stack[i].path;
+            let to_mod = self.stack[i + 1].path;
+            let sp = self.stack[i + 1].via;
+            if sp is not None {
+                d.add_secondary(sp, f"`{from_mod}` imports `{to_mod}` here");
+            }
+            i += 1;
+        }
+        d.add_help(
+            "move the declarations that both modules need into a third module that both can import",
+        );
+        if target == self.entry {
+            d.add_note("the entry module cannot be imported");
+        }
+        self.resolver.diags.emit(d);
+    }
+
+    fn check_paths(self) {
+        let found: list<PathConflict> = [];
+        for pm in self.order {
+            for item in pm.module.items {
+                match item {
+                    Item.Impl(_) => { continue; }
+                    _ => {}
+                }
+                let name = item.name();
+                if list_contains_str(pm.submodules, name.name) {
+                    found.append(PathConflict(
+                        mod_path=pm.path,
+                        is_std=pm.is_std,
+                        name=name,
+                    ));
+                }
+            }
+        }
+        for conflict in found {
+            let item_str = conflict.name.as_str();
+            let file = if conflict.is_std {
+                stdsrc_mod.std_submodule_display_path(conflict.mod_path, item_str)
+            } else {
+                let dir = conflict.mod_path.replace(".", "/");
+                f"{dir}/{item_str}.ty"
+            };
+            let (headline, label, help) = stdsrc_mod.item_file_conflict_texts(
+                conflict.mod_path,
+                item_str,
+                file,
+            );
+            let d = diag_types.Diagnostic.error(headline);
+            d.add_label(conflict.name.span, label);
+            d.add_help(help);
+            self.resolver.diags.emit(d);
+        }
+    }
+}

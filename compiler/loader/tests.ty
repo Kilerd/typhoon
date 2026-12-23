@@ -1,0 +1,505 @@
+# Self-tests for `compiler/stdsrc/` and `compiler/loader/`.
+
+import std.env;
+import std.fs;
+import std.process;
+
+import ast.items.ImportKind;
+import ast.items.ParsedModule;
+import diag.source_map;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.DirEntry;
+import loader.provider.EntryKind;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import stdsrc.mod as stdsrc_mod;
+import stdsrc.mod.StdSourceModule;
+import stdsrc.mod.StdSources;
+import stdsrc.mod.Targets;
+
+fn fail(msg: str) {
+    eprint(f"loader self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+fn check_eq_int(actual: int, expected: int, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {actual}, expected {expected}");
+    }
+}
+
+fn check_eq_str(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+fn check_eq_str_list(actual: list<str>, expected: list<str>, label: str) {
+    if len(actual) != len(expected) {
+        fail(f"{label}: length {len(actual)} != {len(expected)} ({actual} vs {expected})");
+    }
+    let mut i = 0;
+    while i < len(actual) {
+        if actual[i] != expected[i] {
+            fail(f"{label}: index {i} got {repr(actual[i])}, expected {repr(expected[i])}");
+        }
+        i += 1;
+    }
+}
+
+fn check_eq_opt_str(actual: str | None, expected: str, label: str) {
+    if actual is None {
+        fail(f"{label}: got None, expected {repr(expected)}");
+    } else if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+fn module_paths(modules: list<ParsedModule>) -> list<str> {
+    let out: list<str> = [];
+    for m in modules {
+        out.append(m.path);
+    }
+    return out;
+}
+
+fn diag_messages(diags: diag_types.DiagnosticBag) -> list<str> {
+    let out: list<str> = [];
+    for d in diags.items {
+        out.append(d.message);
+    }
+    return out;
+}
+
+fn load_mem(
+    files: list<tuple<str, str>>,
+    entry: str,
+) -> tuple<list<ParsedModule>, diag_types.DiagnosticBag, source_map.SourceMap> {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let sm = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let res = loader_mod.load(provider, entry, sm, diags);
+    if res is Err {
+        fail(f"load_mem({entry}) unexpected io error: {res}");
+        process.exit(1);
+    }
+    return (res, diags, sm);
+}
+
+fn load_mem_diags(files: list<tuple<str, str>>) -> diag_types.DiagnosticBag {
+    let (_mods, diags, _sm) = load_mem(files, "main.ty");
+    return diags;
+}
+
+fn load_ci(
+    files: list<tuple<str, str>>,
+) -> tuple<list<ParsedModule>, diag_types.DiagnosticBag> {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries_case_insensitive(files));
+    let sm = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let res = loader_mod.load(provider, "main.ty", sm, diags);
+    if res is Err {
+        fail(f"load_ci unexpected io error: {res}");
+        process.exit(1);
+    }
+    return (res, diags);
+}
+
+fn test_stdsrc_table_and_helpers() {
+    let prod = StdSources.production();
+    check_eq_int(len(prod.modules), 3, "stdsrc count");
+    check_eq_str(prod.modules[0].path, "std.http", "stdsrc[0].path");
+    check_eq_str(prod.modules[0].display_name, "<std>/http.ty", "stdsrc[0].display");
+    check_true(prod.modules[0].targets == Targets.NativeOnly, "std.http native only");
+    check_eq_str(prod.modules[1].path, "std.http.proto", "stdsrc[1].path");
+    check_eq_str(prod.modules[1].display_name, "<std>/http/proto.ty", "stdsrc[1].display");
+    check_true(prod.modules[1].targets == Targets.Both, "std.http.proto both");
+    check_eq_str(prod.modules[2].path, "std.json", "stdsrc[2].path");
+    check_eq_str(prod.modules[2].display_name, "<std>/json.ty", "stdsrc[2].display");
+    check_true(prod.modules[2].targets == Targets.Both, "std.json both");
+    check_eq_str_list(prod.direct_submodules("std.http"), ["proto"], "std.http submodules");
+
+    if fs.is_file("crates/std-sources/std/json.ty") {
+        let disk_http = fs.read_text("crates/std-sources/std/http.ty").expect("read http.ty");
+        let disk_proto = fs.read_text("crates/std-sources/std/http/proto.ty").expect("read proto.ty");
+        let disk_json = fs.read_text("crates/std-sources/std/json.ty").expect("read json.ty");
+        check_eq_str(prod.modules[0].source, disk_http, "std.http matches disk");
+        check_eq_str(prod.modules[1].source, disk_proto, "std.http.proto matches disk");
+        check_eq_str(prod.modules[2].source, disk_json, "std.json matches disk");
+    }
+
+    let custom = StdSources.from_modules([
+        StdSourceModule(path="std.alpha", display_name="<std>/alpha.ty", source="", targets=Targets.Both),
+        StdSourceModule(path="std.alpha.sub", display_name="<std>/alpha/sub.ty", source="", targets=Targets.Both),
+        StdSourceModule(path="std.alpha.sub.deep", display_name="<std>/alpha/sub/deep.ty", source="", targets=Targets.NativeOnly),
+        StdSourceModule(path="std.beta.only", display_name="<std>/beta/only.ty", source="", targets=Targets.Both),
+    ]);
+    let found = custom.find("std.alpha.sub");
+    if found is None {
+        fail("find std.alpha.sub: got None");
+    } else {
+        check_eq_str(found.display_name, "<std>/alpha/sub.ty", "find std.alpha.sub");
+    }
+    check_true(custom.find("std.beta") is None, "find std.beta none");
+    let pref = custom.first_with_prefix("std.beta");
+    if pref is None {
+        fail("first_with_prefix std.beta: got None");
+    } else {
+        check_eq_str(pref.path, "std.beta.only", "first_with_prefix std.beta");
+    }
+    check_true(custom.first_with_prefix("std.alp") is None, "first_with_prefix std.alp none");
+    check_eq_str_list(custom.direct_submodules("std.alpha"), ["sub"], "direct_submodules alpha");
+    check_eq_str_list(custom.direct_submodules("std.alpha.sub"), ["deep"], "direct_submodules alpha.sub");
+    check_eq_str_list(custom.direct_submodules("std.beta.only"), [], "direct_submodules beta.only");
+}
+
+fn test_stdsrc_texts() {
+    check_eq_int(len(stdsrc_mod.builtin_trait_names()), 11, "builtin trait count");
+    let eq_r = stdsrc_mod.invalid_import_segment_reason("Eq");
+    check_true(eq_r is not None and eq_r == "the name of a builtin trait", "invalid Eq");
+    let self_r = stdsrc_mod.invalid_import_segment_reason("self");
+    check_true(self_r is not None and self_r == "a keyword", "invalid self");
+    let cap_self_r = stdsrc_mod.invalid_import_segment_reason("Self");
+    check_true(cap_self_r is not None and cap_self_r == "a keyword", "invalid Self");
+    check_true(stdsrc_mod.invalid_import_segment_reason("geo") is None, "valid geo");
+    check_eq_str(
+        stdsrc_mod.std_submodule_display_path("std.http", "proto"),
+        "<std>/http/proto.ty",
+        "std_submodule_display_path",
+    );
+    let (h, l, hp) = stdsrc_mod.item_file_conflict_texts("geo", "shapes", "geo/shapes.ty");
+    check_eq_str(h, "item `shapes` of module `geo` has the same path as the module file `geo/shapes.ty`", "conflict headline");
+    check_eq_str(l, "`geo.shapes` would also name `geo/shapes.ty`", "conflict label");
+    check_eq_str(hp, "rename the item or the file", "conflict help");
+}
+
+fn test_memory_provider_and_order() {
+    let mp = MemoryProvider.from_entries([("a.ty", ""), ("d/b.ty", ""), ("d/e/c.ty", "")]);
+    let root = mp.list_dir("").expect("root dir");
+    check_eq_int(len(root), 2, "memory root entries");
+    check_true(root[0] == DirEntry.new("a.ty", EntryKind.File), "memory root[0]");
+    check_true(root[1] == DirEntry.new("d", EntryKind.Dir), "memory root[1]");
+    check_true(mp.list_dir("nope") is Err, "memory missing dir");
+    check_eq_str(mp.read_file("./d/b.ty").expect("dot slash"), "", "memory normalize read");
+
+    let (mods, diags, _) = load_mem([
+        ("main.ty", "import b;\nimport a;\n\nfn main() {}\n"),
+        ("a.ty", "import c;\n"),
+        ("b.ty", "import c;\nimport a;\n"),
+        ("c.ty", ""),
+    ], "main.ty");
+    check_true(diags.is_empty(), "post-order no diags");
+    check_eq_str_list(module_paths(mods), ["c", "a", "b", "main"], "post-order paths");
+    check_true(mods[3].is_entry, "entry is last");
+    check_true(not mods[0].is_entry and not mods[1].is_entry and not mods[2].is_entry, "deps not entry");
+
+    let (mods2, diags2, sm2) = load_mem([
+        ("main.ty", "import geo;\nimport geo.shapes;\nimport geo.shapes.Circle;\nimport geo.PI;\n\nfn main() {}\n"),
+        ("geo.ty", "pub const PI: float = 3.14;\n"),
+        ("geo/shapes.ty", "pub struct Circle {}\n"),
+        ("geo/area.ty", ""),
+        ("geo/notes.txt", ""),
+        ("geo/deep/x.ty", ""),
+    ], "main.ty");
+    check_true(diags2.is_empty(), "kinds no diags");
+    check_eq_str_list(module_paths(mods2), ["geo", "geo.shapes", "main"], "dedup paths");
+    check_eq_int(sm2.len(), 3, "read once");
+    check_eq_str_list(mods2[0].submodules, ["area", "shapes"], "submodules list");
+    let imps = mods2[2].module.imports;
+    check_true(imps[0].kind == ImportKind.Module, "kind 0 Module");
+    check_true(imps[1].kind == ImportKind.Module, "kind 1 Module");
+    check_true(imps[2].kind == ImportKind.Item, "kind 2 Item");
+    check_true(imps[3].kind == ImportKind.Item, "kind 3 Item");
+}
+
+fn test_resolution_errors_and_helps() {
+    let (mods, diags, _) = load_mem([
+        ("main.ty", "import nope;\nimport geo;\n\nfn main() {}\n"),
+        ("geo.ty", ""),
+    ], "main.ty");
+    check_eq_str_list(diag_messages(diags), ["cannot find module `nope`"], "missing mod msg");
+    check_eq_str_list(diags.items[0].notes, ["no file `nope.ty` exists"], "missing mod note");
+    check_eq_str_list(module_paths(mods), ["geo", "main"], "rest still loads");
+    check_true(mods[1].module.imports[0].kind == ImportKind.Unresolved, "missing kind unresolved");
+
+    let d_item = load_mem_diags([("main.ty", "import geo.shapes.Circle;\n\nfn main() {}\n")]);
+    check_eq_str_list(diag_messages(d_item), ["cannot find module or item `geo.shapes.Circle`"], "missing item msg");
+    check_eq_str_list(
+        d_item.items[0].notes,
+        ["neither the module file `geo/shapes/Circle.ty` nor the parent module file `geo/shapes.ty` exists"],
+        "missing item note",
+    );
+
+    let d_dir = load_mem_diags([
+        ("main.ty", "import geo;\n\nfn main() {}\n"),
+        ("geo/shapes.ty", ""),
+    ]);
+    check_eq_str_list(
+        d_dir.items[0].helps,
+        ["`geo` is a directory; import a module in it, such as `import geo.shapes`"],
+        "dir help",
+    );
+
+    let d_meth = load_mem_diags([
+        ("main.ty", "import geo.Point.origin;\nimport geo.Shape.Circle;\n\nfn main() {}\n"),
+        ("geo.ty", "pub struct Point {}\npub union Shape {\n    Circle\n}\n"),
+    ]);
+    check_eq_int(d_meth.len(), 2, "method + variant diags");
+    check_eq_str_list(
+        d_meth.items[0].helps,
+        ["methods and associated functions cannot be imported; write `import geo.Point` and call `Point.origin(...)`"],
+        "method import help",
+    );
+    check_eq_str_list(
+        d_meth.items[1].helps,
+        ["variants/members cannot be imported individually; import the union or enum with `import geo.Shape` and write `Shape.Circle`"],
+        "variant import help",
+    );
+
+    let (m_std, d_std, _) = load_mem([
+        ("main.ty", "import std.io;\nimport std.fs.read_text;\nimport geo.Eq;\nimport geo.self;\n\nfn main() {}\n"),
+        ("std.ty", "syntax error {{{{"),
+        ("std/io.ty", "syntax error {{{{"),
+        ("geo.ty", ""),
+    ], "main.ty");
+    check_eq_str_list(
+        diag_messages(d_std),
+        ["`Eq` cannot appear in an import path", "`self` cannot appear in an import path"],
+        "invalid segments",
+    );
+    check_eq_str_list(module_paths(m_std), ["main"], "std virtual");
+    check_true(m_std[0].module.imports[0].kind == ImportKind.Std, "std.io Std");
+    check_true(m_std[0].module.imports[1].kind == ImportKind.Std, "std.fs.read_text Std");
+    check_true(m_std[0].module.imports[2].kind == ImportKind.Unresolved, "geo.Eq Unresolved");
+}
+
+fn test_case_sensitivity() {
+    let (m1, d1) = load_ci([
+        ("main.ty", "import Geo.shapes;\n\nfn main() {}\n"),
+        ("geo/shapes.ty", ""),
+    ]);
+    check_eq_str_list(diag_messages(d1), ["cannot find module or item `Geo.shapes`"], "ci dir msg");
+    check_eq_str_list(
+        d1.items[0].helps,
+        ["a directory named `geo` exists; module names are case-sensitive"],
+        "ci dir help",
+    );
+    check_eq_int(len(m1), 1, "ci dir not loaded");
+
+    let (_, d2) = load_ci([
+        ("main.ty", "import geo.Shapes;\n\nfn main() {}\n"),
+        ("geo/shapes.ty", ""),
+    ]);
+    check_eq_str_list(
+        d2.items[0].helps,
+        ["a file named `shapes.ty` exists; module names are case-sensitive"],
+        "ci file help",
+    );
+
+    let (m3, d3) = load_ci([
+        ("main.ty", "import geo.shapes;\nimport Geo.shapes as s;\n\nfn main() {}\n"),
+        ("geo/shapes.ty", ""),
+    ]);
+    check_eq_str_list(diag_messages(d3), ["cannot find module or item `Geo.shapes`"], "ci no dup");
+    check_eq_str_list(module_paths(m3), ["geo.shapes", "main"], "ci single load");
+
+    let (m4, d4) = load_ci([
+        ("main.ty", "import geo;\n\nfn main() {}\n"),
+        ("geo.ty", "fn shapes() {}\n"),
+        ("Geo/shapes.ty", ""),
+    ]);
+    check_true(d4.is_empty(), "ci exact dir submodules no conflict");
+    check_eq_str_list(m4[0].submodules, [], "ci exact dir submodules empty");
+}
+
+fn test_cycles_conflicts_and_entry() {
+    let (mods, diags, sm) = load_mem([
+        ("main.ty", "import a;\n\nfn main() {}\n"),
+        ("a.ty", "import b;\n"),
+        ("b.ty", "import a;\n"),
+    ], "main.ty");
+    check_eq_str_list(diag_messages(diags), ["import cycle: main -> a -> b -> a"], "cycle msg");
+    check_eq_int(len(diags.items[0].labels), 2, "cycle labels count");
+    check_true(diags.items[0].labels[0].style == diag_types.LabelStyle.Primary, "cycle label 0 primary");
+    check_true(diags.items[0].labels[1].style == diag_types.LabelStyle.Secondary, "cycle label 1 secondary");
+    check_eq_opt_str(sm.span_text(diags.items[0].labels[0].span), "import a", "cycle label 0 text");
+    check_eq_opt_str(sm.span_text(diags.items[0].labels[1].span), "import b", "cycle label 1 text");
+    check_eq_int(len(diags.items[0].notes), 0, "non-entry cycle no note");
+    check_eq_str_list(module_paths(mods), ["b", "a", "main"], "cycle post-order");
+
+    let d_entry = load_mem_diags([
+        ("main.ty", "import geo;\n\npub fn helper() {}\n\nfn main() {}\n"),
+        ("geo.ty", "import main.helper;\n"),
+    ]);
+    check_eq_str_list(diag_messages(d_entry), ["import cycle: main -> geo -> main"], "entry cycle msg");
+    check_eq_str_list(d_entry.items[0].notes, ["the entry module cannot be imported"], "entry cycle note");
+
+    let d_conf = load_mem_diags([
+        ("main.ty", "import geo;\n\nfn main() {}\n"),
+        ("geo.ty", "fn shapes() {}\n"),
+        ("geo/shapes.ty", ""),
+    ]);
+    check_eq_str_list(
+        diag_messages(d_conf),
+        ["item `shapes` of module `geo` has the same path as the module file `geo/shapes.ty`"],
+        "item/file conflict msg",
+    );
+    check_eq_str_list(d_conf.items[0].helps, ["rename the item or the file"], "conflict help");
+
+    let (m_sub, d_sub, sm_sub) = load_mem([
+        ("app/main.ty", "import geo;\n\nfn main() {}\n"),
+        ("app/geo.ty", "fn main() {}\n"),
+    ], "app/main.ty");
+    check_true(d_sub.is_empty(), "sub entry no diags");
+    check_eq_str_list(module_paths(m_sub), ["geo", "main"], "sub entry paths");
+    check_eq_str(sm_sub.name(m_sub[0].file), "app/geo.ty", "sub entry display 0");
+    check_eq_str(sm_sub.name(m_sub[1].file), "app/main.ty", "sub entry display 1");
+
+    let empty_p = SourceProvider.memory(MemoryProvider.new());
+    let miss_res = loader_mod.load(empty_p, "main.ty", source_map.SourceMap.new(), diag_types.DiagnosticBag.new());
+    check_true(miss_res is Err, "missing entry returns Err");
+}
+
+fn test_embedded_std_and_single_source() {
+    let (m_prod, d_prod, sm_prod) = load_mem([
+        ("main.ty", "import std.json;\nimport std.http;\nimport std.json.Writer.new;\n\nfn main() {}\n"),
+    ], "main.ty");
+    check_eq_str_list(diag_messages(d_prod), ["cannot find module or item `std.json.Writer.new`"], "std method import");
+    check_eq_str_list(module_paths(m_prod), ["std.json", "std.http.proto", "std.http", "main"], "prod std post-order");
+    check_true(m_prod[0].is_std and not m_prod[0].native_only, "std.json flags");
+    check_true(m_prod[1].is_std and not m_prod[1].native_only, "std.http.proto flags");
+    check_true(m_prod[2].is_std and m_prod[2].native_only, "std.http flags");
+    check_eq_str(sm_prod.name(m_prod[0].file), "<std>/json.ty", "std.json display");
+    check_eq_str(sm_prod.name(m_prod[2].file), "<std>/http.ty", "std.http display");
+
+    # Single-source verbatim name and silent classification.
+    let sm1 = source_map.SourceMap.new();
+    let d1 = diag_types.DiagnosticBag.new();
+    let ss1 = loader_mod.load_single_source(
+        "a//b.ty",
+        "import helper;\nimport std;\nimport std.io;\nimport std.Eq;\n\nfn main() {}\n",
+        sm1,
+        d1,
+    );
+    check_true(not d1.has_errors(), "single source no errors");
+    check_eq_int(len(ss1), 1, "single source len");
+    check_eq_str(ss1[0].path, "b", "single source stem");
+    check_eq_str(sm1.name(ss1[0].file), "a//b.ty", "single source verbatim");
+    check_true(ss1[0].module.imports[0].kind == ImportKind.Unresolved, "ss helper unresolved");
+    check_true(ss1[0].module.imports[3].kind == ImportKind.Std, "ss std.Eq Std");
+
+    # Embedded `<std>/...` internal error annotation (`STD_BUG_NOTE` + `REACHED_THROUGH_IMPORT_LABEL`).
+    let broken_std = StdSources.from_modules([
+        StdSourceModule(path="std.bad", display_name="<std>/bad.ty", source="fn f( {\n", targets=Targets.Both),
+    ]);
+    let sm_bad = source_map.SourceMap.new();
+    let d_bad = diag_types.DiagnosticBag.new();
+    let _ = loader_mod.load_single_source_with_std_sources(
+        "main.ty",
+        "import std.bad;\n\nfn main() {}\n",
+        broken_std,
+        sm_bad,
+        d_bad,
+    );
+    check_true(d_bad.has_errors(), "broken std produces error");
+    let mut saw_bug_note = False;
+    let mut saw_reached = False;
+    for note in d_bad.items[0].notes {
+        if note == stdsrc_mod.STD_BUG_NOTE {
+            saw_bug_note = True;
+        }
+    }
+    for lbl in d_bad.items[0].labels {
+        if lbl.message == stdsrc_mod.REACHED_THROUGH_IMPORT_LABEL {
+            saw_reached = True;
+        }
+    }
+    check_true(saw_bug_note, "broken std annotated with STD_BUG_NOTE");
+    check_true(saw_reached, "broken std annotated with REACHED_THROUGH_IMPORT_LABEL");
+}
+
+fn test_fs_load_fixture() {
+    if not fs.is_file("tests/run/modules_imports/main.ty") {
+        return;
+    }
+    let sm = source_map.SourceMap.new();
+    let d = diag_types.DiagnosticBag.new();
+    let res = loader_mod.load(SourceProvider.fs(), "tests/run/modules_imports/main.ty", sm, d);
+    if res is Err {
+        fail(f"FsProvider failed to read modules_imports: {res}");
+        process.exit(1);
+    }
+    check_true(d.is_empty(), "modules_imports no diags");
+    check_eq_str_list(module_paths(res), ["geo", "geo.shapes", "main"], "modules_imports order");
+    check_eq_str_list(res[0].submodules, ["shapes"], "modules_imports geo submodules");
+    check_true(res[2].is_entry, "modules_imports entry last");
+}
+
+fn test_fs_load_compiler_main() {
+    test_fs_load_fixture();
+    if env.get("TYPHOON_GC_STRESS") is not None {
+        return;
+    }
+    if not fs.is_file("compiler/main.ty") {
+        return;
+    }
+    let sm1 = source_map.SourceMap.new();
+    let d1 = diag_types.DiagnosticBag.new();
+    let r1 = loader_mod.load(SourceProvider.fs(), "compiler/main.ty", sm1, d1);
+    if r1 is Err {
+        fail(f"FsProvider failed to read compiler/main.ty: {r1}");
+        process.exit(1);
+    }
+    if d1.has_errors() {
+        fail(f"FsProvider loaded compiler/main.ty with {d1.error_count()} errors: {d1.items[0].message}");
+    }
+    check_true(len(r1) >= 55, f"expected >= 55 modules in compiler/main.ty, got {len(r1)}");
+    let last = r1[len(r1) - 1];
+    check_eq_str(last.path, "main", "compiler last module is main");
+    check_true(last.is_entry, "compiler last module is_entry");
+
+    let paths1 = module_paths(r1);
+    let sm2 = source_map.SourceMap.new();
+    let d2 = diag_types.DiagnosticBag.new();
+    let r2 = loader_mod.load(SourceProvider.fs(), "compiler/main.ty", sm2, d2).expect("second load");
+    check_eq_str_list(paths1, module_paths(r2), "compiler/main.ty deterministic post-order");
+
+    let mut idx_provider = -1;
+    let mut idx_resolve = -1;
+    let mut idx_graph = -1;
+    let mut idx_mod = -1;
+    let mut idx_tests = -1;
+    let mut i = 0;
+    while i < len(paths1) {
+        let p = paths1[i];
+        if p == "loader.provider" { idx_provider = i; }
+        else if p == "loader.resolve" { idx_resolve = i; }
+        else if p == "loader.graph" { idx_graph = i; }
+        else if p == "loader.mod" { idx_mod = i; }
+        else if p == "loader.tests" { idx_tests = i; }
+        i += 1;
+    }
+    check_true(
+        idx_provider >= 0 and idx_provider < idx_resolve and idx_resolve < idx_graph
+            and idx_graph < idx_mod and idx_mod < idx_tests,
+        "loader dependency post-order",
+    );
+}
+
+pub fn run_loader_self_test() {
+    test_stdsrc_table_and_helpers();
+    test_stdsrc_texts();
+    test_memory_provider_and_order();
+    test_resolution_errors_and_helps();
+    test_case_sensitivity();
+    test_cycles_conflicts_and_entry();
+    test_embedded_std_and_single_source();
+    test_fs_load_compiler_main();
+}

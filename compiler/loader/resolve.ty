@@ -1,0 +1,464 @@
+# Import path resolution and cached exact-case directory lookups
+# (1:1 port of crates/loader/src/resolve.rs and listing helpers in graph.rs).
+
+import ast.items.Item;
+import ast.types.Ident;
+import ast.types.Path;
+import diag.source_map;
+import diag.types as diag_types;
+import loader.provider.DirEntry;
+import loader.provider.EntryKind;
+import loader.provider.SourceProvider;
+import parser.mod as parser_mod;
+import stdsrc.mod as stdsrc_mod;
+import stdsrc.mod.StdSourceModule;
+import stdsrc.mod.StdSources;
+import support.lists;
+import support.path as path_util;
+
+# Whether the loader is walking files on disk/provider or a single in-memory
+# source string.
+pub enum LoadMode {
+    Path
+    SingleSource
+}
+
+# What an import path resolves to.
+pub union Target {
+    Module(str)
+    Item(str)
+    StdSourceModule(StdSourceModule)
+    StdSourceItem(StdSourceModule)
+    Std
+}
+
+pub struct CachedListing {
+    entries: list<DirEntry> | None
+}
+
+fn rsplit_once_slash(rel: str) -> tuple<str, str> {
+    let raw = rel.encode();
+    let mut i = len(raw) - 1;
+    while i >= 0 {
+        if raw[i] == 0x2F {
+            let left = raw[0:i].decode().expect("utf8");
+            let right = raw[i + 1:len(raw)].decode().expect("utf8");
+            return (left, right);
+        }
+        i -= 1;
+    }
+    return ("", rel);
+}
+
+fn strip_ty_suffix(name: str) -> str | None {
+    if not name.endswith(".ty") {
+        return None;
+    }
+    let raw = name.encode();
+    return raw[0:len(raw) - 3].decode().expect("utf8");
+}
+
+fn ascii_lower_byte(b: int) -> int {
+    if b >= 0x41 and b <= 0x5A {
+        return b + 32;
+    }
+    return b;
+}
+
+fn eq_ignore_ascii_case(a: str, b: str) -> bool {
+    let ra = a.encode();
+    let rb = b.encode();
+    if len(ra) != len(rb) {
+        return False;
+    }
+    let mut i = 0;
+    while i < len(ra) {
+        if ascii_lower_byte(ra[i]) != ascii_lower_byte(rb[i]) {
+            return False;
+        }
+        i += 1;
+    }
+    return True;
+}
+
+# Formats the help line for importing an enum variant directly.
+pub fn variant_import_help(owner: str, ty: str, variant: str) -> str {
+    return f"variants/members cannot be imported individually; import the union or enum with `import {owner}.{ty}` and write `{ty}.{variant}`";
+}
+
+# Formats the help line for importing a method or associated function directly.
+pub fn method_import_help(owner: str, ty: str, member: str) -> str {
+    return f"methods and associated functions cannot be imported; write `import {owner}.{ty}` and call `{ty}.{member}(...)`";
+}
+
+# Returns the first disallowed segment of `path` together with its reason.
+pub fn first_invalid_segment(path: Path) -> tuple<Ident, str> | None {
+    for segment in path.segments {
+        let why = stdsrc_mod.invalid_import_segment_reason(segment.as_str());
+        if why is not None {
+            return (segment, why);
+        }
+    }
+    return None;
+}
+
+fn path_segment_names(path: Path) -> list<str> {
+    let out: list<str> = [];
+    for seg in path.segments {
+        out.append(seg.as_str());
+    }
+    return out;
+}
+
+# Resolves import paths against `SourceProvider` and `StdSources`, caching
+# exact-case directory listings below `root`.
+pub struct Resolver {
+    provider: SourceProvider
+    mode: LoadMode
+    std_sources: StdSources
+    root: str
+    diags: diag_types.DiagnosticBag
+    listings: dict<str, CachedListing>
+}
+
+impl Resolver {
+    pub fn new(
+        provider: SourceProvider,
+        mode: LoadMode,
+        std_sources: StdSources,
+        root: str,
+        diags: diag_types.DiagnosticBag,
+    ) -> Self {
+        let listings: dict<str, CachedListing> = {};
+        return Resolver(
+            provider=provider,
+            mode=mode,
+            std_sources=std_sources,
+            root=root,
+            diags=diags,
+            listings=listings,
+        );
+    }
+
+    # The listing of the directory `rel` below the root, or `None` unless every
+    # segment of `rel` names a directory byte for byte in its parent's listing.
+    pub fn listing(self, rel: str) -> list<DirEntry> | None {
+        if rel != "" {
+            let (parent, name) = rsplit_once_slash(rel);
+            let parent_entries = self.listing(parent);
+            if parent_entries is None {
+                return None;
+            }
+            let mut exact = False;
+            for entry in parent_entries {
+                if entry.kind == EntryKind.Dir and entry.name == name {
+                    exact = True;
+                    break;
+                }
+            }
+            if not exact {
+                return None;
+            }
+        }
+        return self.read_listing(rel);
+    }
+
+    fn read_listing(self, rel: str) -> list<DirEntry> | None {
+        if rel not in self.listings {
+            let res = self.provider.list_dir(path_util.join(self.root, rel));
+            if res is Err {
+                self.listings[rel] = CachedListing(entries=None);
+            } else {
+                self.listings[rel] = CachedListing(entries=res);
+            }
+        }
+        return self.listings[rel].entries;
+    }
+
+    # Whether the file `rel` below the root exists, by exact byte-for-byte name.
+    pub fn has_file(self, rel: str) -> bool {
+        let (dir, name) = rsplit_once_slash(rel);
+        let entries = self.listing(dir);
+        if entries is None {
+            return False;
+        }
+        for entry in entries {
+            if entry.kind == EntryKind.File and entry.name == name {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # Sorted stems of the `.ty` module files directly below module `mod_path`.
+    pub fn submodules(self, mod_path: str) -> list<str> {
+        let dir = mod_path.replace(".", "/");
+        let entries = self.listing(dir);
+        if entries is None {
+            let empty: list<str> = [];
+            return empty;
+        }
+        let stems: list<str> = [];
+        for entry in entries {
+            if entry.kind == EntryKind.File {
+                let stem = strip_ty_suffix(entry.name);
+                if stem is not None {
+                    stems.append(stem);
+                }
+            }
+        }
+        return sorted(stems);
+    }
+
+    # Resolves `path` to a module or item target, or `None` after reporting why
+    # it names neither.
+    pub fn resolve(
+        self,
+        path: Path,
+        current_module: str,
+        current_is_std: bool,
+    ) -> Target | None {
+        if current_is_std and path.first().as_str() != "std" {
+            let target = path.text();
+            let d = diag_types.Diagnostic.error(
+                f"standard library module `{current_module}` cannot import non-`std` module `{target}`",
+            );
+            d.add_label(path.span(), "standard library modules may only import `std` modules");
+            self.diags.emit(d);
+            return None;
+        }
+        if self.mode == LoadMode.SingleSource {
+            return self.resolve_single_source(path);
+        }
+        if not self.valid_segments(path) {
+            return None;
+        }
+        if path.first().as_str() == "std" {
+            return self.resolve_std_source(path);
+        }
+        let segments = path_segment_names(path);
+        let joined_slash = "/".join(segments);
+        let module_file = f"{joined_slash}.ty";
+        if self.has_file(module_file) {
+            return Target.Module(".".join(segments));
+        }
+        if len(segments) >= 2 {
+            let parent = lists.slice_str(segments, 0, len(segments) - 1);
+            let parent_slash = "/".join(parent);
+            if self.has_file(f"{parent_slash}.ty") {
+                return Target.Item(".".join(parent));
+            }
+        }
+        self.not_found(path, segments);
+        return None;
+    }
+
+    fn resolve_single_source(self, path: Path) -> Target | None {
+        if path.first().as_str() != "std" {
+            return None;
+        }
+        if first_invalid_segment(path) is not None {
+            return Target.Std;
+        }
+        return self.resolve_std_source(path);
+    }
+
+    fn resolve_std_source(self, path: Path) -> Target | None {
+        let segments = path_segment_names(path);
+        let n = len(segments);
+        if n == 1 {
+            return Target.Std;
+        }
+        let full = ".".join(segments);
+        let found_full = self.std_sources.find(full);
+        if found_full is not None {
+            return Target.StdSourceModule(found_full);
+        }
+        if n >= 3 {
+            let parent = ".".join(lists.slice_str(segments, 0, n - 1));
+            let found_parent = self.std_sources.find(parent);
+            if found_parent is not None {
+                return Target.StdSourceItem(found_parent);
+            }
+        }
+        if n >= 4 {
+            let grand = ".".join(lists.slice_str(segments, 0, n - 2));
+            if self.std_sources.find(grand) is not None {
+                let ty = segments[n - 2];
+                let member = segments[n - 1];
+                let d = diag_types.Diagnostic.error(f"cannot find module or item `{full}`");
+                d.add_label(path.span(), "no module or item at this path");
+                d.add_help(method_import_help(grand, ty, member));
+                self.diags.emit(d);
+                return None;
+            }
+        }
+        return Target.Std;
+    }
+
+    fn valid_segments(self, path: Path) -> bool {
+        let bad = first_invalid_segment(path);
+        if bad is None {
+            return True;
+        }
+        let (segment, why) = bad;
+        let text = segment.as_str();
+        let d = diag_types.Diagnostic.error(f"`{text}` cannot appear in an import path");
+        d.add_label(segment.span, f"`{text}` is {why}");
+        self.diags.emit(d);
+        return False;
+    }
+
+    fn not_found(self, path: Path, segments: list<str>) {
+        let text = path.text();
+        let joined_slash = "/".join(segments);
+        let module_file = f"{joined_slash}.ty";
+        let d = self.build_not_found_diag(path, text, segments, module_file);
+        let mod_help = self.case_help(module_file);
+        if mod_help is not None {
+            d.add_help(mod_help);
+        }
+        let dir_help = self.directory_help(segments);
+        if dir_help is not None {
+            d.add_help(dir_help);
+        }
+        self.add_owner_member_help(d, segments);
+        self.diags.emit(d);
+    }
+
+    fn build_not_found_diag(
+        self,
+        path: Path,
+        text: str,
+        segments: list<str>,
+        module_file: str,
+    ) -> diag_types.Diagnostic {
+        if len(segments) >= 2 {
+            let parent = lists.slice_str(segments, 0, len(segments) - 1);
+            let parent_slash = "/".join(parent);
+            let parent_file = f"{parent_slash}.ty";
+            let d = diag_types.Diagnostic.error(f"cannot find module or item `{text}`");
+            d.add_label(path.span(), "no module or item at this path");
+            d.add_note(
+                f"neither the module file `{module_file}` nor the parent module file `{parent_file}` exists",
+            );
+            let p_help = self.case_help(parent_file);
+            if p_help is not None {
+                d.add_help(p_help);
+            }
+            return d;
+        }
+        let d = diag_types.Diagnostic.error(f"cannot find module `{text}`");
+        d.add_label(path.span(), "no module at this path");
+        d.add_note(f"no file `{module_file}` exists");
+        return d;
+    }
+
+    fn add_owner_member_help(self, d: diag_types.Diagnostic, segments: list<str>) {
+        let n = len(segments);
+        if n < 3 {
+            return;
+        }
+        let owner = lists.slice_str(segments, 0, n - 2);
+        let owner_slash = "/".join(owner);
+        let owner_file = f"{owner_slash}.ty";
+        if not self.has_file(owner_file) {
+            return;
+        }
+        let ty = segments[n - 2];
+        let member = segments[n - 1];
+        let owner_mod = ".".join(owner);
+        if self.declares_variant(owner_file, ty, member) {
+            d.add_help(variant_import_help(owner_mod, ty, member));
+        } else {
+            d.add_help(method_import_help(owner_mod, ty, member));
+        }
+    }
+
+    fn declares_variant(self, rel: str, name: str, member: str) -> bool {
+        let text = self.provider.read_file(path_util.join(self.root, rel));
+        if text is Err {
+            return False;
+        }
+        let sm = source_map.SourceMap.new();
+        let file_id = sm.add(rel, text);
+        let tmp_diags = diag_types.DiagnosticBag.new();
+        let module = parser_mod.parse_module(file_id, sm.text(file_id), tmp_diags);
+        for item in module.items {
+            match item {
+                Item.Enum(decl) => {
+                    if decl.name.as_str() == name {
+                        for v in decl.variants {
+                            if v.name.as_str() == member {
+                                return True;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        return False;
+    }
+
+    fn case_help(self, rel: str) -> str | None {
+        let segments = rel.split("/");
+        let n = len(segments);
+        let mut at = 0;
+        while at < n {
+            let name = segments[at];
+            let is_last = at + 1 == n;
+            let kind = if is_last { EntryKind.File } else { EntryKind.Dir };
+            let noun = if is_last { "file" } else { "directory" };
+            let dir_rel = "/".join(lists.slice_str(segments, 0, at));
+            let entries = self.listing(dir_rel);
+            if entries is None {
+                return None;
+            }
+            let mut exact = False;
+            for entry in entries {
+                if entry.kind == kind and entry.name == name {
+                    exact = True;
+                    break;
+                }
+            }
+            if exact {
+                at += 1;
+                continue;
+            }
+            for entry in entries {
+                if entry.kind == kind and eq_ignore_ascii_case(entry.name, name) {
+                    return f"a {noun} named `{entry.name}` exists; module names are case-sensitive";
+                }
+            }
+            return None;
+        }
+        return None;
+    }
+
+    fn directory_help(self, segments: list<str>) -> str | None {
+        let dir = "/".join(segments);
+        let entries = self.listing(dir);
+        if entries is None {
+            return None;
+        }
+        let mut best: str | None = None;
+        for entry in entries {
+            if entry.kind == EntryKind.File {
+                let stem = strip_ty_suffix(entry.name);
+                if stem is not None {
+                    if best is None {
+                        best = stem;
+                    } else if stem < best {
+                        best = stem;
+                    }
+                }
+            }
+        }
+        if best is None {
+            return None;
+        }
+        let dotted = ".".join(segments);
+        return f"`{dir}` is a directory; import a module in it, such as `import {dotted}.{best}`";
+    }
+}
