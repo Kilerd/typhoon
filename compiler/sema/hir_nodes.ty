@@ -1,0 +1,257 @@
+# The mutually recursive core of the typed high-level IR: expressions,
+# statements, and blocks.
+#
+# Co-located in one module because the import graph is acyclic while `HirExpr`
+# contains blocks (`HirExprKind.Seq`) and `HirStmt` contains expressions.
+#
+# Every name is resolved: locals and functions are `int` ids, constants are
+# folded into literals. Every expression carries its type id, and operators are
+# already split per operand type, so a backend never asks "what type is this?".
+
+import ast.ops.Variant;
+import sema.hir_kinds.BytesMethod;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.ExternRet;
+import sema.hir_kinds.ExternType;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.MinMax;
+import sema.hir_kinds.NumberKind;
+import sema.hir_kinds.PropagateKind;
+import sema.hir_kinds.StrMethod;
+import sema.hir_std.StdFn;
+
+pub struct HirExpr {
+    kind: HirExprKind
+    ty: int
+    span: tuple<int, int, int>
+}
+
+impl HirExpr {
+    pub fn new(kind: HirExprKind, ty: int, span: tuple<int, int, int>) -> Self {
+        return HirExpr(kind=kind, ty=ty, span=span);
+    }
+}
+
+pub struct HirBlock {
+    stmts: list<HirStmt>
+}
+
+impl HirBlock {
+    pub fn empty() -> Self {
+        return HirBlock(stmts=[]);
+    }
+}
+
+# One case of a `HirStmt.Switch`; the values of a switch are distinct.
+pub struct HirSwitchArm {
+    value: int
+    body: HirBlock
+}
+
+# `elif` chains are nested in `else_`. The three-way split of an indexed store
+# (`SetIndex` on a `list`, `SetByte` on `bytes`, `DictSet` on a `dict`) follows
+# the type of the container. `Group` stands for several statements lowered from
+# one source statement. `Panic` and `ProcessExit` never fall through, and no
+# case of a `Switch` falls into the next.
+pub union HirStmt {
+    Assign(local: int, value: HirExpr)
+    Expr(HirExpr)
+    If(cond: HirExpr, then: HirBlock, else_: HirBlock | None)
+    While(cond: HirExpr, body: HirBlock)
+    ForRange(var: int, start: HirExpr, stop: HirExpr, step: HirExpr, body: HirBlock)
+    ForEach(var: int, iter: HirExpr, over: IterKind, body: HirBlock)
+    SetIndex(list: HirExpr, index: HirExpr, value: HirExpr)
+    SetByte(bytes: HirExpr, index: HirExpr, value: HirExpr)
+    DictSet(dict: HirExpr, key: HirExpr, value: HirExpr)
+    SetField(obj: HirExpr, struct_id: int, field: int, value: HirExpr)
+    Group(HirBlock)
+    Return(HirExpr | None)
+    Panic(HirExpr)
+    ProcessExit(HirExpr)
+    Switch(scrutinee: HirExpr, cases: list<HirSwitchArm>, default: HirBlock)
+    Break
+    Continue
+}
+
+pub union HirFStringPart {
+    Literal(str)
+    Value(expr: HirExpr, spec: FormatSpec)
+}
+
+pub struct HirDictEntry {
+    key: HirExpr
+    value: HirExpr
+}
+
+# A call to a C function declared in an `extern` block: `symbol` is the C name,
+# `display` the name qualified by its block, and `params` runs parallel to
+# `args`.
+pub struct HirExternCall {
+    symbol: str
+    display: str
+    params: list<ExternType>
+    ret: ExternRet
+    args: list<HirExpr>
+}
+
+# The expressions on `bytes`, `ord` / `chr`, and `float` bit conversions.
+# `Slice` and `Concat` return a fresh copy; the `op` of `Eq` is `Eq` or `Ne`.
+pub union HirBytesExpr {
+    Literal(bytes)
+    Get(bytes: HirExpr, index: HirExpr)
+    Len(HirExpr)
+    Slice(bytes: HirExpr, start: HirExpr, stop: HirExpr)
+    Concat(lhs: HirExpr, rhs: HirExpr)
+    Eq(op: CmpOp, lhs: HirExpr, rhs: HirExpr)
+    Method(op: BytesMethod, recv: HirExpr, args: list<HirExpr>)
+    Ord(HirExpr)
+    Chr(HirExpr)
+    FloatToBits(HirExpr)
+    FloatFromBits(HirExpr)
+}
+
+# What an expression computes.
+#
+# Several variants hold their operands in *parameter* or declaration order;
+# `eval_order` then lists indices into them in source evaluation order, because
+# keyword arguments are matched by name but evaluated as written.
+pub union HirExprKind {
+    Int(int)
+    Float(float)
+    Bool(bool)
+    Str(str)
+    Bytes(HirBytesExpr)
+    Unit
+    Local(int)
+
+    # ---- Scalars ----
+    IntNeg(HirExpr)
+    IntNot(HirExpr)
+    FloatNeg(HirExpr)
+    Not(HirExpr)
+    IntBin(op: IntOp, lhs: HirExpr, rhs: HirExpr)
+    # `int ** 2`, lowered to a multiplication.
+    IntSquare(HirExpr)
+    FloatBin(op: FloatOp, lhs: HirExpr, rhs: HirExpr)
+    # `x ** 0.5` and `x ** 2.0`.
+    FloatSqrt(HirExpr)
+    FloatSquare(HirExpr)
+    # `int / int`, which yields a `float`.
+    IntDiv(lhs: HirExpr, rhs: HirExpr)
+    IntCmp(op: CmpOp, lhs: HirExpr, rhs: HirExpr)
+    FloatCmp(op: CmpOp, lhs: HirExpr, rhs: HirExpr)
+    BoolCmp(op: CmpOp, lhs: HirExpr, rhs: HirExpr)
+    StrCmp(op: CmpOp, lhs: HirExpr, rhs: HirExpr)
+    StrConcat(lhs: HirExpr, rhs: HirExpr)
+    And(lhs: HirExpr, rhs: HirExpr)
+    Or(lhs: HirExpr, rhs: HirExpr)
+    Call(func: int, args: list<HirExpr>, eval_order: list<int>)
+    IntToFloat(HirExpr)
+    FloatToInt(HirExpr)
+    # `float(x)` on a `float`, kept as an arithmetic fence.
+    FloatFence(HirExpr)
+    IntAbs(HirExpr)
+    FloatAbs(HirExpr)
+    IntMinMax(op: MinMax, lhs: HirExpr, rhs: HirExpr)
+    FloatMinMax(op: MinMax, lhs: HirExpr, rhs: HirExpr)
+    Print(args: list<HirExpr>, stderr: bool)
+    FString(list<HirFStringPart>)
+
+    # ---- str ----
+    StrLen(HirExpr)
+    StrMethod(op: StrMethod, recv: HirExpr, args: list<HirExpr>)
+    # `str(x)` and `repr(x)`.
+    StrFrom(HirExpr)
+    Repr(HirExpr)
+    # The hash of a `bool` or a `str`; an `int` hashes to itself.
+    Hash(HirExpr)
+
+    # ---- list ----
+    ListNew(elem: int, items: list<HirExpr>)
+    ListGet(list: HirExpr, index: HirExpr)
+    ListLen(HirExpr)
+    ListAppend(list: HirExpr, value: HirExpr)
+    ListPop(HirExpr)
+    ListInsert(list: HirExpr, index: HirExpr, value: HirExpr)
+    ListClear(HirExpr)
+    ListConcat(lhs: HirExpr, rhs: HirExpr)
+    ListWithCapacity(elem: int, cap: HirExpr)
+    # Runs `stmts`, then yields `value`. The statements never contain
+    # `Return`, `Break` or `Continue`.
+    Seq(stmts: HirBlock, value: HirExpr)
+    # `v in xs` / `v in s`, and their `not in` forms.
+    Contains(haystack: HirExpr, needle: HirExpr, negated: bool)
+
+    # ---- tuple ----
+    TupleNew(list<HirExpr>)
+    TupleGet(tuple: HirExpr, index: int)
+
+    # ---- struct and optional ----
+    # One initializer per field, defaults filled in; defaults are constants and
+    # are not listed in `eval_order`.
+    New(struct_id: int, fields: list<HirExpr>, eval_order: list<int>)
+    GetField(obj: HirExpr, struct_id: int, field: int)
+    # The `None` of a `T | None`, which is the type of the expression.
+    NoneRef
+    IsNone(value: HirExpr, negated: bool)
+    # A `T` widened to a *tagged* `T | None`, and the payload of one proved not
+    # to be `None`; a reference `T` needs neither node.
+    OptionalSome(HirExpr)
+    OptionalValue(HirExpr)
+    # `a is b` on two references.
+    RefEq(lhs: HirExpr, rhs: HirExpr, negated: bool)
+    # `==` / `!=` on two lists or two tuples, member by member.
+    StructEq(op: CmpOp, lhs: HirExpr, rhs: HirExpr)
+
+    # ---- enum ----
+    EnumCtor(enum_id: int, variant_idx: int, args: list<HirExpr>, eval_order: list<int>)
+    EnumTag(HirExpr)
+    # A payload field of `value`, which must hold that variant.
+    EnumField(value: HirExpr, enum_id: int, variant_idx: int, field_idx: int)
+
+    # ---- dict and set ----
+    DictNew(key: int, value: int, entries: list<HirDictEntry>)
+    SetNew(elem: int, items: list<HirExpr>)
+    DictGet(dict: HirExpr, key: HirExpr)
+    DictGetOr(dict: HirExpr, key: HirExpr, default: HirExpr)
+    # `d.pop(k)`, which panics when `k` is absent, or `d.pop(k, default)`.
+    DictPop(dict: HirExpr, key: HirExpr, default: HirExpr | None)
+    HashContains(table: HirExpr, key: HirExpr, negated: bool)
+    HashLen(HirExpr)
+    # `d.keys()`, or the elements of a set, as a fresh list.
+    HashKeys(HirExpr)
+    DictValues(HirExpr)
+    DictItems(HirExpr)
+    SetAdd(set: HirExpr, value: HirExpr)
+    # `s.remove(x)` (`strict`, panics when absent) or `s.discard(x)`.
+    SetRemove(set: HirExpr, value: HirExpr, strict: bool)
+    # One step of the lookup of a key with a user `__hash__`: the position of
+    # the next entry after `after` (-1 starts) whose hash is `hash`, or -1; and
+    # the key stored at such a position. Only probe functions use them.
+    TableProbe(table: HirExpr, hash: HirExpr, after: HirExpr)
+    TableKey(table: HirExpr, pos: HirExpr)
+
+    # ---- Builtins over containers ----
+    Sorted(HirExpr)
+    StrSlice(string: HirExpr, start: HirExpr, stop: HirExpr)
+
+    # ---- Result ----
+    ResultCtor(variant: Variant, value: HirExpr)
+    IsVariant(value: HirExpr, variant: Variant, negated: bool)
+    # The payload of a `Result` proved to hold that variant.
+    ResultPayload(value: HirExpr, variant: Variant)
+    # `value?`. It may leave the function, but is never a `HirStmt.Return`, so
+    # a `Seq` may contain it.
+    Propagate(value: HirExpr, kind: PropagateKind)
+    # `unwrap`, `expect` (with a `message`) and `unwrap_err`.
+    ResultUnwrap(value: HirExpr, expected: Variant, message: HirExpr | None)
+    ResultUnwrapOr(value: HirExpr, default: HirExpr)
+    ParseNumber(kind: NumberKind, text: HirExpr)
+
+    # ---- Standard library and C calls ----
+    StdCall(func: StdFn, args: list<HirExpr>)
+    ExternCall(HirExternCall)
+}

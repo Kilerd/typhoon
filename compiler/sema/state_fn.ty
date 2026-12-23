@@ -1,0 +1,420 @@
+# What the checker knows about the function whose body it is checking: locals,
+# lexical scopes, definite assignment, narrowing, and the snapshots of the last
+# two that branches and loops start from and join.
+
+import ast.items.Param;
+import sema.hir_program.HirLocal;
+
+# Whether control can fall out of the bottom of a block. A block diverges when
+# every path out of it is a `return`, `break` or `continue`.
+pub enum Flow {
+    Falls
+    Diverges
+}
+
+impl Flow {
+    pub fn diverges(self) -> bool {
+        return self == Flow.Diverges;
+    }
+}
+
+# How a local was bound, which names it in the diagnostic of a forbidden
+# assignment. No assignment to a `Hidden` one is ever reported: it is compiler
+# generated, a comprehension variable, or bound by error recovery.
+pub enum BindingKind {
+    Let
+    Param
+    LoopVar
+    SelfParam
+    Pattern
+    Hidden
+}
+
+# What the checker knows about a local besides its type. An immutable local
+# cannot be initialized in a deeper loop than `loop_depth`, that of its
+# declaration, because the assignment could run twice.
+pub struct Binding {
+    kind: BindingKind
+    mutable: bool
+    loop_depth: int
+}
+
+impl Binding {
+    # The binding of a local no assignment check reports.
+    pub fn hidden() -> Self {
+        return Binding(kind=BindingKind.Hidden, mutable=True, loop_depth=0);
+    }
+
+    # The binding of a declared parameter; `None` stands for one without a
+    # declaration, which is immutable.
+    pub fn param(param: Param | None) -> Self {
+        if param is None {
+            return Binding(kind=BindingKind.Param, mutable=False, loop_depth=0);
+        }
+        if param.is_self {
+            return Binding(kind=BindingKind.SelfParam, mutable=False, loop_depth=0);
+        }
+        return Binding(kind=BindingKind.Param, mutable=param.mutable, loop_depth=0);
+    }
+}
+
+# The names in scope and the local each denotes. `undo` has one entry per
+# `bind`, the name and what it denoted before, so that leaving a scope undoes
+# its bindings in reverse order.
+pub struct Scopes {
+    names: dict<str, int>
+    undo: list<tuple<str, int | None>>
+}
+
+impl Scopes {
+    pub fn new() -> Self {
+        return Scopes(names={}, undo=[]);
+    }
+
+    # The local `name` denotes here, if any.
+    pub fn get(self, name: str) -> int | None {
+        if name in self.names {
+            return self.names[name];
+        }
+        return None;
+    }
+
+    pub fn contains(self, name: str) -> bool {
+        return name in self.names;
+    }
+
+    # Makes `name` denote `id` until the innermost scope ends.
+    pub fn bind(self, name: str, id: int) {
+        self.undo.append((name, self.get(name)));
+        self.names[name] = id;
+    }
+
+    # The mark `restore` returns to.
+    pub fn mark(self) -> int {
+        return len(self.undo);
+    }
+
+    # Undoes every binding made after `mark` was taken.
+    pub fn restore(self, mark: int) {
+        while len(self.undo) > mark {
+            let (name, previous) = self.undo.pop();
+            if previous is None {
+                let _ = self.names.pop(name);
+            } else {
+                self.names[name] = previous;
+            }
+        }
+    }
+}
+
+fn copy_bools(xs: list<bool>) -> list<bool> {
+    return [x for x in xs];
+}
+
+fn flag_at(xs: list<bool>, i: int) -> bool {
+    return i < len(xs) and xs[i];
+}
+
+fn truncate_bools(xs: list<bool>, size: int) {
+    while len(xs) > size {
+        let _ = xs.pop();
+    }
+}
+
+# Which locals hold a value at the current point, indexed by local id; a local
+# past the end of a list holds nothing yet. `definite` says it is assigned on
+# every path reaching here, so it may be read; `maybe` on some path, so an
+# immutable one may not be assigned again.
+pub struct Assigned {
+    definite: list<bool>
+    maybe: list<bool>
+}
+
+impl Assigned {
+    pub fn new() -> Self {
+        return Assigned(definite=[], maybe=[]);
+    }
+
+    pub fn copy(self) -> Assigned {
+        return Assigned(definite=copy_bools(self.definite), maybe=copy_bools(self.maybe));
+    }
+
+    pub fn is_definite(self, id: int) -> bool {
+        return flag_at(self.definite, id);
+    }
+
+    pub fn is_maybe(self, id: int) -> bool {
+        return flag_at(self.maybe, id);
+    }
+
+    # Records that `id` was assigned, or not, where it is declared.
+    pub fn declare(self, id: int, assigned: bool) {
+        while len(self.definite) <= id {
+            self.definite.append(False);
+        }
+        while len(self.maybe) <= id {
+            self.maybe.append(False);
+        }
+        self.definite[id] = assigned;
+        self.maybe[id] = assigned;
+    }
+
+    # Records that `id` was assigned on this path.
+    pub fn assign(self, id: int) {
+        self.declare(id, True);
+    }
+
+    # Forgets every local from the `size`th on: past the scope that declared
+    # them, nothing reads them.
+    pub fn truncate(self, size: int) {
+        truncate_bools(self.definite, size);
+        truncate_bools(self.maybe, size);
+    }
+
+    # Counts `id` as assigned on every path, but not as assigned on some: after
+    # code that was rejected without being checked, neither a read of it nor a
+    # later assignment is reported for what that code might have done.
+    pub fn assume_assigned(self, id: int) {
+        if id < len(self.definite) {
+            self.definite[id] = True;
+        }
+    }
+
+    # The state where two branches meet. One that diverges does not reach the
+    # join; when neither does, nothing counts as assigned.
+    pub fn join(a_flow: Flow, a: Assigned, b_flow: Flow, b: Assigned) -> Assigned {
+        let takes_a = not a_flow.diverges();
+        let takes_b = not b_flow.diverges();
+        let out = Assigned.new();
+        for i in range(max(len(a.definite), len(b.definite))) {
+            let x = takes_a and flag_at(a.definite, i);
+            let y = takes_b and flag_at(b.definite, i);
+            let definite = if takes_a and takes_b { x and y } else { x or y };
+            out.definite.append(definite);
+        }
+        for i in range(max(len(a.maybe), len(b.maybe))) {
+            let x = takes_a and flag_at(a.maybe, i);
+            let y = takes_b and flag_at(b.maybe, i);
+            out.maybe.append(x or y);
+        }
+        return out;
+    }
+}
+
+# What the control flow has proved about one local: a `T | None` one is not
+# `None`, or which variant a `Result<T, E>` one holds.
+pub enum NarrowState {
+    NotNone
+    IsOk
+    IsErr
+}
+
+# The narrowed locals at one point of a function body, indexed by local id; a
+# local past the end is not narrowed.
+pub struct Narrowed {
+    states: list<NarrowState | None>
+}
+
+impl Narrowed {
+    pub fn new() -> Self {
+        return Narrowed(states=[]);
+    }
+
+    pub fn copy(self) -> Narrowed {
+        return Narrowed(states=[state for state in self.states]);
+    }
+
+    pub fn get(self, id: int) -> NarrowState | None {
+        if id < len(self.states) {
+            return self.states[id];
+        }
+        return None;
+    }
+
+    pub fn insert(self, id: int, state: NarrowState) {
+        while len(self.states) <= id {
+            self.states.append(None);
+        }
+        self.states[id] = state;
+    }
+
+    # Forgets what is known about `id`.
+    pub fn remove(self, id: int) {
+        if id < len(self.states) {
+            self.states[id] = None;
+        }
+    }
+
+    # Forgets every local from the `size`th on.
+    pub fn truncate(self, size: int) {
+        while len(self.states) > size {
+            let _ = self.states.pop();
+        }
+    }
+
+    # Keeps the narrowing both branches agree on. A branch that diverges is
+    # ignored, which is what gives early-return narrowing.
+    pub fn join(a_flow: Flow, a: Narrowed, b_flow: Flow, b: Narrowed) -> Narrowed {
+        let out = Narrowed.new();
+        if a_flow.diverges() and b_flow.diverges() {
+            return out;
+        }
+        if a_flow.diverges() {
+            return b.copy();
+        }
+        if b_flow.diverges() {
+            return a.copy();
+        }
+        for id in range(min(len(a.states), len(b.states))) {
+            let agreed = a.states[id] == b.states[id];
+            let state: NarrowState | None = if agreed { a.states[id] } else { None };
+            out.states.append(state);
+        }
+        return out;
+    }
+}
+
+# The flow-sensitive state at one point, independent of the live one.
+pub struct FlowSnapshot {
+    assigned: Assigned
+    narrowed: Narrowed
+}
+
+impl FlowSnapshot {
+    # The state where two branches meet, each with how it ends.
+    pub fn join(a_flow: Flow, a: FlowSnapshot, b_flow: Flow, b: FlowSnapshot) -> FlowSnapshot {
+        return FlowSnapshot(
+            assigned=Assigned.join(a_flow, a.assigned, b_flow, b.assigned),
+            narrowed=Narrowed.join(a_flow, a.narrowed, b_flow, b.narrowed),
+        );
+    }
+}
+
+# Reusable hidden locals of the arm-by-arm lowering of a `match`, indexed by
+# the nesting depth of `match` arms: a `match.done` flag per depth, and the
+# `match.tag` locals per depth and slot.
+pub struct MatchScratch {
+    depth: int
+    done: list<int | None>
+    int_tags: list<list<int>>
+    bool_tags: list<list<int>>
+}
+
+# What a compile-time name bound by `const for`, `const build` or
+# `const match` stands for.
+@derive(Eq)
+pub union ConstDescriptor {
+    StructField(struct_id: int, field_idx: int)
+    TupleMember(tuple_id: int, member_idx: int)
+    EnumVariant(enum_id: int, variant_idx: int)
+    VariantField(enum_id: int, variant_idx: int, field_idx: int)
+    VariantPayload(local: int, enum_id: int, variant_idx: int)
+    EnumMember(enum_id: int, member_idx: int)
+}
+
+pub struct ConstBinding {
+    name: str
+    desc: ConstDescriptor
+    span: tuple<int, int, int>
+}
+
+# The lexical stack of active compile-time names.
+pub struct ConstBindings {
+    entries: list<ConstBinding>
+}
+
+impl ConstBindings {
+    # The innermost binding of `name`.
+    pub fn get(self, name: str) -> ConstBinding | None {
+        let mut i = len(self.entries) - 1;
+        while i >= 0 {
+            if self.entries[i].name == name {
+                return self.entries[i];
+            }
+            i -= 1;
+        }
+        return None;
+    }
+
+    pub fn contains(self, name: str) -> bool {
+        return self.get(name) is not None;
+    }
+
+    pub fn push(self, name: str, desc: ConstDescriptor, span: tuple<int, int, int>) {
+        self.entries.append(ConstBinding(name=name, desc=desc, span=span));
+    }
+
+    pub fn pop(self) {
+        let _ = self.entries.pop();
+    }
+}
+
+# Per-function compile-time reflection state. `seen_diags` drops the repeats an
+# unrolled body reports, and `last_build_ty` is the target type of the last
+# `const build` checked.
+pub struct ReflectFnState {
+    bindings: ConstBindings
+    unroll_steps: int
+    depth: int
+    const_for_depth: int
+    saw_deferred_const: bool
+    step_limit_reported: bool
+    depth_limit_reported: bool
+    seen_diags: set<tuple<str, int, int, int>>
+    last_build_ty: int | None
+}
+
+# `bindings` runs parallel to `locals`. `ret_span` is the span of the written
+# return type, when there is one. The `tree_*` counters bound the cost of the
+# decision trees of the function: their wasm locals, their nodes past an
+# arm-by-arm lowering, and the tests they add along the deepest path.
+pub struct FnState {
+    locals: list<HirLocal>
+    bindings: list<Binding>
+    scope: Scopes
+    assigned: Assigned
+    ret_ty: int
+    ret_span: tuple<int, int, int> | None
+    fn_name: str
+    is_main: bool
+    loop_depth: int
+    narrowed: Narrowed
+    tree_slots: int
+    tree_nodes: int
+    tree_depth: int
+    match_scratch: MatchScratch
+    reflect: ReflectFnState
+}
+
+impl FnState {
+    # The state at the start of the body of `fn_name`, returning `ret_ty`.
+    pub fn new(fn_name: str, ret_ty: int) -> Self {
+        return FnState(
+            locals=[],
+            bindings=[],
+            scope=Scopes.new(),
+            assigned=Assigned.new(),
+            ret_ty=ret_ty,
+            ret_span=None,
+            fn_name=fn_name,
+            is_main=False,
+            loop_depth=0,
+            narrowed=Narrowed.new(),
+            tree_slots=0,
+            tree_nodes=0,
+            tree_depth=0,
+            match_scratch=MatchScratch(depth=0, done=[], int_tags=[], bool_tags=[]),
+            reflect=ReflectFnState(
+                bindings=ConstBindings(entries=[]),
+                unroll_steps=0,
+                depth=0,
+                const_for_depth=0,
+                saw_deferred_const=False,
+                step_limit_reported=False,
+                depth_limit_reported=False,
+                seen_diags=set(),
+                last_build_ty=None,
+            ),
+        );
+    }
+}

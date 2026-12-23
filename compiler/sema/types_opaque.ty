@@ -1,0 +1,63 @@
+# Built-in opaque runtime-owned standard library types.
+#
+# The bare name run-time text spells (`IoError`) is the built-in `.name` of the
+# member itself.
+
+pub enum OpaqueKind {
+    IoError
+    TcpListener
+    TcpStream
+    Poller
+    PollEvent
+    Command
+    Output
+    ExitStatus
+}
+
+impl OpaqueKind {
+    # The fully qualified name used in diagnostics (`std.io.IoError`).
+    pub fn qualified_name(self) -> str {
+        match self {
+            Self.IoError => { return "std.io.IoError"; }
+            Self.TcpListener => { return "std.net.TcpListener"; }
+            Self.TcpStream => { return "std.net.TcpStream"; }
+            Self.Poller => { return "std.net.Poller"; }
+            Self.PollEvent => { return "std.net.PollEvent"; }
+            Self.Command => { return "std.process.Command"; }
+            Self.Output => { return "std.process.Output"; }
+            Self.ExitStatus => { return "std.process.ExitStatus"; }
+        }
+    }
+
+    # The mangled symbol spelling (`std$io$IoError`).
+    pub fn symbol_name(self) -> str {
+        match self {
+            Self.IoError => { return "std$io$IoError"; }
+            Self.TcpListener => { return "std$net$TcpListener"; }
+            Self.TcpStream => { return "std$net$TcpStream"; }
+            Self.Poller => { return "std$net$Poller"; }
+            Self.PollEvent => { return "std$net$PollEvent"; }
+            Self.Command => { return "std$process$Command"; }
+            Self.Output => { return "std$process$Output"; }
+            Self.ExitStatus => { return "std$process$ExitStatus"; }
+        }
+    }
+
+    # Whether the type implements built-in `Repr` and can be printed.
+    pub fn has_repr(self) -> bool {
+        match self {
+            Self.IoError => { return True; }
+            Self.TcpListener | Self.TcpStream | Self.Poller | Self.PollEvent => { return False; }
+            Self.Command | Self.Output | Self.ExitStatus => { return False; }
+        }
+    }
+
+    # Whether the type is only available on the native target.
+    pub fn is_native_only(self) -> bool {
+        match self {
+            Self.IoError => { return False; }
+            Self.TcpListener | Self.TcpStream | Self.Poller | Self.PollEvent => { return True; }
+            Self.Command | Self.Output | Self.ExitStatus => { return True; }
+        }
+    }
+}

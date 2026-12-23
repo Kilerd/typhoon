@@ -1,0 +1,479 @@
+# The enum table of the arena, and the layout tier each enum is frozen into
+# before any function body is checked.
+#
+# The tier is computed once, from canonical 64-bit sizes, so that every reader
+# of `EnumInfo.layout` agrees and none classifies an enum itself.
+
+import ast.items.EnumKind;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.StructPath;
+import sema.types_defs.TypeKind;
+import sema.types_enums;
+import sema.types_enums.EnumBacking;
+import sema.types_enums.EnumInfo;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.InlineLayout;
+import sema.types_enums.SlotClass;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import support.checked;
+
+pub trait TypeLayout {
+    fn declare_enum(self, path: StructPath) -> tuple<int, int>;
+    fn set_enum_kind(self, id: int, kind: EnumKind);
+    fn set_enum_backing(self, id: int, backing: EnumBacking | None);
+    fn set_enum_backing_invalid(self, id: int);
+    fn set_enum_derived_eq_hash(self, id: int, derived: bool);
+    fn set_variants(self, id: int, variants: list<VariantInfo>);
+    fn variant_index(self, id: int, name: str) -> int | None;
+    fn enum_of(self, ty: int) -> int | None;
+    fn enum_ty(self, id: int) -> int;
+    fn type_kind_name(self, ty: TypeKind) -> str;
+    fn begin_instantiation(self);
+    fn end_instantiation(self);
+    fn freeze_layouts(self);
+    fn leaves(self, ty: int) -> list<SlotClass>;
+    fn leaf_count(self, ty: int, cap: int, counts: dict<int, int>) -> int;
+}
+
+impl TypeLayout for TypeArena {
+    # Registers an enum with no variants yet, returning its enum id and the
+    # type id of its values.
+    fn declare_enum(self, path: StructPath) -> tuple<int, int> {
+        let id = len(self.enums);
+        self.enums.append(EnumInfo(
+            kind=EnumKind.Union,
+            backing=None,
+            backing_invalid=False,
+            name=path.base,
+            path=path,
+            variants=[],
+            is_recursive=False,
+            derived_eq_hash=False,
+            layout=EnumLayout.Heap,
+        ));
+        return (id, self.intern(TypeKind.Enum(id)));
+    }
+
+    fn set_enum_kind(self, id: int, kind: EnumKind) {
+        self.enums[id].kind = kind;
+    }
+
+    fn set_enum_backing(self, id: int, backing: EnumBacking | None) {
+        self.enums[id].backing = backing;
+    }
+
+    # Marks a pure `enum` whose `: <type>` annotation failed validation.
+    fn set_enum_backing_invalid(self, id: int) {
+        self.enums[id].backing_invalid = True;
+    }
+
+    # Records whether both `Eq` and `Hash` are compiler-derived on `id`.
+    fn set_enum_derived_eq_hash(self, id: int, derived: bool) {
+        self.enums[id].derived_eq_hash = derived;
+    }
+
+    fn set_variants(self, id: int, variants: list<VariantInfo>) {
+        self.enums[id].variants = variants;
+    }
+
+    # The tag of the variant `name` of the enum `id`.
+    fn variant_index(self, id: int, name: str) -> int | None {
+        let mut i = 0;
+        for variant in self.enums[id].variants {
+            if variant.name == name {
+                return i;
+            }
+            i += 1;
+        }
+        return None;
+    }
+
+    # The enum a value of `ty` is, whether or not it may be `None`.
+    fn enum_of(self, ty: int) -> int | None {
+        let inner = self.as_optional(ty);
+        let base = if inner is None { ty } else { inner };
+        match self.get(base) {
+            TypeKind.Enum(id) => { return id; }
+            _ => { return None; }
+        }
+    }
+
+    # The type of the values of the enum `id`.
+    fn enum_ty(self, id: int) -> int {
+        return self.intern(TypeKind.Enum(id));
+    }
+
+    # `type_name` that tells a `union` from an `enum`.
+    fn type_kind_name(self, ty: TypeKind) -> str {
+        match ty {
+            TypeKind.Enum(id) => { return self.enums[id].kind.noun(); }
+            _ => { return types_defs.type_name(ty); }
+        }
+    }
+
+    # Opens an instantiation batch: the enums and structs created before the
+    # matching `end_instantiation` freeze together, once the outermost
+    # instantiation completes.
+    fn begin_instantiation(self) {
+        self.batch_depth += 1;
+    }
+
+    fn end_instantiation(self) {
+        self.batch_depth -= 1;
+        if self.frozen and self.batch_depth == 0 {
+            freeze_pending(self);
+        }
+    }
+
+    # Classifies every enum and computes `has_pointers` of every struct
+    # registered so far. Runs once, when item collection ends; afterwards each
+    # outermost instantiation freezes its own batch.
+    fn freeze_layouts(self) {
+        self.frozen = True;
+        freeze_pending(self);
+    }
+
+    # The canonical slots of a value of `ty` inside a Tier 2 enum, in the order
+    # the value is flattened: a tuple member by member, a tagged `T | None` or a
+    # `Result` its `i8` tag first, a Tier 2 enum its `i32` tag and then its
+    # slots. A unit payload has none.
+    fn leaves(self, ty: int) -> list<SlotClass> {
+        let out: list<SlotClass> = [];
+        push_leaves(self, ty, out);
+        return out;
+    }
+
+    # How many `leaves` a value of `ty` has, or `cap + 1` for any more, without
+    # listing them. `counts` keeps the count of each type measured with the
+    # same `cap`. The walk keeps its own stack, so a type nested deep does not
+    # deepen the call stack.
+    fn leaf_count(self, ty: int, cap: int, counts: dict<int, int>) -> int {
+        let most = if cap == checked.INT_MAX { cap } else { cap + 1 };
+        if ty in counts {
+            return counts[ty];
+        }
+        let stack: list<LeafFrame> = [leaf_frame(self, ty)];
+        while len(stack) > 0 {
+            let top = stack[len(stack) - 1];
+            if top.sum < most and top.next < len(top.parts) {
+                let part = top.parts[top.next];
+                top.next += 1;
+                if part in counts {
+                    top.sum = add_up_to(top.sum, counts[part], most);
+                } else {
+                    stack.append(leaf_frame(self, part));
+                }
+                continue;
+            }
+            let done = stack.pop();
+            let count = min(done.sum, most);
+            counts[done.ty] = count;
+            if len(stack) > 0 {
+                let parent = stack[len(stack) - 1];
+                parent.sum = add_up_to(parent.sum, count, most);
+            }
+        }
+        return counts[ty];
+    }
+}
+
+# A type being measured by `leaf_count`: the types whose leaves follow its own,
+# the next of them to add, and its leaves so far.
+struct LeafFrame {
+    ty: int
+    parts: list<int>
+    next: int
+    sum: int
+}
+
+fn leaf_frame(arena: TypeArena, ty: int) -> LeafFrame {
+    let (own, parts) = leaf_parts(arena, ty);
+    return LeafFrame(ty=ty, parts=parts, next=0, sum=len(own));
+}
+
+fn add_up_to(sum: int, count: int, most: int) -> int {
+    if count >= most - sum {
+        return most;
+    }
+    return sum + count;
+}
+
+fn push_leaves(arena: TypeArena, ty: int, out: list<SlotClass>) {
+    let (own, parts) = leaf_parts(arena, ty);
+    for slot in own {
+        out.append(slot);
+    }
+    for part in parts {
+        push_leaves(arena, part, out);
+    }
+}
+
+# The leaves of `ty` itself, and the types whose leaves follow them, in order.
+fn leaf_parts(arena: TypeArena, ty: int) -> tuple<list<SlotClass>, list<int>> {
+    match arena.get(ty) {
+        TypeKind.Error | TypeKind.Unit => { return ([], []); }
+        TypeKind.Int => { return ([SlotClass.I64], []); }
+        TypeKind.Float => { return ([SlotClass.F64], []); }
+        TypeKind.Bool => { return ([SlotClass.I8], []); }
+        TypeKind.Str | TypeKind.Bytes | TypeKind.List(_) | TypeKind.Struct(_) => {
+            return ([SlotClass.Ptr], []);
+        }
+        TypeKind.Dict(_, _) | TypeKind.Set(_) | TypeKind.Opaque(_) | TypeKind.CPtr => {
+            return ([SlotClass.Ptr], []);
+        }
+        TypeKind.Tuple(id) => { return ([], arena.tuple_members(id)); }
+        TypeKind.Optional(inner) => {
+            if arena.is_reference(inner) {
+                return ([SlotClass.Ptr], []);
+            }
+            return ([SlotClass.I8], [inner]);
+        }
+        TypeKind.Result(ok, err) => { return ([SlotClass.I8], [ok, err]); }
+        TypeKind.Enum(id) => {
+            match arena.enums[id].layout {
+                EnumLayout.Unit => { return ([SlotClass.I32], []); }
+                EnumLayout.Inline(inline) => { return ([SlotClass.I32] + inline.slots, []); }
+                EnumLayout.Heap => { return ([SlotClass.Ptr], []); }
+            }
+        }
+    }
+}
+
+# Freezes the enums past the frozen prefix, one strongly connected component of
+# the containment graph after another, then computes `has_pointers` of the
+# structs past theirs.
+fn freeze_pending(arena: TypeArena) {
+    let start = arena.frozen_enums;
+    if start < len(arena.enums) {
+        for scc in containment_sccs_from(arena, start) {
+            let cyclic = len(scc) > 1 or scc[0] in contained(arena, scc[0]);
+            for id in scc {
+                let info = arena.enums[id];
+                let layout = if cyclic { EnumLayout.Heap } else { classify(info, arena) };
+                info.is_recursive = cyclic;
+                info.layout = layout;
+            }
+        }
+        arena.frozen_enums = len(arena.enums);
+    }
+    let mut index = arena.frozen_structs;
+    while index < len(arena.structs) {
+        arena.update_has_pointers(index);
+        index += 1;
+    }
+    arena.frozen_structs = len(arena.structs);
+}
+
+fn is_unit_shape(shape: VariantShape) -> bool {
+    match shape {
+        VariantShape.Unit => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn all_units(variants: list<VariantInfo>) -> bool {
+    for variant in variants {
+        if not is_unit_shape(variant.shape) {
+            return False;
+        }
+    }
+    return True;
+}
+
+# The tier of a non-recursive enum whose by-value parts are classified already.
+#
+# Each class gets as many slots as the variant needing most of them; within a
+# variant, the leaves of its fields take the slots of their class in order.
+fn classify(info: EnumInfo, arena: TypeArena) -> EnumLayout {
+    if all_units(info.variants) {
+        return EnumLayout.Unit;
+    }
+    let counts: list<int> = [0, 0, 0, 0, 0];
+    let leaves: list<list<list<SlotClass>>> = [];
+    for variant in info.variants {
+        let used: list<int> = [0, 0, 0, 0, 0];
+        let fields: list<list<SlotClass>> = [];
+        for ty in variant.shape.field_types() {
+            let field = arena.leaves(ty);
+            for slot in field {
+                used[slot.ordinal] += 1;
+            }
+            fields.append(field);
+        }
+        for i in range(len(counts)) {
+            counts[i] = max(counts[i], used[i]);
+        }
+        leaves.append(fields);
+    }
+    let first: list<int> = [];
+    let slots: list<SlotClass> = [];
+    for slot in SlotClass.values() {
+        first.append(len(slots));
+        for _ in range(counts[slot.ordinal]) {
+            slots.append(slot);
+        }
+    }
+    if types_enums.canonical_size(slots) > types_enums.MAX_INLINE_BYTES {
+        return EnumLayout.Heap;
+    }
+    let placed: list<list<list<int>>> = [];
+    for fields in leaves {
+        placed.append(place_leaves(fields, first));
+    }
+    return EnumLayout.Inline(InlineLayout(slots=slots, fields=placed));
+}
+
+# The slot of each leaf of each field of one variant, where the slots of the
+# class `c` start at `first[c]`.
+fn place_leaves(fields: list<list<SlotClass>>, first: list<int>) -> list<list<int>> {
+    let next: list<int> = [];
+    for slot in first {
+        next.append(slot);
+    }
+    let out: list<list<int>> = [];
+    for field in fields {
+        let slots: list<int> = [];
+        for leaf in field {
+            slots.append(next[leaf.ordinal]);
+            next[leaf.ordinal] += 1;
+        }
+        out.append(slots);
+    }
+    return out;
+}
+
+# The enums a payload field of `id` holds by value: directly, or inside a
+# tuple, a `T | None` or a `Result`, but not behind a heap reference.
+fn contained(arena: TypeArena, id: int) -> list<int> {
+    let out: list<int> = [];
+    for variant in arena.enums[id].variants {
+        for ty in variant.shape.field_types() {
+            push_contained(arena, ty, out);
+        }
+    }
+    return out;
+}
+
+fn push_contained(arena: TypeArena, ty: int, out: list<int>) {
+    match arena.get(ty) {
+        TypeKind.Enum(id) => {
+            if id not in out {
+                out.append(id);
+            }
+        }
+        TypeKind.Tuple(id) => {
+            for member in arena.tuple_members(id) {
+                push_contained(arena, member, out);
+            }
+        }
+        TypeKind.Optional(inner) => { push_contained(arena, inner, out); }
+        TypeKind.Result(ok, err) => {
+            push_contained(arena, ok, out);
+            push_contained(arena, err, out);
+        }
+        _ => {}
+    }
+}
+
+# The state of Tarjan's algorithm over the enums from `start` on, nodes being
+# enum ids minus `start`. `index` is -1 for a node not visited yet.
+struct SccWalk {
+    start: int
+    edges: list<list<int>>
+    index: list<int>
+    low: list<int>
+    on_stack: list<bool>
+    stack: list<int>
+    next: int
+    sccs: list<list<int>>
+}
+
+fn enter_node(walk: SccWalk, node: int) {
+    walk.index[node] = walk.next;
+    walk.low[node] = walk.next;
+    walk.next += 1;
+    walk.stack.append(node);
+    walk.on_stack[node] = True;
+}
+
+fn close_component(walk: SccWalk, node: int) {
+    let scc: list<int> = [];
+    while True {
+        let member = walk.stack.pop();
+        walk.on_stack[member] = False;
+        scc.append(walk.start + member);
+        if member == node {
+            break;
+        }
+    }
+    walk.sccs.append(scc);
+}
+
+# Visits everything reachable from `root` with an explicit call stack: `nodes`
+# and, for each of them, the next edge to visit.
+fn walk_component(walk: SccWalk, root: int) {
+    let nodes: list<int> = [root];
+    let edges: list<int> = [0];
+    enter_node(walk, root);
+    while len(nodes) > 0 {
+        let top = len(nodes) - 1;
+        let node = nodes[top];
+        if edges[top] < len(walk.edges[node]) {
+            let to = walk.edges[node][edges[top]];
+            edges[top] += 1;
+            if walk.index[to] == -1 {
+                enter_node(walk, to);
+                nodes.append(to);
+                edges.append(0);
+            } else if walk.on_stack[to] {
+                walk.low[node] = min(walk.low[node], walk.index[to]);
+            }
+            continue;
+        }
+        let _ = nodes.pop();
+        let _ = edges.pop();
+        if top > 0 {
+            let parent = nodes[top - 1];
+            walk.low[parent] = min(walk.low[parent], walk.low[node]);
+        }
+        if walk.low[node] == walk.index[node] {
+            close_component(walk, node);
+        }
+    }
+}
+
+# The strongly connected components of the value-containment graph of the enums
+# from `start` on: each comes after every component it contains by value. Edges
+# to already frozen enums cannot close a cycle and are left out.
+fn containment_sccs_from(arena: TypeArena, start: int) -> list<list<int>> {
+    let walk = SccWalk(
+        start=start,
+        edges=[],
+        index=[],
+        low=[],
+        on_stack=[],
+        stack=[],
+        next=0,
+        sccs=[],
+    );
+    for id in range(start, len(arena.enums)) {
+        let targets: list<int> = [];
+        for to in contained(arena, id) {
+            if to >= start {
+                targets.append(to - start);
+            }
+        }
+        walk.edges.append(targets);
+        walk.index.append(-1);
+        walk.low.append(0);
+        walk.on_stack.append(False);
+    }
+    for root in range(len(walk.edges)) {
+        if walk.index[root] == -1 {
+            walk_component(walk, root);
+        }
+    }
+    return walk.sccs;
+}

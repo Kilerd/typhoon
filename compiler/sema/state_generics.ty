@@ -1,0 +1,286 @@
+# Everything the checker knows about generics: templates, their instances, the
+# queue of instance bodies still to be checked, and what a rollback restores.
+#
+# A generic declaration is kept as AST, a *template*. Every distinct list of
+# type arguments it is used with produces one instance: an ordinary struct,
+# enum, or function signature plus a queued body.
+
+import ast.items.EnumDecl;
+import ast.items.FnDecl;
+import ast.items.StructDecl;
+import sema.state_tables.DiagSet;
+import sema.state_tables.InstanceTable;
+import sema.state_tables.MethodTable;
+import sema.symbols.MethodDecl;
+import sema.types_defs.Nominal;
+
+# A generic function, or a method of one instance of a generic type.
+# `nominal` is that instance and `outer` the bindings of its type parameters;
+# `name` and `symbol` are the spellings before type arguments. A `poisoned`
+# template was rejected, and every use of it is silently an error.
+pub struct FnTemplate {
+    decl: FnDecl
+    nominal: Nominal | None
+    outer: list<tuple<str, int>>
+    name: str
+    symbol: str
+    poisoned: bool
+    instances: InstanceTable
+}
+
+pub struct StructTemplate {
+    decl: StructDecl
+    methods: list<MethodDecl>
+    poisoned: bool
+    instances: InstanceTable
+}
+
+pub struct EnumTemplate {
+    decl: EnumDecl
+    methods: list<MethodDecl>
+    poisoned: bool
+    instances: InstanceTable
+}
+
+# One frame of the instantiation stack: the instance, such as `max<Point>`, and
+# the use that required it.
+pub struct Frame {
+    what: str
+    at: tuple<int, int, int>
+}
+
+# An instance whose body still has to be checked.
+pub struct PendingBody {
+    id: int
+    decl: FnDecl
+    env: list<tuple<str, int>>
+    stack: list<Frame>
+    checked: bool
+}
+
+# A first-in first-out queue of bodies.
+pub struct PendingQueue {
+    items: list<PendingBody>
+    head: int
+}
+
+impl PendingQueue {
+    pub fn new() -> Self {
+        return PendingQueue(items=[], head=0);
+    }
+
+    pub fn push(self, body: PendingBody) {
+        self.items.append(body);
+    }
+
+    pub fn pop_front(self) -> PendingBody | None {
+        if self.head == len(self.items) {
+            self.items.clear();
+            self.head = 0;
+            return None;
+        }
+        self.head += 1;
+        return self.items[self.head - 1];
+    }
+}
+
+# The template and the type arguments an instance came from.
+pub struct TypeOrigin {
+    template: str
+    args: list<int>
+}
+
+# The must-use rule's view of generic code, by statement span: `recheck` holds
+# the statements every instance judges with its own types, `reported` those
+# already reported, `replaced` those whose diagnostic gave way to a better one.
+# `kept` are the diagnostics the definition-time pass (`in_pass`) keeps.
+pub struct MustUse {
+    recheck: set<tuple<int, int, int>>
+    reported: set<tuple<int, int, int>>
+    in_pass: bool
+    replaced: set<tuple<int, int, int>>
+    kept: set<tuple<str, int, int, int>>
+}
+
+# Generic-checking state for compound assignment.
+pub struct AugGenerics {
+    in_checked_instance: bool
+    def_check_nominal: Nominal | None
+}
+
+impl AugGenerics {
+    # Replaces `in_checked_instance`, returning its previous value.
+    pub fn swap_checked(self, checked: bool) -> bool {
+        let previous = self.in_checked_instance;
+        self.in_checked_instance = checked;
+        return previous;
+    }
+}
+
+# Program-wide compile-time reflection budget. `checked_subsumption` holds the
+# `const match` keywords whose arms were compared once already.
+pub struct ProgramReflect {
+    program_steps: int
+    program_limit_reported: bool
+    checked_subsumption: set<tuple<int, int, int>>
+}
+
+# `fns` maps the generic functions to indices into `templates`, and `methods`
+# the methods of generic instances, created on first call. `class_order` and
+# `enum_order` list the keys of `classes` and `enums` as declared. `env` holds
+# the type parameters in scope and `stack` the instantiation stack of the code
+# being checked. `seen` are the diagnostics already reported from generic code;
+# `errors` counts every error, suppressed duplicates included, and `count` the
+# instances created. `validating` is set while a template is checked at its
+# declaration.
+pub struct Generics {
+    fns: dict<str, int>
+    templates: list<FnTemplate>
+    methods: MethodTable
+    classes: dict<str, StructTemplate>
+    class_order: list<str>
+    enums: dict<str, EnumTemplate>
+    enum_order: list<str>
+    origins: dict<Nominal, TypeOrigin>
+    env: list<tuple<str, int>>
+    stack: list<Frame>
+    pending: PendingQueue
+    seen: DiagSet
+    validating: bool
+    errors: int
+    count: int
+    must_use: MustUse
+    aug: AugGenerics
+    reflect: ProgramReflect
+}
+
+# What `Generics.snapshot` records. The reflection budget is left out on
+# purpose: it stays monotonic across rollbacks. The `poisoned_*` lists run
+# parallel to `templates`, `class_order` and `enum_order`.
+pub struct GenericsMark {
+    templates: int
+    pending: PendingQueue
+    count: int
+    poisoned_templates: list<bool>
+    poisoned_classes: list<bool>
+    poisoned_enums: list<bool>
+}
+
+# The record of reported diagnostics at one point.
+pub struct ReportMark {
+    seen: int
+    errors: int
+}
+
+impl Generics {
+    pub fn new() -> Self {
+        return Generics(
+            fns={},
+            templates=[],
+            methods=MethodTable.new(),
+            classes={},
+            class_order=[],
+            enums={},
+            enum_order=[],
+            origins={},
+            env=[],
+            stack=[],
+            pending=PendingQueue.new(),
+            seen=DiagSet.new(),
+            validating=False,
+            errors=0,
+            count=0,
+            must_use=MustUse(
+                recheck=set(),
+                reported=set(),
+                in_pass=False,
+                replaced=set(),
+                kept=set(),
+            ),
+            aug=AugGenerics(in_checked_instance=False, def_check_nominal=None),
+            reflect=ProgramReflect(
+                program_steps=0,
+                program_limit_reported=False,
+                checked_subsumption=set(),
+            ),
+        );
+    }
+
+    # Records the extent of the instance tables and sets the queued bodies
+    # aside, so that a definition-time check only drains its own.
+    pub fn snapshot(self) -> GenericsMark {
+        let mark = GenericsMark(
+            templates=len(self.templates),
+            pending=self.pending,
+            count=self.count,
+            poisoned_templates=[t.poisoned for t in self.templates],
+            poisoned_classes=[self.classes[key].poisoned for key in self.class_order],
+            poisoned_enums=[self.enums[key].poisoned for key in self.enum_order],
+        );
+        self.pending = PendingQueue.new();
+        return mark;
+    }
+
+    # Forgets every instance, method template and queued body created since
+    # `mark`; `sigs`, `structs` and `enums` are the sizes of the signature,
+    # struct and enum tables at that point.
+    pub fn restore(self, mark: GenericsMark, sigs: int, structs: int, enums: int) {
+        while len(self.templates) > mark.templates {
+            let _ = self.templates.pop();
+        }
+        for i in range(mark.templates) {
+            self.templates[i].poisoned = mark.poisoned_templates[i];
+            self.templates[i].instances.retain(sigs);
+        }
+        self.methods.retain(structs, enums, mark.templates);
+        for i in range(len(mark.poisoned_classes)) {
+            let template = self.classes[self.class_order[i]];
+            template.poisoned = mark.poisoned_classes[i];
+            template.instances.retain(structs);
+        }
+        for i in range(len(mark.poisoned_enums)) {
+            let template = self.enums[self.enum_order[i]];
+            template.poisoned = mark.poisoned_enums[i];
+            template.instances.retain(enums);
+        }
+        self.pending = mark.pending;
+        self.count = mark.count;
+    }
+
+    # What `restore_report_state` returns to, for a pass whose diagnostics are
+    # discarded.
+    pub fn report_state(self) -> ReportMark {
+        return ReportMark(seen=self.seen.len(), errors=self.errors);
+    }
+
+    pub fn restore_report_state(self, mark: ReportMark) {
+        self.seen.truncate(mark.seen);
+        self.errors = mark.errors;
+    }
+
+    pub fn has_fn(self, name: str) -> bool {
+        return name in self.fns;
+    }
+
+    pub fn has_class(self, name: str) -> bool {
+        return name in self.classes;
+    }
+
+    pub fn has_enum(self, name: str) -> bool {
+        return name in self.enums;
+    }
+
+    # Where the generic function, struct or enum `name` is declared.
+    pub fn name_span(self, name: str) -> tuple<int, int, int> | None {
+        if name in self.fns {
+            return self.templates[self.fns[name]].decl.name.span;
+        }
+        if name in self.classes {
+            return self.classes[name].decl.name.span;
+        }
+        if name in self.enums {
+            return self.enums[name].decl.name.span;
+        }
+        return None;
+    }
+}

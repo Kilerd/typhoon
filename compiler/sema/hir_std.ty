@@ -1,0 +1,193 @@
+# The built-in standard library functions and opaque-type methods a
+# `HirExprKind.StdCall` may call.
+
+# A `std.net` free function or opaque method.
+pub enum NetFn {
+    Listen
+    Connect
+    Poller
+    ListenerAccept
+    ListenerLocalAddr
+    ListenerClose
+    StreamReadInto
+    StreamWrite
+    StreamWriteFrom
+    StreamShutdownWrite
+    StreamPeerAddr
+    StreamClose
+    PollerRegisterListener
+    PollerRegister
+    PollerModify
+    PollerUnregister
+    PollerWait
+    PollerClose
+    EventToken
+    EventIsReadable
+    EventIsWritable
+}
+
+impl NetFn {
+    # The name used in HIR dumps and diagnostics.
+    pub fn qualified_name(self) -> str {
+        match self {
+            Self.Listen => { return "std.net.listen"; }
+            Self.Connect => { return "std.net.connect"; }
+            Self.Poller => { return "std.net.poller"; }
+            Self.ListenerAccept => { return "std.net.TcpListener.accept"; }
+            Self.ListenerLocalAddr => { return "std.net.TcpListener.local_addr"; }
+            Self.ListenerClose => { return "std.net.TcpListener.close"; }
+            Self.StreamReadInto => { return "std.net.TcpStream.read_into"; }
+            Self.StreamWrite => { return "std.net.TcpStream.write"; }
+            Self.StreamWriteFrom => { return "std.net.TcpStream.write_from"; }
+            Self.StreamShutdownWrite => { return "std.net.TcpStream.shutdown_write"; }
+            Self.StreamPeerAddr => { return "std.net.TcpStream.peer_addr"; }
+            Self.StreamClose => { return "std.net.TcpStream.close"; }
+            Self.PollerRegisterListener => { return "std.net.Poller.register_listener"; }
+            Self.PollerRegister => { return "std.net.Poller.register"; }
+            Self.PollerModify => { return "std.net.Poller.modify"; }
+            Self.PollerUnregister => { return "std.net.Poller.unregister"; }
+            Self.PollerWait => { return "std.net.Poller.wait"; }
+            Self.PollerClose => { return "std.net.Poller.close"; }
+            Self.EventToken => { return "std.net.PollEvent.token"; }
+            Self.EventIsReadable => { return "std.net.PollEvent.is_readable"; }
+            Self.EventIsWritable => { return "std.net.PollEvent.is_writable"; }
+        }
+    }
+}
+
+# A `std.process` subprocess function or opaque method.
+pub enum ProcessFn {
+    Command
+    CmdArg
+    CmdArgs
+    CmdStdin
+    CmdEnv
+    CmdEnvClear
+    CmdOutput
+    CmdStatus
+    OutputStatus
+    OutputStdout
+    OutputStderr
+    StatusCode
+    StatusSignal
+    StatusSuccess
+    StatusExitCode
+}
+
+impl ProcessFn {
+    # The name used in HIR dumps and diagnostics.
+    pub fn qualified_name(self) -> str {
+        match self {
+            Self.Command => { return "std.process.command"; }
+            Self.CmdArg => { return "std.process.Command.arg"; }
+            Self.CmdArgs => { return "std.process.Command.args"; }
+            Self.CmdStdin => { return "std.process.Command.stdin"; }
+            Self.CmdEnv => { return "std.process.Command.env"; }
+            Self.CmdEnvClear => { return "std.process.Command.env_clear"; }
+            Self.CmdOutput => { return "std.process.Command.output"; }
+            Self.CmdStatus => { return "std.process.Command.status"; }
+            Self.OutputStatus => { return "std.process.Output.status"; }
+            Self.OutputStdout => { return "std.process.Output.stdout"; }
+            Self.OutputStderr => { return "std.process.Output.stderr"; }
+            Self.StatusCode => { return "std.process.ExitStatus.code"; }
+            Self.StatusSignal => { return "std.process.ExitStatus.signal"; }
+            Self.StatusSuccess => { return "std.process.ExitStatus.success"; }
+            Self.StatusExitCode => { return "std.process.ExitStatus.exit_code"; }
+        }
+    }
+}
+
+# Any built-in standard library function. `ProcessExit` is lowered to
+# `HirStmt.ProcessExit` instead of a call.
+@derive(Eq)
+pub union StdFn {
+    EnvArgs
+    EnvGet
+    EnvCurrentExe
+    IoReadStdin
+    IoReadStdinBytes
+    IoReadLine
+    IoWrite
+    IoWriteErr
+    IoFlush
+    FsReadText
+    FsReadBytes
+    FsWriteText
+    FsWriteBytes
+    FsListDir
+    FsExists
+    FsIsFile
+    FsIsDir
+    FsCreateDirAll
+    FsRemoveFile
+    FsRemoveDirAll
+    FsMakeTempDir
+    FsCanonicalize
+    IoErrorMessage
+    IoErrorWouldBlock
+    IoErrorNotFound
+    Net(NetFn)
+    Process(ProcessFn)
+    ProcessExit
+    SignalCatchShutdown
+    SignalShutdownRequested
+    TimeTime
+    TimeTimeNs
+    TimeMonotonic
+    TimeMonotonicNs
+}
+
+impl StdFn {
+    # The name used in HIR dumps and diagnostics.
+    pub fn qualified_name(self) -> str {
+        match self {
+            StdFn.EnvArgs => { return "std.env.args"; }
+            StdFn.EnvGet => { return "std.env.get"; }
+            StdFn.EnvCurrentExe => { return "std.env.current_exe"; }
+            StdFn.IoReadStdin => { return "std.io.read_stdin"; }
+            StdFn.IoReadStdinBytes => { return "std.io.read_stdin_bytes"; }
+            StdFn.IoReadLine => { return "std.io.read_line"; }
+            StdFn.IoWrite => { return "std.io.write"; }
+            StdFn.IoWriteErr => { return "std.io.write_err"; }
+            StdFn.IoFlush => { return "std.io.flush"; }
+            StdFn.FsReadText => { return "std.fs.read_text"; }
+            StdFn.FsReadBytes => { return "std.fs.read_bytes"; }
+            StdFn.FsWriteText => { return "std.fs.write_text"; }
+            StdFn.FsWriteBytes => { return "std.fs.write_bytes"; }
+            StdFn.FsListDir => { return "std.fs.list_dir"; }
+            StdFn.FsExists => { return "std.fs.exists"; }
+            StdFn.FsIsFile => { return "std.fs.is_file"; }
+            StdFn.FsIsDir => { return "std.fs.is_dir"; }
+            StdFn.FsCreateDirAll => { return "std.fs.create_dir_all"; }
+            StdFn.FsRemoveFile => { return "std.fs.remove_file"; }
+            StdFn.FsRemoveDirAll => { return "std.fs.remove_dir_all"; }
+            StdFn.FsMakeTempDir => { return "std.fs.make_temp_dir"; }
+            StdFn.FsCanonicalize => { return "std.fs.canonicalize"; }
+            StdFn.IoErrorMessage => { return "std.io.IoError.message"; }
+            StdFn.IoErrorWouldBlock => { return "std.io.IoError.would_block"; }
+            StdFn.IoErrorNotFound => { return "std.io.IoError.not_found"; }
+            StdFn.Net(f) => { return f.qualified_name(); }
+            StdFn.Process(f) => { return f.qualified_name(); }
+            StdFn.ProcessExit => { return "std.process.exit"; }
+            StdFn.SignalCatchShutdown => { return "std.signal.catch_shutdown"; }
+            StdFn.SignalShutdownRequested => { return "std.signal.shutdown_requested"; }
+            StdFn.TimeTime => { return "std.time.time"; }
+            StdFn.TimeTimeNs => { return "std.time.time_ns"; }
+            StdFn.TimeMonotonic => { return "std.time.monotonic"; }
+            StdFn.TimeMonotonicNs => { return "std.time.monotonic_ns"; }
+        }
+    }
+
+    # The bare function or method name: the last part of the qualified name.
+    pub fn bare_name(self) -> str {
+        let parts = self.qualified_name().split(".");
+        return parts[len(parts) - 1];
+    }
+
+    # The module that owns this function (or its receiver type): the first two
+    # parts of the qualified name.
+    pub fn module(self) -> str {
+        let parts = self.qualified_name().split(".");
+        return f"{parts[0]}.{parts[1]}";
+    }
+}

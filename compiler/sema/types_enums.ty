@@ -1,0 +1,188 @@
+# Tagged unions and pure enums in the type table: their variants, backing
+# values, and the layout tier each one is frozen into.
+
+import ast.items.EnumKind;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+
+# The canonical inline size up to which an enum is Tier 2.
+pub const MAX_INLINE_BYTES: int = 32;
+
+# What one variant carries.
+pub union VariantShape {
+    Unit
+    Tuple(list<int>)
+    Named(list<FieldInfo>)
+}
+
+impl VariantShape {
+    # The payload field types, in declaration order.
+    pub fn field_types(self) -> list<int> {
+        match self {
+            VariantShape.Unit => { return []; }
+            VariantShape.Tuple(types) => { return types; }
+            VariantShape.Named(fields) => {
+                let types: list<int> = [];
+                for field in fields {
+                    types.append(field.ty);
+                }
+                return types;
+            }
+        }
+    }
+}
+
+# One variant; its index in `EnumInfo.variants` is its tag.
+pub struct VariantInfo {
+    name: str
+    shape: VariantShape
+}
+
+# The storage class of one slot of a Tier 2 enum, in the canonical order of
+# the slots: `I8` for `bool` and the tag of a `T | None` or a `Result`, `I32`
+# for a Tier 1 enum and the tag of a nested enum, `Ptr` for a heap reference.
+pub enum SlotClass {
+    I8
+    I32
+    Ptr
+    I64
+    F64
+}
+
+impl SlotClass {
+    # Size and alignment in bytes with 64-bit pointers.
+    pub fn canonical_size(self) -> int {
+        match self {
+            Self.I8 => { return 1; }
+            Self.I32 => { return 4; }
+            Self.Ptr | Self.I64 | Self.F64 => { return 8; }
+        }
+    }
+}
+
+# The slots of a Tier 2 enum after its `i32` tag, sorted by class. For each
+# variant, for each of its payload fields, `fields` says where each leaf of the
+# field is stored: an index into `slots`.
+@derive(Eq)
+pub struct InlineLayout {
+    slots: list<SlotClass>
+    fields: list<list<list<int>>>
+}
+
+# How the values of one enum are represented.
+#
+# `Unit` (Tier 1): every variant is a unit variant, a value is its `i32` tag.
+# `Inline` (Tier 2): an aggregate of the `i32` tag and typed slots.
+# `Heap` (Tier 3): a pointer to an object `{ i32 tag, fields... }`.
+@derive(Eq)
+pub union EnumLayout {
+    Unit
+    Inline(InlineLayout)
+    Heap
+}
+
+# Compile-time backing values of a pure `enum`, one per member.
+@derive(Eq)
+pub union EnumBacking {
+    Int(list<int>)
+    Str(list<str>)
+}
+
+impl EnumBacking {
+    # The type id of the backing values.
+    pub fn ty(self) -> int {
+        match self {
+            EnumBacking.Int(_) => { return TYPE_INT; }
+            EnumBacking.Str(_) => { return TYPE_STR; }
+        }
+    }
+}
+
+# Size and alignment of a pointer on the target backend, in bytes.
+pub struct TargetLayout {
+    ptr_size: int
+    ptr_align: int
+}
+
+impl TargetLayout {
+    # 64-bit native targets.
+    pub fn ptr64() -> Self {
+        return TargetLayout(ptr_size=8, ptr_align=8);
+    }
+
+    # The 32-bit WebAssembly target.
+    pub fn wasm32() -> Self {
+        return TargetLayout(ptr_size=4, ptr_align=4);
+    }
+}
+
+# The variants and layout of one enum or tagged union.
+#
+# `backing_invalid` records that a `: <type>` annotation was written but failed
+# validation, which suppresses cascading "has no backing type" diagnostics.
+# `is_recursive` is set when the type contains itself by value, `derived_eq_hash`
+# when both `Eq` and `Hash` are compiler-derived. `layout` is `Heap` until the
+# arena freezes it.
+pub struct EnumInfo {
+    kind: EnumKind
+    backing: EnumBacking | None
+    backing_invalid: bool
+    name: str
+    path: StructPath
+    variants: list<VariantInfo>
+    is_recursive: bool
+    derived_eq_hash: bool
+    layout: EnumLayout
+}
+
+impl EnumInfo {
+    # The backing value type, if backed.
+    pub fn backing_type(self) -> int | None {
+        let backing = self.backing;
+        if backing is None {
+            return None;
+        }
+        return backing.ty();
+    }
+
+    # Whether table operations on this type use the zero-callback `KEY_I32`
+    # path: Tier 1 with compiler-derived `Eq` and `Hash`, or a pure `enum`.
+    pub fn is_derived_unit(self) -> bool {
+        return self.layout == EnumLayout.Unit
+            and (self.derived_eq_hash or self.kind == EnumKind.Pure);
+    }
+}
+
+fn round_up(size: int, align: int) -> int {
+    return (size + align - 1) // align * align;
+}
+
+# The canonical byte size of the aggregate of the `i32` tag and `slots`: C
+# layout with 64-bit pointers, rounded up to the largest alignment.
+pub fn canonical_size(slots: list<SlotClass>) -> int {
+    let mut size = SlotClass.I32.canonical_size();
+    let mut align = size;
+    for slot in slots {
+        let n = slot.canonical_size();
+        align = max(align, n);
+        size = round_up(size, n) + n;
+    }
+    return round_up(size, align);
+}
+
+# The byte size and alignment of a Tier 2 enum on `target`.
+pub fn inline_target_size_align(inline: InlineLayout, target: TargetLayout) -> tuple<int, int> {
+    let mut size = 4;
+    let mut align = 4;
+    for slot in inline.slots {
+        let (s, a) = match slot {
+            SlotClass.Ptr => { (target.ptr_size, target.ptr_align) }
+            _ => { (slot.canonical_size(), slot.canonical_size()) }
+        };
+        align = max(align, a);
+        size = round_up(size, a) + s;
+    }
+    return (round_up(size, align), align);
+}

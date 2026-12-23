@@ -1,0 +1,189 @@
+# Functions, locals, and whole type-checked programs.
+
+import sema.hir_kinds.LinkKind;
+import sema.hir_kinds.NativeOnlyForm;
+import sema.hir_kinds.NativeOnlyKind;
+import sema.hir_nodes.HirBlock;
+import sema.types_core.TypeArena;
+import sema.types_defs.Nominal;
+
+# One local variable or parameter. Several locals of a function may share a
+# name. `members_in_place` is set only on the hidden locals of a lowered
+# `match`: a member of the tuple it holds is read where the local holds it
+# rather than from a copy of the whole tuple.
+pub struct HirLocal {
+    name: str
+    ty: int
+    span: tuple<int, int, int>
+    is_param: bool
+    members_in_place: bool
+}
+
+# One user function.
+#
+# `symbol` is the mangled name: `ty_user_<name>` for a function,
+# `ty_method_<struct>.<name>` for a method, `ty_builtin_...` for a helper the
+# checker writes. `module` is the dotted path of the declaring module: empty
+# for the entry module, `<builtin>` for such a helper. `params` are the first
+# of `locals`. `tree_slots` counts the wasm locals the decision trees of its
+# `match`es take.
+pub struct HirFunction {
+    name: str
+    symbol: str
+    module: str
+    params: list<int>
+    ret: int
+    locals: list<HirLocal>
+    body: HirBlock
+    span: tuple<int, int, int>
+    tree_slots: int
+}
+
+impl HirFunction {
+    # A distinct name per local, indexed by local id, for the stack slots of
+    # the native backend: the first local of a name keeps it, a later one is
+    # `<name>-<index>`. No name of a local contains a `-`.
+    pub fn slot_names(self) -> list<str> {
+        let seen: set<str> = set();
+        let out: list<str> = [];
+        for local in self.locals {
+            if local.name in seen {
+                out.append(f"{local.name}-{len(out)}");
+            } else {
+                seen.add(local.name);
+                out.append(local.name);
+            }
+        }
+        return out;
+    }
+
+    # The name `slot_names` gives the local `id`.
+    pub fn slot_name(self, id: int) -> str {
+        let name = self.locals[id].name;
+        for i in range(id) {
+            if self.locals[i].name == name {
+                return f"{name}-{id}";
+            }
+        }
+        return name;
+    }
+}
+
+# One protocol function per nominal type. `order` lists the keys as they were
+# first inserted.
+pub struct NominalFns {
+    order: list<Nominal>
+    fns: dict<Nominal, int>
+}
+
+impl NominalFns {
+    pub fn new() -> Self {
+        return NominalFns(order=[], fns={});
+    }
+
+    pub fn get(self, nominal: Nominal) -> int | None {
+        if nominal in self.fns {
+            return self.fns[nominal];
+        }
+        return None;
+    }
+
+    pub fn insert(self, nominal: Nominal, func: int) {
+        if nominal not in self.fns {
+            self.order.append(nominal);
+        }
+        self.fns[nominal] = func;
+    }
+
+    pub fn len(self) -> int {
+        return len(self.order);
+    }
+
+    # Forgets the entries of types and functions created since the tables held
+    # `structs` structs, `enums` enums and `fns` functions.
+    pub fn retain(self, structs: int, enums: int, fns: int) {
+        let kept: list<Nominal> = [];
+        for nominal in self.order {
+            if nominal.is_below(structs, enums) and self.fns[nominal] < fns {
+                kept.append(nominal);
+            } else {
+                let _ = self.fns.pop(nominal);
+            }
+        }
+        self.order = kept;
+    }
+}
+
+# The protocol methods codegen calls on its own, while it walks the inside of a
+# container: `__eq__`, `__repr__`, and for the types used as table keys
+# `__hash__` and the synthesized probe function.
+pub struct HirProtocols {
+    eq: NominalFns
+    repr: NominalFns
+    hash: NominalFns
+    key_probe: NominalFns
+}
+
+impl HirProtocols {
+    pub fn new() -> Self {
+        return HirProtocols(
+            eq=NominalFns.new(),
+            repr=NominalFns.new(),
+            hash=NominalFns.new(),
+            key_probe=NominalFns.new(),
+        );
+    }
+
+    pub fn eq_of(self, nominal: Nominal) -> int | None {
+        return self.eq.get(nominal);
+    }
+
+    pub fn repr_of(self, nominal: Nominal) -> int | None {
+        return self.repr.get(nominal);
+    }
+
+    pub fn hash_of(self, nominal: Nominal) -> int | None {
+        return self.hash.get(nominal);
+    }
+
+    pub fn probe_of(self, nominal: Nominal) -> int | None {
+        return self.key_probe.get(nominal);
+    }
+}
+
+# One `@link("...")` attribute; `raw` is the string as written.
+pub struct HirLinkInput {
+    kind: LinkKind
+    raw: str
+    span: tuple<int, int, int>
+}
+
+# One use of a feature only the native target has. `source` is the `extern`
+# block name or the canonical `std` module path, and `entry_import` the import
+# of the entry module through which the using module was reached, if any.
+pub struct HirNativeOnlyUse {
+    display: str
+    source: str
+    span: tuple<int, int, int>
+    entry_import: tuple<int, int, int> | None
+    kind: NativeOnlyKind
+    form: NativeOnlyForm
+}
+
+# A whole type-checked program: the arena every type id refers to, the
+# functions in source order, and the id of `main`. `links` and
+# `native_only_uses` are in module order, then source order.
+pub struct HirProgram {
+    types: TypeArena
+    functions: list<HirFunction>
+    main: int
+    protocols: HirProtocols
+    links: list<HirLinkInput>
+    native_only_uses: list<HirNativeOnlyUse>
+}
+
+impl HirProgram {
+    pub fn function(self, id: int) -> HirFunction {
+        return self.functions[id];
+    }
+}

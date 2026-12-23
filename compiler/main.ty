@@ -15,6 +15,7 @@ import lexer.tests as lexer_tests;
 import parser.mod as parser_mod;
 import parser.p1_tests;
 import parser.p2_tests;
+import sema.data_tests;
 import support.buf;
 import support.checked;
 import support.keys;
@@ -507,6 +508,7 @@ fn run_self_test() {
         "error: cannot read `other.ty`: unexpected error",
         "format_read_error passthrough",
     );
+    data_tests.run_sema_data_self_test();
     print("bootstrap self-test ok");
 }
 

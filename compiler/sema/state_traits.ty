@@ -1,0 +1,320 @@
+# Everything the checker knows about traits: the builtin traits, the declared
+# ones, who implements what, and the functions the checker writes itself.
+
+import ast.items.FnDecl;
+import ast.ops.BinOp;
+import sema.hir_kinds.CmpOp;
+import sema.hir_program.NominalFns;
+import sema.state_generics.Frame;
+import sema.state_tables.SynthTable;
+import sema.types_defs.Nominal;
+
+# The builtin traits, in the order they are registered: the trait id of a
+# builtin is its ordinal, and its name in source is the name of the member.
+pub enum BuiltinTrait {
+    Eq
+    Ord
+    Hash
+    Repr
+    Add
+    Sub
+    Mul
+    Div
+    FloorDiv
+    Mod
+    Neg
+}
+
+impl BuiltinTrait {
+    # The dunder method the trait consists of.
+    pub fn method(self) -> str {
+        match self {
+            Self.Eq => { return "__eq__"; }
+            Self.Ord => { return "__lt__"; }
+            Self.Hash => { return "__hash__"; }
+            Self.Repr => { return "__repr__"; }
+            Self.Add => { return "__add__"; }
+            Self.Sub => { return "__sub__"; }
+            Self.Mul => { return "__mul__"; }
+            Self.Div => { return "__truediv__"; }
+            Self.FloorDiv => { return "__floordiv__"; }
+            Self.Mod => { return "__mod__"; }
+            Self.Neg => { return "__neg__"; }
+        }
+    }
+
+    # The builtin trait whose method is `name`.
+    pub fn from_method(name: str) -> BuiltinTrait | None {
+        for builtin in BuiltinTrait.values() {
+            if builtin.method() == name {
+                return builtin;
+            }
+        }
+        return None;
+    }
+
+    # The builtin trait with the trait id `id`, if it is one.
+    pub fn of_id(id: int) -> BuiltinTrait | None {
+        let all = BuiltinTrait.values();
+        if id < len(all) {
+            return all[id];
+        }
+        return None;
+    }
+
+    # The trait behind an overloadable binary operator.
+    pub fn of_binop(op: BinOp) -> BuiltinTrait | None {
+        match op {
+            BinOp.Add => { return BuiltinTrait.Add; }
+            BinOp.Sub => { return BuiltinTrait.Sub; }
+            BinOp.Mul => { return BuiltinTrait.Mul; }
+            BinOp.Div => { return BuiltinTrait.Div; }
+            BinOp.FloorDiv => { return BuiltinTrait.FloorDiv; }
+            BinOp.Mod => { return BuiltinTrait.Mod; }
+            _ => { return None; }
+        }
+    }
+
+    # Whether the method takes an `other` besides `self`.
+    pub fn is_binary(self) -> bool {
+        match self {
+            Self.Hash | Self.Repr | Self.Neg => { return False; }
+            _ => { return True; }
+        }
+    }
+
+    # The return type as written in the trait.
+    pub fn ret_text(self) -> str {
+        match self {
+            Self.Eq | Self.Ord => { return "bool"; }
+            Self.Hash => { return "int"; }
+            Self.Repr => { return "str"; }
+            _ => { return "Self"; }
+        }
+    }
+
+    # Whether `@derive(...)` can generate a field-wise implementation.
+    pub fn is_derivable(self) -> bool {
+        match self {
+            Self.Eq | Self.Ord | Self.Hash | Self.Repr => { return True; }
+            _ => { return False; }
+        }
+    }
+
+    # Whether implementing the trait also requires implementing `Eq`.
+    pub fn requires_eq(self) -> bool {
+        return self == BuiltinTrait.Ord or self == BuiltinTrait.Hash;
+    }
+}
+
+# One method of a trait. `poisoned` is set when the default body failed its
+# definition-time check, so that its copies are not checked again.
+pub struct TraitMethodInfo {
+    decl: FnDecl
+    has_body: bool
+    poisoned: bool
+}
+
+# One declared trait. A builtin trait has a dummy span. A `poisoned` trait had
+# a method signature rejected and checks nothing.
+pub struct TraitInfo {
+    name: str
+    span: tuple<int, int, int>
+    builtin: BuiltinTrait | None
+    methods: list<TraitMethodInfo>
+    poisoned: bool
+}
+
+# That a type implements a trait, with the span its conformance is reported at.
+pub struct TraitImpl {
+    trait_id: int
+    span: tuple<int, int, int>
+}
+
+# What a `SynthJob` builds: the field-wise method of a derived trait, the
+# lexicographic ordering or the hash of a tuple, `min` / `max` / `sorted` over
+# an `Ord` type the runtime cannot order, the probe function of a table key,
+# and the built-in members of a pure `enum`.
+@derive(Eq)
+pub union SynthKind {
+    Derive(BuiltinTrait)
+    TupleOrder(CmpOp)
+    TupleHash
+    Min
+    Max
+    KeyProbe
+    Sort
+    EnumName
+    EnumValue
+    EnumValues
+    EnumFromName
+    EnumFromValue
+}
+
+impl SynthKind {
+    # The key of this helper for the operand type `ty` in a `SynthTable`.
+    pub fn key(self, ty: int) -> tuple<int, int, int> {
+        match self {
+            SynthKind.Derive(builtin) => { return (0, builtin.ordinal, ty); }
+            SynthKind.TupleOrder(op) => { return (1, op.ordinal, ty); }
+            SynthKind.TupleHash => { return (2, 0, ty); }
+            SynthKind.Min => { return (3, 0, ty); }
+            SynthKind.Max => { return (4, 0, ty); }
+            SynthKind.KeyProbe => { return (5, 0, ty); }
+            SynthKind.Sort => { return (6, 0, ty); }
+            SynthKind.EnumName => { return (7, 0, ty); }
+            SynthKind.EnumValue => { return (8, 0, ty); }
+            SynthKind.EnumValues => { return (9, 0, ty); }
+            SynthKind.EnumFromName => { return (10, 0, ty); }
+            SynthKind.EnumFromValue => { return (11, 0, ty); }
+        }
+    }
+}
+
+# A function the checker writes itself, built once its signature is
+# registered. `ty` is the type it is derived for, or its operand type.
+pub struct SynthJob {
+    id: int
+    kind: SynthKind
+    ty: int
+    span: tuple<int, int, int>
+}
+
+# A first-in first-out queue of functions still to be built.
+pub struct SynthQueue {
+    items: list<SynthJob>
+    head: int
+}
+
+impl SynthQueue {
+    pub fn new() -> Self {
+        return SynthQueue(items=[], head=0);
+    }
+
+    pub fn push(self, job: SynthJob) {
+        self.items.append(job);
+    }
+
+    pub fn pop_front(self) -> SynthJob | None {
+        if self.head == len(self.items) {
+            self.items.clear();
+            self.head = 0;
+            return None;
+        }
+        self.head += 1;
+        return self.items[self.head - 1];
+    }
+}
+
+# A generic instance whose conformance is still to be checked, with the
+# instantiation stack that created it.
+pub struct ConformanceJob {
+    nominal: Nominal
+    stack: list<Frame>
+}
+
+# A first-in first-out queue of conformance checks.
+pub struct ConformanceQueue {
+    items: list<ConformanceJob>
+    head: int
+}
+
+impl ConformanceQueue {
+    pub fn new() -> Self {
+        return ConformanceQueue(items=[], head=0);
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.head == len(self.items);
+    }
+
+    pub fn push(self, job: ConformanceJob) {
+        self.items.append(job);
+    }
+
+    pub fn pop_front(self) -> ConformanceJob | None {
+        if self.is_empty() {
+            self.items.clear();
+            self.head = 0;
+            return None;
+        }
+        self.head += 1;
+        return self.items[self.head - 1];
+    }
+}
+
+# The flat key of a (nominal type, builtin trait) pair.
+pub fn nominal_trait_key(nominal: Nominal, builtin: BuiltinTrait) -> tuple<int, int, int> {
+    let (tag, id) = nominal.key();
+    return (tag, id, builtin.ordinal);
+}
+
+# `infos` is indexed by trait id. `declared` and `derived` list what each
+# non-generic type implements and derives, the `template_*` tables the same for
+# generic templates by key. `opaque` maps the pseudo-structs standing for type
+# parameters during a definition-time check to their bounds, and
+# `defaults_by_span` the name span of a default method, which its copies keep,
+# to `(trait id, method index)`.
+#
+# The four `NominalFns` become the `HirProtocols` of the program. `synth`
+# memoizes the synthesized functions and `pending` queues their bodies.
+# `derive_failed` and `satisfying` hold `nominal_trait_key`s: the pairs whose
+# derivation was reported to fail, and those being decided right now.
+pub struct Traits {
+    infos: list<TraitInfo>
+    by_name: dict<str, int>
+    declared: dict<Nominal, list<TraitImpl>>
+    template_declared: dict<str, list<TraitImpl>>
+    derived: dict<Nominal, list<BuiltinTrait>>
+    template_derived: dict<str, list<BuiltinTrait>>
+    opaque: dict<int, list<int>>
+    defaults_by_span: dict<tuple<int, int, int>, tuple<int, int>>
+    eq_fns: NominalFns
+    repr_fns: NominalFns
+    hash_fns: NominalFns
+    key_probes: NominalFns
+    synth: SynthTable
+    pending: SynthQueue
+    derive_failed: set<tuple<int, int, int>>
+    conformance: ConformanceQueue
+    satisfying: set<tuple<int, int, int>>
+}
+
+impl Traits {
+    pub fn new() -> Self {
+        return Traits(
+            infos=[],
+            by_name={},
+            declared={},
+            template_declared={},
+            derived={},
+            template_derived={},
+            opaque={},
+            defaults_by_span={},
+            eq_fns=NominalFns.new(),
+            repr_fns=NominalFns.new(),
+            hash_fns=NominalFns.new(),
+            key_probes=NominalFns.new(),
+            synth=SynthTable.new(),
+            pending=SynthQueue.new(),
+            derive_failed=set(),
+            conformance=ConformanceQueue.new(),
+            satisfying=set(),
+        );
+    }
+
+    # Forgets what is filed under a nominal type about to be rolled back.
+    pub fn forget_nominal(self, nominal: Nominal) {
+        for builtin in BuiltinTrait.values() {
+            self.derive_failed.discard(nominal_trait_key(nominal, builtin));
+        }
+        match nominal {
+            Nominal.Struct(id) => {
+                if id in self.opaque {
+                    let _ = self.opaque.pop(id);
+                }
+            }
+            Nominal.Enum(_) => {}
+        }
+    }
+}

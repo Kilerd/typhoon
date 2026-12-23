@@ -1,0 +1,474 @@
+# Self-tests of the checker state: locals and scopes, flow snapshots, the
+# rollback of a definition-time check, and how a diagnostic is reported.
+
+import diag.types as diag_types;
+import sema.data_tests_support as t;
+import sema.hir_kinds.NativeOnlyForm;
+import sema.hir_kinds.NativeOnlyKind;
+import sema.hir_program.HirLocal;
+import sema.hir_program.HirNativeOnlyUse;
+import sema.state.Checker;
+import sema.state_fn.BindingKind;
+import sema.state_fn.Flow;
+import sema.state_fn.FlowSnapshot;
+import sema.state_fn.NarrowState;
+import sema.state_generics.FnTemplate;
+import sema.state_generics.Frame;
+import sema.state_generics.PendingBody;
+import sema.state_generics.StructTemplate;
+import sema.state_generics.TypeOrigin;
+import sema.state_modules.ModuleInfo;
+import sema.state_tables.InstanceTable;
+import sema.state_traits;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.ConformanceJob;
+import sema.state_traits.SynthJob;
+import sema.state_traits.SynthKind;
+import sema.symbols.FnSig;
+import sema.symbols.StructEntry;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.StructPath;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import support.keys;
+
+# A checker of a program whose file 0 is the entry module and whose file 1 is
+# the module `std.text`.
+fn mk_checker() -> Checker {
+    let c = Checker.new(diag_types.DiagnosticBag.new(), ["std.text"]);
+    for file in range(2) {
+        let _ = c.modules.add(ModuleInfo(
+            path=["main", "std.text"][file],
+            is_entry=file == 0,
+            is_std=file == 1,
+            native_only=False,
+            items={},
+            bindings={},
+            imported_from={},
+            submodules=[],
+        ), file);
+    }
+    return c;
+}
+
+# Declares `let name: ty` in the innermost scope.
+fn let_local(c: Checker, name: str, ty: int, assigned: bool) -> int {
+    let local = HirLocal(
+        name=name,
+        ty=ty,
+        span=t.sp(0, 1),
+        is_param=False,
+        members_in_place=False,
+    );
+    let id = c.push_local(local, c.let_binding(False), assigned);
+    c.fn_state.scope.bind(name, id);
+    return id;
+}
+
+fn test_scoped_locals() {
+    let c = mk_checker();
+    let outer = let_local(c, "x", TYPE_INT, True);
+    let mark = c.push_scope();
+    c.fn_state.loop_depth = 2;
+    let inner = let_local(c, "x", TYPE_STR, False);
+    let hidden = c.declare_hidden("i", TYPE_INT, t.sp(3, 4));
+    let temp = c.declare_temp(TYPE_INT, t.sp(4, 5));
+    t.check_opt(c.fn_state.scope.get("x"), inner, "the inner x");
+    c.pop_scope(mark);
+    t.check_opt(c.fn_state.scope.get("x"), outer, "the outer x again");
+
+    t.check_int(len(c.fn_state.locals), 4, "locals outlive their scope");
+    t.check_str(c.fn_state.locals[hidden].name, "i.2", "hidden local name");
+    t.check_str(c.fn_state.locals[temp].name, "unpack.3", "temporary name");
+    t.check_true(not c.fn_state.scope.contains("i.2"), "hidden locals are not in scope");
+    t.check_true(c.fn_state.assigned.is_definite(hidden), "but hold a value");
+    t.check_true(not c.fn_state.assigned.is_maybe(inner), "`let x: str` does not");
+    t.check_int(c.fn_state.bindings[inner].loop_depth, 2, "loop depth of a declaration");
+    t.check_true(c.fn_state.bindings[hidden].kind == BindingKind.Hidden, "binding kind");
+    let e = c.error_expr(t.sp(8, 9));
+    t.check_int(e.ty, types_defs.TYPE_ERROR, "a failed expression has the error type");
+}
+
+fn test_flow_snapshots() {
+    let c = mk_checker();
+    let opt = c.types.optional_of(TYPE_INT);
+    let x = let_local(c, "x", opt, False);
+    let y = let_local(c, "y", TYPE_INT, False);
+
+    # `if ... { x = 1; y = 1; } else { x = None; }`
+    let before = c.save_flow_snapshot();
+    c.mark_assigned_ty(x, TYPE_INT);
+    c.mark_assigned_ty(y, TYPE_INT);
+    t.check_true(c.fn_state.narrowed.get(x) == NarrowState.NotNone, "an int proves x");
+    t.check_true(c.fn_state.narrowed.get(y) is None, "y needs no proof");
+    t.check_true(not before.assigned.is_maybe(x), "the snapshot is independent");
+    let then = c.swap_flow_snapshot(before);
+    t.check_true(not c.fn_state.assigned.is_definite(y), "the else branch starts afresh");
+    c.mark_assigned_ty(x, types_defs.TYPE_UNIT);
+    let other = c.save_flow_snapshot();
+
+    let joined = FlowSnapshot.join(Flow.Falls, then, Flow.Falls, other);
+    c.restore_flow_snapshot(joined);
+    t.check_true(c.fn_state.assigned.is_definite(x), "x on both paths");
+    t.check_true(not c.fn_state.assigned.is_definite(y), "y on one path");
+    t.check_true(c.fn_state.assigned.is_maybe(y), "which a second write must know");
+    t.check_true(c.fn_state.narrowed.get(x) is None, "x may be None again");
+
+    let early = FlowSnapshot.join(Flow.Falls, then, Flow.Diverges, other);
+    c.restore_flow_snapshot(early);
+    t.check_true(c.fn_state.narrowed.get(x) == NarrowState.NotNone, "an early return");
+
+    # Every arm of a `match` starts from the same snapshot.
+    for _ in range(2) {
+        c.restore_flow_snapshot(joined);
+        t.check_true(not c.fn_state.assigned.is_definite(y), "y is unassigned in each arm");
+        c.mark_assigned_ty(y, TYPE_INT);
+    }
+    for _ in range(2) {
+        c.restore_flow_snapshot(early);
+        t.check_true(c.fn_state.narrowed.get(x) == NarrowState.NotNone, "each arm");
+        c.mark_assigned_ty(x, opt);
+        t.check_true(c.fn_state.narrowed.get(x) is None, "an optional proves nothing");
+    }
+}
+
+fn sig(name: str) -> FnSig {
+    return FnSig(
+        name=name,
+        symbol=f"ty_user_{name}",
+        params=[],
+        ret=TYPE_INT,
+        name_span=t.sp(0, 1),
+        self_ty=None,
+        has_receiver=False,
+    );
+}
+
+# Registers a struct with one method, everything the tables may file under it,
+# and queued work.
+fn add_struct(c: Checker, name: str) -> Nominal {
+    let (id, ty) = c.types.declare_class(name);
+    let nominal = Nominal.Struct(id);
+    let func = len(c.sigs);
+    c.sigs.append(sig(name));
+    c.classes.insert(name, StructEntry(id=id, name_span=t.sp(0, 1), defaults=[]));
+    c.defaults_by_struct[id] = [];
+    c.methods.insert(nominal, "area", func);
+    c.generics.methods.insert(nominal, "area", 0);
+    c.generics.origins[nominal] = TypeOrigin(template="Box", args=[ty]);
+    c.generics.classes["Box"].instances.insert(keys.encode_int_list_key([ty]), id);
+    c.generics.templates[0].instances.insert(keys.encode_int_list_key([ty]), func);
+    c.generics.count += 1;
+    c.traits.eq_fns.insert(nominal, func);
+    c.traits.opaque[id] = [0];
+    c.traits.derive_failed.add(state_traits.nominal_trait_key(nominal, BuiltinTrait.Eq));
+    c.traits.synth.insert(SynthKind.Min.key(ty), func);
+    c.traits.pending.push(SynthJob(id=func, kind=SynthKind.Min, ty=ty, span=t.sp(0, 1)));
+    c.traits.conformance.push(ConformanceJob(nominal=nominal, stack=[]));
+    c.generics.pending.push(PendingBody(
+        id=func,
+        decl=t.fn_decl(name, 0),
+        env=[("T", ty)],
+        stack=[],
+        checked=False,
+    ));
+    return nominal;
+}
+
+fn mk_template(name: str, start: int) -> FnTemplate {
+    return FnTemplate(
+        decl=t.fn_decl(name, start),
+        nominal=None,
+        outer=[],
+        name=name,
+        symbol=f"ty_user_{name}",
+        poisoned=False,
+        instances=InstanceTable.new(),
+    );
+}
+
+fn mk_generic_checker() -> Checker {
+    let c = mk_checker();
+    c.generics.fns["max"] = 0;
+    c.generics.templates.append(mk_template("max", 10));
+    c.generics.classes["Box"] = StructTemplate(
+        decl=t.struct_decl("Box", 20),
+        methods=[],
+        poisoned=False,
+        instances=InstanceTable.new(),
+    );
+    c.generics.class_order.append("Box");
+    return c;
+}
+
+fn test_rollback() {
+    let c = mk_generic_checker();
+    let old = add_struct(c, "Old");
+    let types = c.types.len();
+    let mark = c.mark();
+    t.check_true(c.generics.pending.pop_front() is None, "queued bodies are set aside");
+    t.check_true(c.traits.conformance.is_empty(), "and so are conformance checks");
+
+    let new = add_struct(c, "New");
+    t.check_opt(c.generics.classes["Box"].instances.get("8"), 1, "New has the type id 8");
+    let (enum_id, _) = c.types.declare_enum(StructPath.bare("Kind"));
+    c.generics.origins[Nominal.Enum(enum_id)] = TypeOrigin(template="Kind", args=[]);
+    c.methods.insert(Nominal.Enum(enum_id), "area", 0);
+    # Work done during the check on something that was there before.
+    c.methods.insert(old, "scale", 1);
+    c.generics.templates.append(mk_template("Old.scale", 30));
+    c.generics.methods.insert(old, "scale", 1);
+    c.generics.templates[0].poisoned = True;
+    c.generics.classes["Box"].poisoned = True;
+    c.generics.reflect.program_steps = 40;
+    c.rollback(mark);
+
+    t.check_int(c.types.len(), types, "types");
+    t.check_int(len(c.types.structs), 1, "structs");
+    t.check_int(len(c.types.enums), 0, "enums");
+    t.check_int(len(c.sigs), 1, "signatures");
+    t.check_opt(c.methods.get(old, "area"), 0, "an old method");
+    t.check_opt(c.methods.get(old, "scale"), None, "a new method of an old type");
+    t.check_opt(c.methods.get(new, "area"), None, "a method of a new type");
+    t.check_opt(c.methods.get(Nominal.Enum(0), "area"), None, "a method of a new enum");
+    t.check_true(c.classes.contains("Old") and not c.classes.contains("New"), "struct entries");
+    t.check_true(0 in c.defaults_by_struct and 1 not in c.defaults_by_struct, "defaults");
+    check_rolled_back_generics(c, old, new);
+    check_rolled_back_traits(c, old, new);
+}
+
+fn check_rolled_back_generics(c: Checker, old: Nominal, new: Nominal) {
+    let g = c.generics;
+    t.check_int(len(g.templates), 1, "function templates");
+    t.check_true(not g.templates[0].poisoned, "a template is usable again");
+    t.check_true(not g.classes["Box"].poisoned, "a struct template too");
+    t.check_int(len(g.templates[0].instances.order), 1, "function instances");
+    t.check_opt(g.classes["Box"].instances.get("7"), 0, "an old struct instance");
+    t.check_opt(g.classes["Box"].instances.get("8"), None, "a new struct instance");
+    t.check_opt(g.methods.get(old, "area"), 0, "an old method template");
+    t.check_opt(g.methods.get(old, "scale"), None, "a new method template");
+    t.check_true(old in g.origins and new not in g.origins, "origins");
+    t.check_true(Nominal.Enum(0) not in g.origins, "the origin of an enum");
+    t.check_int(g.count, 1, "instance count");
+    t.check_int(g.reflect.program_steps, 40, "the reflection budget is never refunded");
+    let body = g.pending.pop_front();
+    if body is None {
+        t.fail("the queued body is back");
+    } else {
+        t.check_str(body.decl.name.as_str(), "Old", "the queued body");
+    }
+    t.check_true(g.pending.pop_front() is None, "and only that one");
+}
+
+fn check_rolled_back_traits(c: Checker, old: Nominal, new: Nominal) {
+    let traits = c.traits;
+    t.check_opt(traits.eq_fns.get(old), 0, "an old __eq__");
+    t.check_opt(traits.eq_fns.get(new), None, "a new __eq__");
+    t.check_opt(traits.synth.get(SynthKind.Min.key(7)), 0, "an old helper");
+    t.check_opt(traits.synth.get(SynthKind.Min.key(8)), None, "a new helper");
+    t.check_true(0 in traits.opaque and 1 not in traits.opaque, "pseudo-structs");
+    let eq = BuiltinTrait.Eq;
+    let failed = traits.derive_failed;
+    t.check_true(state_traits.nominal_trait_key(old, eq) in failed, "an old failure");
+    t.check_true(state_traits.nominal_trait_key(new, eq) not in failed, "a new failure");
+    let job = traits.pending.pop_front();
+    if job is None {
+        t.fail("the queued helper is back");
+    } else {
+        t.check_int(job.ty, 7, "the queued helper");
+    }
+    t.check_true(traits.pending.pop_front() is None, "and only that one");
+    let check = traits.conformance.pop_front();
+    if check is None {
+        t.fail("the queued conformance check is back");
+    } else {
+        t.check_true(check.nominal == old, "the queued conformance check");
+    }
+    t.check_true(traits.conformance.is_empty(), "and only that one");
+}
+
+fn test_generic_lookups() {
+    let c = mk_generic_checker();
+    let g = c.generics;
+    t.check_true(g.has_fn("max") and not g.has_fn("Box"), "generic functions");
+    t.check_true(g.has_class("Box") and not g.has_enum("Box"), "generic structs");
+    t.check_true(g.name_span("max") == t.sp(10, 13), "span of a function");
+    t.check_true(g.name_span("Box") == t.sp(20, 23), "span of a struct");
+    t.check_true(g.name_span("Pair") is None, "span of nothing");
+    t.check_true(not g.aug.swap_checked(True) and g.aug.swap_checked(False), "swap_checked");
+
+    for name in ["a", "b", "c"] {
+        g.pending.push(PendingBody(
+            id=len(g.pending.items),
+            decl=t.fn_decl(name, 0),
+            env=[],
+            stack=[],
+            checked=False,
+        ));
+    }
+    for id in range(3) {
+        let body = g.pending.pop_front();
+        if body is None {
+            t.fail("three bodies are queued");
+        } else {
+            t.check_int(body.id, id, "bodies are checked in order");
+        }
+    }
+    t.check_true(g.pending.pop_front() is None, "the queue is empty");
+}
+
+fn mk_error(message: str, span: tuple<int, int, int>) -> diag_types.Diagnostic {
+    let diag = diag_types.Diagnostic.error(message);
+    diag.add_label(span, "here");
+    return diag;
+}
+
+# The labels of a diagnostic, one `start:P text` or `start:S text` each.
+fn labels_text(diag: diag_types.Diagnostic) -> str {
+    let out: list<str> = [];
+    for label in diag.labels {
+        let style = if label.style == diag_types.LabelStyle.Primary { "P" } else { "S" };
+        out.append(f"{diag_types.span_start(label.span)}:{style} {label.message}");
+    }
+    return "; ".join(out);
+}
+
+fn test_instantiation_notes() {
+    let c = mk_checker();
+    c.error(mk_error("plain", t.sp(1, 2)));
+    c.error(mk_error("plain", t.sp(1, 2)));
+    t.check_int(c.diags.len(), 2, "nothing is dropped outside generic code");
+    c.generics.stack.append(Frame(what="outer<int>", at=t.sp(10, 11)));
+    c.generics.stack.append(Frame(what="inner<int>", at=t.sp(1, 2)));
+    c.error(mk_error("bad", t.sp(1, 2)));
+    c.error(mk_error("bad", t.sp(1, 2)));
+    t.check_int(c.diags.len(), 3, "a mistake in a template is reported once");
+    t.check_int(c.generics.errors, 4, "but every error counts");
+    let diag = c.diags.items[2];
+    # The innermost use has the span of the mistake, which is labelled already.
+    t.check_str(labels_text(diag), "1:P here; 10:S `outer<int>` instantiated here", "labels");
+    t.check_true(diag.notes == [
+        "in instantiation of `inner<int>`", "in instantiation of `outer<int>`",
+    ], "innermost first");
+
+    let saved = c.generics.report_state();
+    c.error(mk_error("discarded", t.sp(3, 4)));
+    c.generics.restore_report_state(saved);
+    c.error(mk_error("discarded", t.sp(3, 4)));
+    t.check_int(c.diags.len(), 5, "a discarded pass does not silence the next");
+    t.check_int(c.generics.errors, 5, "nor count");
+}
+
+fn test_deep_instantiation() {
+    let c = mk_checker();
+    for i in range(9) {
+        c.generics.stack.append(Frame(what=f"f{i}", at=t.sp(10 * i, 10 * i + 1)));
+    }
+    c.error(mk_error("bad", t.sp(5, 6)));
+    let nine = c.diags.items[0];
+    t.check_true(nine.notes == [
+        "in instantiation of `f8`", "in instantiation of `f7`", "in instantiation of `f6`",
+        "in instantiation of `f5`", "in instantiation of `f4`", "in instantiation of `f3`",
+        "... 1 more instantiation ...",
+        "in instantiation of `f1`", "in instantiation of `f0`",
+    ], "one frame is skipped");
+    t.check_str(
+        labels_text(nine),
+        "5:P here; 80:S `f8` instantiated here; 70:S `f7` instantiated here; "
+            + "60:S `f6` instantiated here; 0:S `f0` instantiated here",
+        "three innermost and the outermost",
+    );
+    c.generics.stack.append(Frame(what="f9", at=t.sp(90, 91)));
+    c.error(mk_error("worse", t.sp(5, 6)));
+    t.check_str(c.diags.items[1].notes[6], "... 2 more instantiations ...", "plural");
+    c.generics.stack = [Frame(what=f"g{i}", at=t.sp(i, i + 1)) for i in range(8)];
+    c.error(mk_error("eight", t.sp(50, 51)));
+    t.check_int(len(c.diags.items[2].notes), 8, "eight frames all fit");
+}
+
+fn test_unrolled_repeats() {
+    let c = mk_checker();
+    c.fn_state.reflect.depth = 1;
+    c.error(mk_error("bad field", t.sp(1, 2)));
+    c.error(mk_error("bad field", t.sp(1, 2)));
+    c.error(mk_error("bad field", t.sp(3, 4)));
+    t.check_int(c.diags.len(), 2, "an unrolled body reports a mistake once");
+    t.check_int(len(c.diags.items[0].notes), 0, "without instantiation notes");
+    c.generics.validating = True;
+    c.error(mk_error("bad field", t.sp(1, 2)));
+    c.error(mk_error("bad field", t.sp(1, 2)));
+    t.check_int(c.diags.len(), 3, "validation keeps its own record");
+}
+
+fn test_std_diagnostics() {
+    let bug = "this error occurred inside the built-in standard library; "
+        + "this is a bug in the Typhoon compiler";
+    let c = mk_checker();
+    let inside = (1, 40, 41);
+    c.error(mk_error("internal", inside));
+    t.check_true(c.diags.items[0].notes == [bug], "an error inside std is ours");
+    t.check_str(labels_text(c.diags.items[0]), "40:P here", "no import is known");
+    c.modules.entry_imports[1] = t.sp(7, 9);
+    let noted = mk_error("internal", inside);
+    noted.add_note(bug);
+    c.error(noted);
+    t.check_int(len(noted.notes), 1, "the note is not repeated");
+    t.check_str(labels_text(noted), "40:P here; 7:S reached through this import", "import");
+    let user = mk_error("yours", t.sp(3, 4));
+    c.error(user);
+    t.check_true(len(user.notes) == 0, "an error in user code is left alone");
+
+    # A use in user code takes over as the primary label.
+    c.generics.stack.append(Frame(what="join<int>", at=t.sp(20, 21)));
+    c.generics.stack.append(Frame(what="push<int>", at=(1, 50, 51)));
+    let used = mk_error("no such method", inside);
+    c.error(used);
+    t.check_str(
+        labels_text(used),
+        "40:S here; 50:S `push<int>` instantiated here; 20:P `join<int>` instantiated here",
+        "the user's use is primary",
+    );
+    t.check_true(bug not in used.notes, "and the mistake is not ours");
+
+    # A deep stack leaves the use unlabelled until it takes over.
+    c.generics.stack = [
+        Frame(what="outer", at=(1, 60, 61)),
+        Frame(what="use<int>", at=t.sp(30, 31)),
+    ];
+    for i in range(4) {
+        c.generics.stack.append(Frame(what=f"s{i}", at=(1, i, i + 1)));
+    }
+    let deep = mk_error("deep", inside);
+    c.error(deep);
+    t.check_true(labels_text(deep).endswith("; 30:P `use<int>` instantiated here"), "added");
+}
+
+fn test_native_only_uses() {
+    let c = mk_checker();
+    for start in [5, 5, 8] {
+        c.ffi.record_native_only(HirNativeOnlyUse(
+            display="libc.puts",
+            source="libc",
+            span=t.sp(start, start + 1),
+            entry_import=None,
+            kind=NativeOnlyKind.ExternCall,
+            form=NativeOnlyForm.Call,
+        ));
+    }
+    t.check_int(len(c.ffi.native_only_uses), 2, "one record per place");
+    t.check_true(c.ffi.has_seen_use(t.sp(8, 9)) and not c.ffi.has_seen_use(t.sp(9, 9)), "seen");
+    t.check_true(c.ffi.block_span("libc") is None, "no such extern block");
+}
+
+pub fn run() {
+    test_scoped_locals();
+    test_flow_snapshots();
+    test_rollback();
+    test_generic_lookups();
+    test_instantiation_notes();
+    test_deep_instantiation();
+    test_unrolled_repeats();
+    test_std_diagnostics();
+    test_native_only_uses();
+}

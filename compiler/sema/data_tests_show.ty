@@ -1,0 +1,336 @@
+# Renders HIR nodes as text, so that the self-tests can check that every field
+# of every node holds what it was built from. An operand that reads a local is
+# written `%<id>`.
+
+import sema.hir_kinds.FormatSpec;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirDictEntry;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirExternCall;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_nodes.HirSwitchArm;
+
+fn show(e: HirExpr) -> str {
+    match e.kind {
+        HirExprKind.Local(id) => { return f"%{id}"; }
+        _ => { return show_kind(e.kind); }
+    }
+}
+
+fn show_opt(e: HirExpr | None) -> str {
+    if e is None {
+        return "None";
+    }
+    return show(e);
+}
+
+fn show_all(items: list<HirExpr>) -> str {
+    return "[" + ", ".join([show(e) for e in items]) + "]";
+}
+
+fn show_block(block: HirBlock) -> str {
+    return "{" + "; ".join([show_stmt(s) for s in block.stmts]) + "}";
+}
+
+fn show_opt_block(block: HirBlock | None) -> str {
+    if block is None {
+        return "None";
+    }
+    return show_block(block);
+}
+
+fn show_entries(entries: list<HirDictEntry>) -> str {
+    return "[" + ", ".join([f"{show(e.key)}: {show(e.value)}" for e in entries]) + "]";
+}
+
+fn show_cases(cases: list<HirSwitchArm>) -> str {
+    return "[" + ", ".join([f"{c.value} => {show_block(c.body)}" for c in cases]) + "]";
+}
+
+fn show_parts(parts: list<HirFStringPart>) -> str {
+    let out: list<str> = [];
+    for part in parts {
+        match part {
+            HirFStringPart.Literal(text) => { out.append(repr(text)); }
+            HirFStringPart.Value(expr=expr, spec=FormatSpec.Display) => {
+                out.append(show(expr));
+            }
+            HirFStringPart.Value(expr=expr, spec=FormatSpec.Fixed(digits)) => {
+                out.append(f"{show(expr)}:.{digits}f");
+            }
+        }
+    }
+    return "[" + ", ".join(out) + "]";
+}
+
+fn show_extern(call: HirExternCall) -> str {
+    let params = ", ".join([p.name for p in call.params]);
+    let mut ret = "void";
+    let abi = call.ret.abi();
+    if abi is not None {
+        ret = abi.name;
+    }
+    return f"{call.symbol}, {call.display}, [{params}], {ret}, {show_all(call.args)}";
+}
+
+# Every variant with all of its fields, in declaration order.
+pub fn show_kind(kind: HirExprKind) -> str {
+    match kind {
+        HirExprKind.Int(x) => { return f"Int({x})"; }
+        HirExprKind.Float(x) => { return f"Float({x})"; }
+        HirExprKind.Bool(x) => { return f"Bool({x})"; }
+        HirExprKind.Str(x) => { return f"Str({repr(x)})"; }
+        HirExprKind.Bytes(x) => { return f"Bytes({show_bytes(x)})"; }
+        HirExprKind.Unit => { return "Unit"; }
+        HirExprKind.Local(x) => { return f"Local({x})"; }
+        HirExprKind.IntNeg(x) => { return f"IntNeg({show(x)})"; }
+        HirExprKind.IntNot(x) => { return f"IntNot({show(x)})"; }
+        HirExprKind.FloatNeg(x) => { return f"FloatNeg({show(x)})"; }
+        HirExprKind.Not(x) => { return f"Not({show(x)})"; }
+        HirExprKind.IntBin(op=op, lhs=lhs, rhs=rhs) => {
+            return f"IntBin({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.IntSquare(x) => { return f"IntSquare({show(x)})"; }
+        HirExprKind.FloatBin(op=op, lhs=lhs, rhs=rhs) => {
+            return f"FloatBin({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.FloatSqrt(x) => { return f"FloatSqrt({show(x)})"; }
+        HirExprKind.FloatSquare(x) => { return f"FloatSquare({show(x)})"; }
+        HirExprKind.IntDiv(lhs=lhs, rhs=rhs) => { return f"IntDiv({show(lhs)}, {show(rhs)})"; }
+        HirExprKind.IntCmp(op=op, lhs=lhs, rhs=rhs) => {
+            return f"IntCmp({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.FloatCmp(op=op, lhs=lhs, rhs=rhs) => {
+            return f"FloatCmp({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.BoolCmp(op=op, lhs=lhs, rhs=rhs) => {
+            return f"BoolCmp({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.StrCmp(op=op, lhs=lhs, rhs=rhs) => {
+            return f"StrCmp({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.StrConcat(lhs=lhs, rhs=rhs) => {
+            return f"StrConcat({show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.And(lhs=lhs, rhs=rhs) => { return f"And({show(lhs)}, {show(rhs)})"; }
+        HirExprKind.Or(lhs=lhs, rhs=rhs) => { return f"Or({show(lhs)}, {show(rhs)})"; }
+        HirExprKind.Call(func=func, args=args, eval_order=eval_order) => {
+            return f"Call({func}, {show_all(args)}, {eval_order})";
+        }
+        HirExprKind.IntToFloat(x) => { return f"IntToFloat({show(x)})"; }
+        HirExprKind.FloatToInt(x) => { return f"FloatToInt({show(x)})"; }
+        HirExprKind.FloatFence(x) => { return f"FloatFence({show(x)})"; }
+        HirExprKind.IntAbs(x) => { return f"IntAbs({show(x)})"; }
+        HirExprKind.FloatAbs(x) => { return f"FloatAbs({show(x)})"; }
+        HirExprKind.IntMinMax(op=op, lhs=lhs, rhs=rhs) => {
+            return f"IntMinMax({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.FloatMinMax(op=op, lhs=lhs, rhs=rhs) => {
+            return f"FloatMinMax({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.Print(args=args, stderr=stderr) => {
+            return f"Print({show_all(args)}, {stderr})";
+        }
+        HirExprKind.FString(x) => { return f"FString({show_parts(x)})"; }
+        _ => { return show_container(kind); }
+    }
+}
+
+fn show_container(kind: HirExprKind) -> str {
+    match kind {
+        HirExprKind.StrLen(x) => { return f"StrLen({show(x)})"; }
+        HirExprKind.StrMethod(op=op, recv=recv, args=args) => {
+            return f"StrMethod({op.name}, {show(recv)}, {show_all(args)})";
+        }
+        HirExprKind.StrFrom(x) => { return f"StrFrom({show(x)})"; }
+        HirExprKind.Repr(x) => { return f"Repr({show(x)})"; }
+        HirExprKind.Hash(x) => { return f"Hash({show(x)})"; }
+        HirExprKind.ListNew(elem=elem, items=items) => {
+            return f"ListNew({elem}, {show_all(items)})";
+        }
+        HirExprKind.ListGet(list=xs, index=index) => {
+            return f"ListGet({show(xs)}, {show(index)})";
+        }
+        HirExprKind.ListLen(x) => { return f"ListLen({show(x)})"; }
+        HirExprKind.ListAppend(list=xs, value=value) => {
+            return f"ListAppend({show(xs)}, {show(value)})";
+        }
+        HirExprKind.ListPop(x) => { return f"ListPop({show(x)})"; }
+        HirExprKind.ListInsert(list=xs, index=index, value=value) => {
+            return f"ListInsert({show(xs)}, {show(index)}, {show(value)})";
+        }
+        HirExprKind.ListClear(x) => { return f"ListClear({show(x)})"; }
+        HirExprKind.ListConcat(lhs=lhs, rhs=rhs) => {
+            return f"ListConcat({show(lhs)}, {show(rhs)})";
+        }
+        HirExprKind.ListWithCapacity(elem=elem, cap=cap) => {
+            return f"ListWithCapacity({elem}, {show(cap)})";
+        }
+        HirExprKind.Seq(stmts=stmts, value=value) => {
+            return f"Seq({show_block(stmts)}, {show(value)})";
+        }
+        HirExprKind.Contains(haystack=haystack, needle=needle, negated=negated) => {
+            return f"Contains({show(haystack)}, {show(needle)}, {negated})";
+        }
+        HirExprKind.TupleNew(x) => { return f"TupleNew({show_all(x)})"; }
+        HirExprKind.TupleGet(tuple=tup, index=index) => {
+            return f"TupleGet({show(tup)}, {index})";
+        }
+        HirExprKind.New(struct_id=struct_id, fields=fields, eval_order=eval_order) => {
+            return f"New({struct_id}, {show_all(fields)}, {eval_order})";
+        }
+        HirExprKind.GetField(obj=obj, struct_id=struct_id, field=field) => {
+            return f"GetField({show(obj)}, {struct_id}, {field})";
+        }
+        HirExprKind.NoneRef => { return "NoneRef"; }
+        HirExprKind.IsNone(value=value, negated=negated) => {
+            return f"IsNone({show(value)}, {negated})";
+        }
+        HirExprKind.OptionalSome(x) => { return f"OptionalSome({show(x)})"; }
+        HirExprKind.OptionalValue(x) => { return f"OptionalValue({show(x)})"; }
+        HirExprKind.RefEq(lhs=lhs, rhs=rhs, negated=negated) => {
+            return f"RefEq({show(lhs)}, {show(rhs)}, {negated})";
+        }
+        HirExprKind.StructEq(op=op, lhs=lhs, rhs=rhs) => {
+            return f"StructEq({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        _ => { return show_table_or_result(kind); }
+    }
+}
+
+fn show_table_or_result(kind: HirExprKind) -> str {
+    match kind {
+        HirExprKind.EnumCtor(enum_id=id, variant_idx=variant, args=args, eval_order=order) => {
+            return f"EnumCtor({id}, {variant}, {show_all(args)}, {order})";
+        }
+        HirExprKind.EnumTag(x) => { return f"EnumTag({show(x)})"; }
+        HirExprKind.EnumField(value=value, enum_id=id, variant_idx=variant, field_idx=field) => {
+            return f"EnumField({show(value)}, {id}, {variant}, {field})";
+        }
+        HirExprKind.DictNew(key=key, value=value, entries=entries) => {
+            return f"DictNew({key}, {value}, {show_entries(entries)})";
+        }
+        HirExprKind.SetNew(elem=elem, items=items) => {
+            return f"SetNew({elem}, {show_all(items)})";
+        }
+        HirExprKind.DictGet(dict=d, key=key) => { return f"DictGet({show(d)}, {show(key)})"; }
+        HirExprKind.DictGetOr(dict=d, key=key, default=default) => {
+            return f"DictGetOr({show(d)}, {show(key)}, {show(default)})";
+        }
+        HirExprKind.DictPop(dict=d, key=key, default=default) => {
+            return f"DictPop({show(d)}, {show(key)}, {show_opt(default)})";
+        }
+        HirExprKind.HashContains(table=table, key=key, negated=negated) => {
+            return f"HashContains({show(table)}, {show(key)}, {negated})";
+        }
+        HirExprKind.HashLen(x) => { return f"HashLen({show(x)})"; }
+        HirExprKind.HashKeys(x) => { return f"HashKeys({show(x)})"; }
+        HirExprKind.DictValues(x) => { return f"DictValues({show(x)})"; }
+        HirExprKind.DictItems(x) => { return f"DictItems({show(x)})"; }
+        HirExprKind.SetAdd(set=s, value=value) => { return f"SetAdd({show(s)}, {show(value)})"; }
+        HirExprKind.SetRemove(set=s, value=value, strict=strict) => {
+            return f"SetRemove({show(s)}, {show(value)}, {strict})";
+        }
+        HirExprKind.TableProbe(table=table, hash=hash, after=after) => {
+            return f"TableProbe({show(table)}, {show(hash)}, {show(after)})";
+        }
+        HirExprKind.TableKey(table=table, pos=pos) => {
+            return f"TableKey({show(table)}, {show(pos)})";
+        }
+        HirExprKind.Sorted(x) => { return f"Sorted({show(x)})"; }
+        HirExprKind.StrSlice(string=string, start=start, stop=stop) => {
+            return f"StrSlice({show(string)}, {show(start)}, {show(stop)})";
+        }
+        HirExprKind.ResultCtor(variant=variant, value=value) => {
+            return f"ResultCtor({variant.as_str()}, {show(value)})";
+        }
+        HirExprKind.IsVariant(value=value, variant=variant, negated=negated) => {
+            return f"IsVariant({show(value)}, {variant.as_str()}, {negated})";
+        }
+        HirExprKind.ResultPayload(value=value, variant=variant) => {
+            return f"ResultPayload({show(value)}, {variant.as_str()})";
+        }
+        HirExprKind.Propagate(value=value, kind=kind) => {
+            return f"Propagate({show(value)}, {kind.name})";
+        }
+        HirExprKind.ResultUnwrap(value=value, expected=expected, message=message) => {
+            return f"ResultUnwrap({show(value)}, {expected.as_str()}, {show_opt(message)})";
+        }
+        HirExprKind.ResultUnwrapOr(value=value, default=default) => {
+            return f"ResultUnwrapOr({show(value)}, {show(default)})";
+        }
+        HirExprKind.ParseNumber(kind=kind, text=text) => {
+            return f"ParseNumber({kind.name}, {show(text)})";
+        }
+        HirExprKind.StdCall(func=func, args=args) => {
+            return f"StdCall({func.bare_name()}, {show_all(args)})";
+        }
+        HirExprKind.ExternCall(x) => { return f"ExternCall({show_extern(x)})"; }
+        _ => { return "unlisted"; }
+    }
+}
+
+pub fn show_bytes(kind: HirBytesExpr) -> str {
+    match kind {
+        HirBytesExpr.Literal(x) => { return f"Literal({x})"; }
+        HirBytesExpr.Get(bytes=b, index=index) => { return f"Get({show(b)}, {show(index)})"; }
+        HirBytesExpr.Len(x) => { return f"Len({show(x)})"; }
+        HirBytesExpr.Slice(bytes=b, start=start, stop=stop) => {
+            return f"Slice({show(b)}, {show(start)}, {show(stop)})";
+        }
+        HirBytesExpr.Concat(lhs=lhs, rhs=rhs) => { return f"Concat({show(lhs)}, {show(rhs)})"; }
+        HirBytesExpr.Eq(op=op, lhs=lhs, rhs=rhs) => {
+            return f"Eq({op.name}, {show(lhs)}, {show(rhs)})";
+        }
+        HirBytesExpr.Method(op=op, recv=recv, args=args) => {
+            return f"Method({op.name}, {show(recv)}, {show_all(args)})";
+        }
+        HirBytesExpr.Ord(x) => { return f"Ord({show(x)})"; }
+        HirBytesExpr.Chr(x) => { return f"Chr({show(x)})"; }
+        HirBytesExpr.FloatToBits(x) => { return f"FloatToBits({show(x)})"; }
+        HirBytesExpr.FloatFromBits(x) => { return f"FloatFromBits({show(x)})"; }
+    }
+}
+
+pub fn show_stmt(stmt: HirStmt) -> str {
+    match stmt {
+        HirStmt.Assign(local=local, value=value) => { return f"Assign({local}, {show(value)})"; }
+        HirStmt.Expr(x) => { return f"Expr({show(x)})"; }
+        HirStmt.If(cond=cond, then=then, else_=other) => {
+            return f"If({show(cond)}, {show_block(then)}, {show_opt_block(other)})";
+        }
+        HirStmt.While(cond=cond, body=body) => {
+            return f"While({show(cond)}, {show_block(body)})";
+        }
+        HirStmt.ForRange(var=id, start=start, stop=stop, step=step, body=body) => {
+            return f"ForRange({id}, {show(start)}, {show(stop)}, {show(step)}, {show_block(body)})";
+        }
+        HirStmt.ForEach(var=id, iter=iter, over=over, body=body) => {
+            return f"ForEach({id}, {show(iter)}, {over.name}, {show_block(body)})";
+        }
+        HirStmt.SetIndex(list=xs, index=index, value=value) => {
+            return f"SetIndex({show(xs)}, {show(index)}, {show(value)})";
+        }
+        HirStmt.SetByte(bytes=b, index=index, value=value) => {
+            return f"SetByte({show(b)}, {show(index)}, {show(value)})";
+        }
+        HirStmt.DictSet(dict=d, key=key, value=value) => {
+            return f"DictSet({show(d)}, {show(key)}, {show(value)})";
+        }
+        HirStmt.SetField(obj=obj, struct_id=struct_id, field=field, value=value) => {
+            return f"SetField({show(obj)}, {struct_id}, {field}, {show(value)})";
+        }
+        HirStmt.Group(x) => { return f"Group({show_block(x)})"; }
+        HirStmt.Return(x) => { return f"Return({show_opt(x)})"; }
+        HirStmt.Panic(x) => { return f"Panic({show(x)})"; }
+        HirStmt.ProcessExit(x) => { return f"ProcessExit({show(x)})"; }
+        HirStmt.Switch(scrutinee=scrutinee, cases=cases, default=default) => {
+            return f"Switch({show(scrutinee)}, {show_cases(cases)}, {show_block(default)})";
+        }
+        HirStmt.Break => { return "Break"; }
+        HirStmt.Continue => { return "Continue"; }
+    }
+}

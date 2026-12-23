@@ -1,0 +1,443 @@
+# Self-tests of the typed IR: construction of every node, function slots,
+# protocol tables, and the names of the standard library functions.
+
+import ast.ops.Variant;
+import sema.data_tests_show as show;
+import sema.data_tests_support as t;
+import sema.hir_kinds.BytesMethod;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.ExternAbi;
+import sema.hir_kinds.ExternRet;
+import sema.hir_kinds.ExternType;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.LinkKind;
+import sema.hir_kinds.MinMax;
+import sema.hir_kinds.NativeOnlyForm;
+import sema.hir_kinds.NativeOnlyKind;
+import sema.hir_kinds.NumberKind;
+import sema.hir_kinds.PropagateKind;
+import sema.hir_kinds.StrMethod;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirDictEntry;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirExternCall;
+import sema.hir_nodes.HirFStringPart;
+import sema.hir_nodes.HirStmt;
+import sema.hir_nodes.HirSwitchArm;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirLinkInput;
+import sema.hir_program.HirLocal;
+import sema.hir_program.HirNativeOnlyUse;
+import sema.hir_program.HirProgram;
+import sema.hir_program.HirProtocols;
+import sema.hir_program.NominalFns;
+import sema.hir_std.NetFn;
+import sema.hir_std.ProcessFn;
+import sema.hir_std.StdFn;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+# Checks how nodes render, and collects the variants seen so that none is
+# forgotten.
+struct Cases {
+    exprs: set<str>
+    byte_exprs: set<str>
+    stmts: set<str>
+}
+
+impl Cases {
+    fn expr(self, kind: HirExprKind, expected: str) {
+        t.check_str(show.show_kind(kind), expected, "expression");
+        self.exprs.add(expected.split("(")[0]);
+    }
+
+    fn bytes(self, kind: HirBytesExpr, expected: str) {
+        t.check_str(show.show_bytes(kind), expected, "bytes expression");
+        self.byte_exprs.add(expected.split("(")[0]);
+    }
+
+    fn stmt(self, stmt: HirStmt, expected: str) {
+        t.check_str(show.show_stmt(stmt), expected, "statement");
+        self.stmts.add(expected.split("(")[0]);
+    }
+}
+
+# An expression that reads the local `id`.
+fn v(id: int) -> HirExpr {
+    return HirExpr.new(HirExprKind.Local(id), types_defs.TYPE_INT, t.sp(id, id + 1));
+}
+
+# A block of one statement that reads the local `id`.
+fn do(id: int) -> HirBlock {
+    return HirBlock(stmts=[HirStmt.Expr(v(id))]);
+}
+
+fn test_scalar_nodes(c: Cases) {
+    c.expr(HirExprKind.Int(11), "Int(11)");
+    c.expr(HirExprKind.Float(1.5), "Float(1.5)");
+    c.expr(HirExprKind.Bool(True), "Bool(True)");
+    c.expr(HirExprKind.Str("hi"), "Str(\"hi\")");
+    c.expr(HirExprKind.Bytes(HirBytesExpr.Len(v(1))), "Bytes(Len(%1))");
+    c.expr(HirExprKind.Unit, "Unit");
+    c.expr(HirExprKind.Local(11), "Local(11)");
+    c.expr(HirExprKind.IntNeg(v(1)), "IntNeg(%1)");
+    c.expr(HirExprKind.IntNot(v(1)), "IntNot(%1)");
+    c.expr(HirExprKind.FloatNeg(v(1)), "FloatNeg(%1)");
+    c.expr(HirExprKind.Not(v(1)), "Not(%1)");
+    c.expr(HirExprKind.IntBin(op=IntOp.Add, lhs=v(1), rhs=v(2)), "IntBin(Add, %1, %2)");
+    c.expr(HirExprKind.IntSquare(v(1)), "IntSquare(%1)");
+    c.expr(HirExprKind.FloatBin(op=FloatOp.Mod, lhs=v(1), rhs=v(2)), "FloatBin(Mod, %1, %2)");
+    c.expr(HirExprKind.FloatSqrt(v(1)), "FloatSqrt(%1)");
+    c.expr(HirExprKind.FloatSquare(v(1)), "FloatSquare(%1)");
+    c.expr(HirExprKind.IntDiv(lhs=v(1), rhs=v(2)), "IntDiv(%1, %2)");
+    c.expr(HirExprKind.IntCmp(op=CmpOp.Le, lhs=v(1), rhs=v(2)), "IntCmp(Le, %1, %2)");
+    c.expr(HirExprKind.FloatCmp(op=CmpOp.Le, lhs=v(1), rhs=v(2)), "FloatCmp(Le, %1, %2)");
+    c.expr(HirExprKind.BoolCmp(op=CmpOp.Le, lhs=v(1), rhs=v(2)), "BoolCmp(Le, %1, %2)");
+    c.expr(HirExprKind.StrCmp(op=CmpOp.Le, lhs=v(1), rhs=v(2)), "StrCmp(Le, %1, %2)");
+    c.expr(HirExprKind.StrConcat(lhs=v(1), rhs=v(2)), "StrConcat(%1, %2)");
+    c.expr(HirExprKind.And(lhs=v(1), rhs=v(2)), "And(%1, %2)");
+    c.expr(HirExprKind.Or(lhs=v(1), rhs=v(2)), "Or(%1, %2)");
+    c.expr(
+        HirExprKind.Call(func=11, args=[v(2), v(3)], eval_order=[1, 0]),
+        "Call(11, [%2, %3], [1, 0])",
+    );
+}
+
+fn test_builtin_nodes(c: Cases) {
+    c.expr(HirExprKind.IntToFloat(v(1)), "IntToFloat(%1)");
+    c.expr(HirExprKind.FloatToInt(v(1)), "FloatToInt(%1)");
+    c.expr(HirExprKind.FloatFence(v(1)), "FloatFence(%1)");
+    c.expr(HirExprKind.IntAbs(v(1)), "IntAbs(%1)");
+    c.expr(HirExprKind.FloatAbs(v(1)), "FloatAbs(%1)");
+    c.expr(HirExprKind.IntMinMax(op=MinMax.Max, lhs=v(1), rhs=v(2)), "IntMinMax(Max, %1, %2)");
+    c.expr(HirExprKind.FloatMinMax(op=MinMax.Max, lhs=v(1), rhs=v(2)), "FloatMinMax(Max, %1, %2)");
+    c.expr(HirExprKind.Print(args=[v(1), v(2)], stderr=True), "Print([%1, %2], True)");
+    c.expr(
+        HirExprKind.FString([
+            HirFStringPart.Literal("x="),
+            HirFStringPart.Value(expr=v(1), spec=FormatSpec.Display),
+            HirFStringPart.Value(expr=v(2), spec=FormatSpec.Fixed(3)),
+        ]),
+        "FString([\"x=\", %1, %2:.3f])",
+    );
+    c.expr(HirExprKind.StrLen(v(1)), "StrLen(%1)");
+    c.expr(
+        HirExprKind.StrMethod(op=StrMethod.Split, recv=v(1), args=[v(2), v(3)]),
+        "StrMethod(Split, %1, [%2, %3])",
+    );
+    c.expr(HirExprKind.StrFrom(v(1)), "StrFrom(%1)");
+    c.expr(HirExprKind.Repr(v(1)), "Repr(%1)");
+    c.expr(HirExprKind.Hash(v(1)), "Hash(%1)");
+}
+
+fn test_list_nodes(c: Cases) {
+    c.expr(HirExprKind.ListNew(elem=11, items=[v(2), v(3)]), "ListNew(11, [%2, %3])");
+    c.expr(HirExprKind.ListGet(list=v(1), index=v(2)), "ListGet(%1, %2)");
+    c.expr(HirExprKind.ListLen(v(1)), "ListLen(%1)");
+    c.expr(HirExprKind.ListAppend(list=v(1), value=v(2)), "ListAppend(%1, %2)");
+    c.expr(HirExprKind.ListPop(v(1)), "ListPop(%1)");
+    c.expr(HirExprKind.ListInsert(list=v(1), index=v(2), value=v(3)), "ListInsert(%1, %2, %3)");
+    c.expr(HirExprKind.ListClear(v(1)), "ListClear(%1)");
+    c.expr(HirExprKind.ListConcat(lhs=v(1), rhs=v(2)), "ListConcat(%1, %2)");
+    c.expr(HirExprKind.ListWithCapacity(elem=11, cap=v(2)), "ListWithCapacity(11, %2)");
+    c.expr(HirExprKind.Seq(stmts=do(1), value=v(2)), "Seq({Expr(%1)}, %2)");
+    c.expr(
+        HirExprKind.Contains(haystack=v(1), needle=v(2), negated=True),
+        "Contains(%1, %2, True)",
+    );
+}
+
+fn test_nominal_nodes(c: Cases) {
+    c.expr(HirExprKind.TupleNew([v(1), v(2)]), "TupleNew([%1, %2])");
+    c.expr(HirExprKind.TupleGet(tuple=v(1), index=12), "TupleGet(%1, 12)");
+    c.expr(
+        HirExprKind.New(struct_id=11, fields=[v(2), v(3)], eval_order=[1, 0]),
+        "New(11, [%2, %3], [1, 0])",
+    );
+    c.expr(HirExprKind.GetField(obj=v(1), struct_id=12, field=13), "GetField(%1, 12, 13)");
+    c.expr(HirExprKind.NoneRef, "NoneRef");
+    c.expr(HirExprKind.IsNone(value=v(1), negated=True), "IsNone(%1, True)");
+    c.expr(HirExprKind.OptionalSome(v(1)), "OptionalSome(%1)");
+    c.expr(HirExprKind.OptionalValue(v(1)), "OptionalValue(%1)");
+    c.expr(HirExprKind.RefEq(lhs=v(1), rhs=v(2), negated=True), "RefEq(%1, %2, True)");
+    c.expr(HirExprKind.StructEq(op=CmpOp.Le, lhs=v(1), rhs=v(2)), "StructEq(Le, %1, %2)");
+    c.expr(
+        HirExprKind.EnumCtor(enum_id=11, variant_idx=12, args=[v(3), v(4)], eval_order=[1, 0]),
+        "EnumCtor(11, 12, [%3, %4], [1, 0])",
+    );
+    c.expr(HirExprKind.EnumTag(v(1)), "EnumTag(%1)");
+    c.expr(
+        HirExprKind.EnumField(value=v(1), enum_id=12, variant_idx=13, field_idx=14),
+        "EnumField(%1, 12, 13, 14)",
+    );
+}
+
+fn test_table_nodes(c: Cases) {
+    let entries = [HirDictEntry(key=v(3), value=v(4)), HirDictEntry(key=v(5), value=v(6))];
+    c.expr(
+        HirExprKind.DictNew(key=11, value=12, entries=entries),
+        "DictNew(11, 12, [%3: %4, %5: %6])",
+    );
+    c.expr(HirExprKind.SetNew(elem=11, items=[v(2), v(3)]), "SetNew(11, [%2, %3])");
+    c.expr(HirExprKind.DictGet(dict=v(1), key=v(2)), "DictGet(%1, %2)");
+    c.expr(HirExprKind.DictGetOr(dict=v(1), key=v(2), default=v(3)), "DictGetOr(%1, %2, %3)");
+    c.expr(HirExprKind.DictPop(dict=v(1), key=v(2), default=v(3)), "DictPop(%1, %2, %3)");
+    c.expr(HirExprKind.DictPop(dict=v(1), key=v(2), default=None), "DictPop(%1, %2, None)");
+    c.expr(
+        HirExprKind.HashContains(table=v(1), key=v(2), negated=True),
+        "HashContains(%1, %2, True)",
+    );
+    c.expr(HirExprKind.HashLen(v(1)), "HashLen(%1)");
+    c.expr(HirExprKind.HashKeys(v(1)), "HashKeys(%1)");
+    c.expr(HirExprKind.DictValues(v(1)), "DictValues(%1)");
+    c.expr(HirExprKind.DictItems(v(1)), "DictItems(%1)");
+    c.expr(HirExprKind.SetAdd(set=v(1), value=v(2)), "SetAdd(%1, %2)");
+    c.expr(HirExprKind.SetRemove(set=v(1), value=v(2), strict=True), "SetRemove(%1, %2, True)");
+    c.expr(HirExprKind.TableProbe(table=v(1), hash=v(2), after=v(3)), "TableProbe(%1, %2, %3)");
+    c.expr(HirExprKind.TableKey(table=v(1), pos=v(2)), "TableKey(%1, %2)");
+}
+
+fn test_result_and_call_nodes(c: Cases) {
+    c.expr(HirExprKind.Sorted(v(1)), "Sorted(%1)");
+    c.expr(HirExprKind.StrSlice(string=v(1), start=v(2), stop=v(3)), "StrSlice(%1, %2, %3)");
+    c.expr(HirExprKind.ResultCtor(variant=Variant.Err_, value=v(1)), "ResultCtor(Err, %1)");
+    c.expr(
+        HirExprKind.IsVariant(value=v(1), variant=Variant.Err_, negated=True),
+        "IsVariant(%1, Err, True)",
+    );
+    c.expr(HirExprKind.ResultPayload(value=v(1), variant=Variant.Err_), "ResultPayload(%1, Err)");
+    c.expr(
+        HirExprKind.Propagate(value=v(1), kind=PropagateKind.Optional),
+        "Propagate(%1, Optional)",
+    );
+    c.expr(
+        HirExprKind.ResultUnwrap(value=v(1), expected=Variant.Err_, message=v(2)),
+        "ResultUnwrap(%1, Err, %2)",
+    );
+    c.expr(HirExprKind.ResultUnwrapOr(value=v(1), default=v(2)), "ResultUnwrapOr(%1, %2)");
+    c.expr(HirExprKind.ParseNumber(kind=NumberKind.Float, text=v(1)), "ParseNumber(Float, %1)");
+    c.expr(
+        HirExprKind.StdCall(func=StdFn.FsWriteText, args=[v(1), v(2)]),
+        "StdCall(write_text, [%1, %2])",
+    );
+    let call = HirExternCall(
+        symbol="puts",
+        display="libc.puts",
+        params=[ExternType.CStr, ExternType.CPtrOpt],
+        ret=ExternRet.Value(ExternType.CInt),
+        args=[v(1), v(2)],
+    );
+    c.expr(
+        HirExprKind.ExternCall(call),
+        "ExternCall(puts, libc.puts, [CStr, CPtrOpt], I32, [%1, %2])",
+    );
+}
+
+fn test_bytes_nodes(c: Cases) {
+    c.bytes(HirBytesExpr.Literal(b"a\xff"), "Literal(b\"a\\xff\")");
+    c.bytes(HirBytesExpr.Get(bytes=v(1), index=v(2)), "Get(%1, %2)");
+    c.bytes(HirBytesExpr.Len(v(1)), "Len(%1)");
+    c.bytes(HirBytesExpr.Slice(bytes=v(1), start=v(2), stop=v(3)), "Slice(%1, %2, %3)");
+    c.bytes(HirBytesExpr.Concat(lhs=v(1), rhs=v(2)), "Concat(%1, %2)");
+    c.bytes(HirBytesExpr.Eq(op=CmpOp.Le, lhs=v(1), rhs=v(2)), "Eq(Le, %1, %2)");
+    c.bytes(
+        HirBytesExpr.Method(op=BytesMethod.Find, recv=v(1), args=[v(2), v(3)]),
+        "Method(Find, %1, [%2, %3])",
+    );
+    c.bytes(HirBytesExpr.Ord(v(1)), "Ord(%1)");
+    c.bytes(HirBytesExpr.Chr(v(1)), "Chr(%1)");
+    c.bytes(HirBytesExpr.FloatToBits(v(1)), "FloatToBits(%1)");
+    c.bytes(HirBytesExpr.FloatFromBits(v(1)), "FloatFromBits(%1)");
+}
+
+fn test_statements(c: Cases) {
+    c.stmt(HirStmt.Assign(local=11, value=v(2)), "Assign(11, %2)");
+    c.stmt(HirStmt.Expr(v(1)), "Expr(%1)");
+    c.stmt(HirStmt.If(cond=v(1), then=do(2), else_=do(3)), "If(%1, {Expr(%2)}, {Expr(%3)})");
+    c.stmt(HirStmt.If(cond=v(1), then=do(2), else_=None), "If(%1, {Expr(%2)}, None)");
+    c.stmt(HirStmt.While(cond=v(1), body=do(2)), "While(%1, {Expr(%2)})");
+    c.stmt(
+        HirStmt.ForRange(var=11, start=v(2), stop=v(3), step=v(4), body=do(5)),
+        "ForRange(11, %2, %3, %4, {Expr(%5)})",
+    );
+    c.stmt(
+        HirStmt.ForEach(var=11, iter=v(2), over=IterKind.Str, body=do(3)),
+        "ForEach(11, %2, Str, {Expr(%3)})",
+    );
+    c.stmt(HirStmt.SetIndex(list=v(1), index=v(2), value=v(3)), "SetIndex(%1, %2, %3)");
+    c.stmt(HirStmt.SetByte(bytes=v(1), index=v(2), value=v(3)), "SetByte(%1, %2, %3)");
+    c.stmt(HirStmt.DictSet(dict=v(1), key=v(2), value=v(3)), "DictSet(%1, %2, %3)");
+    c.stmt(
+        HirStmt.SetField(obj=v(1), struct_id=12, field=13, value=v(4)),
+        "SetField(%1, 12, 13, %4)",
+    );
+    c.stmt(HirStmt.Group(do(1)), "Group({Expr(%1)})");
+    c.stmt(HirStmt.Return(v(1)), "Return(%1)");
+    c.stmt(HirStmt.Return(None), "Return(None)");
+    c.stmt(HirStmt.Panic(v(1)), "Panic(%1)");
+    c.stmt(HirStmt.ProcessExit(v(1)), "ProcessExit(%1)");
+    let cases = [HirSwitchArm(value=0, body=do(3)), HirSwitchArm(value=-7, body=HirBlock.empty())];
+    c.stmt(
+        HirStmt.Switch(scrutinee=v(1), cases=cases, default=do(2)),
+        "Switch(%1, [0 => {Expr(%3)}, -7 => {}], {Expr(%2)})",
+    );
+    c.stmt(HirStmt.Break, "Break");
+    c.stmt(HirStmt.Continue, "Continue");
+}
+
+fn mk_function(names: list<str>) -> HirFunction {
+    let locals: list<HirLocal> = [];
+    for name in names {
+        locals.append(HirLocal(
+            name=name,
+            ty=types_defs.TYPE_INT,
+            span=t.sp(0, 1),
+            is_param=len(locals) == 0,
+            members_in_place=False,
+        ));
+    }
+    return HirFunction(
+        name="area",
+        symbol="ty_user_geo$area",
+        module="geo",
+        params=[0],
+        ret=types_defs.TYPE_INT,
+        locals=locals,
+        body=HirBlock(stmts=[HirStmt.Return(v(0))]),
+        span=t.sp(0, 9),
+        tree_slots=0,
+    );
+}
+
+fn test_functions() {
+    let func = mk_function(["x", "i.1", "i", "i", "x"]);
+    let names = func.slot_names();
+    t.check_true(names == ["x", "i.1", "i", "i-3", "x-4"], f"slot names: {names}");
+    for id in range(len(names)) {
+        t.check_str(func.slot_name(id), names[id], f"slot name {id}");
+    }
+
+    let program = HirProgram(
+        types=TypeArena.new(),
+        functions=[func, mk_function(["y"])],
+        main=1,
+        protocols=HirProtocols.new(),
+        links=[HirLinkInput(kind=LinkKind.Archive, raw="libz.a", span=t.sp(1, 2))],
+        native_only_uses=[HirNativeOnlyUse(
+            display="libc.puts",
+            source="libc",
+            span=t.sp(3, 4),
+            entry_import=None,
+            kind=NativeOnlyKind.ExternCall,
+            form=NativeOnlyForm.Call,
+        )],
+    );
+    t.check_str(program.function(0).module, "geo", "declaring module");
+    t.check_str(program.function(program.main).locals[0].name, "y", "main function");
+    t.check_true(program.function(0).locals[0].is_param, "parameters come first");
+    t.check_true(program.native_only_uses[0].entry_import is None, "used in the entry module");
+    t.check_int(program.types.len(), 7, "program types");
+}
+
+fn test_protocol_tables() {
+    let fns = NominalFns.new();
+    fns.insert(Nominal.Struct(0), 4);
+    fns.insert(Nominal.Enum(0), 5);
+    fns.insert(Nominal.Struct(2), 6);
+    fns.insert(Nominal.Enum(1), 9);
+    fns.insert(Nominal.Enum(2), 3);
+    fns.insert(Nominal.Struct(0), 7);
+    t.check_int(fns.len(), 5, "a repeated insert replaces");
+    t.check_opt(fns.get(Nominal.Struct(0)), 7, "latest function");
+    t.check_opt(fns.get(Nominal.Enum(0)), 5, "struct 0 and enum 0 differ");
+    t.check_opt(fns.get(Nominal.Enum(5)), None, "unknown type");
+    # Struct 2 is too new, and function 9 of enum 1 is.
+    fns.retain(2, 3, 9);
+    let kept = [Nominal.Struct(0), Nominal.Enum(0), Nominal.Enum(2)];
+    t.check_true(fns.order == kept, "order after a rollback");
+    t.check_opt(fns.get(Nominal.Struct(2)), None, "rolled back by type");
+    t.check_opt(fns.get(Nominal.Enum(1)), None, "rolled back by function");
+
+    let protocols = HirProtocols.new();
+    let point = Nominal.Struct(3);
+    protocols.eq.insert(point, 10);
+    protocols.repr.insert(point, 11);
+    protocols.hash.insert(point, 12);
+    protocols.key_probe.insert(point, 13);
+    t.check_opt(protocols.eq_of(point), 10, "eq_of");
+    t.check_opt(protocols.repr_of(point), 11, "repr_of");
+    t.check_opt(protocols.hash_of(point), 12, "hash_of");
+    t.check_opt(protocols.probe_of(point), 13, "probe_of");
+}
+
+fn check_std(f: StdFn, qualified: str, module: str, name: str) {
+    t.check_str(f.qualified_name(), qualified, "qualified std name");
+    t.check_str(f.module(), module, f"module of {qualified}");
+    t.check_str(f.bare_name(), name, f"bare name of {qualified}");
+}
+
+fn test_std_functions() {
+    check_std(StdFn.EnvCurrentExe, "std.env.current_exe", "std.env", "current_exe");
+    check_std(StdFn.IoErrorNotFound, "std.io.IoError.not_found", "std.io", "not_found");
+    check_std(StdFn.TimeTime, "std.time.time", "std.time", "time");
+    check_std(StdFn.ProcessExit, "std.process.exit", "std.process", "exit");
+    check_std(StdFn.Net(NetFn.Listen), "std.net.listen", "std.net", "listen");
+    check_std(
+        StdFn.Net(NetFn.EventIsWritable),
+        "std.net.PollEvent.is_writable",
+        "std.net",
+        "is_writable",
+    );
+    let names: set<str> = set();
+    for f in NetFn.values() {
+        names.add(f.qualified_name());
+        t.check_str(StdFn.Net(f).module(), "std.net", f.name);
+    }
+    for f in ProcessFn.values() {
+        names.add(f.qualified_name());
+        t.check_str(StdFn.Process(f).module(), "std.process", f.name);
+    }
+    t.check_int(len(names), 36, "distinct net and process names");
+    t.check_true(StdFn.Net(NetFn.Poller) != StdFn.Process(ProcessFn.Command), "std equality");
+}
+
+fn test_kinds() {
+    t.check_true([m.as_str() for m in StrMethod.values()] == [
+        "upper", "lower", "strip", "split", "join", "startswith", "endswith", "find",
+        "replace", "encode", "byte_len",
+    ], "str methods");
+    t.check_true([m.as_str() for m in BytesMethod.values()] == [
+        "append", "extend", "clear", "find", "startswith", "endswith", "decode", "decode_lossy",
+    ], "bytes methods");
+    t.check_true([ty.abi() for ty in ExternType.values()] == [
+        ExternAbi.I64, ExternAbi.F64, ExternAbi.Bool, ExternAbi.I32,
+        ExternAbi.Ptr, ExternAbi.Ptr, ExternAbi.Ptr, ExternAbi.Ptr,
+    ], "ABI categories");
+    t.check_true(ExternRet.Void.abi() is None, "void has no ABI category");
+    t.check_true(ExternRet.Value(ExternType.CInt).abi() == ExternAbi.I32, "c_int returns i32");
+}
+
+pub fn run() {
+    let cases = Cases(exprs=set(), byte_exprs=set(), stmts=set());
+    test_scalar_nodes(cases);
+    test_builtin_nodes(cases);
+    test_list_nodes(cases);
+    test_nominal_nodes(cases);
+    test_table_nodes(cases);
+    test_result_and_call_nodes(cases);
+    test_bytes_nodes(cases);
+    test_statements(cases);
+    t.check_int(len(cases.exprs), 88, "expression kinds covered");
+    t.check_int(len(cases.byte_exprs), 11, "bytes expression kinds covered");
+    t.check_int(len(cases.stmts), 17, "statement kinds covered");
+    test_functions();
+    test_protocol_tables();
+    test_std_functions();
+    test_kinds();
+}

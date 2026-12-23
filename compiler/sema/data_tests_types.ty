@@ -1,0 +1,244 @@
+# Self-tests of the type arena: interning, predicates, keys and spellings.
+
+import sema.data_tests_support as t;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_BYTES;
+import sema.types_defs.TYPE_ERROR;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_keys;
+import sema.types_layout;
+import sema.types_names;
+import sema.types_opaque.OpaqueKind;
+
+fn test_builtin_ids() {
+    let types = TypeArena.new();
+    let kinds: list<TypeKind> = [
+        TypeKind.Error, TypeKind.Unit, TypeKind.Int, TypeKind.Float,
+        TypeKind.Bool, TypeKind.Str, TypeKind.Bytes,
+    ];
+    let ids = [TYPE_ERROR, TYPE_UNIT, TYPE_INT, TYPE_FLOAT, TYPE_BOOL, TYPE_STR, TYPE_BYTES];
+    let names = ["{unknown}", "None", "int", "float", "bool", "str", "bytes"];
+    t.check_int(types.len(), 7, "arena starts with the builtins");
+    for i in range(len(kinds)) {
+        t.check_int(ids[i], i, f"builtin id {i}");
+        t.check_true(types.get(i) == kinds[i], f"builtin kind {i}");
+        t.check_int(types.intern(kinds[i]), i, f"builtin {i} is interned");
+        t.check_str(types.name(i), names[i], f"builtin name {i}");
+        t.check_str(types_defs.type_name(kinds[i]), names[i], f"type_name {i}");
+    }
+    t.check_int(types.len(), 7, "interning a builtin adds nothing");
+    for i in range(2, 7) {
+        t.check_opt(types_defs.builtin_type_named(names[i]), i, f"builtin named {names[i]}");
+    }
+    t.check_opt(types_defs.builtin_type_named("list"), None, "list is not a scalar");
+    for name in ["set", "u8", "f32", "c_ptr", "tuple"] {
+        t.check_true(types_defs.is_builtin_type(name), f"{name} is builtin");
+    }
+    t.check_true(not types_defs.is_builtin_type("Result"), "Result is not a builtin type");
+}
+
+fn test_interning() {
+    let types = TypeArena.new();
+    let ints = types.list_of(TYPE_INT);
+    t.check_int(ints, 7, "the first composite follows the builtins");
+    t.check_int(types.list_of(TYPE_INT), ints, "list<int> is one type");
+    let nested = types.list_of(ints);
+    t.check_str(types.name(nested), "list<list<int>>", "nested list");
+    t.check_opt(types.as_list(nested), ints, "element of a nested list");
+    t.check_opt(types.as_list(TYPE_INT), None, "int is not a list");
+
+    let members = [TYPE_INT, TYPE_STR];
+    let pair = types.tuple_of(members);
+    t.check_int(types.tuple_of([TYPE_INT, TYPE_STR]), pair, "tuple<int, str> is one type");
+    # The arena keeps its own list of members.
+    members.append(TYPE_BOOL);
+    t.check_true(types.as_tuple(pair) == [TYPE_INT, TYPE_STR], "tuple members");
+    let swapped = types.tuple_of([TYPE_STR, TYPE_INT]);
+    t.check_true(swapped != pair, "member order matters");
+    t.check_str(types.name(swapped), "tuple<str, int>", "swapped tuple");
+    t.check_true(types.as_tuple(ints) is None, "list is not a tuple");
+
+    let counts = types.dict_of(TYPE_STR, TYPE_INT);
+    t.check_str(types.name(counts), "dict<str, int>", "dict name");
+    t.check_true(types.as_dict(counts) == (TYPE_STR, TYPE_INT), "dict members");
+    let seen = types.set_of(TYPE_INT);
+    t.check_str(types.name(seen), "set<int>", "set name");
+    t.check_opt(types.as_set(seen), TYPE_INT, "set element");
+    let outcome = types.result_of(ints, TYPE_STR);
+    t.check_str(types.name(outcome), "Result<list<int>, str>", "result name");
+    t.check_true(types.as_result(outcome) == (ints, TYPE_STR), "result payloads");
+    t.check_true(types.as_result(counts) is None, "dict is not a Result");
+    t.check_str(types.name(types.c_ptr()), "c_ptr", "c_ptr name");
+    t.check_int(types.c_ptr(), types.c_ptr(), "c_ptr is one type");
+    t.check_str(types_defs.type_name(types.get(counts)), "dict", "type_name dict");
+    t.check_str(types_defs.type_name(types.get(seen)), "set", "type_name set");
+    t.check_str(types_defs.type_name(types.get(pair)), "tuple", "type_name tuple");
+}
+
+fn test_self_referential_struct() {
+    let types = TypeArena.new();
+    let (node, node_ty) = types.declare_class("Node");
+    let optional = types.optional_ty(node);
+    types.set_fields(node, t.fields_of([TYPE_INT, optional]));
+    types.freeze_layouts();
+    t.check_str(types.name(node_ty), "Node", "struct name");
+    t.check_str(types.name(optional), "Node | None", "optional struct name");
+    t.check_opt(types.field_index(node, "f1"), 1, "field index");
+    t.check_opt(types.field_index(node, "missing"), None, "missing field");
+    t.check_true(types.class_info(node).has_pointers, "a reference field is a pointer");
+    t.check_opt(types.class_of(optional), node, "struct behind an optional");
+    t.check_opt(types.class_of(TYPE_INT), None, "int has no struct");
+    t.check_int(len(types.structs), 1, "one struct");
+    t.check_int(types.class_ty(node), node_ty, "struct type id");
+    t.check_true(types.nominal_or_optional(optional) == Nominal.Struct(node), "nominal");
+    t.check_true(types.nominal_of(optional) is None, "an optional is not nominal itself");
+    t.check_int(types.nominal_ty(Nominal.Struct(node)), node_ty, "nominal type id");
+}
+
+fn test_pointers_and_optionals() {
+    let types = TypeArena.new();
+    t.check_true(types.is_pointer_free(TYPE_BOOL), "bool holds no pointer");
+    t.check_true(not types.is_pointer_free(TYPE_STR), "str is a pointer");
+    let scalars = types.tuple_of([TYPE_INT, TYPE_FLOAT]);
+    t.check_true(types.is_pointer_free(scalars), "scalar tuple holds no pointer");
+    let pair = types.tuple_of([TYPE_INT, TYPE_STR]);
+    t.check_true(not types.is_pointer_free(pair), "tuple with a str holds one");
+    let point = t.declare(types, "Point", [TYPE_FLOAT]);
+    t.check_true(not types.class_info(0).has_pointers, "Point has no pointer field");
+    t.check_true(not types.is_pointer_free(point), "a struct is a pointer itself");
+    t.check_true(types.is_reference(point), "a struct is a reference");
+    t.check_true(not types.is_reference(TYPE_INT), "int is not a reference");
+
+    let int_opt = types.optional_of(TYPE_INT);
+    t.check_str(types.name(int_opt), "int | None", "optional name");
+    t.check_opt(types.as_optional(int_opt), TYPE_INT, "optional payload");
+    t.check_opt(types.as_optional(TYPE_INT), None, "int is not optional");
+    t.check_int(types.optional_of(int_opt), int_opt, "optionals collapse");
+    t.check_true(types.is_tagged_optional(int_opt), "int | None has a tag");
+    t.check_true(types.is_pointer_free(int_opt), "int | None holds no pointer");
+    let str_opt = types.optional_of(TYPE_STR);
+    t.check_true(not types.is_tagged_optional(str_opt), "str | None has no tag");
+    t.check_true(types.is_reference(str_opt), "str | None is a reference");
+    let pair_opt = types.optional_of(pair);
+    t.check_str(types.name(pair_opt), "tuple<int, str> | None", "optional tuple name");
+    t.check_true(types.is_tagged_optional(pair_opt), "optional tuple has a tag");
+    t.check_true(not types.is_pointer_free(pair_opt), "optional tuple holds a pointer");
+    let point_opt = types.optional_of(point);
+    t.check_int(types.optional_ty(0), point_opt, "one optional struct type");
+    t.check_true(not types.is_tagged_optional(point_opt), "optional struct has no tag");
+}
+
+fn test_printability_and_keys() {
+    let types = TypeArena.new();
+    let point = t.declare(types, "Point", []);
+    t.check_true(types.is_printable(TYPE_STR), "str prints");
+    t.check_true(not types.is_printable(TYPE_UNIT), "None does not print");
+    t.check_true(types.is_printable(types.list_of(TYPE_STR)), "list<str> prints");
+    t.check_true(types.is_printable(types.optional_of(TYPE_INT)), "int | None prints");
+    t.check_true(not types.is_printable(point), "a struct needs a __repr__");
+    t.check_true(not types.is_printable(types.list_of(point)), "so does a list of them");
+    let holder = types.tuple_of([TYPE_INT, point]);
+    t.check_true(not types.is_printable(holder), "and a tuple with one");
+    t.check_true(types.contains_class(types.list_of(holder)), "a struct deep inside");
+    t.check_true(not types.contains_class(types.list_of(TYPE_INT)), "no struct inside");
+    t.check_true(types.is_printable(types.opaque_ty(OpaqueKind.IoError)), "IoError prints");
+    t.check_true(not types.is_printable(types.opaque_ty(OpaqueKind.Poller)), "Poller does not");
+
+    t.check_true(types.is_hashable(TYPE_BOOL), "bool is a key");
+    t.check_true(not types.is_hashable(TYPE_FLOAT), "float is not a key");
+    t.check_true(types.is_sortable(TYPE_FLOAT), "float sorts");
+    let key = types.tuple_of([TYPE_STR, TYPE_BOOL, TYPE_INT]);
+    t.check_opt(types.key_desc(key), 0x134, "flat tuple key");
+    t.check_true(types.is_hashable(key), "a flat tuple is a key");
+    t.check_opt(types.key_desc(types.tuple_of([key, TYPE_INT])), None, "nested tuple key");
+    let mixed = types.tuple_of([TYPE_INT, TYPE_FLOAT]);
+    t.check_true(not types.is_hashable(mixed), "a tuple with a float is no key");
+    t.check_true(types.is_sortable(mixed), "but it sorts");
+    let wide = types.tuple_of([TYPE_INT for _ in range(16)]);
+    t.check_opt(types.key_desc(wide), 0x1111111111111111, "sixteen members fit");
+    let wider = types.tuple_of([TYPE_INT for _ in range(17)]);
+    t.check_opt(types.key_desc(wider), None, "seventeen do not");
+}
+
+fn test_module_spellings() {
+    let types = TypeArena.new();
+    let (_, circle) = types.declare_struct(t.path("geo.shapes", "Circle", []));
+    let (local_id, local) = types.declare_struct(t.path("", "Local", []));
+    let (pair_id, pair) = types.declare_struct(t.path("geo", "Pair", [circle, TYPE_INT]));
+    let ty = types.dict_of(TYPE_STR, types.optional_of(pair));
+
+    let bare = "dict<str, geo.Pair<geo.shapes.Circle, int> | None>";
+    t.check_str(types.name(ty), bare, "names are qualified in the entry module");
+    types.set_display_module("geo.shapes");
+    t.check_str(types.name(pair), "geo.Pair<Circle, int>", "own module is bare");
+    t.check_str(types.name(circle), "Circle", "own type is bare");
+    types.set_display_module("geo");
+    t.check_str(types.name(pair), "Pair<geo.shapes.Circle, int>", "only the exact module");
+    t.check_str(types.qualified_name(ty), bare, "the qualified name does not depend on it");
+    t.check_str(types.name(local), "Local", "entry module types are always bare");
+    types.set_display_module("");
+
+    t.check_str(types.symbol_name(pair), "geo$Pair<geo$shapes$Circle, int>", "symbol");
+    t.check_str(types.struct_symbol(local_id), "Local", "entry symbol");
+    t.check_str(types.struct_key(local_id), "Local", "entry key");
+    t.check_str(types.struct_key(pair_id), "geo.Pair<geo$shapes$Circle, int>", "instance key");
+    let nominal = Nominal.Struct(pair_id);
+    t.check_str(types.nominal_bare_name(nominal), "Pair<Circle, int>", "recorded bare name");
+    t.check_str(types.bare_nominal_text(nominal), "Pair<Circle, int>", "rendered bare name");
+    t.check_str(types.struct_name(pair_id), types.nominal_name(nominal), "nominal name");
+    t.check_str(
+        types.qualified_struct_name(pair_id),
+        types.qualified_nominal_name(nominal),
+        "nominal qualified name",
+    );
+    let ptr = types.opaque_ty(OpaqueKind.TcpStream);
+    t.check_str(types.name(ptr), "std.net.TcpStream", "opaque name");
+    t.check_str(types.symbol_name(ptr), "std$net$TcpStream", "opaque symbol");
+    t.check_str(types_defs.type_name(types.get(ptr)), "TcpStream", "opaque bare name");
+}
+
+fn test_opaque_kinds() {
+    t.check_int(len(OpaqueKind.values()), 8, "opaque kinds");
+    for kind in OpaqueKind.values() {
+        let qualified = kind.qualified_name();
+        t.check_str(kind.symbol_name(), qualified.replace(".", "$"), f"symbol of {qualified}");
+        t.check_true(qualified.endswith(f".{kind.name}"), f"bare name of {qualified}");
+        let portable = kind == OpaqueKind.IoError;
+        t.check_true(kind.is_native_only() != portable, f"target of {qualified}");
+        t.check_true(kind.has_repr() == portable, f"repr of {qualified}");
+    }
+}
+
+fn test_copy_is_independent() {
+    let types = TypeArena.new();
+    let point = t.declare(types, "Point", [TYPE_INT]);
+    let saved = types.copy();
+    let _ = types.list_of(point);
+    let _ = types.tuple_of([point, point]);
+    let _ = t.declare(types, "Other", [TYPE_STR]);
+    types.set_fields(0, t.fields_of([TYPE_STR]));
+    t.check_int(saved.len(), 8, "the copy did not grow");
+    t.check_int(len(saved.structs), 1, "the copy has one struct");
+    t.check_true(not saved.class_info(0).has_pointers, "the copy kept its fields");
+    t.check_int(saved.list_of(point), 8, "the copy interns on its own");
+    t.check_int(saved.tuple_of([point, TYPE_INT]), 9, "and so do its tuples");
+    t.check_str(saved.name(9), "tuple<Point, int>", "its tuple table is its own");
+}
+
+pub fn run() {
+    test_builtin_ids();
+    test_interning();
+    test_self_referential_struct();
+    test_pointers_and_optionals();
+    test_printability_and_keys();
+    test_module_spellings();
+    test_opaque_kinds();
+    test_copy_is_independent();
+}

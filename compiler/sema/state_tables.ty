@@ -1,0 +1,226 @@
+# Insertion-ordered lookup tables of the checker state.
+#
+# Each table keeps the order its keys were first inserted in beside a `dict` or
+# a `set`. The order is what `retain` and `truncate` walk when a
+# definition-time check is rolled back, so no `dict` is ever iterated.
+
+import sema.symbols.StructEntry;
+import sema.types_defs.Nominal;
+
+# The declared structs, and the instances of generic ones, by key.
+pub struct StructTable {
+    order: list<str>
+    entries: dict<str, StructEntry>
+}
+
+impl StructTable {
+    pub fn new() -> Self {
+        return StructTable(order=[], entries={});
+    }
+
+    pub fn contains(self, key: str) -> bool {
+        return key in self.entries;
+    }
+
+    pub fn get(self, key: str) -> StructEntry | None {
+        if key in self.entries {
+            return self.entries[key];
+        }
+        return None;
+    }
+
+    pub fn insert(self, key: str, entry: StructEntry) {
+        if key not in self.entries {
+            self.order.append(key);
+        }
+        self.entries[key] = entry;
+    }
+
+    # Forgets the structs with an id of `structs` or more.
+    pub fn retain(self, structs: int) {
+        let kept: list<str> = [];
+        for key in self.order {
+            if self.entries[key].id < structs {
+                kept.append(key);
+            } else {
+                let _ = self.entries.pop(key);
+            }
+        }
+        self.order = kept;
+    }
+}
+
+# What a method name of a nominal type refers to: a function id, or the index
+# of a method template. Keys are `(nominal tag, nominal id, method name)`.
+pub struct MethodTable {
+    order: list<tuple<int, int, str>>
+    ids: dict<tuple<int, int, str>, int>
+}
+
+fn method_key(nominal: Nominal, name: str) -> tuple<int, int, str> {
+    let (tag, id) = nominal.key();
+    return (tag, id, name);
+}
+
+impl MethodTable {
+    pub fn new() -> Self {
+        return MethodTable(order=[], ids={});
+    }
+
+    pub fn contains(self, nominal: Nominal, name: str) -> bool {
+        return method_key(nominal, name) in self.ids;
+    }
+
+    pub fn get(self, nominal: Nominal, name: str) -> int | None {
+        let key = method_key(nominal, name);
+        if key in self.ids {
+            return self.ids[key];
+        }
+        return None;
+    }
+
+    pub fn insert(self, nominal: Nominal, name: str, id: int) {
+        let key = method_key(nominal, name);
+        if key not in self.ids {
+            self.order.append(key);
+        }
+        self.ids[key] = id;
+    }
+
+    # Forgets the methods of types created since the arena held `structs`
+    # structs and `enums` enums, and those with an id of `limit` or more.
+    pub fn retain(self, structs: int, enums: int, limit: int) {
+        let kept: list<tuple<int, int, str>> = [];
+        for key in self.order {
+            let bound = if key[0] == 0 { structs } else { enums };
+            if key[1] < bound and self.ids[key] < limit {
+                kept.append(key);
+            } else {
+                let _ = self.ids.pop(key);
+            }
+        }
+        self.order = kept;
+    }
+}
+
+# The instances of one generic function, struct or enum: an id per list of type
+# arguments, encoded with `support.keys.encode_int_list_key`.
+pub struct InstanceTable {
+    order: list<str>
+    ids: dict<str, int>
+}
+
+impl InstanceTable {
+    pub fn new() -> Self {
+        return InstanceTable(order=[], ids={});
+    }
+
+    pub fn get(self, args_key: str) -> int | None {
+        if args_key in self.ids {
+            return self.ids[args_key];
+        }
+        return None;
+    }
+
+    pub fn insert(self, args_key: str, id: int) {
+        if args_key not in self.ids {
+            self.order.append(args_key);
+        }
+        self.ids[args_key] = id;
+    }
+
+    # Forgets the instances with an id of `limit` or more.
+    pub fn retain(self, limit: int) {
+        let kept: list<str> = [];
+        for key in self.order {
+            if self.ids[key] < limit {
+                kept.append(key);
+            } else {
+                let _ = self.ids.pop(key);
+            }
+        }
+        self.order = kept;
+    }
+}
+
+# The synthesized helper functions, one per kind and operand type; see
+# `sema.state_traits.SynthKind.key`.
+pub struct SynthTable {
+    order: list<tuple<int, int, int>>
+    ids: dict<tuple<int, int, int>, int>
+}
+
+impl SynthTable {
+    pub fn new() -> Self {
+        return SynthTable(order=[], ids={});
+    }
+
+    pub fn get(self, key: tuple<int, int, int>) -> int | None {
+        if key in self.ids {
+            return self.ids[key];
+        }
+        return None;
+    }
+
+    pub fn insert(self, key: tuple<int, int, int>, id: int) {
+        if key not in self.ids {
+            self.order.append(key);
+        }
+        self.ids[key] = id;
+    }
+
+    # Forgets the helpers with an id of `limit` or more.
+    pub fn retain(self, limit: int) {
+        let kept: list<tuple<int, int, int>> = [];
+        for key in self.order {
+            if self.ids[key] < limit {
+                kept.append(key);
+            } else {
+                let _ = self.ids.pop(key);
+            }
+        }
+        self.order = kept;
+    }
+}
+
+# The identity of a reported diagnostic: its message and primary span. A
+# missing span uses a file id no span has.
+pub fn diag_key(message: str, span: tuple<int, int, int> | None) -> tuple<str, int, int, int> {
+    if span is None {
+        return (message, -2, 0, 0);
+    }
+    return (message, span[0], span[1], span[2]);
+}
+
+# Diagnostics already reported, by `diag_key`.
+pub struct DiagSet {
+    order: list<tuple<str, int, int, int>>
+    keys: set<tuple<str, int, int, int>>
+}
+
+impl DiagSet {
+    pub fn new() -> Self {
+        return DiagSet(order=[], keys=set());
+    }
+
+    pub fn len(self) -> int {
+        return len(self.order);
+    }
+
+    # Adds `key`, returning whether it was new.
+    pub fn insert(self, key: tuple<str, int, int, int>) -> bool {
+        if key in self.keys {
+            return False;
+        }
+        self.keys.add(key);
+        self.order.append(key);
+        return True;
+    }
+
+    # Forgets every key inserted after the first `size`.
+    pub fn truncate(self, size: int) {
+        while len(self.order) > size {
+            self.keys.discard(self.order.pop());
+        }
+    }
+}

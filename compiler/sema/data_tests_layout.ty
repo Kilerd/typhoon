@@ -1,0 +1,284 @@
+# Self-tests of the layout tiers of enums: `Unit`, `Inline` and `Heap`.
+
+import ast.items.EnumKind;
+import sema.data_tests_support as t;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.StructPath;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_enums;
+import sema.types_enums.EnumBacking;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.InlineLayout;
+import sema.types_enums.SlotClass;
+import sema.types_enums.TargetLayout;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_keys;
+import sema.types_layout;
+import sema.types_names;
+
+fn unit(name: str) -> VariantInfo {
+    return VariantInfo(name=name, shape=VariantShape.Unit);
+}
+
+fn tuple_of(name: str, types: list<int>) -> VariantInfo {
+    return VariantInfo(name=name, shape=VariantShape.Tuple(types));
+}
+
+fn named(name: str, types: list<int>) -> VariantInfo {
+    return VariantInfo(name=name, shape=VariantShape.Named(t.fields_of(types)));
+}
+
+# Declares and fills an enum, returning its type id. `payloads` holds the field
+# types of one variant each, named `V0`, `V1`, ...
+fn declare(types: TypeArena, name: str, payloads: list<list<int>>) -> int {
+    let (id, ty) = types.declare_enum(StructPath.bare(name));
+    fill(types, id, payloads);
+    return ty;
+}
+
+fn fill(types: TypeArena, id: int, payloads: list<list<int>>) {
+    let variants: list<VariantInfo> = [];
+    for payload in payloads {
+        let name = f"V{len(variants)}";
+        if len(payload) == 0 {
+            variants.append(unit(name));
+        } else {
+            variants.append(tuple_of(name, payload));
+        }
+    }
+    types.set_variants(id, variants);
+}
+
+fn layout_of(types: TypeArena, ty: int) -> EnumLayout {
+    let id = types.enum_of(ty);
+    if id is None {
+        panic(f"{types.name(ty)} is not an enum");
+    }
+    return types.enum_info(id).layout;
+}
+
+# The slots of an `Inline` layout as text, `I8 Ptr`; `unit` or `heap` for the
+# other tiers.
+fn slots_text(types: TypeArena, ty: int) -> str {
+    match layout_of(types, ty) {
+        EnumLayout.Unit => { return "unit"; }
+        EnumLayout.Heap => { return "heap"; }
+        EnumLayout.Inline(inline) => { return " ".join([s.name for s in inline.slots]); }
+    }
+}
+
+fn fields_of(types: TypeArena, ty: int) -> list<list<list<int>>> {
+    match layout_of(types, ty) {
+        EnumLayout.Inline(inline) => { return inline.fields; }
+        _ => {
+            t.fail(f"{types.name(ty)} is not inline");
+            return [];
+        }
+    }
+}
+
+fn test_inline_slots() {
+    let types = TypeArena.new();
+    let mid = declare(types, "Mid", [[TYPE_INT, TYPE_FLOAT], [TYPE_INT, TYPE_INT], []]);
+    let inner = declare(types, "Inner", [[TYPE_INT], [TYPE_BOOL]]);
+    let mixed = declare(types, "Mixed", [
+        [types.optional_of(TYPE_INT)],
+        [types.result_of(TYPE_INT, TYPE_STR)],
+        [types.tuple_of([TYPE_BOOL, TYPE_INT])],
+        [inner],
+        [TYPE_BOOL, TYPE_BOOL],
+    ]);
+    let shape = declare(types, "Shape", [[], []]);
+    let (tagged_id, tagged) = types.declare_enum(StructPath.bare("Tagged"));
+    types.set_variants(tagged_id, [named("Kind", [shape, TYPE_STR]), tuple_of("Raw", [shape])]);
+    t.check_str(slots_text(types, mid), "heap", "heap until frozen");
+    types.freeze_layouts();
+
+    t.check_str(slots_text(types, mid), "I64 I64 F64", "Mid slots");
+    t.check_true(fields_of(types, mid) == [[[0], [2]], [[0], [1]], []], "Mid fields");
+    t.check_str(slots_text(types, inner), "I8 I64", "Inner slots");
+    # `{ i32, i8, i8, i32, ptr, i64 }` is 32 bytes, the largest inline enum.
+    t.check_str(slots_text(types, mixed), "I8 I8 I32 Ptr I64", "Mixed slots");
+    let fields = fields_of(types, mixed);
+    t.check_true(fields[0] == [[0, 4]], "an optional is its tag and its payload");
+    t.check_true(fields[1] == [[0, 4, 3]], "a Result is its tag and both payloads");
+    t.check_true(fields[2] == [[0, 4]], "a tuple is its members");
+    t.check_true(fields[3] == [[2, 0, 4]], "a nested enum is its tag and its slots");
+    t.check_true(fields[4] == [[0], [1]], "each field has its own slot");
+    # A tier 1 enum is one `i32`.
+    t.check_str(slots_text(types, shape), "unit", "Shape layout");
+    t.check_str(slots_text(types, tagged), "I32 Ptr", "Tagged slots");
+    t.check_true(fields_of(types, tagged) == [[[0], [1]], [[0]]], "Tagged fields");
+    t.check_true(types.type_kind_name(types.get(mid)) == "union", "a union says so");
+    t.check_opt(types.variant_index(0, "V1"), 1, "variant index");
+    t.check_opt(types.variant_index(0, "V9"), None, "unknown variant");
+}
+
+fn test_heap_tier() {
+    let types = TypeArena.new();
+    let ints = [TYPE_INT for _ in range(5)];
+    let big = declare(types, "Big", [ints, []]);
+    # `{ i32, i8, i64, i64, i64 }` packs the `i8` into the padding.
+    let edge = declare(types, "Edge", [[TYPE_INT, TYPE_INT, TYPE_INT], [TYPE_BOOL]]);
+    let four = declare(types, "Four", [[TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT]]);
+
+    # A container breaks containment by value.
+    let (json_id, json) = types.declare_enum(StructPath.bare("Json"));
+    fill(types, json_id, [
+        [], [TYPE_BOOL], [TYPE_FLOAT], [TYPE_STR],
+        [types.list_of(json)], [types.dict_of(TYPE_STR, json)],
+    ]);
+
+    let (expr_id, expr) = types.declare_enum(StructPath.bare("Expr"));
+    let (stmt_id, stmt) = types.declare_enum(StructPath.bare("Stmt"));
+    fill(types, expr_id, [[TYPE_INT], [stmt]]);
+    fill(types, stmt_id, [
+        [expr], [types.tuple_of([expr, TYPE_INT])], [types.optional_of(expr)],
+    ]);
+    let leaf = declare(types, "Leaf", [[expr]]);
+    types.freeze_layouts();
+
+    t.check_str(slots_text(types, big), "heap", "Big is boxed");
+    t.check_true(not types.enum_info(0).is_recursive, "but not recursive");
+    t.check_str(slots_text(types, edge), "I8 I64 I64 I64", "Edge fits exactly");
+    t.check_str(slots_text(types, four), "heap", "Four is 40 bytes");
+    t.check_str(slots_text(types, json), "I8 Ptr F64", "Json shares its pointer slot");
+    t.check_true(not types.enum_info(json_id).is_recursive, "Json is not recursive");
+    t.check_str(slots_text(types, expr), "heap", "Expr is boxed");
+    t.check_str(slots_text(types, stmt), "heap", "Stmt is boxed");
+    t.check_true(types.enum_info(expr_id).is_recursive, "Expr is recursive");
+    t.check_true(types.enum_info(stmt_id).is_recursive, "Stmt is recursive");
+    t.check_str(slots_text(types, leaf), "Ptr", "a boxed enum is one pointer inside");
+    t.check_true(types.is_reference(expr), "a boxed enum is a reference");
+    t.check_true(not types.is_reference(leaf), "an inline one is not");
+    t.check_true(not types.is_tagged_optional(types.optional_of(expr)), "Expr | None is untagged");
+    t.check_true(types.is_tagged_optional(types.optional_of(leaf)), "Leaf | None is tagged");
+    t.check_true(not types.is_pointer_free(leaf), "Leaf holds a pointer");
+}
+
+fn test_instantiation_batches() {
+    let types = TypeArena.new();
+    let color = declare(types, "Color", [[], []]);
+    types.freeze_layouts();
+    t.check_str(slots_text(types, color), "unit", "frozen after collection");
+
+    # An instance made later freezes when the outermost batch ends, together
+    # with the ones it needs.
+    types.begin_instantiation();
+    let (node_id, node) = types.declare_enum(t.path("", "Node", [TYPE_INT]));
+    types.begin_instantiation();
+    let some = types.declare_enum(t.path("", "Maybe", [node]));
+    fill(types, some[0], [[node], []]);
+    types.end_instantiation();
+    t.check_str(slots_text(types, some[1]), "heap", "the inner batch waits");
+    let (holder, holder_ty) = types.declare_struct(t.path("", "Box", [node]));
+    types.set_fields(holder, t.fields_of([color, node]));
+    fill(types, node_id, [[TYPE_INT, TYPE_BOOL]]);
+    types.end_instantiation();
+
+    t.check_str(types.name(node), "Node<int>", "instance name");
+    t.check_str(slots_text(types, node), "I8 I64", "Node<int> is inline");
+    t.check_str(slots_text(types, some[1]), "I8 I32 I64", "Maybe<Node<int>> nests it");
+    t.check_true(not types.class_info(holder).has_pointers, "no field of Box is a pointer");
+    t.check_true(types.is_reference(holder_ty), "Box itself is one");
+}
+
+fn test_pure_enums() {
+    let types = TypeArena.new();
+    let status = declare(types, "Status", [[], []]);
+    types.set_enum_kind(0, EnumKind.Pure);
+    types.set_enum_backing(0, EnumBacking.Int([200, 404]));
+    let level = declare(types, "Level", [[]]);
+    types.set_enum_kind(1, EnumKind.Pure);
+    types.set_enum_backing(1, EnumBacking.Str(["low"]));
+    let broken = declare(types, "Broken", [[]]);
+    types.set_enum_kind(2, EnumKind.Pure);
+    types.set_enum_backing_invalid(2);
+    let plain = declare(types, "Plain", [[], []]);
+    types.freeze_layouts();
+
+    for ty in [status, level, broken, plain] {
+        t.check_str(slots_text(types, ty), "unit", f"{types.name(ty)} is an i32");
+    }
+    t.check_opt(types.enum_info(0).backing_type(), TYPE_INT, "Status backing");
+    t.check_opt(types.enum_info(1).backing_type(), TYPE_STR, "Level backing");
+    t.check_opt(types.enum_info(2).backing_type(), None, "Broken has no backing type");
+    t.check_true(types.enum_info(2).backing_invalid, "Broken remembers why");
+    t.check_true(not types.enum_info(3).backing_invalid, "Plain never had one");
+    t.check_true(types.enum_info(0).backing == EnumBacking.Int([200, 404]), "backing values");
+    # A pure enum always compares and hashes in the runtime, a unit-only union
+    # only with derived methods.
+    t.check_true(types.enum_info(0).is_derived_unit(), "Status is a runtime key");
+    t.check_true(not types.enum_info(3).is_derived_unit(), "Plain is not yet");
+    types.set_enum_derived_eq_hash(3, True);
+    t.check_true(types.enum_info(3).is_derived_unit(), "now Plain is");
+    t.check_str(types.type_kind_name(types.get(status)), "enum", "a pure enum says so");
+    t.check_str(types.type_kind_name(types.get(plain)), "union", "a union says so");
+}
+
+fn test_table_keys() {
+    let types = TypeArena.new();
+    let plain = declare(types, "Plain", [[], []]);
+    let id = declare(types, "Id", [[TYPE_INT], [TYPE_STR]]);
+    let small = declare(types, "Small", [[TYPE_BOOL]]);
+    let big = declare(types, "Big", [[TYPE_INT for _ in range(5)]]);
+    let point = t.declare(types, "Point", []);
+    types.freeze_layouts();
+    let (native, wasm) = (TargetLayout.ptr64(), TargetLayout.wasm32());
+
+    t.check_opt(types.table_key_desc(TYPE_STR, native), 4, "str key");
+    t.check_opt(types.table_key_desc(TYPE_FLOAT, native), 2, "float descriptor");
+    t.check_opt(types.table_key_desc(types.list_of(TYPE_INT), native), None, "list is no key");
+    t.check_opt(types.table_key_desc(point, native), 5, "struct key");
+    t.check_opt(types.table_key_desc(big, native), 5, "boxed enum key");
+    t.check_opt(types.table_key_desc(plain, native), 0x4047, "unit union with its own hash");
+    types.set_enum_derived_eq_hash(0, True);
+    t.check_opt(types.table_key_desc(plain, native), 6, "derived unit union");
+    # `{ i32, ptr, i64 }`: 24 bytes on both targets, aligned to 8.
+    t.check_opt(types.table_key_desc(id, native), 0x18187, "inline key, 64-bit");
+    t.check_opt(types.table_key_desc(id, wasm), 0x18107, "inline key, 32-bit");
+    t.check_opt(types.table_key_desc(small, native), 0x4087, "pointer-free inline key");
+}
+
+fn test_leaves_and_sizes() {
+    let types = TypeArena.new();
+    let id = declare(types, "Id", [[TYPE_INT], [TYPE_STR]]);
+    types.freeze_layouts();
+    let res = types.result_of(id, types.optional_of(TYPE_BOOL));
+    let deep = types.tuple_of([res, TYPE_FLOAT, types.list_of(TYPE_INT)]);
+    let text = " ".join([s.name for s in types.leaves(deep)]);
+    t.check_str(text, "I8 I32 Ptr I64 I8 I8 F64 Ptr", "leaves of a nested value");
+    t.check_int(types.leaf_count(deep, 100, {}), 8, "leaf count");
+    t.check_int(types.leaf_count(deep, 8, {}), 8, "leaf count at the cap");
+    t.check_int(types.leaf_count(deep, 3, {}), 4, "cap + 1 stands for any more");
+    t.check_int(len(types.leaves(types_defs.TYPE_UNIT)), 0, "None has no leaves");
+
+    t.check_int(types_enums.canonical_size([]), 4, "a lone tag");
+    t.check_int(types_enums.canonical_size([SlotClass.I8]), 8, "tag and bool");
+    t.check_int(types_enums.canonical_size([SlotClass.I8, SlotClass.F64]), 16, "tag and f64");
+    # Slots are sorted in practice; the padding rule holds in any order.
+    let padded = [SlotClass.F64, SlotClass.I8, SlotClass.F64];
+    t.check_int(types_enums.canonical_size(padded), 32, "each slot is aligned");
+    let loose = InlineLayout(slots=[SlotClass.I64, SlotClass.I8, SlotClass.Ptr], fields=[]);
+    let loose_size = types_enums.inline_target_size_align(loose, TargetLayout.ptr64());
+    t.check_true(loose_size == (32, 8), "on every target");
+    let inline = InlineLayout(slots=[SlotClass.I8, SlotClass.Ptr], fields=[]);
+    let on_native = types_enums.inline_target_size_align(inline, TargetLayout.ptr64());
+    t.check_true(on_native == (16, 8), "a pointer is 8 bytes");
+    let on_wasm = types_enums.inline_target_size_align(inline, TargetLayout.wasm32());
+    t.check_true(on_wasm == (12, 4), "or 4");
+}
+
+pub fn run() {
+    test_inline_slots();
+    test_heap_tier();
+    test_instantiation_batches();
+    test_pure_enums();
+    test_table_keys();
+    test_leaves_and_sizes();
+}

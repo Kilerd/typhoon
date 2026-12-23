@@ -1,0 +1,110 @@
+# The runtime descriptors of `dict` and `set` keys and of `sorted` elements.
+
+import sema.types_core.TypeArena;
+import sema.types_defs.TypeKind;
+import sema.types_enums;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.SlotClass;
+import sema.types_enums.TargetLayout;
+
+# The key kinds of the runtime table besides flat scalar keys.
+const KEY_CLASS: int = 5;
+const KEY_I32: int = 6;
+const KEY_VALUE: int = 7;
+
+pub trait TypeKeys {
+    fn key_desc(self, ty: int) -> int | None;
+    fn is_hashable(self, ty: int) -> bool;
+    fn is_sortable(self, ty: int) -> bool;
+    fn table_key_desc(self, ty: int, target: TargetLayout) -> int | None;
+    fn enum_table_key_desc(self, id: int, target: TargetLayout) -> int;
+}
+
+impl TypeKeys for TypeArena {
+    # The key descriptor of `ty`: one 4-bit kind per member, first member in
+    # the lowest nibble (`1` int, `2` float, `3` bool, `4` str). Defined for
+    # those scalars and for flat tuples of up to 16 of them.
+    fn key_desc(self, ty: int) -> int | None {
+        let members = self.as_tuple(ty);
+        if members is None {
+            return scalar_key_desc(self.get(ty));
+        }
+        if len(members) > 16 {
+            return None;
+        }
+        let mut desc = 0;
+        let mut shift = 0;
+        for member in members {
+            let kind = scalar_key_desc(self.get(member));
+            if kind is None {
+                return None;
+            }
+            desc = desc | (kind << shift);
+            shift += 4;
+        }
+        return desc;
+    }
+
+    # Whether the runtime can hash and compare `ty` itself as a table key: an
+    # `int`, `bool`, `str`, or a flat tuple of those. A type implementing
+    # `Hash` is a key too, which only the checker can tell; a `float` never is.
+    fn is_hashable(self, ty: int) -> bool {
+        let known = self.key_desc(ty);
+        if known is None {
+            return False;
+        }
+        let mut desc = known;
+        while desc != 0 {
+            if (desc & 0xF) == 2 {
+                return False;
+            }
+            desc = desc >> 4;
+        }
+        return True;
+    }
+
+    # Whether the runtime's `sorted` orders a `list<ty>` itself.
+    fn is_sortable(self, ty: int) -> bool {
+        return self.key_desc(ty) is not None;
+    }
+
+    # The descriptor `ty_dict_new` takes for the key type `ty` on `target`.
+    fn table_key_desc(self, ty: int, target: TargetLayout) -> int | None {
+        match self.get(ty) {
+            TypeKind.Struct(_) => { return KEY_CLASS; }
+            TypeKind.Enum(id) => { return self.enum_table_key_desc(id, target); }
+            _ => { return self.key_desc(ty); }
+        }
+    }
+
+    # The descriptor for the enum `id`: `KEY_I32` for Tier 1 with derived `Eq`
+    # and `Hash`, `KEY_CLASS` for Tier 3, otherwise `KEY_VALUE` packed with the
+    # size, the alignment and whether the value holds a pointer.
+    fn enum_table_key_desc(self, id: int, target: TargetLayout) -> int {
+        let info = self.enum_info(id);
+        match info.layout {
+            EnumLayout.Unit => {
+                if info.is_derived_unit() {
+                    return KEY_I32;
+                }
+                return KEY_VALUE | (4 << 4) | (4 << 12);
+            }
+            EnumLayout.Heap => { return KEY_CLASS; }
+            EnumLayout.Inline(inline) => {
+                let (size, align) = types_enums.inline_target_size_align(inline, target);
+                let has_pointers = if SlotClass.Ptr in inline.slots { 1 } else { 0 };
+                return KEY_VALUE | (size << 4) | (align << 12) | (has_pointers << 16);
+            }
+        }
+    }
+}
+
+fn scalar_key_desc(ty: TypeKind) -> int | None {
+    match ty {
+        TypeKind.Int => { return 1; }
+        TypeKind.Float => { return 2; }
+        TypeKind.Bool => { return 3; }
+        TypeKind.Str => { return 4; }
+        _ => { return None; }
+    }
+}

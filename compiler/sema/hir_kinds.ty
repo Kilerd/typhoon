@@ -1,0 +1,209 @@
+# The small enums that say which operation one HIR node performs.
+
+# What a `HirStmt.ForEach` walks over, and so the type of its loop variable:
+# the element type, a length-1 `str` per code point, or an `int` in `0..=255`.
+pub enum IterKind {
+    List
+    Str
+    Bytes
+}
+
+# Arithmetic and bitwise operations on `int`. `Add`, `Sub` and `Mul` wrap;
+# `FloorDiv`, `Mod`, `Pow` and the shifts panic on an invalid right operand.
+pub enum IntOp {
+    Add
+    Sub
+    Mul
+    FloorDiv
+    Mod
+    Pow
+    BitAnd
+    BitOr
+    BitXor
+    Shl
+    Shr
+}
+
+# Arithmetic on `float`.
+pub enum FloatOp {
+    Add
+    Sub
+    Mul
+    Div
+    FloorDiv
+    Mod
+    Pow
+}
+
+# The comparison operators that survive into the HIR.
+pub enum CmpOp {
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+}
+
+pub enum MinMax {
+    Min
+    Max
+}
+
+# How an f-string renders a value: as `print` would, or a `float` with exactly
+# that many digits after the decimal point (`.Nf`).
+@derive(Eq)
+pub union FormatSpec {
+    Display
+    Fixed(int)
+}
+
+# What a `HirExprKind.Propagate` unwraps: a `Result<T, E>` or a `T | None`.
+pub enum PropagateKind {
+    Result
+    Optional
+}
+
+# The number type of a `HirExprKind.ParseNumber`.
+pub enum NumberKind {
+    Int
+    Float
+}
+
+pub enum StrMethod {
+    Upper
+    Lower
+    Strip
+    Split
+    Join
+    StartsWith
+    EndsWith
+    Find
+    Replace
+    Encode
+    ByteLen
+}
+
+impl StrMethod {
+    # The name as written in source.
+    pub fn as_str(self) -> str {
+        match self {
+            Self.Upper => { return "upper"; }
+            Self.Lower => { return "lower"; }
+            Self.Strip => { return "strip"; }
+            Self.Split => { return "split"; }
+            Self.Join => { return "join"; }
+            Self.StartsWith => { return "startswith"; }
+            Self.EndsWith => { return "endswith"; }
+            Self.Find => { return "find"; }
+            Self.Replace => { return "replace"; }
+            Self.Encode => { return "encode"; }
+            Self.ByteLen => { return "byte_len"; }
+        }
+    }
+}
+
+pub enum BytesMethod {
+    Append
+    Extend
+    Clear
+    Find
+    StartsWith
+    EndsWith
+    Decode
+    DecodeLossy
+}
+
+impl BytesMethod {
+    # The name as written in source.
+    pub fn as_str(self) -> str {
+        match self {
+            Self.Append => { return "append"; }
+            Self.Extend => { return "extend"; }
+            Self.Clear => { return "clear"; }
+            Self.Find => { return "find"; }
+            Self.StartsWith => { return "startswith"; }
+            Self.EndsWith => { return "endswith"; }
+            Self.Decode => { return "decode"; }
+            Self.DecodeLossy => { return "decode_lossy"; }
+        }
+    }
+}
+
+# ---- C foreign functions ----
+
+# The LLVM-level ABI category of a boundary type: two declarations of the same
+# C symbol must agree on it.
+pub enum ExternAbi {
+    I64
+    F64
+    Bool
+    I32
+    Ptr
+}
+
+# A boundary type written in the signature of an `extern` function; `CStrOpt`
+# and `CPtrOpt` are `c_str | None` and `c_ptr | None`.
+pub enum ExternType {
+    Int
+    Float
+    Bool
+    CInt
+    CStr
+    CStrOpt
+    CPtr
+    CPtrOpt
+}
+
+impl ExternType {
+    pub fn abi(self) -> ExternAbi {
+        match self {
+            Self.Int => { return ExternAbi.I64; }
+            Self.Float => { return ExternAbi.F64; }
+            Self.Bool => { return ExternAbi.Bool; }
+            Self.CInt => { return ExternAbi.I32; }
+            Self.CStr | Self.CStrOpt | Self.CPtr | Self.CPtrOpt => { return ExternAbi.Ptr; }
+        }
+    }
+}
+
+# The return type of an `extern` function; `Void` when it has no `->`.
+@derive(Eq)
+pub union ExternRet {
+    Void
+    Value(ExternType)
+}
+
+impl ExternRet {
+    pub fn abi(self) -> ExternAbi | None {
+        match self {
+            ExternRet.Void => { return None; }
+            ExternRet.Value(ty) => { return ty.abi(); }
+        }
+    }
+}
+
+# What an `@link("...")` input names: a `.c` source, a `.a` archive, a `.o`
+# object, or a system library.
+pub enum LinkKind {
+    CSource
+    Archive
+    Object
+    SystemLib
+}
+
+# What construct a native-only use is: a call to an `extern` function, or an
+# import or call of a native-only `std` module, virtual or source-written.
+pub enum NativeOnlyKind {
+    ExternCall
+    StdVirtual
+    StdSource
+}
+
+# The syntactic form of a native-only use, which selects its primary label.
+pub enum NativeOnlyForm {
+    ModuleImport
+    ItemImport
+    TypeRef
+    Call
+}
