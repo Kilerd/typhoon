@@ -20,6 +20,7 @@ pub trait EmitTypes {
     fn align_of(self, ty: int) -> int;
     fn size_of(self, ty: int) -> int;
     fn struct_size(self, members: list<int>) -> int;
+    fn variant_size(self, fields: list<int>) -> int;
     fn atomic_flag(self, ty: int) -> int;
     fn emit_type_defs(self);
 }
@@ -113,14 +114,13 @@ impl EmitTypes for Emitter {
 
     # The size of a struct holding `members` one after another.
     fn struct_size(self, members: list<int>) -> int {
-        let mut size = 0;
-        let mut align = 1;
-        for member in members {
-            let member_align = self.align_of(member);
-            align = max(align, member_align);
-            size = round_up(size, member_align) + self.size_of(member);
-        }
-        return round_up(size, align);
+        return size_after(self, 0, 1, members);
+    }
+
+    # The size of the object of a heap-allocated variant: its `i32` tag, then
+    # `fields`.
+    fn variant_size(self, fields: list<int>) -> int {
+        return size_after(self, 4, 4, fields);
     }
 
     # The flag the allocator and the list runtime take: 1 when a value of `ty`
@@ -178,6 +178,19 @@ fn aggregate(e: Emitter, first: list<str>, members: list<int>) -> str {
     }
     let text = ", ".join(parts);
     return f"{{ {text} }}";
+}
+
+# The size of a struct of `members` that follow `head` bytes aligned to
+# `head_align`.
+fn size_after(e: Emitter, head: int, head_align: int, members: list<int>) -> int {
+    let mut size = head;
+    let mut align = head_align;
+    for member in members {
+        let member_align = e.align_of(member);
+        align = max(align, member_align);
+        size = round_up(size, member_align) + e.size_of(member);
+    }
+    return round_up(size, align);
 }
 
 fn max_align(e: Emitter, members: list<int>) -> int {

@@ -1,0 +1,246 @@
+# Enum values: making one, reading its tag and its fields.
+#
+# The checker has chosen one of three layouts for each enum:
+#
+#   Unit     i32: the tag alone, when no variant has fields
+#   Inline   %E.<n> = { i32, slots... } by value: the tag, then the slots the
+#            variants share; those a variant does not use are zero
+#   Heap     ptr -> %E.<n>.<v> = { i32, fields... }: an object of the size of its
+#            variant; the variants without fields are constants, one each
+#
+# A field of an inline enum is spread over the slots leaf by leaf: a tuple is its
+# members in order, a tagged `T | None` or a `Result` its tag and its payloads,
+# another inline enum its tag and its slots, and any other value one leaf.
+
+import codegen.exprs;
+import codegen.state.Emitter;
+import codegen.state.Tbaa;
+import codegen.types;
+import codegen.values;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_program.HirFunction;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.InlineLayout;
+import sema.types_enums.SlotClass;
+import sema.types_layout;
+
+pub trait EmitEnums {
+    fn enum_expr(self, func: HirFunction, expr: HirExpr) -> str;
+}
+
+impl EmitEnums for Emitter {
+    fn enum_expr(self, func: HirFunction, expr: HirExpr) -> str {
+        match expr.kind {
+            HirExprKind.EnumCtor(enum_id=id, variant_idx=variant, args=args, eval_order=eval_order) => {
+                return enum_new(self, id, variant, self.eval_in_order(func, args, eval_order));
+            }
+            HirExprKind.EnumTag(value) => { return enum_tag(self, value.ty, self.expr(func, value)); }
+            HirExprKind.EnumField(value=value, enum_id=id, variant_idx=variant, field_idx=field) => {
+                return enum_field(self, self.expr(func, value), id, variant, field);
+            }
+            _ => { return self.result_expr(func, expr); }
+        }
+    }
+}
+
+# ---- Values ----
+
+fn enum_new(e: Emitter, id: int, variant: int, operands: list<str>) -> str {
+    let info = e.types.enum_info(id);
+    match info.layout {
+        EnumLayout.Unit => { return f"{variant}"; }
+        EnumLayout.Inline(inline) => {
+            return inline_new(e, id, variant, inline, info.variants[variant].shape.field_types(), operands);
+        }
+        EnumLayout.Heap => { return heap_new(e, id, variant, info.variants[variant].shape.field_types(), operands); }
+    }
+}
+
+fn inline_new(e: Emitter, id: int, variant: int, inline: InlineLayout, fields: list<int>, operands: list<str>) -> str {
+    let llvm = types.enum_type_name(id);
+    let mut built = e.fresh();
+    e.emit(f"{built} = insertvalue {llvm} zeroinitializer, i32 {variant}, 0");
+    let mut index = 0;
+    for ty in fields {
+        let leaves: list<str> = [];
+        push_leaves(e, ty, e.widen(ty, operands[index]), leaves);
+        let slots = inline.fields[variant][index];
+        for i in range(len(leaves)) {
+            let slot = slots[i];
+            let out = e.fresh();
+            let class_ = types.slot_ty(inline.slots[slot]);
+            e.emit(f"{out} = insertvalue {llvm} {built}, {class_} {leaves[i]}, {slot + 1}");
+            built = out;
+        }
+        index += 1;
+    }
+    return built;
+}
+
+fn heap_new(e: Emitter, id: int, variant: int, fields: list<int>, operands: list<str>) -> str {
+    if len(fields) == 0 {
+        return types.singleton_name(id, variant);
+    }
+    let mut atomic = True;
+    for ty in fields {
+        atomic = atomic and e.types.is_pointer_free(ty);
+    }
+    let obj = e.alloc_object(e.variant_size(fields), atomic);
+    e.emit(f"store i32 {variant}, ptr {obj}, align 4{e.tbaa(Tbaa.ClassField)}");
+    let mut index = 0;
+    for ty in fields {
+        e.store_slot(variant_slot(e, obj, id, variant, index), ty, operands[index], Tbaa.ClassField);
+        index += 1;
+    }
+    return obj;
+}
+
+# The address of a field of the object `obj` of a heap-allocated variant.
+fn variant_slot(e: Emitter, obj: str, id: int, variant: int, field: int) -> str {
+    let out = e.fresh();
+    let object = types.variant_type_name(id, variant);
+    e.emit(f"{out} = getelementptr inbounds {object}, ptr {obj}, i32 0, i32 {field + 1}");
+    return out;
+}
+
+# The tag of the enum value `value` of type `ty`, as an `int`.
+fn enum_tag(e: Emitter, ty: int, value: str) -> str {
+    let id = e.types.enum_of(ty);
+    if id is None {
+        panic("codegen: the tag of a value that is not of an enum");
+    }
+    let mut tag = value;
+    match e.types.enum_info(id).layout {
+        EnumLayout.Unit => {}
+        EnumLayout.Inline(_) => {
+            tag = e.fresh();
+            e.emit(f"{tag} = extractvalue {types.enum_type_name(id)} {value}, 0");
+        }
+        EnumLayout.Heap => {
+            tag = e.fresh();
+            e.emit(f"{tag} = load i32, ptr {value}, align 4{e.tbaa(Tbaa.ClassField)}");
+        }
+    }
+    let out = e.fresh();
+    e.emit(f"{out} = zext i32 {tag} to i64");
+    return out;
+}
+
+# A field of `value`, which holds the variant `variant`.
+fn enum_field(e: Emitter, value: str, id: int, variant: int, field: int) -> str {
+    let info = e.types.enum_info(id);
+    let ty = info.variants[variant].shape.field_types()[field];
+    match info.layout {
+        EnumLayout.Unit => { panic("codegen: a field of an enum without fields"); }
+        EnumLayout.Inline(inline) => {
+            let leaves: list<str> = [];
+            for slot in inline.fields[variant][field] {
+                let leaf = e.fresh();
+                e.emit(f"{leaf} = extractvalue {types.enum_type_name(id)} {value}, {slot + 1}");
+                leaves.append(leaf);
+            }
+            return e.narrow(ty, from_leaves(e, ty, LeafReader(leaves=leaves, next=0)));
+        }
+        EnumLayout.Heap => {
+            return e.load_slot(variant_slot(e, value, id, variant, field), ty, Tbaa.ClassField);
+        }
+    }
+}
+
+# ---- The leaves of a field of an inline enum ----
+
+# How a value splits: it is a leaf, or an aggregate of members of these types, or
+# an inline enum of these slots after the tag.
+union Leaves {
+    One
+    Members(list<int>)
+    Inline(id: int, slots: list<SlotClass>)
+}
+
+fn leaves_of(arena: TypeArena, ty: int) -> Leaves {
+    match arena.get(ty) {
+        TypeKind.Tuple(id) => { return Leaves.Members(arena.tuple_members(id)); }
+        TypeKind.Result(ok, err) => { return Leaves.Members(types.result_members(ok, err)); }
+        TypeKind.Optional(inner) => {
+            if arena.is_tagged_optional(ty) {
+                return Leaves.Members([types_defs.TYPE_BOOL, inner]);
+            }
+            return Leaves.One;
+        }
+        TypeKind.Enum(id) => {
+            match arena.enum_info(id).layout {
+                EnumLayout.Inline(inline) => { return Leaves.Inline(id=id, slots=inline.slots); }
+                EnumLayout.Unit | EnumLayout.Heap => { return Leaves.One; }
+            }
+        }
+        _ => { return Leaves.One; }
+    }
+}
+
+# Appends the leaves of `value`, a `ty` as it is stored, to `out`.
+fn push_leaves(e: Emitter, ty: int, value: str, out: list<str>) {
+    match leaves_of(e.types, ty) {
+        Leaves.One => { out.append(value); }
+        Leaves.Members(members) => {
+            let llvm = e.llvm_ty(ty);
+            let mut index = 0;
+            for member in members {
+                let part = e.fresh();
+                e.emit(f"{part} = extractvalue {llvm} {value}, {index}");
+                push_leaves(e, member, part, out);
+                index += 1;
+            }
+        }
+        Leaves.Inline(id=id, slots=slots) => {
+            for index in range(len(slots) + 1) {
+                let leaf = e.fresh();
+                e.emit(f"{leaf} = extractvalue {types.enum_type_name(id)} {value}, {index}");
+                out.append(leaf);
+            }
+        }
+    }
+}
+
+struct LeafReader {
+    leaves: list<str>
+    next: int
+}
+
+impl LeafReader {
+    fn take(self) -> str {
+        self.next += 1;
+        return self.leaves[self.next - 1];
+    }
+}
+
+# Puts a `ty`, as it is stored, together again from its leaves.
+fn from_leaves(e: Emitter, ty: int, leaves: LeafReader) -> str {
+    let parts: list<str> = [];
+    match leaves_of(e.types, ty) {
+        Leaves.One => { return leaves.take(); }
+        Leaves.Members(members) => {
+            for member in members {
+                let part = from_leaves(e, member, leaves);
+                parts.append(f"{e.store_ty(member)} {part}");
+            }
+        }
+        Leaves.Inline(slots=slots, ..) => {
+            parts.append(f"i32 {leaves.take()}");
+            for slot in slots {
+                parts.append(f"{types.slot_ty(slot)} {leaves.take()}");
+            }
+        }
+    }
+    let llvm = e.llvm_ty(ty);
+    let mut built = "poison";
+    for index in range(len(parts)) {
+        let out = e.fresh();
+        e.emit(f"{out} = insertvalue {llvm} {built}, {parts[index]}, {index}");
+        built = out;
+    }
+    return built;
+}

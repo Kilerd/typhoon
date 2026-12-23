@@ -5,7 +5,7 @@
 # `__eq__`, a function of the program.
 
 import codegen.exprs;
-import codegen.hooks;
+import codegen.results;
 import codegen.runtime;
 import codegen.state.Emitter;
 import codegen.state.Tbaa;

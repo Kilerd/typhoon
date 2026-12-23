@@ -1,0 +1,123 @@
+# Calls of C functions declared in an `extern` block.
+#
+# The arguments are all evaluated before the first is converted. The buffered
+# output is written before the call, so that what C prints comes after it. The C
+# copy of a `c_str` argument is kept alive until the result is converted, for the
+# result may point into it.
+
+import codegen.exprs;
+import codegen.runtime;
+import codegen.state.Emitter;
+import sema.hir_kinds.ExternAbi;
+import sema.hir_kinds.ExternRet;
+import sema.hir_kinds.ExternType;
+import sema.hir_nodes.HirExternCall;
+import sema.hir_program.HirFunction;
+
+pub trait EmitForeign {
+    fn extern_call(self, func: HirFunction, call: HirExternCall) -> str;
+}
+
+impl EmitForeign for Emitter {
+    fn extern_call(self, func: HirFunction, call: HirExternCall) -> str {
+        let values = [self.expr(func, arg) for arg in call.args];
+        let params: list<str> = [];
+        let operands: list<str> = [];
+        let copies: list<str> = [];
+        for param in call.params {
+            let value = to_c(self, param, values[len(params)], len(params) + 1, call.display);
+            let llvm = param_ty(param.abi());
+            params.append(llvm);
+            operands.append(f"{llvm} {value}");
+            if param == ExternType.CStr or param == ExternType.CStrOpt {
+                copies.append(value);
+            }
+        }
+        self.call_void(runtime.RT_FLUSH_STDOUT, "@ty_rt_flush_stdout()");
+
+        let ret = ret_ty(call.ret.abi());
+        let params_text = ", ".join(params);
+        self.extern_decls.add(f"declare {ret} @{call.symbol}({params_text}) nounwind");
+        let operands_text = ", ".join(operands);
+        let invoke = f"call {ret} @{call.symbol}({operands_text}) nounwind";
+        let mut result = "";
+        match call.ret {
+            ExternRet.Void => { self.emit(invoke); }
+            ExternRet.Value(ty) => {
+                let raw = self.fresh();
+                self.emit(f"{raw} = {invoke}");
+                result = from_c(self, ty, raw, call.display);
+            }
+        }
+        for copy in copies {
+            self.call_void(runtime.FFI_KEEP_ALIVE, f"@ty_ffi_keep_alive(ptr {copy})");
+        }
+        return result;
+    }
+}
+
+# The LLVM type of a parameter, its attribute after the type.
+fn param_ty(abi: ExternAbi) -> str {
+    match abi {
+        ExternAbi.I64 => { return "i64"; }
+        ExternAbi.F64 => { return "double"; }
+        ExternAbi.Bool => { return "i1 zeroext"; }
+        ExternAbi.I32 => { return "i32"; }
+        ExternAbi.Ptr => { return "ptr"; }
+    }
+}
+
+# The LLVM type of a result, its attribute before the type.
+fn ret_ty(abi: ExternAbi | None) -> str {
+    if abi is None {
+        return "void";
+    }
+    return if abi == ExternAbi.Bool { "zeroext i1" } else { param_ty(abi) };
+}
+
+# `value` as the C function takes it, for its parameter number `position`.
+fn to_c(e: Emitter, ty: ExternType, value: str, position: int, name: str) -> str {
+    match ty {
+        ExternType.CInt => {
+            let low = e.binop("icmp slt", "i64", value, "-2147483648");
+            let high = e.binop("icmp sgt", "i64", value, "2147483647");
+            let bad = e.binop("or", "i1", low, high);
+            e.panic_if(bad, f"argument {position} of C function {name} is out of range for c_int");
+            let out = e.fresh();
+            e.emit(f"{out} = trunc i64 {value} to i32");
+            return out;
+        }
+        ExternType.CStr => { return convert_text(e, runtime.FFI_STR_TO_C, value, name); }
+        ExternType.CStrOpt => { return convert_text(e, runtime.FFI_STR_OPT_TO_C, value, name); }
+        ExternType.Int | ExternType.Float | ExternType.Bool => { return value; }
+        ExternType.CPtr | ExternType.CPtrOpt => { return value; }
+    }
+}
+
+# What the C function returned as a value of the program.
+fn from_c(e: Emitter, ty: ExternType, raw: str, name: str) -> str {
+    match ty {
+        ExternType.CInt => {
+            let out = e.fresh();
+            e.emit(f"{out} = sext i32 {raw} to i64");
+            return out;
+        }
+        ExternType.CPtr => {
+            let is_null = e.binop("icmp eq", "ptr", raw, "null");
+            e.panic_if(is_null, f"C function {name} returned NULL");
+            return raw;
+        }
+        ExternType.CStr => { return convert_text(e, runtime.FFI_C_TO_STR, raw, name); }
+        ExternType.CStrOpt => {
+            return e.call_runtime(runtime.FFI_C_TO_STR_OPT, "ptr", f"@ty_ffi_c_to_str_opt(ptr {raw})");
+        }
+        ExternType.Int | ExternType.Float | ExternType.Bool | ExternType.CPtrOpt => { return raw; }
+    }
+}
+
+# Copies a text to or from C by the runtime function `decl`, which names the C
+# function in its panics.
+fn convert_text(e: Emitter, decl: str, value: str, name: str) -> str {
+    let (global, n) = e.raw_bytes(name);
+    return e.call_runtime(decl, "ptr", runtime.call(decl, [f"ptr {value}", f"ptr {global}", f"i64 {n}"]));
+}

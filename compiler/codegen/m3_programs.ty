@@ -1,0 +1,453 @@
+# Programs on `Result`, `?` and `bytes`.
+# `codegen.m3_tests` compares the text generated for them with that of stage0. Each
+# function is built as the checker lowers the source above it.
+
+import ast.ops.Variant;
+import codegen.m1_support as hir;
+import sema.hir_kinds.BytesMethod;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.NumberKind;
+import sema.hir_kinds.PropagateKind;
+import sema.hir_kinds.StrMethod;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.hir_std.StdFn;
+import sema.types_core.TypeArena;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_BYTES;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_opaque.OpaqueKind;
+
+# fn half(n: int) -> Result<int, str> {
+#     if n % 2 == 1 {
+#         return Err(f"{n} is odd");
+#     }
+#     return Ok(n // 2);
+# }
+fn results_half(types: TypeArena) -> HirFunction {
+    let int_str_result = types.result_of(TYPE_INT, TYPE_STR);
+    let n = hir.get(0, TYPE_INT);
+    return hir.function("half", int_str_result, [hir.param("n", TYPE_INT)], [
+        hir.if_(
+            hir.int_cmp(CmpOp.Eq, hir.int_bin(IntOp.Mod, n, hir.int_(2)), hir.int_(1)),
+            [hir.ret(hir.err(hir.f_str([n, hir.str_(" is odd")]), int_str_result))],
+        ),
+        hir.ret(hir.ok(hir.int_bin(IntOp.FloorDiv, n, hir.int_(2)), int_str_result)),
+    ]);
+}
+
+# fn check(n: int) -> Result<None, bool> {
+#     if n < 0 {
+#         return Err(n == -1);
+#     }
+#     return Ok(None);
+# }
+fn results_check(types: TypeArena) -> HirFunction {
+    let unit_bool_result = types.result_of(TYPE_UNIT, TYPE_BOOL);
+    let n = hir.get(0, TYPE_INT);
+    return hir.function("check", unit_bool_result, [hir.param("n", TYPE_INT)], [
+        hir.if_(
+            hir.int_cmp(CmpOp.Lt, n, hir.int_(0)),
+            [hir.ret(hir.err(hir.int_cmp(CmpOp.Eq, n, hir.int_(-1)), unit_bool_result))],
+        ),
+        hir.ret(hir.ok(hir.ex(HirExprKind.Unit, TYPE_UNIT), unit_bool_result)),
+    ]);
+}
+
+# fn main() {
+#     let r = half(8);
+#     if r is Ok {
+#         print(r + 1);
+#     } else {
+#         print(r.upper());
+#     }
+#     if check(-2) is not Err {
+#         return;
+#     }
+#     print(r, half(1), check(1), check(-1));
+#     print(r.unwrap(), half(3).unwrap_err(), half(3).unwrap_or(half(2).unwrap()), half(6).expect(f"{r}"));
+#     print(r == half(8), r != half(7), check(0) == check(1), check(-1) == check(-2));
+#     let texts: list<Result<int, str> | None> = [r, half(1), None];
+#     print(f"{r} {texts}", repr(half(5)));
+#     print(half(7).expect("half of 7"));
+# }
+fn results_main(types: TypeArena) -> HirFunction {
+    let int_str_result = types.result_of(TYPE_INT, TYPE_STR);
+    let opt_int_str_result = types.optional_of(int_str_result);
+    let opt_int_str_result_list = types.list_of(opt_int_str_result);
+    let unit_bool_result = types.result_of(TYPE_UNIT, TYPE_BOOL);
+    let r = hir.get(0, int_str_result);
+    let texts = hir.get(1, opt_int_str_result_list);
+    let locals = [hir.local("r", int_str_result), hir.local("texts", opt_int_str_result_list)];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.call(0, [hir.int_(8)], int_str_result)),
+        hir.if_else(
+            hir.is_variant(r, Variant.Ok_, False),
+            [hir.print_([hir.add(hir.payload(r, Variant.Ok_, TYPE_INT), hir.int_(1))])],
+            [hir.print_([hir.method(StrMethod.Upper, hir.payload(r, Variant.Err_, TYPE_STR), [], TYPE_STR)])],
+        ),
+        hir.if_(
+            hir.is_variant(hir.call(1, [hir.int_(-2)], unit_bool_result), Variant.Err_, True),
+            [HirStmt.Return(None)],
+        ),
+        hir.print_([
+            r,
+            hir.call(0, [hir.int_(1)], int_str_result),
+            hir.call(1, [hir.int_(1)], unit_bool_result),
+            hir.call(1, [hir.int_(-1)], unit_bool_result),
+        ]),
+        hir.print_([
+            hir.unwrap(r, Variant.Ok_, None, TYPE_INT),
+            hir.unwrap(hir.call(0, [hir.int_(3)], int_str_result), Variant.Err_, None, TYPE_STR),
+            hir.unwrap_or(
+                hir.call(0, [hir.int_(3)], int_str_result),
+                hir.unwrap(hir.call(0, [hir.int_(2)], int_str_result), Variant.Ok_, None, TYPE_INT),
+                TYPE_INT,
+            ),
+            hir.unwrap(
+                hir.call(0, [hir.int_(6)], int_str_result),
+                Variant.Ok_,
+                hir.f_str([hir.ex(HirExprKind.Repr(r), TYPE_STR)]),
+                TYPE_INT,
+            ),
+        ]),
+        hir.print_([
+            hir.same(r, hir.call(0, [hir.int_(8)], int_str_result)),
+            hir.ex(HirExprKind.StructEq(op=CmpOp.Ne, lhs=r, rhs=hir.call(0, [
+                hir.int_(7),
+            ], int_str_result)), TYPE_BOOL),
+            hir.same(
+                hir.call(1, [hir.int_(0)], unit_bool_result),
+                hir.call(1, [hir.int_(1)], unit_bool_result),
+            ),
+            hir.same(
+                hir.call(1, [hir.int_(-1)], unit_bool_result),
+                hir.call(1, [hir.int_(-2)], unit_bool_result),
+            ),
+        ]),
+        hir.set_(1, hir.new_list(opt_int_str_result, [
+            hir.ex(HirExprKind.OptionalSome(r), opt_int_str_result),
+            hir.ex(HirExprKind.OptionalSome(hir.call(0, [hir.int_(1)], int_str_result)), opt_int_str_result),
+            hir.ex(HirExprKind.NoneRef, opt_int_str_result),
+        ], opt_int_str_result_list)),
+        hir.print_([
+            hir.f_str([
+                hir.ex(HirExprKind.Repr(r), TYPE_STR),
+                hir.str_(" "),
+                hir.ex(HirExprKind.Repr(texts), TYPE_STR),
+            ]),
+            hir.ex(HirExprKind.Repr(hir.call(0, [hir.int_(5)], int_str_result)), TYPE_STR),
+        ]),
+        hir.print_([hir.unwrap(hir.call(0, [
+            hir.int_(7),
+        ], int_str_result), Variant.Ok_, hir.str_("half of 7"), TYPE_INT)]),
+    ]);
+}
+
+pub fn results() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [results_half(types), results_check(types), results_main(types)]);
+}
+
+# fn next(n: int | None) -> int | None {
+#     return n? + 1;
+# }
+fn failing_next(types: TypeArena) -> HirFunction {
+    let opt_int = types.optional_of(TYPE_INT);
+    let n = hir.get(0, opt_int);
+    return hir.function("next", opt_int, [hir.param("n", opt_int)], [hir.ret(hir.ex(HirExprKind.OptionalSome(
+        hir.add(hir.propagate(n, PropagateKind.Optional, TYPE_INT), hir.int_(1)),
+    ), opt_int))]);
+}
+
+# fn shout(s: str | None) -> str | None {
+#     return s? + "!";
+# }
+fn failing_shout(types: TypeArena) -> HirFunction {
+    let opt_str = types.optional_of(TYPE_STR);
+    let s = hir.get(0, opt_str);
+    return hir.function("shout", opt_str, [hir.param("s", opt_str)], [hir.ret(
+        hir.concat(hir.propagate(s, PropagateKind.Optional, TYPE_STR), hir.str_("!")),
+    )]);
+}
+
+# fn sum(a: str, b: str) -> Result<float, str> {
+#     return Ok(float.parse(a)? + float(int.parse(b)?));
+# }
+fn failing_sum(types: TypeArena) -> HirFunction {
+    let float_str_result = types.result_of(TYPE_FLOAT, TYPE_STR);
+    let int_str_result = types.result_of(TYPE_INT, TYPE_STR);
+    let a = hir.get(0, TYPE_STR);
+    let b = hir.get(1, TYPE_STR);
+    return hir.function("sum", float_str_result, [hir.param("a", TYPE_STR), hir.param("b", TYPE_STR)], [hir.ret(
+        hir.ok(hir.float_bin(
+            FloatOp.Add,
+            hir.propagate(hir.parse(NumberKind.Float, a, float_str_result), PropagateKind.Result, TYPE_FLOAT),
+            hir.ex(HirExprKind.IntToFloat(
+                hir.propagate(hir.parse(NumberKind.Int, b, int_str_result), PropagateKind.Result, TYPE_INT),
+            ), TYPE_FLOAT),
+        ), float_str_result),
+    )]);
+}
+
+# fn above(a: str, low: float) -> Result<None, str> {
+#     if sum(a, "1")? > low {
+#         return Ok(None);
+#     }
+#     return Err("too low");
+# }
+fn failing_above(types: TypeArena) -> HirFunction {
+    let unit_str_result = types.result_of(TYPE_UNIT, TYPE_STR);
+    let float_str_result = types.result_of(TYPE_FLOAT, TYPE_STR);
+    let a = hir.get(0, TYPE_STR);
+    let low = hir.get(1, TYPE_FLOAT);
+    return hir.function("above", unit_str_result, [hir.param("a", TYPE_STR), hir.param("low", TYPE_FLOAT)], [
+        hir.if_(
+            hir.ex(HirExprKind.FloatCmp(op=CmpOp.Gt, lhs=hir.propagate(hir.call(2, [
+                a,
+                hir.str_("1"),
+            ], float_str_result), PropagateKind.Result, TYPE_FLOAT), rhs=low), TYPE_BOOL),
+            [hir.ret(hir.ok(hir.ex(HirExprKind.Unit, TYPE_UNIT), unit_str_result))],
+        ),
+        hir.ret(hir.err(hir.str_("too low"), unit_str_result)),
+    ]);
+}
+
+# fn read(kind: int) -> Result<str, io.IoError> {
+#     return if kind == 0 { Ok("read") } else { io.read_stdin() };
+# }
+fn failing_read(types: TypeArena) -> HirFunction {
+    let io_error_ty = types.opaque_ty(OpaqueKind.IoError);
+    let str_io_error_result = types.result_of(TYPE_STR, io_error_ty);
+    let kind = hir.get(0, TYPE_INT);
+    return hir.function("read", str_io_error_result, [hir.param("kind", TYPE_INT)], [hir.if_else(
+        hir.int_cmp(CmpOp.Eq, kind, hir.int_(0)),
+        [hir.ret(hir.ok(hir.str_("read"), str_io_error_result))],
+        [hir.ret(hir.std_call(StdFn.IoReadStdin, [], str_io_error_result))],
+    )]);
+}
+
+# fn main() -> Result<None, str> {
+#     print(next(None), next(4), shout(None), shout("hey"), len(env.args()));
+#     print(sum("1.5", "2"), sum("x", "2").is_err(), sum("0", "2.5"));
+#     print(read(0).unwrap_or("no text"), read(1).unwrap());
+#     above("2", 2.5)?;
+#     above("1", 2.5)?;
+#     return Ok(None);
+# }
+fn failing_main(types: TypeArena) -> HirFunction {
+    let unit_str_result = types.result_of(TYPE_UNIT, TYPE_STR);
+    let opt_int = types.optional_of(TYPE_INT);
+    let opt_str = types.optional_of(TYPE_STR);
+    let str_list = types.list_of(TYPE_STR);
+    let float_str_result = types.result_of(TYPE_FLOAT, TYPE_STR);
+    let io_error_ty = types.opaque_ty(OpaqueKind.IoError);
+    let str_io_error_result = types.result_of(TYPE_STR, io_error_ty);
+    return hir.function("main", unit_str_result, [], [
+        hir.print_([
+            hir.call(0, [hir.ex(HirExprKind.NoneRef, opt_int)], opt_int),
+            hir.call(0, [hir.ex(HirExprKind.OptionalSome(hir.int_(4)), opt_int)], opt_int),
+            hir.call(1, [hir.ex(HirExprKind.NoneRef, opt_str)], opt_str),
+            hir.call(1, [hir.str_("hey")], opt_str),
+            hir.length(hir.std_call(StdFn.EnvArgs, [], str_list)),
+        ]),
+        hir.print_([
+            hir.call(2, [hir.str_("1.5"), hir.str_("2")], float_str_result),
+            hir.is_variant(hir.call(2, [hir.str_("x"), hir.str_("2")], float_str_result), Variant.Err_, False),
+            hir.call(2, [hir.str_("0"), hir.str_("2.5")], float_str_result),
+        ]),
+        hir.print_([
+            hir.unwrap_or(hir.call(4, [hir.int_(0)], str_io_error_result), hir.str_("no text"), TYPE_STR),
+            hir.unwrap(hir.call(4, [hir.int_(1)], str_io_error_result), Variant.Ok_, None, TYPE_STR),
+        ]),
+        HirStmt.Expr(hir.propagate(hir.call(3, [
+            hir.str_("2"),
+            hir.float_(2.5),
+        ], unit_str_result), PropagateKind.Result, TYPE_UNIT)),
+        HirStmt.Expr(hir.propagate(hir.call(3, [
+            hir.str_("1"),
+            hir.float_(2.5),
+        ], unit_str_result), PropagateKind.Result, TYPE_UNIT)),
+        hir.ret(hir.ok(hir.ex(HirExprKind.Unit, TYPE_UNIT), unit_str_result)),
+    ]);
+}
+
+pub fn failing() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [
+        failing_next(types),
+        failing_shout(types),
+        failing_sum(types),
+        failing_above(types),
+        failing_read(types),
+        failing_main(types),
+    ]);
+}
+
+# fn edit(b: bytes, text: str) -> int {
+#     b.append(0x21);
+#     b.extend(text);
+#     b.extend(b[1:3]);
+#     b[0] = b[-1];
+#     b[1] += 1;
+#     return len(b);
+# }
+fn octets_edit() -> HirFunction {
+    let b = hir.get(0, TYPE_BYTES);
+    let text = hir.get(1, TYPE_STR);
+    let aug_2 = hir.get(2, TYPE_BYTES);
+    let aug_3 = hir.get(3, TYPE_INT);
+    let aug_4 = hir.get(4, TYPE_INT);
+    let locals = [
+        hir.param("b", TYPE_BYTES),
+        hir.param("text", TYPE_STR),
+        hir.local("aug.2", TYPE_BYTES),
+        hir.local("aug.3", TYPE_INT),
+        hir.local("aug.4", TYPE_INT),
+    ];
+    return hir.function("edit", TYPE_INT, locals, [
+        HirStmt.Expr(hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Append, recv=b, args=[
+            hir.int_(33),
+        ]), TYPE_UNIT)),
+        HirStmt.Expr(hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Extend, recv=b, args=[text]), TYPE_UNIT)),
+        HirStmt.Expr(hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Extend, recv=b, args=[
+            hir.on_bytes(HirBytesExpr.Slice(bytes=b, start=hir.int_(1), stop=hir.int_(3)), TYPE_BYTES),
+        ]), TYPE_UNIT)),
+        HirStmt.SetByte(bytes=b, index=hir.int_(0), value=hir.on_bytes(HirBytesExpr.Get(
+            bytes=b,
+            index=hir.int_(-1),
+        ), TYPE_INT)),
+        hir.group([
+            hir.set_(2, b),
+            hir.set_(3, hir.int_(1)),
+            hir.set_(4, hir.on_bytes(HirBytesExpr.Get(bytes=aug_2, index=aug_3), TYPE_INT)),
+            HirStmt.SetByte(bytes=aug_2, index=aug_3, value=hir.add(aug_4, hir.int_(1))),
+        ]),
+        hir.ret(hir.on_bytes(HirBytesExpr.Len(b), TYPE_INT)),
+    ]);
+}
+
+# fn ask(b: bytes, text: str) {
+#     print(b.find("b"), b.find(b), b.startswith(b"a"), b.endswith(text), b.find(text[0:1]));
+#     print(b == b"abc", b != text.encode(), b[len(text):len(b)] + b[:1], b[:]);
+#     print(b.decode(), b"\xff".decode(), b"\xff!".decode_lossy());
+# }
+fn octets_ask(types: TypeArena) -> HirFunction {
+    let str_str_result = types.result_of(TYPE_STR, TYPE_STR);
+    let b = hir.get(0, TYPE_BYTES);
+    let text = hir.get(1, TYPE_STR);
+    return hir.function("ask", TYPE_UNIT, [hir.param("b", TYPE_BYTES), hir.param("text", TYPE_STR)], [
+        hir.print_([
+            hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Find, recv=b, args=[hir.str_("b")]), TYPE_INT),
+            hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Find, recv=b, args=[b]), TYPE_INT),
+            hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.StartsWith, recv=b, args=[
+                hir.on_bytes(HirBytesExpr.Literal(b"a"), TYPE_BYTES),
+            ]), TYPE_BOOL),
+            hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.EndsWith, recv=b, args=[text]), TYPE_BOOL),
+            hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Find, recv=b, args=[
+                hir.slice(text, hir.int_(0), hir.int_(1)),
+            ]), TYPE_INT),
+        ]),
+        hir.print_([
+            hir.on_bytes(HirBytesExpr.Eq(op=CmpOp.Eq, lhs=b, rhs=hir.on_bytes(HirBytesExpr.Literal(
+                b"abc",
+            ), TYPE_BYTES)), TYPE_BOOL),
+            hir.on_bytes(
+                HirBytesExpr.Eq(op=CmpOp.Ne, lhs=b, rhs=hir.method(StrMethod.Encode, text, [], TYPE_BYTES)),
+                TYPE_BOOL,
+            ),
+            hir.on_bytes(HirBytesExpr.Concat(
+                lhs=hir.on_bytes(HirBytesExpr.Slice(
+                    bytes=b,
+                    start=hir.ex(HirExprKind.StrLen(text), TYPE_INT),
+                    stop=hir.on_bytes(HirBytesExpr.Len(b), TYPE_INT),
+                ), TYPE_BYTES),
+                rhs=hir.on_bytes(HirBytesExpr.Slice(bytes=b, start=hir.int_(0), stop=hir.int_(1)), TYPE_BYTES),
+            ), TYPE_BYTES),
+            hir.on_bytes(
+                HirBytesExpr.Slice(bytes=b, start=hir.int_(0), stop=hir.int_(9223372036854775807)),
+                TYPE_BYTES,
+            ),
+        ]),
+        hir.print_([
+            hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Decode, recv=b, args=[]), str_str_result),
+            hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Decode, recv=hir.on_bytes(HirBytesExpr.Literal(
+                b"\xff",
+            ), TYPE_BYTES), args=[]), str_str_result),
+            hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.DecodeLossy, recv=hir.on_bytes(HirBytesExpr.Literal(
+                b"\xff!",
+            ), TYPE_BYTES), args=[]), TYPE_STR),
+        ]),
+    ]);
+}
+
+# fn main() {
+#     let b = b"abc";
+#     ask(b, "c");
+#     print(edit(b, "de"), b);
+#     let letter = "é";
+#     print(ord(letter), chr(233), (1.5).to_bits(), float.from_bits((2.0).to_bits()));
+#     let empty = bytes();
+#     for x in b[2:5] {
+#         empty.append(x);
+#     }
+#     print(empty, b"list index out of range", b"");
+#     b.clear();
+#     b[0] = 1;
+# }
+fn octets_main() -> HirFunction {
+    let b = hir.get(0, TYPE_BYTES);
+    let letter = hir.get(1, TYPE_STR);
+    let empty = hir.get(2, TYPE_BYTES);
+    let x = hir.get(3, TYPE_INT);
+    let locals = [
+        hir.local("b", TYPE_BYTES),
+        hir.local("letter", TYPE_STR),
+        hir.local("empty", TYPE_BYTES),
+        hir.local("x", TYPE_INT),
+    ];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.on_bytes(HirBytesExpr.Literal(b"abc"), TYPE_BYTES)),
+        HirStmt.Expr(hir.call(1, [b, hir.str_("c")], TYPE_UNIT)),
+        hir.print_([hir.call(0, [b, hir.str_("de")], TYPE_INT), b]),
+        hir.set_(1, hir.str_("é")),
+        hir.print_([
+            hir.on_bytes(HirBytesExpr.Ord(letter), TYPE_INT),
+            hir.on_bytes(HirBytesExpr.Chr(hir.int_(233)), TYPE_STR),
+            hir.on_bytes(HirBytesExpr.FloatToBits(hir.float_(1.5)), TYPE_INT),
+            hir.on_bytes(HirBytesExpr.FloatFromBits(hir.on_bytes(HirBytesExpr.FloatToBits(
+                hir.float_(2.0),
+            ), TYPE_INT)), TYPE_FLOAT),
+        ]),
+        hir.set_(2, hir.on_bytes(HirBytesExpr.Literal(b""), TYPE_BYTES)),
+        hir.for_each(
+            3,
+            hir.on_bytes(HirBytesExpr.Slice(bytes=b, start=hir.int_(2), stop=hir.int_(5)), TYPE_BYTES),
+            IterKind.Bytes,
+            [HirStmt.Expr(hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Append, recv=empty, args=[
+                x,
+            ]), TYPE_UNIT))],
+        ),
+        hir.print_([
+            empty,
+            hir.on_bytes(HirBytesExpr.Literal(b"list index out of range"), TYPE_BYTES),
+            hir.on_bytes(HirBytesExpr.Literal(b""), TYPE_BYTES),
+        ]),
+        HirStmt.Expr(hir.on_bytes(HirBytesExpr.Method(op=BytesMethod.Clear, recv=b, args=[]), TYPE_UNIT)),
+        HirStmt.SetByte(bytes=b, index=hir.int_(0), value=hir.int_(1)),
+    ]);
+}
+
+pub fn octets() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [octets_edit(), octets_ask(types), octets_main()]);
+}

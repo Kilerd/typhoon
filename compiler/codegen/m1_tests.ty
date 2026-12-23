@@ -2,9 +2,9 @@
 #
 # Every program of `codegen.m1_programs` must give the text stage0 `emit-ir`
 # writes for its source, byte for byte; `codegen.m2_tests` checks those on
-# containers and structs. With `TYPHOON_CODEGEN_LIVE_LINK_TEST=1` all of them are
-# also linked with `clang` and run, which needs the toolchain and the runtime
-# archive.
+# containers and structs, and `codegen.m3_tests` the rest. With
+# `TYPHOON_CODEGEN_LIVE_LINK_TEST=1` they are also linked with `clang` and run,
+# which needs the toolchain and the runtime archive.
 
 import std.env;
 
@@ -12,7 +12,6 @@ import codegen.m1_golden_calls;
 import codegen.m1_golden_control;
 import codegen.m1_golden_output;
 import codegen.m1_golden_scalars;
-import codegen.m1_pending;
 import codegen.m1_programs;
 import codegen.m1_slices;
 import codegen.m1_support;
@@ -21,6 +20,10 @@ import codegen.m1_units;
 import codegen.m2_programs;
 import codegen.m2_programs_tables;
 import codegen.m2_tests;
+import codegen.m3_programs;
+import codegen.m3_programs_std;
+import codegen.m3_programs_unions;
+import codegen.m3_tests;
 import codegen.mod as codegen_mod;
 import driver.mod as driver_mod;
 import driver.toolchain.Toolchain;
@@ -84,6 +87,71 @@ fn run_containers(tc: Toolchain, dir: str) {
     check_run(tc, dir, m2_programs_tables.nested(), nested, "{\"p\": <1 2>}\n{\"p\": <1 2>}\n", 0);
 }
 
+# Runs the programs on `Result`, `bytes` and unions.
+fn run_results(tc: Toolchain, dir: str) {
+    let results = "\n".join([
+        "5",
+        "Ok(4) Err(\"1 is odd\") Ok(None) Err(True)",
+        "4 3 is odd 1 3",
+        "True True True False",
+        "Ok(4) [Ok(4), Err(\"1 is odd\"), None] Err(\"5 is odd\")",
+        "",
+    ]);
+    check_run(tc, dir, m3_programs.results(), results, "panic: half of 7: \"7 is odd\"\n", 101);
+    let failing = "None 5 None hey! 0\nOk(3.5) True Err(\"invalid digit\")\nread \n";
+    check_run(tc, dir, m3_programs.failing(), failing, "error: \"too low\"\n", 1);
+    let octets = "\n".join([
+        "1 0 True True 2",
+        "True True b\"bca\" b\"abc\"",
+        "Ok(\"abc\") Err(\"invalid UTF-8\") \u{fffd}!",
+        "8 b\"ccc!debc\"",
+        "233 é 4609434218613702656 2.0",
+        "b\"c!d\" b\"list index out of range\" b\"\"",
+        "",
+    ]);
+    check_run(tc, dir, m3_programs.octets(), octets, "panic: bytes index out of range\n", 101);
+    let unions = "\n".join([
+        "0.0 1.5 4.0 7.0",
+        "none red green",
+        "True False False",
+        "Shape.Line(length=3, dashed=True) Shape.Pair((True, 7), Color.Red) [Shape.Dot] Color.Green",
+        "Shape.Pair((True, 7), Color.Red) False",
+        "",
+    ]);
+    check_run(tc, dir, m3_programs_unions.unions(), unions, "", 0);
+    let leaf = "Tree.Leaf";
+    let inner = f"Tree.Node(left={leaf}, value=1, right={leaf})";
+    let many = f"Tree.Many([{leaf}, Tree.Node(left={inner}, value=2, right={leaf})], Ok(4), True)";
+    let trees = f"3 6 0 0 5\nFalse True False\n{leaf} {many}\n";
+    check_run(tc, dir, m3_programs_unions.trees(), trees, "", 0);
+    check_run(tc, dir, m3_programs_unions.parcels(), "Ok(True) red\nFalse\nErr(1) red\n", "", 0);
+}
+
+# Runs the programs that call C functions and the standard library, all but
+# `signatures`, whose C functions do not exist.
+fn run_calls(tc: Toolchain, dir: str) {
+    let foreign = "7 8 1.5 7\nNone\ncopied\nC C\n";
+    let range = "panic: argument 1 of C function c.abs is out of range for c_int\n";
+    check_run(tc, dir, m3_programs_std.foreign(), foreign, range, 101);
+    let system = "\n".join([
+        "0 None True True",
+        "one",
+        " b\"one\\n\" [\"a\"]",
+        "True False True True",
+        "True False True",
+        "b\"in b\\n\" b\"\" False 3",
+        "3 None",
+        "True",
+        "Ok(None) Ok(None)",
+        "Ok(None) Ok(\"\") Ok(b\"\")",
+        "wb",
+        "",
+    ]);
+    check_run(tc, dir, m3_programs_std.system(), system, "er\n", 4);
+    let network = "5 4 1 1\n1 True False\nTrue\nTrue\nOk(b\"hello you!?\")\n";
+    check_run(tc, dir, m3_programs_std.network(), network, "", 0);
+}
+
 fn test_live_link() {
     let enabled = env.get("TYPHOON_CODEGEN_LIVE_LINK_TEST");
     if enabled is None {
@@ -118,6 +186,8 @@ fn test_live_link() {
     check_run(tc, dir, m1_programs.containers(), "ok\n", "", 0);
     check_run(tc, dir, m1_programs.structs(), "ok\n", "", 0);
     run_containers(tc, dir);
+    run_results(tc, dir);
+    run_calls(tc, dir);
     temp.cleanup_ignore_errors();
     print("codegen live link test ok");
 }
@@ -137,7 +207,7 @@ pub fn run_codegen_m1_self_test() {
     check_module(m1_programs.structs(), m1_golden_output.structs(), "structs");
     m1_units.run_unit_tests();
     m1_slices.run_slice_tests();
-    m1_pending.run_pending_tests();
     m2_tests.run_codegen_m2_self_test();
+    m3_tests.run_codegen_m3_self_test();
     test_live_link();
 }

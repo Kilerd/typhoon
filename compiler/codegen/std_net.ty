@@ -1,0 +1,61 @@
+# Calls of the functions and methods of `std.net`.
+
+import codegen.data_bytes;
+import codegen.exprs;
+import codegen.results;
+import codegen.runtime;
+import codegen.state.Emitter;
+import sema.hir_nodes.HirExpr;
+import sema.hir_program.HirFunction;
+import sema.hir_std.NetFn;
+
+pub trait EmitNet {
+    fn net_call(self, func: HirFunction, callee: NetFn, args: list<HirExpr>, ty: int) -> str;
+}
+
+impl EmitNet for Emitter {
+    fn net_call(self, func: HirFunction, callee: NetFn, args: list<HirExpr>, ty: int) -> str {
+        match callee {
+            NetFn.Listen => { return fallible(self, func, runtime.NET_LISTEN, args, "ptr", ty); }
+            NetFn.Connect => { return fallible(self, func, runtime.NET_CONNECT, args, "ptr", ty); }
+            NetFn.ListenerAccept => { return fallible(self, func, runtime.LISTENER_ACCEPT, args, "ptr", ty); }
+            NetFn.ListenerLocalAddr => { return fallible(self, func, runtime.LISTENER_LOCAL_ADDR, args, "ptr", ty); }
+            NetFn.ListenerClose => { return self.direct_call(func, runtime.LISTENER_CLOSE, args, "void"); }
+            NetFn.StreamReadInto => { return fallible(self, func, runtime.STREAM_READ_INTO, args, "i64", ty); }
+            NetFn.StreamWrite | NetFn.StreamWriteFrom => { return write_from(self, func, args, ty); }
+            NetFn.StreamShutdownWrite => { return fallible_unit(self, func, runtime.STREAM_SHUTDOWN_WRITE, args, ty); }
+            NetFn.StreamPeerAddr => { return fallible(self, func, runtime.STREAM_PEER_ADDR, args, "ptr", ty); }
+            NetFn.StreamClose => { return self.direct_call(func, runtime.STREAM_CLOSE, args, "void"); }
+            NetFn.Poller => { return fallible(self, func, runtime.POLLER_NEW, args, "ptr", ty); }
+            NetFn.PollerRegisterListener => {
+                return fallible_unit(self, func, runtime.POLLER_REGISTER_LISTENER, args, ty);
+            }
+            NetFn.PollerRegister => { return fallible_unit(self, func, runtime.POLLER_REGISTER, args, ty); }
+            NetFn.PollerModify => { return fallible_unit(self, func, runtime.POLLER_MODIFY, args, ty); }
+            NetFn.PollerUnregister => { return self.direct_call(func, runtime.POLLER_UNREGISTER, args, "void"); }
+            NetFn.PollerWait => { return fallible(self, func, runtime.POLLER_WAIT, args, "ptr", ty); }
+            NetFn.PollerClose => { return self.direct_call(func, runtime.POLLER_CLOSE, args, "void"); }
+            NetFn.EventToken => { return self.direct_call(func, runtime.EVENT_TOKEN, args, "i64"); }
+            NetFn.EventIsReadable => { return self.flag_call(runtime.EVENT_IS_READABLE, self.operands(func, args)); }
+            NetFn.EventIsWritable => { return self.flag_call(runtime.EVENT_IS_WRITABLE, self.operands(func, args)); }
+        }
+    }
+}
+
+# A call that yields a value of the LLVM type `payload`, or fails.
+fn fallible(e: Emitter, func: HirFunction, decl: str, args: list<HirExpr>, payload: str, ty: int) -> str {
+    return e.fallible_call(ty, decl, e.operands(func, args), payload);
+}
+
+fn fallible_unit(e: Emitter, func: HirFunction, decl: str, args: list<HirExpr>, ty: int) -> str {
+    return e.fallible_unit_call(ty, decl, e.operands(func, args));
+}
+
+# `write(data)`, and `write_from(data, start)`: the number of bytes written.
+fn write_from(e: Emitter, func: HirFunction, args: list<HirExpr>, ty: int) -> str {
+    let stream = e.expr(func, args[0]);
+    let (data, count) = e.data_parts(args[1].ty, e.expr(func, args[1]));
+    let start = if len(args) > 2 { e.expr(func, args[2]) } else { "0" };
+    let operands = [f"ptr {stream}", f"ptr {data}", f"i64 {count}", f"i64 {start}"];
+    return e.fallible_call(ty, runtime.STREAM_WRITE_FROM, operands, "i64");
+}

@@ -1,12 +1,17 @@
 # Statements, functions, and the whole program.
+#
+# `codegen.ffi` and `codegen.std_calls` are imported for `codegen.exprs`, which
+# they import themselves.
 
 import codegen.data as data_mod;
 import codegen.exprs;
-import codegen.hooks;
+import codegen.ffi;
+import codegen.results;
 import codegen.runtime;
 import codegen.state.Emitter;
 import codegen.state.LoopTargets;
 import codegen.state.Tbaa;
+import codegen.std_calls;
 import codegen.types;
 import codegen.values;
 import codegen.walk;
@@ -14,6 +19,7 @@ import sema.hir_kinds.IterKind;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirStmt;
+import sema.hir_nodes.HirSwitchArm;
 import sema.hir_program.HirFunction;
 import sema.types_defs;
 import sema.types_names;
@@ -26,13 +32,7 @@ pub trait EmitStmts {
 }
 
 impl EmitStmts for Emitter {
-    # Refuses a program that needs what has no lowering yet before it emits
-    # anything.
     fn emit_program(self) {
-        let missing = walk.first_pending(self.program);
-        if missing is not None {
-            hooks.unsupported(missing);
-        }
         self.emit_type_defs();
         for func in self.program.functions {
             emit_function(self, func);
@@ -180,13 +180,12 @@ fn emit_stmt(e: Emitter, func: HirFunction, stmt: HirStmt) {
             e.panic_with(data, count);
         }
         HirStmt.ProcessExit(code) => {
-            let value = e.expr(func, code);
-            e.declare(runtime.PROCESS_EXIT);
-            e.emit(f"call void @ty_process_exit(i64 {value})");
-            e.emit("unreachable");
-            e.terminated = True;
+            e.call_noreturn(runtime.PROCESS_EXIT, f"@ty_process_exit(i64 {e.expr(func, code)})");
         }
-        _ => { hooks.unsupported_stmt(stmt); }
+        HirStmt.SetByte(bytes=b, index=index, value=value) => { e.set_byte(func, b, index, value); }
+        HirStmt.Switch(scrutinee=scrutinee, cases=cases, default=default) => {
+            emit_switch(e, func, scrutinee, cases, default);
+        }
     }
 }
 
@@ -240,6 +239,31 @@ fn emit_while(e: Emitter, func: HirFunction, cond: HirExpr, body: HirBlock) {
     e.loops.append(LoopTargets(on_break=end, on_continue=head));
     emit_body(e, func, body, head);
     let _ = e.loops.pop();
+    e.start_block(end);
+}
+
+# One jump on an `int`: the tag of an enum, or what a `match` compares with
+# literals. No case falls into the next.
+fn emit_switch(e: Emitter, func: HirFunction, scrutinee: HirExpr, cases: list<HirSwitchArm>, default: HirBlock) {
+    let value = e.expr(func, scrutinee);
+    let default_label = e.fresh_label("switch.default");
+    let end = e.fresh_label("switch.end");
+    let labels = [e.fresh_label("switch.case") for _ in cases];
+    let arms: list<str> = [];
+    for case_ in cases {
+        arms.append(f"i64 {case_.value}, label %{labels[len(arms)]}");
+    }
+    let table = " ".join(arms);
+    e.emit(f"switch i64 {value}, label %{default_label} [ {table} ]");
+    e.terminated = True;
+    let mut index = 0;
+    for case_ in cases {
+        e.start_block(labels[index]);
+        emit_body(e, func, case_.body, end);
+        index += 1;
+    }
+    e.start_block(default_label);
+    emit_body(e, func, default, end);
     e.start_block(end);
 }
 

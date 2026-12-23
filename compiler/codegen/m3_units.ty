@@ -1,0 +1,177 @@
+# Checks of what no whole program of `codegen.m3_programs` shows: byte arrays that
+# share a global, single nodes, and entry points for a `main` that can fail.
+
+import codegen.m1_support as hir;
+import codegen.m1_support.check_int;
+import codegen.m1_support.check_module;
+import codegen.m1_support.check_text;
+import codegen.mod as codegen_mod;
+import codegen.state.Emitter;
+import codegen.stmts.alloc_locals;
+import sema.hir_kinds.IntOp;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.types_core.TypeArena;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_layout;
+
+fn check_raw(e: Emitter, data: bytes, name: str) {
+    let (got, count) = e.raw_data(data);
+    check_text(got, name, f"the global of {data}");
+    check_int(count, len(data), f"the length of {data}");
+}
+
+# Equal byte arrays share one global, whether they come from text or from a
+# `bytes` literal, and also when they are not UTF-8.
+fn test_raw_data() {
+    let e = Emitter.new(hir.program(TypeArena.new(), [hir.function("main", TYPE_UNIT, [], [])]));
+    let (text, _) = e.raw_bytes("é");
+    check_text(text, "@bytes.0", "the global of a text");
+    check_raw(e, b"\xff\x00\"", "@bytes.1");
+    check_raw(e, b"\xc3\xa9", "@bytes.0");
+    check_raw(e, b"\xc3", "@bytes.2");
+    check_raw(e, b"\xff\x00\"", "@bytes.1");
+    check_text(e.globals.cur.to_str(), "\n".join([
+        "@bytes.0 = private unnamed_addr constant [2 x i8] c\"\\C3\\A9\", align 1",
+        "@bytes.1 = private unnamed_addr constant [3 x i8] c\"\\FF\\00\\22\", align 1",
+        "@bytes.2 = private unnamed_addr constant [1 x i8] c\"\\C3\", align 1",
+        "",
+    ]), "byte arrays");
+}
+
+# fn main() -> Result<None, None> {
+#     return Err(None);
+# }
+fn test_unit_error() {
+    let types = TypeArena.new();
+    let outcome = types.result_of(TYPE_UNIT, TYPE_UNIT);
+    let error = hir.err(hir.ex(HirExprKind.Unit, TYPE_UNIT), outcome);
+    let prog = hir.program(types, [hir.function("main", outcome, [], [hir.ret(error)])]);
+    check_module(prog, hir.golden_entry(
+        ["@bytes.0 = private unnamed_addr constant [4 x i8] c\"None\", align 1", ""],
+        [
+            "",
+            "; fn main() -> Result<None, None>",
+            "define internal { i8 } @ty_user_main() nounwind {",
+            "entry:",
+            "  %t1 = insertvalue { i8 } zeroinitializer, i8 1, 0",
+            "  ret { i8 } %t1",
+            "}",
+        ],
+        [
+            "",
+            "; the process entry point",
+            "define i32 @main() nounwind {",
+            "entry:",
+            "  call void @ty_rt_init()",
+            "  %t1 = call { i8 } @ty_user_main()",
+            "  %t2 = extractvalue { i8 } %t1, 0",
+            "  %t3 = icmp eq i8 %t2, 1",
+            "  br i1 %t3, label %main.err.1, label %main.ok.2",
+            "",
+            "main.ok.2:",
+            "  call void @ty_rt_exit(i32 0)",
+            "  unreachable",
+            "",
+            "main.err.1:",
+            "  call void @ty_repr_begin()",
+            "  call void @ty_print_str(ptr @bytes.0, i64 4)",
+            "  %t4 = call ptr @ty_repr_end()",
+            "  %t5 = load i64, ptr %t4, align 8, !tbaa !8, !invariant.load !9",
+            "  %t6 = getelementptr inbounds i8, ptr %t4, i64 16",
+            "  call void @ty_main_error(ptr %t6, i64 %t5)",
+            "  unreachable",
+            "}",
+        ],
+        [
+            "declare noalias ptr @ty_repr_end() nounwind",
+            "declare void @ty_main_error(ptr, i64) noreturn nounwind",
+            "declare void @ty_print_str(ptr, i64) nounwind",
+            "declare void @ty_repr_begin() nounwind",
+            "declare void @ty_rt_exit(i32) noreturn nounwind",
+            "declare void @ty_rt_init()",
+        ],
+        True,
+    ), "a `main` that fails without an error");
+}
+
+# fn main() -> Result<None, list<int>> {
+#     return Err([1]);
+# }
+#
+# Writing the error takes a counter on the stack of the entry point.
+fn test_list_error() {
+    let types = TypeArena.new();
+    let ints = types.list_of(TYPE_INT);
+    let outcome = types.result_of(TYPE_UNIT, ints);
+    let error = hir.err(hir.new_list(TYPE_INT, [hir.int_(1)], ints), outcome);
+    let prog = hir.program(types, [hir.function("main", outcome, [], [hir.ret(error)])]);
+    for chunk in codegen_mod.emit_program_chunks(prog) {
+        let text = chunk.decode_lossy();
+        if text.startswith("\n; the process entry point\n") {
+            check_text(text[:text.find("main.ok.2:")], "\n".join([
+                "",
+                "; the process entry point",
+                "define i32 @main() nounwind {",
+                "entry:",
+                "  %repr.iv.3 = alloca i64, align 8",
+                "  call void @ty_rt_init()",
+                "  %t1 = call { i8, ptr } @ty_user_main()",
+                "  %t2 = extractvalue { i8, ptr } %t1, 0",
+                "  %t3 = icmp eq i8 %t2, 1",
+                "  br i1 %t3, label %main.err.1, label %main.ok.2",
+                "",
+                "",
+            ]), "a `main` that fails with a list");
+            return;
+        }
+    }
+    hir.fail("a `main` that fails with a list: no entry point");
+}
+
+# union Chain {
+#     End
+#     Link(Chain)
+# }
+#
+# A `Chain` read as a `Chain | None` is the same pointer, so it has a tag too. The
+# number of a `switch` can be any expression, also one with labels of its own.
+fn test_switch_on_values() {
+    let types = TypeArena.new();
+    hir.declare_union(types, "Chain", [("End", []), ("Link", [types.enum_ty(0)])]);
+    types.freeze_layouts();
+    let chain = types.optional_of(types.enum_ty(0));
+    let main = hir.function("main", TYPE_UNIT, [hir.local("c", chain)], []);
+    let e = Emitter.new(hir.program(types, [main]));
+    alloc_locals(e, main, main.slot_names());
+    let tag = hir.tag(hir.get(0, chain));
+    let number = hir.int_bin(IntOp.FloorDiv, hir.int_(3), tag);
+    e.block(main, hir.block([hir.switch_(number, [(3, [HirStmt.Return(None)])], [])]));
+    let text = e.body.to_str();
+    check_text(text[:text.find("  %t4 = ")], "\n".join([
+        "  %t1 = load ptr, ptr %c.addr, align 8",
+        "  %t2 = load i32, ptr %t1, align 4, !tbaa !7",
+        "  %t3 = zext i32 %t2 to i64",
+        "",
+    ]), "the tag of an optional union");
+    check_text(text[text.find("  switch "):], "\n".join([
+        "  switch i64 %t17, label %switch.default.3 [ i64 3, label %switch.case.5 ]",
+        "",
+        "switch.case.5:",
+        "  ret void",
+        "",
+        "switch.default.3:",
+        "  br label %switch.end.4",
+        "",
+        "switch.end.4:",
+        "",
+    ]), "a `match` on a number that is worked out");
+}
+
+pub fn run_result_unit_tests() {
+    test_raw_data();
+    test_unit_error();
+    test_list_error();
+    test_switch_on_values();
+}

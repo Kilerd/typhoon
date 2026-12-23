@@ -4,7 +4,6 @@
 import codegen.dict_ops;
 import codegen.exprs;
 import codegen.exprs_ops;
-import codegen.hooks;
 import codegen.runtime;
 import codegen.state.Emitter;
 import codegen.state.Tbaa;
@@ -50,13 +49,13 @@ impl EmitPrint for Emitter {
     fn print_args(self, func: HirFunction, args: list<HirExpr>, stderr: bool) {
         let operands = [self.expr(func, arg) for arg in args];
         if stderr {
-            print_call(self, runtime.EPRINT_BEGIN, "@ty_eprint_begin()");
+            self.call_void(runtime.EPRINT_BEGIN, "@ty_eprint_begin()");
         }
         let ctx = if stderr { PrintContext.Stderr } else { PrintContext.Stdout };
         let mut index = 0;
         for arg in args {
             if index > 0 {
-                print_call(self, runtime.PRINT_SEP, "@ty_print_sep()");
+                self.call_void(runtime.PRINT_SEP, "@ty_print_sep()");
             }
             let value = operands[index];
             # A container of struct or enum values is rendered first, so that
@@ -70,29 +69,29 @@ impl EmitPrint for Emitter {
             index += 1;
         }
         if stderr {
-            print_call(self, runtime.EPRINT_END, "@ty_eprint_end()");
+            self.call_void(runtime.EPRINT_END, "@ty_eprint_end()");
         } else {
-            print_call(self, runtime.PRINT_END, "@ty_print_end()");
+            self.call_void(runtime.PRINT_END, "@ty_print_end()");
         }
     }
 
     # Writes one value in `ctx`.
     fn print_value(self, ty: int, value: str, ctx: PrintContext) {
         match self.types.get(ty) {
-            TypeKind.Int => { print_call(self, runtime.PRINT_INT, f"@ty_print_int(i64 {value})"); }
-            TypeKind.Float => { print_call(self, runtime.PRINT_FLOAT, f"@ty_print_float(double {value})"); }
+            TypeKind.Int => { self.call_void(runtime.PRINT_INT, f"@ty_print_int(i64 {value})"); }
+            TypeKind.Float => { self.call_void(runtime.PRINT_FLOAT, f"@ty_print_float(double {value})"); }
             TypeKind.Bool => {
                 let byte = self.widen(ty, value);
-                print_call(self, runtime.PRINT_BOOL, f"@ty_print_bool(i8 {byte})");
+                self.call_void(runtime.PRINT_BOOL, f"@ty_print_bool(i8 {byte})");
             }
             TypeKind.Str => {
                 if ctx == PrintContext.Repr {
-                    print_call(self, runtime.PRINT_STR_REPR, f"@ty_print_str_repr(ptr {value})");
+                    self.call_void(runtime.PRINT_STR_REPR, f"@ty_print_str_repr(ptr {value})");
                 } else {
                     print_str(self, value);
                 }
             }
-            TypeKind.Bytes => { print_call(self, runtime.PRINT_BYTES, f"@ty_print_bytes(ptr {value})"); }
+            TypeKind.Bytes => { self.call_void(runtime.PRINT_BYTES, f"@ty_print_bytes(ptr {value})"); }
             TypeKind.List(elem) => { print_list(self, elem, value); }
             TypeKind.Tuple(id) => { print_tuple(self, ty, self.types.tuple_members(id), value); }
             TypeKind.Optional(inner) => { print_optional(self, ty, inner, value, ctx); }
@@ -103,7 +102,7 @@ impl EmitPrint for Emitter {
             TypeKind.Set(elem) => { print_set(self, elem, value); }
             TypeKind.Opaque(kind) => {
                 if kind == OpaqueKind.IoError {
-                    print_call(self, runtime.PRINT_IO_ERROR, f"@ty_print_io_error(ptr {value})");
+                    self.call_void(runtime.PRINT_IO_ERROR, f"@ty_print_io_error(ptr {value})");
                 }
             }
             TypeKind.Error | TypeKind.Unit | TypeKind.CPtr => {}
@@ -113,7 +112,7 @@ impl EmitPrint for Emitter {
     # Writes constant text, the punctuation around a container.
     fn print_raw(self, text: str) {
         let (global, n) = self.raw_bytes(text);
-        print_call(self, runtime.PRINT_STR, f"@ty_print_str(ptr {global}, i64 {n})");
+        self.call_void(runtime.PRINT_STR, f"@ty_print_str(ptr {global}, i64 {n})");
     }
 
     # The text `print` writes for `value` inside a container, as a new `str`.
@@ -126,7 +125,7 @@ impl EmitPrint for Emitter {
     # Redirects what is written into a capture buffer, until `capture_end`
     # returns it as a new `str`.
     fn capture_begin(self) {
-        print_call(self, runtime.REPR_BEGIN, "@ty_repr_begin()");
+        self.call_void(runtime.REPR_BEGIN, "@ty_repr_begin()");
     }
 
     fn capture_end(self) -> str {
@@ -184,15 +183,9 @@ impl EmitPrint for Emitter {
     }
 }
 
-# Emits a call of a runtime function that returns nothing.
-fn print_call(e: Emitter, decl: str, call: str) {
-    e.declare(decl);
-    e.emit(f"call void {call}");
-}
-
 fn print_str(e: Emitter, value: str) {
     let (data, count) = e.str_parts(value);
-    print_call(e, runtime.PRINT_STR, f"@ty_print_str(ptr {data}, i64 {count})");
+    e.call_void(runtime.PRINT_STR, f"@ty_print_str(ptr {data}, i64 {count})");
 }
 
 # The value, or `None`.
@@ -258,11 +251,11 @@ fn print_tuple(e: Emitter, ty: int, members: list<int>, value: str) {
 fn print_class(e: Emitter, ty: int, nominal: Nominal, value: str, ctx: PrintContext) {
     let user = ctx != PrintContext.Stdout and e.program.protocols.repr_of(nominal) is not None;
     if user {
-        print_call(e, runtime.REPR_SUSPEND, "@ty_repr_suspend()");
+        e.call_void(runtime.REPR_SUSPEND, "@ty_repr_suspend()");
     }
     let text = e.class_repr(ty, nominal, value);
     if user {
-        print_call(e, runtime.REPR_RESUME, "@ty_repr_resume()");
+        e.call_void(runtime.REPR_RESUME, "@ty_repr_resume()");
     }
     print_str(e, text);
 }

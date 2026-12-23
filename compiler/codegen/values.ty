@@ -10,7 +10,6 @@
 import codegen.state.Emitter;
 import codegen.state.Tbaa;
 import codegen.types;
-import sema.hir_nodes.HirExpr;
 import sema.types_defs;
 import sema.types_defs.Nominal;
 
@@ -29,6 +28,7 @@ pub trait EmitValues {
     fn store_value_slot(self, slot: str, ty: int, value: str);
     fn widen(self, ty: int, value: str) -> str;
     fn narrow(self, ty: int, stored: str) -> str;
+    fn none_value(self, ty: int) -> str;
     fn optional_some(self, ty: int, inner: int, value: str) -> str;
     fn optional_is(self, pred: str, ty: int, value: str) -> str;
     fn optional_present(self, ty: int, value: str) -> str;
@@ -146,6 +146,11 @@ impl EmitValues for Emitter {
     }
 
     # ---- Optional values ----
+
+    # The `None` of the `T | None` `ty`.
+    fn none_value(self, ty: int) -> str {
+        return if self.types.is_tagged_optional(ty) { "zeroinitializer" } else { "null" };
+    }
 
     # The `inner` `value` as the tagged `T | None` `ty`.
     fn optional_some(self, ty: int, inner: int, value: str) -> str {

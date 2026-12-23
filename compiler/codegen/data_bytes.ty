@@ -1,0 +1,181 @@
+# `bytes`, `ord` and `chr`, and the bits of a `float`.
+#
+#   bytes   ptr -> { i64 len, i64 cap, ptr data }, a list of `i8`
+#
+# Reading and writing an element, the length and the `append` that has room are
+# inline. An `int` that becomes an element is checked to be a byte.
+
+import codegen.data_eq;
+import codegen.data_list;
+import codegen.exprs;
+import codegen.results;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.state.Tbaa;
+import codegen.values;
+import sema.hir_kinds.BytesMethod;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExpr;
+import sema.hir_program.HirFunction;
+import sema.types_defs;
+
+# What the runtime takes for the elements: one byte each, no pointers.
+const BYTE_ARGS: str = "i64 1, i8 1";
+
+const INDEX_MESSAGE: str = "bytes index out of range";
+
+# What `to_bits` returns for every NaN.
+const NAN_BITS: int = 0x7FF8000000000000;
+
+pub trait EmitBytes {
+    fn bytes_expr(self, func: HirFunction, node: HirBytesExpr, ty: int) -> str;
+    fn set_byte(self, func: HirFunction, target: HirExpr, index: HirExpr, value: HirExpr);
+    fn data_parts(self, ty: int, value: str) -> tuple<str, str>;
+}
+
+impl EmitBytes for Emitter {
+    # `ty` is the type of the whole expression.
+    fn bytes_expr(self, func: HirFunction, node: HirBytesExpr, ty: int) -> str {
+        match node {
+            HirBytesExpr.Literal(data) => { return bytes_literal(self, data); }
+            HirBytesExpr.Len(value) => { return self.list_len(self.expr(func, value)); }
+            HirBytesExpr.Get(bytes=value, index=index) => {
+                let data = self.expr(func, value);
+                let at = self.expr(func, index);
+                let position = self.checked_index(at, self.list_len(data), INDEX_MESSAGE);
+                return self.load_byte_at(self.list_data(data), position);
+            }
+            HirBytesExpr.Slice(bytes=value, start=start, stop=stop) => {
+                let data = self.expr(func, value);
+                let lo = self.expr(func, start);
+                let hi = self.expr(func, stop);
+                let call = f"@ty_bytes_slice(ptr {data}, i64 {lo}, i64 {hi})";
+                return self.call_runtime(runtime.BYTES_SLICE, "ptr", call);
+            }
+            HirBytesExpr.Concat(lhs=lhs, rhs=rhs) => {
+                let a = self.expr(func, lhs);
+                let b = self.expr(func, rhs);
+                return self.call_runtime(runtime.BYTES_CONCAT, "ptr", f"@ty_bytes_concat(ptr {a}, ptr {b})");
+            }
+            HirBytesExpr.Eq(op=op, lhs=lhs, rhs=rhs) => {
+                let a = self.expr(func, lhs);
+                let b = self.expr(func, rhs);
+                let equal = self.bytes_equal(a, b);
+                return if op == CmpOp.Ne { self.binop("xor", "i1", equal, "true") } else { equal };
+            }
+            HirBytesExpr.Method(op=op, recv=recv, args=args) => {
+                return bytes_method(self, func, op, self.expr(func, recv), args, ty);
+            }
+            HirBytesExpr.Ord(value) => {
+                return self.call_runtime(runtime.ORD, "i64", f"@ty_ord(ptr {self.expr(func, value)})");
+            }
+            HirBytesExpr.Chr(value) => {
+                return self.call_runtime(runtime.CHR, "ptr", f"@ty_chr(i64 {self.expr(func, value)})");
+            }
+            HirBytesExpr.FloatToBits(value) => { return float_bits(self, self.expr(func, value)); }
+            HirBytesExpr.FloatFromBits(value) => {
+                let bits = self.expr(func, value);
+                let out = self.fresh();
+                self.emit(f"{out} = bitcast i64 {bits} to double");
+                return out;
+            }
+        }
+    }
+
+    # `target[index] = value`; the index is checked before the value.
+    fn set_byte(self, func: HirFunction, target: HirExpr, index: HirExpr, value: HirExpr) {
+        let data = self.expr(func, target);
+        let at = self.expr(func, index);
+        let stored = self.expr(func, value);
+        let position = self.checked_index(at, self.list_len(data), INDEX_MESSAGE);
+        check_byte(self, stored);
+        store_byte(self, self.list_data(data), position, stored);
+    }
+
+    # The pointer to the bytes of `value`, a `str` or else a `bytes`, and their
+    # number.
+    fn data_parts(self, ty: int, value: str) -> tuple<str, str> {
+        if ty == types_defs.TYPE_STR {
+            return self.str_parts(value);
+        }
+        let data = self.list_data(value);
+        return (data, self.list_len(value));
+    }
+}
+
+# A new `bytes` each time the literal is evaluated.
+fn bytes_literal(e: Emitter, data: bytes) -> str {
+    if len(data) == 0 {
+        return e.call_runtime(runtime.LIST_NEW, "ptr", f"@ty_list_new({BYTE_ARGS}, i64 0)");
+    }
+    let (global, count) = e.raw_data(data);
+    return e.call_runtime(runtime.BYTES_FROM, "ptr", f"@ty_bytes_from(ptr {global}, i64 {count})");
+}
+
+# Panics when `value` is not in `0..=255`.
+fn check_byte(e: Emitter, value: str) {
+    let bad = e.binop("icmp uge", "i64", value, "256");
+    e.panic_if(bad, "byte must be in range(0, 256)");
+}
+
+fn store_byte(e: Emitter, data: str, index: str, value: str) {
+    let slot = e.fresh();
+    e.emit(f"{slot} = getelementptr inbounds i8, ptr {data}, i64 {index}");
+    let byte = e.fresh();
+    e.emit(f"{byte} = trunc i64 {value} to i8");
+    e.emit(f"store i8 {byte}, ptr {slot}, align 1{e.tbaa(Tbaa.ListData)}");
+}
+
+# A method of the `bytes` `recv`.
+fn bytes_method(e: Emitter, func: HirFunction, op: BytesMethod, recv: str, args: list<HirExpr>, ty: int) -> str {
+    match op {
+        BytesMethod.Append => {
+            let value = e.expr(func, args[0]);
+            check_byte(e, value);
+            let (count, next) = e.make_room(recv, "bappend", BYTE_ARGS);
+            store_byte(e, e.list_data(recv), count, value);
+            e.set_list_len(recv, next);
+            return "";
+        }
+        BytesMethod.Clear => {
+            e.set_list_len(recv, "0");
+            return "";
+        }
+        BytesMethod.Extend => {
+            e.call_void(runtime.BYTES_EXTEND, runtime.call(runtime.BYTES_EXTEND, with_data(e, func, recv, args[0])));
+            return "";
+        }
+        BytesMethod.Find => {
+            let call = runtime.call(runtime.BYTES_FIND, with_data(e, func, recv, args[0]));
+            return e.call_runtime(runtime.BYTES_FIND, "i64", call);
+        }
+        BytesMethod.StartsWith => {
+            return e.flag_call(runtime.BYTES_STARTSWITH, with_data(e, func, recv, args[0]));
+        }
+        BytesMethod.EndsWith => {
+            return e.flag_call(runtime.BYTES_ENDSWITH, with_data(e, func, recv, args[0]));
+        }
+        BytesMethod.Decode => { return e.fallible_call(ty, runtime.BYTES_DECODE, [f"ptr {recv}"], "ptr"); }
+        BytesMethod.DecodeLossy => {
+            return e.call_runtime(runtime.BYTES_DECODE_LOSSY, "ptr", f"@ty_bytes_decode_lossy(ptr {recv})");
+        }
+    }
+}
+
+# The operands of a runtime function that takes `recv` and the bytes of `arg`, a
+# `bytes` or a `str`.
+fn with_data(e: Emitter, func: HirFunction, recv: str, arg: HirExpr) -> list<str> {
+    let (data, count) = e.data_parts(arg.ty, e.expr(func, arg));
+    return [f"ptr {recv}", f"ptr {data}", f"i64 {count}"];
+}
+
+# `value.to_bits()`, the same for every NaN.
+fn float_bits(e: Emitter, value: str) -> str {
+    let bits = e.fresh();
+    e.emit(f"{bits} = bitcast double {value} to i64");
+    let is_nan = e.binop("fcmp uno", "double", value, value);
+    let out = e.fresh();
+    e.emit(f"{out} = select i1 {is_nan}, i64 {NAN_BITS}, i64 {bits}");
+    return out;
+}

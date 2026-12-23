@@ -109,8 +109,9 @@ pub struct LoopTargets {
 }
 
 # `strings` maps the contents of a `str` literal to its global, and `raw` those
-# of a plain byte array; both are looked up, never iterated. `functions` holds
-# the text of every emitted function. `uses_env_args` makes the entry point pass
+# of a plain byte array; `raw_binary` does so for bytes that are not UTF-8, by
+# their `repr`. The three are looked up, never iterated. `functions` holds the
+# text of every emitted function. `uses_env_args` makes the entry point pass
 # `argc` and `argv` to the runtime.
 #
 # The fields from `allocas` on describe the function being emitted: the
@@ -126,6 +127,7 @@ pub struct Emitter {
     extern_decls: DeclSet
     strings: dict<str, str>
     raw: dict<str, str>
+    raw_binary: dict<str, str>
     next_global: int
     functions: list<bytes>
     uses_tbaa: bool
@@ -151,6 +153,7 @@ impl Emitter {
             extern_decls=DeclSet.new(),
             strings={},
             raw={},
+            raw_binary={},
             next_global=0,
             functions=[],
             uses_tbaa=False,
@@ -208,19 +211,24 @@ impl Emitter {
     # The global holding the bytes of `text` alone, and their number: a panic
     # message, or the punctuation around a printed container.
     pub fn raw_bytes(self, text: str) -> tuple<str, int> {
-        let n = text.byte_len();
-        if text in self.raw {
-            return (self.raw[text], n);
+        if text not in self.raw {
+            self.raw[text] = define_bytes(self, text.encode());
         }
-        let name = f"@bytes.{self.next_global}";
-        self.next_global += 1;
-        let out = self.globals.cur;
-        out.push_str(f"{name} = private unnamed_addr constant [{n} x i8] c\"");
-        out.push_ir_escaped_bytes(text);
-        out.push_str("\", align 1");
-        self.globals.end_line();
-        self.raw[text] = name;
-        return (name, n);
+        return (self.raw[text], text.byte_len());
+    }
+
+    # The same for the bytes `data`, which share the global of the text they
+    # are the UTF-8 of.
+    pub fn raw_data(self, data: bytes) -> tuple<str, int> {
+        let text = data.decode();
+        if text is Ok {
+            return self.raw_bytes(text);
+        }
+        let key = repr(data);
+        if key not in self.raw_binary {
+            self.raw_binary[key] = define_bytes(self, data);
+        }
+        return (self.raw_binary[key], len(data));
     }
 
     # ---- The current function ----
@@ -297,6 +305,19 @@ impl Emitter {
         return out;
     }
 
+    # Emits a call of the declared runtime function `decl` on `operands`, and
+    # returns whether the `i8` it returns is not 0, as an `i1`.
+    pub fn flag_call(self, decl: str, operands: list<str>) -> str {
+        let raw = self.call_runtime(decl, "i8", runtime.call(decl, operands));
+        return self.binop("icmp ne", "i8", raw, "0");
+    }
+
+    # Emits a call of the declared runtime function `decl` that returns nothing.
+    pub fn call_void(self, decl: str, call: str) {
+        self.declare(decl);
+        self.emit(f"call void {call}");
+    }
+
     # `%t = <op> <ty> <lhs>, <rhs>`.
     pub fn binop(self, op: str, ty: str, lhs: str, rhs: str) -> str {
         let out = self.fresh();
@@ -314,8 +335,12 @@ impl Emitter {
 
     # Emits a panic whose message is `count` bytes at `data`; the block ends.
     pub fn panic_with(self, data: str, count: str) {
-        self.declare(runtime.PANIC);
-        self.emit(f"call void @ty_panic(ptr {data}, i64 {count})");
+        self.call_noreturn(runtime.PANIC, f"@ty_panic(ptr {data}, i64 {count})");
+    }
+
+    # Emits a call of the declared runtime function `decl` that never returns.
+    pub fn call_noreturn(self, decl: str, call: str) {
+        self.call_void(decl, call);
         self.emit("unreachable");
         self.terminated = True;
     }
@@ -329,4 +354,16 @@ impl Emitter {
         self.emit_panic(message);
         self.start_block(ok);
     }
+}
+
+# Defines the global of the plain byte array `data` and returns its name.
+fn define_bytes(e: Emitter, data: bytes) -> str {
+    let name = f"@bytes.{e.next_global}";
+    e.next_global += 1;
+    let out = e.globals.cur;
+    out.push_str(f"{name} = private unnamed_addr constant [{len(data)} x i8] c\"");
+    out.push_ir_escaped_raw_bytes(data);
+    out.push_str("\", align 1");
+    e.globals.end_line();
+    return name;
 }

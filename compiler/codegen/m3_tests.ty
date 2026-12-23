@@ -1,0 +1,36 @@
+# Self-tests of the code generated for `Result`, `bytes`, unions, C functions and
+# the standard library.
+#
+# Every program of `codegen.m3_programs`, `codegen.m3_programs_unions` and
+# `codegen.m3_programs_std` must give the text stage0 `emit-ir` writes for its
+# source, byte for byte. Called by `codegen.m1_tests`, which links and runs the
+# programs too when asked to.
+
+import codegen.m1_support.check_module;
+import codegen.m3_golden_bytes;
+import codegen.m3_golden_failing;
+import codegen.m3_golden_foreign;
+import codegen.m3_golden_network;
+import codegen.m3_golden_parcels;
+import codegen.m3_golden_results;
+import codegen.m3_golden_system;
+import codegen.m3_golden_trees;
+import codegen.m3_golden_unions;
+import codegen.m3_programs;
+import codegen.m3_programs_std;
+import codegen.m3_programs_unions;
+import codegen.m3_units;
+
+pub fn run_codegen_m3_self_test() {
+    check_module(m3_programs.results(), m3_golden_results.results(), "results");
+    check_module(m3_programs.failing(), m3_golden_failing.failing(), "failing");
+    check_module(m3_programs.octets(), m3_golden_bytes.octets(), "octets");
+    check_module(m3_programs_unions.unions(), m3_golden_unions.unions(), "unions");
+    check_module(m3_programs_unions.trees(), m3_golden_trees.trees(), "trees");
+    check_module(m3_programs_unions.parcels(), m3_golden_parcels.parcels(), "parcels");
+    check_module(m3_programs_std.foreign(), m3_golden_foreign.foreign(), "foreign");
+    check_module(m3_programs_std.signatures(), m3_golden_foreign.signatures(), "signatures");
+    check_module(m3_programs_std.system(), m3_golden_system.system(), "system");
+    check_module(m3_programs_std.network(), m3_golden_network.network(), "network");
+    m3_units.run_result_unit_tests();
+}

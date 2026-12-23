@@ -1,0 +1,70 @@
+# Calls of the functions and methods of `std.process` that run other programs.
+
+import codegen.data_bytes;
+import codegen.exprs;
+import codegen.results;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.values;
+import sema.hir_nodes.HirExpr;
+import sema.hir_program.HirFunction;
+import sema.hir_std.ProcessFn;
+import sema.types_defs;
+
+pub trait EmitProcess {
+    fn process_call(self, func: HirFunction, callee: ProcessFn, args: list<HirExpr>, ty: int) -> str;
+}
+
+impl EmitProcess for Emitter {
+    fn process_call(self, func: HirFunction, callee: ProcessFn, args: list<HirExpr>, ty: int) -> str {
+        match callee {
+            ProcessFn.Command => { return self.direct_call(func, runtime.COMMAND_NEW, args, "ptr"); }
+            ProcessFn.CmdArg => {
+                let command = self.expr(func, args[0]);
+                let (data, count) = self.data_parts(args[1].ty, self.expr(func, args[1]));
+                let call = f"@ty_process_cmd_arg(ptr {command}, ptr {data}, i64 {count})";
+                return self.call_runtime(runtime.COMMAND_ARG, "ptr", call);
+            }
+            ProcessFn.CmdArgs => { return self.direct_call(func, runtime.COMMAND_ARGS, args, "ptr"); }
+            ProcessFn.CmdStdin => {
+                let command = self.expr(func, args[0]);
+                let data = self.expr(func, args[1]);
+                let is_str = if args[1].ty == types_defs.TYPE_STR { 1 } else { 0 };
+                let call = f"@ty_process_cmd_stdin(ptr {command}, ptr {data}, i8 {is_str})";
+                return self.call_runtime(runtime.COMMAND_STDIN, "ptr", call);
+            }
+            ProcessFn.CmdEnv => { return self.direct_call(func, runtime.COMMAND_ENV, args, "ptr"); }
+            ProcessFn.CmdEnvClear => { return self.direct_call(func, runtime.COMMAND_ENV_CLEAR, args, "ptr"); }
+            ProcessFn.CmdOutput => {
+                return self.fallible_call(ty, runtime.COMMAND_OUTPUT, self.operands(func, args), "ptr");
+            }
+            ProcessFn.CmdStatus => {
+                return self.fallible_call(ty, runtime.COMMAND_STATUS, self.operands(func, args), "ptr");
+            }
+            ProcessFn.OutputStatus => { return self.direct_call(func, runtime.OUTPUT_STATUS, args, "ptr"); }
+            ProcessFn.OutputStdout => { return self.direct_call(func, runtime.OUTPUT_STDOUT, args, "ptr"); }
+            ProcessFn.OutputStderr => { return self.direct_call(func, runtime.OUTPUT_STDERR, args, "ptr"); }
+            ProcessFn.StatusCode => { return optional_int(self, func, runtime.STATUS_CODE, args, ty); }
+            ProcessFn.StatusSignal => { return optional_int(self, func, runtime.STATUS_SIGNAL, args, ty); }
+            ProcessFn.StatusSuccess => {
+                return self.flag_call(runtime.STATUS_SUCCESS, self.operands(func, args));
+            }
+            ProcessFn.StatusExitCode => { return self.direct_call(func, runtime.STATUS_EXIT_CODE, args, "i64"); }
+        }
+    }
+}
+
+# An `int | None` that the runtime returns as an `int`, negative for `None`.
+fn optional_int(e: Emitter, func: HirFunction, decl: str, args: list<HirExpr>, ty: int) -> str {
+    let raw = e.direct_call(func, decl, args, "i64");
+    let present = e.binop("icmp sge", "i64", raw, "0");
+    let tag = e.widen(types_defs.TYPE_BOOL, present);
+    let payload = e.fresh();
+    e.emit(f"{payload} = select i1 {present}, i64 {raw}, i64 0");
+    let llvm = e.llvm_ty(ty);
+    let tagged = e.fresh();
+    e.emit(f"{tagged} = insertvalue {llvm} poison, i8 {tag}, 0");
+    let out = e.fresh();
+    e.emit(f"{out} = insertvalue {llvm} {tagged}, i64 {payload}, 1");
+    return out;
+}
