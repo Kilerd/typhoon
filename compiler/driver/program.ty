@@ -1,0 +1,316 @@
+# What each command does with the program it is given: read and check it, print it in
+# one of its forms, link it, run it (port of crates/driver/src/program.rs and of the
+# commands of crates/cli/src/main.rs).
+#
+# What goes wrong comes back as a `Failure`. Only a program that needs code generation
+# this compiler does not have yet ends the process, in `codegen.hooks`. That happens
+# before anything is written and before a scratch directory exists.
+
+import std.fs;
+
+import ast.dump as ast_dump;
+import codegen.mod as codegen_mod;
+import diag.render;
+import diag.source_map;
+import diag.types as diag_types;
+import driver.link;
+import driver.link.LinkOptions;
+import driver.mod.BuildOptions;
+import driver.temp;
+import driver.toolchain;
+import driver.toolchain.Toolchain;
+import lexer.mod as lexer_mod;
+import loader.mod as loader_mod;
+import loader.provider.SourceProvider;
+import parser.mod as parser_mod;
+import sema.dump as hir_dump;
+import sema.hir_program.HirProgram;
+import sema.pipeline;
+import stdsrc.mod.StdSources;
+import support.path as path_util;
+
+# The exit code when a program is rejected, or cannot be linked, written or started.
+pub const EXIT_ERROR: int = 1;
+
+# The exit code of a wrong command line, and of an entry file that cannot be read.
+pub const EXIT_USAGE: int = 2;
+
+# Why a command stopped: the exit code, and the text for stderr.
+pub struct Failure {
+    code: int
+    text: str
+}
+
+# A failure of the command line or of the entry file.
+pub fn usage_failure(message: str) -> Failure {
+    return Failure(code=EXIT_USAGE, text=f"error: {message}");
+}
+
+# A failure to produce what was asked for. `clang` and the search for the toolchain
+# word their own messages, which are printed as they are.
+fn error_failure(text: str) -> Failure {
+    return Failure(code=EXIT_ERROR, text=text);
+}
+
+# The reason in the message of an `IoError`, `<verb> <path>: <reason>`. A path may
+# hold `: ` itself, a reason never does.
+fn io_reason(message: str) -> str {
+    let parts = message.split(": ");
+    return parts[len(parts) - 1];
+}
+
+fn read_failure(file_path: str, message: str) -> Failure {
+    return usage_failure(f"cannot read `{file_path}`: {io_reason(message)}");
+}
+
+fn rejected(diags: diag_types.DiagnosticBag, sources: source_map.SourceMap) -> Failure {
+    return error_failure(render.render_all_cli(diags.items, sources));
+}
+
+# Whether `file_path` is written as the path of a directory: `.`, `..`, or a path that
+# ends in `/`, `/.` or `/..`. The system never opens a regular file by such a path.
+pub fn is_dir_only_path(file_path: str) -> bool {
+    if file_path == "." or file_path == ".." {
+        return True;
+    }
+    return file_path.endswith("/") or file_path.endswith("/.") or file_path.endswith("/..");
+}
+
+# Refuses an entry path that can only name a directory. The loader drops a trailing `/`
+# or `/.`, so it would open `a.ty` for `a.ty/`. No other path is opened here: the one
+# that names a pipe can be read only once.
+fn check_entry_path(file_path: str) -> Result<None, Failure> {
+    if not is_dir_only_path(file_path) {
+        return Ok(None);
+    }
+    let content = fs.read_text(file_path);
+    let reason = if content is Err { content.message() } else { "is a directory" };
+    return Err(read_failure(file_path, reason));
+}
+
+# Loads the program whose entry file is `file_path` and checks it.
+pub fn load_program(file_path: str) -> Result<HirProgram, Failure> {
+    check_entry_path(file_path)?;
+    let std_sources = StdSources.production();
+    let sources = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let provider = SourceProvider.fs();
+    let modules = loader_mod.load_with_std_sources(provider, file_path, std_sources, sources, diags);
+    if modules is Err {
+        return Err(read_failure(file_path, modules));
+    }
+    let mut program: HirProgram | None = None;
+    # A program that does not parse is not checked.
+    if not diags.has_errors() {
+        program = pipeline.check_program(modules, std_sources, diags);
+    }
+    if program is None {
+        return Err(rejected(diags, sources));
+    }
+    return Ok(program);
+}
+
+# One source file, read for a command that looks at nothing beyond it.
+struct SourceText {
+    id: int
+    text: str
+    sources: source_map.SourceMap
+    diags: diag_types.DiagnosticBag
+}
+
+fn read_source(file_path: str) -> Result<SourceText, Failure> {
+    check_entry_path(file_path)?;
+    let text = fs.read_text(file_path);
+    if text is Err {
+        return Err(read_failure(file_path, text.message()));
+    }
+    let sources = source_map.SourceMap.new();
+    let id = sources.add(file_path, text);
+    return Ok(SourceText(id=id, text=text, sources=sources, diags=diag_types.DiagnosticBag.new()));
+}
+
+# The tokens of one source file.
+pub fn dump_tokens(file_path: str) -> Result<str, Failure> {
+    let source = read_source(file_path)?;
+    let tokens = lexer_mod.tokenize(source.id, source.text, source.diags);
+    if source.diags.has_errors() {
+        return Err(rejected(source.diags, source.sources));
+    }
+    return Ok(lexer_mod.dump_tokens(tokens));
+}
+
+# The syntax tree of one source file.
+pub fn dump_ast(file_path: str) -> Result<str, Failure> {
+    let source = read_source(file_path)?;
+    let module = parser_mod.parse_module(source.id, source.text, source.diags);
+    if source.diags.has_errors() {
+        return Err(rejected(source.diags, source.sources));
+    }
+    return Ok(ast_dump.dump(module));
+}
+
+# The typed form of a program.
+pub fn dump_hir(file_path: str) -> Result<str, Failure> {
+    return Ok(hir_dump.dump(load_program(file_path)?));
+}
+
+# Where `build` puts the executable when it is not told: the stem of the entry file, in
+# the current directory.
+pub fn default_output(file_path: str) -> str {
+    let stem = path_util.file_stem(file_path);
+    return if stem == "" { file_path } else { stem };
+}
+
+# Refuses to write over the entry file, as in `emit-ir a.ty -o a.ty` or in `build prog`
+# for a source file without an extension.
+fn check_not_entry(file_path: str, output: str) -> Result<None, Failure> {
+    let entry = fs.canonicalize(file_path);
+    let target = fs.canonicalize(output);
+    if entry is Err {
+        return Ok(None);
+    }
+    if target is Err {
+        return Ok(None);
+    }
+    if entry == target {
+        return Err(error_failure(f"error: `{output}` is the source file, which would be overwritten"));
+    }
+    return Ok(None);
+}
+
+fn write_ir(output: str, ir: str) -> Result<None, Failure> {
+    let written = fs.write_text(output, ir);
+    if written is Err {
+        return Err(error_failure(f"error: cannot write `{output}`: {io_reason(written.message())}"));
+    }
+    return Ok(None);
+}
+
+fn make_parent_dir(output: str) -> Result<None, Failure> {
+    let dir = path_util.parent(output);
+    if dir == "" {
+        return Ok(None);
+    }
+    let made = fs.create_dir_all(dir);
+    if made is Err {
+        return Err(error_failure(f"error: cannot create `{dir}`: {io_reason(made.message())}"));
+    }
+    return Ok(None);
+}
+
+# The LLVM IR of a program, in pieces to be written one after another.
+pub fn ir_pieces(file_path: str) -> Result<list<bytes>, Failure> {
+    return Ok(codegen_mod.emit_program_chunks(load_program(file_path)?));
+}
+
+# Writes the LLVM IR of a program to the file `output`. A device such as `/dev/stdout`
+# is written to like any file.
+pub fn emit_ir_to(file_path: str, output: str) -> Result<None, Failure> {
+    let program = load_program(file_path)?;
+    let valid = link.validate_output_path(output);
+    if valid is Err {
+        return Err(error_failure(f"error: {valid}"));
+    }
+    check_not_entry(file_path, output)?;
+    return write_ir(output, codegen_mod.emit_program(program));
+}
+
+# The LLVM IR of a program that will be linked.
+pub fn native_ir(program: HirProgram) -> Result<str, Failure> {
+    # The inputs of `@link` count only in a program that uses C.
+    if len(program.native_only_uses) > 0 and len(program.links) > 0 {
+        return Err(error_failure("error: linking the inputs of `@link` is not implemented in this compiler yet"));
+    }
+    return Ok(codegen_mod.emit_program(program));
+}
+
+fn find_toolchain() -> Result<Toolchain, Failure> {
+    let found = toolchain.find_toolchain();
+    if found is Err {
+        return Err(error_failure(found));
+    }
+    return Ok(found);
+}
+
+fn link_options(level: int) -> Result<LinkOptions, Failure> {
+    let parsed = link.opt_level_from_int(level);
+    if parsed is Err {
+        return Err(usage_failure(parsed));
+    }
+    return Ok(LinkOptions.with_opt_level(parsed));
+}
+
+# Checks where `build` will write: the executable, and the IR beside it if it is kept.
+fn check_build_outputs(file_path: str, output: str, ir_path: str, keeps_ir: bool) -> Result<None, Failure> {
+    let valid = link.check_executable_path(output);
+    if valid is Err {
+        return Err(error_failure(f"error: {valid}"));
+    }
+    check_not_entry(file_path, output)?;
+    if not keeps_ir {
+        return Ok(None);
+    }
+    if path_util.extension(output) == "ll" {
+        return Err(error_failure(f"error: the LLVM IR would replace the executable `{output}`"));
+    }
+    return check_not_entry(file_path, ir_path);
+}
+
+# Compiles a program to a native executable.
+pub fn build(file_path: str, opts: BuildOptions) -> Result<None, Failure> {
+    let link_opts = link_options(opts.opt_level)?;
+    let program = load_program(file_path)?;
+    let chosen = opts.output;
+    let output = if chosen is None { default_output(file_path) } else { chosen };
+    let ir_path = path_util.with_extension(output, "ll");
+    check_build_outputs(file_path, output, ir_path, opts.emit_ir or opts.keep_temps)?;
+    let ir = native_ir(program)?;
+    let tc = find_toolchain()?;
+    # `--keep-temps` leaves the IR also when linking fails, `--emit-ir` does not.
+    if opts.keep_temps {
+        make_parent_dir(ir_path)?;
+        write_ir(ir_path, ir)?;
+    }
+    let linked = link.link_ir(tc, ir, output, link_opts);
+    if linked is Err {
+        return Err(error_failure(linked));
+    }
+    if opts.emit_ir and not opts.keep_temps {
+        write_ir(ir_path, ir)?;
+    }
+    return Ok(None);
+}
+
+fn link_and_run(
+    tc: Toolchain,
+    ir: str,
+    binary: str,
+    opts: LinkOptions,
+    args: list<str>,
+) -> Result<int, str> {
+    let linked = link.link_ir(tc, ir, binary, opts);
+    if linked is Err {
+        return Err(linked);
+    }
+    return link.run_binary_inherit(binary, args);
+}
+
+# Compiles a program in a scratch directory and runs it with `args` on the standard
+# streams of this process. Returns its exit code, `128 + n` for one that signal `n`
+# ended. The scratch directory is gone before this returns, whatever happened.
+pub fn run(file_path: str, level: int, args: list<str>) -> Result<int, Failure> {
+    let link_opts = link_options(level)?;
+    let ir = native_ir(load_program(file_path)?)?;
+    let tc = find_toolchain()?;
+    let scratch = temp.make_temp_dir("typhoon-run");
+    if scratch is Err {
+        return Err(error_failure(scratch));
+    }
+    let binary = scratch.join(default_output(file_path));
+    let code = link_and_run(tc, ir, binary, link_opts, args);
+    scratch.cleanup_ignore_errors();
+    if code is Err {
+        return Err(error_failure(code));
+    }
+    return Ok(code);
+}

@@ -1,0 +1,492 @@
+# Self-tests of the command line (`driver.cli`) and of the commands (`driver.program`).
+#
+# The commands are also run as users run them, by starting this compiler again. A shell
+# script takes the place of `clang` there: it records what it is given and leaves
+# another script as the program, so neither `clang` nor the runtime archive is needed.
+# With `TYPHOON_DRIVER_LIVE_LINK_TEST=1` programs are linked with the real toolchain.
+
+import std.env;
+import std.fs;
+import std.process;
+
+import driver.cli;
+import driver.cli.Command;
+import driver.program;
+import driver.program.Failure;
+import driver.temp;
+import sema.hir_kinds.LinkKind;
+import sema.hir_kinds.NativeOnlyForm;
+import sema.hir_kinds.NativeOnlyKind;
+import sema.hir_program.HirLinkInput;
+import sema.hir_program.HirNativeOnlyUse;
+import support.path as path_util;
+
+const HELLO: str = "fn main() {\n    print(\"Hello, Typhoon!\");\n}\n";
+const REJECTED: str = "fn main() {\n    print(total);\n}\n";
+
+fn fail(msg: str) {
+    eprint(f"cli self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_true(cond: bool, label: str) {
+    if not cond {
+        fail(label);
+    }
+}
+
+fn check_text(actual: str, expected: str, label: str) {
+    if actual != expected {
+        fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+    }
+}
+
+fn first_line(text: str) -> str {
+    return text.split("\n")[0];
+}
+
+fn describe_failure(failure: Failure) -> str {
+    return f"{failure.code} {first_line(failure.text)}";
+}
+
+# A command line in one line of text, with every value it was given.
+fn describe(args: list<str>) -> str {
+    let command = cli.parse_args(args);
+    if command is Err {
+        return describe_failure(command);
+    }
+    match command {
+        Command.Show(text) => { return f"show {first_line(text)}"; }
+        Command.Build(file=file, target=target, opts=opts) => {
+            return f"build {file} {target} O{opts.opt_level} ir={opts.emit_ir} temps={opts.keep_temps} {opts.output}";
+        }
+        Command.Run(file=file, opt_level=level, args=forwarded) => { return f"run {file} O{level} {forwarded}"; }
+        Command.EmitIr(file=file, output=output) => { return f"emit-ir {file} {output}"; }
+        Command.Check(file) => { return f"check {file}"; }
+        Command.DumpTokens(file) => { return f"dump-tokens {file}"; }
+        Command.DumpAst(file) => { return f"dump-ast {file}"; }
+        Command.DumpHir(file) => { return f"dump-hir {file}"; }
+    }
+}
+
+# `line` holds the arguments, with one space between them; `''` is an empty one.
+fn check_line(line: str, expected: str) {
+    let args: list<str> = [];
+    if line != "" {
+        for word in line.split(" ") {
+            args.append(word.replace("''", ""));
+        }
+    }
+    check_text(describe(args), expected, f"the command line `{line}`");
+}
+
+fn test_accepted_lines() {
+    let default = "build a.ty native O2 ir=False temps=False None";
+    check_line("build a.ty", default);
+    check_line("build -- a.ty", default);
+    check_line("build a.ty --", default);
+    for level in ["-O0", "-O 0", "-O=0", "-O +0", "-O 00"] {
+        check_line(f"build {level} a.ty", "build a.ty native O0 ir=False temps=False None");
+    }
+    for n in ["1", "2", "3"] {
+        check_line(f"run a.ty -O{n}", f"run a.ty O{n} []");
+        check_line(f"run -O {n} a.ty", f"run a.ty O{n} []");
+    }
+    for output in ["-o x", "-ox", "-o=x", "--output x", "--output=x"] {
+        check_line(f"build a.ty {output}", "build a.ty native O2 ir=False temps=False x");
+        check_line(f"emit-ir {output} a.ty", "emit-ir a.ty x");
+    }
+    check_line("build a.ty -o -", "build a.ty native O2 ir=False temps=False -");
+    check_line("build a.ty --output=a=b", "build a.ty native O2 ir=False temps=False a=b");
+    check_line("build --emit-ir a.ty", "build a.ty native O2 ir=True temps=False None");
+    check_line("build --keep-temps a.ty", "build a.ty native O2 ir=False temps=True None");
+    check_line("build a.ty --target wasm", "build a.ty wasm O2 ir=False temps=False None");
+    check_line("build a.ty --target= -O1", "build a.ty  O1 ir=False temps=False None");
+    check_line("run a.ty -- x '' -O1 -- --help", "run a.ty O2 [\"x\", \"\", \"-O1\", \"--\", \"--help\"]");
+    check_line("run a.ty --", "run a.ty O2 []");
+    check_line("emit-ir a.ty", "emit-ir a.ty None");
+    for name in ["check", "dump-tokens", "dump-ast", "dump-hir"] {
+        check_line(f"{name} a.ty", f"{name} a.ty");
+        check_line(f"{name} -- -a.ty", f"{name} -a.ty");
+        check_line(f"{name} -", f"{name} -");
+    }
+}
+
+fn test_rejected_lines() {
+    for name in ["build", "run", "emit-ir", "check", "dump-tokens", "dump-ast", "dump-hir"] {
+        check_line(name, "2 error: the following required arguments were not provided:");
+        check_line(f"{name} ''", "2 error: a value is required for '<FILE>' but none was supplied");
+        check_line(f"{name} a.ty b.ty", "2 error: unexpected argument 'b.ty' found");
+        check_line(f"{name} a.ty --nope=1", "2 error: unexpected argument '--nope' found");
+        check_line(f"{name} a.ty -xh", "2 error: unexpected argument '-x' found");
+        check_line(f"{name} --help=1", "2 error: unexpected value '1' for '--help' found; no more were expected");
+    }
+    check_line("check a.ty -- b.ty", "2 error: unexpected argument 'b.ty' found");
+    check_line("check a.ty -O2", "2 error: unexpected argument '-O' found");
+    check_line("run a.ty -o x", "2 error: unexpected argument '-o' found");
+    check_line("emit-ir a.ty --emit-ir", "2 error: unexpected argument '--emit-ir' found");
+    check_line("run -- a.ty", "2 error: the following required arguments were not provided:");
+    for output in ["-o", "-o ''", "-o=", "--output", "--output=", "--output --", "-o -O2"] {
+        check_line(f"build a.ty {output}", "2 error: a value is required for '--output <OUT>' but none was supplied");
+    }
+    check_line("build a.ty -O", "2 error: a value is required for '-O <LEVEL>' but none was supplied");
+    check_line("build a.ty --target", "2 error: a value is required for '--target <TARGET>' but none was supplied");
+    for n in ["4", "9", "-1"] {
+        check_line(f"build a.ty -O{n}", f"2 error: invalid value '{n}' for '-O <LEVEL>': {n} is not in 0..=3");
+    }
+    check_line("run a.ty -O 4", "2 error: invalid value '4' for '-O <LEVEL>': 4 is not in 0..=3");
+    check_line("run a.ty -Os", "2 error: invalid value 's' for '-O <LEVEL>': invalid digit");
+    check_line("run a.ty -O ''", "2 error: invalid value '' for '-O <LEVEL>': empty string");
+    check_line("build a.ty -O1 -O 1", "2 error: the argument '-O <LEVEL>' cannot be used multiple times");
+    check_line("build a.ty -o x --output y", "2 error: the argument '--output <OUT>' cannot be used multiple times");
+    check_line("build a.ty --emit-ir --emit-ir", "2 error: the argument '--emit-ir' cannot be used multiple times");
+    let flag = "2 error: unexpected value '1' for '--keep-temps' found; no more were expected";
+    check_line("build a.ty --keep-temps=1", flag);
+    # The first mistake is the one reported.
+    check_line("build -O9 --nope", "2 error: invalid value '9' for '-O <LEVEL>': 9 is not in 0..=3");
+    check_line("build --nope -O9", "2 error: unexpected argument '--nope' found");
+}
+
+fn test_help_lines() {
+    let title = "The Typhoon compiler: Python-flavoured syntax, static types, native binaries";
+    check_line("", f"2 {title}");
+    for line in ["-h", "--help", "help", "-hV"] {
+        check_line(line, f"show {title}");
+    }
+    check_line("--version", "show typhoon-stage1 0.1.0");
+    check_line("-V", "show typhoon-stage1 0.1.0");
+    for line in ["build -h", "build --help", "help build", "build a.ty --help --nope"] {
+        check_line(line, "show Compile a program to a native executable");
+    }
+    check_line("run -h -- x", "show Compile a program and run it");
+    check_line("build --nope --help", "2 error: unexpected argument '--nope' found");
+    check_line("nope", "2 error: unrecognized subcommand 'nope'");
+    check_line("help nope", "2 error: unrecognized subcommand 'nope'");
+    check_line("--nope", "2 error: unexpected argument '--nope' found");
+    check_line("--self-test a.ty", "2 error: unexpected argument '--self-test' found");
+}
+
+fn check_failure(result: Result<None, Failure>, expected: str, label: str) {
+    if result is Ok {
+        fail(f"{label}: expected a failure");
+        return;
+    }
+    check_text(describe_failure(result), expected, label);
+}
+
+fn test_entry_paths() {
+    for name in [".", "..", "/", "a.ty/", "a.ty//", "a.ty/.", "a.ty/..", "a.ty/./"] {
+        check_true(program.is_dir_only_path(name), f"a directory path: {name}");
+    }
+    for name in ["", "a.ty", "./a.ty", "../a.ty", "b/./a.ty", "b/../a.ty", "b//a.ty", "a.", "a..", "b/.a"] {
+        check_true(not program.is_dir_only_path(name), f"a file path: {name}");
+    }
+    check_text(program.default_output("a.ty"), "a", "the output of a.ty");
+    check_text(program.default_output("/b/文档.tar.ty"), "文档.tar", "the output of a file in a directory");
+    check_text(program.default_output("b/prog"), "prog", "the output of a file without extension");
+    check_text(program.default_output(".ty"), ".ty", "the output of a hidden file");
+}
+
+# A directory with `a.ty`, a program that prints one line, and `bad.ty`, which does not
+# check.
+fn sample_dir() -> temp.TempDir {
+    let dir = temp.make_temp_dir("typhoon-cli").expect("a directory for the test programs");
+    fs.write_text(dir.join("a.ty"), HELLO).expect("write a.ty");
+    fs.write_text(dir.join("bad.ty"), REJECTED).expect("write bad.ty");
+    return dir;
+}
+
+fn test_emit_ir_to() {
+    let dir = sample_dir();
+    let (good, bad, out) = (dir.join("a.ty"), dir.join("bad.ty"), dir.join("out.ll"));
+    let pieces = program.ir_pieces(good);
+    if pieces is Err {
+        fail(f"the IR of a.ty: {pieces.text}");
+        return;
+    }
+    let ir = "".join([piece.decode_lossy() for piece in pieces]);
+    check_true(ir.find("define i32 @main()") >= 0, "the IR has an entry point");
+    fs.write_text(out, "older").expect("write out.ll");
+    let unknown = "1 error: cannot find value `total` in this scope";
+    check_failure(program.emit_ir_to(bad, out), unknown, "emit-ir of bad.ty");
+    check_text(fs.read_text(out).expect("read out.ll"), "older", "a rejected program leaves the output alone");
+    check_true(program.emit_ir_to(good, out) is Ok, "emit-ir over an existing file");
+    check_text(fs.read_text(out).expect("read out.ll"), ir, "the file has what goes to stdout");
+
+    let same = dir.join("./a.ty");
+    check_failure(
+        program.emit_ir_to(good, same),
+        f"1 error: `{same}` is the source file, which would be overwritten",
+        "emit-ir over the source file",
+    );
+    check_text(fs.read_text(good).expect("read a.ty"), HELLO, "the source file is unchanged");
+    let nested = dir.join("no/out.ll");
+    check_failure(program.emit_ir_to(good, nested), f"1 error: cannot write `{nested}`: not found", "emit-ir below no");
+    let slash = dir.join("no/");
+    check_failure(
+        program.emit_ir_to(good, slash),
+        f"1 error: output path `{slash}` names a directory",
+        "emit-ir to a directory path",
+    );
+    let absent = dir.join("a: b.ty");
+    check_failure(program.emit_ir_to(absent, out), f"2 error: cannot read `{absent}`: not found", "a missing file");
+    check_true(not fs.exists(dir.join("no")), "emit-ir creates no directory");
+    dir.cleanup_ignore_errors();
+}
+
+# The driver does not resolve `@link` yet, so a program that needs it is refused rather
+# than linked without its inputs.
+fn test_link_inputs() {
+    let dir = sample_dir();
+    let loaded = program.load_program(dir.join("a.ty"));
+    dir.cleanup_ignore_errors();
+    if loaded is Err {
+        fail(f"load a.ty: {loaded.text}");
+        return;
+    }
+    let span = (0, 0, 0);
+    loaded.links.append(HirLinkInput(kind=LinkKind.CSource, raw="a.c", span=span));
+    check_true(program.native_ir(loaded) is Ok, "an unused `@link` input is ignored");
+    loaded.native_only_uses.append(HirNativeOnlyUse(
+        display="a.f",
+        source="a",
+        span=span,
+        entry_import=None,
+        kind=NativeOnlyKind.ExternCall,
+        form=NativeOnlyForm.Call,
+    ));
+    let refused = program.native_ir(loaded);
+    if refused is Ok {
+        fail("a program that needs `@link` must be refused");
+        return;
+    }
+    check_text(
+        describe_failure(refused),
+        "1 error: linking the inputs of `@link` is not implemented in this compiler yet",
+        "a program that needs `@link`",
+    );
+}
+
+# This compiler, started again with the toolchain of `dir`.
+struct Child {
+    exe: str
+    dir: temp.TempDir
+    vars: list<tuple<str, str>>
+}
+
+struct Outcome {
+    code: int
+    out: str
+    err: str
+}
+
+impl Child {
+    # With the script `clang.sh` as `clang`. It leaves its arguments in `args.txt` and
+    # its input in `ir.txt`; the program it writes prints its arguments and its input,
+    # and ends as `$ENDING` says.
+    fn new() -> Self {
+        let dir = sample_dir();
+        let clang = "\n".join([
+            "#!/bin/sh",
+            "cat > \"$RECORD/ir.txt\"",
+            "printf '%s\\n' \"$@\" > \"$RECORD/args.txt\"",
+            "[ -z \"$CLANG_FAILS\" ] || { echo 'no such luck' >&2; exit 1; }",
+            "for out in \"$@\"; do :; done",
+            "cat > \"$out\" <<'END'",
+            "#!/bin/sh",
+            "for arg in \"$@\"; do echo \"[$arg]\"; done",
+            "cat",
+            "echo to-stderr >&2",
+            "eval \"$ENDING\"",
+            "END",
+            "chmod +x \"$out\"\n",
+        ]);
+        fs.write_text(dir.join("clang.sh"), clang).expect("write clang.sh");
+        fs.write_bytes(dir.join("lib.a"), b"!<arch>\n").expect("write lib.a");
+        fs.create_dir_all(dir.join("tmp")).expect("create tmp");
+        let made = process.command("chmod").args(["+x", dir.join("clang.sh")]).status().expect("run chmod");
+        check_true(made.success(), "chmod +x clang.sh");
+        let vars = [
+            ("TYPHOON_CLANG", dir.join("clang.sh")),
+            ("TYPHOON_RUNTIME_LIB", dir.join("lib.a")),
+            ("TYPHOON_GC_LIB", dir.join("lib.a")),
+            ("TYPHOON_MEMORY_LIMIT", ""),
+            ("TMPDIR", dir.join("tmp")),
+            ("RECORD", dir.path()),
+        ];
+        return Child(exe=env.current_exe().expect("the path of this compiler"), dir=dir, vars=vars);
+    }
+
+    fn path(self, name: str) -> str {
+        return self.dir.join(name);
+    }
+
+    fn read(self, name: str) -> str {
+        return fs.read_text(self.path(name)).expect(f"read {name}");
+    }
+
+    # Runs the compiler with one more variable, `name=value`, and `input` as its stdin.
+    fn start_with(self, name: str, value: str, input: str, args: list<str>) -> Outcome {
+        let command = process.command(self.exe).args(args).stdin(input);
+        for pair in self.vars {
+            let _ = command.env(pair[0], pair[1]);
+        }
+        let ended = command.env(name, value).output().expect("start this compiler");
+        let left = fs.list_dir(self.path("tmp")).expect("list tmp");
+        check_true(len(left) == 0, f"{args} left {left} in the temporary directory");
+        return Outcome(
+            code=ended.status().exit_code(),
+            out=ended.stdout().decode_lossy(),
+            err=ended.stderr().decode_lossy(),
+        );
+    }
+
+    fn start(self, args: list<str>) -> Outcome {
+        return self.start_with("ENDING", "", "", args);
+    }
+
+    fn check(self, args: list<str>, code: int, out: str, err: str) {
+        let got = self.start(args);
+        check_text(f"{got.code} {got.out}", f"{code} {out}", f"{args}, exit code and stdout");
+        check_text(first_line(got.err), err, f"{args}, stderr");
+    }
+}
+
+fn test_child_exit_codes() {
+    let child = Child.new();
+    let (good, bad, absent) = (child.path("a.ty"), child.path("bad.ty"), child.path("no.ty"));
+    let unknown = "error: cannot find value `total` in this scope";
+    child.check(["--version"], 0, "typhoon-stage1 0.1.0\n", "");
+    child.check(["check", good], 0, "", "");
+    for name in ["check", "emit-ir", "build", "run", "dump-hir"] {
+        child.check([name, bad], 1, "", unknown);
+    }
+    for name in ["check", "emit-ir", "build", "run", "dump-hir", "dump-ast", "dump-tokens"] {
+        child.check([name, f"{good}/"], 2, "", f"error: cannot read `{good}/`: not found");
+        child.check([name, absent], 2, "", f"error: cannot read `{absent}`: not found");
+        let limited = child.start_with("TYPHOON_MEMORY_LIMIT", "1.5", "", [name, good]);
+        check_text(
+            f"{limited.code} {limited.out}{limited.err}",
+            "2 error: TYPHOON_MEMORY_LIMIT must be a positive whole number of MiB, or `off`, not `1.5`\n",
+            f"{name} with a wrong memory limit",
+        );
+    }
+    child.check(["build", good, "-O4"], 2, "", "error: invalid value '4' for '-O <LEVEL>': 4 is not in 0..=3");
+    let wasm = "error: target `wasm` is not supported in this compiler; only `native` is supported";
+    child.check(["build", good, "--target", "wasm"], 2, "", wasm);
+    child.check(["build", good, "--target=x"], 2, "", "error: unknown target `x`: expected `native` or `wasm`");
+    child.check(["dump-tokens", good, "x"], 2, "", "error: unexpected argument 'x' found");
+    check_true(child.start(["dump-tokens", good]).out.endswith("\n"), "the tokens end in a line break");
+    check_true(child.start(["dump-ast", good]).out.endswith("\n"), "the tree ends in a line break");
+    # An entry file that is a pipe can be read only once.
+    for name in ["check", "emit-ir", "build", "run", "dump-hir", "dump-ast", "dump-tokens"] {
+        let args = if name == "build" { [name, "/dev/stdin", "-o", child.path("piped")] } else { [name, "/dev/stdin"] };
+        let piped = child.start_with("ENDING", "", HELLO, args);
+        check_true(piped.code == 0, f"{name} of a pipe: {piped.err}");
+    }
+    child.dir.cleanup_ignore_errors();
+}
+
+fn test_child_build() {
+    let child = Child.new();
+    let (good, out) = (child.path("a.ty"), child.path("new/prog"));
+    let ir = child.start(["emit-ir", good]).out;
+    child.check(["build", good, "-o", out], 0, "", "");
+    check_true(fs.is_file(out) and not fs.exists(f"{out}.ll"), "build writes only the executable");
+    check_text(child.read("ir.txt"), ir, "clang reads what emit-ir prints");
+    check_true(child.read("args.txt").startswith("-O2\n"), "the default level is 2");
+    child.check(["build", good, "-O", "0", "--emit-ir", "-o", out], 0, "", "");
+    check_true(child.read("args.txt").startswith("-O0\n"), "the level reaches clang");
+    check_text(child.read("new/prog.ll"), ir, "--emit-ir writes the IR beside the executable");
+
+    # Without `-o` the executable goes to the current directory.
+    let enter = "cd \"$0\" && exec \"$@\"";
+    let here = process.command("sh").args(["-c", enter, child.path("tmp"), child.exe, "build", good]);
+    for pair in child.vars {
+        let _ = here.env(pair[0], pair[1]);
+    }
+    check_true(here.status().expect("start sh").success(), "build without an output");
+    fs.remove_file(child.path("tmp/a")).expect("the executable in the current directory");
+
+    # When linking fails, only `--keep-temps` leaves the IR, and nothing else changes.
+    let failing = ["build", good, "-o", child.path("sub/late"), "--emit-ir"];
+    let failed = child.start_with("CLANG_FAILS", "1", "", failing);
+    check_text(f"{failed.code} {failed.out}{failed.err}", "1 linking failed:\nno such luck\n\n", "clang fails");
+    check_true(not fs.exists(child.path("sub/late.ll")), "--emit-ir leaves no IR when linking fails");
+    failing.append("--keep-temps");
+    check_true(child.start_with("CLANG_FAILS", "1", "", failing).code == 1, "clang fails with --keep-temps");
+    check_text(child.read("sub/late.ll"), ir, "--keep-temps leaves the IR when linking fails");
+    check_true(len(fs.list_dir(child.path("sub")).expect("list sub")) == 1, "a failed build leaves no other file");
+
+    # Outputs that would destroy something are refused before anything is written.
+    let taken = child.path("new");
+    child.check(["build", good, "-o", taken], 1, "", f"error: output path `{taken}` is a directory");
+    let pipe = child.path("pipe");
+    check_true(process.command("mkfifo").arg(pipe).status().expect("run mkfifo").success(), "mkfifo");
+    child.check(["build", good, "-o", pipe], 1, "", f"error: output path `{pipe}` is not a regular file");
+    child.check(["build", good, "-o", good], 1, "", f"error: `{good}` is the source file, which would be overwritten");
+    let ll = child.path("x.ll");
+    let replaced = f"error: the LLVM IR would replace the executable `{ll}`";
+    child.check(["build", good, "-o", ll, "--emit-ir"], 1, "", replaced);
+    let source = child.path("src.ll");
+    fs.write_text(source, HELLO).expect("write src.ll");
+    let beside = ["build", source, "--keep-temps", "-o", child.path("src")];
+    child.check(beside, 1, "", f"error: `{source}` is the source file, which would be overwritten");
+    check_text(child.read("src.ll") + child.read("a.ty"), HELLO + HELLO, "the source files are unchanged");
+    check_true(not fs.exists(ll) and not fs.exists(child.path("src")), "a refused build writes nothing");
+    child.dir.cleanup_ignore_errors();
+}
+
+fn test_child_run() {
+    let child = Child.new();
+    let good = child.path("a.ty");
+    let args = ["run", good, "-O1", "--", "x", "", "--", "-O9", "b c"];
+    let printed = "[x]\n[]\n[--]\n[-O9]\n[b c]\nsome input";
+    for sample in [("exit 0", 0), ("exit 7", 7), ("exit 255", 255), ("kill -TERM $$", 143), ("kill -KILL $$", 137)] {
+        let (ending, code) = sample;
+        let got = child.start_with("ENDING", ending, "some input", args);
+        let expected = f"{code} {printed}to-stderr\n";
+        check_text(f"{got.code} {got.out}{got.err}", expected, f"run a program that ends with `{ending}`");
+    }
+    check_true(child.read("args.txt").startswith("-O1\n"), "run passes the level to clang");
+    check_true(child.start_with("CLANG_FAILS", "1", "", args).code == 1, "run when clang fails");
+    check_true(child.start_with("TYPHOON_RUNTIME_LIB", "/no/such.a", "", args).code == 1, "run without a runtime");
+    let unusable = child.start_with("TMPDIR", "/no/such/dir", "", args);
+    check_text(f"{unusable.code} {unusable.out}", "1 ", "run without a temporary directory");
+    child.dir.cleanup_ignore_errors();
+}
+
+fn test_live_link() {
+    if env.get("TYPHOON_DRIVER_LIVE_LINK_TEST") != "1" {
+        return;
+    }
+    let dir = sample_dir();
+    let (good, first, second) = (dir.join("a.ty"), dir.join("first"), dir.join("second"));
+    let exe = env.current_exe().expect("the path of this compiler");
+    for output in [first, second] {
+        let built = process.command(exe).args(["build", good, "-o", output]).output().expect("build a.ty");
+        check_text(built.stderr().decode_lossy(), "", "stderr of a build");
+    }
+    let bytes_a = fs.read_bytes(first).expect("read the first executable");
+    check_true(bytes_a == fs.read_bytes(second).expect("read the second executable"), "two builds are identical");
+    let ran = process.command(exe).args(["run", good]).output().expect("run a.ty");
+    check_text(
+        f"{ran.status().exit_code()} {ran.stdout().decode_lossy()}{ran.stderr().decode_lossy()}",
+        "0 Hello, Typhoon!\n",
+        "run a.ty",
+    );
+    dir.cleanup_ignore_errors();
+}
+
+pub fn run_cli_self_test() {
+    test_accepted_lines();
+    test_rejected_lines();
+    test_help_lines();
+    test_entry_paths();
+    test_emit_ir_to();
+    test_link_inputs();
+    test_child_exit_codes();
+    test_child_build();
+    test_child_run();
+    test_live_link();
+}

@@ -327,6 +327,23 @@ pub fn validate_output_path(output_path: str) -> Result<None, str> {
     return Ok(None);
 }
 
+# Validates `output_path` as the place of an executable: besides what
+# `validate_output_path` refuses, an existing directory, and a device such as
+# `/dev/null`, which publishing the executable would replace.
+pub fn check_executable_path(output_path: str) -> Result<None, str> {
+    let out_ok = validate_output_path(output_path);
+    if out_ok is Err {
+        return Err(out_ok);
+    }
+    if fs.is_dir(output_path) {
+        return Err(f"output path `{output_path}` is a directory");
+    }
+    if fs.exists(output_path) and not fs.is_file(output_path) {
+        return Err(f"output path `{output_path}` is not a regular file");
+    }
+    return Ok(None);
+}
+
 # Assembles the exact `clang` argv for linking LLVM IR piped over stdin,
 # validating `link_files` and `extra_libs` against `os_name`.
 #
@@ -432,7 +449,7 @@ pub fn create_stage_dir_for_output(output_path: str) -> Result<str, str> {
     if raw_parent != "" {
         let mk = fs.create_dir_all(raw_parent);
         if mk is Err {
-            return Err(mk.message());
+            return Err(f"linking failed: cannot create `{raw_parent}`: {mk.message()}");
         }
     }
     let safe_parent = if parent_dir == "." { "." } else { safe_clang_file_path(parent_dir) };
@@ -482,12 +499,9 @@ fn verify_staged_output(clang_path: str, stage_path: str, output_path: str) -> R
 # Atomically publishes a verified same-volume staged output into `output_path`,
 # preserving executable permissions and rejecting directory targets.
 pub fn publish_staged_output(stage_path: str, output_path: str) -> Result<None, str> {
-    let out_ok = validate_output_path(output_path);
+    let out_ok = check_executable_path(output_path);
     if out_ok is Err {
         return Err(out_ok);
-    }
-    if fs.is_dir(output_path) {
-        return Err(f"output path `{output_path}` is a directory");
     }
     let mv_bin = resolve_mv_binary();
     let res = process.command(mv_bin).args(["-f", "--", stage_path, output_path]).output();
@@ -520,12 +534,9 @@ pub fn link_ir(
     output_path: str,
     opts: LinkOptions,
 ) -> Result<None, str> {
-    let out_ok = validate_output_path(output_path);
+    let out_ok = check_executable_path(output_path);
     if out_ok is Err {
         return Err(out_ok);
-    }
-    if fs.is_dir(output_path) {
-        return Err(f"output path `{output_path}` is a directory");
     }
     let precheck = build_clang_args(tc, output_path, opts);
     if precheck is Err {
