@@ -1,0 +1,153 @@
+# The methods of `Result<T, E>`, and `int.parse` and `float.parse`, which return one.
+
+import ast.nodes.Arg;
+import ast.ops.Variant;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.builtin_args;
+import sema.hir_kinds.NumberKind;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.result;
+import sema.rules_types;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait ResultMethods {
+    fn check_result_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_parse(
+        self,
+        kind: NumberKind,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl ResultMethods for Checker {
+    # `is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or` and `unwrap_err` on a `Result`.
+    fn check_result_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let method = name.as_str();
+        let owner = self.types.name(recv.ty);
+        let wanted: list<int> = [];
+        match method {
+            "is_ok" | "is_err" | "unwrap" | "unwrap_err" => {}
+            "expect" => { wanted.append(types_defs.TYPE_STR); }
+            "unwrap_or" => { wanted.append(self.payload_ty(recv.ty, Variant.Ok_)); }
+            _ => {
+                report_unknown_method(self, owner, name, args);
+                return self.error_expr(span);
+            }
+        }
+        let checked = self.builtin_args(owner, method, args, wanted, span);
+        if checked is None {
+            return self.error_expr(span);
+        }
+        match method {
+            "is_ok" => { return variant_test(recv, Variant.Ok_, span); }
+            "is_err" => { return variant_test(recv, Variant.Err_, span); }
+            "unwrap_or" => {
+                let kind = HirExprKind.ResultUnwrapOr(value=recv, default=checked[0]);
+                return HirExpr.new(kind, wanted[0], span);
+            }
+            _ => {}
+        }
+        let expected = if method == "unwrap_err" { Variant.Err_ } else { Variant.Ok_ };
+        if not renders_other(self, name, recv.ty, expected) {
+            return self.error_expr(span);
+        }
+        let mut message: HirExpr | None = None;
+        if len(checked) > 0 {
+            message = checked[0];
+        }
+        let kind = HirExprKind.ResultUnwrap(value=recv, expected=expected, message=message);
+        return HirExpr.new(kind, self.payload_ty(recv.ty, expected), span);
+    }
+
+    # `int.parse(s)` and `float.parse(s)`
+    fn check_parse(
+        self,
+        kind: NumberKind,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let is_int = kind == NumberKind.Int;
+        let receiver = if is_int { "int" } else { "float" };
+        let number = if is_int { types_defs.TYPE_INT } else { types_defs.TYPE_FLOAT };
+        let text = types_defs.TYPE_STR;
+        let checked = self.builtin_args(receiver, "parse", args, [text], span);
+        if checked is None {
+            return self.error_expr(span);
+        }
+        let ty = self.types.result_of(number, text);
+        return HirExpr.new(HirExprKind.ParseNumber(kind=kind, text=checked[0]), ty, span);
+    }
+}
+
+fn variant_test(recv: HirExpr, variant: Variant, span: tuple<int, int, int>) -> HirExpr {
+    let kind = HirExprKind.IsVariant(value=recv, variant=variant, negated=False);
+    return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+}
+
+# Reports a method `name` that the `Result` type spelled `owner` does not have, once the
+# arguments are checked.
+fn report_unknown_method(c: Checker, owner: str, name: Ident, args: list<Arg>) {
+    for arg in args {
+        let _ = c.check_expr(arg.value);
+    }
+    let diag = diag_types.Diagnostic.error(f"`{owner}` has no method `{name.as_str()}`");
+    diag.add_label(name.span, "unknown method");
+    diag.add_help("a `Result` has `is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or` and `unwrap_err`");
+    c.error(diag);
+}
+
+# Whether the panic message of the method `name`, which takes the payload of the variant
+# `expected`, can show that of the other one. It needs `Repr`; unit is shown as `None`.
+fn renders_other(c: Checker, name: Ident, result_ty: int, expected: Variant) -> bool {
+    let other = if expected == Variant.Ok_ { Variant.Err_ } else { Variant.Ok_ };
+    let payload = c.payload_ty(result_ty, other);
+    if payload == types_defs.TYPE_UNIT or payload == types_defs.TYPE_ERROR {
+        return True;
+    }
+    if c.ensure_repr(payload, name.span) {
+        return True;
+    }
+    if c.derive_failed_in(payload, [BuiltinTrait.Repr]) {
+        return False;
+    }
+    let ty = c.types.name(payload);
+    let fix = if is_type_param(c, payload) {
+        f"add the bound `{ty}: Repr`"
+    } else {
+        "add `@derive(Repr)`"
+    };
+    let diag = diag_types.Diagnostic.error(
+        f"`{name.as_str()}` needs `{ty}` to implement `Repr`",
+    );
+    diag.add_label(name.span, f"the panic message shows the `{other.as_str()}` payload");
+    diag.add_help(f"{fix}, or test the variant with `is {other.as_str()}`");
+    c.error(diag);
+    return False;
+}
+
+fn is_type_param(c: Checker, ty: int) -> bool {
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => { return c.is_opaque(id); }
+        _ => { return False; }
+    }
+}

@@ -1,0 +1,154 @@
+# Reading and storing the elements of `bytes`, and its methods.
+#
+# Literals, `len`, `bytes()`, `ord`, `chr` and the bit conversions of `float` are in
+# `sema.rules_builtins`, the operators in `sema.rules_values`, and slices in
+# `sema.exprs_index`.
+
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.builtin_args;
+import sema.hir_kinds.BytesMethod;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait BytesChecks {
+    fn check_bytes_index(self, value: HirExpr, index: Expr, span: tuple<int, int, int>) -> HirExpr;
+    fn finish_bytes_index_assign(
+        self,
+        bytes: HirExpr,
+        index: Expr,
+        value: HirExpr,
+    ) -> HirStmt | None;
+    fn check_bytes_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl BytesChecks for Checker {
+    # `b[index]` on `bytes`.
+    fn check_bytes_index(self, value: HirExpr, index: Expr, span: tuple<int, int, int>) -> HirExpr {
+        let int_ty = types_defs.TYPE_INT;
+        let at = self.check_expr(index);
+        if at.ty != types_defs.TYPE_ERROR and at.ty != int_ty {
+            let found = self.types.name(at.ty);
+            let diag = diag_types.Diagnostic.error(
+                f"a bytes index must be an `int`, found `{found}`",
+            );
+            diag.add_label(at.span, f"this is {assign.a_type(found)}");
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        let kind = HirExprKind.Bytes(HirBytesExpr.Get(bytes=value, index=at));
+        return HirExpr.new(kind, int_ty, span);
+    }
+
+    # `b[index] = value` on `bytes`, once the value is checked, whether assigned alone or
+    # unpacked from a tuple.
+    fn finish_bytes_index_assign(
+        self,
+        bytes: HirExpr,
+        index: Expr,
+        value: HirExpr,
+    ) -> HirStmt | None {
+        let int_ty = types_defs.TYPE_INT;
+        let at = self.expect_ty(self.check_expr(index), int_ty);
+        if not self.assignable(int_ty, value.ty) {
+            self.mismatch(value.span, int_ty, value.ty);
+            return None;
+        }
+        return HirStmt.SetByte(bytes=bytes, index=at, value=self.coerce(value, int_ty));
+    }
+
+    # The methods of `bytes`.
+    fn check_bytes_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let method = name.as_str();
+        let op = method_named(method);
+        if op is None {
+            report_unknown_method(self, name, args);
+            return self.error_expr(span);
+        }
+        let ret = result_of_method(self, op);
+        let checked = method_args(self, op, args, span);
+        if checked is None {
+            return self.error_expr(span);
+        }
+        let kind = HirExprKind.Bytes(HirBytesExpr.Method(op=op, recv=recv, args=checked));
+        return HirExpr.new(kind, ret, span);
+    }
+}
+
+fn method_named(name: str) -> BytesMethod | None {
+    for op in BytesMethod.values() {
+        if op.as_str() == name {
+            return op;
+        }
+    }
+    return None;
+}
+
+fn result_of_method(c: Checker, op: BytesMethod) -> int {
+    let text = types_defs.TYPE_STR;
+    match op {
+        BytesMethod.Append | BytesMethod.Extend | BytesMethod.Clear => {
+            return types_defs.TYPE_UNIT;
+        }
+        BytesMethod.Find => { return types_defs.TYPE_INT; }
+        BytesMethod.StartsWith | BytesMethod.EndsWith => { return types_defs.TYPE_BOOL; }
+        BytesMethod.Decode => { return c.types.result_of(text, text); }
+        BytesMethod.DecodeLossy => { return text; }
+    }
+}
+
+# The checked arguments of the method `op`; `None` after reporting a mistake in them.
+fn method_args(
+    c: Checker,
+    op: BytesMethod,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> list<HirExpr> | None {
+    let method = op.as_str();
+    match op {
+        BytesMethod.Extend | BytesMethod.Find | BytesMethod.StartsWith | BytesMethod.EndsWith => {
+            let arg = c.check_bytes_or_str_arg("bytes", method, args, span);
+            if arg is None {
+                return None;
+            }
+            return [arg];
+        }
+        BytesMethod.Append => {
+            return c.builtin_args("bytes", method, args, [types_defs.TYPE_INT], span);
+        }
+        BytesMethod.Clear | BytesMethod.Decode | BytesMethod.DecodeLossy => {
+            return c.builtin_args("bytes", method, args, [], span);
+        }
+    }
+}
+
+# Reports a method `name` that `bytes` does not have, once the arguments are checked.
+fn report_unknown_method(c: Checker, name: Ident, args: list<Arg>) {
+    for arg in args {
+        let _ = c.check_expr(arg.value);
+    }
+    let diag = diag_types.Diagnostic.error(f"`bytes` has no method `{name.as_str()}`");
+    diag.add_label(name.span, "unknown method");
+    diag.add_help("`bytes` has `append`, `extend`, `clear`, `find`, `startswith`, `endswith`, `decode` and `decode_lossy`");
+    c.error(diag);
+}

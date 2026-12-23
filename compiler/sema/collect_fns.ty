@@ -223,7 +223,8 @@ fn collect_params(c: Checker, decl: FnDecl, self_ty: int | None) -> list<ParamSi
     return params;
 }
 
-fn param_type(c: Checker, param: Param, self_ty: int | None) -> int {
+# The type of `param`, where an untyped `self` is a `self_ty`.
+pub fn param_type(c: Checker, param: Param, self_ty: int | None) -> int {
     let written = param.ty;
     if written is not None {
         return c.resolve_type(written);

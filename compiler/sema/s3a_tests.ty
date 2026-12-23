@@ -1,0 +1,22 @@
+# Self-tests of the passes for declared traits and their default methods, for `Result`,
+# `?` and number parsing, and for the elements and methods of `bytes`.
+
+import sema.s3a_tests_bytes;
+import sema.s3a_tests_defaults;
+import sema.s3a_tests_nodes;
+import sema.s3a_tests_outcomes;
+import sema.s3a_tests_propagate;
+import sema.s3a_tests_results;
+import sema.s3a_tests_shared;
+import sema.s3a_tests_traits;
+
+pub fn run() {
+    s3a_tests_traits.run();
+    s3a_tests_defaults.run();
+    s3a_tests_shared.run();
+    s3a_tests_results.run();
+    s3a_tests_propagate.run();
+    s3a_tests_outcomes.run();
+    s3a_tests_bytes.run();
+    s3a_tests_nodes.run();
+}

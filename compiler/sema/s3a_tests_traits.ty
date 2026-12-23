@@ -1,0 +1,344 @@
+# Self-tests of the traits a program declares, and the signatures of their methods.
+
+import sema.s1b_tests_support as tests;
+
+fn test_methods_with_and_without_a_default() {
+    tests.accepts(
+        "methods with and without a default",
+        [
+            "trait Empty {}",
+            "pub trait Shape {",
+            "    fn area(self) -> int;",
+            "    fn scaled(self, by: int, other: Self) -> list<Self>;",
+            "    fn describe(self, prefix: str) -> str { f\"{prefix}{self.area()}\" }",
+            "    fn quiet(self) {}",
+            "}",
+            "struct Square { side: int }",
+            "impl Shape for Square {",
+            "    fn area(self) -> int { self.side * self.side }",
+            "    fn scaled(self, by: int, other: Self) -> list<Self> { [self, other, Square(side=by)] }",
+            "}",
+            "struct Dot {}",
+            "impl Empty for Dot {}",
+            "impl Shape for Dot {",
+            "    fn describe(self, prefix: str) -> str { prefix }",
+            "    fn scaled(self, by: int, other: Dot) -> list<Dot> { [other] }",
+            "    fn area(self) -> int { 0 }",
+            "    fn quiet(self) { print(\"dot\"); }",
+            "}",
+            "fn main() {",
+            "    let s = Square(side=2);",
+            "    print(s.describe(\"a\"), len(s.scaled(3, s)));",
+            "    s.quiet();",
+            "    let d = Dot();",
+            "    print(d.describe(prefix=\"b\"), d.area());",
+            "    d.quiet();",
+            "}",
+        ],
+        [
+            "fn Square.area(self: Square) -> int [id=0, sym=ty_method_Square.area, mod=<entry>]",
+            "  return (self:Square.side:int * self:Square.side:int):int",
+            "fn Square.scaled(self: Square, by: int, other: Square) -> list<Square> [id=1, sym=ty_method_Square.scaled, mod=<entry>]",
+            "  return [self:Square, other:Square, Square(side=by:int):Square]:list<Square>",
+            "fn Square.describe(self: Square, prefix: str) -> str [id=2, sym=ty_method_Square.describe, mod=<entry>]",
+            "  return f({prefix:str}, {Square.area(self:Square):int}):str",
+            "fn Square.quiet(self: Square) -> None [id=3, sym=ty_method_Square.quiet, mod=<entry>]",
+            "fn Dot.describe(self: Dot, prefix: str) -> str [id=4, sym=ty_method_Dot.describe, mod=<entry>]",
+            "  return prefix:str",
+            "fn Dot.scaled(self: Dot, by: int, other: Dot) -> list<Dot> [id=5, sym=ty_method_Dot.scaled, mod=<entry>]",
+            "  return [other:Dot]:list<Dot>",
+            "fn Dot.area(self: Dot) -> int [id=6, sym=ty_method_Dot.area, mod=<entry>]",
+            "  return 0:int",
+            "fn Dot.quiet(self: Dot) -> None [id=7, sym=ty_method_Dot.quiet, mod=<entry>]",
+            "  print(\"dot\":str):None",
+            "fn main() -> None [id=8, sym=ty_user_main, mod=<entry>]",
+            "  local s: Square",
+            "  local d: Dot",
+            "  s = Square(side=2:int):Square",
+            "  print(Square.describe(s:Square, \"a\":str):str, len(Square.scaled(s:Square, 3:int, s:Square):list<Square>):int):None",
+            "  Square.quiet(s:Square):None",
+            "  d = Dot():Dot",
+            "  print(Dot.describe(d:Dot, \"b\":str):str, Dot.area(d:Dot):int):None",
+            "  Dot.quiet(d:Dot):None",
+        ],
+    );
+}
+
+fn test_names_that_are_taken() {
+    tests.rejects(
+        "names that are taken",
+        [
+            "trait A {}",
+            "trait A { fn go(self) {} }",
+            "trait Eq {}",
+            "trait Hash { fn __hash__(self) -> int; }",
+            "struct A { n: int }",
+            "fn A() {}",
+            "const A: int = 1;",
+            "trait B {}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "impl B for P {}",
+            "fn main() {}",
+        ],
+        [
+            "the name `A` is defined multiple times / ^[A] `A` redefined here / -[A] previous definition here",
+            "`Eq` is a builtin trait / ^[Eq] a builtin trait cannot be redeclared / note: see DESIGN.md section 3.11 / help: pick another name",
+            "`Hash` is a builtin trait / ^[Hash] a builtin trait cannot be redeclared / note: see DESIGN.md section 3.11 / help: pick another name",
+            "the name `A` is defined multiple times / ^[A] `A` redefined here / -[A] previous definition here",
+            "the name `A` is defined multiple times / ^[A] `A` redefined here / -[A] previous definition here",
+            "the name `A` is defined multiple times / ^[A] `A` redefined here / -[A] previous definition here",
+        ],
+    );
+}
+
+fn test_reserved_names() {
+    tests.rejects(
+        "reserved names",
+        [
+            "trait Result { fn a(self); }",
+            "trait bytes {}",
+            "trait C {",
+            "    fn Result(self);",
+            "    fn b(self, Result: int);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `bytes` is reserved for the builtin type / ^[bytes] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+        ],
+    );
+}
+
+fn test_methods_without_self() {
+    tests.rejects(
+        "methods without `self`",
+        [
+            "trait A {",
+            "    fn none();",
+            "    fn typed(x: int) -> int;",
+            "    fn defaulted(x: int) -> int { x }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {",
+            "    fn none() {}",
+            "    fn typed(self, x: int) -> int { x }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "the trait method `none` must take `self` as its first parameter / ^[none] expected `self` here / note: see DESIGN.md section 3.11",
+            "the trait method `none` must take `self` as its first parameter / ^[none] expected `self` here / note: see DESIGN.md section 3.11",
+            "the trait method `typed` must take `self` as its first parameter / ^[x: int] expected `self` here / note: see DESIGN.md section 3.11",
+            "the trait method `defaulted` must take `self` as its first parameter / ^[x: int] expected `self` here / note: see DESIGN.md section 3.11",
+        ],
+    );
+}
+
+fn test_a_method_declared_twice() {
+    tests.rejects(
+        "a method declared twice",
+        [
+            "trait A {",
+            "    fn go(self);",
+            "    fn go(self) -> int { nope }",
+            "    fn other(self);",
+            "    fn go(self);",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "fn main() {}",
+        ],
+        [
+            "`P` has two members named `go` / ^[A] `impl A for P` adopts the default `go` / -[A] `impl A for P` requires `go` / note: the fields, methods, associated functions and trait methods of a struct share one namespace / help: a struct cannot implement two traits that declare a method of the same name",
+            "`P` has two members named `go` / ^[A] `impl A for P` requires `go` / -[A] `impl A for P` requires `go` / note: the fields, methods, associated functions and trait methods of a struct share one namespace / help: a struct cannot implement two traits that declare a method of the same name",
+            "the method `go` is declared twice in the trait `A` / ^[go] duplicate method",
+            "the method `go` is declared twice in the trait `A` / ^[go] duplicate method",
+        ],
+    );
+}
+
+fn test_methods_that_no_type_may_have() {
+    tests.rejects(
+        "methods that no type may have",
+        [
+            "trait A {",
+            "    fn __ne__(self, other: Self) -> bool;",
+            "    fn __iadd__(self, other: Self) -> Self;",
+            "    fn __ior__(self, other: Self) -> Self;",
+            "    fn of<T>(self, x: T) -> int;",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "fn main() {}",
+        ],
+        [
+            "`__ne__` cannot be defined / ^[__ne__] `!=` is always `not __eq__` / note: see DESIGN.md section 3.11 / help: define `__eq__` instead; `a != b` calls it and negates the result",
+            "method name `__iadd__` is reserved for future in-place compound assignment / ^[__iadd__] reserved dunder name / help: implement `__add__` instead (compound assignment dispatches to `__add__`), or pick another method name",
+            "method name `__ior__` is reserved for future in-place compound assignment / ^[__ior__] reserved dunder name / help: pick another method name",
+            "the method `of` cannot have type parameters of its own / ^[T] type parameter on a method / note: see DESIGN.md section 3.9 / help: make the struct generic instead, or write a generic free function that takes the instance as a parameter",
+            "cannot find type `T` in this scope / ^[T] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_types_that_do_not_exist() {
+    tests.rejects(
+        "types that do not exist",
+        [
+            "trait A {",
+            "    fn param(self, x: Nope) -> int;",
+            "    fn ret(self) -> list<Nope>;",
+            "    fn both(self, x: Nope, y: dict<list<int>, int>) -> list<None>;",
+            "    fn fine(self, x: Self) -> Self { nope }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {",
+            "    fn param(self) {}",
+            "}",
+            "trait B { fn fine(self, x: Self, y: list<Self | None>) -> dict<str, Self>; }",
+            "fn main() {",
+            "    P(n=1).ret();",
+            "    P(n=1).fine(1);",
+            "}",
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`list<int>` cannot be a dict key / ^[dict<list<int>, int>] `list<int>` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`list<None>` has no values / ^[list<None>] `None` is not a value type",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`P` has no method `ret` / ^[ret] unknown method",
+            "mismatched types: expected `P`, found `int` / ^[1] expected `P`, found `int`",
+        ],
+    );
+}
+
+fn test_several_mistakes_in_one_signature() {
+    tests.rejects(
+        "several mistakes in one signature",
+        [
+            "trait A {",
+            "    fn __ne__<T>(x: Nope, y: Nope) -> Nope;",
+            "    fn __ne__() -> int;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "the method `__ne__` cannot have type parameters of its own / ^[T] type parameter on a method / note: see DESIGN.md section 3.9 / help: make the struct generic instead, or write a generic free function that takes the instance as a parameter",
+            "the trait method `__ne__` must take `self` as its first parameter / ^[x: Nope] expected `self` here / note: see DESIGN.md section 3.11",
+            "`__ne__` cannot be defined / ^[__ne__] `!=` is always `not __eq__` / note: see DESIGN.md section 3.11 / help: define `__eq__` instead; `a != b` calls it and negates the result",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "the trait method `__ne__` must take `self` as its first parameter / ^[__ne__] expected `self` here / note: see DESIGN.md section 3.11",
+            "the method `__ne__` is declared twice in the trait `A` / ^[__ne__] duplicate method",
+            "`__ne__` cannot be defined / ^[__ne__] `!=` is always `not __eq__` / note: see DESIGN.md section 3.11 / help: define `__eq__` instead; `a != b` calls it and negates the result",
+        ],
+    );
+}
+
+fn test_a_struct_that_does_not_keep_the_contract() {
+    tests.rejects(
+        "a struct that does not keep the contract",
+        [
+            "trait A {",
+            "    fn one(self, x: int) -> int;",
+            "    fn two(self) -> str;",
+            "    fn three(self) -> int { 3 }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {",
+            "    fn one(self, x: str) -> int { 1 }",
+            "    fn three(self) -> str { \"\" }",
+            "}",
+            "struct Q { n: int }",
+            "impl Q { fn two(self) -> str { \"\" } }",
+            "fn main() {",
+            "    print(P(n=1).two(), Q(n=1).three());",
+            "}",
+        ],
+        [
+            "the method `one` of `P` does not match the trait `A` / ^[one] expected `fn one(self, x: int) -> int` / -[one] `A` declares it here / note: found `fn one(self, x: str) -> int` / note: `Self` in a trait stands for the implementing struct",
+            "`P` does not implement the method `two` required by the trait `A` / ^[A] `two` is missing / -[two] required by this declaration / help: add `fn two(self) -> str` to `impl A for P { ... }`",
+            "the method `three` of `P` does not match the trait `A` / ^[three] expected `fn three(self) -> int` / -[three] `A` declares it here / note: found `fn three(self) -> str` / note: `Self` in a trait stands for the implementing struct",
+            "`P` has no method `two` / ^[two] unknown method",
+            "`Q` has no method `three` / ^[three] unknown method",
+        ],
+    );
+}
+
+fn test_a_trait_is_not_a_type() {
+    tests.rejects(
+        "a trait is not a type",
+        [
+            "trait A { fn go(self); }",
+            "struct P { a: A }",
+            "fn f(x: A, y: list<A>) -> A | None { None }",
+            "fn main() {",
+            "    let a: A = P(a=1);",
+            "    let b = A;",
+            "    let c = A();",
+            "    let d = A.go(1);",
+            "}",
+        ],
+        [
+            "the trait `A` cannot be used as a type / ^[A] a trait is not a type / note: traits are dispatched statically and have no values of their own, see DESIGN.md section 3.11 / help: take a type parameter bounded by it instead: `fn f<T: A>(x: T)`",
+            "the trait `A` cannot be used as a type / ^[A] a trait is not a type / note: traits are dispatched statically and have no values of their own, see DESIGN.md section 3.11 / help: take a type parameter bounded by it instead: `fn f<T: A>(x: T)`",
+            "the trait `A` cannot be used as a type / ^[A] a trait is not a type / note: traits are dispatched statically and have no values of their own, see DESIGN.md section 3.11 / help: take a type parameter bounded by it instead: `fn f<T: A>(x: T)`",
+            "the trait `A` cannot be used as a type / ^[A] a trait is not a type / note: traits are dispatched statically and have no values of their own, see DESIGN.md section 3.11 / help: take a type parameter bounded by it instead: `fn f<T: A>(x: T)`",
+            "the trait `A` cannot be used as a type / ^[A] a trait is not a type / note: traits are dispatched statically and have no values of their own, see DESIGN.md section 3.11 / help: take a type parameter bounded by it instead: `fn f<T: A>(x: T)`",
+            "cannot find value `A` in this scope / ^[A] not found in this scope",
+            "cannot find function `A` in this scope / ^[A] not found in this scope",
+            "cannot find value `A` in this scope / ^[A] not found in this scope",
+        ],
+    );
+}
+
+fn test_builtin_methods_in_a_declared_trait() {
+    tests.accepts(
+        "builtin methods in a declared trait",
+        [
+            "trait Named {",
+            "    fn __repr__(self) -> str;",
+            "    fn __len__(self) -> int { 0 }",
+            "}",
+            "struct P { n: int }",
+            "impl Named for P {",
+            "    fn __repr__(self) -> str { \"p\" }",
+            "}",
+            "fn main() {",
+            "    let p = P(n=1);",
+            "    print(p.__repr__(), p.__len__(), p);",
+            "}",
+        ],
+        [
+            "fn P.__repr__(self: P) -> str [id=0, sym=ty_method_P.__repr__, mod=<entry>]",
+            "  return \"p\":str",
+            "fn P.__len__(self: P) -> int [id=1, sym=ty_method_P.__len__, mod=<entry>]",
+            "  return 0:int",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  local p: P",
+            "  p = P(n=1:int):P",
+            "  print(P.__repr__(p:P):str, P.__len__(p:P):int, p:P):None",
+            "repr P = P.__repr__",
+        ],
+    );
+}
+
+pub fn run() {
+    test_methods_with_and_without_a_default();
+    test_names_that_are_taken();
+    test_reserved_names();
+    test_methods_without_self();
+    test_a_method_declared_twice();
+    test_methods_that_no_type_may_have();
+    test_types_that_do_not_exist();
+    test_several_mistakes_in_one_signature();
+    test_a_struct_that_does_not_keep_the_contract();
+    test_a_trait_is_not_a_type();
+    test_builtin_methods_in_a_declared_trait();
+}

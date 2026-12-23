@@ -1,0 +1,211 @@
+# The definition-time check of trait defaults: the body of a default method is checked
+# once where it is written, with `Self` standing for a type of which only the methods
+# of the trait are known.
+#
+# Everything the check creates is rolled back; only its diagnostics remain. The copies
+# of a default that failed are not checked again, since they would only repeat them.
+
+import ast.items.FnDecl;
+import diag.types as diag_types;
+import sema.collect_fns;
+import sema.hir_program.HirFunction;
+import sema.hooks_decls;
+import sema.protocols_synth;
+import sema.resolve;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitInfo;
+import sema.symbols.FnSig;
+import sema.symbols.ParamSig;
+import sema.traits_conform;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+# The symbol of what no backend ever sees.
+const THROWAWAY: str = "ty_definition_check";
+
+pub trait DefinitionChecks {
+    fn check_definitions(self);
+    fn check_at_definition(
+        self,
+        decl: FnDecl,
+        nominal: Nominal | None,
+        env: list<tuple<str, int>>,
+        name: str,
+    );
+}
+
+impl DefinitionChecks for Checker {
+    # Checks every trait default once at its definition, then the generic items. What
+    # fails is poisoned, so that its uses add nothing.
+    fn check_definitions(self) {
+        for id in range(len(BuiltinTrait.values()), len(self.traits.infos)) {
+            let info = self.traits.infos[id];
+            if not info.poisoned and has_default(info) {
+                check_defaults(self, id, info);
+            }
+        }
+        self.check_generic_definitions();
+    }
+
+    # Checks the body of `decl` once as a throwaway function called `name`, with the
+    # type parameters `env`. `nominal` is the type of its `self`.
+    fn check_at_definition(
+        self,
+        decl: FnDecl,
+        nominal: Nominal | None,
+        env: list<tuple<str, int>>,
+        name: str,
+    ) {
+        let (saved_env, saved_stack) = (self.generics.env, self.generics.stack);
+        let saved_flag = self.generics.validating;
+        self.generics.env = env;
+        self.generics.stack = [];
+        self.generics.validating = True;
+        let saved_checked = self.generics.aug.swap_checked(False);
+        let sig = throwaway_sig(self, decl, nominal, name);
+        let id = len(self.sigs);
+        self.sigs.append(sig);
+        let _ = self.check_function(decl, id);
+        let _ = self.generics.aug.swap_checked(saved_checked);
+        self.generics.validating = saved_flag;
+        self.generics.stack = saved_stack;
+        self.generics.env = saved_env;
+    }
+}
+
+fn has_default(info: TraitInfo) -> bool {
+    for method in info.methods {
+        if method.has_body {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Checks the default methods of the trait `id`, and poisons those that fail.
+fn check_defaults(c: Checker, id: int, info: TraitInfo) {
+    let mark = c.mark();
+    let self_ty = opaque_param(c, "Self", [id]);
+    let nominal = c.types.nominal_of(self_ty);
+    let failed: list<int> = [];
+    for index in range(len(info.methods)) {
+        let method = info.methods[index];
+        if not method.has_body {
+            continue;
+        }
+        let before = c.generics.errors;
+        let name = f"{info.name}.{method.decl.name.as_str()}";
+        let saved_flag = c.generics.validating;
+        c.generics.validating = True;
+        c.check_at_definition(method.decl, nominal, [("Self", self_ty)], name);
+        # The functions the body requests are built for their mistakes only.
+        let built: list<HirFunction> = [];
+        c.check_instances(built);
+        c.generics.validating = saved_flag;
+        if c.generics.errors != before {
+            failed.append(index);
+        }
+    }
+    c.rollback(mark);
+    for index in failed {
+        info.methods[index].poisoned = True;
+    }
+}
+
+# The signature of `decl` as the throwaway function `name`.
+fn throwaway_sig(c: Checker, decl: FnDecl, nominal: Nominal | None, name: str) -> FnSig {
+    let mut self_ty: int | None = None;
+    if nominal is not None {
+        self_ty = c.types.nominal_ty(nominal);
+    }
+    let params: list<ParamSig> = [];
+    for param in decl.params {
+        let ty = collect_fns.param_type(c, param, self_ty);
+        params.append(ParamSig(
+            name=param.name.as_str(),
+            ty=ty,
+            span=param.name.span,
+            default=c.constant_default(param.default, ty),
+        ));
+    }
+    let written = decl.ret;
+    let ret = if written is None { types_defs.TYPE_UNIT } else { c.resolve_type(written) };
+    return FnSig(
+        name=name,
+        symbol=THROWAWAY,
+        params=params,
+        ret=ret,
+        name_span=decl.name.span,
+        self_ty=self_ty,
+        has_receiver=decl.is_method(),
+    );
+}
+
+# A struct standing for a type parameter `name` with the bounds `bounds`: it has no
+# fields, and exactly the methods of its bounds. `Ord` and `Hash` bring `Eq` along,
+# since every type that implements them declares it too.
+pub fn opaque_param(c: Checker, name: str, bounds: list<int>) -> int {
+    let all = [bound for bound in bounds];
+    let eq = BuiltinTrait.Eq.ordinal;
+    if needs_eq(all) and eq not in all {
+        all.append(eq);
+    }
+    let (struct_id, ty) = c.types.declare_class(name);
+    c.types.set_fields(struct_id, []);
+    c.traits.opaque[struct_id] = all;
+    let nominal = Nominal.Struct(struct_id);
+    for id in all {
+        let info = c.traits.infos[id];
+        if info.poisoned {
+            continue;
+        }
+        for method in info.methods {
+            let text = method.decl.name.as_str();
+            if not c.methods.contains(nominal, text) {
+                let sig = opaque_method(c, method.decl, ty, f"{name}.{text}");
+                c.methods.insert(nominal, text, len(c.sigs));
+                c.sigs.append(sig);
+            }
+        }
+    }
+    return ty;
+}
+
+fn needs_eq(bounds: list<int>) -> bool {
+    for id in bounds {
+        let builtin = BuiltinTrait.of_id(id);
+        if builtin is not None {
+            if builtin.requires_eq() {
+                return True;
+            }
+        }
+    }
+    return False;
+}
+
+# The signature of the trait method `decl` on the pseudo-struct `ty`.
+fn opaque_method(c: Checker, decl: FnDecl, ty: int, name: str) -> FnSig {
+    let at = decl.name.span;
+    let (tys, ret) = traits_conform.trait_method_types(c, decl, ty);
+    let params = [ParamSig(name="self", ty=ty, span=at, default=None)];
+    let others = traits_conform.others(decl);
+    for index in range(len(others)) {
+        let other = others[index].name;
+        params.append(ParamSig(
+            name=other.as_str(),
+            ty=tys[index],
+            span=other.span,
+            default=None,
+        ));
+    }
+    return FnSig(
+        name=name,
+        symbol=THROWAWAY,
+        params=params,
+        ret=ret,
+        name_span=at,
+        self_ty=ty,
+        has_receiver=True,
+    );
+}

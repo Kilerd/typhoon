@@ -1,0 +1,227 @@
+# Self-tests of the `?` operator.
+
+import sema.s1b_tests_support as tests;
+
+fn test_on_a_result_and_on_an_optional() {
+    tests.accepts(
+        "`?` on a result and on an optional",
+        [
+            "struct P { next: P | None, n: int }",
+            "fn find(x: int) -> Result<int, str> { if x > 0 { Ok(x) } else { Err(\"none\") } }",
+            "fn unit(x: int) -> Result<None, str> { find(x)?; Ok(None) }",
+            "fn twice(x: int) -> Result<int, str> { Ok(find(x)? + find(x - 1)?) }",
+            "fn text(x: int) -> Result<str, str> { unit(x)?; let y = find(x)?; Ok(f\"{y} {find(x)?}\") }",
+            "fn first(xs: list<int>) -> int | None { if len(xs) == 0 { None } else { xs[0] } }",
+            "fn half(xs: list<int>) -> float | None { let x = first(xs)?; float(x) / 2.0 }",
+            "fn walk(p: P) -> int | None { p.next?.next?.n }",
+            "fn tail(p: P) -> P | None { p.next?.next }",
+            "fn items() -> Result<list<int>, str> { let xs = [find(1)?, find(2)?]; return Ok(xs); }",
+            "fn main() {",
+            "    print(unit(1), unit(0), twice(2), twice(1), text(3), half([]), half([3]), items());",
+            "    print(walk(P(next=P(next=P(next=None, n=3), n=2), n=1)), tail(P(next=None, n=1)) is None);",
+            "}",
+        ],
+        [
+            "fn find(x: int) -> Result<int, str> [id=0, sym=ty_user_find, mod=<entry>]",
+            "  if (x:int > 0:int):bool:",
+            "    return Ok(x:int):Result<int, str>",
+            "  else:",
+            "    return Err(\"none\":str):Result<int, str>",
+            "fn unit(x: int) -> Result<None, str> [id=1, sym=ty_user_unit, mod=<entry>]",
+            "  find(x:int):Result<int, str>?:int",
+            "  return Ok(None:None):Result<None, str>",
+            "fn twice(x: int) -> Result<int, str> [id=2, sym=ty_user_twice, mod=<entry>]",
+            "  return Ok((find(x:int):Result<int, str>?:int + find((x:int - 1:int):int):Result<int, str>?:int):int):Result<int, str>",
+            "fn text(x: int) -> Result<str, str> [id=3, sym=ty_user_text, mod=<entry>]",
+            "  local y: int",
+            "  unit(x:int):Result<None, str>?:None",
+            "  y = find(x:int):Result<int, str>?:int",
+            "  return Ok(f({y:int}, \" \", {find(x:int):Result<int, str>?:int}):str):Result<str, str>",
+            "fn first(xs: list<int>) -> int | None [id=4, sym=ty_user_first, mod=<entry>]",
+            "  if (len(xs:list<int>):int == 0:int):bool:",
+            "    return None:int | None",
+            "  else:",
+            "    return some(xs:list<int>[0:int]:int):int | None",
+            "fn half(xs: list<int>) -> float | None [id=5, sym=ty_user_half, mod=<entry>]",
+            "  local x: int",
+            "  x = first(xs:list<int>):int | None?:int",
+            "  return some((float(x:int):float / 2.0:float):float):float | None",
+            "fn walk(p: P) -> int | None [id=6, sym=ty_user_walk, mod=<entry>]",
+            "  return some(p:P.next:P | None?:P.next:P | None?:P.n:int):int | None",
+            "fn tail(p: P) -> P | None [id=7, sym=ty_user_tail, mod=<entry>]",
+            "  return p:P.next:P | None?:P.next:P | None",
+            "fn items() -> Result<list<int>, str> [id=8, sym=ty_user_items, mod=<entry>]",
+            "  local xs: list<int>",
+            "  xs = [find(1:int):Result<int, str>?:int, find(2:int):Result<int, str>?:int]:list<int>",
+            "  return Ok(xs:list<int>):Result<list<int>, str>",
+            "fn main() -> None [id=9, sym=ty_user_main, mod=<entry>]",
+            "  print(unit(1:int):Result<None, str>, unit(0:int):Result<None, str>, twice(2:int):Result<int, str>, twice(1:int):Result<int, str>, text(3:int):Result<str, str>, half([]:list<int>):float | None, half([3:int]:list<int>):float | None, items():Result<list<int>, str>):None",
+            "  print(walk(P(next=P(next=P(next=None:P | None, n=3:int):P | None, n=2:int):P | None, n=1:int):P):int | None, (tail(P(next=None:P | None, n=1:int):P):P | None is None):bool):None",
+        ],
+    );
+}
+
+fn test_the_type_a_passes_on() {
+    tests.accepts(
+        "the type a `?` passes on",
+        [
+            "fn list_() -> Result<list<int>, str> {",
+            "    let xs: list<int> = (Ok([]) ?);",
+            "    let ys: list<int | None> = [Ok(None)?, Ok(1)?];",
+            "    Ok(xs)",
+            "}",
+            "fn opt() -> list<str> | None { let xs: list<str> = None?; xs }",
+            "fn main() { print(list_(), opt()); }",
+        ],
+        [
+            "fn list_() -> Result<list<int>, str> [id=0, sym=ty_user_list_, mod=<entry>]",
+            "  local xs: list<int>",
+            "  local ys: list<int | None>",
+            "  xs = Ok([]:list<int>):Result<list<int>, str>?:list<int>",
+            "  ys = [Ok(None:int | None):Result<int | None, str>?:int | None, Ok(some(1:int):int | None):Result<int | None, str>?:int | None]:list<int | None>",
+            "  return Ok(xs:list<int>):Result<list<int>, str>",
+            "fn opt() -> list<str> | None [id=1, sym=ty_user_opt, mod=<entry>]",
+            "  local xs: list<str>",
+            "  xs = None:list<str> | None?:list<str>",
+            "  return xs:list<str> | None",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  print(list_():Result<list<int>, str>, opt():list<str> | None):None",
+        ],
+    );
+}
+
+fn test_where_a_function_cannot_return_the_error() {
+    tests.rejects(
+        "where a function cannot return the error",
+        [
+            "fn find(x: int) -> Result<int, str> { Err(\"a\") }",
+            "fn first(xs: list<int>) -> int | None { None }",
+            "fn nothing() { find(1)?; first([])?; }",
+            "fn number() -> int { find(1)? + first([])? }",
+            "fn opt() -> int | None { find(1)? }",
+            "fn result() -> Result<int, str> { Ok(first([])?) }",
+            "fn other() -> Result<int, list<int>> { Ok(find(1)?) }",
+            "fn unit_error() -> Result<int, None> { Ok(find(1)?) }",
+            "fn broken() -> Nope { find(1)? }",
+            "fn main() { find(1)?; let x = first([])?; }",
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`?` on a `Result` requires a function returning `Result` / ^[find(1)?] this `?` would return an `Err` / note: `nothing` returns nothing",
+            "`?` on a `T | None` requires a function returning `U | None` / ^[first([])] this may be `None` / note: `nothing` returns nothing",
+            "`?` on a `Result` requires a function returning `Result` / ^[find(1)?] this `?` would return an `Err` / -[int] the function returns `int`",
+            "`?` on a `T | None` requires a function returning `U | None` / ^[first([])] this may be `None` / -[int] the function returns `int`",
+            "`?` on a `Result` requires a function returning `Result` / ^[find(1)?] this `?` would return an `Err` / -[int | None] the function returns `int | None` / help: convert explicitly: `if r is Err { return None; }`",
+            "`?` on a `T | None` requires a function returning `U | None` / ^[first([])] this may be `None` / -[Result<int, str>] the function returns `Result<int, str>` / help: convert explicitly: `if x is None { return Err(...); }`",
+            "`?` cannot convert the error type `str` into `list<int>` / ^[find(1)] this `Result` may hold a `str` / -[Result<int, list<int>>] the function returns `Result<int, list<int>>` / help: convert explicitly: `if r is Err { return Err(list<int>(...)); }`",
+            "`?` cannot convert the error type `str` into `None` / ^[find(1)] this `Result` may hold a `str` / -[Result<int, None>] the function returns `Result<int, None>` / help: convert explicitly: `if r is Err { return Err(None(...)); }`",
+            "`?` cannot be used in a `main` that returns nothing / ^[find(1)?] this `?` would return from `main` / help: declare `fn main() -> Result<None, E>`, or handle the error with `is Err`, `unwrap_or`, or `expect`",
+            "`?` cannot be used in a `main` that returns nothing / ^[first([])?] this `?` would return from `main` / help: declare `fn main() -> Result<None, E>`, or handle the error with `is Err`, `unwrap_or`, or `expect`",
+        ],
+    );
+}
+
+fn test_what_has_nothing_to_propagate() {
+    tests.rejects(
+        "what has nothing to propagate",
+        [
+            "fn find(x: int) -> Result<int, str> { Err(\"a\") }",
+            "fn f(a: int, b: Result<int, str> | None) -> Result<int, str> {",
+            "    a?;",
+            "    [1]?;",
+            "    nope?;",
+            "    b?;",
+            "    None?;",
+            "    Ok(1)?;",
+            "    let x: int = Err(\"a\")?;",
+            "    let y: str = Ok(1)?;",
+            "    let z: Nope = Ok(1)?;",
+            "    find(1)??;",
+            "    1?.foo;",
+            "    Ok(1)",
+            "}",
+            "fn g(a: int) -> int | None { let x: None = None?; None? }",
+            "fn main() {}",
+        ],
+        [
+            "`?` applies to `Result<T, E>` or `T | None`, found `int` / ^[a] this is an `int`",
+            "`?` applies to `Result<T, E>` or `T | None`, found `list<int>` / ^[[1]] this is a `list<int>`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`?` on a `T | None` requires a function returning `U | None` / ^[b] this may be `None` / -[Result<int, str>] the function returns `Result<int, str>` / help: convert explicitly: `if x is None { return Err(...); }`",
+            "`?` applies to `Result<T, E>` or `T | None`, found `None` / ^[None] this is a `None`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "`?` applies to `Result<T, E>` or `T | None`, found `int` / ^[find(1)?] this is an `int`",
+            "`?` applies to `Result<T, E>` or `T | None`, found `int` / ^[1] this is an `int`",
+            "`?` applies to `Result<T, E>` or `T | None`, found `None` / ^[None] this is a `None`",
+            "cannot declare `x` with type `None` / ^[None] `None` is not a value type",
+        ],
+    );
+}
+
+fn test_in_methods() {
+    tests.rejects(
+        "`?` in methods",
+        [
+            "struct P { n: int }",
+            "impl P {",
+            "    fn load(self) -> Result<int, str> { Ok(self.n) }",
+            "    fn a(self) { self.load()?; }",
+            "    fn b(self) -> int { self.load()? }",
+            "    fn c() -> str { P(n=1).load()? }",
+            "}",
+            "trait T {",
+            "    fn load(self) -> Result<int, str>;",
+            "    fn d(self) -> Result<int, str> { Ok(self.load()? + 1) }",
+            "    fn e(self) -> int { self.load()? }",
+            "    fn f(self) { self.load(); }",
+            "}",
+            "impl T for P { }",
+            "fn main() { let r = P.c(); }",
+        ],
+        [
+            "`P` has two members named `load` / ^[T] `impl T for P` requires `load` / -[load] the method `load` / note: the fields, methods, associated functions and trait methods of a struct share one namespace / help: move `load` into `impl T for P { ... }`",
+            "`?` on a `Result` requires a function returning `Result` / ^[self.load()?] this `?` would return an `Err` / -[int] the function returns `int`",
+            "unused `Result` value / ^[self.load()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "`?` on a `Result` requires a function returning `Result` / ^[self.load()?] this `?` would return an `Err` / note: `P.a` returns nothing",
+            "`?` on a `Result` requires a function returning `Result` / ^[self.load()?] this `?` would return an `Err` / -[int] the function returns `int`",
+            "`?` on a `Result` requires a function returning `Result` / ^[P(n=1).load()?] this `?` would return an `Err` / -[str] the function returns `str`",
+        ],
+    );
+}
+
+fn test_in_a_constant_and_in_a_loop() {
+    tests.rejects(
+        "`?` in a constant and in a loop",
+        [
+            "const A: int = Ok(1)?;",
+            "const B: Result<int, str> = Ok(1);",
+            "fn f(xs: list<Result<int, str>>) -> Result<list<int>, str> {",
+            "    let ys = [x? for x in xs];",
+            "    let mut n = 0;",
+            "    while xs[0]? > n { n += xs[n]?; }",
+            "    n = xs[0]?;",
+            "    if xs[0]? { return Ok(ys); }",
+            "    Ok([y for y in ys if y?])",
+            "}",
+            "fn main() -> Result<None, str> { f([])?; Ok(None) }",
+        ],
+        [
+            "expected a constant expression / ^[Ok(1)?] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[Ok(1)] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "mismatched types: expected `bool`, found `int` / ^[xs[0]?] expected `bool`, found `int` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "`?` applies to `Result<T, E>` or `T | None`, found `int` / ^[y] this is an `int`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_on_a_result_and_on_an_optional();
+    test_the_type_a_passes_on();
+    test_where_a_function_cannot_return_the_error();
+    test_what_has_nothing_to_propagate();
+    test_in_methods();
+    test_in_a_constant_and_in_a_loop();
+}

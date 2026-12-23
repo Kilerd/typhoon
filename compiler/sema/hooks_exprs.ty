@@ -1,16 +1,13 @@
 # Stand-ins for the passes that check expressions and are not ported yet: unions and
-# enums, generic calls, `Result`, `bytes`, the standard library and C functions. As in
-# `sema.s1_hooks`, each reports what it cannot check.
+# enums, generic calls, the standard library and C functions. As in `sema.s1_hooks`,
+# each reports what it cannot check.
 
 import ast.nodes.Arg;
 import ast.nodes.Expr;
 import ast.nodes.ExprKind;
-import ast.ops.Variant;
 import ast.types.Ident;
 import ast.types.TypeExpr;
-import sema.hir_kinds.NumberKind;
 import sema.hir_nodes.HirExpr;
-import sema.hir_nodes.HirStmt;
 import sema.mod_names;
 import sema.s1_hooks;
 import sema.state.Checker;
@@ -254,55 +251,9 @@ impl GenericMembers for Checker {
     }
 }
 
-# ---- `bytes` ----
+# ---- Methods of opaque types ----
 
-pub trait BytesIndexing {
-    fn check_bytes_index(self, value: HirExpr, index: Expr, span: tuple<int, int, int>) -> HirExpr;
-    fn finish_bytes_index_assign(
-        self,
-        bytes: HirExpr,
-        index: Expr,
-        value: HirExpr,
-    ) -> HirStmt | None;
-}
-
-impl BytesIndexing for Checker {
-    # `b[index]` on `bytes`.
-    fn check_bytes_index(self, value: HirExpr, index: Expr, span: tuple<int, int, int>) -> HirExpr {
-        let _ = self.check_expr(index);
-        return rejected(self, "an index into `bytes`", span);
-    }
-
-    # `b[index] = value` on `bytes`, once the value is checked.
-    fn finish_bytes_index_assign(
-        self,
-        bytes: HirExpr,
-        index: Expr,
-        value: HirExpr,
-    ) -> HirStmt | None {
-        let _ = self.check_expr(index);
-        s1_hooks.not_ported(self, "an assignment into `bytes`", index.span);
-        return None;
-    }
-}
-
-# ---- Methods of `bytes`, `Result` and opaque types ----
-
-pub trait BuiltinMethods {
-    fn check_bytes_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_result_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
+pub trait OpaqueMethods {
     fn check_opaque_method(
         self,
         recv: HirExpr,
@@ -325,29 +276,7 @@ fn method(
     return c.error_expr(span);
 }
 
-impl BuiltinMethods for Checker {
-    # The methods of `bytes`.
-    fn check_bytes_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return method(self, "`bytes`", name, args, span);
-    }
-
-    # The methods of `Result<T, E>`.
-    fn check_result_method(
-        self,
-        recv: HirExpr,
-        name: Ident,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return method(self, "a `Result`", name, args, span);
-    }
-
+impl OpaqueMethods for Checker {
     # The methods of the opaque types of the standard library.
     fn check_opaque_method(
         self,
@@ -361,7 +290,7 @@ impl BuiltinMethods for Checker {
     }
 }
 
-# ---- Generic calls, `Result`, and the standard library ----
+# ---- Generic calls, the standard library and C functions ----
 
 pub trait LibraryCalls {
     fn check_generic_call(
@@ -370,25 +299,6 @@ pub trait LibraryCalls {
         type_args: list<TypeExpr> | None,
         args: list<Arg>,
         expected: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_result_ctor(
-        self,
-        variant: Variant,
-        value: Expr,
-        expected: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_propagate(
-        self,
-        operand: Expr,
-        expected: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn check_parse(
-        self,
-        kind: NumberKind,
-        args: list<Arg>,
         span: tuple<int, int, int>,
     ) -> HirExpr;
     fn check_std_item_call(
@@ -427,37 +337,6 @@ impl LibraryCalls for Checker {
             return self.error_expr(span);
         }
         return rejected(self, "a generic call", callee.span);
-    }
-
-    # `Ok(value)` and `Err(value)`
-    fn check_result_ctor(
-        self,
-        variant: Variant,
-        value: Expr,
-        expected: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, f"`{variant.as_str()}(...)`", span);
-    }
-
-    # `operand?`
-    fn check_propagate(
-        self,
-        operand: Expr,
-        expected: int | None,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, "`?`", span);
-    }
-
-    # `int.parse(s)` and `float.parse(s)`
-    fn check_parse(
-        self,
-        kind: NumberKind,
-        args: list<Arg>,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return rejected(self, "parsing a number", span);
     }
 
     # A call of an item of a virtual `std` module.

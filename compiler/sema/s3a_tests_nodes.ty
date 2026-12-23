@@ -1,0 +1,221 @@
+# Self-tests of what the output of a program does not show: which traits and defaults are
+# poisoned, what the check of a default leaves behind, and the pseudo-structs that stand
+# for type parameters.
+
+import ast.ops.Variant;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as tests;
+import sema.s1b_tests_support.Declared;
+import sema.state.Checker;
+import sema.state_generics.Frame;
+import sema.state_generics.PendingBody;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthJob;
+import sema.state_traits.SynthKind;
+import sema.traits_defs;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+# The id of the declared trait `name`.
+fn trait_named(c: Checker, name: str) -> int {
+    let id = c.trait_id(name);
+    if id is None {
+        t.fail(f"no trait `{name}`");
+        return 0;
+    }
+    return id;
+}
+
+# `A: go stop*` for a trait whose method `stop` is poisoned, and `A*: go` for a poisoned
+# trait.
+fn poison_lines(c: Checker) -> list<str> {
+    let out: list<str> = [];
+    for id in range(len(BuiltinTrait.values()), len(c.traits.infos)) {
+        let info = c.traits.infos[id];
+        let methods = " ".join([
+            f"{method.decl.name.as_str()}{if_star(method.poisoned)}" for method in info.methods
+        ]);
+        out.append(f"{info.name}{if_star(info.poisoned)}: {methods}");
+    }
+    return out;
+}
+
+fn if_star(poisoned: bool) -> str {
+    return if poisoned { "*" } else { "" };
+}
+
+fn some_traits() -> Declared {
+    return tests.declare([("main.ty", [
+        "@derive(Eq, Ord, Hash, Repr)",
+        "struct K { n: int }",
+        "trait Sound {",
+        "    fn go(self) -> int;",
+        "    fn fine(self) -> int { len({K(n=1)}) }",
+        "    fn wrong(self) -> int { \"\" }",
+        "    fn sorted_(self, ks: list<K>) -> list<K> { sorted(ks) }",
+        "    fn also(self) -> int { nope }",
+        "}",
+        "trait Broken {",
+        "    fn go(self, x: Nope);",
+        "    fn wrong(self) -> int { nope }",
+        "}",
+        "trait Plain { fn wrong(self); }",
+        "trait Last { fn wrong(self, other: Self) -> Self { other.missing() } }",
+        "fn main() {}",
+    ])]);
+}
+
+fn test_poisoned_traits_and_defaults() {
+    let program = some_traits();
+    let c = program.checker;
+    t.check_lines(
+        poison_lines(c),
+        [
+            "Sound: go fine wrong sorted_ also",
+            "Broken*: go wrong",
+            "Plain: wrong",
+            "Last: wrong",
+        ],
+        "after the signatures",
+    );
+    t.check_true(len(c.generics.env) == 0, "no type parameter is left in scope");
+    c.check_conformance(program.defs);
+    c.check_definitions();
+    t.check_lines(
+        poison_lines(c),
+        [
+            "Sound: go fine wrong* sorted_ also*",
+            "Broken*: go wrong",
+            "Plain: wrong",
+            "Last: wrong*",
+        ],
+        "after the defaults",
+    );
+}
+
+# How much of everything the checker holds.
+fn sizes(c: Checker) -> list<int> {
+    return [
+        len(c.types.structs),
+        len(c.types.types),
+        len(c.types.tuples),
+        len(c.sigs),
+        len(c.methods.order),
+        len(c.traits.opaque),
+        len(c.traits.synth.order),
+        len(c.traits.pending.items),
+        len(c.traits.repr_fns.order),
+        len(c.generics.env),
+        len(c.generics.stack),
+        len(c.generics.pending.items),
+    ];
+}
+
+# The check of the defaults leaves nothing but diagnostics, and takes nothing that was
+# requested before from the queues.
+fn test_what_the_check_leaves() {
+    let program = some_traits();
+    let c = program.checker;
+    let at = program.decls[0].name.span;
+    let int_ty = types_defs.TYPE_INT;
+    c.check_conformance(program.defs);
+    c.traits.pending.push(SynthJob(id=0, kind=SynthKind.Min, ty=int_ty, span=at));
+    c.generics.pending.push(PendingBody(id=0, decl=program.decls[0], env=[], stack=[], checked=True));
+    c.generics.env = [("T", int_ty)];
+    c.generics.stack = [Frame(what="f<int>", at=at)];
+    c.generics.aug.in_checked_instance = True;
+    let before = sizes(c);
+    let diags = c.diags.len();
+    c.check_definitions();
+    t.check_true(sizes(c) == before, f"{before} became {sizes(c)}");
+    t.check_true(c.diags.len() == diags + 3, "one diagnostic for each mistake");
+    t.check_true(not c.generics.validating, "no default is being checked");
+    t.check_true(c.generics.aug.in_checked_instance, "the enclosing instance is as before");
+}
+
+# The methods of the pseudo-struct `ty`, one line each.
+fn method_lines(c: Checker, ty: int, names: list<str>) -> list<str> {
+    let out: list<str> = [];
+    let nominal = c.types.nominal_of(ty);
+    if nominal is None {
+        return out;
+    }
+    for name in names {
+        let id = c.methods.get(nominal, name);
+        if id is None {
+            out.append(f"no {name}");
+            continue;
+        }
+        let sig = c.sigs[id];
+        let params = ", ".join([f"{param.name}: {c.types.name(param.ty)}" for param in sig.params]);
+        out.append(f"{sig.name}({params}) -> {c.types.name(sig.ret)} [{sig.symbol}] {sig.has_receiver} {sig.self_ty == ty}");
+    }
+    return out;
+}
+
+# The bounds `Ord` and `Hash` bring `Eq` along, no trait gives a method another one gave
+# before, and a poisoned trait gives none.
+fn test_type_parameters() {
+    let c = some_traits().checker;
+    let (eq, ord_, hash_) = (
+        BuiltinTrait.Eq.ordinal,
+        BuiltinTrait.Ord.ordinal,
+        BuiltinTrait.Hash.ordinal,
+    );
+    let sound = trait_named(c, "Sound");
+    let ordered = traits_defs.opaque_param(c, "T", [ord_]);
+    t.check_lines(
+        method_lines(c, ordered, ["__lt__", "__eq__", "__hash__"]),
+        [
+            "T.__lt__(self: T, other: T) -> bool [ty_definition_check] True True",
+            "T.__eq__(self: T, other: T) -> bool [ty_definition_check] True True",
+            "no __hash__",
+        ],
+        "a parameter bounded by `Ord`",
+    );
+    t.check_true(c.satisfies(ordered, eq) and c.satisfies(ordered, ord_), "it is `Eq` too");
+    t.check_true(not c.satisfies(ordered, sound), "it is nothing else");
+    let mixed = traits_defs.opaque_param(
+        c,
+        "U",
+        [sound, trait_named(c, "Plain"), trait_named(c, "Broken"), eq, hash_],
+    );
+    t.check_lines(
+        method_lines(c, mixed, ["go", "wrong", "sorted_", "__hash__", "__eq__"]),
+        [
+            "U.go(self: U) -> int [ty_definition_check] True True",
+            "U.wrong(self: U) -> int [ty_definition_check] True True",
+            "U.sorted_(self: U, ks: list<K>) -> list<K> [ty_definition_check] True True",
+            "U.__hash__(self: U) -> int [ty_definition_check] True True",
+            "U.__eq__(self: U, other: U) -> bool [ty_definition_check] True True",
+        ],
+        "a parameter with several bounds",
+    );
+    let free = traits_defs.opaque_param(c, "V", []);
+    t.check_true(not c.satisfies(free, eq), "a parameter without a bound");
+    let broken = traits_defs.opaque_param(c, "W", [trait_named(c, "Broken")]);
+    t.check_lines(method_lines(c, broken, ["go", "wrong"]), ["no go", "no wrong"], "a poisoned bound");
+    let bounds = [c.traits.opaque[id_of(c, ty)] for ty in [ordered, mixed, free]];
+    t.check_true(len(bounds[0]) == 2 and len(bounds[1]) == 5 and len(bounds[2]) == 0, f"{bounds}");
+}
+
+fn id_of(c: Checker, ty: int) -> int {
+    let id = c.types.class_of(ty);
+    return if id is None { 0 } else { id };
+}
+
+fn test_payloads() {
+    let c = some_traits().checker;
+    let (int_ty, text, error) = (types_defs.TYPE_INT, types_defs.TYPE_STR, types_defs.TYPE_ERROR);
+    let ty = c.types.result_of(int_ty, text);
+    t.check_true(c.payload_ty(ty, Variant.Ok_) == int_ty, "the payload of `Ok`");
+    t.check_true(c.payload_ty(ty, Variant.Err_) == text, "the payload of `Err`");
+    t.check_true(c.payload_ty(int_ty, Variant.Ok_) == error, "no payload");
+}
+
+pub fn run() {
+    test_poisoned_traits_and_defaults();
+    test_what_the_check_leaves();
+    test_type_parameters();
+    test_payloads();
+}

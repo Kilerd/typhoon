@@ -1,6 +1,6 @@
 # Self-tests of declared traits.
 
-import sema.s2a_tests_support as tests;
+import sema.s1b_tests_support as tests;
 
 fn test_methods_with_and_without_a_default() {
     tests.accepts(

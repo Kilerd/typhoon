@@ -1,0 +1,322 @@
+# Self-tests of traits, default methods and `Result`s of several modules.
+
+import sema.s1b_tests_support as tests;
+
+fn test_methods_that_another_module_adds_to_a_struct() {
+    tests.accepts_files(
+        "methods that another module adds to a struct",
+        [
+            ("main.ty", [
+                "import parts.table;",
+                "import parts.table.Table;",
+                "import parts.rows;",
+                "import parts.rows.Rows;",
+                "import parts.totals.Totals;",
+                "fn main() {",
+                "    let t = Table.new();",
+                "    t.add_row([1, 2]);",
+                "    t.add_row([3]);",
+                "    print(t.total(), t.mean(), t.row_text(1));",
+                "}",
+            ]),
+            ("parts/table.ty", [
+                "pub struct Table { rows: list<list<int>> }",
+                "impl Table { pub fn new() -> Self { Table(rows=[]) } }",
+            ]),
+            ("parts/rows.ty", [
+                "import parts.table.Table;",
+                "import parts.totals;",
+                "pub trait Rows {",
+                "    fn add_row(self, row: list<int>);",
+                "    fn row_text(self, index: int) -> str { f\"{index}: {separator()}\" }",
+                "}",
+                "fn separator() -> str { \"-\" }",
+                "impl Rows for Table {",
+                "    fn add_row(self, row: list<int>) {",
+                "        if self.total() >= 0 { self.rows.append(row); }",
+                "    }",
+                "}",
+            ]),
+            ("parts/totals.ty", [
+                "import parts.table.Table;",
+                "pub trait Totals {",
+                "    fn total(self) -> int;",
+                "    fn mean(self) -> float { float(self.total()) / 2.0 }",
+                "}",
+                "impl Totals for Table {",
+                "    fn total(self) -> int {",
+                "        let mut sum = 0;",
+                "        for row in self.rows { for cell in row { sum += cell; } }",
+                "        sum",
+                "    }",
+                "}",
+            ]),
+        ],
+        [
+            "fn parts.table.Table.new() -> parts.table.Table [id=0, sym=ty_method_parts$table$Table.new, mod=parts.table]",
+            "  return Table(rows=[]:list<list<int>>):parts.table.Table",
+            "fn parts.table.Table.total(self: parts.table.Table) -> int [id=1, sym=ty_method_parts$table$Table.total, mod=parts.totals]",
+            "  local sum: int",
+            "  local row: list<int>",
+            "  local cell: int",
+            "  sum = 0:int",
+            "  for row in list self:parts.table.Table.rows:list<list<int>>:",
+            "    for cell in list row:list<int>:",
+            "      sum = (sum:int + cell:int):int",
+            "  return sum:int",
+            "fn parts.table.Table.mean(self: parts.table.Table) -> float [id=2, sym=ty_method_parts$table$Table.mean, mod=parts.totals]",
+            "  return (float(parts.table.Table.total(self:parts.table.Table):int):float / 2.0:float):float",
+            "fn parts.table.Table.add_row(self: parts.table.Table, row: list<int>) -> None [id=3, sym=ty_method_parts$table$Table.add_row, mod=parts.rows]",
+            "  if (parts.table.Table.total(self:parts.table.Table):int >= 0:int):bool:",
+            "    self:parts.table.Table.rows:list<list<int>>.append(row:list<int>):None",
+            "fn parts.table.Table.row_text(self: parts.table.Table, index: int) -> str [id=4, sym=ty_method_parts$table$Table.row_text, mod=parts.rows]",
+            "  return f({index:int}, \": \", {parts.rows.separator():str}):str",
+            "fn parts.rows.separator() -> str [id=5, sym=ty_user_parts$rows$separator, mod=parts.rows]",
+            "  return \"-\":str",
+            "fn main() -> None [id=6, sym=ty_user_main, mod=<entry>]",
+            "  local t: parts.table.Table",
+            "  t = parts.table.Table.new():parts.table.Table",
+            "  parts.table.Table.add_row(t:parts.table.Table, [1:int, 2:int]:list<int>):None",
+            "  parts.table.Table.add_row(t:parts.table.Table, [3:int]:list<int>):None",
+            "  print(parts.table.Table.total(t:parts.table.Table):int, parts.table.Table.mean(t:parts.table.Table):float, parts.table.Table.row_text(t:parts.table.Table, 1:int):str):None",
+        ],
+    );
+}
+
+fn test_a_default_sees_the_names_of_its_own_module() {
+    tests.accepts_files(
+        "a default sees the names of its own module",
+        [
+            ("main.ty", [
+                "import kinds;",
+                "import kinds.Named;",
+                "const LIMIT: int = 1;",
+                "struct Helper { text: str }",
+                "fn helper() -> int { 1 }",
+                "struct P { n: int }",
+                "impl Named for P { fn id(self) -> int { self.n + LIMIT } }",
+                "struct Q { n: int }",
+                "impl kinds.Named for Q {",
+                "    fn id(self) -> int { helper() }",
+                "    fn limit(self) -> int { LIMIT }",
+                "}",
+                "fn main() { print(P(n=1).label(), P(n=1).limit(), Q(n=1).limit(), Q(n=1).make().size); }",
+            ]),
+            ("kinds.ty", [
+                "const LIMIT: int = 10;",
+                "pub struct Helper { size: int }",
+                "fn helper(x: int) -> str { f\"<{x}>\" }",
+                "pub trait Named {",
+                "    fn id(self) -> int;",
+                "    fn label(self) -> str { helper(self.id()) }",
+                "    fn limit(self) -> int { LIMIT }",
+                "    fn make(self) -> Helper { Helper(size=LIMIT) }",
+                "}",
+            ]),
+        ],
+        [
+            "fn kinds.helper(x: int) -> str [id=0, sym=ty_user_kinds$helper, mod=kinds]",
+            "  return f(\"<\", {x:int}, \">\"):str",
+            "fn helper() -> int [id=1, sym=ty_user_helper, mod=<entry>]",
+            "  return 1:int",
+            "fn P.id(self: P) -> int [id=2, sym=ty_method_P.id, mod=<entry>]",
+            "  return (self:P.n:int + 1:int):int",
+            "fn P.label(self: P) -> str [id=3, sym=ty_method_P.label, mod=kinds]",
+            "  return kinds.helper(P.id(self:P):int):str",
+            "fn P.limit(self: P) -> int [id=4, sym=ty_method_P.limit, mod=kinds]",
+            "  return 10:int",
+            "fn P.make(self: P) -> kinds.Helper [id=5, sym=ty_method_P.make, mod=kinds]",
+            "  return Helper(size=10:int):kinds.Helper",
+            "fn Q.id(self: Q) -> int [id=6, sym=ty_method_Q.id, mod=<entry>]",
+            "  return helper():int",
+            "fn Q.limit(self: Q) -> int [id=7, sym=ty_method_Q.limit, mod=<entry>]",
+            "  return 1:int",
+            "fn Q.label(self: Q) -> str [id=8, sym=ty_method_Q.label, mod=kinds]",
+            "  return kinds.helper(Q.id(self:Q):int):str",
+            "fn Q.make(self: Q) -> kinds.Helper [id=9, sym=ty_method_Q.make, mod=kinds]",
+            "  return Helper(size=10:int):kinds.Helper",
+            "fn main() -> None [id=10, sym=ty_user_main, mod=<entry>]",
+            "  print(P.label(P(n=1:int):P):str, P.limit(P(n=1:int):P):int, Q.limit(Q(n=1:int):Q):int, Q.make(Q(n=1:int):Q):kinds.Helper.size:int):None",
+        ],
+    );
+}
+
+fn test_mistakes_in_the_defaults_of_another_module() {
+    tests.rejects_files(
+        "mistakes in the defaults of another module",
+        [
+            ("main.ty", [
+                "import kinds.Named;",
+                "struct P { n: int }",
+                "impl Named for P {}",
+                "fn main() { let x: str = P(n=1).id(); }",
+            ]),
+            ("kinds.ty", [
+                "pub trait Named {",
+                "    fn id(self) -> int { self.nope() }",
+                "    fn other(self, x: Nope) {}",
+                "}",
+                "pub trait Second {",
+                "    fn id(self) -> int { self.nope() }",
+                "    fn show(self, x: Self) -> str { x }",
+                "}",
+            ]),
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`Self` has no method `nope` / ^[nope] unknown method / note: see DESIGN.md section 3.11 / help: a bounded `Self` has exactly the methods of its bounds; add a trait bound that declares `nope`",
+            "mismatched types: expected `str`, found `Self` / ^[x] expected `str`, found `Self`",
+            "`P` has no method `nope` / ^[nope] unknown method",
+            "mismatched types: expected `str`, found `int` / ^[P(n=1).id()] expected `str`, found `int`",
+        ],
+    );
+}
+
+fn test_traits_that_a_module_may_not_name() {
+    tests.rejects_files(
+        "traits that a module may not name",
+        [
+            ("main.ty", [
+                "import kinds;",
+                "import kinds.Hidden;",
+                "struct P { n: int }",
+                "impl kinds.Hidden for P {}",
+                "impl kinds.Missing for P {}",
+                "impl kinds.Shown for P {}",
+                "impl kinds.Shown for kinds.Thing {}",
+                "fn main() { print(P(n=1).shown(), kinds.Thing(n=1).secret(), kinds.Thing(n=1).shown()); }",
+            ]),
+            ("kinds.ty", [
+                "trait Hidden { fn secret(self) -> int { 1 } }",
+                "pub trait Shown { fn shown(self) -> int { 2 } }",
+                "pub struct Thing { n: int }",
+                "impl Hidden for Thing {}",
+            ]),
+        ],
+        [
+            "trait `Hidden` is private to module `kinds` / ^[kinds.Hidden] `Hidden` is not `pub` / -[Hidden] declared here / help: mark it `pub`",
+            "trait `Hidden` is private to module `kinds` / ^[kinds.Hidden] `Hidden` is not `pub` / -[Hidden] declared here / help: mark it `pub`",
+            "module `kinds` has no item `Missing` / ^[Missing] `Missing` is not declared in `kinds` / note: no file `kinds/Missing.ty` exists either",
+            "neither `kinds.Shown` nor `kinds.Thing` is defined in this module / ^[impl kinds.Shown for kinds.Thing] an `impl` of a foreign trait for a foreign struct / help: implement it in module `kinds`, or wrap the struct in a local struct",
+            "method `secret` comes from the private trait `kinds.Hidden` / ^[secret] `kinds.Hidden` is not `pub` / -[Hidden] the trait is declared here / help: mark the trait `pub`",
+            "`Thing` has no method `shown` / ^[shown] unknown method",
+        ],
+    );
+}
+
+fn test_dunder_methods_stay_in_the_module_of_the_struct() {
+    tests.rejects_files(
+        "dunder methods stay in the module of the struct",
+        [
+            ("main.ty", [
+                "import kinds.Thing;",
+                "trait Printable {",
+                "    fn __repr__(self) -> str { \"x\" }",
+                "    fn plain(self) -> int { 1 }",
+                "}",
+                "trait Operators { fn __add__(self, other: Self) -> Self; }",
+                "impl Printable for Thing {}",
+                "impl Operators for Thing { fn __add__(self, other: Self) -> Self { self } }",
+                "fn main() {}",
+            ]),
+            ("kinds.ty", ["pub struct Thing { n: int }"]),
+        ],
+        [
+            "dunder method `__repr__` of `kinds.Thing` must be defined in module `kinds` / ^[Printable] defined outside the struct's module / note: how a struct prints, compares and hashes is fixed by its own module",
+            "dunder method `__add__` of `kinds.Thing` must be defined in module `kinds` / ^[__add__] defined outside the struct's module / note: how a struct prints, compares and hashes is fixed by its own module",
+        ],
+    );
+}
+
+fn test_names_of_traits_across_modules() {
+    tests.rejects_files(
+        "names of traits across modules",
+        [
+            ("main.ty", [
+                "import a;",
+                "import a.T;",
+                "trait T { fn x(self) -> int; }",
+                "struct P { n: int }",
+                "impl a.T for P { fn y(self) -> int { 1 } }",
+                "fn main() {}",
+            ]),
+            ("a.ty", [
+                "pub trait T { fn y(self) -> int; }",
+                "trait T { fn z(self) -> int; }",
+                "trait Eq {}",
+            ]),
+        ],
+        [
+            "the name `T` is defined multiple times / ^[T] `T` imported here / -[T] `T` declared here / help: rename one with `as`",
+            "the name `T` is defined multiple times / ^[T] `T` redefined here / -[T] previous definition here",
+            "`Eq` is a builtin trait / ^[Eq] a builtin trait cannot be redeclared / note: see DESIGN.md section 3.11 / help: pick another name",
+        ],
+    );
+}
+
+fn test_results_of_several_modules() {
+    tests.accepts_files(
+        "results of several modules",
+        [
+            ("main.ty", [
+                "import store;",
+                "import store.Failure;",
+                "fn load(name: str) -> Result<int, Failure> {",
+                "    let n = store.find(name)?;",
+                "    Ok(n + 1)",
+                "}",
+                "fn main() -> Result<None, Failure> {",
+                "    let r = load(\"a\");",
+                "    if r is Err { print(r.why); return Err(r); }",
+                "    print(r, load(\"b\") == Err(Failure(why=\"b\")));",
+                "    load(\"a\")?;",
+                "    Ok(None)",
+                "}",
+            ]),
+            ("store.ty", [
+                "@derive(Eq, Repr)",
+                "pub struct Failure { why: str }",
+                "pub fn find(name: str) -> Result<int, Failure> {",
+                "    if name == \"a\" { return Ok(1); }",
+                "    Err(Failure(why=name))",
+                "}",
+            ]),
+        ],
+        [
+            "fn store.find(name: str) -> Result<int, store.Failure> [id=0, sym=ty_user_store$find, mod=store]",
+            "  if (name:str == \"a\":str):bool:",
+            "    return Ok(1:int):Result<int, store.Failure>",
+            "  return Err(Failure(why=name:str):store.Failure):Result<int, store.Failure>",
+            "fn load(name: str) -> Result<int, store.Failure> [id=1, sym=ty_user_load, mod=<entry>]",
+            "  local n: int",
+            "  n = store.find(name:str):Result<int, store.Failure>?:int",
+            "  return Ok((n:int + 1:int):int):Result<int, store.Failure>",
+            "fn main() -> Result<None, store.Failure> [id=2, sym=ty_user_main, mod=<entry>]",
+            "  local r: Result<int, store.Failure>",
+            "  r = load(\"a\":str):Result<int, store.Failure>",
+            "  if (r:Result<int, store.Failure> is Err):bool:",
+            "    print(Err.payload(r:Result<int, store.Failure>):store.Failure.why:str):None",
+            "    return Err(Err.payload(r:Result<int, store.Failure>):store.Failure):Result<None, store.Failure>",
+            "  print(Ok.payload(r:Result<int, store.Failure>):int, (load(\"b\":str):Result<int, store.Failure> == Err(Failure(why=\"b\":str):store.Failure):Result<int, store.Failure>):bool):None",
+            "  load(\"a\":str):Result<int, store.Failure>?:int",
+            "  return Ok(None:None):Result<None, store.Failure>",
+            "fn store.Failure.__eq__(self: store.Failure, other: store.Failure) -> bool [id=3, sym=ty_method_store$Failure.__eq__, mod=<builtin>]",
+            "  return (self:store.Failure.why:str == other:store.Failure.why:str):bool",
+            "fn store.Failure.__repr__(self: store.Failure) -> str [id=4, sym=ty_method_store$Failure.__repr__, mod=<builtin>]",
+            "  return f(\"Failure(why=\", {repr(self:store.Failure.why:str):str}, \")\"):str",
+            "eq store.Failure = store.Failure.__eq__",
+            "repr store.Failure = store.Failure.__repr__",
+        ],
+    );
+}
+
+pub fn run() {
+    test_methods_that_another_module_adds_to_a_struct();
+    test_a_default_sees_the_names_of_its_own_module();
+    test_mistakes_in_the_defaults_of_another_module();
+    test_traits_that_a_module_may_not_name();
+    test_dunder_methods_stay_in_the_module_of_the_struct();
+    test_names_of_traits_across_modules();
+    test_results_of_several_modules();
+}

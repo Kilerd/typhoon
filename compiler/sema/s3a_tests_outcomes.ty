@@ -1,0 +1,348 @@
+# Self-tests of the methods of a `Result`, number parsing, dropped `Result`s, and a `main` that returns one.
+
+import sema.s1b_tests_support as tests;
+
+fn test_the_methods_of_a_result() {
+    tests.accepts(
+        "the methods of a `Result`",
+        [
+            "@derive(Repr)",
+            "struct E { why: str }",
+            "fn a() -> Result<int, E> { Ok(1) }",
+            "fn b() -> Result<None, None> { Ok(None) }",
+            "fn c() -> Result<list<int> | None, str> { Ok(None) }",
+            "fn main() {",
+            "    print(a().is_ok(), a().is_err(), a().unwrap(), a().expect(\"why\"), a().unwrap_or(2));",
+            "    b().unwrap();",
+            "    b().expect(\"b\");",
+            "    let e = b().is_err();",
+            "    print(c().unwrap_or([1]), c().unwrap_or(None), c().unwrap() is None);",
+            "    let r = a();",
+            "    if r is Err { print(r.why); }",
+            "    let s: Result<int, str> = Err(\"s\");",
+            "    print(s.unwrap_err(), s.unwrap_or(3) + 1, e);",
+            "}",
+        ],
+        [
+            "fn a() -> Result<int, E> [id=0, sym=ty_user_a, mod=<entry>]",
+            "  return Ok(1:int):Result<int, E>",
+            "fn b() -> Result<None, None> [id=1, sym=ty_user_b, mod=<entry>]",
+            "  return Ok(None:None):Result<None, None>",
+            "fn c() -> Result<list<int> | None, str> [id=2, sym=ty_user_c, mod=<entry>]",
+            "  return Ok(None:list<int> | None):Result<list<int> | None, str>",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+            "  local e: bool",
+            "  local r: Result<int, E>",
+            "  local s: Result<int, str>",
+            "  print((a():Result<int, E> is Ok):bool, (a():Result<int, E> is Err):bool, a():Result<int, E>.unwrap():int, a():Result<int, E>.expect(\"why\":str):int, a():Result<int, E>.unwrap_or(2:int):int):None",
+            "  b():Result<None, None>.unwrap():None",
+            "  b():Result<None, None>.expect(\"b\":str):None",
+            "  e = (b():Result<None, None> is Err):bool",
+            "  print(c():Result<list<int> | None, str>.unwrap_or([1:int]:list<int> | None):list<int> | None, c():Result<list<int> | None, str>.unwrap_or(None:list<int> | None):list<int> | None, (c():Result<list<int> | None, str>.unwrap():list<int> | None is None):bool):None",
+            "  r = a():Result<int, E>",
+            "  if (r:Result<int, E> is Err):bool:",
+            "    print(Err.payload(r:Result<int, E>):E.why:str):None",
+            "  s = Err(\"s\":str):Result<int, str>",
+            "  print(s:Result<int, str>.unwrap_err():str, (s:Result<int, str>.unwrap_or(3:int):int + 1:int):int, e:bool):None",
+            "fn E.__repr__(self: E) -> str [id=4, sym=ty_method_E.__repr__, mod=<builtin>]",
+            "  return f(\"E(why=\", {repr(self:E.why:str):str}, \")\"):str",
+            "repr E = E.__repr__",
+        ],
+    );
+}
+
+fn test_mistakes_in_the_methods_of_a_result() {
+    tests.rejects(
+        "mistakes in the methods of a `Result`",
+        [
+            "struct P { n: int }",
+            "fn a() -> Result<int, P> { Ok(1) }",
+            "fn b() -> Result<P, list<P>> { Ok(P(n=1)) }",
+            "fn c() -> Result<int, str> { Ok(1) }",
+            "fn main() {",
+            "    a().unwrap();",
+            "    a().expect(\"x\");",
+            "    a().unwrap_err();",
+            "    b().unwrap();",
+            "    b().unwrap_err();",
+            "    c().map(nope, 1);",
+            "    c().unwrap(1);",
+            "    c().expect();",
+            "    c().expect(1);",
+            "    c().expect(msg=\"x\");",
+            "    c().unwrap_or(\"x\");",
+            "    c().unwrap_or();",
+            "    c().is_ok(nope);",
+            "    c().is_ok;",
+            "    c().unwrap;",
+            "    c().__eq__(c());",
+            "    c().__repr__();",
+            "    c().__lt__(c());",
+            "    let u = a().unwrap_or(nope);",
+            "    let r = c();",
+            "    if r is Ok { r.unwrap(); }",
+            "}",
+        ],
+        [
+            "`unwrap` needs `P` to implement `Repr` / ^[unwrap] the panic message shows the `Err` payload / help: add `@derive(Repr)`, or test the variant with `is Err`",
+            "`expect` needs `P` to implement `Repr` / ^[expect] the panic message shows the `Err` payload / help: add `@derive(Repr)`, or test the variant with `is Err`",
+            "`unwrap` needs `list<P>` to implement `Repr` / ^[unwrap] the panic message shows the `Err` payload / help: add `@derive(Repr)`, or test the variant with `is Err`",
+            "`unwrap_err` needs `P` to implement `Repr` / ^[unwrap_err] the panic message shows the `Ok` payload / help: add `@derive(Repr)`, or test the variant with `is Ok`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`Result<int, str>` has no method `map` / ^[map] unknown method / help: a `Result` has `is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or` and `unwrap_err`",
+            "`Result<int, str>.unwrap` takes 0 arguments but 1 was supplied / ^[c().unwrap(1)] wrong number of arguments",
+            "`Result<int, str>.expect` takes 1 argument but 0 were supplied / ^[c().expect()] wrong number of arguments",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "`Result<int, str>.expect` does not take keyword arguments / ^[msg=\"x\"] unexpected keyword argument",
+            "mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str`",
+            "`Result<int, str>.unwrap_or` takes 1 argument but 0 were supplied / ^[c().unwrap_or()] wrong number of arguments",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`Result<int, str>.is_ok` takes 0 arguments but 1 was supplied / ^[c().is_ok(nope)] wrong number of arguments",
+            "`Result<int, str>` has no field `is_ok` / ^[is_ok] this is a `Result<int, str>` / help: only struct instances have fields",
+            "`Result<int, str>` has no field `unwrap` / ^[unwrap] this is a `Result<int, str>` / help: only struct instances have fields",
+            "`Result<int, str>` has no method `__lt__` / ^[__lt__] `Result<int, str>` does not implement `Ord` / note: see DESIGN.md section 3.11",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`int` has no method `unwrap` / ^[unwrap] `int` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+        ],
+    );
+}
+
+fn test_a_payload_whose_repr_cannot_be_derived() {
+    tests.rejects(
+        "a payload whose `Repr` cannot be derived",
+        [
+            "struct P { n: int }",
+            "@derive(Repr)",
+            "struct Q { p: P }",
+            "fn a() -> Result<int, Q> { Ok(1) }",
+            "trait T {",
+            "    fn get(self) -> Result<int, Self>;",
+            "    fn use_it(self) -> int { self.get().unwrap() }",
+            "    fn default(self) -> int { self.get().unwrap_or(1) }",
+            "}",
+            "fn main() { a().unwrap(); a().expect(\"a\"); }",
+        ],
+        [
+            "cannot derive `Repr` for `Q`: the field `p` has type `P`, which does not implement `Repr` / ^[Repr] `Repr` is derived field by field / note: see DESIGN.md section 3.11 / help: derive or implement `Repr` for `P`, or write `__repr__` in `impl Repr for Q { ... }`",
+            "`unwrap` needs `Self` to implement `Repr` / ^[unwrap] the panic message shows the `Err` payload / help: add the bound `Self: Repr`, or test the variant with `is Err`",
+        ],
+    );
+}
+
+fn test_parsing_numbers() {
+    tests.accepts(
+        "parsing numbers",
+        [
+            "fn sum(a: str, b: str) -> Result<float, str> {",
+            "    let n = int.parse(a)?;",
+            "    let x = float.parse(b)?;",
+            "    Ok(float(n) + x)",
+            "}",
+            "fn main() {",
+            "    print(int.parse(\"12\"), int.parse(\"x\"), float.parse(\"1.5\"), float.parse(\"\"));",
+            "    print(sum(\"1\", \"2.5\"), sum(\"a\", \"\"), int.parse(\"7\").unwrap() + 1);",
+            "    print(int.parse(\"9\") == Ok(9), float.parse(\"1\").unwrap_or(0.0));",
+            "}",
+        ],
+        [
+            "fn sum(a: str, b: str) -> Result<float, str> [id=0, sym=ty_user_sum, mod=<entry>]",
+            "  local n: int",
+            "  local x: float",
+            "  n = int.parse(a:str):Result<int, str>?:int",
+            "  x = float.parse(b:str):Result<float, str>?:float",
+            "  return Ok((float(n:int):float + x:float):float):Result<float, str>",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  print(int.parse(\"12\":str):Result<int, str>, int.parse(\"x\":str):Result<int, str>, float.parse(\"1.5\":str):Result<float, str>, float.parse(\"\":str):Result<float, str>):None",
+            "  print(sum(\"1\":str, \"2.5\":str):Result<float, str>, sum(\"a\":str, \"\":str):Result<float, str>, (int.parse(\"7\":str):Result<int, str>.unwrap():int + 1:int):int):None",
+            "  print((int.parse(\"9\":str):Result<int, str> == Ok(9:int):Result<int, str>):bool, float.parse(\"1\":str):Result<float, str>.unwrap_or(0.0:float):float):None",
+        ],
+    );
+}
+
+fn test_mistakes_in_parsing() {
+    tests.rejects(
+        "mistakes in parsing",
+        [
+            "fn main() {",
+            "    int.parse();",
+            "    int.parse(1);",
+            "    float.parse(\"1\", \"2\");",
+            "    int.parse(text=\"1\");",
+            "    str.parse(\"1\");",
+            "    int.other(\"1\");",
+            "    let a: int = int.parse(\"1\");",
+            "    int.parse(nope);",
+            "    let p = int.parse;",
+            "    float.parse(\"1\");",
+            "}",
+            "fn f(int: str, float: list<int>) { int.parse(\"1\"); float.parse(\"1\"); }",
+        ],
+        [
+            "`int.parse` takes 1 argument but 0 were supplied / ^[int.parse()] wrong number of arguments",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "`float.parse` takes 1 argument but 2 were supplied / ^[float.parse(\"1\", \"2\")] wrong number of arguments",
+            "`int.parse` does not take keyword arguments / ^[text=\"1\"] unexpected keyword argument",
+            "the builtin `str` can only be called / ^[str] expected a value",
+            "the builtin `int` can only be called / ^[int] expected a value",
+            "mismatched types: expected `int`, found `Result<int, str>` / ^[int.parse(\"1\")] expected `int`, found `Result<int, str>`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "unused `Result` value / ^[int.parse(nope)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "the builtin `int` can only be called / ^[int] expected a value",
+            "unused `Result` value / ^[float.parse(\"1\")] this `Result<float, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "`str` has no method `parse` / ^[parse] unknown method / note: see DESIGN.md section 4.6 / help: `str` has `upper`, `lower`, `strip`, `split`, `join`, `startswith`, `endswith`, `find`, `replace`, `encode` and `byte_len`",
+            "`list<int>` has no method `parse` / ^[parse] unknown method / note: see DESIGN.md section 4.6 / help: `list` has `append`, `pop`, `insert` and `clear`",
+        ],
+    );
+}
+
+fn test_dropped_results() {
+    tests.rejects(
+        "dropped results",
+        [
+            "fn find(x: int) -> Result<int, str> { Ok(x) }",
+            "fn opt() -> Result<int, str> | None { None }",
+            "struct P { n: int }",
+            "impl P { fn go(self) -> Result<None, str> { Ok(None) } }",
+            "fn f() -> Result<int, str> {",
+            "    find(1);",
+            "    P(n=1).go();",
+            "    opt();",
+            "    let _ = find(2);",
+            "    find(3)?;",
+            "    P(n=1).go()?;",
+            "    (find(1), 1);",
+            "    find(4) == Ok(1);",
+            "    if True { find(5); }",
+            "    for i in range(3) { find(i); }",
+            "    find(6)",
+            "}",
+            "fn g() { find(7) }",
+            "fn h() { let x = if True { find(8); 1 } else { 2 }; }",
+            "fn main() { int.parse(\"1\"); find(9) }",
+        ],
+        [
+            "unused `Result` value / ^[find(1)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[P(n=1).go()] this `Result<None, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "value is not used / ^[(find(1), 1)] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[find(4) == Ok(1)] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "unused `Result` value / ^[find(5)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[find(i)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[find(7)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[find(8)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[int.parse(\"1\")] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[find(9)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_a_main_that_returns_a_result() {
+    tests.accepts(
+        "a `main` that returns a result",
+        [
+            "@derive(Repr)",
+            "struct E { code: int, at: tuple<int, str> }",
+            "fn run() -> Result<None, E> { Err(E(code=1, at=(1, \"a\"))) }",
+            "fn main() -> Result<None, E> {",
+            "    run()?;",
+            "    run()",
+            "}",
+        ],
+        [
+            "fn run() -> Result<None, E> [id=0, sym=ty_user_run, mod=<entry>]",
+            "  return Err(E(code=1:int, at=(1:int, \"a\":str):tuple<int, str>):E):Result<None, E>",
+            "fn main() -> Result<None, E> [id=1, sym=ty_user_main, mod=<entry>]",
+            "  run():Result<None, E>?:None",
+            "  return run():Result<None, E>",
+            "fn E.__repr__(self: E) -> str [id=2, sym=ty_method_E.__repr__, mod=<builtin>]",
+            "  return f(\"E(code=\", {str(self:E.code:int):str}, \", at=\", {repr(self:E.at:tuple<int, str>):str}, \")\"):str",
+            "repr E = E.__repr__",
+        ],
+    );
+}
+
+fn test_a_main_that_returns_something_else() {
+    tests.rejects(
+        "a `main` that returns something else",
+        [
+            "struct E { code: int }",
+            "fn main() -> Result<None, E> { Ok(None) }",
+        ],
+        [
+            "`main` returning `Result<None, E>` needs `E` to implement `Repr` / ^[Result<None, E>] an `Err` from `main` prints `error: <repr>` / help: add `@derive(Repr)` to the error type",
+        ],
+    );
+}
+
+fn test_a_main_that_returns_a_value() {
+    tests.rejects(
+        "a `main` that returns a value",
+        ["fn main() -> Result<int, str> { Ok(1) }"],
+        [
+            "`main` must return nothing or `Result<None, E>` / ^[Result<int, str>] unexpected return type / help: the process exit code is not the value of `main`; return `Result<None, E>` to exit with code 1 on an `Err`",
+        ],
+    );
+}
+
+fn test_a_main_that_returns_a_number() {
+    tests.rejects(
+        "a `main` that returns a number",
+        ["fn main() -> int { 1 }"],
+        [
+            "`main` must return nothing or `Result<None, E>` / ^[int] unexpected return type / help: the process exit code is not the value of `main`; return `Result<None, E>` to exit with code 1 on an `Err`",
+        ],
+    );
+}
+
+fn test_a_main_with_no_error_value() {
+    tests.accepts(
+        "a `main` with no error value",
+        ["fn main() -> Result<None, None> { Ok(None) }"],
+        [
+            "fn main() -> Result<None, None> [id=0, sym=ty_user_main, mod=<entry>]",
+            "  return Ok(None:None):Result<None, None>",
+        ],
+    );
+}
+
+fn test_an_error_type_whose_repr_fails() {
+    tests.rejects(
+        "an error type whose `Repr` fails",
+        [
+            "struct P { n: int }",
+            "@derive(Repr)",
+            "struct E { p: P }",
+            "fn main() -> Result<None, E> { Ok(None) }",
+        ],
+        [
+            "cannot derive `Repr` for `E`: the field `p` has type `P`, which does not implement `Repr` / ^[Repr] `Repr` is derived field by field / note: see DESIGN.md section 3.11 / help: derive or implement `Repr` for `P`, or write `__repr__` in `impl Repr for E { ... }`",
+            "`main` returning `Result<None, E>` needs `E` to implement `Repr` / ^[Result<None, E>] an `Err` from `main` prints `error: <repr>` / help: add `@derive(Repr)` to the error type",
+        ],
+    );
+}
+
+fn test_an_error_type_that_does_not_exist() {
+    tests.rejects(
+        "an error type that does not exist",
+        ["fn main(x: int) -> Result<None, Nope> { Ok(None) }"],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`main` must not take parameters / ^[x: int] unexpected parameter",
+        ],
+    );
+}
+
+pub fn run() {
+    test_the_methods_of_a_result();
+    test_mistakes_in_the_methods_of_a_result();
+    test_a_payload_whose_repr_cannot_be_derived();
+    test_parsing_numbers();
+    test_mistakes_in_parsing();
+    test_dropped_results();
+    test_a_main_that_returns_a_result();
+    test_a_main_that_returns_something_else();
+    test_a_main_that_returns_a_value();
+    test_a_main_that_returns_a_number();
+    test_a_main_with_no_error_value();
+    test_an_error_type_whose_repr_fails();
+    test_an_error_type_that_does_not_exist();
+}
