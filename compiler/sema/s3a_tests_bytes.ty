@@ -312,6 +312,36 @@ fn test_builtins_of_bytes_and_floats() {
     );
 }
 
+fn test_a_rejected_method_or_element_is_reported_once() {
+    tests.rejects(
+        "a rejected method or element is reported once",
+        [
+            "fn main() {",
+            "    let b = b\"ab\";",
+            "    let x: str = b[\"a\"];",
+            "    let y: str = b.nope();",
+            "    let z: str = b.find(1);",
+            "    let w: str = b.append(\"a\");",
+            "    let v: str = b[(1)];",
+            "    b[(1)] = panic(\"no\");",
+            "    b[\"a\"] = \"b\";",
+            "    let u: str = b[(\"a\")];",
+            "}",
+        ],
+        [
+            "a bytes index must be an `int`, found `str` / ^[\"a\"] this is a `str`",
+            "`bytes` has no method `nope` / ^[nope] unknown method / help: `bytes` has `append`, `extend`, `clear`, `find`, `startswith`, `endswith`, `decode` and `decode_lossy`",
+            "expected `bytes` or `str`, found `int` / ^[1] expected `bytes` or `str`, found `int`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[b[(1)]] expected `str`, found `int`",
+            "`panic(...)` can only be used as a statement / ^[panic(\"no\")] `panic` produces no value / help: call it as a statement, e.g. `if bad { panic(\"...\"); }`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str`",
+            "a bytes index must be an `int`, found `str` / ^[\"a\"] this is a `str`",
+        ],
+    );
+}
+
 pub fn run() {
     test_elements();
     test_mistakes_in_an_index();
@@ -319,4 +349,5 @@ pub fn run() {
     test_mistakes_in_methods();
     test_bytes_with_everything_else();
     test_builtins_of_bytes_and_floats();
+    test_a_rejected_method_or_element_is_reported_once();
 }

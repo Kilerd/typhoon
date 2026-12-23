@@ -331,6 +331,38 @@ fn test_an_error_type_that_does_not_exist() {
     );
 }
 
+fn test_a_rejected_method_of_a_result_is_reported_once() {
+    tests.rejects(
+        "a rejected method of a `Result` is reported once",
+        [
+            "struct P { n: int }",
+            "@derive(Repr)",
+            "struct Q { p: P }",
+            "fn a() -> Result<int, P> { Ok(1) }",
+            "fn b() -> Result<int, Q> { Ok(1) }",
+            "fn main() {",
+            "    let a1: str = a().unwrap();",
+            "    let a2: str = a().expect(\"a\") + 1;",
+            "    let b1: str = b().unwrap();",
+            "    let b2: str = b().expect(\"b\") + 1;",
+            "    let a3: str = a().nope();",
+            "    let a4: str = a().unwrap(1);",
+            "    let n: str = int.parse(1);",
+            "    let m: str = float.parse(\"1\", 2);",
+            "}",
+        ],
+        [
+            "cannot derive `Repr` for `Q`: the field `p` has type `P`, which does not implement `Repr` / ^[Repr] `Repr` is derived field by field / note: see DESIGN.md section 3.11 / help: derive or implement `Repr` for `P`, or write `__repr__` in `impl Repr for Q { ... }`",
+            "`unwrap` needs `P` to implement `Repr` / ^[unwrap] the panic message shows the `Err` payload / help: add `@derive(Repr)`, or test the variant with `is Err`",
+            "`expect` needs `P` to implement `Repr` / ^[expect] the panic message shows the `Err` payload / help: add `@derive(Repr)`, or test the variant with `is Err`",
+            "`Result<int, P>` has no method `nope` / ^[nope] unknown method / help: a `Result` has `is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or` and `unwrap_err`",
+            "`Result<int, P>.unwrap` takes 0 arguments but 1 was supplied / ^[a().unwrap(1)] wrong number of arguments",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "`float.parse` takes 1 argument but 2 were supplied / ^[float.parse(\"1\", 2)] wrong number of arguments",
+        ],
+    );
+}
+
 pub fn run() {
     test_the_methods_of_a_result();
     test_mistakes_in_the_methods_of_a_result();
@@ -345,4 +377,5 @@ pub fn run() {
     test_a_main_with_no_error_value();
     test_an_error_type_whose_repr_fails();
     test_an_error_type_that_does_not_exist();
+    test_a_rejected_method_of_a_result_is_reported_once();
 }

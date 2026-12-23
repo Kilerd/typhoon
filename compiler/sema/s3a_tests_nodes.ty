@@ -3,7 +3,10 @@
 # for type parameters.
 
 import ast.ops.Variant;
+import sema.hir_kinds.PropagateKind;
+import sema.hir_nodes.HirExprKind;
 import sema.mod_tests_support as t;
+import sema.s1a_tests_open.open;
 import sema.s1b_tests_support as tests;
 import sema.s1b_tests_support.Declared;
 import sema.state.Checker;
@@ -191,6 +194,12 @@ fn test_type_parameters() {
         ],
         "a parameter with several bounds",
     );
+    let wrong = c.traits.infos[trait_named(c, "Plain")].methods[0].decl.name.span;
+    let named = [sig.name for sig in c.sigs if sig.name_span == wrong];
+    t.check_lines(named, [], "the first trait with a method gives it");
+    let _ = traits_defs.opaque_param(c, "X", [trait_named(c, "Plain")]);
+    let last = c.sigs[len(c.sigs) - 1];
+    t.check_true(last.name_span == wrong and last.params[0].span == wrong, "where a method is");
     let free = traits_defs.opaque_param(c, "V", []);
     t.check_true(not c.satisfies(free, eq), "a parameter without a bound");
     let broken = traits_defs.opaque_param(c, "W", [trait_named(c, "Broken")]);
@@ -213,9 +222,62 @@ fn test_payloads() {
     t.check_true(c.payload_ty(int_ty, Variant.Ok_) == error, "no payload");
 }
 
+# Every expression is where it is written, with or without a mistake in it.
+fn test_where_the_expressions_are() {
+    let sig = "(r: Result<int, str>, n: int, b: bytes, p: Result<int, P>) -> Result<None, str>";
+    let f = open(["struct P { n: int }"], sig, [
+        "let a = r.is_ok();",
+        "let b = r.is_err();",
+        "let c = r.unwrap_or(1);",
+        "let d = r.expect(\"\");",
+        "let e = r?;",
+        "let f = int.parse(\"1\");",
+        "let g = b.find(b);",
+        "let h = b[0];",
+        "let i = r.nope();",
+        "let j = r.unwrap(1);",
+        "let k = b.nope();",
+        "let l = b.find();",
+        "let m = b[r];",
+        "let n = n?;",
+        "let o = p.unwrap();",
+        "let p = Ok(1);",
+    ]);
+    let c = f.checker();
+    for i in range(16) {
+        let checked = c.check_expr(f.value(i));
+        t.check_true(checked.span == f.value(i).span, f"the span of the value {i}");
+        t.check_true((checked.ty == types_defs.TYPE_ERROR) == (i > 7), f"the type of the value {i}");
+    }
+    let ctor = c.check_expr_hint(f.value(15), c.types.result_of(types_defs.TYPE_INT, types_defs.TYPE_STR));
+    t.check_true(ctor.span == f.value(15).span, "the span of a constructor");
+}
+
+# What `x?` passes on in a function that returns a `ret`, for an `x` of the type `ty`;
+# `None` when that is a mistake.
+fn propagated(ty: str, ret: str) -> PropagateKind | None {
+    let f = open([], f"(x: {ty}) -> {ret}", ["let a = x?;"]);
+    let checked = f.checker().check_expr(f.value(0));
+    t.check_true(checked.span == f.value(0).span, "the span of a `?`");
+    match checked.kind {
+        HirExprKind.Propagate(kind=kind, ..) => { return kind; }
+        _ => { return None; }
+    }
+}
+
+fn test_what_is_passed_on() {
+    let result = propagated("Result<int, str>", "Result<None, str>");
+    let optional = propagated("int | None", "str | None");
+    t.check_true(result == PropagateKind.Result, "an `Err` is passed on");
+    t.check_true(optional == PropagateKind.Optional, "a `None` is passed on");
+    t.check_true(propagated("int", "str | None") is None, "nothing is passed on");
+}
+
 pub fn run() {
     test_poisoned_traits_and_defaults();
     test_what_the_check_leaves();
     test_type_parameters();
     test_payloads();
+    test_where_the_expressions_are();
+    test_what_is_passed_on();
 }

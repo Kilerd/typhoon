@@ -472,6 +472,71 @@ fn test_assignment_to_a_narrowed_result() {
     );
 }
 
+fn test_the_types_a_constructor_passes_on() {
+    tests.accepts(
+        "the types a constructor passes on",
+        [
+            "struct Box_ { r: Result<list<int>, list<str>> | None }",
+            "fn a() -> Result<int, list<str>> { Err([]) }",
+            "fn b(ok: bool) -> Result<list<int>, list<str>> | None { if ok { Ok([]) } else { Err([]) } }",
+            "fn main() {",
+            "    let x: Result<list<int>, str> | None = Ok([]);",
+            "    let y: Result<int, dict<str, int>> | None = Err({});",
+            "    let z: Result<int, list<float | None>> = Err([None, 1.5]);",
+            "    let box = Box_(r=Err([]));",
+            "    box.r = Ok([]);",
+            "    print(a(), b(True), b(False), x, y, z, box.r);",
+            "}",
+        ],
+        [
+            "fn a() -> Result<int, list<str>> [id=0, sym=ty_user_a, mod=<entry>]",
+            "  return Err([]:list<str>):Result<int, list<str>>",
+            "fn b(ok: bool) -> Result<list<int>, list<str>> | None [id=1, sym=ty_user_b, mod=<entry>]",
+            "  if ok:bool:",
+            "    return some(Ok([]:list<int>):Result<list<int>, list<str>>):Result<list<int>, list<str>> | None",
+            "  else:",
+            "    return some(Err([]:list<str>):Result<list<int>, list<str>>):Result<list<int>, list<str>> | None",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  local x: Result<list<int>, str> | None",
+            "  local y: Result<int, dict<str, int>> | None",
+            "  local z: Result<int, list<float | None>>",
+            "  local box: Box_",
+            "  x = some(Ok([]:list<int>):Result<list<int>, str>):Result<list<int>, str> | None",
+            "  y = some(Err({}:dict<str, int>):Result<int, dict<str, int>>):Result<int, dict<str, int>> | None",
+            "  z = Err([None:float | None, some(1.5:float):float | None]:list<float | None>):Result<int, list<float | None>>",
+            "  box = Box_(r=some(Err([]:list<str>):Result<list<int>, list<str>>):Result<list<int>, list<str>> | None):Box_",
+            "  box:Box_.r = some(Ok([]:list<int>):Result<list<int>, list<str>>):Result<list<int>, list<str>> | None",
+            "  print(a():Result<int, list<str>>, b(True:bool):Result<list<int>, list<str>> | None, b(False:bool):Result<list<int>, list<str>> | None, x:Result<list<int>, str> | None, y:Result<int, dict<str, int>> | None, z:Result<int, list<float | None>>, box:Box_.r:Result<list<int>, list<str>> | None):None",
+        ],
+    );
+}
+
+fn test_constructors_where_the_types_are_wrong() {
+    tests.rejects(
+        "constructors where the types are wrong",
+        [
+            "fn a() -> Result<int, list<str>> | None { Err([1]) }",
+            "fn b(x: Result<list<int>, str> | None) { b(Ok({})); b(Err(1)); b(Ok([\"a\"])); }",
+            "fn main() {",
+            "    let x: list<int> | None = Ok(1);",
+            "    let y: Nope | None = Ok(1);",
+            "    let z: Result<int, Nope> | None = Err(1);",
+            "    let w: Result<Nope, int> | None = Err(\"a\");",
+            "}",
+        ],
+        [
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / note: every element of a list literal must have the same type",
+            "cannot infer the key and value types of an empty dict / ^[{}] this literal has no entries to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `d: dict<str, int> = {}`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: every element of a list literal must have the same type",
+            "mismatched types: expected `list<int>`, found `Ok(...)` / ^[Ok(1)] `Ok(...)` builds a `Result`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
 pub fn run() {
     test_constructors_that_are_returned();
     test_constructors_that_are_stored();
@@ -485,4 +550,6 @@ pub fn run() {
     test_results_without_equality_order_or_text();
     test_values_of_blocks();
     test_assignment_to_a_narrowed_result();
+    test_the_types_a_constructor_passes_on();
+    test_constructors_where_the_types_are_wrong();
 }

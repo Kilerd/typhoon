@@ -486,6 +486,87 @@ fn test_defaults_that_override_what_is_written() {
     );
 }
 
+fn test_self_where_no_trait_is() {
+    tests.rejects(
+        "`Self` where no trait is",
+        [
+            "trait A { fn one(self) -> Self { self } fn two(self) -> int { nope } }",
+            "struct P { n: int }",
+            "impl A for P { fn two(self) -> int { let x: Self = self; x.n } }",
+            "fn plain() { let a: Self = 1; let b: list<Self> = []; }",
+            "fn main() { let a: Self = P(n=1); }",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_calls_of_the_methods_of_self() {
+    tests.rejects(
+        "calls of the methods of `Self`",
+        [
+            "trait A {",
+            "    fn pair(self, first: int, second: str) -> Self;",
+            "    fn later(self, n: int = 1) -> int { n }",
+            "    fn few(self) -> Self { self.pair(1) }",
+            "    fn many(self) -> Self { self.pair(1, \"a\", 2) }",
+            "    fn wrong(self) -> Self { self.pair(\"a\", 1) }",
+            "    fn named(self) -> Self { self.pair(first=1, third=\"a\") }",
+            "    fn twice(self) -> Self { self.pair(1, first=2) }",
+            "    fn defaults(self) -> int { self.later() }",
+            "    fn value(self) -> int { self.pair }",
+            "    fn deep(self) -> int { self.pair(1, \"a\").pair(2) }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "missing argument `second` in the call to `Self.pair` / ^[self.pair(1)] call is missing arguments / -[pair] `Self.pair` declared here",
+            "`Self.pair` takes 2 arguments but 3 were supplied / ^[2] unexpected argument / -[pair] `Self.pair` declared here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "a call through the type parameter `Self` takes positional arguments only / ^[first] `first=` names a parameter of `pair` / note: see DESIGN.md section 3.11 / help: pass it positionally; an implementation of `pair` may name its parameters differently from the trait",
+            "a call through the type parameter `Self` takes positional arguments only / ^[first] `first=` names a parameter of `pair` / note: see DESIGN.md section 3.11 / help: pass it positionally; an implementation of `pair` may name its parameters differently from the trait",
+            "missing argument `n` in the call to `Self.later` / ^[self.later()] call is missing arguments / -[later] `Self.later` declared here",
+            "`Self` has no field `pair` / ^[pair] unknown field / help: `pair` is a method; call it",
+            "missing argument `second` in the call to `Self.pair` / ^[self.pair(1, \"a\").pair(2)] call is missing arguments / -[pair] `Self.pair` declared here",
+        ],
+    );
+}
+
+fn test_assigning_to_the_parameters_of_a_default() {
+    tests.rejects(
+        "assigning to the parameters of a default",
+        [
+            "trait A {",
+            "    fn go(self, a: int, mut b: list<int>, c: str = \"c\") -> int {",
+            "        a = 2;",
+            "        a += 1;",
+            "        b = [];",
+            "        b += [a];",
+            "        c = \"d\";",
+            "        self = self;",
+            "        a + len(b)",
+            "    }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "fn main() { print(P(n=1).go(1, [2])); }",
+        ],
+        [
+            "cannot assign to immutable parameter `a` / ^[a] cannot assign to immutable parameter / -[a] `a` is declared here / help: consider making this parameter mutable: `mut a: int`",
+            "cannot assign to immutable parameter `a` / ^[a] cannot assign to immutable parameter / -[a] `a` is declared here / help: consider making this parameter mutable: `mut a: int`",
+            "`+=` is not defined for `list<int>` / ^[+=] `list<int>` has no `+=` operator / help: use `xs.append(item)` to add one element in place, or `xs = xs + ys` to concatenate into a new list",
+            "cannot assign to immutable parameter `c` / ^[c] cannot assign to immutable parameter / -[c] `c` is declared here / help: consider making this parameter mutable: `mut c: str`",
+            "cannot assign to `self` / ^[self] `self` cannot be rebound / help: assign to a field instead, e.g. `self.x = ...`",
+        ],
+    );
+}
+
 pub fn run() {
     test_what_a_default_may_do_with_self();
     test_self_in_the_types_of_a_default();
@@ -499,4 +580,7 @@ pub fn run() {
     test_a_table_in_a_default();
     test_a_default_is_checked_with_nothing_of_the_function_before();
     test_defaults_that_override_what_is_written();
+    test_self_where_no_trait_is();
+    test_calls_of_the_methods_of_self();
+    test_assigning_to_the_parameters_of_a_default();
 }

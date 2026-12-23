@@ -329,6 +329,33 @@ fn test_builtin_methods_in_a_declared_trait() {
     );
 }
 
+fn test_a_builtin_trait_declared_again_stays_what_it_is() {
+    tests.rejects(
+        "a builtin trait declared again stays what it is",
+        [
+            "trait Eq { fn more(self) {} fn __eq__(self, other: Self) -> bool; fn go(self); }",
+            "trait Repr { fn show(self); }",
+            "@derive(Eq, Repr)",
+            "struct P { n: int }",
+            "struct Q { n: int }",
+            "impl Eq for Q { fn __eq__(self, other: Self) -> bool { True } }",
+            "struct R { n: int }",
+            "impl Repr for R { fn show(self) {} }",
+            "fn main() {",
+            "    P(n=1).more();",
+            "    print(P(n=1), P(n=1) == P(n=2), Q(n=1) == Q(n=2));",
+            "}",
+        ],
+        [
+            "`Eq` is a builtin trait / ^[Eq] a builtin trait cannot be redeclared / note: see DESIGN.md section 3.11 / help: pick another name",
+            "`Repr` is a builtin trait / ^[Repr] a builtin trait cannot be redeclared / note: see DESIGN.md section 3.11 / help: pick another name",
+            "`show` is not a method of the trait `Repr` / ^[show] not declared by `Repr` / note: a method of `R` that is not part of `Repr` belongs in `impl R { ... }` / help: `Repr` declares `__repr__`",
+            "`R` does not implement the method `__repr__` required by the trait `Repr` / ^[Repr] `__repr__` is missing / help: add `fn __repr__(self) -> str` to `impl Repr for R { ... }`",
+            "`P` has no method `more` / ^[more] unknown method",
+        ],
+    );
+}
+
 pub fn run() {
     test_methods_with_and_without_a_default();
     test_names_that_are_taken();
@@ -341,4 +368,5 @@ pub fn run() {
     test_a_struct_that_does_not_keep_the_contract();
     test_a_trait_is_not_a_type();
     test_builtin_methods_in_a_declared_trait();
+    test_a_builtin_trait_declared_again_stays_what_it_is();
 }
