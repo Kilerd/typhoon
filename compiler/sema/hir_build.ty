@@ -1,0 +1,88 @@
+# Small constructors for the program text the checker writes itself. Each call makes a
+# new node, so that no two places of a body share one.
+
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirLocal;
+import sema.types_defs;
+
+# The offset basis and the prime of 64-bit FNV-1a, which mix the hashes of fields and
+# members. The basis is 0xCBF29CE484222325 as a signed number.
+pub const HASH_SEED: int = -3750763034362895579;
+const HASH_PRIME: int = 0x100000001B3;
+
+pub fn local(id: int, ty: int, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.Local(id), ty, span);
+}
+
+pub fn int_lit(value: int, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.Int(value), types_defs.TYPE_INT, span);
+}
+
+pub fn bool_lit(value: bool, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.Bool(value), types_defs.TYPE_BOOL, span);
+}
+
+pub fn not_(value: HirExpr) -> HirExpr {
+    return HirExpr.new(HirExprKind.Not(value), types_defs.TYPE_BOOL, value.span);
+}
+
+pub fn and_(lhs: HirExpr, rhs: HirExpr) -> HirExpr {
+    return HirExpr.new(HirExprKind.And(lhs=lhs, rhs=rhs), types_defs.TYPE_BOOL, lhs.span);
+}
+
+pub fn or_(lhs: HirExpr, rhs: HirExpr) -> HirExpr {
+    return HirExpr.new(HirExprKind.Or(lhs=lhs, rhs=rhs), types_defs.TYPE_BOOL, lhs.span);
+}
+
+pub fn int_cmp(op: CmpOp, lhs: HirExpr, rhs: HirExpr) -> HirExpr {
+    let kind = HirExprKind.IntCmp(op=op, lhs=lhs, rhs=rhs);
+    return HirExpr.new(kind, types_defs.TYPE_BOOL, lhs.span);
+}
+
+# `(acc ^ value) * HASH_PRIME`, wrapping.
+pub fn mix(acc: HirExpr, value: HirExpr) -> HirExpr {
+    let (int_ty, span) = (types_defs.TYPE_INT, acc.span);
+    let xored = HirExpr.new(
+        HirExprKind.IntBin(op=IntOp.BitXor, lhs=acc, rhs=value),
+        int_ty,
+        span,
+    );
+    let prime = int_lit(HASH_PRIME, span);
+    return HirExpr.new(HirExprKind.IntBin(op=IntOp.Mul, lhs=xored, rhs=prime), int_ty, span);
+}
+
+pub fn assign(id: int, value: HirExpr) -> HirStmt {
+    return HirStmt.Assign(local=id, value=value);
+}
+
+pub fn ret(value: HirExpr) -> HirStmt {
+    return HirStmt.Return(value);
+}
+
+# `if cond { stmt }`
+pub fn when(cond: HirExpr, stmt: HirStmt) -> HirStmt {
+    return HirStmt.If(cond=cond, then=HirBlock(stmts=[stmt]), else_=None);
+}
+
+# Adds a local to a function the checker writes, and returns its id. The names in each
+# function are distinct, because a backend names its stack slots after them.
+pub fn push_local(
+    locals: list<HirLocal>,
+    name: str,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> int {
+    locals.append(HirLocal(
+        name=name,
+        ty=ty,
+        span=span,
+        is_param=False,
+        members_in_place=False,
+    ));
+    return len(locals) - 1;
+}

@@ -1,0 +1,241 @@
+# The protocols behind `==`, `<`, `hash` and `repr`: the method a struct, union or enum
+# has for one, and one operation on checked operands.
+#
+# `ensure_eq`, `ensure_ord` and `ensure_repr` (`sema.rules_values`) and `ensure_hash`
+# say whether a type supports a protocol: scalars natively, containers member by
+# member, a struct when it has the method with the signature of the trait. Once one of
+# them accepted a type, the lowerings here turn an operation on its values into
+# program text.
+
+import ast.types.Ident;
+import sema.hir_build;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_visibility;
+import sema.protocols_synth;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthKind;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_keys;
+
+pub trait Protocols {
+    fn class_method(
+        self,
+        nominal: Nominal,
+        name: str,
+        at: tuple<int, int, int>,
+    ) -> int | None;
+    fn proto_method(
+        self,
+        nominal: Nominal,
+        builtin: BuiltinTrait,
+        at: tuple<int, int, int>,
+    ) -> int | None;
+    fn ensure_hash(self, ty: int, at: tuple<int, int, int>) -> bool;
+    fn eq_values(self, a: HirExpr, b: HirExpr, span: tuple<int, int, int>) -> HirExpr;
+    fn ordered_values(
+        self,
+        op: CmpOp,
+        a: HirExpr,
+        b: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn ordered_call(
+        self,
+        func: int,
+        op: CmpOp,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn hash_value(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr;
+}
+
+impl Protocols for Checker {
+    # ---- Methods ----
+
+    # The method `name` of `nominal`, which an instance of a generic type instantiates
+    # or derives on first use.
+    fn class_method(
+        self,
+        nominal: Nominal,
+        name: str,
+        at: tuple<int, int, int>,
+    ) -> int | None {
+        let func = self.methods.get(nominal, name);
+        if func is not None {
+            return func;
+        }
+        if nominal in self.generics.origins {
+            return self.instantiate_method(nominal, Ident.new(name, at));
+        }
+        return None;
+    }
+
+    # The method of the builtin trait `builtin` on `nominal`, when it has the signature
+    # of the trait: `(self, other) -> bool` for `Eq` and `Ord`, `(self) -> int` for
+    # `Hash`, `(self) -> str` for `Repr`, and the type itself for an operator. The code
+    # at `at`, which calls it, must be allowed to.
+    fn proto_method(
+        self,
+        nominal: Nominal,
+        builtin: BuiltinTrait,
+        at: tuple<int, int, int>,
+    ) -> int | None {
+        if state_traits.nominal_trait_key(nominal, builtin) in self.traits.derive_failed {
+            return None;
+        }
+        let func = self.class_method(nominal, builtin.method(), at);
+        if func is None {
+            return None;
+        }
+        self.check_member(func, at);
+        if not has_trait_signature(self, func, self.types.nominal_ty(nominal), builtin) {
+            return None;
+        }
+        return func;
+    }
+
+    # Whether `hash(x)` is defined on `ty`: exactly on the types of table keys, `int`,
+    # `bool`, `str`, flat tuples of those, and a struct, union or enum with `__hash__`.
+    fn ensure_hash(self, ty: int, at: tuple<int, int, int>) -> bool {
+        match self.types.get(ty) {
+            TypeKind.Error | TypeKind.Int | TypeKind.Bool | TypeKind.Str => { return True; }
+            TypeKind.Tuple(_) => { return self.types.is_hashable(ty); }
+            _ => {}
+        }
+        let nominal = self.types.nominal_of(ty);
+        if nominal is None {
+            return False;
+        }
+        return self.proto_method(nominal, BuiltinTrait.Hash, at) is not None;
+    }
+
+    # ---- Operations ----
+
+    # `a == b` for two values of the same type, after `ensure_eq` accepted it.
+    fn eq_values(self, a: HirExpr, b: HirExpr, span: tuple<int, int, int>) -> HirExpr {
+        let nominal = self.types.nominal_of(a.ty);
+        if nominal is not None {
+            let func = self.proto_method(nominal, BuiltinTrait.Eq, span);
+            if func is None {
+                return hir_build.bool_lit(False, span);
+            }
+            return self.call_fn(func, [a, b], [0, 1], span);
+        }
+        let op = CmpOp.Eq;
+        let kind = match self.types.get(a.ty) {
+            TypeKind.Int => { HirExprKind.IntCmp(op=op, lhs=a, rhs=b) }
+            TypeKind.Float => { HirExprKind.FloatCmp(op=op, lhs=a, rhs=b) }
+            TypeKind.Bool => { HirExprKind.BoolCmp(op=op, lhs=a, rhs=b) }
+            TypeKind.Str => { HirExprKind.StrCmp(op=op, lhs=a, rhs=b) }
+            TypeKind.Bytes => { self.bytes_eq_kind(op, a, b) }
+            _ => { HirExprKind.StructEq(op=op, lhs=a, rhs=b) }
+        };
+        return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+    }
+
+    # `a op b` for an ordering `op` and two values of the same type, after `ensure_ord`
+    # accepted it: natively on scalars, member by member on tuples, and through
+    # `__lt__` on a struct, the only type where `a <= b` is `not (b < a)`.
+    fn ordered_values(
+        self,
+        op: CmpOp,
+        a: HirExpr,
+        b: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let nominal = self.types.nominal_of(a.ty);
+        if nominal is not None {
+            let func = self.proto_method(nominal, BuiltinTrait.Ord, span);
+            if func is None {
+                return hir_build.bool_lit(False, span);
+            }
+            return self.ordered_call(func, op, a, b, span);
+        }
+        let mut kind = HirExprKind.Unit;
+        match self.types.get(a.ty) {
+            TypeKind.Int => { kind = HirExprKind.IntCmp(op=op, lhs=a, rhs=b); }
+            TypeKind.Float => { kind = HirExprKind.FloatCmp(op=op, lhs=a, rhs=b); }
+            TypeKind.Bool => { kind = HirExprKind.BoolCmp(op=op, lhs=a, rhs=b); }
+            TypeKind.Str => { kind = HirExprKind.StrCmp(op=op, lhs=a, rhs=b); }
+            _ => {
+                let func = self.synth_fn(SynthKind.TupleOrder(op), a.ty, span);
+                return self.call_fn(func, [a, b], [0, 1], span);
+            }
+        }
+        return HirExpr.new(kind, types_defs.TYPE_BOOL, span);
+    }
+
+    # The ordering `op` through a `<` function `func`: `a > b` is `b < a`, `a <= b` is
+    # `not (b < a)` and `a >= b` is `not (a < b)`. The operands are still evaluated left
+    # to right.
+    fn ordered_call(
+        self,
+        func: int,
+        op: CmpOp,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let call = match op {
+            CmpOp.Gt | CmpOp.Le => { self.call_fn(func, [rhs, lhs], [1, 0], span) }
+            _ => { self.call_fn(func, [lhs, rhs], [0, 1], span) }
+        };
+        match op {
+            CmpOp.Le | CmpOp.Ge => { return hir_build.not_(call); }
+            _ => { return call; }
+        }
+    }
+
+    # `hash(v)` as an `int`, after `ensure_hash` accepted it.
+    fn hash_value(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr {
+        match self.types.get(value.ty) {
+            TypeKind.Int => { return value; }
+            TypeKind.Bool | TypeKind.Str => {
+                return HirExpr.new(HirExprKind.Hash(value), types_defs.TYPE_INT, span);
+            }
+            TypeKind.Tuple(_) => {
+                let func = self.synth_fn(SynthKind.TupleHash, value.ty, span);
+                return self.call_fn(func, [value], [0], span);
+            }
+            _ => {}
+        }
+        let nominal = self.types.nominal_of(value.ty);
+        if nominal is not None {
+            let func = self.proto_method(nominal, BuiltinTrait.Hash, span);
+            if func is not None {
+                return self.call_fn(func, [value], [0], span);
+            }
+        }
+        return hir_build.int_lit(0, span);
+    }
+}
+
+# Whether the function `func` has the signature `builtin` gives its method on the type
+# `ty`.
+fn has_trait_signature(c: Checker, func: int, ty: int, builtin: BuiltinTrait) -> bool {
+    let ret = match builtin {
+        BuiltinTrait.Eq | BuiltinTrait.Ord => { types_defs.TYPE_BOOL }
+        BuiltinTrait.Hash => { types_defs.TYPE_INT }
+        BuiltinTrait.Repr => { types_defs.TYPE_STR }
+        _ => { ty }
+    };
+    let sig = c.sigs[func];
+    let count = if builtin.is_binary() { 2 } else { 1 };
+    if sig.ret != ret or len(sig.params) != count {
+        return False;
+    }
+    for param in sig.params {
+        if param.ty != ty {
+            return False;
+        }
+    }
+    return True;
+}

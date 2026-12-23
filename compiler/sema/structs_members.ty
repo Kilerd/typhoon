@@ -1,0 +1,250 @@
+# The namespace of a struct: its fields, the methods and associated functions of its
+# `impl` blocks, its derived methods, and the methods of the traits it implements all
+# share it, so a name that two of them claim is reported.
+#
+# The variants of a union, and the built-in members of a pure `enum`, join with the
+# pass for unions and enums.
+
+import diag.types as diag_types;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.type_decl.TypeDecl;
+import sema.type_decl.TypeDef;
+
+# Where a member comes from. `Inherent` is a function of an `impl S`, `Trait` one
+# written in an `impl Trait for S`, `Default` a default method such a block adopts
+# unchanged, and `Required` a method of the trait that it leaves out: the name is
+# still the trait's, so nothing else may provide it.
+pub union Origin {
+    Field
+    Derived(BuiltinTrait)
+    Inherent(bool)
+    Trait(int)
+    Default(int)
+    Required(int)
+}
+
+# One name of a struct. `span` is its definition, or what introduced it for a derived
+# or an adopted method.
+pub struct Member {
+    name: str
+    span: tuple<int, int, int>
+    origin: Origin
+}
+
+# An `impl Trait for S` block gathered already: the trait and the span of the header.
+pub struct TraitBlock {
+    trait_id: int
+    header: tuple<int, int, int>
+}
+
+# The types of a program by key: where the name of a trait is expected, the name of one
+# of them is a mistake of its own.
+pub struct TypeNames {
+    decls: list<TypeDecl>
+    by_key: dict<str, int>
+}
+
+impl TypeNames {
+    pub fn new() -> Self {
+        return TypeNames(decls=[], by_key={});
+    }
+
+    # Adds a declaration. A repeated name is reported when the names are registered; it
+    # stands for the first declaration.
+    pub fn add(self, key: str, decl: TypeDecl) {
+        if key not in self.by_key {
+            self.by_key[key] = len(self.decls);
+        }
+        self.decls.append(decl);
+    }
+
+    # The index of the declaration with the key `key`.
+    pub fn index_of(self, key: str) -> int | None {
+        if key in self.by_key {
+            return self.by_key[key];
+        }
+        return None;
+    }
+
+    # What the type with the key `key` is, such as `a struct`.
+    pub fn kind_of(self, key: str) -> str | None {
+        let index = self.index_of(key);
+        if index is None {
+            return None;
+        }
+        return self.decls[index].kind();
+    }
+}
+
+# A struct being assembled from its declaration and its `impl` blocks.
+pub struct Pending {
+    def: TypeDef
+    members: list<Member>
+    blocks: list<TraitBlock>
+}
+
+impl Pending {
+    # A struct with nothing in its namespace yet.
+    pub fn new(decl: TypeDecl) -> Self {
+        let def = TypeDef(decl=decl, traits=[], derived=[], methods=[]);
+        return Pending(def=def, members=[], blocks=[]);
+    }
+
+    fn find(self, name: str) -> Member | None {
+        for member in self.members {
+            if member.name == name {
+                return member;
+            }
+        }
+        return None;
+    }
+
+    # Adds the field `name`. A repeated one is reported when the types of the fields
+    # are resolved.
+    pub fn add_field(self, name: str, span: tuple<int, int, int>) {
+        if self.find(name) is None {
+            self.members.append(Member(name=name, span=span, origin=Origin.Field));
+        }
+    }
+}
+
+# Adds `member` to the namespace, or reports that its name is taken. Returns whether
+# it was added.
+pub fn add_member(c: Checker, pending: Pending, member: Member) -> bool {
+    let earlier = pending.find(member.name);
+    if earlier is None {
+        pending.members.append(member);
+        return True;
+    }
+    # Named as the module of the later member reads it.
+    let owner = c.display_item(c.decl_key(pending.def.decl.name()), member.span);
+    c.error(conflict(c, owner, earlier, member));
+    return False;
+}
+
+# The diagnostic for `later` using the name of `earlier` again. The derived methods
+# are gathered before every `impl` block, so a written method is never the earlier one
+# of the two.
+fn conflict(c: Checker, owner: str, earlier: Member, later: Member) -> diag_types.Diagnostic {
+    let name = later.name;
+    match earlier.origin {
+        Origin.Derived(builtin) => {
+            if is_written(later) {
+                return derive_conflict(owner, builtin, later, earlier.span);
+            }
+        }
+        Origin.Inherent(_) => {
+            if is_inherent(later) {
+                let diag = diag_types.Diagnostic.error(
+                    f"the method `{name}` is declared twice on `{owner}`",
+                );
+                diag.add_label(later.span, "duplicate method");
+                diag.add_secondary(earlier.span, "first declared here");
+                return diag;
+            }
+        }
+        _ => {}
+    }
+    let diag = diag_types.Diagnostic.error(f"`{owner}` has two members named `{name}`");
+    diag.add_label(later.span, describe(c, later, owner));
+    diag.add_secondary(earlier.span, describe(c, earlier, owner));
+    diag.add_note("the fields, methods, associated functions and trait methods of a struct share one namespace");
+    let help = conflict_help(c, owner, earlier, later);
+    if help is not None {
+        diag.add_help(help);
+    }
+    return diag;
+}
+
+fn is_inherent(member: Member) -> bool {
+    match member.origin {
+        Origin.Inherent(_) => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Whether `member` is a function written in an `impl` block.
+fn is_written(member: Member) -> bool {
+    match member.origin {
+        Origin.Inherent(_) | Origin.Trait(_) => { return True; }
+        _ => { return False; }
+    }
+}
+
+# The diagnostic for `written`, a method of the trait `builtin` that is derived at
+# `derived` too.
+fn derive_conflict(
+    owner: str,
+    builtin: BuiltinTrait,
+    written: Member,
+    derived: tuple<int, int, int>,
+) -> diag_types.Diagnostic {
+    let (name, trait_name) = (written.name, builtin.name);
+    let diag = diag_types.Diagnostic.error(
+        f"`{name}` conflicts with `@derive({trait_name})` on `{owner}`",
+    );
+    diag.add_label(written.span, f"`{name}` written by hand");
+    diag.add_secondary(derived, f"`{trait_name}` derives `{name}`");
+    diag.add_help(f"either derive `{trait_name}` or write `{name}` in `impl {trait_name} for {owner} {{ ... }}`, not both");
+    return diag;
+}
+
+# How to resolve a conflict in which a trait claims the name; `None` when there is
+# nothing to add.
+fn conflict_help(c: Checker, owner: str, earlier: Member, later: Member) -> str | None {
+    if is_field(earlier) {
+        return None;
+    }
+    if is_inherent(later) {
+        return move_help(c, owner, earlier);
+    }
+    if is_inherent(earlier) {
+        return move_help(c, owner, later);
+    }
+    return "a struct cannot implement two traits that declare a method of the same name";
+}
+
+fn is_field(member: Member) -> bool {
+    match member.origin {
+        Origin.Field => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Where a function belongs whose name a trait claims with `claim`.
+fn move_help(c: Checker, owner: str, claim: Member) -> str | None {
+    let name = claim.name;
+    match claim.origin {
+        Origin.Default(id) => {
+            return f"move `{name}` into `impl {c.trait_name(id)} for {owner} {{ ... }}` to override the default";
+        }
+        Origin.Required(id) => {
+            return f"move `{name}` into `impl {c.trait_name(id)} for {owner} {{ ... }}`";
+        }
+        _ => { return None; }
+    }
+}
+
+# How a member reads in a diagnostic about the namespace.
+fn describe(c: Checker, member: Member, owner: str) -> str {
+    let name = member.name;
+    match member.origin {
+        Origin.Field => { return f"the field `{name}`"; }
+        Origin.Derived(builtin) => { return f"`@derive({builtin.name})` defines `{name}`"; }
+        Origin.Inherent(has_receiver) => {
+            if has_receiver {
+                return f"the method `{name}`";
+            }
+            return f"the associated function `{name}`";
+        }
+        Origin.Trait(id) => { return f"`{name}` of `impl {c.trait_name(id)} for {owner}`"; }
+        Origin.Default(id) => {
+            return f"`impl {c.trait_name(id)} for {owner}` adopts the default `{name}`";
+        }
+        Origin.Required(id) => {
+            return f"`impl {c.trait_name(id)} for {owner}` requires `{name}`";
+        }
+    }
+}

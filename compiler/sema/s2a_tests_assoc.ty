@@ -1,0 +1,229 @@
+# Self-tests of associated functions, `Self`, and types in expressions.
+
+import sema.s1b_tests_support as tests;
+
+fn test_associated_functions() {
+    tests.accepts(
+        "associated functions",
+        [
+            "struct P { x: int }",
+            "impl P {",
+            "    fn new(x: int, y: int = 1) -> Self { Self(x=x + y) }",
+            "    fn two() -> P { Self.new(2) }",
+            "    fn copy(self) -> Self { P.new(y=0, x=self.x) }",
+            "    fn both(self) -> int { Self.two().x + Self(x=1).copy().x }",
+            "    fn log(n: int) {}",
+            "}",
+            "struct Q { x: int }",
+            "impl Q {",
+            "    fn new() -> P { P.new(1) }",
+            "}",
+            "fn f(P: int, Q: str) -> int { P }",
+            "fn main() {",
+            "    let p = P.new(1);",
+            "    P.log(p.both());",
+            "    print(Q.new().copy().both());",
+            "}",
+        ],
+        [
+            "fn P.new(x: int, y: int) -> P [id=0, sym=ty_method_P.new, mod=<entry>]",
+            "  return P(x=(x:int + y:int):int):P",
+            "fn P.two() -> P [id=1, sym=ty_method_P.two, mod=<entry>]",
+            "  return P.new(2:int, 1:int):P [eval=0]",
+            "fn P.copy(self: P) -> P [id=2, sym=ty_method_P.copy, mod=<entry>]",
+            "  return P.new(self:P.x:int, 0:int):P [eval=1,0]",
+            "fn P.both(self: P) -> int [id=3, sym=ty_method_P.both, mod=<entry>]",
+            "  return (P.two():P.x:int + P.copy(P(x=1:int):P):P.x:int):int",
+            "fn P.log(n: int) -> None [id=4, sym=ty_method_P.log, mod=<entry>]",
+            "fn Q.new() -> P [id=5, sym=ty_method_Q.new, mod=<entry>]",
+            "  return P.new(1:int, 1:int):P [eval=0]",
+            "fn f(P: int, Q: str) -> int [id=6, sym=ty_user_f, mod=<entry>]",
+            "  return P:int",
+            "fn main() -> None [id=7, sym=ty_user_main, mod=<entry>]",
+            "  local p: P",
+            "  p = P.new(1:int, 1:int):P [eval=0]",
+            "  P.log(P.both(p:P):int):None",
+            "  print(P.both(P.copy(Q.new():P):P):int):None",
+        ],
+    );
+}
+
+fn test_functions_that_do_not_exist() {
+    tests.rejects(
+        "functions that do not exist",
+        [
+            "struct P { x: int }",
+            "impl P {",
+            "    fn new() -> P { P(x=1) }",
+            "    fn dist(self, o: P) -> int { 1 }",
+            "}",
+            "fn f(p: P, xs: list<P>) {",
+            "    P.nope(missing);",
+            "    P.x();",
+            "    P.x(1);",
+            "    P.dist(p);",
+            "    P.dist(p, p);",
+            "    P.dist(o=p);",
+            "    P.dist();",
+            "    P.dist(None, p);",
+            "    P.dist(P.new(), missing);",
+            "    p.new();",
+            "    p.new(missing);",
+            "    P.new(1);",
+            "    P.new(x=1);",
+            "    let a = P.new;",
+            "    let b = P;",
+            "    let c = P.nope;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`P` has no associated function `nope` / ^[nope] unknown associated function",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`P` has no associated function `x` / ^[x] unknown associated function / help: `x` is a field; read it from an instance",
+            "`P` has no associated function `x` / ^[x] unknown associated function / help: `x` is a field; read it from an instance",
+            "`dist` is a method of `P`, not an associated function / ^[dist] needs an instance / help: call `p.dist()` on an instance",
+            "`dist` is a method of `P`, not an associated function / ^[dist] needs an instance / help: call `p.dist(...)` on an instance",
+            "`dist` is a method of `P`, not an associated function / ^[dist] needs an instance / help: call it on a `P` value: `value.dist(...)`",
+            "`dist` is a method of `P`, not an associated function / ^[dist] needs an instance / help: call it on a `P` value: `value.dist(...)`",
+            "`dist` is a method of `P`, not an associated function / ^[dist] needs an instance / help: call it on a `P` value: `value.dist(...)`",
+            "`dist` is a method of `P`, not an associated function / ^[dist] needs an instance / help: call it on a `P` value: `value.dist(...)`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`new` is an associated function of `P`, not a method / ^[new] called on an instance / help: call it on the type: `P.new(...)`",
+            "`new` is an associated function of `P`, not a method / ^[new] called on an instance / help: call it on the type: `P.new(...)`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`P.new` takes 0 arguments but 1 was supplied / ^[1] unexpected argument / -[new] `P.new` declared here",
+            "`P.new` has no parameter named `x` / ^[x] unknown keyword argument / -[new] `P.new` declared here",
+            "struct `P` is a type, not a value / ^[P] a type cannot be used as a value / help: construct one with `P(...)`, or call an associated function with `P.name(...)`",
+            "struct `P` is a type, not a value / ^[P] a type cannot be used as a value / help: construct one with `P(...)`, or call an associated function with `P.name(...)`",
+            "struct `P` is a type, not a value / ^[P] a type cannot be used as a value / help: construct one with `P(...)`, or call an associated function with `P.name(...)`",
+        ],
+    );
+}
+
+fn test_type_arguments_that_do_not_belong() {
+    tests.rejects(
+        "type arguments that do not belong",
+        [
+            "struct P { x: int }",
+            "impl P {",
+            "    fn new() -> P { Self<int>.new() }",
+            "    fn two(self) -> P { Self<int, str>.x }",
+            "}",
+            "fn main() {",
+            "    P<int>.new();",
+            "    P<int, str>.new(missing);",
+            "    P<int>.x;",
+            "    Nope<int>.new(missing);",
+            "    Nope<int>.x;",
+            "}",
+        ],
+        [
+            "`Self` takes no type arguments / ^[int] unexpected type arguments / help: `Self` is already the instance the `impl` block is for",
+            "`Self` takes no type arguments / ^[int, str] unexpected type arguments / help: `Self` is already the instance the `impl` block is for",
+            "`P` takes no type arguments; it is not generic / ^[int] unexpected type arguments / help: write `P.name(...)`",
+            "`P` takes no type arguments; it is not generic / ^[int, str] unexpected type arguments / help: write `P.name(...)`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`P` takes no type arguments; it is not generic / ^[int] unexpected type arguments / help: write `P.name(...)`",
+            "cannot find struct `Nope` in this scope / ^[Nope] not a struct of this file",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot find struct `Nope` in this scope / ^[Nope] not a struct of this file",
+        ],
+    );
+}
+
+fn test_self_outside_a_block() {
+    tests.rejects(
+        "Self outside a block",
+        [
+            "struct P { x: int }",
+            "fn f() -> int {",
+            "    Self(x=missing);",
+            "    Self.new(missing);",
+            "    Self.x;",
+            "    let a = Self;",
+            "    let b: Self = 1;",
+            "    1",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`Self` is only available inside an `impl` block / ^[Self] not inside an `impl` block / note: `Self` names the struct an `impl` block is for",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`Self` is only available inside an `impl` block / ^[Self] not inside an `impl` block / note: `Self` names the struct an `impl` block is for",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot find value `Self` in this scope / ^[Self] not found in this scope",
+            "cannot find value `Self` in this scope / ^[Self] not found in this scope",
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_self_as_a_value() {
+    tests.rejects(
+        "Self as a value",
+        [
+            "struct P { x: int }",
+            "impl P {",
+            "    fn a(self) {",
+            "        let a = Self;",
+            "        Self.x;",
+            "        Self(y=1);",
+            "        Self.a(self);",
+            "    }",
+            "}",
+            "fn main() {",
+            "    Self(x=1);",
+            "}",
+        ],
+        [
+            "`Self` is a type, not a value / ^[Self] a type cannot be used as a value / help: construct one with `Self(...)`, or call an associated function with `Self.name(...)`",
+            "`Self` is a type, not a value / ^[Self] a type cannot be used as a value / help: construct one with `Self(...)`, or call an associated function with `Self.name(...)`",
+            "`P` has no field `y` / ^[y] unknown field / -[Self] `P` constructed here / help: `P` has one field, `x`",
+            "`a` is a method of `P`, not an associated function / ^[a] needs an instance / help: call `self.a()` on an instance",
+            "`Self` is only available inside an `impl` block / ^[Self] not inside an `impl` block / note: `Self` names the struct an `impl` block is for",
+        ],
+    );
+}
+
+fn test_locals_that_hide_a_type() {
+    tests.accepts(
+        "locals that hide a type",
+        [
+            "struct P { x: int }",
+            "impl P {",
+            "    fn y(n: int) -> int { n }",
+            "}",
+            "struct Q { x: int }",
+            "impl Q {",
+            "    fn go(self) -> int { self.x }",
+            "}",
+            "fn f(P: Q) -> int { P.go() }",
+            "fn main() {",
+            "    let P = Q(x=1);",
+            "    print(P.go(), P.x);",
+            "}",
+        ],
+        [
+            "fn P.y(n: int) -> int [id=0, sym=ty_method_P.y, mod=<entry>]",
+            "  return n:int",
+            "fn Q.go(self: Q) -> int [id=1, sym=ty_method_Q.go, mod=<entry>]",
+            "  return self:Q.x:int",
+            "fn f(P: Q) -> int [id=2, sym=ty_user_f, mod=<entry>]",
+            "  return Q.go(P:Q):int",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+            "  local P: Q",
+            "  P = Q(x=1:int):Q",
+            "  print(Q.go(P:Q):int, P:Q.x:int):None",
+        ],
+    );
+}
+
+pub fn run() {
+    test_associated_functions();
+    test_functions_that_do_not_exist();
+    test_type_arguments_that_do_not_belong();
+    test_self_outside_a_block();
+    test_self_as_a_value();
+    test_locals_that_hide_a_type();
+}

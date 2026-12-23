@@ -77,6 +77,7 @@ pub trait CompoundAssignment {
         value: Expr,
         stmt_span: tuple<int, int, int>,
     ) -> HirStmt | None;
+    fn reject_reserved_aug_dunder(self, name: Ident) -> bool;
 }
 
 impl CompoundAssignment for Checker {
@@ -109,6 +110,34 @@ impl CompoundAssignment for Checker {
             }
         }
     }
+
+    # Reports a method named like the in-place operators of Python, whose names are
+    # reserved. Returns whether it did.
+    fn reject_reserved_aug_dunder(self, name: Ident) -> bool {
+        let mut help = "pick another method name";
+        match name.as_str() {
+            "__iadd__" => { help = plain_operator_help("__add__"); }
+            "__isub__" => { help = plain_operator_help("__sub__"); }
+            "__imul__" => { help = plain_operator_help("__mul__"); }
+            "__itruediv__" => { help = plain_operator_help("__truediv__"); }
+            "__ifloordiv__" => { help = plain_operator_help("__floordiv__"); }
+            "__imod__" => { help = plain_operator_help("__mod__"); }
+            "__ipow__" | "__iand__" | "__ior__" | "__ixor__" | "__ilshift__" | "__irshift__" => {}
+            _ => { return False; }
+        }
+        let diag = diag_types.Diagnostic.error(
+            f"method name `{name.as_str()}` is reserved for future in-place compound assignment",
+        );
+        diag.add_label(name.span, "reserved dunder name");
+        diag.add_help(help);
+        self.error(diag);
+        return True;
+    }
+}
+
+# The help for an in-place operator whose binary form is the method `plain`.
+fn plain_operator_help(plain: str) -> str {
+    return f"implement `{plain}` instead (compound assignment dispatches to `{plain}`), or pick another method name";
 }
 
 fn read_of(local: int, ty: int, span: tuple<int, int, int>) -> HirExpr {

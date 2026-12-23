@@ -1,0 +1,144 @@
+# The traits of a program and what each type says it implements: a type implements a
+# trait only when an `impl Trait for S` block or a `@derive(...)` says so.
+
+import ast.items.FnDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.Param;
+import ast.nodes.Block;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import sema.mod_names;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitInfo;
+import sema.state_traits.TraitMethodInfo;
+import sema.type_decl.TypeDef;
+
+pub trait TraitRecords {
+    fn register_traits(self, module: Module);
+    fn collect_struct_traits(self, def: TypeDef);
+}
+
+impl TraitRecords for Checker {
+    # Registers the builtin traits, whose ids are their places in the list, and the name
+    # of every declared one.
+    fn register_traits(self, module: Module) {
+        for builtin in BuiltinTrait.values() {
+            self.traits.by_name[builtin.name] = len(self.traits.infos);
+            let method = TraitMethodInfo(
+                decl=builtin_decl(builtin),
+                has_body=False,
+                poisoned=False,
+            );
+            self.traits.infos.append(TraitInfo(
+                name=builtin.name,
+                span=diag_types.span_dummy(),
+                builtin=builtin,
+                methods=[method],
+                poisoned=False,
+            ));
+        }
+        for item in module.items {
+            match item {
+                Item.Trait(decl) => { self.declare_trait(decl); }
+                _ => {}
+            }
+        }
+    }
+
+    # Records the traits a type implements and derives, and checks that `Ord` and `Hash`
+    # come with `Eq`.
+    fn collect_struct_traits(self, def: TypeDef) {
+        for method in def.methods {
+            if method.decl.name.as_str() == "__ne__" {
+                reject_ne(self, method.decl.name.span);
+            }
+        }
+        if len(def.traits) == 0 {
+            return;
+        }
+        require_eq(self, def);
+        let nominal = self.nominal_by_key(self.decl_key(def.decl.name()));
+        if nominal is not None {
+            self.traits.derived[nominal] = def.derived;
+            self.traits.declared[nominal] = def.traits;
+        }
+    }
+}
+
+# The declaration of the method of `builtin`, which no source spells out.
+fn builtin_decl(builtin: BuiltinTrait) -> FnDecl {
+    let span = diag_types.span_dummy();
+    let params = [Param(
+        name=Ident.new("self", span),
+        ty=None,
+        default=None,
+        is_self=True,
+        mutable=False,
+        span=span,
+    )];
+    if builtin.is_binary() {
+        params.append(Param(
+            name=Ident.new("other", span),
+            ty=type_named("Self", span),
+            default=None,
+            is_self=False,
+            mutable=False,
+            span=span,
+        ));
+    }
+    return FnDecl(
+        is_pub=True,
+        name=Ident.new(builtin.method(), span),
+        generics=[],
+        params=params,
+        ret=type_named(builtin.ret_text(), span),
+        body=Block.new([], span),
+        span=span,
+    );
+}
+
+fn type_named(name: str, span: tuple<int, int, int>) -> TypeExpr {
+    let path = Path.from_ident(Ident.new(name, span));
+    return TypeExpr.new(TypeExprKind.Named(name=path, args=[]), span);
+}
+
+# Reports a `__ne__` method: `!=` is always `not __eq__`.
+fn reject_ne(c: Checker, span: tuple<int, int, int>) {
+    let diag = diag_types.Diagnostic.error("`__ne__` cannot be defined");
+    diag.add_label(span, "`!=` is always `not __eq__`");
+    diag.add_help("define `__eq__` instead; `a != b` calls it and negates the result");
+    diag.add_note("see DESIGN.md section 3.11");
+    c.error(diag);
+}
+
+# Reports each trait of `def` that is only implemented together with `Eq` when `def`
+# does not implement `Eq`.
+fn require_eq(c: Checker, def: TypeDef) {
+    let owner = def.decl.name().as_str();
+    for entry in def.traits {
+        if entry.trait_id == BuiltinTrait.Eq.ordinal {
+            return;
+        }
+    }
+    for entry in def.traits {
+        let builtin = BuiltinTrait.of_id(entry.trait_id);
+        if builtin is None {
+            continue;
+        }
+        if not builtin.requires_eq() {
+            continue;
+        }
+        let name = builtin.name;
+        let diag = diag_types.Diagnostic.error(f"the trait `{name}` requires `Eq`");
+        diag.add_label(entry.span, f"`{owner}` implements `{name}` but not `Eq`");
+        diag.add_help(f"derive both, `@derive(Eq, {name})`, or add `impl Eq for {owner} {{ ... }}`");
+        diag.add_note("see DESIGN.md section 3.11");
+        c.error(diag);
+    }
+}

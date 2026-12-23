@@ -65,6 +65,12 @@ pub trait ReflectionChecks {
     fn compile_error_arg(self, expr: Expr) -> Expr | None;
     fn check_compile_error(self, message: Expr, span: tuple<int, int, int>);
     fn check_descriptor_name(self, name: Ident) -> HirExpr | None;
+    fn check_descriptor_attr(
+        self,
+        base: Expr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
     fn reject_descriptor_assign(self, target: Expr) -> bool;
 }
 
@@ -146,6 +152,19 @@ impl ReflectionChecks for Checker {
         }
         s1_hooks.not_ported(self, f"the compile-time name `{name.as_str()}`", name.span);
         return self.error_expr(name.span);
+    }
+
+    # `f.name` for a compile-time name `f`; `None` for any other base.
+    fn check_descriptor_attr(
+        self,
+        base: Expr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        match base.kind {
+            ExprKind.Name(name) => { return self.check_descriptor_name(name); }
+            _ => { return None; }
+        }
     }
 
     # Rejects an assignment to a compile-time name or a property of one; `False` for

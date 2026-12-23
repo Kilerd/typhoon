@@ -1,0 +1,33 @@
+# Self-tests of the passes for structs: `impl` blocks, derivations and traits,
+# constructors, fields, associated functions, and the operators and protocols that are
+# methods.
+
+import sema.s2a_tests_assoc;
+import sema.s2a_tests_compare;
+import sema.s2a_tests_construct;
+import sema.s2a_tests_declared;
+import sema.s2a_tests_derives;
+import sema.s2a_tests_fields;
+import sema.s2a_tests_impls;
+import sema.s2a_tests_keys;
+import sema.s2a_tests_modules;
+import sema.s2a_tests_nodes;
+import sema.s2a_tests_operators;
+import sema.s2a_tests_protocols;
+import sema.s2a_tests_traits;
+
+pub fn run() {
+    s2a_tests_impls.run();
+    s2a_tests_traits.run();
+    s2a_tests_derives.run();
+    s2a_tests_declared.run();
+    s2a_tests_construct.run();
+    s2a_tests_fields.run();
+    s2a_tests_assoc.run();
+    s2a_tests_operators.run();
+    s2a_tests_compare.run();
+    s2a_tests_protocols.run();
+    s2a_tests_keys.run();
+    s2a_tests_modules.run();
+    s2a_tests_nodes.run();
+}

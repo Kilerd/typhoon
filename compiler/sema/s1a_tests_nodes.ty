@@ -312,32 +312,18 @@ fn test_skipped_code() {
 
 # ---- What is not ported ----
 
-# No operator that needs a missing pass is accepted, and its result is quiet.
+# No operand that needs a missing pass is accepted, and its result is quiet.
 fn test_not_ported() {
-    let method = "on a struct, union or enum value";
     tests.rejects(
         "passes that are not ported",
-        ["struct P {", "    n: int", "}"],
-        "(p: P, t: tuple<int, int>)",
+        [],
+        "()",
         [
-            "let h = -p;",
-            "let g: str = h + h;",
-            "let i = p + nope;",
-            "let j = p == p;",
-            "let k = 1 > p;",
-            "let l = t < t;",
-            "let m = f\"{p}\";",
             "let r = Ok(1) == nope;",
+            "let g: str = r;",
             "let s = Ok(1) == Err(2);",
         ],
         [
-            missing(f"`-` {method}", "-"),
-            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
-            missing(f"`+` {method}", "+"),
-            missing(f"`==` {method}", "=="),
-            missing(f"`>` {method}", ">"),
-            missing("the order of two tuples", "t < t"),
-            missing("`Repr` of a struct, union or enum", "p"),
             "cannot find value `nope` in this scope / ^[nope] not found in this scope",
             missing("`Ok(...)`", "Ok(1)"),
             missing("`Ok(...)`", "Ok(1)"),

@@ -1,0 +1,114 @@
+# Self-tests of constructors.
+
+import sema.s1b_tests_support as tests;
+
+fn test_arguments_and_defaults() {
+    tests.accepts(
+        "arguments and defaults",
+        [
+            "const N: int = 4;",
+            "struct P { a: int, b: str = \"x\", c: int | None = None, d: int = N, e: float = -1.5, f: bool = True, g: str | None = \"s\" }",
+            "fn n() -> int { 1 }",
+            "fn main() {",
+            "    P(a=1);",
+            "    P(a=n(), b=\"b\", c=2, d=3, e=0.5, f=False, g=None);",
+            "    P(d=n(), c=n(), a=n());",
+            "    P(g=\"t\", a=1, c=None);",
+            "}",
+        ],
+        [
+            "fn n() -> int [id=0, sym=ty_user_n, mod=<entry>]",
+            "  return 1:int",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  P(a=1:int, b=\"x\":str, c=None:int | None, d=4:int, e=-1.5:float, f=True:bool, g=\"s\":str | None):P [eval=0]",
+            "  P(a=n():int, b=\"b\":str, c=some(2:int):int | None, d=3:int, e=0.5:float, f=False:bool, g=None:str | None):P",
+            "  P(a=n():int, b=\"x\":str, c=some(n():int):int | None, d=n():int, e=-1.5:float, f=True:bool, g=\"s\":str | None):P [eval=3,2,0]",
+            "  P(a=1:int, b=\"x\":str, c=None:int | None, d=4:int, e=-1.5:float, f=True:bool, g=\"t\":str | None):P [eval=6,0,2]",
+        ],
+    );
+}
+
+fn test_wrong_arguments() {
+    tests.rejects(
+        "wrong arguments",
+        [
+            "struct P { a: int, b: str = \"x\", c: float }",
+            "struct One { a: int }",
+            "struct None_ {}",
+            "fn main() {",
+            "    P();",
+            "    P(a=1);",
+            "    P(1, \"b\", nope);",
+            "    P(a=1, a=nope, c=1.0);",
+            "    P(a=\"a\", c=1);",
+            "    P(a=1, c=1.0, z=nope);",
+            "    P(z=1);",
+            "    One(b=1);",
+            "    None_(b=1);",
+            "    None_(1);",
+            "    One();",
+            "    One(a=nope);",
+            "    let p: One = P(a=1, c=2.0);",
+            "}",
+        ],
+        [
+            "missing fields `a`, `c` in the constructor of `P` / ^[P()] every field without a default must be supplied / help: write `P(field=value, …)`",
+            "missing field `c` in the constructor of `P` / ^[P(a=1)] every field without a default must be supplied / help: write `P(field=value, …)`",
+            "the constructor of `P` only takes keyword arguments / ^[1] name the field, e.g. `x=1` / note: the generated constructor is keyword-only, see DESIGN.md 3.8",
+            "the constructor of `P` only takes keyword arguments / ^[\"b\"] name the field, e.g. `x=1` / note: the generated constructor is keyword-only, see DESIGN.md 3.8",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "the constructor of `P` only takes keyword arguments / ^[nope] name the field, e.g. `x=1` / note: the generated constructor is keyword-only, see DESIGN.md 3.8",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "field `a` specified twice / ^[a] already supplied",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `float`, found `int` / ^[1] expected `float`, found `int` / help: use `float(x)` to convert an `int`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`P` has no field `z` / ^[z] unknown field / -[P] `P` constructed here / help: `P` has the fields `a`, `b`, `c`",
+            "`P` has no field `z` / ^[z] unknown field / -[P] `P` constructed here / help: `P` has the fields `a`, `b`, `c`",
+            "`One` has no field `b` / ^[b] unknown field / -[One] `One` constructed here / help: `One` has one field, `a`",
+            "`None_` has no field `b` / ^[b] unknown field / -[None_] `None_` constructed here",
+            "the constructor of `None_` only takes keyword arguments / ^[1] name the field, e.g. `x=1` / note: the generated constructor is keyword-only, see DESIGN.md 3.8",
+            "missing field `a` in the constructor of `One` / ^[One()] every field without a default must be supplied / help: write `One(field=value, …)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `One`, found `P` / ^[P(a=1, c=2.0)] expected `One`, found `P`",
+        ],
+    );
+}
+
+fn test_defaults_that_do_not_fit() {
+    tests.rejects(
+        "defaults that do not fit",
+        [
+            "struct L { v: int, next: L | None = None, xs: list<int> = None }",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `list<int>`, found `None` / ^[None] expected `list<int>`, found `None`",
+        ],
+    );
+}
+
+fn test_hints_from_the_fields() {
+    tests.accepts(
+        "hints from the fields",
+        [
+            "struct P { o: int | None, xs: list<int | None>, d: dict<str, int>, s: set<int> }",
+            "fn main() {",
+            "    P(s=set(), d={}, xs=[], o=1);",
+            "    P(o=None, xs=[1, None], d={\"a\": 1}, s={1});",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  P(o=some(1:int):int | None, xs=[]:list<int | None>, d={}:dict<str, int>, s=set({}):set<int>):P [eval=3,2,1,0]",
+            "  P(o=None:int | None, xs=[some(1:int):int | None, None:int | None]:list<int | None>, d={\"a\":str: 1:int}:dict<str, int>, s=set({1:int}):set<int>):P",
+        ],
+    );
+}
+
+pub fn run() {
+    test_arguments_and_defaults();
+    test_wrong_arguments();
+    test_defaults_that_do_not_fit();
+    test_hints_from_the_fields();
+}

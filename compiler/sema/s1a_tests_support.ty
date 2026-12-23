@@ -219,12 +219,16 @@ fn register_builtin_traits(c: Checker) {
     }
 }
 
-# Records the traits `nominal` implements. Their methods are not written: calling
-# one is reported as not ported.
+# Records the traits `nominal` implements, and registers the methods it derives.
 fn declare_impls(c: Checker, nominal: Nominal, names: list<str>, at: tuple<int, int, int>) {
     c.traits.declared[nominal] = [
         TraitImpl(trait_id=c.traits.by_name[name], span=at) for name in names
     ];
+    for builtin in BuiltinTrait.values() {
+        if builtin.name in names and builtin.is_derivable() {
+            let _ = c.register_derived(nominal, builtin, at);
+        }
+    }
 }
 
 fn declare_struct(c: Checker, decl: StructDecl) {

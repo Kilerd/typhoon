@@ -1,5 +1,5 @@
-# Stand-ins for the checking passes that operators, protocols, type names and
-# constants need and that are not ported yet. `sema.hooks_decls`,
+# Stand-ins for the checking passes that operators, type names and constants need and
+# that are not ported yet. `sema.hooks_decls`,
 # `sema.hooks_exprs` and `sema.hooks_flow` hold those for declarations, for the
 # other expressions, and for `match` and compile-time reflection.
 #
@@ -14,264 +14,21 @@
 import ast.nodes.CompareTail;
 import ast.nodes.Expr;
 import ast.nodes.ExprKind;
-import ast.ops.BinOp;
-import ast.ops.CmpOp as AstCmpOp;
-import ast.ops.UnaryOp;
 import ast.types.Ident;
 import ast.types.Path;
 import diag.types as diag_types;
 import sema.consts;
 import sema.consts.ConstAttempt;
-import sema.hir_kinds.CmpOp;
 import sema.hir_nodes.HirExpr;
 import sema.mod_names;
 import sema.state.Checker;
-import sema.state_traits;
-import sema.state_traits.BuiltinTrait;
 import sema.types_defs;
-import sema.types_defs.Nominal;
-import sema.types_defs.TypeKind;
 
 # Reports `what`, which needs a pass that is not ported yet.
 pub fn not_ported(c: Checker, what: str, span: tuple<int, int, int>) {
     let diag = diag_types.Diagnostic.error(f"{what} cannot be checked by this compiler yet");
     diag.add_label(span, "the checking pass for this is not ported");
     c.error(diag);
-}
-
-# ---- Operators that are methods ----
-
-pub trait OperatorMethods {
-    fn class_unary(
-        self,
-        op: UnaryOp,
-        op_span: tuple<int, int, int>,
-        value: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn class_binary(
-        self,
-        op: BinOp,
-        op_span: tuple<int, int, int>,
-        lhs: HirExpr,
-        rhs: Expr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn class_compare(
-        self,
-        ast_op: AstCmpOp,
-        op: CmpOp,
-        op_span: tuple<int, int, int>,
-        lhs: HirExpr,
-        rhs: Expr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn class_compare_checked(
-        self,
-        ast_op: AstCmpOp,
-        op: CmpOp,
-        op_span: tuple<int, int, int>,
-        lhs: HirExpr,
-        rhs: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn reversed_compare(
-        self,
-        ast_op: AstCmpOp,
-        op: CmpOp,
-        op_span: tuple<int, int, int>,
-        lhs: HirExpr,
-        rhs: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-    fn tuple_ordering(
-        self,
-        op: CmpOp,
-        lhs: HirExpr,
-        rhs: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr;
-}
-
-impl OperatorMethods for Checker {
-    # `-a` and the other prefix operators on a struct or enum value `a`.
-    fn class_unary(
-        self,
-        op: UnaryOp,
-        op_span: tuple<int, int, int>,
-        value: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return operator_method(self, op.as_str(), op_span, span);
-    }
-
-    # `a + b` and the other binary operators on a struct or enum value `a`.
-    fn class_binary(
-        self,
-        op: BinOp,
-        op_span: tuple<int, int, int>,
-        lhs: HirExpr,
-        rhs: Expr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        let _ = self.check_expr(rhs);
-        return operator_method(self, op.as_str(), op_span, span);
-    }
-
-    # `a == b`, `a < b` and the like on a struct or enum value `a`.
-    fn class_compare(
-        self,
-        ast_op: AstCmpOp,
-        op: CmpOp,
-        op_span: tuple<int, int, int>,
-        lhs: HirExpr,
-        rhs: Expr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        let _ = self.check_expr(rhs);
-        return operator_method(self, ast_op.as_str(), op_span, span);
-    }
-
-    # `class_compare` when the right operand was checked first.
-    fn class_compare_checked(
-        self,
-        ast_op: AstCmpOp,
-        op: CmpOp,
-        op_span: tuple<int, int, int>,
-        lhs: HirExpr,
-        rhs: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return operator_method(self, ast_op.as_str(), op_span, span);
-    }
-
-    # `a > b` and `a <= b` through `b.__lt__(a)`.
-    fn reversed_compare(
-        self,
-        ast_op: AstCmpOp,
-        op: CmpOp,
-        op_span: tuple<int, int, int>,
-        lhs: HirExpr,
-        rhs: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        return operator_method(self, ast_op.as_str(), op_span, span);
-    }
-
-    # The lexicographic order of two tuples, which a function written by the checker
-    # decides.
-    fn tuple_ordering(
-        self,
-        op: CmpOp,
-        lhs: HirExpr,
-        rhs: HirExpr,
-        span: tuple<int, int, int>,
-    ) -> HirExpr {
-        not_ported(self, "the order of two tuples", span);
-        return self.error_expr(span);
-    }
-}
-
-fn operator_method(
-    c: Checker,
-    op: str,
-    op_span: tuple<int, int, int>,
-    span: tuple<int, int, int>,
-) -> HirExpr {
-    not_ported(c, f"`{op}` on a struct, union or enum value", op_span);
-    return c.error_expr(span);
-}
-
-# ---- Traits and their methods ----
-
-pub trait TraitQueries {
-    fn proto_method(
-        self,
-        nominal: Nominal,
-        builtin: BuiltinTrait,
-        at: tuple<int, int, int>,
-    ) -> int | None;
-    fn satisfies(self, ty: int, trait_id: int) -> bool;
-}
-
-impl TraitQueries for Checker {
-    # The method of the builtin trait `builtin` on `nominal`, when one is filed with
-    # the signature of the trait: `(self, other) -> bool` for `Eq` and `Ord`,
-    # `(self) -> int` for `Hash`, `(self) -> str` for `Repr`, and the type itself for
-    # an operator. The code at `at`, which calls it, must be allowed to.
-    #
-    # No pass writes a derived method or instantiates one of a generic type yet, so a
-    # method that is not filed is reported. Filing the pair as a failed derivation
-    # keeps the caller from reporting the missing method a second time.
-    fn proto_method(
-        self,
-        nominal: Nominal,
-        builtin: BuiltinTrait,
-        at: tuple<int, int, int>,
-    ) -> int | None {
-        let key = state_traits.nominal_trait_key(nominal, builtin);
-        if key in self.traits.derive_failed {
-            return None;
-        }
-        let filed = self.methods.get(nominal, builtin.method());
-        if filed is None {
-            not_ported(self, f"`{builtin.name}` of a struct, union or enum", at);
-            self.traits.derive_failed.add(key);
-            return None;
-        }
-        self.check_member(filed, at);
-        if not has_trait_signature(self, filed, self.types.nominal_ty(nominal), builtin) {
-            return None;
-        }
-        return filed;
-    }
-
-    # Whether the struct, union or enum `ty` implements the trait `trait_id`: a type
-    # parameter when it is bounded by it, any other type when it declares it.
-    fn satisfies(self, ty: int, trait_id: int) -> bool {
-        match self.types.get(ty) {
-            TypeKind.Struct(id) => {
-                if id in self.traits.opaque {
-                    return trait_id in self.traits.opaque[id];
-                }
-            }
-            _ => {}
-        }
-        let nominal = self.types.nominal_of(ty);
-        if nominal is None {
-            return False;
-        }
-        if nominal in self.traits.declared {
-            for declared in self.traits.declared[nominal] {
-                if declared.trait_id == trait_id {
-                    return True;
-                }
-            }
-        }
-        return False;
-    }
-}
-
-# Whether the function `func` has the signature `builtin` gives its method on the
-# type `ty`.
-fn has_trait_signature(c: Checker, func: int, ty: int, builtin: BuiltinTrait) -> bool {
-    let ret = match builtin {
-        BuiltinTrait.Eq | BuiltinTrait.Ord => { types_defs.TYPE_BOOL }
-        BuiltinTrait.Hash => { types_defs.TYPE_INT }
-        BuiltinTrait.Repr => { types_defs.TYPE_STR }
-        _ => { ty }
-    };
-    let sig = c.sigs[func];
-    let count = if builtin.is_binary() { 2 } else { 1 };
-    if sig.ret != ret or len(sig.params) != count {
-        return False;
-    }
-    for param in sig.params {
-        if param.ty != ty {
-            return False;
-        }
-    }
-    return True;
 }
 
 # ---- Enum operands ----

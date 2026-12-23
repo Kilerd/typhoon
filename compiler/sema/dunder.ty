@@ -1,0 +1,203 @@
+# Operators on structs, unions and enums, which are calls of their methods: `a + b` is
+# `a.__add__(b)`, whether or not the type names the trait, with `b` checked against the
+# parameter of the method, so `fn __mul__(self, k: float)` makes `v * 2.0` work. There
+# are no reflected operators.
+#
+# `==` and the orderings are in `sema.dunder_compare`; the same methods called by name
+# on a builtin type, and the builtins that dispatch to them, in `sema.dunder_calls`.
+
+import ast.nodes.Expr;
+import ast.ops.BinOp;
+import ast.ops.UnaryOp;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirExpr;
+import sema.mod_visibility;
+import sema.protocols;
+import sema.rules_types;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_names;
+
+pub trait OperatorMethods {
+    fn class_unary(
+        self,
+        op: UnaryOp,
+        op_span: tuple<int, int, int>,
+        value: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn class_binary(
+        self,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl OperatorMethods for Checker {
+    # `-a`, and the other prefix operators, on a struct, union or enum value `a`.
+    fn class_unary(
+        self,
+        op: UnaryOp,
+        op_span: tuple<int, int, int>,
+        value: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let nominal = self.types.nominal_of(value.ty);
+        if nominal is None {
+            return self.error_expr(span);
+        }
+        let builtin: BuiltinTrait | None = if op == UnaryOp.Neg { BuiltinTrait.Neg } else { None };
+        let func = operator_method(self, nominal, builtin, op_span);
+        if func is None {
+            report_no_operator(self, nominal, op.as_str(), builtin, op_span);
+            return self.error_expr(span);
+        }
+        self.check_member(func, op_span);
+        let sig = self.sigs[func];
+        if len(sig.params) != 1 {
+            let diag = diag_types.Diagnostic.error(
+                f"`{sig.name}` takes arguments besides `self`, so it cannot implement unary `-`",
+            );
+            diag.add_label(op_span, "unary `-` passes no operand");
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        return self.call_fn(func, [value], [0], span);
+    }
+
+    # `a + b`, and the other binary operators, on a struct, union or enum value `a`.
+    fn class_binary(
+        self,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        lhs: HirExpr,
+        rhs: Expr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let nominal = self.types.nominal_of(lhs.ty);
+        if nominal is None {
+            return self.error_expr(span);
+        }
+        let builtin = BuiltinTrait.of_binop(op);
+        let func = operator_method(self, nominal, builtin, op_span);
+        if func is None {
+            let _ = self.check_expr(rhs);
+            report_no_operator(self, nominal, op.as_str(), builtin, op_span);
+            return self.error_expr(span);
+        }
+        self.check_member(func, op_span);
+        let operand = check_operand(self, func, op.as_str(), op_span, rhs);
+        if operand is None {
+            return self.error_expr(span);
+        }
+        return self.call_fn(func, [lhs, operand], [0, 1], span);
+    }
+}
+
+# The method of `builtin` on `nominal`; `None` for an operator that has none.
+fn operator_method(
+    c: Checker,
+    nominal: Nominal,
+    builtin: BuiltinTrait | None,
+    at: tuple<int, int, int>,
+) -> int | None {
+    if builtin is None {
+        return None;
+    }
+    return c.class_method(nominal, builtin.method(), at);
+}
+
+# The type of the operand the method `func` takes when the operator `op` calls it;
+# `None` after reporting one that does not take exactly one.
+pub fn operand_type(
+    c: Checker,
+    func: int,
+    op: str,
+    at: tuple<int, int, int>,
+) -> int | None {
+    let sig = c.sigs[func];
+    if len(sig.params) == 2 {
+        return sig.params[1].ty;
+    }
+    let count = len(sig.params) - 1;
+    let plural = if count == 1 { "" } else { "s" };
+    let diag = diag_types.Diagnostic.error(
+        f"`{sig.name}` takes {count} argument{plural} besides `self`, so it cannot implement `{op}`",
+    );
+    diag.add_label(at, f"`{op}` passes exactly one operand");
+    diag.add_note("see DESIGN.md section 3.11");
+    c.error(diag);
+    return None;
+}
+
+# Checks the right operand of `op` against the parameter of the method `func` it calls.
+pub fn check_operand(
+    c: Checker,
+    func: int,
+    op: str,
+    op_span: tuple<int, int, int>,
+    rhs: Expr,
+) -> HirExpr | None {
+    let want = operand_type(c, func, op, op_span);
+    if want is None {
+        let _ = c.check_expr(rhs);
+        return None;
+    }
+    let value = c.check_expr_hint(rhs, want);
+    if value.ty == types_defs.TYPE_ERROR or want == types_defs.TYPE_ERROR {
+        return None;
+    }
+    if c.assignable(want, value.ty) {
+        return c.coerce(value, want);
+    }
+    let (expected, found) = (c.types.name(want), c.types.name(value.ty));
+    let diag = diag_types.Diagnostic.error(
+        f"mismatched types: expected `{expected}`, found `{found}`",
+    );
+    diag.add_label(value.span, f"expected `{expected}`, found `{found}`");
+    diag.add_note(f"`{op}` calls `{c.sigs[func].name}`, whose operand is `{expected}`");
+    c.error(diag);
+    return None;
+}
+
+# Reports an operator `nominal` has no method for.
+fn report_no_operator(
+    c: Checker,
+    nominal: Nominal,
+    op: str,
+    builtin: BuiltinTrait | None,
+    op_span: tuple<int, int, int>,
+) {
+    let name = c.types.nominal_bare_name(nominal);
+    let mut help = "only `+ - * / // %` and unary `-` can be overloaded";
+    if builtin is not None {
+        if state_traits.nominal_trait_key(nominal, builtin) in c.traits.derive_failed {
+            return;
+        }
+        help = f"define `{builtin.method()}` on `{name}`";
+        if is_type_parameter(c, nominal) {
+            help = f"add the bound `{name}: {builtin.name}`";
+        }
+    }
+    let diag = diag_types.Diagnostic.error(f"`{op}` cannot be applied to `{name}`");
+    diag.add_label(op_span, f"`{name}` has no `{op}` operator");
+    diag.add_help(help);
+    diag.add_note("see DESIGN.md section 3.11");
+    c.error(diag);
+}
+
+# Whether `nominal` stands for a type parameter.
+fn is_type_parameter(c: Checker, nominal: Nominal) -> bool {
+    match nominal {
+        Nominal.Struct(id) => { return c.is_opaque(id); }
+        Nominal.Enum(_) => { return False; }
+    }
+}

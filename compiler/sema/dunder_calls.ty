@@ -1,0 +1,241 @@
+# Operator methods called by name, and the builtins that dispatch to one.
+#
+# `(3).__lt__(4)`, a method of an operator called on a value of a builtin type, is the
+# operator itself, so generic code that calls `x.__hash__()` works for every type that
+# implements the bound.
+
+import ast.nodes.Arg;
+import ast.ops.BinOp;
+import ast.ops.UnaryOp;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.exprs_ops;
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirExpr;
+import sema.protocols;
+import sema.protocols_synth;
+import sema.rules_names;
+import sema.rules_types;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthKind;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait ProtocolCalls {
+    fn builtin_dunder_call(
+        self,
+        builtin: BuiltinTrait,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn keyword_through_bound(self, struct_id: int, name: Ident, args: list<Arg>);
+    fn check_hash_builtin(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr;
+    fn ordered_min_max(
+        self,
+        is_max: bool,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+}
+
+impl ProtocolCalls for Checker {
+    # `recv.name(args)`, where `name` is the method of `builtin` and `recv` a value of a
+    # builtin type.
+    fn builtin_dunder_call(
+        self,
+        builtin: BuiltinTrait,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let wanted = if builtin.is_binary() { 1 } else { 0 };
+        if len(args) != wanted or has_keyword(args) {
+            let error = self.discard_call(args, span);
+            let plural = if wanted == 1 { "" } else { "s" };
+            let found = self.types.name(recv.ty);
+            let diag = diag_types.Diagnostic.error(
+                f"`{found}.{name.as_str()}` takes {wanted} positional argument{plural}",
+            );
+            diag.add_label(span, "wrong arguments");
+            self.error(diag);
+            return error;
+        }
+        let mut value: HirExpr | None = None;
+        if wanted == 1 {
+            let other = self.check_expr_hint(args[0].value, recv.ty);
+            if other.ty == types_defs.TYPE_ERROR {
+                return self.error_expr(span);
+            }
+            value = binary_operator(self, builtin, recv, name, other, span);
+        } else {
+            value = unary_operator(self, builtin, recv, name, span);
+        }
+        if value is not None {
+            return value;
+        }
+        let found = self.types.name(recv.ty);
+        let diag = diag_types.Diagnostic.error(f"`{found}` has no method `{name.as_str()}`");
+        diag.add_label(name.span, f"`{found}` does not implement `{builtin.name}`");
+        diag.add_note("see DESIGN.md section 3.11");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # Reports a keyword argument of a method called on a bounded type parameter, whose
+    # implementations may name their parameters differently from the trait.
+    fn keyword_through_bound(self, struct_id: int, name: Ident, args: list<Arg>) {
+        let _ = self.discard_call(args, name.span);
+        let method = name.as_str();
+        for arg in args {
+            let keyword = arg.name;
+            if keyword is None {
+                continue;
+            }
+            let param = self.types.class_info(struct_id).name;
+            let diag = diag_types.Diagnostic.error(
+                f"a call through the type parameter `{param}` takes positional arguments only",
+            );
+            diag.add_label(
+                keyword.span,
+                f"`{keyword.as_str()}=` names a parameter of `{method}`",
+            );
+            diag.add_help(f"pass it positionally; an implementation of `{method}` may name its parameters differently from the trait");
+            diag.add_note("see DESIGN.md section 3.11");
+            self.error(diag);
+            return;
+        }
+    }
+
+    # `hash(value)`
+    fn check_hash_builtin(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr {
+        if value.ty == types_defs.TYPE_ERROR {
+            return self.error_expr(span);
+        }
+        if self.ensure_hash(value.ty, value.span) {
+            return self.hash_value(value, span);
+        }
+        if not self.derive_failed_in(value.ty, [BuiltinTrait.Hash]) {
+            let found = self.types.name(value.ty);
+            let diag = diag_types.Diagnostic.error(f"`{found}` is not hashable");
+            diag.add_label(value.span, f"this is {assign.a_type(found)}");
+            diag.add_help(no_hash_help(self.types.get(value.ty)));
+            diag.add_note("see DESIGN.md section 3.11");
+            self.error(diag);
+        }
+        return self.error_expr(span);
+    }
+
+    # `min(a, b)` and `max(a, b)` of an ordered type without a native minimum, through a
+    # function that calls `__lt__`; `None` when the type is not ordered.
+    fn ordered_min_max(
+        self,
+        is_max: bool,
+        lhs: HirExpr,
+        rhs: HirExpr,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        if not self.ensure_ord(lhs.ty, span) {
+            return None;
+        }
+        let kind = if is_max { SynthKind.Max } else { SynthKind.Min };
+        let func = self.synth_fn(kind, lhs.ty, span);
+        return self.call_fn(func, [lhs, rhs], [0, 1], span);
+    }
+}
+
+fn has_keyword(args: list<Arg>) -> bool {
+    for arg in args {
+        if arg.name is not None {
+            return True;
+        }
+    }
+    return False;
+}
+
+# `recv.name(other)`; `None` when the type of `recv` does not implement `builtin`.
+fn binary_operator(
+    c: Checker,
+    builtin: BuiltinTrait,
+    recv: HirExpr,
+    name: Ident,
+    other: HirExpr,
+    span: tuple<int, int, int>,
+) -> HirExpr | None {
+    let mut op = BinOp.Mod;
+    match builtin {
+        BuiltinTrait.Eq | BuiltinTrait.Ord => {
+            if other.ty != recv.ty {
+                c.mismatch(other.span, recv.ty, other.ty);
+                return c.error_expr(span);
+            }
+            if builtin == BuiltinTrait.Eq {
+                if not c.ensure_eq(recv.ty, span) {
+                    return None;
+                }
+                return c.eq_values(recv, other, span);
+            }
+            if not c.ensure_ord(recv.ty, span) {
+                return None;
+            }
+            return c.ordered_values(CmpOp.Lt, recv, other, span);
+        }
+        BuiltinTrait.Add => { op = BinOp.Add; }
+        BuiltinTrait.Sub => { op = BinOp.Sub; }
+        BuiltinTrait.Mul => { op = BinOp.Mul; }
+        BuiltinTrait.Div => { op = BinOp.Div; }
+        BuiltinTrait.FloorDiv => { op = BinOp.FloorDiv; }
+        _ => {}
+    }
+    return c.binary_values(op, name.span, recv, other, span);
+}
+
+# `recv.name()`; `None` when the type of `recv` does not implement `builtin`.
+fn unary_operator(
+    c: Checker,
+    builtin: BuiltinTrait,
+    recv: HirExpr,
+    name: Ident,
+    span: tuple<int, int, int>,
+) -> HirExpr | None {
+    match builtin {
+        BuiltinTrait.Hash => {
+            if not c.ensure_hash(recv.ty, span) {
+                return None;
+            }
+            return c.hash_value(recv, span);
+        }
+        BuiltinTrait.Repr => {
+            if not c.ensure_repr(recv.ty, span) {
+                return None;
+            }
+            return c.repr_value(recv, span);
+        }
+        _ => { return c.unary_value(UnaryOp.Neg, name.span, recv, span); }
+    }
+}
+
+# Why a value of the type `ty` has no hash, or how to give it one.
+fn no_hash_help(ty: TypeKind) -> str {
+    match ty {
+        TypeKind.Float => { return "`float` has no hash: NaN breaks hash consistency"; }
+        TypeKind.List(_) => { return "a `list` is mutable and has no hash; use a tuple"; }
+        TypeKind.Bytes => {
+            return "`bytes` is mutable and has no hash; use `repr(b)` or a decoded `str`";
+        }
+        TypeKind.Optional(_) => {
+            return "a `T | None` has no hash yet, like a `T | None` dict key; narrow it first";
+        }
+        TypeKind.Tuple(_) => {
+            return "only a tuple of `int`, `bool` and `str` has a hash yet, like a tuple dict key";
+        }
+        _ => { return "a struct needs `__hash__` (derive or implement `Eq` and `Hash`)"; }
+    }
+}

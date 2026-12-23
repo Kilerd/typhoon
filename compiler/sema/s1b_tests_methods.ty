@@ -3,9 +3,9 @@
 import sema.s1b_tests_support as tests;
 
 fn test_methods_and_associated_functions() {
-    tests.accepts_methods(
+    tests.accepts(
         "methods and associated functions",
-        [("main.ty", [
+        [
             "struct P { n: int }",
             "fn before(p: P) -> int { p.twice() }",
             "impl P {",
@@ -27,7 +27,7 @@ fn test_methods_and_associated_functions() {
             "    q.get()",
             "}",
             "fn main() {}",
-        ])],
+        ],
         [
             "fn P.get(self: P) -> int [id=0, sym=ty_method_P.get, mod=<entry>]",
             "  return 1:int",
@@ -57,9 +57,9 @@ fn test_methods_and_associated_functions() {
 }
 
 fn test_method_calls_that_are_wrong() {
-    tests.rejects_methods(
+    tests.rejects(
         "method calls that are wrong",
-        [("main.ty", [
+        [
             "struct P { n: int, size: int }",
             "impl P {",
             "    fn get(self) -> int { 1 }",
@@ -80,7 +80,7 @@ fn test_method_calls_that_are_wrong() {
             "    p.get(self=p);",
             "}",
             "fn main() {}",
-        ])],
+        ],
         [
             "`P` has no method `nope` / ^[nope] unknown method",
             "`P` has no method `size` / ^[size] unknown method / help: `size` is a field; drop the `()`",
@@ -101,9 +101,9 @@ fn test_method_calls_that_are_wrong() {
 }
 
 fn test_signatures_of_methods() {
-    tests.rejects_methods(
+    tests.rejects(
         "signatures of methods",
-        [("main.ty", [
+        [
             "struct P { n: int }",
             "impl P {",
             "    fn twice(self, a: int, a: str) {}",
@@ -122,7 +122,7 @@ fn test_signatures_of_methods() {
             "    p.default();",
             "}",
             "fn main() {}",
-        ])],
+        ],
         [
             "the parameter `a` is declared twice / ^[a] duplicate parameter",
             "parameter `b` has no default but follows one that has / ^[b] add a default, or move this parameter earlier",
@@ -139,7 +139,7 @@ fn test_signatures_of_methods() {
 }
 
 fn test_private_methods_of_another_module() {
-    tests.rejects_methods(
+    tests.rejects_files(
         "private methods of another module",
         [
             ("main.ty", [
@@ -175,9 +175,9 @@ fn test_private_methods_of_another_module() {
 }
 
 fn test_calls_whose_result_is_no_value() {
-    tests.rejects_methods(
+    tests.rejects(
         "calls whose result is no value",
-        [("main.ty", [
+        [
             "struct P { n: int }",
             "impl P {",
             "    fn quiet(self) {}",
@@ -188,7 +188,7 @@ fn test_calls_whose_result_is_no_value() {
             "fn h(p: P) -> int { p.quiet() }",
             "fn k(p: P) { p.same() }",
             "fn main() {}",
-        ])],
+        ],
         [
             "`p.quiet(...)` returns no value, so it cannot be the value of this block / ^[p.quiet()] a value of type `int | None` is expected here / help: add `;` and end the block with `None`",
             "this expression has type `None`, so it cannot be the value of this block / ^[p.same().quiet()] a value of type `int | None` is expected here / help: add `;` and end the block with `None`",
@@ -199,9 +199,9 @@ fn test_calls_whose_result_is_no_value() {
 }
 
 fn test_the_type_itself_as_a_value() {
-    tests.rejects_methods(
+    tests.rejects(
         "the type itself as a value",
-        [("main.ty", [
+        [
             "struct P { n: int }",
             "impl P {",
             "    fn a(self) -> int {",
@@ -212,7 +212,7 @@ fn test_the_type_itself_as_a_value() {
             "}",
             "fn f() { let z = Self; }",
             "fn main() {}",
-        ])],
+        ],
         [
             "`Self` is a type, not a value / ^[Self] a type cannot be used as a value / help: construct one with `Self(...)`, or call an associated function with `Self.name(...)`",
             "struct `P` is a type, not a value / ^[P] a type cannot be used as a value / help: construct one with `P(...)`, or call an associated function with `P.name(...)`",

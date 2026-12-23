@@ -1,0 +1,96 @@
+# The structs, unions and enums used as table keys: each gets the functions the runtime
+# calls to hash and compare its values.
+
+import sema.protocols;
+import sema.protocols_synth;
+import sema.rules_types;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthKind;
+import sema.types_core.TypeArena;
+import sema.types_defs.Nominal;
+
+pub trait KeyProtocols {
+    fn register_class_keys(
+        self,
+        seen: set<tuple<int, int>>,
+        span: tuple<int, int, int>,
+    ) -> bool;
+}
+
+impl KeyProtocols for Checker {
+    # Registers the `__hash__` and the probe function of each struct used as a dict key
+    # or a set element, and its `__repr__` when it has one, which the panic about a
+    # missing key prints. `seen` are the keys registered already; returns whether there
+    # was another.
+    fn register_class_keys(
+        self,
+        seen: set<tuple<int, int>>,
+        span: tuple<int, int, int>,
+    ) -> bool {
+        let mut added = False;
+        for nominal in key_nominals(self.types) {
+            if is_placeholder(self, nominal) or nominal.key() in seen {
+                continue;
+            }
+            seen.add(nominal.key());
+            added = True;
+            if self.register_enum_key(nominal, span) {
+                continue;
+            }
+            let hash = self.proto_method(nominal, BuiltinTrait.Hash, span);
+            let eq = self.proto_method(nominal, BuiltinTrait.Eq, span);
+            # One that lacks either was reported where the type of the table is written.
+            if eq is None {
+                continue;
+            }
+            if hash is None {
+                continue;
+            }
+            self.traits.hash_fns.insert(nominal, hash);
+            let ty = self.types.nominal_ty(nominal);
+            register_repr(self, nominal, ty, span);
+            let probe = self.synth_fn(SynthKind.KeyProbe, ty, span);
+            self.traits.key_probes.insert(nominal, probe);
+        }
+        return added;
+    }
+}
+
+# The struct, union or enum keys of every table type so far, in the order of the types.
+fn key_nominals(types: TypeArena) -> list<Nominal> {
+    let keys: list<Nominal> = [];
+    for id in range(types.len()) {
+        let mut key: int | None = types.as_set(id);
+        let entry = types.as_dict(id);
+        if entry is not None {
+            key = entry[0];
+        }
+        if key is not None {
+            let nominal = types.nominal_of(key);
+            if nominal is not None {
+                keys.append(nominal);
+            }
+        }
+    }
+    return keys;
+}
+
+# Whether `nominal` stands for a type parameter.
+fn is_placeholder(c: Checker, nominal: Nominal) -> bool {
+    match nominal {
+        Nominal.Struct(id) => { return c.is_opaque(id); }
+        Nominal.Enum(_) => { return False; }
+    }
+}
+
+# Registers the `__repr__` of the key type `ty`, written or derived, when it has one.
+fn register_repr(c: Checker, nominal: Nominal, ty: int, span: tuple<int, int, int>) {
+    let method = BuiltinTrait.Repr.method();
+    let has_method = c.methods.contains(nominal, method)
+        or c.satisfies(ty, BuiltinTrait.Repr.ordinal);
+    if has_method and c.class_method(nominal, method, span) is not None {
+        let _ = c.ensure_repr(ty, span);
+    }
+}

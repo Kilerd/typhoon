@@ -1,29 +1,33 @@
-# Stand-ins for the passes over declarations that are not ported yet: traits,
-# `impl` blocks, unions and enums, C functions and generic items.
+# Stand-ins for the passes over declarations that are not ported yet: declared traits,
+# unions and enums, C functions and generic items.
 #
 # As in `sema.s1_hooks`, a stand-in reports what it cannot check. The name of a
-# declaration it rejects is poisoned, so that no use of it is reported again. What
-# needs none of these passes, such as a plain `struct`, is accepted.
+# declaration it rejects is poisoned, so that no use of it is reported again.
 
 import ast.items.EnumDecl;
 import ast.items.ExternDecl;
 import ast.items.FnDecl;
-import ast.items.Item;
-import ast.items.Module;
+import ast.items.ImplDecl;
 import ast.items.StructDecl;
+import ast.items.TraitDecl;
+import ast.types.GenericParam;
 import ast.types.Ident;
-import diag.types as diag_types;
+import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirFunction;
+import sema.hir_program.HirLocal;
 import sema.mod_names;
+import sema.protocols_synth;
+import sema.protocols_synth.HelperShape;
 import sema.s1_hooks;
 import sema.state.Checker;
 import sema.state_traits.BuiltinTrait;
-import sema.state_traits.TraitInfo;
+import sema.state_traits.SynthJob;
+import sema.state_traits.SynthKind;
 import sema.symbols.MethodDecl;
 import sema.type_decl.TypeDecl;
 import sema.type_decl.TypeDef;
+import sema.types_defs;
 import sema.types_defs.Nominal;
-import sema.types_defs.TypeKind;
 import sema.types_names;
 
 # Reports the declaration `what` of the item `name`, and poisons the name.
@@ -32,79 +36,26 @@ fn reject_item(c: Checker, what: str, name: Ident) {
     c.poisoned.add(c.decl_key(name));
 }
 
-# ---- Traits and `impl` blocks ----
+# ---- Declared traits ----
 
 pub trait TraitDeclarations {
-    fn register_traits(self, module: Module);
-    fn lower_types(self, module: Module) -> list<TypeDef>;
+    fn declare_trait(self, decl: TraitDecl);
     fn validate_traits(self);
-    fn collect_struct_traits(self, def: TypeDef);
-    fn check_conformance(self, defs: list<TypeDef>);
     fn check_definitions(self);
 }
 
 impl TraitDeclarations for Checker {
-    # Registers the builtin traits, whose ids are their places in the list. A declared
-    # trait is rejected.
-    fn register_traits(self, module: Module) {
-        for builtin in BuiltinTrait.values() {
-            self.traits.by_name[builtin.name] = len(self.traits.infos);
-            self.traits.infos.append(TraitInfo(
-                name=builtin.name,
-                span=diag_types.span_dummy(),
-                builtin=builtin,
-                methods=[],
-                poisoned=False,
-            ));
-        }
-        for item in module.items {
-            match item {
-                Item.Trait(decl) => { reject_item(self, "the trait", decl.name); }
-                _ => {}
-            }
-        }
-    }
-
-    # Every type of `module` in order, with no traits and no methods: a `@derive` and
-    # an `impl` block are rejected.
-    fn lower_types(self, module: Module) -> list<TypeDef> {
-        let defs: list<TypeDef> = [];
-        for item in module.items {
-            match item {
-                Item.Struct(decl) => {
-                    for derived in decl.derives {
-                        let what = f"`@derive({derived.as_str()})`";
-                        s1_hooks.not_ported(self, what, derived.span);
-                    }
-                    defs.append(bare_type(TypeDecl.Struct(decl)));
-                }
-                Item.Enum(decl) => { defs.append(bare_type(TypeDecl.Enum(decl))); }
-                Item.Impl(decl) => {
-                    s1_hooks.not_ported(self, "an `impl` block", decl.header_span());
-                }
-                _ => {}
-            }
-        }
-        return defs;
+    # Registers a declared trait.
+    fn declare_trait(self, decl: TraitDecl) {
+        reject_item(self, "the trait", decl.name);
     }
 
     # The signatures of declared traits: none is registered.
     fn validate_traits(self) {}
 
-    # The traits of `def`: `lower_types` gives it none.
-    fn collect_struct_traits(self, def: TypeDef) {}
-
-    # Whether each type has the methods of its traits: none has a trait.
-    fn check_conformance(self, defs: list<TypeDef>) {}
-
     # The definition-time check of trait defaults and of generic items with a bound:
     # none is registered.
     fn check_definitions(self) {}
-}
-
-fn bare_type(decl: TypeDecl) -> TypeDef {
-    let methods: list<MethodDecl> = [];
-    return TypeDef(decl=decl, traits=[], derived=[], methods=methods);
 }
 
 # ---- Unions, enums and C functions ----
@@ -130,6 +81,81 @@ impl ItemDeclarations for Checker {
     }
 }
 
+# What a derivation needs of a union or enum. No declaration of one is accepted, so
+# only a type registered by hand gets here.
+pub trait EnumDerivations {
+    fn payload_fields(self, id: int, span: tuple<int, int, int>) -> list<tuple<str, int>>;
+    fn derived_enum_body(
+        self,
+        builtin: BuiltinTrait,
+        ty: int,
+        span: tuple<int, int, int>,
+    ) -> list<HirStmt>;
+    fn register_enum_key(self, nominal: Nominal, span: tuple<int, int, int>) -> bool;
+}
+
+impl EnumDerivations for Checker {
+    # Every payload field of the union `id`, with how a diagnostic names it.
+    fn payload_fields(self, id: int, span: tuple<int, int, int>) -> list<tuple<str, int>> {
+        s1_hooks.not_ported(self, "a derivation for a union or enum", span);
+        return [];
+    }
+
+    # The method of `builtin` that the union or enum `ty` derives.
+    fn derived_enum_body(
+        self,
+        builtin: BuiltinTrait,
+        ty: int,
+        span: tuple<int, int, int>,
+    ) -> list<HirStmt> {
+        s1_hooks.not_ported(self, "a derivation for a union or enum", span);
+        return [];
+    }
+
+    # Registers what a table with the keys `nominal` needs; `False` for a struct.
+    fn register_enum_key(self, nominal: Nominal, span: tuple<int, int, int>) -> bool {
+        match nominal {
+            Nominal.Struct(_) => { return False; }
+            Nominal.Enum(_) => {
+                let name = self.types.nominal_name(nominal);
+                s1_hooks.not_ported(self, f"`{name}` as a table key", span);
+                return True;
+            }
+        }
+    }
+}
+
+# ---- Helpers of other passes ----
+
+pub trait OtherHelpers {
+    fn other_helper_shape(
+        self,
+        kind: SynthKind,
+        ty: int,
+        span: tuple<int, int, int>,
+    ) -> HelperShape;
+    fn other_helper_body(self, job: SynthJob, locals: list<HirLocal>) -> list<HirStmt>;
+}
+
+impl OtherHelpers for Checker {
+    # How `sorted` over an ordered type, or a built-in member of an enum, is declared as
+    # a function. No stand-in requests one.
+    fn other_helper_shape(
+        self,
+        kind: SynthKind,
+        ty: int,
+        span: tuple<int, int, int>,
+    ) -> HelperShape {
+        s1_hooks.not_ported(self, "a function written by the checker", span);
+        return HelperShape(label="helper", params=[], ret=types_defs.TYPE_ERROR);
+    }
+
+    # The body of such a function, which was rejected when it was requested.
+    fn other_helper_body(self, job: SynthJob, locals: list<HirLocal>) -> list<HirStmt> {
+        return [];
+    }
+}
+
 # ---- Generic items and instances ----
 
 pub trait GenericItems {
@@ -139,11 +165,7 @@ pub trait GenericItems {
     fn validate_generic_enums(self);
     fn check_template_must_use(self);
     fn check_instances(self, functions: list<HirFunction>);
-    fn register_class_keys(
-        self,
-        seen: set<tuple<int, int>>,
-        span: tuple<int, int, int>,
-    ) -> bool;
+    fn generic_impl_params(self, decl: ImplDecl, target: TypeDecl) -> list<GenericParam> | None;
 }
 
 impl GenericItems for Checker {
@@ -166,51 +188,28 @@ impl GenericItems for Checker {
     # The must-use judgement of generic items: none is registered.
     fn check_template_must_use(self) {}
 
-    # Checks the bodies of the instances and the synthesized functions requested so
-    # far. No stand-in requests one.
+    # Checks the bodies of the instances requested so far, and builds the functions the
+    # checker writes itself, including those they request in turn. The ids of both are
+    # their places in `functions`, and are given out in the order of the requests.
     fn check_instances(self, functions: list<HirFunction>) {
         while True {
             let body = self.generics.pending.pop_front();
-            if body is None {
-                break;
+            if body is not None {
+                s1_hooks.not_ported(self, "an instance of a generic function", body.decl.name.span);
+                continue;
             }
-            s1_hooks.not_ported(self, "an instance of a generic function", body.decl.name.span);
-        }
-        while True {
             let job = self.traits.pending.pop_front();
             if job is None {
-                break;
+                return;
             }
-            s1_hooks.not_ported(self, "a function written by the checker", job.span);
+            functions.append(self.build_synth(job));
         }
     }
 
-    # Registers the methods of each struct, union or enum used as a table key. `seen`
-    # are the keys registered already; returns whether there was another.
-    fn register_class_keys(
-        self,
-        seen: set<tuple<int, int>>,
-        span: tuple<int, int, int>,
-    ) -> bool {
-        for id in range(self.types.len()) {
-            let nominal = key_nominal(self, id);
-            if nominal is not None {
-                if nominal.key() not in seen {
-                    seen.add(nominal.key());
-                    let name = self.types.nominal_name(nominal);
-                    s1_hooks.not_ported(self, f"`{name}` as a table key", span);
-                }
-            }
-        }
-        return False;
-    }
-}
-
-# The struct, union or enum that is the key of the table type `ty`.
-fn key_nominal(c: Checker, ty: int) -> Nominal | None {
-    match c.types.get(ty) {
-        TypeKind.Dict(key, _) => { return c.types.nominal_of(key); }
-        TypeKind.Set(key) => { return c.types.nominal_of(key); }
-        _ => { return None; }
+    # The type parameters of the block `decl` for the generic type `target`; `None` when
+    # it cannot be attached.
+    fn generic_impl_params(self, decl: ImplDecl, target: TypeDecl) -> list<GenericParam> | None {
+        s1_hooks.not_ported(self, "an `impl` block of a generic type", decl.header_span());
+        return None;
     }
 }

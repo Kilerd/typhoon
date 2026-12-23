@@ -1,0 +1,211 @@
+# The functions the checker writes itself: the methods of a derived trait, and the
+# helpers behind an operation no single node can express, such as `<` on two tuples.
+#
+# The signature of one is registered when it is first needed, and its body
+# (`sema.protocols_bodies`) is built when the queue of requested functions is drained,
+# so a backend never learns that traits exist.
+
+import sema.hir_kinds.CmpOp;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirLocal;
+import sema.protocols_bodies;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.SynthJob;
+import sema.state_traits.SynthKind;
+import sema.symbols;
+import sema.symbols.FnSig;
+import sema.symbols.ParamSig;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_names;
+
+# What a helper is called, and its parameters and result.
+pub struct HelperShape {
+    label: str
+    params: list<tuple<str, int>>
+    ret: int
+}
+
+pub trait SynthesizedFunctions {
+    fn register_derived(
+        self,
+        nominal: Nominal,
+        builtin: BuiltinTrait,
+        span: tuple<int, int, int>,
+    ) -> int;
+    fn synth_fn(self, kind: SynthKind, ty: int, span: tuple<int, int, int>) -> int;
+    fn build_synth(self, job: SynthJob) -> HirFunction;
+}
+
+impl SynthesizedFunctions for Checker {
+    # Registers the method of `builtin` that `nominal` derives, and returns its id.
+    fn register_derived(
+        self,
+        nominal: Nominal,
+        builtin: BuiltinTrait,
+        span: tuple<int, int, int>,
+    ) -> int {
+        let ty = self.types.nominal_ty(nominal);
+        let method = builtin.method();
+        let params = [ParamSig(name="self", ty=ty, span=span, default=None)];
+        if builtin.is_binary() {
+            params.append(ParamSig(name="other", ty=ty, span=span, default=None));
+        }
+        let ret = match builtin {
+            BuiltinTrait.Eq | BuiltinTrait.Ord => { types_defs.TYPE_BOOL }
+            BuiltinTrait.Hash => { types_defs.TYPE_INT }
+            _ => { types_defs.TYPE_STR }
+        };
+        let id = len(self.sigs);
+        let symbol = symbols.method_symbol(self.types.nominal_symbol(nominal), method);
+        self.sigs.append(FnSig(
+            name=f"{self.types.qualified_nominal_name(nominal)}.{method}",
+            symbol=symbols.symbol_safe(symbol),
+            params=params,
+            ret=ret,
+            name_span=span,
+            self_ty=ty,
+            has_receiver=True,
+        ));
+        self.methods.insert(nominal, method, id);
+        self.traits.pending.push(SynthJob(
+            id=id,
+            kind=SynthKind.Derive(builtin),
+            ty=ty,
+            span=span,
+        ));
+        return id;
+    }
+
+    # The helper `kind` for operands of the type `ty`, registered on first use.
+    fn synth_fn(self, kind: SynthKind, ty: int, span: tuple<int, int, int>) -> int {
+        let known = self.traits.synth.get(kind.key(ty));
+        if known is not None {
+            return known;
+        }
+        let shape = helper_shape(self, kind, ty, span);
+        let label = shape.label;
+        let params: list<ParamSig> = [];
+        for param in shape.params {
+            params.append(ParamSig(name=param[0], ty=param[1], span=span, default=None));
+        }
+        let id = len(self.sigs);
+        self.sigs.append(FnSig(
+            name=f"{label}<{self.types.qualified_name(ty)}>",
+            # Never the symbol of a user function, which begins with `ty_user_`.
+            symbol=symbols.symbol_safe(f"ty_builtin_{label}<{self.types.symbol_name(ty)}>"),
+            params=params,
+            ret=shape.ret,
+            name_span=span,
+            self_ty=None,
+            has_receiver=False,
+        ));
+        self.traits.synth.insert(kind.key(ty), id);
+        self.traits.pending.push(SynthJob(id=id, kind=kind, ty=ty, span=span));
+        return id;
+    }
+
+    # Builds the requested function `job`.
+    fn build_synth(self, job: SynthJob) -> HirFunction {
+        let sig = self.sigs[job.id];
+        let locals = [
+            HirLocal(
+                name=param.name,
+                ty=param.ty,
+                span=job.span,
+                is_param=True,
+                members_in_place=False,
+            )
+            for param in sig.params
+        ];
+        let params = [index for index in range(len(locals))];
+        # A helper is requested only for a type an `ensure_*` rule accepted where it is
+        # used, and a private method was reported there; the body would report it again.
+        # The body of a derived method is the one place its fields are checked.
+        let exempt = self.modules.exempt;
+        self.modules.exempt = exempt or not is_derived(job.kind);
+        let stmts = body_of(self, job, locals);
+        self.modules.exempt = exempt;
+        return HirFunction(
+            name=sig.name,
+            symbol=sig.symbol,
+            module="<builtin>",
+            params=params,
+            ret=sig.ret,
+            locals=locals,
+            body=HirBlock(stmts=stmts),
+            span=job.span,
+            tree_slots=0,
+        );
+    }
+}
+
+fn is_derived(kind: SynthKind) -> bool {
+    match kind {
+        SynthKind.Derive(_) => { return True; }
+        _ => { return False; }
+    }
+}
+
+# How the helper `kind` for the type `ty` is declared.
+fn helper_shape(
+    c: Checker,
+    kind: SynthKind,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> HelperShape {
+    let (int_ty, bool_ty) = (types_defs.TYPE_INT, types_defs.TYPE_BOOL);
+    match kind {
+        SynthKind.TupleOrder(op) => {
+            let label = match op {
+                CmpOp.Le => { "le" }
+                CmpOp.Gt => { "gt" }
+                CmpOp.Ge => { "ge" }
+                _ => { "lt" }
+            };
+            return HelperShape(label=label, params=[("a", ty), ("b", ty)], ret=bool_ty);
+        }
+        SynthKind.TupleHash => {
+            return HelperShape(label="hash", params=[("x", ty)], ret=int_ty);
+        }
+        SynthKind.Min => {
+            return HelperShape(label="min", params=[("a", ty), ("b", ty)], ret=ty);
+        }
+        SynthKind.Max => {
+            return HelperShape(label="max", params=[("a", ty), ("b", ty)], ret=ty);
+        }
+        SynthKind.KeyProbe => {
+            let table = c.types.set_of(ty);
+            let params = [("table", table), ("key", ty), ("hash", int_ty)];
+            return HelperShape(label="probe", params=params, ret=int_ty);
+        }
+        _ => { return c.other_helper_shape(kind, ty, span); }
+    }
+}
+
+fn body_of(c: Checker, job: SynthJob, locals: list<HirLocal>) -> list<HirStmt> {
+    let (ty, span) = (job.ty, job.span);
+    match job.kind {
+        SynthKind.Derive(builtin) => {
+            let nominal = c.types.nominal_of(ty);
+            if nominal is not None {
+                match nominal {
+                    Nominal.Struct(id) => {
+                        return protocols_bodies.derived(c, builtin, id, ty, span);
+                    }
+                    Nominal.Enum(_) => {}
+                }
+            }
+            return c.derived_enum_body(builtin, ty, span);
+        }
+        SynthKind.TupleOrder(op) => { return protocols_bodies.tuple_order(c, op, ty, span); }
+        SynthKind.TupleHash => { return protocols_bodies.tuple_hash(c, ty, span); }
+        SynthKind.Min => { return protocols_bodies.extreme(c, False, ty, span); }
+        SynthKind.Max => { return protocols_bodies.extreme(c, True, ty, span); }
+        SynthKind.KeyProbe => { return protocols_bodies.key_probe(c, ty, locals, span); }
+        _ => { return c.other_helper_body(job, locals); }
+    }
+}

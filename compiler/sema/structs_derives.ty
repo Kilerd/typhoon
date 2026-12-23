@@ -1,0 +1,93 @@
+# The `@derive(...)` line of a struct.
+#
+# Only the names are judged here. Whether the fields have what a derivation needs is
+# checked with the conformance of the struct, in `sema.traits_conform`. The derivations
+# of a union, and what every pure `enum` has built in, belong to the pass for unions and
+# enums.
+
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitImpl;
+import sema.structs_members;
+import sema.structs_members.Member;
+import sema.structs_members.Origin;
+import sema.structs_members.Pending;
+import sema.structs_members.TypeNames;
+
+const DERIVABLE: str = "only `Eq`, `Ord`, `Hash` and `Repr` can be derived";
+
+# Adds the traits a struct derives, and their methods, to its record.
+pub fn add_derives(c: Checker, pending: Pending, names: TypeNames) {
+    let decl = pending.def.decl;
+    for name in decl.derives() {
+        let builtin = derivable(c, name, decl.name().as_str(), names);
+        if builtin is None {
+            continue;
+        }
+        let first = derived_at(pending, builtin);
+        if first is not None {
+            let diag = diag_types.Diagnostic.error(f"`{builtin.name}` is derived twice");
+            diag.add_label(name.span, "listed again here");
+            diag.add_secondary(first, "first listed here");
+            c.error(diag);
+            continue;
+        }
+        let member = Member(
+            name=builtin.method(),
+            span=name.span,
+            origin=Origin.Derived(builtin),
+        );
+        if structs_members.add_member(c, pending, member) {
+            pending.def.traits.append(TraitImpl(trait_id=builtin.ordinal, span=name.span));
+            pending.def.derived.append(builtin);
+        }
+    }
+}
+
+# Where `builtin` is listed already.
+fn derived_at(pending: Pending, builtin: BuiltinTrait) -> tuple<int, int, int> | None {
+    for entry in pending.def.traits {
+        if entry.trait_id == builtin.ordinal {
+            return entry.span;
+        }
+    }
+    return None;
+}
+
+# The builtin trait `name` derives for the struct `owner`; `None` after reporting a name
+# that cannot be derived.
+fn derivable(c: Checker, name: Ident, owner: str, names: TypeNames) -> BuiltinTrait | None {
+    let text = name.as_str();
+    let id = c.trait_of(name);
+    if id is not None {
+        let builtin = BuiltinTrait.of_id(id);
+        let mut body = "...";
+        if builtin is not None {
+            if builtin.is_derivable() {
+                return builtin;
+            }
+            body = f"fn {builtin.method()}(...)";
+        }
+        let diag = diag_types.Diagnostic.error(f"the trait `{text}` cannot be derived");
+        diag.add_label(name.span, "not derivable");
+        diag.add_help(f"implement it by hand: `impl {text} for {owner} {{ {body} }}`");
+        diag.add_note(DERIVABLE);
+        c.error(diag);
+        return None;
+    }
+    let kind = names.kind_of(c.key_of(name));
+    let mut message = f"cannot find trait `{text}` in this scope";
+    let mut label = "not a known trait";
+    if kind is not None {
+        message = f"`{text}` is {kind}, not a trait";
+        label = "not a trait";
+    }
+    let diag = diag_types.Diagnostic.error(message);
+    diag.add_label(name.span, label);
+    diag.add_help(DERIVABLE);
+    c.error(diag);
+    return None;
+}
