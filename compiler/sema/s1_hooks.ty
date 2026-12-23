@@ -1,6 +1,6 @@
 # Stand-ins for compile-time reflection, which is not ported yet: this module holds those
 # that type names and constants need, `sema.hooks_flow` the ones for statements and
-# expressions.
+# expressions. `sema.hooks_templates` looks for what the checks do not come across.
 #
 # Each trait stands for a part of that pass, with the method names and the signatures it
 # will have. The callers find the methods on `Checker`, never through this module, so the

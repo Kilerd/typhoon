@@ -16,7 +16,6 @@ import sema.generics_inst;
 import sema.generics_queue;
 import sema.mod_names;
 import sema.must_use;
-import sema.s1_hooks;
 import sema.state;
 import sema.state.Checker;
 import sema.state.CheckerMark;
@@ -38,6 +37,10 @@ impl GenericDefinitions for Checker {
     # Checks the generic functions, structs and unions that have to be sound on their own.
     fn check_generic_definitions(self) {
         for template in [template for template in self.generics.templates] {
+            # A method of an instance is checked with the type that declares it.
+            if template.nominal is not None {
+                continue;
+            }
             if is_checked(self, template.decl.generics, template.decl.name, template.poisoned) {
                 check_function(self, template);
             }
@@ -178,8 +181,7 @@ fn begin(c: Checker) -> Judgement {
     return judgement;
 }
 
-# Undoes everything since `begin`, except for the diagnostics of dropped values, and of
-# code that this compiler cannot check yet.
+# Undoes everything since `begin`, except for the diagnostics of dropped values.
 fn finish(c: Checker, judgement: Judgement) {
     let rule = c.generics.must_use;
     rule.in_pass = False;
@@ -190,8 +192,6 @@ fn finish(c: Checker, judgement: Judgement) {
         let diag = reported[index];
         let key = state_tables.diag_key(diag.message, state.primary_span(diag));
         if diag.message == must_use.UNUSED_RESULT or key in rule.kept {
-            kept.append(diag);
-        } else if s1_hooks.is_stand_in(diag) {
             kept.append(diag);
         }
     }

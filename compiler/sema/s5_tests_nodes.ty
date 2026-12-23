@@ -408,6 +408,22 @@ fn test_what_the_checks_of_definitions_leave() {
     t.check_lines(diags(d), [], "definitions");
 }
 
+# Every item of a source `std` module is checked where it is written, but not the methods of an
+# instance once more: they are no functions of their own.
+fn test_methods_of_instances_at_their_definition() {
+    let source = "pub struct Box<T> { x: T }\nimpl<T> Box<T> { pub fn get(self) -> T { self.x } }\npub fn same<T>(x: T) -> T { x }\n";
+    let std = t.std_table([("std.boxes", source, False)]);
+    let main = ["import std.boxes;", "fn main() {}"];
+    let d = programs.declare_with([("main.ty", main)], std);
+    let c = d.checker;
+    let _ = c.instantiate_class(c.generics.class_order[0], [types_defs.TYPE_INT], here());
+    let _ = some(c.instantiate_method(Nominal.Struct(0), Ident.new("get", here())), "get");
+    c.check_generic_definitions();
+    t.check_lines(diags(d), [], "the module is sound");
+    let found = [f"{template.name} {template.poisoned}" for template in c.generics.templates];
+    t.check_lines(found, ["std.boxes.same False", "std.boxes.Box<int>.get False"], "templates");
+}
+
 # ---- Written types ----
 
 fn written_types(tys: list<str>) -> tuple<programs.Declared, list<TypeExpr>> {
@@ -618,6 +634,7 @@ pub fn run() {
     test_a_method_written_and_derived();
     test_checked_instances();
     test_what_the_checks_of_definitions_leave();
+    test_methods_of_instances_at_their_definition();
     test_substitution();
     test_substitution_of_none();
     test_unification();

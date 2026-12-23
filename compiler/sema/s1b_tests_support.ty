@@ -167,7 +167,12 @@ impl Declared {
 
 # Files the declarations of a program.
 pub fn declare(files: list<tuple<str, list<str>>>) -> Declared {
-    let loaded = load(files);
+    return declare_with(files, mod_tests_support.std_table([]));
+}
+
+# `declare` with the source `std` modules `std`.
+pub fn declare_with(files: list<tuple<str, list<str>>>, std: StdSources) -> Declared {
+    let loaded = load_with(files, std);
     let merged = mod_driver.merge_modules(
         loaded.modules,
         ImportMode.Program,

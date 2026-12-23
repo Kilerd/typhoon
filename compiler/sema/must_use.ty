@@ -234,7 +234,7 @@ pub fn contains(expr: Expr, seek: Seek) -> bool {
 }
 
 # The expressions directly inside `expr`.
-fn parts_of(expr: Expr) -> list<Expr> {
+pub fn parts_of(expr: Expr) -> list<Expr> {
     match expr.kind {
         ExprKind.Int(_) | ExprKind.Float(_) | ExprKind.Str(_) | ExprKind.Bytes(_) => { return []; }
         ExprKind.Bool(_) | ExprKind.None_ | ExprKind.Name(_) => { return []; }
