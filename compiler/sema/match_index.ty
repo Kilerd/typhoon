@@ -1,0 +1,105 @@
+# The rows of one column, grouped by the positions in a value that their patterns
+# constrain. `match_queries` fills an index and finds the rows a query meets in it.
+#
+# A position is a number, `ROOT` for the value itself, or a field of the constructor at
+# another position.
+
+import sema.match_budget.Ids;
+import sema.match_budget.IdsKey;
+import sema.match_budget.ListRoom;
+import sema.match_budget.TableRoom;
+
+# The position of the value itself.
+pub const ROOT: int = 0;
+
+const GROUP_WORDS: int = 31;
+const GROUP_ENTRY_WORDS: int = 6;
+const MEMBER_WORDS: int = 1;
+const ROW_WORDS: int = 6;
+const VIEW_ENTRY_WORDS: int = 13;
+const SCAN_ENTRY_WORDS: int = 6;
+const FILED_ENTRY_WORDS: int = 10;
+
+# What a pattern constrains, outside its `|`s: the positions it names a constructor at,
+# sorted, the constructor at each, and the positions of its `|`s, sorted.
+pub struct Constraints {
+    positions: list<int>
+    ctors: list<int>
+    ors: list<int>
+}
+
+# The rows of a group by their constructors at the positions `at` of it, by index.
+pub struct View {
+    at: list<int>
+    rows: dict<IdsKey, Ids>
+    room: TableRoom
+}
+
+impl View {
+    pub fn new(at: list<int>) -> Self {
+        return View(at=at, rows={}, room=TableRoom.new(FILED_ENTRY_WORDS));
+    }
+}
+
+# The rows whose patterns constrain the same positions, which are sorted.
+#
+# `literals` are the indices of the positions that hold an `int` or `str`. `rows[i]` is a
+# row and `ctors[i]` its constructor at each position. `views` holds views of the rows by
+# some of the positions, which `view_ids` finds, and `scans`, for the positions that have no
+# view yet, the work that the scans for them took.
+pub struct Group {
+    positions: list<int>
+    literals: list<int>
+    rows: list<int>
+    ctors: list<list<int>>
+    row_room: ListRoom
+    views: list<View>
+    view_ids: dict<IdsKey, int>
+    view_room: TableRoom
+    scans: dict<IdsKey, int>
+    scan_room: TableRoom
+}
+
+impl Group {
+    pub fn new(positions: list<int>, literals: list<int>) -> Self {
+        return Group(
+            positions=positions,
+            literals=literals,
+            rows=[],
+            ctors=[],
+            row_room=ListRoom.new(ROW_WORDS),
+            views=[],
+            view_ids={},
+            view_room=TableRoom.new(VIEW_ENTRY_WORDS),
+            scans={},
+            scan_room=TableRoom.new(SCAN_ENTRY_WORDS),
+        );
+    }
+}
+
+# Rows of one column. `all` has every row in the order added, each once, and `members` the
+# same rows.
+pub struct RowIndex {
+    groups: list<Group>
+    group_room: ListRoom
+    group_ids: dict<IdsKey, int>
+    group_id_room: TableRoom
+    all: Ids
+    members: set<int>
+    member_room: TableRoom
+}
+
+impl RowIndex {
+    # An index of no rows, which takes no memory until it grows.
+    pub fn new() -> Self {
+        return RowIndex(
+            groups=[],
+            group_room=ListRoom.new(GROUP_WORDS),
+            group_ids={},
+            group_id_room=TableRoom.new(GROUP_ENTRY_WORDS),
+            all=Ids.new(),
+            members=set(),
+            member_room=TableRoom.new(MEMBER_WORDS),
+        );
+    }
+}

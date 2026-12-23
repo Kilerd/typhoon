@@ -1,0 +1,251 @@
+# Self-tests of arms and `|` alternatives that no value reaches.
+
+import sema.s4b_tests_support as tests;
+
+fn test_arms_after_a_catch_all() {
+    tests.judge(
+        "arms after a catch-all",
+        ["union U { A, B(int), C(x: int, y: bool | None) }", "enum E { P, Q, R }"],
+        [
+            tests.over("int", ["_", "1", "x"]),
+            tests.over("int", ["x", "_", "y"]),
+            tests.over("E", ["P", "E.P", "_"]),
+            tests.over("U", ["mut B", "U.B(_)"]),
+            tests.over("U | None", ["A", "None"]),
+            tests.over("E", ["Z", "E.Q"]),
+            tests.over("int", ["P", "1"]),
+        ],
+        [
+            "f0: [; ; int] 329",
+            "  6:9 5:9 unreachable match arm / ^[1] this pattern is already covered by earlier arms / -[_] this earlier arm already covers all values",
+            "  7:9 5:9 unreachable match arm / ^[x] this pattern is already covered by earlier arms / -[_] this earlier arm already covers all values",
+            "f1: [int; ; int] 247",
+            "  13:9 12:9 unreachable match arm / ^[_] this pattern is already covered by earlier arms / -[x] this earlier arm already covers all values",
+            "  14:9 12:9 unreachable match arm / ^[y] this pattern is already covered by earlier arms / -[x] this earlier arm already covers all values",
+            "f2: [E; ; ] 398",
+            "  20:9 19:9 unreachable match arm / ^[E.P] this pattern is already covered by earlier arms / -[P] this earlier arm already covers all values / help: the earlier arm binds a variable named `P` instead of matching a member; did you mean `E.P`?",
+            "  21:9 19:9 unreachable match arm / ^[_] this pattern is already covered by earlier arms / -[P] this earlier arm already covers all values / help: the earlier arm binds a variable named `P` instead of matching a member; did you mean `E.P`?",
+            "f3: [U; ] 309",
+            "  27:9 26:13 unreachable match arm / ^[U.B(_)] this pattern is already covered by earlier arms / -[B] this earlier arm already covers all values / help: the earlier arm binds a variable named `B` instead of matching a variant; did you mean `U.B`?",
+            "f4: [U | None; ] 307",
+            "  33:9 32:9 unreachable match arm / ^[None] this pattern is already covered by earlier arms / -[A] this earlier arm already covers all values / help: the earlier arm binds a variable named `A` instead of matching a variant; did you mean `U.A`?",
+            "f5: [E; ] 274",
+            "  39:9 38:9 unreachable match arm / ^[E.Q] this pattern is already covered by earlier arms / -[Z] this earlier arm already covers all values",
+            "f6: [int; ] 273",
+            "  45:9 44:9 unreachable match arm / ^[1] this pattern is already covered by earlier arms / -[P] this earlier arm already covers all values",
+        ],
+    );
+}
+
+fn test_arms_that_earlier_arms_cover() {
+    tests.judge(
+        "arms that earlier arms cover",
+        ["union U { A, B(int), C(x: int, y: bool | None) }", "enum E { P, Q, R }"],
+        [
+            tests.over("bool", ["True", "True", "False", "_"]),
+            tests.over("E", ["E.P | E.Q", "E.Q", "E.R", "E.P"]),
+            tests.over("U", [
+                "U.B(_)",
+                "U.B(1)",
+                "U.A",
+                "U.C(x=1, ..)",
+                "U.C(x=1, y=None)",
+                "U.C(..)",
+                "_",
+            ]),
+            tests.over("int | None", ["1", "1", "None", "2 | 1", "None | 1", "_"]),
+            tests.over("Result<int, bool>", [
+                "Ok(_)",
+                "Ok(1)",
+                "Err(True)",
+                "Err(False)",
+                "Err(_)",
+            ]),
+            tests.over("tuple<bool, bool>", [
+                "(True, _)",
+                "(_, True)",
+                "(True, True)",
+                "(False, False)",
+                "_",
+            ]),
+        ],
+        [
+            "f0: [; ; ; ] 660",
+            "  6:9 unreachable match arm / ^[True] this pattern is already covered by earlier arms",
+            "  8:9 unreachable match arm / ^[_] this pattern is already covered by earlier arms",
+            "f1: [; ; ; ] 833",
+            "  14:9 unreachable match arm / ^[E.Q] this pattern is already covered by earlier arms",
+            "  16:9 unreachable match arm / ^[E.P] this pattern is already covered by earlier arms",
+            "f2: [; ; ; ; ; ; ] 1621",
+            "  22:9 unreachable match arm / ^[U.B(1)] this pattern is already covered by earlier arms",
+            "  25:9 unreachable match arm / ^[U.C(x=1, y=None)] this pattern is already covered by earlier arms",
+            "  27:9 unreachable match arm / ^[_] this pattern is already covered by earlier arms",
+            "f3: [; ; ; ; ; ] 1536",
+            "  33:9 unreachable match arm / ^[1] this pattern is already covered by earlier arms",
+            "  35:13 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "  36:9 unreachable match arm / ^[None | 1] this pattern is already covered by earlier arms",
+            "f4: [; ; ; ; ] 1234",
+            "  43:9 unreachable match arm / ^[Ok(1)] this pattern is already covered by earlier arms",
+            "  46:9 unreachable match arm / ^[Err(_)] this pattern is already covered by earlier arms",
+            "f5: [; ; ; ; ] 1528",
+            "  53:9 unreachable match arm / ^[(True, True)] this pattern is already covered by earlier arms",
+            "  55:9 unreachable match arm / ^[_] this pattern is already covered by earlier arms",
+        ],
+    );
+}
+
+fn test_alternatives_that_nothing_reaches() {
+    tests.judge(
+        "alternatives that nothing reaches",
+        ["enum E { P, Q, R }"],
+        [
+            tests.over("int", ["1 | 1", "2 | 1 | 3 | 2", "_"]),
+            tests.over("bool", ["True | False | True"]),
+            tests.over("E", ["E.P | E.P | E.Q", "E.P | E.R"]),
+            tests.over("int | None", ["None | 1 | None", "1 | 2", "_"]),
+            tests.over("tuple<int, int>", ["(1 | 1, 2 | 3 | 2)", "(1 | 2, 2 | 3)", "_"]),
+            tests.over("Result<int, int>", ["Ok(_) | Ok(1 | 2) | Err(1 | 1)", "_"]),
+        ],
+        [
+            "f0: [; ; ] 1123",
+            "  4:13 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "  5:13 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "  5:21 unreachable pattern in `|` / ^[2] this pattern is already covered by an earlier pattern",
+            "f1: [] 593",
+            "  11:24 unreachable pattern in `|` / ^[True] this pattern is already covered by an earlier pattern",
+            "f2: [; ] 1268",
+            "  16:15 unreachable pattern in `|` / ^[E.P] this pattern is already covered by an earlier pattern",
+            "  17:9 unreachable pattern in `|` / ^[E.P] this pattern is already covered by an earlier pattern",
+            "f3: [; ; ] 1591",
+            "  22:20 unreachable pattern in `|` / ^[None] this pattern is already covered by an earlier pattern",
+            "  23:9 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "f4: [; ; ] 3458",
+            "  29:14 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "  29:25 unreachable pattern in `|` / ^[2] this pattern is already covered by an earlier pattern",
+            "  30:10 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "f5: [; ] 1358",
+            "  36:17 unreachable pattern in `|` / ^[Ok(1 | 2)] this pattern is already covered by an earlier pattern",
+            "  36:37 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+        ],
+    );
+}
+
+fn test_alternatives_inside_alternatives() {
+    tests.judge(
+        "alternatives inside alternatives",
+        ["union U { A, B(int), C(x: int, y: bool | None) }"],
+        [
+            tests.over("tuple<int, int>", ["(1 | 2, 1) | (2, 1 | 2)", "_"]),
+            tests.over("U", ["U.B(1 | 2) | U.B(2 | 3)", "U.B(3 | 4 | 4)", "_"]),
+            tests.over("Result<bool, bool>", ["Ok(True | False) | Err(True | False) | Ok(_)"]),
+            tests.over("Result<tuple<int, int>, int>", [
+                "Ok((1 | 2, 3 | 4)) | Ok((2, 4 | 5))",
+                "Ok((1, 3 | 4 | 5))",
+                "_",
+            ]),
+            tests.over("bool | None", ["(True | None) | (None | False)"]),
+        ],
+        [
+            "f0: [; ] 1681",
+            "  4:26 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "f1: [; ; ] 2721",
+            "  10:26 unreachable pattern in `|` / ^[2] this pattern is already covered by an earlier pattern",
+            "  11:13 unreachable pattern in `|` / ^[3] this pattern is already covered by an earlier pattern",
+            "  11:21 unreachable pattern in `|` / ^[4] this pattern is already covered by an earlier pattern",
+            "f2: [] 1396",
+            "  17:48 unreachable pattern in `|` / ^[Ok(_)] this pattern is already covered by an earlier pattern",
+            "f3: [; ; ] 4821",
+            "  22:37 unreachable pattern in `|` / ^[4] this pattern is already covered by an earlier pattern",
+            "  23:16 unreachable pattern in `|` / ^[3] this pattern is already covered by an earlier pattern",
+            "  23:20 unreachable pattern in `|` / ^[4] this pattern is already covered by an earlier pattern",
+            "f4: [] 1072",
+            "  29:26 unreachable pattern in `|` / ^[None] this pattern is already covered by an earlier pattern",
+        ],
+    );
+}
+
+fn test_a_beside_a_position_that_an_earlier_arm_named() {
+    tests.judge(
+        "a `|` beside a position that an earlier arm named",
+        [],
+        [
+            tests.over("tuple<int, int>", ["(_, 1)", "(_, 3)", "(1 | 2, 1 | 3)", "_"]),
+            tests.over("tuple<int, tuple<int, int>, int>", [
+                "(_, (_, 1), _)",
+                "(_, (2, _), _)",
+                "(4 | 5, (2 | 3, 1 | 6), 7 | 8)",
+                "(4, (3 | 3, 1), 7)",
+                "_",
+            ]),
+        ],
+        [
+            "f0: [; ; ; ] 1227",
+            "  5:9 unreachable match arm / ^[(1 | 2, 1 | 3)] this pattern is already covered by earlier arms",
+            "f1: [; ; ; ; ] 8257",
+            "  13:18 unreachable pattern in `|` / ^[2] this pattern is already covered by an earlier pattern",
+            "  13:25 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "  14:9 unreachable match arm / ^[(4, (3 | 3, 1), 7)] this pattern is already covered by earlier arms",
+        ],
+    );
+}
+
+fn test_strings_and() {
+    tests.judge(
+        "strings and `|`",
+        [],
+        [
+            tests.over("str", ["\"a\" | \"b\" | \"a\"", "\"b\"", "\"\" | \"c\"", "_"]),
+            tests.over("str | None", ["\"a\" | None", "\"a\" | \"z\" | None", "x"]),
+        ],
+        [
+            "f0: [; ; ; ] 1097",
+            "  3:21 unreachable pattern in `|` / ^[\"a\"] this pattern is already covered by an earlier pattern",
+            "  4:9 unreachable match arm / ^[\"b\"] this pattern is already covered by earlier arms",
+            "f1: [; ; str] 1698",
+            "  12:9 unreachable pattern in `|` / ^[\"a\"] this pattern is already covered by an earlier pattern",
+            "  12:21 unreachable pattern in `|` / ^[None] this pattern is already covered by an earlier pattern",
+        ],
+    );
+}
+
+fn test_alternatives_below_the_second_field_of_a_tuple() {
+    tests.judge(
+        "alternatives below the second field of a tuple",
+        ["union U { A, B(int), C(x: int, y: bool | None) }"],
+        [
+            tests.over("tuple<int, tuple<bool, int>, int>", [
+                "(1, (True, 1 | 2), 3)",
+                "(1, (_, 2 | 4), 3 | 3)",
+                "(1 | 5, (True | False, 1), _)",
+                "(1, (True, 1 | 2 | 4), 3 | 6)",
+                "_",
+            ]),
+            tests.over("tuple<bool, Result<U, int>>", [
+                "(True, Ok(U.B(1 | 2)))",
+                "(_, Ok(U.B(2 | 3) | U.C(y=None | True, ..)))",
+                "(True | False, Ok(U.B(1 | 2 | 3)) | Err(1 | 1))",
+                "_",
+            ]),
+        ],
+        [
+            "f0: [; ; ; ; ] 10427",
+            "  5:29 unreachable pattern in `|` / ^[3] this pattern is already covered by an earlier pattern",
+            "  7:20 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "  7:32 unreachable pattern in `|` / ^[3] this pattern is already covered by an earlier pattern",
+            "f1: [; ; ; ] 9364",
+            "  15:35 unreachable pattern in `|` / ^[2] this pattern is already covered by an earlier pattern",
+            "  15:39 unreachable pattern in `|` / ^[3] this pattern is already covered by an earlier pattern",
+            "  15:53 unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+        ],
+    );
+}
+
+pub fn run() {
+    test_arms_after_a_catch_all();
+    test_arms_that_earlier_arms_cover();
+    test_alternatives_that_nothing_reaches();
+    test_alternatives_inside_alternatives();
+    test_a_beside_a_position_that_an_earlier_arm_named();
+    test_strings_and();
+    test_alternatives_below_the_second_field_of_a_tuple();
+}

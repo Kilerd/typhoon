@@ -1,0 +1,238 @@
+# What the checks of one `match` may spend.
+#
+# Every step the checks take, every row a step looks at and every word of memory they
+# allocate is paid for out of one `Budget` before it is taken; past `MAX_WORK` they stop
+# before taking more. A list or a table of the search grows only by paying for the room
+# first, so the limit bounds both the time and the memory of the checks.
+#
+# A `match` must be too complex for this compiler exactly when it is for the one written
+# in Rust, so the prices are those of Rust on a 64-bit target, where a word is 8 bytes:
+# the `*_WORDS` of each item, and the way its `Vec` and `HashMap` grow.
+
+# The most work the checks of one `match` may take.
+pub const MAX_WORK: int = 10000000;
+
+# The checks of a `match` would take more than its budget: what they were to decide is
+# not known.
+pub enum TooComplex {
+    OverBudget
+}
+
+# The work the checks of one `match` may take, and what they took so far.
+pub struct Budget {
+    spent: int
+    limit: int
+}
+
+impl Budget {
+    pub fn new(limit: int) -> Self {
+        return Budget(spent=0, limit=limit);
+    }
+
+    # Counts `amount` of work; past the limit, the checks give up.
+    pub fn charge(self, amount: int) -> Result<None, TooComplex> {
+        self.spent += amount;
+        if self.spent > self.limit {
+            return Err(TooComplex.OverBudget);
+        }
+        return Ok(None);
+    }
+}
+
+# The words `size` bytes of text take.
+pub fn text_words(size: int) -> int {
+    return (size + 7) // 8;
+}
+
+# The words of a hash table with room for `room` entries of `width` words: four slots for
+# up to three, eight for up to seven, else a slot for every seven eighths of an entry
+# rounded up to a power of two; and a control byte per slot, and sixteen.
+fn table_words(room: int, width: int) -> int {
+    if room == 0 {
+        return 0;
+    }
+    let mut slots = 4;
+    if room >= 8 {
+        while slots < room * 8 // 7 {
+            slots *= 2;
+        }
+    } else if room >= 4 {
+        slots = 8;
+    }
+    return slots * width + text_words(slots) + 2;
+}
+
+# The room a list was paid for, in items of `width` words.
+pub struct ListRoom {
+    paid: int
+    width: int
+}
+
+impl ListRoom {
+    pub fn new(width: int) -> Self {
+        return ListRoom(paid=0, width=width);
+    }
+
+    # Pays for `more` items after the first `count`: for as much room as they need, or
+    # twice what there is, so that adding items one at a time costs a constant amount each.
+    pub fn grow(self, budget: Budget, count: int, more: int) -> Result<None, TooComplex> {
+        let needed = count + more;
+        if needed > self.paid {
+            let room = max(needed, self.paid * 2);
+            budget.charge((room - self.paid) * self.width)?;
+            self.paid = room;
+        }
+        return Ok(None);
+    }
+}
+
+# The room a table was paid for, in entries of `width` words.
+pub struct TableRoom {
+    paid: int
+    width: int
+}
+
+impl TableRoom {
+    pub fn new(width: int) -> Self {
+        return TableRoom(paid=0, width=width);
+    }
+
+    # Pays for a new key in a table of `count` entries: when it is full, for a table of
+    # twice the room.
+    pub fn grow(self, budget: Budget, count: int) -> Result<None, TooComplex> {
+        if count >= self.paid {
+            let room = max(self.paid * 2, 3);
+            budget.charge(table_words(room, self.width) - table_words(self.paid, self.width))?;
+            self.paid = room;
+        }
+        return Ok(None);
+    }
+}
+
+# A list of ids, a word each, and the room it was paid for.
+pub struct Ids {
+    items: list<int>
+    paid: int
+}
+
+impl Ids {
+    # An empty list, which takes no memory until it grows.
+    pub fn new() -> Self {
+        return Ids(items=[], paid=0);
+    }
+
+    # A copy of `items`, paid for before it is made.
+    pub fn of(budget: Budget, items: list<int>) -> Result<Ids, TooComplex> {
+        let out = Ids.new();
+        out.add_all(budget, items)?;
+        return Ok(out);
+    }
+
+    pub fn add(self, budget: Budget, item: int) -> Result<None, TooComplex> {
+        self.pay(budget, 1)?;
+        self.items.append(item);
+        return Ok(None);
+    }
+
+    # Adds `items`, paying for all of them first.
+    pub fn add_all(self, budget: Budget, items: list<int>) -> Result<None, TooComplex> {
+        self.pay(budget, len(items))?;
+        for item in items {
+            self.items.append(item);
+        }
+        return Ok(None);
+    }
+
+    # Makes room for `more` ids, as `ListRoom.grow` does.
+    fn pay(self, budget: Budget, more: int) -> Result<None, TooComplex> {
+        let needed = len(self.items) + more;
+        if needed > self.paid {
+            let room = max(needed, self.paid * 2);
+            budget.charge(room - self.paid)?;
+            self.paid = room;
+        }
+        return Ok(None);
+    }
+
+    # Puts the ids in order, each once; the room stays.
+    pub fn sort_unique(self) {
+        if not is_sorted_unique(self.items) {
+            let out: list<int> = [];
+            for item in sorted(self.items) {
+                if len(out) == 0 or out[len(out) - 1] != item {
+                    out.append(item);
+                }
+            }
+            self.items = out;
+        }
+    }
+}
+
+fn is_sorted_unique(items: list<int>) -> bool {
+    for i in range(1, len(items)) {
+        if items[i - 1] >= items[i] {
+            return False;
+        }
+    }
+    return True;
+}
+
+# Whether `items`, which are sorted, hold `item`.
+pub fn holds(items: list<int>, item: int) -> bool {
+    let (mut low, mut high) = (0, len(items));
+    while low < high {
+        let mid = (low + high) // 2;
+        if items[mid] < item {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    return low < len(items) and items[low] == item;
+}
+
+# A list of ids as the key of a table. Its ids must not change while it is one.
+pub struct IdsKey {
+    items: list<int>
+    digest: int
+}
+
+impl IdsKey {
+    pub fn new(items: list<int>) -> Self {
+        return IdsKey(items=items, digest=digest_ids(len(items), items));
+    }
+}
+
+impl Eq for IdsKey {
+    fn __eq__(self, other: Self) -> bool {
+        return self.digest == other.digest and same_ids(self.items, other.items);
+    }
+}
+
+impl Hash for IdsKey {
+    fn __hash__(self) -> int {
+        return self.digest;
+    }
+}
+
+# A number that depends on `seed` and each of `items`.
+pub fn digest_ids(seed: int, items: list<int>) -> int {
+    let mut out = seed;
+    for item in items {
+        out = (out ^ item) * 1099511628211;
+        out ^= (out >> 32) & 0xFFFFFFFF;
+    }
+    return out;
+}
+
+pub fn same_ids(left: list<int>, right: list<int>) -> bool {
+    if len(left) != len(right) {
+        return False;
+    }
+    for i in range(len(left)) {
+        if left[i] != right[i] {
+            return False;
+        }
+    }
+    return True;
+}

@@ -1,0 +1,124 @@
+# Self-tests of patterns that name a generic union or a type parameter. The pass for generic
+# items is not ported yet, so what it files is made by hand here: a union becomes the only
+# instance of a generic one of its name.
+
+import ast.items.EnumDecl;
+import ast.items.EnumKind;
+import sema.s1b_tests_support as programs;
+import sema.s4b_tests_support as tests;
+import sema.state_generics.EnumTemplate;
+import sema.state_generics.TypeOrigin;
+import sema.state_tables.InstanceTable;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+fn declare(defs: list<str>, cases: list<tests.Case>) -> programs.Declared {
+    return programs.declare([("main.ty", tests.program_of(defs, cases))]);
+}
+
+fn make_generic(program: programs.Declared, name: str, poisoned: bool) {
+    let c = program.checker;
+    let id = c.enums.pop(name).id;
+    let decl = EnumDecl(
+        kind=EnumKind.Union,
+        is_pub=False,
+        derives=[],
+        name=program.decls[0].name,
+        generics=[],
+        backing=None,
+        variants=[],
+        span=program.decls[0].span,
+    );
+    c.generics.enums[name] = EnumTemplate(
+        decl=decl,
+        methods=[],
+        poisoned=poisoned,
+        instances=InstanceTable.new(),
+    );
+    c.generics.origins[Nominal.Enum(id)] = TypeOrigin(template=name, args=[types_defs.TYPE_INT]);
+}
+
+# The type arguments of a generic union come from the type at the position of the pattern.
+fn test_generic_unions() {
+    let program = declare(
+        ["union Opt { No, Yes(int) }", "union Two { No, Yes(int) }", "union Plain { A }"],
+        [
+            tests.over("Opt", ["Opt.Yes(1)", "Opt.No"]),
+            tests.over("Opt | None", ["Opt.Yes(x)", "None"]),
+            tests.over("int", ["Opt.No", "Opt.Yes(x)", "_"]),
+            tests.over("Two", ["Two.No", "Opt.Yes(1)", "_"]),
+            tests.over("Plain", ["Opt.No", "Plain.A"]),
+            tests.over("Nope", ["Opt.No", "Opt.Yes(1)"]),
+        ],
+    );
+    make_generic(program, "Opt", False);
+    make_generic(program, "Two", False);
+    tests.judge_declared(
+        "generic unions",
+        program,
+        [
+            "  36:16 cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "f0: [; ] 744",
+            "  5:5 non-exhaustive match / ^[match] missing pattern: `Opt.Yes(_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [int; ] 880",
+            "  11:5 non-exhaustive match / ^[match] missing pattern: `Opt.No` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [; {unknown}; ] 164",
+            "  18:9 mismatched types: expected `int`, found `Opt` / ^[Opt.No] expected `int`, found `Opt` / note: a pattern must match the type of the value at its position",
+            "  19:9 mismatched types: expected `int`, found `Opt` / ^[Opt.Yes(x)] expected `int`, found `Opt` / note: a pattern must match the type of the value at its position",
+            "f3: [; ; ] 238",
+            "  26:9 mismatched types: expected `Two`, found `Opt` / ^[Opt.Yes(1)] expected `Two`, found `Opt` / note: a pattern must match the type of the value at its position",
+            "f4: [; ] 94",
+            "  32:9 mismatched types: expected `Plain`, found `Opt` / ^[Opt.No] expected `Plain`, found `Opt` / note: a pattern must match the type of the value at its position",
+            "f5: [; ] 24",
+        ],
+    );
+}
+
+# Nothing is said about a generic union whose declaration was rejected.
+fn test_rejected_union() {
+    let program = declare(
+        ["union Opt { No, Yes(int) }"],
+        [
+            tests.over("int", ["Opt.No", "Opt.Yes(x)", "_"]),
+            tests.over("Opt", ["Opt.No", "Opt.Yes(x)"]),
+        ],
+    );
+    make_generic(program, "Opt", True);
+    tests.judge_declared(
+        "a union that was rejected",
+        program,
+        [
+            "f0: [; {unknown}; ] 24",
+            "f1: [; {unknown}] 24",
+        ],
+    );
+}
+
+fn test_type_parameters() {
+    let program = declare(
+        ["union U { A, B(int) }"],
+        [
+            tests.over("int", ["T.A", "T.B(x)", "_"]),
+            tests.over("U", ["E.A", "E.B(x)"]),
+        ],
+    );
+    let c = program.checker;
+    c.generics.env.append(("T", types_defs.TYPE_INT));
+    c.generics.env.append(("E", c.types.enum_ty(0)));
+    tests.judge_declared(
+        "type parameters",
+        program,
+        [
+            "f0: [; {unknown}; ] 162",
+            "  4:9 cannot find union or enum `T` / ^[T] a type parameter, not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "  5:9 cannot find union or enum `T` / ^[T] a type parameter, not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "f1: [; int] 345",
+        ],
+    );
+}
+
+pub fn run() {
+    test_generic_unions();
+    test_rejected_union();
+    test_type_parameters();
+}

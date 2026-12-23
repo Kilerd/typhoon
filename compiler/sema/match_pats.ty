@@ -1,0 +1,99 @@
+# Checked patterns, as `match_check` makes them and as the search over them and the
+# lowering of a `match` read them.
+
+import ast.ops.Variant;
+import ast.types.Ident;
+
+# The constructors a pattern can test for.
+#
+# `Variant` is the variant of a union or enum with this tag, with one field for each field
+# of its payload. `None_` is the absent state of a `T | None`, or the unit value `None`,
+# and `Present` the other state, whose one field is the `T`. `Result` is `Ok(p)` or
+# `Err(p)`, whose one field is the payload. `Tuple` has one field for each member. The rest
+# are literals.
+@derive(Eq, Hash)
+pub union Ctor {
+    Variant(int)
+    Bool(bool)
+    None_
+    Present
+    Result(Variant)
+    Tuple
+    Int(int)
+    Str(str)
+}
+
+# What a pattern matches.
+#
+# `Wild`, which is `_` or a pattern that failed to check, matches anything and binds
+# nothing. `Bind`, which is `x` or `mut x`, matches anything too, and binds it to the
+# binding of the arm with this index. `Ctor` is a constructor with one pattern for each of
+# its fields. `Or` is `p1 | p2 | ...`; none of its alternatives is an `Or`.
+pub union PatKind {
+    Wild
+    Bind(int)
+    Ctor(Ctor, list<Pat>)
+    Or(list<Pat>)
+}
+
+# A checked pattern.
+pub struct Pat {
+    kind: PatKind
+    span: tuple<int, int, int>
+}
+
+impl Pat {
+    pub fn new(kind: PatKind, span: tuple<int, int, int>) -> Self {
+        return Pat(kind=kind, span=span);
+    }
+
+    # A wildcard at `span`.
+    pub fn wild(span: tuple<int, int, int>) -> Self {
+        return Pat(kind=PatKind.Wild, span=span);
+    }
+
+    # `ctor(fields...)` at `span`.
+    pub fn ctor(ctor: Ctor, fields: list<Pat>, span: tuple<int, int, int>) -> Self {
+        return Pat(kind=PatKind.Ctor(ctor, fields), span=span);
+    }
+
+    # Whether the pattern matches anything: `_` or a bare binding.
+    pub fn is_catch_all(self) -> bool {
+        match self.kind {
+            PatKind.Wild | PatKind.Bind(_) => { return True; }
+            PatKind.Ctor(_, _) | PatKind.Or(_) => { return False; }
+        }
+    }
+
+    # Whether the pattern holds a `|`.
+    pub fn has_or(self) -> bool {
+        match self.kind {
+            PatKind.Wild | PatKind.Bind(_) => { return False; }
+            PatKind.Or(_) => { return True; }
+            PatKind.Ctor(_, fields) => {
+                for field in fields {
+                    if field.has_or() {
+                        return True;
+                    }
+                }
+                return False;
+            }
+        }
+    }
+}
+
+# A name the pattern of an arm binds. `ty` is the type at its position, or the error type
+# for a rejected binding, which is bound only to keep its uses quiet.
+pub struct PatBinding {
+    name: Ident
+    mutable: bool
+    ty: int
+}
+
+# The checked pattern of one arm and the names it binds, which `PatKind.Bind` indexes.
+# `failed` is whether a mistake was reported in the pattern.
+pub struct ArmPattern {
+    pat: Pat
+    bindings: list<PatBinding>
+    failed: bool
+}

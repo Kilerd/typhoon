@@ -1,0 +1,311 @@
+# What the pattern matrix says about the arms of one `match`: arms and `|` alternatives that
+# no value reaches, the type of a binding at a `T | None` position, and the missing patterns
+# of a non-exhaustive `match`.
+
+import sema.match_budget;
+import sema.match_budget.TooComplex;
+import sema.match_index.RowIndex;
+import sema.match_pats.ArmPattern;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
+import sema.match_queries;
+import sema.match_render;
+import sema.match_report.Report;
+import sema.match_solve;
+import sema.match_usefulness.Usefulness;
+import sema.match_witnesses;
+import sema.state.Checker;
+import sema.types_core.TypeArena;
+import sema.types_layout;
+import sema.types_names;
+
+# How many missing patterns a diagnostic lists before `, and more`.
+const LISTED_WITNESSES: int = 3;
+
+pub trait MatchAnalysis {
+    fn find_unreachable(
+        self,
+        usefulness: Usefulness,
+        catch_all: ArmPattern | None,
+        arm: ArmPattern,
+        id: int,
+        ty: int,
+    ) -> Result<list<Report>, TooComplex>;
+    fn binding_types(
+        self,
+        usefulness: Usefulness,
+        arm: ArmPattern,
+        id: int,
+        ty: int,
+    ) -> Result<list<int>, TooComplex>;
+    fn non_exhaustive(
+        self,
+        usefulness: Usefulness,
+        ty: int,
+        at: tuple<int, int, int>,
+    ) -> Result<Report | None, TooComplex>;
+    fn report_too_complex(self, at: tuple<int, int, int>);
+}
+
+impl MatchAnalysis for Checker {
+    # The errors of `arm`, interned as `id`: one when no value reaches it past the arms that
+    # `usefulness` holds, the first catch-all among them being `catch_all`, or else one for
+    # each `|` alternative in it that no value reaches.
+    fn find_unreachable(
+        self,
+        usefulness: Usefulness,
+        catch_all: ArmPattern | None,
+        arm: ArmPattern,
+        id: int,
+        ty: int,
+    ) -> Result<list<Report>, TooComplex> {
+        if not usefulness.useful(self.types, id, ty, [])? {
+            let report = unreachable_arm(self.types, catch_all, arm, ty);
+            usefulness.charge(report.words())?;
+            return Ok([report]);
+        }
+        let walk = ArmWalk.new(usefulness, self.types, ty);
+        if arm.pat.has_or() {
+            walk.alternatives(arm.pat, id)?;
+        }
+        return Ok(walk.found);
+    }
+
+    # The type of each binding of `arm`, interned as `id`: the `T` of a binding at a
+    # `T | None` position where `None` cannot reach the arm past the arms that `usefulness`
+    # holds, the type of its position otherwise.
+    fn binding_types(
+        self,
+        usefulness: Usefulness,
+        arm: ArmPattern,
+        id: int,
+        ty: int,
+    ) -> Result<list<int>, TooComplex> {
+        let types: list<int> = [];
+        let mut optional = False;
+        for binding in arm.bindings {
+            types.append(binding.ty);
+            optional = optional or self.types.as_optional(binding.ty) is not None;
+        }
+        # When no earlier arm can match what the arm matches, none can match it with `None` at
+        # a binding either.
+        if not optional {
+            return Ok(types);
+        }
+        if not usefulness.meets_any(id)? {
+            return Ok(types);
+        }
+        let none = usefulness.ctor_pat(Ctor.None_, [])?;
+        ArmWalk.new(usefulness, self.types, ty).bindings(arm.pat, id, none, types)?;
+        return Ok(types);
+    }
+
+    # The error of a `match` whose arms, which `usefulness` holds, leave some value of `ty`
+    # unmatched, listing what is missing; `None` when they leave none.
+    fn non_exhaustive(
+        self,
+        usefulness: Usefulness,
+        ty: int,
+        at: tuple<int, int, int>,
+    ) -> Result<Report | None, TooComplex> {
+        let wild = usefulness.intern(Pat.wild(at))?;
+        if not usefulness.useful(self.types, wild, ty, [])? {
+            return Ok(None);
+        }
+        let found = usefulness.witnesses(self.types, ty, LISTED_WITNESSES + 1)?;
+        let shown: list<str> = [];
+        for i in range(min(len(found), LISTED_WITNESSES)) {
+            let text = match_render.render_witness(self.types, usefulness, found[i], ty);
+            shown.append(f"`{text}`");
+        }
+        let listed = ", ".join(shown);
+        let report = Report.error("non-exhaustive match", []);
+        if len(found) == 1 {
+            report.add_label(at, "missing pattern: {}", [listed]);
+        } else if len(found) > LISTED_WITNESSES {
+            report.add_label(at, "missing patterns: {}, and more", [listed]);
+        } else {
+            report.add_label(at, "missing patterns: {}", [listed]);
+        }
+        report.add_help("add arms for the missing cases, or add a `_ => { ... }` arm", []);
+        usefulness.charge(report.words())?;
+        return Ok(report);
+    }
+
+    # Reports a `match` whose checks would take more than `MAX_WORK`: whether it is
+    # exhaustive, and whether its later arms are reachable, is not known, so nothing is
+    # guessed.
+    fn report_too_complex(self, at: tuple<int, int, int>) {
+        let limit = f"{match_budget.MAX_WORK}";
+        let report = Report.error("this `match` is too complex to check", []);
+        report.add_label(at, "checking it would exceed the limit of {} steps", [limit]);
+        report.add_help("split it into smaller matches, or match on fewer fields at once", []);
+        self.error(report.diag);
+    }
+}
+
+# The error of `arm`, which no value reaches past the earlier arms: when one of them is a
+# catch-all, the first, `catch_all`, is labelled, and a catch-all binding named like a variant
+# of the subject's union or enum gets a hint.
+fn unreachable_arm(
+    types: TypeArena,
+    catch_all: ArmPattern | None,
+    arm: ArmPattern,
+    ty: int,
+) -> Report {
+    let report = Report.error("unreachable match arm", []);
+    report.add_label(arm.pat.span, "this pattern is already covered by earlier arms", []);
+    if catch_all is None {
+        return report;
+    }
+    report.add_secondary(catch_all.pat.span, "this earlier arm already covers all values");
+    match catch_all.pat.kind {
+        PatKind.Bind(binding) => {
+            hint_variant(types, report, catch_all.bindings[binding].name.as_str(), ty);
+        }
+        _ => {}
+    }
+    return report;
+}
+
+# Says that a catch-all binds `name`, when that is a variant of the type `ty`.
+fn hint_variant(types: TypeArena, report: Report, name: str, ty: int) {
+    let id = types.enum_of(ty);
+    if id is None {
+        return;
+    }
+    if types.variant_index(id, name) is None {
+        return;
+    }
+    report.add_help(
+        "the earlier arm binds a variable named `{}` instead of matching a {}; did you mean `{}.{}`?",
+        [name, types.enum_info(id).kind.item_noun(), types.enum_pattern_name(id), name],
+    );
+}
+
+# A walk down the pattern of one arm that asks the matrix about each part it meets: of each
+# `|` alternative, whether a value reaches it past the earlier arms, the alternatives before
+# it in its `|`, and those before the alternatives around it; of each binding at a `T | None`
+# position, whether `None` reaches it. Each question is asked as the walk meets it, of the
+# pattern of the arm with the part in place, built from the interned parts of the arm, so a
+# long `|` costs no copy of the alternatives before each one.
+#
+# `path` has the constructors from the top of the pattern down to the walk, each with the
+# index of the field that the walk is in; a `|` on the way stands for the alternative that the
+# walk is in. `levels` has, for each `|` the walk is in, outermost first, the pattern of the
+# arm narrowed to each of its alternatives before that of the walk. `found` are the errors of
+# the alternatives that no value reaches.
+struct ArmWalk {
+    usefulness: Usefulness
+    types: TypeArena
+    ty: int
+    path: list<tuple<int, int>>
+    levels: list<RowIndex>
+    found: list<Report>
+}
+
+impl ArmWalk {
+    fn new(usefulness: Usefulness, types: TypeArena, ty: int) -> Self {
+        return ArmWalk(
+            usefulness=usefulness,
+            types=types,
+            ty=ty,
+            path=[],
+            levels=[],
+            found=[],
+        );
+    }
+
+    # Finds the alternatives of the `|`s in `pat`, interned as `id`, that no value reaches.
+    fn alternatives(self, pat: Pat, id: int) -> Result<None, TooComplex> {
+        match pat.kind {
+            PatKind.Or(alternatives) => { return self.alternatives_of_or(alternatives, id); }
+            PatKind.Ctor(_, fields) => {
+                let mut items = self.usefulness.parts(id);
+                for index in range(len(fields)) {
+                    let (item, next, _) = self.usefulness.rows.cells[items - 1];
+                    items = next;
+                    if fields[index].has_or() {
+                        self.path.append((id, index));
+                        self.alternatives(fields[index], item)?;
+                        let _ = self.path.pop();
+                    }
+                }
+            }
+            PatKind.Wild | PatKind.Bind(_) => {}
+        }
+        return Ok(None);
+    }
+
+    # The alternatives of one `|`, interned as `id`: each against the earlier ones, here and in
+    # the `|`s around it, then the `|`s inside it.
+    fn alternatives_of_or(self, alternatives: list<Pat>, id: int) -> Result<None, TooComplex> {
+        let level = RowIndex.new();
+        self.levels.append(level);
+        let mut items = self.usefulness.parts(id);
+        for alternative in alternatives {
+            let (item, next, _) = self.usefulness.rows.cells[items - 1];
+            items = next;
+            let query = self.wrap(item)?;
+            if self.usefulness.useful(self.types, query, self.ty, self.levels)? {
+                self.alternatives(alternative, item)?;
+            } else {
+                let report = Report.error("unreachable pattern in `|`", []);
+                report.add_label(
+                    alternative.span,
+                    "this pattern is already covered by an earlier pattern",
+                    [],
+                );
+                self.usefulness.charge(report.words())?;
+                self.found.append(report);
+            }
+            self.usefulness.index_row(level, query)?;
+        }
+        let _ = self.levels.pop();
+        return Ok(None);
+    }
+
+    # Narrows, in `types`, each binding in `pat`, interned as `id`, at a `T | None` position
+    # where the pattern of the arm with `none` in its place matches nothing that the earlier
+    # arms leave.
+    fn bindings(self, pat: Pat, id: int, none: int, types: list<int>) -> Result<None, TooComplex> {
+        match pat.kind {
+            PatKind.Bind(binding) => {
+                let inner = self.types.as_optional(types[binding]);
+                if inner is None {
+                    return Ok(None);
+                }
+                let query = self.wrap(none)?;
+                if not self.usefulness.useful(self.types, query, self.ty, [])? {
+                    types[binding] = inner;
+                }
+            }
+            PatKind.Ctor(_, fields) => {
+                let mut items = self.usefulness.parts(id);
+                for index in range(len(fields)) {
+                    let (item, next, _) = self.usefulness.rows.cells[items - 1];
+                    items = next;
+                    self.path.append((id, index));
+                    self.bindings(fields[index], item, none, types)?;
+                    let _ = self.path.pop();
+                }
+            }
+            # A `|` binds nothing.
+            PatKind.Or(_) | PatKind.Wild => {}
+        }
+        return Ok(None);
+    }
+
+    # The pattern of the arm with `pat` where the walk is.
+    fn wrap(self, pat: int) -> Result<int, TooComplex> {
+        let mut out = pat;
+        let mut i = len(self.path) - 1;
+        while i >= 0 {
+            let (node, index) = self.path[i];
+            out = self.usefulness.with_field(node, index, out)?;
+            i -= 1;
+        }
+        return Ok(out);
+    }
+}

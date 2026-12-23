@@ -1,0 +1,321 @@
+# The rows a query meets.
+#
+# Rows are grouped by the positions in a value that their patterns constrain, and a query
+# meets only the rows that agree with it wherever both constrain a position, at any depth.
+# Arms that differ in a literal or a variant somewhere never meet, so a `match` of a literal
+# per arm, of a tuple with a literal per arm, or of a `T | None` with a literal per
+# alternative, costs a little work per arm.
+#
+# Nor does a query meet a row that names an `int` or `str` literal where the query allows
+# any value: a value the query matches can hold, there, a literal no pattern names, and that
+# value escapes the row. So `_` after a thousand literal arms is asked about none of them.
+#
+# The rows of a group are found by their constructors at the positions a query shares with
+# it, in a view of the group by those positions. A view costs a word per row and position to
+# build, so a group is scanned instead until the scans for the same positions have cost as
+# much: a query that shares many positions with a group, and is the only one to share those,
+# costs no view.
+
+import sema.match_budget;
+import sema.match_budget.Ids;
+import sema.match_budget.IdsKey;
+import sema.match_budget.TooComplex;
+import sema.match_index.Constraints;
+import sema.match_index.Group;
+import sema.match_index.ROOT;
+import sema.match_index.RowIndex;
+import sema.match_index.View;
+import sema.match_lists.NIL;
+import sema.match_pats.Ctor;
+import sema.match_usefulness.Shape;
+import sema.match_usefulness.Usefulness;
+import sema.match_usefulness.WILD;
+
+pub trait RowQueries {
+    fn index_row(self, index: RowIndex, pat: int) -> Result<None, TooComplex>;
+    fn candidates(
+        self,
+        index: RowIndex,
+        query: Constraints,
+        out: Ids,
+    ) -> Result<None, TooComplex>;
+    fn constraints_of(self, pat: int) -> Result<Constraints, TooComplex>;
+}
+
+impl RowQueries for Usefulness {
+    # Adds the row that holds `pat` to `index`, unless it holds it already.
+    fn index_row(self, index: RowIndex, pat: int) -> Result<None, TooComplex> {
+        let budget = self.budget;
+        let row = self.row(pat)?;
+        if row in index.members {
+            return Ok(None);
+        }
+        let found = self.constraints_of(pat)?;
+        let group = group_of(self, index, found)?;
+        budget.charge(1)?;
+        for view in group.views {
+            file(self, view, found.ctors, row)?;
+        }
+        group.row_room.grow(budget, len(group.rows), 1)?;
+        group.rows.append(row);
+        group.ctors.append(found.ctors);
+        index.all.add(budget, row)?;
+        index.member_room.grow(budget, len(index.members))?;
+        index.members.add(row);
+        return Ok(None);
+    }
+
+    # Adds to `out` the rows of `index` that can match a value the pattern constraining
+    # `query` matches, and that can keep it from being useful.
+    fn candidates(
+        self,
+        index: RowIndex,
+        query: Constraints,
+        out: Ids,
+    ) -> Result<None, TooComplex> {
+        let budget = self.budget;
+        let (at, key) = (self.scratch.at, self.scratch.key);
+        for group in index.groups {
+            budget.charge(1 + len(group.positions) + len(query.positions))?;
+            if escapes(self, group, query) {
+                continue;
+            }
+            at.items = [];
+            key.items = [];
+            let (mut i, mut j) = (0, 0);
+            while i < len(group.positions) and j < len(query.positions) {
+                let (mine, theirs) = (group.positions[i], query.positions[j]);
+                if mine == theirs {
+                    at.add(budget, i)?;
+                    key.add(budget, query.ctors[j])?;
+                }
+                if mine <= theirs {
+                    i += 1;
+                }
+                if theirs <= mine {
+                    j += 1;
+                }
+            }
+            if len(at.items) == 0 {
+                out.add_all(budget, group.rows)?;
+            } else {
+                meet(self, group, at.items, key.items, out)?;
+            }
+        }
+        return Ok(None);
+    }
+
+    # What `pat` constrains: the constraints last found, when they were those of `pat`, as a
+    # query and then its row ask for the same.
+    fn constraints_of(self, pat: int) -> Result<Constraints, TooComplex> {
+        let last = self.last;
+        self.last = None;
+        if last is not None {
+            let (known, found) = last;
+            if known == pat {
+                return Ok(found);
+            }
+        }
+        return constraints(self, pat);
+    }
+}
+
+# The group of `index` for the rows constrained as `found`, which is new when it has none.
+fn group_of(
+    u: Usefulness,
+    index: RowIndex,
+    found: Constraints,
+) -> Result<Group, TooComplex> {
+    let budget = u.budget;
+    let key = IdsKey.new(found.positions);
+    if key in index.group_ids {
+        return Ok(index.groups[index.group_ids[key]]);
+    }
+    let literals = Ids.new();
+    for i in range(len(found.ctors)) {
+        match u.ctors[found.ctors[i]] {
+            Ctor.Int(_) | Ctor.Str(_) => { literals.add(budget, i)?; }
+            _ => {}
+        }
+    }
+    budget.charge(len(found.positions))?;
+    index.group_id_room.grow(budget, len(index.group_ids))?;
+    index.group_ids[key] = len(index.groups);
+    index.group_room.grow(budget, len(index.groups), 1)?;
+    let group = Group.new(found.positions, literals.items);
+    index.groups.append(group);
+    return Ok(group);
+}
+
+# Whether a value that `query` matches can hold a literal no pattern names where every row
+# of `group` names one, and so escapes them all.
+fn escapes(u: Usefulness, group: Group, query: Constraints) -> bool {
+    for i in group.literals {
+        if is_free(u, query, group.positions[i]) {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Whether `query` allows any value at the position `at`: it names no constructor there, and
+# no `|` of it is there or around it.
+fn is_free(u: Usefulness, query: Constraints, at: int) -> bool {
+    if match_budget.holds(query.positions, at) {
+        return False;
+    }
+    let mut around = at;
+    while True {
+        if match_budget.holds(query.ors, around) {
+            return False;
+        }
+        if around == ROOT {
+            return True;
+        }
+        around = u.parents.items[around];
+    }
+    return True;
+}
+
+# Adds to `out` the rows of `group` whose constructors at its positions `at`, by index, are
+# `key`: out of the view by `at`, which is built once the scans for `at` have cost as much as
+# it does. `at` and `key` are reused by the next query.
+fn meet(
+    u: Usefulness,
+    group: Group,
+    at: list<int>,
+    key: list<int>,
+    out: Ids,
+) -> Result<None, TooComplex> {
+    let budget = u.budget;
+    let place = IdsKey.new(at);
+    if place not in group.view_ids {
+        let mut scanned = 0;
+        if place in group.scans {
+            scanned = group.scans[place];
+        }
+        if scanned < len(group.rows) * (1 + len(at)) {
+            let total = scanned + scan(u, group, at, key, out)?;
+            if place not in group.scans {
+                budget.charge(len(at))?;
+                group.scan_room.grow(budget, len(group.scans))?;
+            }
+            group.scans[place] = total;
+            return Ok(None);
+        }
+        let view = View.new(at);
+        for i in range(len(group.rows)) {
+            file(u, view, group.ctors[i], group.rows[i])?;
+        }
+        budget.charge(len(at))?;
+        group.view_room.grow(budget, len(group.view_ids))?;
+        group.view_ids[place] = len(group.views);
+        group.views.append(view);
+    }
+    let rows = group.views[group.view_ids[place]].rows;
+    let wanted = IdsKey.new(key);
+    if wanted in rows {
+        out.add_all(budget, rows[wanted].items)?;
+    }
+    return Ok(None);
+}
+
+# Adds to `out` the rows of `group` whose constructors at its positions `at` are `key`,
+# comparing each row until it differs; the work that took.
+fn scan(
+    u: Usefulness,
+    group: Group,
+    at: list<int>,
+    key: list<int>,
+    out: Ids,
+) -> Result<int, TooComplex> {
+    let mut cost = 0;
+    for i in range(len(group.rows)) {
+        let ctors = group.ctors[i];
+        let mut same = 0;
+        while same < len(at) and ctors[at[same]] == key[same] {
+            same += 1;
+        }
+        u.budget.charge(1 + same)?;
+        cost += 1 + same;
+        if same == len(at) {
+            out.add(u.budget, group.rows[i])?;
+        }
+    }
+    return Ok(cost);
+}
+
+# Files `row`, whose constructors are `ctors`, in `view`.
+fn file(u: Usefulness, view: View, ctors: list<int>, row: int) -> Result<None, TooComplex> {
+    u.budget.charge(len(view.at))?;
+    let key = IdsKey.new([ctors[i] for i in view.at]);
+    if key in view.rows {
+        return view.rows[key].add(u.budget, row);
+    }
+    let rows = Ids.of(u.budget, [row])?;
+    view.room.grow(u.budget, len(view.rows))?;
+    view.rows[key] = rows;
+    return Ok(None);
+}
+
+# What `pat` constrains. What a `|` allows is left to the search: only its position is kept.
+fn constraints(u: Usefulness, pat: int) -> Result<Constraints, TooComplex> {
+    let (budget, scratch) = (u.budget, u.scratch);
+    let (found, stack) = (scratch.found, scratch.stack);
+    found.clear();
+    stack.clear();
+    let ors = Ids.new();
+    constrain(u, ROOT, pat, ors)?;
+    while len(stack) > 0 {
+        let (at, ctor, fields, field) = stack[len(stack) - 1];
+        if fields == NIL {
+            let _ = stack.pop();
+            continue;
+        }
+        let (item, rest, _) = u.rows.cells[fields - 1];
+        stack[len(stack) - 1] = (at, ctor, rest, field + 1);
+        budget.charge(1)?;
+        if item != WILD {
+            constrain(u, position(u, at, ctor, field)?, item, ors)?;
+        }
+    }
+    let count = len(found);
+    ors.sort_unique();
+    budget.charge(2 * count)?;
+    let named = sorted(found);
+    return Ok(Constraints(
+        positions=[place[0] for place in named],
+        ctors=[place[1] for place in named],
+        ors=ors.items,
+    ));
+}
+
+# Records what `pat` constrains at the position `at` itself, and leaves its fields to be
+# walked.
+fn constrain(u: Usefulness, at: int, pat: int, ors: Ids) -> Result<None, TooComplex> {
+    let scratch = u.scratch;
+    match u.shapes[pat] {
+        Shape.Ctor(ctor, fields) => {
+            scratch.found_room.grow(u.budget, len(scratch.found), 1)?;
+            scratch.found.append((at, ctor));
+            scratch.stack_room.grow(u.budget, len(scratch.stack), 1)?;
+            scratch.stack.append((at, ctor, fields, 0));
+        }
+        Shape.Or(_) => { ors.add(u.budget, at)?; }
+        Shape.Wild => {}
+    }
+    return Ok(None);
+}
+
+# The position of the field `field` of `ctor` at `parent`.
+fn position(u: Usefulness, parent: int, ctor: int, field: int) -> Result<int, TooComplex> {
+    let known = u.positions.get((parent, ctor, field));
+    if known is not None {
+        return Ok(known);
+    }
+    let at = len(u.parents.items);
+    u.parents.add(u.budget, parent)?;
+    u.position_room.grow(u.budget, len(u.positions))?;
+    u.positions[(parent, ctor, field)] = at;
+    return Ok(at);
+}

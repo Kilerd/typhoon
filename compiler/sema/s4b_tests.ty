@@ -1,0 +1,28 @@
+# Self-tests of the checks of a `match`: its patterns, what no value reaches, what no arm
+# matches, how bindings narrow, and the work this takes.
+
+import sema.s4b_tests_budget;
+import sema.s4b_tests_generics;
+import sema.s4b_tests_missing;
+import sema.s4b_tests_modules;
+import sema.s4b_tests_narrow;
+import sema.s4b_tests_patterns;
+import sema.s4b_tests_reach;
+import sema.s4b_tests_search;
+import sema.s4b_tests_values;
+import sema.s4b_tests_variants;
+import sema.s4b_tests_work;
+
+pub fn run() {
+    s4b_tests_budget.run();
+    s4b_tests_search.run();
+    s4b_tests_values.run();
+    s4b_tests_patterns.run();
+    s4b_tests_variants.run();
+    s4b_tests_reach.run();
+    s4b_tests_missing.run();
+    s4b_tests_narrow.run();
+    s4b_tests_modules.run();
+    s4b_tests_generics.run();
+    s4b_tests_work.run();
+}

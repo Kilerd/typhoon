@@ -1,0 +1,59 @@
+# The checks of one `match` in the order the pass runs them, without the bodies of its arms,
+# for the self-tests.
+
+import ast.nodes.MatchArm;
+import sema.match_analysis;
+import sema.match_budget.TooComplex;
+import sema.match_check;
+import sema.match_pats.ArmPattern;
+import sema.match_report.Report;
+import sema.match_solve;
+import sema.match_usefulness.Usefulness;
+import sema.match_variants;
+import sema.state.Checker;
+
+# What the checks of a `match` found: the type of each binding of each arm, the errors held
+# back until every arm is checked, and whether a pattern failed to check.
+pub struct Found {
+    types: list<list<int>>
+    errors: list<Report>
+    failed: bool
+}
+
+# Checks the patterns of `arms` against the subject type `ty`, and asks of each whether it is
+# reachable and how its bindings narrow, and, at `at`, what no arm matches. Past a pattern that
+# failed, nothing more is asked.
+pub fn check_arms(
+    c: Checker,
+    arms: list<MatchArm>,
+    ty: int,
+    at: tuple<int, int, int>,
+    usefulness: Usefulness,
+) -> Result<Found, TooComplex> {
+    let found = Found(types=[], errors=[], failed=False);
+    let mut catch_all: ArmPattern | None = None;
+    for arm in arms {
+        let pattern = c.check_arm_pattern(arm.pattern, ty, usefulness)?;
+        found.failed = found.failed or pattern.failed;
+        if found.failed {
+            found.types.append([binding.ty for binding in pattern.bindings]);
+        } else {
+            let id = usefulness.intern(pattern.pat)?;
+            for report in c.find_unreachable(usefulness, catch_all, pattern, id, ty)? {
+                found.errors.append(report);
+            }
+            found.types.append(c.binding_types(usefulness, pattern, id, ty)?);
+            usefulness.add_arm(id)?;
+        }
+        if catch_all is None and pattern.pat.is_catch_all() {
+            catch_all = pattern;
+        }
+    }
+    if not found.failed and len(arms) > 0 {
+        let missing = c.non_exhaustive(usefulness, ty, at)?;
+        if missing is not None {
+            found.errors.append(missing);
+        }
+    }
+    return Ok(found);
+}

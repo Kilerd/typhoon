@@ -1,0 +1,201 @@
+# Self-tests of random `match`es over small types against every value: each arm is reachable
+# exactly when some value reaches it, the `match` is exhaustive exactly when every value is
+# matched, and every missing pattern stands for a value no arm matches.
+
+import sema.match_budget.TooComplex;
+import sema.match_domain;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
+import sema.match_solve;
+import sema.match_usefulness.Usefulness;
+import sema.match_witnesses;
+import sema.match_witnesses.Witness;
+import sema.mod_tests_support as t;
+import sema.s4b_tests_shapes as shapes;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_enums.VariantShape;
+
+const MATCHES: int = 60;
+
+# A value: its constructor, and its fields.
+struct Value {
+    ctor: Ctor
+    fields: list<Value>
+}
+
+# The same numbers on every run.
+struct Random {
+    state: int
+}
+
+impl Random {
+    fn below(self, n: int) -> int {
+        self.state = (self.state * 1103515245 + 12345) % 2147483648;
+        return self.state // 65536 % n;
+    }
+}
+
+# `union E { V0, V1(bool), V2(x: int, y: bool | None) }`
+fn declare_e(types: TypeArena) -> int {
+    let named = [
+        FieldInfo(name="x", ty=types_defs.TYPE_INT),
+        FieldInfo(name="y", ty=types.optional_of(types_defs.TYPE_BOOL)),
+    ];
+    let pair = VariantShape.Tuple([types_defs.TYPE_BOOL]);
+    return shapes.declare(types, "E", [VariantShape.Unit, pair, VariantShape.Named(named)]);
+}
+
+fn random_ty(random: Random, types: TypeArena, e: int, depth: int) -> int {
+    if depth == 0 or random.below(3) == 0 {
+        return if random.below(2) == 0 { types_defs.TYPE_BOOL } else { types_defs.TYPE_INT };
+    }
+    match random.below(4) {
+        0 => { return types.optional_of(random_ty(random, types, e, depth - 1)); }
+        1 => {
+            let width = 1 + random.below(3);
+            return types.tuple_of([random_ty(random, types, e, depth - 1) for _ in range(width)]);
+        }
+        2 => { return e; }
+        _ => {
+            let ok = random_ty(random, types, e, depth - 1);
+            return types.result_of(ok, random_ty(random, types, e, depth - 1));
+        }
+    }
+}
+
+# The constructors a value of `ty` can have; the numbers are those that patterns use and one more.
+fn ctors_of(types: TypeArena, ty: int) -> list<Ctor> {
+    let domain = match_domain.domain(types, ty);
+    if domain is None {
+        return [Ctor.Int(value) for value in [0, 1, 2, 99]];
+    }
+    return [domain.nth(index) for index in range(domain.count())];
+}
+
+# Every value of `ty`; `None` when there are more than 600.
+fn values(types: TypeArena, ty: int) -> list<Value> | None {
+    let out: list<Value> = [];
+    for ctor in ctors_of(types, ty) {
+        let mut rows: list<list<Value>> = [[]];
+        for field in match_domain.ctor_fields(types, ctor, ty).types() {
+            let choices = values(types, field);
+            if choices is None {
+                return None;
+            }
+            if len(rows) * len(choices) > 600 {
+                return None;
+            }
+            rows = [row + [value] for row in rows for value in choices];
+        }
+        for row in rows {
+            out.append(Value(ctor=ctor, fields=row));
+        }
+    }
+    if len(out) > 600 {
+        return None;
+    }
+    return out;
+}
+
+# A random pattern for a value of `ty`, without `|` when `flat`.
+fn random_pat(random: Random, types: TypeArena, ty: int, flat: bool) -> Pat {
+    let roll = random.below(10);
+    if roll < 3 {
+        return shapes.wild();
+    }
+    if roll == 3 and not flat {
+        let count = 2 + random.below(2);
+        return shapes.any_of([random_pat(random, types, ty, True) for _ in range(count)]);
+    }
+    let ctors = ctors_of(types, ty);
+    let choices = if ty == types_defs.TYPE_INT { 3 } else { len(ctors) };
+    let ctor = ctors[random.below(choices)];
+    let fields = match_domain.ctor_fields(types, ctor, ty).types();
+    return shapes.build(ctor, [random_pat(random, types, field, flat) for field in fields]);
+}
+
+fn matches(pat: Pat, value: Value) -> bool {
+    match pat.kind {
+        PatKind.Wild | PatKind.Bind(_) => { return True; }
+        PatKind.Or(alternatives) => {
+            for alternative in alternatives {
+                if matches(alternative, value) {
+                    return True;
+                }
+            }
+            return False;
+        }
+        PatKind.Ctor(ctor, fields) => {
+            if ctor != value.ctor {
+                return False;
+            }
+            for i in range(len(fields)) {
+                if not matches(fields[i], value.fields[i]) {
+                    return False;
+                }
+            }
+            return True;
+        }
+    }
+}
+
+# A witness as a pattern.
+fn witness_pat(usefulness: Usefulness, witness: Witness) -> Pat {
+    match witness {
+        Witness.Wild => { return shapes.wild(); }
+        Witness.Ctor(id, fields) => {
+            let inner = [witness_pat(usefulness, field) for field in fields];
+            return shapes.build(usefulness.ctor_of(id), inner);
+        }
+    }
+}
+
+# Checks one random `match` over `all`, the values of `ty`.
+fn check_one(
+    random: Random,
+    types: TypeArena,
+    ty: int,
+    all: list<Value>,
+    label: str,
+) -> Result<None, TooComplex> {
+    let u = Usefulness.new()?;
+    let mut left = all;
+    for i in range(1 + random.below(7)) {
+        let arm = random_pat(random, types, ty, False);
+        let rest = [value for value in left if not matches(arm, value)];
+        let id = u.intern(arm)?;
+        let reachable = u.useful(types, id, ty, [])?;
+        t.check_true(reachable == (len(rest) < len(left)), f"{label}: whether arm {i} is reachable");
+        u.add_arm(id)?;
+        left = rest;
+    }
+    t.check_true(shapes.is_open(u, types, ty)? == (len(left) > 0), f"{label}: exhaustive");
+    let found = u.witnesses(types, ty, 4)?;
+    t.check_true((len(found) > 0) == (len(left) > 0), f"{label}: missing patterns");
+    for witness in found {
+        let pat = witness_pat(u, witness);
+        let missed = [value for value in left if matches(pat, value)];
+        t.check_true(len(missed) > 0, f"{label}: a missing pattern stands for a missed value");
+    }
+    t.check_true(u.budget.spent < 100000, f"{label}: {u.budget.spent} work");
+    return Ok(None);
+}
+
+pub fn run() {
+    let random = Random(state=20260909);
+    let types = TypeArena.new();
+    let e = declare_e(types);
+    let mut done = 0;
+    while done < MATCHES {
+        let ty = random_ty(random, types, e, 3);
+        let all = values(types, ty);
+        if all is not None {
+            let checked = check_one(random, types, ty, all, f"random `match` {done}");
+            t.check_true(checked is Ok, "a small `match` is within its budget");
+            done += 1;
+        }
+    }
+}

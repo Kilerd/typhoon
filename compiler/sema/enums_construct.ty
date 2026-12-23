@@ -16,6 +16,7 @@ import sema.enums_builtins;
 import sema.exprs_args;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
+import sema.match_report.Report;
 import sema.mod_names;
 import sema.protocols;
 import sema.rules_names;
@@ -109,7 +110,7 @@ impl EnumValues for Checker {
         }
         let index = self.types.variant_index(enum_id, name.as_str());
         if index is None {
-            report_no_variant(self, enum_id, name);
+            self.error(no_variant(self, enum_id, name).diag);
             return self.error_expr(span);
         }
         match info.variants[index].shape {
@@ -285,7 +286,7 @@ fn plain_name(expr: Expr) -> Ident | None {
 }
 
 # `Color.Red` as a diagnostic writes it.
-fn variant_path(c: Checker, id: int, name: Ident) -> str {
+pub fn variant_path(c: Checker, id: int, name: Ident) -> str {
     return f"{c.types.nominal_name(Nominal.Enum(id))}.{name.as_str()}";
 }
 
@@ -311,21 +312,21 @@ fn is_payload_field(info: EnumInfo, name: str) -> bool {
     return False;
 }
 
-# Reports `E.name` where `E` has no variant `name`.
-fn report_no_variant(c: Checker, id: int, name: Ident) {
+# The error of `E.name` where `E` has no variant `name`.
+pub fn no_variant(c: Checker, id: int, name: Ident) -> Report {
     let info = c.types.enum_info(id);
     let owner = c.types.nominal_name(Nominal.Enum(id));
     let (noun, text) = (info.kind.item_noun(), name.as_str());
-    let diag = diag_types.Diagnostic.error(f"`{owner}` has no {noun} `{text}`");
-    diag.add_label(name.span, f"unknown {noun}");
+    let report = Report.error("`{}` has no {} `{}`", [owner, noun, text]);
+    report.add_label(name.span, "unknown {}", [noun]);
     let is_builtin = info.kind == EnumKind.Pure and enums_builtins.is_assoc(text);
     if is_builtin or has_function(c, id, text) {
-        diag.add_help(f"`{text}` is a function; call it");
+        report.add_help("`{}` is a function; call it", [text]);
     } else {
         let names = ", ".join([f"`{variant.name}`" for variant in info.variants]);
-        diag.add_help(f"`{owner}` has {names}");
+        report.add_help("`{}` has {}", [owner, names]);
     }
-    c.error(diag);
+    return report;
 }
 
 # ---- Constructors ----

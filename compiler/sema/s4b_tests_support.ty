@@ -1,0 +1,214 @@
+# Shared parts of the self-tests of the checks of a `match`: running them on the functions of a
+# program, and writing what they say.
+
+import ast.items.FnDecl;
+import ast.nodes.MatchArm;
+import ast.nodes.StmtKind;
+import diag.source_map;
+import diag.types as diag_types;
+import sema.match_analysis;
+import sema.match_budget;
+import sema.match_usefulness.Usefulness;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.s4b_tests_arms;
+import sema.state.Checker;
+import sema.state_fn.Binding;
+import sema.state_fn.FnState;
+import sema.types_names;
+
+const TOO_COMPLEX: str = "too complex";
+
+# A `match` to check: the type of its subject and its arms.
+pub struct Case {
+    subject: str
+    arms: list<str>
+}
+
+# The `match` over a subject of type `subject` whose arms have the patterns `arms`.
+pub fn over(subject: str, arms: list<str>) -> Case {
+    return Case(subject=subject, arms=arms);
+}
+
+# Checks the `match`es `cases` in a program that starts with the declarations `defs`: for each,
+# one line, the types of the bindings of its arms and the work the checks took, then a line
+# for each diagnostic.
+pub fn judge(label: str, defs: list<str>, cases: list<Case>, expected: list<str>) {
+    judge_files(label, [("main.ty", program_of(defs, cases))], expected);
+}
+
+# The program that starts with the declarations `defs`, and has one function for each of
+# `cases`.
+pub fn program_of(defs: list<str>, cases: list<Case>) -> list<str> {
+    let lines = [line for line in defs];
+    for i in range(len(cases)) {
+        lines.append(f"fn f{i}(subject: {cases[i].subject}) {{");
+        lines.append("    match subject {");
+        for arm in cases[i].arms {
+            lines.append(f"        {arm} => {{}}");
+        }
+        lines.append("    }");
+        lines.append("}");
+    }
+    return lines;
+}
+
+# `judge` for each function of a program, methods included, that is a `match` over its first
+# parameter. A budget of one word less than the checks took must be too small for each.
+pub fn judge_files(label: str, files: list<tuple<str, list<str>>>, expected: list<str>) {
+    judge_declared(label, programs.declare(files), expected);
+}
+
+# `judge_files` for a program whose declarations are filed already.
+pub fn judge_declared(label: str, declared: programs.Declared, expected: list<str>) {
+    t.check_lines(said(declared, match_budget.MAX_WORK), expected, label);
+    for id in range(len(declared.decls)) {
+        let whole = said_within(declared, id, [match_budget.MAX_WORK])[0];
+        let spent = spent_in(whole);
+        if spent is not None {
+            let less = said_within(declared, id, [spent - 1])[0];
+            t.check_str(less, TOO_COMPLEX, f"{label}: {declared.decls[id].name.as_str()}, {whole}");
+        }
+    }
+}
+
+# What the checks of each `match` of a program say, with a budget of `limit`.
+pub fn judged(files: list<tuple<str, list<str>>>, limit: int) -> list<str> {
+    return said(programs.declare(files), limit);
+}
+
+# What the checks of the `match` in the function numbered `id` say with each budget of `limits`.
+pub fn judged_within(
+    files: list<tuple<str, list<str>>>,
+    id: int,
+    limits: list<int>,
+) -> list<str> {
+    return said_within(programs.declare(files), id, limits);
+}
+
+# The words that the checks of a `match` which say `said` took, unless they ran out.
+pub fn spent_in(said: str) -> int | None {
+    if not said.startswith("[") {
+        return None;
+    }
+    let words = said.split(" ");
+    return int.parse(words[len(words) - 1]).expect("the work of a `match`");
+}
+
+fn said(declared: programs.Declared, limit: int) -> list<str> {
+    let c = declared.checker;
+    let out = bag_lines(c.diags, declared.sources, 0);
+    for id in range(len(declared.decls)) {
+        let decl = declared.decls[id];
+        if len(decl.body.stmts) > 0 {
+            let start = c.diags.len();
+            let summary = judge_function(c, decl, id, limit);
+            c.types.set_display_module("");
+            out.append(f"{decl.name.as_str()}: {summary}");
+            for line in bag_lines(c.diags, declared.sources, start) {
+                out.append(line);
+            }
+        }
+    }
+    return out;
+}
+
+# The first lines of what the checks of one function say with each budget of `limits`; the
+# diagnostics are dropped.
+fn said_within(declared: programs.Declared, id: int, limits: list<int>) -> list<str> {
+    let (c, decl) = (declared.checker, declared.decls[id]);
+    let start = c.diags.len();
+    let out: list<str> = [];
+    for limit in limits {
+        out.append(judge_function(c, decl, id, limit));
+        while c.diags.len() > start {
+            let _ = c.diags.items.pop();
+        }
+    }
+    c.types.set_display_module("");
+    return out;
+}
+
+# Checks the `match` that the body of `decl` is.
+fn judge_function(c: Checker, decl: FnDecl, id: int, limit: int) -> str {
+    if len(decl.body.stmts) == 0 {
+        return "no body";
+    }
+    c.display_from(decl.span);
+    let sig = c.sigs[id];
+    c.fn_state = FnState.new(sig.name, sig.ret);
+    let self_ty = sig.self_ty;
+    if self_ty is not None {
+        c.generics.env.append(("Self", self_ty));
+    }
+    for param in sig.params {
+        let _ = c.declare_local(param.name, param.ty, param.span, Binding.param(None), True);
+    }
+    let mut summary = "no `match`";
+    match decl.body.stmts[0].kind {
+        StmtKind.Match(arms=arms, span=keyword, ..) => {
+            summary = judge_arms(c, arms, sig.params[0].ty, keyword, limit);
+        }
+        _ => {}
+    }
+    if self_ty is not None {
+        let _ = c.generics.env.pop();
+    }
+    return summary;
+}
+
+fn judge_arms(
+    c: Checker,
+    arms: list<MatchArm>,
+    ty: int,
+    at: tuple<int, int, int>,
+    limit: int,
+) -> str {
+    let start = c.diags.len();
+    let usefulness = Usefulness.with_limit(limit);
+    if usefulness is Err {
+        c.report_too_complex(at);
+        return TOO_COMPLEX;
+    }
+    let found = s4b_tests_arms.check_arms(c, arms, ty, at, usefulness);
+    if found is Err {
+        while c.diags.len() > start {
+            let _ = c.diags.items.pop();
+        }
+        c.report_too_complex(at);
+        return TOO_COMPLEX;
+    }
+    for report in found.errors {
+        c.error(report.diag);
+    }
+    let types: list<str> = [];
+    for arm in found.types {
+        types.append(", ".join([c.types.name(ty) for ty in arm]));
+    }
+    let shown = "; ".join(types);
+    return f"[{shown}] {usefulness.budget.spent}";
+}
+
+# The diagnostics of `diags` from the one numbered `start` on: the message, each label as `^`
+# (primary) or `-` with where it is and the text it covers, then the notes and the helps.
+fn bag_lines(
+    diags: diag_types.DiagnosticBag,
+    sources: source_map.SourceMap,
+    start: int,
+) -> list<str> {
+    let out: list<str> = [];
+    let texts = t.bag_lines(diags, sources, start);
+    for i in range(len(texts)) {
+        let places: list<str> = [];
+        for label in diags.items[start + i].labels {
+            let file = sources.get_file(label.span[0]);
+            if file is not None {
+                let (line, column) = diag_types.line_col(file, label.span[1]);
+                places.append(f"{line}:{column}");
+            }
+        }
+        let at = " ".join(places);
+        out.append(f"  {at} {texts[i]}");
+    }
+    return out;
+}

@@ -1,0 +1,122 @@
+# Interned lists: equal lists share one id, and so do their equal rests. A row of
+# patterns, the alternatives of a `|` and the types of the columns of a row are such
+# lists.
+
+import sema.match_budget.Budget;
+import sema.match_budget.Ids;
+import sema.match_budget.ListRoom;
+import sema.match_budget.TableRoom;
+import sema.match_budget.TooComplex;
+
+# The empty list.
+pub const NIL: int = 0;
+
+const CELL_WORDS: int = 3;
+const ENTRY_WORDS: int = 3;
+
+# The cell of the list `i + 1` is its head, its rest and its length.
+pub struct Lists {
+    cells: list<tuple<int, int, int>>
+    cell_room: ListRoom
+    ids: dict<tuple<int, int>, int>
+    id_room: TableRoom
+}
+
+impl Lists {
+    pub fn new() -> Self {
+        return Lists(
+            cells=[],
+            cell_room=ListRoom.new(CELL_WORDS),
+            ids={},
+            id_room=TableRoom.new(ENTRY_WORDS),
+        );
+    }
+
+    # `head` followed by the list `rest`.
+    pub fn cons(self, budget: Budget, head: int, rest: int) -> Result<int, TooComplex> {
+        let known = self.ids.get((head, rest));
+        if known is not None {
+            return Ok(known);
+        }
+        self.cell_room.grow(budget, len(self.cells), 1)?;
+        self.cells.append((head, rest, self.len(rest) + 1));
+        let id = len(self.cells);
+        self.id_room.grow(budget, len(self.ids))?;
+        self.ids[(head, rest)] = id;
+        return Ok(id);
+    }
+
+    # The head and the rest of `items`; `None` for the empty list.
+    pub fn split(self, items: int) -> tuple<int, int> | None {
+        if items == NIL {
+            return None;
+        }
+        let (head, rest, _) = self.cells[items - 1];
+        return (head, rest);
+    }
+
+    pub fn len(self, items: int) -> int {
+        if items == NIL {
+            return 0;
+        }
+        return self.cells[items - 1][2];
+    }
+
+    # `heads` followed by the list `rest`.
+    pub fn prepend(self, budget: Budget, heads: list<int>, rest: int) -> Result<int, TooComplex> {
+        let mut out = rest;
+        let mut i = len(heads) - 1;
+        while i >= 0 {
+            out = self.cons(budget, heads[i], out)?;
+            i -= 1;
+        }
+        return Ok(out);
+    }
+
+    # The items of `items` followed by the list `rest`.
+    pub fn concat(self, budget: Budget, items: int, rest: int) -> Result<int, TooComplex> {
+        if rest == NIL {
+            return Ok(items);
+        }
+        let heads = Ids.new();
+        let mut at = items;
+        while at != NIL {
+            let (head, next, _) = self.cells[at - 1];
+            heads.add(budget, head)?;
+            at = next;
+        }
+        return self.prepend(budget, heads.items, rest);
+    }
+
+    # `items` with its item `index` replaced by `item`.
+    pub fn replace(
+        self,
+        budget: Budget,
+        items: int,
+        index: int,
+        item: int,
+    ) -> Result<int, TooComplex> {
+        let before = Ids.new();
+        let mut at = items;
+        while len(before.items) < index and at != NIL {
+            let (head, next, _) = self.cells[at - 1];
+            before.add(budget, head)?;
+            at = next;
+        }
+        let after = if at == NIL { NIL } else { self.cells[at - 1][1] };
+        return self.prepend(budget, before.items, self.cons(budget, item, after)?);
+    }
+
+    # Whether `items` holds `item`.
+    pub fn holds(self, items: int, item: int) -> bool {
+        let mut at = items;
+        while at != NIL {
+            let (head, next, _) = self.cells[at - 1];
+            if head == item {
+                return True;
+            }
+            at = next;
+        }
+        return False;
+    }
+}

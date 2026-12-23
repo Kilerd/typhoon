@@ -1,0 +1,138 @@
+# How a missing pattern reads in a diagnostic.
+
+import sema.debug_text;
+import sema.match_domain;
+import sema.match_pats.Ctor;
+import sema.match_usefulness.Usefulness;
+import sema.match_witnesses.Witness;
+import sema.types_core.TypeArena;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+import sema.types_names;
+import support.buf.ByteBuf;
+
+# A missing value of type `ty` as a pattern reads.
+pub fn render_witness(types: TypeArena, usefulness: Usefulness, witness: Witness, ty: int) -> str {
+    match witness {
+        Witness.Wild => { return "_"; }
+        Witness.Ctor(id, fields) => {
+            let ctor = usefulness.ctor_of(id);
+            let shown = render_fields(types, usefulness, ctor, fields, ty);
+            return render_ctor(types, ctor, fields, shown, ty);
+        }
+    }
+}
+
+# Each of `fields`, those of `ctor` on a value of type `ty`.
+fn render_fields(
+    types: TypeArena,
+    usefulness: Usefulness,
+    ctor: Ctor,
+    fields: list<Witness>,
+    ty: int,
+) -> list<str> {
+    let field_types = match_domain.ctor_fields(types, ctor, ty);
+    let out: list<str> = [];
+    for i in range(len(fields)) {
+        let field_ty = field_types.at(i);
+        if field_ty is None {
+            out.append("_");
+        } else {
+            out.append(render_witness(types, usefulness, fields[i], field_ty));
+        }
+    }
+    return out;
+}
+
+# `ctor` on a value of type `ty` with `fields`, which read as `shown`.
+fn render_ctor(
+    types: TypeArena,
+    ctor: Ctor,
+    fields: list<Witness>,
+    shown: list<str>,
+    ty: int,
+) -> str {
+    match ctor {
+        Ctor.Variant(tag) => { return render_variant(types, tag, fields, shown, ty); }
+        Ctor.Bool(value) => { return f"{value}"; }
+        Ctor.None_ => { return "None"; }
+        # There is no `Some`: a present value reads as itself.
+        Ctor.Present => { return shown[0]; }
+        Ctor.Result(variant) => { return f"{variant.as_str()}({shown[0]})"; }
+        Ctor.Tuple => {
+            if len(shown) == 1 {
+                return f"({shown[0]},)";
+            }
+            return in_parens("", shown);
+        }
+        Ctor.Int(value) => { return f"{value}"; }
+        Ctor.Str(value) => { return quote(value); }
+    }
+}
+
+# `name(a, b)` for the texts `items`.
+fn in_parens(name: str, items: list<str>) -> str {
+    let listed = ", ".join(items);
+    return f"{name}({listed})";
+}
+
+# `E.V`, `E.V(a, _)`, `E.V(..)` or `E.V(f=p, ..)`: a field of a named variant that may have any
+# value is left out.
+fn render_variant(
+    types: TypeArena,
+    tag: int,
+    fields: list<Witness>,
+    shown: list<str>,
+    ty: int,
+) -> str {
+    let id = types.enum_of(ty);
+    if id is None {
+        return "_";
+    }
+    let variant = types.enum_info(id).variants[tag];
+    let path = f"{types.enum_pattern_name(id)}.{variant.name}";
+    match variant.shape {
+        VariantShape.Unit => { return path; }
+        VariantShape.Tuple(_) => { return in_parens(path, shown); }
+        VariantShape.Named(named) => {
+            let listed: list<str> = [];
+            for i in range(len(fields)) {
+                match fields[i] {
+                    Witness.Wild => {}
+                    Witness.Ctor(_, _) => { listed.append(f"{named[i].name}={shown[i]}"); }
+                }
+            }
+            if len(listed) < len(fields) {
+                listed.append("..");
+            }
+            return in_parens(path, listed);
+        }
+    }
+}
+
+# A `str` literal as written in source, with the escapes the lexer reads: `\0` and the other
+# control characters escaped too, and nothing else, unlike in a string a diagnostic quotes.
+pub fn quote(text: str) -> str {
+    let out = ByteBuf.new();
+    out.push_byte(0x22);
+    for ch in text {
+        match ch {
+            "\"" => { out.push_str("\\\""); }
+            "\\" => { out.push_str("\\\\"); }
+            "\n" => { out.push_str("\\n"); }
+            "\t" => { out.push_str("\\t"); }
+            "\r" => { out.push_str("\\r"); }
+            "\0" => { out.push_str("\\0"); }
+            _ => {
+                let code = ord(ch);
+                if code < 0x20 or (code >= 0x7F and code < 0xA0) {
+                    out.push_str(f"\\u{{{debug_text.hex(code)}}}");
+                } else {
+                    out.push_str(ch);
+                }
+            }
+        }
+    }
+    out.push_byte(0x22);
+    return out.to_str();
+}

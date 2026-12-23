@@ -1,0 +1,178 @@
+# The constructors of a type and the types of their fields.
+
+import ast.ops.Variant;
+import sema.match_pats.Ctor;
+import sema.types_core.TypeArena;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.TYPE_ERROR;
+import sema.types_defs.TypeKind;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+
+# The field types of a constructor, read where the type arena keeps them: none, one, or
+# those of a tuple, of a tuple variant or of a named variant.
+pub union Fields {
+    None_
+    One(int)
+    Types(list<int>)
+    Named(list<FieldInfo>)
+}
+
+impl Fields {
+    pub fn count(self) -> int {
+        match self {
+            Fields.None_ => { return 0; }
+            Fields.One(_) => { return 1; }
+            Fields.Types(types) => { return len(types); }
+            Fields.Named(fields) => { return len(fields); }
+        }
+    }
+
+    # The type of the field `index`, `None` past the last one.
+    pub fn at(self, index: int) -> int | None {
+        if index >= self.count() {
+            return None;
+        }
+        match self {
+            Fields.None_ => { return None; }
+            Fields.One(ty) => { return ty; }
+            Fields.Types(types) => { return types[index]; }
+            Fields.Named(fields) => { return fields[index].ty; }
+        }
+    }
+
+    # The field types in order, as a list of its own.
+    pub fn types(self) -> list<int> {
+        let out: list<int> = [];
+        for index in range(self.count()) {
+            let ty = self.at(index);
+            if ty is None {
+                out.append(TYPE_ERROR);
+            } else {
+                out.append(ty);
+            }
+        }
+        return out;
+    }
+}
+
+# The field types of `ctor` on a value of type `ty`.
+pub fn ctor_fields(types: TypeArena, ctor: Ctor, ty: int) -> Fields {
+    match ctor {
+        Ctor.Variant(tag) => { return variant_fields(types, tag, ty); }
+        Ctor.Present => {
+            let inner = types.as_optional(ty);
+            if inner is None {
+                return Fields.None_;
+            }
+            return Fields.One(inner);
+        }
+        Ctor.Result(variant) => {
+            let sides = types.as_result(ty);
+            if sides is None {
+                return Fields.None_;
+            }
+            if variant == Variant.Ok_ {
+                return Fields.One(sides[0]);
+            }
+            return Fields.One(sides[1]);
+        }
+        Ctor.Tuple => {
+            let members = types.as_tuple(ty);
+            if members is None {
+                return Fields.None_;
+            }
+            return Fields.Types(members);
+        }
+        Ctor.Bool(_) | Ctor.None_ | Ctor.Int(_) | Ctor.Str(_) => { return Fields.None_; }
+    }
+}
+
+fn variant_fields(types: TypeArena, tag: int, ty: int) -> Fields {
+    let id = types.enum_of(ty);
+    if id is None {
+        return Fields.None_;
+    }
+    let variants = types.enum_info(id).variants;
+    if tag >= len(variants) {
+        return Fields.None_;
+    }
+    match variants[tag].shape {
+        VariantShape.Unit => { return Fields.None_; }
+        VariantShape.Tuple(fields) => { return Fields.Types(fields); }
+        VariantShape.Named(fields) => { return Fields.Named(fields); }
+    }
+}
+
+# The finitely many constructors of a type, in the order missing patterns are listed: the
+# variants of a union or enum, of which there are this many, by tag; `False` before `True`;
+# `None` before the present state; `Ok` before `Err`.
+@derive(Eq)
+pub union Domain {
+    Variants(int)
+    Bool
+    Unit
+    Optional
+    Result
+    Tuple
+}
+
+impl Domain {
+    pub fn count(self) -> int {
+        match self {
+            Domain.Variants(count) => { return count; }
+            Domain.Bool | Domain.Optional | Domain.Result => { return 2; }
+            Domain.Unit | Domain.Tuple => { return 1; }
+        }
+    }
+
+    # The constructor `index`, which must be below `count()`, in domain order.
+    pub fn nth(self, index: int) -> Ctor {
+        match self {
+            Domain.Variants(_) => { return Ctor.Variant(index); }
+            Domain.Bool => { return Ctor.Bool(index == 1); }
+            Domain.Unit => { return Ctor.None_; }
+            Domain.Optional => {
+                if index == 0 {
+                    return Ctor.None_;
+                }
+                return Ctor.Present;
+            }
+            Domain.Result => {
+                if index == 0 {
+                    return Ctor.Result(Variant.Ok_);
+                }
+                return Ctor.Result(Variant.Err_);
+            }
+            Domain.Tuple => { return Ctor.Tuple; }
+        }
+    }
+}
+
+# The constructors of `ty`: `None` when there are infinitely many (`int`, `str`), or none
+# that a pattern names (`float`, a struct, a list), so that only a wildcard covers every
+# value.
+pub fn domain(types: TypeArena, ty: int) -> Domain | None {
+    match types.get(ty) {
+        TypeKind.Enum(id) => { return Domain.Variants(len(types.enum_info(id).variants)); }
+        TypeKind.Bool => { return Domain.Bool; }
+        TypeKind.Unit => { return Domain.Unit; }
+        TypeKind.Optional(_) => { return Domain.Optional; }
+        TypeKind.Result(_, _) => { return Domain.Result; }
+        TypeKind.Tuple(_) => { return Domain.Tuple; }
+        TypeKind.Error | TypeKind.Int | TypeKind.Float | TypeKind.Str => { return None; }
+        TypeKind.Bytes | TypeKind.List(_) | TypeKind.Struct(_) => { return None; }
+        TypeKind.Dict(_, _) | TypeKind.Set(_) | TypeKind.Opaque(_) | TypeKind.CPtr => {
+            return None;
+        }
+    }
+}
+
+# How many constructors `ty` has, when finitely many.
+pub fn ctor_count(types: TypeArena, ty: int) -> int | None {
+    let found = domain(types, ty);
+    if found is None {
+        return None;
+    }
+    return found.count();
+}

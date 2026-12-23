@@ -1,0 +1,323 @@
+# Self-tests of the missing patterns a diagnostic lists.
+
+import sema.s4b_tests_support as tests;
+
+fn test_finite_types() {
+    tests.judge(
+        "finite types",
+        ["union U { A, B(int), C(x: int, y: bool | None) }", "enum E { P, Q, R }"],
+        [
+            tests.over("bool", ["True"]),
+            tests.over("bool", ["False"]),
+            tests.over("E", ["E.Q"]),
+            tests.over("E", ["E.P", "E.R"]),
+            tests.over("U", ["U.A"]),
+            tests.over("U", ["U.B(1)", "U.C(x=1, ..)"]),
+            tests.over("bool | None", ["True"]),
+            tests.over("bool | None", ["None"]),
+            tests.over("bool | None", ["False", "None"]),
+            tests.over("E | None", ["E.P"]),
+            tests.over("Result<bool, E>", ["Ok(True)", "Err(E.Q)"]),
+        ],
+        [
+            "f0: [] 455",
+            "  4:5 non-exhaustive match / ^[match] missing pattern: `False` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [] 455",
+            "  9:5 non-exhaustive match / ^[match] missing pattern: `True` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [] 499",
+            "  14:5 non-exhaustive match / ^[match] missing patterns: `E.P`, `E.R` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f3: [; ] 567",
+            "  19:5 non-exhaustive match / ^[match] missing pattern: `E.Q` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f4: [] 521",
+            "  25:5 non-exhaustive match / ^[match] missing patterns: `U.B(_)`, `U.C(..)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f5: [; ] 973",
+            "  30:5 non-exhaustive match / ^[match] missing patterns: `U.A`, `U.B(_)`, `U.C(..)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f6: [] 652",
+            "  36:5 non-exhaustive match / ^[match] missing patterns: `None`, `False` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f7: [] 461",
+            "  41:5 non-exhaustive match / ^[match] missing pattern: `_` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f8: [; ] 867",
+            "  46:5 non-exhaustive match / ^[match] missing pattern: `True` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f9: [] 727",
+            "  52:5 non-exhaustive match / ^[match] missing patterns: `None`, `E.Q`, `E.R` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f10: [; ] 1115",
+            "  57:5 non-exhaustive match / ^[match] missing patterns: `Ok(False)`, `Err(E.P)`, `Err(E.R)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_infinite_types() {
+    tests.judge(
+        "infinite types",
+        [],
+        [
+            tests.over("int", ["1", "2"]),
+            tests.over("str", ["\"a\""]),
+            tests.over("int | None", ["1"]),
+            tests.over("int | None", ["None", "3"]),
+            tests.over("tuple<int, str>", ["(1, \"a\")", "(2, _)"]),
+            tests.over("Result<int, str>", ["Ok(1)", "Err(\"a\")"]),
+            tests.over("Result<None, int>", ["Err(1)"]),
+        ],
+        [
+            "f0: [; ] 480",
+            "  2:5 non-exhaustive match / ^[match] missing pattern: `_` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [] 385",
+            "  8:5 non-exhaustive match / ^[match] missing pattern: `_` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [] 567",
+            "  13:5 non-exhaustive match / ^[match] missing patterns: `None`, `_` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f3: [; ] 775",
+            "  18:5 non-exhaustive match / ^[match] missing pattern: `_` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f4: [; ] 973",
+            "  24:5 non-exhaustive match / ^[match] missing patterns: `(1, _)`, `(_, _)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f5: [; ] 833",
+            "  30:5 non-exhaustive match / ^[match] missing patterns: `Ok(_)`, `Err(_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f6: [] 573",
+            "  36:5 non-exhaustive match / ^[match] missing patterns: `Ok(_)`, `Err(_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_fields_of_variants() {
+    tests.judge(
+        "fields of variants",
+        [
+            "union U { A, B(int), C(x: int, y: bool | None) }",
+            "union V { T(bool, E), N(a: bool, b: E, c: int) }",
+            "enum E { P, Q, R }",
+        ],
+        [
+            tests.over("V", ["V.T(True, _)"]),
+            tests.over("V", ["V.T(_, E.P)", "V.N(a=True, ..)"]),
+            tests.over("V", ["V.T(_, _)", "V.N(b=E.P, ..)", "V.N(a=True, c=1, ..)"]),
+            tests.over("V", ["V.T(True, E.P)", "V.T(False, E.Q)"]),
+            tests.over("V", ["V.T(_, _)", "V.N(a=True, b=E.P, c=1)", "V.N(a=False, ..)"]),
+            tests.over("U | None", ["U.C(y=None, ..)", "None"]),
+        ],
+        [
+            "f0: [] 782",
+            "  5:5 non-exhaustive match / ^[match] missing patterns: `V.T(False, _)`, `V.N(..)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [; ] 1477",
+            "  10:5 non-exhaustive match / ^[match] missing patterns: `V.T(_, E.Q)`, `V.T(_, E.R)`, `V.N(a=False, ..)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [; ; ] 2118",
+            "  16:5 non-exhaustive match / ^[match] missing patterns: `V.N(a=False, b=E.Q, ..)`, `V.N(a=False, b=E.R, ..)`, `V.N(a=True, b=E.Q, ..)`, and more / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f3: [; ] 1336",
+            "  23:5 non-exhaustive match / ^[match] missing patterns: `V.T(False, E.P)`, `V.T(False, E.R)`, `V.T(True, E.Q)`, and more / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f4: [; ; ] 1804",
+            "  29:5 non-exhaustive match / ^[match] missing patterns: `V.N(a=True, b=E.P, ..)`, `V.N(a=True, b=E.Q, ..)`, `V.N(a=True, b=E.R, ..)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f5: [; ] 1302",
+            "  36:5 non-exhaustive match / ^[match] missing patterns: `U.A`, `U.B(_)`, `U.C(y=_, ..)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_every_field_of_a_named_variant() {
+    tests.judge(
+        "every field of a named variant",
+        ["union V { N(a: bool, b: bool), W(only: int | None) }"],
+        [
+            tests.over("V", ["V.N(a=True, ..)", "V.N(b=True, ..)", "V.W(..)"]),
+            tests.over("V", ["V.N(a=True, b=True)", "V.W(only=None)"]),
+            tests.over("V | None", ["None", "V.N(..)", "V.W(only=1)"]),
+        ],
+        [
+            "f0: [; ; ] 1599",
+            "  3:5 non-exhaustive match / ^[match] missing pattern: `V.N(a=False, b=False)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [; ] 1374",
+            "  10:5 non-exhaustive match / ^[match] missing patterns: `V.N(a=False, ..)`, `V.N(a=True, b=False)`, `V.W(only=_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [; ; ] 1610",
+            "  16:5 non-exhaustive match / ^[match] missing patterns: `V.W(only=None)`, `V.W(only=_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_tuples() {
+    tests.judge(
+        "tuples",
+        ["enum E { P, Q, R }"],
+        [
+            tests.over("tuple<bool, bool>", ["(True, True)"]),
+            tests.over("tuple<bool, bool>", ["(True, _)", "(False, True)"]),
+            tests.over("tuple<bool>", ["(True,)"]),
+            tests.over("tuple<bool, E>", ["(_, E.P)", "(True, _)"]),
+            tests.over("tuple<bool | None, int, bool>", ["(None, 1, True)", "(True, _, _)"]),
+            tests.over("tuple<bool, bool, bool>", ["(True, True, True)"]),
+        ],
+        [
+            "f0: [] 908",
+            "  3:5 non-exhaustive match / ^[match] missing patterns: `(False, _)`, `(True, False)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [; ] 1164",
+            "  8:5 non-exhaustive match / ^[match] missing pattern: `(False, False)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [] 657",
+            "  14:5 non-exhaustive match / ^[match] missing pattern: `(False,)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f3: [; ] 1318",
+            "  19:5 non-exhaustive match / ^[match] missing patterns: `(False, E.Q)`, `(False, E.R)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f4: [; ] 1708",
+            "  25:5 non-exhaustive match / ^[match] missing patterns: `(None, 1, False)`, `(None, _, _)`, `(False, _, _)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f5: [] 1212",
+            "  31:5 non-exhaustive match / ^[match] missing patterns: `(False, _, _)`, `(True, False, _)`, `(True, True, False)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_one_two_three_and_more() {
+    tests.judge(
+        "one, two, three and more",
+        ["enum F { A, B, C, D, G }"],
+        [
+            tests.over("F", ["F.A", "F.B", "F.C", "F.D"]),
+            tests.over("F", ["F.A", "F.B", "F.C"]),
+            tests.over("F", ["F.A", "F.B"]),
+            tests.over("F", ["F.A"]),
+            tests.over("F", ["F.A | F.G"]),
+            tests.over("tuple<bool, F>", ["(True, F.A)", "(False, F.B)"]),
+        ],
+        [
+            "f0: [; ; ; ] 782",
+            "  3:5 non-exhaustive match / ^[match] missing pattern: `F.G` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [; ; ] 746",
+            "  11:5 non-exhaustive match / ^[match] missing patterns: `F.D`, `F.G` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [; ] 686",
+            "  18:5 non-exhaustive match / ^[match] missing patterns: `F.C`, `F.D`, `F.G` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f3: [] 605",
+            "  24:5 non-exhaustive match / ^[match] missing patterns: `F.B`, `F.C`, `F.D`, and more / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f4: [] 803",
+            "  29:5 non-exhaustive match / ^[match] missing patterns: `F.B`, `F.C`, `F.D` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f5: [; ] 1432",
+            "  34:5 non-exhaustive match / ^[match] missing patterns: `(False, F.A)`, `(False, F.C)`, `(False, F.D)`, and more / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_several_covered_variants_and_more_than_are_listed() {
+    tests.judge(
+        "several covered variants, and more than are listed",
+        [
+            "union V { A(bool), B(bool, bool), C(int), D }",
+            "enum F { A, B, C, D, G }",
+            "enum E { P, Q, R }",
+        ],
+        [
+            tests.over("V", ["V.A(_)", "V.B(True, _)", "V.C(1)", "V.D"]),
+            tests.over("V", ["V.A(True)", "V.B(_, _)", "V.C(1)"]),
+            tests.over("tuple<E, F>", ["(_, F.A)", "(E.P, _)"]),
+            tests.over("tuple<E, F, V>", ["(_, F.A, _)", "(E.P, _, _)", "(_, _, V.A(True))"]),
+            tests.over("tuple<E, V>", ["(_, V.D)", "(E.P, _)", "(_, V.B(_, True))"]),
+        ],
+        [
+            "f0: [; ; ; ] 1521",
+            "  5:5 non-exhaustive match / ^[match] missing patterns: `V.B(False, _)`, `V.C(_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [; ; ] 1205",
+            "  13:5 non-exhaustive match / ^[match] missing patterns: `V.A(False)`, `V.C(_)`, `V.D` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [; ] 1490",
+            "  20:5 non-exhaustive match / ^[match] missing patterns: `(E.Q, F.B)`, `(E.Q, F.C)`, `(E.Q, F.D)`, and more / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f3: [; ; ] 2731",
+            "  26:5 non-exhaustive match / ^[match] missing patterns: `(E.Q, F.B, V.A(False))`, `(E.Q, F.B, V.B(_, _))`, `(E.Q, F.B, V.C(_))`, and more / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f4: [; ; ] 2211",
+            "  33:5 non-exhaustive match / ^[match] missing patterns: `(E.Q, V.A(_))`, `(E.Q, V.B(_, False))`, `(E.Q, V.C(_))`, and more / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_strings_as_they_are_written() {
+    tests.judge(
+        "strings as they are written",
+        [],
+        [
+            tests.over("tuple<str, bool>", ["(\"a\\\"b\\\\c\", True)"]),
+            tests.over("tuple<str, bool>", ["(\"\\n\\t\\r\\0\", True)", "(_, False)"]),
+            tests.over("tuple<str, bool>", [
+                "(\"\\u{1b}\\u{7f}\\u{85}\\u{a0}\", True)",
+                "(\"é世🚀\", False)",
+                "(_, False)",
+            ]),
+            tests.over("tuple<str, bool>", ["(\"b\", True)", "(\"a\", True)", "(\"\", False)"]),
+        ],
+        [
+            "f0: [] 831",
+            "  2:5 non-exhaustive match / ^[match] missing patterns: `(\"a\\\"b\\\\c\", False)`, `(_, _)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [; ] 1141",
+            "  7:5 non-exhaustive match / ^[match] missing pattern: `(_, True)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [; ; ] 1435",
+            "  13:5 non-exhaustive match / ^[match] missing patterns: `(\"é世🚀\", True)`, `(_, True)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f3: [; ; ] 1415",
+            "  20:5 non-exhaustive match / ^[match] missing patterns: `(\"\", True)`, `(\"a\", False)`, `(\"b\", False)`, and more / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_numbers_by_value() {
+    tests.judge(
+        "numbers by value",
+        [],
+        [
+            tests.over("tuple<int, bool>", [
+                "(10, True)",
+                "(-2, True)",
+                "(9, True)",
+                "(_, False)",
+            ]),
+            tests.over("tuple<int, bool>", ["(3, True)", "(1, True)", "(2, False)"]),
+            tests.over("tuple<int, bool>", ["(-9223372036854775808, True)", "(_, False)"]),
+        ],
+        [
+            "f0: [; ; ; ] 1450",
+            "  2:5 non-exhaustive match / ^[match] missing pattern: `(_, True)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [; ; ] 1411",
+            "  10:5 non-exhaustive match / ^[match] missing patterns: `(1, False)`, `(2, True)`, `(3, False)`, and more / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [; ] 1139",
+            "  17:5 non-exhaustive match / ^[match] missing pattern: `(_, True)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_mistakes_past_an_unreachable_arm() {
+    tests.judge(
+        "mistakes past an unreachable arm",
+        ["enum E { P, Q, R }"],
+        [
+            tests.over("E", ["E.P", "E.P", "E.Q | E.Q"]),
+            tests.over("bool", ["True | True"]),
+            tests.over("int", ["1", "1"]),
+        ],
+        [
+            "f0: [; ; ] 1057",
+            "  5:9 unreachable match arm / ^[E.P] this pattern is already covered by earlier arms",
+            "  6:15 unreachable pattern in `|` / ^[E.Q] this pattern is already covered by an earlier pattern",
+            "  3:5 non-exhaustive match / ^[match] missing pattern: `E.R` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [] 699",
+            "  11:16 unreachable pattern in `|` / ^[True] this pattern is already covered by an earlier pattern",
+            "  10:5 non-exhaustive match / ^[match] missing pattern: `False` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [; ] 537",
+            "  17:9 unreachable match arm / ^[1] this pattern is already covered by earlier arms",
+            "  15:5 non-exhaustive match / ^[match] missing pattern: `_` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_nothing() {
+    tests.judge(
+        "nothing",
+        ["enum E { P, Q, R }"],
+        [
+            tests.over("E", ["_"]),
+            tests.over("E", ["E.R | E.Q | E.P"]),
+            tests.over("Result<None, None>", ["Ok(None)", "Err(_)"]),
+        ],
+        ["f0: [] 139", "f1: [] 573", "f2: [; ] 486"],
+    );
+}
+
+pub fn run() {
+    test_finite_types();
+    test_infinite_types();
+    test_fields_of_variants();
+    test_every_field_of_a_named_variant();
+    test_tuples();
+    test_one_two_three_and_more();
+    test_several_covered_variants_and_more_than_are_listed();
+    test_strings_as_they_are_written();
+    test_numbers_by_value();
+    test_mistakes_past_an_unreachable_arm();
+    test_nothing();
+}
