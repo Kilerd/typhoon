@@ -1,0 +1,213 @@
+# Self-tests of the text of missing patterns: how it reads, and that a text past the budget is not
+# made.
+
+import ast.ops.Variant;
+import diag.types as diag_types;
+import sema.match_analysis;
+import sema.match_budget;
+import sema.match_budget.TooComplex;
+import sema.match_pats.Ctor;
+import sema.match_render;
+import sema.match_usefulness.Usefulness;
+import sema.match_witnesses.Witness;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.s4b_tests_shapes as shapes;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+import sema.types_names;
+import support.buf.ByteBuf;
+
+# Checks how a value reads that `ctor` builds of `fields`, alone and in a list, and that `measure`
+# counts what `render` makes.
+fn check(
+    types: TypeArena,
+    ty: int,
+    ctor: Ctor,
+    fields: list<int>,
+    expected: str,
+) -> Result<None, TooComplex> {
+    let u = Usefulness.new()?;
+    # A field that is zero is any value here.
+    let parts: list<Witness> = [];
+    for value in fields {
+        if value == 0 {
+            parts.append(Witness.Wild);
+        } else {
+            parts.append(Witness.Ctor(u.ctor(Ctor.Int(value))?, []));
+        }
+    }
+    let one = Witness.Ctor(u.ctor(ctor)?, parts);
+    for listed in [([one], f"`{expected}`"), ([one, Witness.Wild, one], f"`{expected}`, `_`, `{expected}`")] {
+        let (witnesses, text) = listed;
+        t.check_str(match_render.render(types, u, witnesses, ty), text, "missing patterns");
+        let size = text.byte_len();
+        for most in [size, size + 1, 1000000] {
+            let measured = match_render.measure(types, u, witnesses, ty, most);
+            t.check_true(measured == size, f"the size of {text}: {measured}");
+        }
+        for most in range(size) {
+            let measured = match_render.measure(types, u, witnesses, ty, most);
+            let stopped = measured > most and measured <= size;
+            t.check_true(stopped, f"{text} is more than {most} bytes: {measured}");
+        }
+    }
+    return Ok(None);
+}
+
+fn test_texts() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let number = types_defs.TYPE_INT;
+    let named = [FieldInfo(name="a", ty=number), FieldInfo(name="b", ty=number)];
+    let of_union = shapes.declare(
+        types,
+        "U",
+        [
+            VariantShape.Unit,
+            VariantShape.Tuple([number, number]),
+            VariantShape.Named(named),
+            VariantShape.Named([]),
+        ],
+    );
+    check(types, of_union, Ctor.Variant(0), [], "U.V0")?;
+    check(types, of_union, Ctor.Variant(1), [0, 7], "U.V1(_, 7)")?;
+    check(types, of_union, Ctor.Variant(2), [0, 0], "U.V2(..)")?;
+    check(types, of_union, Ctor.Variant(2), [5, 0], "U.V2(a=5, ..)")?;
+    check(types, of_union, Ctor.Variant(2), [0, 5], "U.V2(b=5, ..)")?;
+    check(types, of_union, Ctor.Variant(2), [5, 6], "U.V2(a=5, b=6)")?;
+    # The parser accepts no variant without a field in its parentheses.
+    check(types, of_union, Ctor.Variant(3), [], "U.V3(..)")?;
+    check(types, types.tuple_of([number]), Ctor.Tuple, [3], "(3,)")?;
+    check(types, types.tuple_of([number, number]), Ctor.Tuple, [0, 3], "(_, 3)")?;
+    check(types, types.optional_of(number), Ctor.Present, [4], "4")?;
+    check(types, types.optional_of(number), Ctor.None_, [], "None")?;
+    let result = types.result_of(number, number);
+    check(types, result, Ctor.Result(Variant.Err_), [4], "Err(4)")?;
+    check(types, types_defs.TYPE_BOOL, Ctor.Bool(True), [], "True")?;
+    return check(types, types_defs.TYPE_STR, Ctor.Str("a\n\"é"), [], "\"a\\n\\\"é\"");
+}
+
+# A literal is counted a character at a time, as `quote` writes each, and the count stops at the
+# one that goes past the bytes there are: a literal that is made or read to its end first counts
+# all of them.
+fn test_counting_a_literal() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let u = Usefulness.new()?;
+    let kinds = "\"\\\n\t\r\0\u{1}\u{f}\u{10}\u{1f} ~\u{7f}\u{80}\u{9f}\u{a0}é漢🚀";
+    for ch in kinds {
+        let one = Witness.Ctor(u.ctor(Ctor.Str(ch))?, []);
+        let size = match_render.measure(types, u, [one], types_defs.TYPE_STR, 100);
+        t.check_true(size == match_render.quote(ch).byte_len() + 2, f"the size of {ch}: {size}");
+    }
+    for unit in ["\u{1f}", "\n", "x", "🚀"] {
+        let each = match_render.quote(unit).byte_len() - 2;
+        let text = "".join([unit for _ in range(1000)]);
+        let long = Witness.Ctor(u.ctor(Ctor.Str(text))?, []);
+        let whole = 1000 * each + 4;
+        for most in [0, 3, 100, 3 * each, whole // 2, whole - 3] {
+            let size = match_render.measure(types, u, [long, long], types_defs.TYPE_STR, most);
+            let next = max(most, 3) + each;
+            t.check_true(size > most and size <= next, f"{whole} bytes stop at {most}: {size}");
+        }
+        # The second one is not read again.
+        let both = match_render.measure(types, u, [long, long], types_defs.TYPE_STR, 2 * whole + 2);
+        t.check_true(both == 2 * whole + 2, f"twice {whole} bytes: {both}");
+    }
+    return Ok(None);
+}
+
+# So a missing pattern with a long literal is given up a few bytes past the budget.
+fn test_literal_past_the_budget() -> Result<None, TooComplex> {
+    let c = programs.declare([("main.ty", ["fn f() {}"])]).checker;
+    let ty = c.types.tuple_of([types_defs.TYPE_STR, types_defs.TYPE_BOOL]);
+    let text = "".join(["\u{1f}" for _ in range(6000)]);
+    let u = Usefulness.new()?;
+    let arm = shapes.members([shapes.build(Ctor.Str(text), []), shapes.flag(True)]);
+    let _ = shapes.add_arms(u, c.types, ty, [arm])?;
+    # The search takes less than this, and the literal, of 36,000 bytes, more.
+    let limit = u.budget.spent + 2000;
+    u.budget.limit = limit;
+    t.check_true(c.non_exhaustive(u, ty, diag_types.span_dummy()) is Err, "a literal past the budget");
+    let past = u.budget.spent - limit;
+    t.check_true(past > 0 and past <= 1, f"{past} words past the budget");
+    return Ok(None);
+}
+
+# The name of a union of another module is counted in its two parts, and a text that ends in the
+# first does not come to the second.
+fn test_names_of_another_module() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let u = Usefulness.new()?;
+    let (id, ty) = types.declare_enum(StructPath(module="shapes.flat", base="Figure", args=[]));
+    types.set_variants(id, [VariantInfo(name="Dot", shape=VariantShape.Unit)]);
+    let dot = Witness.Ctor(u.ctor(Ctor.Variant(0))?, []);
+    for named in [("", "`shapes.flat.Figure.Dot`"), ("shapes", "`shapes.flat.Figure.Dot`"), ("shapes.flat", "`Figure.Dot`")] {
+        let (display, text) = named;
+        types.set_display_module(display);
+        t.check_str(match_render.render(types, u, [dot], ty), text, f"a name in `{display}`");
+        let size = match_render.measure(types, u, [dot], ty, 100);
+        t.check_true(size == text.byte_len(), f"the size of {text}: {size}");
+        t.check_true(types.enum_pattern_name(id) == text[1:len(text) - 5], f"the name in `{display}`");
+    }
+    types.set_display_module("");
+    let sizes = [match_render.measure(types, u, [dot], ty, most) for most in [0, 1, 11, 12, 13, 18, 19]];
+    t.check_true(sizes == [1, 12, 12, 13, 19, 19, 20], f"where a name stops: {sizes}");
+    return Ok(None);
+}
+
+# The largest budget pays for more bytes than an `int` holds, which is any text.
+fn test_largest_budget() -> Result<None, TooComplex> {
+    let c = programs.declare([("main.ty", ["fn f() {}"])]).checker;
+    let u = Usefulness.with_limit(9223372036854775807)?;
+    let ty = types_defs.TYPE_BOOL;
+    let _ = shapes.add_arms(u, c.types, ty, [shapes.flag(True)])?;
+    let found = c.non_exhaustive(u, ty, diag_types.span_dummy())?;
+    t.check_true(found is not None, "`False` is missing");
+    return Ok(None);
+}
+
+# A `match` over a tuple of an enum with a name of millions of bytes: the missing patterns name it
+# in each column, which would be more than a gigabyte of text.
+fn test_text_past_the_budget() -> Result<None, TooComplex> {
+    let name = ByteBuf.new();
+    let block = "Enum";
+    for _ in range(1024) {
+        name.push_str(block);
+    }
+    let kilobytes = name.to_str();
+    for _ in range(1023) {
+        name.push_str(kilobytes);
+    }
+    let long = name.to_str();
+    let c = programs.declare([("main.ty", ["fn f() {}"])]).checker;
+    let member = shapes.declare(c.types, long, [VariantShape.Unit, VariantShape.Unit]);
+    let ty = c.types.tuple_of([member for _ in range(100)]);
+    let u = Usefulness.new()?;
+    let first = shapes.build(Ctor.Variant(0), []);
+    let _ = shapes.add_arms(u, c.types, ty, [shapes.members([first for _ in range(100)])])?;
+    t.check_true(c.non_exhaustive(u, ty, diag_types.span_dummy()) is Err, "a text of a gigabyte");
+    # It stops at the name that is past the budget, and counts no more than that.
+    let most = match_budget.MAX_WORK + match_budget.text_words(long.byte_len());
+    t.check_true(u.budget.spent <= most + 100, f"stopped at {u.budget.spent} words");
+    t.check_true(u.budget.spent > match_budget.MAX_WORK, "past the budget");
+    return Ok(None);
+}
+
+pub fn run() {
+    let results = [
+        test_texts(),
+        test_counting_a_literal(),
+        test_literal_past_the_budget(),
+        test_names_of_another_module(),
+        test_largest_budget(),
+        test_text_past_the_budget(),
+    ];
+    for result in results {
+        t.check_true(result is Ok, "a budget with enough room");
+    }
+}

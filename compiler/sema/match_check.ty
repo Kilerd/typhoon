@@ -1,0 +1,388 @@
+# Checking the patterns of a `match`: each pattern against the type at its position, into a
+# `Pat` that the search over the patterns and the lowering read.
+#
+# A pattern that fails to check is reported once and becomes a wildcard; its bindings are
+# still bound, with the error type, so that the body of the arm adds no diagnostic of its
+# own. The arm is marked failed, and a `match` with a failed arm is not checked for what no
+# arm matches or no value reaches.
+#
+# What a pattern takes beyond its own source is paid for out of the budget of the checks of
+# the `match`: the wildcards of the fields a named pattern leaves out, before they are made;
+# a search of the fields of a variant, before it runs; and the diagnostics, after they are
+# made, by the memory they take. Those are paid for when the check of the pattern, or of its
+# next sub-pattern, returns.
+#
+# The patterns of variants are checked in `match_variants`.
+
+import ast.ops.Variant;
+import ast.patterns.Pattern;
+import ast.patterns.PatternKind;
+import ast.types.Ident;
+import sema.match_budget.Budget;
+import sema.match_budget.TooComplex;
+import sema.match_pats.ArmPattern;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatBinding;
+import sema.match_pats.PatKind;
+import sema.match_report.Report;
+import sema.match_usefulness.Usefulness;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+# The state of checking the pattern of one arm.
+#
+# `budget` pays for the checks; once it is `spent`, nothing more is checked. `unpaid` are the
+# words of the diagnostics not paid for yet. `in_or` is set inside a `|`, where bindings are
+# rejected, and `or_reported` once a binding in the outermost `|` was.
+pub struct PatCx {
+    budget: Budget
+    spent: bool
+    unpaid: int
+    bindings: list<PatBinding>
+    failed: bool
+    in_or: bool
+    or_reported: bool
+}
+
+impl PatCx {
+    fn new(budget: Budget) -> Self {
+        return PatCx(
+            budget=budget,
+            spent=False,
+            unpaid=0,
+            bindings=[],
+            failed=False,
+            in_or=False,
+            or_reported=False,
+        );
+    }
+
+    # Counts `amount` of work; whether the budget had room for it and all before it.
+    pub fn charge(self, amount: int) -> bool {
+        if not self.spent {
+            self.spent = self.budget.charge(amount) is Err;
+        }
+        return not self.spent;
+    }
+
+    # Reports the mistake `report`, which is paid for by the end of the check of the pattern.
+    pub fn report(self, c: Checker, report: Report) {
+        self.unpaid += report.emit(c);
+    }
+}
+
+pub trait PatternChecks {
+    fn check_arm_pattern(
+        self,
+        pattern: Pattern,
+        ty: int,
+        usefulness: Usefulness,
+    ) -> Result<ArmPattern, TooComplex>;
+    fn check_pattern(self, cx: PatCx, pattern: Pattern, ty: int) -> Pat;
+    fn check_failed_patterns(self, cx: PatCx, items: list<Pattern>);
+    fn present_layer(self, ty: int) -> tuple<int, bool>;
+    fn pattern_mismatch(
+        self,
+        cx: PatCx,
+        span: tuple<int, int, int>,
+        expected: int,
+        found: str,
+    );
+}
+
+impl PatternChecks for Checker {
+    # Checks the pattern of one arm against the subject type `ty`, paying out of the budget of
+    # `usefulness`, the checks of its `match`.
+    fn check_arm_pattern(
+        self,
+        pattern: Pattern,
+        ty: int,
+        usefulness: Usefulness,
+    ) -> Result<ArmPattern, TooComplex> {
+        let cx = PatCx.new(usefulness.budget);
+        let pat = self.check_pattern(cx, pattern, ty);
+        if cx.spent {
+            return Err(TooComplex.OverBudget);
+        }
+        let failed = cx.failed or ty == types_defs.TYPE_ERROR;
+        return Ok(ArmPattern(pat=pat, bindings=cx.bindings, failed=failed));
+    }
+
+    # Checks `pattern` against `ty`, then pays for the diagnostics that checking it made. Once
+    # the budget has run out, a pattern is a wildcard.
+    fn check_pattern(self, cx: PatCx, pattern: Pattern, ty: int) -> Pat {
+        if cx.spent {
+            return Pat.wild(pattern.span);
+        }
+        let pat = pattern_of(self, cx, pattern, ty);
+        let words = cx.unpaid;
+        cx.unpaid = 0;
+        cx.charge(words);
+        return pat;
+    }
+
+    # Binds the names in the sub-patterns of a pattern that failed, with the error type.
+    fn check_failed_patterns(self, cx: PatCx, items: list<Pattern>) {
+        for item in items {
+            let _ = self.check_pattern(cx, item, types_defs.TYPE_ERROR);
+        }
+    }
+
+    # The type that a pattern which is no catch-all is checked against at a position of type
+    # `ty`: the `T` of a `T | None`, whose present state it matches, or `ty` itself; and
+    # whether it was the former.
+    fn present_layer(self, ty: int) -> tuple<int, bool> {
+        let inner = self.types.as_optional(ty);
+        if inner is None {
+            return (ty, False);
+        }
+        return (inner, True);
+    }
+
+    # Reports a pattern that cannot match a value of type `expected`; `found` describes the
+    # pattern. Silent on the error type.
+    fn pattern_mismatch(
+        self,
+        cx: PatCx,
+        span: tuple<int, int, int>,
+        expected: int,
+        found: str,
+    ) {
+        cx.failed = True;
+        if expected == types_defs.TYPE_ERROR {
+            return;
+        }
+        let args = [self.types.name(expected), found];
+        let report = Report.error("mismatched types: expected `{}`, found {}", args);
+        report.add_label(span, "expected `{}`, found {}", args);
+        report.add_note("a pattern must match the type of the value at its position");
+        cx.report(self, report);
+    }
+}
+
+fn pattern_of(c: Checker, cx: PatCx, pattern: Pattern, ty: int) -> Pat {
+    let span = pattern.span;
+    match pattern.kind {
+        PatternKind.Wildcard => { return Pat.wild(span); }
+        PatternKind.Binding(name=name, mutable=mutable) => {
+            return binding_pattern(c, cx, name, mutable, ty);
+        }
+        PatternKind.Int(value) => {
+            return literal_pattern(c, cx, Ctor.Int(value), types_defs.TYPE_INT, ty, span);
+        }
+        PatternKind.Bool(value) => {
+            return literal_pattern(c, cx, Ctor.Bool(value), types_defs.TYPE_BOOL, ty, span);
+        }
+        PatternKind.Str(value) => {
+            return literal_pattern(c, cx, Ctor.Str(value), types_defs.TYPE_STR, ty, span);
+        }
+        PatternKind.None_ => { return none_pattern(c, cx, ty, span); }
+        PatternKind.Result(variant=variant, inner=inner) => {
+            return result_pattern(c, cx, variant, inner, ty, span);
+        }
+        PatternKind.Tuple(items) => { return tuple_pattern(c, cx, items, ty, span); }
+        PatternKind.Variant(type_path=type_path, variant=variant, args=args) => {
+            return c.variant_pattern(cx, (type_path, variant), args, ty, span);
+        }
+        PatternKind.Or(alternatives) => { return or_pattern(c, cx, alternatives, ty, span); }
+        # The parser has reported it.
+        PatternKind.Error => {
+            cx.failed = True;
+            return Pat.wild(span);
+        }
+    }
+}
+
+# `x` or `mut x`, which binds the value at its position.
+fn binding_pattern(c: Checker, cx: PatCx, name: Ident, mutable: bool, ty: int) -> Pat {
+    let mut rejected = False;
+    if cx.in_or {
+        rejected = True;
+        if not cx.or_reported {
+            cx.or_reported = True;
+            let report = Report.error("bindings are not supported in `|` patterns", []);
+            report.add_label(name.span, "a binding inside `|`", []);
+            report.add_help("split into separate arms, or replace the binding with `_`", []);
+            cx.report(c, report);
+        }
+    } else {
+        let first = bound_before(cx, name.as_str());
+        if first is not None {
+            report_bound_twice(c, cx, name, first);
+            cx.failed = True;
+            return Pat.wild(name.span);
+        }
+        rejected = shadows_const(c, cx, name) or binds_unit(c, cx, name, ty);
+    }
+    let bound = if rejected { types_defs.TYPE_ERROR } else { ty };
+    cx.bindings.append(PatBinding(name=name, mutable=mutable, ty=bound));
+    if rejected {
+        cx.failed = True;
+        return Pat.wild(name.span);
+    }
+    return Pat.new(PatKind.Bind(len(cx.bindings) - 1), name.span);
+}
+
+# The first binding of `name` in the pattern so far.
+fn bound_before(cx: PatCx, name: str) -> Ident | None {
+    for binding in cx.bindings {
+        if binding.name.name == name {
+            return binding.name;
+        }
+    }
+    return None;
+}
+
+fn report_bound_twice(c: Checker, cx: PatCx, name: Ident, first: Ident) {
+    let report = Report.error(
+        "identifier `{}` is bound more than once in the same pattern",
+        [name.as_str()],
+    );
+    report.add_label(name.span, "bound again here", []);
+    report.add_secondary(first.span, "first bound here");
+    cx.report(c, report);
+}
+
+# Reports a binding that would shadow a visible constant: no local of that name is in scope,
+# and the names of the module hold a `const` of it.
+fn shadows_const(c: Checker, cx: PatCx, name: Ident) -> bool {
+    let text = name.as_str();
+    if c.fn_state.scope.contains(text) or c.key_of(name) not in c.consts {
+        return False;
+    }
+    let report = Report.error("pattern binding `{}` shadows constant `{}`", [text, text]);
+    report.add_label(name.span, "this binds a new variable", []);
+    report.add_help(
+        "constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
+        [],
+    );
+    cx.report(c, report);
+    return True;
+}
+
+# Reports a binding of a value of type `None`.
+fn binds_unit(c: Checker, cx: PatCx, name: Ident, ty: int) -> bool {
+    if ty != types_defs.TYPE_UNIT {
+        return False;
+    }
+    let report = Report.error("cannot declare `{}` with type `None`", [name.as_str()]);
+    report.add_label(name.span, "this payload is `None`", []);
+    report.add_help("use `_` or `None` to ignore a unit payload", []);
+    cx.report(c, report);
+    return True;
+}
+
+# An `int`, `bool` or `str` literal, whose type is `literal`.
+fn literal_pattern(
+    c: Checker,
+    cx: PatCx,
+    ctor: Ctor,
+    literal: int,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> Pat {
+    let (inner, optional) = c.present_layer(ty);
+    if inner != literal {
+        c.pattern_mismatch(cx, span, ty, f"`{c.types.name(literal)}`");
+        return Pat.wild(span);
+    }
+    return wrap_present(Pat.ctor(ctor, [], span), optional);
+}
+
+# `None`: the absent state of a `T | None`, or the unit value.
+fn none_pattern(c: Checker, cx: PatCx, ty: int, span: tuple<int, int, int>) -> Pat {
+    if ty == types_defs.TYPE_UNIT or c.types.as_optional(ty) is not None {
+        return Pat.ctor(Ctor.None_, [], span);
+    }
+    c.pattern_mismatch(cx, span, ty, "`None`");
+    return Pat.wild(span);
+}
+
+# `Ok(p)` or `Err(p)`.
+fn result_pattern(
+    c: Checker,
+    cx: PatCx,
+    variant: Variant,
+    inner: Pattern,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> Pat {
+    let (outer, optional) = c.present_layer(ty);
+    let sides = c.types.as_result(outer);
+    if sides is None {
+        c.pattern_mismatch(cx, span, ty, f"`{variant.as_str()}(...)`");
+        let _ = c.check_pattern(cx, inner, types_defs.TYPE_ERROR);
+        return Pat.wild(span);
+    }
+    let payload = if variant == Variant.Ok_ { sides[0] } else { sides[1] };
+    let checked = c.check_pattern(cx, inner, payload);
+    return wrap_present(Pat.ctor(Ctor.Result(variant), [checked], span), optional);
+}
+
+# `(p1, ..., pn)` and the 1-tuple `(p,)`.
+fn tuple_pattern(
+    c: Checker,
+    cx: PatCx,
+    items: list<Pattern>,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> Pat {
+    let (outer, optional) = c.present_layer(ty);
+    let members = c.types.as_tuple(outer);
+    if members is not None {
+        if len(members) == len(items) {
+            let fields: list<Pat> = [];
+            for i in range(len(items)) {
+                fields.append(c.check_pattern(cx, items[i], members[i]));
+            }
+            return wrap_present(Pat.ctor(Ctor.Tuple, fields, span), optional);
+        }
+    }
+    let plural = if len(items) == 1 { "" } else { "s" };
+    c.pattern_mismatch(cx, span, ty, f"a tuple of {len(items)} member{plural}");
+    c.check_failed_patterns(cx, items);
+    return Pat.wild(span);
+}
+
+# `p1 | p2 | ...`, whose alternatives bind nothing.
+fn or_pattern(
+    c: Checker,
+    cx: PatCx,
+    alternatives: list<Pattern>,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> Pat {
+    let outermost = not cx.in_or;
+    if outermost {
+        cx.in_or = True;
+        cx.or_reported = False;
+    }
+    let checked: list<Pat> = [];
+    for alternative in alternatives {
+        let pat = c.check_pattern(cx, alternative, ty);
+        match pat.kind {
+            # `(a | b) | c` is `a | b | c`.
+            PatKind.Or(inner) => {
+                for one in inner {
+                    checked.append(one);
+                }
+            }
+            _ => { checked.append(pat); }
+        }
+    }
+    if outermost {
+        cx.in_or = False;
+    }
+    return Pat.new(PatKind.Or(checked), span);
+}
+
+# `pat`, or the present state of a `T | None` that holds it.
+pub fn wrap_present(pat: Pat, optional: bool) -> Pat {
+    if not optional {
+        return pat;
+    }
+    return Pat.ctor(Ctor.Present, [pat], pat.span);
+}

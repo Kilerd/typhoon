@@ -1,0 +1,116 @@
+# The checks of one `match` in the order the pass runs them, without the bodies of its arms,
+# for the self-tests.
+
+import ast.nodes.MatchArm;
+import sema.debug_text;
+import sema.match_analysis;
+import sema.match_budget.TooComplex;
+import sema.match_check;
+import sema.match_pats.ArmPattern;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
+import sema.match_report.Report;
+import sema.match_solve;
+import sema.match_usefulness.Usefulness;
+import sema.match_variants;
+import sema.state.Checker;
+import sema.types_core.TypeArena;
+import sema.types_names;
+
+# What the checks of a `match` found: the pattern of each arm and the type of each of its
+# bindings, the errors held back until every arm is checked, and whether a pattern failed to
+# check.
+pub struct Found {
+    patterns: list<ArmPattern>
+    types: list<list<int>>
+    errors: list<Report>
+    failed: bool
+}
+
+# Checks the patterns of `arms` against the subject type `ty`, and asks of each whether it is
+# reachable and how its bindings narrow, and, at `at`, what no arm matches. Past a pattern that
+# failed, nothing more is asked.
+pub fn check_arms(
+    c: Checker,
+    arms: list<MatchArm>,
+    ty: int,
+    at: tuple<int, int, int>,
+    usefulness: Usefulness,
+) -> Result<Found, TooComplex> {
+    let found = Found(patterns=[], types=[], errors=[], failed=False);
+    let mut catch_all: ArmPattern | None = None;
+    for arm in arms {
+        let pattern = c.check_arm_pattern(arm.pattern, ty, usefulness)?;
+        found.patterns.append(pattern);
+        found.failed = found.failed or pattern.failed;
+        if found.failed {
+            found.types.append([binding.ty for binding in pattern.bindings]);
+        } else {
+            let id = usefulness.intern(pattern.pat)?;
+            for report in c.find_unreachable(usefulness, catch_all, pattern, id, ty)? {
+                found.errors.append(report);
+            }
+            found.types.append(c.binding_types(usefulness, pattern, id, ty)?);
+            usefulness.add_arm(id)?;
+        }
+        if catch_all is None and pattern.pat.is_catch_all() {
+            catch_all = pattern;
+        }
+    }
+    if not found.failed and len(arms) > 0 {
+        let missing = c.non_exhaustive(usefulness, ty, at)?;
+        if missing is not None {
+            found.errors.append(missing);
+        }
+    }
+    return Ok(found);
+}
+
+# The checked pattern of an arm: whether it failed, its bindings, each with its place in the
+# file and its type, then the pattern itself. `#0` is where the first binding is bound, and
+# every part has its place too.
+pub fn arm_text(types: TypeArena, arm: ArmPattern) -> str {
+    let bindings: list<str> = [];
+    for binding in arm.bindings {
+        let mark = if binding.mutable { "mut " } else { "" };
+        let name = f"{mark}{binding.name.as_str()}{place(binding.name.span)}";
+        bindings.append(f"{name}: {types.name(binding.ty)}");
+    }
+    let failed = if arm.failed { "failed " } else { "" };
+    let listed = ", ".join(bindings);
+    return f"{failed}[{listed}] {pat_text(arm.pat)}";
+}
+
+fn place(span: tuple<int, int, int>) -> str {
+    return f"@{span[1]}-{span[2]}";
+}
+
+fn pat_text(pat: Pat) -> str {
+    let at = place(pat.span);
+    match pat.kind {
+        PatKind.Wild => { return f"_{at}"; }
+        PatKind.Bind(index) => { return f"#{index}{at}"; }
+        PatKind.Ctor(ctor, fields) => {
+            let shown = ", ".join([pat_text(field) for field in fields]);
+            return f"{ctor_text(ctor)}({shown}){at}";
+        }
+        PatKind.Or(alternatives) => {
+            let shown = " | ".join([pat_text(alternative) for alternative in alternatives]);
+            return f"[{shown}]{at}";
+        }
+    }
+}
+
+fn ctor_text(ctor: Ctor) -> str {
+    match ctor {
+        Ctor.Variant(tag) => { return f"V{tag}"; }
+        Ctor.Bool(value) => { return f"{value}"; }
+        Ctor.None_ => { return "None"; }
+        Ctor.Present => { return "Some"; }
+        Ctor.Result(variant) => { return variant.as_str(); }
+        Ctor.Tuple => { return ""; }
+        Ctor.Int(value) => { return f"{value}"; }
+        Ctor.Str(text) => { return debug_text.debug_str(text); }
+    }
+}

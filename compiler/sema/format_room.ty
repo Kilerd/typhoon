@@ -1,0 +1,40 @@
+# Text made from a template, and the room it takes in the Rust compiler.
+#
+# The checks of a `match` pay for the diagnostics they make by the memory those take there,
+# where a string keeps the room it grew to while it was written.
+
+import support.buf.ByteBuf;
+
+# `template` with `args` in place of its `{}`s, and the bytes a string that is written
+# piece by piece takes for it: twice the text around the `{}`s at first, or nothing when
+# that is short and a `{}` comes first; then, when it is full, twice as many or as many
+# as it needs. Without `args`, the text itself.
+pub fn fill(template: str, args: list<str>) -> tuple<str, int> {
+    if len(args) == 0 {
+        return (template, template.byte_len());
+    }
+    let parts = template.split("{}");
+    let mut written = 0;
+    for part in parts {
+        written += part.byte_len();
+    }
+    let mut room = if parts[0] == "" and written < 16 { 0 } else { written * 2 };
+    let out = ByteBuf.new();
+    for i in range(len(parts)) {
+        if i > 0 {
+            out.push_str(args[i - 1]);
+            room = grown(room, out.len());
+        }
+        out.push_str(parts[i]);
+        room = grown(room, out.len());
+    }
+    return (out.to_str(), room);
+}
+
+# The room of a string that had `room` when it came to hold `size` bytes.
+fn grown(room: int, size: int) -> int {
+    if size <= room {
+        return room;
+    }
+    return max(room * 2, max(size, 8));
+}

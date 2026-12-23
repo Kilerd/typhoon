@@ -28,7 +28,8 @@ pub fn debug_str(text: str) -> str {
     return out.to_str();
 }
 
-fn hex(value: int) -> str {
+# `value` in hexadecimal, in lower case.
+pub fn hex(value: int) -> str {
     let digit = "0123456789abcdef"[value % 16:value % 16 + 1];
     if value < 16 {
         return digit;

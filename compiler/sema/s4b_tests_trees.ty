@@ -1,0 +1,91 @@
+# Self-tests of the checked pattern that the lowering of a `match` reads: the index, the name,
+# the place, `mut` and the type of each binding, the place of each part, and whether the
+# pattern failed.
+
+import sema.mod_tests_support as t;
+import sema.s4b_tests_support as tests;
+
+fn check(label: str, defs: list<str>, cases: list<tests.Case>, expected: list<str>) {
+    let files = [("main.ty", tests.program_of(defs, cases))];
+    t.check_lines(tests.arm_texts(files), expected, label);
+}
+
+# The first binding is `#0`, in the order they are written, whatever field each is of.
+fn test_bindings() {
+    check(
+        "bindings",
+        ["union U { A, B(int), C(x: int, y: bool | None) }"],
+        [
+            tests.over("int", ["x", "mut x", "_"]),
+            tests.over("tuple<int, bool>", ["(a, mut b)", "(mut a, b)", "(_, c)"]),
+            tests.over("U", ["U.C(y=p, x=mut q)", "U.C(x=mut r, ..)", "U.B(mut s)", "U.A"]),
+            tests.over("U | None", ["U.C(y=True, x=v)", "None", "mut w"]),
+        ],
+        [
+            "[x@99-100: int] #0@99-100",
+            "[mut x@119-120: int] #0@119-120",
+            "[] _@135-136",
+            "[a@215-216: int, mut b@222-223: bool] (#0@215-216, #1@222-223)@214-224",
+            "[mut a@244-245: int, b@247-248: bool] (#0@244-245, #1@247-248)@239-249",
+            "[c@268-269: bool] (_@265-266, #0@268-269)@264-270",
+            "[p@339-340: bool | None, mut q@348-349: int] V2(#1@348-349, #0@339-340)@333-350",
+            "[mut r@375-376: int] V2(#0@375-376, _@365-381)@365-381",
+            "[mut s@404-405: int] V1(#0@404-405)@396-406",
+            "[] V0()@421-424",
+            "[v@508-509: int] Some(V2(#0@508-509, Some(True()@500-504)@500-504)@494-510)@494-510",
+            "[] None()@525-529",
+            "[mut w@548-549: U | None] #0@548-549",
+        ],
+    );
+}
+
+fn test_parts() {
+    check(
+        "the parts of a pattern",
+        [],
+        [
+            tests.over("Result<int | None, str>", ["Ok(1 | None)", "Err(\"a\\n\")", "Ok(mut n)"]),
+            tests.over("tuple<int>", ["(1 | (2 | 3),)", "(n,)"]),
+        ],
+        [
+            "[] Ok([Some(1()@73-74)@73-74 | None()@77-81]@73-81)@70-82",
+            "[] Err(\"a\\n\"()@101-106)@97-107",
+            "[mut n@129-130: int | None] Ok(#0@129-130)@122-131",
+            "[] ([1()@204-205 | 2()@209-210 | 3()@213-214]@204-215)@203-217",
+            "[n@233-234: int] (#0@233-234)@232-236",
+        ],
+    );
+}
+
+# A name whose binding is rejected is still bound, with the error type, except one that the
+# pattern binds already.
+fn test_rejected_bindings() {
+    check(
+        "bindings that are rejected",
+        ["const LIM: int = 1;", "union U { A, B(int) }"],
+        [
+            tests.over("tuple<int, int>", ["(x, mut x)", "(mut LIM, y)", "(1 | mut z, w)"]),
+            tests.over("Result<None, int>", ["Ok(mut n)", "Err(n)"]),
+            tests.over("int", ["(p, mut q)", "U.B(mut r)", "U.B(s, mut u)"]),
+            tests.over("U", ["U.A(mut v)", "U.B(x=mut k)"]),
+        ],
+        [
+            "failed [x@105-106: int] (#0@105-106, _@112-113)@104-114",
+            "failed [mut LIM@134-137: {unknown}, y@139-140: int] (_@134-137, #1@139-140)@129-141",
+            "failed [mut z@165-166: {unknown}, w@168-169: int] ([1()@157-158 | _@165-166]@157-166, #1@168-169)@156-170",
+            "failed [mut n@256-257: {unknown}] Ok(_@256-257)@249-258",
+            "[n@277-278: int] Err(#0@277-278)@273-279",
+            "failed [p@345-346: {unknown}, mut q@352-353: {unknown}] _@344-354",
+            "failed [mut r@377-378: {unknown}] _@369-379",
+            "failed [s@398-399: {unknown}, mut u@405-406: {unknown}] _@394-407",
+            "failed [mut v@478-479: {unknown}] _@470-480",
+            "failed [mut k@505-506: {unknown}] _@495-507",
+        ],
+    );
+}
+
+pub fn run() {
+    test_bindings();
+    test_parts();
+    test_rejected_bindings();
+}

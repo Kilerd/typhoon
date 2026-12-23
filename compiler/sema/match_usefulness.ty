@@ -1,0 +1,364 @@
+# The patterns of one `match` as its checks see them.
+#
+# One pattern matrix answers whether the `match` is exhaustive, whether an arm is
+# reachable, how a binding at a `T | None` position narrows, and which patterns a
+# diagnostic lists as missing: Maranget's usefulness algorithm. A row is a list of
+# patterns, one for each column; each column has a type, which gives the constructors that
+# can occur in it. A query asks whether some value of the column types matches the query
+# row and no row of the matrix.
+#
+# Patterns are interned by shape, every catch-all as the one wildcard, and rows as lists
+# that share their rests, so each sub-problem of a query is a small value. This module
+# holds the interned patterns; `match_queries` finds the rows a query meets, `match_solve`
+# answers the query and `match_witnesses` lists what is missing.
+#
+# Deciding whether a `match` is exhaustive can take time exponential in the number of
+# columns, however it is done. So the checks of one `match` pay for every step they take
+# and every word of memory they allocate out of one budget, and past it they give up
+# rather than guess.
+
+import sema.match_budget;
+import sema.match_budget.Budget;
+import sema.match_budget.Ids;
+import sema.match_budget.ListRoom;
+import sema.match_budget.TableRoom;
+import sema.match_budget.TooComplex;
+import sema.match_index.Constraints;
+import sema.match_index.RowIndex;
+import sema.match_lists.Lists;
+import sema.match_lists.NIL;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
+
+# The wildcard, which every catch-all pattern interns to.
+pub const WILD: int = 0;
+
+const SHAPE_WORDS: int = 3;
+const SHAPE_ENTRY_WORDS: int = 4;
+const CTOR_WORDS: int = 3;
+const CTOR_ENTRY_WORDS: int = 4;
+const POSITION_ENTRY_WORDS: int = 4;
+const ANSWER_ENTRY_WORDS: int = 8;
+const FOUND_WORDS: int = 2;
+const STACK_WORDS: int = 4;
+
+# The shape of an interned pattern: a constructor and the list of its field patterns, or
+# the list of the alternatives of a `|`, none of them an `Or`.
+@derive(Eq, Hash)
+pub union Shape {
+    Wild
+    Ctor(int, int)
+    Or(int)
+}
+
+# One sub-problem: whether some value of the column types `tys` matches `query` and no row
+# of `rows`, which are sorted, each once.
+pub struct Problem {
+    rows: list<int>
+    query: int
+    tys: int
+    digest: int
+}
+
+impl Problem {
+    pub fn new(rows: Ids, query: int, tys: int) -> Self {
+        rows.sort_unique();
+        let digest = match_budget.digest_ids(query * 31 + tys, rows.items);
+        return Problem(rows=rows.items, query=query, tys=tys, digest=digest);
+    }
+}
+
+impl Eq for Problem {
+    fn __eq__(self, other: Self) -> bool {
+        return self.digest == other.digest
+            and self.query == other.query
+            and self.tys == other.tys
+            and match_budget.same_ids(self.rows, other.rows);
+    }
+}
+
+impl Hash for Problem {
+    fn __hash__(self) -> int {
+        return self.digest;
+    }
+}
+
+# A walk over the alternatives of a pattern: `first`, which is a pattern that is no `|`, then
+# the list `rest`. The list is not copied, as nothing would pay for the copy.
+pub struct Alternatives {
+    first: int | None
+    rest: int
+}
+
+# Counts of what the search did, which the self-tests bound: the sub-problems it took a
+# step on, the most rows one specialization took, the columns the search for missing values
+# opened, and the most rows the remembered answers held at once.
+pub struct Stats {
+    steps: int
+    widest: int
+    frames: int
+    peak_remembered: int
+}
+
+# The lists that finding rows reuses from one query to the next, so that their room is paid
+# for once: the positions a pattern names a constructor at, and the constructor; the
+# constructors being walked, each with its position, its fields not walked yet and the
+# index of the next one; the positions, by index, that a query shares with a group of rows;
+# and the constructors the query names at them.
+pub struct Scratch {
+    found: list<tuple<int, int>>
+    found_room: ListRoom
+    stack: list<tuple<int, int, int, int>>
+    stack_room: ListRoom
+    at: Ids
+    key: Ids
+}
+
+# The checks of one `match`: its arms so far, and everything interned for them.
+#
+# `rows` interns the lists of patterns and `cols` those of types; `wilds[n]` is the row of
+# `n` wildcards. `positions` numbers the positions in a value, each a field of a constructor
+# at a position, and `parents` has the position that each is a field at; the value's own is
+# its own. `solved` are the answers to the sub-problems that the current query split, which
+# hold `remembered` rows. `last` are the constraints last found and the pattern they are of.
+pub struct Usefulness {
+    budget: Budget
+    shapes: list<Shape>
+    shape_room: ListRoom
+    shape_ids: dict<Shape, int>
+    shape_id_room: TableRoom
+    ctors: list<Ctor>
+    ctor_room: ListRoom
+    ctor_ids: dict<Ctor, int>
+    ctor_id_room: TableRoom
+    rows: Lists
+    cols: Lists
+    wilds: Ids
+    positions: dict<tuple<int, int, int>, int>
+    position_room: TableRoom
+    parents: Ids
+    solved: dict<Problem, bool>
+    solved_room: TableRoom
+    remembered: int
+    arms: RowIndex
+    last: tuple<int, Constraints> | None
+    scratch: Scratch
+    stats: Stats
+}
+
+impl Usefulness {
+    pub fn new() -> Result<Usefulness, TooComplex> {
+        return Usefulness.with_limit(match_budget.MAX_WORK);
+    }
+
+    # The checks with a budget of `limit`.
+    pub fn with_limit(limit: int) -> Result<Usefulness, TooComplex> {
+        let out = Usefulness(
+            budget=Budget.new(limit),
+            shapes=[],
+            shape_room=ListRoom.new(SHAPE_WORDS),
+            shape_ids={},
+            shape_id_room=TableRoom.new(SHAPE_ENTRY_WORDS),
+            ctors=[],
+            ctor_room=ListRoom.new(CTOR_WORDS),
+            ctor_ids={},
+            ctor_id_room=TableRoom.new(CTOR_ENTRY_WORDS),
+            rows=Lists.new(),
+            cols=Lists.new(),
+            wilds=Ids.new(),
+            positions={},
+            position_room=TableRoom.new(POSITION_ENTRY_WORDS),
+            parents=Ids.new(),
+            solved={},
+            solved_room=TableRoom.new(ANSWER_ENTRY_WORDS),
+            remembered=0,
+            arms=RowIndex.new(),
+            last=None,
+            scratch=Scratch(
+                found=[],
+                found_room=ListRoom.new(FOUND_WORDS),
+                stack=[],
+                stack_room=ListRoom.new(STACK_WORDS),
+                at=Ids.new(),
+                key=Ids.new(),
+            ),
+            stats=Stats(steps=0, widest=0, frames=0, peak_remembered=0),
+        );
+        out.wilds.add(out.budget, NIL)?;
+        out.parents.add(out.budget, 0)?;
+        out.shape(Shape.Wild)?;
+        return Ok(out);
+    }
+
+    # Counts `amount` of work done for the checks of the `match` outside the search: the
+    # fields a pattern leaves out, and the diagnostics.
+    pub fn charge(self, amount: int) -> Result<None, TooComplex> {
+        return self.budget.charge(amount);
+    }
+
+    # The constructor that `id` stands for.
+    pub fn ctor_of(self, id: int) -> Ctor {
+        return self.ctors[id];
+    }
+
+    # The id of `pat`.
+    pub fn intern(self, pat: Pat) -> Result<int, TooComplex> {
+        match pat.kind {
+            PatKind.Wild | PatKind.Bind(_) => { return Ok(WILD); }
+            PatKind.Ctor(ctor, fields) => {
+                return self.ctor_pat(ctor, self.intern_all(fields)?);
+            }
+            PatKind.Or(alternatives) => {
+                let ids = self.intern_all(alternatives)?;
+                return self.shape(Shape.Or(self.rows.prepend(self.budget, ids, NIL)?));
+            }
+        }
+    }
+
+    fn intern_all(self, pats: list<Pat>) -> Result<list<int>, TooComplex> {
+        let ids = Ids.new();
+        for pat in pats {
+            ids.add(self.budget, self.intern(pat)?)?;
+        }
+        return Ok(ids.items);
+    }
+
+    # The id of `ctor(fields...)`.
+    pub fn ctor_pat(self, ctor: Ctor, fields: list<int>) -> Result<int, TooComplex> {
+        let id = self.ctor(ctor)?;
+        return self.shape(Shape.Ctor(id, self.rows.prepend(self.budget, fields, NIL)?));
+    }
+
+    # The id of `shape`.
+    pub fn shape(self, shape: Shape) -> Result<int, TooComplex> {
+        if shape in self.shape_ids {
+            return Ok(self.shape_ids[shape]);
+        }
+        self.shape_room.grow(self.budget, len(self.shapes), 1)?;
+        self.shapes.append(shape);
+        let id = len(self.shapes) - 1;
+        self.shape_id_room.grow(self.budget, len(self.shape_ids))?;
+        self.shape_ids[shape] = id;
+        return Ok(id);
+    }
+
+    # The id of `ctor`. The text of a `str` literal is paid for twice the first time it is
+    # met, once for each table of constructors.
+    pub fn ctor(self, ctor: Ctor) -> Result<int, TooComplex> {
+        if ctor in self.ctor_ids {
+            return Ok(self.ctor_ids[ctor]);
+        }
+        match ctor {
+            Ctor.Str(text) => {
+                self.budget.charge(2 * match_budget.text_words(text.byte_len()))?;
+            }
+            _ => {}
+        }
+        self.ctor_room.grow(self.budget, len(self.ctors), 1)?;
+        self.ctors.append(ctor);
+        let id = len(self.ctors) - 1;
+        self.ctor_id_room.grow(self.budget, len(self.ctor_ids))?;
+        self.ctor_ids[ctor] = id;
+        return Ok(id);
+    }
+
+    # The fields of `pat`, a constructor, or the alternatives of `pat`, a `|`, as a list
+    # that `split` walks.
+    pub fn parts(self, pat: int) -> int {
+        match self.shapes[pat] {
+            Shape.Ctor(_, items) => { return items; }
+            Shape.Or(items) => { return items; }
+            Shape.Wild => { return NIL; }
+        }
+    }
+
+    # The first pattern of `items` and the rest of it.
+    pub fn split(self, items: int) -> tuple<int, int> | None {
+        return self.rows.split(items);
+    }
+
+    # `pat`, a constructor, with its field `index` replaced by `field`; `pat` itself when it
+    # is no constructor.
+    pub fn with_field(self, pat: int, index: int, field: int) -> Result<int, TooComplex> {
+        match self.shapes[pat] {
+            Shape.Ctor(ctor, fields) => {
+                self.budget.charge(1 + index)?;
+                let changed = self.rows.replace(self.budget, fields, index, field)?;
+                return self.shape(Shape.Ctor(ctor, changed));
+            }
+            _ => { return Ok(pat); }
+        }
+    }
+
+    # How many alternatives `pat` has: a pattern that is no `|` is its own one.
+    pub fn alternative_count(self, pat: int) -> int {
+        match self.shapes[pat] {
+            Shape.Or(items) => { return self.rows.len(items); }
+            _ => { return 1; }
+        }
+    }
+
+    # The alternatives of `pat`, for `next` to walk.
+    pub fn alternatives(self, pat: int) -> Alternatives {
+        match self.shapes[pat] {
+            Shape.Or(items) => { return Alternatives(first=None, rest=items); }
+            _ => { return Alternatives(first=pat, rest=NIL); }
+        }
+    }
+
+    # The next of `alternatives`, `None` past the last one.
+    pub fn next(self, alternatives: Alternatives) -> int | None {
+        let first = alternatives.first;
+        if first is not None {
+            alternatives.first = None;
+            return first;
+        }
+        if alternatives.rest == NIL {
+            return None;
+        }
+        let (head, rest, _) = self.rows.cells[alternatives.rest - 1];
+        alternatives.rest = rest;
+        return head;
+    }
+
+    # The row of the subject's column that holds `pat`.
+    pub fn row(self, pat: int) -> Result<int, TooComplex> {
+        return self.rows.cons(self.budget, pat, NIL);
+    }
+
+    # The row of `n` wildcards followed by `rest`.
+    pub fn wild_prefix(self, n: int, rest: int) -> Result<int, TooComplex> {
+        if rest != NIL {
+            let mut out = rest;
+            for _ in range(n) {
+                out = self.rows.cons(self.budget, WILD, out)?;
+            }
+            return Ok(out);
+        }
+        while len(self.wilds.items) <= n {
+            let shorter = self.wilds.items[len(self.wilds.items) - 1];
+            self.wilds.add(self.budget, self.rows.cons(self.budget, WILD, shorter)?)?;
+        }
+        return Ok(self.wilds.items[n]);
+    }
+
+    # Drops the answers of the query just made: a later query asks about other rows, and a
+    # large matrix is not kept for it.
+    pub fn forget(self) {
+        self.solved = {};
+        self.solved_room = TableRoom.new(ANSWER_ENTRY_WORDS);
+        self.remembered = 0;
+    }
+
+    # Records the answer to `problem`.
+    pub fn remember(self, problem: Problem, found: bool) -> Result<None, TooComplex> {
+        self.remembered += len(problem.rows);
+        self.stats.peak_remembered = max(self.stats.peak_remembered, self.remembered);
+        if problem not in self.solved {
+            self.solved_room.grow(self.budget, len(self.solved))?;
+        }
+        self.solved[problem] = found;
+        return Ok(None);
+    }
+}

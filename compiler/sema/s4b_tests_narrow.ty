@@ -1,0 +1,180 @@
+# Self-tests of the types of bindings at `T | None` positions.
+
+import sema.s4b_tests_support as tests;
+
+fn test_bindings_after_none() {
+    tests.judge(
+        "bindings after `None`",
+        [],
+        [
+            tests.over("int | None", ["x"]),
+            tests.over("int | None", ["None", "x"]),
+            tests.over("int | None", ["1", "x"]),
+            tests.over("int | None", ["1 | None", "x"]),
+            tests.over("int | None", ["1", "None | 2", "mut x"]),
+            tests.over("str | None", ["None", "\"a\"", "x"]),
+            tests.over("int | None", ["x", "y"]),
+        ],
+        [
+            "f0: [int | None] 139",
+            "f1: [; int] 395",
+            "f2: [; int | None] 272",
+            "f3: [; int] 718",
+            "f4: [; ; int] 885",
+            "f5: [; ; str] 571",
+            "f6: [int | None; int] 236",
+            "  41:9 40:9 unreachable match arm / ^[y] this pattern is already covered by earlier arms / -[x] this earlier arm already covers all values",
+        ],
+    );
+}
+
+fn test_bindings_in_tuples() {
+    tests.judge(
+        "bindings in tuples",
+        [],
+        [
+            tests.over("tuple<int | None, int>", ["(None, 0)", "(x, y)"]),
+            tests.over("tuple<int | None, int>", ["(None, _)", "(x, y)"]),
+            tests.over("tuple<int | None, bool>", ["(None, True)", "(x, True)", "(x, y)"]),
+            tests.over("tuple<int | None, bool>", ["(None, True)", "(x, False)", "(z, y)"]),
+            tests.over("tuple<int | None, str | None>", [
+                "(None, None)",
+                "(a, None)",
+                "(None, b)",
+                "(c, d)",
+            ]),
+            tests.over("tuple<int | None, str | None>", ["(None, _)", "(_, None)", "(c, d)"]),
+            tests.over("tuple<int, bool | None, int | None>", [
+                "(1, None, _)",
+                "(2, _, None)",
+                "(1, p, q)",
+                "(2, p, q)",
+                "(n, p, q)",
+            ]),
+        ],
+        [
+            "f0: [; int | None, int] 442",
+            "f1: [; int, int] 787",
+            "f2: [; int; int | None, bool] 1615",
+            "f3: [; int | None; int, bool] 1312",
+            "f4: [; int; str; int, str] 2548",
+            "f5: [; ; int, str] 1413",
+            "f6: [; ; bool, int | None; bool | None, int; int, bool | None, int | None] 2606",
+        ],
+    );
+}
+
+fn test_bindings_in_payloads() {
+    tests.judge(
+        "bindings in payloads",
+        [
+            "union U { A, B(int), C(x: int, y: bool | None) }",
+            "union V { T(int | None, bool), N(a: str | None, b: int | None) }",
+        ],
+        [
+            tests.over("Result<str | None, str>", ["Ok(None)", "Ok(v)", "Err(e)"]),
+            tests.over("Result<int | None, int | None>", ["Err(None)", "Ok(a)", "Err(b)"]),
+            tests.over("U", ["U.C(y=None, ..)", "U.C(y=b, ..)", "_"]),
+            tests.over("U | None", ["None", "U.C(x=x, y=y)", "u"]),
+            tests.over("V", [
+                "V.T(None, True)",
+                "V.T(a, True)",
+                "V.T(a, _)",
+                "V.N(a=None, ..)",
+                "V.N(a=a, b=b)",
+            ]),
+            tests.over("V", [
+                "V.N(a=None, b=None)",
+                "V.N(a=\"x\", b=b)",
+                "V.N(a=a, b=None)",
+                "V.N(a=a, b=b)",
+                "V.T(c, d)",
+            ]),
+        ],
+        [
+            "f0: [; str; str] 871",
+            "f1: [; int | None; int] 980",
+            "f2: [; bool; ] 987",
+            "f3: [; int, bool | None; U] 825",
+            "f4: [; int; int | None; ; str, int | None] 2612",
+            "f5: [; int | None; str; str | None, int; int | None, bool] 2333",
+        ],
+    );
+}
+
+fn test_bindings_in_an_arm_that_nothing_reaches() {
+    tests.judge(
+        "bindings in an arm that nothing reaches",
+        [],
+        [
+            tests.over("int | None", ["_", "x"]),
+            tests.over("tuple<int | None, int>", ["(_, 1)", "(x, 1)", "(y, z)"]),
+        ],
+        [
+            "f0: [; int] 236",
+            "  4:9 3:9 unreachable match arm / ^[x] this pattern is already covered by earlier arms / -[_] this earlier arm already covers all values",
+            "f1: [; int; int | None, int] 982",
+            "  10:9 unreachable match arm / ^[(x, 1)] this pattern is already covered by earlier arms",
+        ],
+    );
+}
+
+fn test_bindings_of_a_pattern_that_failed() {
+    tests.judge(
+        "bindings of a pattern that failed",
+        [],
+        [
+            tests.over("tuple<int | None, int>", ["(None, _)", "(x, \"a\")", "(y, z)"]),
+            tests.over("int | None", ["\"a\"", "None", "x"]),
+        ],
+        [
+            "f0: [; int | None; int | None, int] 289",
+            "  4:13 mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+            "f1: [; ; int | None] 94",
+            "  10:9 mismatched types: expected `int | None`, found `str` / ^[\"a\"] expected `int | None`, found `str` / note: a pattern must match the type of the value at its position",
+        ],
+    );
+}
+
+fn test_bindings_below_the_second_field_of_a_tuple() {
+    tests.judge(
+        "bindings below the second field of a tuple",
+        ["union U { A, B(int), C(x: int, y: bool | None) }"],
+        [
+            tests.over("tuple<int, tuple<bool, int | None>, int | None>", [
+                "(1, (True, None), None)",
+                "(1, (True, a), None)",
+                "(1, (True, b), c)",
+                "(_, (d, e), f)",
+            ]),
+            tests.over("tuple<bool, tuple<int | None, tuple<int, bool | None>>>", [
+                "(True, (None, _))",
+                "(True, (_, (2, None)))",
+                "(True, (a, (2, b)))",
+                "(c, (d, (e, f)))",
+            ]),
+            tests.over("tuple<int, Result<int | None, U>>", [
+                "(1, Ok(None))",
+                "(1, Ok(a))",
+                "(2, Err(U.C(x=1, y=None)))",
+                "(2, Err(U.C(x=1, y=b)))",
+                "(_, Err(U.C(y=c, x=d)))",
+                "(_, e)",
+            ]),
+        ],
+        [
+            "f0: [; int; int | None, int; bool, int | None, int | None] 3356",
+            "f1: [; ; int, bool; bool, int | None, int, bool | None] 3753",
+            "f2: [; int; ; bool; bool | None, int; Result<int | None, U>] 3327",
+        ],
+    );
+}
+
+pub fn run() {
+    test_bindings_after_none();
+    test_bindings_in_tuples();
+    test_bindings_in_payloads();
+    test_bindings_in_an_arm_that_nothing_reaches();
+    test_bindings_of_a_pattern_that_failed();
+    test_bindings_below_the_second_field_of_a_tuple();
+}

@@ -1,0 +1,151 @@
+# Shared parts of the self-tests of the search over the arms of a `match`: patterns and types
+# made by hand, and asking about them.
+
+import ast.ops.Variant;
+import diag.types as diag_types;
+import sema.match_budget.TooComplex;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
+import sema.match_solve;
+import sema.match_usefulness.Usefulness;
+import sema.match_witnesses;
+import sema.match_witnesses.Witness;
+import sema.types_core.TypeArena;
+import sema.types_defs.StructPath;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+
+# ---- Patterns ----
+
+pub fn wild() -> Pat {
+    return Pat.wild(diag_types.span_dummy());
+}
+
+pub fn build(ctor: Ctor, fields: list<Pat>) -> Pat {
+    return Pat.ctor(ctor, fields, diag_types.span_dummy());
+}
+
+pub fn flag(value: bool) -> Pat {
+    return build(Ctor.Bool(value), []);
+}
+
+pub fn number(value: int) -> Pat {
+    return build(Ctor.Int(value), []);
+}
+
+pub fn absent() -> Pat {
+    return build(Ctor.None_, []);
+}
+
+pub fn present(inner: Pat) -> Pat {
+    return build(Ctor.Present, [inner]);
+}
+
+pub fn members(fields: list<Pat>) -> Pat {
+    return build(Ctor.Tuple, fields);
+}
+
+pub fn any_of(alternatives: list<Pat>) -> Pat {
+    return Pat.new(PatKind.Or(alternatives), diag_types.span_dummy());
+}
+
+# `(_, ..., inner, ..., _)` over `count` columns, `inner` in the column `at`.
+pub fn in_column(count: int, at: int, inner: Pat) -> Pat {
+    let fields = [wild() for _ in range(count)];
+    fields[at] = inner;
+    return members(fields);
+}
+
+# ---- Types ----
+
+# A union `name` whose variants have the shapes `shapes`, called `V0`, `V1` and so on.
+pub fn declare(types: TypeArena, name: str, shapes: list<VariantShape>) -> int {
+    let (id, ty) = types.declare_enum(StructPath.bare(name));
+    let variants: list<VariantInfo> = [];
+    for i in range(len(shapes)) {
+        variants.append(VariantInfo(name=f"V{i}", shape=shapes[i]));
+    }
+    types.set_variants(id, variants);
+    return ty;
+}
+
+# A union of `count` variants without a payload.
+pub fn units(types: TypeArena, count: int) -> int {
+    return declare(types, "K", [VariantShape.Unit for _ in range(count)]);
+}
+
+# ---- Questions ----
+
+# Adds `arms` in turn, as the checks of a `match` do; for each, whether it was reachable.
+pub fn add_arms(
+    usefulness: Usefulness,
+    types: TypeArena,
+    ty: int,
+    arms: list<Pat>,
+) -> Result<list<bool>, TooComplex> {
+    let out: list<bool> = [];
+    for arm in arms {
+        let id = usefulness.intern(arm)?;
+        out.append(usefulness.useful(types, id, ty, [])?);
+        usefulness.add_arm(id)?;
+    }
+    return Ok(out);
+}
+
+# Whether some value of `ty` matches no arm.
+pub fn is_open(usefulness: Usefulness, types: TypeArena, ty: int) -> Result<bool, TooComplex> {
+    let id = usefulness.intern(wild())?;
+    return usefulness.useful(types, id, ty, []);
+}
+
+# How many of `answers` are `True`.
+pub fn count_true(answers: list<bool>) -> int {
+    let mut out = 0;
+    for answer in answers {
+        if answer {
+            out += 1;
+        }
+    }
+    return out;
+}
+
+# `witness` with its constructors written out, such as `Ok(Int 3)`.
+pub fn plain(usefulness: Usefulness, witness: Witness) -> str {
+    match witness {
+        Witness.Wild => { return "_"; }
+        Witness.Ctor(id, fields) => {
+            let head = ctor_name(usefulness.ctor_of(id));
+            if len(fields) == 0 {
+                return head;
+            }
+            let shown = ", ".join([plain(usefulness, field) for field in fields]);
+            return f"{head}({shown})";
+        }
+    }
+}
+
+fn ctor_name(ctor: Ctor) -> str {
+    match ctor {
+        Ctor.Variant(tag) => { return f"V{tag}"; }
+        Ctor.Bool(value) => { return f"{value}"; }
+        Ctor.None_ => { return "None"; }
+        Ctor.Present => { return "Present"; }
+        Ctor.Result(variant) => { return variant.as_str(); }
+        Ctor.Tuple => { return ""; }
+        Ctor.Int(value) => { return f"{value}"; }
+        Ctor.Str(value) => { return repr(value); }
+    }
+}
+
+# Up to `limit` missing values of `ty`, written out.
+pub fn missing(
+    usefulness: Usefulness,
+    types: TypeArena,
+    ty: int,
+    limit: int,
+) -> Result<list<str>, TooComplex> {
+    let found = usefulness.witnesses(types, ty, limit)?;
+    return Ok([plain(usefulness, witness) for witness in found]);
+}

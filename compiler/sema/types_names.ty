@@ -35,6 +35,7 @@ pub trait TypeNames {
     fn struct_symbol(self, id: int) -> str;
     fn struct_key(self, id: int) -> str;
     fn enum_pattern_name(self, id: int) -> str;
+    fn enum_pattern_path(self, id: int) -> tuple<str, str>;
     fn set_display_module(self, module: str);
 }
 
@@ -115,11 +116,21 @@ impl TypeNames for TypeArena {
     # The name of an enum as a pattern writes it: qualified outside its
     # declaring module, without type arguments.
     fn enum_pattern_name(self, id: int) -> str {
-        let path = self.enums[id].path;
-        if path.module == "" or path.module == self.display {
-            return path.base;
+        let (module, base) = self.enum_pattern_path(id);
+        if module == "" {
+            return base;
         }
-        return f"{path.module}.{path.base}";
+        return f"{module}.{base}";
+    }
+
+    # The two parts of `enum_pattern_name`: the module, empty where the name is
+    # written without one, and the name in it.
+    fn enum_pattern_path(self, id: int) -> tuple<str, str> {
+        let path = self.enums[id].path;
+        if path.module == self.display {
+            return ("", path.base);
+        }
+        return (path.module, path.base);
     }
 
     # Makes `name` spell the types of `module` bare; the empty path is the

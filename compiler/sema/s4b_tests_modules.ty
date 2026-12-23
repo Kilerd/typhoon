@@ -1,0 +1,214 @@
+# Self-tests of patterns in several modules, in methods, and beside constants.
+
+import sema.s4b_tests_support as tests;
+
+fn test_unions_of_another_module() {
+    tests.judge_files(
+        "unions of another module",
+        [
+            ("geo.ty", [
+                "pub union Shape { Dot, Line(from_: int, to: int), Poly(int) }",
+                "pub enum Side { Left, Right }",
+                "fn area(s: Shape) {",
+                "    match s {",
+                "        Shape.Dot => {}",
+                "        geo_name => {}",
+                "    }",
+                "}",
+                "fn left(s: Side) {",
+                "    match s {",
+                "        Side.Left => {}",
+                "    }",
+                "}",
+            ]),
+            ("main.ty", [
+                "import geo;",
+                "fn a(s: geo.Shape) {",
+                "    match s {",
+                "        geo.Shape.Dot => {}",
+                "        geo.Shape.Line(from_=1, ..) => {}",
+                "    }",
+                "}",
+                "fn b(s: tuple<geo.Side, geo.Shape>) {",
+                "    match s {",
+                "        (geo.Side.Left, geo.Shape.Poly(1)) => {}",
+                "        (geo.Side.Right, _) => {}",
+                "    }",
+                "}",
+                "fn c(s: geo.Shape) {",
+                "    match s {",
+                "        geo.Shape.Nope => {}",
+                "        geo.Side.Left => {}",
+                "        geo.Shape.Poly(1, 2) => {}",
+                "        1 => {}",
+                "    }",
+                "}",
+                "fn d(s: geo.Side) {",
+                "    match s {",
+                "        Left => {}",
+                "        geo.Side.Left => {}",
+                "    }",
+                "}",
+                "fn main() {}",
+            ]),
+        ],
+        [
+            "area: [; Shape] 284",
+            "left: [] 455",
+            "  10:5 non-exhaustive match / ^[match] missing pattern: `Side.Right` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "a: [; ] 947",
+            "  3:5 non-exhaustive match / ^[match] missing patterns: `geo.Shape.Line(..)`, `geo.Shape.Poly(_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "b: [; ] 1395",
+            "  9:5 non-exhaustive match / ^[match] missing patterns: `(geo.Side.Left, geo.Shape.Dot)`, `(geo.Side.Left, geo.Shape.Line(..))`, `(geo.Side.Left, geo.Shape.Poly(_))` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "c: [; ; ; ] 279",
+            "  16:19 `geo.Shape` has no variant `Nope` / ^[Nope] unknown variant / help: `geo.Shape` has `Dot`, `Line`, `Poly`",
+            "  17:9 mismatched types: expected `geo.Shape`, found `geo.Side` / ^[geo.Side.Left] expected `geo.Shape`, found `geo.Side` / note: a pattern must match the type of the value at its position",
+            "  18:9 `geo.Shape.Poly` has 1 field, but this pattern has 2 / ^[geo.Shape.Poly(1, 2)] expected 1 sub-pattern(s)",
+            "  19:9 mismatched types: expected `geo.Shape`, found `int` / ^[1] expected `geo.Shape`, found `int` / note: a pattern must match the type of the value at its position",
+            "d: [geo.Side; ] 307",
+            "  25:9 24:9 unreachable match arm / ^[geo.Side.Left] this pattern is already covered by earlier arms / -[Left] this earlier arm already covers all values / help: the earlier arm binds a variable named `Left` instead of matching a member; did you mean `geo.Side.Left`?",
+        ],
+    );
+}
+
+fn test_unions_imported_by_name() {
+    tests.judge_files(
+        "unions imported by name",
+        [
+            ("geo.ty", [
+                "pub union Shape { Dot, Line(from_: int, to: int), Poly(int) }",
+                "pub enum Side { Left, Right }",
+                "fn area(s: Shape) {",
+                "    match s {",
+                "        Shape.Dot => {}",
+                "        geo_name => {}",
+                "    }",
+                "}",
+                "fn left(s: Side) {",
+                "    match s {",
+                "        Side.Left => {}",
+                "    }",
+                "}",
+            ]),
+            ("main.ty", [
+                "import geo.Shape;",
+                "import geo.Side as Hand;",
+                "fn a(s: Shape) {",
+                "    match s {",
+                "        Shape.Dot => {}",
+                "    }",
+                "}",
+                "fn b(s: Hand) {",
+                "    match s {",
+                "        Hand.Left => {}",
+                "    }",
+                "}",
+                "fn c(s: Hand) {",
+                "    match s {",
+                "        Side.Left => {}",
+                "        Hand.Nope => {}",
+                "    }",
+                "}",
+                "fn main() {}",
+            ]),
+        ],
+        [
+            "area: [; Shape] 284",
+            "left: [] 455",
+            "  10:5 non-exhaustive match / ^[match] missing pattern: `Side.Right` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "a: [] 521",
+            "  4:5 non-exhaustive match / ^[match] missing patterns: `geo.Shape.Line(..)`, `geo.Shape.Poly(_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "b: [] 455",
+            "  9:5 non-exhaustive match / ^[match] missing pattern: `geo.Side.Right` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "c: [; ] 155",
+            "  15:9 cannot find union or enum `Side` / ^[Side] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "  16:14 `geo.Side` has no member `Nope` / ^[Nope] unknown member / help: `geo.Side` has `Left`, `Right`",
+        ],
+    );
+}
+
+fn test_self_and_the_names_around_a_pattern() {
+    tests.judge_files(
+        "`Self` and the names around a pattern",
+        [
+            ("main.ty", [
+                "const K: int = 1;",
+                "union U { A, B(int) }",
+                "impl U {",
+                "    fn m(self) {",
+                "        match self {",
+                "            Self.A => {}",
+                "            Self.Nope => {}",
+                "        }",
+                "    }",
+                "    fn n(u: Self) {",
+                "        match u {",
+                "            Self.B(1) => {}",
+                "            U.B(_) => {}",
+                "        }",
+                "    }",
+                "    fn o(u: int) {",
+                "        match u {",
+                "            Self.A => {}",
+                "            u => {}",
+                "        }",
+                "    }",
+                "}",
+                "struct S { a: int }",
+                "impl S {",
+                "    fn p(self) {",
+                "        match self {",
+                "            Self.A => {}",
+                "            self => {}",
+                "        }",
+                "    }",
+                "}",
+                "fn q(k: int) {",
+                "    match k {",
+                "        K => {}",
+                "        k => {}",
+                "    }",
+                "}",
+                "fn main() {}",
+            ]),
+        ],
+        [
+            "m: [; ] 225",
+            "  7:18 `U` has no variant `Nope` / ^[Nope] unknown variant / help: `U` has `A`, `B`",
+            "n: [; ] 608",
+            "  11:9 non-exhaustive match / ^[match] missing pattern: `U.A` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "o: [; int] 94",
+            "  18:13 mismatched types: expected `int`, found `U` / ^[Self.A] expected `int`, found `U` / note: a pattern must match the type of the value at its position",
+            "p: [; S] 91",
+            "  27:13 cannot find union or enum `Self` / ^[Self] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "q: [{unknown}; int] 100",
+            "  34:9 pattern binding `K` shadows constant `K` / ^[K] this binds a new variable / help: constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
+        ],
+    );
+}
+
+fn test_constants_of_another_module() {
+    tests.judge_files(
+        "constants of another module",
+        [
+            ("lim.ty", ["pub const MAX: int = 3;", "pub const MIN: int = 1;"]),
+            ("main.ty", [
+                "import lim;", "import lim.MAX;", "fn a(n: int) {", "    match n {",
+                "        MAX => {}", "    }", "}", "fn b(n: int) {", "    match n {",
+                "        MIN => {}", "    }", "}", "fn main() {}",
+            ]),
+        ],
+        [
+            "a: [{unknown}] 100",
+            "  5:9 pattern binding `MAX` shadows constant `MAX` / ^[MAX] this binds a new variable / help: constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
+            "b: [int] 139",
+        ],
+    );
+}
+
+pub fn run() {
+    test_unions_of_another_module();
+    test_unions_imported_by_name();
+    test_self_and_the_names_around_a_pattern();
+    test_constants_of_another_module();
+}

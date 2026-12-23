@@ -1,0 +1,379 @@
+# Self-tests of how much the search over the arms of a `match` does: a step, a row or a word
+# for each column or arm, on shapes where trying each way in turn would not end.
+
+import ast.ops.Variant;
+import sema.match_budget.TooComplex;
+import sema.match_index.RowIndex;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_pats.PatKind;
+import sema.match_queries;
+import sema.match_solve;
+import sema.match_usefulness.Usefulness;
+import sema.mod_tests_support as t;
+import sema.s4b_tests_shapes as shapes;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_enums.VariantShape;
+
+const COLUMNS: int = 30;
+
+fn bools(types: TypeArena, count: int) -> int {
+    return types.tuple_of([types_defs.TYPE_BOOL for _ in range(count)]);
+}
+
+fn at_most(value: int, bound: int, label: str) {
+    t.check_true(value <= bound, f"{label}: {value} is more than {bound}");
+}
+
+# `False | True`, which covers every `bool`.
+fn either() -> Pat {
+    return shapes.any_of([shapes.flag(False), shapes.flag(True)]);
+}
+
+# Each column splits into `False` and `True`, which leave the same rest: solved once, it is not
+# searched again.
+fn test_bar_in_every_column() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let ty = bools(types, COLUMNS);
+    let u = Usefulness.new()?;
+    let _ = shapes.add_arms(u, types, ty, [shapes.members([either() for _ in range(COLUMNS)])])?;
+    t.check_true(not shapes.is_open(u, types, ty)?, "`|` in every column covers everything");
+    t.check_lines(shapes.missing(u, types, ty, 4)?, [], "`|` in every column");
+    at_most(u.stats.steps, 4 * COLUMNS, "steps for `|` in every column");
+    t.check_true(u.stats.steps > COLUMNS, "a step for each column at least");
+    return Ok(None);
+}
+
+# `Ok` comes first in domain order, and every `Ok` is covered: the search finds `Err(_)` without
+# walking the ways `Ok` is covered.
+fn test_covered_side() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let ty = types.result_of(bools(types, COLUMNS), types_defs.TYPE_INT);
+    let u = Usefulness.new()?;
+    let fields = shapes.members([either() for _ in range(COLUMNS)]);
+    let _ = shapes.add_arms(u, types, ty, [shapes.build(Ctor.Result(Variant.Ok_), [fields])])?;
+    let before = u.stats.steps;
+    t.check_lines(shapes.missing(u, types, ty, 4)?, ["Err(_)"], "a covered side");
+    at_most(u.stats.steps - before, 2 * COLUMNS + 4, "steps for a covered side");
+    return Ok(None);
+}
+
+# `(True, _, ...)` and `(False, _, ...)` cover every value: past them, every arm meets a row of
+# wildcards as soon as the tuple is opened, and no column is searched.
+fn test_covering_pair() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let ty = bools(types, COLUMNS);
+    let arms: list<Pat> = [];
+    for at in range(COLUMNS) {
+        arms.append(shapes.in_column(COLUMNS, at, shapes.flag(True)));
+        arms.append(shapes.in_column(COLUMNS, at, shapes.flag(False)));
+    }
+    let u = Usefulness.new()?;
+    let reachable = shapes.add_arms(u, types, ty, arms)?;
+    t.check_true(shapes.count_true(reachable) == 2, "a covering pair is all that is reachable");
+    t.check_true(not shapes.is_open(u, types, ty)?, "a covering pair");
+    at_most(u.stats.steps, 5 * len(arms), "steps past a covering pair");
+    return Ok(None);
+}
+
+# `(True, _, ...)`, `(_, True, _, ...)` and so on: each arm is reachable, and the one value they
+# miss is all `False`. Each arm walks the columns before its own; the search for what is missing
+# walks each column once, as `True` past it is covered.
+fn test_value_in_each_column() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let ty = bools(types, COLUMNS);
+    let u = Usefulness.new()?;
+    let arms = [shapes.in_column(COLUMNS, at, shapes.flag(True)) for at in range(COLUMNS)];
+    let reachable = shapes.add_arms(u, types, ty, arms)?;
+    t.check_true(shapes.count_true(reachable) == COLUMNS, "`True` in each column is reachable");
+    let all = ", ".join(["False" for _ in range(COLUMNS)]);
+    t.check_lines(shapes.missing(u, types, ty, 4)?, [f"({all})"], "`True` in each column");
+    at_most(u.stats.steps, COLUMNS * COLUMNS, "steps for `True` in each column");
+    return Ok(None);
+}
+
+# `(.., x_i = False, .., k = key(2i), _)` and `(.., x_i = True, .., k = key(2i + 1), _)` for each
+# `i` below `count`, then `(.., z = False)` and `(.., z = True)`. The keys are literals, or the
+# variants of a union.
+fn pairs_then_z(count: int, literal: bool) -> list<Pat> {
+    let arms: list<Pat> = [];
+    for i in range(2 * count) {
+        let fields = [shapes.wild() for _ in range(count + 2)];
+        fields[i // 2] = shapes.flag(i % 2 == 1);
+        if literal {
+            fields[count] = shapes.number(i);
+        } else {
+            fields[count] = shapes.build(Ctor.Variant(i), []);
+        }
+        arms.append(shapes.members(fields));
+    }
+    arms.append(shapes.in_column(count + 2, count + 1, shapes.flag(False)));
+    arms.append(shapes.in_column(count + 2, count + 1, shapes.flag(True)));
+    return arms;
+}
+
+# With an `int` key, `_` and the `z` arms allow any key, which every pair names a literal for: a
+# key no arm names escapes all the pairs, so they are not asked about, and the pairs themselves
+# differ in their keys. Nothing is split column by column.
+fn test_literals_left_open() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let kinds = [types_defs.TYPE_BOOL for _ in range(24)] + [types_defs.TYPE_INT, types_defs.TYPE_BOOL];
+    let ty = types.tuple_of(kinds);
+    let arms = pairs_then_z(24, True);
+    let u = Usefulness.new()?;
+    let reachable = shapes.add_arms(u, types, ty, arms)?;
+    t.check_true(shapes.count_true(reachable) == len(arms), "pairs of literals are reachable");
+    t.check_true(not shapes.is_open(u, types, ty)?, "pairs of literals and `z`");
+    at_most(u.stats.steps, 2 * len(arms), "steps for pairs of literals");
+    return Ok(None);
+}
+
+# Every arm of `pairs_then_z` is reachable and together they are exhaustive, but past each column
+# the rows of the columns before it are left in a different combination, and the key has no value
+# the arms do not name to cut that short. With 24 columns, deciding it takes 2^24 sub-problems: the
+# search gives up at the limit instead.
+fn test_rests_that_differ() -> Result<None, TooComplex> {
+    for count in [6, 24] {
+        let types = TypeArena.new();
+        let key = shapes.units(types, 2 * count);
+        let kinds = [types_defs.TYPE_BOOL for _ in range(count)] + [key, types_defs.TYPE_BOOL];
+        let ty = types.tuple_of(kinds);
+        let limit = if count == 6 { 10000000 } else { 100000 };
+        let u = Usefulness.with_limit(limit)?;
+        let decided = covers_all(u, types, ty, pairs_then_z(count, False));
+        if decided is Err {
+            t.check_true(count == 24, "six columns are decided");
+            t.check_true(u.budget.spent > limit, "the work past the limit is counted");
+        } else {
+            t.check_true(decided and count == 6, "24 columns take more than the limit");
+        }
+    }
+    return Ok(None);
+}
+
+# Whether each of `arms` is reachable and they leave no value of `ty`.
+fn covers_all(
+    u: Usefulness,
+    types: TypeArena,
+    ty: int,
+    arms: list<Pat>,
+) -> Result<bool, TooComplex> {
+    let reachable = shapes.add_arms(u, types, ty, arms)?;
+    let open = shapes.is_open(u, types, ty)?;
+    return Ok(shapes.count_true(reachable) == len(arms) and not open);
+}
+
+# `(False | _, ..., False | _, True)`: specializing a column by `False` keeps both alternatives,
+# which leave the same rest. The search for missing values keeps one of them, so no column holds
+# more than one row.
+fn test_equal_rests() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let ty = bools(types, COLUMNS + 1);
+    let open = [shapes.any_of([shapes.flag(False), shapes.wild()]) for _ in range(COLUMNS)];
+    let u = Usefulness.new()?;
+    let id = u.intern(shapes.members(open + [shapes.flag(True)]))?;
+    u.add_arm(id)?;
+    t.check_true(len(shapes.missing(u, types, ty, 4)?) == 4, "equal rests miss four values");
+    t.check_true(u.stats.widest == 1, "equal rests are searched as one row");
+    return Ok(None);
+}
+
+# `Present(-1 | -2)`, then `0 | 1 | ...` on an `int | None`, then `_`, as the walk over the
+# alternatives asks: every alternative is `Present(i)`, and only the rows that agree with it inside
+# `Present` are asked about it: the first arm, whose `|` it splits on, and no earlier alternative.
+fn test_long_bar() -> Result<None, TooComplex> {
+    let count = 200;
+    let types = TypeArena.new();
+    let ty = types.optional_of(types_defs.TYPE_INT);
+    let u = Usefulness.new()?;
+    let first = shapes.any_of([shapes.number(-1), shapes.number(-2)]);
+    u.add_arm(u.intern(shapes.present(first))?)?;
+    let level = RowIndex.new();
+    let alternatives: list<Pat> = [];
+    for i in range(count) {
+        let alternative = shapes.present(shapes.number(i));
+        let id = u.intern(alternative)?;
+        t.check_true(u.useful(types, id, ty, [level])?, "an alternative of a long `|`");
+        u.index_row(level, id)?;
+        alternatives.append(alternative);
+    }
+    at_most(u.stats.peak_remembered, 4, "rows remembered for an alternative");
+    u.add_arm(u.intern(shapes.any_of(alternatives))?)?;
+    t.check_true(shapes.is_open(u, types, ty)?, "a long `|` leaves values");
+    u.add_arm(u.intern(shapes.wild())?)?;
+    t.check_true(not shapes.is_open(u, types, ty)?, "`_` after a long `|`");
+    at_most(u.stats.peak_remembered, 2 * (count + 2), "rows remembered for `_`");
+    at_most(u.budget.spent, 400 * count, "work for a long `|`");
+    return Ok(None);
+}
+
+# `0 | 0 | ... | 0`: each is asked against those before it, which are one row, kept once.
+fn test_bar_of_one_literal() -> Result<None, TooComplex> {
+    let count = 400;
+    let types = TypeArena.new();
+    let u = Usefulness.new()?;
+    let zero = u.intern(shapes.number(0))?;
+    let level = RowIndex.new();
+    let mut reachable = 0;
+    for _ in range(count) {
+        if u.useful(types, zero, types_defs.TYPE_INT, [level])? {
+            reachable += 1;
+        }
+        u.index_row(level, zero)?;
+    }
+    t.check_true(reachable == 1 and len(level.all.items) == 1, "a `|` of one literal is one row");
+    at_most(u.budget.spent, 100 * count, "work for a `|` of one literal");
+    return Ok(None);
+}
+
+# The alternatives of a pattern are walked where they are kept: a walk starts at the list of a `|`,
+# whatever its length, and at the pattern itself when it is no `|`.
+fn test_walk_over_alternatives() -> Result<None, TooComplex> {
+    let u = Usefulness.new()?;
+    let bar = u.intern(shapes.any_of([shapes.number(value) for value in range(300)]))?;
+    let left = u.alternatives(bar);
+    t.check_true(left.first is None and left.rest == u.parts(bar), "the list of a `|`");
+    let spent = u.budget.spent;
+    for value in range(300) {
+        t.check_true(u.next(left) == u.intern(shapes.number(value))?, f"alternative {value}");
+    }
+    t.check_true(u.next(left) is None and u.next(left) is None, "past the last alternative");
+    t.check_true(u.budget.spent == spent, "a walk takes no work of its own");
+    let one = u.intern(shapes.number(7))?;
+    let alone = u.alternatives(one);
+    t.check_true(u.next(alone) == one and u.next(alone) is None, "a pattern that is no `|`");
+    let any = u.alternatives(u.intern(shapes.wild())?);
+    t.check_true(u.next(any) == 0 and u.next(any) is None, "a wildcard");
+    return Ok(None);
+}
+
+# Without arms, the first alternative of a `|` answers for all of it, however long it is; and a
+# budget that runs out in the middle of a `|` leaves the rest of it alone.
+fn test_bar_without_arms() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let count = 500;
+    let u = Usefulness.new()?;
+    let bar = u.intern(shapes.any_of([shapes.number(value) for value in range(count)]))?;
+    let start = u.budget.spent;
+    t.check_true(u.useful(types, bar, types_defs.TYPE_INT, [])?, "no arms");
+    at_most(u.budget.spent - start, 100, "work for the first alternative");
+    let before = u.budget.spent;
+    t.check_true(not u.meets_any(bar)?, "no arms to meet");
+    t.check_true(u.budget.spent - before >= count, "each alternative is asked about");
+
+    let small = Usefulness.new()?;
+    let hundred = small.intern(shapes.any_of([shapes.number(value) for value in range(100)]))?;
+    small.budget.limit = small.budget.spent + 1000;
+    t.check_true(small.add_arm(hundred) is Err, "the budget runs out");
+    let added = len(small.arms.all.items);
+    t.check_true(added > 0 and added < 100, f"{added} of the alternatives are added");
+    return Ok(None);
+}
+
+# The counts of what the search did, on a small `match`.
+fn test_counts() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let ty = bools(types, 2);
+    let u = Usefulness.new()?;
+    let arms = [shapes.in_column(2, at, shapes.flag(True)) for at in range(2)];
+    let _ = shapes.add_arms(u, types, ty, arms)?;
+    t.check_true(shapes.is_open(u, types, ty)?, "`True` in both columns");
+    t.check_lines(shapes.missing(u, types, ty, 4)?, ["(False, False)"], "`True` in both columns");
+    let s = u.stats;
+    let counts = f"{s.steps} {s.widest} {s.frames} {s.peak_remembered}";
+    t.check_str(counts, "13 2 3 5", "steps, widest, frames and remembered rows");
+    return Ok(None);
+}
+
+# Every value is missing from a `match` without arms.
+fn test_no_arms() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let u = Usefulness.new()?;
+    t.check_true(shapes.is_open(u, types, bools(types, 2))?, "no arms");
+    t.check_lines(shapes.missing(u, types, bools(types, 2), 4)?, ["_"], "no arms");
+    return Ok(None);
+}
+
+# `(_, V3(True))` and `(False, V3(False))` on `tuple<bool, U>`: `False` misses `V0`, `V1` and `V2`;
+# `True` matches only the first arm and misses `V0` first. With four found, `V3` under `True` is not
+# searched.
+fn test_four_witnesses() -> Result<None, TooComplex> {
+    let types = TypeArena.new();
+    let last = VariantShape.Tuple([types_defs.TYPE_BOOL]);
+    let of_union = shapes.declare(
+        types,
+        "U",
+        [VariantShape.Unit, VariantShape.Unit, VariantShape.Unit, last],
+    );
+    let ty = types.tuple_of([types_defs.TYPE_BOOL, of_union]);
+    let u = Usefulness.new()?;
+    let arms = [
+        shapes.members([shapes.wild(), shapes.build(Ctor.Variant(3), [shapes.flag(True)])]),
+        shapes.members([shapes.flag(False), shapes.build(Ctor.Variant(3), [shapes.flag(False)])]),
+    ];
+    let _ = shapes.add_arms(u, types, ty, arms)?;
+    t.check_lines(
+        shapes.missing(u, types, ty, 4)?,
+        ["(False, V0)", "(False, V1)", "(False, V2)", "(True, V0)"],
+        "four missing values",
+    );
+    # The subject, the tuple, `U` under `False`, and `U` under `True`.
+    t.check_true(u.stats.frames == 4, "the search stops at the fourth value");
+    return Ok(None);
+}
+
+# Only `(V0, ..., V0)` is matched. Down the path of `V0`s, every column misses `V1`, whose fields
+# are built only for the rows that list it, the four found near the end of the path.
+fn test_wide_payload() -> Result<None, TooComplex> {
+    let (count, width) = (60, 60);
+    let types = TypeArena.new();
+    let payload = VariantShape.Tuple([types_defs.TYPE_INT for _ in range(width)]);
+    let of_union = shapes.declare(types, "W", [VariantShape.Unit, payload]);
+    let ty = types.tuple_of([of_union for _ in range(count)]);
+    let u = Usefulness.new()?;
+    let arm = shapes.members([shapes.build(Ctor.Variant(0), []) for _ in range(count)]);
+    u.add_arm(u.intern(arm)?)?;
+    let found = shapes.missing(u, types, ty, 4)?;
+    t.check_true(len(found) == 4, "a wide payload misses four values");
+    let holes = ", ".join(["_" for _ in range(width)]);
+    t.check_true(found[0].endswith(f"V0, V1({holes}))"), "the last member is missing first");
+    at_most(u.budget.spent, 200 * (count + width), "work for a wide payload");
+    return Ok(None);
+}
+
+# Patterns that differ only in what they bind are one.
+fn test_equal_patterns() -> Result<None, TooComplex> {
+    let u = Usefulness.new()?;
+    let bound = Pat.new(PatKind.Bind(0), shapes.wild().span);
+    t.check_true(u.intern(bound)? == u.intern(shapes.wild())?, "a binding is a wildcard");
+    let left = u.intern(shapes.members([either(), bound]))?;
+    let right = u.intern(shapes.members([either(), shapes.wild()]))?;
+    t.check_true(left == right, "equal patterns share an id");
+    t.check_true(u.intern(either())? != left, "a `|` is not the tuple that holds it");
+    return Ok(None);
+}
+
+pub fn run() {
+    let results = [
+        test_bar_in_every_column(),
+        test_covered_side(),
+        test_covering_pair(),
+        test_value_in_each_column(),
+        test_literals_left_open(),
+        test_rests_that_differ(),
+        test_equal_rests(),
+        test_long_bar(),
+        test_bar_of_one_literal(),
+        test_walk_over_alternatives(),
+        test_bar_without_arms(),
+        test_counts(),
+        test_no_arms(),
+        test_four_witnesses(),
+        test_wide_payload(),
+        test_equal_patterns(),
+    ];
+    for result in results {
+        t.check_true(result is Ok, "a search within its budget");
+    }
+}

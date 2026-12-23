@@ -1,0 +1,444 @@
+# The answers to the queries about a pattern matrix.
+#
+# A sub-problem is solved once per query, and the search keeps its own stack: a `|` in each
+# of many columns, which splits every column into sub-problems that are all the same, costs
+# one step per column, and neither a wide tuple nor a long `match` deepens the call stack.
+
+import sema.match_budget;
+import sema.match_budget.Ids;
+import sema.match_budget.ListRoom;
+import sema.match_budget.TooComplex;
+import sema.match_domain;
+import sema.match_index.RowIndex;
+import sema.match_lists.NIL;
+import sema.match_queries;
+import sema.match_usefulness.Problem;
+import sema.match_usefulness.Shape;
+import sema.match_usefulness.Usefulness;
+import sema.match_usefulness.WILD;
+import sema.types_core.TypeArena;
+
+const PROBLEM_WORDS: int = 7;
+const OPEN_WORDS: int = 12;
+const SPECIALIZED_WORDS: int = 7;
+const SLOT_WORDS: int = 2;
+
+# The rows of one constructor's values, specialized: each row that can match one, with its
+# `arity` fields in place of the first column. `tys` are the field types, then the columns
+# after the first.
+pub struct Specialized {
+    rows: Ids
+    tys: int
+    arity: int
+}
+
+# What one step of the search makes of a sub-problem: its answer, or the sub-problems of
+# which it holds when any does.
+union Step {
+    Solved(bool)
+    Split(list<Problem>)
+}
+
+# A sub-problem whose `parts` are being solved, the first `at` of them done.
+struct Open {
+    problem: Problem
+    parts: list<Problem>
+    at: int
+}
+
+pub trait Solver {
+    fn add_arm(self, pat: int) -> Result<None, TooComplex>;
+    fn useful(
+        self,
+        types: TypeArena,
+        query: int,
+        ty: int,
+        extra: list<RowIndex>,
+    ) -> Result<bool, TooComplex>;
+    fn meets_any(self, pat: int) -> Result<bool, TooComplex>;
+    fn solve(self, types: TypeArena, root: Problem) -> Result<bool, TooComplex>;
+    fn specialize(
+        self,
+        types: TypeArena,
+        rows: list<int>,
+        ctors: list<int>,
+        col: tuple<int, int>,
+    ) -> Result<list<Specialized>, TooComplex>;
+    fn head_ctors(self, rows: list<int>) -> Result<list<int>, TooComplex>;
+    fn default_rows(self, rows: list<int>) -> Result<Ids, TooComplex>;
+}
+
+impl Solver for Usefulness {
+    # Adds the arm `pat` after the arms so far.
+    fn add_arm(self, pat: int) -> Result<None, TooComplex> {
+        let left = self.alternatives(pat);
+        while True {
+            let alternative = self.next(left);
+            if alternative is None {
+                break;
+            }
+            self.index_row(self.arms, alternative)?;
+        }
+        return Ok(None);
+    }
+
+    # Whether some value of the subject type `ty` matches `query` and none of the arms so
+    # far, nor any of the rows of `extra`.
+    fn useful(
+        self,
+        types: TypeArena,
+        query: int,
+        ty: int,
+        extra: list<RowIndex>,
+    ) -> Result<bool, TooComplex> {
+        let found = useful_against(self, types, query, ty, extra);
+        self.forget();
+        return found;
+    }
+
+    # Whether any arm so far can match a value `pat` matches: when none can, `pat` and every
+    # pattern it holds, with any of its wildcards replaced, match what no arm does.
+    fn meets_any(self, pat: int) -> Result<bool, TooComplex> {
+        let left = self.alternatives(pat);
+        while True {
+            let alternative = self.next(left);
+            if alternative is None {
+                break;
+            }
+            let found = self.constraints_of(alternative)?;
+            let rows = Ids.new();
+            self.candidates(self.arms, found, rows)?;
+            self.last = (alternative, found);
+            if len(rows.items) > 0 {
+                return Ok(True);
+            }
+        }
+        return Ok(False);
+    }
+
+    # Whether `root` holds: each sub-problem it splits into is searched in turn on an
+    # explicit stack, and its answer remembered.
+    fn solve(self, types: TypeArena, root: Problem) -> Result<bool, TooComplex> {
+        let stack: list<Open> = [];
+        let room = ListRoom.new(OPEN_WORDS);
+        let mut entering = root;
+        while True {
+            let mut found = False;
+            if entering in self.solved {
+                found = self.solved[entering];
+            } else {
+                self.stats.steps += 1;
+                self.budget.charge(1 + len(entering.rows))?;
+                match step(self, types, entering)? {
+                    Step.Solved(answer) => { found = answer; }
+                    Step.Split(parts) => {
+                        if len(parts) > 0 {
+                            room.grow(self.budget, len(stack), 1)?;
+                            stack.append(Open(problem=entering, parts=parts, at=1));
+                            entering = parts[0];
+                            continue;
+                        }
+                    }
+                }
+            }
+            let next = leave(self, stack, found)?;
+            if next is None {
+                return Ok(found);
+            }
+            entering = next;
+        }
+        return Ok(False);
+    }
+
+    # The rows of the values each of `ctors` builds in the first column, of type `col[0]`
+    # before the columns `col[1]`, in one pass over `rows`.
+    fn specialize(
+        self,
+        types: TypeArena,
+        rows: list<int>,
+        ctors: list<int>,
+        col: tuple<int, int>,
+    ) -> Result<list<Specialized>, TooComplex> {
+        self.stats.widest = max(self.stats.widest, len(rows));
+        let budget = self.budget;
+        let out: list<Specialized> = [];
+        let (room, slot_room) = (ListRoom.new(SPECIALIZED_WORDS), ListRoom.new(SLOT_WORDS));
+        for slot in range(len(ctors)) {
+            let fields = match_domain.ctor_fields(types, self.ctors[ctors[slot]], col[0]);
+            let arity = fields.count();
+            budget.charge(1 + arity)?;
+            let tys = self.cols.prepend(budget, fields.types(), col[1])?;
+            room.grow(budget, slot, 1)?;
+            out.append(Specialized(rows=Ids.new(), tys=tys, arity=arity));
+            slot_room.grow(budget, slot, 1)?;
+        }
+        # Each of `ctors` with its index in it, by constructor.
+        let slots = sorted([(ctors[slot], slot) for slot in range(len(ctors))]);
+        for row in rows {
+            let split = self.rows.split(row);
+            if split is None {
+                continue;
+            }
+            let (head, rest) = split;
+            budget.charge(self.alternative_count(head))?;
+            let left = self.alternatives(head);
+            while True {
+                let alternative = self.next(left);
+                if alternative is None {
+                    break;
+                }
+                specialize_row(self, out, slots, alternative, rest)?;
+            }
+        }
+        return Ok(out);
+    }
+
+    # The constructors at the head of `rows`, sorted, each once.
+    fn head_ctors(self, rows: list<int>) -> Result<list<int>, TooComplex> {
+        let out = Ids.new();
+        for row in rows {
+            let split = self.rows.split(row);
+            if split is None {
+                continue;
+            }
+            let head = split[0];
+            self.budget.charge(self.alternative_count(head))?;
+            let left = self.alternatives(head);
+            while True {
+                let alternative = self.next(left);
+                if alternative is None {
+                    break;
+                }
+                match self.shapes[alternative] {
+                    Shape.Ctor(ctor, _) => { out.add(self.budget, ctor)?; }
+                    _ => {}
+                }
+            }
+        }
+        out.sort_unique();
+        return Ok(out.items);
+    }
+
+    # The rows whose first column matches anything, without it.
+    fn default_rows(self, rows: list<int>) -> Result<Ids, TooComplex> {
+        let out = Ids.new();
+        for row in rows {
+            let split = self.rows.split(row);
+            if split is None {
+                continue;
+            }
+            let (head, rest) = split;
+            let mut any = False;
+            match self.shapes[head] {
+                Shape.Wild => { any = True; }
+                Shape.Ctor(_, _) => {}
+                Shape.Or(alternatives) => {
+                    self.budget.charge(self.rows.len(alternatives))?;
+                    any = self.rows.holds(alternatives, WILD);
+                }
+            }
+            if any {
+                out.add(self.budget, rest)?;
+            }
+        }
+        return Ok(out);
+    }
+}
+
+fn useful_against(
+    u: Usefulness,
+    types: TypeArena,
+    query: int,
+    ty: int,
+    extra: list<RowIndex>,
+) -> Result<bool, TooComplex> {
+    let tys = u.cols.cons(u.budget, ty, NIL)?;
+    let left = u.alternatives(query);
+    while True {
+        let alternative = u.next(left);
+        if alternative is None {
+            break;
+        }
+        let found = u.constraints_of(alternative)?;
+        let rows = Ids.new();
+        u.candidates(u.arms, found, rows)?;
+        for index in extra {
+            u.candidates(index, found, rows)?;
+        }
+        u.last = (alternative, found);
+        if u.solve(types, Problem.new(rows, u.row(alternative)?, tys))? {
+            return Ok(True);
+        }
+    }
+    return Ok(False);
+}
+
+# The next sub-problem to solve after one was answered with `found`: the next part of the
+# last of `stack` that this does not answer. `None` when it answers them all.
+fn leave(u: Usefulness, stack: list<Open>, found: bool) -> Result<Problem | None, TooComplex> {
+    while len(stack) > 0 {
+        let top = stack[len(stack) - 1];
+        if not found and top.at < len(top.parts) {
+            top.at += 1;
+            return Ok(top.parts[top.at - 1]);
+        }
+        let _ = stack.pop();
+        u.remember(top.problem, found)?;
+    }
+    return Ok(None);
+}
+
+# One step of the search: the first column of `problem` decided, or split into the
+# sub-problems that decide it. A row of wildcards matches every value, so nothing gets past
+# it.
+fn step(u: Usefulness, types: TypeArena, problem: Problem) -> Result<Step, TooComplex> {
+    let query = u.rows.split(problem.query);
+    if query is None {
+        return Ok(Step.Solved(len(problem.rows) == 0));
+    }
+    if len(problem.rows) == 0 {
+        return Ok(Step.Solved(True));
+    }
+    let wild = u.wild_prefix(u.rows.len(problem.query), NIL)?;
+    if match_budget.holds(problem.rows, wild) {
+        return Ok(Step.Solved(False));
+    }
+    let col = u.cols.split(problem.tys);
+    if col is None {
+        return Ok(Step.Solved(False));
+    }
+    let (head, rest) = query;
+    match u.shapes[head] {
+        Shape.Or(_) => { return split_or(u, problem, head, rest); }
+        Shape.Ctor(ctor, fields) => {
+            let below = u.rows.concat(u.budget, fields, rest)?;
+            let parts = u.specialize(types, problem.rows, [ctor], col)?;
+            u.budget.charge(PROBLEM_WORDS)?;
+            return Ok(Step.Split([Problem.new(parts[0].rows, below, parts[0].tys)]));
+        }
+        Shape.Wild => { return split_wild(u, types, problem, rest, col); }
+    }
+}
+
+# The sub-problems of a query whose first column is `head`, a `|`.
+fn split_or(
+    u: Usefulness,
+    problem: Problem,
+    head: int,
+    rest: int,
+) -> Result<Step, TooComplex> {
+    let parts: list<Problem> = [];
+    let room = ListRoom.new(PROBLEM_WORDS);
+    let left = u.alternatives(head);
+    while True {
+        let alternative = u.next(left);
+        if alternative is None {
+            break;
+        }
+        let query = u.rows.cons(u.budget, alternative, rest)?;
+        let rows = Ids.of(u.budget, problem.rows)?;
+        room.grow(u.budget, len(parts), 1)?;
+        parts.append(Problem.new(rows, query, problem.tys));
+    }
+    return Ok(Step.Split(parts));
+}
+
+# The sub-problems of a query whose first column, `col[0]`, allows anything: one for each
+# constructor of its type when the rows name them all, else the rows that allow anything too.
+fn split_wild(
+    u: Usefulness,
+    types: TypeArena,
+    problem: Problem,
+    rest: int,
+    col: tuple<int, int>,
+) -> Result<Step, TooComplex> {
+    let ctors = complete_heads(u, types, problem.rows, col[0])?;
+    if ctors is None {
+        let rows = u.default_rows(problem.rows)?;
+        u.budget.charge(PROBLEM_WORDS)?;
+        return Ok(Step.Split([Problem.new(rows, rest, col[1])]));
+    }
+    let parts: list<Problem> = [];
+    let room = ListRoom.new(PROBLEM_WORDS);
+    for part in u.specialize(types, problem.rows, ctors, col)? {
+        let query = u.wild_prefix(part.arity, rest)?;
+        room.grow(u.budget, len(parts), 1)?;
+        parts.append(Problem.new(part.rows, query, part.tys));
+    }
+    return Ok(Step.Split(parts));
+}
+
+# The constructors of `ty` in domain order when the first column of `rows` names every one
+# of them; `None` otherwise.
+fn complete_heads(
+    u: Usefulness,
+    types: TypeArena,
+    rows: list<int>,
+    ty: int,
+) -> Result<list<int> | None, TooComplex> {
+    let domain = match_domain.domain(types, ty);
+    if domain is None {
+        return Ok(None);
+    }
+    let count = domain.count();
+    u.budget.charge(count)?;
+    let named = u.head_ctors(rows)?;
+    if len(named) == 0 or len(named) < count {
+        return Ok(None);
+    }
+    let all = Ids.new();
+    for index in range(count) {
+        let id = u.ctor(domain.nth(index))?;
+        if not match_budget.holds(named, id) {
+            return Ok(None);
+        }
+        all.add(u.budget, id)?;
+    }
+    return Ok(all.items);
+}
+
+# Adds the row that starts with `head`, no `|`, before `rest` to the parts of `out` whose
+# constructor it can match. `slots` has the index in `out` of each constructor, sorted.
+fn specialize_row(
+    u: Usefulness,
+    out: list<Specialized>,
+    slots: list<tuple<int, int>>,
+    head: int,
+    rest: int,
+) -> Result<None, TooComplex> {
+    let budget = u.budget;
+    match u.shapes[head] {
+        Shape.Ctor(named, fields) => {
+            let slot = slot_of(slots, named);
+            if slot is not None {
+                budget.charge(1 + u.rows.len(fields))?;
+                out[slot].rows.add(budget, u.rows.concat(budget, fields, rest)?)?;
+            }
+        }
+        Shape.Wild => {
+            for part in out {
+                budget.charge(1 + part.arity)?;
+                part.rows.add(budget, u.wild_prefix(part.arity, rest)?)?;
+            }
+        }
+        # No alternative is itself an `Or`.
+        Shape.Or(_) => {}
+    }
+    return Ok(None);
+}
+
+fn slot_of(slots: list<tuple<int, int>>, ctor: int) -> int | None {
+    let (mut low, mut high) = (0, len(slots));
+    while low < high {
+        let mid = (low + high) // 2;
+        if slots[mid][0] < ctor {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    if low < len(slots) and slots[low][0] == ctor {
+        return slots[low][1];
+    }
+    return None;
+}

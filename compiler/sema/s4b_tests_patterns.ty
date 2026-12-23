@@ -1,0 +1,414 @@
+# Self-tests of patterns against the types at their positions: literals, `None`, `Ok` and
+# `Err`, tuples, bindings and `|`.
+
+import sema.s4b_tests_support as tests;
+
+fn test_literals() {
+    tests.judge(
+        "literals",
+        [],
+        [
+            tests.over("int", ["0", "-7", "9223372036854775807", "-9223372036854775808", "_"]),
+            tests.over("bool", ["True", "False"]),
+            tests.over("str", ["\"\"", "\"a\\n\"", "_"]),
+            tests.over("int | None", ["1", "None", "_"]),
+            tests.over("bool | None", ["True", "None", "False"]),
+            tests.over("str | None", ["\"x\"", "_"]),
+        ],
+        [
+            "f0: [; ; ; ; ] 395", "f1: [; ] 338", "f2: [; ; ] 284", "f3: [; ; ] 449",
+            "f4: [; ; ] 619", "f5: [; ] 271",
+        ],
+    );
+}
+
+fn test_literals_of_another_type() {
+    tests.judge(
+        "literals of another type",
+        [],
+        [
+            tests.over("int", ["True", "\"a\"", "1", "_"]),
+            tests.over("bool", ["1", "\"a\"", "x"]),
+            tests.over("str", ["1", "True", "\"a\""]),
+            tests.over("int | None", ["\"a\"", "None", "x"]),
+            tests.over("float", ["1", "x"]),
+            tests.over("list<int>", ["1", "None", "x"]),
+            tests.over("tuple<int, int>", ["1", "(1, 2)"]),
+        ],
+        [
+            "f0: [; ; ; ] 164",
+            "  3:9 mismatched types: expected `int`, found `bool` / ^[True] expected `int`, found `bool` / note: a pattern must match the type of the value at its position",
+            "  4:9 mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+            "f1: [; ; bool] 164",
+            "  11:9 mismatched types: expected `bool`, found `int` / ^[1] expected `bool`, found `int` / note: a pattern must match the type of the value at its position",
+            "  12:9 mismatched types: expected `bool`, found `str` / ^[\"a\"] expected `bool`, found `str` / note: a pattern must match the type of the value at its position",
+            "f2: [; ; ] 164",
+            "  18:9 mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / note: a pattern must match the type of the value at its position",
+            "  19:9 mismatched types: expected `str`, found `bool` / ^[True] expected `str`, found `bool` / note: a pattern must match the type of the value at its position",
+            "f3: [; ; int | None] 94",
+            "  25:9 mismatched types: expected `int | None`, found `str` / ^[\"a\"] expected `int | None`, found `str` / note: a pattern must match the type of the value at its position",
+            "f4: [; float] 94",
+            "  32:9 mismatched types: expected `float`, found `int` / ^[1] expected `float`, found `int` / note: a pattern must match the type of the value at its position",
+            "f5: [; ; list<int>] 164",
+            "  38:9 mismatched types: expected `list<int>`, found `int` / ^[1] expected `list<int>`, found `int` / note: a pattern must match the type of the value at its position",
+            "  39:9 mismatched types: expected `list<int>`, found `None` / ^[None] expected `list<int>`, found `None` / note: a pattern must match the type of the value at its position",
+            "f6: [; ] 98",
+            "  45:9 mismatched types: expected `tuple<int, int>`, found `int` / ^[1] expected `tuple<int, int>`, found `int` / note: a pattern must match the type of the value at its position",
+        ],
+    );
+}
+
+fn test_none() {
+    tests.judge(
+        "`None`",
+        [],
+        [
+            tests.over("int | None", ["None", "_"]),
+            tests.over("int", ["None", "_"]),
+            tests.over("Result<None, str>", ["Ok(None)", "Err(None)", "Err(_)"]),
+            tests.over("tuple<int | None, bool>", ["(None, None)", "_"]),
+            tests.over("bytes", ["None"]),
+        ],
+        [
+            "f0: [; ] 283",
+            "f1: [; ] 94",
+            "  9:9 mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None` / note: a pattern must match the type of the value at its position",
+            "f2: [; ; ] 281",
+            "  16:13 mismatched types: expected `str`, found `None` / ^[None] expected `str`, found `None` / note: a pattern must match the type of the value at its position",
+            "f3: [; ] 94",
+            "  22:16 mismatched types: expected `bool`, found `None` / ^[None] expected `bool`, found `None` / note: a pattern must match the type of the value at its position",
+            "f4: [] 94",
+            "  28:9 mismatched types: expected `bytes`, found `None` / ^[None] expected `bytes`, found `None` / note: a pattern must match the type of the value at its position",
+        ],
+    );
+}
+
+fn test_ok_and_err() {
+    tests.judge(
+        "`Ok` and `Err`",
+        [],
+        [
+            tests.over("Result<int, str>", ["Ok(1)", "Err(\"e\")", "Ok(x)", "Err(y)"]),
+            tests.over("Result<int, str> | None", ["Ok(1)", "None", "Err(e)", "Ok(_)"]),
+            tests.over("Result<int, str>", ["Ok(\"a\")", "Err(1)", "Ok(None)"]),
+            tests.over("int", ["Ok(x)", "Err(Ok(y))", "z"]),
+            tests.over("int | None", ["Ok(1)", "Err(_)"]),
+        ],
+        [
+            "f0: [; ; int; str] 677",
+            "f1: [; ; str; ] 884",
+            "f2: [; ; ] 234",
+            "  19:12 mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+            "  20:13 mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / note: a pattern must match the type of the value at its position",
+            "  21:12 mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None` / note: a pattern must match the type of the value at its position",
+            "f3: [{unknown}; {unknown}; int] 164",
+            "  26:9 mismatched types: expected `int`, found `Ok(...)` / ^[Ok(x)] expected `int`, found `Ok(...)` / note: a pattern must match the type of the value at its position",
+            "  27:9 mismatched types: expected `int`, found `Err(...)` / ^[Err(Ok(y))] expected `int`, found `Err(...)` / note: a pattern must match the type of the value at its position",
+            "f4: [; ] 168",
+            "  33:9 mismatched types: expected `int | None`, found `Ok(...)` / ^[Ok(1)] expected `int | None`, found `Ok(...)` / note: a pattern must match the type of the value at its position",
+            "  34:9 mismatched types: expected `int | None`, found `Err(...)` / ^[Err(_)] expected `int | None`, found `Err(...)` / note: a pattern must match the type of the value at its position",
+        ],
+    );
+}
+
+fn test_tuples() {
+    tests.judge(
+        "tuples",
+        [],
+        [
+            tests.over("tuple<int, bool>", ["(1, True)", "(x, False)", "(_, True)"]),
+            tests.over("tuple<int>", ["(1,)", "(x,)"]),
+            tests.over("tuple<int, bool> | None", ["(1, _)", "None", "(x, y)"]),
+            tests.over("tuple<int, bool>", ["(1,)", "(1, True, x)", "(True, 1)", "(a, (b, c))"]),
+            tests.over("int", ["(1, 2)", "(x,)", "(1, (y, 2), Ok(z))"]),
+            tests.over("tuple<tuple<int, bool>, int>", ["((1, True), 2)", "((a, b), c)"]),
+        ],
+        [
+            "f0: [; int; ] 714",
+            "f1: [; int] 382",
+            "f2: [; ; int, bool] 725",
+            "f3: [; {unknown}; ; int, {unknown}, {unknown}] 386",
+            "  23:9 mismatched types: expected `tuple<int, bool>`, found a tuple of 1 member / ^[(1,)] expected `tuple<int, bool>`, found a tuple of 1 member / note: a pattern must match the type of the value at its position",
+            "  24:9 mismatched types: expected `tuple<int, bool>`, found a tuple of 3 members / ^[(1, True, x)] expected `tuple<int, bool>`, found a tuple of 3 members / note: a pattern must match the type of the value at its position",
+            "  25:10 mismatched types: expected `int`, found `bool` / ^[True] expected `int`, found `bool` / note: a pattern must match the type of the value at its position",
+            "  25:16 mismatched types: expected `bool`, found `int` / ^[1] expected `bool`, found `int` / note: a pattern must match the type of the value at its position",
+            "  26:13 mismatched types: expected `bool`, found a tuple of 2 members / ^[(b, c)] expected `bool`, found a tuple of 2 members / note: a pattern must match the type of the value at its position",
+            "f4: [; {unknown}; {unknown}, {unknown}] 246",
+            "  31:9 mismatched types: expected `int`, found a tuple of 2 members / ^[(1, 2)] expected `int`, found a tuple of 2 members / note: a pattern must match the type of the value at its position",
+            "  32:9 mismatched types: expected `int`, found a tuple of 1 member / ^[(x,)] expected `int`, found a tuple of 1 member / note: a pattern must match the type of the value at its position",
+            "  33:9 mismatched types: expected `int`, found a tuple of 3 members / ^[(1, (y, 2), Ok(z))] expected `int`, found a tuple of 3 members / note: a pattern must match the type of the value at its position",
+            "f5: [; int, bool, int] 663",
+        ],
+    );
+}
+
+fn test_bindings() {
+    tests.judge(
+        "bindings",
+        ["union M { V(int, int) }"],
+        [
+            tests.over("int", ["x"]),
+            tests.over("int", ["mut x"]),
+            tests.over("tuple<int, int>", ["(x, y)"]),
+            tests.over("tuple<int, int>", ["(x, x)", "(y, mut y)"]),
+            tests.over("tuple<int, tuple<int, int>>", ["(x, (y, x))", "(a, (a, a))"]),
+            tests.over("M", ["M.V(k, k)"]),
+            tests.over("Result<None, None>", ["Ok(n)", "Err(mut n)"]),
+            tests.over("Result<None, int>", ["Ok(_)", "Err(n)"]),
+            tests.over("int", ["subject", "print"]),
+        ],
+        [
+            "f0: [int] 139",
+            "f1: [int] 139",
+            "f2: [int, int] 275",
+            "f3: [int; int] 134",
+            "  19:13 19:10 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  20:17 20:10 identifier `y` is bound more than once in the same pattern / ^[y] bound again here / -[y] first bound here",
+            "f4: [int, int; int] 189",
+            "  25:17 25:10 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  26:14 26:10 identifier `a` is bound more than once in the same pattern / ^[a] bound again here / -[a] first bound here",
+            "  26:17 26:10 identifier `a` is bound more than once in the same pattern / ^[a] bound again here / -[a] first bound here",
+            "f5: [int] 79",
+            "  31:16 31:13 identifier `k` is bound more than once in the same pattern / ^[k] bound again here / -[k] first bound here",
+            "f6: [{unknown}; {unknown}] 154",
+            "  36:12 cannot declare `n` with type `None` / ^[n] this payload is `None` / help: use `_` or `None` to ignore a unit payload",
+            "  37:17 cannot declare `n` with type `None` / ^[n] this payload is `None` / help: use `_` or `None` to ignore a unit payload",
+            "f7: [; int] 355",
+            "f8: [int; int] 193",
+            "  49:9 48:9 unreachable match arm / ^[print] this pattern is already covered by earlier arms / -[subject] this earlier arm already covers all values",
+        ],
+    );
+}
+
+fn test_bindings_inside() {
+    tests.judge(
+        "bindings inside `|`",
+        [],
+        [
+            tests.over("int", ["1 | x", "_"]),
+            tests.over("tuple<int, int>", [
+                "(1, a) | (b, 2)",
+                "(c, 1 | d)",
+                "(1 | e, 2 | f)",
+                "g",
+            ]),
+            tests.over("Result<int, int>", ["Ok(a) | Err(a)", "Ok(1 | mut b)", "_"]),
+            tests.over("int", ["x | y | 1", "z | \"a\""]),
+            tests.over("Result<None, int>", ["Ok(a) | Err(1)"]),
+            tests.over("tuple<int, int>", ["(x, x | 1)"]),
+        ],
+        [
+            "f0: [{unknown}; ] 87",
+            "  3:13 bindings are not supported in `|` patterns / ^[x] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "f1: [{unknown}, {unknown}; int, {unknown}; {unknown}, {unknown}; tuple<int, int>] 276",
+            "  9:13 bindings are not supported in `|` patterns / ^[a] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "  10:17 bindings are not supported in `|` patterns / ^[d] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "  11:14 bindings are not supported in `|` patterns / ^[e] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "  11:21 bindings are not supported in `|` patterns / ^[f] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "f2: [{unknown}, {unknown}; {unknown}; ] 150",
+            "  17:12 bindings are not supported in `|` patterns / ^[a] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "  18:20 bindings are not supported in `|` patterns / ^[b] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "f3: [{unknown}, {unknown}; {unknown}] 220",
+            "  24:9 bindings are not supported in `|` patterns / ^[x] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "  25:9 bindings are not supported in `|` patterns / ^[z] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "  25:13 mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+            "f4: [{unknown}] 87",
+            "  30:12 bindings are not supported in `|` patterns / ^[a] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "f5: [int, {unknown}] 87",
+            "  35:13 bindings are not supported in `|` patterns / ^[x] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+        ],
+    );
+}
+
+fn test_nested() {
+    tests.judge(
+        "nested `|`",
+        [],
+        [
+            tests.over("int", ["(1 | 2) | 3", "_"]),
+            tests.over("int | None", ["1 | (None | 2)", "_"]),
+            tests.over("tuple<bool, bool>", ["(True | False, True) | ((False | True), False)"]),
+            tests.over("bool", ["(True | (False | True)) | False"]),
+        ],
+        [
+            "f0: [; ] 474",
+            "f1: [; ] 780",
+            "f2: [] 1328",
+            "f3: [] 821",
+            "  20:26 unreachable pattern in `|` / ^[True] this pattern is already covered by an earlier pattern",
+            "  20:35 unreachable pattern in `|` / ^[False] this pattern is already covered by an earlier pattern",
+        ],
+    );
+}
+
+fn test_a_mistake_inside() {
+    tests.judge(
+        "a mistake inside `|`",
+        [],
+        [
+            tests.over("int", ["1 | \"a\" | 2", "_"]),
+            tests.over("bool | None", ["None | 1 | (True, x)", "True"]),
+            tests.over("int", ["(1 | \"b\") | \"c\""]),
+        ],
+        [
+            "f0: [; ] 94",
+            "  3:13 mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+            "f1: [{unknown}; ] 231",
+            "  9:16 mismatched types: expected `bool | None`, found `int` / ^[1] expected `bool | None`, found `int` / note: a pattern must match the type of the value at its position",
+            "  9:20 mismatched types: expected `bool | None`, found a tuple of 2 members / ^[(True, x)] expected `bool | None`, found a tuple of 2 members / note: a pattern must match the type of the value at its position",
+            "  9:27 bindings are not supported in `|` patterns / ^[x] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "f2: [] 164",
+            "  15:14 mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+            "  15:21 mismatched types: expected `int`, found `str` / ^[\"c\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+        ],
+    );
+}
+
+fn test_constants() {
+    tests.judge(
+        "constants",
+        ["const LIM: int = 3;", "const NAME: str = \"n\";"],
+        [
+            tests.over("int", ["LIM", "_"]),
+            tests.over("int", ["mut LIM"]),
+            tests.over("tuple<int, str>", ["(LIM, NAME)", "(1, NAME)", "(lim, name)"]),
+            tests.over("int", ["1 | LIM", "x"]),
+            tests.over("Result<None, int>", ["Ok(LIM)", "Err(_)"]),
+        ],
+        [
+            "f0: [{unknown}; ] 100",
+            "  5:9 pattern binding `LIM` shadows constant `LIM` / ^[LIM] this binds a new variable / help: constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
+            "f1: [{unknown}] 100",
+            "  11:13 pattern binding `LIM` shadows constant `LIM` / ^[LIM] this binds a new variable / help: constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
+            "f2: [{unknown}, {unknown}; {unknown}; int, str] 252",
+            "  16:10 pattern binding `LIM` shadows constant `LIM` / ^[LIM] this binds a new variable / help: constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
+            "  16:15 pattern binding `NAME` shadows constant `NAME` / ^[NAME] this binds a new variable / help: constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
+            "  17:13 pattern binding `NAME` shadows constant `NAME` / ^[NAME] this binds a new variable / help: constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
+            "f3: [{unknown}; int] 87",
+            "  23:13 bindings are not supported in `|` patterns / ^[LIM] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "f4: [{unknown}; ] 100",
+            "  29:12 pattern binding `LIM` shadows constant `LIM` / ^[LIM] this binds a new variable / help: constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
+        ],
+    );
+}
+
+fn test_types_no_pattern_but_a_wildcard_covers() {
+    tests.judge(
+        "types no pattern but a wildcard covers",
+        ["struct S { a: int }"],
+        [
+            tests.over("float", ["_"]),
+            tests.over("S", ["x"]),
+            tests.over("list<int>", ["mut x"]),
+            tests.over("dict<str, int>", ["_", "x"]),
+            tests.over("S | None", ["None", "s"]),
+            tests.over("set<int> | None", ["None"]),
+        ],
+        [
+            "f0: [] 139",
+            "f1: [S] 139",
+            "f2: [list<int>] 139",
+            "f3: [; dict<str, int>] 193",
+            "  20:9 19:9 unreachable match arm / ^[x] this pattern is already covered by earlier arms / -[_] this earlier arm already covers all values",
+            "f4: [; S] 395",
+            "f5: [] 461",
+            "  30:5 non-exhaustive match / ^[match] missing pattern: `_` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+fn test_subjects_of_an_unknown_type_and_of_type_none() {
+    tests.judge(
+        "subjects of an unknown type and of type `None`",
+        [],
+        [
+            tests.over("Nope", ["_", "x", "_"]),
+            tests.over("Nope", ["1", "(a, b)", "Ok(1 | z)", "None"]),
+            tests.over("None", ["None", "None"]),
+            tests.over("None", ["_", "None"]),
+            tests.over("None", ["1 | None"]),
+            tests.over("None", ["x"]),
+            tests.over("tuple<Nope, bool>", ["(1, True)", "(x, True)"]),
+        ],
+        [
+            "  1:16 cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "  8:16 cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "  38:22 cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "f0: [; {unknown}; ] 24",
+            "f1: [; {unknown}, {unknown}; {unknown}; ] 87",
+            "  12:16 bindings are not supported in `|` patterns / ^[z] a binding inside `|` / help: split into separate arms, or replace the binding with `_`",
+            "f2: [; ] 404",
+            "  19:9 unreachable match arm / ^[None] this pattern is already covered by earlier arms",
+            "f3: [; ] 274",
+            "  25:9 24:9 unreachable match arm / ^[None] this pattern is already covered by earlier arms / -[_] this earlier arm already covers all values",
+            "f4: [] 94",
+            "  30:9 mismatched types: expected `None`, found `int` / ^[1] expected `None`, found `int` / note: a pattern must match the type of the value at its position",
+            "f5: [{unknown}] 89",
+            "  35:9 cannot declare `x` with type `None` / ^[x] this payload is `None` / help: use `_` or `None` to ignore a unit payload",
+            "f6: [; {unknown}] 24",
+        ],
+    );
+}
+
+fn test_mistakes_inside_a_pattern_that_failed() {
+    tests.judge(
+        "mistakes inside a pattern that failed",
+        ["union U { A, B(int), C(x: int, y: bool | None) }"],
+        [
+            tests.over("int", ["Ok((x, x))", "Err(U.B(y, y))"]),
+            tests.over("int", ["(x, (x, 1), U.Nope(x))", "(a,)"]),
+            tests.over("bool", ["U.B((x, x))", "U.C(x=(y, y), ..)"]),
+            tests.over("U", [
+                "U.A((x, x))",
+                "U.B((x, x), 1)",
+                "U.C(zz=(x, x), ..)",
+                "U.C(x=1, x=(y, y), ..)",
+                "U.Nope((x, x))",
+            ]),
+        ],
+        [
+            "f0: [{unknown}; {unknown}] 274",
+            "  4:9 mismatched types: expected `int`, found `Ok(...)` / ^[Ok((x, x))] expected `int`, found `Ok(...)` / note: a pattern must match the type of the value at its position",
+            "  4:16 4:13 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  5:9 mismatched types: expected `int`, found `Err(...)` / ^[Err(U.B(y, y))] expected `int`, found `Err(...)` / note: a pattern must match the type of the value at its position",
+            "  5:20 5:17 identifier `y` is bound more than once in the same pattern / ^[y] bound again here / -[y] first bound here",
+            "f1: [{unknown}; {unknown}] 282",
+            "  10:9 mismatched types: expected `int`, found a tuple of 3 members / ^[(x, (x, 1), U.Nope(x))] expected `int`, found a tuple of 3 members / note: a pattern must match the type of the value at its position",
+            "  10:14 10:10 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  10:28 10:10 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  11:9 mismatched types: expected `int`, found a tuple of 1 member / ^[(a,)] expected `int`, found a tuple of 1 member / note: a pattern must match the type of the value at its position",
+            "f2: [{unknown}; {unknown}] 274",
+            "  16:9 mismatched types: expected `bool`, found `U` / ^[U.B((x, x))] expected `bool`, found `U` / note: a pattern must match the type of the value at its position",
+            "  16:17 16:14 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  17:9 mismatched types: expected `bool`, found `U` / ^[U.C(x=(y, y), ..)] expected `bool`, found `U` / note: a pattern must match the type of the value at its position",
+            "  17:19 17:16 identifier `y` is bound more than once in the same pattern / ^[y] bound again here / -[y] first bound here",
+            "f3: [{unknown}; {unknown}; {unknown}; {unknown}; {unknown}] 639",
+            "  22:9 unit variant `U.A` has no payload / ^[U.A((x, x))] this variant carries nothing / help: write `U.A` without `(...)`",
+            "  22:17 22:14 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  23:9 `U.B` has 1 field, but this pattern has 2 / ^[U.B((x, x), 1)] expected 1 sub-pattern(s)",
+            "  23:17 23:14 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  24:13 `U.C` has no field `zz` / ^[zz] unknown field / help: `U.C` has the fields `x`, `y`",
+            "  24:20 24:17 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  25:18 field `x` specified twice / ^[x] already matched",
+            "  25:24 25:21 identifier `y` is bound more than once in the same pattern / ^[y] bound again here / -[y] first bound here",
+            "  26:11 `U` has no variant `Nope` / ^[Nope] unknown variant / help: `U` has `A`, `B`, `C`",
+            "  26:20 26:17 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+        ],
+    );
+}
+
+pub fn run() {
+    test_literals();
+    test_literals_of_another_type();
+    test_none();
+    test_ok_and_err();
+    test_tuples();
+    test_bindings();
+    test_bindings_inside();
+    test_nested();
+    test_a_mistake_inside();
+    test_constants();
+    test_types_no_pattern_but_a_wildcard_covers();
+    test_subjects_of_an_unknown_type_and_of_type_none();
+    test_mistakes_inside_a_pattern_that_failed();
+}

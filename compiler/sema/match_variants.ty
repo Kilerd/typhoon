@@ -1,0 +1,456 @@
+# Checking the patterns of variants: `E.V`, `E.V(p, ...)`, `E.V(name=p, ..)`, also written
+# through `Self` or the module of `E`.
+
+import ast.items.EnumKind;
+import ast.patterns.NamedPatField;
+import ast.patterns.Pattern;
+import ast.patterns.VariantPatArgs;
+import ast.types.Ident;
+import ast.types.Path;
+import sema.enums_construct;
+import sema.fields;
+import sema.match_check;
+import sema.match_check.PatCx;
+import sema.match_pats.Ctor;
+import sema.match_pats.Pat;
+import sema.match_report.Report;
+import sema.mod_names;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_modules.UNRESOLVED;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+import sema.types_names;
+
+# The words of the place that a field of a named variant takes while its pattern is looked
+# for, and of the pattern itself.
+const FIELD_WORDS: int = 16;
+
+# The variant a pattern names: its union or enum, its name there, and its payload.
+struct Named {
+    enum_id: int
+    variant: Ident
+    shape: VariantShape
+}
+
+impl Named {
+    # `E.V` as a diagnostic writes it. A name can be long, so this is made for an error only.
+    fn path(self, c: Checker) -> str {
+        return enums_construct.variant_path(c, self.enum_id, self.variant);
+    }
+}
+
+pub trait VariantPatterns {
+    fn variant_pattern(
+        self,
+        cx: PatCx,
+        path: tuple<Path, Ident>,
+        args: VariantPatArgs,
+        ty: int,
+        span: tuple<int, int, int>,
+    ) -> Pat;
+}
+
+impl VariantPatterns for Checker {
+    # `E.V`, `E.V(...)`, `Self.V(...)` or `mod.E.V(...)`, whose type and variant are `path`.
+    fn variant_pattern(
+        self,
+        cx: PatCx,
+        path: tuple<Path, Ident>,
+        args: VariantPatArgs,
+        ty: int,
+        span: tuple<int, int, int>,
+    ) -> Pat {
+        let (type_path, variant) = path;
+        let (outer, optional) = self.present_layer(ty);
+        let id = pattern_enum(self, cx, type_path, outer, ty, span);
+        if id is None {
+            cx.failed = True;
+            check_failed_args(self, cx, args);
+            return Pat.wild(span);
+        }
+        let enum_ty = self.types.enum_ty(id);
+        if outer != enum_ty {
+            self.pattern_mismatch(cx, span, ty, f"`{self.types.name(enum_ty)}`");
+            check_failed_args(self, cx, args);
+            return Pat.wild(span);
+        }
+        let tag = self.types.variant_index(id, variant.as_str());
+        if tag is None {
+            cx.report(self, enums_construct.no_variant(self, id, variant));
+            cx.failed = True;
+            check_failed_args(self, cx, args);
+            return Pat.wild(span);
+        }
+        let named = Named(
+            enum_id=id,
+            variant=variant,
+            shape=self.types.enum_info(id).variants[tag].shape,
+        );
+        let checked = variant_fields(self, cx, named, args, span);
+        if checked is None {
+            cx.failed = True;
+            return Pat.wild(span);
+        }
+        return match_check.wrap_present(Pat.ctor(Ctor.Variant(tag), checked, span), optional);
+    }
+}
+
+# The union or enum that the type path of a variant pattern names: `E`, `mod.E`, which was
+# rewritten into its key, `Self`, or a generic one whose type arguments come from `outer`,
+# the type at the position. `None` after reporting that it names none.
+fn pattern_enum(
+    c: Checker,
+    cx: PatCx,
+    type_path: Path,
+    outer: int,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> int | None {
+    let name = type_path.as_ident();
+    if name is None {
+        return None;
+    }
+    let text = name.as_str();
+    if text == UNRESOLVED {
+        return None;
+    }
+    let param = c.type_param(text);
+    if param is not None {
+        match c.types.get(param) {
+            TypeKind.Enum(id) => { return id; }
+            _ => {}
+        }
+        let label = if text != "Self" { "a type parameter, not a union or enum" } else { NO_ENUM };
+        report_no_enum(c, cx, type_path, label);
+        return None;
+    }
+    let key = c.key_of(name);
+    if key in c.enums {
+        return c.enums[key].id;
+    }
+    if key in c.generics.enums {
+        return generic_enum(c, cx, type_path, key, outer, ty, span);
+    }
+    if key not in c.poisoned {
+        report_no_enum(c, cx, type_path, NO_ENUM);
+    }
+    return None;
+}
+
+const NO_ENUM: str = "not a union or enum";
+
+# The instance of the generic union `key` that `outer` is.
+fn generic_enum(
+    c: Checker,
+    cx: PatCx,
+    type_path: Path,
+    key: str,
+    outer: int,
+    ty: int,
+    span: tuple<int, int, int>,
+) -> int | None {
+    if c.generics.enums[key].poisoned or outer == types_defs.TYPE_ERROR {
+        return None;
+    }
+    match c.types.get(outer) {
+        TypeKind.Enum(id) => {
+            let nominal = Nominal.Enum(id);
+            if nominal in c.generics.origins {
+                if c.generics.origins[nominal].template == key {
+                    return id;
+                }
+            }
+        }
+        _ => {}
+    }
+    c.pattern_mismatch(cx, span, ty, f"`{c.display_item(key, type_path.span())}`");
+    return None;
+}
+
+fn report_no_enum(c: Checker, cx: PatCx, type_path: Path, label: str) {
+    let report = Report.error("cannot find union or enum `{}`", [type_path.text()]);
+    report.add_label(type_path.span(), label, []);
+    report.add_help("a variant or member pattern is written `Union.Variant` or `Enum.Member`", []);
+    cx.report(c, report);
+}
+
+# The sub-patterns of the variant `named`, one for each field of its payload in declaration
+# order; `None` after reporting a mismatch with its shape.
+fn variant_fields(
+    c: Checker,
+    cx: PatCx,
+    named: Named,
+    args: VariantPatArgs,
+    span: tuple<int, int, int>,
+) -> list<Pat> | None {
+    match named.shape {
+        VariantShape.Unit => {
+            match args {
+                VariantPatArgs.Unit => { return []; }
+                _ => { report_no_payload(c, cx, named, span); }
+            }
+        }
+        VariantShape.Tuple(types) => {
+            match args {
+                VariantPatArgs.Tuple(items) => {
+                    if len(types) == len(items) {
+                        return check_patterns(c, cx, items, types);
+                    }
+                    report_count(c, cx, named, len(types), len(items), span);
+                }
+                VariantPatArgs.Named(fields=written, ..) => {
+                    report_named_args(c, cx, named, len(written) == 0, span);
+                }
+                VariantPatArgs.Unit => {
+                    let holes = ", ".join(["_" for _ in types]);
+                    report_ignored(c, cx, named, holes, span);
+                }
+            }
+        }
+        VariantShape.Named(declared) => {
+            match args {
+                VariantPatArgs.Named(fields=written, rest=rest) => {
+                    return named_fields(c, cx, named, declared, (written, rest), span);
+                }
+                VariantPatArgs.Tuple(_) => { report_positional_args(c, cx, named, span); }
+                VariantPatArgs.Unit => { report_ignored(c, cx, named, "..", span); }
+            }
+        }
+    }
+    check_failed_args(c, cx, args);
+    return None;
+}
+
+# `(...)` after a variant without a payload.
+fn report_no_payload(c: Checker, cx: PatCx, named: Named, span: tuple<int, int, int>) {
+    let path = named.path(c);
+    let is_union = c.types.enum_info(named.enum_id).kind == EnumKind.Union;
+    let what = if is_union { "unit variant" } else { "enum member" };
+    let report = Report.error("{} `{}` has no payload", [what, path]);
+    if is_union {
+        report.add_label(span, "this variant carries nothing", []);
+    } else {
+        report.add_label(span, "this member carries nothing", []);
+    }
+    report.add_help("write `{}` without `(...)`", [path]);
+    cx.report(c, report);
+}
+
+# `written` patterns for a tuple variant of `count` fields.
+fn report_count(
+    c: Checker,
+    cx: PatCx,
+    named: Named,
+    count: int,
+    written: int,
+    span: tuple<int, int, int>,
+) {
+    let path = named.path(c);
+    let plural = if count == 1 { "" } else { "s" };
+    let report = Report.error(
+        "`{}` has {} field{}, but this pattern has {}",
+        [path, f"{count}", plural, f"{written}"],
+    );
+    report.add_label(span, "expected {} sub-pattern(s)", [f"{count}"]);
+    cx.report(c, report);
+}
+
+# Named patterns for a tuple variant, or `..` alone when `only_rest` is set.
+fn report_named_args(
+    c: Checker,
+    cx: PatCx,
+    named: Named,
+    only_rest: bool,
+    span: tuple<int, int, int>,
+) {
+    let path = named.path(c);
+    if only_rest {
+        let report = Report.error(
+            "`..` cannot be used in a pattern for tuple variant `{}`",
+            [path],
+        );
+        report.add_label(span, "`..` only ignores the fields of a named variant", []);
+        report.add_help("write `_` for each field", []);
+        cx.report(c, report);
+        return;
+    }
+    let report = Report.error("tuple variant `{}` takes positional patterns only", [path]);
+    report.add_label(span, "remove the field names", []);
+    cx.report(c, report);
+}
+
+# Positional patterns for a named variant.
+fn report_positional_args(c: Checker, cx: PatCx, named: Named, span: tuple<int, int, int>) {
+    let path = named.path(c);
+    let report = Report.error("named variant `{}` requires named field patterns", [path]);
+    report.add_label(span, "positional sub-patterns", []);
+    report.add_help(
+        "write `field=pattern` for each field, or `{}(..)` to ignore them",
+        [path],
+    );
+    cx.report(c, report);
+}
+
+# A pattern without the payload that its variant carries; `fill` ignores that payload.
+fn report_ignored(
+    c: Checker,
+    cx: PatCx,
+    named: Named,
+    fill: str,
+    span: tuple<int, int, int>,
+) {
+    let path = named.path(c);
+    let report = Report.error("variant `{}` carries a payload", [path]);
+    report.add_label(span, "this pattern does not match its payload", []);
+    report.add_help("write `{}({})` to ignore it", [path, fill]);
+    cx.report(c, report);
+}
+
+# `V(name=p, ...)` and `V(name=p, ..)`, the latter when `args[1]` is set, of the named variant
+# `named`, whose fields are `declared`. The fields the pattern leaves out become wildcards,
+# paid for before they are made; the names of those it misses are listed only when that is an
+# error, without `..`.
+fn named_fields(
+    c: Checker,
+    cx: PatCx,
+    named: Named,
+    declared: list<FieldInfo>,
+    args: tuple<list<NamedPatField>, bool>,
+    span: tuple<int, int, int>,
+) -> list<Pat> | None {
+    if not cx.charge(len(declared) * FIELD_WORDS) {
+        return None;
+    }
+    let slots: list<Pat | None> = [None for _ in declared];
+    let mut ok = True;
+    let mut next = 0;
+    for field in args[0] {
+        let index = field_index(cx, declared, field.name.as_str(), next);
+        if index is None {
+            if cx.spent {
+                return None;
+            }
+            report_unknown_field(c, cx, named, declared, field.name);
+        } else if slots[index] is None {
+            next = index + 1;
+            slots[index] = c.check_pattern(cx, field.pattern, declared[index].ty);
+            continue;
+        } else {
+            let report = Report.error("field `{}` specified twice", [field.name.as_str()]);
+            report.add_label(field.name.span, "already matched", []);
+            cx.report(c, report);
+        }
+        let _ = c.check_pattern(cx, field.pattern, types_defs.TYPE_ERROR);
+        ok = False;
+    }
+    if ok and not args[1] {
+        ok = not report_missing_fields(c, cx, named, declared, slots, span);
+    }
+    if not ok {
+        return None;
+    }
+    let out: list<Pat> = [];
+    for slot in slots {
+        if slot is None {
+            out.append(Pat.wild(span));
+        } else {
+            out.append(slot);
+        }
+    }
+    return out;
+}
+
+# The position of the field `name` among `declared`. The one at `next` is tried first, as
+# fields are mostly written in order; a search of them all is paid for.
+fn field_index(cx: PatCx, declared: list<FieldInfo>, name: str, next: int) -> int | None {
+    if next < len(declared) and declared[next].name == name {
+        return next;
+    }
+    if not cx.charge(len(declared)) {
+        return None;
+    }
+    for i in range(len(declared)) {
+        if declared[i].name == name {
+            return i;
+        }
+    }
+    return None;
+}
+
+fn report_unknown_field(
+    c: Checker,
+    cx: PatCx,
+    named: Named,
+    declared: list<FieldInfo>,
+    name: Ident,
+) {
+    let path = named.path(c);
+    let described = fields.describe_fields(declared);
+    let known = if described is None { "" } else { described };
+    let report = Report.error("`{}` has no field `{}`", [path, name.as_str()]);
+    report.add_label(name.span, "unknown field", []);
+    report.add_help("`{}` has {}", [path, known]);
+    cx.report(c, report);
+}
+
+# Reports the fields without a pattern in `slots`, if there are any.
+fn report_missing_fields(
+    c: Checker,
+    cx: PatCx,
+    named: Named,
+    declared: list<FieldInfo>,
+    slots: list<Pat | None>,
+    span: tuple<int, int, int>,
+) -> bool {
+    let missing: list<str> = [];
+    for i in range(len(slots)) {
+        if slots[i] is None {
+            missing.append(f"`{declared[i].name}`");
+        }
+    }
+    if len(missing) == 0 {
+        return False;
+    }
+    let path = named.path(c);
+    let plural = if len(missing) == 1 { "" } else { "s" };
+    let report = Report.error(
+        "pattern for `{}` is missing field{}: {}",
+        [path, plural, ", ".join(missing)],
+    );
+    report.add_label(span, "these fields are not matched", []);
+    report.add_help("list the remaining fields or add `, ..` to ignore them", []);
+    cx.report(c, report);
+    return True;
+}
+
+# Checks `items` against the field types `types`, which are as many.
+fn check_patterns(
+    c: Checker,
+    cx: PatCx,
+    items: list<Pattern>,
+    types: list<int>,
+) -> list<Pat> {
+    let out: list<Pat> = [];
+    for i in range(len(items)) {
+        out.append(c.check_pattern(cx, items[i], types[i]));
+    }
+    return out;
+}
+
+# `check_failed_patterns` over the arguments of a variant pattern.
+fn check_failed_args(c: Checker, cx: PatCx, args: VariantPatArgs) {
+    match args {
+        VariantPatArgs.Unit => {}
+        VariantPatArgs.Tuple(items) => { c.check_failed_patterns(cx, items); }
+        VariantPatArgs.Named(fields=written, ..) => {
+            for field in written {
+                let _ = c.check_pattern(cx, field.pattern, types_defs.TYPE_ERROR);
+            }
+        }
+    }
+}

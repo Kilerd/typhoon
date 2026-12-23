@@ -1,0 +1,291 @@
+# How a missing pattern reads in a diagnostic.
+
+import sema.debug_text;
+import sema.match_budget;
+import sema.match_domain;
+import sema.match_domain.Fields;
+import sema.match_pats.Ctor;
+import sema.match_usefulness.Usefulness;
+import sema.match_witnesses.Witness;
+import sema.types_core.TypeArena;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+import sema.types_names;
+import support.buf.ByteBuf;
+
+# The missing values `witnesses` of type `ty` as patterns read, each in backquotes.
+pub fn render(
+    types: TypeArena,
+    usefulness: Usefulness,
+    witnesses: list<Witness>,
+    ty: int,
+) -> str {
+    let out = ByteBuf.new();
+    let writer = Writer.new(types, usefulness, out, NO_END);
+    writer.push_list(witnesses, ty);
+    return out.to_str();
+}
+
+# The bytes that `render` makes, or, when they are more than `most`, those up to the end of the
+# piece that goes past it: a name, one character of a literal, or a literal that was counted
+# before. Nothing after that piece is read. A value with many fields can repeat a long text in
+# each, so this is asked before any of it is made.
+pub fn measure(
+    types: TypeArena,
+    usefulness: Usefulness,
+    witnesses: list<Witness>,
+    ty: int,
+    most: int,
+) -> int {
+    let writer = Writer.new(types, usefulness, None, most);
+    writer.push_list(witnesses, ty);
+    return writer.size;
+}
+
+const NO_END: int = 9223372036854775807;
+
+# Writes patterns to `out`, or only counts their bytes when that is `None`; then it makes no text
+# that grows with a name or a literal.
+#
+# `size` are the bytes so far; past `most`, no more is written. The `str` literals are kept by
+# constructor, so that one that is repeated is read once: `literals` has them as written, and
+# `sizes` the bytes of those that were counted to their end.
+struct Writer {
+    types: TypeArena
+    usefulness: Usefulness
+    out: ByteBuf | None
+    size: int
+    most: int
+    literals: dict<int, str>
+    sizes: dict<int, int>
+}
+
+impl Writer {
+    fn new(types: TypeArena, usefulness: Usefulness, out: ByteBuf | None, most: int) -> Self {
+        return Writer(
+            types=types,
+            usefulness=usefulness,
+            out=out,
+            size=0,
+            most=most,
+            literals={},
+            sizes={},
+        );
+    }
+
+    # Whether the text is past `most`: nothing more is written.
+    fn is_full(self) -> bool {
+        return self.size > self.most;
+    }
+
+    fn count(self, bytes: int) {
+        self.size = match_budget.plus(self.size, bytes);
+    }
+
+    fn push(self, text: str) {
+        if self.is_full() {
+            return;
+        }
+        self.count(text.byte_len());
+        let out = self.out;
+        if out is not None {
+            out.push_str(text);
+        }
+    }
+
+    fn push_list(self, witnesses: list<Witness>, ty: int) {
+        for i in range(len(witnesses)) {
+            if self.is_full() {
+                return;
+            }
+            if i > 0 {
+                self.push(", ");
+            }
+            self.push("`");
+            self.push_witness(witnesses[i], ty);
+            self.push("`");
+        }
+    }
+
+    # A missing value of type `ty`.
+    fn push_witness(self, witness: Witness, ty: int) {
+        if self.is_full() {
+            return;
+        }
+        match witness {
+            Witness.Wild => { self.push("_"); }
+            Witness.Ctor(id, fields) => { self.push_ctor(id, fields, ty); }
+        }
+    }
+
+    # The value that the constructor `id` builds of `fields`, of type `ty`.
+    fn push_ctor(self, id: int, fields: list<Witness>, ty: int) {
+        let ctor = self.usefulness.ctor_of(id);
+        let field_types = match_domain.ctor_fields(self.types, ctor, ty);
+        match ctor {
+            Ctor.Variant(tag) => { self.push_variant(tag, fields, field_types, ty); }
+            Ctor.Bool(value) => { self.push(f"{value}"); }
+            Ctor.None_ => { self.push("None"); }
+            # There is no `Some`: a present value reads as itself.
+            Ctor.Present => { self.push_field(fields, field_types, 0); }
+            Ctor.Result(variant) => {
+                self.push(variant.as_str());
+                self.push_fields(fields, field_types);
+            }
+            Ctor.Tuple => {
+                if len(fields) == 1 {
+                    self.push("(");
+                    self.push_field(fields, field_types, 0);
+                    self.push(",)");
+                } else {
+                    self.push_fields(fields, field_types);
+                }
+            }
+            Ctor.Int(value) => { self.push(f"{value}"); }
+            Ctor.Str(value) => { self.push_literal(id, value); }
+        }
+    }
+
+    # The `str` literal `value`, which is the constructor `id`.
+    fn push_literal(self, id: int, value: str) {
+        if self.out is not None {
+            if id not in self.literals {
+                self.literals[id] = quote(value);
+            }
+            self.push(self.literals[id]);
+            return;
+        }
+        if id in self.sizes {
+            self.count(self.sizes[id]);
+            return;
+        }
+        let before = self.size;
+        self.count(2);
+        for ch in value {
+            if self.is_full() {
+                return;
+            }
+            self.count(quoted_size(ch));
+        }
+        self.sizes[id] = self.size - before;
+    }
+
+    # `(a, b)` for `fields`.
+    fn push_fields(self, fields: list<Witness>, field_types: Fields) {
+        self.push("(");
+        for i in range(len(fields)) {
+            if self.is_full() {
+                return;
+            }
+            if i > 0 {
+                self.push(", ");
+            }
+            self.push_field(fields, field_types, i);
+        }
+        self.push(")");
+    }
+
+    fn push_field(self, fields: list<Witness>, field_types: Fields, index: int) {
+        let ty = field_types.at(index);
+        if ty is None {
+            self.push("_");
+        } else {
+            self.push_witness(fields[index], ty);
+        }
+    }
+
+    # `E.V`, `E.V(a, _)`, `E.V(..)` or `E.V(f=p, ..)`: a field of a named variant that may have
+    # any value is left out.
+    fn push_variant(self, tag: int, fields: list<Witness>, field_types: Fields, ty: int) {
+        let id = self.types.enum_of(ty);
+        if id is None {
+            self.push("_");
+            return;
+        }
+        let (module, base) = self.types.enum_pattern_path(id);
+        if module != "" {
+            self.push(module);
+            self.push(".");
+        }
+        let variant = self.types.enum_info(id).variants[tag];
+        self.push(base);
+        self.push(".");
+        self.push(variant.name);
+        match variant.shape {
+            VariantShape.Unit => {}
+            VariantShape.Tuple(_) => { self.push_fields(fields, field_types); }
+            VariantShape.Named(named) => {
+                let mut listed = 0;
+                self.push("(");
+                for i in range(len(fields)) {
+                    if self.is_full() {
+                        return;
+                    }
+                    match fields[i] {
+                        Witness.Wild => {}
+                        Witness.Ctor(_, _) => {
+                            if listed > 0 {
+                                self.push(", ");
+                            }
+                            self.push(named[i].name);
+                            self.push("=");
+                            self.push_field(fields, field_types, i);
+                            listed += 1;
+                        }
+                    }
+                }
+                if listed == 0 {
+                    self.push("..");
+                } else if listed < len(fields) {
+                    self.push(", ..");
+                }
+                self.push(")");
+            }
+        }
+    }
+}
+
+# A `str` literal as written in source, with the escapes the lexer reads: `\0` and the other
+# control characters escaped too, and nothing else, unlike in a string a diagnostic quotes.
+pub fn quote(text: str) -> str {
+    let out = ByteBuf.new();
+    out.push_byte(0x22);
+    for ch in text {
+        match ch {
+            "\"" => { out.push_str("\\\""); }
+            "\\" => { out.push_str("\\\\"); }
+            "\n" => { out.push_str("\\n"); }
+            "\t" => { out.push_str("\\t"); }
+            "\r" => { out.push_str("\\r"); }
+            "\0" => { out.push_str("\\0"); }
+            _ => {
+                let code = ord(ch);
+                if is_control(code) {
+                    out.push_str(f"\\u{{{debug_text.hex(code)}}}");
+                } else {
+                    out.push_str(ch);
+                }
+            }
+        }
+    }
+    out.push_byte(0x22);
+    return out.to_str();
+}
+
+fn is_control(code: int) -> bool {
+    return code < 0x20 or (code >= 0x7F and code < 0xA0);
+}
+
+# The bytes that `quote` writes for the character `ch`.
+fn quoted_size(ch: str) -> int {
+    match ch {
+        "\"" | "\\" | "\n" | "\t" | "\r" | "\0" => { return 2; }
+        _ => {}
+    }
+    let code = ord(ch);
+    if is_control(code) {
+        # `\u{}` and one or two digits.
+        return if code < 0x10 { 5 } else { 6 };
+    }
+    return ch.byte_len();
+}

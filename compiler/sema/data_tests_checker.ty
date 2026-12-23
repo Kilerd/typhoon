@@ -398,7 +398,8 @@ fn test_deep_instantiation() {
     for i in range(9) {
         c.generics.stack.append(Frame(what=f"f{i}", at=t.sp(10 * i, 10 * i + 1)));
     }
-    c.error(mk_error("bad", t.sp(5, 6)));
+    let room = c.report(mk_error("bad", t.sp(5, 6)));
+    t.check_true(room == 4 * 40 + 8 * 44 + 54, "the room of four labels and nine notes");
     let nine = c.diags.items[0];
     t.check_true(nine.notes == [
         "in instantiation of `f8`", "in instantiation of `f7`", "in instantiation of `f6`",
@@ -423,8 +424,8 @@ fn test_deep_instantiation() {
 fn test_unrolled_repeats() {
     let c = mk_checker();
     c.fn_state.reflect.depth = 1;
-    c.error(mk_error("bad field", t.sp(1, 2)));
-    c.error(mk_error("bad field", t.sp(1, 2)));
+    t.check_true(c.report(mk_error("bad field", t.sp(1, 2))) == 0, "nothing is added");
+    t.check_true(c.report(mk_error("bad field", t.sp(1, 2))) is None, "dropped");
     c.error(mk_error("bad field", t.sp(3, 4)));
     t.check_int(c.diags.len(), 2, "an unrolled body reports a mistake once");
     t.check_int(len(c.diags.items[0].notes), 0, "without instantiation notes");
@@ -439,15 +440,20 @@ fn test_std_diagnostics() {
         + "this is a bug in the Typhoon compiler";
     let c = mk_checker();
     let inside = (1, 40, 41);
-    c.error(mk_error("internal", inside));
+    t.check_true(c.report(mk_error("internal", inside)) == bug.byte_len(), "the note as it is");
     t.check_true(c.diags.items[0].notes == [bug], "an error inside std is ours");
     t.check_str(labels_text(c.diags.items[0]), "40:P here", "no import is known");
     c.modules.entry_imports[1] = t.sp(7, 9);
     let noted = mk_error("internal", inside);
     noted.add_note(bug);
-    c.error(noted);
+    t.check_true(c.report(noted) == "reached through this import".byte_len(), "the label as it is");
     t.check_int(len(noted.notes), 1, "the note is not repeated");
     t.check_str(labels_text(noted), "40:P here; 7:S reached through this import", "import");
+    let both = "reached through this import".byte_len() + bug.byte_len();
+    t.check_true(c.report(mk_error("again", inside)) == both, "the label and the note");
+    let bare = diag_types.Diagnostic.error("no place");
+    t.check_true(c.report(bare) == 0, "an error without a label");
+    t.check_true(c.report(mk_error("nowhere", diag_types.span_dummy())) == 0, "no place in a file");
     let user = mk_error("yours", t.sp(3, 4));
     c.error(user);
     t.check_true(len(user.notes) == 0, "an error in user code is left alone");
@@ -456,7 +462,7 @@ fn test_std_diagnostics() {
     c.generics.stack.append(Frame(what="join<int>", at=t.sp(20, 21)));
     c.generics.stack.append(Frame(what="push<int>", at=(1, 50, 51)));
     let used = mk_error("no such method", inside);
-    c.error(used);
+    t.check_true(c.report(used) == 2 * 40 + 2 * 44, "the room of two labels and two notes");
     t.check_str(
         labels_text(used),
         "40:S here; 50:S `push<int>` instantiated here; 20:P `join<int>` instantiated here",
@@ -473,7 +479,7 @@ fn test_std_diagnostics() {
         c.generics.stack.append(Frame(what=f"s{i}", at=(1, i, i + 1)));
     }
     let deep = mk_error("deep", inside);
-    c.error(deep);
+    t.check_true(c.report(deep) == 5 * 40 + 6 * 44, "one label more than the stack adds");
     t.check_true(labels_text(deep).endswith("; 30:P `use<int>` instantiated here"), "added");
 }
 

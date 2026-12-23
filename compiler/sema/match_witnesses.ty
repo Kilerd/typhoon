@@ -1,0 +1,426 @@
+# The missing values of a non-exhaustive `match`, found depth-first with constructors in
+# domain order. The search keeps its own stack, one frame per column, and enters only the
+# sub-problems that `match_solve` says have a missing value, so the work follows the
+# witnesses it finds rather than every way of covering the rest.
+#
+# A witness is built only as it is listed: a constructor no row names gets its fields when a
+# row that starts with it is, and the rows below it are moved up rather than copied, except
+# where another constructor no row names starts rows with them too.
+
+import sema.match_budget;
+import sema.match_budget.Budget;
+import sema.match_budget.Ids;
+import sema.match_budget.ListRoom;
+import sema.match_budget.TooComplex;
+import sema.match_domain;
+import sema.match_domain.Domain;
+import sema.match_lists.NIL;
+import sema.match_pats.Ctor;
+import sema.match_solve;
+import sema.match_solve.Specialized;
+import sema.match_usefulness.Problem;
+import sema.match_usefulness.Usefulness;
+import sema.types_core.TypeArena;
+
+const WITNESS_WORDS: int = 6;
+const ROW_WORDS: int = 5;
+const TASK_WORDS: int = 8;
+const FRAME_WORDS: int = 27;
+
+# A missing value: any value, or a constructor, which `Usefulness.ctor_of` gives, with a
+# witness for each field.
+pub union Witness {
+    Wild
+    Ctor(int, list<Witness>)
+}
+
+# One witness for each column, the last column first.
+struct WitnessRow {
+    items: list<Witness>
+    room: ListRoom
+}
+
+impl WitnessRow {
+    fn new() -> Self {
+        return WitnessRow(items=[], room=ListRoom.new(WITNESS_WORDS));
+    }
+
+    fn add(self, budget: Budget, witness: Witness) -> Result<None, TooComplex> {
+        self.room.grow(budget, len(self.items), 1)?;
+        self.items.append(witness);
+        return Ok(None);
+    }
+}
+
+struct Rows {
+    items: list<WitnessRow>
+    room: ListRoom
+}
+
+impl Rows {
+    fn new() -> Self {
+        return Rows(items=[], room=ListRoom.new(ROW_WORDS));
+    }
+
+    fn add(self, budget: Budget, row: WitnessRow) -> Result<None, TooComplex> {
+        self.room.grow(budget, len(self.items), 1)?;
+        self.items.append(row);
+        return Ok(None);
+    }
+}
+
+# What a frame does with one constructor of its column: it searches the values built by a
+# constructor some row names, out of the rows that can match one, or lists the values no row
+# names, which start with this constructor, or with any value when it is `None`.
+union Task {
+    Covered(int, Specialized)
+    Missing(int | None)
+}
+
+# What a frame waits on the frame above it for: the fields of a constructor with this many
+# fields, or the rest of the values that start with a constructor no row names.
+union Waiting {
+    Nothing
+    Fields(int, int)
+    Rest(int | None)
+}
+
+# One column being searched: the witnesses of `rows` over that column, of type `ty`, then the
+# columns `rest`.
+#
+# The first `done` of `tasks` are done, and `missing` of the others are `Task.Missing`. `out`
+# are the witness rows found, at most `limit`. `defaults` are the witness rows of the rows
+# that match anything in this column, over the columns after it.
+struct Frame {
+    rows: list<int>
+    ty: int
+    rest: int
+    tasks: list<Task>
+    done: int
+    missing: int
+    waiting: Waiting
+    out: Rows
+    limit: int
+    defaults: Rows | None
+}
+
+# A search started on some rows: answered at once, or a frame to run.
+union Opened {
+    Found(Rows)
+    Column(Frame)
+}
+
+# The rows and the columns of a search to start, and how many witness rows it is to find.
+struct Search {
+    rows: Ids
+    tys: int
+    limit: int
+}
+
+pub trait WitnessSearch {
+    fn witnesses(
+        self,
+        types: TypeArena,
+        ty: int,
+        limit: int,
+    ) -> Result<list<Witness>, TooComplex>;
+}
+
+impl WitnessSearch for Usefulness {
+    # Up to `limit` values of the subject type `ty` that no arm so far matches. Every
+    # constructor of an incomplete finite column that no row names is its own witness; the
+    # values of an `int` or `str` column that no row names make one wildcard witness.
+    fn witnesses(
+        self,
+        types: TypeArena,
+        ty: int,
+        limit: int,
+    ) -> Result<list<Witness>, TooComplex> {
+        let tys = self.cols.cons(self.budget, ty, NIL)?;
+        let rows = Ids.of(self.budget, self.arms.all.items)?;
+        let found = search(self, types, Search(rows=rows, tys=tys, limit=limit));
+        self.forget();
+        let out = WitnessRow.new();
+        for row in found?.items {
+            if len(row.items) > 0 {
+                out.add(self.budget, row.items[len(row.items) - 1])?;
+            }
+        }
+        return Ok(out.items);
+    }
+}
+
+fn search(u: Usefulness, types: TypeArena, root: Search) -> Result<Rows, TooComplex> {
+    let stack: list<Frame> = [];
+    let room = ListRoom.new(FRAME_WORDS);
+    let mut next: Search | None = root;
+    let mut found: Rows | None = None;
+    while True {
+        let started = next;
+        if started is not None {
+            match open(u, types, started)? {
+                Opened.Found(rows) => { found = rows; }
+                Opened.Column(frame) => {
+                    room.grow(u.budget, len(stack), 1)?;
+                    stack.append(frame);
+                }
+            }
+        }
+        let below = found;
+        found = None;
+        if len(stack) == 0 {
+            if below is None {
+                return Ok(Rows.new());
+            }
+            return Ok(below);
+        }
+        let frame = stack[len(stack) - 1];
+        if below is not None {
+            absorb(u, types, frame, below)?;
+        }
+        next = advance(u, types, frame)?;
+        if next is None {
+            let _ = stack.pop();
+            found = frame.out;
+        }
+    }
+    return Ok(Rows.new());
+}
+
+# Runs `frame` up to the next search it needs; `None` when it is done.
+fn advance(u: Usefulness, types: TypeArena, frame: Frame) -> Result<Search | None, TooComplex> {
+    while len(frame.out.items) < frame.limit and frame.done < len(frame.tasks) {
+        let task = frame.tasks[frame.done];
+        let limit = frame.limit - len(frame.out.items);
+        frame.done += 1;
+        match task {
+            Task.Covered(ctor, below) => {
+                frame.waiting = Waiting.Fields(ctor, below.arity);
+                return Ok(Search(rows=below.rows, tys=below.tys, limit=limit));
+            }
+            Task.Missing(head) => {
+                frame.missing -= 1;
+                if frame.defaults is None {
+                    # The values that start with `head` are needed only up to what the frame
+                    # still lacks; a later missing head reuses them and needs fewer.
+                    frame.waiting = Waiting.Rest(head);
+                    let rows = u.default_rows(frame.rows)?;
+                    return Ok(Search(rows=rows, tys=frame.rest, limit=limit));
+                }
+                emit_missing(u, types, frame, head)?;
+            }
+        }
+    }
+    return Ok(None);
+}
+
+# Starts the search `start`. Equal rows are kept once: alternatives that leave the same rest
+# would otherwise double the rows at every column.
+fn open(u: Usefulness, types: TypeArena, start: Search) -> Result<Opened, TooComplex> {
+    start.rows.sort_unique();
+    let rows = start.rows.items;
+    u.budget.charge(1 + len(rows))?;
+    let col = u.cols.split(start.tys);
+    let found = Rows.new();
+    if col is None {
+        if len(rows) == 0 {
+            found.add(u.budget, WitnessRow.new())?;
+        }
+        return Ok(Opened.Found(found));
+    }
+    let query = u.wild_prefix(u.cols.len(start.tys), NIL)?;
+    let asked = Ids.of(u.budget, rows)?;
+    if not u.solve(types, Problem.new(asked, query, start.tys))? {
+        return Ok(Opened.Found(found));
+    }
+    let tasks = tasks_of(u, types, rows, col)?;
+    let mut missing = 0;
+    for task in tasks {
+        match task {
+            Task.Missing(_) => { missing += 1; }
+            _ => {}
+        }
+    }
+    u.stats.frames += 1;
+    return Ok(Opened.Column(Frame(
+        rows=rows,
+        ty=col[0],
+        rest=col[1],
+        tasks=tasks,
+        done=0,
+        missing=missing,
+        waiting=Waiting.Nothing,
+        out=found,
+        limit=start.limit,
+        defaults=None,
+    )));
+}
+
+# The tasks of the first column of `rows`, of type `col[0]` before the columns `col[1]`, in
+# the order witnesses are listed: the domain's order for a finite domain; else the literals
+# the rows name, by value, then the values they do not.
+fn tasks_of(
+    u: Usefulness,
+    types: TypeArena,
+    rows: list<int>,
+    col: tuple<int, int>,
+) -> Result<list<Task>, TooComplex> {
+    let named = u.head_ctors(rows)?;
+    let domain = match_domain.domain(types, col[0]);
+    let room = ListRoom.new(TASK_WORDS);
+    let tasks: list<Task> = [];
+    if domain is not None {
+        if len(named) > 0 {
+            return domain_tasks(u, types, rows, named, domain, col);
+        }
+    } else {
+        let ordered = by_value(u, named);
+        let below = u.specialize(types, rows, ordered, col)?;
+        for i in range(len(ordered)) {
+            room.grow(u.budget, len(tasks), 1)?;
+            tasks.append(Task.Covered(ordered[i], below[i]));
+        }
+    }
+    room.grow(u.budget, len(tasks), 1)?;
+    tasks.append(Task.Missing(None));
+    return Ok(tasks);
+}
+
+# The tasks of a column over `domain`, of whose constructors the rows name `named`.
+fn domain_tasks(
+    u: Usefulness,
+    types: TypeArena,
+    rows: list<int>,
+    named: list<int>,
+    domain: Domain,
+    col: tuple<int, int>,
+) -> Result<list<Task>, TooComplex> {
+    let budget = u.budget;
+    let count = domain.count();
+    budget.charge(count)?;
+    let ids = Ids.new();
+    for index in range(count) {
+        ids.add(budget, u.ctor(domain.nth(index))?)?;
+    }
+    let covered = Ids.new();
+    for id in ids.items {
+        if match_budget.holds(named, id) {
+            covered.add(budget, id)?;
+        }
+    }
+    let below = u.specialize(types, rows, covered.items, col)?;
+    let room = ListRoom.new(TASK_WORDS);
+    let tasks: list<Task> = [];
+    let mut next = 0;
+    for id in ids.items {
+        room.grow(budget, len(tasks), 1)?;
+        if match_budget.holds(named, id) {
+            tasks.append(Task.Covered(id, below[next]));
+            next += 1;
+        } else {
+            tasks.append(Task.Missing(id));
+        }
+    }
+    return Ok(tasks);
+}
+
+# The literals `named` of an `int` or `str` column by value.
+fn by_value(u: Usefulness, named: list<int>) -> list<int> {
+    let keys: list<tuple<int, str, int>> = [];
+    for id in named {
+        match u.ctors[id] {
+            Ctor.Int(value) => { keys.append((value, "", id)); }
+            Ctor.Str(text) => { keys.append((0, text, id)); }
+            _ => { keys.append((0, "", id)); }
+        }
+    }
+    return [key[2] for key in sorted(keys)];
+}
+
+# Takes the witness rows `below`, found for the task `frame` waits on.
+fn absorb(
+    u: Usefulness,
+    types: TypeArena,
+    frame: Frame,
+    below: Rows,
+) -> Result<None, TooComplex> {
+    let waiting = frame.waiting;
+    frame.waiting = Waiting.Nothing;
+    match waiting {
+        Waiting.Fields(ctor, arity) => {
+            for row in below.items {
+                # The fields are the first columns, so the last ones kept.
+                u.budget.charge(arity * WITNESS_WORDS)?;
+                let fields: list<Witness> = [];
+                for _ in range(arity) {
+                    fields.append(row.items.pop());
+                }
+                row.add(u.budget, Witness.Ctor(ctor, fields))?;
+                frame.out.add(u.budget, row)?;
+            }
+        }
+        Waiting.Rest(head) => {
+            frame.defaults = below;
+            emit_missing(u, types, frame, head)?;
+        }
+        Waiting.Nothing => {}
+    }
+    return Ok(None);
+}
+
+# Adds a witness row that starts with `head` for each default row of `frame`, up to its
+# limit: the default rows themselves when no other missing constructor of the frame needs
+# them, copies otherwise.
+fn emit_missing(
+    u: Usefulness,
+    types: TypeArena,
+    frame: Frame,
+    head: int | None,
+) -> Result<None, TooComplex> {
+    let defaults = frame.defaults;
+    if defaults is None {
+        return Ok(None);
+    }
+    for default in defaults.items {
+        if len(frame.out.items) >= frame.limit {
+            break;
+        }
+        let mut row = default;
+        if frame.missing > 0 {
+            row = copy_row(u.budget, default.items)?;
+        }
+        row.add(u.budget, missing_witness(u, types, head, frame.ty)?)?;
+        frame.out.add(u.budget, row)?;
+    }
+    return Ok(None);
+}
+
+# The witness of a value of type `ty` built by `head`, any value in each of its fields, or of
+# any value when `head` is `None`.
+fn missing_witness(
+    u: Usefulness,
+    types: TypeArena,
+    head: int | None,
+    ty: int,
+) -> Result<Witness, TooComplex> {
+    if head is None {
+        return Ok(Witness.Wild);
+    }
+    let arity = match_domain.ctor_fields(types, u.ctors[head], ty).count();
+    u.budget.charge(arity * WITNESS_WORDS)?;
+    return Ok(Witness.Ctor(head, [Witness.Wild for _ in range(arity)]));
+}
+
+# A copy of the witness row `items`, paid for as it is made.
+fn copy_row(budget: Budget, items: list<Witness>) -> Result<WitnessRow, TooComplex> {
+    let out = WitnessRow.new();
+    for witness in items {
+        match witness {
+            Witness.Wild => { out.add(budget, Witness.Wild)?; }
+            Witness.Ctor(ctor, fields) => {
+                out.add(budget, Witness.Ctor(ctor, copy_row(budget, fields)?.items))?;
+            }
+        }
+    }
+    return Ok(out);
+}

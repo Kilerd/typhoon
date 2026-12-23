@@ -1,0 +1,426 @@
+# Self-tests of what the checks of a `match` pay, and of what happens when they cannot.
+
+import diag.types as diag_types;
+import sema.match_budget;
+import sema.match_budget.Budget;
+import sema.match_budget.Ids;
+import sema.match_budget.IdsKey;
+import sema.match_budget.ListRoom;
+import sema.match_budget.TableRoom;
+import sema.match_budget.TooComplex;
+import sema.match_domain;
+import sema.match_lists.Lists;
+import sema.match_lists.NIL;
+import sema.match_pats.Ctor;
+import sema.match_render;
+import sema.match_report.Report;
+import sema.match_usefulness.Problem;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.s4b_tests_support as tests;
+import sema.state_generics.Frame;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+
+fn check_ints(actual: list<int>, expected: list<int>, label: str) {
+    t.check_true(actual == expected, f"{label}: got {actual}, expected {expected}");
+}
+
+# What a list and a table of three-word items pay as they grow an item at a time.
+fn test_rooms() -> Result<None, TooComplex> {
+    let budget = Budget.new(1000000);
+    let items = ListRoom.new(3);
+    let entries = TableRoom.new(3);
+    let (listed, filed): tuple<list<int>, list<int>> = ([], []);
+    for count in range(34) {
+        let before = budget.spent;
+        items.grow(budget, count, 1)?;
+        listed.append(budget.spent - before);
+        let between = budget.spent;
+        entries.grow(budget, count)?;
+        filed.append(budget.spent - between);
+    }
+    let growth = [0 for _ in range(34)];
+    for step in [(0, 3), (1, 3), (2, 6), (4, 12), (8, 24), (16, 48), (32, 96)] {
+        growth[step[0]] = step[1];
+    }
+    check_ints(listed, growth, "a list");
+    let tables = [0 for _ in range(34)];
+    for step in [(0, 15), (3, 12), (6, 25), (12, 50), (24, 100)] {
+        tables[step[0]] = step[1];
+    }
+    check_ints(filed, tables, "a table");
+    let before = budget.spent;
+    items.grow(budget, 10, 90)?;
+    t.check_true(budget.spent - before == 192, "a list that grows by many items at once");
+    items.grow(budget, 28, 100)?;
+    t.check_true(budget.spent - before == 192, "a list that has the room");
+    items.grow(budget, 100, 200)?;
+    t.check_true(budget.spent - before == 708, "a list that needs more than twice its room");
+    return Ok(None);
+}
+
+# Amounts past the largest `int` count as that, and are past every budget.
+fn test_large_amounts() {
+    let most = 9223372036854775807;
+    let budget = Budget.new(most);
+    t.check_true(budget.charge(1) is Ok, "one word");
+    t.check_true(budget.charge(most) is Err and budget.spent == most, "one more than the most");
+    t.check_true(budget.charge(1) is Err and budget.spent == most, "and nothing after it");
+    for amount in [most, -1, -most] {
+        let fresh = Budget.new(100);
+        t.check_true(fresh.charge(1) is Ok and fresh.charge(amount) is Err, f"{amount} words");
+    }
+    let small = Budget.new(10);
+    t.check_true(small.charge(7) is Ok and small.charge(6) is Err, "past the limit");
+    t.check_true(small.spent == 13 and small.left() == 0, "the work past the limit counts");
+    let whole = 1152921504606846976;
+    let words = [match_budget.text_words(size) for size in [0, 1, 8, 9, most - 7, most]];
+    check_ints(words, [0, 1, 1, 2, whole - 1, whole], "the words of a text");
+    let room = ListRoom.new(3);
+    t.check_true(room.grow(Budget.new(most - 1), most, 1) is Err, "a list of the most items");
+    t.check_true(room.paid == 0, "which is not paid for");
+    t.check_true(room.grow(Budget.new(most - 1), most // 2, 0) is Err, "half as many, three words each");
+}
+
+# An amount below zero was too large for an `int`: nothing takes it for a small one.
+fn test_amounts_below_zero() {
+    let most = 9223372036854775807;
+    for amount in [-1, -8, -most, -most - 1] {
+        let (charged, asked) = (Budget.new(10), Budget.new(10));
+        t.check_true(charged.charge(amount) is Err, f"{amount} words of work");
+        t.check_true(asked.afford(amount) is Err, f"room for {amount} words");
+        t.check_true(charged.spent == most and asked.spent == most, f"{amount} words count as the most");
+        t.check_true(match_budget.text_words(amount) == most, f"a text of {amount} bytes");
+        let (list_, table) = (ListRoom.new(3), TableRoom.new(3));
+        t.check_true(list_.grow(Budget.new(10), amount, 1) is Err, f"a list of {amount} items");
+        t.check_true(list_.grow(Budget.new(10), 1, amount) is Err, f"{amount} items more");
+        t.check_true(table.grow(Budget.new(10), amount) is Err, f"a table of {amount} entries");
+        t.check_true(list_.paid == 0 and table.paid == 0, f"no room for {amount}");
+        t.check_true(ListRoom.new(amount).grow(Budget.new(10), 0, 1) is Err, f"items of {amount} words");
+        t.check_true(TableRoom.new(amount).grow(Budget.new(10), 0) is Err, f"entries of {amount} words");
+        let none = Budget.new(amount);
+        t.check_true(none.left() == 0 and none.left_bytes() == 0, f"a limit of {amount}");
+        t.check_true(none.charge(0) is Err and none.charge(amount) is Err, f"work past {amount}");
+        t.check_true(none.left() == 0, f"nothing is left of {amount}");
+    }
+}
+
+# Rooms whose words do not fit an `int` are past every budget, whichever step they grow in.
+fn test_rooms_too_large() {
+    let most = 9223372036854775807;
+    let quarter = 4611686018427387904;
+    t.check_true(TableRoom.new(quarter).grow(Budget.new(3), 0) is Err, "four slots of 2^62 words");
+    t.check_true(TableRoom.new(quarter).grow(Budget.new(most), 0) is Err, "with the largest budget");
+    for paid in [1, 7, quarter // 8, quarter, most - 1] {
+        let table = TableRoom(paid=paid, width=most // 4);
+        t.check_true(table.grow(Budget.new(most), paid) is Err, f"a table twice as large as {paid}");
+        t.check_true(table.paid == paid, "which is not paid for");
+        let list_ = ListRoom(paid=paid, width=most);
+        t.check_true(list_.grow(Budget.new(most), paid, 1) is Err, f"a list twice as long as {paid}");
+        t.check_true(list_.paid == paid, "which is not paid for either");
+    }
+    let thin = TableRoom(paid=quarter, width=1);
+    t.check_true(thin.grow(Budget.new(most), quarter) is Err, "2^63 slots");
+    t.check_true(ListRoom(paid=1, width=1).grow(Budget.new(most), most, 1) is Err, "2^63 items");
+    t.check_true(ListRoom.new(0).grow(Budget.new(0), most - 2, 1) is Ok, "items that take no words");
+    # 114 entries need 130 slots, so there are 256; 57 need 65, so there were 128.
+    let budget = Budget.new(1000);
+    let grown = TableRoom(paid=57, width=1).grow(budget, 57);
+    t.check_true(grown is Ok and budget.spent == 144, f"room for 114 entries: {budget.spent} words");
+}
+
+# The bytes that what is left of a budget pays for.
+fn test_left_bytes() {
+    let most = 9223372036854775807;
+    let budget = Budget.new(10);
+    t.check_true(budget.charge(4) is Ok and budget.left_bytes() == 48, "six words");
+    t.check_true(budget.charge(7) is Err and budget.left_bytes() == 0, "none");
+    let eighth = most // 8;
+    let sizes = [Budget.new(limit).left_bytes() for limit in [eighth, eighth + 1, most]];
+    check_ints(sizes, [most - 7, most, most], "the bytes of the largest budgets");
+}
+
+# `afford` gives up exactly when `charge` would, and counts nothing when it does not.
+fn test_afford() -> Result<None, TooComplex> {
+    let budget = Budget.new(10);
+    budget.charge(4)?;
+    budget.afford(6)?;
+    t.check_true(budget.spent == 4 and budget.left() == 6, "all that is left");
+    budget.charge(6)?;
+    budget.afford(0)?;
+    t.check_true(budget.spent == 10 and budget.left() == 0, "nothing is asked for and none is left");
+    t.check_true(budget.afford(1) is Err and budget.spent == 11, "one more");
+    t.check_true(budget.afford(0) is Err and budget.charge(0) is Err, "past the limit");
+    return Ok(None);
+}
+
+fn test_ids() -> Result<None, TooComplex> {
+    let budget = Budget.new(20);
+    let ids = Ids.new();
+    for id in [5, 3, 3, 9, 1] {
+        ids.add(budget, id)?;
+    }
+    t.check_true(budget.spent == 8, "five ids have room for eight");
+    let copy = Ids.of(budget, ids.items)?;
+    t.check_true(budget.spent == 13, "a copy has the room it needs");
+    copy.sort_unique();
+    check_ints(copy.items, [1, 3, 5, 9], "ids in order");
+    check_ints(ids.items, [5, 3, 3, 9, 1], "the ids a copy was made of");
+    for id in range(11) {
+        let held = id in [1, 3, 5, 9];
+        t.check_true(match_budget.holds(copy.items, id) == held, f"whether the ids hold {id}");
+    }
+    t.check_true(not match_budget.holds([], 0), "no ids hold nothing");
+    ids.add_all(budget, [2, 4, 6])?;
+    t.check_true(budget.spent == 13, "eight ids fill the room");
+    t.check_true(ids.add(budget, 7) is Err, "past the limit, nothing is added");
+    t.check_true(len(ids.items) == 8 and budget.spent == 21, "the work past the limit counts");
+    return Ok(None);
+}
+
+fn test_keys() {
+    let seen: dict<IdsKey, int> = {};
+    let lists: list<list<int>> = [[], [0], [0, 0], [1, 2], [2, 1], [1, 2, 3], [3], [12]];
+    for i in range(len(lists)) {
+        seen[IdsKey.new(lists[i])] = i;
+    }
+    for i in range(len(lists)) {
+        t.check_true(seen[IdsKey.new([id for id in lists[i]])] == i, f"the key of {lists[i]}");
+    }
+    t.check_true(len(seen) == len(lists), "lists that differ are different keys");
+    t.check_true(match_budget.same_ids([1, 2], [1, 2]), "equal lists");
+    t.check_true(not match_budget.same_ids([1, 2], [1, 3]), "lists that differ at the end");
+    t.check_true(not match_budget.same_ids([1, 2], [1]), "a list and its start");
+}
+
+# Sub-problems are the same when their rows, query and columns all are.
+fn test_problems() -> Result<None, TooComplex> {
+    let budget = Budget.new(1000);
+    let one = Problem.new(Ids.of(budget, [4, 2, 4])?, 1, 5);
+    t.check_true(one == Problem.new(Ids.of(budget, [2, 4])?, 1, 5), "rows in another order");
+    t.check_true(one != Problem.new(Ids.of(budget, [2, 5])?, 1, 5), "other rows");
+    t.check_true(one != Problem.new(Ids.of(budget, [2, 4])?, 2, 5), "another query");
+    t.check_true(one != Problem.new(Ids.of(budget, [2, 4])?, 1, 6), "other columns");
+    return Ok(None);
+}
+
+fn listed(lists: Lists, id: int) -> list<int> {
+    let out: list<int> = [];
+    let mut at = lists.split(id);
+    while True {
+        let here = at;
+        if here is None {
+            break;
+        }
+        out.append(here[0]);
+        at = lists.split(here[1]);
+    }
+    return out;
+}
+
+fn test_lists() -> Result<None, TooComplex> {
+    let (budget, lists) = (Budget.new(10000), Lists.new());
+    let left = lists.prepend(budget, [1, 2, 3], NIL)?;
+    let spent = budget.spent;
+    t.check_true(lists.prepend(budget, [1, 2, 3], NIL)? == left, "equal lists share an id");
+    t.check_true(budget.spent == spent, "a list that is known costs nothing");
+    let right = lists.prepend(budget, [4], NIL)?;
+    check_ints(listed(lists, lists.concat(budget, left, right)?), [1, 2, 3, 4], "two lists");
+    t.check_true(lists.concat(budget, left, NIL)? == left, "a list and the empty one");
+    check_ints(listed(lists, lists.replace(budget, left, 0, 7)?), [7, 2, 3], "the first replaced");
+    check_ints(listed(lists, lists.replace(budget, left, 2, 7)?), [1, 2, 7], "the last replaced");
+    t.check_true(lists.len(left) == 3 and lists.len(NIL) == 0, "the length of a list");
+    t.check_true(lists.holds(left, 3) and not lists.holds(left, 4), "what a list holds");
+    return Ok(None);
+}
+
+# The room that the text of a diagnostic takes, and the words it takes with its labels.
+fn test_reports() {
+    let long = "a name that takes thirty bytes";
+    let texts: list<tuple<str, list<str>, int>> = [
+        ("plain text", [], 10),
+        ("`{}` is a function; call it", ["ab"], 50),
+        ("`{}` is a function; call it", [long], 100),
+        ("{} `{}` has no payload", ["enum member", "E.V"], 36),
+        ("{}.{}", ["a", "b"], 8),
+        ("{}", ["a"], 8),
+        ("{} sixteen letters", ["bc"], 32),
+        ("{} fifteen letter", ["bc"], 17),
+        ("{} and {}", [long, long], 120),
+        ("the two names {} and {}", ["ninebytes", "ninebytes"], 38),
+    ];
+    for entry in texts {
+        let report = Report.error(entry[0], entry[1]);
+        t.check_true(report.room == entry[2], f"{entry[0]}: room for {report.room} bytes");
+    }
+    let report = Report.error("text", []);
+    let mut words: list<int> = [report.words()];
+    for _ in range(5) {
+        report.add_label(diag_types.span_dummy(), "a {}", ["b"]);
+        words.append(report.words());
+    }
+    report.add_note("12345678");
+    words.append(report.words());
+    report.add_help("1234567", []);
+    words.append(report.words());
+    check_ints(words, [17, 37, 38, 38, 39, 59, 72, 85], "the words of a diagnostic");
+}
+
+# What a checker reports is paid for: nothing for a diagnostic it drops, and more for one it adds
+# a label and a note to.
+fn test_reported() {
+    let declared = programs.declare([("main.ty", ["fn f() {}", "fn g() {}"])]);
+    let c = declared.checker;
+    let at = declared.decls[0].name.span;
+    t.check_true(some_report(at).emit(c) == 38, "a diagnostic");
+    let frame = Frame(what="f<T>", at=declared.decls[1].name.span);
+    c.generics.stack.append(frame);
+    let report = some_report(at);
+    t.check_true(report.emit(c) == 60, "a diagnostic in an instance");
+    t.check_true(report.room == 11 + 40 + 44, "the room of the label and the note added");
+    t.check_true(some_report(at).emit(c) == 0, "the same diagnostic again");
+    t.check_true(c.diags.len() == 2, "two diagnostics");
+}
+
+fn some_report(at: tuple<int, int, int>) -> Report {
+    let report = Report.error("text", []);
+    report.add_label(at, "a label", []);
+    return report;
+}
+
+# A `match` is too complex exactly when the budget is less than what its checks take, wherever
+# they run out.
+fn test_every_limit() {
+    let program = [
+        "union U { A, B(int, bool), C(x: int | None, y: str) }",
+        "fn f(u: U | None) {",
+        "    match u {",
+        "        None | U.B(1 | 2, True) => {}",
+        "        U.C(x=None, ..) => {}",
+        "        U.C(x=n, y=\"longer text\") => {}",
+        "    }",
+        "}",
+        "fn g(u: U) {",
+        "    match u {",
+        "        U.C(z=1) => {}",
+        "        U.B(a, b, c) => {}",
+        "        rest => {}",
+        "    }",
+        "}",
+        "fn main() {}",
+    ];
+    let files = [("main.ty", program)];
+    for id in [0, 1] {
+        let whole = tests.judged_within(files, id, [match_budget.MAX_WORK])[0];
+        let spent = tests.spent_in(whole);
+        if spent is None {
+            t.check_true(False, "the checks end");
+            continue;
+        }
+        # `f` takes thousands of words, so only some of the budgets below that are tried.
+        let step = if id == 0 { 41 } else { 1 };
+        let limits = [limit for limit in range(1, spent, step)];
+        limits.append(spent - 1);
+        limits.append(spent);
+        let said = tests.judged_within(files, id, limits);
+        for i in range(len(said)) {
+            let expected = if limits[i] < spent { "too complex" } else { whole };
+            t.check_str(said[i], expected, f"{whole} with a budget of {limits[i]}");
+        }
+    }
+}
+
+# A `match` that is too complex says only that: a mistake that was reported before the budget ran
+# out is taken back, and an arm that no value reaches is not mentioned.
+fn test_too_complex() {
+    let expected = [
+        "f0: too complex",
+        "  2:5 this `match` is too complex to check / ^[match] checking it would exceed the limit of 10000000 steps / help: split it into smaller matches, or match on fewer fields at once",
+    ];
+    # The arms, the budget, and how many errors were made: one is the last, too complex.
+    let cases = [
+        (["1 | \"a\""], 20, 1),
+        (["1 | \"a\""], 24, 2),
+        (["\"a\"", "x | 1", "True"], 100, 3),
+    ];
+    for entry in cases {
+        let (arms, limit, errors) = entry;
+        let lines = tests.program_of([], [tests.over("int", arms)]);
+        let program = programs.declare([("main.ty", lines)]);
+        t.check_lines(tests.said(program, limit), expected, f"a budget of {limit}");
+        let made = program.checker.generics.errors;
+        t.check_true(made == errors, f"a budget of {limit}: {made} errors");
+    }
+}
+
+# Nor does one whose budget runs out after arms and alternatives that no value reaches.
+fn test_too_complex_after_unreachable() {
+    let lines = tests.program_of([], [tests.over("int", ["1 | 1", "1", "_", "2", "_"])]);
+    let files = [("main.ty", lines)];
+    let whole = tests.judged(files, match_budget.MAX_WORK);
+    t.check_true(len(whole) == 5, "one alternative and three arms");
+    let spent = tests.spent_in(whole[0].split(": ")[1]);
+    if spent is None {
+        t.check_true(False, "the checks end");
+        return;
+    }
+    for less in [1, 40, 200] {
+        let lines = tests.judged(files, spent - less);
+        t.check_true(len(lines) == 2, f"{less} words too few: {lines}");
+        t.check_str(lines[0], "f0: too complex", f"{less} words too few");
+    }
+}
+
+fn test_quotes() {
+    let shown = match_render.quote("a\"b\\c ~\n\t\r\0\u{1}\u{1f}\u{7f}\u{9f}\u{a0}é🚀");
+    let expected = "\"a\\\"b\\\\c ~\\n\\t\\r\\0\\u{1}\\u{1f}\\u{7f}\\u{9f}\u{a0}é🚀\"";
+    t.check_str(shown, expected, "a literal as written");
+}
+
+fn test_domains() {
+    let types = TypeArena.new();
+    let counts: list<int> = [];
+    let pair = types.tuple_of([types_defs.TYPE_INT, types_defs.TYPE_BOOL]);
+    let asked = [
+        types_defs.TYPE_BOOL,
+        types_defs.TYPE_UNIT,
+        types_defs.TYPE_INT,
+        types_defs.TYPE_STR,
+        types_defs.TYPE_FLOAT,
+        types_defs.TYPE_ERROR,
+        pair,
+        types.optional_of(pair),
+        types.result_of(pair, types_defs.TYPE_UNIT),
+        types.list_of(pair),
+    ];
+    for ty in asked {
+        let count = match_domain.ctor_count(types, ty);
+        let shown = if count is None { -1 } else { count };
+        counts.append(shown);
+    }
+    check_ints(counts, [2, 1, -1, -1, -1, -1, 1, 2, 2, -1], "how many constructors a type has");
+    let none = match_domain.ctor_fields(types, Ctor.Present, pair);
+    t.check_true(none.count() == 0 and none.at(0) is None, "`Present` of a type that is not optional");
+    let of_pair = match_domain.ctor_fields(types, Ctor.Tuple, pair);
+    check_ints(of_pair.types(), [types_defs.TYPE_INT, types_defs.TYPE_BOOL], "the members of a tuple");
+    t.check_true(of_pair.at(2) is None, "past the last member");
+}
+
+pub fn run() {
+    for result in [test_rooms(), test_ids(), test_lists(), test_problems(), test_afford()] {
+        t.check_true(result is Ok, "a budget with enough room");
+    }
+    test_keys();
+    test_reports();
+    test_reported();
+    test_too_complex();
+    test_too_complex_after_unreachable();
+    test_large_amounts();
+    test_amounts_below_zero();
+    test_rooms_too_large();
+    test_left_bytes();
+    test_quotes();
+    test_domains();
+    test_every_limit();
+}

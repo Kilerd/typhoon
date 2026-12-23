@@ -6,6 +6,7 @@
 # importing each other.
 
 import diag.types as diag_types;
+import sema.format_room;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_program.HirLocal;
@@ -45,6 +46,8 @@ import support.buf.ByteBuf;
 # of them get a secondary label.
 const MAX_NOTES: int = 8;
 const MAX_LABELS: int = 3;
+
+const INSTANTIATED_HERE: str = "`{}` instantiated here";
 
 # `sigs` is indexed by function id. `fn_index`, `consts`, `classes` and `enums`
 # are by item key, and `methods` by nominal type and name; a method is an
@@ -126,10 +129,19 @@ impl Checker {
     # Reports `diag`. Inside generic code it gets the instantiation stack, or is
     # dropped when another instance reported it already.
     pub fn error(self, diag: diag_types.Diagnostic) {
-        if in_instantiation(self, diag) {
-            finalize_std_diag(self, diag);
-            self.diags.emit(diag);
+        let _ = self.report(diag);
+    }
+
+    # `error`, which returns the room that the labels and notes it added to `diag`
+    # take, as `format_room` counts it, or `None` when it dropped `diag`.
+    pub fn report(self, diag: diag_types.Diagnostic) -> int | None {
+        let stack_room = in_instantiation(self, diag);
+        if stack_room is None {
+            return None;
         }
+        let std_room = finalize_std_diag(self, diag);
+        self.diags.emit(diag);
+        return stack_room + std_room;
     }
 
     # An expression node standing in for one that failed to check.
@@ -303,10 +315,10 @@ fn has_label_at(diag: diag_types.Diagnostic, span: tuple<int, int, int>) -> bool
     return False;
 }
 
-# Counts `diag` and, inside generic code, adds the instantiation stack to it.
-# Returns whether to report it: an unrolled body or another instance of the same
-# template reports a mistake once.
-fn in_instantiation(c: Checker, diag: diag_types.Diagnostic) -> bool {
+# Counts `diag` and, inside generic code, adds the instantiation stack to it, whose
+# room it returns. `None` when `diag` is not to be reported: an unrolled body or
+# another instance of the same template reports a mistake once.
+fn in_instantiation(c: Checker, diag: diag_types.Diagnostic) -> int | None {
     if diag.is_error() {
         c.generics.errors += 1;
     }
@@ -314,23 +326,26 @@ fn in_instantiation(c: Checker, diag: diag_types.Diagnostic) -> bool {
     let stack = c.generics.stack;
     if not c.generics.validating and len(stack) == 0 {
         if c.fn_state.reflect.depth == 0 {
-            return True;
+            return 0;
         }
         let known = key in c.fn_state.reflect.seen_diags;
         c.fn_state.reflect.seen_diags.add(key);
-        return not known;
+        if known {
+            return None;
+        }
+        return 0;
     }
     if not c.generics.seen.insert(key) {
-        return False;
+        return None;
     }
-    add_stack_notes(diag, stack);
-    return True;
+    return add_stack_notes(diag, stack);
 }
 
 # Lists the frames of `stack` innermost first, like a backtrace. A deep stack
 # keeps its innermost frames and the outermost two, where the user's code
-# started it.
-fn add_stack_notes(diag: diag_types.Diagnostic, stack: list<Frame>) {
+# started it. Returns the room of what it adds.
+fn add_stack_notes(diag: diag_types.Diagnostic, stack: list<Frame>) -> int {
+    let mut room = 0;
     let depth = len(stack);
     let outer = if depth > MAX_NOTES { 2 } else { 0 };
     let inner = if depth > MAX_NOTES { MAX_NOTES - 2 } else { depth };
@@ -338,7 +353,10 @@ fn add_stack_notes(diag: diag_types.Diagnostic, stack: list<Frame>) {
         if index == inner and outer > 0 {
             let skipped = depth - inner - outer;
             let plural = if skipped == 1 { "" } else { "s" };
-            diag.add_note(f"... {skipped} more instantiation{plural} ...");
+            let args = [f"{skipped}", plural];
+            let (text, text_room) = format_room.fill("... {} more instantiation{} ...", args);
+            diag.add_note(text);
+            room += text_room;
         }
         if index >= inner and index < depth - outer {
             continue;
@@ -347,10 +365,15 @@ fn add_stack_notes(diag: diag_types.Diagnostic, stack: list<Frame>) {
         let what = shorten(frame.what);
         let labelled = index < MAX_LABELS or index + 1 == depth;
         if labelled and not has_label_at(diag, frame.at) {
-            diag.add_secondary(frame.at, f"`{what}` instantiated here");
+            let (text, text_room) = format_room.fill(INSTANTIATED_HERE, [what]);
+            diag.add_secondary(frame.at, text);
+            room += text_room;
         }
-        diag.add_note(f"in instantiation of `{what}`");
+        let (text, text_room) = format_room.fill("in instantiation of `{}`", [what]);
+        diag.add_note(text);
+        room += text_room;
     }
+    return room;
 }
 
 # Cuts an instance name longer than 48 bytes, right after a `<` when there is
@@ -407,38 +430,41 @@ fn user_frame(c: Checker) -> Frame | None {
 # Rewrites a diagnostic whose primary span falls in a source `std` module. When
 # user code requested the instantiation, that use becomes the primary label;
 # otherwise the mistake is the compiler's, and the diagnostic says so and points
-# at the import that reached the module.
-fn finalize_std_diag(c: Checker, diag: diag_types.Diagnostic) {
+# at the import that reached the module. Returns the room of what it adds.
+fn finalize_std_diag(c: Checker, diag: diag_types.Diagnostic) -> int {
     let span = primary_span(diag);
     if span is None {
-        return;
+        return 0;
     }
     if diag_types.span_is_dummy(span) {
-        return;
+        return 0;
     }
     let module = c.modules.of_span(span);
     if not c.modules.get(module).is_std {
-        return;
+        return 0;
     }
     let frame = user_frame(c);
     if frame is not None {
-        promote_label(diag, frame);
-        return;
+        return promote_label(diag, frame);
     }
+    let mut room = 0;
     let import_span = c.modules.entry_import_of(module);
     if import_span is not None {
         if not has_label_at(diag, import_span) {
             diag.add_secondary(import_span, stdsrc_mod.REACHED_THROUGH_IMPORT_LABEL);
+            room += stdsrc_mod.REACHED_THROUGH_IMPORT_LABEL.byte_len();
         }
     }
     if stdsrc_mod.STD_BUG_NOTE not in diag.notes {
         diag.add_note(stdsrc_mod.STD_BUG_NOTE);
+        room += stdsrc_mod.STD_BUG_NOTE.byte_len();
     }
+    return room;
 }
 
 # Makes the label at the use of `frame` the only primary one, adding it when
-# there is none.
-fn promote_label(diag: diag_types.Diagnostic, frame: Frame) {
+# there is none. Returns the room of what it adds.
+fn promote_label(diag: diag_types.Diagnostic, frame: Frame) -> int {
     let mut found = False;
     for label in diag.labels {
         if not found and label.span == frame.at {
@@ -448,7 +474,10 @@ fn promote_label(diag: diag_types.Diagnostic, frame: Frame) {
             label.style = diag_types.LabelStyle.Secondary;
         }
     }
-    if not found {
-        diag.add_label(frame.at, f"`{frame.what}` instantiated here");
+    if found {
+        return 0;
     }
+    let (text, room) = format_room.fill(INSTANTIATED_HERE, [frame.what]);
+    diag.add_label(frame.at, text);
+    return room;
 }

@@ -1,0 +1,85 @@
+# The diagnostics of a `match`, and what they cost its budget.
+#
+# The checks pay for each diagnostic they make by the words it takes, so that the many
+# arms of one `match` cannot repeat a long name in as many diagnostics as they like. The
+# words are those the diagnostic takes in the Rust compiler, whose strings keep the room
+# they grew to while they were written; so a `Report` records that room.
+
+import diag.types as diag_types;
+import sema.format_room;
+import sema.match_budget;
+import sema.state.Checker;
+
+# The words of a diagnostic, of one of its labels, and of one of its notes and helps.
+const DIAGNOSTIC_WORDS: int = 16;
+const LABEL_WORDS: int = 5;
+const TEXT_WORDS: int = 3;
+
+# A diagnostic and the bytes its text has room for.
+pub struct Report {
+    diag: diag_types.Diagnostic
+    room: int
+}
+
+impl Report {
+    # An error whose message is `template` with `args` in place of its `{}`s, as in every
+    # text below.
+    pub fn error(template: str, args: list<str>) -> Self {
+        let (message, room) = format_room.fill(template, args);
+        return Report(diag=diag_types.Diagnostic.error(message), room=room);
+    }
+
+    pub fn add_label(self, span: tuple<int, int, int>, template: str, args: list<str>) {
+        let (text, room) = format_room.fill(template, args);
+        self.diag.add_label(span, text);
+        self.room += room;
+    }
+
+    pub fn add_secondary(self, span: tuple<int, int, int>, text: str) {
+        self.diag.add_secondary(span, text);
+        self.room += text.byte_len();
+    }
+
+    pub fn add_note(self, text: str) {
+        self.diag.add_note(text);
+        self.room += text.byte_len();
+    }
+
+    pub fn add_help(self, template: str, args: list<str>) {
+        let (text, room) = format_room.fill(template, args);
+        self.diag.add_help(text);
+        self.room += room;
+    }
+
+    # Gives the diagnostic to `c`, and returns the words of what `c` reported: nothing for one
+    # it dropped, and more for one it added labels and notes to.
+    pub fn emit(self, c: Checker) -> int {
+        let added = c.report(self.diag);
+        if added is None {
+            return 0;
+        }
+        self.room += added;
+        return self.words();
+    }
+
+    # The words the diagnostic takes.
+    pub fn words(self) -> int {
+        let diag = self.diag;
+        return DIAGNOSTIC_WORDS
+            + list_room(len(diag.labels)) * LABEL_WORDS
+            + (list_room(len(diag.notes)) + list_room(len(diag.helps))) * TEXT_WORDS
+            + match_budget.text_words(self.room);
+    }
+}
+
+# The items a list that grew one at a time to `count` has room for.
+fn list_room(count: int) -> int {
+    if count == 0 {
+        return 0;
+    }
+    let mut room = 4;
+    while room < count {
+        room *= 2;
+    }
+    return room;
+}

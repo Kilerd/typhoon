@@ -1,0 +1,283 @@
+# Self-tests of the patterns of variants.
+
+import sema.s4b_tests_support as tests;
+
+fn test_variants() {
+    tests.judge(
+        "variants",
+        ["union U { A, B(int), C(x: int, y: bool | None) }", "enum E { P, Q, R }"],
+        [
+            tests.over("U", ["U.A", "U.B(1)", "U.B(n)", "U.C(x=1, y=None)", "U.C(x=a, y=b)"]),
+            tests.over("U | None", ["None", "U.A", "U.B(_)", "U.C(..)"]),
+            tests.over("E", ["E.P", "E.Q | E.R"]),
+            tests.over("U", ["U.C(y=True, x=1)", "U.C(y=None, ..)", "U.C(x=2, ..)", "_"]),
+        ],
+        [
+            "f0: [; ; int; ; int, bool | None] 999",
+            "f1: [; ; ; ] 978",
+            "f2: [; ] 693",
+            "f3: [; ; ; ] 1036",
+        ],
+    );
+}
+
+fn test_the_number_of_sub_patterns() {
+    tests.judge(
+        "the number of sub-patterns",
+        ["union U { A, B(int), C(x: int, y: bool | None) }", "union W { T(int, bool, str) }"],
+        [
+            tests.over("U", ["U.B(1, 2)", "U.B(a, b, c)", "_"]),
+            tests.over("W", ["W.T(1)", "W.T(_, x)", "W.T(x, y, z)"]),
+            tests.over("W | None", ["W.T(1, True)"]),
+        ],
+        [
+            "f0: [; {unknown}, {unknown}, {unknown}; ] 126",
+            "  5:9 `U.B` has 1 field, but this pattern has 2 / ^[U.B(1, 2)] expected 1 sub-pattern(s)",
+            "  6:9 `U.B` has 1 field, but this pattern has 3 / ^[U.B(a, b, c)] expected 1 sub-pattern(s)",
+            "f1: [; {unknown}; int, bool, str] 126",
+            "  12:9 `W.T` has 3 fields, but this pattern has 1 / ^[W.T(1)] expected 3 sub-pattern(s)",
+            "  13:9 `W.T` has 3 fields, but this pattern has 2 / ^[W.T(_, x)] expected 3 sub-pattern(s)",
+            "f2: [] 75",
+            "  19:9 `W.T` has 3 fields, but this pattern has 2 / ^[W.T(1, True)] expected 3 sub-pattern(s)",
+        ],
+    );
+}
+
+fn test_a_payload_that_is_not_there() {
+    tests.judge(
+        "a payload that is not there",
+        ["union U { A, B(int), C(x: int, y: bool | None) }", "enum E { P, Q, R }"],
+        [
+            tests.over("U", ["U.A(1)", "U.A(x, y)", "U.A(..)", "U.A(x=1)", "_"]),
+            tests.over("E", ["E.P(x)", "E.Q(..)", "E.R(a=1, ..)", "_"]),
+        ],
+        [
+            "f0: [; {unknown}, {unknown}; ; ; ] 272",
+            "  5:9 unit variant `U.A` has no payload / ^[U.A(1)] this variant carries nothing / help: write `U.A` without `(...)`",
+            "  6:9 unit variant `U.A` has no payload / ^[U.A(x, y)] this variant carries nothing / help: write `U.A` without `(...)`",
+            "  7:9 unit variant `U.A` has no payload / ^[U.A(..)] this variant carries nothing / help: write `U.A` without `(...)`",
+            "  8:9 unit variant `U.A` has no payload / ^[U.A(x=1)] this variant carries nothing / help: write `U.A` without `(...)`",
+            "f1: [{unknown}; ; ; ] 210",
+            "  14:9 enum member `E.P` has no payload / ^[E.P(x)] this member carries nothing / help: write `E.P` without `(...)`",
+            "  15:9 enum member `E.Q` has no payload / ^[E.Q(..)] this member carries nothing / help: write `E.Q` without `(...)`",
+            "  16:9 enum member `E.R` has no payload / ^[E.R(a=1, ..)] this member carries nothing / help: write `E.R` without `(...)`",
+        ],
+    );
+}
+
+fn test_a_payload_left_out() {
+    tests.judge(
+        "a payload left out",
+        ["union U { A, B(int), C(x: int, y: bool | None) }", "union W { T(int, bool, str) }"],
+        [
+            tests.over("U", ["U.B", "U.C", "_"]),
+            tests.over("W", ["W.T"]),
+        ],
+        [
+            "f0: [; ; ] 156",
+            "  5:9 variant `U.B` carries a payload / ^[U.B] this pattern does not match its payload / help: write `U.B(_)` to ignore it",
+            "  6:9 variant `U.C` carries a payload / ^[U.C] this pattern does not match its payload / help: write `U.C(..)` to ignore it",
+            "f1: [] 90",
+            "  12:9 variant `W.T` carries a payload / ^[W.T] this pattern does not match its payload / help: write `W.T(_, _, _)` to ignore it",
+        ],
+    );
+}
+
+fn test_names_for_a_tuple_variant() {
+    tests.judge(
+        "names for a tuple variant",
+        ["union U { A, B(int), C(x: int, y: bool | None) }"],
+        [
+            tests.over("U", ["U.B(..)", "U.B(x=1)", "U.B(x=y, ..)", "_"]),
+        ],
+        [
+            "f0: [; ; {unknown}; ] 197",
+            "  4:9 `..` cannot be used in a pattern for tuple variant `U.B` / ^[U.B(..)] `..` only ignores the fields of a named variant / help: write `_` for each field",
+            "  5:9 tuple variant `U.B` takes positional patterns only / ^[U.B(x=1)] remove the field names",
+            "  6:9 tuple variant `U.B` takes positional patterns only / ^[U.B(x=y, ..)] remove the field names",
+        ],
+    );
+}
+
+fn test_positions_for_a_named_variant() {
+    tests.judge(
+        "positions for a named variant",
+        ["union U { A, B(int), C(x: int, y: bool | None) }"],
+        [
+            tests.over("U", ["U.C(1, None)", "U.C(a)", "U.C(a, b, c)", "_"]),
+        ],
+        [
+            "f0: [; {unknown}; {unknown}, {unknown}, {unknown}; ] 258",
+            "  4:9 named variant `U.C` requires named field patterns / ^[U.C(1, None)] positional sub-patterns / help: write `field=pattern` for each field, or `U.C(..)` to ignore them",
+            "  5:9 named variant `U.C` requires named field patterns / ^[U.C(a)] positional sub-patterns / help: write `field=pattern` for each field, or `U.C(..)` to ignore them",
+            "  6:9 named variant `U.C` requires named field patterns / ^[U.C(a, b, c)] positional sub-patterns / help: write `field=pattern` for each field, or `U.C(..)` to ignore them",
+        ],
+    );
+}
+
+fn test_fields_that_are_missing_unknown_or_repeated() {
+    tests.judge(
+        "fields that are missing, unknown or repeated",
+        [
+            "union U { A, B(int), C(x: int, y: bool | None) }",
+            "union V { One(only: int), Many(a: int, b: int, c: int) }",
+        ],
+        [
+            tests.over("U", ["U.C(x=1)", "U.C(y=z)", "_"]),
+            tests.over("V", [
+                "V.Many(b=1)",
+                "V.Many(a=1, zz=2, a=3)",
+                "V.One(o=1)",
+                "V.One(only=1, only=2, ..)",
+                "_",
+            ]),
+            tests.over("V", ["V.Many(c=p, b=q, a=r)", "V.Many(zz=s, ..)", "t"]),
+            tests.over("V", ["V.Many(a=\"x\", b=1, ..)", "V.Many(a=u, u=v, w=u)"]),
+        ],
+        [
+            "f0: [; bool | None; ] 224",
+            "  5:9 pattern for `U.C` is missing field: `y` / ^[U.C(x=1)] these fields are not matched / help: list the remaining fields or add `, ..` to ignore them",
+            "  6:9 pattern for `U.C` is missing field: `x` / ^[U.C(y=z)] these fields are not matched / help: list the remaining fields or add `, ..` to ignore them",
+            "f1: [; ; ; ; ] 435",
+            "  12:9 pattern for `V.Many` is missing fields: `a`, `c` / ^[V.Many(b=1)] these fields are not matched / help: list the remaining fields or add `, ..` to ignore them",
+            "  13:21 `V.Many` has no field `zz` / ^[zz] unknown field / help: `V.Many` has the fields `a`, `b`, `c`",
+            "  13:27 field `a` specified twice / ^[a] already matched",
+            "  14:15 `V.One` has no field `o` / ^[o] unknown field / help: `V.One` has one field, `only`",
+            "  15:23 field `only` specified twice / ^[only] already matched",
+            "f2: [int, int, int; {unknown}; V] 363",
+            "  22:16 `V.Many` has no field `zz` / ^[zz] unknown field / help: `V.Many` has the fields `a`, `b`, `c`",
+            "f3: [; int, {unknown}] 369",
+            "  28:18 mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+            "  29:21 `V.Many` has no field `u` / ^[u] unknown field / help: `V.Many` has the fields `a`, `b`, `c`",
+            "  29:26 `V.Many` has no field `w` / ^[w] unknown field / help: `V.Many` has the fields `a`, `b`, `c`",
+            "  29:28 29:18 identifier `u` is bound more than once in the same pattern / ^[u] bound again here / -[u] first bound here",
+        ],
+    );
+}
+
+fn test_unknown_variants() {
+    tests.judge(
+        "unknown variants",
+        [
+            "union U { A, B(int), C(x: int, y: bool | None) }",
+            "enum E { P, Q, R }",
+            "impl U { fn go(self) {} }",
+        ],
+        [
+            tests.over("U", ["U.Nope", "U.D(x)", "U.a", "_"]),
+            tests.over("E", ["E.S", "E.of", "E.from_name(x)", "E.name", "_"]),
+            tests.over("U", ["U.go", "_"]),
+        ],
+        [
+            "f0: [; {unknown}; ; ] 195",
+            "  6:11 `U` has no variant `Nope` / ^[Nope] unknown variant / help: `U` has `A`, `B`, `C`",
+            "  7:11 `U` has no variant `D` / ^[D] unknown variant / help: `U` has `A`, `B`, `C`",
+            "  8:11 `U` has no variant `a` / ^[a] unknown variant / help: `U` has `A`, `B`, `C`",
+            "f1: [; ; {unknown}; ; ] 258",
+            "  14:11 `E` has no member `S` / ^[S] unknown member / help: `E` has `P`, `Q`, `R`",
+            "  15:11 `E` has no member `of` / ^[of] unknown member / help: `E` has `P`, `Q`, `R`",
+            "  16:11 `E` has no member `from_name` / ^[from_name] unknown member / help: `from_name` is a function; call it",
+            "  17:11 `E` has no member `name` / ^[name] unknown member / help: `E` has `P`, `Q`, `R`",
+            "f2: [; ] 84",
+            "  23:11 `U` has no variant `go` / ^[go] unknown variant / help: `go` is a function; call it",
+        ],
+    );
+}
+
+fn test_variants_of_another_type() {
+    tests.judge(
+        "variants of another type",
+        ["union U { A, B(int), C(x: int, y: bool | None) }", "enum E { P, Q, R }"],
+        [
+            tests.over("U", ["E.P", "E.Q", "_"]),
+            tests.over("E", ["U.A", "U.B(x)", "_"]),
+            tests.over("int", ["U.B(x)", "U.C(x=y, ..)", "_"]),
+            tests.over("U | None", ["E.P"]),
+            tests.over("Result<U, E>", ["Ok(E.P)", "Err(U.A)", "Err(E.P)"]),
+        ],
+        [
+            "f0: [; ; ] 164",
+            "  5:9 mismatched types: expected `U`, found `E` / ^[E.P] expected `U`, found `E` / note: a pattern must match the type of the value at its position",
+            "  6:9 mismatched types: expected `U`, found `E` / ^[E.Q] expected `U`, found `E` / note: a pattern must match the type of the value at its position",
+            "f1: [; {unknown}; ] 164",
+            "  12:9 mismatched types: expected `E`, found `U` / ^[U.A] expected `E`, found `U` / note: a pattern must match the type of the value at its position",
+            "  13:9 mismatched types: expected `E`, found `U` / ^[U.B(x)] expected `E`, found `U` / note: a pattern must match the type of the value at its position",
+            "f2: [{unknown}; {unknown}; ] 164",
+            "  19:9 mismatched types: expected `int`, found `U` / ^[U.B(x)] expected `int`, found `U` / note: a pattern must match the type of the value at its position",
+            "  20:9 mismatched types: expected `int`, found `U` / ^[U.C(x=y, ..)] expected `int`, found `U` / note: a pattern must match the type of the value at its position",
+            "f3: [] 94",
+            "  26:9 mismatched types: expected `U | None`, found `E` / ^[E.P] expected `U | None`, found `E` / note: a pattern must match the type of the value at its position",
+            "f4: [; ; ] 164",
+            "  31:12 mismatched types: expected `U`, found `E` / ^[E.P] expected `U`, found `E` / note: a pattern must match the type of the value at its position",
+            "  32:13 mismatched types: expected `E`, found `U` / ^[U.A] expected `E`, found `U` / note: a pattern must match the type of the value at its position",
+        ],
+    );
+}
+
+fn test_names_that_are_no_union_or_enum() {
+    tests.judge(
+        "names that are no union or enum",
+        ["struct S { a: int }", "trait T { fn go(self); }", "const LIM: int = 1;"],
+        [
+            tests.over("int", [
+                "Nope.A",
+                "S.A(x)",
+                "T.A(x=y, ..)",
+                "LIM.A",
+                "int.A",
+                "Self.A",
+                "f0.A",
+                "subject.A",
+                "_",
+            ]),
+        ],
+        [
+            "f0: [; {unknown}; {unknown}; ; ; ; ; ; ] 560",
+            "  6:9 cannot find union or enum `Nope` / ^[Nope] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "  7:9 cannot find union or enum `S` / ^[S] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "  8:9 cannot find union or enum `T` / ^[T] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "  9:9 cannot find union or enum `LIM` / ^[LIM] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "  10:9 cannot find union or enum `int` / ^[int] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "  11:9 cannot find union or enum `Self` / ^[Self] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "  12:9 cannot find union or enum `f0` / ^[f0] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+            "  13:9 cannot find union or enum `subject` / ^[subject] not a union or enum / help: a variant or member pattern is written `Union.Variant` or `Enum.Member`",
+        ],
+    );
+}
+
+fn test_binding_the_same_name_in_a_payload_that_failed() {
+    tests.judge(
+        "binding the same name in a payload that failed",
+        ["union U { A, B(int), C(x: int, y: bool | None) }"],
+        [
+            tests.over("int", ["U.B(x)", "U.C(x=x, y=x)", "_"]),
+            tests.over("U", ["U.A(x)", "U.B(x, x)", "U.C(q=x, x=x)"]),
+        ],
+        [
+            "f0: [{unknown}; {unknown}; ] 219",
+            "  4:9 mismatched types: expected `int`, found `U` / ^[U.B(x)] expected `int`, found `U` / note: a pattern must match the type of the value at its position",
+            "  5:9 mismatched types: expected `int`, found `U` / ^[U.C(x=x, y=x)] expected `int`, found `U` / note: a pattern must match the type of the value at its position",
+            "  5:20 5:15 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "f1: [{unknown}; {unknown}; {unknown}] 339",
+            "  11:9 unit variant `U.A` has no payload / ^[U.A(x)] this variant carries nothing / help: write `U.A` without `(...)`",
+            "  12:9 `U.B` has 1 field, but this pattern has 2 / ^[U.B(x, x)] expected 1 sub-pattern(s)",
+            "  12:16 12:13 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+            "  13:13 `U.C` has no field `q` / ^[q] unknown field / help: `U.C` has the fields `x`, `y`",
+            "  13:20 13:15 identifier `x` is bound more than once in the same pattern / ^[x] bound again here / -[x] first bound here",
+        ],
+    );
+}
+
+pub fn run() {
+    test_variants();
+    test_the_number_of_sub_patterns();
+    test_a_payload_that_is_not_there();
+    test_a_payload_left_out();
+    test_names_for_a_tuple_variant();
+    test_positions_for_a_named_variant();
+    test_fields_that_are_missing_unknown_or_repeated();
+    test_unknown_variants();
+    test_variants_of_another_type();
+    test_names_that_are_no_union_or_enum();
+    test_binding_the_same_name_in_a_payload_that_failed();
+}
