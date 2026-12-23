@@ -1,0 +1,265 @@
+# `Ok(...)` and `Err(...)`, checked against the `Result` expected of them, and the `?`
+# operator.
+#
+# The variant tests `r is Ok` and `r is Err` are in `sema.rules_values`, narrowing is in
+# `sema.narrow`, the methods of a `Result` are in `sema.result_api`, and the rule that a
+# `Result` may not be dropped is in `sema.must_use`.
+
+import ast.nodes.Expr;
+import ast.ops.Variant;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_kinds.PropagateKind;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait ResultChecks {
+    fn check_result_ctor(
+        self,
+        variant: Variant,
+        value: Expr,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn payload_ty(self, result: int, variant: Variant) -> int;
+    fn check_propagate(
+        self,
+        operand: Expr,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl ResultChecks for Checker {
+    # `Ok(value)` and `Err(value)`. Where a `Result<T, E> | None` is expected, the value
+    # is one of the `Result`, and the caller widens it.
+    fn check_result_ctor(
+        self,
+        variant: Variant,
+        value: Expr,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if expected is None {
+            let payload = self.check_expr(value);
+            if payload.ty != types_defs.TYPE_ERROR {
+                cannot_infer_ctor(self, variant, span);
+            }
+            return self.error_expr(span);
+        }
+        let inner = self.types.as_optional(expected);
+        let target = if inner is None { expected } else { inner };
+        if self.types.as_result(target) is not None {
+            let payload = self.check_expr_hint(value, self.payload_ty(target, variant));
+            return finish_result_ctor(self, variant, payload, target, span);
+        }
+        let _ = self.check_expr(value);
+        if target != types_defs.TYPE_ERROR {
+            let ctor = variant.as_str();
+            let want = self.types.name(target);
+            let diag = diag_types.Diagnostic.error(
+                f"mismatched types: expected `{want}`, found `{ctor}(...)`",
+            );
+            diag.add_label(span, f"`{ctor}(...)` builds a `Result`");
+            self.error(diag);
+        }
+        return self.error_expr(span);
+    }
+
+    # The type of what the `variant` of the `Result` type `result` holds.
+    fn payload_ty(self, result: int, variant: Variant) -> int {
+        let sides = self.types.as_result(result);
+        if sides is None {
+            return types_defs.TYPE_ERROR;
+        }
+        return if variant == Variant.Ok_ { sides[0] } else { sides[1] };
+    }
+
+    # `operand?`: the `Ok` payload of a `Result` in a function that returns a `Result`
+    # with the same error type, or the payload of a `T | None` in one that returns a
+    # `U | None`. `expected` is the type expected of the whole expression.
+    fn check_propagate(
+        self,
+        operand: Expr,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let value = self.check_expr_hint(operand, operand_hint(self, expected));
+        let error = types_defs.TYPE_ERROR;
+        if value.ty == error or self.fn_state.ret_ty == error {
+            return self.error_expr(span);
+        }
+        match self.types.get(value.ty) {
+            TypeKind.Result(ok, err) => {
+                if not propagates_result(self, err, value.span, span) {
+                    return self.error_expr(span);
+                }
+                let kind = HirExprKind.Propagate(value=value, kind=PropagateKind.Result);
+                return HirExpr.new(kind, ok, span);
+            }
+            TypeKind.Optional(inner) => {
+                if not propagates_none(self, value.span, span) {
+                    return self.error_expr(span);
+                }
+                let kind = HirExprKind.Propagate(value=value, kind=PropagateKind.Optional);
+                return HirExpr.new(kind, inner, span);
+            }
+            _ => {}
+        }
+        let found = self.types.name(value.ty);
+        let diag = diag_types.Diagnostic.error(
+            f"`?` applies to `Result<T, E>` or `T | None`, found `{found}`",
+        );
+        diag.add_label(value.span, f"this is {assign.a_type(found)}");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+}
+
+# ---- Constructors ----
+
+# Wraps the checked `payload` into the `variant` of the `Result` type `result`, or
+# reports that it has the wrong type.
+pub fn finish_result_ctor(
+    c: Checker,
+    variant: Variant,
+    payload: HirExpr,
+    result: int,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let want = c.payload_ty(result, variant);
+    if payload.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    if not c.assignable(want, payload.ty) {
+        c.mismatch(payload.span, want, payload.ty);
+        return c.error_expr(span);
+    }
+    let kind = HirExprKind.ResultCtor(variant=variant, value=c.coerce(payload, want));
+    return HirExpr.new(kind, result, span);
+}
+
+# Reports an `Ok(...)` or `Err(...)` whose other type nothing determines.
+pub fn cannot_infer_ctor(c: Checker, variant: Variant, span: tuple<int, int, int>) {
+    let is_ok = variant == Variant.Ok_;
+    let side = if is_ok { "error" } else { "success" };
+    let example = if is_ok { "Ok(1)" } else { "Err(\"bad\")" };
+    let diag = diag_types.Diagnostic.error(
+        f"cannot infer the {side} type of `{variant.as_str()}(...)`",
+    );
+    diag.add_label(span, "no expected `Result` type here");
+    diag.add_help(f"annotate it, e.g. `let r: Result<int, str> = {example}`");
+    c.error(diag);
+}
+
+# ---- `?` ----
+
+# The type expected of the operand of a `?` whose value is expected to be an
+# `expected`: what the enclosing function returns, with that payload.
+fn operand_hint(c: Checker, expected: int | None) -> int | None {
+    if expected is None {
+        return None;
+    }
+    if expected == types_defs.TYPE_ERROR {
+        return None;
+    }
+    match c.types.get(c.fn_state.ret_ty) {
+        TypeKind.Result(_, err) => { return c.types.result_of(expected, err); }
+        TypeKind.Optional(_) => {
+            if expected == types_defs.TYPE_UNIT {
+                return None;
+            }
+            return c.types.optional_of(expected);
+        }
+        _ => { return None; }
+    }
+}
+
+# Whether the enclosing function can return the `Err` of a `Result` with the error type
+# `err`, written at `operand`, reporting why not.
+fn propagates_result(
+    c: Checker,
+    err: int,
+    operand: tuple<int, int, int>,
+    span: tuple<int, int, int>,
+) -> bool {
+    let ret = c.fn_state.ret_ty;
+    let sides = c.types.as_result(ret);
+    if sides is not None {
+        if sides[1] == err {
+            return True;
+        }
+        let (source, into) = (c.types.name(err), c.types.name(sides[1]));
+        let diag = diag_types.Diagnostic.error(
+            f"`?` cannot convert the error type `{source}` into `{into}`",
+        );
+        diag.add_label(operand, f"this `Result` may hold {assign.a_type(source)}");
+        diag.add_help(f"convert explicitly: `if r is Err {{ return Err({into}(...)); }}`");
+        add_ret_label(c, diag);
+        c.error(diag);
+        return False;
+    }
+    if main_returns_nothing(c, span) {
+        return False;
+    }
+    let diag = diag_types.Diagnostic.error(
+        "`?` on a `Result` requires a function returning `Result`",
+    );
+    diag.add_label(span, "this `?` would return an `Err`");
+    add_ret_label(c, diag);
+    if c.types.as_optional(ret) is not None {
+        diag.add_help("convert explicitly: `if r is Err { return None; }`");
+    }
+    c.error(diag);
+    return False;
+}
+
+# Whether the enclosing function can return the `None` of the operand written at
+# `operand`, reporting why not.
+fn propagates_none(c: Checker, operand: tuple<int, int, int>, span: tuple<int, int, int>) -> bool {
+    let ret = c.fn_state.ret_ty;
+    if c.types.as_optional(ret) is not None {
+        return True;
+    }
+    if main_returns_nothing(c, span) {
+        return False;
+    }
+    let diag = diag_types.Diagnostic.error(
+        "`?` on a `T | None` requires a function returning `U | None`",
+    );
+    diag.add_label(operand, "this may be `None`");
+    add_ret_label(c, diag);
+    if c.types.as_result(ret) is not None {
+        diag.add_help("convert explicitly: `if x is None { return Err(...); }`");
+    }
+    c.error(diag);
+    return False;
+}
+
+# Reports a `?` in a `main` that returns nothing. Returns whether it did.
+fn main_returns_nothing(c: Checker, span: tuple<int, int, int>) -> bool {
+    if not c.fn_state.is_main or c.fn_state.ret_ty != types_defs.TYPE_UNIT {
+        return False;
+    }
+    let diag = diag_types.Diagnostic.error("`?` cannot be used in a `main` that returns nothing");
+    diag.add_label(span, "this `?` would return from `main`");
+    diag.add_help("declare `fn main() -> Result<None, E>`, or handle the error with `is Err`, `unwrap_or`, or `expect`");
+    c.error(diag);
+    return True;
+}
+
+# Adds where the enclosing function declares its return type, or that it returns
+# nothing.
+fn add_ret_label(c: Checker, diag: diag_types.Diagnostic) {
+    let name = c.types.name(c.fn_state.ret_ty);
+    let at = c.fn_state.ret_span;
+    if at is None {
+        diag.add_note(f"`{c.fn_state.fn_name}` returns nothing");
+    } else {
+        diag.add_secondary(at, f"the function returns `{name}`");
+    }
+}

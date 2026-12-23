@@ -1,5 +1,5 @@
-# Stand-ins for the passes over declarations that are not ported yet: declared traits,
-# unions and enums, C functions and generic items.
+# Stand-ins for the passes over declarations that are not ported yet: unions and enums,
+# C functions and generic items.
 #
 # As in `sema.s1_hooks`, a stand-in reports what it cannot check. The name of a
 # declaration it rejects is poisoned, so that no use of it is reported again.
@@ -9,7 +9,6 @@ import ast.items.ExternDecl;
 import ast.items.FnDecl;
 import ast.items.ImplDecl;
 import ast.items.StructDecl;
-import ast.items.TraitDecl;
 import ast.types.GenericParam;
 import ast.types.Ident;
 import diag.types as diag_types;
@@ -40,28 +39,6 @@ fn reject_item(c: Checker, what: str, name: Ident) {
     if key not in c.unported {
         c.unported[key] = name.span;
     }
-}
-
-# ---- Declared traits ----
-
-pub trait TraitDeclarations {
-    fn declare_trait(self, decl: TraitDecl);
-    fn validate_traits(self);
-    fn check_definitions(self);
-}
-
-impl TraitDeclarations for Checker {
-    # Registers a declared trait.
-    fn declare_trait(self, decl: TraitDecl) {
-        reject_item(self, "the trait", decl.name);
-    }
-
-    # The signatures of declared traits: none is registered.
-    fn validate_traits(self) {}
-
-    # The definition-time check of trait defaults and of generic items with a bound:
-    # none is registered.
-    fn check_definitions(self) {}
 }
 
 # ---- Unions, enums and C functions ----
@@ -184,6 +161,7 @@ pub trait GenericItems {
     fn collect_generic_fn(self, decl: FnDecl);
     fn validate_generic_classes(self);
     fn validate_generic_enums(self);
+    fn check_generic_definitions(self);
     fn check_template_must_use(self);
     fn check_instances(self, functions: list<HirFunction>);
     fn generic_impl_params(self, decl: ImplDecl, target: TypeDecl) -> list<GenericParam> | None;
@@ -221,6 +199,9 @@ impl GenericItems for Checker {
 
     # The declarations of generic unions: none is registered.
     fn validate_generic_enums(self) {}
+
+    # The definition-time check of generic items with a bound: none is registered.
+    fn check_generic_definitions(self) {}
 
     # The must-use judgement of generic items: none is registered.
     fn check_template_must_use(self) {}

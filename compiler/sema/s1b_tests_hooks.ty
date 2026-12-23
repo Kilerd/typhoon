@@ -6,13 +6,6 @@ fn test_declarations() {
     tests.rejects(
         "declarations",
         [
-            "struct P { x: int }",
-            "trait Named {",
-            "    fn name(self) -> str;",
-            "}",
-            "impl Named for P {",
-            "    fn name(self) -> str { \"p\" }",
-            "}",
             "enum Color { Red, Green }",
             "union Shape {",
             "    Dot",
@@ -26,7 +19,6 @@ fn test_declarations() {
             "fn main() {}",
         ],
         [
-            "the trait `Named` cannot be checked by this compiler yet / ^[Named] the checking pass for this is not ported",
             "the enum `Color` cannot be checked by this compiler yet / ^[Color] the checking pass for this is not ported",
             "the union `Shape` cannot be checked by this compiler yet / ^[Shape] the checking pass for this is not ported",
             "the generic struct `Pair` cannot be checked by this compiler yet / ^[Pair] the checking pass for this is not ported",
@@ -67,89 +59,6 @@ fn test_uses_of_what_was_rejected() {
     );
 }
 
-fn test_elements_of_bytes() {
-    tests.rejects(
-        "elements of `bytes`",
-        [
-            "fn index(mut b: bytes, s: str) {",
-            "    let a = b[0];",
-            "    let c = s.encode()[1];",
-            "    b[0] = 1;",
-            "    let mut n = 0;",
-            "    n, b[1] = (1, 2);",
-            "    let d = [b[i] for i in range(len(b))];",
-            "}",
-            "fn main() {}",
-        ],
-        [
-            "an index into `bytes` cannot be checked by this compiler yet / ^[b[0]] the checking pass for this is not ported",
-            "an index into `bytes` cannot be checked by this compiler yet / ^[s.encode()[1]] the checking pass for this is not ported",
-            "an assignment into `bytes` cannot be checked by this compiler yet / ^[0] the checking pass for this is not ported",
-            "an assignment into `bytes` cannot be checked by this compiler yet / ^[1] the checking pass for this is not ported",
-            "an index into `bytes` cannot be checked by this compiler yet / ^[b[i]] the checking pass for this is not ported",
-        ],
-    );
-}
-
-fn test_methods_of_bytes() {
-    tests.rejects(
-        "methods of `bytes`",
-        [
-            "fn call(b: bytes, s: str) {",
-            "    let c = b.decode();",
-            "    let d = s.encode().find(\"a\");",
-            "    b.append(1);",
-            "}",
-            "fn main() {}",
-        ],
-        [
-            "the method `decode` of `bytes` cannot be checked by this compiler yet / ^[decode] the checking pass for this is not ported",
-            "the method `find` of `bytes` cannot be checked by this compiler yet / ^[find] the checking pass for this is not ported",
-            "the method `append` of `bytes` cannot be checked by this compiler yet / ^[append] the checking pass for this is not ported",
-        ],
-    );
-}
-
-fn test_results() {
-    tests.rejects(
-        "results",
-        [
-            "fn find(x: int) -> Result<int, str> {",
-            "    if x > 1 {",
-            "        return Err(\"no\");",
-            "    }",
-            "    Ok(x)",
-            "}",
-            "fn use_it() -> Result<int, str> {",
-            "    let a = find(1)?;",
-            "    find(a)",
-            "}",
-            "fn main() {}",
-        ],
-        [
-            "`Err(...)` cannot be checked by this compiler yet / ^[Err(\"no\")] the checking pass for this is not ported",
-            "`Ok(...)` cannot be checked by this compiler yet / ^[Ok(x)] the checking pass for this is not ported",
-            "`?` cannot be checked by this compiler yet / ^[find(1)?] the checking pass for this is not ported",
-        ],
-    );
-}
-
-fn test_builtin_functions() {
-    tests.rejects(
-        "builtin functions",
-        [
-            "fn main() {",
-            "    let d = int.parse(\"1\");",
-            "    let e = float.parse(\"1\");",
-            "}",
-        ],
-        [
-            "parsing a number cannot be checked by this compiler yet / ^[int.parse(\"1\")] the checking pass for this is not ported",
-            "parsing a number cannot be checked by this compiler yet / ^[float.parse(\"1\")] the checking pass for this is not ported",
-        ],
-    );
-}
-
 fn test_a_match() {
     tests.rejects(
         "a match",
@@ -186,14 +95,17 @@ fn test_the_standard_library() {
             "import std.io;",
             "import std.process;",
             "import std.env;",
+            "import std.fs;",
             "fn main() {",
             "    let a = env.args();",
+            "    let b = fs.read_text(\"a\");",
             "    io.write(\"a\");",
             "    process.exit(0);",
             "}",
         ],
         [
             "`std.env.args` cannot be checked by this compiler yet / ^[env.args] the checking pass for this is not ported",
+            "`std.fs.read_text` cannot be checked by this compiler yet / ^[fs.read_text] the checking pass for this is not ported",
             "`std.io.write` cannot be checked by this compiler yet / ^[io.write] the checking pass for this is not ported",
         ],
     );
@@ -217,25 +129,6 @@ fn test_compile_time_constructs() {
             "the generic function `show` cannot be checked by this compiler yet / ^[show] the checking pass for this is not ported",
             "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(int)] the checking pass for this is not ported",
             "a `const if` cannot be checked by this compiler yet / ^[const if] the checking pass for this is not ported",
-        ],
-    );
-}
-
-fn test_methods_of_a_result() {
-    tests.rejects(
-        "methods of a result",
-        [
-            "import std.fs;",
-            "fn f(r: Result<int, str>) {",
-            "    let a = r.is_ok();",
-            "}",
-            "fn main() {",
-            "    let text = fs.read_text(\"a\");",
-            "}",
-        ],
-        [
-            "the method `is_ok` of a `Result` cannot be checked by this compiler yet / ^[is_ok] the checking pass for this is not ported",
-            "`std.fs.read_text` cannot be checked by this compiler yet / ^[fs.read_text] the checking pass for this is not ported",
         ],
     );
 }
@@ -275,13 +168,8 @@ fn test_compile_time_branches() {
 pub fn run() {
     test_declarations();
     test_uses_of_what_was_rejected();
-    test_elements_of_bytes();
-    test_methods_of_bytes();
-    test_results();
-    test_builtin_functions();
     test_a_match();
     test_the_standard_library();
     test_compile_time_constructs();
-    test_methods_of_a_result();
     test_compile_time_branches();
 }

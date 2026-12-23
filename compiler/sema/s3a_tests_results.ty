@@ -1,0 +1,555 @@
+# Self-tests of `Ok(...)`, `Err(...)`, variant tests, and `Result`s that are compared, printed and stored.
+
+import sema.s1b_tests_support as tests;
+
+fn test_constructors_that_are_returned() {
+    tests.accepts(
+        "constructors that are returned",
+        [
+            "struct P { n: int }",
+            "fn a(x: int) -> Result<int, str> { if x > 0 { Ok(x) } else { Err(\"no\") } }",
+            "fn b() -> Result<None, str> { Ok(None) }",
+            "fn c() -> Result<int | None, None> { return Ok(None); }",
+            "fn d() -> Result<int | None, None> { Ok(1) }",
+            "fn e() -> Result<None, None> { Err(None) }",
+            "fn f(x: Result<list<int>, P>) -> Result<Result<int, str>, str> { Ok(Ok(1)) }",
+            "fn g() -> Result<int, str> | None { Ok(1) }",
+            "fn h() -> Result<tuple<int, float | None>, str> { Ok((1, None)) }",
+            "fn main() { print(a(1), b(), c(), d(), e(), g(), h(), f(Ok([1]))); }",
+        ],
+        [
+            "fn a(x: int) -> Result<int, str> [id=0, sym=ty_user_a, mod=<entry>]",
+            "  if (x:int > 0:int):bool:",
+            "    return Ok(x:int):Result<int, str>",
+            "  else:",
+            "    return Err(\"no\":str):Result<int, str>",
+            "fn b() -> Result<None, str> [id=1, sym=ty_user_b, mod=<entry>]",
+            "  return Ok(None:None):Result<None, str>",
+            "fn c() -> Result<int | None, None> [id=2, sym=ty_user_c, mod=<entry>]",
+            "  return Ok(None:int | None):Result<int | None, None>",
+            "fn d() -> Result<int | None, None> [id=3, sym=ty_user_d, mod=<entry>]",
+            "  return Ok(some(1:int):int | None):Result<int | None, None>",
+            "fn e() -> Result<None, None> [id=4, sym=ty_user_e, mod=<entry>]",
+            "  return Err(None:None):Result<None, None>",
+            "fn f(x: Result<list<int>, P>) -> Result<Result<int, str>, str> [id=5, sym=ty_user_f, mod=<entry>]",
+            "  return Ok(Ok(1:int):Result<int, str>):Result<Result<int, str>, str>",
+            "fn g() -> Result<int, str> | None [id=6, sym=ty_user_g, mod=<entry>]",
+            "  return some(Ok(1:int):Result<int, str>):Result<int, str> | None",
+            "fn h() -> Result<tuple<int, float | None>, str> [id=7, sym=ty_user_h, mod=<entry>]",
+            "  return Ok((1:int, None:float | None):tuple<int, float | None>):Result<tuple<int, float | None>, str>",
+            "fn main() -> None [id=8, sym=ty_user_main, mod=<entry>]",
+            "  print(a(1:int):Result<int, str>, b():Result<None, str>, c():Result<int | None, None>, d():Result<int | None, None>, e():Result<None, None>, g():Result<int, str> | None, h():Result<tuple<int, float | None>, str>, f(Ok([1:int]:list<int>):Result<list<int>, P>):Result<Result<int, str>, str>):None",
+        ],
+    );
+}
+
+fn test_constructors_that_are_stored() {
+    tests.accepts(
+        "constructors that are stored",
+        [
+            "struct P { n: int }",
+            "struct Box_ { r: Result<list<int>, str>, o: Result<int, P> | None }",
+            "fn main() {",
+            "    let box = Box_(r=Ok([]), o=Err(P(n=1)));",
+            "    box.r = Err(\"x\");",
+            "    box.o = None;",
+            "    box.o = Ok(2);",
+            "    let xs: list<Result<int, str>> = [Ok(1), Err(\"a\")];",
+            "    xs.append(Ok(2));",
+            "    xs[0] = Err(\"b\");",
+            "    let t: tuple<Result<int, str>, int> = (Ok(1), 2);",
+            "    let m: dict<str, Result<int, str>> = {\"a\": Ok(1)};",
+            "    m[\"b\"] = Err(\"c\");",
+            "    let o: Result<int, str> = if len(xs) > 1 { Ok(1) } else { Err(\"z\") };",
+            "    let mut p: Result<int, str> = Ok(1);",
+            "    p = Err(\"q\");",
+            "    print(xs, t, m, o, p);",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local box: Box_",
+            "  local xs: list<Result<int, str>>",
+            "  local t: tuple<Result<int, str>, int>",
+            "  local m: dict<str, Result<int, str>>",
+            "  local o: Result<int, str>",
+            "  local p: Result<int, str>",
+            "  box = Box_(r=Ok([]:list<int>):Result<list<int>, str>, o=some(Err(P(n=1:int):P):Result<int, P>):Result<int, P> | None):Box_",
+            "  box:Box_.r = Err(\"x\":str):Result<list<int>, str>",
+            "  box:Box_.o = None:Result<int, P> | None",
+            "  box:Box_.o = some(Ok(2:int):Result<int, P>):Result<int, P> | None",
+            "  xs = [Ok(1:int):Result<int, str>, Err(\"a\":str):Result<int, str>]:list<Result<int, str>>",
+            "  xs:list<Result<int, str>>.append(Ok(2:int):Result<int, str>):None",
+            "  xs:list<Result<int, str>>[0:int] = Err(\"b\":str):Result<int, str>",
+            "  t = (Ok(1:int):Result<int, str>, 2:int):tuple<Result<int, str>, int>",
+            "  m = {\"a\":str: Ok(1:int):Result<int, str>}:dict<str, Result<int, str>>",
+            "  m:dict<str, Result<int, str>>[\"b\":str] = Err(\"c\":str):Result<int, str>",
+            "  if (len(xs:list<Result<int, str>>):int > 1:int):bool:",
+            "    o = Ok(1:int):Result<int, str>",
+            "  else:",
+            "    o = Err(\"z\":str):Result<int, str>",
+            "  p = Ok(1:int):Result<int, str>",
+            "  p = Err(\"q\":str):Result<int, str>",
+            "  print(xs:list<Result<int, str>>, t:tuple<Result<int, str>, int>, m:dict<str, Result<int, str>>, o:Result<int, str>, p:Result<int, str>):None",
+        ],
+    );
+}
+
+fn test_constructors_that_nothing_types() {
+    tests.rejects(
+        "constructors that nothing types",
+        [
+            "fn main() {",
+            "    let a = Ok(1);",
+            "    let b = Err(\"x\");",
+            "    let c = [Ok(1)];",
+            "    let d = Ok(nope);",
+            "    let e: int = Ok(1);",
+            "    let f: list<int> | None = Err(\"no\");",
+            "    let g: Nope = Ok(nope2);",
+            "    print(Ok(1));",
+            "    let h = Ok(1) == Ok(2);",
+            "    Ok(1);",
+            "}",
+        ],
+        [
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "cannot infer the success type of `Err(...)` / ^[Err(\"x\")] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Err(\"bad\")`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `int`, found `Ok(...)` / ^[Ok(1)] `Ok(...)` builds a `Result`",
+            "mismatched types: expected `list<int>`, found `Err(...)` / ^[Err(\"no\")] `Err(...)` builds a `Result`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find value `nope2` in this scope / ^[nope2] not found in this scope",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+        ],
+    );
+}
+
+fn test_payloads_of_the_wrong_type() {
+    tests.rejects(
+        "payloads of the wrong type",
+        [
+            "struct P { n: int }",
+            "fn a() -> Result<int, str> { Ok(\"x\") }",
+            "fn b() -> Result<int, str> { return Err(1); }",
+            "fn c() -> Result<None, str> { Ok(1) }",
+            "fn d() -> Result<int, None> { Ok(None) }",
+            "fn e() -> Result<P, str> | None { Ok(None) }",
+            "fn f() -> Result<int, str> { 1 }",
+            "fn g() -> Result<int, str> { return \"why\"; }",
+            "fn h(x: P) -> Result<P, float> { x }",
+            "fn i() -> Result<int, str> { return 1.5; }",
+            "fn j() -> Result<bool, str> { return True; }",
+            "fn k() -> Result<float, str> { return 1.50; }",
+            "fn l() -> Result<int, str> { return 1 + 1; }",
+            "fn m() -> Result<str, str> { return \"same\\n\"; }",
+            "fn n() -> Result<int, str> { Ok(None) }",
+            "fn o() -> Result<int, str> { None }",
+            "fn p() -> Result<int, str> { return; }",
+            "fn q() -> Result<int, str> { }",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "mismatched types: expected `None`, found `int` / ^[1] expected `None`, found `int`",
+            "mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None`",
+            "mismatched types: expected `P`, found `None` / ^[None] expected `P`, found `None`",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1] expected `Result<int, str>`, found `int` / help: wrap it: `return Ok(1);`",
+            "mismatched types: expected `Result<int, str>`, found `str` / ^[\"why\"] expected `Result<int, str>`, found `str` / help: wrap it: `return Err(\"why\");`",
+            "mismatched types: expected `Result<P, float>`, found `P` / ^[x] expected `Result<P, float>`, found `P` / help: wrap it: `return Ok(x);`",
+            "mismatched types: expected `Result<int, str>`, found `float` / ^[1.5] expected `Result<int, str>`, found `float`",
+            "mismatched types: expected `Result<bool, str>`, found `bool` / ^[True] expected `Result<bool, str>`, found `bool` / help: wrap it: `return Ok(True);`",
+            "mismatched types: expected `Result<float, str>`, found `float` / ^[1.50] expected `Result<float, str>`, found `float` / help: wrap it: `return Ok(1.5);`",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1 + 1] expected `Result<int, str>`, found `int` / help: wrap it: `return Ok(...);`",
+            "mismatched types: expected `Result<str, str>`, found `str` / ^[\"same\\n\"] expected `Result<str, str>`, found `str` / help: wrap it: `return Ok(\"same\\n\");`",
+            "mismatched types: expected `int`, found `None` / ^[None] expected `int`, found `None`",
+            "mismatched types: expected `Result<int, str>`, found `None` / ^[None] expected `Result<int, str>`, found `None`",
+            "`return` with no value in function `p` returning `Result<int, str>` / ^[return] expected a `Result<int, str>` value / help: write `return <Result<int, str>>`",
+            "missing return in function `q` returning `Result<int, str>` / ^[q] this function can reach its end without returning a value / help: add a `return <Result<int, str>>` on every path",
+        ],
+    );
+}
+
+fn test_the_types_of_a_result() {
+    tests.rejects(
+        "the types of a `Result`",
+        [
+            "fn a(x: Result<int>) {}",
+            "fn b(x: Result) {}",
+            "fn c(x: Result<int, str, int>) {}",
+            "fn d(x: Result<Nope, str>) -> int { x }",
+            "fn e() { let r = Result; let s = Result(1); }",
+            "struct Result { n: int }",
+            "fn main() { let Result = 1; }",
+        ],
+        [
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "`Result` takes exactly two type arguments, e.g. `Result<int, str>` / ^[Result<int>] wrong number of type arguments / help: use `None` for a side without a value, e.g. `Result<None, str>`",
+            "`Result` takes exactly two type arguments, e.g. `Result<int, str>` / ^[Result] wrong number of type arguments / help: use `None` for a side without a value, e.g. `Result<None, str>`",
+            "`Result` takes exactly two type arguments, e.g. `Result<int, str>` / ^[Result<int, str, int>] wrong number of type arguments / help: use `None` for a side without a value, e.g. `Result<None, str>`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "struct `Result` is a type, not a value / ^[Result] a type cannot be used as a value / help: construct one with `Result(...)`, or call an associated function with `Result.name(...)`",
+            "the constructor of `Result` only takes keyword arguments / ^[1] name the field, e.g. `x=1` / note: the generated constructor is keyword-only, see DESIGN.md 3.8",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+        ],
+    );
+}
+
+fn test_variant_tests_and_narrowing() {
+    tests.accepts(
+        "variant tests and narrowing",
+        [
+            "fn find(x: int) -> Result<int, str> { if x > 0 { Ok(x) } else { Err(\"none\") } }",
+            "fn size(r: Result<int, str>) -> int {",
+            "    if r is Ok { return r + 1; }",
+            "    len(r)",
+            "}",
+            "fn other(r: Result<int, str>, o: Result<int, str> | None) -> str {",
+            "    if r is not Err { return str(r); }",
+            "    if o is None { return r; }",
+            "    let inner = o;",
+            "    if not (inner is Ok) { return inner; }",
+            "    let t = r is Err;",
+            "    f\"{inner + 1} {t} {r is Ok} {r is not Ok}\"",
+            "}",
+            "fn main() {",
+            "    let mut r = find(1);",
+            "    while r is Ok { print(\"ok\"); r = find(0); }",
+            "    while r is not Ok { print(len(r)); break; }",
+            "    print(size(r), other(r, find(2)), other(find(0), None));",
+            "    let rs = [find(0), find(3)];",
+            "    print([x for x in rs if x is Ok], [x + 1 for x in rs if x is Ok]);",
+            "    for x in rs { if x is Err { continue; } print(x); }",
+            "}",
+        ],
+        [
+            "fn find(x: int) -> Result<int, str> [id=0, sym=ty_user_find, mod=<entry>]",
+            "  if (x:int > 0:int):bool:",
+            "    return Ok(x:int):Result<int, str>",
+            "  else:",
+            "    return Err(\"none\":str):Result<int, str>",
+            "fn size(r: Result<int, str>) -> int [id=1, sym=ty_user_size, mod=<entry>]",
+            "  if (r:Result<int, str> is Ok):bool:",
+            "    return (Ok.payload(r:Result<int, str>):int + 1:int):int",
+            "  return len(Err.payload(r:Result<int, str>):str):int",
+            "fn other(r: Result<int, str>, o: Result<int, str> | None) -> str [id=2, sym=ty_user_other, mod=<entry>]",
+            "  local inner: Result<int, str>",
+            "  local t: bool",
+            "  if (r:Result<int, str> is not Err):bool:",
+            "    return str(Ok.payload(r:Result<int, str>):int):str",
+            "  if (o:Result<int, str> | None is None):bool:",
+            "    return Err.payload(r:Result<int, str>):str",
+            "  inner = value(o:Result<int, str> | None):Result<int, str>",
+            "  if not (inner:Result<int, str> is Ok):bool:bool:",
+            "    return Err.payload(inner:Result<int, str>):str",
+            "  t = (r:Result<int, str> is Err):bool",
+            "  return f({(Ok.payload(inner:Result<int, str>):int + 1:int):int}, \" \", {t:bool}, \" \", {(r:Result<int, str> is Ok):bool}, \" \", {(r:Result<int, str> is not Ok):bool}):str",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+            "  local r: Result<int, str>",
+            "  local rs: list<Result<int, str>>",
+            "  local comp.2: list<int>",
+            "  local x.3: Result<int, str>",
+            "  local comp.4: list<int>",
+            "  local x.5: Result<int, str>",
+            "  local x: Result<int, str>",
+            "  r = find(1:int):Result<int, str>",
+            "  while (r:Result<int, str> is Ok):bool:",
+            "    print(\"ok\":str):None",
+            "    r = find(0:int):Result<int, str>",
+            "  while (r:Result<int, str> is not Ok):bool:",
+            "    print(len(Err.payload(r:Result<int, str>):str):int):None",
+            "    break",
+            "  print(size(r:Result<int, str>):int, other(r:Result<int, str>, some(find(2:int):Result<int, str>):Result<int, str> | None):str, other(find(0:int):Result<int, str>, None:Result<int, str> | None):str):None",
+            "  rs = [find(0:int):Result<int, str>, find(3:int):Result<int, str>]:list<Result<int, str>>",
+            "  print({ comp.2 = []:list<int>; for x.3 in list rs:list<Result<int, str>>:; if (x.3:Result<int, str> is Ok):bool:; comp.2:list<int>.append(Ok.payload(x.3:Result<int, str>):int):None; comp.2:list<int> }:list<int>, { comp.4 = []:list<int>; for x.5 in list rs:list<Result<int, str>>:; if (x.5:Result<int, str> is Ok):bool:; comp.4:list<int>.append((Ok.payload(x.5:Result<int, str>):int + 1:int):int):None; comp.4:list<int> }:list<int>):None",
+            "  for x in list rs:list<Result<int, str>>:",
+            "    if (x:Result<int, str> is Err):bool:",
+            "      continue",
+            "    print(Ok.payload(x:Result<int, str>):int):None",
+        ],
+    );
+}
+
+fn test_variant_tests_of_what_is_no_result() {
+    tests.rejects(
+        "variant tests of what is no `Result`",
+        [
+            "struct P { n: int }",
+            "fn f(a: int, b: Result<int, str> | None, c: int | None, p: P, r: Result<Result<int, str>, str>) {",
+            "    print(a is Ok, b is not Err, c is Ok, p is Err, nope is Ok);",
+            "    if b is not None { print(b is Ok); }",
+            "    if c is not None { print(c is not Ok); }",
+            "    if r is Ok { print(r is Err, r is Ok); }",
+            "    if r is Ok { let inner = r; if inner is Ok { print(inner + 1); } }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`is Ok` applies to `Result<T, E>`, found `int` / ^[a] this is an `int`",
+            "`is not Err` applies to `Result<T, E>`, found `Result<int, str> | None` / ^[b] this is a `Result<int, str> | None` / help: test it with `is None` first, then bind the `Result` to a new local (`let inner = x`) and test that local",
+            "`is Ok` applies to `Result<T, E>`, found `int | None` / ^[c] this is an `int | None`",
+            "`is Err` applies to `Result<T, E>`, found `P` / ^[p] this is a `P`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`is Ok` applies to `Result<T, E>`, found `Result<int, str> | None` / ^[b] this is a `Result<int, str> | None` / help: `b` is narrowed, and a test always applies to its declared type; to test the narrowed value, bind it to a new local first (`let inner = b`) and test that local",
+            "`is not Ok` applies to `Result<T, E>`, found `int | None` / ^[c] this is an `int | None` / help: `c` is narrowed, and a test always applies to its declared type; to test the narrowed value, bind it to a new local first (`let inner = c`) and test that local",
+        ],
+    );
+}
+
+fn test_is_with_a_constructor() {
+    tests.rejects(
+        "`is` with a constructor",
+        [
+            "fn f(r: Result<int, str>) {",
+            "    print(r is Ok(1), r is not Err(\"x\"), Ok(1) is r, Ok(1) is Err(2), nope is Ok(1), r is None);",
+            "    print(r == Ok(1), Ok(\"x\") == r, Ok(1) == r, r != Err(\"a\"), r < Ok(1), r == 1, 1 == Ok(1));",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`is` cannot compare a value with `Ok(...)` / ^[is] `is` compares struct and `bytes` references / help: compare payloads with `r == Ok(...)`, or test the variant with `r is Ok`",
+            "`is` cannot compare a value with `Err(...)` / ^[is not] `is` compares struct and `bytes` references / help: compare payloads with `r == Err(...)`, or test the variant with `r is Err`",
+            "`is` cannot compare a value with `Ok(...)` / ^[is] `is` compares struct and `bytes` references / help: compare payloads with `r == Ok(...)`, or test the variant with `r is Ok`",
+            "`is` cannot compare a value with `Ok(...)` / ^[is] `is` compares struct and `bytes` references / help: compare payloads with `r == Ok(...)`, or test the variant with `r is Ok`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`is` cannot compare a value with `Ok(...)` / ^[is] `is` compares struct and `bytes` references / help: compare payloads with `r == Ok(...)`, or test the variant with `r is Ok`",
+            "`Result<int, str>` can never be `None` / ^[r] this is a `Result<int, str>` / help: only a value whose type is written `T | None` may be absent",
+            "mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str`",
+            "`<` cannot be applied to `Result` and `Result` / ^[<] `Result` values cannot be ordered / help: only `==` and `!=` are defined for this type",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1] expected `Result<int, str>`, found `int` / -[r] this is a `Result<int, str>`",
+            "mismatched types: expected `int`, found `Ok(...)` / ^[Ok(1)] `Ok(...)` builds a `Result`",
+        ],
+    );
+}
+
+fn test_equality_repr_and_hidden_methods() {
+    tests.accepts(
+        "equality, `repr` and hidden methods",
+        [
+            "@derive(Eq, Repr)",
+            "struct E { why: str }",
+            "struct Plain { n: int }",
+            "impl Eq for Plain { fn __eq__(self, other: Self) -> bool { True } }",
+            "impl Repr for Plain { fn __repr__(self) -> str { \"plain\" } }",
+            "fn f() -> Result<list<Plain>, E> { Ok([Plain(n=1)]) }",
+            "fn u() -> Result<None, E> { Err(E(why=\"u\")) }",
+            "fn main() {",
+            "    print(f() == f(), Ok([]) == f(), f() != Err(E(why=\"a\")), u() == Ok(None));",
+            "    print([f()], repr(u()), f\"{f()}\", str(1), (f(), u()));",
+            "    print(f() in [f()], [u()] == [u()]);",
+            "}",
+        ],
+        [
+            "fn Plain.__eq__(self: Plain, other: Plain) -> bool [id=0, sym=ty_method_Plain.__eq__, mod=<entry>]",
+            "  return True:bool",
+            "fn Plain.__repr__(self: Plain) -> str [id=1, sym=ty_method_Plain.__repr__, mod=<entry>]",
+            "  return \"plain\":str",
+            "fn f() -> Result<list<Plain>, E> [id=2, sym=ty_user_f, mod=<entry>]",
+            "  return Ok([Plain(n=1:int):Plain]:list<Plain>):Result<list<Plain>, E>",
+            "fn u() -> Result<None, E> [id=3, sym=ty_user_u, mod=<entry>]",
+            "  return Err(E(why=\"u\":str):E):Result<None, E>",
+            "fn main() -> None [id=4, sym=ty_user_main, mod=<entry>]",
+            "  local needle.0: Result<list<Plain>, E>",
+            "  print((f():Result<list<Plain>, E> == f():Result<list<Plain>, E>):bool, (Ok([]:list<Plain>):Result<list<Plain>, E> == f():Result<list<Plain>, E>):bool, (f():Result<list<Plain>, E> != Err(E(why=\"a\":str):E):Result<list<Plain>, E>):bool, (u():Result<None, E> == Ok(None:None):Result<None, E>):bool):None",
+            "  print([f():Result<list<Plain>, E>]:list<Result<list<Plain>, E>>, repr(u():Result<None, E>):str, f({repr(f():Result<list<Plain>, E>):str}):str, str(1:int):str, (f():Result<list<Plain>, E>, u():Result<None, E>):tuple<Result<list<Plain>, E>, Result<None, E>>):None",
+            "  print({ needle.0 = f():Result<list<Plain>, E>; (needle.0:Result<list<Plain>, E> in [f():Result<list<Plain>, E>]:list<Result<list<Plain>, E>>):bool }:bool, ([u():Result<None, E>]:list<Result<None, E>> == [u():Result<None, E>]:list<Result<None, E>>):bool):None",
+            "fn E.__eq__(self: E, other: E) -> bool [id=5, sym=ty_method_E.__eq__, mod=<builtin>]",
+            "  return (self:E.why:str == other:E.why:str):bool",
+            "fn E.__repr__(self: E) -> str [id=6, sym=ty_method_E.__repr__, mod=<builtin>]",
+            "  return f(\"E(why=\", {repr(self:E.why:str):str}, \")\"):str",
+            "eq Plain = Plain.__eq__",
+            "eq E = E.__eq__",
+            "repr Plain = Plain.__repr__",
+            "repr E = E.__repr__",
+        ],
+    );
+}
+
+fn test_results_without_equality_order_or_text() {
+    tests.rejects(
+        "results without equality, order or text",
+        [
+            "struct P { n: int }",
+            "fn f() -> Result<int, P> { Ok(1) }",
+            "fn g() -> Result<P, str> { Err(\"\") }",
+            "fn main() {",
+            "    print(f());",
+            "    print(repr(g()), f() == f(), g() != g());",
+            "    print(f() < f(), f() + 1, -f(), not f(), {f(): 1}, hash(g()));",
+            "    let s: set<Result<int, str>> = set();",
+            "    for x in f() {}",
+            "    f()[0];",
+            "    f().n;",
+            "}",
+        ],
+        [
+            "cannot print a `Result<int, P>` / ^[f()] this is a `Result<int, P>` / note: see DESIGN.md section 3.8 / help: derive or implement `Repr` for the struct",
+            "`repr` is not defined for `Result<P, str>` / ^[g()] this is a `Result<P, str>` / note: see DESIGN.md section 3.11 / help: a struct needs `__repr__` (derive or implement `Repr`)",
+            "`Result<int, P>` values cannot be compared / ^[==] no `==` for this type / help: a struct element needs `__eq__(self, other: S) -> bool` (derive or implement `Eq`), see DESIGN.md section 3.11",
+            "`Result<P, str>` values cannot be compared / ^[!=] no `==` for this type / help: a struct element needs `__eq__(self, other: S) -> bool` (derive or implement `Eq`), see DESIGN.md section 3.11",
+            "`<` cannot be applied to `Result` and `Result` / ^[<] `Result` values cannot be ordered / help: only `==` and `!=` are defined for this type",
+            "mismatched types: expected `Result<int, P>`, found `int` / ^[1] expected `Result<int, P>`, found `int` / -[f()] this is a `Result<int, P>`",
+            "`-` cannot be applied to a value of type `Result<int, P>` / ^[-] no `-` operator for `Result<int, P>` / -[f()] this is a `Result<int, P>`",
+            "`not` cannot be applied to a value of type `Result<int, P>` / ^[not] no `not` operator for `Result<int, P>` / -[f()] this is a `Result<int, P>` / note: typhoon has no truthiness, see DESIGN.md section 3.6 / help: compare explicitly, e.g. `x != 0`",
+            "`Result<int, P>` cannot be a dict key / ^[f()] `Result<int, P>` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`Result<P, str>` is not hashable / ^[g()] this is a `Result<P, str>` / note: see DESIGN.md section 3.11 / help: a struct needs `__hash__` (derive or implement `Eq` and `Hash`)",
+            "`Result<int, str>` cannot be a set element / ^[set<Result<int, str>>] `Result<int, str>` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "cannot iterate over a `Result<int, P>` / ^[f()] this is a `Result<int, P>` / note: see DESIGN.md section 3.5 / help: `for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
+            "`Result<int, P>` cannot be indexed / ^[f()] this is a `Result<int, P>` / help: only `list<T>` and `tuple<...>` support `[...]`",
+            "`Result<int, P>` has no field `n` / ^[n] this is a `Result<int, P>` / help: only struct instances have fields",
+        ],
+    );
+}
+
+fn test_values_of_blocks() {
+    tests.accepts(
+        "values of blocks",
+        [
+            "fn f(x: int) -> Result<int, str> {",
+            "    let r: Result<int, str> = if x == 0 { Err(\"zero\") } else if x < 0 { panic(\"neg\") } else {",
+            "        let y = x * 2;",
+            "        Ok(y)",
+            "    };",
+            "    if r is Err { return Err(r); }",
+            "    if x > 5 { Ok(r) } else { Err(f\"{r}\") }",
+            "}",
+            "fn g(x: int) -> Result<int, str> | None { if x > 0 { Ok(1) } else { None } }",
+            "fn main() { print(f(0), f(1), f(9), g(1), g(0)); }",
+        ],
+        [
+            "fn f(x: int) -> Result<int, str> [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local y: int",
+            "  local r: Result<int, str>",
+            "  if (x:int == 0:int):bool:",
+            "    r = Err(\"zero\":str):Result<int, str>",
+            "  else:",
+            "    if (x:int < 0:int):bool:",
+            "      panic(\"neg\":str)",
+            "    else:",
+            "      y = (x:int * 2:int):int",
+            "      r = Ok(y:int):Result<int, str>",
+            "  if (r:Result<int, str> is Err):bool:",
+            "    return Err(Err.payload(r:Result<int, str>):str):Result<int, str>",
+            "  if (x:int > 5:int):bool:",
+            "    return Ok(Ok.payload(r:Result<int, str>):int):Result<int, str>",
+            "  else:",
+            "    return Err(f({Ok.payload(r:Result<int, str>):int}):str):Result<int, str>",
+            "fn g(x: int) -> Result<int, str> | None [id=1, sym=ty_user_g, mod=<entry>]",
+            "  if (x:int > 0:int):bool:",
+            "    return some(Ok(1:int):Result<int, str>):Result<int, str> | None",
+            "  else:",
+            "    return None:Result<int, str> | None",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  print(f(0:int):Result<int, str>, f(1:int):Result<int, str>, f(9:int):Result<int, str>, g(1:int):Result<int, str> | None, g(0:int):Result<int, str> | None):None",
+        ],
+    );
+}
+
+fn test_assignment_to_a_narrowed_result() {
+    tests.rejects(
+        "assignment to a narrowed result",
+        [
+            "fn f(mut r: Result<int, str>) -> int {",
+            "    if r is Ok { r = Err(\"a\"); print(r + 1); }",
+            "    if r is Ok { r += 1; }",
+            "    r += 1;",
+            "    r = 1;",
+            "    r",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1] expected `Result<int, str>`, found `int` / -[r] this is a `Result<int, str>`",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[r += 1] expected `Result<int, str>`, found `int`",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1] expected `Result<int, str>`, found `int` / -[r] this is a `Result<int, str>`",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1] expected `Result<int, str>`, found `int` / -[r] `r` was declared with type `Result<int, str>` here / note: a variable's type is fixed where it is declared, see DESIGN.md section 3.4",
+            "mismatched types: expected `int`, found `Result<int, str>` / ^[r] expected `int`, found `Result<int, str>`",
+        ],
+    );
+}
+
+fn test_the_types_a_constructor_passes_on() {
+    tests.accepts(
+        "the types a constructor passes on",
+        [
+            "struct Box_ { r: Result<list<int>, list<str>> | None }",
+            "fn a() -> Result<int, list<str>> { Err([]) }",
+            "fn b(ok: bool) -> Result<list<int>, list<str>> | None { if ok { Ok([]) } else { Err([]) } }",
+            "fn main() {",
+            "    let x: Result<list<int>, str> | None = Ok([]);",
+            "    let y: Result<int, dict<str, int>> | None = Err({});",
+            "    let z: Result<int, list<float | None>> = Err([None, 1.5]);",
+            "    let box = Box_(r=Err([]));",
+            "    box.r = Ok([]);",
+            "    print(a(), b(True), b(False), x, y, z, box.r);",
+            "}",
+        ],
+        [
+            "fn a() -> Result<int, list<str>> [id=0, sym=ty_user_a, mod=<entry>]",
+            "  return Err([]:list<str>):Result<int, list<str>>",
+            "fn b(ok: bool) -> Result<list<int>, list<str>> | None [id=1, sym=ty_user_b, mod=<entry>]",
+            "  if ok:bool:",
+            "    return some(Ok([]:list<int>):Result<list<int>, list<str>>):Result<list<int>, list<str>> | None",
+            "  else:",
+            "    return some(Err([]:list<str>):Result<list<int>, list<str>>):Result<list<int>, list<str>> | None",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+            "  local x: Result<list<int>, str> | None",
+            "  local y: Result<int, dict<str, int>> | None",
+            "  local z: Result<int, list<float | None>>",
+            "  local box: Box_",
+            "  x = some(Ok([]:list<int>):Result<list<int>, str>):Result<list<int>, str> | None",
+            "  y = some(Err({}:dict<str, int>):Result<int, dict<str, int>>):Result<int, dict<str, int>> | None",
+            "  z = Err([None:float | None, some(1.5:float):float | None]:list<float | None>):Result<int, list<float | None>>",
+            "  box = Box_(r=some(Err([]:list<str>):Result<list<int>, list<str>>):Result<list<int>, list<str>> | None):Box_",
+            "  box:Box_.r = some(Ok([]:list<int>):Result<list<int>, list<str>>):Result<list<int>, list<str>> | None",
+            "  print(a():Result<int, list<str>>, b(True:bool):Result<list<int>, list<str>> | None, b(False:bool):Result<list<int>, list<str>> | None, x:Result<list<int>, str> | None, y:Result<int, dict<str, int>> | None, z:Result<int, list<float | None>>, box:Box_.r:Result<list<int>, list<str>> | None):None",
+        ],
+    );
+}
+
+fn test_constructors_where_the_types_are_wrong() {
+    tests.rejects(
+        "constructors where the types are wrong",
+        [
+            "fn a() -> Result<int, list<str>> | None { Err([1]) }",
+            "fn b(x: Result<list<int>, str> | None) { b(Ok({})); b(Err(1)); b(Ok([\"a\"])); }",
+            "fn main() {",
+            "    let x: list<int> | None = Ok(1);",
+            "    let y: Nope | None = Ok(1);",
+            "    let z: Result<int, Nope> | None = Err(1);",
+            "    let w: Result<Nope, int> | None = Err(\"a\");",
+            "}",
+        ],
+        [
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / note: every element of a list literal must have the same type",
+            "cannot infer the key and value types of an empty dict / ^[{}] this literal has no entries to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `d: dict<str, int> = {}`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: every element of a list literal must have the same type",
+            "mismatched types: expected `list<int>`, found `Ok(...)` / ^[Ok(1)] `Ok(...)` builds a `Result`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+pub fn run() {
+    test_constructors_that_are_returned();
+    test_constructors_that_are_stored();
+    test_constructors_that_nothing_types();
+    test_payloads_of_the_wrong_type();
+    test_the_types_of_a_result();
+    test_variant_tests_and_narrowing();
+    test_variant_tests_of_what_is_no_result();
+    test_is_with_a_constructor();
+    test_equality_repr_and_hidden_methods();
+    test_results_without_equality_order_or_text();
+    test_values_of_blocks();
+    test_assignment_to_a_narrowed_result();
+    test_the_types_a_constructor_passes_on();
+    test_constructors_where_the_types_are_wrong();
+}

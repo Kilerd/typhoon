@@ -7,7 +7,6 @@ import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.mod_tests_support as t;
 import sema.s1a_tests_open.Opened;
-import sema.s1a_tests_open.missing;
 import sema.s1a_tests_open.open;
 import sema.types_defs;
 
@@ -114,32 +113,9 @@ fn test_receivers_of_another_type() {
     t.check_true(c.keys_snapshot(n) is n, "a value that is no table is walked itself");
 }
 
-# What `bytes` cannot do yet is rejected after the index was checked.
-fn test_bytes() {
-    let f = open([], "(b: bytes)", ["let a = b[nope];", "let c = b[0:1][1];"]);
-    let c = f.checker();
-    check_values(f, 2);
-    let at = f.decl.params[0].name;
-    let b = local(0, types_defs.TYPE_BYTES, at.span);
-    t.check_true(c.finish_bytes_index_assign(b, f.value(0), b) is None, "no store");
-    let none = "cannot find value `nope` in this scope / ^[nope] not found in this scope";
-    f.check_diags(
-        [
-            none,
-            missing("an index into `bytes`", "b[nope]"),
-            missing("an index into `bytes`", "b[0:1][1]"),
-            none,
-            missing("an index into `bytes`", "b[nope]"),
-            missing("an assignment into `bytes`", "b[nope]"),
-        ],
-        "`bytes`",
-    );
-}
-
 pub fn run() {
     test_sorted_elements_without_an_order();
     test_keys_that_are_no_struct();
     test_rejected_elements();
     test_receivers_of_another_type();
-    test_bytes();
 }

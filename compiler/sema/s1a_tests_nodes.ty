@@ -16,7 +16,6 @@ import sema.hir_nodes.HirExprKind;
 import sema.mod_tests_support;
 import sema.narrow_names.AssignedNames;
 import sema.s1a_tests_open.Opened;
-import sema.s1a_tests_open.missing;
 import sema.s1a_tests_open.open;
 import sema.s1a_tests_support as tests;
 import sema.state.Checker;
@@ -310,12 +309,13 @@ fn test_skipped_code() {
     }
 }
 
-# ---- What is not ported ----
+# ---- Constructors ----
 
-# No operand that needs a missing pass is accepted, and its result is quiet.
-fn test_not_ported() {
+# A constructor on the left takes its type from the right operand, and is quiet when that
+# was rejected; two constructors have nothing to take it from.
+fn test_constructors_as_operands() {
     tests.rejects(
-        "passes that are not ported",
+        "constructors as operands",
         [],
         "()",
         [
@@ -325,9 +325,7 @@ fn test_not_ported() {
         ],
         [
             "cannot find value `nope` in this scope / ^[nope] not found in this scope",
-            missing("`Ok(...)`", "Ok(1)"),
-            missing("`Ok(...)`", "Ok(1)"),
-            missing("`Err(...)`", "Err(2)"),
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
         ],
     );
 }
@@ -357,6 +355,6 @@ pub fn run() {
     test_assigned_names();
     test_assigned_names_in_patterns();
     test_skipped_code();
-    test_not_ported();
+    test_constructors_as_operands();
     test_branching_values();
 }

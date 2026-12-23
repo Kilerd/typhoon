@@ -61,10 +61,9 @@ fn test_forms() {
         "forms that no pass checks",
         [
             "struct P { n: int }",
-            "fn f(p: P, d: bytes) {",
+            "fn f(p: P) {",
             "    P<int>(n=1);",
             "    @field(p, n) = 1;",
-            "    d.missing(nope);",
             "}",
             "fn g() -> int { @compile_error(\"no\"); }",
             "fn main() {}",
@@ -72,7 +71,6 @@ fn test_forms() {
         [
             missing("a generic call", "P"),
             missing("compile-time reflection", "@field(p, n)"),
-            missing("the method `missing` of `bytes`", "missing"),
             missing("`@compile_error`", "@compile_error(\"no\")"),
         ],
     );
@@ -135,7 +133,6 @@ fn test_reserved_names() {
             "fn main() {}",
         ],
         [
-            missing("the trait `Result`", "Result"),
             reserved,
             bytes_,
             bytes_,
@@ -342,20 +339,10 @@ fn test_names_of_rejected_declarations() {
         ("the generic struct", "struct P<T> { x: float }"),
         ("the union", "union P { A }"),
         ("the enum", "enum P { A }"),
-        ("the trait", "trait P {}"),
     ] {
         let (what, first) = entry;
         tests.rejects(f"{what} first", [first] + later, [missing(f"{what} `P`", "P"), taken]);
     }
-    # The trait keeps the name of the builtin one for itself.
-    tests.rejects(
-        "the name of a builtin trait",
-        ["trait Eq {}", "struct Eq { x: int }", "fn main() {}"],
-        [
-            missing("the trait `Eq`", "Eq"),
-            "`Eq` is the name of a builtin trait / ^[Eq] pick another name / note: see DESIGN.md section 3.11",
-        ],
-    );
 }
 
 # A generic function takes its name like any other; `main` is the entry point only in

@@ -1,0 +1,143 @@
+# The traits a program declares: their names, and the signatures of their methods.
+#
+# The names are filed before any type gathers its `impl` blocks, which look their
+# trait up; the signatures are judged once the names of all types are known. There
+# `Self` stands for a type nobody knows yet.
+
+import ast.items.FnDecl;
+import ast.items.TraitDecl;
+import diag.types as diag_types;
+import sema.aug_assign;
+import sema.mod_names;
+import sema.resolve;
+import sema.rules_decls;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitInfo;
+import sema.state_traits.TraitMethodInfo;
+import sema.traits_decls;
+import sema.types_defs;
+
+pub trait TraitDeclarations {
+    fn declare_trait(self, decl: TraitDecl);
+    fn validate_traits(self);
+}
+
+impl TraitDeclarations for Checker {
+    # Registers the declared trait `decl`, unless its name is that of another trait.
+    fn declare_trait(self, decl: TraitDecl) {
+        let key = self.decl_key(decl.name);
+        if is_taken(self, decl, key) {
+            return;
+        }
+        let id = len(self.traits.infos);
+        let methods: list<TraitMethodInfo> = [];
+        for method in decl.methods {
+            if method.has_body {
+                self.traits.defaults_by_span[method.decl.name.span] = (id, len(methods));
+            }
+            methods.append(TraitMethodInfo(
+                decl=method.decl,
+                has_body=method.has_body,
+                poisoned=False,
+            ));
+        }
+        self.traits.infos.append(TraitInfo(
+            name=key,
+            span=decl.name.span,
+            builtin=None,
+            methods=methods,
+            poisoned=False,
+        ));
+        self.traits.by_name[key] = id;
+    }
+
+    # Checks the signatures of the methods of every declared trait. A trait with a
+    # mistake in one is poisoned: nothing is checked against it.
+    fn validate_traits(self) {
+        for id in range(len(BuiltinTrait.values()), len(self.traits.infos)) {
+            let info = self.traits.infos[id];
+            let before = self.generics.errors;
+            let saved = self.generics.env;
+            self.generics.env = [("Self", types_defs.TYPE_ERROR)];
+            let seen: set<str> = set();
+            for method in info.methods {
+                check_shape(self, info, method.decl, seen);
+                resolve_signature(self, method.decl);
+            }
+            self.generics.env = saved;
+            if self.generics.errors != before {
+                info.poisoned = True;
+            }
+        }
+    }
+}
+
+# Whether a trait has the name of `decl`, whose key is `key`, already, reporting it.
+fn is_taken(c: Checker, decl: TraitDecl, key: str) -> bool {
+    let name = decl.name.as_str();
+    let same = c.trait_id(name);
+    if same is not None {
+        if BuiltinTrait.of_id(same) is not None {
+            let diag = diag_types.Diagnostic.error(f"`{name}` is a builtin trait");
+            diag.add_label(decl.name.span, "a builtin trait cannot be redeclared");
+            diag.add_help("pick another name");
+            diag.add_note("see DESIGN.md section 3.11");
+            c.error(diag);
+            return True;
+        }
+    }
+    let previous = c.trait_name_span(key);
+    if previous is None {
+        return False;
+    }
+    let diag = diag_types.Diagnostic.error(f"the name `{name}` is defined multiple times");
+    diag.add_label(decl.name.span, f"`{name}` redefined here");
+    diag.add_secondary(previous, "previous definition here");
+    c.error(diag);
+    return True;
+}
+
+# Checks the name and the receiver of the method `decl` of the trait `info`, whose
+# earlier methods are called `seen`.
+fn check_shape(c: Checker, info: TraitInfo, decl: FnDecl, seen: set<str>) {
+    let name = decl.name.as_str();
+    if len(decl.generics) > 0 {
+        c.reject_generic_method(decl);
+    }
+    if not decl.is_method() {
+        let at = if len(decl.params) > 0 { decl.params[0].span } else { decl.name.span };
+        let diag = diag_types.Diagnostic.error(
+            f"the trait method `{name}` must take `self` as its first parameter",
+        );
+        diag.add_label(at, "expected `self` here");
+        diag.add_note("see DESIGN.md section 3.11");
+        c.error(diag);
+    }
+    if name in seen {
+        let diag = diag_types.Diagnostic.error(
+            f"the method `{name}` is declared twice in the trait `{info.name}`",
+        );
+        diag.add_label(decl.name.span, "duplicate method");
+        c.error(diag);
+    }
+    seen.add(name);
+    if name == "__ne__" {
+        traits_decls.reject_ne(c, decl.name.span);
+    }
+    let _ = c.reject_reserved_aug_dunder(decl.name);
+}
+
+# Resolves the types in the signature of `decl`, for the mistakes in them.
+fn resolve_signature(c: Checker, decl: FnDecl) {
+    for index in range(1, len(decl.params)) {
+        let written = decl.params[index].ty;
+        if written is not None {
+            let _ = c.resolve_type(written);
+        }
+    }
+    let ret = decl.ret;
+    if ret is not None {
+        let _ = c.resolve_type(ret);
+    }
+}

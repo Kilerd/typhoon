@@ -138,7 +138,7 @@ fn member_fields(
 
 # The types of the parameters of the trait method `decl` after `self`, and of its
 # result, where `Self` stands for `self_ty`.
-fn trait_method_types(c: Checker, decl: FnDecl, self_ty: int) -> tuple<list<int>, int> {
+pub fn trait_method_types(c: Checker, decl: FnDecl, self_ty: int) -> tuple<list<int>, int> {
     let saved = c.generics.env;
     c.generics.env = [("Self", self_ty)];
     let params: list<int> = [];
@@ -154,7 +154,7 @@ fn trait_method_types(c: Checker, decl: FnDecl, self_ty: int) -> tuple<list<int>
 }
 
 # The parameters of a trait method after `self`.
-fn others(decl: FnDecl) -> list<Param> {
+pub fn others(decl: FnDecl) -> list<Param> {
     return [decl.params[index] for index in range(1, len(decl.params))];
 }
 

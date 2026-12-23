@@ -1,0 +1,642 @@
+# Self-tests of default methods: the check where they are written, and their copies.
+
+import sema.s1b_tests_support as tests;
+
+fn test_what_a_default_may_do_with_self() {
+    tests.accepts(
+        "what a default may do with `self`",
+        [
+            "trait Counter {",
+            "    fn count(self) -> int;",
+            "    fn set(self, n: int);",
+            "    fn bump(self, by: int = 1) -> int {",
+            "        self.set(self.count() + by);",
+            "        self.count()",
+            "    }",
+            "    fn all(self, others: list<Self>) -> int {",
+            "        let mut total = 0;",
+            "        for other in others + [self] { total += other.count(); }",
+            "        total",
+            "    }",
+            "}",
+            "struct A { n: int }",
+            "impl Counter for A {",
+            "    fn count(self) -> int { self.n }",
+            "    fn set(self, n: int) { self.n = n; }",
+            "}",
+            "fn main() {",
+            "    let a = A(n=1);",
+            "    print(a.bump(), a.bump(by=3), a.all([a, a]));",
+            "}",
+        ],
+        [
+            "fn A.count(self: A) -> int [id=0, sym=ty_method_A.count, mod=<entry>]",
+            "  return self:A.n:int",
+            "fn A.set(self: A, n: int) -> None [id=1, sym=ty_method_A.set, mod=<entry>]",
+            "  self:A.n = n:int",
+            "fn A.bump(self: A, by: int) -> int [id=2, sym=ty_method_A.bump, mod=<entry>]",
+            "  A.set(self:A, (A.count(self:A):int + by:int):int):None",
+            "  return A.count(self:A):int",
+            "fn A.all(self: A, others: list<A>) -> int [id=3, sym=ty_method_A.all, mod=<entry>]",
+            "  local total: int",
+            "  local other: A",
+            "  total = 0:int",
+            "  for other in list (others:list<A> + [self:A]:list<A>):list<A>:",
+            "    total = (total:int + A.count(other:A):int):int",
+            "  return total:int",
+            "fn main() -> None [id=4, sym=ty_user_main, mod=<entry>]",
+            "  local a: A",
+            "  a = A(n=1:int):A",
+            "  print(A.bump(a:A, 1:int):int [eval=0], A.bump(a:A, 3:int):int, A.all(a:A, [a:A, a:A]:list<A>):int):None",
+        ],
+    );
+}
+
+fn test_self_in_the_types_of_a_default() {
+    tests.accepts(
+        "`Self` in the types of a default",
+        [
+            "@derive(Eq)",
+            "struct Log { lines: list<str> }",
+            "trait Pair {",
+            "    fn count(self) -> int;",
+            "    fn both(self, other: Self) -> tuple<Self, Self> { (self, other) }",
+            "    fn best(self, other: Self | None) -> Self {",
+            "        if other is None { return self; }",
+            "        if other.count() > self.count() { other } else { self }",
+            "    }",
+            "    fn log(self, log: Log) -> Log {",
+            "        log.lines.append(f\"{self.count()}\");",
+            "        log",
+            "    }",
+            "}",
+            "struct A { n: int }",
+            "impl Pair for A { fn count(self) -> int { self.n } }",
+            "fn main() {",
+            "    let a = A(n=5);",
+            "    let (x, y) = a.both(A(n=7));",
+            "    print(x.n, y.n, a.best(None).n, a.best(y).n, a.log(Log(lines=[])) == Log(lines=[\"5\"]));",
+            "}",
+        ],
+        [
+            "fn A.count(self: A) -> int [id=0, sym=ty_method_A.count, mod=<entry>]",
+            "  return self:A.n:int",
+            "fn A.both(self: A, other: A) -> tuple<A, A> [id=1, sym=ty_method_A.both, mod=<entry>]",
+            "  return (self:A, other:A):tuple<A, A>",
+            "fn A.best(self: A, other: A | None) -> A [id=2, sym=ty_method_A.best, mod=<entry>]",
+            "  if (other:A | None is None):bool:",
+            "    return self:A",
+            "  if (A.count(other:A):int > A.count(self:A):int):bool:",
+            "    return other:A",
+            "  else:",
+            "    return self:A",
+            "fn A.log(self: A, log: Log) -> Log [id=3, sym=ty_method_A.log, mod=<entry>]",
+            "  log:Log.lines:list<str>.append(f({A.count(self:A):int}):str):None",
+            "  return log:Log",
+            "fn main() -> None [id=4, sym=ty_user_main, mod=<entry>]",
+            "  local a: A",
+            "  local unpack.1: tuple<A, A>",
+            "  local x: A",
+            "  local y: A",
+            "  a = A(n=5:int):A",
+            "  unpack.1 = A.both(a:A, A(n=7:int):A):tuple<A, A>",
+            "  x = unpack.1:tuple<A, A>[0]:A",
+            "  y = unpack.1:tuple<A, A>[1]:A",
+            "  print(x:A.n:int, y:A.n:int, A.best(a:A, None:A | None):A.n:int, A.best(a:A, y:A | None):A.n:int, Log.__eq__(A.log(a:A, Log(lines=[]:list<str>):Log):Log, Log(lines=[\"5\":str]:list<str>):Log):bool):None",
+            "fn Log.__eq__(self: Log, other: Log) -> bool [id=5, sym=ty_method_Log.__eq__, mod=<builtin>]",
+            "  return (self:Log.lines:list<str> == other:Log.lines:list<str>):bool",
+        ],
+    );
+}
+
+fn test_mistakes_in_a_default_are_reported_once() {
+    tests.rejects(
+        "mistakes in a default are reported once",
+        [
+            "trait A {",
+            "    fn one(self) -> int { nope }",
+            "    fn two(self) -> int { self.one() + self.missing() }",
+            "    fn three(self) -> str { 3 }",
+            "    fn four(self) -> int { self.n }",
+            "    fn five(self) -> int { 5 }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "struct Q { n: int }",
+            "impl A for Q { fn one(self) -> int { nope } }",
+            "fn main() {",
+            "    let a: str = P(n=1).three();",
+            "    let b: int = P(n=1).four() + Q(n=1).two();",
+            "    print(P(n=1).five());",
+            "}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`Self` has no method `missing` / ^[missing] unknown method / note: see DESIGN.md section 3.11 / help: a bounded `Self` has exactly the methods of its bounds; add a trait bound that declares `missing`",
+            "mismatched types: expected `str`, found `int` / ^[3] expected `str`, found `int`",
+            "`Self` has no field `n` / ^[n] unknown field",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_a_default_that_nothing_adopts() {
+    tests.rejects(
+        "a default that nothing adopts",
+        [
+            "trait A {",
+            "    fn one(self) -> int { \"one\" }",
+            "}",
+            "trait B { fn go(self) -> int; }",
+            "struct P { n: int }",
+            "fn main() {}",
+        ],
+        ["mismatched types: expected `int`, found `str` / ^[\"one\"] expected `int`, found `str`"],
+    );
+}
+
+fn test_self_has_only_the_methods_of_the_trait() {
+    tests.rejects(
+        "`Self` has only the methods of the trait",
+        [
+            "trait Other { fn hidden(self) -> int; }",
+            "trait A {",
+            "    fn go(self) -> int;",
+            "    fn eq(self, other: Self) -> bool { self == other }",
+            "    fn less(self, other: Self) -> bool { self < other }",
+            "    fn show(self) { print(self); }",
+            "    fn text(self) -> str { repr(self) + f\"{self}\" }",
+            "    fn sum(self, other: Self) -> Self { self + other }",
+            "    fn neg(self) -> Self { -self }",
+            "    fn key(self) -> dict<Self, int> { {} }",
+            "    fn other(self) -> int { self.hidden() }",
+            "    fn new(self) -> Self { Self(n=1) }",
+            "    fn named(self, x: int) -> int { self.named(x=1) }",
+            "    fn field(self) { self.n = 1; }",
+            "    fn assoc(self) -> int { Self.go() }",
+            "}",
+            "@derive(Eq, Ord, Hash, Repr)",
+            "struct P { n: int }",
+            "impl A for P { fn go(self) -> int { 1 } }",
+            "impl Other for P { fn hidden(self) -> int { 1 } }",
+            "fn main() {}",
+        ],
+        [
+            "`Self` cannot be a dict key / ^[dict<Self, int>] `Self` is not hashable / note: bound the type parameter: `Self: Hash`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`Self` values cannot be compared with `==` / ^[==] `Self` is a type parameter / note: see DESIGN.md section 3.11 / help: add the bound `Self: Eq`",
+            "`Self` values cannot be compared with `<` / ^[<] `Self` is a type parameter / note: see DESIGN.md section 3.11 / help: add the bound `Self: Ord`",
+            "cannot print a `Self` / ^[self] this is a `Self` / note: see DESIGN.md section 3.8 / help: derive or implement `Repr` for the struct",
+            "`repr` is not defined for `Self` / ^[self] this is a `Self` / note: see DESIGN.md section 3.11 / help: a struct needs `__repr__` (derive or implement `Repr`)",
+            "cannot interpolate a `Self` / ^[self] this is a `Self` / note: see DESIGN.md sections 3.7 and 3.11 / help: an f-string hole takes any value `print` can render; a struct needs `__repr__` (derive or implement `Repr`), also inside a container",
+            "`+` cannot be applied to `Self` / ^[+] `Self` has no `+` operator / note: see DESIGN.md section 3.11 / help: add the bound `Self: Add`",
+            "`-` cannot be applied to `Self` / ^[-] `Self` has no `-` operator / note: see DESIGN.md section 3.11 / help: add the bound `Self: Neg`",
+            "`Self` cannot be a dict key / ^[dict<Self, int>] `Self` is not hashable / note: bound the type parameter: `Self: Hash`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`Self` has no method `hidden` / ^[hidden] unknown method / note: see DESIGN.md section 3.11 / help: a bounded `Self` has exactly the methods of its bounds; add a trait bound that declares `hidden`",
+            "`Self` cannot be constructed or called in a trait / ^[Self] `Self` is whatever type implements the trait / note: see DESIGN.md section 3.11 / help: call a method of the trait on `self` instead",
+            "a call through the type parameter `Self` takes positional arguments only / ^[x] `x=` names a parameter of `named` / note: see DESIGN.md section 3.11 / help: pass it positionally; an implementation of `named` may name its parameters differently from the trait",
+            "`Self` has no field `n` / ^[n] unknown field",
+            "`Self` cannot be constructed or called in a trait / ^[Self] `Self` is whatever type implements the trait / note: see DESIGN.md section 3.11 / help: call a method of the trait on `self` instead",
+        ],
+    );
+}
+
+fn test_the_contexts_of_a_default() {
+    tests.rejects(
+        "the contexts of a default",
+        [
+            "trait A {",
+            "    fn unit(self) { return 1; }",
+            "    fn wrong(self) -> int { return \"a\"; }",
+            "    fn nothing(self) -> int { }",
+            "    fn jump(self) { break; }",
+            "    fn same(self, a: int, a: str) -> str { a }",
+            "    fn default(self, a: int = \"x\") -> int { a }",
+            "    fn order(self, a: int = 1, b: int) -> int { a + b }",
+            "    fn drop(self) { fails(); }",
+            "    fn unused(self) { 1 + 1; }",
+            "}",
+            "fn fails() -> Result<int, str> { Err(\"no\") }",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "struct Q { n: int }",
+            "impl A for Q {}",
+            "fn main() {}",
+        ],
+        [
+            "the parameter `a` is declared twice / ^[a] duplicate parameter",
+            "mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str`",
+            "parameter `b` has no default but follows one that has / ^[b] add a default, or move this parameter earlier",
+            "the parameter `a` is declared twice / ^[a] duplicate parameter",
+            "mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str`",
+            "parameter `b` has no default but follows one that has / ^[b] add a default, or move this parameter earlier",
+            "cannot return a value from function `A.unit`, which returns no value / ^[1] this is a `int` value / help: add `-> int` to the signature of `A.unit`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "missing return in function `A.nothing` returning `int` / ^[nothing] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+            "`break` outside of a loop / ^[break] not inside a `while` or `for` loop",
+            "mismatched types: expected `int`, found `str` / ^[\"x\"] expected `int`, found `str`",
+            "unused `Result` value / ^[fails()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "value is not used / ^[1 + 1] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+        ],
+    );
+}
+
+fn test_a_mistake_only_the_copy_has() {
+    tests.rejects(
+        "a mistake only the copy has",
+        [
+            "trait A {",
+            "    fn go(self, a: int, a: int) -> int { 1 }",
+            "    fn order(self, a: int = 1, b: int) -> int { a + b }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "struct Q { n: int }",
+            "impl A for Q {}",
+            "fn main() {}",
+        ],
+        [
+            "the parameter `a` is declared twice / ^[a] duplicate parameter",
+            "parameter `b` has no default but follows one that has / ^[b] add a default, or move this parameter earlier",
+            "the parameter `a` is declared twice / ^[a] duplicate parameter",
+            "parameter `b` has no default but follows one that has / ^[b] add a default, or move this parameter earlier",
+        ],
+    );
+}
+
+fn test_functions_that_a_default_requests() {
+    tests.accepts(
+        "functions that a default requests",
+        [
+            "@derive(Eq, Ord)",
+            "struct K { n: int }",
+            "trait A {",
+            "    fn less(self) -> bool { (1, \"a\") < (2, \"b\") }",
+            "    fn top(self, a: K, b: K) -> K { max(a, b) }",
+            "    fn hash(self, k: K) -> int { hash((k.n, \"x\")) }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "struct Q { n: int }",
+            "impl A for Q { fn less(self) -> bool { False } }",
+            "fn main() { print(P(n=1).less(), Q(n=2).top(K(n=1), K(n=2)).n); }",
+        ],
+        [
+            "fn P.less(self: P) -> bool [id=0, sym=ty_method_P.less, mod=<entry>]",
+            "  return lt<tuple<int, str>>((1:int, \"a\":str):tuple<int, str>, (2:int, \"b\":str):tuple<int, str>):bool",
+            "fn P.top(self: P, a: K, b: K) -> K [id=1, sym=ty_method_P.top, mod=<entry>]",
+            "  return max<K>(a:K, b:K):K",
+            "fn P.hash(self: P, k: K) -> int [id=2, sym=ty_method_P.hash, mod=<entry>]",
+            "  return hash<tuple<int, str>>((k:K.n:int, \"x\":str):tuple<int, str>):int",
+            "fn Q.less(self: Q) -> bool [id=3, sym=ty_method_Q.less, mod=<entry>]",
+            "  return False:bool",
+            "fn Q.top(self: Q, a: K, b: K) -> K [id=4, sym=ty_method_Q.top, mod=<entry>]",
+            "  return max<K>(a:K, b:K):K",
+            "fn Q.hash(self: Q, k: K) -> int [id=5, sym=ty_method_Q.hash, mod=<entry>]",
+            "  return hash<tuple<int, str>>((k:K.n:int, \"x\":str):tuple<int, str>):int",
+            "fn main() -> None [id=6, sym=ty_user_main, mod=<entry>]",
+            "  print(P.less(P(n=1:int):P):bool, Q.top(Q(n=2:int):Q, K(n=1:int):K, K(n=2:int):K):K.n:int):None",
+            "fn K.__eq__(self: K, other: K) -> bool [id=7, sym=ty_method_K.__eq__, mod=<builtin>]",
+            "  return (self:K.n:int == other:K.n:int):bool",
+            "fn K.__lt__(self: K, other: K) -> bool [id=8, sym=ty_method_K.__lt__, mod=<builtin>]",
+            "  if not (self:K.n:int == other:K.n:int):bool:bool:",
+            "    return (self:K.n:int < other:K.n:int):bool",
+            "  return False:bool",
+            "fn lt<tuple<int, str>>(a: tuple<int, str>, b: tuple<int, str>) -> bool [id=9, sym=ty_builtin_lt.Ltuple.Lint.Cstr.G.G, mod=<builtin>]",
+            "  if not (a:tuple<int, str>[0]:int == b:tuple<int, str>[0]:int):bool:bool:",
+            "    return (a:tuple<int, str>[0]:int < b:tuple<int, str>[0]:int):bool",
+            "  if not (a:tuple<int, str>[1]:str == b:tuple<int, str>[1]:str):bool:bool:",
+            "    return (a:tuple<int, str>[1]:str < b:tuple<int, str>[1]:str):bool",
+            "  return False:bool",
+            "fn max<K>(a: K, b: K) -> K [id=10, sym=ty_builtin_max.LK.G, mod=<builtin>]",
+            "  if K.__lt__(a:K, b:K):bool:",
+            "    return b:K",
+            "  return a:K",
+            "fn hash<tuple<int, str>>(x: tuple<int, str>) -> int [id=11, sym=ty_builtin_hash.Ltuple.Lint.Cstr.G.G, mod=<builtin>]",
+            "  return ((((-3750763034362895579:int ^ x:tuple<int, str>[0]:int):int * 1099511628211:int):int ^ hash(x:tuple<int, str>[1]:str):int):int * 1099511628211:int):int",
+            "eq K = K.__eq__",
+        ],
+    );
+}
+
+fn test_sorting_in_a_default() {
+    tests.accepts(
+        "sorting in a default",
+        [
+            "@derive(Eq, Ord)",
+            "struct K { n: int }",
+            "trait A { fn sort(self, ks: list<K>) -> list<K> { sorted(ks) } }",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "fn main() { print(P(n=1).sort([K(n=2), K(n=1)])[0].n); }",
+        ],
+        [
+            "fn P.sort(self: P, ks: list<K>) -> list<K> [id=0, sym=ty_method_P.sort, mod=<entry>]",
+            "  return sorted<K>(ks:list<K>):list<K>",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  print(P.sort(P(n=1:int):P, [K(n=2:int):K, K(n=1:int):K]:list<K>):list<K>[0:int]:K.n:int):None",
+            "fn K.__eq__(self: K, other: K) -> bool [id=2, sym=ty_method_K.__eq__, mod=<builtin>]",
+            "  return (self:K.n:int == other:K.n:int):bool",
+            "fn K.__lt__(self: K, other: K) -> bool [id=3, sym=ty_method_K.__lt__, mod=<builtin>]",
+            "  if not (self:K.n:int == other:K.n:int):bool:bool:",
+            "    return (self:K.n:int < other:K.n:int):bool",
+            "  return False:bool",
+            "fn sorted<K>(xs: list<K>) -> list<K> [id=4, sym=ty_builtin_sorted.LK.G, mod=<builtin>]",
+            "  local n: int",
+            "  local width: int",
+            "  local i: int",
+            "  local mid: int",
+            "  local hi: int",
+            "  local l: int",
+            "  local r: int",
+            "  local k: int",
+            "  local a: list<K>",
+            "  local b: list<K>",
+            "  local tmp: list<K>",
+            "  n = len(xs:list<K>):int",
+            "  a = (xs:list<K> + []:list<K>):list<K>",
+            "  b = (xs:list<K> + []:list<K>):list<K>",
+            "  width = 1:int",
+            "  while (width:int < n:int):bool:",
+            "    i = 0:int",
+            "    while (i:int < n:int):bool:",
+            "      mid = min((i:int + width:int):int, n:int):int",
+            "      hi = min((mid:int + width:int):int, n:int):int",
+            "      l = i:int",
+            "      r = mid:int",
+            "      k = i:int",
+            "      while (k:int < hi:int):bool:",
+            "        if ((l:int < mid:int):bool and ((r:int >= hi:int):bool or not K.__lt__(a:list<K>[r:int]:K, a:list<K>[l:int]:K):bool:bool):bool):bool:",
+            "          b:list<K>[k:int] = a:list<K>[l:int]:K",
+            "          l = (l:int + 1:int):int",
+            "        else:",
+            "          b:list<K>[k:int] = a:list<K>[r:int]:K",
+            "          r = (r:int + 1:int):int",
+            "        k = (k:int + 1:int):int",
+            "      i = hi:int",
+            "    tmp = a:list<K>",
+            "    a = b:list<K>",
+            "    b = tmp:list<K>",
+            "    width = (width:int + width:int):int",
+            "  return a:list<K>",
+            "eq K = K.__eq__",
+        ],
+    );
+}
+
+fn test_a_table_in_a_default() {
+    tests.accepts(
+        "a table in a default",
+        [
+            "@derive(Eq, Hash, Repr)",
+            "struct K { n: int }",
+            "trait A { fn table(self) -> dict<K, list<Self>> { {K(n=1): [self]} } }",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "fn main() { print(len(P(n=1).table())); }",
+        ],
+        [
+            "fn P.table(self: P) -> dict<K, list<P>> [id=0, sym=ty_method_P.table, mod=<entry>]",
+            "  return {K(n=1:int):K: [self:P]:list<P>}:dict<K, list<P>>",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  print(len(P.table(P(n=1:int):P):dict<K, list<P>>):int):None",
+            "fn K.__eq__(self: K, other: K) -> bool [id=2, sym=ty_method_K.__eq__, mod=<builtin>]",
+            "  return (self:K.n:int == other:K.n:int):bool",
+            "fn K.__hash__(self: K) -> int [id=3, sym=ty_method_K.__hash__, mod=<builtin>]",
+            "  return ((-3750763034362895579:int ^ self:K.n:int):int * 1099511628211:int):int",
+            "fn K.__repr__(self: K) -> str [id=4, sym=ty_method_K.__repr__, mod=<builtin>]",
+            "  return f(\"K(n=\", {str(self:K.n:int):str}, \")\"):str",
+            "fn probe<K>(table: set<K>, key: K, hash: int) -> int [id=5, sym=ty_builtin_probe.LK.G, mod=<builtin>]",
+            "  local pos: int",
+            "  local stored: K",
+            "  pos = probe(table:set<K>, hash:int, -1:int):int",
+            "  while (pos:int >= 0:int):bool:",
+            "    stored = key_at(table:set<K>, pos:int):K",
+            "    if ((stored:K is key:K):bool or K.__eq__(stored:K, key:K):bool):bool:",
+            "      return pos:int",
+            "    pos = probe(table:set<K>, hash:int, pos:int):int",
+            "  return -1:int",
+            "repr K = K.__repr__",
+            "hash K = K.__hash__",
+            "probe K = probe<K>",
+        ],
+    );
+}
+
+fn test_a_default_is_checked_with_nothing_of_the_function_before() {
+    tests.accepts(
+        "a default is checked with nothing of the function before",
+        [
+            "trait First { fn a(self) -> int { let x = 1; x } }",
+            "trait Second { fn b(self) -> list<Self> { let x: list<Self> = []; x.append(self); x } }",
+            "trait Third { fn c(self, x: Self) -> set<int> { set() } fn d(self) -> int { len(self.c(self)) } }",
+            "@derive(Repr)",
+            "struct P { n: int }",
+            "impl Third for P {}",
+            "impl First for P {}",
+            "impl Second for P {}",
+            "fn main() { print(P(n=1).a(), P(n=2).b(), P(n=3).d()); }",
+        ],
+        [
+            "fn P.c(self: P, x: P) -> set<int> [id=0, sym=ty_method_P.c, mod=<entry>]",
+            "  return set({}):set<int>",
+            "fn P.d(self: P) -> int [id=1, sym=ty_method_P.d, mod=<entry>]",
+            "  return len(P.c(self:P, self:P):set<int>):int",
+            "fn P.a(self: P) -> int [id=2, sym=ty_method_P.a, mod=<entry>]",
+            "  local x: int",
+            "  x = 1:int",
+            "  return x:int",
+            "fn P.b(self: P) -> list<P> [id=3, sym=ty_method_P.b, mod=<entry>]",
+            "  local x: list<P>",
+            "  x = []:list<P>",
+            "  x:list<P>.append(self:P):None",
+            "  return x:list<P>",
+            "fn main() -> None [id=4, sym=ty_user_main, mod=<entry>]",
+            "  print(P.a(P(n=1:int):P):int, P.b(P(n=2:int):P):list<P>, P.d(P(n=3:int):P):int):None",
+            "fn P.__repr__(self: P) -> str [id=5, sym=ty_method_P.__repr__, mod=<builtin>]",
+            "  return f(\"P(n=\", {str(self:P.n:int):str}, \")\"):str",
+            "repr P = P.__repr__",
+        ],
+    );
+}
+
+fn test_defaults_that_override_what_is_written() {
+    tests.rejects(
+        "defaults that override what is written",
+        [
+            "trait A { fn go(self) -> int { 1 } fn run(self) -> int { 2 } }",
+            "trait B { fn go(self) -> int { 3 } }",
+            "struct P { run: int }",
+            "impl P { fn go(self) -> int { 4 } }",
+            "impl A for P {}",
+            "struct Q { n: int }",
+            "impl A for Q {}",
+            "impl B for Q {}",
+            "struct R { n: int }",
+            "impl A for R { fn go(self) -> str { \"\" } fn walk(self) {} }",
+            "fn main() { print(R(n=1).go()); }",
+        ],
+        [
+            "`P` has two members named `go` / ^[A] `impl A for P` adopts the default `go` / -[go] the method `go` / note: the fields, methods, associated functions and trait methods of a struct share one namespace / help: move `go` into `impl A for P { ... }` to override the default",
+            "`P` has two members named `run` / ^[A] `impl A for P` adopts the default `run` / -[run] the field `run` / note: the fields, methods, associated functions and trait methods of a struct share one namespace",
+            "`Q` has two members named `go` / ^[B] `impl B for Q` adopts the default `go` / -[A] `impl A for Q` adopts the default `go` / note: the fields, methods, associated functions and trait methods of a struct share one namespace / help: a struct cannot implement two traits that declare a method of the same name",
+            "`walk` is not a method of the trait `A` / ^[walk] not declared by `A` / note: a method of `R` that is not part of `A` belongs in `impl R { ... }` / help: `A` declares `go`, `run`",
+            "`P` does not implement the method `run` required by the trait `A` / ^[A] `run` is missing / -[run] required by this declaration / help: add `fn run(self) -> int` to `impl A for P { ... }`",
+            "the method `go` of `R` does not match the trait `A` / ^[go] expected `fn go(self) -> int` / -[go] `A` declares it here / note: found `fn go(self) -> str` / note: `Self` in a trait stands for the implementing struct",
+        ],
+    );
+}
+
+fn test_self_where_no_trait_is() {
+    tests.rejects(
+        "`Self` where no trait is",
+        [
+            "trait A { fn one(self) -> Self { self } fn two(self) -> int { nope } }",
+            "struct P { n: int }",
+            "impl A for P { fn two(self) -> int { let x: Self = self; x.n } }",
+            "fn plain() { let a: Self = 1; let b: list<Self> = []; }",
+            "fn main() { let a: Self = P(n=1); }",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "cannot find type `Self` in this scope / ^[Self] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_calls_of_the_methods_of_self() {
+    tests.rejects(
+        "calls of the methods of `Self`",
+        [
+            "trait A {",
+            "    fn pair(self, first: int, second: str) -> Self;",
+            "    fn later(self, n: int = 1) -> int { n }",
+            "    fn few(self) -> Self { self.pair(1) }",
+            "    fn many(self) -> Self { self.pair(1, \"a\", 2) }",
+            "    fn wrong(self) -> Self { self.pair(\"a\", 1) }",
+            "    fn named(self) -> Self { self.pair(first=1, third=\"a\") }",
+            "    fn twice(self) -> Self { self.pair(1, first=2) }",
+            "    fn defaults(self) -> int { self.later() }",
+            "    fn value(self) -> int { self.pair }",
+            "    fn deep(self) -> int { self.pair(1, \"a\").pair(2) }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "missing argument `second` in the call to `Self.pair` / ^[self.pair(1)] call is missing arguments / -[pair] `Self.pair` declared here",
+            "`Self.pair` takes 2 arguments but 3 were supplied / ^[2] unexpected argument / -[pair] `Self.pair` declared here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "a call through the type parameter `Self` takes positional arguments only / ^[first] `first=` names a parameter of `pair` / note: see DESIGN.md section 3.11 / help: pass it positionally; an implementation of `pair` may name its parameters differently from the trait",
+            "a call through the type parameter `Self` takes positional arguments only / ^[first] `first=` names a parameter of `pair` / note: see DESIGN.md section 3.11 / help: pass it positionally; an implementation of `pair` may name its parameters differently from the trait",
+            "missing argument `n` in the call to `Self.later` / ^[self.later()] call is missing arguments / -[later] `Self.later` declared here",
+            "`Self` has no field `pair` / ^[pair] unknown field / help: `pair` is a method; call it",
+            "missing argument `second` in the call to `Self.pair` / ^[self.pair(1, \"a\").pair(2)] call is missing arguments / -[pair] `Self.pair` declared here",
+        ],
+    );
+}
+
+fn test_assigning_to_the_parameters_of_a_default() {
+    tests.rejects(
+        "assigning to the parameters of a default",
+        [
+            "trait A {",
+            "    fn go(self, a: int, mut b: list<int>, c: str = \"c\") -> int {",
+            "        a = 2;",
+            "        a += 1;",
+            "        b = [];",
+            "        b += [a];",
+            "        c = \"d\";",
+            "        self = self;",
+            "        a + len(b)",
+            "    }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "fn main() { print(P(n=1).go(1, [2])); }",
+        ],
+        [
+            "cannot assign to immutable parameter `a` / ^[a] cannot assign to immutable parameter / -[a] `a` is declared here / help: consider making this parameter mutable: `mut a: int`",
+            "cannot assign to immutable parameter `a` / ^[a] cannot assign to immutable parameter / -[a] `a` is declared here / help: consider making this parameter mutable: `mut a: int`",
+            "`+=` is not defined for `list<int>` / ^[+=] `list<int>` has no `+=` operator / help: use `xs.append(item)` to add one element in place, or `xs = xs + ys` to concatenate into a new list",
+            "cannot assign to immutable parameter `c` / ^[c] cannot assign to immutable parameter / -[c] `c` is declared here / help: consider making this parameter mutable: `mut c: str`",
+            "cannot assign to `self` / ^[self] `self` cannot be rebound / help: assign to a field instead, e.g. `self.x = ...`",
+        ],
+    );
+}
+
+fn test_the_same_mistake_twice_in_one_default() {
+    tests.rejects(
+        "the same mistake twice in one default",
+        [
+            "trait A {",
+            "    fn go(self, b: bytes, r: Result<int, str>, o: int | None) -> Result<int, str> {",
+            "        1?;",
+            "        2?;",
+            "        let x: int = Ok(1);",
+            "        let y: int = Ok(1);",
+            "        let z = Ok(1);",
+            "        let w = Ok(1);",
+            "        b[\"a\"];",
+            "        b[\"b\"];",
+            "        b.nope();",
+            "        b.nope();",
+            "        r.nope();",
+            "        r.nope();",
+            "        o?;",
+            "        o?;",
+            "        Ok(1)",
+            "    }",
+            "    fn unit(self, r: Result<int, str>) { r?; r?; }",
+            "    fn other(self, r: Result<int, str>) -> Result<int, int> { r?; r?; Ok(1) }",
+            "    fn show(self, r: Result<int, Self>) -> int { r.unwrap() + r.unwrap() }",
+            "}",
+            "struct P { n: int }",
+            "impl A for P {}",
+            "fn main() {}",
+        ],
+        [
+            "`?` applies to `Result<T, E>` or `T | None`, found `int` / ^[1] this is an `int`",
+            "`?` applies to `Result<T, E>` or `T | None`, found `int` / ^[2] this is an `int`",
+            "mismatched types: expected `int`, found `Ok(...)` / ^[Ok(1)] `Ok(...)` builds a `Result`",
+            "mismatched types: expected `int`, found `Ok(...)` / ^[Ok(1)] `Ok(...)` builds a `Result`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "cannot infer the error type of `Ok(...)` / ^[Ok(1)] no expected `Result` type here / help: annotate it, e.g. `let r: Result<int, str> = Ok(1)`",
+            "a bytes index must be an `int`, found `str` / ^[\"a\"] this is a `str`",
+            "a bytes index must be an `int`, found `str` / ^[\"b\"] this is a `str`",
+            "`bytes` has no method `nope` / ^[nope] unknown method / help: `bytes` has `append`, `extend`, `clear`, `find`, `startswith`, `endswith`, `decode` and `decode_lossy`",
+            "`bytes` has no method `nope` / ^[nope] unknown method / help: `bytes` has `append`, `extend`, `clear`, `find`, `startswith`, `endswith`, `decode` and `decode_lossy`",
+            "`Result<int, str>` has no method `nope` / ^[nope] unknown method / help: a `Result` has `is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or` and `unwrap_err`",
+            "`Result<int, str>` has no method `nope` / ^[nope] unknown method / help: a `Result` has `is_ok`, `is_err`, `unwrap`, `expect`, `unwrap_or` and `unwrap_err`",
+            "`?` on a `T | None` requires a function returning `U | None` / ^[o] this may be `None` / -[Result<int, str>] the function returns `Result<int, str>` / help: convert explicitly: `if x is None { return Err(...); }`",
+            "`?` on a `T | None` requires a function returning `U | None` / ^[o] this may be `None` / -[Result<int, str>] the function returns `Result<int, str>` / help: convert explicitly: `if x is None { return Err(...); }`",
+            "`?` on a `Result` requires a function returning `Result` / ^[r?] this `?` would return an `Err` / note: `A.unit` returns nothing",
+            "`?` on a `Result` requires a function returning `Result` / ^[r?] this `?` would return an `Err` / note: `A.unit` returns nothing",
+            "`?` cannot convert the error type `str` into `int` / ^[r] this `Result` may hold a `str` / -[Result<int, int>] the function returns `Result<int, int>` / help: convert explicitly: `if r is Err { return Err(int(...)); }`",
+            "`?` cannot convert the error type `str` into `int` / ^[r] this `Result` may hold a `str` / -[Result<int, int>] the function returns `Result<int, int>` / help: convert explicitly: `if r is Err { return Err(int(...)); }`",
+            "`unwrap` needs `Self` to implement `Repr` / ^[unwrap] the panic message shows the `Err` payload / help: add the bound `Self: Repr`, or test the variant with `is Err`",
+            "`unwrap` needs `Self` to implement `Repr` / ^[unwrap] the panic message shows the `Err` payload / help: add the bound `Self: Repr`, or test the variant with `is Err`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_what_a_default_may_do_with_self();
+    test_self_in_the_types_of_a_default();
+    test_mistakes_in_a_default_are_reported_once();
+    test_a_default_that_nothing_adopts();
+    test_self_has_only_the_methods_of_the_trait();
+    test_the_contexts_of_a_default();
+    test_a_mistake_only_the_copy_has();
+    test_functions_that_a_default_requests();
+    test_sorting_in_a_default();
+    test_a_table_in_a_default();
+    test_a_default_is_checked_with_nothing_of_the_function_before();
+    test_defaults_that_override_what_is_written();
+    test_self_where_no_trait_is();
+    test_calls_of_the_methods_of_self();
+    test_assigning_to_the_parameters_of_a_default();
+    test_the_same_mistake_twice_in_one_default();
+}

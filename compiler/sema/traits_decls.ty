@@ -114,7 +114,7 @@ fn type_named(name: str, span: tuple<int, int, int>) -> TypeExpr {
 }
 
 # Reports a `__ne__` method: `!=` is always `not __eq__`.
-fn reject_ne(c: Checker, span: tuple<int, int, int>) {
+pub fn reject_ne(c: Checker, span: tuple<int, int, int>) {
     let diag = diag_types.Diagnostic.error("`__ne__` cannot be defined");
     diag.add_label(span, "`!=` is always `not __eq__`");
     diag.add_help("define `__eq__` instead; `a != b` calls it and negates the result");
