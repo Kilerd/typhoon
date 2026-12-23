@@ -1,0 +1,171 @@
+# List and tuple literals, whose elements may take the type that is expected of the
+# whole.
+
+import ast.nodes.Expr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait SequenceLiterals {
+    fn check_list_literal(
+        self,
+        items: list<Expr>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_tuple_literal(
+        self,
+        items: list<Expr>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl SequenceLiterals for Checker {
+    # `[a, b]`: the element type comes from the elements, or from the annotation when
+    # the literal is empty.
+    fn check_list_literal(
+        self,
+        items: list<Expr>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let hint: int | None = if expected is None { None } else { self.types.as_list(expected) };
+        if len(items) == 0 {
+            return empty_list(self, hint, span);
+        }
+        # The annotation wins when there is one, so `xs: list<Node | None> = [n]`
+        # widens instead of failing. Otherwise the first element that has a type
+        # decides, and that type is then the hint for the elements after it, which is
+        # what makes the inner `[]` of `[[1], []]` inferable.
+        let mut running = hint;
+        let checked: list<HirExpr> = [];
+        for item in items {
+            let value = self.check_expr_hint(item, running);
+            if running is None and value.ty != types_defs.TYPE_ERROR {
+                running = value.ty;
+            }
+            checked.append(value);
+        }
+        if running is None {
+            return self.error_expr(span);
+        }
+        if running == types_defs.TYPE_UNIT {
+            let diag = diag_types.Diagnostic.error("a list element cannot have type `None`");
+            diag.add_label(span, "these expressions produce no value");
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        return list_of(self, checked, running, span);
+    }
+
+    # `(a, b)`: a value aggregate. There is no unit tuple.
+    fn check_tuple_literal(
+        self,
+        items: list<Expr>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if len(items) == 0 {
+            let diag = diag_types.Diagnostic.error("the empty tuple `()` has no type");
+            diag.add_label(span, "a tuple needs at least one member");
+            diag.add_help("use `None` for the absence of a value");
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        let wanted = wanted_members(self, expected, len(items));
+        let members: list<int> = [];
+        let lowered: list<HirExpr> = [];
+        for i in range(len(items)) {
+            let want = wanted[i];
+            let mut value = self.check_expr_hint(items[i], want);
+            if value.ty == types_defs.TYPE_ERROR {
+                return self.error_expr(span);
+            }
+            if value.ty == types_defs.TYPE_UNIT {
+                let diag = diag_types.Diagnostic.error("a tuple member cannot have type `None`");
+                diag.add_label(value.span, "this expression produces no value");
+                self.error(diag);
+                return self.error_expr(span);
+            }
+            if want is not None {
+                if self.assignable(want, value.ty) {
+                    value = self.coerce(value, want);
+                }
+            }
+            members.append(value.ty);
+            lowered.append(value);
+        }
+        return HirExpr.new(HirExprKind.TupleNew(lowered), self.types.tuple_of(members), span);
+    }
+}
+
+# `[]` where a list of `elem` is expected; `None` when nothing says what of.
+fn empty_list(c: Checker, elem: int | None, span: tuple<int, int, int>) -> HirExpr {
+    if elem is None {
+        let diag = diag_types.Diagnostic.error("cannot infer the element type of an empty list");
+        diag.add_label(span, "this literal has no elements to infer from");
+        diag.add_help("annotate the variable, e.g. `xs: list<int> = []`");
+        diag.add_note("inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    let items: list<HirExpr> = [];
+    let kind = HirExprKind.ListNew(elem=elem, items=items);
+    return HirExpr.new(kind, c.types.list_of(elem), span);
+}
+
+# The list of the checked elements `checked`, which must all be `elem`.
+fn list_of(
+    c: Checker,
+    checked: list<HirExpr>,
+    elem: int,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let items: list<HirExpr> = [];
+    let mut ok = True;
+    for value in checked {
+        if c.assignable(elem, value.ty) {
+            items.append(c.coerce(value, elem));
+            continue;
+        }
+        let (want, found) = (c.types.name(elem), c.types.name(value.ty));
+        let diag = diag_types.Diagnostic.error(
+            f"mismatched types: expected `{want}`, found `{found}`",
+        );
+        diag.add_label(value.span, f"expected `{want}`, found `{found}`");
+        diag.add_note("every element of a list literal must have the same type");
+        c.error(diag);
+        ok = False;
+    }
+    if not ok {
+        return c.error_expr(span);
+    }
+    let kind = HirExprKind.ListNew(elem=elem, items=items);
+    return HirExpr.new(kind, c.types.list_of(elem), span);
+}
+
+# The expected type of each of `count` members: those of `expected` when it is a
+# tuple of that many.
+fn wanted_members(c: Checker, expected: int | None, count: int) -> list<int | None> {
+    let out: list<int | None> = [];
+    if expected is not None {
+        let members = c.types.as_tuple(expected);
+        if members is not None {
+            if len(members) == count {
+                for member in members {
+                    out.append(member);
+                }
+                return out;
+            }
+        }
+    }
+    for _ in range(count) {
+        out.append(None);
+    }
+    return out;
+}

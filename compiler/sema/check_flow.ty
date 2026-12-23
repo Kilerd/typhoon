@@ -1,0 +1,330 @@
+# `if` statements and loops: conditions, narrowing, definite assignment, and the
+# `range(...)` header of a counting loop.
+
+import ast.nodes.Arg;
+import ast.nodes.Block;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.block_types.Discarded;
+import sema.hir_kinds.IterKind;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.mod_names;
+import sema.narrow;
+import sema.state.Checker;
+import sema.state_fn.Binding;
+import sema.state_fn.BindingKind;
+import sema.state_fn.Flow;
+import sema.state_fn.FlowSnapshot;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# The variable of a `for` loop, as written.
+struct LoopVar {
+    name: Ident
+    mutable: bool
+}
+
+pub trait FlowChecks {
+    fn check_if(
+        self,
+        cond: Expr,
+        then: Block,
+        elifs: list<ElifBranch>,
+        next: int,
+        else_: Block | None,
+    ) -> tuple<HirStmt | None, Flow>;
+    fn check_while(self, cond: Expr, body: Block) -> tuple<HirStmt | None, Flow>;
+    fn check_for(
+        self,
+        var: Ident,
+        mutable: bool,
+        iter: Expr,
+        body: Block,
+    ) -> tuple<HirStmt | None, Flow>;
+    fn is_range_call(self, iter: Expr) -> bool;
+    fn check_range(self, iter: Expr) -> tuple<HirExpr, HirExpr, HirExpr> | None;
+    fn check_condition(self, cond: Expr) -> HirExpr;
+}
+
+impl FlowChecks for Checker {
+    # An `if` statement; the arms of `elifs` from the `next`th on follow its first
+    # branch.
+    fn check_if(
+        self,
+        cond: Expr,
+        then: Block,
+        elifs: list<ElifBranch>,
+        next: int,
+        else_: Block | None,
+    ) -> tuple<HirStmt | None, Flow> {
+        let narrowing = self.narrowing_of(cond);
+        let checked_cond = self.check_condition(cond);
+        let entry = self.save_flow_snapshot();
+
+        self.apply_narrowing(narrowing, True);
+        let (then_block, then_flow) = self.check_block(then, Discarded.If);
+        let after_then = self.swap_flow_snapshot(entry);
+        self.apply_narrowing(narrowing, False);
+
+        # `else if` chains lower to a nested `if` in the `else` branch.
+        let mut else_block: HirBlock | None = None;
+        let mut else_flow = Flow.Falls;
+        if next < len(elifs) {
+            let head = elifs[next];
+            let (nested, flow) = self.check_if(head.cond, head.body, elifs, next + 1, else_);
+            let stmts: list<HirStmt> = if nested is None { [] } else { [nested] };
+            else_block = HirBlock(stmts=stmts);
+            else_flow = flow;
+        } else if else_ is not None {
+            let (block, flow) = self.check_block(else_, Discarded.If);
+            else_block = block;
+            else_flow = flow;
+        }
+        join_branches(self, then_flow, after_then, else_flow);
+        let exits = then_flow.diverges() and else_flow.diverges() and else_block is not None;
+        let flow = if exits { Flow.Diverges } else { Flow.Falls };
+        return (HirStmt.If(cond=checked_cond, then=then_block, else_=else_block), flow);
+    }
+
+    fn check_while(self, cond: Expr, body: Block) -> tuple<HirStmt | None, Flow> {
+        let narrowing = self.narrowing_of(cond);
+        # The condition runs again after every iteration, so it sees what the body
+        # left behind: like the body and the code after the loop, it keeps the
+        # narrowing of a local only if the body never assigns it.
+        self.forget_narrowing_assigned_in(body, None);
+        let checked_cond = self.check_condition(cond);
+        let entry = self.save_flow_snapshot();
+        # The condition holds inside the body, but the body may reassign the local,
+        # so anything it touches loses its narrowing.
+        self.apply_narrowing(narrowing, True);
+        self.forget_narrowing_assigned_in(body, None);
+        self.fn_state.loop_depth += 1;
+        let (checked_body, _) = self.check_block(body, Discarded.While);
+        self.fn_state.loop_depth -= 1;
+        # The body may run zero times, so nothing it assigns is definite; and it can
+        # assign only what it declares or what is `mut`, which is not worth
+        # remembering either.
+        let _ = self.swap_flow_snapshot(entry);
+        return (HirStmt.While(cond=checked_cond, body=checked_body), Flow.Falls);
+    }
+
+    # `for [mut] var in iter { body }`: `iter` is checked where the loop is, `var` is
+    # a fresh local of the loop's own scope.
+    fn check_for(
+        self,
+        var: Ident,
+        mutable: bool,
+        iter: Expr,
+        body: Block,
+    ) -> tuple<HirStmt | None, Flow> {
+        let loop_var = LoopVar(name=var, mutable=mutable);
+        # `range(...)` is a language form, not a value: it compiles to a counting loop
+        # and allocates nothing.
+        if self.is_range_call(iter) {
+            let header = self.check_range(iter);
+            if header is None {
+                check_dead_loop_body(self, var, body);
+                return (None, Flow.Falls);
+            }
+            let (start, stop, step) = header;
+            let (id, checked) = check_loop(self, loop_var, types_defs.TYPE_INT, body);
+            let stmt = HirStmt.ForRange(var=id, start=start, stop=stop, step=step, body=checked);
+            return (stmt, Flow.Falls);
+        }
+
+        let value = self.check_expr(iter);
+        # A dict or a set is iterated through a snapshot of its keys.
+        let iterable = keys_snapshot(self, value);
+        let walked = iteration_of(self, iterable, iter.span);
+        if walked is None {
+            check_dead_loop_body(self, var, body);
+            return (None, Flow.Falls);
+        }
+        let (over, elem) = walked;
+        let (id, checked) = check_loop(self, loop_var, elem, body);
+        return (HirStmt.ForEach(var=id, iter=iterable, over=over, body=checked), Flow.Falls);
+    }
+
+    # Whether `iter` is a call to the builtin `range`.
+    fn is_range_call(self, iter: Expr) -> bool {
+        match iter.kind {
+            ExprKind.Call(callee=callee, ..) => {
+                match callee.kind {
+                    ExprKind.Name(name) => {
+                        return name.as_str() == "range" and self.means_builtin(name);
+                    }
+                    _ => { return False; }
+                }
+            }
+            _ => { return False; }
+        }
+    }
+
+    # Checks the `range(...)` header of a `for` loop: its start, stop and step.
+    fn check_range(self, iter: Expr) -> tuple<HirExpr, HirExpr, HirExpr> | None {
+        match iter.kind {
+            ExprKind.Call(type_args=type_args, args=args, ..) => {
+                if type_args is not None {
+                    let diag = diag_types.Diagnostic.error("`range` is not generic");
+                    diag.add_label(iter.span, "unexpected type arguments");
+                    diag.add_help("remove the `<...>`");
+                    self.error(diag);
+                    return None;
+                }
+                return range_args(self, args, iter.span);
+            }
+            _ => { return None; }
+        }
+    }
+
+    # Checks a condition: it must be a `bool`, there is no truthiness.
+    fn check_condition(self, cond: Expr) -> HirExpr {
+        let expr = self.check_expr(cond);
+        if expr.ty != types_defs.TYPE_BOOL and expr.ty != types_defs.TYPE_ERROR {
+            let found = self.types.name(expr.ty);
+            let diag = diag_types.Diagnostic.error(
+                f"mismatched types: expected `bool`, found `{found}`",
+            );
+            diag.add_label(expr.span, f"expected `bool`, found `{found}`");
+            diag.add_help("compare explicitly, e.g. `x != 0`");
+            diag.add_note("typhoon has no truthiness, see DESIGN.md section 3.6");
+            self.error(diag);
+            return self.error_expr(expr.span);
+        }
+        return expr;
+    }
+}
+
+# Joins the state after the `then` branch with the live one, that after the `else`
+# branch, and makes the result the live state.
+pub fn join_branches(c: Checker, then_flow: Flow, after_then: FlowSnapshot, else_flow: Flow) {
+    let after_else = c.save_flow_snapshot();
+    let _ = c.swap_flow_snapshot(FlowSnapshot.join(then_flow, after_then, else_flow, after_else));
+}
+
+fn range_args(
+    c: Checker,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> tuple<HirExpr, HirExpr, HirExpr> | None {
+    for arg in args {
+        if arg.name is not None {
+            let diag = diag_types.Diagnostic.error("`range` does not take keyword arguments");
+            diag.add_label(arg.span, "unexpected keyword argument");
+            c.error(diag);
+            return None;
+        }
+    }
+    let count = len(args);
+    if count == 0 or count > 3 {
+        let diag = diag_types.Diagnostic.error(
+            f"`range` takes 1, 2 or 3 arguments, but {count} were supplied",
+        );
+        diag.add_label(span, "wrong number of arguments");
+        diag.add_help("`range(stop)`, `range(start, stop)` or `range(start, stop, step)`");
+        c.error(diag);
+        return None;
+    }
+    let checked: list<HirExpr> = [];
+    for arg in args {
+        let value = c.check_expr(arg.value);
+        checked.append(c.expect_ty(value, types_defs.TYPE_INT));
+    }
+    if count == 1 {
+        return (int_at(0, span), checked[0], int_at(1, span));
+    }
+    if count == 2 {
+        return (checked[0], checked[1], int_at(1, span));
+    }
+    return (checked[0], checked[1], checked[2]);
+}
+
+fn int_at(value: int, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.Int(value), types_defs.TYPE_INT, span);
+}
+
+# A dict or a set as the list of its keys, which a loop walks; anything else as it
+# is.
+fn keys_snapshot(c: Checker, value: HirExpr) -> HirExpr {
+    let mut key = c.types.as_set(value.ty);
+    let entry = c.types.as_dict(value.ty);
+    if entry is not None {
+        key = entry[0];
+    }
+    if key is None {
+        return value;
+    }
+    return HirExpr.new(HirExprKind.HashKeys(value), c.types.list_of(key), value.span);
+}
+
+# How a loop walks `iterable`, written at `span`, and the type of its elements;
+# `None` after reporting that nothing can.
+fn iteration_of(
+    c: Checker,
+    iterable: HirExpr,
+    span: tuple<int, int, int>,
+) -> tuple<IterKind, int> | None {
+    match c.types.get(iterable.ty) {
+        TypeKind.List(elem) => { return (IterKind.List, elem); }
+        TypeKind.Str => { return (IterKind.Str, types_defs.TYPE_STR); }
+        TypeKind.Bytes => { return (IterKind.Bytes, types_defs.TYPE_INT); }
+        TypeKind.Error => { return None; }
+        TypeKind.Optional(_) => {
+            c.require_narrowed(iterable.span, iterable.ty);
+            return None;
+        }
+        _ => {}
+    }
+    let found = assign.a_type(c.types.name(iterable.ty));
+    let diag = diag_types.Diagnostic.error(f"cannot iterate over {found}");
+    diag.add_label(span, f"this is {found}");
+    diag.add_help("`for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`");
+    diag.add_note("see DESIGN.md section 3.5");
+    c.error(diag);
+    return None;
+}
+
+# Binds the loop variable, of type `elem`, in a scope of its own and checks the body
+# in it, restoring the entry state afterwards: the body may run zero times, so
+# nothing it assigns or narrows survives the loop.
+fn check_loop(c: Checker, var: LoopVar, elem: int, body: Block) -> tuple<int, HirBlock> {
+    # The body runs an unknown number of times: neither it nor the code after the
+    # loop knows more about what it assigns than their types.
+    c.forget_narrowing_assigned_in(body, var.name);
+    let entry = c.save_flow_snapshot();
+    let binding = Binding(
+        kind=BindingKind.LoopVar,
+        mutable=var.mutable,
+        loop_depth=c.fn_state.loop_depth,
+    );
+    let mark = c.push_scope();
+    let id = c.declare_local(var.name.as_str(), elem, var.name.span, binding, True);
+    c.fn_state.loop_depth += 1;
+    let (checked, _) = c.check_block(body, Discarded.For);
+    c.fn_state.loop_depth -= 1;
+    c.pop_scope(mark);
+    let _ = c.swap_flow_snapshot(entry);
+    return (id, checked);
+}
+
+# Checks the body of a loop whose header was rejected, so that mistakes inside it
+# are still reported.
+#
+# The loop variable is bound with the error type first, so that using it in the body
+# does not add a second diagnostic about the same mistake.
+fn check_dead_loop_body(c: Checker, var: Ident, body: Block) {
+    let mark = c.push_scope();
+    c.bind_poisoned(var);
+    c.fn_state.loop_depth += 1;
+    let _ = c.check_block(body, Discarded.For);
+    c.fn_state.loop_depth -= 1;
+    c.pop_scope(mark);
+}

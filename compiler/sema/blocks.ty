@@ -1,0 +1,271 @@
+# Blocks: their statements, and the value they end in.
+
+import ast.nodes.Block;
+import ast.nodes.Expr;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import diag.types as diag_types;
+import sema.assign;
+import sema.block_types;
+import sema.block_types.Branching;
+import sema.block_types.Checked;
+import sema.block_types.Context;
+import sema.block_types.Discarded;
+import sema.block_types.NoValue;
+import sema.block_types.Outcome;
+import sema.block_types.SemiStmt;
+import sema.block_types.Sink;
+import sema.block_types.Tail;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.optional;
+import sema.state.Checker;
+import sema.state_fn.Flow;
+import sema.types_defs;
+
+pub trait BlockChecks {
+    fn check_block(self, block: Block, by: Discarded) -> tuple<HirBlock, Flow>;
+    fn check_block_in(self, block: Block, ctx: Context) -> Checked;
+    fn store(self, checked: Checked, sink: Sink) -> HirBlock;
+    fn could_be(self, semi: SemiStmt, target: int) -> bool;
+}
+
+impl BlockChecks for Checker {
+    # Checks a block whose value `by` drops, in a scope of its own.
+    fn check_block(self, block: Block, by: Discarded) -> tuple<HirBlock, Flow> {
+        let checked = self.check_block_in(block, Context.Discard(by));
+        let flow = checked.outcome.flow();
+        return (self.store(checked, Sink.Discard), flow);
+    }
+
+    # Checks a block in `ctx`, in a scope of its own.
+    fn check_block_in(self, block: Block, ctx: Context) -> Checked {
+        let mark = self.push_scope();
+        let checked = check_items(self, block, ctx);
+        self.pop_scope(mark);
+        return checked;
+    }
+
+    # The statements of `checked` with its value stored by `sink`.
+    fn store(self, checked: Checked, sink: Sink) -> HirBlock {
+        let stmts = [stmt for stmt in checked.block.stmts];
+        match checked.outcome {
+            Outcome.Value(tail=tail, ..) => {
+                let stored = store_tail(self, tail, sink);
+                if stored is not None {
+                    stmts.append(stored);
+                }
+            }
+            Outcome.Diverges | Outcome.NoValue(_) => {}
+        }
+        return HirBlock(stmts=stmts);
+    }
+
+    # Whether `semi` could be the value of a block whose value must be a `target`: a
+    # value of type `None` is only one of a `T | None` when it is the literal.
+    fn could_be(self, semi: SemiStmt, target: int) -> bool {
+        if semi.ty == types_defs.TYPE_ERROR or target == types_defs.TYPE_ERROR {
+            return False;
+        }
+        let to_optional = self.types.as_optional(target) is not None;
+        if semi.ty == types_defs.TYPE_UNIT and to_optional and not semi.none_literal {
+            return False;
+        }
+        return self.assignable(target, semi.ty);
+    }
+}
+
+# The statement that stores the value `tail` by `sink`; `None` for the unit
+# constant that nothing uses.
+fn store_tail(c: Checker, tail: Tail, sink: Sink) -> HirStmt | None {
+    match tail {
+        Tail.Expr(value) => {
+            match sink {
+                Sink.Discard => {
+                    if is_unit_constant(value) {
+                        return None;
+                    }
+                    return HirStmt.Expr(value);
+                }
+                Sink.Return => { return HirStmt.Return(value); }
+                Sink.Assign(local) => { return HirStmt.Assign(local=local, value=value); }
+            }
+        }
+        Tail.If(cond=cond, then=then, else_=else_, ..) => {
+            let then_block = c.store(then, sink);
+            return HirStmt.If(cond=cond, then=then_block, else_=c.store(else_, sink));
+        }
+    }
+}
+
+fn is_unit_constant(value: HirExpr) -> bool {
+    match value.kind {
+        HirExprKind.Unit => { return True; }
+        _ => { return False; }
+    }
+}
+
+# The last item of a block, which decides the block's result: a statement like the
+# others, or none; the tail expression; the last `if` or `match` of an open-ended
+# block, when it is the block's tail; or the statement `e;` in a value context.
+union Last {
+    Stmt
+    Tail(Expr)
+    Open(Branching)
+    Semi(stmt: Stmt, expr: Expr)
+}
+
+# What ends `block`, checked in `ctx`.
+fn last_of(block: Block, ctx: Context) -> Last {
+    let tail = block.tail;
+    if tail is not None {
+        return Last.Tail(tail);
+    }
+    match ctx {
+        Context.Discard(_) => { return Last.Stmt; }
+        _ => {}
+    }
+    if len(block.stmts) == 0 {
+        return Last.Stmt;
+    }
+    let stmt = block.stmts[len(block.stmts) - 1];
+    if block.has_value_tail() {
+        let parts = block_types.branching_stmt(stmt);
+        if parts is not None {
+            return Last.Open(parts);
+        }
+    }
+    match stmt.kind {
+        StmtKind.Expr(expr) => { return Last.Semi(stmt=stmt, expr=expr); }
+        _ => { return Last.Stmt; }
+    }
+}
+
+# The statements of a block, then its last item, in order. After statements that
+# cannot fall through, the last item is still checked, but neither decides the
+# result nor is lowered.
+fn check_items(c: Checker, block: Block, ctx: Context) -> Checked {
+    let last = last_of(block, ctx);
+    let count = match last {
+        Last.Open(_) | Last.Semi(..) => { len(block.stmts) - 1 }
+        Last.Stmt | Last.Tail(_) => { len(block.stmts) }
+    };
+    let out: list<HirStmt> = [];
+    let mut flow = Flow.Falls;
+    for i in range(count) {
+        let (lowered, ends) = c.check_stmt(block.stmts[i]);
+        # Statements after a `return` are dead but still checked.
+        if lowered is not None {
+            if flow == Flow.Falls {
+                out.append(lowered);
+            }
+        }
+        if ends.diverges() {
+            flow = Flow.Diverges;
+        }
+    }
+    let (stmts, outcome) = check_last(c, last, ctx);
+    if flow.diverges() {
+        match outcome {
+            Outcome.NoValue(NoValue.Semi(semi)) => { c.report_unused(semi); }
+            _ => {}
+        }
+        return Checked(block=HirBlock(stmts=out), outcome=Outcome.Diverges);
+    }
+    for stmt in stmts {
+        out.append(stmt);
+    }
+    return Checked(block=HirBlock(stmts=out), outcome=outcome);
+}
+
+# Checks the last item of a block in `ctx`: the statements it lowers to, and the
+# block's result when the statements before it fall through.
+fn check_last(c: Checker, last: Last, ctx: Context) -> tuple<list<HirStmt>, Outcome> {
+    match last {
+        Last.Stmt => { return ([], Outcome.NoValue(NoValue.Plain)); }
+        Last.Tail(expr) => { return check_tail(c, expr, ctx); }
+        Last.Open(parts) => {
+            let checked = c.check_branching(parts, ctx);
+            return (checked.block.stmts, checked.outcome);
+        }
+        Last.Semi(stmt=stmt, expr=expr) => {
+            let checked = c.check_expr_stmt_parts(expr);
+            let stmts = one_or_none(checked.stmt);
+            if checked.flow.diverges() {
+                return (stmts, Outcome.Diverges);
+            }
+            let written = stmt.semi;
+            let end = diag_types.span_end(stmt.span);
+            let at_end = diag_types.span_new(diag_types.span_file(stmt.span), end, end);
+            let semi_span = if written is None { at_end } else { written };
+            let semi = SemiStmt(
+                ty=checked.ty,
+                none_literal=optional.is_none(expr),
+                stmt=stmt.span,
+                semi=semi_span,
+                unused=checked.unused,
+            );
+            return (stmts, Outcome.NoValue(NoValue.Semi(semi)));
+        }
+    }
+}
+
+fn one_or_none(stmt: HirStmt | None) -> list<HirStmt> {
+    if stmt is None {
+        return [];
+    }
+    return [stmt];
+}
+
+# Checks the tail `expr` of a block in `ctx`.
+fn check_tail(c: Checker, expr: Expr, ctx: Context) -> tuple<list<HirStmt>, Outcome> {
+    # A call that never returns, known by what its callee resolves to, diverges.
+    let diverging = c.check_diverging(expr);
+    if diverging is not None {
+        return (one_or_none(diverging.stmt), Outcome.Diverges);
+    }
+    let parts = block_types.branching_expr(expr);
+    if parts is not None {
+        let checked = c.check_branching(parts, ctx);
+        return (checked.block.stmts, checked.outcome);
+    }
+    match ctx {
+        Context.Discard(by) => {
+            let value = c.check_expr(expr);
+            c.check_discarded_tail(expr, value, by);
+            return ([], Outcome.Value(tail=Tail.Expr(value), ty=value.ty));
+        }
+        Context.Target(ty=ty, returns=returns) => {
+            return ([], check_target_tail(c, expr, ty, returns));
+        }
+        Context.NoTarget => {
+            let value = c.check_expr(expr);
+            return ([], Outcome.Value(tail=Tail.Expr(value), ty=value.ty));
+        }
+    }
+}
+
+# The tail `expr` of a block whose value must be a `target`: a tail of type `None`
+# is only the literal `None` where `target` is `T | None`.
+fn check_target_tail(c: Checker, expr: Expr, target: int, returns: bool) -> Outcome {
+    let value = c.check_expr_hint(expr, target);
+    let to_optional = c.types.as_optional(target) is not None;
+    if value.ty == types_defs.TYPE_UNIT and to_optional and not optional.is_none(expr) {
+        c.report_none_tail(expr, target);
+        return Outcome.reported(value.span);
+    }
+    let mut stored: HirExpr | None = None;
+    if returns {
+        stored = c.returned_value(expr, value, target);
+    } else if c.assignable(target, value.ty) {
+        stored = c.coerce(value, target);
+    } else {
+        c.mismatch(value.span, target, value.ty);
+    }
+    if stored is None {
+        return Outcome.reported(value.span);
+    }
+    return Outcome.Value(tail=Tail.Expr(stored), ty=target);
+}

@@ -1,0 +1,396 @@
+# Self-tests of declarations, the entry point, and programs of several modules.
+
+import sema.s1b_tests_support as tests;
+
+fn test_functions_and_their_order() {
+    tests.accepts(
+        "functions and their order",
+        [
+            "const B2: int = 3;",
+            "const A: int = B2;",
+            "fn main() { later(1); }",
+            "fn later(n: int, mut m: int = A) -> int {",
+            "    m += n;",
+            "    m",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  later(1:int, 3:int):int [eval=0]",
+            "fn later(n: int, m: int) -> int [id=1, sym=ty_user_later, mod=<entry>]",
+            "  m = (m:int + n:int):int",
+            "  return m:int",
+        ],
+    );
+}
+
+fn test_constants() {
+    tests.accepts(
+        "constants",
+        [
+            "const A: int = 3;",
+            "const B: int = A * 2;",
+            "const C: str = \"a\";",
+            "const D: float = 1.5;",
+            "const E: bool = A < B;",
+            "const O: int | None = None;",
+            "const Q: int | None = 5;",
+            "fn main() {",
+            "    print(A, B, C, D, E);",
+            "    let o: int | None = Q;",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local o: int | None",
+            "  print(3:int, 6:int, \"a\":str, 1.5:float, True:bool):None",
+            "  o = some(5:int):int | None",
+        ],
+    );
+}
+
+fn test_wrong_constants() {
+    tests.rejects(
+        "wrong constants",
+        [
+            "const A: int = \"a\";",
+            "const B: Nope = 1;",
+            "const C: int = main();",
+            "const D: int = 1;",
+            "const D: int = 2;",
+            "const E: str = A;",
+            "fn main() {",
+            "    print(A, B, C, D, E);",
+            "    let s: str = D;",
+            "}",
+        ],
+        [
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "expected a constant expression / ^[main()] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "the name `D` is defined multiple times / ^[D] `D` redefined here / -[D] previous definition here",
+            "expected a constant expression / ^[A] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "mismatched types: expected `str`, found `int` / ^[D] expected `str`, found `int`",
+        ],
+    );
+}
+
+fn test_wrong_parameters() {
+    tests.rejects(
+        "wrong parameters",
+        [
+            "fn a(n: int, n: str) {}",
+            "fn b(n: int = 1, m: int, o: int) {}",
+            "fn c(n: int = \"a\", m: int = nope, o: int = 1) {}",
+            "fn d(n: Nope, m: None) -> Nope2 {",
+            "    n",
+            "}",
+            "fn e(self, n: int) {}",
+            "fn f(Result: int) {}",
+            "fn main() {",
+            "    c();",
+            "    a(1, \"a\");",
+            "    e(1);",
+            "    d(1);",
+            "}",
+        ],
+        [
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the parameter `n` is declared twice / ^[n] duplicate parameter",
+            "parameter `m` has no default but follows one that has / ^[m] add a default, or move this parameter earlier",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "expected a constant expression / ^[nope] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope2` in this scope / ^[Nope2] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`self` is only allowed on a method of a struct / ^[self] not inside an `impl` block / help: declare this function in an `impl Name { ... }` block",
+            "missing arguments `n`, `m` in the call to `c` / ^[c()] call is missing arguments / -[c] `c` declared here",
+            "cannot find function `e` in this scope / ^[e] not found in this scope",
+            "missing argument `m` in the call to `d` / ^[d(1)] call is missing arguments / -[d] `d` declared here",
+        ],
+    );
+}
+
+fn test_names_defined_twice() {
+    tests.rejects(
+        "names defined twice",
+        [
+            "import std.fs;",
+            "fn a() {}",
+            "fn a() {}",
+            "const a: int = 1;",
+            "struct S {",
+            "    n: int",
+            "}",
+            "struct S {",
+            "    m: int",
+            "}",
+            "fn S() {}",
+            "fn Eq() {}",
+            "struct Repr {",
+            "    n: int",
+            "}",
+            "const main: int = 1;",
+            "fn main() {}",
+        ],
+        [
+            "the name `S` is defined multiple times / ^[S] `S` redefined here / -[S] previous definition here",
+            "`Repr` is the name of a builtin trait / ^[Repr] pick another name / note: see DESIGN.md section 3.11",
+            "the name `a` is defined multiple times / ^[a] `a` redefined here / -[a] previous definition here",
+            "the name `a` is defined multiple times / ^[a] `a` redefined here / -[a] previous definition here",
+            "the name `S` is defined multiple times / ^[S] `S` redefined here / -[S] previous definition here",
+            "`Eq` is the name of a builtin trait / ^[Eq] pick another name / note: see DESIGN.md section 3.11",
+            "the name `main` is defined multiple times / ^[main] `main` redefined here / -[main] previous definition here",
+            "this program has no `main` function / ^[main.ty:0] this file declares no entry point / note: every program needs an entry point, see DESIGN.md section 3.3 / help: add `fn main() {}` as the entry point",
+        ],
+    );
+}
+
+fn test_wrong_fields() {
+    tests.rejects(
+        "wrong fields",
+        [
+            "const K: int = 2;",
+            "struct S {",
+            "    a: int",
+            "    a: str",
+            "    b: None",
+            "    c: int = \"a\"",
+            "    d: int = K",
+            "    e: Nope",
+            "    f: int | None = None",
+            "    g: int = main()",
+            "}",
+            "struct T {",
+            "    s: S",
+            "    t: T | None",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "the field `a` is declared twice / ^[a] duplicate field / -[a] first declared here",
+            "the field `b` cannot have type `None` / ^[None] `None` is not a value type",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "expected a constant expression / ^[main()] this is not a constant expression / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_reserved_names() {
+    tests.rejects(
+        "reserved names",
+        [
+            "fn Result() {}",
+            "struct bytes {",
+            "    n: int",
+            "}",
+            "struct Result {",
+            "    n: int",
+            "}",
+            "const Result: int = 1;",
+            "fn main() {",
+            "    let Result = 1;",
+            "}",
+        ],
+        [
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `bytes` is reserved for the builtin type / ^[bytes] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is defined multiple times / ^[Result] `Result` redefined here / -[Result] previous definition here",
+            "the name `Result` is defined multiple times / ^[Result] `Result` redefined here / -[Result] previous definition here",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+        ],
+    );
+}
+
+fn test_a_program_without_main() {
+    tests.rejects(
+        "a program without `main`",
+        ["fn f() {}"],
+        [
+            "this program has no `main` function / ^[main.ty:0] this file declares no entry point / note: every program needs an entry point, see DESIGN.md section 3.3 / help: add `fn main() {}` as the entry point",
+        ],
+    );
+}
+
+fn test_main_with_parameters() {
+    tests.rejects(
+        "`main` with parameters",
+        [
+            "fn main(n: int, m: int) -> int {",
+            "    n",
+            "}",
+        ],
+        [
+            "`main` must not take parameters / ^[n: int] unexpected parameter",
+            "`main` must return nothing or `Result<None, E>` / ^[int] unexpected return type / help: the process exit code is not the value of `main`; return `Result<None, E>` to exit with code 1 on an `Err`",
+        ],
+    );
+}
+
+fn test_what_main_returns() {
+    tests.rejects(
+        "what `main` returns",
+        [
+            "fn main() -> Result<int, str> {",
+            "    panic(\"x\")",
+            "}",
+        ],
+        [
+            "`main` must return nothing or `Result<None, E>` / ^[Result<int, str>] unexpected return type / help: the process exit code is not the value of `main`; return `Result<None, E>` to exit with code 1 on an `Err`",
+        ],
+    );
+}
+
+fn test_an_error_of_main_that_cannot_be_printed() {
+    tests.rejects(
+        "an error of `main` that cannot be printed",
+        [
+            "import std.process.Command;",
+            "fn main() -> Result<None, Command> {",
+            "    panic(\"x\")",
+            "}",
+        ],
+        [
+            "`main` returning `Result<None, std.process.Command>` needs `std.process.Command` to implement `Repr` / ^[Result<None, Command>] an `Err` from `main` prints `error: <repr>` / help: add `@derive(Repr)` to the error type",
+        ],
+    );
+}
+
+fn test_main_that_may_fail() {
+    tests.accepts(
+        "`main` that may fail",
+        [
+            "fn main() -> Result<None, str> {",
+            "    panic(\"x\")",
+            "}",
+        ],
+        [
+            "fn main() -> Result<None, str> [id=0, sym=ty_user_main, mod=<entry>]",
+            "  panic(\"x\":str)",
+        ],
+    );
+}
+
+fn test_errors_of_several_functions() {
+    tests.rejects(
+        "errors of several functions",
+        [
+            "fn a() -> int {",
+            "    nope",
+            "}",
+            "fn b() {",
+            "    let x: int = 1;",
+            "    x = 2;",
+            "}",
+            "fn main() {",
+            "    a() + b();",
+            "    let y: str = a();",
+            "}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot assign twice to immutable variable `x` / ^[x] cannot assign twice to immutable variable / -[x] `x` is declared here / help: consider making this binding mutable: `let mut x`",
+            "mismatched types: expected `int`, found `None` / ^[b()] expected `int`, found `None` / -[a()] this is an `int`",
+            "mismatched types: expected `str`, found `int` / ^[a()] expected `str`, found `int`",
+        ],
+    );
+}
+
+fn test_functions_of_several_modules() {
+    tests.accepts_files(
+        "functions of several modules",
+        [
+            ("main.ty", [
+                "import geo;",
+                "import geo.area as size;",
+                "import geo.shapes.SIDE;",
+                "fn main() {",
+                "    print(geo.area(2), size(3, side=4), SIDE);",
+                "}",
+            ]),
+            ("geo.ty", [
+                "import geo.shapes.SIDE;",
+                "import geo.shapes.square;",
+                "pub fn area(n: int, side: int = SIDE) -> int {",
+                "    helper(square(n) + side)",
+                "}",
+                "fn helper(n: int) -> int { n }",
+            ]),
+            ("geo/shapes.ty", [
+                "pub const SIDE: int = 7;",
+                "pub fn square(n: int) -> int { n * n }",
+            ]),
+        ],
+        [
+            "fn geo.shapes.square(n: int) -> int [id=0, sym=ty_user_geo$shapes$square, mod=geo.shapes]",
+            "  return (n:int * n:int):int",
+            "fn geo.area(n: int, side: int) -> int [id=1, sym=ty_user_geo$area, mod=geo]",
+            "  return geo.helper((geo.shapes.square(n:int):int + side:int):int):int",
+            "fn geo.helper(n: int) -> int [id=2, sym=ty_user_geo$helper, mod=geo]",
+            "  return n:int",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+            "  print(geo.area(2:int, 7:int):int [eval=0], geo.area(3:int, 4:int):int, 7:int):None",
+        ],
+    );
+}
+
+fn test_errors_in_several_modules() {
+    tests.rejects_files(
+        "errors in several modules",
+        [
+            ("main.ty", [
+                "import geo;",
+                "import geo.area;",
+                "fn main() {",
+                "    let s: str = geo.area(1);",
+                "    geo.area();",
+                "    area(\"a\", 2);",
+                "    let t = area;",
+                "    let u = geo.area;",
+                "}",
+            ]),
+            ("geo.ty", [
+                "pub fn area(n: int) -> int {",
+                "    n;",
+                "}",
+                "pub fn area(m: int) {}",
+                "fn other() -> int {",
+                "    area(nope);",
+                "    \"a\"",
+                "}",
+            ]),
+        ],
+        [
+            "the name `area` is defined multiple times / ^[area] `area` redefined here / -[area] previous definition here",
+            "missing return in function `area` returning `int` / ^[area] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <int>` on every path",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `str`, found `int` / ^[geo.area(1)] expected `str`, found `int`",
+            "missing argument `n` in the call to `geo.area` / ^[geo.area()] call is missing arguments / -[geo.area] `geo.area` declared here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`geo.area` takes 1 argument but 2 were supplied / ^[2] unexpected argument / -[area] `geo.area` declared here",
+            "`area` is a function, not a value / ^[area] functions cannot be used as values / help: call it: `area(...)`",
+            "`geo.area` is a function, not a value / ^[geo.area] functions cannot be used as values / help: call it: `geo.area(...)`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_functions_and_their_order();
+    test_constants();
+    test_wrong_constants();
+    test_wrong_parameters();
+    test_names_defined_twice();
+    test_wrong_fields();
+    test_reserved_names();
+    test_a_program_without_main();
+    test_main_with_parameters();
+    test_what_main_returns();
+    test_an_error_of_main_that_cannot_be_printed();
+    test_main_that_may_fail();
+    test_errors_of_several_functions();
+    test_functions_of_several_modules();
+    test_errors_in_several_modules();
+}

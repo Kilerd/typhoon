@@ -1,0 +1,413 @@
+# Self-tests of blocks and branches without a value, or with a wrong one.
+
+import sema.s1b_tests_support as tests;
+
+fn test_dead_code_that_drops_a_value() {
+    tests.rejects(
+        "dead code that drops a value",
+        [
+            "fn g(n: int) -> int {",
+            "    return 1;",
+            "    n + 1;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "value is not used / ^[n + 1] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+        ],
+    );
+}
+
+fn test_branches_that_disagree() {
+    tests.rejects(
+        "branches that disagree",
+        [
+            "fn main() {",
+            "    let n = 1;",
+            "    let a = if n > 0 { 1 } else { \"a\" };",
+            "    let b = if n > 0 { 1 } else { None };",
+            "    let c = if n > 0 { None } else { 1 };",
+            "    let d = if n > 0 { nope } else { 1 };",
+            "    let e: str = if n > 0 { 1 } else { \"a\" };",
+            "    let f = if n > 0 { return; } else if n > 1 { 1 } else if n > 2 { 1.5 } else { \"x\" };",
+            "    print(a + b + c + d + e + f);",
+            "}",
+        ],
+        [
+            "`if` and `else` have incompatible types / ^[\"a\"] expected `int`, found `str` / -[1] this branch is `int`",
+            "`if` and `else` have incompatible types / ^[None] expected `int`, found `None` / -[1] this branch is `int` / help: annotate the type, e.g. `let x: int | None = if ...`",
+            "`if` and `else` have incompatible types / ^[1] expected `None`, found `int` / -[None] this branch is `None` / help: annotate the type, e.g. `let x: int | None = if ...`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "`if` and `else` have incompatible types / ^[1.5] expected `int`, found `float` / -[1] this branch is `int`",
+            "`if` and `else` have incompatible types / ^[\"x\"] expected `int`, found `str` / -[1] this branch is `int`",
+        ],
+    );
+}
+
+fn test_branches_without_a_value() {
+    tests.rejects(
+        "branches without a value",
+        [
+            "fn main() {",
+            "    let n = 1;",
+            "    let a = if n > 0 { 1; } else { 2 };",
+            "    let b: int = if n > 0 { 1; } else { 2 };",
+            "    let c = if n > 0 { print(n); } else { 2 };",
+            "    let d: int | None = if n > 0 { print(n); } else { 2 };",
+            "    let e = if n > 0 { n = 2; } else { print(1); };",
+            "    let f = if n > 0 {} else if n > 1 { 2 } else {};",
+            "    let g: int = if n > 0 { \"a\"; } else { 2 };",
+            "    let h: int | None = if n > 0 { None; } else { 2 };",
+            "    let i: Nope = if n > 0 { 1; } else {};",
+            "    let j = if n > 0 { print(1); } else { None };",
+            "}",
+        ],
+        [
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with `None`",
+            "cannot assign twice to immutable variable `n` / ^[n] cannot assign twice to immutable variable / -[n] `n` is declared here / help: consider making this binding mutable: `let mut n`",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: give the branches a value of one type that a variable can hold, or use an `if` statement",
+            "this `else` branch has no value / ^[}] the branch can reach its end without a value / help: give the branches a value of one type that a variable can hold, or use an `if` statement",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "this `else` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "value is not used / ^[\"a\"] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "value is not used / ^[1] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: give the branches a value of one type that a variable can hold, or use an `if` statement",
+        ],
+    );
+}
+
+fn test_a_dropped_result_in_a_branch() {
+    tests.rejects(
+        "a dropped `Result` in a branch",
+        [
+            "fn r() -> Result<int, str> {",
+            "    panic(\"r\")",
+            "}",
+            "fn f(n: int) -> int {",
+            "    let a: int = if n > 0 { r(); } else { 1 };",
+            "    let b: Result<int, str> = if n > 0 { r(); } else { r() };",
+            "    if n > 0 { r() }",
+            "    r()",
+            "}",
+            "fn g() -> Result<int, str> {",
+            "    r();",
+            "}",
+            "fn h() -> int {",
+            "    r();",
+            "}",
+            "fn main() {",
+            "    r()",
+            "}",
+        ],
+        [
+            "unused `Result` value / ^[r()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+            "unused `Result` value / ^[r()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "mismatched types: expected `int`, found `Result<int, str>` / ^[r()] expected `int`, found `Result<int, str>`",
+            "missing return in function `g` returning `Result<int, str>` / ^[g] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <Result<int, str>>` on every path",
+            "unused `Result` value / ^[r()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "missing return in function `h` returning `int` / ^[h] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+            "unused `Result` value / ^[r()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_an_if_without_else() {
+    tests.rejects(
+        "an `if` without `else`",
+        [
+            "fn f(n: int) -> int {",
+            "    let a = if n > 0 { 1 };",
+            "    let b: str = if n > 0 { \"a\" };",
+            "    let c = if n > 0 { nope };",
+            "    let d = if n > 0 { print(1); } else if n > 1 { return 1; };",
+            "    return if n > 0 { 1 };",
+            "}",
+            "fn g(n: int) -> int {",
+            "    if n > 0 { 1 }",
+            "}",
+            "fn main() {",
+            "    let n = 1;",
+            "    return if n > 0 { print(1); };",
+            "}",
+        ],
+        [
+            "an `if` used as a value must have an `else` branch / ^[if n > 0 { 1 }] this `if` has no `else` / help: add `else { ... }` with a value of type `int`",
+            "an `if` used as a value must have an `else` branch / ^[if n > 0 { \"a\" }] this `if` has no `else` / help: add `else { ... }` with a value of type `str`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "an `if` used as a value must have an `else` branch / ^[if n > 0 { nope }] this `if` has no `else` / help: add `else { ... }` with a value",
+            "an `if` used as a value must have an `else` branch / ^[if n > 0 { print(1); } else if n > 1 { return 1; }] this `if` has no `else` / help: add `else { ... }` with a value",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: give the branches a value of one type that a variable can hold, or use an `if` statement",
+            "an `if` used as a value must have an `else` branch / ^[if n > 0 { 1 }] this `if` has no `else` / help: add `else { ... }` with a value of type `int`",
+            "an `if` used as a value must have an `else` branch / ^[if n > 0 { 1 }] this `if` has no `else` / help: add `else { ... }` with a value of type `int`",
+            "an `if` used as a value must have an `else` branch / ^[if n > 0 { print(1); }] this `if` has no `else` / help: add `else { ... }` with a value",
+        ],
+    );
+}
+
+fn test_values_a_variable_cannot_hold() {
+    tests.rejects(
+        "values a variable cannot hold",
+        [
+            "fn main() {",
+            "    let n = 1;",
+            "    let a = if n > 0 { None } else { None };",
+            "    let b = if n > 0 { print(1) } else { None };",
+            "    let c = if n > 0 { return; } else { panic(\"x\"); };",
+            "    let (d, e) = if n > 0 { return; } else { return; };",
+            "    let (f, g) = if n > 0 { 1 } else { 2 };",
+            "    let (h, h) = if n > 0 { (1, 2) } else { (3, 4) };",
+            "    let (i, j): int = if n > 0 { 1 } else { 2 };",
+            "    let (k, l): tuple<int, int> = if n > 0 { (1, 2, 3) } else { (3, 4) };",
+            "    let (o, p) = if n > 0 { (1, 2, 3) } else { (3, 4, 5) };",
+            "    print(a, b, c, d, e, f, g, i, j, k, l, o, p);",
+            "}",
+        ],
+        [
+            "cannot declare `a` with type `None` / ^[if n > 0 { None } else { None }] this expression produces no value / help: a variable must hold a value; annotate it to store `None`",
+            "cannot declare `b` with type `None` / ^[if n > 0 { print(1) } else { None }] this expression produces no value / help: a variable must hold a value; annotate it to store `None`",
+            "cannot infer the type of this `if`: every branch exits / ^[if n > 0 { return; } else { panic(\"x\"); }] no branch of this `if` produces a value / help: use an `if` statement, or annotate the type",
+            "use of possibly-uninitialized variable `n` / ^[n] `n` may be uninitialized here / -[n] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "cannot infer the type of this `if`: every branch exits / ^[if n > 0 { return; } else { return; }] no branch of this `if` produces a value / help: use an `if` statement, or annotate the type",
+            "use of possibly-uninitialized variable `n` / ^[n] `n` may be uninitialized here / -[n] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "cannot unpack an `int` / ^[if n > 0 { 1 } else { 2 }] this is an `int` / help: only a tuple can be unpacked",
+            "use of possibly-uninitialized variable `n` / ^[n] `n` may be uninitialized here / -[n] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "the name `h` is bound more than once in this pattern / ^[h] bound again here / -[h] first bound here",
+            "use of possibly-uninitialized variable `n` / ^[n] `n` may be uninitialized here / -[n] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "a tuple pattern of 2 names needs a `tuple` of 2 members / ^[int] this is `int`",
+            "use of possibly-uninitialized variable `n` / ^[n] `n` may be uninitialized here / -[n] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "mismatched types: expected `tuple<int, int>`, found `tuple<int, int, int>` / ^[(1, 2, 3)] expected `tuple<int, int>`, found `tuple<int, int, int>`",
+            "use of possibly-uninitialized variable `n` / ^[n] `n` may be uninitialized here / -[n] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "expected 2 values to unpack, found 3 / ^[o, p] 2 target(s) here / -[if n > 0 { (1, 2, 3) } else { (3, 4, 5) }] this is `tuple<int, int, int>`",
+        ],
+    );
+}
+
+fn test_assignments_with_branches() {
+    tests.rejects(
+        "assignments with branches",
+        [
+            "fn main() {",
+            "    let n = 1;",
+            "    let mut m = 1;",
+            "    let o: int;",
+            "    n = if m > 0 { 1 } else { 2 };",
+            "    m = if m > 0 { \"a\" } else { 2 };",
+            "    z = if m > 0 { 1 } else { 2 };",
+            "    o = if m > 0 { 1 } else { 2 };",
+            "    o = if m > 0 { return; } else { return; };",
+            "    print(z);",
+            "}",
+        ],
+        [
+            "cannot assign twice to immutable variable `n` / ^[n] cannot assign twice to immutable variable / -[n] `n` is declared here / help: consider making this binding mutable: `let mut n`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "cannot assign to undeclared variable `z` / ^[z] not declared in this scope / help: declare it with `let z = ...` or `let mut z = ...`",
+            "cannot assign twice to immutable variable `o` / ^[o] cannot assign twice to immutable variable / -[o] `o` is declared here / help: consider making this binding mutable: `let mut o`",
+        ],
+    );
+}
+
+fn test_functions_without_a_value() {
+    tests.rejects(
+        "functions without a value",
+        [
+            "fn f(n: int) -> int {",
+            "    n + 1;",
+            "}",
+            "fn g(n: int) -> int {",
+            "    print(n);",
+            "}",
+            "fn h(n: int) -> str {",
+            "    n + 1;",
+            "}",
+            "fn i(n: int) -> int {",
+            "    if n > 0 { return 1; }",
+            "}",
+            "fn j(n: int) -> int {}",
+            "fn k(n: int) -> int | None {",
+            "    None;",
+            "}",
+            "fn l(n: int) -> int {",
+            "    while n > 0 { return 1; }",
+            "}",
+            "fn m(n: int) -> int {",
+            "    g(n);",
+            "}",
+            "fn o() -> Nope {",
+            "    1;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "missing return in function `f` returning `int` / ^[f] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <int>` on every path",
+            "missing return in function `g` returning `int` / ^[g] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+            "value is not used / ^[n + 1] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "missing return in function `h` returning `str` / ^[h] this function can reach its end without returning a value / help: add a `return <str>` on every path",
+            "missing return in function `i` returning `int` / ^[i] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+            "missing return in function `j` returning `int` / ^[j] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+            "missing return in function `k` returning `int | None` / ^[k] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <int | None>` on every path",
+            "missing return in function `l` returning `int` / ^[l] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+            "missing return in function `m` returning `int` / ^[m] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <int>` on every path",
+            "value is not used / ^[1] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+        ],
+    );
+}
+
+fn test_values_that_are_dropped() {
+    tests.rejects(
+        "values that are dropped",
+        [
+            "fn f(n: int) -> int {",
+            "    n",
+            "}",
+            "fn a() {",
+            "    f(1)",
+            "}",
+            "fn b() {",
+            "    5",
+            "}",
+            "fn main() {",
+            "    let n = 1;",
+            "    if n > 0 { n } else { f(n) }",
+            "    while n > 0 { n }",
+            "    for i in range(3) { f(i) }",
+            "    for i in range(3) { i }",
+            "    return if n > 0 { 1 } else { f(2) };",
+            "}",
+        ],
+        [
+            "cannot return a value from function `a`, which returns no value / ^[f(1)] this is a `int` value / help: add `;` to discard the result",
+            "cannot return a value from function `b`, which returns no value / ^[5] this is a `int` value / help: add `-> int` to the signature of `b`",
+            "the value of this `if` is not used / ^[n] this `int` value ends the block / help: use the `if` as a value, or remove this expression",
+            "the value of this `if` is not used / ^[f(n)] this `int` value ends the block / help: add `;` to discard the result",
+            "the value of this `while` body is not used / ^[n] this `int` value ends the block / help: remove this expression",
+            "the value of this `for` body is not used / ^[f(i)] this `int` value ends the block / help: add `;` to discard the result",
+            "the value of this `for` body is not used / ^[i] this `int` value ends the block / help: remove this expression",
+            "cannot return a value from function `main`, which returns no value / ^[1] this is a `int` value / help: add `-> int` to the signature of `main`",
+            "cannot return a value from function `main`, which returns no value / ^[f(2)] this is a `int` value / help: add `;` to discard the result",
+        ],
+    );
+}
+
+fn test_tails_that_are_none_but_not_none() {
+    tests.rejects(
+        "tails that are `None` but not `None`",
+        [
+            "fn log() {}",
+            "fn a(n: int) -> int | None {",
+            "    log()",
+            "}",
+            "fn b(n: int) -> int | None {",
+            "    if n > 0 { print(n) } else { None }",
+            "}",
+            "fn main() {",
+            "    let n = 1;",
+            "    let c: str | None = if n > 0 { log() } else { \"a\" };",
+            "    let d: str | None = if n > 0 { log().x() } else { \"a\" };",
+            "}",
+        ],
+        [
+            "`log(...)` returns no value, so it cannot be the value of this block / ^[log()] a value of type `int | None` is expected here / help: add `;` and end the block with `None`",
+            "`print(...)` returns no value, so it cannot be the value of this block / ^[print(n)] a value of type `int | None` is expected here / help: add `;` and end the block with `None`",
+            "`log(...)` returns no value, so it cannot be the value of this block / ^[log()] a value of type `str | None` is expected here / help: add `;` and end the block with `None`",
+            "`None` has no method `x` / ^[x] `None` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+        ],
+    );
+}
+
+fn test_statements_that_are_values() {
+    tests.rejects(
+        "statements that are values",
+        [
+            "fn f(n: int) -> int { n }",
+            "fn main() {",
+            "    let n = 1;",
+            "    1;",
+            "    n + f(n);",
+            "    [1, 2];",
+            "    None;",
+            "    (1, \"a\");",
+            "    f\"{n}\";",
+            "    -n;",
+            "    n < 1 < 2;",
+            "    {1: 2};",
+            "    f(1);",
+            "    nope;",
+            "    not (n > 0);",
+            "}",
+        ],
+        [
+            "value is not used / ^[1] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[n + f(n)] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[[1, 2]] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[None] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: remove it",
+            "value is not used / ^[(1, \"a\")] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[f\"{n}\"] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[-n] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[n < 1 < 2] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[{1: 2}] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "value is not used / ^[not (n > 0] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+        ],
+    );
+}
+
+fn test_what_a_dropped_value_holds() {
+    tests.rejects(
+        "what a dropped value holds",
+        [
+            "fn f() -> bool { True }",
+            "fn main() {",
+            "    f() and f();",
+            "    f() or True;",
+            "    f\"{f()}\";",
+            "    [f()];",
+            "    {f(): 1};",
+            "    {1: f()};",
+            "    (1, f());",
+            "    -1;",
+            "    1 + 2;",
+            "    f() == True;",
+            "    1 < 2 < 3;",
+            "}",
+        ],
+        [
+            "value is not used / ^[f() and f()] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[f() or True] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[f\"{f()}\"] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[[f()]] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[{f(): 1}] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[{1: f()}] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[(1, f())] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[-1] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[1 + 2] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[f() == True] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "value is not used / ^[1 < 2 < 3] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+        ],
+    );
+}
+
+pub fn run() {
+    test_dead_code_that_drops_a_value();
+    test_branches_that_disagree();
+    test_branches_without_a_value();
+    test_a_dropped_result_in_a_branch();
+    test_an_if_without_else();
+    test_values_a_variable_cannot_hold();
+    test_assignments_with_branches();
+    test_functions_without_a_value();
+    test_values_that_are_dropped();
+    test_tails_that_are_none_but_not_none();
+    test_statements_that_are_values();
+    test_what_a_dropped_value_holds();
+}

@@ -1,0 +1,166 @@
+# Self-tests of how diagnostics name a `match` and the compile-time constructs, and
+# the values in them. No program reaches these words yet: the passes that check those
+# constructs are not ported, but the diagnostics of their branches are.
+
+import sema.block_branches.Branch;
+import sema.block_branches.BranchResult;
+import sema.block_types;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.Discarded;
+import sema.block_types.NoValue;
+import sema.mod_tests_support as t;
+import sema.pipeline;
+import sema.s1a_tests_open.Opened;
+import sema.s1a_tests_open.open;
+import sema.types_defs;
+
+fn constructs() -> Opened {
+    return open(["struct P { n: int }"], "(x: int)", [
+        "let a = if True { x } else { 1 };",
+        "let b = match x {\n1 => { 1 }\n_ => { 2 }\n};",
+        "let c = const match int {\nint => { 1 }\n_ => { 2 }\n};",
+        "let d = const if int == int { 1 } else { 2 };",
+        "let e = const build P for f { 1 };",
+    ]);
+}
+
+# A construct whose branches all exit has no type.
+fn test_uninferred() {
+    let f = constructs();
+    for i in range(5) {
+        let value = f.value(i);
+        let parts = block_types.branching_expr(value);
+        if parts is None {
+            t.fail("a construct with branches");
+        } else {
+            value.span = f.decl.name.span;
+            f.checker().report_uninferred(parts);
+        }
+    }
+    let found = t.diag_lines(f.merged, 0);
+    let table = [
+        ("if", "branch", "use an `if` statement, or annotate the type"),
+        ("match", "arm", "use a `match` statement, or annotate the type"),
+        ("const match", "arm", "use a `const match` statement, or annotate the type"),
+        ("const if", "branch", "use a `const if` statement, or annotate the type"),
+        ("const build", "field", "annotate the variable type explicitly"),
+    ];
+    for i in range(5) {
+        let (name, part, help) = table[i];
+        let parts = found[i].split(" / ");
+        t.check_str(parts[0], f"cannot infer the type of this `{name}`: every branch exits", name);
+        t.check_true(parts[1].endswith(f"] no {part} of this `{name}` produces a value"), found[i]);
+        t.check_str(parts[2], f"help: {help}", name);
+    }
+}
+
+# Branches of different types, and one without a value, in each construct.
+fn test_branches() {
+    let table = [
+        (
+            Construct.If,
+            "`if` and `else` have incompatible types",
+            "give the branches a value of one type that a variable can hold, or use an `if` statement",
+        ),
+        (
+            Construct.Match,
+            "`match` arms have incompatible types",
+            "give the arms a value of one type that a variable can hold, or use a `match` statement",
+        ),
+        (
+            Construct.ConstMatch,
+            "`const match` arms have incompatible types",
+            "give the matched arm a value that a variable can hold, or use a `const match` statement",
+        ),
+        (
+            Construct.ConstIf,
+            "`const if` branches have incompatible types",
+            "give the taken branch a value that a variable can hold, or use a `const if` statement",
+        ),
+        (
+            Construct.ConstBuild,
+            "`const build` body has an incompatible type",
+            "end the `const build` body with a value for the field",
+        ),
+    ];
+    for row in table {
+        let (construct, message, help) = row;
+        let f = open([], "(x: int, y: int)", []);
+        let (x, y) = (f.decl.params[0].name.span, f.decl.params[1].name.span);
+        let first = BranchResult.Value(ty=types_defs.TYPE_INT, span=x);
+        let other = BranchResult.Value(ty=types_defs.TYPE_STR, span=y);
+        let same = BranchResult.Value(ty=types_defs.TYPE_STR, span=x);
+        for second in [other, same] {
+            let branches = [Branch(kind="arm", close=x, result=first), Branch(kind="arm", close=y, result=second)];
+            let ty = f.checker().judge_branches(construct, Context.NoTarget, branches);
+            t.check_true(ty == types_defs.TYPE_ERROR, "no common type");
+        }
+        let empty = Branch(kind="match arm", close=y, result=BranchResult.NoValue(NoValue.Plain));
+        let _ = f.checker().judge_branches(construct, Context.NoTarget, [empty]);
+        f.check_diags(
+            [
+                f"{message} / ^[y] expected `int`, found `str` / -[x] this branch is `int`",
+                f"{message} / ^[x] expected `int`, found `str` / note: an earlier variant arm produced `int`",
+                f"this match arm has no value / ^[y] the branch can reach its end without a value / help: {help}",
+            ],
+            message,
+        );
+    }
+}
+
+# What drops the value of a block.
+fn test_dropped_values() {
+    let table = [
+        (Discarded.If, "`if`"),
+        (Discarded.While, "`while` body"),
+        (Discarded.For, "`for` body"),
+        (Discarded.MatchArm, "match arm"),
+        (Discarded.ConstMatch, "`const match` arm"),
+        (Discarded.ConstIf, "`const if`"),
+        (Discarded.ConstFor, "`const for` body"),
+    ];
+    for row in table {
+        let (by, name) = row;
+        let f = open([], "(x: int)", ["let a = x;"]);
+        let expr = f.value(0);
+        let value = f.checker().check_expr(expr);
+        f.checker().check_discarded_tail(expr, value, by);
+        let help = if by == Discarded.If { "use the `if` as a value, or remove this expression" } else { "remove this expression" };
+        f.check_diags(
+            [f"the value of this {name} is not used / ^[x] this `int` value ends the block / help: {help}"],
+            name,
+        );
+    }
+}
+
+# A tail of type `None` where a `T | None` is expected: the help is a fix.
+fn test_none_tails() {
+    let table = [
+        ("x", "this expression has type `None`", "replace it with `None`"),
+        ("x.y", "this expression has type `None`", "replace it with `None`"),
+        ("x?", "this expression has type `None`", "check it explicitly, e.g. `if r is Err { ... }`, and end the block with `None`"),
+        ("[g()]", "this expression has type `None`", "check it explicitly, e.g. `if r is Err { ... }`, and end the block with `None`"),
+        ("g(x)", "`g(...)` returns no value", "add `;` and end the block with `None`"),
+        ("x.g.h()", "`x.g.h(...)` returns no value", "add `;` and end the block with `None`"),
+        ("list<int>.new(1)", "`list.new(...)` returns no value", "add `;` and end the block with `None`"),
+        ("g(x)?", "this expression has type `None`", "add `;` and end the block with `None`"),
+    ];
+    for row in table {
+        let (text, what, help) = row;
+        let f = open([], "(x: int)", [f"let a = {text};"]);
+        let c = f.checker();
+        c.report_none_tail(f.value(0), c.types.optional_of(types_defs.TYPE_INT));
+        f.check_diags(
+            [f"{what}, so it cannot be the value of this block / ^[{text}] a value of type `int | None` is expected here / help: {help}"],
+            text,
+        );
+    }
+}
+
+pub fn run() {
+    test_uninferred();
+    test_branches();
+    test_dropped_values();
+    test_none_tails();
+}

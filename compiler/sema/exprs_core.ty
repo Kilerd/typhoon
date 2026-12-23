@@ -1,0 +1,154 @@
+# Expression checking: every expression gets a type and is lowered to a typed one.
+#
+# There are no implicit conversions, so every rule is "type both operands, then
+# demand that they agree". Inference is bidirectional but strictly local: the
+# expected type only reaches the expressions that cannot be typed on their own,
+# such as an empty list, a tuple whose members need widening, and `None` as a
+# `T | None`. Everything else is typed first and then checked by the caller.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.state.Checker;
+import sema.types_defs;
+
+pub trait ExpressionChecks {
+    fn check_expr(self, expr: Expr) -> HirExpr;
+    fn check_expr_hint(self, expr: Expr, expected: int | None) -> HirExpr;
+}
+
+impl ExpressionChecks for Checker {
+    # Checks one expression and lowers it.
+    fn check_expr(self, expr: Expr) -> HirExpr {
+        return self.check_expr_hint(expr, None);
+    }
+
+    # Checks one expression whose value is expected to have the type `expected`.
+    fn check_expr_hint(self, expr: Expr, expected: int | None) -> HirExpr {
+        if not self.chain_operands.is_empty() {
+            let operand = self.chain_operand(expr, expected);
+            if operand is not None {
+                return operand;
+            }
+        }
+        let call = self.check_struct_call(expr, expected);
+        if call is not None {
+            return call;
+        }
+        let checked = check_against_hint(self, expr, expected);
+        if checked is not None {
+            return checked;
+        }
+        return synthesize(self, expr);
+    }
+}
+
+# A container literal checked against `T | None` is checked against `T` and widened
+# by the caller.
+fn literal_hint(c: Checker, expected: int | None) -> int | None {
+    if expected is None {
+        return None;
+    }
+    let inner = c.types.as_optional(expected);
+    if inner is None {
+        return expected;
+    }
+    return inner;
+}
+
+# Checks the expressions that take the expected type: container literals and
+# comprehensions, generic calls, `Result` constructors, `?`, empty constructors and
+# `None` as a `T | None`. `None` when the type of `expr` does not depend on it.
+fn check_against_hint(c: Checker, expr: Expr, expected: int | None) -> HirExpr | None {
+    let span = expr.span;
+    let hint = literal_hint(c, expected);
+    match expr.kind {
+        ExprKind.List(items) => { return c.check_list_literal(items, hint, span); }
+        ExprKind.Tuple(items) => { return c.check_tuple_literal(items, hint, span); }
+        ExprKind.ListComp(elem=elem, clauses=clauses) => {
+            return c.check_list_comp(elem, clauses, hint, span);
+        }
+        ExprKind.SetComp(elem=elem, clauses=clauses) => {
+            return c.check_set_comp(elem, clauses, hint, span);
+        }
+        ExprKind.DictComp(key=key, value=value, clauses=clauses) => {
+            return c.check_dict_comp(key, value, clauses, hint, span);
+        }
+        ExprKind.Call(callee=callee, type_args=type_args, args=args) => {
+            # A generic call infers its type arguments from the expected type too.
+            if c.is_generic_call(callee, type_args is not None) {
+                return c.check_generic_call(callee, type_args, args, expected, span);
+            }
+            let name = c.empty_ctor_name(expr);
+            if name is None {
+                return None;
+            }
+            return c.check_empty_ctor(name, args, hint, span);
+        }
+        ExprKind.Dict(entries) => { return c.check_dict_literal(entries, hint, span); }
+        ExprKind.Set(items) => { return c.check_set_literal(items, hint, span); }
+        # A constructor is checked against the expected `Result`, and `?` passes the
+        # expected payload type on.
+        ExprKind.ResultCtor(variant=variant, value=value) => {
+            return c.check_result_ctor(variant, value, expected, span);
+        }
+        ExprKind.Propagate(operand) => { return c.check_propagate(operand, expected, span); }
+        ExprKind.None_ => {
+            if expected is None {
+                return None;
+            }
+            if c.types.as_optional(expected) is None {
+                return None;
+            }
+            return HirExpr.new(HirExprKind.NoneRef, expected, span);
+        }
+        _ => { return None; }
+    }
+}
+
+fn literal(kind: HirExprKind, ty: int, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(kind, ty, span);
+}
+
+# Types and lowers an expression that does not take the expected type.
+fn synthesize(c: Checker, expr: Expr) -> HirExpr {
+    let span = expr.span;
+    match expr.kind {
+        # The parser already reported whatever produced this node.
+        ExprKind.Error => { return c.error_expr(span); }
+        # Only an error leads here: the positions where an `if` or a `match` is a
+        # value check it themselves.
+        ExprKind.If(..) | ExprKind.Match(..) => { return c.check_misplaced_branching(expr); }
+        ExprKind.Reflect(reflect) => { return c.check_reflect_expr(expr, reflect); }
+        ExprKind.Int(v) => { return literal(HirExprKind.Int(v), types_defs.TYPE_INT, span); }
+        ExprKind.Float(v) => { return literal(HirExprKind.Float(v), types_defs.TYPE_FLOAT, span); }
+        ExprKind.Bool(v) => { return literal(HirExprKind.Bool(v), types_defs.TYPE_BOOL, span); }
+        ExprKind.Str(v) => { return literal(HirExprKind.Str(v), types_defs.TYPE_STR, span); }
+        ExprKind.Bytes(v) => { return c.bytes_lit(v, span); }
+        ExprKind.None_ => { return literal(HirExprKind.Unit, types_defs.TYPE_UNIT, span); }
+        ExprKind.Name(name) => { return c.check_name(name); }
+        ExprKind.FString(parts) => { return c.check_fstring(parts, span); }
+        ExprKind.Unary(op=op, op_span=op_span, expr=operand) => {
+            return c.check_unary(op, op_span, operand, span);
+        }
+        ExprKind.Binary(op=op, op_span=op_span, lhs=lhs, rhs=rhs) => {
+            return c.check_binary(op, op_span, lhs, rhs, span);
+        }
+        ExprKind.BoolOp(op=op, lhs=lhs, rhs=rhs, ..) => {
+            return c.check_bool_op(op, lhs, rhs, span);
+        }
+        ExprKind.Compare(left=left, tail=tail) => { return c.check_compare(left, tail, span); }
+        ExprKind.IsVariant(value=value, variant=variant, negated=negated) => {
+            return c.check_is_variant(value, variant, negated, span);
+        }
+        ExprKind.Call(callee=callee, args=args, ..) => { return c.check_call(callee, args, span); }
+        ExprKind.Attribute(base=base, attr=attr) => { return c.check_attribute(base, attr, span); }
+        ExprKind.Index(base=base, index=index) => { return c.check_index(base, index, span); }
+        ExprKind.Slice(base=base, start=start, stop=stop) => {
+            return c.check_slice(base, start, stop, span);
+        }
+        # The rest was handled with the expected type.
+        _ => { return c.error_expr(span); }
+    }
+}

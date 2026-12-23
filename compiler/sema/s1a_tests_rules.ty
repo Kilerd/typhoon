@@ -5,6 +5,7 @@ import ast.types.Ident;
 import ast.types.Path;
 import ast.types.TypeExpr;
 import ast.types.TypeExprKind;
+import diag.types as diag_types;
 import sema.bindings;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
@@ -12,10 +13,12 @@ import sema.mod_tests_support;
 import sema.s1a_tests_open.missing;
 import sema.s1a_tests_open.open;
 import sema.s1a_tests_support as tests;
+import sema.state.Checker;
 import sema.state_fn.ConstDescriptor;
 import sema.state_traits;
 import sema.state_traits.BuiltinTrait;
 import sema.symbols.FnSig;
+import sema.symbols.ParamSig;
 import sema.types_defs;
 import sema.types_defs.Nominal;
 
@@ -130,6 +133,29 @@ fn test_reserved_name() {
     );
 }
 
+# Files the method of `builtin` on `nominal`, with parameters of the types `params`,
+# and returns its id.
+fn file_method(
+    c: Checker,
+    nominal: Nominal,
+    builtin: BuiltinTrait,
+    params: list<int>,
+    ret: int,
+) -> int {
+    let at = diag_types.span_dummy();
+    c.sigs.append(FnSig(
+        name=builtin.method(),
+        symbol="",
+        params=[ParamSig(name="p", ty=ty, span=at, default=None) for ty in params],
+        ret=ret,
+        name_span=at,
+        self_ty=None,
+        has_receiver=True,
+    ));
+    c.methods.insert(nominal, builtin.method(), len(c.sigs) - 1);
+    return len(c.sigs) - 1;
+}
+
 # A struct has the operators whose methods are filed, and what the code generator
 # calls inside containers is recorded.
 fn test_protocols_of_structs() {
@@ -138,15 +164,16 @@ fn test_protocols_of_structs() {
     let c = f.checker();
     let at = f.decl.span;
     let (p, q) = (Nominal.Struct(0), Nominal.Struct(1));
-    c.methods.insert(p, "__eq__", 5);
-    c.methods.insert(p, "__repr__", 6);
-    c.methods.insert(p, "__lt__", 7);
-    c.methods.insert(q, "__lt__", 8);
     let types = [c.resolve_type(f.annotation(i)) for i in range(3)];
+    let (p_ty, q_ty) = (c.types.nominal_ty(p), types[2]);
+    let eq = file_method(c, p, BuiltinTrait.Eq, [p_ty, p_ty], types_defs.TYPE_BOOL);
+    let shown = file_method(c, p, BuiltinTrait.Repr, [p_ty], types_defs.TYPE_STR);
+    let _ = file_method(c, p, BuiltinTrait.Ord, [p_ty, p_ty], types_defs.TYPE_BOOL);
+    let _ = file_method(c, q, BuiltinTrait.Ord, [q_ty, q_ty], types_defs.TYPE_BOOL);
     mod_tests_support.check_true(c.ensure_eq(types[0], at), "`==` of `list<P>`");
-    mod_tests_support.check_true(c.traits.eq_fns.get(p) == 5, "the `__eq__` of `P`");
+    mod_tests_support.check_true(c.traits.eq_fns.get(p) == eq, "the `__eq__` of `P`");
     mod_tests_support.check_true(c.ensure_repr(types[0], at), "`repr` of `list<P>`");
-    mod_tests_support.check_true(c.traits.repr_fns.get(p) == 6, "the `__repr__` of `P`");
+    mod_tests_support.check_true(c.traits.repr_fns.get(p) == shown, "the `__repr__` of `P`");
     mod_tests_support.check_true(c.ensure_ord(types[1], at), "`<` of `tuple<P, int>`");
     f.check_diags([], "filed methods");
     mod_tests_support.check_true(not c.ensure_ord(types[2], at), "`<` of `Q` needs `==`");
@@ -160,16 +187,8 @@ fn test_repr_value() {
     let f = open(["struct P {", "    n: int", "}"], "(n: int, s: str, xs: list<int>, p: P)", []);
     let c = f.checker();
     let at = f.decl.span;
-    c.methods.insert(Nominal.Struct(0), "__repr__", 0);
-    c.sigs.append(FnSig(
-        name="__repr__",
-        symbol="",
-        params=[],
-        ret=types_defs.TYPE_STR,
-        name_span=at,
-        self_ty=None,
-        has_receiver=True,
-    ));
+    let p = Nominal.Struct(0);
+    let _ = file_method(c, p, BuiltinTrait.Repr, [c.types.nominal_ty(p)], types_defs.TYPE_STR);
     let shown: list<str> = [];
     for id in range(4) {
         let value = HirExpr.new(HirExprKind.Local(id), c.fn_state.locals[id].ty, at);

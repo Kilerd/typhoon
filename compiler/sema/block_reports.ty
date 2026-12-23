@@ -1,0 +1,251 @@
+# The diagnostics of block values that do not belong to `if` or `match`: a value
+# that a discard context drops, a tail of type `None` where a `T | None` is
+# expected, and a function body without a value, together with the rule that a
+# "remove this `;`" fix replaces the statement's own diagnostic.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.block_types.Checked;
+import sema.block_types.Context;
+import sema.block_types.Discarded;
+import sema.block_types.NoValue;
+import sema.block_types.Outcome;
+import sema.block_types.SemiStmt;
+import sema.block_types.Sink;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.must_use;
+import sema.must_use.Seek;
+import sema.must_use.UNUSED_RESULT;
+import sema.state.Checker;
+import sema.state_tables;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait BlockReports {
+    fn body_context(self) -> Context;
+    fn finish_body(self, name: Ident, checked: Checked) -> HirBlock;
+    fn report_unused(self, semi: SemiStmt);
+    fn report_replacing(self, diag: diag_types.Diagnostic, semi: SemiStmt);
+    fn check_discarded_tail(self, expr: Expr, value: HirExpr, by: Discarded);
+    fn report_none_tail(self, expr: Expr, target: int);
+}
+
+impl BlockReports for Checker {
+    # The context of a function body: its value is the result, or is dropped when the
+    # function returns `None`.
+    fn body_context(self) -> Context {
+        if self.fn_state.ret_ty == types_defs.TYPE_UNIT {
+            return Context.Discard(Discarded.Return);
+        }
+        return Context.Target(ty=self.fn_state.ret_ty, returns=True);
+    }
+
+    # The checked body of the function being checked, with its value returned; a body
+    # that can reach its end without a value is reported.
+    fn finish_body(self, name: Ident, checked: Checked) -> HirBlock {
+        match checked.outcome {
+            Outcome.NoValue(missing) => { end_without_value(self, name, missing); }
+            Outcome.Value(..) | Outcome.Diverges => {}
+        }
+        if self.fn_state.ret_ty == types_defs.TYPE_UNIT {
+            return self.store(checked, Sink.Discard);
+        }
+        return self.store(checked, Sink.Return);
+    }
+
+    # Reports the diagnostic that the statement of a block without a value got, now
+    # that no fix replaces it.
+    fn report_unused(self, semi: SemiStmt) {
+        let unused = semi.unused;
+        if unused is not None {
+            self.error(unused);
+        }
+    }
+
+    # Reports `diag`, which names the "remove this `;`" fix of `semi` and so replaces
+    # the statement's own diagnostic. In the definition-time pass over a template, the
+    # replacement is made only for an unused `Result`, which the pass keeps; its
+    # instances then leave the statement to the definition.
+    fn report_replacing(self, diag: diag_types.Diagnostic, semi: SemiStmt) {
+        let unused = semi.unused;
+        let rule = self.generics.must_use;
+        if rule.in_pass {
+            # The pass keeps nothing else: every instance reports it.
+            if unused is None {
+                return;
+            }
+            if unused.message != UNUSED_RESULT {
+                return;
+            }
+            rule.replaced.add(semi.stmt);
+            rule.kept.add(state_tables.diag_key(diag.message, diag.labels[0].span));
+        } else if semi.stmt in rule.replaced {
+            return;
+        }
+        self.error(diag);
+    }
+
+    # Reports the tail `expr` of a block in discard context when its value, `value`,
+    # is not `None`. Each tail is reported once across a template's definition and its
+    # instances; the definition-time pass reports only an unused `Result`.
+    fn check_discarded_tail(self, expr: Expr, value: HirExpr, by: Discarded) {
+        if value.ty == types_defs.TYPE_UNIT or value.ty == types_defs.TYPE_ERROR {
+            return;
+        }
+        let is_result = self.types.as_result(value.ty) is not None;
+        let rule = self.generics.must_use;
+        if rule.in_pass and not is_result {
+            return;
+        }
+        if value.span in rule.reported {
+            return;
+        }
+        rule.reported.add(value.span);
+        if is_result {
+            self.error(self.unused_result_diag(value));
+        } else if by == Discarded.Return {
+            report_returned_nothing(self, expr, value);
+        } else {
+            report_dropped(self, expr, value, by);
+        }
+    }
+
+    # Reports the tail `expr`, which has the type `None` where a `target` that is
+    # `T | None` is expected. The help is a fix that compiles.
+    fn report_none_tail(self, expr: Expr, target: int) {
+        let call = call_text(expr);
+        let what = if call is None { "this expression has type `None`" } else { f"`{call}` returns no value" };
+        let mut help = "check it explicitly, e.g. `if r is Err { ... }`, and end the block with `None`";
+        if must_use.discardable(expr) {
+            help = "add `;` and end the block with `None`";
+        } else if not must_use.contains(expr, Seek.Effect) {
+            help = "replace it with `None`";
+        }
+        let diag = diag_types.Diagnostic.error(f"{what}, so it cannot be the value of this block");
+        diag.add_label(expr.span, f"a value of type `{self.types.name(target)}` is expected here");
+        diag.add_help(help);
+        self.error(diag);
+    }
+}
+
+# Reports the end of the body of the function `name` that is reached without a
+# value, unless the function returns none.
+fn end_without_value(c: Checker, name: Ident, missing: NoValue) {
+    let ret = c.fn_state.ret_ty;
+    let deferred = c.generics.validating and c.fn_state.reflect.saw_deferred_const;
+    match missing {
+        NoValue.Semi(semi) => {
+            if ret == types_defs.TYPE_ERROR or deferred {
+                c.report_unused(semi);
+            } else if ret != types_defs.TYPE_UNIT {
+                report_missing_return(c, name, semi);
+            }
+        }
+        NoValue.Plain => {
+            if ret != types_defs.TYPE_ERROR and ret != types_defs.TYPE_UNIT and not deferred {
+                report_missing_return(c, name, None);
+            }
+        }
+    }
+}
+
+# Reports a function that can reach its end without returning a value. When the body
+# ends in `e;` and `e` could be its value, the label on the `;` names the fix.
+fn report_missing_return(c: Checker, name: Ident, semi: SemiStmt | None) {
+    let ret = c.fn_state.ret_ty;
+    let ret_name = c.types.name(ret);
+    let diag = diag_types.Diagnostic.error(
+        f"missing return in function `{c.fn_state.fn_name}` returning `{ret_name}`",
+    );
+    diag.add_label(name.span, "this function can reach its end without returning a value");
+    if semi is not None {
+        if c.could_be(semi, ret) {
+            diag.add_secondary(semi.semi, "help: remove this `;` to return the value");
+            diag.add_help(f"add a `return <{ret_name}>` on every path");
+            c.report_replacing(diag, semi);
+            return;
+        }
+        c.report_unused(semi);
+    }
+    diag.add_help(f"add a `return <{ret_name}>` on every path");
+    c.error(diag);
+}
+
+# Reports `value`, the tail of the body of a function that returns nothing.
+fn report_returned_nothing(c: Checker, expr: Expr, value: HirExpr) {
+    let fn_name = c.fn_state.fn_name;
+    let ty = c.types.name(value.ty);
+    let diag = diag_types.Diagnostic.error(
+        f"cannot return a value from function `{fn_name}`, which returns no value",
+    );
+    diag.add_label(value.span, f"this is a `{ty}` value");
+    if must_use.discardable(expr) {
+        diag.add_help("add `;` to discard the result");
+    } else {
+        diag.add_help(f"add `-> {ty}` to the signature of `{fn_name}`");
+    }
+    c.error(diag);
+}
+
+# Reports `value`, the tail of a block whose value `by` drops.
+fn report_dropped(c: Checker, expr: Expr, value: HirExpr, by: Discarded) {
+    let diag = diag_types.Diagnostic.error(f"the value of this {discarded_name(by)} is not used");
+    diag.add_label(value.span, f"this `{c.types.name(value.ty)}` value ends the block");
+    if must_use.discardable(expr) {
+        diag.add_help("add `;` to discard the result");
+    } else if by == Discarded.If {
+        diag.add_help("use the `if` as a value, or remove this expression");
+    } else {
+        diag.add_help("remove this expression");
+    }
+    c.error(diag);
+}
+
+# How a diagnostic names what drops the value.
+fn discarded_name(by: Discarded) -> str {
+    match by {
+        Discarded.Return => { return "function body"; }
+        Discarded.If => { return "`if`"; }
+        Discarded.While => { return "`while` body"; }
+        Discarded.For => { return "`for` body"; }
+        Discarded.MatchArm => { return "match arm"; }
+        Discarded.ConstMatch => { return "`const match` arm"; }
+        Discarded.ConstIf => { return "`const if`"; }
+        Discarded.ConstFor => { return "`const for` body"; }
+    }
+}
+
+# `log(...)`, `r.unwrap(...)`: how a message names the call `expr`, when it is one.
+fn call_text(expr: Expr) -> str | None {
+    match expr.kind {
+        ExprKind.Call(callee=callee, ..) => {
+            let text = callee_text(callee);
+            if text is None {
+                return None;
+            }
+            return f"{text}(...)";
+        }
+        ExprKind.AssocCall(call) => {
+            return f"{call.target.text()}.{call.method.name}(...)";
+        }
+        _ => { return None; }
+    }
+}
+
+# `a.b.c` for a callee written as a dotted name.
+fn callee_text(callee: Expr) -> str | None {
+    match callee.kind {
+        ExprKind.Name(name) => { return name.name; }
+        ExprKind.Attribute(base=base, attr=attr) => {
+            let text = callee_text(base);
+            if text is None {
+                return None;
+            }
+            return f"{text}.{attr.name}";
+        }
+        _ => { return None; }
+    }
+}

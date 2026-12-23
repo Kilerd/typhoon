@@ -1,0 +1,271 @@
+# Calls of functions and methods: what the callee names, and what is no function.
+
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.exprs_names;
+import sema.hir_nodes.HirExpr;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait CallChecks {
+    fn check_call(self, callee: Expr, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr;
+}
+
+impl CallChecks for Checker {
+    # A call without type arguments of something that is not generic; every call with
+    # `<...>` goes through `check_generic_call`.
+    fn check_call(self, callee: Expr, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+        match callee.kind {
+            ExprKind.Name(name) => { return call_name(self, name, callee.span, args, span); }
+            ExprKind.Attribute(base=base, attr=attr) => {
+                return call_attribute(self, base, attr, args, span);
+            }
+            ExprKind.Error => { return self.error_expr(span); }
+            _ => {}
+        }
+        check_args(self, args);
+        let diag = diag_types.Diagnostic.error("this expression is not callable");
+        diag.add_label(callee.span, "not a function");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+}
+
+# Checks the arguments of a call that cannot be checked, for their own mistakes.
+fn check_args(c: Checker, args: list<Arg>) {
+    for arg in args {
+        let _ = c.check_expr(arg.value);
+    }
+}
+
+# `base.attr(args)`: a C function, a parser or conversion on a number type, or a
+# method.
+fn call_attribute(
+    c: Checker,
+    base: Expr,
+    attr: Ident,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let call = c.try_check_extern_call(base, attr, args, span);
+    if call is not None {
+        return call;
+    }
+    let number = c.parse_target(base, attr);
+    if number is not None {
+        return c.check_parse(number, args, span);
+    }
+    if c.is_float_from_bits(base, attr) {
+        return c.check_float_from_bits(args, span);
+    }
+    return check_method_call(c, base, attr, args, span);
+}
+
+# `name(args)`
+fn call_name(
+    c: Checker,
+    name: Ident,
+    callee_span: tuple<int, int, int>,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let text = name.as_str();
+    let local = c.fn_state.scope.get(text);
+    if local is not None {
+        let ty = c.types.name(c.fn_state.locals[local].ty);
+        check_args(c, args);
+        let diag = diag_types.Diagnostic.error(f"cannot call a value of type `{ty}`");
+        diag.add_label(callee_span, f"`{text}` is a variable");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    let key = c.key_of(name);
+    let entry = c.classes.get(key);
+    if entry is not None {
+        return c.check_construct(entry.id, callee_span, args, span);
+    }
+    if key in c.fn_index {
+        return c.check_user_call(c.fn_index[key], callee_span, args, span, None);
+    }
+    let constant = c.check_const_call(name, callee_span, args, span);
+    if constant is not None {
+        return constant;
+    }
+    if key in c.poisoned {
+        check_args(c, args);
+        return c.error_expr(span);
+    }
+    let item = c.std_table.lookup_key(key);
+    if item is not None {
+        return c.check_std_item_call(item, callee_span, args, span);
+    }
+    if exprs_names.is_builtin(text) {
+        return c.check_builtin_call(name, args, span);
+    }
+    check_args(c, args);
+    let mistake = called_not_a_function(c, name, callee_span, span);
+    if mistake is not None {
+        return mistake;
+    }
+    let diag = diag_types.Diagnostic.error(f"cannot find function `{text}` in this scope");
+    diag.add_label(callee_span, "not found in this scope");
+    c.error(diag);
+    return c.error_expr(span);
+}
+
+# The error for an extern block, a union or enum, or `Result` called like a
+# function, once the arguments are checked; `None` for any other name.
+fn called_not_a_function(
+    c: Checker,
+    name: Ident,
+    callee_span: tuple<int, int, int>,
+    span: tuple<int, int, int>,
+) -> HirExpr | None {
+    let block = c.extern_block_as_value(name);
+    if block is not None {
+        return block;
+    }
+    let key = c.key_of(name);
+    if key in c.enums {
+        return c.enum_called(c.enums[key].id, callee_span, span);
+    }
+    if name.as_str() == "Result" {
+        return c.result_as_value(callee_span);
+    }
+    return None;
+}
+
+# ---- Methods ----
+
+# Whether a method named like a builtin operator is the operator itself on a value
+# of type `ty`: only structs, unions and enums declare such methods.
+fn has_builtin_operators(c: Checker, ty: int) -> bool {
+    match c.types.get(ty) {
+        TypeKind.Struct(_) | TypeKind.Enum(_) | TypeKind.Error => { return False; }
+        _ => { return True; }
+    }
+}
+
+# `base.name(args)`: the method of a struct, a union or an enum, or one of a builtin
+# type.
+fn check_method_call(
+    c: Checker,
+    base: Expr,
+    name: Ident,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let recv = c.check_expr(base);
+    # `(3).__lt__(4)` is `3 < 4`.
+    let builtin = BuiltinTrait.from_method(name.as_str());
+    if builtin is not None {
+        if has_builtin_operators(c, recv.ty) {
+            return c.builtin_dunder_call(builtin, recv, name, args, span);
+        }
+    }
+    match c.types.get(recv.ty) {
+        TypeKind.Error => {
+            check_args(c, args);
+            return c.error_expr(span);
+        }
+        TypeKind.Struct(id) => { return struct_method_call(c, id, recv, name, args, span); }
+        TypeKind.Enum(id) => {
+            return c.enum_method_call(id, recv, written_name(base), name, args, span);
+        }
+        TypeKind.List(elem) => { return c.check_list_method(recv, elem, name, args, span); }
+        TypeKind.Str => { return c.check_str_method(recv, name, args, span); }
+        TypeKind.Bytes => { return c.check_bytes_method(recv, name, args, span); }
+        TypeKind.Float => { return c.check_float_method(recv, name, args, span); }
+        TypeKind.Dict(_, _) => { return c.check_dict_method(recv, name, args, span); }
+        TypeKind.Set(_) => { return c.check_set_method(recv, name, args, span); }
+        TypeKind.Result(_, _) => { return c.check_result_method(recv, name, args, span); }
+        TypeKind.Opaque(kind) => { return c.check_opaque_method(recv, kind, name, args, span); }
+        TypeKind.Optional(_) => {
+            check_args(c, args);
+            c.require_narrowed(recv.span, recv.ty);
+            return c.error_expr(span);
+        }
+        _ => {}
+    }
+    check_args(c, args);
+    let found = c.types.name(recv.ty);
+    let diag = diag_types.Diagnostic.error(f"`{found}` has no method `{name.as_str()}`");
+    diag.add_label(name.span, f"`{found}` has no methods");
+    diag.add_help("only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`");
+    c.error(diag);
+    return c.error_expr(span);
+}
+
+# The name `base` is written as, when it is one.
+fn written_name(base: Expr) -> str | None {
+    match base.kind {
+        ExprKind.Name(name) => { return name.as_str(); }
+        _ => { return None; }
+    }
+}
+
+fn has_keyword(args: list<Arg>) -> bool {
+    for arg in args {
+        if arg.name is not None {
+            return True;
+        }
+    }
+    return False;
+}
+
+# `recv.name(args)` on an instance of the struct `id`.
+fn struct_method_call(
+    c: Checker,
+    id: int,
+    recv: HirExpr,
+    name: Ident,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let nominal = Nominal.Struct(id);
+    let mut func = c.methods.get(nominal, name.as_str());
+    if func is None {
+        # The methods of a generic struct are instantiated on first call.
+        func = c.instantiate_method(nominal, name);
+    }
+    if func is None {
+        check_args(c, args);
+        # One that exists but could not be instantiated was reported.
+        if not c.is_generic_method(nominal, name.as_str()) {
+            report_unknown_method(c, id, name);
+        }
+        return c.error_expr(span);
+    }
+    # A bounded type parameter only promises the parameter types of its traits, not
+    # their names.
+    if c.is_opaque(id) and has_keyword(args) {
+        c.keyword_through_bound(id, name, args);
+        return c.error_expr(span);
+    }
+    if not c.sigs[func].has_receiver {
+        return c.assoc_on_instance(nominal, name, args, span);
+    }
+    return c.check_user_call(func, name.span, args, span, recv);
+}
+
+fn report_unknown_method(c: Checker, id: int, name: Ident) {
+    let struct_name = c.types.class_info(id).name;
+    let text = name.as_str();
+    let diag = diag_types.Diagnostic.error(f"`{struct_name}` has no method `{text}`");
+    diag.add_label(name.span, "unknown method");
+    if c.types.field_index(id, text) is not None {
+        diag.add_help(f"`{text}` is a field; drop the `()`");
+    }
+    if c.is_opaque(id) {
+        diag.add_help(f"a bounded `{struct_name}` has exactly the methods of its bounds; add a trait bound that declares `{text}`");
+        diag.add_note("see DESIGN.md section 3.11");
+    }
+    c.error(diag);
+}

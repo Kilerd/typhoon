@@ -1,0 +1,147 @@
+# The rules for declarations that belong to the passes for `Result`, `bytes`, traits
+# and generics: reserved names, the return type of `main`, and methods with type
+# parameters of their own.
+
+import ast.items.FnDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.rules_types;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait DeclarationRules {
+    fn check_reserved_names(self, module: Module);
+    fn check_main_return(self, ret: int, span: tuple<int, int, int>);
+    fn is_poisoned_default(self, decl: FnDecl) -> bool;
+    fn reject_generic_method(self, decl: FnDecl);
+}
+
+impl DeclarationRules for Checker {
+    # Reports every item-level declaration named `Result`: a type, a trait, a function
+    # or method, a constant, a type parameter or a parameter; and a type or trait named
+    # `bytes`. Locals are reported where they are declared.
+    fn check_reserved_names(self, module: Module) {
+        for item in module.items {
+            match item {
+                Item.Fn(decl) => { reserved_in_fn(self, decl); }
+                Item.Struct(decl) => {
+                    reserved_type_name(self, decl.name);
+                    reserved_in_generics(self, decl.generics);
+                }
+                Item.Enum(decl) => {
+                    reserved_type_name(self, decl.name);
+                    reserved_in_generics(self, decl.generics);
+                }
+                Item.Impl(decl) => {
+                    reserved_in_generics(self, decl.generics);
+                    for method in decl.methods {
+                        reserved_in_fn(self, method);
+                    }
+                }
+                Item.Trait(decl) => {
+                    reserved_type_name(self, decl.name);
+                    for method in decl.methods {
+                        reserved_in_fn(self, method.decl);
+                    }
+                }
+                Item.Const(decl) => { reserved(self, decl.name); }
+                Item.Extern(decl) => { reserved(self, decl.name); }
+            }
+        }
+    }
+
+    # The return type of `fn main()`, written at `span`: nothing, or exactly
+    # `Result<None, E>` with an `E` that can be printed.
+    fn check_main_return(self, ret: int, span: tuple<int, int, int>) {
+        let (unit, error) = (types_defs.TYPE_UNIT, types_defs.TYPE_ERROR);
+        if ret == unit or ret == error {
+            return;
+        }
+        let sides = self.types.as_result(ret);
+        if sides is None {
+            report_main_return(self, span);
+            return;
+        }
+        let (ok, err) = sides;
+        if ok != unit {
+            report_main_return(self, span);
+            return;
+        }
+        if err == unit or err == error {
+            return;
+        }
+        if self.ensure_repr(err, span) {
+            return;
+        }
+        let name = self.types.name(err);
+        let diag = diag_types.Diagnostic.error(
+            f"`main` returning `Result<None, {name}>` needs `{name}` to implement `Repr`",
+        );
+        diag.add_label(span, "an `Err` from `main` prints `error: <repr>`");
+        diag.add_help("add `@derive(Repr)` to the error type");
+        self.error(diag);
+    }
+
+    # Whether `decl` is the copy of a trait default that failed its own check.
+    fn is_poisoned_default(self, decl: FnDecl) -> bool {
+        let span = decl.name.span;
+        if span not in self.traits.defaults_by_span {
+            return False;
+        }
+        let (trait_id, method) = self.traits.defaults_by_span[span];
+        return self.traits.infos[trait_id].methods[method].poisoned;
+    }
+
+    # Reports a method with type parameters of its own: a method takes those of its
+    # struct.
+    fn reject_generic_method(self, decl: FnDecl) {
+        let diag = diag_types.Diagnostic.error(
+            f"the method `{decl.name.as_str()}` cannot have type parameters of its own",
+        );
+        diag.add_label(decl.generics[0].span, "type parameter on a method");
+        diag.add_help("make the struct generic instead, or write a generic free function that takes the instance as a parameter");
+        diag.add_note("see DESIGN.md section 3.9");
+        self.error(diag);
+    }
+}
+
+fn reserved(c: Checker, name: Ident) {
+    let _ = c.reserved_name(name.as_str(), name.span);
+}
+
+# Reports a type or trait with a name of a builtin type.
+fn reserved_type_name(c: Checker, name: Ident) {
+    reserved(c, name);
+    if name.as_str() != "bytes" {
+        return;
+    }
+    let diag = diag_types.Diagnostic.error("the name `bytes` is reserved for the builtin type");
+    diag.add_label(name.span, "pick another name");
+    c.error(diag);
+}
+
+fn reserved_in_generics(c: Checker, params: list<GenericParam>) {
+    for param in params {
+        reserved(c, param.name);
+    }
+}
+
+fn reserved_in_fn(c: Checker, decl: FnDecl) {
+    reserved(c, decl.name);
+    reserved_in_generics(c, decl.generics);
+    for param in decl.params {
+        reserved(c, param.name);
+    }
+}
+
+fn report_main_return(c: Checker, span: tuple<int, int, int>) {
+    let diag = diag_types.Diagnostic.error("`main` must return nothing or `Result<None, E>`");
+    diag.add_label(span, "unexpected return type");
+    diag.add_help("the process exit code is not the value of `main`; return `Result<None, E>` to exit with code 1 on an `Err`");
+    c.error(diag);
+}

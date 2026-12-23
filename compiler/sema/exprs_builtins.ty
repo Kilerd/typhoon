@@ -1,0 +1,318 @@
+# Calls of the builtin functions.
+
+import ast.items.EnumKind;
+import ast.nodes.Arg;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.builtin_args;
+import sema.hir_kinds.MinMax;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.rules_types;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait BuiltinCalls {
+    fn check_builtin_call(
+        self,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn one_arg(self, builtin: str, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr | None;
+}
+
+impl BuiltinCalls for Checker {
+    # `name(args)` for the builtin function `name`.
+    fn check_builtin_call(
+        self,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let builtin = name.as_str();
+        let keyword = keyword_argument(args);
+        if keyword is not None {
+            check_args(self, args);
+            let diag = diag_types.Diagnostic.error(
+                f"the builtin `{builtin}` does not take keyword arguments",
+            );
+            diag.add_label(keyword, "unexpected keyword argument");
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        match builtin {
+            "print" | "eprint" => { return self.check_print(builtin == "eprint", args, span); }
+            "float" | "int" | "abs" => { return check_numeric(self, builtin, args, span); }
+            "min" | "max" => { return check_min_max(self, builtin, args, span); }
+            "repr" | "hash" => {
+                let value = self.one_arg(builtin, args, span);
+                if value is None {
+                    return self.error_expr(span);
+                }
+                if builtin == "repr" {
+                    return self.check_repr_builtin(value, span);
+                }
+                return self.check_hash_builtin(value, span);
+            }
+            "range" => { return range_as_value(self, args, span); }
+            "len" => { return check_len(self, args, span); }
+            "str" => { return check_str(self, args, span); }
+            "sorted" => { return self.check_sorted(args, span); }
+            "panic" => { return self.panic_as_value(args, span); }
+            "bytes" | "ord" | "chr" => { return self.check_bytes_builtin(builtin, args, span); }
+            "set" | "dict" => { return self.check_empty_ctor(builtin, args, None, span); }
+            _ => {}
+        }
+        check_args(self, args);
+        self.unsupported(span, f"the builtin `{builtin}`", "M3");
+        return self.error_expr(span);
+    }
+
+    # The argument of a call to a builtin function that takes exactly one, checked.
+    fn one_arg(self, builtin: str, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr | None {
+        let arg = self.one_arg_ast(builtin, args, span);
+        if arg is None {
+            return None;
+        }
+        return self.check_expr(arg);
+    }
+}
+
+fn check_args(c: Checker, args: list<Arg>) {
+    for arg in args {
+        let _ = c.check_expr(arg.value);
+    }
+}
+
+# Where the first keyword argument is.
+fn keyword_argument(args: list<Arg>) -> tuple<int, int, int> | None {
+    for arg in args {
+        if arg.name is not None {
+            return arg.span;
+        }
+    }
+    return None;
+}
+
+fn range_as_value(c: Checker, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+    check_args(c, args);
+    let diag = diag_types.Diagnostic.error(
+        "`range` can only be used as the iterable of a `for` loop",
+    );
+    diag.add_label(span, "not a value");
+    diag.add_note("`range` compiles to a counting loop and never builds an object, see DESIGN.md section 3.5");
+    c.error(diag);
+    return c.error_expr(span);
+}
+
+# `float(x)`, `int(x)` and `abs(x)` of an `int` or a `float`.
+fn check_numeric(
+    c: Checker,
+    builtin: str,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let value = c.one_arg(builtin, args, span);
+    if value is None {
+        return c.error_expr(span);
+    }
+    let (int_ty, float_ty) = (types_defs.TYPE_INT, types_defs.TYPE_FLOAT);
+    if value.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    if value.ty == int_ty {
+        match builtin {
+            "float" => { return HirExpr.new(HirExprKind.IntToFloat(value), float_ty, span); }
+            "int" => { return HirExpr.new(value.kind, int_ty, span); }
+            _ => { return HirExpr.new(HirExprKind.IntAbs(value), int_ty, span); }
+        }
+    }
+    if value.ty == float_ty {
+        match builtin {
+            "float" => { return HirExpr.new(HirExprKind.FloatFence(value), float_ty, span); }
+            "int" => { return HirExpr.new(HirExprKind.FloatToInt(value), int_ty, span); }
+            _ => { return HirExpr.new(HirExprKind.FloatAbs(value), float_ty, span); }
+        }
+    }
+    let found = c.types.name(value.ty);
+    let diag = diag_types.Diagnostic.error(
+        f"`{builtin}` cannot be applied to a value of type `{found}`",
+    );
+    diag.add_label(value.span, f"this is {assign.a_type(found)}");
+    diag.add_help("`float`, `int` and `abs` take an `int` or a `float`");
+    c.error(diag);
+    return c.error_expr(span);
+}
+
+# `min(a, b)` and `max(a, b)` of two values of the same ordered type.
+fn check_min_max(
+    c: Checker,
+    builtin: str,
+    args: list<Arg>,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    if len(args) != 2 {
+        check_args(c, args);
+        let diag = diag_types.Diagnostic.error(
+            f"`{builtin}` takes 2 arguments but {len(args)} were supplied",
+        );
+        diag.add_label(span, "wrong number of arguments");
+        diag.add_note("`min` and `max` over a container arrive in M2");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    let lhs = c.check_expr(args[0].value);
+    let rhs = c.check_expr(args[1].value);
+    let ty = lhs.ty;
+    if ty == types_defs.TYPE_ERROR or rhs.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    if ty != rhs.ty {
+        c.mismatch(rhs.span, ty, rhs.ty);
+        return c.error_expr(span);
+    }
+    let op = if builtin == "min" { MinMax.Min } else { MinMax.Max };
+    if ty == types_defs.TYPE_INT {
+        return HirExpr.new(HirExprKind.IntMinMax(op=op, lhs=lhs, rhs=rhs), ty, span);
+    }
+    if ty == types_defs.TYPE_FLOAT {
+        return HirExpr.new(HirExprKind.FloatMinMax(op=op, lhs=lhs, rhs=rhs), ty, span);
+    }
+    # Any other ordered type, through its `__lt__`.
+    let call = c.ordered_min_max(builtin == "max", lhs, rhs, span);
+    if call is not None {
+        return call;
+    }
+    if not c.derive_failed_in(ty, [BuiltinTrait.Ord, BuiltinTrait.Eq]) {
+        report_unordered(c, builtin, ty, span);
+    }
+    return c.error_expr(span);
+}
+
+fn report_unordered(c: Checker, builtin: str, ty: int, span: tuple<int, int, int>) {
+    let help = match c.types.get(ty) {
+        TypeKind.Enum(id) => {
+            if c.types.enum_info(id).kind == EnumKind.Pure {
+                "an `enum` needs `__lt__` (`@derive(Ord)` or `impl Ord`)"
+            } else {
+                "a `union` needs `__lt__` and `__eq__` (`@derive(Eq, Ord)`)"
+            }
+        }
+        _ => { "a struct needs `__lt__` and `__eq__` (`@derive(Eq, Ord)`)" }
+    };
+    let diag = diag_types.Diagnostic.error(
+        f"`{builtin}` cannot be applied to values of type `{c.types.name(ty)}`",
+    );
+    diag.add_label(span, "expected an `Ord` type such as `int` or `float`");
+    diag.add_help(help);
+    c.error(diag);
+}
+
+# `len(x)`
+fn check_len(c: Checker, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+    let value = c.one_arg("len", args, span);
+    if value is None {
+        return c.error_expr(span);
+    }
+    let int_ty = types_defs.TYPE_INT;
+    match c.types.get(value.ty) {
+        TypeKind.Error => { return c.error_expr(span); }
+        TypeKind.Str => { return HirExpr.new(HirExprKind.StrLen(value), int_ty, span); }
+        TypeKind.Bytes => { return c.bytes_len_expr(value, span); }
+        TypeKind.List(_) => { return HirExpr.new(HirExprKind.ListLen(value), int_ty, span); }
+        TypeKind.Dict(_, _) | TypeKind.Set(_) => {
+            return HirExpr.new(HirExprKind.HashLen(value), int_ty, span);
+        }
+        TypeKind.Tuple(id) => { return tuple_len(value, len(c.types.tuple_members(id)), span); }
+        TypeKind.Optional(_) => {
+            c.require_narrowed(value.span, value.ty);
+            return c.error_expr(span);
+        }
+        _ => {}
+    }
+    let found = c.types.name(value.ty);
+    let diag = diag_types.Diagnostic.error(f"`len` is not defined for `{found}`");
+    diag.add_label(value.span, f"this is {assign.a_type(found)}");
+    diag.add_help("`len` takes a `str`, `bytes`, a `list<T>`, a `tuple<...>`, a `dict<K, V>` or a `set<T>`");
+    c.error(diag);
+    return c.error_expr(span);
+}
+
+# `len(t)` of a tuple: its arity, which is part of its type, so the call folds to a
+# constant. The argument still runs, once, unless it and every member of a tuple
+# literal are effect-free, so a call or a `?` inside it behaves as written.
+fn tuple_len(value: HirExpr, arity: int, span: tuple<int, int, int>) -> HirExpr {
+    let size = HirExpr.new(HirExprKind.Int(arity), types_defs.TYPE_INT, span);
+    if runs_silently(value) {
+        return size;
+    }
+    let stmts = HirBlock(stmts=[HirStmt.Expr(value)]);
+    return HirExpr.new(HirExprKind.Seq(stmts=stmts, value=size), types_defs.TYPE_INT, span);
+}
+
+fn runs_silently(value: HirExpr) -> bool {
+    match value.kind {
+        HirExprKind.TupleNew(items) => {
+            for item in items {
+                if not assign.is_effect_free(item) {
+                    return False;
+                }
+            }
+            return True;
+        }
+        _ => { return assign.is_effect_free(value); }
+    }
+}
+
+# `str(x)` of any value `print` can render.
+fn check_str(c: Checker, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+    let value = c.one_arg("str", args, span);
+    if value is None {
+        return c.error_expr(span);
+    }
+    let ty = value.ty;
+    if ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    # `str(s)` on a `str` is the identity.
+    if ty == types_defs.TYPE_STR {
+        return value;
+    }
+    let converted = HirExpr.new(HirExprKind.StrFrom(value), types_defs.TYPE_STR, span);
+    if assign.is_scalar(ty) {
+        return converted;
+    }
+    # `str(x)` of a `T | None` is `"None"` or `str` of the value.
+    let inner = c.types.as_optional(ty);
+    if inner is not None {
+        if assign.is_scalar(inner) {
+            return converted;
+        }
+    }
+    if c.ensure_repr(ty, span) {
+        # A struct instance goes through its `__repr__`; a container is its `repr`,
+        # what `print` writes for it.
+        if c.types.class_of(ty) is not None {
+            return converted;
+        }
+        return c.repr_value(value, span);
+    }
+    if c.derive_failed_in(ty, [BuiltinTrait.Repr]) {
+        return c.error_expr(span);
+    }
+    let found = c.types.name(ty);
+    let diag = diag_types.Diagnostic.error(f"`str` is not defined for `{found}`");
+    diag.add_label(value.span, f"this is {assign.a_type(found)}");
+    diag.add_help("`str` takes any value `print` can render");
+    diag.add_note("a struct needs `__repr__` (derive or implement `Repr`), also inside a container, see DESIGN.md section 3.11");
+    c.error(diag);
+    return c.error_expr(span);
+}

@@ -1,0 +1,536 @@
+# Self-tests of mistakes that come together, and what a rejected expression leaves behind.
+
+import sema.s1b_tests_support as tests;
+
+fn test_branches_of_the_wrong_type() {
+    tests.rejects(
+        "branches of the wrong type",
+        [
+            "fn quiet() {}",
+            "fn f(c: bool) -> int {",
+            "    let x: int = if c { \"a\" } else { quiet() };",
+            "    let mut y = 1;",
+            "    y = if c { quiet() } else { \"a\" };",
+            "    if c {",
+            "        return if c { \"a\" } else { quiet() };",
+            "    }",
+            "    if c { quiet() } else { \"b\" }",
+            "}",
+            "fn g(c: bool) {",
+            "    let (a,) = if c { (1, 2) } else { (3, 4) };",
+            "    let (d, e) = if c { (1, 2, 3) } else { (3, 4, 5) };",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `None` / ^[quiet()] expected `int`, found `None`",
+            "mismatched types: expected `int`, found `None` / ^[quiet()] expected `int`, found `None`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `None` / ^[quiet()] expected `int`, found `None`",
+            "mismatched types: expected `int`, found `None` / ^[quiet()] expected `int`, found `None`",
+            "mismatched types: expected `int`, found `str` / ^[\"b\"] expected `int`, found `str`",
+            "expected 1 value to unpack, found 2 / ^[a] 1 target(s) here / -[if c { (1, 2) } else { (3, 4) }] this is `tuple<int, int>`",
+            "expected 2 values to unpack, found 3 / ^[d, e] 2 target(s) here / -[if c { (1, 2, 3) } else { (3, 4, 5) }] this is `tuple<int, int, int>`",
+        ],
+    );
+}
+
+fn test_tails_of_type_none() {
+    tests.rejects(
+        "tails of type None",
+        [
+            "fn quiet() {}",
+            "fn f(c: bool) -> int | None { quiet() }",
+            "fn g(c: bool) -> int | None {",
+            "    if c { quiet() } else { None }",
+            "}",
+            "fn h(c: bool) -> int | None {",
+            "    let a: int | None = if c { None } else { quiet() };",
+            "    quiet();",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`quiet(...)` returns no value, so it cannot be the value of this block / ^[quiet()] a value of type `int | None` is expected here / help: add `;` and end the block with `None`",
+            "`quiet(...)` returns no value, so it cannot be the value of this block / ^[quiet()] a value of type `int | None` is expected here / help: add `;` and end the block with `None`",
+            "`quiet(...)` returns no value, so it cannot be the value of this block / ^[quiet()] a value of type `int | None` is expected here / help: add `;` and end the block with `None`",
+            "missing return in function `h` returning `int | None` / ^[h] this function can reach its end without returning a value / help: add a `return <int | None>` on every path",
+        ],
+    );
+}
+
+fn test_names_defined_twice() {
+    tests.rejects(
+        "names defined twice",
+        [
+            "const A: int = 1;",
+            "const A: str = \"a\";",
+            "fn one(a: int) -> int { a }",
+            "fn one(a: str) -> str { a }",
+            "struct S { n: int }",
+            "struct S { n: str }",
+            "fn S() {}",
+            "const one: int = 1;",
+            "struct A { n: int }",
+            "struct Eq { n: int }",
+            "fn Hash() {}",
+            "fn builtin(e: Eq) {}",
+            "fn use_them(s: S) {",
+            "    let a: str = A;",
+            "    let b: str = one(1);",
+            "    let c = one(\"a\");",
+            "    let d = Hash();",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "the name `S` is defined multiple times / ^[S] `S` redefined here / -[S] previous definition here",
+            "`Eq` is the name of a builtin trait / ^[Eq] pick another name / note: see DESIGN.md section 3.11",
+            "the name `A` is defined multiple times / ^[A] `A` redefined here / -[A] previous definition here",
+            "the name `A` is defined multiple times / ^[A] `A` redefined here / -[A] previous definition here",
+            "the name `one` is defined multiple times / ^[one] `one` redefined here / -[one] previous definition here",
+            "the name `one` is defined multiple times / ^[one] `one` redefined here / -[one] previous definition here",
+            "the name `S` is defined multiple times / ^[S] `S` redefined here / -[S] previous definition here",
+            "`Hash` is the name of a builtin trait / ^[Hash] pick another name / note: see DESIGN.md section 3.11",
+            "struct `A` is a type, not a value / ^[A] a type cannot be used as a value / help: construct one with `A(...)`, or call an associated function with `A.name(...)`",
+            "cannot call a value of type `int` / ^[one] `one` is a constant",
+            "cannot call a value of type `int` / ^[one] `one` is a constant",
+            "cannot find function `Hash` in this scope / ^[Hash] not found in this scope",
+        ],
+    );
+}
+
+fn test_the_entry_point() {
+    tests.rejects(
+        "the entry point",
+        ["fn main(a: int) -> int { a }"],
+        [
+            "`main` must not take parameters / ^[a: int] unexpected parameter",
+            "`main` must return nothing or `Result<None, E>` / ^[int] unexpected return type / help: the process exit code is not the value of `main`; return `Result<None, E>` to exit with code 1 on an `Err`",
+        ],
+    );
+}
+
+fn test_the_entry_point_takes_two_values() {
+    tests.rejects(
+        "the entry point takes two values",
+        ["fn main(a: int, b: str) {}"],
+        ["`main` must not take parameters / ^[a: int] unexpected parameter"],
+    );
+}
+
+fn test_names_from_another_module_in_messages() {
+    tests.rejects_files(
+        "names from another module in messages",
+        [
+            ("main.ty", [
+                "import lib;",
+                "import lib.P;",
+                "fn f(p: P = 1) {",
+                "    let q: P = 2;",
+                "}",
+                "struct Q { p: P = 3 }",
+                "const C: P = 4;",
+                "fn main() {}",
+            ]),
+            ("lib.ty", [
+                "pub struct P { n: int }",
+                "fn f(p: P = 1) {",
+                "    let q: P = 2;",
+                "}",
+                "struct Q { p: P = 3 }",
+                "const C: P = 4;",
+            ]),
+        ],
+        [
+            "mismatched types: expected `P`, found `int` / ^[4] expected `P`, found `int`",
+            "mismatched types: expected `lib.P`, found `int` / ^[4] expected `lib.P`, found `int`",
+            "mismatched types: expected `P`, found `int` / ^[3] expected `P`, found `int`",
+            "mismatched types: expected `lib.P`, found `int` / ^[3] expected `lib.P`, found `int`",
+            "mismatched types: expected `P`, found `int` / ^[1] expected `P`, found `int`",
+            "mismatched types: expected `lib.P`, found `int` / ^[1] expected `lib.P`, found `int`",
+            "mismatched types: expected `P`, found `int` / ^[2] expected `P`, found `int`",
+            "mismatched types: expected `lib.P`, found `int` / ^[2] expected `lib.P`, found `int`",
+        ],
+    );
+}
+
+fn test_results_of_rejected_calls() {
+    tests.rejects(
+        "results of rejected calls",
+        [
+            "fn one(a: int, b: int = 2) -> int { a }",
+            "fn f() {",
+            "    let a: str = one(1, c=2);",
+            "    let b: str = one(1, 2, 3);",
+            "    let c: str = one(\"a\");",
+            "    let d: str = one();",
+            "    let e: str = one(1, b=1, b=2);",
+            "    let g: str = [1, \"a\"];",
+            "    let h: str = min(1, nope);",
+            "    let i: str = min(nope, 1);",
+            "    let j: str = nope.foo(missing);",
+            "    let k: str = nope.__lt__(missing);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`one` has no parameter named `c` / ^[c] unknown keyword argument / -[one] `one` declared here",
+            "`one` takes 2 arguments but 3 were supplied / ^[3] unexpected argument / -[one] `one` declared here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "missing argument `a` in the call to `one` / ^[one()] call is missing arguments / -[one] `one` declared here",
+            "argument `b` specified twice / ^[b] already supplied",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: every element of a list literal must have the same type",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+        ],
+    );
+}
+
+fn test_arguments_of_rejected_calls() {
+    tests.rejects(
+        "arguments of rejected calls",
+        [
+            "const N: int = 1;",
+            "fn f(n: int) {",
+            "    len(a=nope, b=missing);",
+            "    range(nope);",
+            "    min(nope);",
+            "    max(nope, missing, absent);",
+            "    N(nope);",
+            "    n(nope);",
+            "    n.foo(nope);",
+            "    absent(nope);",
+            "    print(sep=nope);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "the builtin `len` does not take keyword arguments / ^[a=nope] unexpected keyword argument",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`range` can only be used as the iterable of a `for` loop / ^[range(nope)] not a value / note: `range` compiles to a counting loop and never builds an object, see DESIGN.md section 3.5",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`min` takes 2 arguments but 1 were supplied / ^[min(nope)] wrong number of arguments / note: `min` and `max` over a container arrive in M2",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot find value `absent` in this scope / ^[absent] not found in this scope",
+            "`max` takes 2 arguments but 3 were supplied / ^[max(nope, missing, absent)] wrong number of arguments / note: `min` and `max` over a container arrive in M2",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot call a value of type `int` / ^[N] `N` is a constant",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot call a value of type `int` / ^[n] `n` is a variable",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`int` has no method `foo` / ^[foo] `int` has no methods / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find function `absent` in this scope / ^[absent] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "the builtin `print` does not take keyword arguments / ^[sep=nope] unexpected keyword argument",
+        ],
+    );
+}
+
+fn test_compound_assignment_of_the_wrong_type() {
+    tests.rejects(
+        "compound assignment of the wrong type",
+        [
+            "fn f(mut b: bytes, mut xss: list<list<int>>, mut ts: list<bytes>) {",
+            "    let mut i = 1;",
+            "    i += 1.5;",
+            "    i /= 2;",
+            "    i **= 2;",
+            "    let mut t = True;",
+            "    t += 1;",
+            "    t += True;",
+            "    let mut s = \"a\";",
+            "    s += 1;",
+            "    s -= \"a\";",
+            "    let mut o: int | None = 1;",
+            "    o += 1;",
+            "    let p: str = o;",
+            "    b[0] += \"a\";",
+            "    b[\"a\"] += 1;",
+            "    xss[0] += [1];",
+            "    ts[0] += b;",
+            "    nope += 1;",
+            "    i += nope;",
+            "    let j: str = i;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `int`, found `float` / ^[1.5] expected `int`, found `float` / -[i] this is an `int` / note: there are no implicit numeric conversions, see DESIGN.md section 4.3 / help: use `float(x)` to convert an `int` to a `float`",
+            "mismatched types: expected `int`, found `float` / ^[/=] expected `int`, found `float` / help: `/` on `int` produces `float`; use `//=` for integer floor division or declare the target as `float`",
+            "mismatched types: expected `bool`, found `int` / ^[1] expected `bool`, found `int` / -[t] this is a `bool`",
+            "`+` cannot be applied to `bool` and `bool` / ^[+=] no `+` operator for `bool`",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / -[s] this is a `str`",
+            "`-` cannot be applied to `str` and `str` / ^[-=] no `-` operator for `str`",
+            "`int | None` may be `None` here / ^[o] this is `int | None`, not `int` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "mismatched types: expected `str`, found `int | None` / ^[o] expected `str`, found `int | None`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / -[b[0]] this is an `int`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`+=` is not defined for `list<int>` / ^[+=] `list<int>` has no `+=` operator / help: use `xs.append(item)` to add one element in place, or `xs = xs + ys` to concatenate into a new list",
+            "`+=` is not defined for `bytes` / ^[+=] `bytes` has no `+=` operator / help: use `b.extend(...)` to append in place, or `b = b + c` to concatenate into a new `bytes` value",
+            "cannot assign to undeclared variable `nope` / ^[nope] not declared in this scope / help: declare it with `let nope = ...` or `let mut nope = ...`",
+            "mismatched types: expected `str`, found `int` / ^[i] expected `str`, found `int`",
+        ],
+    );
+}
+
+fn test_a_value_where_a_result_is_needed() {
+    tests.rejects(
+        "a value where a result is needed",
+        [
+            "fn f(c: bool) -> Result<int, str> {",
+            "    let x: Result<int, str> = if c { 1 } else { f(c) };",
+            "    let mut y = f(c);",
+            "    y = if c { 1 } else { \"a\" };",
+            "    if c {",
+            "        return if c { 1 } else { \"a\" };",
+            "    }",
+            "    if c { 1 } else { \"a\" }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1] expected `Result<int, str>`, found `int`",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1] expected `Result<int, str>`, found `int`",
+            "mismatched types: expected `Result<int, str>`, found `str` / ^[\"a\"] expected `Result<int, str>`, found `str`",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1] expected `Result<int, str>`, found `int` / help: wrap it: `return Ok(1);`",
+            "mismatched types: expected `Result<int, str>`, found `str` / ^[\"a\"] expected `Result<int, str>`, found `str` / help: wrap it: `return Err(\"a\");`",
+            "mismatched types: expected `Result<int, str>`, found `int` / ^[1] expected `Result<int, str>`, found `int` / help: wrap it: `return Ok(1);`",
+            "mismatched types: expected `Result<int, str>`, found `str` / ^[\"a\"] expected `Result<int, str>`, found `str` / help: wrap it: `return Err(\"a\");`",
+        ],
+    );
+}
+
+fn test_names_after_a_rejected_definition() {
+    tests.rejects(
+        "names after a rejected definition",
+        [
+            "const S: int = 1;",
+            "struct S { n: int }",
+            "const g: int = \"a\";",
+            "fn g() {}",
+            "const h: int = \"a\";",
+            "fn f(s: S) {",
+            "    let a = g;",
+            "    let b = h;",
+            "    h(missing);",
+            "}",
+            "struct Q { a: int, a: str, b: int }",
+            "fn main() {}",
+        ],
+        [
+            "the name `S` is defined multiple times / ^[S] `S` redefined here / -[S] previous definition here",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "the field `a` is declared twice / ^[a] duplicate field / -[a] first declared here",
+            "`g` is a function, not a value / ^[g] functions cannot be used as values / help: call it: `g(...)`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+        ],
+    );
+}
+
+fn test_reserved_names() {
+    tests.rejects(
+        "reserved names",
+        [
+            "struct Pair { n: int }",
+            "fn Result(Result: int) {}",
+            "fn f(Result: str) -> Nope { 1 }",
+            "fn main() -> Nope {}",
+        ],
+        [
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "the name `Result` is reserved for the builtin type / ^[Result] pick another name",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_a_builtin_trait_name_in_another_module() {
+    tests.rejects_files(
+        "a builtin trait name in another module",
+        [
+            ("main.ty", ["import lib;", "fn main() {}"]),
+            ("lib.ty", ["struct Eq { n: int }", "fn Hash() {}"]),
+        ],
+        [
+            "`Eq` is the name of a builtin trait / ^[Eq] pick another name / note: see DESIGN.md section 3.11",
+            "`Hash` is the name of a builtin trait / ^[Hash] pick another name / note: see DESIGN.md section 3.11",
+        ],
+    );
+}
+
+fn test_what_cannot_be_printed() {
+    tests.rejects(
+        "what cannot be printed",
+        [
+            "import std.process.Command;",
+            "fn quiet() {}",
+            "fn f(p: c_ptr, c: Command, ps: list<c_ptr>) {",
+            "    print(p);",
+            "    print(quiet());",
+            "    print(c, 1);",
+            "    eprint(ps);",
+            "    let a = repr(p);",
+            "    let b = Command;",
+            "    let d = float.to_bits(1.0);",
+            "    let e = int.from_bits(1);",
+            "    let g = float.from_bits(\"a\");",
+            "    let h = bytes(nope, 1);",
+            "    let i = panic(missing);",
+            "    panic(absent, 1);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot print a `c_ptr` / ^[p] this is a `c_ptr` / note: `c_ptr` is an opaque C pointer and cannot be printed",
+            "cannot print a value of type `None` / ^[quiet()] this expression produces no value",
+            "cannot print a `std.process.Command` / ^[c] this is a `std.process.Command` / note: see DESIGN.md section 3.8 / help: derive or implement `Repr` for the struct",
+            "cannot print a `list<c_ptr>` / ^[ps] this is a `list<c_ptr>` / note: see DESIGN.md section 3.8 / help: derive or implement `Repr` for the struct",
+            "`repr` is not defined for `c_ptr` / ^[p] this is a `c_ptr` / note: see DESIGN.md section 3.11 / help: a struct needs `__repr__` (derive or implement `Repr`)",
+            "`std.process.Command` is a type, not a value / ^[Command] a type cannot be used as a value",
+            "the builtin `float` can only be called / ^[float] expected a value",
+            "the builtin `int` can only be called / ^[int] expected a value",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "bytes() takes no arguments / ^[bytes(nope, 1)] expected no arguments / help: build bytes with a `b\"...\"` literal, `s.encode()`, or `append` and `extend`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`panic(...)` can only be used as a statement / ^[panic(missing)] `panic` produces no value / help: call it as a statement, e.g. `if bad { panic(\"...\"); }`",
+            "cannot find value `absent` in this scope / ^[absent] not found in this scope",
+            "`panic` takes exactly one argument, the message / ^[panic(absent, 1)] expected `panic(\"message\")`",
+        ],
+    );
+}
+
+fn test_an_entry_point_whose_result_is_never_printed() {
+    tests.accepts(
+        "an entry point whose result is never printed",
+        ["fn main() -> Result<None, None> { main() }"],
+        [
+            "fn main() -> Result<None, None> [id=0, sym=ty_user_main, mod=<entry>]",
+            "  return main():Result<None, None>",
+        ],
+    );
+}
+
+fn test_an_entry_point_with_an_unknown_error_type() {
+    tests.rejects(
+        "an entry point with an unknown error type",
+        ["fn main() -> Result<None, Nope> { main() }"],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_constants_of_unknown_names() {
+    tests.rejects(
+        "constants of unknown names",
+        [
+            "const A: bool = nope == 1;",
+            "const B: bool = 1 < absent;",
+            "const C: int = missing;",
+            "fn main() {}",
+        ],
+        [
+            "expected a constant expression / ^[nope] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[absent] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "expected a constant expression / ^[missing] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_empty_tables_without_a_type() {
+    tests.rejects(
+        "empty tables without a type",
+        [
+            "fn f(n: int) {",
+            "    print(set());",
+            "    print(dict());",
+            "    print(set(nope), dict(1));",
+            "    let a = len(set());",
+            "    let b = [dict()];",
+            "    n += set();",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot infer the element type of an empty set / ^[set()] `set()` has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `s: set<int> = set()`",
+            "cannot infer the key and value types of an empty dict / ^[dict()] this literal has no entries to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `d: dict<str, int> = {}`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`set(...)` with arguments is not supported yet / ^[set(nope)] `set()` only builds an empty set / help: start from `set()` and `add` the elements, or write a literal `{a, b}`",
+            "`dict(...)` with arguments is not supported yet / ^[dict(1)] `dict()` only builds an empty dict / help: write a literal `{k: v}`, or start from `{}` and assign keys",
+            "cannot infer the element type of an empty set / ^[set()] `set()` has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `s: set<int> = set()`",
+            "cannot infer the key and value types of an empty dict / ^[dict()] this literal has no entries to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `d: dict<str, int> = {}`",
+            "cannot assign to immutable parameter `n` / ^[n] cannot assign to immutable parameter / -[n] `n` is declared here / help: consider making this parameter mutable: `mut n: int`",
+            "cannot infer the element type of an empty set / ^[set()] `set()` has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `s: set<int> = set()`",
+        ],
+    );
+}
+
+fn test_builtins_read_as_values() {
+    tests.rejects(
+        "builtins read as values",
+        [
+            "fn f(s: str) {",
+            "    let a = set;",
+            "    let b = dict;",
+            "    let c = print;",
+            "    let d = ord();",
+            "    let e = ord(s, s);",
+            "    let g = ord(\"ab\");",
+            "    let h = {1.5: 1};",
+            "    let i = {[1]: 1};",
+            "    let j = {1.5};",
+            "    let k = tuple;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "the builtin `set` can only be called / ^[set] expected a value",
+            "the builtin `dict` can only be called / ^[dict] expected a value",
+            "the builtin `print` can only be called / ^[print] expected a value",
+            "`ord` takes 1 argument but 0 were supplied / ^[ord()] wrong number of arguments",
+            "`ord` takes 1 argument but 2 were supplied / ^[ord(s, s)] wrong number of arguments",
+            "ord() expected a character, but string of length 2 found / ^[\"ab\"] string has length 2, expected 1",
+            "`float` cannot be a dict key / ^[1.5] `float` is not hashable / note: `float` keys are not supported; use an `int` key / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`list<int>` cannot be a dict key / ^[[1]] `list<int>` is not hashable / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`float` cannot be a set element / ^[1.5] `float` is not hashable / note: `float` keys are not supported; use an `int` key / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "the builtin `tuple` can only be called / ^[tuple] expected a value",
+        ],
+    );
+}
+
+pub fn run() {
+    test_branches_of_the_wrong_type();
+    test_tails_of_type_none();
+    test_names_defined_twice();
+    test_the_entry_point();
+    test_the_entry_point_takes_two_values();
+    test_names_from_another_module_in_messages();
+    test_results_of_rejected_calls();
+    test_arguments_of_rejected_calls();
+    test_compound_assignment_of_the_wrong_type();
+    test_a_value_where_a_result_is_needed();
+    test_names_after_a_rejected_definition();
+    test_reserved_names();
+    test_a_builtin_trait_name_in_another_module();
+    test_what_cannot_be_printed();
+    test_an_entry_point_whose_result_is_never_printed();
+    test_an_entry_point_with_an_unknown_error_type();
+    test_constants_of_unknown_names();
+    test_empty_tables_without_a_type();
+    test_builtins_read_as_values();
+}

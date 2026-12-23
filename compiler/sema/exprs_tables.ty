@@ -1,0 +1,284 @@
+# Dict and set literals, and the empty constructors `set()` and `dict()`, whose types
+# may come from the type that is expected of them.
+
+import ast.nodes.Arg;
+import ast.nodes.DictEntry;
+import ast.nodes.Expr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirDictEntry;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+pub trait TableLiterals {
+    fn check_dict_literal(
+        self,
+        entries: list<DictEntry>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_set_literal(
+        self,
+        items: list<Expr>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_empty_ctor(
+        self,
+        name: str,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl TableLiterals for Checker {
+    # `{k: v, ...}` and `{}`: the types come from the annotation when there is one,
+    # otherwise from the first entry.
+    fn check_dict_literal(
+        self,
+        entries: list<DictEntry>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if len(entries) == 0 {
+            return empty_dict(self, expected, span);
+        }
+        let mut key_ty: int | None = None;
+        let mut value_ty: int | None = None;
+        if expected is not None {
+            let hint = self.types.as_dict(expected);
+            if hint is not None {
+                key_ty = hint[0];
+                value_ty = hint[1];
+            }
+        }
+        let checked: list<HirDictEntry> = [];
+        for entry in entries {
+            let key = self.check_expr_hint(entry.key, key_ty);
+            if key_ty is None and key.ty != types_defs.TYPE_ERROR {
+                key_ty = key.ty;
+            }
+            let value = self.check_expr_hint(entry.value, value_ty);
+            if value_ty is None and value.ty != types_defs.TYPE_ERROR {
+                value_ty = value.ty;
+            }
+            checked.append(HirDictEntry(key=key, value=value));
+        }
+        if key_ty is None {
+            return self.error_expr(span);
+        }
+        if value_ty is None {
+            return self.error_expr(span);
+        }
+        return dict_of(self, checked, key_ty, value_ty, span);
+    }
+
+    # `{a, b}`: the element type comes from the annotation or the first element.
+    fn check_set_literal(
+        self,
+        items: list<Expr>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let mut elem = expected_element(self, expected);
+        let checked: list<HirExpr> = [];
+        for item in items {
+            let value = self.check_expr_hint(item, elem);
+            if elem is None and value.ty != types_defs.TYPE_ERROR {
+                elem = value.ty;
+            }
+            checked.append(value);
+        }
+        if elem is None {
+            return self.error_expr(span);
+        }
+        return set_of(self, checked, elem, span);
+    }
+
+    # `set()` and `dict()`: empty tables whose type comes from the annotation, exactly
+    # like `{}`.
+    fn check_empty_ctor(
+        self,
+        name: str,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if len(args) > 0 {
+            for arg in args {
+                let _ = self.check_expr(arg.value);
+            }
+            let diag = diag_types.Diagnostic.error(
+                f"`{name}(...)` with arguments is not supported yet",
+            );
+            diag.add_label(span, f"`{name}()` only builds an empty {name}");
+            if name == "set" {
+                diag.add_help("start from `set()` and `add` the elements, or write a literal `{a, b}`");
+            } else {
+                diag.add_help("write a literal `{k: v}`, or start from `{}` and assign keys");
+            }
+            self.error(diag);
+            return self.error_expr(span);
+        }
+        if name == "dict" {
+            return empty_dict(self, expected, span);
+        }
+        let elem = expected_element(self, expected);
+        if elem is not None {
+            return set_new(self, [], elem, span);
+        }
+        if expected != types_defs.TYPE_ERROR {
+            let diag = diag_types.Diagnostic.error("cannot infer the element type of an empty set");
+            diag.add_label(span, "`set()` has no elements to infer from");
+            diag.add_help("annotate the variable, e.g. `s: set<int> = set()`");
+            diag.add_note("inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4");
+            self.error(diag);
+        }
+        return self.error_expr(span);
+    }
+}
+
+# The type of the elements when a set is expected.
+fn expected_element(c: Checker, expected: int | None) -> int | None {
+    if expected is None {
+        return None;
+    }
+    return c.types.as_set(expected);
+}
+
+fn dict_new(
+    c: Checker,
+    entries: list<HirDictEntry>,
+    key: int,
+    value: int,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let kind = HirExprKind.DictNew(key=key, value=value, entries=entries);
+    return HirExpr.new(kind, c.types.dict_of(key, value), span);
+}
+
+fn set_new(
+    c: Checker,
+    items: list<HirExpr>,
+    elem: int,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    return HirExpr.new(HirExprKind.SetNew(elem=elem, items=items), c.types.set_of(elem), span);
+}
+
+# `{}`, whose types only the annotation gives.
+fn empty_dict(c: Checker, expected: int | None, span: tuple<int, int, int>) -> HirExpr {
+    if expected is not None {
+        let hint = c.types.as_dict(expected);
+        if hint is not None {
+            return dict_new(c, [], hint[0], hint[1], span);
+        }
+        if c.types.as_set(expected) is not None {
+            let diag = diag_types.Diagnostic.error("`{}` is an empty dict, not an empty set");
+            diag.add_label(span, "this is a `dict` literal");
+            diag.add_help("write `set()` for an empty set");
+            diag.add_note("see DESIGN.md section 3.7");
+            c.error(diag);
+            return c.error_expr(span);
+        }
+        if expected == types_defs.TYPE_ERROR {
+            return c.error_expr(span);
+        }
+    }
+    let diag = diag_types.Diagnostic.error(
+        "cannot infer the key and value types of an empty dict",
+    );
+    diag.add_label(span, "this literal has no entries to infer from");
+    diag.add_help("annotate the variable, e.g. `d: dict<str, int> = {}`");
+    diag.add_note("inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4");
+    c.error(diag);
+    return c.error_expr(span);
+}
+
+# The dict of the checked entries `checked`, whose keys must all be `key_ty` and
+# whose values `value_ty`.
+fn dict_of(
+    c: Checker,
+    checked: list<HirDictEntry>,
+    key_ty: int,
+    value_ty: int,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    if value_ty == types_defs.TYPE_UNIT {
+        let diag = diag_types.Diagnostic.error("a dict value cannot have type `None`");
+        diag.add_label(span, "these expressions produce no value");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    if not c.require_key_type(key_ty, checked[0].key.span, "dict") {
+        return c.error_expr(span);
+    }
+    let entries: list<HirDictEntry> = [];
+    for entry in checked {
+        let key = literal_member(c, entry.key, key_ty, "key of a dict literal");
+        let value = literal_member(c, entry.value, value_ty, "value of a dict literal");
+        if key is not None {
+            if value is not None {
+                entries.append(HirDictEntry(key=key, value=value));
+            }
+        }
+    }
+    if len(entries) != len(checked) {
+        return c.error_expr(span);
+    }
+    return dict_new(c, entries, key_ty, value_ty, span);
+}
+
+# The set of the checked elements `checked`, which must all be `elem`.
+fn set_of(
+    c: Checker,
+    checked: list<HirExpr>,
+    elem: int,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    if elem == types_defs.TYPE_UNIT {
+        let diag = diag_types.Diagnostic.error("a set element cannot have type `None`");
+        diag.add_label(span, "these expressions produce no value");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    let first = if len(checked) > 0 { checked[0].span } else { span };
+    if not c.require_key_type(elem, first, "set") {
+        return c.error_expr(span);
+    }
+    let items: list<HirExpr> = [];
+    for value in checked {
+        let member = literal_member(c, value, elem, "element of a set literal");
+        if member is not None {
+            items.append(member);
+        }
+    }
+    if len(items) != len(checked) {
+        return c.error_expr(span);
+    }
+    return set_new(c, items, elem, span);
+}
+
+# `value`, one member of a table literal, as a `want`; `None` after reporting that it
+# is not one.
+fn literal_member(c: Checker, value: HirExpr, want: int, what: str) -> HirExpr | None {
+    if value.ty == types_defs.TYPE_ERROR {
+        return None;
+    }
+    if c.assignable(want, value.ty) {
+        return c.coerce(value, want);
+    }
+    let (expected, found) = (c.types.name(want), c.types.name(value.ty));
+    let diag = diag_types.Diagnostic.error(
+        f"mismatched types: expected `{expected}`, found `{found}`",
+    );
+    diag.add_label(value.span, f"expected `{expected}`, found `{found}`");
+    diag.add_note(f"every {what} must have the same type");
+    c.error(diag);
+    return None;
+}

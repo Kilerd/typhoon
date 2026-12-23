@@ -1,0 +1,520 @@
+# Self-tests of what no whole program reaches yet: the rules for generic code, whose
+# passes are not ported, the methods of bounded type parameters, the methods the
+# operators call, and the entry points of the checker.
+
+import diag.source_map;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import sema.block_types.Checked;
+import sema.block_types.NoValue;
+import sema.block_types.Outcome;
+import sema.hir_kinds.NativeOnlyForm;
+import sema.hir_kinds.NativeOnlyKind;
+import sema.hir_program.HirNativeOnlyUse;
+import sema.mod_tests_support as t;
+import sema.must_use;
+import sema.must_use.Seek;
+import sema.pipeline;
+import sema.s1a_tests_open.missing;
+import sema.s1a_tests_open.open;
+import sema.s1b_tests_support as tests;
+import sema.s1b_tests_support.Declared;
+import sema.state.Checker;
+import sema.state_generics.Frame;
+import sema.state_tables;
+import sema.state_traits;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitInfo;
+import sema.state_traits.TraitMethodInfo;
+import sema.symbols.FnSig;
+import sema.symbols.ParamSig;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+fn declare(lines: list<str>) -> Declared {
+    return tests.declare_methods([("main.ty", lines)]);
+}
+
+# ---- The must-use rule in generic code ----
+
+# The diagnostic of the dropped value `g()`, in the instance `inside` when it is not "".
+fn unused(inside: str) -> str {
+    let what = "unused `Result` value / ^[g()] this `Result<int, str>` may hold an error that would be silently dropped";
+    let help = "help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`";
+    if inside == "" {
+        return f"{what} / {help}";
+    }
+    let origin = f"-[g] `{inside}` instantiated here / note: in instantiation of `{inside}`";
+    return f"{what} / {origin} / {help}";
+}
+
+# Starts the check of the instance `f<T>`, required where `g` is declared.
+fn enter_instance(p: Declared) {
+    p.checker.generics.stack.append(Frame(what="f<T>", at=p.decls[p.id("g")].name.span));
+}
+
+fn must_use_program() -> Declared {
+    return declare([
+        "struct P { n: int }",
+        "fn g() -> Result<int, str> { g() }",
+        "fn h() -> int { 1 }",
+        "fn drops() { g(); }",
+        "fn ends() { g() }",
+        "fn counts() { h() }",
+        "fn unknown() { nope(); }",
+        "fn forgets() -> Result<int, str> { g(); }",
+        "fn wrong() -> int { h(); }",
+        "fn plain() -> int { 1; }",
+    ]);
+}
+
+# Which bodies judge a dropped `Result`: one that is not generic, and one whose type
+# parameters are all opaque.
+fn test_who_judges_must_use() {
+    let table = [
+        (False, "", True),
+        (True, "", True),
+        (False, "T=int", True),
+        (True, "T=int", False),
+        (True, "Self=int", True),
+        (True, "T=opaque", True),
+        (True, "T=struct", False),
+        (True, "T=opaque U=struct", False),
+    ];
+    for row in table {
+        let (instance, params, judged) = row;
+        let p = must_use_program();
+        let c = p.checker;
+        if instance {
+            enter_instance(p);
+        }
+        let (id, opaque) = c.types.declare_class("T");
+        c.traits.opaque[id] = [];
+        for param in params.split(" ") {
+            let parts = param.split("=");
+            let ty = match parts[len(parts) - 1] {
+                "opaque" => { opaque }
+                "struct" => { c.types.nominal_ty(Nominal.Struct(0)) }
+                _ => { types_defs.TYPE_INT }
+            };
+            if param != "" {
+                c.generics.env.append((parts[0], ty));
+            }
+        }
+        let inside = if instance { "f<T>" } else { "" };
+        let expected: list<str> = if judged { [unused(inside)] } else { [] };
+        t.check_lines(p.check_one("drops"), expected, f"{instance} {params}");
+        t.check_lines(p.check_one("drops"), [], "each statement is reported once");
+    }
+}
+
+# A statement the definition could not type is judged by every instance, and each
+# statement is reported once.
+fn test_must_use_recheck() {
+    let p = must_use_program();
+    let rule = p.checker.generics.must_use;
+    let nope = "cannot find function `nope` in this scope / ^[nope] not found in this scope";
+    t.check_lines(p.check_one("unknown"), [nope], "an unknown call");
+    t.check_true(len(rule.recheck) == 0, "nothing to recheck outside the definition");
+    rule.in_pass = True;
+    t.check_lines(p.check_one("unknown"), [nope], "an unknown call in a definition");
+    t.check_true(len(rule.recheck) == 1, "the statement is left to the instances");
+    rule.in_pass = False;
+
+    enter_instance(p);
+    p.checker.generics.env.append(("T", types_defs.TYPE_INT));
+    t.check_lines(p.check_one("drops"), [], "an instance");
+    let (file, start, _) = p.decls[p.id("drops")].body.span;
+    rule.recheck.add((file, start + 2, start + 5));
+    t.check_lines(p.check_one("drops"), [unused("f<T>")], "a statement to recheck");
+    t.check_lines(p.check_one("drops"), [], "reported already");
+}
+
+# The definition of a generic function reports only a dropped `Result`; when a better
+# diagnostic replaces that, the instances leave the statement alone.
+fn test_must_use_in_definition() {
+    let p = must_use_program();
+    let rule = p.checker.generics.must_use;
+    let counts = "cannot return a value from function `counts`, which returns no value / ^[h()] this is a `int` value / help: add `;` to discard the result";
+    let forgets = "missing return in function `forgets` returning `Result<int, str>` / ^[forgets] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <Result<int, str>>` on every path";
+    rule.in_pass = True;
+    t.check_lines(p.check_one("counts"), [], "a dropped `int` in a definition");
+    t.check_lines(p.check_one("ends"), [unused("")], "a dropped `Result` in a definition");
+    t.check_lines(p.check_one("wrong"), [], "a missing return in a definition");
+    t.check_lines(p.check_one("plain"), [], "an unused value in a definition");
+    t.check_true(len(rule.replaced) == 0 and len(rule.kept) == 0, "nothing is replaced");
+    t.check_lines(p.check_one("forgets"), [forgets], "a missing return replaces the rule");
+    let name = p.decls[p.id("forgets")].name.span;
+    let message = forgets.split(" / ")[0];
+    t.check_true(len(rule.replaced) == 1, "the statement is recorded");
+    t.check_true(state_tables.diag_key(message, name) in rule.kept, "the diagnostic is kept");
+    rule.in_pass = False;
+    t.check_lines(p.check_one("ends"), [], "a tail reported by the definition");
+    t.check_lines(p.check_one("forgets"), [], "replaced by the definition");
+    t.check_lines(p.check_one("counts"), [counts], "a dropped `int` in an instance");
+    t.check_lines(p.check_one("counts"), [], "reported already");
+}
+
+# Whether an expression holds a `?` (P) or a call (C); `effects` looks for either.
+fn test_looking_inside() {
+    let table = [
+        ("a", ""),
+        ("1 + 2.5", ""),
+        ("a?", "P"),
+        ("g()", "C"),
+        ("g()?", "PC"),
+        ("a.b", ""),
+        ("g().b", "C"),
+        ("-a?", "P"),
+        ("a[b?]", "P"),
+        ("g()[b]", "C"),
+        ("a[b?:c]", "P"),
+        ("a[b:g()]", "C"),
+        ("g()[:]", "C"),
+        ("a? + b", "P"),
+        ("a + g()", "C"),
+        ("a? and b", "P"),
+        ("a or g()", "C"),
+        ("g() < b", "C"),
+        ("a < b < c?", "P"),
+        ("[a, b?]", "P"),
+        ("{a, g()}", "C"),
+        ("(a?, b)", "P"),
+        ("{a?: b}", "P"),
+        ("{a: g()}", "C"),
+        ("[a? for x in xs]", "P"),
+        ("[a for x in g()]", "C"),
+        ("{a for x in xs if b?}", "P"),
+        ("{a: g() for x in xs}", "C"),
+        ("{a?: b for x in xs}", "P"),
+        ("f\"{a?} b\"", "P"),
+        ("f\"a {g()}\"", "C"),
+        ("Ok(a?)", "P"),
+        ("a(b?)", "PC"),
+        ("a(n=b?)", "PC"),
+        ("if a? { 1 } else { 2 }", "P"),
+        ("if a { b? } else { g() }", ""),
+        ("match a? { _ => { 1 } }", "P"),
+        ("match a { _ => { g() } }", ""),
+        ("@field(a?, b)", "P"),
+        ("@type_name(a)", ""),
+    ];
+    let f = open([], "()", [f"let v = {row[0]};" for row in table]);
+    for i in range(len(table)) {
+        let expr = f.value(i);
+        let mut found = "";
+        if must_use.contains(expr, Seek.Propagate) {
+            found += "P";
+        }
+        if must_use.contains(expr, Seek.Call) {
+            found += "C";
+        }
+        t.check_str(found, table[i][1], table[i][0]);
+        t.check_true(must_use.contains(expr, Seek.Effect) == (found != ""), table[i][0]);
+    }
+}
+
+# ---- Generic code ----
+
+# After a compile-time construct that is judged per instance, a definition reports
+# neither a local without a value nor a missing return.
+fn test_deferred_constructs() {
+    let f = open([], "(n: int) -> int", ["let a = n;"]);
+    let c = f.checker();
+    c.fn_state.assigned.declare(0, False);
+    let end = Checked.bare(Outcome.NoValue(NoValue.Plain));
+    c.generics.validating = True;
+    c.fn_state.reflect.saw_deferred_const = True;
+    let _ = c.check_expr(f.value(0));
+    let _ = c.finish_body(f.decl.name, end);
+    f.check_diags([], "after a deferred construct");
+    c.generics.validating = False;
+    let _ = c.check_expr(f.value(0));
+    let _ = c.finish_body(f.decl.name, end);
+    f.check_diags(
+        [
+            "use of possibly-uninitialized variable `n` / ^[n] `n` may be uninitialized here / -[n] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "missing return in function `f` returning `int` / ^[f] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+        ],
+        "in an instance",
+    );
+}
+
+# `+=` on a list is rejected where it is written, not in an instance of a generic
+# function that was checked already.
+fn test_containers_in_instances() {
+    let p = declare(["fn f(mut xs: list<int>) {", "    xs += xs;", "}"]);
+    let rejected = p.check_one("f");
+    t.check_true(len(rejected) == 1 and "`+=` is not defined for `list<int>`" in rejected[0], f"{rejected}");
+    let previous = p.checker.generics.aug.swap_checked(True);
+    t.check_true(not previous, "no instance is being checked");
+    t.check_lines(p.check_one("f"), [], "in an instance");
+}
+
+# A copy of a trait default that failed its own check is not checked again.
+fn test_poisoned_default() {
+    let p = declare(["fn f() -> int {", "    nope", "}"]);
+    let c = p.checker;
+    let decl = p.decls[0];
+    let method = TraitMethodInfo(decl=decl, has_body=True, poisoned=False);
+    c.traits.infos.append(TraitInfo(
+        name="T",
+        span=decl.span,
+        builtin=None,
+        methods=[method],
+        poisoned=False,
+    ));
+    c.traits.defaults_by_span[decl.name.span] = (len(c.traits.infos) - 1, 0);
+    t.check_lines(
+        p.check_one("f"),
+        ["cannot find value `nope` in this scope / ^[nope] not found in this scope"],
+        "a default",
+    );
+    method.poisoned = True;
+    t.check_lines(p.check_one("f"), [], "a default that failed");
+    let lowered = c.check_function(decl, 0);
+    t.check_true(len(lowered.body.stmts) == 0 and len(lowered.params) == 0, "an empty body");
+}
+
+# ---- Methods ----
+
+# A value of a type parameter has the methods of its bounds, called by position.
+fn test_methods_of_type_params() {
+    let f = open([], "<T: Eq>(a: T, b: T)", [
+        "let c = a.same(b);",
+        "let d = a.same(other=b);",
+        "let e = a.nope(missing);",
+    ]);
+    let c = f.checker();
+    let ty = c.fn_state.locals[0].ty;
+    let nominal = c.types.nominal_of(ty);
+    if nominal is None {
+        t.fail("`T` is no struct");
+        return;
+    }
+    file_method(c, nominal, "same", [ty, ty], types_defs.TYPE_BOOL);
+    let types = [c.types.name(c.check_expr(f.value(i)).ty) for i in range(3)];
+    t.check_true(types[0] == "bool", f"{types}");
+    f.check_diags(
+        [
+            missing("a method of a type parameter", "same"),
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "`T` has no method `nope` / ^[nope] unknown method / note: see DESIGN.md section 3.11 / help: a bounded `T` has exactly the methods of its bounds; add a trait bound that declares `nope`",
+        ],
+        "methods of a type parameter",
+    );
+}
+
+# Files the method `name` of `nominal`, which takes values of the types `params`.
+fn file_method(c: Checker, nominal: Nominal, name: str, params: list<int>, ret: int) {
+    let at = diag_types.span_dummy();
+    c.sigs.append(FnSig(
+        name=name,
+        symbol=name,
+        params=[ParamSig(name=f"p{i}", ty=params[i], span=at, default=None) for i in range(len(params))],
+        ret=ret,
+        name_span=at,
+        self_ty=params[0],
+        has_receiver=True,
+    ));
+    c.methods.insert(nominal, name, len(c.sigs) - 1);
+}
+
+# A method serves an operator only with the signature its trait gives it.
+fn test_operator_methods() {
+    let (int_, str_, bool_) = (types_defs.TYPE_INT, types_defs.TYPE_STR, types_defs.TYPE_BOOL);
+    let table = [
+        (BuiltinTrait.Eq, 2, bool_),
+        (BuiltinTrait.Ord, 2, bool_),
+        (BuiltinTrait.Hash, 1, int_),
+        (BuiltinTrait.Repr, 1, str_),
+        (BuiltinTrait.Add, 2, -1),
+        (BuiltinTrait.Neg, 1, -1),
+    ];
+    for row in table {
+        let (builtin, count, result) = row;
+        let c = declare(["struct P { n: int }"]).checker;
+        let p = Nominal.Struct(0);
+        let ty = c.types.nominal_ty(p);
+        let ret = if result == -1 { ty } else { result };
+        let good = [ty for i in range(count)];
+        t.check_true(serves(c, builtin, good, ret), f"`{builtin.name}` of `P`");
+        t.check_true(not serves(c, builtin, good, types_defs.TYPE_FLOAT), f"{builtin.name}: result");
+        t.check_true(not serves(c, builtin, good + [ty], ret), f"{builtin.name}: one more");
+        t.check_true(not serves(c, builtin, [int_] + good, ret), f"{builtin.name}: `self`");
+        good[count - 1] = int_;
+        t.check_true(not serves(c, builtin, good, ret), f"{builtin.name}: the last parameter");
+        t.check_true(not c.diags.has_errors(), "the caller reports it");
+    }
+}
+
+# Whether `P` has the method of `builtin` when it is filed with this signature.
+fn serves(c: Checker, builtin: BuiltinTrait, params: list<int>, ret: int) -> bool {
+    file_method(c, Nominal.Struct(0), builtin.method(), params, ret);
+    let at = diag_types.span_new(0, 7, 8);
+    let found = c.proto_method(Nominal.Struct(0), builtin, at);
+    return found is not None and found == len(c.sigs) - 1;
+}
+
+# A method that is not filed is reported once, and the pair counts as failed.
+fn test_missing_operator_method() {
+    let p = declare(["struct P { n: int }"]);
+    let c = p.checker;
+    for i in range(2) {
+        let found = c.proto_method(Nominal.Struct(0), BuiltinTrait.Eq, (0, 7, 8));
+        t.check_true(found is None, "no `__eq__`");
+    }
+    let key = state_traits.nominal_trait_key(Nominal.Struct(0), BuiltinTrait.Eq);
+    t.check_true(key in c.traits.derive_failed, "`Eq` of `P` failed");
+    let lines = t.bag_lines(c.diags, p.sources, 0);
+    t.check_lines(lines, [missing("`Eq` of a struct, union or enum", "P")], "once");
+}
+
+# An operator on a value may not call a private method of another module.
+fn test_private_operator_method() {
+    let p = tests.declare_methods([
+        ("main.ty", ["import lib;", "fn main() {}"]),
+        ("lib.ty", ["pub struct P { n: int }", "impl P {", "    fn __eq__(self, o: P) -> bool { True }", "}"]),
+    ]);
+    let c = p.checker;
+    let entry = p.decls[p.id("main")].name.span;
+    let found = c.proto_method(Nominal.Struct(0), BuiltinTrait.Eq, entry);
+    t.check_true(found is not None, "the method is found");
+    t.check_lines(
+        t.bag_lines(c.diags, p.sources, 0),
+        ["method `__eq__` of `lib.P` is private / ^[main] `__eq__` is not `pub` / -[__eq__] declared here / help: mark it `pub`"],
+        "a private operator method",
+    );
+}
+
+# The gathering of `impl` blocks reports a repeated method; one that still gets here
+# is reported too, and its body is not checked.
+fn test_repeated_method() {
+    let p = declare([
+        "struct P { n: int }",
+        "impl P {",
+        "    fn a(self) {}",
+        "}",
+        "impl P {",
+        "    fn a(self) { nope; }",
+        "}",
+        "fn main() {}",
+    ]);
+    t.check_true(len(p.decls) == 2, "one of the methods, and `main`");
+    t.check_lines(
+        p.check().diag_lines(),
+        ["the method `a` is declared twice on `P` / ^[a] duplicate method"],
+        "a repeated method",
+    );
+}
+
+# The constant defaults of the fields, for the constructor.
+fn test_field_defaults() {
+    let p = declare(["const N: int = 3;", "struct P { a: int, b: int = N, c: int | None = None, d: float = 1.5 }", "fn main() {}"]);
+    let c = p.checker;
+    t.check_lines(t.bag_lines(c.diags, p.sources, 0), [], "defaults of fields");
+    let entry = c.classes.get("P");
+    if entry is None {
+        t.fail("`P` is not filed");
+        return;
+    }
+    for defaults in [entry.defaults, c.defaults_by_struct[entry.id]] {
+        let mut shown = "";
+        for value in defaults {
+            let ty = if value is None { "-" } else { c.types.name(value.ty()) };
+            shown += f"{ty} ";
+        }
+        t.check_str(shown, "- int None float ", "the defaults");
+    }
+}
+
+# A repeated field is reported and dropped.
+fn test_repeated_field() {
+    let p = declare(["struct P { a: int, a: str, b: int }", "fn main() {}"]);
+    let info = p.checker.types.class_info(0);
+    t.check_lines([field.name for field in info.fields], ["a", "b"], "a repeated field");
+}
+
+# What the checks of `return` and `?` read about the function being checked.
+fn test_function_state() {
+    let p = declare(["fn f() -> int { 1 }", "fn main() {}"]);
+    let ret = p.decls[0].ret;
+    let _ = p.check_one("f");
+    let state = p.checker.fn_state;
+    t.check_true(not state.is_main, "`f` is not the entry point");
+    if ret is not None {
+        t.check_true(state.ret_span == ret.span, "the result type of `f`");
+    }
+    let _ = p.check_one("main");
+    let entry = p.checker.fn_state;
+    t.check_true(entry.is_main and entry.ret_span is None, "the entry point");
+}
+
+# ---- The entry points ----
+
+# The uses of native-only modules come out in the order of the modules, then of the
+# source.
+fn test_native_only_uses() {
+    let p = tests.declare_methods([
+        ("main.ty", ["import lib;", "fn main() {}"]),
+        ("lib.ty", ["fn first() {}", "fn second() {}"]),
+    ]);
+    let c = p.checker;
+    for name in ["main", "second", "first"] {
+        c.ffi.record_native_only(HirNativeOnlyUse(
+            display=name,
+            source="std.net",
+            span=p.decls[p.id(name)].name.span,
+            entry_import=None,
+            kind=NativeOnlyKind.StdVirtual,
+            form=NativeOnlyForm.Call,
+        ));
+    }
+    let shown = [used.display for used in pipeline.sorted_uses(c)];
+    t.check_lines(shown, ["first", "second", "main"], "native-only uses");
+}
+
+# A program of one file may import only `std`.
+fn test_single_file() {
+    let std = t.std_table([]);
+    let table = [
+        (["import std.process;", "fn main() {", "    process.exit(1);", "}"], ""),
+        (["import lib;", "fn main() {}"], "cannot find module `lib`"),
+    ];
+    for row in table {
+        let (lines, message) = row;
+        let diags = diag_types.DiagnosticBag.new();
+        let sources = source_map.SourceMap.new();
+        let parsed = loader_mod.load_single_source_with_std_sources(
+            "main.ty",
+            t.text(lines),
+            std,
+            sources,
+            diags,
+        );
+        let program = pipeline.check_program_single_file(parsed, std, diags);
+        let found = if diags.len() == 0 { "" } else { diags.items[0].message };
+        t.check_str(found, message, "one file");
+        t.check_true((program is None) == (message != ""), "the program");
+    }
+}
+
+pub fn run() {
+    test_who_judges_must_use();
+    test_must_use_recheck();
+    test_must_use_in_definition();
+    test_looking_inside();
+    test_deferred_constructs();
+    test_containers_in_instances();
+    test_poisoned_default();
+    test_methods_of_type_params();
+    test_operator_methods();
+    test_missing_operator_method();
+    test_private_operator_method();
+    test_repeated_method();
+    test_field_defaults();
+    test_repeated_field();
+    test_function_state();
+    test_native_only_uses();
+    test_single_file();
+}

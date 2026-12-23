@@ -1,0 +1,305 @@
+# Self-tests of what a scope and a loop leave behind, and blocks that end without a value.
+
+import sema.s1b_tests_support as tests;
+
+fn test_names_end_with_their_block() {
+    tests.rejects(
+        "names end with their block",
+        [
+            "fn f(c: bool) {",
+            "    if c {",
+            "        let a = 1;",
+            "    }",
+            "    print(a);",
+            "    while c {",
+            "        let b = 1;",
+            "    }",
+            "    print(b);",
+            "    for i in range(3) {}",
+            "    print(i);",
+            "    for j in range(\"a\") {}",
+            "    print(j);",
+            "    let a = if c { let d = 1; d } else { 2 };",
+            "    print(d);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find value `a` in this scope / ^[a] not found in this scope",
+            "cannot find value `b` in this scope / ^[b] not found in this scope",
+            "cannot find value `i` in this scope / ^[i] not found in this scope",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "cannot find value `j` in this scope / ^[j] not found in this scope",
+            "cannot find value `d` in this scope / ^[d] not found in this scope",
+        ],
+    );
+}
+
+fn test_jumps_after_a_loop() {
+    tests.rejects(
+        "jumps after a loop",
+        [
+            "fn f(c: bool) {",
+            "    while c {",
+            "        break;",
+            "    }",
+            "    break;",
+            "}",
+            "fn g() {",
+            "    for i in range(3) {",
+            "        while False {}",
+            "        continue;",
+            "    }",
+            "    continue;",
+            "}",
+            "fn h() {",
+            "    for i in nope {",
+            "        break;",
+            "    }",
+            "    break;",
+            "}",
+            "fn k() {",
+            "    for i in range(\"a\") {",
+            "        for j in range(3) {}",
+            "        continue;",
+            "    }",
+            "    continue;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`break` outside of a loop / ^[break] not inside a `while` or `for` loop",
+            "`continue` outside of a loop / ^[continue] not inside a `while` or `for` loop",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`break` outside of a loop / ^[break] not inside a `while` or `for` loop",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "`continue` outside of a loop / ^[continue] not inside a `while` or `for` loop",
+        ],
+    );
+}
+
+fn test_loops_whose_header_is_wrong() {
+    tests.rejects(
+        "loops whose header is wrong",
+        [
+            "fn f() {",
+            "    for i in 3 {",
+            "        break;",
+            "    }",
+            "    break;",
+            "}",
+            "fn g() {",
+            "    for i in range() {",
+            "        nope;",
+            "        let a: str = i;",
+            "        continue;",
+            "    }",
+            "    print(i);",
+            "    for i in 1.5 {}",
+            "    print(i);",
+            "    for i in range(1, 2, 3, 4) {",
+            "        missing;",
+            "    }",
+            "    print(i);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot iterate over an `int` / ^[3] this is an `int` / note: see DESIGN.md section 3.5 / help: `for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
+            "`break` outside of a loop / ^[break] not inside a `while` or `for` loop",
+            "`range` takes 1, 2 or 3 arguments, but 0 were supplied / ^[range()] wrong number of arguments / help: `range(stop)`, `range(start, stop)` or `range(start, stop, step)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `i` in this scope / ^[i] not found in this scope",
+            "cannot iterate over a `float` / ^[1.5] this is a `float` / note: see DESIGN.md section 3.5 / help: `for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
+            "cannot find value `i` in this scope / ^[i] not found in this scope",
+            "`range` takes 1, 2 or 3 arguments, but 4 were supplied / ^[range(1, 2, 3, 4)] wrong number of arguments / help: `range(stop)`, `range(start, stop)` or `range(start, stop, step)`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot find value `i` in this scope / ^[i] not found in this scope",
+        ],
+    );
+}
+
+fn test_narrowing_in_a_while() {
+    tests.accepts(
+        "narrowing in a while",
+        [
+            "fn next(o: int | None) -> int | None { o }",
+            "fn f(o: int | None) {",
+            "    while o is not None {",
+            "        let a: int = o;",
+            "    }",
+            "    while o is None {",
+            "        break;",
+            "    }",
+            "}",
+            "fn g(mut o: int | None) {",
+            "    while o is not None {",
+            "        o = next(1);",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn next(o: int | None) -> int | None [id=0, sym=ty_user_next, mod=<entry>]",
+            "  return o:int | None",
+            "fn f(o: int | None) -> None [id=1, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  while (o:int | None is not None):bool:",
+            "    a = value(o:int | None):int",
+            "  while (o:int | None is None):bool:",
+            "    break",
+            "fn g(o: int | None) -> None [id=2, sym=ty_user_g, mod=<entry>]",
+            "  while (o:int | None is not None):bool:",
+            "    o = next(some(1:int):int | None):int | None",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_narrowing_that_a_loop_loses() {
+    tests.rejects(
+        "narrowing that a loop loses",
+        [
+            "fn next(o: int | None) -> int | None { o }",
+            "fn f(mut o: int | None) {",
+            "    while o is not None {",
+            "        let a: int = o;",
+            "        o = next(1);",
+            "    }",
+            "}",
+            "fn g(mut o: int | None) {",
+            "    if o is not None {",
+            "        for i in range(3) {",
+            "            let a: int = o;",
+            "            o = next(1);",
+            "        }",
+            "        let b: int = o;",
+            "    }",
+            "}",
+            "fn h(mut o: int | None) {",
+            "    if o is None {",
+            "        return;",
+            "    }",
+            "    while True {",
+            "        let a: int = o;",
+            "        o = next(1);",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `int`, found `int | None` / ^[o] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+            "mismatched types: expected `int`, found `int | None` / ^[o] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+            "mismatched types: expected `int`, found `int | None` / ^[o] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+            "mismatched types: expected `int`, found `int | None` / ^[o] expected `int`, found `int | None` / help: narrow it first: test it with `x is None` / `x is not None` in an `if`",
+        ],
+    );
+}
+
+fn test_the_body_of_a_loop_that_was_rejected() {
+    tests.rejects(
+        "the body of a loop that was rejected",
+        [
+            "fn f(xs: list<int>) {",
+            "    for i in range(\"a\") {",
+            "        nope;",
+            "        let a: str = i;",
+            "        missing();",
+            "    }",
+            "    for i in 3 {",
+            "        absent();",
+            "        let b: str = i;",
+            "    }",
+            "    for i in f(xs)(1) {}",
+            "    for i in 1(2) {}",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `str`, found `int` / ^[i] expected `str`, found `int`",
+            "cannot find function `missing` in this scope / ^[missing] not found in this scope",
+            "cannot iterate over an `int` / ^[3] this is an `int` / note: see DESIGN.md section 3.5 / help: `for` walks a `range(...)`, a `list<T>`, a `str`, `bytes`, or the keys of a `dict<K, V>` or a `set<T>`",
+            "cannot find function `absent` in this scope / ^[absent] not found in this scope",
+            "this expression is not callable / ^[f(xs)] not a function",
+            "this expression is not callable / ^[1] not a function",
+        ],
+    );
+}
+
+fn test_values_that_end_nothing() {
+    tests.rejects(
+        "values that end nothing",
+        [
+            "fn quiet() {}",
+            "fn one() -> int { let a = 1; a; }",
+            "fn two() -> int { let a = 1; let b = 2; b; }",
+            "fn three() -> int { nope; }",
+            "fn four() -> int { let a = 1; quiet(); }",
+            "fn five() -> Nope { 1; }",
+            "fn six(c: bool) {",
+            "    let x: Nope = if c { 1; } else { 2 };",
+            "    let y: int = if c { nope(); } else { 2 };",
+            "    let z = if c { let a = 1; a; } else { 2 };",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "missing return in function `one` returning `int` / ^[one] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <int>` on every path",
+            "missing return in function `two` returning `int` / ^[two] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <int>` on every path",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "missing return in function `three` returning `int` / ^[three] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+            "missing return in function `four` returning `int` / ^[four] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+            "value is not used / ^[1] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "value is not used / ^[1] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "cannot find function `nope` in this scope / ^[nope] not found in this scope",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+        ],
+    );
+}
+
+fn test_branches_of_a_chain_without_a_value() {
+    tests.rejects(
+        "branches of a chain without a value",
+        [
+            "fn quiet() {}",
+            "fn f(c: bool, d: bool) -> int {",
+            "    let x = if c { 1 } else if d { } else if c { quiet(); } else { 2 };",
+            "    let y = if c { 1 } else if d { 2; } else { \"a\" };",
+            "    let z = if c { } else if d { } else { };",
+            "    let w: int | None = if c { } else if d { 1; } else { None; };",
+            "    if c { 1 } else if d { let a = 1; } else { return 3; }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "this `else if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "this `else if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "value is not used / ^[2] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+            "this `else if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "`if` and `else` have incompatible types / ^[\"a\"] expected `int`, found `str` / -[1] this branch is `int`",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: give the branches a value of one type that a variable can hold, or use an `if` statement",
+            "this `else if` branch has no value / ^[}] the branch can reach its end without a value / help: give the branches a value of one type that a variable can hold, or use an `if` statement",
+            "this `else` branch has no value / ^[}] the branch can reach its end without a value / help: give the branches a value of one type that a variable can hold, or use an `if` statement",
+            "this `if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with `None`",
+            "this `else if` branch has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+            "this `else` branch has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+            "this `else if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_names_end_with_their_block();
+    test_jumps_after_a_loop();
+    test_loops_whose_header_is_wrong();
+    test_narrowing_in_a_while();
+    test_narrowing_that_a_loop_loses();
+    test_the_body_of_a_loop_that_was_rejected();
+    test_values_that_end_nothing();
+    test_branches_of_a_chain_without_a_value();
+}

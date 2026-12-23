@@ -1,0 +1,216 @@
+# Stand-ins for the passes over declarations that are not ported yet: traits,
+# `impl` blocks, unions and enums, C functions and generic items.
+#
+# As in `sema.s1_hooks`, a stand-in reports what it cannot check. The name of a
+# declaration it rejects is poisoned, so that no use of it is reported again. What
+# needs none of these passes, such as a plain `struct`, is accepted.
+
+import ast.items.EnumDecl;
+import ast.items.ExternDecl;
+import ast.items.FnDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.StructDecl;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.hir_program.HirFunction;
+import sema.mod_names;
+import sema.s1_hooks;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitInfo;
+import sema.symbols.MethodDecl;
+import sema.type_decl.TypeDecl;
+import sema.type_decl.TypeDef;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# Reports the declaration `what` of the item `name`, and poisons the name.
+fn reject_item(c: Checker, what: str, name: Ident) {
+    s1_hooks.not_ported(c, f"{what} `{name.as_str()}`", name.span);
+    c.poisoned.add(c.decl_key(name));
+}
+
+# ---- Traits and `impl` blocks ----
+
+pub trait TraitDeclarations {
+    fn register_traits(self, module: Module);
+    fn lower_types(self, module: Module) -> list<TypeDef>;
+    fn validate_traits(self);
+    fn collect_struct_traits(self, def: TypeDef);
+    fn check_conformance(self, defs: list<TypeDef>);
+    fn check_definitions(self);
+}
+
+impl TraitDeclarations for Checker {
+    # Registers the builtin traits, whose ids are their places in the list. A declared
+    # trait is rejected.
+    fn register_traits(self, module: Module) {
+        for builtin in BuiltinTrait.values() {
+            self.traits.by_name[builtin.name] = len(self.traits.infos);
+            self.traits.infos.append(TraitInfo(
+                name=builtin.name,
+                span=diag_types.span_dummy(),
+                builtin=builtin,
+                methods=[],
+                poisoned=False,
+            ));
+        }
+        for item in module.items {
+            match item {
+                Item.Trait(decl) => { reject_item(self, "the trait", decl.name); }
+                _ => {}
+            }
+        }
+    }
+
+    # Every type of `module` in order, with no traits and no methods: a `@derive` and
+    # an `impl` block are rejected.
+    fn lower_types(self, module: Module) -> list<TypeDef> {
+        let defs: list<TypeDef> = [];
+        for item in module.items {
+            match item {
+                Item.Struct(decl) => {
+                    for derived in decl.derives {
+                        let what = f"`@derive({derived.as_str()})`";
+                        s1_hooks.not_ported(self, what, derived.span);
+                    }
+                    defs.append(bare_type(TypeDecl.Struct(decl)));
+                }
+                Item.Enum(decl) => { defs.append(bare_type(TypeDecl.Enum(decl))); }
+                Item.Impl(decl) => {
+                    s1_hooks.not_ported(self, "an `impl` block", decl.header_span());
+                }
+                _ => {}
+            }
+        }
+        return defs;
+    }
+
+    # The signatures of declared traits: none is registered.
+    fn validate_traits(self) {}
+
+    # The traits of `def`: `lower_types` gives it none.
+    fn collect_struct_traits(self, def: TypeDef) {}
+
+    # Whether each type has the methods of its traits: none has a trait.
+    fn check_conformance(self, defs: list<TypeDef>) {}
+
+    # The definition-time check of trait defaults and of generic items with a bound:
+    # none is registered.
+    fn check_definitions(self) {}
+}
+
+fn bare_type(decl: TypeDecl) -> TypeDef {
+    let methods: list<MethodDecl> = [];
+    return TypeDef(decl=decl, traits=[], derived=[], methods=methods);
+}
+
+# ---- Unions, enums and C functions ----
+
+pub trait ItemDeclarations {
+    fn collect_enum_name(self, decl: EnumDecl, def: TypeDef);
+    fn collect_enum_variants(self, decl: EnumDecl);
+    fn collect_extern(self, decl: ExternDecl);
+}
+
+impl ItemDeclarations for Checker {
+    # Registers the name of a union or enum.
+    fn collect_enum_name(self, decl: EnumDecl, def: TypeDef) {
+        reject_item(self, f"the {decl.kind.noun()}", decl.name);
+    }
+
+    # The payloads of the variants of `decl`, whose name was rejected.
+    fn collect_enum_variants(self, decl: EnumDecl) {}
+
+    # Registers an `extern` block.
+    fn collect_extern(self, decl: ExternDecl) {
+        reject_item(self, "the extern block", decl.name);
+    }
+}
+
+# ---- Generic items and instances ----
+
+pub trait GenericItems {
+    fn collect_generic_class(self, decl: StructDecl, methods: list<MethodDecl>);
+    fn collect_generic_fn(self, decl: FnDecl);
+    fn validate_generic_classes(self);
+    fn validate_generic_enums(self);
+    fn check_template_must_use(self);
+    fn check_instances(self, functions: list<HirFunction>);
+    fn register_class_keys(
+        self,
+        seen: set<tuple<int, int>>,
+        span: tuple<int, int, int>,
+    ) -> bool;
+}
+
+impl GenericItems for Checker {
+    # Registers a generic struct.
+    fn collect_generic_class(self, decl: StructDecl, methods: list<MethodDecl>) {
+        reject_item(self, "the generic struct", decl.name);
+    }
+
+    # Registers a generic function.
+    fn collect_generic_fn(self, decl: FnDecl) {
+        reject_item(self, "the generic function", decl.name);
+    }
+
+    # The declarations of generic structs: none is registered.
+    fn validate_generic_classes(self) {}
+
+    # The declarations of generic unions: none is registered.
+    fn validate_generic_enums(self) {}
+
+    # The must-use judgement of generic items: none is registered.
+    fn check_template_must_use(self) {}
+
+    # Checks the bodies of the instances and the synthesized functions requested so
+    # far. No stand-in requests one.
+    fn check_instances(self, functions: list<HirFunction>) {
+        while True {
+            let body = self.generics.pending.pop_front();
+            if body is None {
+                break;
+            }
+            s1_hooks.not_ported(self, "an instance of a generic function", body.decl.name.span);
+        }
+        while True {
+            let job = self.traits.pending.pop_front();
+            if job is None {
+                break;
+            }
+            s1_hooks.not_ported(self, "a function written by the checker", job.span);
+        }
+    }
+
+    # Registers the methods of each struct, union or enum used as a table key. `seen`
+    # are the keys registered already; returns whether there was another.
+    fn register_class_keys(
+        self,
+        seen: set<tuple<int, int>>,
+        span: tuple<int, int, int>,
+    ) -> bool {
+        for id in range(self.types.len()) {
+            let nominal = key_nominal(self, id);
+            if nominal is not None {
+                if nominal.key() not in seen {
+                    seen.add(nominal.key());
+                    let name = self.types.nominal_name(nominal);
+                    s1_hooks.not_ported(self, f"`{name}` as a table key", span);
+                }
+            }
+        }
+        return False;
+    }
+}
+
+# The struct, union or enum that is the key of the table type `ty`.
+fn key_nominal(c: Checker, ty: int) -> Nominal | None {
+    match c.types.get(ty) {
+        TypeKind.Dict(key, _) => { return c.types.nominal_of(key); }
+        TypeKind.Set(key) => { return c.types.nominal_of(key); }
+        _ => { return None; }
+    }
+}

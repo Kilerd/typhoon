@@ -1,0 +1,353 @@
+# Self-tests of the value of a block, of an `if`, and of a function body.
+
+import sema.s1b_tests_support as tests;
+
+fn test_tails_of_functions() {
+    tests.accepts(
+        "tails of functions",
+        [
+            "fn value(n: int) -> int {",
+            "    n + 1",
+            "}",
+            "fn call(n: int) {",
+            "    value(n);",
+            "    print(n)",
+            "}",
+            "fn unit() {",
+            "    None",
+            "}",
+            "fn maybe(n: int) -> int | None {",
+            "    if n > 0 { n } else { None }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn value(n: int) -> int [id=0, sym=ty_user_value, mod=<entry>]",
+            "  return (n:int + 1:int):int",
+            "fn call(n: int) -> None [id=1, sym=ty_user_call, mod=<entry>]",
+            "  value(n:int):int",
+            "  print(n:int):None",
+            "fn unit() -> None [id=2, sym=ty_user_unit, mod=<entry>]",
+            "fn maybe(n: int) -> int | None [id=3, sym=ty_user_maybe, mod=<entry>]",
+            "  if (n:int > 0:int):bool:",
+            "    return some(n:int):int | None",
+            "  else:",
+            "    return None:int | None",
+            "fn main() -> None [id=4, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_branches_that_end_a_function() {
+    tests.accepts(
+        "branches that end a function",
+        [
+            "fn sign(n: int) -> int {",
+            "    if n > 0 {",
+            "        let k = n;",
+            "        k",
+            "    } else if n < 0 {",
+            "        return 2;",
+            "    } else if n == 5 {",
+            "        panic(\"five\")",
+            "    } else {",
+            "        3",
+            "    }",
+            "}",
+            "fn both(n: int) -> int {",
+            "    if n > 0 { return 1; } else { panic(\"no\"); }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn sign(n: int) -> int [id=0, sym=ty_user_sign, mod=<entry>]",
+            "  local k: int",
+            "  if (n:int > 0:int):bool:",
+            "    k = n:int",
+            "    return k:int",
+            "  else:",
+            "    if (n:int < 0:int):bool:",
+            "      return 2:int",
+            "    else:",
+            "      if (n:int == 5:int):bool:",
+            "        panic(\"five\":str)",
+            "      else:",
+            "        return 3:int",
+            "fn both(n: int) -> int [id=1, sym=ty_user_both, mod=<entry>]",
+            "  if (n:int > 0:int):bool:",
+            "    return 1:int",
+            "  else:",
+            "    panic(\"no\":str)",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_let_with_branches() {
+    tests.accepts(
+        "`let` with branches",
+        [
+            "fn main() {",
+            "    let n = 1;",
+            "    let a = if n > 0 { 1 } else { 2 };",
+            "    let mut b: int | None = if n > 0 { 1 } else { None };",
+            "    b = if n > 1 { None } else if n > 2 { 5 } else { 6 };",
+            "    let (c, mut d) = if n > 0 { (1, \"a\") } else { (2, \"b\") };",
+            "    let (e, f): tuple<int, int | None> = if n > 0 { (1, None) } else { (2, 3) };",
+            "    d = \"c\";",
+            "    print(a, b, c, d, e, f);",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local n: int",
+            "  local a: int",
+            "  local b: int | None",
+            "  local unpack.3: tuple<int, str>",
+            "  local c: int",
+            "  local d: str",
+            "  local unpack.6: tuple<int, int | None>",
+            "  local e: int",
+            "  local f: int | None",
+            "  n = 1:int",
+            "  if (n:int > 0:int):bool:",
+            "    a = 1:int",
+            "  else:",
+            "    a = 2:int",
+            "  if (n:int > 0:int):bool:",
+            "    b = some(1:int):int | None",
+            "  else:",
+            "    b = None:int | None",
+            "  if (n:int > 1:int):bool:",
+            "    b = None:int | None",
+            "  else:",
+            "    if (n:int > 2:int):bool:",
+            "      b = some(5:int):int | None",
+            "    else:",
+            "      b = some(6:int):int | None",
+            "  if (n:int > 0:int):bool:",
+            "    unpack.3 = (1:int, \"a\":str):tuple<int, str>",
+            "  else:",
+            "    unpack.3 = (2:int, \"b\":str):tuple<int, str>",
+            "  c = unpack.3:tuple<int, str>[0]:int",
+            "  d = unpack.3:tuple<int, str>[1]:str",
+            "  if (n:int > 0:int):bool:",
+            "    unpack.6 = (1:int, None:int | None):tuple<int, int | None>",
+            "  else:",
+            "    unpack.6 = (2:int, some(3:int):int | None):tuple<int, int | None>",
+            "  e = unpack.6:tuple<int, int | None>[0]:int",
+            "  f = unpack.6:tuple<int, int | None>[1]:int | None",
+            "  d = \"c\":str",
+            "  print(a:int, b:int | None, c:int, d:str, e:int, f:int | None):None",
+        ],
+    );
+}
+
+fn test_return_with_branches() {
+    tests.accepts(
+        "`return` with branches",
+        [
+            "fn one(n: int) -> int {",
+            "    return if n > 0 { 1 } else { 2 };",
+            "}",
+            "fn nothing(n: int) {",
+            "    return if n > 0 { print(1); } else { return; };",
+            "}",
+            "fn never(n: int) {",
+            "    return if n > 0 { return; } else { panic(\"x\"); };",
+            "}",
+            "fn nested(n: int) -> int {",
+            "    return if n > 0 { if n > 1 { 1 } else { return 5; } } else { 2 };",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn one(n: int) -> int [id=0, sym=ty_user_one, mod=<entry>]",
+            "  if (n:int > 0:int):bool:",
+            "    return 1:int",
+            "  else:",
+            "    return 2:int",
+            "fn nothing(n: int) -> None [id=1, sym=ty_user_nothing, mod=<entry>]",
+            "  if (n:int > 0:int):bool:",
+            "    print(1:int):None",
+            "  else:",
+            "    return",
+            "  return",
+            "fn never(n: int) -> None [id=2, sym=ty_user_never, mod=<entry>]",
+            "  if (n:int > 0:int):bool:",
+            "    return",
+            "  else:",
+            "    panic(\"x\":str)",
+            "fn nested(n: int) -> int [id=3, sym=ty_user_nested, mod=<entry>]",
+            "  if (n:int > 0:int):bool:",
+            "    if (n:int > 1:int):bool:",
+            "      return 1:int",
+            "    else:",
+            "      return 5:int",
+            "  else:",
+            "    return 2:int",
+            "fn main() -> None [id=4, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_what_every_branch_leaves() {
+    tests.accepts(
+        "what every branch leaves",
+        [
+            "fn f(n: int, o: int | None) -> int {",
+            "    let mut a: int;",
+            "    let b: int;",
+            "    let c = if o is None { a = 1; b = 2; 3 } else { a = o; b = 4; 5 };",
+            "    let d = if o is not None { o } else { return 0; };",
+            "    let e = d + o;",
+            "    a + b + c + e",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(n: int, o: int | None) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local b: int",
+            "  local c: int",
+            "  local d: int",
+            "  local e: int",
+            "  if (o:int | None is None):bool:",
+            "    a = 1:int",
+            "    b = 2:int",
+            "    c = 3:int",
+            "  else:",
+            "    a = value(o:int | None):int",
+            "    b = 4:int",
+            "    c = 5:int",
+            "  if (o:int | None is not None):bool:",
+            "    d = value(o:int | None):int",
+            "  else:",
+            "    return 0:int",
+            "  e = (d:int + value(o:int | None):int):int",
+            "  return (((a:int + b:int):int + c:int):int + e:int):int",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_every_branch_of_a_value_exits() {
+    tests.accepts(
+        "every branch of a value exits",
+        [
+            "fn f(n: int) -> int {",
+            "    let mut m = 1;",
+            "    let (a, mut b): tuple<int, int> = if n > 0 { return 1; } else { panic(\"x\"); };",
+            "    b = a;",
+            "    print(a);",
+            "    5",
+            "}",
+            "fn g(n: int) -> int {",
+            "    let mut m = 1;",
+            "    m = if n > 0 { return 1; } else { return 2; };",
+            "    m",
+            "}",
+            "fn h(n: int) -> int {",
+            "    let k: int = if n > 0 { return 1; } else { return 2; };",
+            "    k",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(n: int) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local m: int",
+            "  local a: int",
+            "  local b: int",
+            "  m = 1:int",
+            "  if (n:int > 0:int):bool:",
+            "    return 1:int",
+            "  else:",
+            "    panic(\"x\":str)",
+            "fn g(n: int) -> int [id=1, sym=ty_user_g, mod=<entry>]",
+            "  local m: int",
+            "  m = 1:int",
+            "  if (n:int > 0:int):bool:",
+            "    return 1:int",
+            "  else:",
+            "    return 2:int",
+            "fn h(n: int) -> int [id=2, sym=ty_user_h, mod=<entry>]",
+            "  local k: int",
+            "  if (n:int > 0:int):bool:",
+            "    return 1:int",
+            "  else:",
+            "    return 2:int",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_blocks_in_discard_context() {
+    tests.accepts(
+        "blocks in discard context",
+        [
+            "fn main() {",
+            "    let mut n = 1;",
+            "    if n > 0 { None }",
+            "    if n > 0 { n = 2; } else if n > 1 { print(n) } else { n = 3; }",
+            "    while n > 0 { n -= 1; None }",
+            "    for i in range(3) { print(i) }",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local n: int",
+            "  local i: int",
+            "  n = 1:int",
+            "  if (n:int > 0:int):bool:",
+            "  if (n:int > 0:int):bool:",
+            "    n = 2:int",
+            "  else:",
+            "    if (n:int > 1:int):bool:",
+            "      print(n:int):None",
+            "    else:",
+            "      n = 3:int",
+            "  while (n:int > 0:int):bool:",
+            "    n = (n:int - 1:int):int",
+            "  for i in range(0:int, 3:int, 1:int):",
+            "    print(i:int):None",
+        ],
+    );
+}
+
+fn test_dead_code_after_a_value() {
+    tests.accepts(
+        "dead code after a value",
+        [
+            "fn f(n: int) -> int {",
+            "    return 1;",
+            "    let k = if n > 0 { 1 } else { 2 };",
+            "    print(k);",
+            "    5",
+            "}",
+            "fn g(n: int) -> int {",
+            "    return 1;",
+            "    f(n);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(n: int) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local k: int",
+            "  return 1:int",
+            "fn g(n: int) -> int [id=1, sym=ty_user_g, mod=<entry>]",
+            "  return 1:int",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+pub fn run() {
+    test_tails_of_functions();
+    test_branches_that_end_a_function();
+    test_let_with_branches();
+    test_return_with_branches();
+    test_what_every_branch_leaves();
+    test_every_branch_of_a_value_exits();
+    test_blocks_in_discard_context();
+    test_dead_code_after_a_value();
+}

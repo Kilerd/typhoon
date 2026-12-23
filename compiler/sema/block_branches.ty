@@ -1,0 +1,345 @@
+# What `if` and `match` values share: each is one value made of several blocks,
+# the branches of the one and the arms of the other, which are checked in the
+# context of its position and judged together.
+
+import ast.nodes.Block;
+import ast.nodes.Expr;
+import diag.types as diag_types;
+import sema.block_types;
+import sema.block_types.Branching;
+import sema.block_types.Checked;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.NoValue;
+import sema.block_types.Outcome;
+import sema.block_types.SemiStmt;
+import sema.hir_nodes.HirExpr;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+# One branch of an `if`, or one arm of a `match`, as its diagnostics see it: how
+# they call it, the `}` that ends it, and what it produces.
+pub struct Branch {
+    kind: str
+    close: tuple<int, int, int>
+    result: BranchResult
+}
+
+# What a branch produces; a value is written at `span`.
+pub union BranchResult {
+    Value(ty: int, span: tuple<int, int, int>)
+    Diverges
+    NoValue(NoValue)
+}
+
+impl Branch {
+    # The branch `kind` whose source is `block`, checked into `checked`, whose
+    # reason for having no value it takes.
+    pub fn of(kind: str, block: Block, checked: Checked) -> Self {
+        let file = diag_types.span_file(block.span);
+        let (start, end) = (diag_types.span_start(block.span), diag_types.span_end(block.span));
+        let close = diag_types.span_new(file, max(end - 1, start), end);
+        let result = match checked.outcome {
+            Outcome.Value(tail=tail, ty=ty) => { BranchResult.Value(ty=ty, span=tail.span()) }
+            Outcome.Diverges => { BranchResult.Diverges }
+            Outcome.NoValue(missing) => {
+                checked.outcome = Outcome.NoValue(NoValue.Plain);
+                BranchResult.NoValue(missing)
+            }
+        };
+        return Branch(kind=kind, close=close, result=result);
+    }
+}
+
+# The first of `branches` with a value: its index, its type, and where it is.
+struct FirstValue {
+    index: int
+    ty: int
+    span: tuple<int, int, int>
+}
+
+fn find_first(branches: list<Branch>) -> FirstValue | None {
+    for index in range(len(branches)) {
+        match branches[index].result {
+            BranchResult.Value(ty=ty, span=span) => {
+                return FirstValue(index=index, ty=ty, span=span);
+            }
+            _ => {}
+        }
+    }
+    return None;
+}
+
+# The type of the first of `branches` with a value.
+pub fn first_type(branches: list<Branch>) -> int | None {
+    let first = find_first(branches);
+    if first is None {
+        return None;
+    }
+    return first.ty;
+}
+
+pub trait BranchChecks {
+    fn check_branching(self, parts: Branching, ctx: Context) -> Checked;
+    fn judge_branches(self, construct: Construct, ctx: Context, branches: list<Branch>) -> int;
+    fn check_misplaced_branching(self, expr: Expr) -> HirExpr;
+    fn report_uninferred(self, parts: Branching);
+}
+
+impl BranchChecks for Checker {
+    # Checks the `if`, `match` or compile-time value `parts`, whose branches are in
+    # `ctx`.
+    fn check_branching(self, parts: Branching, ctx: Context) -> Checked {
+        match parts {
+            Branching.If(chain) => { return self.check_if_value(chain, ctx); }
+            Branching.Match(dispatch) => { return self.check_match_value(dispatch, ctx); }
+            Branching.Reflect(value) => { return self.check_reflect_value(value, ctx); }
+        }
+    }
+
+    # Reports what is wrong with the branches of an `if` or the arms of a `match`
+    # together, branch types that differ without a target and branches without a
+    # value, and returns its type.
+    fn judge_branches(self, construct: Construct, ctx: Context, branches: list<Branch>) -> int {
+        let first = find_first(branches);
+        let values = value_types(branches);
+        let ty = joined_type(ctx, first, values, branches);
+        for index in range(len(branches)) {
+            let branch = branches[index];
+            match branch.result {
+                BranchResult.Value(ty=found, span=span) => {
+                    if first is not None {
+                        if ctx == Context.NoTarget and index != first.index {
+                            report_branch_types(self, construct, first, found, span);
+                        }
+                    }
+                }
+                BranchResult.NoValue(missing) => {
+                    report_without_value(self, construct, branch, missing, ctx, values);
+                }
+                BranchResult.Diverges => {}
+            }
+        }
+        return ty;
+    }
+
+    # An `if` or `match` value where no value position takes it, which only error
+    # recovery reaches: its branches are still checked, and it stands for an error.
+    fn check_misplaced_branching(self, expr: Expr) -> HirExpr {
+        let parts = block_types.branching_expr(expr);
+        if parts is not None {
+            let _ = self.check_branching(parts, Context.unknown());
+        }
+        return self.error_expr(expr.span);
+    }
+
+    # Reports an `if` or a `match` that initializes a `let` without a type when none
+    # of its branches has a value.
+    fn report_uninferred(self, parts: Branching) {
+        let construct = parts.construct();
+        let (part, statement) = match construct {
+            Construct.If => { ("branch", "an `if` statement") }
+            Construct.Match => { ("arm", "a `match` statement") }
+            Construct.ConstMatch => { ("arm", "a `const match` statement") }
+            Construct.ConstIf => { ("branch", "a `const if` statement") }
+            Construct.ConstBuild => { ("field", "an explicit type annotation") }
+        };
+        let keyword = construct.keyword();
+        let diag = diag_types.Diagnostic.error(
+            f"cannot infer the type of this `{keyword}`: every branch exits",
+        );
+        diag.add_label(parts.span(), f"no {part} of this `{keyword}` produces a value");
+        if construct == Construct.ConstBuild {
+            diag.add_help("annotate the variable type explicitly");
+        } else {
+            diag.add_help(f"use {statement}, or annotate the type");
+        }
+        self.error(diag);
+    }
+}
+
+# The type of each branch with a value.
+fn value_types(branches: list<Branch>) -> list<int> {
+    let out: list<int> = [];
+    for branch in branches {
+        match branch.result {
+            BranchResult.Value(ty=ty, ..) => { out.append(ty); }
+            _ => {}
+        }
+    }
+    return out;
+}
+
+fn all_are(types: list<int>, wanted: int) -> bool {
+    for ty in types {
+        if ty != wanted {
+            return False;
+        }
+    }
+    return True;
+}
+
+fn lacks_value(branches: list<Branch>) -> bool {
+    for branch in branches {
+        match branch.result {
+            BranchResult.NoValue(_) => { return True; }
+            _ => {}
+        }
+    }
+    return False;
+}
+
+fn joined_type(
+    ctx: Context,
+    first: FirstValue | None,
+    values: list<int>,
+    branches: list<Branch>,
+) -> int {
+    match ctx {
+        Context.Target(ty=ty, ..) => { return ty; }
+        Context.Discard(_) => { return types_defs.TYPE_UNIT; }
+        Context.NoTarget => {}
+    }
+    if first is None {
+        return types_defs.TYPE_ERROR;
+    }
+    # A branch without a value already says that a variable cannot hold `None`.
+    if first.ty == types_defs.TYPE_UNIT and lacks_value(branches) {
+        return types_defs.TYPE_ERROR;
+    }
+    if all_are(values, first.ty) {
+        return first.ty;
+    }
+    return types_defs.TYPE_ERROR;
+}
+
+# Reports a branch of type `found` at `span` that differs from the first one with a
+# value, without an expected type.
+fn report_branch_types(
+    c: Checker,
+    construct: Construct,
+    first: FirstValue,
+    found: int,
+    span: tuple<int, int, int>,
+) {
+    let (error, unit) = (types_defs.TYPE_ERROR, types_defs.TYPE_UNIT);
+    if first.ty == found or first.ty == error or found == error {
+        return;
+    }
+    let (want, got) = (c.types.name(first.ty), c.types.name(found));
+    let message = match construct {
+        Construct.If => { "`if` and `else` have incompatible types" }
+        Construct.Match => { "`match` arms have incompatible types" }
+        Construct.ConstMatch => { "`const match` arms have incompatible types" }
+        Construct.ConstIf => { "`const if` branches have incompatible types" }
+        Construct.ConstBuild => { "`const build` body has an incompatible type" }
+    };
+    let diag = diag_types.Diagnostic.error(message);
+    diag.add_label(span, f"expected `{want}`, found `{got}`");
+    if first.span != span {
+        diag.add_secondary(first.span, f"this branch is `{want}`");
+    } else {
+        diag.add_note(f"an earlier variant arm produced `{want}`");
+    }
+    if first.ty == unit or found == unit {
+        let value = if first.ty == unit { got } else { want };
+        diag.add_help(f"annotate the type, e.g. `let x: {value} | None = {construct.keyword()} ...`");
+    }
+    c.error(diag);
+}
+
+# Reports the branch `branch` that can reach its end without a value. In a target
+# context it could end in a value of the target; in the no-target one, in a value
+# of the type every other branch with a value has, `values`.
+fn report_without_value(
+    c: Checker,
+    construct: Construct,
+    branch: Branch,
+    missing: NoValue,
+    ctx: Context,
+    values: list<int>,
+) {
+    let semi: SemiStmt | None = match missing {
+        NoValue.Semi(stmt) => { stmt }
+        NoValue.Plain => { None }
+    };
+    let mut target: int | None = None;
+    let mut judged = True;
+    match ctx {
+        Context.Discard(_) => { judged = False; }
+        Context.Target(ty=ty, ..) => {
+            target = ty;
+            # The target is unknown after an error.
+            judged = ty != types_defs.TYPE_ERROR;
+        }
+        Context.NoTarget => {}
+    }
+    if not judged {
+        if semi is not None {
+            c.report_unused(semi);
+        }
+        return;
+    }
+    let diag = diag_types.Diagnostic.error(f"this {branch.kind} has no value");
+    diag.add_label(branch.close, "the branch can reach its end without a value");
+    if semi is not None {
+        if fits_branch(c, semi, target, values) {
+            diag.add_secondary(semi.semi, "help: remove this `;`");
+            c.report_replacing(diag, semi);
+            return;
+        }
+        c.report_unused(semi);
+    }
+    diag.add_help(missing_value_help(c, construct, target, values));
+    c.error(diag);
+}
+
+fn missing_value_help(
+    c: Checker,
+    construct: Construct,
+    target: int | None,
+    values: list<int>,
+) -> str {
+    let mut wanted = target;
+    if target is not None {
+        if c.types.as_optional(target) is not None {
+            return "end the branch with `None`";
+        }
+    } else if len(values) > 0 {
+        wanted = values[0];
+    }
+    if wanted is not None {
+        if wanted != types_defs.TYPE_UNIT and wanted != types_defs.TYPE_ERROR {
+            return f"end the branch with an expression of type `{c.types.name(wanted)}`";
+        }
+    }
+    match construct {
+        Construct.If => {
+            return "give the branches a value of one type that a variable can hold, or use an `if` statement";
+        }
+        Construct.Match => {
+            return "give the arms a value of one type that a variable can hold, or use a `match` statement";
+        }
+        Construct.ConstMatch => {
+            return "give the matched arm a value that a variable can hold, or use a `const match` statement";
+        }
+        Construct.ConstIf => {
+            return "give the taken branch a value that a variable can hold, or use a `const if` statement";
+        }
+        Construct.ConstBuild => { return "end the `const build` body with a value for the field"; }
+    }
+}
+
+# Whether `semi` could be the value of a branch: with a `target`, it could be
+# assigned to it; without one, a variable can hold its type, and every branch with
+# a value has exactly that type.
+fn fits_branch(c: Checker, semi: SemiStmt, target: int | None, values: list<int>) -> bool {
+    if target is not None {
+        return c.could_be(semi, target);
+    }
+    if semi.ty == types_defs.TYPE_UNIT or semi.ty == types_defs.TYPE_ERROR {
+        return False;
+    }
+    return all_are(values, semi.ty);
+}

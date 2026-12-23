@@ -1,0 +1,178 @@
+# Stand-ins for the passes that check `match` and compile-time reflection, which are
+# not ported yet. As in `sema.s1_hooks`, each reports what it cannot check.
+#
+# Of the code after a rejected construct, nothing is reported for what the construct
+# might have done: every local it could assign counts as assigned, and it counts as
+# never falling through.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.types.Ident;
+import sema.block_types.Checked;
+import sema.block_types.Context;
+import sema.block_types.MatchParts;
+import sema.block_types.Outcome;
+import sema.block_types.ReflectValue;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirStmt;
+import sema.narrow;
+import sema.s1_hooks;
+import sema.state.Checker;
+import sema.state_fn.Flow;
+
+# The result of a rejected value written at `span`, whose branches are in `ctx`.
+fn rejected(ctx: Context, span: tuple<int, int, int>) -> Checked {
+    match ctx {
+        Context.Discard(_) => { return Checked.bare(Outcome.Diverges); }
+        _ => { return Checked.bare(Outcome.reported(span)); }
+    }
+}
+
+pub trait MatchChecks {
+    fn check_match(self, parts: MatchParts) -> tuple<HirStmt | None, Flow>;
+    fn check_match_value(self, parts: MatchParts, ctx: Context) -> Checked;
+}
+
+impl MatchChecks for Checker {
+    # A `match` statement.
+    fn check_match(self, parts: MatchParts) -> tuple<HirStmt | None, Flow> {
+        s1_hooks.not_ported(self, "a `match`", parts.keyword);
+        self.assume_arms_ran(parts.arms);
+        return (None, Flow.Diverges);
+    }
+
+    # A `match` whose value is used, whose arms are in `ctx`.
+    fn check_match_value(self, parts: MatchParts, ctx: Context) -> Checked {
+        s1_hooks.not_ported(self, "a `match`", parts.keyword);
+        self.assume_arms_ran(parts.arms);
+        return rejected(ctx, parts.span);
+    }
+}
+
+pub trait ReflectionChecks {
+    fn check_reflect_stmt(self, stmt: ReflectStmt) -> tuple<HirStmt | None, Flow>;
+    fn check_reflect_value(self, value: ReflectValue, ctx: Context) -> Checked;
+    fn check_reflect_expr(self, expr: Expr, reflect: ReflectExpr) -> HirExpr;
+    fn check_reflect_assign(
+        self,
+        reflect: ReflectExpr,
+        target_span: tuple<int, int, int>,
+        value: Expr,
+    ) -> HirStmt | None;
+    fn compile_error_arg(self, expr: Expr) -> Expr | None;
+    fn check_compile_error(self, message: Expr, span: tuple<int, int, int>);
+    fn check_descriptor_name(self, name: Ident) -> HirExpr | None;
+    fn reject_descriptor_assign(self, target: Expr) -> bool;
+}
+
+impl ReflectionChecks for Checker {
+    # `const match`, `const if` or `const for` as a statement.
+    fn check_reflect_stmt(self, stmt: ReflectStmt) -> tuple<HirStmt | None, Flow> {
+        match stmt {
+            ReflectStmt.ConstMatch(dispatch) => {
+                s1_hooks.not_ported(self, "a `const match`", dispatch.keyword);
+                self.assume_const_match_ran(dispatch);
+            }
+            ReflectStmt.ConstIf(chain) => {
+                s1_hooks.not_ported(self, "a `const if`", chain.keyword);
+                self.assume_const_if_ran(chain);
+            }
+            ReflectStmt.ConstFor(unrolled) => {
+                s1_hooks.not_ported(self, "a `const for`", unrolled.keyword);
+                self.assume_const_for_ran(unrolled);
+            }
+        }
+        return (None, Flow.Diverges);
+    }
+
+    # A compile-time construct whose value is used, whose blocks are in `ctx`.
+    fn check_reflect_value(self, value: ReflectValue, ctx: Context) -> Checked {
+        match value {
+            ReflectValue.Match(dispatch=dispatch, ..) => {
+                s1_hooks.not_ported(self, "a `const match`", dispatch.keyword);
+                self.assume_const_match_ran(dispatch);
+            }
+            ReflectValue.If(chain=chain, ..) => {
+                s1_hooks.not_ported(self, "a `const if`", chain.keyword);
+                self.assume_const_if_ran(chain);
+            }
+            ReflectValue.Build(build=build, ..) => {
+                s1_hooks.not_ported(self, "a `const build`", build.keyword);
+                self.assume_const_build_ran(build);
+            }
+        }
+        return rejected(ctx, value.span());
+    }
+
+    # `@field(...)`, `@type_name(...)` and the other compile-time expressions.
+    fn check_reflect_expr(self, expr: Expr, reflect: ReflectExpr) -> HirExpr {
+        s1_hooks.not_ported(self, "compile-time reflection", expr.span);
+        return self.error_expr(expr.span);
+    }
+
+    # `@field(x, f) = value`
+    fn check_reflect_assign(
+        self,
+        reflect: ReflectExpr,
+        target_span: tuple<int, int, int>,
+        value: Expr,
+    ) -> HirStmt | None {
+        s1_hooks.not_ported(self, "compile-time reflection", target_span);
+        return None;
+    }
+
+    # The message of `expr` when it is a `@compile_error(...)`, which diverges.
+    fn compile_error_arg(self, expr: Expr) -> Expr | None {
+        match expr.kind {
+            ExprKind.Reflect(ReflectExpr.Meta(MetaExpr.CompileError(message))) => {
+                return message;
+            }
+            _ => { return None; }
+        }
+    }
+
+    # `@compile_error(message)`
+    fn check_compile_error(self, message: Expr, span: tuple<int, int, int>) {
+        s1_hooks.not_ported(self, "`@compile_error`", span);
+    }
+
+    # The error for a compile-time name read as a value; `None` for any other name.
+    fn check_descriptor_name(self, name: Ident) -> HirExpr | None {
+        if not self.fn_state.reflect.bindings.contains(name.as_str()) {
+            return None;
+        }
+        s1_hooks.not_ported(self, f"the compile-time name `{name.as_str()}`", name.span);
+        return self.error_expr(name.span);
+    }
+
+    # Rejects an assignment to a compile-time name or a property of one; `False` for
+    # any other target.
+    fn reject_descriptor_assign(self, target: Expr) -> bool {
+        let name = descriptor_of(target);
+        if name is None {
+            return False;
+        }
+        if not self.fn_state.reflect.bindings.contains(name.as_str()) {
+            return False;
+        }
+        s1_hooks.not_ported(self, f"the compile-time name `{name.as_str()}`", target.span);
+        return True;
+    }
+}
+
+# `f` for the targets `f` and `f.name`.
+fn descriptor_of(target: Expr) -> Ident | None {
+    match target.kind {
+        ExprKind.Name(name) => { return name; }
+        ExprKind.Attribute(base=base, ..) => {
+            match base.kind {
+                ExprKind.Name(name) => { return name; }
+                _ => { return None; }
+            }
+        }
+        _ => { return None; }
+    }
+}

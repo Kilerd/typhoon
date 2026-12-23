@@ -137,26 +137,35 @@ pub fn merge_single(source: str, std: StdSources) -> Merged {
 # ---- Writing results ----
 
 # The source text of `span`, or `file:start` for an empty one.
-fn span_text(m: Merged, span: tuple<int, int, int>) -> str {
-    let source = m.sources.span_text(span);
+fn span_text(sources: source_map.SourceMap, span: tuple<int, int, int>) -> str {
+    let source = sources.span_text(span);
     if source is not None {
         if source != "" {
             return source;
         }
     }
-    return f"{m.sources.name(span[0])}:{span[1]}";
+    return f"{sources.name(span[0])}:{span[1]}";
 }
 
 # The diagnostics from the one numbered `start` on: the message, each label as
 # `^` (primary) or `-` with the text it covers, then the notes and the helps.
 pub fn diag_lines(m: Merged, start: int) -> list<str> {
+    return bag_lines(m.diags, m.sources, start);
+}
+
+# `diag_lines` for the diagnostics `diags` of the files `sources`.
+pub fn bag_lines(
+    diags: diag_types.DiagnosticBag,
+    sources: source_map.SourceMap,
+    start: int,
+) -> list<str> {
     let out: list<str> = [];
-    for i in range(start, m.diags.len()) {
-        let diag = m.diags.items[i];
+    for i in range(start, diags.len()) {
+        let diag = diags.items[i];
         let parts = [diag.message];
         for label in diag.labels {
             let mark = if label.style == diag_types.LabelStyle.Primary { "^" } else { "-" };
-            parts.append(f"{mark}[{span_text(m, label.span)}] {label.message}");
+            parts.append(f"{mark}[{span_text(sources, label.span)}] {label.message}");
         }
         for note in diag.notes {
             parts.append(f"note: {note}");
@@ -191,8 +200,8 @@ pub fn use_lines(m: Merged) -> list<str> {
     let out: list<str> = [];
     for item in m.program.checker.ffi.native_only_uses {
         let via = item.entry_import;
-        let reached = if via is None { "entry" } else { span_text(m, via) };
-        out.append(f"{item.display} from {item.source}: {item.kind.name} {item.form.name} [{span_text(m, item.span)}] {reached}");
+        let reached = if via is None { "entry" } else { span_text(m.sources, via) };
+        out.append(f"{item.display} from {item.source}: {item.kind.name} {item.form.name} [{span_text(m.sources, item.span)}] {reached}");
     }
     return out;
 }

@@ -1,0 +1,290 @@
+# The first pass over a program: structs, unions and enums, constants and function
+# signatures are collected, so that every declaration may refer to every other one
+# in any order.
+#
+# The order matters: type names come first, so that fields and signatures may
+# mention types declared later, and the type itself; constants next, because a field
+# default may use one; then field and payload types; then the signatures of free
+# functions and of methods, in the order their bodies are checked. Last, every
+# layout is frozen.
+
+import ast.items.ConstDecl;
+import ast.items.FnDecl;
+import ast.items.Item;
+import ast.items.Module;
+import ast.items.StructDecl;
+import ast.nodes.Expr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.consts;
+import sema.mod_names;
+import sema.resolve;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_modules;
+import sema.symbols.ConstEntry;
+import sema.symbols.ConstValue;
+import sema.symbols.StructEntry;
+import sema.type_decl.TypeDecl;
+import sema.type_decl.TypeDef;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+import sema.types_layout;
+import sema.types_names;
+
+pub trait DeclarationPass {
+    fn collect_items(self, module: Module, defs: list<TypeDef>) -> list<FnDecl>;
+    fn constant_default(self, expr: Expr | None, ty: int) -> ConstValue | None;
+    fn duplicate_name(self, key: str, span: tuple<int, int, int>) -> bool;
+}
+
+impl DeclarationPass for Checker {
+    # Collects every item of `module`, whose types are `defs` in the same order, and
+    # returns the functions whose bodies are to be checked, by function id.
+    fn collect_items(self, module: Module, defs: list<TypeDef>) -> list<FnDecl> {
+        for def in defs {
+            match def.decl {
+                TypeDecl.Struct(decl) => { collect_struct_name(self, decl, def); }
+                TypeDecl.Enum(decl) => { self.collect_enum_name(decl, def); }
+            }
+        }
+        for item in module.items {
+            match item {
+                Item.Extern(decl) => { self.collect_extern(decl); }
+                _ => {}
+            }
+        }
+        for item in module.items {
+            match item {
+                Item.Const(decl) => { collect_const(self, decl); }
+                _ => {}
+            }
+        }
+        self.validate_traits();
+        for def in defs {
+            self.collect_struct_traits(def);
+        }
+        self.validate_generic_classes();
+        self.validate_generic_enums();
+        for def in defs {
+            match def.decl {
+                TypeDecl.Struct(decl) => { collect_struct_fields(self, decl); }
+                TypeDecl.Enum(decl) => { self.collect_enum_variants(decl); }
+            }
+        }
+        let decls = collect_functions(self, module, defs);
+        self.types.freeze_layouts();
+        return decls;
+    }
+
+    # The constant value of the default `expr` of a field or parameter of type `ty`;
+    # `None` without one, or after reporting it.
+    fn constant_default(self, expr: Expr | None, ty: int) -> ConstValue | None {
+        if expr is None {
+            return None;
+        }
+        let value = self.eval_const(expr);
+        if value is None {
+            return None;
+        }
+        if not self.assignable(ty, value.ty()) {
+            self.mismatch(expr.span, ty, value.ty());
+            return None;
+        }
+        return value;
+    }
+
+    # Reports a name whose key is taken by another item already.
+    fn duplicate_name(self, key: str, span: tuple<int, int, int>) -> bool {
+        let previous = previous_definition(self, key);
+        if previous is None {
+            return False;
+        }
+        let name = state_modules.bare(key);
+        # A builtin trait has no definition to point at.
+        if diag_types.span_is_dummy(previous) {
+            let diag = diag_types.Diagnostic.error(f"`{name}` is the name of a builtin trait");
+            diag.add_label(span, "pick another name");
+            diag.add_note("see DESIGN.md section 3.11");
+            self.error(diag);
+            return True;
+        }
+        let diag = diag_types.Diagnostic.error(f"the name `{name}` is defined multiple times");
+        diag.add_label(span, f"`{name}` redefined here");
+        diag.add_secondary(previous, "previous definition here");
+        self.error(diag);
+        return True;
+    }
+}
+
+# Where the item with the key `key` is defined already; dummy for a builtin trait.
+fn previous_definition(c: Checker, key: str) -> tuple<int, int, int> | None {
+    if key in c.fn_index {
+        return c.sigs[c.fn_index[key]].name_span;
+    }
+    if key in c.consts {
+        return c.consts[key].span;
+    }
+    let entry = c.classes.get(key);
+    if entry is not None {
+        return entry.name_span;
+    }
+    if key in c.enums {
+        return c.enums[key].name_span;
+    }
+    let block = c.ffi.block_span(key);
+    if block is not None {
+        return block;
+    }
+    let generic = c.generics.name_span(key);
+    if generic is not None {
+        return generic;
+    }
+    let declared = c.trait_name_span(key);
+    if declared is not None {
+        return declared;
+    }
+    # A builtin trait is named bare in every module.
+    let builtin = c.trait_name_span(state_modules.bare(key));
+    if builtin is not None {
+        if diag_types.span_is_dummy(builtin) {
+            return builtin;
+        }
+    }
+    return None;
+}
+
+# Registers a struct name, before any field type is resolved.
+fn collect_struct_name(c: Checker, decl: StructDecl, def: TypeDef) {
+    if len(decl.generics) > 0 {
+        c.collect_generic_class(decl, def.methods);
+        return;
+    }
+    let key = c.decl_key(decl.name);
+    if c.duplicate_name(key, decl.name.span) {
+        c.poisoned.add(key);
+        return;
+    }
+    let path = StructPath(
+        module=state_modules.path_of_key(key),
+        base=decl.name.name,
+        args=[],
+    );
+    let (id, _) = c.types.declare_struct(path);
+    c.classes.insert(key, StructEntry(id=id, name_span=decl.name.span, defaults=[]));
+}
+
+# Resolves the field types and the constant defaults of a struct.
+fn collect_struct_fields(c: Checker, decl: StructDecl) {
+    let key = c.decl_key(decl.name);
+    let entry = c.classes.get(key);
+    if entry is None {
+        return;
+    }
+    c.display_from(decl.name.span);
+    let fields: list<FieldInfo> = [];
+    let defaults: list<ConstValue | None> = [];
+    for field in decl.fields {
+        let ty = c.resolve_type(field.ty);
+        let name = field.name.as_str();
+        if ty == types_defs.TYPE_UNIT {
+            let diag = diag_types.Diagnostic.error(
+                f"the field `{name}` cannot have type `None`",
+            );
+            diag.add_label(field.ty.span, "`None` is not a value type");
+            c.error(diag);
+        }
+        let previous = index_of(fields, name);
+        if previous is not None {
+            let diag = diag_types.Diagnostic.error(f"the field `{name}` is declared twice");
+            diag.add_label(field.name.span, "duplicate field");
+            diag.add_secondary(decl.fields[previous].name.span, "first declared here");
+            c.error(diag);
+            continue;
+        }
+        let default = c.constant_default(field.default, ty);
+        fields.append(FieldInfo(name=name, ty=ty));
+        defaults.append(default);
+    }
+    c.types.set_fields(entry.id, fields);
+    c.defaults_by_struct[entry.id] = [default for default in defaults];
+    entry.defaults = defaults;
+}
+
+fn index_of(fields: list<FieldInfo>, name: str) -> int | None {
+    for index in range(len(fields)) {
+        if fields[index].name == name {
+            return index;
+        }
+    }
+    return None;
+}
+
+fn collect_const(c: Checker, decl: ConstDecl) {
+    let key = c.decl_key(decl.name);
+    c.display_from(decl.name.span);
+    let declared = c.resolve_type(decl.ty);
+    let value = c.eval_const(decl.value);
+    if value is None {
+        c.poisoned.add(key);
+        return;
+    }
+    if declared == types_defs.TYPE_ERROR {
+        c.poisoned.add(key);
+        return;
+    }
+    if c.types.as_optional(declared) is None and value.ty() != declared {
+        c.mismatch(decl.value.span, declared, value.ty());
+        c.poisoned.add(key);
+        return;
+    }
+    if c.duplicate_name(key, decl.name.span) {
+        return;
+    }
+    c.consts[key] = ConstEntry(value=value, span=decl.name.span);
+}
+
+# Records the signatures of every function in the order their bodies are checked:
+# `defs` holds the types in module order, so the functions of each are numbered
+# where it is declared.
+fn collect_functions(c: Checker, module: Module, defs: list<TypeDef>) -> list<FnDecl> {
+    let decls: list<FnDecl> = [];
+    let mut next = 0;
+    for item in module.items {
+        match item {
+            Item.Fn(decl) => {
+                if len(decl.generics) > 0 {
+                    c.collect_generic_fn(decl);
+                } else if c.collect_fn(decl, len(decls), None) {
+                    decls.append(decl);
+                }
+            }
+            Item.Struct(_) | Item.Enum(_) => {
+                if next < len(defs) {
+                    collect_methods(c, defs[next], decls);
+                    next += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    return decls;
+}
+
+# Records the signatures of the methods and associated functions of a type that is
+# not generic; those of a generic one are instantiated on first use.
+fn collect_methods(c: Checker, def: TypeDef, decls: list<FnDecl>) {
+    if len(def.decl.generics()) > 0 {
+        return;
+    }
+    let nominal = c.nominal_by_key(c.decl_key(def.decl.name()));
+    if nominal is None {
+        return;
+    }
+    for method in def.methods {
+        if c.collect_fn(method.decl, len(decls), nominal) {
+            decls.append(method.decl);
+        }
+    }
+}

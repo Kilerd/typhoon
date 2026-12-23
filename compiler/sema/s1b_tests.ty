@@ -1,0 +1,32 @@
+# Self-tests of the check of whole programs: values, blocks, control flow, stores,
+# calls, declarations and methods, and what is not ported yet.
+
+import sema.s1b_tests_blocks;
+import sema.s1b_tests_calls;
+import sema.s1b_tests_decls;
+import sema.s1b_tests_errors;
+import sema.s1b_tests_flow;
+import sema.s1b_tests_hooks;
+import sema.s1b_tests_methods;
+import sema.s1b_tests_nodes;
+import sema.s1b_tests_scopes;
+import sema.s1b_tests_standins;
+import sema.s1b_tests_stores;
+import sema.s1b_tests_values;
+import sema.s1b_tests_wording;
+
+pub fn run_s1b_self_test() {
+    s1b_tests_values.run();
+    s1b_tests_blocks.run();
+    s1b_tests_scopes.run();
+    s1b_tests_flow.run();
+    s1b_tests_stores.run();
+    s1b_tests_calls.run();
+    s1b_tests_decls.run();
+    s1b_tests_methods.run();
+    s1b_tests_errors.run();
+    s1b_tests_nodes.run();
+    s1b_tests_hooks.run();
+    s1b_tests_standins.run();
+    s1b_tests_wording.run();
+}

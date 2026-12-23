@@ -1,0 +1,380 @@
+# The builtin functions that belong to the passes for `bytes`, protocols, `Result`
+# and the standard library: `print`, `repr`, `panic`, `bytes`, `ord`, `chr`, the bit
+# conversions of `float`, and `std.process.exit`.
+
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.builtin_args;
+import sema.exprs_builtins;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_std.StdFn;
+import sema.mod_names;
+import sema.rules_types;
+import sema.rules_values;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait BuiltinRules {
+    fn bytes_lit(self, data: bytes, span: tuple<int, int, int>) -> HirExpr;
+    fn bytes_len_expr(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr;
+    fn check_bytes_builtin(
+        self,
+        builtin: str,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn check_float_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn is_float_from_bits(self, base: Expr, attr: Ident) -> bool;
+    fn check_float_from_bits(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr;
+    fn check_print(self, stderr: bool, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr;
+    fn check_repr_builtin(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr;
+    fn builtin_panic_args(self, expr: Expr) -> list<Arg> | None;
+    fn check_panic(self, args: list<Arg>, span: tuple<int, int, int>) -> HirStmt | None;
+    fn panic_as_value(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr;
+    fn std_process_exit_args(self, expr: Expr) -> list<Arg> | None;
+    fn check_process_exit(self, args: list<Arg>, span: tuple<int, int, int>) -> HirStmt | None;
+}
+
+impl BuiltinRules for Checker {
+    # ---- bytes ----
+
+    # Lowers a literal `b"..."`.
+    fn bytes_lit(self, data: bytes, span: tuple<int, int, int>) -> HirExpr {
+        return bytes_expr(HirBytesExpr.Literal(data), types_defs.TYPE_BYTES, span);
+    }
+
+    # Lowers `len(b)` on `bytes`.
+    fn bytes_len_expr(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr {
+        return bytes_expr(HirBytesExpr.Len(value), types_defs.TYPE_INT, span);
+    }
+
+    # `bytes()`, `ord(s)` and `chr(n)`.
+    fn check_bytes_builtin(
+        self,
+        builtin: str,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        match builtin {
+            "bytes" => { return check_bytes_ctor(self, args, span); }
+            "ord" => { return check_ord(self, args, span); }
+            _ => { return check_chr(self, args, span); }
+        }
+    }
+
+    # ---- float ----
+
+    # `x.to_bits()` on a `float`.
+    fn check_float_method(
+        self,
+        recv: HirExpr,
+        name: Ident,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if name.as_str() == "to_bits" {
+            if self.builtin_args("float", "to_bits", args, [], span) is None {
+                return self.error_expr(span);
+            }
+            return bytes_expr(HirBytesExpr.FloatToBits(recv), types_defs.TYPE_INT, span);
+        }
+        check_args(self, args);
+        let diag = diag_types.Diagnostic.error(f"`float` has no method `{name.as_str()}`");
+        diag.add_label(name.span, "unknown method");
+        diag.add_help("`float` has `to_bits`");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # Whether `base.attr` is `float.from_bits` and no local named `float` is in scope.
+    fn is_float_from_bits(self, base: Expr, attr: Ident) -> bool {
+        match base.kind {
+            ExprKind.Name(name) => {
+                if name.as_str() != "float" or attr.as_str() != "from_bits" {
+                    return False;
+                }
+                return not self.fn_state.scope.contains("float");
+            }
+            _ => { return False; }
+        }
+    }
+
+    # `float.from_bits(n)`
+    fn check_float_from_bits(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+        let checked = self.builtin_args("float", "from_bits", args, [types_defs.TYPE_INT], span);
+        if checked is None {
+            return self.error_expr(span);
+        }
+        return bytes_expr(HirBytesExpr.FloatFromBits(checked[0]), types_defs.TYPE_FLOAT, span);
+    }
+
+    # ---- Printing ----
+
+    # `print(...)` and `eprint(...)`.
+    fn check_print(self, stderr: bool, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+        let values: list<HirExpr> = [];
+        for arg in args {
+            let value = self.check_expr(arg.value);
+            if value.ty == types_defs.TYPE_UNIT {
+                let diag = diag_types.Diagnostic.error("cannot print a value of type `None`");
+                diag.add_label(value.span, "this expression produces no value");
+                self.error(diag);
+                continue;
+            }
+            if value.ty == types_defs.TYPE_ERROR {
+                continue;
+            }
+            # A struct prints through its `__repr__`.
+            if not self.ensure_repr(value.ty, value.span) {
+                not_printable(self, value);
+                continue;
+            }
+            values.append(value);
+        }
+        let kind = HirExprKind.Print(args=values, stderr=stderr);
+        return HirExpr.new(kind, types_defs.TYPE_UNIT, span);
+    }
+
+    # `repr(x)`: the text `print` writes for `x` inside a container, as a `str`.
+    fn check_repr_builtin(self, value: HirExpr, span: tuple<int, int, int>) -> HirExpr {
+        if value.ty == types_defs.TYPE_ERROR {
+            return self.error_expr(span);
+        }
+        if self.ensure_repr(value.ty, value.span) {
+            return self.repr_value(value, span);
+        }
+        if not self.derive_failed_in(value.ty, [BuiltinTrait.Repr]) {
+            let found = self.types.name(value.ty);
+            let diag = diag_types.Diagnostic.error(f"`repr` is not defined for `{found}`");
+            diag.add_label(value.span, f"this is {assign.a_type(found)}");
+            diag.add_help("a struct needs `__repr__` (derive or implement `Repr`)");
+            diag.add_note("see DESIGN.md section 3.11");
+            self.error(diag);
+        }
+        return self.error_expr(span);
+    }
+
+    # ---- Calls that never return ----
+
+    # The arguments of `expr` when it is a call of the builtin `panic`, which nothing
+    # in scope shadows.
+    fn builtin_panic_args(self, expr: Expr) -> list<Arg> | None {
+        let name = called_name(expr);
+        if name is None {
+            return None;
+        }
+        if name.as_str() != "panic" or not self.means_builtin(name) {
+            return None;
+        }
+        return args_of(expr);
+    }
+
+    # `panic(msg)` as a statement, which diverges, so no `return` is needed after it.
+    fn check_panic(self, args: list<Arg>, span: tuple<int, int, int>) -> HirStmt | None {
+        if len(args) != 1 or has_keyword(args) {
+            check_args(self, args);
+            let diag = diag_types.Diagnostic.error(
+                "`panic` takes exactly one argument, the message",
+            );
+            diag.add_label(span, "expected `panic(\"message\")`");
+            self.error(diag);
+            return None;
+        }
+        let message = self.check_expr(args[0].value);
+        if message.ty != types_defs.TYPE_STR {
+            self.mismatch(message.span, types_defs.TYPE_STR, message.ty);
+            return None;
+        }
+        return HirStmt.Panic(message);
+    }
+
+    # Reports `panic(...)` used as a value.
+    fn panic_as_value(self, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+        check_args(self, args);
+        let diag = diag_types.Diagnostic.error("`panic(...)` can only be used as a statement");
+        diag.add_label(span, "`panic` produces no value");
+        diag.add_help("call it as a statement, e.g. `if bad { panic(\"...\"); }`");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+
+    # The arguments of `expr` when it calls `std.process.exit`, through a module alias
+    # or an item import, and no local shadows the callee.
+    fn std_process_exit_args(self, expr: Expr) -> list<Arg> | None {
+        let name = called_name(expr);
+        if name is None {
+            return None;
+        }
+        if self.fn_state.scope.contains(name.as_str()) {
+            return None;
+        }
+        if self.std_table.lookup_fn(self.key_of(name)) != StdFn.ProcessExit {
+            return None;
+        }
+        return args_of(expr);
+    }
+
+    # `process.exit(code)` as a diverging statement.
+    fn check_process_exit(self, args: list<Arg>, span: tuple<int, int, int>) -> HirStmt | None {
+        let checked = self.builtin_args("std.process", "exit", args, [types_defs.TYPE_INT], span);
+        if checked is None {
+            return None;
+        }
+        return HirStmt.ProcessExit(checked[0]);
+    }
+}
+
+fn bytes_expr(kind: HirBytesExpr, ty: int, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.Bytes(kind), ty, span);
+}
+
+fn check_args(c: Checker, args: list<Arg>) {
+    for arg in args {
+        let _ = c.check_expr(arg.value);
+    }
+}
+
+fn has_keyword(args: list<Arg>) -> bool {
+    for arg in args {
+        if arg.name is not None {
+            return True;
+        }
+    }
+    return False;
+}
+
+# The name `expr` calls, when it is a call of a name without type arguments.
+fn called_name(expr: Expr) -> Ident | None {
+    match expr.kind {
+        ExprKind.Call(callee=callee, type_args=type_args, ..) => {
+            if type_args is not None {
+                return None;
+            }
+            match callee.kind {
+                ExprKind.Name(name) => { return name; }
+                _ => { return None; }
+            }
+        }
+        _ => { return None; }
+    }
+}
+
+fn args_of(expr: Expr) -> list<Arg> | None {
+    match expr.kind {
+        ExprKind.Call(args=args, ..) => { return args; }
+        _ => { return None; }
+    }
+}
+
+# `bytes()`, which takes no arguments.
+fn check_bytes_ctor(c: Checker, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+    if len(args) > 0 {
+        check_args(c, args);
+        let diag = diag_types.Diagnostic.error("bytes() takes no arguments");
+        diag.add_label(span, "expected no arguments");
+        diag.add_help("build bytes with a `b\"...\"` literal, `s.encode()`, or `append` and `extend`");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    return bytes_expr(HirBytesExpr.Literal(bytes()), types_defs.TYPE_BYTES, span);
+}
+
+# `ord(s)`. A literal argument written in the source is evaluated here; any other
+# one is checked at run time.
+fn check_ord(c: Checker, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+    let int_ty = types_defs.TYPE_INT;
+    let arg = c.one_arg_ast("ord", args, span);
+    if arg is None {
+        return c.error_expr(span);
+    }
+    match arg.kind {
+        ExprKind.Str(text) => {
+            let count = len(text);
+            if count == 1 {
+                return HirExpr.new(HirExprKind.Int(ord(text)), int_ty, span);
+            }
+            let diag = diag_types.Diagnostic.error(
+                f"ord() expected a character, but string of length {count} found",
+            );
+            diag.add_label(arg.span, f"string has length {count}, expected 1");
+            c.error(diag);
+            return c.error_expr(span);
+        }
+        _ => {}
+    }
+    let value = c.check_expr(arg);
+    if value.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    if value.ty != types_defs.TYPE_STR {
+        c.mismatch(value.span, types_defs.TYPE_STR, value.ty);
+        return c.error_expr(span);
+    }
+    return bytes_expr(HirBytesExpr.Ord(value), int_ty, span);
+}
+
+# `chr(n)`
+fn check_chr(c: Checker, args: list<Arg>, span: tuple<int, int, int>) -> HirExpr {
+    let value = c.one_arg("chr", args, span);
+    if value is None {
+        return c.error_expr(span);
+    }
+    if value.ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    if value.ty != types_defs.TYPE_INT {
+        c.mismatch(value.span, types_defs.TYPE_INT, value.ty);
+        return c.error_expr(span);
+    }
+    return bytes_expr(HirBytesExpr.Chr(value), types_defs.TYPE_STR, span);
+}
+
+# Reports `print(x)` where `x` is, or contains, something that cannot be printed.
+fn not_printable(c: Checker, value: HirExpr) {
+    # A failed derivation of `Repr` was already reported.
+    if c.derive_failed_in(value.ty, [BuiltinTrait.Repr]) {
+        return;
+    }
+    let found = assign.a_type(c.types.name(value.ty));
+    let diag = diag_types.Diagnostic.error(f"cannot print {found}");
+    diag.add_label(value.span, f"this is {found}");
+    match c.types.get(value.ty) {
+        TypeKind.CPtr => {
+            diag.add_note("`c_ptr` is an opaque C pointer and cannot be printed");
+        }
+        _ => {
+            diag.add_help(f"derive or implement `Repr` for the {nominal_noun(c, value.ty)}");
+            diag.add_note("see DESIGN.md section 3.8");
+        }
+    }
+    c.error(diag);
+}
+
+# How a diagnostic calls the declaration of `ty`, or of the `T` of a `T | None`.
+fn nominal_noun(c: Checker, ty: int) -> str {
+    let nominal = c.types.nominal_or_optional(ty);
+    if nominal is not None {
+        match nominal {
+            Nominal.Enum(id) => { return c.types.enum_info(id).kind.noun(); }
+            Nominal.Struct(_) => {}
+        }
+    }
+    return "struct";
+}

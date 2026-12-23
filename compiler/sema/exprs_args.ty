@@ -1,0 +1,203 @@
+# Calls of user functions and methods: the arguments are matched to the parameters
+# by position and name, and the defaults filled in.
+
+import ast.nodes.Arg;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_visibility;
+import sema.state.Checker;
+import sema.symbols.ParamSig;
+
+# The arguments of a call matched so far: one slot per parameter, the parameters in
+# the order the arguments are written, the next parameter a positional argument
+# fills, and whether every argument was accepted.
+struct CallArgs {
+    slots: list<HirExpr | None>
+    eval_order: list<int>
+    next: int
+    ok: bool
+}
+
+# What is called: how diagnostics name it and where, its parameters without the
+# receiver, and the whole call.
+struct Callee {
+    name: str
+    at: tuple<int, int, int>
+    params: list<ParamSig>
+    span: tuple<int, int, int>
+}
+
+pub trait UserCalls {
+    fn check_user_call(
+        self,
+        func: int,
+        callee_span: tuple<int, int, int>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+        receiver: HirExpr | None,
+    ) -> HirExpr;
+}
+
+impl UserCalls for Checker {
+    # A call of a user function, or, with a `receiver`, of a method, whose `self`
+    # parameter the receiver fills; it is evaluated first.
+    fn check_user_call(
+        self,
+        func: int,
+        callee_span: tuple<int, int, int>,
+        args: list<Arg>,
+        span: tuple<int, int, int>,
+        receiver: HirExpr | None,
+    ) -> HirExpr {
+        self.check_member(func, callee_span);
+        let sig = self.sigs[func];
+        let ret = sig.ret;
+        let skipped = if receiver is None { 0 } else { 1 };
+        let params: list<ParamSig> = [];
+        for i in range(skipped, len(sig.params)) {
+            params.append(sig.params[i]);
+        }
+        let callee = Callee(name=sig.name, at=callee_span, params=params, span=span);
+        let matched = match_args(self, callee, args);
+        if not matched.ok {
+            return self.error_expr(span);
+        }
+        let values: list<HirExpr> = [];
+        let order: list<int> = [];
+        if receiver is not None {
+            values.append(receiver);
+            order.append(0);
+        }
+        for slot in matched.slots {
+            if slot is not None {
+                values.append(slot);
+            }
+        }
+        for index in matched.eval_order {
+            order.append(index + skipped);
+        }
+        return HirExpr.new(HirExprKind.Call(func=func, args=values, eval_order=order), ret, span);
+    }
+}
+
+fn plural(count: int) -> str {
+    if count == 1 {
+        return "";
+    }
+    return "s";
+}
+
+# Matches the arguments of a call to the parameters of `callee`, and fills in the
+# defaults of the others.
+fn match_args(c: Checker, callee: Callee, args: list<Arg>) -> CallArgs {
+    let slots: list<HirExpr | None> = [];
+    for _ in callee.params {
+        slots.append(None);
+    }
+    let matched = CallArgs(slots=slots, eval_order=[], next=0, ok=True);
+    for arg in args {
+        let index = parameter_of(c, callee, matched, arg, len(args));
+        if index is None {
+            let _ = c.check_expr(arg.value);
+            matched.ok = False;
+            continue;
+        }
+        let want = callee.params[index].ty;
+        let value = c.check_expr_hint(arg.value, want);
+        if not c.assignable(want, value.ty) {
+            c.mismatch(value.span, want, value.ty);
+            matched.ok = False;
+            continue;
+        }
+        slots[index] = c.coerce(value, want);
+        matched.eval_order.append(index);
+    }
+    fill_default_args(c, callee, matched);
+    return matched;
+}
+
+# The parameter that `arg`, one of `supplied` arguments, fills; `None` after
+# reporting that there is none.
+fn parameter_of(
+    c: Checker,
+    callee: Callee,
+    matched: CallArgs,
+    arg: Arg,
+    supplied: int,
+) -> int | None {
+    let name = arg.name;
+    if name is not None {
+        return keyword_parameter(c, callee, matched, name);
+    }
+    let count = len(callee.params);
+    if matched.next < count {
+        matched.next += 1;
+        return matched.next - 1;
+    }
+    let verb = if supplied == 1 { "was" } else { "were" };
+    let diag = diag_types.Diagnostic.error(
+        f"`{callee.name}` takes {count} argument{plural(count)} but {supplied} {verb} supplied",
+    );
+    diag.add_label(arg.span, "unexpected argument");
+    diag.add_secondary(callee.at, f"`{callee.name}` declared here");
+    c.error(diag);
+    return None;
+}
+
+fn keyword_parameter(
+    c: Checker,
+    callee: Callee,
+    matched: CallArgs,
+    name: Ident,
+) -> int | None {
+    let text = name.as_str();
+    for index in range(len(callee.params)) {
+        if callee.params[index].name != text {
+            continue;
+        }
+        if matched.slots[index] is None {
+            return index;
+        }
+        let diag = diag_types.Diagnostic.error(f"argument `{text}` specified twice");
+        diag.add_label(name.span, "already supplied");
+        c.error(diag);
+        return None;
+    }
+    let diag = diag_types.Diagnostic.error(f"`{callee.name}` has no parameter named `{text}`");
+    diag.add_label(name.span, "unknown keyword argument");
+    diag.add_secondary(callee.at, f"`{callee.name}` declared here");
+    c.error(diag);
+    return None;
+}
+
+# Fills every slot no argument was matched to with the default of its parameter,
+# then reports the parameters without one, unless an argument was already rejected.
+fn fill_default_args(c: Checker, callee: Callee, matched: CallArgs) {
+    let missing: list<str> = [];
+    for index in range(len(matched.slots)) {
+        if matched.slots[index] is not None {
+            continue;
+        }
+        let param = callee.params[index];
+        let default = param.default;
+        if default is None {
+            missing.append(f"`{param.name}`");
+        } else {
+            matched.slots[index] = c.coerce(default.to_expr(param.span), param.ty);
+        }
+    }
+    if len(missing) == 0 or not matched.ok {
+        return;
+    }
+    let names = ", ".join(missing);
+    let diag = diag_types.Diagnostic.error(
+        f"missing argument{plural(len(missing))} {names} in the call to `{callee.name}`",
+    );
+    diag.add_label(callee.span, "call is missing arguments");
+    diag.add_secondary(callee.at, f"`{callee.name}` declared here");
+    c.error(diag);
+    matched.ok = False;
+}

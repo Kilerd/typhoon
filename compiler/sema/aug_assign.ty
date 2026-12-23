@@ -1,0 +1,389 @@
+# Compound assignment (`+=`, `-=`, ...): every target (a name, a field, an index) is
+# evaluated left to right and exactly once before its old value is read, the
+# right-hand side evaluated, the binary operator applied, and the result written
+# back.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.ops.BinOp;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# The operator of a compound assignment, its right-hand side, and the span of the
+# whole statement.
+struct AugOp {
+    op: BinOp
+    op_span: tuple<int, int, int>
+    value: Expr
+    stmt_span: tuple<int, int, int>
+}
+
+# The container of an indexed target `base[index] op= v`.
+enum IndexedSlot {
+    Bytes
+    Dict
+    List
+}
+
+impl IndexedSlot {
+    # The read of `base[index]`.
+    fn read(self, base: HirExpr, index: HirExpr) -> HirExprKind {
+        match self {
+            Self.Bytes => {
+                return HirExprKind.Bytes(HirBytesExpr.Get(bytes=base, index=index));
+            }
+            Self.Dict => { return HirExprKind.DictGet(dict=base, key=index); }
+            Self.List => { return HirExprKind.ListGet(list=base, index=index); }
+        }
+    }
+
+    # The statement `base[index] = value`.
+    fn write(self, base: HirExpr, index: HirExpr, value: HirExpr) -> HirStmt {
+        match self {
+            Self.Bytes => { return HirStmt.SetByte(bytes=base, index=index, value=value); }
+            Self.Dict => { return HirStmt.DictSet(dict=base, key=index, value=value); }
+            Self.List => { return HirStmt.SetIndex(list=base, index=index, value=value); }
+        }
+    }
+}
+
+# A checked indexed target `base[index] op= v`; `elem_ty` is the type of what the
+# container holds.
+struct IndexedTarget {
+    span: tuple<int, int, int>
+    container: HirExpr
+    index: HirExpr
+    index_ty: int
+    index_span: tuple<int, int, int>
+    elem_ty: int
+    slot: IndexedSlot
+}
+
+pub trait CompoundAssignment {
+    fn check_aug_assign(
+        self,
+        target: Expr,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        value: Expr,
+        stmt_span: tuple<int, int, int>,
+    ) -> HirStmt | None;
+}
+
+impl CompoundAssignment for Checker {
+    # Checks and lowers `target op= value`.
+    fn check_aug_assign(
+        self,
+        target: Expr,
+        op: BinOp,
+        op_span: tuple<int, int, int>,
+        value: Expr,
+        stmt_span: tuple<int, int, int>,
+    ) -> HirStmt | None {
+        if self.reject_descriptor_assign(target) {
+            let _ = self.check_expr(value);
+            return None;
+        }
+        let aug = AugOp(op=op, op_span=op_span, value=value, stmt_span=stmt_span);
+        match target.kind {
+            ExprKind.Name(name) => { return check_name(self, target.span, name, aug); }
+            ExprKind.Attribute(base=base, attr=attr) => {
+                return check_field(self, target.span, base, attr, aug);
+            }
+            ExprKind.Index(base=base, index=index) => {
+                return check_index(self, target.span, base, index, aug);
+            }
+            # The parser has already reported an invalid target.
+            _ => {
+                let _ = self.check_expr(value);
+                return None;
+            }
+        }
+    }
+}
+
+fn read_of(local: int, ty: int, span: tuple<int, int, int>) -> HirExpr {
+    return HirExpr.new(HirExprKind.Local(local), ty, span);
+}
+
+fn set_local(local: int, value: HirExpr) -> HirStmt {
+    return HirStmt.Assign(local=local, value=value);
+}
+
+# `x op= value`
+fn check_name(
+    c: Checker,
+    target_span: tuple<int, int, int>,
+    name: Ident,
+    aug: AugOp,
+) -> HirStmt | None {
+    let id = c.fn_state.scope.get(name.as_str());
+    if id is None {
+        let _ = c.check_expr(aug.value);
+        c.reject_unbound_target(name, target_span);
+        return None;
+    }
+    let declared = c.fn_state.locals[id].ty;
+    if declared == types_defs.TYPE_ERROR {
+        let _ = c.check_expr(aug.value);
+        return None;
+    }
+    if not c.fn_state.assigned.is_definite(id) {
+        reject_uninit_target(c, id, name, declared, aug.value);
+        return None;
+    }
+    let old = c.narrowed_read(id, read_of(id, declared, target_span));
+    let old_ty = old.ty;
+    # Concrete container targets are rejected before the rebinding check, so that an
+    # immutable parameter or local never gets a misleading `mut` suggestion.
+    if is_deferred_container(c, old_ty) {
+        reject_container(c, old, aug);
+        return None;
+    }
+    c.check_rebind(id, name);
+    let value = apply_op(c, old, aug);
+    if not fits_target(c, declared, old_ty, aug, value) {
+        return None;
+    }
+    let value_ty = value.ty;
+    # An optional reference widens by rewriting the type of the expression in place,
+    # which would hide the `list<E>` that a concatenation is of. The value is staged
+    # in a hidden local first, so that the operation keeps its own type.
+    if value_ty != declared and not c.types.is_tagged_optional(declared) {
+        let staged = c.declare_hidden("aug", value_ty, value.span);
+        let widened = c.coerce(read_of(staged, value_ty, value.span), declared);
+        c.mark_assigned_ty(id, value_ty);
+        let stmts = [set_local(staged, value), set_local(id, widened)];
+        return HirStmt.Group(HirBlock(stmts=stmts));
+    }
+    let stored = c.coerce(value, declared);
+    c.mark_assigned_ty(id, value_ty);
+    return set_local(id, stored);
+}
+
+# Reports a compound assignment to an uninitialized local, and keeps later reads of
+# a mutable one silent.
+fn reject_uninit_target(c: Checker, id: int, name: Ident, declared: int, value: Expr) {
+    let _ = c.check_name(name);
+    let _ = c.check_expr(value);
+    # For an immutable `let`, a compound assignment never initializes it, so it stays
+    # unassigned.
+    if c.fn_state.bindings[id].mutable {
+        c.mark_assigned_ty(id, declared);
+    }
+}
+
+# `obj.field op= value`
+fn check_field(
+    c: Checker,
+    target_span: tuple<int, int, int>,
+    base: Expr,
+    attr: Ident,
+    aug: AugOp,
+) -> HirStmt | None {
+    let obj = c.check_expr(base);
+    if c.reject_pure_enum_prop_assign(obj, attr) {
+        let _ = c.check_expr(aug.value);
+        return None;
+    }
+    let place = c.resolve_field(obj, attr);
+    if place is None {
+        let _ = c.check_expr(aug.value);
+        return None;
+    }
+    let (struct_id, field) = place;
+    let field_ty = c.types.class_info(struct_id).fields[field].ty;
+    let obj_local = c.declare_hidden("aug", obj.ty, base.span);
+    let read = HirExprKind.GetField(
+        obj=read_of(obj_local, obj.ty, base.span),
+        struct_id=struct_id,
+        field=field,
+    );
+    let old_local = c.declare_hidden("aug", field_ty, target_span);
+    let old = read_of(old_local, field_ty, target_span);
+    if is_deferred_container(c, field_ty) {
+        reject_container(c, old, aug);
+        return None;
+    }
+    let value = apply_op(c, old, aug);
+    if not fits_target(c, field_ty, field_ty, aug, value) {
+        return None;
+    }
+    let stored = c.coerce(value, field_ty);
+    return HirStmt.Group(HirBlock(stmts=[
+        set_local(obj_local, obj),
+        set_local(old_local, HirExpr.new(read, field_ty, target_span)),
+        HirStmt.SetField(
+            obj=read_of(obj_local, obj.ty, base.span),
+            struct_id=struct_id,
+            field=field,
+            value=stored,
+        ),
+    ]));
+}
+
+# `base[index] op= value` for `list<T>`, `bytes`, and `dict<K, V>`.
+fn check_index(
+    c: Checker,
+    target_span: tuple<int, int, int>,
+    base: Expr,
+    index: Expr,
+    aug: AugOp,
+) -> HirStmt | None {
+    let container = c.check_expr(base);
+    let entry = c.types.as_dict(container.ty);
+    if entry is not None {
+        let key = c.check_dict_key_of(container, index);
+        if key is None {
+            let _ = c.check_expr(aug.value);
+            return None;
+        }
+        let target = IndexedTarget(
+            span=target_span,
+            container=container,
+            index=key,
+            index_ty=entry[0],
+            index_span=index.span,
+            elem_ty=entry[1],
+            slot=IndexedSlot.Dict,
+        );
+        return lower_indexed(c, target, aug);
+    }
+    let is_bytes = container.ty == types_defs.TYPE_BYTES;
+    let mut elem_ty = c.types.as_list(container.ty);
+    if is_bytes {
+        elem_ty = types_defs.TYPE_INT;
+    }
+    if elem_ty is None {
+        c.reject_non_index_assign(container.ty, base.span);
+        let _ = c.check_expr(index);
+        let _ = c.check_expr(aug.value);
+        return None;
+    }
+    let at = c.expect_ty(c.check_expr(index), types_defs.TYPE_INT);
+    let slot = if is_bytes { IndexedSlot.Bytes } else { IndexedSlot.List };
+    let target = IndexedTarget(
+        span=target_span,
+        container=container,
+        index=at,
+        index_ty=types_defs.TYPE_INT,
+        index_span=index.span,
+        elem_ty=elem_ty,
+        slot=slot,
+    );
+    return lower_indexed(c, target, aug);
+}
+
+# Lowers `b[i] op= v`, `d[k] op= v`, and `xs[i] op= v`: hidden locals hold the base,
+# the index and the old value, so that each part of the target is evaluated once,
+# left to right.
+fn lower_indexed(c: Checker, target: IndexedTarget, aug: AugOp) -> HirStmt | None {
+    let base_ty = target.container.ty;
+    let base_span = target.container.span;
+    let base_local = c.declare_hidden("aug", base_ty, base_span);
+    let index_local = c.declare_hidden("aug", target.index_ty, target.index_span);
+    let read = target.slot.read(
+        read_of(base_local, base_ty, base_span),
+        read_of(index_local, target.index_ty, target.index_span),
+    );
+    let old_local = c.declare_hidden("aug", target.elem_ty, target.span);
+    let old = read_of(old_local, target.elem_ty, target.span);
+    if is_deferred_container(c, target.elem_ty) {
+        reject_container(c, old, aug);
+        return None;
+    }
+    let value = apply_op(c, old, aug);
+    if not fits_target(c, target.elem_ty, target.elem_ty, aug, value) {
+        return None;
+    }
+    let write = target.slot.write(
+        read_of(base_local, base_ty, base_span),
+        read_of(index_local, target.index_ty, target.index_span),
+        c.coerce(value, target.elem_ty),
+    );
+    return HirStmt.Group(HirBlock(stmts=[
+        set_local(base_local, target.container),
+        set_local(index_local, target.index),
+        set_local(old_local, HirExpr.new(read, target.elem_ty, target.span)),
+        write,
+    ]));
+}
+
+# Whether `ty` is a concrete mutable container, `list<T>` or `bytes`, whose compound
+# assignment is not defined yet; an instance of a checked generic may still reach
+# one.
+fn is_deferred_container(c: Checker, ty: int) -> bool {
+    if c.generics.aug.in_checked_instance {
+        return False;
+    }
+    return c.types.as_list(ty) is not None or ty == types_defs.TYPE_BYTES;
+}
+
+# Reports `+=` on a concrete `list<T>` or `bytes`; the binary rules reject every
+# other operator.
+fn reject_container(c: Checker, old: HirExpr, aug: AugOp) {
+    let rhs = c.check_expr_hint(aug.value, old.ty);
+    if aug.op != BinOp.Add {
+        let _ = c.binary_values(aug.op, aug.op_span, old, rhs, aug.stmt_span);
+        return;
+    }
+    let found = c.types.name(old.ty);
+    let diag = diag_types.Diagnostic.error(f"`+=` is not defined for `{found}`");
+    diag.add_label(aug.op_span, f"`{found}` has no `+=` operator");
+    if old.ty == types_defs.TYPE_BYTES {
+        diag.add_help("use `b.extend(...)` to append in place, or `b = b + c` to concatenate into a new `bytes` value");
+    } else {
+        diag.add_help("use `xs.append(item)` to add one element in place, or `xs = xs + ys` to concatenate into a new list");
+    }
+    c.error(diag);
+}
+
+# `old op rhs`, by the method of a struct or the rules of the binary operators.
+fn apply_op(c: Checker, old: HirExpr, aug: AugOp) -> HirExpr {
+    if old.ty == types_defs.TYPE_ERROR {
+        let _ = c.check_expr(aug.value);
+        return c.error_expr(aug.stmt_span);
+    }
+    match c.types.get(old.ty) {
+        TypeKind.Struct(_) => {
+            return c.class_binary(aug.op, aug.op_span, old, aug.value, aug.stmt_span);
+        }
+        _ => {}
+    }
+    let rhs = c.check_expr_hint(aug.value, old.ty);
+    return c.binary_values(aug.op, aug.op_span, old, rhs, aug.stmt_span);
+}
+
+# Whether `value` can be written back both as an `old_ty` and as a `slot_ty`, with a
+# help of its own for `int /= int`.
+fn fits_target(c: Checker, slot_ty: int, old_ty: int, aug: AugOp, value: HirExpr) -> bool {
+    let (int_ty, float_ty) = (types_defs.TYPE_INT, types_defs.TYPE_FLOAT);
+    if value.ty == types_defs.TYPE_ERROR {
+        return False;
+    }
+    if aug.op == BinOp.Div and old_ty == int_ty and value.ty == float_ty {
+        let diag = diag_types.Diagnostic.error("mismatched types: expected `int`, found `float`");
+        diag.add_label(aug.op_span, "expected `int`, found `float`");
+        diag.add_help("`/` on `int` produces `float`; use `//=` for integer floor division or declare the target as `float`");
+        c.error(diag);
+        return False;
+    }
+    if not c.assignable(old_ty, value.ty) {
+        c.mismatch(value.span, old_ty, value.ty);
+        return False;
+    }
+    if not c.assignable(slot_ty, value.ty) {
+        c.mismatch(value.span, slot_ty, value.ty);
+        return False;
+    }
+    return True;
+}

@@ -1,0 +1,220 @@
+# Assignment: into a field, through an index, and into the targets of an unpacked
+# tuple. Assigning to a name is in `sema.bindings_assign`.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.state.Checker;
+import sema.state_fn.Flow;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait StoreChecks {
+    fn check_assign(self, target: Expr, value: Expr) -> tuple<HirStmt | None, Flow>;
+    fn reject_non_index_assign(self, ty: int, base_span: tuple<int, int, int>);
+}
+
+impl StoreChecks for Checker {
+    # `target = value;`
+    fn check_assign(self, target: Expr, value: Expr) -> tuple<HirStmt | None, Flow> {
+        if self.reject_descriptor_assign(target) {
+            let _ = self.check_expr(value);
+            return (None, Flow.Falls);
+        }
+        match target.kind {
+            ExprKind.Name(name) => { return self.check_name_assign(target.span, name, value); }
+            ExprKind.Attribute(base=base, attr=attr) => {
+                return (check_field_assign(self, base, attr, value), Flow.Falls);
+            }
+            ExprKind.Index(base=base, index=index) => {
+                return (check_index_assign(self, base, index, value), Flow.Falls);
+            }
+            ExprKind.Tuple(items) => {
+                return (check_unpack_assign(self, items, value, target.span), Flow.Falls);
+            }
+            ExprKind.Reflect(reflect) => {
+                return (self.check_reflect_assign(reflect, target.span, value), Flow.Falls);
+            }
+            # The parser has already reported an invalid target.
+            _ => {
+                let _ = self.check_expr(value);
+                return (None, Flow.Falls);
+            }
+        }
+    }
+
+    # Reports an assignment through an index into a value of type `ty`, which does
+    # not support one.
+    fn reject_non_index_assign(self, ty: int, base_span: tuple<int, int, int>) {
+        if ty == types_defs.TYPE_ERROR {
+            return;
+        }
+        let found = self.types.name(ty);
+        let help = match self.types.get(ty) {
+            TypeKind.Str => { "`str` is immutable; build a new one with `+` or `replace`" }
+            TypeKind.Tuple(_) => { "tuples are values and cannot be mutated" }
+            TypeKind.Set(_) => { "use `s.add(x)` to add to a set" }
+            _ => { "only a `list<T>`, `bytes`, or `dict<K, V>` supports indexed assignment" }
+        };
+        let diag = diag_types.Diagnostic.error(
+            f"cannot assign through an index into `{found}`",
+        );
+        diag.add_label(base_span, f"this is {assign.a_type(found)}");
+        diag.add_help(help);
+        self.error(diag);
+    }
+}
+
+# `value` as a `declared`, `None` after reporting that it is not one.
+fn stored_value(c: Checker, value: HirExpr, declared: int) -> HirExpr | None {
+    if not c.assignable(declared, value.ty) {
+        c.mismatch(value.span, declared, value.ty);
+        return None;
+    }
+    return c.coerce(value, declared);
+}
+
+# `obj.field = value`
+fn check_field_assign(c: Checker, base: Expr, attr: Ident, value: Expr) -> HirStmt | None {
+    let obj = c.check_expr(base);
+    if c.reject_pure_enum_prop_assign(obj, attr) {
+        let _ = c.check_expr(value);
+        return None;
+    }
+    let place = c.resolve_field(obj, attr);
+    if place is None {
+        let _ = c.check_expr(value);
+        return None;
+    }
+    let (struct_id, field) = place;
+    let declared = c.types.class_info(struct_id).fields[field].ty;
+    let stored = stored_value(c, c.check_expr_hint(value, declared), declared);
+    if stored is None {
+        return None;
+    }
+    return HirStmt.SetField(obj=obj, struct_id=struct_id, field=field, value=stored);
+}
+
+# `xs[i] = value`; `str` is immutable and tuples are values, so only a `list<T>`, a
+# `dict<K, V>` and `bytes` can be assigned through.
+fn check_index_assign(c: Checker, base: Expr, index: Expr, value: Expr) -> HirStmt | None {
+    let container = c.check_expr(base);
+    if c.types.as_dict(container.ty) is not None {
+        return c.check_dict_assign(container, index, value);
+    }
+    if container.ty == types_defs.TYPE_BYTES {
+        let byte = c.check_expr_hint(value, types_defs.TYPE_INT);
+        return c.finish_bytes_index_assign(container, index, byte);
+    }
+    let elem = c.types.as_list(container.ty);
+    if elem is None {
+        c.reject_non_index_assign(container.ty, base.span);
+        let _ = c.check_expr(index);
+        let _ = c.check_expr(value);
+        return None;
+    }
+    let at = c.expect_ty(c.check_expr(index), types_defs.TYPE_INT);
+    let stored = stored_value(c, c.check_expr_hint(value, elem), elem);
+    if stored is None {
+        return None;
+    }
+    return HirStmt.SetIndex(list=container, index=at, value=stored);
+}
+
+# `a, b = t`: the right-hand side is evaluated once into a temporary and then
+# destructured. Every name must already be a local in scope.
+fn check_unpack_assign(
+    c: Checker,
+    targets: list<Expr>,
+    expr: Expr,
+    span: tuple<int, int, int>,
+) -> HirStmt | None {
+    let value = c.check_expr(expr);
+    let members = c.tuple_members(value.span, value.ty, len(targets), span);
+    if members is None {
+        # The unknown names are bound anyway, so that reading them afterwards adds no
+        # diagnostic of its own.
+        for target in targets {
+            match target.kind {
+                ExprKind.Name(name) => { c.declare_poisoned_local(name); }
+                _ => {}
+            }
+        }
+        return None;
+    }
+    let temp = c.declare_temp(value.ty, span);
+    let stmts = [HirStmt.Assign(local=temp, value=value)];
+    for i in range(len(targets)) {
+        let at = targets[i].span;
+        let read = HirExpr.new(HirExprKind.Local(temp), value.ty, at);
+        let member = HirExpr.new(HirExprKind.TupleGet(tuple=read, index=i), members[i], at);
+        let stmt = assign_checked(c, targets[i], member);
+        if stmt is not None {
+            stmts.append(stmt);
+        }
+    }
+    return HirStmt.Group(HirBlock(stmts=stmts));
+}
+
+# Stores an already checked value into an assignment target.
+fn assign_checked(c: Checker, target: Expr, value: HirExpr) -> HirStmt | None {
+    match target.kind {
+        ExprKind.Name(name) => { return c.assign_checked_name(name, target.span, value); }
+        ExprKind.Attribute(base=base, attr=attr) => {
+            let obj = c.check_expr(base);
+            if c.reject_pure_enum_prop_assign(obj, attr) {
+                return None;
+            }
+            let place = c.resolve_field(obj, attr);
+            if place is None {
+                return None;
+            }
+            let (struct_id, field) = place;
+            let stored = stored_value(c, value, c.types.class_info(struct_id).fields[field].ty);
+            if stored is None {
+                return None;
+            }
+            return HirStmt.SetField(obj=obj, struct_id=struct_id, field=field, value=stored);
+        }
+        ExprKind.Index(base=base, index=index) => {
+            return assign_checked_index(c, c.check_expr(base), index, value);
+        }
+        _ => { return None; }
+    }
+}
+
+# Stores an already checked value at `index` of `container`.
+fn assign_checked_index(
+    c: Checker,
+    container: HirExpr,
+    index: Expr,
+    value: HirExpr,
+) -> HirStmt | None {
+    if c.types.as_dict(container.ty) is not None {
+        let key = c.check_dict_key_of(container, index);
+        if key is None {
+            return None;
+        }
+        return c.dict_store(container, key, value);
+    }
+    if container.ty == types_defs.TYPE_BYTES {
+        return c.finish_bytes_index_assign(container, index, value);
+    }
+    let elem = c.types.as_list(container.ty);
+    if elem is None {
+        return None;
+    }
+    let at = c.expect_ty(c.check_expr(index), types_defs.TYPE_INT);
+    let stored = stored_value(c, value, elem);
+    if stored is None {
+        return None;
+    }
+    return HirStmt.SetIndex(list=container, index=at, value=stored);
+}
