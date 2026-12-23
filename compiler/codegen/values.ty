@@ -1,0 +1,184 @@
+# Reading what a value holds: the header of a `str` or a `list`, a list element,
+# the payload of a `T | None`, and the text of a struct or enum value.
+#
+#   list<T>   ptr -> { i64 len, i64 cap, ptr data }
+#   str       ptr -> { i64 byte_len, i64 char_len, [n x i8] }
+#   T | None  the pointer of `T`, null for `None`, when `T` is a reference;
+#             otherwise `{ i8 tag, T }` by value, the tag 1 when present
+
+import codegen.state.Emitter;
+import codegen.state.Tbaa;
+import codegen.types;
+import sema.hir_nodes.HirExpr;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+pub trait EmitValues {
+    fn str_byte_len(self, value: str) -> str;
+    fn str_char_len(self, value: str) -> str;
+    fn str_parts(self, value: str) -> tuple<str, str>;
+    fn list_len(self, xs: str) -> str;
+    fn list_data(self, xs: str) -> str;
+    fn elem_slot(self, data: str, elem: int, index: str) -> str;
+    fn load_slot(self, slot: str, ty: int, tag: Tbaa) -> str;
+    fn widen(self, ty: int, value: str) -> str;
+    fn narrow(self, ty: int, stored: str) -> str;
+    fn optional_some(self, ty: int, inner: int, value: str) -> str;
+    fn optional_is(self, pred: str, ty: int, value: str) -> str;
+    fn optional_present(self, ty: int, value: str) -> str;
+    fn optional_payload(self, ty: int, value: str) -> str;
+    fn call_protocol(self, func: int, args: list<tuple<int, str>>) -> str;
+    fn class_repr(self, ty: int, nominal: Nominal, value: str) -> str;
+}
+
+impl EmitValues for Emitter {
+    # ---- str ----
+
+    fn str_byte_len(self, value: str) -> str {
+        let out = self.fresh();
+        self.emit(f"{out} = load i64, ptr {value}, align 8{self.tbaa(Tbaa.StrHeader)}");
+        return out;
+    }
+
+    # The number of code points, read from the header.
+    fn str_char_len(self, value: str) -> str {
+        let field = self.fresh();
+        let out = self.fresh();
+        self.emit(f"{field} = getelementptr inbounds i8, ptr {value}, i64 8");
+        self.emit(f"{out} = load i64, ptr {field}, align 8{self.tbaa(Tbaa.StrHeader)}");
+        return out;
+    }
+
+    # The pointer to the bytes of a `str`, and their number.
+    fn str_parts(self, value: str) -> tuple<str, str> {
+        let count = self.str_byte_len(value);
+        let data = self.fresh();
+        self.emit(f"{data} = getelementptr inbounds i8, ptr {value}, i64 16");
+        return (data, count);
+    }
+
+    # ---- list ----
+
+    fn list_len(self, xs: str) -> str {
+        let out = self.fresh();
+        self.emit(f"{out} = load i64, ptr {xs}, align 8{self.tbaa(Tbaa.ListHeader)}");
+        return out;
+    }
+
+    # The pointer to the element buffer.
+    fn list_data(self, xs: str) -> str {
+        let field = self.fresh();
+        let out = self.fresh();
+        self.emit(f"{field} = getelementptr inbounds {self.list_type()}, ptr {xs}, i32 0, i32 2");
+        self.emit(f"{out} = load ptr, ptr {field}, align 8{self.tbaa(Tbaa.ListHeader)}");
+        return out;
+    }
+
+    # The address of the element `index` of `data`, whose elements are `elem`.
+    fn elem_slot(self, data: str, elem: int, index: str) -> str {
+        let out = self.fresh();
+        self.emit(f"{out} = getelementptr inbounds {self.store_ty(elem)}, ptr {data}, i64 {index}");
+        return out;
+    }
+
+    # ---- Memory ----
+
+    # Loads a `ty` out of a container slot.
+    fn load_slot(self, slot: str, ty: int, tag: Tbaa) -> str {
+        let raw = self.fresh();
+        let access = f"align {self.align_of(ty)}{self.tbaa(tag)}";
+        self.emit(f"{raw} = load {self.store_ty(ty)}, ptr {slot}, {access}");
+        return self.narrow(ty, raw);
+    }
+
+    # `value`, a `ty` in a register, as it is stored in memory.
+    fn widen(self, ty: int, value: str) -> str {
+        if ty != types_defs.TYPE_BOOL {
+            return value;
+        }
+        let out = self.fresh();
+        self.emit(f"{out} = zext i1 {value} to i8");
+        return out;
+    }
+
+    # `stored`, a `ty` read from memory, as it is held in a register.
+    fn narrow(self, ty: int, stored: str) -> str {
+        if ty != types_defs.TYPE_BOOL {
+            return stored;
+        }
+        let out = self.fresh();
+        self.emit(f"{out} = trunc i8 {stored} to i1");
+        return out;
+    }
+
+    # ---- Optional values ----
+
+    # The `inner` `value` as the tagged `T | None` `ty`.
+    fn optional_some(self, ty: int, inner: int, value: str) -> str {
+        let stored = self.widen(inner, value);
+        let llvm = self.llvm_ty(ty);
+        let tagged = self.fresh();
+        self.emit(f"{tagged} = insertvalue {llvm} poison, i8 1, 0");
+        let out = self.fresh();
+        self.emit(f"{out} = insertvalue {llvm} {tagged}, {self.store_ty(inner)} {stored}, 1");
+        return out;
+    }
+
+    # Compares a `T | None`, or a plain reference, with `None`; `pred` is `eq`
+    # or `ne`.
+    fn optional_is(self, pred: str, ty: int, value: str) -> str {
+        if self.types.is_tagged_optional(ty) {
+            let tag = self.fresh();
+            self.emit(f"{tag} = extractvalue {self.llvm_ty(ty)} {value}, 0");
+            return self.binop(f"icmp {pred}", "i8", tag, "0");
+        }
+        return self.binop(f"icmp {pred}", "ptr", value, "null");
+    }
+
+    fn optional_present(self, ty: int, value: str) -> str {
+        return self.optional_is("ne", ty, value);
+    }
+
+    # The `T` of a `T | None` known to be present.
+    fn optional_payload(self, ty: int, value: str) -> str {
+        let inner = self.types.as_optional(ty);
+        if inner is None {
+            return value;
+        }
+        if not self.types.is_tagged_optional(ty) {
+            return value;
+        }
+        let raw = self.fresh();
+        self.emit(f"{raw} = extractvalue {self.llvm_ty(ty)} {value}, 1");
+        return self.narrow(inner, raw);
+    }
+
+    # ---- Protocol methods ----
+
+    # Calls the protocol method `func` on operands of the given types. Every
+    # protocol method returns a value.
+    fn call_protocol(self, func: int, args: list<tuple<int, str>>) -> str {
+        let target = self.program.function(func);
+        if target.ret == types_defs.TYPE_UNIT {
+            panic(f"codegen: the protocol method `{target.name}` returns no value");
+        }
+        let operands: list<str> = [];
+        for arg in args {
+            let (ty, value) = arg;
+            operands.append(f"{self.llvm_ty(ty)} {value}");
+        }
+        let list_text = ", ".join(operands);
+        let out = self.fresh();
+        self.emit(f"{out} = call {self.llvm_ty(target.ret)} @{target.symbol}({list_text})");
+        return out;
+    }
+
+    # The `str` that the `__repr__` of a struct or enum value returns.
+    fn class_repr(self, ty: int, nominal: Nominal, value: str) -> str {
+        let func = self.program.protocols.repr_of(nominal);
+        if func is None {
+            return self.string_literal("");
+        }
+        return self.call_protocol(func, [(ty, value)]);
+    }
+}

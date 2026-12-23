@@ -1,0 +1,332 @@
+# The LLVM IR emitter: the tables of the module being written, and the function
+# being emitted.
+#
+# One `HirFunction` becomes one `define`. Every local is one `alloca` in the
+# entry block plus loads and stores everywhere else; `clang -O2` turns those back
+# into registers, so the emitter never builds a phi node.
+#
+# The text of a program is kept in pieces, one per function, and never joined
+# here: a buffer that doubled its way to the size of a whole module would leave
+# as much garbage behind as the module is long.
+
+import codegen.runtime;
+import codegen.slots.LocalSlots;
+import sema.hir_program.HirProgram;
+import sema.types_core.TypeArena;
+import support.buf.ByteBuf;
+
+# The size from which `ChunkedBuf` starts a new piece.
+const CHUNK_BYTES: int = 65536;
+
+# Text that grows with the program, in pieces of about `CHUNK_BYTES`.
+pub struct ChunkedBuf {
+    done: list<bytes>
+    cur: ByteBuf
+}
+
+impl ChunkedBuf {
+    pub fn new() -> Self {
+        return ChunkedBuf(done=[], cur=ByteBuf.new());
+    }
+
+    # Ends the current piece when it is large enough. Called between lines.
+    pub fn end_line(self) {
+        self.cur.push_byte(0x0A);
+        if self.cur.len() >= CHUNK_BYTES {
+            self.flush();
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        return len(self.done) == 0 and self.cur.is_empty();
+    }
+
+    # All the pieces, the current one included.
+    pub fn pieces(self) -> list<bytes> {
+        if not self.cur.is_empty() {
+            self.flush();
+        }
+        return self.done;
+    }
+
+    fn flush(self) {
+        self.done.append(self.cur.to_bytes());
+        self.cur.clear();
+    }
+}
+
+# The alias classes of memory accesses. A list header, its element buffer, a
+# struct instance and a `str` are four different heap blocks, so an access
+# through one never touches another; saying so lets LLVM hoist the length and
+# the data pointer of a list out of a loop that stores into its elements. The
+# header of a `str` is also immutable.
+pub enum Tbaa {
+    ListHeader
+    ListData
+    ClassField
+    StrHeader
+}
+
+impl Tbaa {
+    # The metadata suffix of a `load` or `store`.
+    pub fn suffix(self) -> str {
+        match self {
+            Self.ListHeader => { return ", !tbaa !5"; }
+            Self.ListData => { return ", !tbaa !6"; }
+            Self.ClassField => { return ", !tbaa !7"; }
+            Self.StrHeader => { return ", !tbaa !8, !invariant.load !9"; }
+        }
+    }
+}
+
+# A set of declaration lines, listed in byte order.
+pub struct DeclSet {
+    seen: set<str>
+    lines: list<str>
+}
+
+impl DeclSet {
+    pub fn new() -> Self {
+        return DeclSet(seen=set(), lines=[]);
+    }
+
+    pub fn add(self, line: str) {
+        if line not in self.seen {
+            self.seen.add(line);
+            self.lines.append(line);
+        }
+    }
+
+    pub fn sorted_lines(self) -> list<str> {
+        return sorted(self.lines);
+    }
+}
+
+# Where `break` and `continue` jump in one enclosing loop.
+pub struct LoopTargets {
+    on_break: str
+    on_continue: str
+}
+
+# `strings` maps the contents of a `str` literal to its global, and `raw` those
+# of a plain byte array; both are looked up, never iterated. `functions` holds
+# the text of every emitted function. `uses_env_args` makes the entry point pass
+# `argc` and `argv` to the runtime.
+#
+# The fields from `allocas` on describe the function being emitted: the
+# `alloca`s and parameter stores of its entry block, the rest of its body, the
+# last numbers given to a register and to a label, and whether the current block
+# has ended.
+pub struct Emitter {
+    program: HirProgram
+    types: TypeArena
+    type_defs: ByteBuf
+    globals: ChunkedBuf
+    decls: DeclSet
+    extern_decls: DeclSet
+    strings: dict<str, str>
+    raw: dict<str, str>
+    next_global: int
+    functions: list<bytes>
+    uses_tbaa: bool
+    uses_list_type: bool
+    uses_env_args: bool
+    allocas: ByteBuf
+    body: ByteBuf
+    tmp: int
+    lbl: int
+    slots: LocalSlots
+    terminated: bool
+    loops: list<LoopTargets>
+}
+
+impl Emitter {
+    pub fn new(program: HirProgram) -> Self {
+        return Emitter(
+            program=program,
+            types=program.types,
+            type_defs=ByteBuf.new(),
+            globals=ChunkedBuf.new(),
+            decls=DeclSet.new(),
+            extern_decls=DeclSet.new(),
+            strings={},
+            raw={},
+            next_global=0,
+            functions=[],
+            uses_tbaa=False,
+            uses_list_type=False,
+            uses_env_args=False,
+            allocas=ByteBuf.new(),
+            body=ByteBuf.new(),
+            tmp=0,
+            lbl=0,
+            slots=LocalSlots.new(),
+            terminated=False,
+            loops=[],
+        );
+    }
+
+    # ---- Module tables ----
+
+    # Records that the module needs the declaration `decl` of
+    # `codegen.runtime`.
+    pub fn declare(self, decl: str) {
+        self.decls.add(decl);
+    }
+
+    # The metadata suffix of an access to `tag`.
+    pub fn tbaa(self, tag: Tbaa) -> str {
+        self.uses_tbaa = True;
+        return tag.suffix();
+    }
+
+    # The name of the list header type.
+    pub fn list_type(self) -> str {
+        self.uses_list_type = True;
+        return "%TyList";
+    }
+
+    # The global holding the `str` literal `text`: its header, which counts
+    # bytes and code points, then its bytes.
+    pub fn string_literal(self, text: str) -> str {
+        if text in self.strings {
+            return self.strings[text];
+        }
+        let name = f"@str.{self.next_global}";
+        self.next_global += 1;
+        let n = text.byte_len();
+        let out = self.globals.cur;
+        out.push_str(f"{name} = private unnamed_addr constant {{ i64, i64, [{n} x i8] }} ");
+        out.push_str(f"{{ i64 {n}, i64 {len(text)}, [{n} x i8] c\"");
+        out.push_ir_escaped_bytes(text);
+        out.push_str("\" }, align 8");
+        self.globals.end_line();
+        self.strings[text] = name;
+        return name;
+    }
+
+    # The global holding the bytes of `text` alone, and their number: a panic
+    # message, or the punctuation around a printed container.
+    pub fn raw_bytes(self, text: str) -> tuple<str, int> {
+        let n = text.byte_len();
+        if text in self.raw {
+            return (self.raw[text], n);
+        }
+        let name = f"@bytes.{self.next_global}";
+        self.next_global += 1;
+        let out = self.globals.cur;
+        out.push_str(f"{name} = private unnamed_addr constant [{n} x i8] c\"");
+        out.push_ir_escaped_bytes(text);
+        out.push_str("\", align 1");
+        self.globals.end_line();
+        self.raw[text] = name;
+        return (name, n);
+    }
+
+    # ---- The current function ----
+
+    pub fn begin_function(self) {
+        self.allocas.clear();
+        self.body.clear();
+        self.tmp = 0;
+        self.lbl = 0;
+        self.slots = LocalSlots.new();
+        self.terminated = False;
+        self.loops = [];
+    }
+
+    # Appends one instruction, opening a block first when the current one has
+    # already ended.
+    pub fn emit(self, text: str) {
+        if self.terminated {
+            self.start_block(self.fresh_label("dead"));
+        }
+        self.body.push_str("  ");
+        self.body.push_str(text);
+        self.body.push_byte(0x0A);
+    }
+
+    pub fn comment(self, text: str) {
+        self.body.push_str(f"  ; {text}\n");
+    }
+
+    pub fn start_block(self, label: str) {
+        self.body.push_str(f"\n{label}:\n");
+        self.terminated = False;
+    }
+
+    pub fn br(self, label: str) {
+        self.emit(f"br label %{label}");
+        self.terminated = True;
+    }
+
+    pub fn cond_br(self, cond: str, then: str, else_: str) {
+        self.emit(f"br i1 {cond}, label %{then}, label %{else_}");
+        self.terminated = True;
+    }
+
+    # A new register.
+    pub fn fresh(self) -> str {
+        self.tmp += 1;
+        return f"%t{self.tmp}";
+    }
+
+    pub fn fresh_label(self, base: str) -> str {
+        self.lbl += 1;
+        return f"{base}.{self.lbl}";
+    }
+
+    # A new `alloca` in the entry block, numbered like a label.
+    pub fn entry_slot(self, base: str, ty: str, align: int) -> str {
+        let name = "%" + self.fresh_label(base);
+        self.allocas.push_str(f"  {name} = alloca {ty}, align {align}\n");
+        return name;
+    }
+
+    # The slot the result of a branching expression travels through.
+    pub fn scratch(self, ty: str, align: int) -> str {
+        return self.entry_slot("scratch", ty, align);
+    }
+
+    # Emits a call of the declared runtime function `decl` that returns a value
+    # of the LLVM type `ret`.
+    pub fn call_runtime(self, decl: str, ret: str, call: str) -> str {
+        self.declare(decl);
+        let out = self.fresh();
+        self.emit(f"{out} = call {ret} {call}");
+        return out;
+    }
+
+    # `%t = <op> <ty> <lhs>, <rhs>`.
+    pub fn binop(self, op: str, ty: str, lhs: str, rhs: str) -> str {
+        let out = self.fresh();
+        self.emit(f"{out} = {op} {ty} {lhs}, {rhs}");
+        return out;
+    }
+
+    # ---- Panics ----
+
+    # Emits a panic with the constant `message`; the block ends.
+    pub fn emit_panic(self, message: str) {
+        let (global, n) = self.raw_bytes(message);
+        self.panic_with(global, f"{n}");
+    }
+
+    # Emits a panic whose message is `count` bytes at `data`; the block ends.
+    pub fn panic_with(self, data: str, count: str) {
+        self.declare(runtime.PANIC);
+        self.emit(f"call void @ty_panic(ptr {data}, i64 {count})");
+        self.emit("unreachable");
+        self.terminated = True;
+    }
+
+    # Emits a panic with `message` when the `i1` `cond` holds.
+    pub fn panic_if(self, cond: str, message: str) {
+        let fail = self.fresh_label("panic");
+        let ok = self.fresh_label("cont");
+        self.cond_br(cond, fail, ok);
+        self.start_block(fail);
+        self.emit_panic(message);
+        self.start_block(ok);
+    }
+}

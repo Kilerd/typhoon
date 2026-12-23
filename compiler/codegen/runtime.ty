@@ -1,0 +1,54 @@
+# The runtime functions and LLVM intrinsics generated code calls, as the
+# declarations a module writes for the ones it uses.
+#
+# The text is part of the output: a module lists its declarations in byte order.
+
+# ---- Process ----
+
+pub const RT_INIT: str = "declare void @ty_rt_init()";
+pub const RT_EXIT: str = "declare void @ty_rt_exit(i32) noreturn nounwind";
+pub const RT_SET_ARGS: str = "declare void @ty_rt_set_args(i32, ptr) nounwind";
+pub const PANIC: str = "declare void @ty_panic(ptr, i64) noreturn nounwind";
+pub const PROCESS_EXIT: str = "declare void @ty_process_exit(i64) noreturn nounwind";
+
+# ---- Arithmetic ----
+
+pub const INT_POW: str = "declare i64 @ty_int_pow(i64, i64) nounwind";
+pub const FLOAT_POW: str = "declare double @ty_float_pow(double, double) nounwind willreturn memory(none)";
+pub const INT_ABS: str = "declare i64 @llvm.abs.i64(i64, i1)";
+pub const FLOAT_ABS: str = "declare double @llvm.fabs.f64(double)";
+pub const FLOAT_SQRT: str = "declare double @llvm.sqrt.f64(double)";
+pub const FLOAT_FLOOR: str = "declare double @llvm.floor.f64(double)";
+pub const FLOAT_COPYSIGN: str = "declare double @llvm.copysign.f64(double, double)";
+pub const FLOAT_FENCE: str = "declare double @llvm.arithmetic.fence.f64(double)";
+pub const FLOAT_TO_INT: str = "declare i64 @llvm.fptosi.sat.i64.f64(double)";
+pub const INT_ADD_OVERFLOW: str = "declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)";
+
+# ---- str ----
+
+pub const STR_EQ: str = "declare i8 @ty_str_eq(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn";
+pub const STR_CMP: str = "declare i64 @ty_str_cmp(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn";
+pub const STR_HASH: str = "declare i64 @ty_str_hash(ptr nocapture readonly) nounwind willreturn";
+pub const STR_CONCAT: str = "declare noalias ptr @ty_str_concat(ptr nocapture readonly, ptr nocapture readonly) nounwind";
+pub const STR_FROM_INT: str = "declare noalias ptr @ty_str_from_int(i64) nounwind";
+pub const STR_FROM_FLOAT: str = "declare noalias ptr @ty_str_from_float(double) nounwind";
+pub const STR_FROM_FLOAT_FIXED: str = "declare noalias ptr @ty_str_from_float_fixed(double, i64) nounwind";
+pub const STR_FROM_BOOL: str = "declare noalias ptr @ty_str_from_bool(i8) nounwind";
+
+# ---- Output ----
+
+pub const PRINT_INT: str = "declare void @ty_print_int(i64) nounwind";
+pub const PRINT_FLOAT: str = "declare void @ty_print_float(double) nounwind";
+pub const PRINT_BOOL: str = "declare void @ty_print_bool(i8) nounwind";
+pub const PRINT_STR: str = "declare void @ty_print_str(ptr, i64) nounwind";
+pub const PRINT_STR_REPR: str = "declare void @ty_print_str_repr(ptr) nounwind";
+pub const PRINT_BYTES: str = "declare void @ty_print_bytes(ptr) nounwind";
+pub const PRINT_IO_ERROR: str = "declare void @ty_print_io_error(ptr) nounwind";
+pub const PRINT_SEP: str = "declare void @ty_print_sep() nounwind";
+pub const PRINT_END: str = "declare void @ty_print_end() nounwind";
+pub const EPRINT_BEGIN: str = "declare void @ty_eprint_begin() nounwind";
+pub const EPRINT_END: str = "declare void @ty_eprint_end() nounwind";
+pub const REPR_BEGIN: str = "declare void @ty_repr_begin() nounwind";
+pub const REPR_END: str = "declare noalias ptr @ty_repr_end() nounwind";
+pub const REPR_SUSPEND: str = "declare void @ty_repr_suspend() nounwind";
+pub const REPR_RESUME: str = "declare void @ty_repr_resume() nounwind";

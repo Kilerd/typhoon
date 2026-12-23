@@ -1,0 +1,265 @@
+# Expressions: every `HirExprKind` to the instructions that compute it.
+#
+# `expr` returns the operand holding the value, a register or a constant, and
+# an empty string for an expression of unit type.
+
+import codegen.exprs_ops;
+import codegen.hooks;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.types;
+import codegen.values;
+import sema.hir_kinds.FormatSpec;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_program.HirFunction;
+import sema.types_defs;
+import support.buf as buf_util;
+
+pub trait EmitExprs {
+    fn expr(self, func: HirFunction, expr: HirExpr) -> str;
+}
+
+impl EmitExprs for Emitter {
+    # Leaves, calls, output, and what names or wraps another value.
+    fn expr(self, func: HirFunction, expr: HirExpr) -> str {
+        match expr.kind {
+            HirExprKind.Int(v) => { return f"{v}"; }
+            HirExprKind.Float(v) => { return float_literal(v); }
+            HirExprKind.Bool(v) => { return if v { "true" } else { "false" }; }
+            HirExprKind.Str(v) => { return self.string_literal(v); }
+            HirExprKind.Unit => { return ""; }
+            HirExprKind.Local(id) => { return load_local(self, func, id); }
+            HirExprKind.Call(func=callee, args=args, eval_order=eval_order) => {
+                return call(self, func, callee, args, eval_order);
+            }
+            HirExprKind.Print(args=args, stderr=stderr) => {
+                self.print_args(func, args, stderr);
+                return "";
+            }
+            HirExprKind.FString(parts) => { return self.fstring(func, parts); }
+            HirExprKind.And(lhs=lhs, rhs=rhs) => { return short_circuit(self, func, lhs, rhs, True); }
+            HirExprKind.Or(lhs=lhs, rhs=rhs) => { return short_circuit(self, func, lhs, rhs, False); }
+            HirExprKind.NoneRef => {
+                return if self.types.is_tagged_optional(expr.ty) { "zeroinitializer" } else { "null" };
+            }
+            HirExprKind.IsNone(value=value, negated=negated) => {
+                let pred = if negated { "ne" } else { "eq" };
+                return self.optional_is(pred, value.ty, self.expr(func, value));
+            }
+            HirExprKind.OptionalSome(value) => {
+                return self.optional_some(expr.ty, value.ty, self.expr(func, value));
+            }
+            HirExprKind.OptionalValue(value) => {
+                return self.optional_payload(value.ty, self.expr(func, value));
+            }
+            # Runs the statements, then yields the value.
+            HirExprKind.Seq(stmts=stmts, value=value) => {
+                self.block(func, stmts);
+                return self.expr(func, value);
+            }
+            _ => { return binary(self, func, expr.kind); }
+        }
+    }
+}
+
+# Operators with two operands, evaluated left to right.
+fn binary(e: Emitter, func: HirFunction, kind: HirExprKind) -> str {
+    match kind {
+        HirExprKind.IntBin(op=op, lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.int_bin(op, a, b, constant_int(rhs));
+        }
+        HirExprKind.IntDiv(lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.int_div(a, b, constant_int(rhs));
+        }
+        HirExprKind.FloatBin(op=op, lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.float_bin(op, a, b);
+        }
+        HirExprKind.IntCmp(op=op, lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.int_cmp(op, a, b);
+        }
+        HirExprKind.BoolCmp(op=op, lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.bool_cmp(op, a, b);
+        }
+        HirExprKind.FloatCmp(op=op, lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.float_cmp(op, a, b);
+        }
+        HirExprKind.StrCmp(op=op, lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.str_cmp(op, a, b);
+        }
+        HirExprKind.StrConcat(lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.concat(a, b);
+        }
+        HirExprKind.IntMinMax(op=op, lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.int_min_max(op, a, b);
+        }
+        HirExprKind.FloatMinMax(op=op, lhs=lhs, rhs=rhs) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            return e.float_min_max(op, a, b);
+        }
+        HirExprKind.RefEq(lhs=lhs, rhs=rhs, negated=negated) => {
+            let (a, b) = pair(e, func, lhs, rhs);
+            let op = if negated { "icmp ne" } else { "icmp eq" };
+            return e.binop(op, "ptr", a, b);
+        }
+        _ => { return unary(e, func, kind); }
+    }
+}
+
+fn pair(e: Emitter, func: HirFunction, lhs: HirExpr, rhs: HirExpr) -> tuple<str, str> {
+    let a = e.expr(func, lhs);
+    let b = e.expr(func, rhs);
+    return (a, b);
+}
+
+# Operators and conversions with one operand.
+fn unary(e: Emitter, func: HirFunction, kind: HirExprKind) -> str {
+    match kind {
+        HirExprKind.IntNeg(v) => { return e.binop("sub", "i64", "0", e.expr(func, v)); }
+        HirExprKind.IntNot(v) => { return e.binop("xor", "i64", e.expr(func, v), "-1"); }
+        HirExprKind.Not(v) => { return e.binop("xor", "i1", e.expr(func, v), "true"); }
+        HirExprKind.FloatNeg(v) => { return convert(e, "fneg double", e.expr(func, v), ""); }
+        HirExprKind.IntToFloat(v) => { return convert(e, "sitofp i64", e.expr(func, v), " to double"); }
+        HirExprKind.IntSquare(v) => {
+            let value = e.expr(func, v);
+            return e.binop("mul", "i64", value, value);
+        }
+        HirExprKind.FloatSquare(v) => {
+            let value = e.expr(func, v);
+            return e.binop("fmul", "double", value, value);
+        }
+        HirExprKind.FloatSqrt(v) => {
+            let call = f"@llvm.sqrt.f64(double {e.expr(func, v)})";
+            return e.call_runtime(runtime.FLOAT_SQRT, "double", call);
+        }
+        HirExprKind.FloatToInt(v) => {
+            let call = f"@llvm.fptosi.sat.i64.f64(double {e.expr(func, v)})";
+            return e.call_runtime(runtime.FLOAT_TO_INT, "i64", call);
+        }
+        # `float(x)` on a `float` keeps its operand from being fused.
+        HirExprKind.FloatFence(v) => {
+            let call = f"@llvm.arithmetic.fence.f64(double {e.expr(func, v)})";
+            return e.call_runtime(runtime.FLOAT_FENCE, "double", call);
+        }
+        # `false`: `abs` of the smallest `int` wraps to itself.
+        HirExprKind.IntAbs(v) => {
+            let call = f"@llvm.abs.i64(i64 {e.expr(func, v)}, i1 false)";
+            return e.call_runtime(runtime.INT_ABS, "i64", call);
+        }
+        HirExprKind.FloatAbs(v) => {
+            let call = f"@llvm.fabs.f64(double {e.expr(func, v)})";
+            return e.call_runtime(runtime.FLOAT_ABS, "double", call);
+        }
+        HirExprKind.StrLen(v) => { return e.str_char_len(e.expr(func, v)); }
+        HirExprKind.StrFrom(v) => { return e.format_value(v.ty, e.expr(func, v), FormatSpec.Display); }
+        HirExprKind.Repr(v) => { return e.capture_repr(v.ty, e.expr(func, v)); }
+        HirExprKind.Hash(v) => { return hash_value(e, v.ty, e.expr(func, v)); }
+        _ => {
+            hooks.unsupported_expr(kind);
+            return "";
+        }
+    }
+}
+
+# `%t = <op> <value><suffix>`.
+fn convert(e: Emitter, op: str, value: str, suffix: str) -> str {
+    let out = e.fresh();
+    e.emit(f"{out} = {op} {value}{suffix}");
+    return out;
+}
+
+# The hash of a `bool` or a `str`.
+fn hash_value(e: Emitter, ty: int, value: str) -> str {
+    if ty == types_defs.TYPE_BOOL {
+        return convert(e, "zext i1", value, " to i64");
+    }
+    return e.call_runtime(runtime.STR_HASH, "i64", f"@ty_str_hash(ptr {value})");
+}
+
+fn load_local(e: Emitter, func: HirFunction, id: int) -> str {
+    let ty = func.locals[id].ty;
+    let out = e.fresh();
+    e.emit(f"{out} = load {e.llvm_ty(ty)}, ptr {e.slots.addrs[id]}, align {e.align_of(ty)}");
+    return out;
+}
+
+# `and` and `or`, whose right operand is evaluated only when it decides.
+fn short_circuit(e: Emitter, func: HirFunction, lhs: HirExpr, rhs: HirExpr, is_and: bool) -> str {
+    let slot = e.scratch("i1", 1);
+    let op = if is_and { "and" } else { "or" };
+    let rhs_label = e.fresh_label(f"{op}.rhs");
+    let end_label = e.fresh_label(f"{op}.end");
+    let left = e.expr(func, lhs);
+    if is_and {
+        e.emit(f"store i1 false, ptr {slot}, align 1");
+        e.cond_br(left, rhs_label, end_label);
+    } else {
+        e.emit(f"store i1 true, ptr {slot}, align 1");
+        e.cond_br(left, end_label, rhs_label);
+    }
+    e.start_block(rhs_label);
+    let right = e.expr(func, rhs);
+    e.emit(f"store i1 {right}, ptr {slot}, align 1");
+    e.br(end_label);
+    e.start_block(end_label);
+    let out = e.fresh();
+    e.emit(f"{out} = load i1, ptr {slot}, align 1");
+    return out;
+}
+
+# A call of a user function. The arguments, in parameter order in `args`, are
+# evaluated in the order they are written; the defaults, which are constants and
+# not in `eval_order`, come last.
+fn call(e: Emitter, func: HirFunction, callee: int, args: list<HirExpr>, eval_order: list<int>) -> str {
+    let known: list<str | None> = [None for _ in args];
+    for index in eval_order {
+        known[index] = e.expr(func, args[index]);
+    }
+    let operands: list<str> = [];
+    let mut index = 0;
+    for arg in args {
+        let early = known[index];
+        let value = if early is None { e.expr(func, arg) } else { early };
+        operands.append(f"{e.llvm_ty(arg.ty)} {value}");
+        index += 1;
+    }
+    let target = e.program.function(callee);
+    let list_text = ", ".join(operands);
+    if target.ret == types_defs.TYPE_UNIT {
+        e.emit(f"call void @{target.symbol}({list_text})");
+        return "";
+    }
+    let out = e.fresh();
+    e.emit(f"{out} = call {e.llvm_ty(target.ret)} @{target.symbol}({list_text})");
+    return out;
+}
+
+# The value of `expr` when it is an `int` literal.
+pub fn constant_int(expr: HirExpr) -> int | None {
+    match expr.kind {
+        HirExprKind.Int(v) => { return v; }
+        _ => { return None; }
+    }
+}
+
+# A `float` constant, which LLVM must read back bit for bit. `str` rounds a few
+# powers of two to a shorter neighbour; those are written as their bits.
+fn float_literal(v: float) -> str {
+    let text = buf_util.format_float_ir(v);
+    if text.startswith("0x") or float.parse(text).unwrap_or(0.0) == v {
+        return text;
+    }
+    let out = buf_util.ByteBuf.new();
+    out.push_str("0x");
+    out.push_hex_u64(v.to_bits());
+    return out.to_str();
+}
