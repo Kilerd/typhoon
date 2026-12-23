@@ -65,41 +65,89 @@ pub fn clang_not_found_message(clang_path: str) -> str {
     return f"cannot run the C compiler `{clang_path}`\nhelp: install clang (`brew install llvm` / `apt-get install clang`), or set TYPHOON_CLANG to its path";
 }
 
-# Detects the current Unix host OS (`"linux"`, `"macos"`, or `"unknown"`).
-pub fn detect_host_os() -> str {
-    if fs.exists("/proc/self") {
-        return "linux";
-    }
-    if fs.is_dir("/System/Library") {
+# Normalises a `uname -s` or OS identifier string to `"linux"`, `"macos"`, or
+# `"unknown"`.
+pub fn normalize_os_name(raw: str) -> str {
+    let norm = raw.strip().lower();
+    if norm == "darwin" or norm == "macos" {
         return "macos";
     }
-    let res = process.command("uname").arg("-s").output();
-    if res is Ok {
-        if res.status().success() {
-            let decoded = res.stdout().decode();
-            if decoded is Ok {
-                let name = decoded.strip().lower();
-                if name == "darwin" {
-                    return "macos";
-                }
-                if name == "linux" {
-                    return "linux";
-                }
-                return name;
-            }
-        }
+    if norm == "linux" {
+        return "linux";
     }
     return "unknown";
 }
 
-# Platform libraries that `libtyphoon_runtime.a` needs at the final link.
-pub fn native_static_libs_for_os(os_name: str) -> list<str> {
-    let norm = os_name.lower();
-    if norm == "macos" or norm == "darwin" {
-        return ["-lSystem", "-lc", "-lm"];
+# Pure core of `detect_host_os`, parameterised over filesystem probes and
+# `uname -s` stdout so it can be unit-tested deterministically.
+pub fn resolve_host_os(
+    has_proc_self: bool,
+    has_system_library: bool,
+    uname_stdout: str | None,
+) -> str {
+    if has_proc_self {
+        return "linux";
+    }
+    if has_system_library {
+        return "macos";
+    }
+    if uname_stdout is not None {
+        return normalize_os_name(uname_stdout);
+    }
+    return "unknown";
+}
+
+fn probe_uname_os() -> str | None {
+    let mut fallback_raw: str | None = None;
+    for candidate in ["uname", "/usr/bin/uname", "/bin/uname"] {
+        let res = process.command(candidate).arg("-s").output();
+        if res is Ok {
+            if res.status().success() {
+                let decoded = res.stdout().decode();
+                if decoded is Ok {
+                    if normalize_os_name(decoded) != "unknown" {
+                        return decoded;
+                    }
+                    if fallback_raw is None {
+                        fallback_raw = decoded;
+                    }
+                }
+            }
+        }
+    }
+    return fallback_raw;
+}
+
+# Detects the current Unix host OS (`"linux"`, `"macos"`, or `"unknown"`).
+pub fn detect_host_os() -> str {
+    let has_proc = fs.exists("/proc/self");
+    let has_syslib = fs.is_dir("/System/Library");
+    if has_proc or has_syslib {
+        return resolve_host_os(has_proc, has_syslib, None);
+    }
+    return resolve_host_os(False, False, probe_uname_os());
+}
+
+# Platform libraries that `libtyphoon_runtime.a` needs at the final link, or
+# an error when `os_name` is unrecognised.
+pub fn resolve_native_static_libs(os_name: str) -> Result<list<str>, str> {
+    let norm = normalize_os_name(os_name);
+    if norm == "macos" {
+        return Ok(["-lSystem", "-lc", "-lm"]);
     }
     if norm == "linux" {
-        return ["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"];
+        return Ok(["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"]);
+    }
+    return Err(
+        f"cannot determine host OS for native static linking (got `{os_name}`); expected Linux or macOS",
+    );
+}
+
+# Platform libraries that `libtyphoon_runtime.a` needs at the final link.
+pub fn native_static_libs_for_os(os_name: str) -> list<str> {
+    let res = resolve_native_static_libs(os_name);
+    if res is Ok {
+        return res;
     }
     let empty: list<str> = [];
     return empty;
@@ -124,9 +172,25 @@ pub fn gc_fallback_dirs() -> list<str> {
     ];
 }
 
+# Returns whether `file_path` is an existing regular file with standard Unix
+# static archive magic (`!<arch>\n`), rejecting shared libraries and text files.
+pub fn is_valid_static_archive_file(file_path: str) -> bool {
+    if not fs.is_file(file_path) {
+        return False;
+    }
+    if file_path.endswith(".so") or file_path.endswith(".dylib") {
+        return False;
+    }
+    let data = fs.read_bytes(file_path);
+    if data is Err {
+        return False;
+    }
+    return data.startswith(b"!<arch>\n");
+}
+
 fn static_libgc_in_dir(dir: str) -> str | None {
     let archive = path_util.join(dir, GC_STATIC_LIB_NAME);
-    if fs.is_file(archive) {
+    if is_valid_static_archive_file(archive) {
         return archive;
     }
     return None;
@@ -239,16 +303,26 @@ pub fn runtime_lib() -> Result<str, str> {
 
 fn resolve_explicit_gc_lib(explicit_lib: str) -> Result<str, str> {
     if fs.is_file(explicit_lib) {
-        return Ok(explicit_lib);
-    }
-    if fs.is_dir(explicit_lib) {
-        let found = static_libgc_in_dir(explicit_lib);
-        if found is not None {
-            return Ok(found);
+        if is_valid_static_archive_file(explicit_lib) {
+            return Ok(explicit_lib);
         }
         return Err(
-            f"TYPHOON_GC_LIB points at `{explicit_lib}`, which does not contain `{GC_STATIC_LIB_NAME}`\nhelp: install the static Boehm GC archive (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB to the path of {GC_STATIC_LIB_NAME}",
+            f"TYPHOON_GC_LIB points at `{explicit_lib}`, which is not a valid static archive (`{GC_STATIC_LIB_NAME}`)\nhelp: install the static Boehm GC archive (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB to the path of {GC_STATIC_LIB_NAME}",
         );
+    }
+    if fs.is_dir(explicit_lib) {
+        let archive = path_util.join(explicit_lib, GC_STATIC_LIB_NAME);
+        if not fs.is_file(archive) {
+            return Err(
+                f"TYPHOON_GC_LIB points at `{explicit_lib}`, which does not contain `{GC_STATIC_LIB_NAME}`\nhelp: install the static Boehm GC archive (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB to the path of {GC_STATIC_LIB_NAME}",
+            );
+        }
+        if not is_valid_static_archive_file(archive) {
+            return Err(
+                f"TYPHOON_GC_LIB points at `{explicit_lib}`, where `{archive}` is not a valid static archive (`{GC_STATIC_LIB_NAME}`)\nhelp: install the static Boehm GC archive (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB to the path of {GC_STATIC_LIB_NAME}",
+            );
+        }
+        return Ok(archive);
     }
     return Err(f"TYPHOON_GC_LIB points at `{explicit_lib}`, which does not exist");
 }
@@ -259,17 +333,23 @@ fn resolve_explicit_gc_dir(explicit_dir: str) -> Result<str, str> {
             f"TYPHOON_GC_LIB_DIR points at `{explicit_dir}`, which is not a directory",
         );
     }
-    let found = static_libgc_in_dir(explicit_dir);
-    if found is not None {
-        return Ok(found);
+    let archive = path_util.join(explicit_dir, GC_STATIC_LIB_NAME);
+    if not fs.is_file(archive) {
+        return Err(
+            f"TYPHOON_GC_LIB_DIR points at `{explicit_dir}`, which does not contain `{GC_STATIC_LIB_NAME}`\nhelp: install the static Boehm GC archive (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB_DIR to the directory containing {GC_STATIC_LIB_NAME}",
+        );
     }
-    return Err(
-        f"TYPHOON_GC_LIB_DIR points at `{explicit_dir}`, which does not contain `{GC_STATIC_LIB_NAME}`\nhelp: install the static Boehm GC archive (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB_DIR to the directory containing {GC_STATIC_LIB_NAME}",
-    );
+    if not is_valid_static_archive_file(archive) {
+        return Err(
+            f"TYPHOON_GC_LIB_DIR points at `{explicit_dir}`, where `{archive}` is not a valid static archive (`{GC_STATIC_LIB_NAME}`)\nhelp: install the static Boehm GC archive (`brew install bdw-gc` / `apt-get install libgc-dev`), or set TYPHOON_GC_LIB_DIR to the directory containing {GC_STATIC_LIB_NAME}",
+        );
+    }
+    return Ok(archive);
 }
 
 # Pure core of `gc_static_lib`, parameterised over explicit overrides,
 # fallback directories, and whether `brew` may be queried as a last resort.
+# Explicit overrides fail closed and never fall back to secondary directories.
 pub fn resolve_gc_static_lib(
     explicit_lib: str | None,
     explicit_dir: str | None,
@@ -317,22 +397,50 @@ pub fn gc_static_lib() -> Result<str, str> {
     );
 }
 
+# Returns the parent directory of a resolved `libgc.a` path, mapping a bare
+# filename (such as `"libgc.a"`) to `"."`.
+pub fn gc_lib_dir_from_archive(archive: str) -> Result<str, str> {
+    if archive == "" {
+        return Err("resolved Boehm GC archive path is empty");
+    }
+    let dir = path_util.parent(archive);
+    if dir == "" {
+        return Ok(".");
+    }
+    return Ok(dir);
+}
+
 # Locates the directory containing the static Boehm GC archive (`libgc.a`).
 pub fn gc_lib_dir() -> Result<str, str> {
     let archive = gc_static_lib();
     if archive is Err {
         return Err(archive);
     }
-    let dir = path_util.parent(archive);
-    if dir == "" {
-        return Err(f"resolved Boehm GC archive `{archive}` has no parent directory");
+    return gc_lib_dir_from_archive(archive);
+}
+
+# Assembles a `Toolchain` for an explicit host OS, failing if the OS is unknown.
+pub fn build_toolchain_for_os(
+    os_name: str,
+    clang_path: str,
+    rt_path: str,
+    gc_path: str,
+) -> Result<Toolchain, str> {
+    let sys_libs = resolve_native_static_libs(os_name);
+    if sys_libs is Err {
+        return Err(sys_libs);
     }
-    return Ok(dir);
+    return Ok(Toolchain.new(clang_path, rt_path, [gc_path], sys_libs));
 }
 
 # Discovers the complete native toolchain (`clang`, runtime archive, static
 # Boehm GC archive, and platform static link flags).
 pub fn find_toolchain() -> Result<Toolchain, str> {
+    let host_os = detect_host_os();
+    let sys_libs = resolve_native_static_libs(host_os);
+    if sys_libs is Err {
+        return Err(sys_libs);
+    }
     let rt = runtime_lib();
     if rt is Err {
         return Err(rt);
@@ -341,10 +449,5 @@ pub fn find_toolchain() -> Result<Toolchain, str> {
     if gc is Err {
         return Err(gc);
     }
-    return Ok(Toolchain.new(
-        clang(),
-        rt,
-        [gc],
-        native_static_libs(),
-    ));
+    return Ok(Toolchain.new(clang(), rt, [gc], sys_libs));
 }

@@ -1,5 +1,5 @@
 # Native LLVM IR linker (`clang -x ir -`) and binary execution helpers
-# (port of native linking in crates/driver/src/lib.rs and link.rs).
+# (port of native linking in crates/driver/src/lib.rs, link.rs, and deps.rs).
 
 import std.fs;
 import std.process;
@@ -72,6 +72,12 @@ pub fn clang_compile_flags(opt_flag: str) -> Result<list<str>, str> {
 }
 
 # Options for linking textual LLVM IR with `clang`.
+#
+# - `opt_level`: `"-O0"`, `"-O1"`, `"-O2"` (default), or `"-O3"`.
+# - `extra_libs`: bare allowed system library names (e.g. `"m"`, `"pthread"`),
+#   validated against `allowed_system_libs_for_os` and deduplicated.
+# - `link_files`: existing `.c`, `.a`, or `.o` file paths, format-checked and
+#   deduplicated before being passed to `clang`.
 pub struct LinkOptions {
     opt_level: str
     extra_libs: list<str>
@@ -130,10 +136,56 @@ pub fn is_valid_static_archive(data: bytes) -> bool {
     return data.startswith(b"!<arch>\n");
 }
 
+# Returns whether `data` is an ELF64 relocatable object (`ET_REL`).
+pub fn is_elf_relocatable(data: bytes) -> bool {
+    if len(data) < 20 {
+        return False;
+    }
+    if data[0] != 0x7F or data[1] != 0x45 or data[2] != 0x4C or data[3] != 0x46 {
+        return False;
+    }
+    if data[4] != 2 {
+        return False;
+    }
+    let enc = data[5];
+    if enc == 1 {
+        return (data[16] + (data[17] << 8)) == 1;
+    }
+    if enc == 2 {
+        return ((data[16] << 8) + data[17]) == 1;
+    }
+    return False;
+}
+
+# Returns whether `data` is a little-endian Mach-O relocatable object (`MH_OBJECT`).
+pub fn is_macho_relocatable(data: bytes) -> bool {
+    if len(data) < 16 {
+        return False;
+    }
+    let is_64 = data[0] == 0xCF and data[1] == 0xFA and data[2] == 0xED and data[3] == 0xFE;
+    let is_32 = data[0] == 0xCE and data[1] == 0xFA and data[2] == 0xED and data[3] == 0xFE;
+    if not is_64 and not is_32 {
+        return False;
+    }
+    return data[12] == 1 and data[13] == 0 and data[14] == 0 and data[15] == 0;
+}
+
+# Returns whether `data` is a valid relocatable object file for `os_name`.
+pub fn is_valid_relocatable_object_for_os(data: bytes, os_name: str) -> bool {
+    let norm = toolchain_mod.normalize_os_name(os_name);
+    if norm == "macos" {
+        return is_macho_relocatable(data);
+    }
+    if norm == "linux" {
+        return is_elf_relocatable(data);
+    }
+    return is_elf_relocatable(data) or is_macho_relocatable(data);
+}
+
 # Allowed system library names per target OS in canonical display order.
 pub fn allowed_system_libs_for_os(os_name: str) -> list<str> {
-    let norm = os_name.lower();
-    if norm == "macos" or norm == "darwin" {
+    let norm = toolchain_mod.normalize_os_name(os_name);
+    if norm == "macos" {
         return ["System", "c", "m"];
     }
     if norm == "linux" {
@@ -143,22 +195,153 @@ pub fn allowed_system_libs_for_os(os_name: str) -> list<str> {
     return empty;
 }
 
-# Assembles the exact `clang` argv for linking LLVM IR piped over stdin.
+fn list_contains_str(items: list<str>, needle: str) -> bool {
+    for item in items {
+        if item == needle {
+            return True;
+        }
+    }
+    return False;
+}
+
+fn contains_nul_byte(s: str) -> bool {
+    let raw = s.encode();
+    let mut i = 0;
+    while i < len(raw) {
+        if raw[i] == 0x00 {
+            return True;
+        }
+        i += 1;
+    }
+    return False;
+}
+
+pub fn safe_clang_file_path(raw: str) -> str {
+    if path_util.is_absolute(raw) or raw.startswith("./") {
+        return raw;
+    }
+    return f"./{raw}";
+}
+
+fn format_allowed_libs(libs: list<str>) -> str {
+    let quoted: list<str> = [];
+    for name in libs {
+        quoted.append(f"`{name}`");
+    }
+    return ", ".join(quoted);
+}
+
+fn validate_link_files(files: list<str>, os_name: str) -> Result<list<str>, str> {
+    let out: list<str> = [];
+    let seen: list<str> = [];
+    for raw in files {
+        if raw == "" or contains_nul_byte(raw) {
+            return Err(f"invalid link input `{raw}`: path must be non-empty without NUL bytes");
+        }
+        let ext = path_util.extension(raw);
+        if ext != "c" and ext != "a" and ext != "o" {
+            return Err(
+                f"unsupported link input `{raw}`: expected a `.c`, `.a`, or `.o` file",
+            );
+        }
+        if not fs.is_file(raw) {
+            return Err(f"cannot find link input `{raw}`: file does not exist");
+        }
+        let canon = fs.canonicalize(raw);
+        let dedup_key = if canon is Ok { canon } else { raw };
+        if list_contains_str(seen, dedup_key) {
+            continue;
+        }
+        if ext == "a" {
+            let data = fs.read_bytes(raw);
+            if data is Err {
+                return Err(f"cannot read static archive `{raw}`: {data.message()}");
+            }
+            if not is_valid_static_archive(data) {
+                return Err(
+                    f"`{raw}` is not a valid static archive (expected `!<arch>`)",
+                );
+            }
+        } else if ext == "o" {
+            let data = fs.read_bytes(raw);
+            if data is Err {
+                return Err(f"cannot read object file `{raw}`: {data.message()}");
+            }
+            if not is_valid_relocatable_object_for_os(data, os_name) {
+                return Err(
+                    f"`{raw}` is not a valid relocatable object file for `{os_name}`",
+                );
+            }
+        }
+        seen.append(dedup_key);
+        out.append(safe_clang_file_path(raw));
+    }
+    return Ok(out);
+}
+
+fn validate_extra_libs(
+    extra_libs: list<str>,
+    existing_flags: list<str>,
+    os_name: str,
+) -> Result<list<str>, str> {
+    let out: list<str> = [];
+    if len(extra_libs) == 0 {
+        return Ok(out);
+    }
+    let allowed = allowed_system_libs_for_os(os_name);
+    if len(allowed) == 0 {
+        return Err(f"no allowed system libraries known for target `{os_name}`");
+    }
+    for lib in extra_libs {
+        if lib == "" or contains_nul_byte(lib) {
+            return Err("invalid system library ``: library name must not be empty");
+        }
+        if lib.startswith("-") {
+            return Err(
+                f"invalid system library `{lib}`: arbitrary compiler/linker flags are not allowed; pass a bare system library name",
+            );
+        }
+        if not list_contains_str(allowed, lib) {
+            let allowed_list = format_allowed_libs(allowed);
+            return Err(
+                f"linking `{lib}` would add a dynamic dependency; allowed system libraries on `{os_name}`: {allowed_list}",
+            );
+        }
+        let flag = f"-l{lib}";
+        if not list_contains_str(existing_flags, flag) and not list_contains_str(out, flag) {
+            out.append(flag);
+        }
+    }
+    return Ok(out);
+}
+
+# Assembles the exact `clang` argv for linking LLVM IR piped over stdin,
+# validating `link_files` and `extra_libs` against `os_name`.
 #
 # Argument order is load-bearing for single-pass linkers (GNU ld):
-# compile flags -> `-x ir - -x none` -> user link files -> `libtyphoon_runtime.a`
-# -> `libgc.a` -> platform native static libs -> extra libs -> `-o <output>`.
-pub fn build_clang_args(
+# compile flags -> `-x ir - -x none` -> validated user link files ->
+# `libtyphoon_runtime.a` -> `libgc.a` -> platform native static libs ->
+# deduplicated extra system libs -> `-o <output>`.
+pub fn build_clang_args_for_os(
     tc: Toolchain,
     output_path: str,
     opts: LinkOptions,
+    os_name: str,
 ) -> Result<list<str>, str> {
-    if output_path == "" {
+    if output_path == "" or contains_nul_byte(output_path) {
         return Err("output path must not be empty");
     }
     let base_flags = clang_compile_flags(opts.opt_level);
     if base_flags is Err {
         return Err(base_flags);
+    }
+    let safe_files = validate_link_files(opts.link_files, os_name);
+    if safe_files is Err {
+        return Err(safe_files);
+    }
+    let safe_libs = validate_extra_libs(opts.extra_libs, tc.extra_flags, os_name);
+    if safe_libs is Err {
+        return Err(safe_libs);
     }
 
     let args: list<str> = [];
@@ -175,7 +358,7 @@ pub fn build_clang_args(
     args.append("-x");
     args.append("none");
 
-    for file in opts.link_files {
+    for file in safe_files {
         args.append(file);
     }
     if tc.runtime_lib != "" {
@@ -187,12 +370,40 @@ pub fn build_clang_args(
     for flag in tc.extra_flags {
         args.append(flag);
     }
-    for lib in opts.extra_libs {
-        args.append(lib);
+    for lib_flag in safe_libs {
+        args.append(lib_flag);
     }
     args.append("-o");
     args.append(output_path);
     return Ok(args);
+}
+
+# Assembles `clang` argv for the current host OS.
+pub fn build_clang_args(
+    tc: Toolchain,
+    output_path: str,
+    opts: LinkOptions,
+) -> Result<list<str>, str> {
+    return build_clang_args_for_os(tc, output_path, opts, toolchain_mod.detect_host_os());
+}
+
+fn verify_linked_output(clang_path: str, output_path: str) -> Result<None, str> {
+    if not fs.is_file(output_path) {
+        return Err(
+            f"linking failed: `{clang_path}` exited with status 0 but did not produce `{output_path}`",
+        );
+    }
+    let content = fs.read_bytes(output_path);
+    if content is Err {
+        return Err(f"linking failed: cannot read output `{output_path}`: {content.message()}");
+    }
+    if len(content) == 0 {
+        let _ = fs.remove_file(output_path);
+        return Err(f"linking failed: `{clang_path}` produced an empty output `{output_path}`");
+    }
+    # Note: full ELF/Mach-O dynamic dependency inspection (`crates/driver/src/deps.rs`)
+    # will be added in the full stage1 driver phase.
+    return Ok(None);
 }
 
 # Optimises and links textual LLVM IR into a native executable at `output_path`
@@ -234,7 +445,8 @@ pub fn link_ir(
         }
         return Err(f"linking failed:\n{msg}");
     }
-    return Ok(None);
+
+    return verify_linked_output(tc.clang, output_path);
 }
 
 # Runs a compiled native executable with `args` and captures stdout/stderr.

@@ -23,6 +23,29 @@ pub fn is_valid_temp_prefix(prefix: str) -> bool {
     return True;
 }
 
+# Returns whether `rel_path` is a safe relative sub-path inside a scratch
+# directory: non-empty, no leading `/`, no NUL bytes, and no `..` component.
+pub fn is_safe_temp_rel_path(rel_path: str) -> bool {
+    if rel_path == "" or path_util.is_absolute(rel_path) {
+        return False;
+    }
+    let raw = rel_path.encode();
+    let mut i = 0;
+    while i < len(raw) {
+        if raw[i] == 0x00 {
+            return False;
+        }
+        i += 1;
+    }
+    let parts = rel_path.split("/");
+    for part in parts {
+        if part == ".." {
+            return False;
+        }
+    }
+    return True;
+}
+
 # A uniquely named directory under the system temporary directory.
 #
 # Because Typhoon uses garbage collection without destructors, callers remove
@@ -59,9 +82,19 @@ impl TempDir {
         return self.dir_path;
     }
 
-    # Joins `name` onto this scratch directory's path.
+    # Joins a trusted relative path onto this scratch directory's path.
+    # Use `safe_join` when the child path comes from untrusted input.
     pub fn join(self, name: str) -> str {
         return path_util.join(self.dir_path, name);
+    }
+
+    # Joins `rel_path` onto this scratch directory after rejecting empty paths,
+    # leading `/`, NUL bytes, and `..` traversal components.
+    pub fn safe_join(self, rel_path: str) -> Result<str, str> {
+        if not is_safe_temp_rel_path(rel_path) {
+            return Err(f"unsafe relative path `{rel_path}` for temporary directory");
+        }
+        return Ok(path_util.join(self.dir_path, rel_path));
     }
 
     # Marks this scratch directory to be preserved when `cleanup()` is called.
@@ -70,19 +103,21 @@ impl TempDir {
     }
 
     # Removes the scratch directory recursively unless `keep()` was called or
-    # it has already been cleaned up. Missing directories are treated as clean.
+    # a prior cleanup already succeeded. Missing directories are treated as
+    # clean; any other failure leaves `cleaned` unset so retries report errors.
     pub fn cleanup(self) -> Result<None, str> {
         if self.keep_dir or self.cleaned {
             return Ok(None);
         }
-        self.cleaned = True;
         let res = fs.remove_dir_all(self.dir_path);
         if res is Err {
             if res.not_found() {
+                self.cleaned = True;
                 return Ok(None);
             }
             return Err(res.message());
         }
+        self.cleaned = True;
         return Ok(None);
     }
 

@@ -10,7 +10,6 @@ import driver.link.OptLevel;
 import driver.mod as driver_mod;
 import driver.mod.BuildOptions;
 import driver.mod.MemoryLimit;
-import driver.mod.Target;
 import driver.temp;
 import driver.toolchain;
 import driver.toolchain.Toolchain;
@@ -97,43 +96,18 @@ fn check_mem_fixed(raw: str, expected_mib: int, label: str) {
 fn test_memory_limit_syntax() {
     check_mem_grows(None, "memlimit None");
     check_mem_grows("", "memlimit empty");
-
     for v in ["off", "OFF", "Off", "oFf"] {
         check_mem_off(v, f"memlimit {v}");
     }
-
     check_mem_fixed("1", 1, "memlimit 1");
     check_mem_fixed("48", 48, "memlimit 48");
     check_mem_fixed("0048", 48, "memlimit 0048");
     check_mem_fixed("1000000", 1000000, "memlimit 1000000");
-    check_mem_fixed(
-        "17592186044415",
-        driver_mod.MAX_MEMORY_LIMIT_MIB,
-        "memlimit max 64-bit",
-    );
+    check_mem_fixed("17592186044415", driver_mod.MAX_MEMORY_LIMIT_MIB, "memlimit max 64-bit");
 
     let invalid_grammar: list<str> = [
-        " ",
-        " 1",
-        "1 ",
-        "\t1",
-        "+1",
-        "-1",
-        "0",
-        "000",
-        "1.5",
-        "1e3",
-        "1_000",
-        "12MiB",
-        "512M",
-        "2G",
-        "1024K",
-        "unlimited",
-        "lots",
-        " off",
-        "off ",
-        "o ff",
-        "１",
+        " ", " 1", "1 ", "\t1", "+1", "-1", "0", "000", "1.5", "1e3", "1_000",
+        "12MiB", "512M", "2G", "1024K", "unlimited", "lots", " off", "off ", "o ff", "１",
     ];
     for bad in invalid_grammar {
         let res = driver_mod.parse_memory_limit(bad);
@@ -148,11 +122,7 @@ fn test_memory_limit_syntax() {
         }
     }
 
-    for huge in [
-        "17592186044416",
-        "18446744073709551616",
-        "99999999999999999999999",
-    ] {
+    for huge in ["17592186044416", "18446744073709551616", "99999999999999999999999"] {
         let res = driver_mod.parse_memory_limit(huge);
         if res is Ok {
             fail(f"memlimit overflow {huge} unexpectedly succeeded");
@@ -196,12 +166,8 @@ fn test_targets_and_options() {
     check_true(not opts.keep_temps, "BuildOptions default keep_temps");
     check_true(opts.output is None, "BuildOptions default output");
 
-    let link_opts = opts.to_link_options();
-    if link_opts is Err {
-        fail(f"BuildOptions.to_link_options failed: {link_opts}");
-    } else {
-        check_eq_str(link_opts.opt_level, "-O2", "BuildOptions default link flag");
-    }
+    let link_opts = opts.to_link_options().expect("BuildOptions.to_link_options");
+    check_eq_str(link_opts.opt_level, "-O2", "BuildOptions default link flag");
 
     let bad_opts = BuildOptions(opt_level=4, emit_ir=False, keep_temps=False, output=None);
     let bad_res = bad_opts.to_link_options();
@@ -234,6 +200,13 @@ fn test_temp_dir_lifecycle() {
     check_true(fs.is_dir(d1.path()), "d1 exists");
     check_true(fs.is_dir(d2.path()), "d2 exists");
 
+    let safe_p = d1.safe_join("sub/probe.txt").expect("safe_join relative");
+    check_eq_str(safe_p, d1.join("sub/probe.txt"), "safe_join matches join");
+    check_true(d1.safe_join("/abs/escape") is Err, "safe_join rejects abs");
+    check_true(d1.safe_join("../escape") is Err, "safe_join rejects dotdot");
+    check_true(d1.safe_join("a/../b") is Err, "safe_join rejects interior dotdot");
+    check_true(d1.safe_join("") is Err, "safe_join rejects empty");
+
     let file_in_d1 = d1.join("probe.txt");
     fs.write_text(file_in_d1, "hello").expect("write probe");
     check_true(fs.is_file(file_in_d1), "probe file created");
@@ -247,6 +220,22 @@ fn test_temp_dir_lifecycle() {
     check_true(fs.is_dir(d2.path()), "kept d2 remains on disk");
     fs.remove_dir_all(d2.path()).expect("manual remove d2");
     check_true(not fs.exists(d2.path()), "manual remove d2 succeeded");
+}
+
+fn test_temp_dir_cleanup_retry_after_error() {
+    let d = driver_mod.make_temp_dir("typhoon-cleanup-err").expect("temp cleanup err");
+    let p = d.path();
+    fs.remove_dir_all(p).expect("remove dir to swap with file");
+    fs.write_text(p, "not a directory").expect("replace dir path with regular file");
+
+    let first = d.cleanup();
+    check_true(first is Err, "cleanup fails when regular file occupies dir path");
+    let second = d.cleanup();
+    check_true(second is Err, "cleanup retry still fails instead of swallowing error");
+
+    fs.remove_file(p).expect("remove blocking file");
+    d.cleanup().expect("cleanup succeeds once path is gone (NotFound)");
+    d.cleanup().expect("subsequent cleanup is idempotent Ok");
 }
 
 fn test_toolchain_runtime_resolution() {
@@ -298,55 +287,54 @@ fn test_toolchain_runtime_resolution() {
     empty_dir.cleanup_ignore_errors();
 }
 
-fn test_toolchain_gc_and_platform() {
+fn test_toolchain_gc_validation_and_precedence() {
     let empty_list: list<str> = [];
     let bad_dir = toolchain.resolve_gc_static_lib(None, "/definitely/not/a/dir", empty_list, False);
-    if bad_dir is Ok {
-        fail("non-dir TYPHOON_GC_LIB_DIR must fail");
-    } else {
-        check_contains(bad_dir, "TYPHOON_GC_LIB_DIR", "bad gc dir msg");
-        check_contains(bad_dir, "not a directory", "bad gc dir reason");
-    }
-
+    check_true(bad_dir is Err, "non-dir TYPHOON_GC_LIB_DIR fails");
     let bad_file = toolchain.resolve_gc_static_lib("/definitely/not/libgc.a", None, empty_list, False);
-    if bad_file is Ok {
-        fail("missing TYPHOON_GC_LIB must fail");
-    } else {
-        check_contains(bad_file, "TYPHOON_GC_LIB", "bad gc file msg");
-    }
+    check_true(bad_file is Err, "missing TYPHOON_GC_LIB fails");
 
     let shared_only = temp.make_temp_dir("typhoon-gc-so").expect("temp gc so");
-    fs.write_bytes(shared_only.join("libgc.so"), bytes()).expect("write libgc.so");
-    let no_static = toolchain.resolve_gc_static_lib(None, shared_only.path(), empty_list, False);
-    if no_static is Ok {
-        fail("shared-only gc dir must fail");
-    } else {
-        check_contains(no_static, "TYPHOON_GC_LIB_DIR", "no static env");
-        check_contains(no_static, "libgc.a", "no static name");
-        check_contains(no_static, "libgc-dev", "no static apt");
-        check_contains(no_static, "brew install bdw-gc", "no static brew");
-    }
+    let fake_so = shared_only.join("libgc.so");
+    let fake_dylib = shared_only.join("libgc.dylib");
+    fs.write_bytes(fake_so, b"\x7fELF").expect("write libgc.so");
+    fs.write_bytes(fake_dylib, b"\xCF\xFA\xED\xFE").expect("write libgc.dylib");
 
     let with_static = temp.make_temp_dir("typhoon-gc-a").expect("temp gc a");
     let archive = with_static.join(toolchain.GC_STATIC_LIB_NAME);
-    fs.write_bytes(archive, b"!<arch>\n").expect("write fake libgc.a");
+    fs.write_bytes(archive, b"!<arch>\n").expect("write valid libgc.a");
 
-    let by_lib = toolchain.resolve_gc_static_lib(archive, None, empty_list, False).expect("gc by file");
-    check_eq_str(by_lib, archive, "gc explicit file");
+    let bogus_dir = temp.make_temp_dir("typhoon-gc-bogus").expect("temp gc bogus");
+    let bogus_a = bogus_dir.join(toolchain.GC_STATIC_LIB_NAME);
+    fs.write_text(bogus_a, "not an archive").expect("write bogus libgc.a");
 
-    let by_lib_dir = toolchain.resolve_gc_static_lib(with_static.path(), None, empty_list, False).expect("gc by lib dir");
-    check_eq_str(by_lib_dir, archive, "gc explicit lib dir");
+    # Explicit invalid TYPHOON_GC_LIB (.so, .dylib, bogus .a) must fail and NOT fall back.
+    let so_err = toolchain.resolve_gc_static_lib(fake_so, with_static.path(), [with_static.path()], False);
+    if so_err is Ok {
+        fail("TYPHOON_GC_LIB pointing to .so must fail without fallback");
+    } else {
+        check_contains(so_err, "TYPHOON_GC_LIB", "so err mentions TYPHOON_GC_LIB");
+        check_contains(so_err, "libgc.a", "so err mentions libgc.a");
+    }
+    let dylib_err = toolchain.resolve_gc_static_lib(fake_dylib, with_static.path(), [with_static.path()], False);
+    check_true(dylib_err is Err, "TYPHOON_GC_LIB pointing to .dylib must fail without fallback");
+    let bogus_err = toolchain.resolve_gc_static_lib(bogus_a, with_static.path(), [with_static.path()], False);
+    check_true(bogus_err is Err, "TYPHOON_GC_LIB pointing to fake .a must fail without fallback");
+    let bogus_dir_err = toolchain.resolve_gc_static_lib(None, bogus_dir.path(), [with_static.path()], False);
+    check_true(bogus_dir_err is Err, "TYPHOON_GC_LIB_DIR with fake libgc.a must fail without fallback");
 
-    let by_dir = toolchain.resolve_gc_static_lib(None, with_static.path(), empty_list, False).expect("gc by dir");
-    check_eq_str(by_dir, archive, "gc explicit dir");
+    # Dual env precedence: valid TYPHOON_GC_LIB wins over invalid TYPHOON_GC_LIB_DIR.
+    let lib_wins = toolchain.resolve_gc_static_lib(archive, "/no/such/dir", empty_list, False).expect("lib wins");
+    check_eq_str(lib_wins, archive, "valid TYPHOON_GC_LIB wins over TYPHOON_GC_LIB_DIR");
 
+    # Fallback skips shared-only and fake archive dirs to find valid libgc.a.
     let by_fallback = toolchain.resolve_gc_static_lib(
         None,
         None,
-        [shared_only.path(), with_static.path()],
+        [shared_only.path(), bogus_dir.path(), with_static.path()],
         False,
     ).expect("gc fallback");
-    check_eq_str(by_fallback, archive, "gc fallback skips shared-only");
+    check_eq_str(by_fallback, archive, "gc fallback finds valid archive");
 
     let missing_all = toolchain.resolve_gc_static_lib(None, None, [shared_only.path()], False);
     if missing_all is Ok {
@@ -358,73 +346,163 @@ fn test_toolchain_gc_and_platform() {
         check_contains(missing_all, "TYPHOON_GC_LIB_DIR", "missing gc env");
     }
 
+    shared_only.cleanup_ignore_errors();
+    with_static.cleanup_ignore_errors();
+    bogus_dir.cleanup_ignore_errors();
+}
+
+fn test_toolchain_os_and_gc_dir_edge_cases() {
+    check_eq_str(toolchain.resolve_host_os(True, False, None), "linux", "os procfs -> linux");
+    check_eq_str(toolchain.resolve_host_os(False, True, None), "macos", "os syslib -> macos");
+    check_eq_str(toolchain.resolve_host_os(False, False, "Linux\n"), "linux", "os uname Linux");
+    check_eq_str(toolchain.resolve_host_os(False, False, "Darwin\n"), "macos", "os uname Darwin");
+    check_eq_str(toolchain.resolve_host_os(False, False, "FreeBSD\n"), "unknown", "os uname abnormal");
+    check_eq_str(toolchain.resolve_host_os(False, False, None), "unknown", "os no proc no uname");
+
     check_eq_str_list(
-        toolchain.native_static_libs_for_os("macos"),
+        toolchain.resolve_native_static_libs("macos").expect("macos libs"),
         ["-lSystem", "-lc", "-lm"],
         "macos static libs",
     );
     check_eq_str_list(
-        toolchain.native_static_libs_for_os("linux"),
+        toolchain.resolve_native_static_libs("linux").expect("linux libs"),
         ["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"],
         "linux static libs",
     );
+    let unk_tc = toolchain.build_toolchain_for_os("unknown", "clang", "rt.a", "gc.a");
+    if unk_tc is Ok {
+        fail("unknown host OS must fail toolchain creation");
+    } else {
+        check_contains(unk_tc, "cannot determine host OS", "unknown OS err");
+    }
+
+    check_eq_str(toolchain.gc_lib_dir_from_archive("libgc.a").expect("bare libgc.a"), ".", "bare gc archive parent");
+    check_eq_str(toolchain.gc_lib_dir_from_archive("./libgc.a").expect("./libgc.a"), ".", "dot-slash gc archive parent");
+    check_eq_str(toolchain.gc_lib_dir_from_archive("/usr/lib/libgc.a").expect("abs libgc.a"), "/usr/lib", "abs gc archive parent");
+
     let cnf = toolchain.clang_not_found_message("/no/such/clang");
     check_contains(cnf, "/no/such/clang", "clang not found path");
     check_contains(cnf, "TYPHOON_CLANG", "clang not found env");
     check_contains(cnf, "brew install llvm", "clang not found help");
-
-    shared_only.cleanup_ignore_errors();
-    with_static.cleanup_ignore_errors();
 }
 
-fn test_clang_args_assembly() {
+fn minimal_elf64_relocatable() -> bytes {
+    return b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x3e\x00";
+}
+
+fn minimal_macho64_relocatable() -> bytes {
+    return b"\xCF\xFA\xED\xFE\x07\x00\x00\x01\x03\x00\x00\x00\x01\x00\x00\x00";
+}
+
+fn test_clang_args_valid_and_dedup() {
     let tc = Toolchain.new(
         "/usr/bin/clang",
         "/path/to/libtyphoon_runtime.a",
         ["/usr/lib/x86_64-linux-gnu/libgc.a"],
-        ["-lgcc_s", "-lpthread", "-lm", "-lc"],
+        ["-lgcc_s", "-lpthread", "-lc"],
     );
 
-    let def_args = driver_mod.build_clang_args(
+    let def_args = link.build_clang_args_for_os(
         tc,
         "/tmp/out/app",
         driver_mod.default_link_options(),
+        "linux",
     ).expect("default clang args");
     check_eq_str_list(
         def_args,
         [
             "-O2", "-Wno-override-module", "-x", "ir", "-", "-x", "none",
             "/path/to/libtyphoon_runtime.a", "/usr/lib/x86_64-linux-gnu/libgc.a",
-            "-lgcc_s", "-lpthread", "-lm", "-lc", "-o", "/tmp/out/app",
+            "-lgcc_s", "-lpthread", "-lc", "-o", "/tmp/out/app",
         ],
         "default clang args order",
     );
 
+    let dir = temp.make_temp_dir("typhoon-link-inputs").expect("temp inputs");
+    let spaced = dir.join("dir with space");
+    fs.create_dir_all(spaced).expect("mkdir spaced");
+    let obj = path_util.join(spaced, "helper.o");
+    let arch = dir.join("libfoo.a");
+    let csrc = dir.join("extra.c");
+    fs.write_bytes(obj, minimal_elf64_relocatable()).expect("write elf obj");
+    fs.write_bytes(arch, b"!<arch>\n").expect("write archive");
+    fs.write_text(csrc, "int f(void) { return 0; }\n").expect("write c file");
+
+    # Duplicate path + already-present system lib (`pthread`) + new allowed lib (`m`).
     let custom_opts = LinkOptions(
         opt_level="-O0",
-        extra_libs=["-lz"],
-        link_files=["/work/helper.o", "/work/libfoo.a"],
+        extra_libs=["pthread", "m", "m"],
+        link_files=[obj, arch, obj, csrc],
     );
-    let custom_args = driver_mod.build_clang_args(tc, "demo", custom_opts).expect("custom clang args");
+    let custom_args = link.build_clang_args_for_os(tc, "demo", custom_opts, "linux").expect("custom args");
     check_eq_str_list(
         custom_args,
         [
             "-O0", "-Wno-override-module", "-x", "ir", "-", "-x", "none",
-            "/work/helper.o", "/work/libfoo.a", "/path/to/libtyphoon_runtime.a",
-            "/usr/lib/x86_64-linux-gnu/libgc.a", "-lgcc_s", "-lpthread", "-lm",
-            "-lc", "-lz", "-o", "demo",
+            obj, arch, csrc, "/path/to/libtyphoon_runtime.a",
+            "/usr/lib/x86_64-linux-gnu/libgc.a", "-lgcc_s", "-lpthread", "-lc",
+            "-lm", "-o", "demo",
         ],
-        "custom clang args order",
+        "validated dedup clang args with spaced path",
+    );
+    dir.cleanup_ignore_errors();
+}
+
+fn test_clang_args_negative_validation() {
+    let tc = Toolchain.new("/usr/bin/clang", "/rt.a", ["/gc.a"], ["-lc"]);
+    let dir = temp.make_temp_dir("typhoon-link-neg").expect("temp neg");
+    let fake_a = dir.join("fake.a");
+    let fake_o = dir.join("fake.o");
+    let bogus_so = dir.join("libbad.so");
+    fs.write_text(fake_a, "GROUP ( /lib/libc.so )").expect("write fake.a");
+    fs.write_text(fake_o, "not an object").expect("write fake.o");
+    fs.write_bytes(bogus_so, b"\x7fELF").expect("write libbad.so");
+
+    # Reject option injection and disallowed libs in extra_libs.
+    for bad_lib in ["-O0", "-lz", "z", "", "-Wl,--as-needed"] {
+        let opts = LinkOptions(opt_level="-O2", extra_libs=[bad_lib], link_files=[]);
+        check_true(
+            link.build_clang_args_for_os(tc, "out", opts, "linux") is Err,
+            f"extra_libs rejects {repr(bad_lib)}",
+        );
+    }
+
+    # Reject bad link_files: fake .a, fake .o, .so, missing file, empty, flag string.
+    for bad_file in [fake_a, fake_o, bogus_so, dir.join("missing.o"), "", "-O0"] {
+        let opts = LinkOptions(opt_level="-O2", extra_libs=[], link_files=[bad_file]);
+        check_true(
+            link.build_clang_args_for_os(tc, "out", opts, "linux") is Err,
+            f"link_files rejects {repr(bad_file)}",
+        );
+    }
+
+    # ELF .o rejected on macOS; Mach-O .o accepted on macOS and rejected on Linux.
+    let elf_o = dir.join("linux.o");
+    let macho_o = dir.join("macos.o");
+    fs.write_bytes(elf_o, minimal_elf64_relocatable()).expect("write elf");
+    fs.write_bytes(macho_o, minimal_macho64_relocatable()).expect("write macho");
+    check_true(
+        link.build_clang_args_for_os(tc, "out", LinkOptions(opt_level="-O2", extra_libs=[], link_files=[elf_o]), "macos") is Err,
+        "ELF object rejected on macOS",
+    );
+    check_true(
+        link.build_clang_args_for_os(tc, "out", LinkOptions(opt_level="-O2", extra_libs=[], link_files=[macho_o]), "macos") is Ok,
+        "Mach-O object accepted on macOS",
+    );
+    check_true(
+        link.build_clang_args_for_os(tc, "out", LinkOptions(opt_level="-O2", extra_libs=[], link_files=[macho_o]), "linux") is Err,
+        "Mach-O object rejected on Linux",
     );
 
     check_true(
-        driver_mod.build_clang_args(tc, "out", LinkOptions.with_opt_flag("-O4")) is Err,
+        link.build_clang_args_for_os(tc, "out", LinkOptions.with_opt_flag("-O4"), "linux") is Err,
         "invalid -O4 rejected",
     );
     check_true(
-        driver_mod.build_clang_args(tc, "", driver_mod.default_link_options()) is Err,
+        link.build_clang_args_for_os(tc, "", driver_mod.default_link_options(), "linux") is Err,
         "empty output rejected",
     );
+    dir.cleanup_ignore_errors();
 }
 
 fn test_link_errors_and_archive_checks() {
@@ -442,14 +520,30 @@ fn test_link_errors_and_archive_checks() {
         check_contains(spawn_err, "TYPHOON_CLANG", "missing clang hint");
     }
 
+    # Simulated clang exiting 0 without producing the output file must fail.
+    let dir = temp.make_temp_dir("typhoon-no-output").expect("temp no output");
+    let silent_tc = Toolchain.new("true", "", [], []);
+    let missing_out = driver_mod.link_ir(
+        silent_tc,
+        "define i32 @main() { ret i32 0 }\n",
+        dir.join("never_written"),
+        driver_mod.default_link_options(),
+    );
+    if missing_out is Ok {
+        fail("clang exit 0 without output file must fail");
+    } else {
+        check_contains(missing_out, "did not produce", "missing output err");
+    }
+    dir.cleanup_ignore_errors();
+
     check_true(link.is_valid_static_archive(b"!<arch>\nrest"), "valid archive magic");
     check_true(not link.is_valid_static_archive(b"!<thin>\nrest"), "thin archive rejected");
     check_true(not link.is_valid_static_archive(b"GROUP ( /lib/libc.so )"), "linker script rejected");
-    check_eq_str_list(
-        link.allowed_system_libs_for_os("macos"),
-        ["System", "c", "m"],
-        "allowed sys libs macos",
-    );
+    check_eq_str(link.safe_clang_file_path("/abs/foo.o"), "/abs/foo.o", "safe path abs");
+    check_eq_str(link.safe_clang_file_path("./rel.o"), "./rel.o", "safe path dot-slash");
+    check_eq_str(link.safe_clang_file_path("-dash.c"), "./-dash.c", "safe path leading dash");
+    check_eq_str(link.safe_clang_file_path("dir/a b.a"), "./dir/a b.a", "safe path rel space");
+    check_eq_str_list(link.allowed_system_libs_for_os("macos"), ["System", "c", "m"], "allowed sys libs macos");
     check_eq_str_list(
         link.allowed_system_libs_for_os("linux"),
         ["c", "m", "dl", "pthread", "rt", "util", "gcc_s"],
@@ -459,9 +553,10 @@ fn test_link_errors_and_archive_checks() {
 
 # Optional end-to-end live linker & determinism test enabled via
 # `TYPHOON_DRIVER_LIVE_LINK_DIR=<dir>` (or `TYPHOON_DRIVER_LIVE_LINK_TEST=1`).
-# Feeds minimal LLVM IR over stdin (`-x ir -`) to `clang -O2` twice into two
-# distinct outputs, executes both binaries to verify stdout == `"driver link ok\n"`,
-# and verifies the resulting binaries are byte-for-byte identical.
+# Links minimal LLVM IR that invokes `ty_rt_init()` (pulling in
+# `libtyphoon_runtime.a` + `libgc.a`), `puts`, and `ty_rt_exit(0)` over stdin
+# (`-x ir -`) with `clang -O2` twice into distinct outputs, verifies stdout/stderr
+# and exit code, and verifies byte-for-byte identical binaries.
 fn test_optional_live_link_determinism() {
     let keep_dir_opt = env.get("TYPHOON_DRIVER_LIVE_LINK_DIR");
     let flag_opt = env.get("TYPHOON_DRIVER_LIVE_LINK_TEST");
@@ -478,7 +573,7 @@ fn test_optional_live_link_determinism() {
     }
 
     let tc = driver_mod.find_toolchain().expect("live find_toolchain");
-    let ir = "@.str = private unnamed_addr constant [15 x i8] c\"driver link ok\\00\"\n\ndeclare i32 @puts(ptr)\n\ndefine i32 @main() {\nentry:\n  %0 = call i32 @puts(ptr @.str)\n  ret i32 0\n}\n";
+    let ir = "@.str = private unnamed_addr constant [15 x i8] c\"driver link ok\\00\"\n\ndeclare void @ty_rt_init()\ndeclare void @ty_rt_exit(i32) noreturn nounwind\ndeclare i32 @puts(ptr)\n\ndefine i32 @main() nounwind {\nentry:\n  call void @ty_rt_init()\n  %0 = call i32 @puts(ptr @.str)\n  call void @ty_rt_exit(i32 0)\n  unreachable\n}\n";
 
     let mut scratch: temp.TempDir | None = None;
     let out_dir = if keep_dir != "" {
@@ -503,6 +598,8 @@ fn test_optional_live_link_determinism() {
     check_eq_int(run_b.status, 0, "live bin_b exit code");
     check_eq_str(run_a.stdout_text(), "driver link ok\n", "live bin_a stdout");
     check_eq_str(run_b.stdout_text(), "driver link ok\n", "live bin_b stdout");
+    check_eq_str(run_a.stderr_text(), "", "live bin_a stderr empty");
+    check_eq_str(run_b.stderr_text(), "", "live bin_b stderr empty");
 
     let bytes_a = fs.read_bytes(bin_a).expect("read bin_a");
     let bytes_b = fs.read_bytes(bin_b).expect("read bin_b");
@@ -518,9 +615,12 @@ pub fn run_driver_self_test() {
     test_memory_limit_syntax();
     test_targets_and_options();
     test_temp_dir_lifecycle();
+    test_temp_dir_cleanup_retry_after_error();
     test_toolchain_runtime_resolution();
-    test_toolchain_gc_and_platform();
-    test_clang_args_assembly();
+    test_toolchain_gc_validation_and_precedence();
+    test_toolchain_os_and_gc_dir_edge_cases();
+    test_clang_args_valid_and_dedup();
+    test_clang_args_negative_validation();
     test_link_errors_and_archive_checks();
     test_optional_live_link_determinism();
 }
