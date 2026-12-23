@@ -1,0 +1,907 @@
+# Programs on unions and `match`.
+# `codegen.m3_tests` compares the text generated for them with that of stage0. Each
+# function is built as the checker lowers the source above it.
+
+import ast.items.EnumKind;
+import ast.ops.Variant;
+import codegen.m1_support as hir;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.FloatOp;
+import sema.hir_kinds.IntOp;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.types_core.TypeArena;
+import sema.types_defs.Nominal;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_layout;
+
+# fn area(s: Shape) -> float {
+#     match s {
+#         Shape.Dot => { return 0.0; }
+#         Shape.Line(length=n, dashed=True) => { return float(n) / 2.0; }
+#         Shape.Line(length=n, ..) => { return float(n); }
+#         Shape.Label("wide", w) => { return float(w * 2); }
+#         _ => { return width(s); }
+#     }
+# }
+fn unions_area(types: TypeArena) -> HirFunction {
+    let shape_ty = types.enum_ty(1);
+    let s = hir.get(0, shape_ty);
+    let n = hir.get(1, TYPE_INT);
+    let n_2 = hir.get(2, TYPE_INT);
+    let w = hir.get(3, TYPE_INT);
+    let match_tree_4 = hir.get(4, shape_ty);
+    let match_arm_5 = hir.get(5, TYPE_INT);
+    let match_field_6 = hir.get(6, TYPE_INT);
+    let match_field_7 = hir.get(7, TYPE_BOOL);
+    let match_field_8 = hir.get(8, TYPE_STR);
+    let match_field_9 = hir.get(9, TYPE_INT);
+    let match_case_10 = hir.get(10, TYPE_INT);
+    let locals = [
+        hir.param("s", shape_ty),
+        hir.local("n", TYPE_INT),
+        hir.local("n", TYPE_INT),
+        hir.local("w", TYPE_INT),
+        hir.local("match.tree.4", shape_ty),
+        hir.local("match.arm.5", TYPE_INT),
+        hir.local("match.field.6", TYPE_INT),
+        hir.local("match.field.7", TYPE_BOOL),
+        hir.local("match.field.8", TYPE_STR),
+        hir.local("match.field.9", TYPE_INT),
+        hir.local("match.case.10", TYPE_INT),
+    ];
+    return hir.function("area", TYPE_FLOAT, locals, [hir.group([
+        hir.set_(4, s),
+        hir.set_(5, hir.int_(-1)),
+        hir.switch_(
+            hir.tag(match_tree_4),
+            [
+                (0, [hir.group([hir.ret(hir.float_(0.0))])]),
+                (1, [
+                    hir.set_(6, hir.variant_field(match_tree_4, 1, 1, 0, TYPE_INT)),
+                    hir.set_(7, hir.variant_field(match_tree_4, 1, 1, 1, TYPE_BOOL)),
+                    hir.if_else(
+                        match_field_7,
+                        [
+                            hir.set_(1, match_field_6),
+                            hir.group([hir.ret(hir.float_bin(FloatOp.Div, hir.ex(HirExprKind.IntToFloat(
+                                n,
+                            ), TYPE_FLOAT), hir.float_(2.0)))]),
+                        ],
+                        [
+                            hir.set_(2, match_field_6),
+                            hir.group([hir.ret(hir.ex(HirExprKind.IntToFloat(n_2), TYPE_FLOAT))]),
+                        ],
+                    ),
+                ]),
+                (2, [
+                    hir.set_(8, hir.variant_field(match_tree_4, 1, 2, 0, TYPE_STR)),
+                    hir.set_(9, hir.variant_field(match_tree_4, 1, 2, 1, TYPE_INT)),
+                    hir.set_(10, hir.int_(-1)),
+                    hir.if_(
+                        hir.str_cmp(CmpOp.Eq, match_field_8, hir.str_("wide")),
+                        [hir.set_(10, hir.int_(0))],
+                    ),
+                    hir.switch_(
+                        match_case_10,
+                        [(0, [
+                            hir.set_(3, match_field_9),
+                            hir.group([hir.ret(hir.ex(HirExprKind.IntToFloat(
+                                hir.int_bin(IntOp.Mul, w, hir.int_(2)),
+                            ), TYPE_FLOAT))]),
+                        ])],
+                        [hir.set_(5, hir.int_(4))],
+                    ),
+                ]),
+            ],
+            [hir.set_(5, hir.int_(4))],
+        ),
+        hir.switch_(match_arm_5, [(4, [hir.group([hir.ret(hir.call(1, [s], TYPE_FLOAT))])])], []),
+    ])]);
+}
+
+# fn width(s: Shape) -> float {
+#     match s {
+#         Shape.Pair((True, n), Color.Red) => { return if n == 7 { 7.0 } else { 0.5 }; }
+#         _ => {}
+#     }
+#     return -1.0;
+# }
+fn unions_width(types: TypeArena) -> HirFunction {
+    let shape_ty = types.enum_ty(1);
+    let opt_int = types.optional_of(TYPE_INT);
+    let bool_opt_int_tuple = types.tuple_of([TYPE_BOOL, opt_int]);
+    let color_ty = types.enum_ty(0);
+    let s = hir.get(0, shape_ty);
+    let n = hir.get(1, opt_int);
+    let match_tree_2 = hir.get(2, shape_ty);
+    let match_arm_3 = hir.get(3, TYPE_INT);
+    let match_field_4 = hir.get(4, bool_opt_int_tuple);
+    let match_field_5 = hir.get(5, color_ty);
+    let match_field_6 = hir.get(6, TYPE_BOOL);
+    let match_field_7 = hir.get(7, opt_int);
+    let locals = [
+        hir.param("s", shape_ty),
+        hir.local("n", opt_int),
+        hir.local("match.tree.2", shape_ty),
+        hir.local("match.arm.3", TYPE_INT),
+        hir.local("match.field.4", bool_opt_int_tuple),
+        hir.local("match.field.5", color_ty),
+        hir.local("match.field.6", TYPE_BOOL),
+        hir.local("match.field.7", opt_int),
+    ];
+    return hir.function("width", TYPE_FLOAT, locals, [
+        hir.group([
+            hir.set_(2, s),
+            hir.set_(3, hir.int_(-1)),
+            hir.switch_(
+                hir.tag(match_tree_2),
+                [(3, [
+                    hir.set_(4, hir.variant_field(match_tree_2, 1, 3, 0, bool_opt_int_tuple)),
+                    hir.set_(5, hir.variant_field(match_tree_2, 1, 3, 1, color_ty)),
+                    hir.set_(6, hir.member(match_field_4, 0, TYPE_BOOL)),
+                    hir.set_(7, hir.member(match_field_4, 1, opt_int)),
+                    hir.if_else(
+                        match_field_6,
+                        [hir.switch_(
+                            hir.tag(match_field_5),
+                            [(0, [
+                                hir.set_(1, match_field_7),
+                                hir.group([hir.if_else(
+                                    hir.same(n, hir.ex(HirExprKind.OptionalSome(hir.int_(7)), opt_int)),
+                                    [hir.ret(hir.float_(7.0))],
+                                    [hir.ret(hir.float_(0.5))],
+                                )]),
+                            ])],
+                            [hir.set_(3, hir.int_(1))],
+                        )],
+                        [hir.set_(3, hir.int_(1))],
+                    ),
+                ])],
+                [hir.set_(3, hir.int_(1))],
+            ),
+            hir.switch_(match_arm_3, [(1, [hir.group([])])], []),
+        ]),
+        hir.ret(hir.float_(-1.0)),
+    ]);
+}
+
+# fn name(c: Color | None) -> str {
+#     match c {
+#         None => { return "none"; }
+#         Color.Red => { return "red"; }
+#         Color.Green => { return "green"; }
+#     }
+# }
+fn unions_name(types: TypeArena) -> HirFunction {
+    let color_ty = types.enum_ty(0);
+    let opt_color = types.optional_of(color_ty);
+    let c = hir.get(0, opt_color);
+    let match_tree_1 = hir.get(1, opt_color);
+    let match_field_2 = hir.get(2, color_ty);
+    let locals = [
+        hir.param("c", opt_color),
+        hir.local("match.tree.1", opt_color),
+        hir.local("match.field.2", color_ty),
+    ];
+    return hir.function("name", TYPE_STR, locals, [hir.group([
+        hir.set_(1, c),
+        hir.if_else(
+            hir.is_none(match_tree_1, False),
+            [hir.group([hir.ret(hir.str_("none"))])],
+            [
+                hir.set_(2, hir.ex(HirExprKind.OptionalValue(match_tree_1), color_ty)),
+                hir.switch_(
+                    hir.tag(match_field_2),
+                    [(0, [hir.group([hir.ret(hir.str_("red"))])])],
+                    [hir.group([hir.ret(hir.str_("green"))])],
+                ),
+            ],
+        ),
+    ])]);
+}
+
+# fn main() {
+#     let line = Shape.Line(dashed=True, length=3);
+#     let pair = Shape.Pair((True, 7), Color.Red);
+#     print(area(Shape.Dot), area(line), area(Shape.Label("wide", 2)), area(pair));
+#     print(name(None), name(Color.Red), name(Color.Green));
+#     print(line == Shape.Line(length=3, dashed=True), line == pair, pair != pair);
+#     print(line, pair, [Shape.Dot], Color.Green);
+#     let last: Shape | None = pair;
+#     print(last, last is None);
+# }
+fn unions_main(types: TypeArena) -> HirFunction {
+    let shape_ty = types.enum_ty(1);
+    let opt_shape = types.optional_of(shape_ty);
+    let opt_int = types.optional_of(TYPE_INT);
+    let bool_opt_int_tuple = types.tuple_of([TYPE_BOOL, opt_int]);
+    let color_ty = types.enum_ty(0);
+    let opt_color = types.optional_of(color_ty);
+    let shape_list = types.list_of(shape_ty);
+    let line = hir.get(0, shape_ty);
+    let pair = hir.get(1, shape_ty);
+    let last = hir.get(2, opt_shape);
+    let locals = [hir.local("line", shape_ty), hir.local("pair", shape_ty), hir.local("last", opt_shape)];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.ex(HirExprKind.EnumCtor(
+            enum_id=1,
+            variant_idx=1,
+            args=[hir.int_(3), hir.bool_(True)],
+            eval_order=[1, 0],
+        ), shape_ty)),
+        hir.set_(1, hir.variant(1, 3, [
+            hir.tuple_([
+                hir.bool_(True),
+                hir.ex(HirExprKind.OptionalSome(hir.int_(7)), opt_int),
+            ], bool_opt_int_tuple),
+            hir.variant(0, 0, [], color_ty),
+        ], shape_ty)),
+        hir.print_([
+            hir.call(0, [hir.variant(1, 0, [], shape_ty)], TYPE_FLOAT),
+            hir.call(0, [line], TYPE_FLOAT),
+            hir.call(0, [hir.variant(1, 2, [hir.str_("wide"), hir.int_(2)], shape_ty)], TYPE_FLOAT),
+            hir.call(0, [pair], TYPE_FLOAT),
+        ]),
+        hir.print_([
+            hir.call(2, [hir.ex(HirExprKind.NoneRef, opt_color)], TYPE_STR),
+            hir.call(2, [hir.ex(HirExprKind.OptionalSome(
+                hir.variant(0, 0, [], color_ty),
+            ), opt_color)], TYPE_STR),
+            hir.call(2, [hir.ex(HirExprKind.OptionalSome(
+                hir.variant(0, 1, [], color_ty),
+            ), opt_color)], TYPE_STR),
+        ]),
+        hir.print_([
+            hir.call(7, [line, hir.variant(1, 1, [hir.int_(3), hir.bool_(True)], shape_ty)], TYPE_BOOL),
+            hir.call(7, [line, pair], TYPE_BOOL),
+            hir.ex(HirExprKind.Not(hir.call(7, [pair, pair], TYPE_BOOL)), TYPE_BOOL),
+        ]),
+        hir.print_([
+            line,
+            pair,
+            hir.new_list(shape_ty, [hir.variant(1, 0, [], shape_ty)], shape_list),
+            hir.variant(0, 1, [], color_ty),
+        ]),
+        hir.set_(2, hir.ex(HirExprKind.OptionalSome(pair), opt_shape)),
+        hir.print_([last, hir.is_none(last, False)]),
+    ]);
+}
+
+# What the checker writes for `Color.__eq__`.
+fn unions_color_eq(types: TypeArena) -> HirFunction {
+    let color_ty = types.enum_ty(0);
+    let this = hir.get(0, color_ty);
+    let other = hir.get(1, color_ty);
+    return hir.method_fn(
+        "Color.__eq__",
+        TYPE_BOOL,
+        [hir.param("self", color_ty), hir.param("other", color_ty)],
+        [
+            hir.if_(hir.int_cmp(CmpOp.Ne, hir.tag(this), hir.tag(other)), [hir.ret(hir.bool_(False))]),
+            hir.switch_(hir.tag(this), [], [hir.ret(hir.bool_(True))]),
+        ],
+    );
+}
+
+# What the checker writes for `Color.__hash__`.
+fn unions_color_hash(types: TypeArena) -> HirFunction {
+    let color_ty = types.enum_ty(0);
+    let this = hir.get(0, color_ty);
+    return hir.method_fn("Color.__hash__", TYPE_INT, [hir.param("self", color_ty)], [hir.switch_(
+        hir.tag(this),
+        [],
+        [hir.ret(hir.int_bin(IntOp.Mul, hir.int_bin(IntOp.BitXor, hir.int_(-3750763034362895579), hir.tag(
+            this,
+        )), hir.int_(1099511628211)))],
+    )]);
+}
+
+# What the checker writes for `Color.__repr__`.
+fn unions_color_repr(types: TypeArena) -> HirFunction {
+    let color_ty = types.enum_ty(0);
+    let this = hir.get(0, color_ty);
+    return hir.method_fn("Color.__repr__", TYPE_STR, [hir.param("self", color_ty)], [hir.switch_(
+        hir.tag(this),
+        [(0, [hir.ret(hir.str_("Color.Red"))]), (1, [hir.ret(hir.str_("Color.Green"))])],
+        [hir.ret(hir.str_(""))],
+    )]);
+}
+
+# What the checker writes for `Shape.__eq__`.
+fn unions_shape_eq(types: TypeArena) -> HirFunction {
+    let shape_ty = types.enum_ty(1);
+    let opt_int = types.optional_of(TYPE_INT);
+    let bool_opt_int_tuple = types.tuple_of([TYPE_BOOL, opt_int]);
+    let color_ty = types.enum_ty(0);
+    let this = hir.get(0, shape_ty);
+    let other = hir.get(1, shape_ty);
+    return hir.method_fn(
+        "Shape.__eq__",
+        TYPE_BOOL,
+        [hir.param("self", shape_ty), hir.param("other", shape_ty)],
+        [
+            hir.if_(hir.int_cmp(CmpOp.Ne, hir.tag(this), hir.tag(other)), [hir.ret(hir.bool_(False))]),
+            hir.switch_(
+                hir.tag(this),
+                [
+                    (1, [hir.ret(hir.both(
+                        hir.int_cmp(
+                            CmpOp.Eq,
+                            hir.variant_field(this, 1, 1, 0, TYPE_INT),
+                            hir.variant_field(other, 1, 1, 0, TYPE_INT),
+                        ),
+                        hir.ex(HirExprKind.BoolCmp(
+                            op=CmpOp.Eq,
+                            lhs=hir.variant_field(this, 1, 1, 1, TYPE_BOOL),
+                            rhs=hir.variant_field(other, 1, 1, 1, TYPE_BOOL),
+                        ), TYPE_BOOL),
+                    ))]),
+                    (2, [hir.ret(hir.both(
+                        hir.str_cmp(
+                            CmpOp.Eq,
+                            hir.variant_field(this, 1, 2, 0, TYPE_STR),
+                            hir.variant_field(other, 1, 2, 0, TYPE_STR),
+                        ),
+                        hir.int_cmp(
+                            CmpOp.Eq,
+                            hir.variant_field(this, 1, 2, 1, TYPE_INT),
+                            hir.variant_field(other, 1, 2, 1, TYPE_INT),
+                        ),
+                    ))]),
+                    (3, [hir.ret(hir.both(
+                        hir.same(
+                            hir.variant_field(this, 1, 3, 0, bool_opt_int_tuple),
+                            hir.variant_field(other, 1, 3, 0, bool_opt_int_tuple),
+                        ),
+                        hir.call(4, [
+                            hir.variant_field(this, 1, 3, 1, color_ty),
+                            hir.variant_field(other, 1, 3, 1, color_ty),
+                        ], TYPE_BOOL),
+                    ))]),
+                ],
+                [hir.ret(hir.bool_(True))],
+            ),
+        ],
+    );
+}
+
+# What the checker writes for `Shape.__repr__`.
+fn unions_shape_repr(types: TypeArena) -> HirFunction {
+    let shape_ty = types.enum_ty(1);
+    let opt_int = types.optional_of(TYPE_INT);
+    let bool_opt_int_tuple = types.tuple_of([TYPE_BOOL, opt_int]);
+    let color_ty = types.enum_ty(0);
+    let this = hir.get(0, shape_ty);
+    return hir.method_fn("Shape.__repr__", TYPE_STR, [hir.param("self", shape_ty)], [hir.switch_(
+        hir.tag(this),
+        [
+            (0, [hir.ret(hir.str_("Shape.Dot"))]),
+            (1, [hir.ret(hir.f_str([
+                hir.str_("Shape.Line(length="),
+                hir.to_str(hir.variant_field(this, 1, 1, 0, TYPE_INT)),
+                hir.str_(", dashed="),
+                hir.to_str(hir.variant_field(this, 1, 1, 1, TYPE_BOOL)),
+                hir.str_(")"),
+            ]))]),
+            (2, [hir.ret(hir.f_str([
+                hir.str_("Shape.Label("),
+                hir.ex(HirExprKind.Repr(hir.variant_field(this, 1, 2, 0, TYPE_STR)), TYPE_STR),
+                hir.str_(", "),
+                hir.to_str(hir.variant_field(this, 1, 2, 1, TYPE_INT)),
+                hir.str_(")"),
+            ]))]),
+            (3, [hir.ret(hir.f_str([
+                hir.str_("Shape.Pair("),
+                hir.ex(HirExprKind.Repr(hir.variant_field(this, 1, 3, 0, bool_opt_int_tuple)), TYPE_STR),
+                hir.str_(", "),
+                hir.call(6, [hir.variant_field(this, 1, 3, 1, color_ty)], TYPE_STR),
+                hir.str_(")"),
+            ]))]),
+        ],
+        [hir.ret(hir.str_(""))],
+    )]);
+}
+
+# enum Color {
+#     Red
+#     Green
+# }
+# @derive(Eq, Repr)
+# union Shape {
+#     Dot
+#     Line(length: int, dashed: bool)
+#     Label(str, int)
+#     Pair(tuple<bool, int | None>, Color)
+# }
+pub fn unions() -> HirProgram {
+    let types = TypeArena.new();
+    hir.declare_union(types, "Color", [("Red", []), ("Green", [])]);
+    types.enum_info(0).kind = EnumKind.Pure;
+    let opt_int = types.optional_of(TYPE_INT);
+    let bool_opt_int_tuple = types.tuple_of([TYPE_BOOL, opt_int]);
+    let color_ty = types.enum_ty(0);
+    hir.declare_union(types, "Shape", [
+        ("Dot", []),
+        ("Line", [TYPE_INT, TYPE_BOOL]),
+        ("Label", [TYPE_STR, TYPE_INT]),
+        ("Pair", [bool_opt_int_tuple, color_ty]),
+    ]);
+    types.freeze_layouts();
+    let prog = hir.program(types, [
+        unions_area(types),
+        unions_width(types),
+        unions_name(types),
+        unions_main(types),
+        unions_color_eq(types),
+        unions_color_hash(types),
+        unions_color_repr(types),
+        unions_shape_eq(types),
+        unions_shape_repr(types),
+    ]);
+    prog.main = 3;
+    prog.protocols.repr.insert(Nominal.Enum(0), 6);
+    prog.protocols.repr.insert(Nominal.Enum(1), 8);
+    prog.protocols.eq.insert(Nominal.Enum(0), 4);
+    return prog;
+}
+
+# fn total(t: Tree) -> int {
+#     match t {
+#         Tree.Node(value=v, left=l, right=r) => { return total(l) + v + total(r); }
+#         Tree.Many(ts, Ok(n), _) => { return len(ts) + n; }
+#         Tree.Count(n) => { return n; }
+#         _ => { return 0; }
+#     }
+# }
+fn trees_total(types: TypeArena) -> HirFunction {
+    let tree_ty = types.enum_ty(0);
+    let tree_list = types.list_of(tree_ty);
+    let int_str_result = types.result_of(TYPE_INT, TYPE_STR);
+    let t = hir.get(0, tree_ty);
+    let v = hir.get(1, TYPE_INT);
+    let l = hir.get(2, tree_ty);
+    let r = hir.get(3, tree_ty);
+    let ts = hir.get(4, tree_list);
+    let n = hir.get(5, TYPE_INT);
+    let n_6 = hir.get(6, TYPE_INT);
+    let match_tree_7 = hir.get(7, tree_ty);
+    let match_arm_8 = hir.get(8, TYPE_INT);
+    let match_field_9 = hir.get(9, tree_ty);
+    let match_field_10 = hir.get(10, TYPE_INT);
+    let match_field_11 = hir.get(11, tree_ty);
+    let match_field_12 = hir.get(12, tree_list);
+    let match_field_13 = hir.get(13, int_str_result);
+    let match_field_14 = hir.get(14, TYPE_INT);
+    let match_field_15 = hir.get(15, TYPE_INT);
+    let locals = [
+        hir.param("t", tree_ty),
+        hir.local("v", TYPE_INT),
+        hir.local("l", tree_ty),
+        hir.local("r", tree_ty),
+        hir.local("ts", tree_list),
+        hir.local("n", TYPE_INT),
+        hir.local("n", TYPE_INT),
+        hir.local("match.tree.7", tree_ty),
+        hir.local("match.arm.8", TYPE_INT),
+        hir.local("match.field.9", tree_ty),
+        hir.local("match.field.10", TYPE_INT),
+        hir.local("match.field.11", tree_ty),
+        hir.local("match.field.12", tree_list),
+        hir.local("match.field.13", int_str_result),
+        hir.local("match.field.14", TYPE_INT),
+        hir.local("match.field.15", TYPE_INT),
+    ];
+    return hir.function("total", TYPE_INT, locals, [hir.group([
+        hir.set_(7, t),
+        hir.set_(8, hir.int_(-1)),
+        hir.switch_(
+            hir.tag(match_tree_7),
+            [
+                (2, [
+                    hir.set_(9, hir.variant_field(match_tree_7, 0, 2, 0, tree_ty)),
+                    hir.set_(10, hir.variant_field(match_tree_7, 0, 2, 1, TYPE_INT)),
+                    hir.set_(11, hir.variant_field(match_tree_7, 0, 2, 2, tree_ty)),
+                    hir.set_(2, match_field_9),
+                    hir.set_(1, match_field_10),
+                    hir.set_(3, match_field_11),
+                    hir.group([hir.ret(
+                        hir.add(hir.add(hir.call(0, [l], TYPE_INT), v), hir.call(0, [r], TYPE_INT)),
+                    )]),
+                ]),
+                (3, [
+                    hir.set_(12, hir.variant_field(match_tree_7, 0, 3, 0, tree_list)),
+                    hir.set_(13, hir.variant_field(match_tree_7, 0, 3, 1, int_str_result)),
+                    hir.if_else(
+                        hir.is_variant(match_field_13, Variant.Ok_, False),
+                        [
+                            hir.set_(14, hir.payload(match_field_13, Variant.Ok_, TYPE_INT)),
+                            hir.set_(5, match_field_14),
+                            hir.set_(4, match_field_12),
+                            hir.group([hir.ret(hir.add(hir.length(ts), n))]),
+                        ],
+                        [hir.set_(8, hir.int_(3))],
+                    ),
+                ]),
+                (1, [
+                    hir.set_(15, hir.variant_field(match_tree_7, 0, 1, 0, TYPE_INT)),
+                    hir.set_(6, match_field_15),
+                    hir.group([hir.ret(n_6)]),
+                ]),
+            ],
+            [hir.set_(8, hir.int_(3))],
+        ),
+        hir.switch_(match_arm_8, [(3, [hir.group([hir.ret(hir.int_(0))])])], []),
+    ])]);
+}
+
+# fn main() {
+#     let leaf = Tree.Leaf;
+#     let tree = Tree.Node(value=2, left=Tree.Node(left=leaf, value=1, right=leaf), right=leaf);
+#     let many = Tree.Many([leaf, tree], Ok(4), True);
+#     print(total(tree), total(many), total(Tree.Many([], Err("no"), None)), total(leaf), total(Tree.Count(5)));
+#     print(tree == many, many == many, leaf != Tree.Leaf);
+#     print(leaf, many);
+# }
+fn trees_main(types: TypeArena) -> HirFunction {
+    let tree_ty = types.enum_ty(0);
+    let tree_list = types.list_of(tree_ty);
+    let int_str_result = types.result_of(TYPE_INT, TYPE_STR);
+    let opt_bool = types.optional_of(TYPE_BOOL);
+    let leaf = hir.get(0, tree_ty);
+    let tree = hir.get(1, tree_ty);
+    let many = hir.get(2, tree_ty);
+    let locals = [hir.local("leaf", tree_ty), hir.local("tree", tree_ty), hir.local("many", tree_ty)];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.variant(0, 0, [], tree_ty)),
+        hir.set_(1, hir.ex(HirExprKind.EnumCtor(
+            enum_id=0,
+            variant_idx=2,
+            args=[hir.variant(0, 2, [leaf, hir.int_(1), leaf], tree_ty), hir.int_(2), leaf],
+            eval_order=[1, 0, 2],
+        ), tree_ty)),
+        hir.set_(2, hir.variant(0, 3, [
+            hir.new_list(tree_ty, [leaf, tree], tree_list),
+            hir.ok(hir.int_(4), int_str_result),
+            hir.ex(HirExprKind.OptionalSome(hir.bool_(True)), opt_bool),
+        ], tree_ty)),
+        hir.print_([
+            hir.call(0, [tree], TYPE_INT),
+            hir.call(0, [many], TYPE_INT),
+            hir.call(0, [hir.variant(0, 3, [
+                hir.new_list(tree_ty, [], tree_list),
+                hir.err(hir.str_("no"), int_str_result),
+                hir.ex(HirExprKind.NoneRef, opt_bool),
+            ], tree_ty)], TYPE_INT),
+            hir.call(0, [leaf], TYPE_INT),
+            hir.call(0, [hir.variant(0, 1, [hir.int_(5)], tree_ty)], TYPE_INT),
+        ]),
+        hir.print_([
+            hir.call(2, [tree, many], TYPE_BOOL),
+            hir.call(2, [many, many], TYPE_BOOL),
+            hir.ex(HirExprKind.Not(hir.call(2, [leaf, hir.variant(0, 0, [], tree_ty)], TYPE_BOOL)), TYPE_BOOL),
+        ]),
+        hir.print_([leaf, many]),
+    ]);
+}
+
+# What the checker writes for `Tree.__eq__`.
+fn trees_tree_eq(types: TypeArena) -> HirFunction {
+    let tree_ty = types.enum_ty(0);
+    let tree_list = types.list_of(tree_ty);
+    let int_str_result = types.result_of(TYPE_INT, TYPE_STR);
+    let opt_bool = types.optional_of(TYPE_BOOL);
+    let this = hir.get(0, tree_ty);
+    let other = hir.get(1, tree_ty);
+    return hir.method_fn("Tree.__eq__", TYPE_BOOL, [hir.param("self", tree_ty), hir.param("other", tree_ty)], [
+        hir.if_(hir.int_cmp(CmpOp.Ne, hir.tag(this), hir.tag(other)), [hir.ret(hir.bool_(False))]),
+        hir.switch_(
+            hir.tag(this),
+            [
+                (1, [hir.ret(hir.int_cmp(
+                    CmpOp.Eq,
+                    hir.variant_field(this, 0, 1, 0, TYPE_INT),
+                    hir.variant_field(other, 0, 1, 0, TYPE_INT),
+                ))]),
+                (2, [hir.ret(hir.both(
+                    hir.both(
+                        hir.call(2, [
+                            hir.variant_field(this, 0, 2, 0, tree_ty),
+                            hir.variant_field(other, 0, 2, 0, tree_ty),
+                        ], TYPE_BOOL),
+                        hir.int_cmp(
+                            CmpOp.Eq,
+                            hir.variant_field(this, 0, 2, 1, TYPE_INT),
+                            hir.variant_field(other, 0, 2, 1, TYPE_INT),
+                        ),
+                    ),
+                    hir.call(2, [
+                        hir.variant_field(this, 0, 2, 2, tree_ty),
+                        hir.variant_field(other, 0, 2, 2, tree_ty),
+                    ], TYPE_BOOL),
+                ))]),
+                (3, [hir.ret(hir.both(
+                    hir.both(
+                        hir.same(
+                            hir.variant_field(this, 0, 3, 0, tree_list),
+                            hir.variant_field(other, 0, 3, 0, tree_list),
+                        ),
+                        hir.same(
+                            hir.variant_field(this, 0, 3, 1, int_str_result),
+                            hir.variant_field(other, 0, 3, 1, int_str_result),
+                        ),
+                    ),
+                    hir.same(
+                        hir.variant_field(this, 0, 3, 2, opt_bool),
+                        hir.variant_field(other, 0, 3, 2, opt_bool),
+                    ),
+                ))]),
+            ],
+            [hir.ret(hir.bool_(True))],
+        ),
+    ]);
+}
+
+# What the checker writes for `Tree.__repr__`.
+fn trees_tree_repr(types: TypeArena) -> HirFunction {
+    let tree_ty = types.enum_ty(0);
+    let tree_list = types.list_of(tree_ty);
+    let int_str_result = types.result_of(TYPE_INT, TYPE_STR);
+    let opt_bool = types.optional_of(TYPE_BOOL);
+    let this = hir.get(0, tree_ty);
+    return hir.method_fn("Tree.__repr__", TYPE_STR, [hir.param("self", tree_ty)], [hir.switch_(
+        hir.tag(this),
+        [
+            (0, [hir.ret(hir.str_("Tree.Leaf"))]),
+            (1, [hir.ret(hir.f_str([
+                hir.str_("Tree.Count("),
+                hir.to_str(hir.variant_field(this, 0, 1, 0, TYPE_INT)),
+                hir.str_(")"),
+            ]))]),
+            (2, [hir.ret(hir.f_str([
+                hir.str_("Tree.Node(left="),
+                hir.call(3, [hir.variant_field(this, 0, 2, 0, tree_ty)], TYPE_STR),
+                hir.str_(", value="),
+                hir.to_str(hir.variant_field(this, 0, 2, 1, TYPE_INT)),
+                hir.str_(", right="),
+                hir.call(3, [hir.variant_field(this, 0, 2, 2, tree_ty)], TYPE_STR),
+                hir.str_(")"),
+            ]))]),
+            (3, [hir.ret(hir.f_str([
+                hir.str_("Tree.Many("),
+                hir.ex(HirExprKind.Repr(hir.variant_field(this, 0, 3, 0, tree_list)), TYPE_STR),
+                hir.str_(", "),
+                hir.ex(HirExprKind.Repr(hir.variant_field(this, 0, 3, 1, int_str_result)), TYPE_STR),
+                hir.str_(", "),
+                hir.ex(HirExprKind.Repr(hir.variant_field(this, 0, 3, 2, opt_bool)), TYPE_STR),
+                hir.str_(")"),
+            ]))]),
+        ],
+        [hir.ret(hir.str_(""))],
+    )]);
+}
+
+# @derive(Eq, Repr)
+# union Tree {
+#     Leaf
+#     Count(int)
+#     Node(left: Tree, value: int, right: Tree)
+#     Many(list<Tree>, Result<int, str>, bool | None)
+# }
+pub fn trees() -> HirProgram {
+    let types = TypeArena.new();
+    let tree_ty = types.enum_ty(0);
+    let tree_list = types.list_of(tree_ty);
+    let int_str_result = types.result_of(TYPE_INT, TYPE_STR);
+    let opt_bool = types.optional_of(TYPE_BOOL);
+    hir.declare_union(types, "Tree", [
+        ("Leaf", []),
+        ("Count", [TYPE_INT]),
+        ("Node", [tree_ty, TYPE_INT, tree_ty]),
+        ("Many", [tree_list, int_str_result, opt_bool]),
+    ]);
+    types.freeze_layouts();
+    let prog = hir.program(
+        types,
+        [trees_total(types), trees_main(types), trees_tree_eq(types), trees_tree_repr(types)],
+    );
+    prog.main = 1;
+    prog.protocols.repr.insert(Nominal.Enum(0), 3);
+    prog.protocols.eq.insert(Nominal.Enum(0), 2);
+    return prog;
+}
+
+# fn send(kept: bool, n: int) -> Parcel {
+#     let r: Result<bool, int> = if kept { Ok(n == 7) } else { Err(n) };
+#     return Parcel.Sent(r, "red");
+# }
+fn parcels_send(types: TypeArena) -> HirFunction {
+    let parcel_ty = types.enum_ty(1);
+    let bool_int_result = types.result_of(TYPE_BOOL, TYPE_INT);
+    let kept = hir.get(0, TYPE_BOOL);
+    let n = hir.get(1, TYPE_INT);
+    let r = hir.get(2, bool_int_result);
+    let locals = [hir.param("kept", TYPE_BOOL), hir.param("n", TYPE_INT), hir.local("r", bool_int_result)];
+    return hir.function("send", parcel_ty, locals, [
+        hir.if_else(
+            kept,
+            [hir.set_(2, hir.ok(hir.int_cmp(CmpOp.Eq, n, hir.int_(7)), bool_int_result))],
+            [hir.set_(2, hir.err(n, bool_int_result))],
+        ),
+        hir.ret(hir.variant(1, 2, [r, hir.str_("red")], parcel_ty)),
+    ]);
+}
+
+# fn next(p: Parcel) -> Parcel {
+#     match p {
+#         Parcel.Empty => { return Parcel.Sealed(True, Seal.Wax(7)); }
+#         Parcel.Sealed(kept, Seal.Wax(n)) => { return send(kept, n); }
+#         Parcel.Sealed(kept, seal) => { return Parcel.Sealed(not kept, seal); }
+#         Parcel.Sent(r, note) => {
+#             print(r, note);
+#             return Parcel.Sealed(r is Err, Seal.Open);
+#         }
+#     }
+# }
+fn parcels_next(types: TypeArena) -> HirFunction {
+    let parcel_ty = types.enum_ty(1);
+    let seal_ty = types.enum_ty(0);
+    let bool_int_result = types.result_of(TYPE_BOOL, TYPE_INT);
+    let opt_str = types.optional_of(TYPE_STR);
+    let p = hir.get(0, parcel_ty);
+    let kept = hir.get(1, TYPE_BOOL);
+    let n = hir.get(2, TYPE_INT);
+    let kept_3 = hir.get(3, TYPE_BOOL);
+    let seal = hir.get(4, seal_ty);
+    let r = hir.get(5, bool_int_result);
+    let note = hir.get(6, opt_str);
+    let match_tree_7 = hir.get(7, parcel_ty);
+    let match_field_8 = hir.get(8, TYPE_BOOL);
+    let match_field_9 = hir.get(9, seal_ty);
+    let match_field_10 = hir.get(10, TYPE_INT);
+    let match_field_11 = hir.get(11, bool_int_result);
+    let match_field_12 = hir.get(12, opt_str);
+    let locals = [
+        hir.param("p", parcel_ty),
+        hir.local("kept", TYPE_BOOL),
+        hir.local("n", TYPE_INT),
+        hir.local("kept", TYPE_BOOL),
+        hir.local("seal", seal_ty),
+        hir.local("r", bool_int_result),
+        hir.local("note", opt_str),
+        hir.local("match.tree.7", parcel_ty),
+        hir.local("match.field.8", TYPE_BOOL),
+        hir.local("match.field.9", seal_ty),
+        hir.local("match.field.10", TYPE_INT),
+        hir.local("match.field.11", bool_int_result),
+        hir.local("match.field.12", opt_str),
+    ];
+    return hir.function("next", parcel_ty, locals, [hir.group([
+        hir.set_(7, p),
+        hir.switch_(
+            hir.tag(match_tree_7),
+            [
+                (0, [hir.group([hir.ret(
+                    hir.variant(1, 1, [hir.bool_(True), hir.variant(0, 1, [hir.int_(7)], seal_ty)], parcel_ty),
+                )])]),
+                (1, [
+                    hir.set_(8, hir.variant_field(match_tree_7, 1, 1, 0, TYPE_BOOL)),
+                    hir.set_(9, hir.variant_field(match_tree_7, 1, 1, 1, seal_ty)),
+                    hir.switch_(
+                        hir.tag(match_field_9),
+                        [(1, [
+                            hir.set_(10, hir.variant_field(match_field_9, 0, 1, 0, TYPE_INT)),
+                            hir.set_(2, match_field_10),
+                            hir.set_(1, match_field_8),
+                            hir.group([hir.ret(hir.call(0, [kept, n], parcel_ty))]),
+                        ])],
+                        [
+                            hir.set_(4, match_field_9),
+                            hir.set_(3, match_field_8),
+                            hir.group([hir.ret(hir.variant(1, 1, [
+                                hir.ex(HirExprKind.Not(kept_3), TYPE_BOOL),
+                                seal,
+                            ], parcel_ty))]),
+                        ],
+                    ),
+                ]),
+            ],
+            [
+                hir.set_(11, hir.variant_field(match_tree_7, 1, 2, 0, bool_int_result)),
+                hir.set_(12, hir.variant_field(match_tree_7, 1, 2, 1, opt_str)),
+                hir.set_(5, match_field_11),
+                hir.set_(6, match_field_12),
+                hir.group([
+                    hir.print_([r, note]),
+                    hir.ret(hir.variant(1, 1, [
+                        hir.is_variant(r, Variant.Err_, False),
+                        hir.variant(0, 0, [], seal_ty),
+                    ], parcel_ty)),
+                ]),
+            ],
+        ),
+    ])]);
+}
+
+# fn main() {
+#     let last = next(next(next(Parcel.Empty)));
+#     match last {
+#         Parcel.Sealed(kept, Seal.Open) => { print(kept); }
+#         _ => { print("lost"); }
+#     }
+#     next(next(Parcel.Sealed(False, Seal.Wax(1))));
+# }
+fn parcels_main(types: TypeArena) -> HirFunction {
+    let parcel_ty = types.enum_ty(1);
+    let seal_ty = types.enum_ty(0);
+    let last = hir.get(0, parcel_ty);
+    let kept = hir.get(1, TYPE_BOOL);
+    let match_tree_2 = hir.get(2, parcel_ty);
+    let match_arm_3 = hir.get(3, TYPE_INT);
+    let match_field_4 = hir.get(4, TYPE_BOOL);
+    let match_field_5 = hir.get(5, seal_ty);
+    let locals = [
+        hir.local("last", parcel_ty),
+        hir.local("kept", TYPE_BOOL),
+        hir.local("match.tree.2", parcel_ty),
+        hir.local("match.arm.3", TYPE_INT),
+        hir.local("match.field.4", TYPE_BOOL),
+        hir.local("match.field.5", seal_ty),
+    ];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.call(1, [hir.call(1, [hir.call(1, [
+            hir.variant(1, 0, [], parcel_ty),
+        ], parcel_ty)], parcel_ty)], parcel_ty)),
+        hir.group([
+            hir.set_(2, last),
+            hir.set_(3, hir.int_(-1)),
+            hir.switch_(
+                hir.tag(match_tree_2),
+                [(1, [
+                    hir.set_(4, hir.variant_field(match_tree_2, 1, 1, 0, TYPE_BOOL)),
+                    hir.set_(5, hir.variant_field(match_tree_2, 1, 1, 1, seal_ty)),
+                    hir.switch_(
+                        hir.tag(match_field_5),
+                        [(0, [hir.set_(1, match_field_4), hir.group([hir.print_([kept])])])],
+                        [hir.set_(3, hir.int_(1))],
+                    ),
+                ])],
+                [hir.set_(3, hir.int_(1))],
+            ),
+            hir.switch_(match_arm_3, [(1, [hir.group([hir.print_([hir.str_("lost")])])])], []),
+        ]),
+        HirStmt.Expr(hir.call(1, [hir.call(1, [
+            hir.variant(1, 1, [hir.bool_(False), hir.variant(0, 1, [hir.int_(1)], seal_ty)], parcel_ty),
+        ], parcel_ty)], parcel_ty)),
+    ]);
+}
+
+# union Seal {
+#     Open
+#     Wax(int)
+# }
+# union Parcel {
+#     Empty
+#     Sealed(bool, Seal)
+#     Sent(Result<bool, int>, str | None)
+# }
+pub fn parcels() -> HirProgram {
+    let types = TypeArena.new();
+    hir.declare_union(types, "Seal", [("Open", []), ("Wax", [TYPE_INT])]);
+    let seal_ty = types.enum_ty(0);
+    let bool_int_result = types.result_of(TYPE_BOOL, TYPE_INT);
+    let opt_str = types.optional_of(TYPE_STR);
+    hir.declare_union(types, "Parcel", [
+        ("Empty", []),
+        ("Sealed", [TYPE_BOOL, seal_ty]),
+        ("Sent", [bool_int_result, opt_str]),
+    ]);
+    types.freeze_layouts();
+    return hir.program(types, [parcels_send(types), parcels_next(types), parcels_main(types)]);
+}

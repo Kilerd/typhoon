@@ -5,8 +5,8 @@ import codegen.dict;
 import codegen.dict_slice;
 import codegen.dict_slice.KeyEval;
 import codegen.dict_slice.TableOp;
+import codegen.enums;
 import codegen.exprs;
-import codegen.hooks;
 import codegen.runtime;
 import codegen.state.Emitter;
 import codegen.types;
@@ -73,10 +73,7 @@ impl EmitTables for Emitter {
             }
             HirExprKind.TableKey(table=table, pos=pos) => { return table_key(self, func, table, pos, expr.ty); }
             HirExprKind.Sorted(xs) => { return sorted_list(self, func, xs); }
-            _ => {
-                hooks.unsupported_expr(expr.kind);
-                return "";
-            }
+            _ => { return self.enum_expr(func, expr); }
         }
     }
 

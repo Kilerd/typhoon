@@ -5,8 +5,9 @@
 # slots hold what `s`, `a` and `b` were when `k` was assigned.
 #
 # What the runtime does with them is its own choice. In an `s` of ASCII alone it
-# reads the key in place, and makes a `str` of it only to insert it; of any other
-# `s` it may make the slice for a lookup too.
+# reads the key in place, and makes a `str` of it only to insert it, or to name a
+# missing key when that is a panic (`d[s[a:b]]`, `d.pop(s[a:b])`, and `remove` on a
+# set). Of any other `s` it may make the slice for a lookup too.
 
 import codegen.exprs;
 import codegen.runtime;

@@ -20,6 +20,7 @@ import sema.types_core.TypeArena;
 pub trait EmitLists {
     fn list_expr(self, func: HirFunction, expr: HirExpr) -> str;
     fn checked_index(self, index: str, count: str, message: str) -> str;
+    fn make_room(self, xs: str, name: str, elem: str) -> tuple<str, str>;
     fn set_index(self, func: HirFunction, xs: HirExpr, index: HirExpr, value: HirExpr);
 }
 
@@ -88,6 +89,28 @@ impl EmitLists for Emitter {
         return out;
     }
 
+    # Makes room for one more element at the end of `xs` and returns its length
+    # and the next one. The runtime is called only when the buffer is full;
+    # `elem` is what it takes for the elements, `name` starts the labels.
+    fn make_room(self, xs: str, name: str, elem: str) -> tuple<str, str> {
+        let count = self.list_len(xs);
+        let field = self.fresh();
+        let cap = self.fresh();
+        self.emit(f"{field} = getelementptr inbounds {self.list_type()}, ptr {xs}, i32 0, i32 1");
+        self.emit(f"{cap} = load i64, ptr {field}, align 8{self.tbaa(Tbaa.ListHeader)}");
+        let next = self.binop("add", "i64", count, "1");
+        let full = self.binop("icmp sge", "i64", count, cap);
+
+        let grow = self.fresh_label(f"{name}.grow");
+        let store = self.fresh_label(f"{name}.store");
+        self.cond_br(full, grow, store);
+        self.start_block(grow);
+        self.call_void(runtime.LIST_GROW, f"@ty_list_grow(ptr {xs}, {elem}, i64 {next})");
+        self.br(store);
+        self.start_block(store);
+        return (count, next);
+    }
+
     # `xs[index] = value`.
     fn set_index(self, func: HirFunction, xs: HirExpr, index: HirExpr, value: HirExpr) {
         let target = self.expr(func, xs);
@@ -141,25 +164,8 @@ fn list_slot(e: Emitter, xs: str, elem: int, index: str) -> str {
     return e.elem_slot(e.list_data(xs), elem, position);
 }
 
-# `xs.append(value)`, which calls the runtime only when the buffer is full.
 fn list_append(e: Emitter, xs: str, elem: int, value: str) {
-    let count = e.list_len(xs);
-    let field = e.fresh();
-    let cap = e.fresh();
-    e.emit(f"{field} = getelementptr inbounds {e.list_type()}, ptr {xs}, i32 0, i32 1");
-    e.emit(f"{cap} = load i64, ptr {field}, align 8{e.tbaa(Tbaa.ListHeader)}");
-    let next = e.binop("add", "i64", count, "1");
-    let full = e.binop("icmp sge", "i64", count, cap);
-
-    let grow = e.fresh_label("append.grow");
-    let store = e.fresh_label("append.store");
-    e.cond_br(full, grow, store);
-    e.start_block(grow);
-    e.declare(runtime.LIST_GROW);
-    e.emit(f"call void @ty_list_grow(ptr {xs}, {elem_args(e, elem)}, i64 {next})");
-    e.br(store);
-
-    e.start_block(store);
+    let (count, next) = e.make_room(xs, "append", elem_args(e, elem));
     let slot = e.elem_slot(e.list_data(xs), elem, count);
     e.store_slot(slot, elem, value, Tbaa.ListData);
     e.set_list_len(xs, next);

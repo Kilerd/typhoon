@@ -1,0 +1,133 @@
+# Calls of the functions and methods of the standard library that are built in:
+# `std.env`, `std.io`, `std.fs`, `std.time` and `std.signal` here, `std.net` in
+# `codegen.std_net` and `std.process` in `codegen.std_process`.
+#
+# Nearly all of them hand their arguments to one function of the runtime. An
+# `IoError` is a pointer to a record that starts with its kind, an `i64`.
+
+import codegen.data_bytes;
+import codegen.exprs;
+import codegen.results;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.std_net;
+import codegen.std_process;
+import codegen.types;
+import codegen.values;
+import sema.hir_nodes.HirExpr;
+import sema.hir_program.HirFunction;
+import sema.hir_std.StdFn;
+
+# The kinds of `IoError` a program can ask for.
+const NOT_FOUND: int = 1;
+const WOULD_BLOCK: int = 7;
+
+pub trait EmitStd {
+    fn std_call(self, func: HirFunction, callee: StdFn, args: list<HirExpr>, ty: int) -> str;
+    fn operands(self, func: HirFunction, args: list<HirExpr>) -> list<str>;
+    fn direct_call(self, func: HirFunction, decl: str, args: list<HirExpr>, ret: str) -> str;
+}
+
+impl EmitStd for Emitter {
+    # `ty` is the type of the call.
+    fn std_call(self, func: HirFunction, callee: StdFn, args: list<HirExpr>, ty: int) -> str {
+        match callee {
+            StdFn.EnvArgs => {
+                self.uses_env_args = True;
+                return self.direct_call(func, runtime.ENV_ARGS, args, "ptr");
+            }
+            StdFn.EnvGet => { return self.direct_call(func, runtime.ENV_GET, args, "ptr"); }
+            StdFn.IoErrorMessage => { return self.direct_call(func, runtime.IO_ERROR_MESSAGE, args, "ptr"); }
+            StdFn.IoErrorWouldBlock => { return is_error_kind(self, func, args[0], WOULD_BLOCK); }
+            StdFn.IoErrorNotFound => { return is_error_kind(self, func, args[0], NOT_FOUND); }
+            StdFn.IoWrite => { return write(self, func, runtime.IO_WRITE, args[0]); }
+            StdFn.IoWriteErr => { return write(self, func, runtime.IO_WRITE_ERR, args[0]); }
+            StdFn.IoFlush => { return self.direct_call(func, runtime.RT_FLUSH_STDOUT, args, "void"); }
+            StdFn.SignalCatchShutdown => {
+                return self.direct_call(func, runtime.SIGNAL_CATCH_SHUTDOWN, args, "void");
+            }
+            StdFn.SignalShutdownRequested => { return self.flag_call(runtime.SIGNAL_SHUTDOWN_REQUESTED, []); }
+            StdFn.FsExists => { return is_path_kind(self, func, args[0], "icmp ne", 0); }
+            StdFn.FsIsFile => { return is_path_kind(self, func, args[0], "icmp eq", 1); }
+            StdFn.FsIsDir => { return is_path_kind(self, func, args[0], "icmp eq", 2); }
+            StdFn.FsWriteText | StdFn.FsWriteBytes => {
+                let path = self.expr(func, args[0]);
+                let (data, count) = self.data_parts(args[1].ty, self.expr(func, args[1]));
+                return self.fallible_unit_call(ty, runtime.FS_WRITE, [f"ptr {path}", f"ptr {data}", f"i64 {count}"]);
+            }
+            StdFn.TimeTime => { return self.call_runtime(runtime.TIME_SECS, "double", "@ty_time_secs(i32 0)"); }
+            StdFn.TimeMonotonic => { return self.call_runtime(runtime.TIME_SECS, "double", "@ty_time_secs(i32 1)"); }
+            StdFn.TimeTimeNs => { return self.call_runtime(runtime.TIME_NS, "i64", "@ty_time_ns(i32 0)"); }
+            StdFn.TimeMonotonicNs => { return self.call_runtime(runtime.TIME_NS, "i64", "@ty_time_ns(i32 1)"); }
+            StdFn.Net(net_fn) => { return self.net_call(func, net_fn, args, ty); }
+            StdFn.Process(process_fn) => { return self.process_call(func, process_fn, args, ty); }
+            StdFn.ProcessExit => { panic("codegen: `std.process.exit` is a statement"); }
+            _ => { return fallible_std_call(self, func, callee, args, ty); }
+        }
+    }
+
+    # Evaluates `args` to the operands of a call of the runtime, which takes a
+    # `bool` as a byte.
+    fn operands(self, func: HirFunction, args: list<HirExpr>) -> list<str> {
+        let out: list<str> = [];
+        for arg in args {
+            let value = self.widen(arg.ty, self.expr(func, arg));
+            out.append(f"{self.store_ty(arg.ty)} {value}");
+        }
+        return out;
+    }
+
+    # Hands `args` to the runtime function `decl`, and returns what it returns, a
+    # value of the LLVM type `ret`.
+    fn direct_call(self, func: HirFunction, decl: str, args: list<HirExpr>, ret: str) -> str {
+        let call = runtime.call(decl, self.operands(func, args));
+        if ret == "void" {
+            self.call_void(decl, call);
+            return "";
+        }
+        return self.call_runtime(decl, ret, call);
+    }
+}
+
+# The functions that can fail, except for those that write.
+fn fallible_std_call(e: Emitter, func: HirFunction, callee: StdFn, args: list<HirExpr>, ty: int) -> str {
+    let operands = e.operands(func, args);
+    let decl = match callee {
+        StdFn.FsCreateDirAll => { return e.fallible_unit_call(ty, runtime.FS_CREATE_DIR_ALL, operands); }
+        StdFn.FsRemoveFile => { return e.fallible_unit_call(ty, runtime.FS_REMOVE_FILE, operands); }
+        StdFn.FsRemoveDirAll => { return e.fallible_unit_call(ty, runtime.FS_REMOVE_DIR_ALL, operands); }
+        StdFn.EnvCurrentExe => { runtime.ENV_CURRENT_EXE }
+        StdFn.IoReadStdin => { runtime.IO_READ_STDIN }
+        StdFn.IoReadStdinBytes => { runtime.IO_READ_STDIN_BYTES }
+        StdFn.IoReadLine => { runtime.IO_READ_LINE }
+        StdFn.FsReadText => { runtime.FS_READ_TEXT }
+        StdFn.FsReadBytes => { runtime.FS_READ_BYTES }
+        StdFn.FsListDir => { runtime.FS_LIST_DIR }
+        StdFn.FsMakeTempDir => { runtime.FS_MAKE_TEMP_DIR }
+        StdFn.FsCanonicalize => { runtime.FS_CANONICALIZE }
+        _ => { panic("codegen: a standard library function without a lowering"); }
+    };
+    return e.fallible_call(ty, decl, operands, "ptr");
+}
+
+# Whether the `IoError` `error` is of the kind `kind`.
+fn is_error_kind(e: Emitter, func: HirFunction, error: HirExpr, kind: int) -> str {
+    let record = e.expr(func, error);
+    let found = e.fresh();
+    e.emit(f"{found} = load i64, ptr {record}, align 8");
+    return e.binop("icmp eq", "i64", found, f"{kind}");
+}
+
+# `write(data)` and `write_err(data)`, of a `str` or a `bytes`.
+fn write(e: Emitter, func: HirFunction, decl: str, arg: HirExpr) -> str {
+    let (data, count) = e.data_parts(arg.ty, e.expr(func, arg));
+    e.call_void(decl, runtime.call(decl, [f"ptr {data}", f"i64 {count}"]));
+    return "";
+}
+
+# Compares what `path` names with `kind`: 0 for nothing, 1 for a file, 2 for a
+# directory.
+fn is_path_kind(e: Emitter, func: HirFunction, path: HirExpr, op: str, kind: int) -> str {
+    let found = e.direct_call(func, runtime.FS_KIND, [path], "i32");
+    return e.binop(op, "i32", found, f"{kind}");
+}

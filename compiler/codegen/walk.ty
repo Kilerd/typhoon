@@ -1,11 +1,10 @@
-# One walk over the body of a function before it is emitted. It finds the locals
-# that can be kept as a slice, and what has no lowering yet.
+# One walk over the body of a function before it is emitted, which finds the
+# locals that can be kept as a slice.
 #
 # `let k = s[a:b]` followed only by uses of `k` as a key of a `dict<str, V>` or a
 # `set<str>` never needs the slice itself: the local can hold `s`, `a` and `b` as
 # they were at the assignment.
 
-import codegen.hooks;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirBytesExpr;
 import sema.hir_nodes.HirExpr;
@@ -13,8 +12,6 @@ import sema.hir_nodes.HirExprKind;
 import sema.hir_nodes.HirFStringPart;
 import sema.hir_nodes.HirStmt;
 import sema.hir_program.HirFunction;
-import sema.hir_program.HirProgram;
-import sema.types_core.TypeArena;
 import sema.types_defs;
 
 # How the body uses one local. `other_uses` is any read that is not a table key.
@@ -36,23 +33,8 @@ impl LocalStats {
     }
 }
 
-# `pending` names the first thing in the body that has no lowering yet. It is only
-# looked for when `types`, the types of the program, are given.
-struct Walk {
-    stats: list<LocalStats>
-    types: TypeArena | None
-    pending: str | None
-}
-
-impl Walk {
-    fn note(self, what: str | None) {
-        if self.pending is None {
-            self.pending = what;
-        }
-    }
-}
-
-fn walk_body(func: HirFunction, types: TypeArena | None) -> Walk {
+# Whether each local of `func`, by local id, can be kept as a slice.
+pub fn slice_locals(func: HirFunction) -> list<bool> {
     let stats: list<LocalStats> = [];
     for local in func.locals {
         stats.append(LocalStats(
@@ -63,296 +45,265 @@ fn walk_body(func: HirFunction, types: TypeArena | None) -> Walk {
             disqualified=local.is_param or local.ty != types_defs.TYPE_STR,
         ));
     }
-    let w = Walk(stats=stats, types=types, pending=None);
-    visit_block(w, func.body);
-    return w;
+    visit_block(stats, func.body);
+    return [local.is_slice_key() for local in stats];
 }
 
-# Whether each local of `func`, by local id, can be kept as a slice.
-pub fn slice_locals(func: HirFunction) -> list<bool> {
-    return [local.is_slice_key() for local in walk_body(func, None).stats];
-}
-
-# The first thing in `prog` that has no lowering yet: what the functions hold, in
-# order, then the entry point, which is generated last. The code generator writes
-# nothing for a loop that cannot run, so it would not notice what is in one.
-pub fn first_pending(prog: HirProgram) -> str | None {
-    for func in prog.functions {
-        let what = walk_body(func, prog.types).pending;
-        if what is not None {
-            return what;
-        }
-    }
-    return hooks.pending_entry_point(prog.function(prog.main).ret);
-}
-
-fn visit_block(w: Walk, block: HirBlock) {
+fn visit_block(stats: list<LocalStats>, block: HirBlock) {
     for stmt in block.stmts {
-        visit_stmt(w, stmt);
+        visit_stmt(stats, stmt);
     }
 }
 
-fn visit_assign(w: Walk, local: int, value: HirExpr) {
-    let entry = w.stats[local];
+fn visit_assign(stats: list<LocalStats>, local: int, value: HirExpr) {
+    let entry = stats[local];
     entry.assigns += 1;
     match value.kind {
         HirExprKind.StrSlice(string=s, start=start, stop=stop) => {
             entry.slice_assign = True;
-            note_expr(w, value);
-            visit_all(w, [s, start, stop]);
+            visit_all(stats, [s, start, stop]);
         }
         _ => {
             entry.disqualified = True;
-            visit_expr(w, value);
+            visit_expr(stats, value);
         }
     }
 }
 
-fn visit_stmt(w: Walk, stmt: HirStmt) {
-    if w.types is not None {
-        w.note(hooks.pending_stmt(stmt));
-    }
+fn visit_stmt(stats: list<LocalStats>, stmt: HirStmt) {
     match stmt {
-        HirStmt.Assign(local=local, value=value) => { visit_assign(w, local, value); }
-        HirStmt.Expr(expr) => { visit_expr(w, expr); }
-        HirStmt.Panic(message) => { visit_expr(w, message); }
-        HirStmt.ProcessExit(code) => { visit_expr(w, code); }
-        HirStmt.Return(value) => { visit_optional(w, value); }
+        HirStmt.Assign(local=local, value=value) => { visit_assign(stats, local, value); }
+        HirStmt.Expr(expr) => { visit_expr(stats, expr); }
+        HirStmt.Panic(message) => { visit_expr(stats, message); }
+        HirStmt.ProcessExit(code) => { visit_expr(stats, code); }
+        HirStmt.Return(value) => { visit_optional(stats, value); }
         HirStmt.Break | HirStmt.Continue => {}
         HirStmt.If(cond=cond, then=then, else_=else_) => {
-            visit_expr(w, cond);
-            visit_block(w, then);
+            visit_expr(stats, cond);
+            visit_block(stats, then);
             if else_ is not None {
-                visit_block(w, else_);
+                visit_block(stats, else_);
             }
         }
         HirStmt.While(cond=cond, body=body) => {
-            visit_expr(w, cond);
-            visit_block(w, body);
+            visit_expr(stats, cond);
+            visit_block(stats, body);
         }
         HirStmt.ForRange(var=var, start=start, stop=stop, step=step, body=body) => {
-            w.stats[var].disqualified = True;
-            visit_all(w, [start, stop, step]);
-            visit_block(w, body);
+            stats[var].disqualified = True;
+            visit_all(stats, [start, stop, step]);
+            visit_block(stats, body);
         }
         HirStmt.ForEach(var=var, iter=iter, body=body, ..) => {
-            w.stats[var].disqualified = True;
-            visit_expr(w, iter);
-            visit_block(w, body);
+            stats[var].disqualified = True;
+            visit_expr(stats, iter);
+            visit_block(stats, body);
         }
         HirStmt.SetIndex(list=xs, index=index, value=value) => {
-            visit_all(w, [xs, index, value]);
+            visit_all(stats, [xs, index, value]);
         }
         HirStmt.SetByte(bytes=b, index=index, value=value) => {
-            visit_all(w, [b, index, value]);
+            visit_all(stats, [b, index, value]);
         }
         HirStmt.DictSet(dict=table, key=key, value=value) => {
-            visit_table_key(w, table, key);
-            visit_expr(w, value);
+            visit_table_key(stats, table, key);
+            visit_expr(stats, value);
         }
-        HirStmt.SetField(obj=obj, value=value, ..) => { visit_all(w, [obj, value]); }
-        HirStmt.Group(block) => { visit_block(w, block); }
+        HirStmt.SetField(obj=obj, value=value, ..) => { visit_all(stats, [obj, value]); }
+        HirStmt.Group(block) => { visit_block(stats, block); }
         HirStmt.Switch(scrutinee=scrutinee, cases=cases, default=default) => {
-            visit_expr(w, scrutinee);
+            visit_expr(stats, scrutinee);
             for arm in cases {
-                visit_block(w, arm.body);
+                visit_block(stats, arm.body);
             }
-            visit_block(w, default);
+            visit_block(stats, default);
         }
     }
 }
 
 # Visits `table`, then `key`, whose read of a `str` local counts as a key use.
-fn visit_table_key(w: Walk, table: HirExpr, key: HirExpr) {
-    visit_expr(w, table);
+fn visit_table_key(stats: list<LocalStats>, table: HirExpr, key: HirExpr) {
+    visit_expr(stats, table);
     if key.ty == types_defs.TYPE_STR {
         match key.kind {
             HirExprKind.Local(id) => {
-                w.stats[id].key_uses += 1;
+                stats[id].key_uses += 1;
                 return;
             }
             _ => {}
         }
     }
-    visit_expr(w, key);
+    visit_expr(stats, key);
 }
 
-fn visit_all(w: Walk, exprs: list<HirExpr>) {
+fn visit_all(stats: list<LocalStats>, exprs: list<HirExpr>) {
     for expr in exprs {
-        visit_expr(w, expr);
+        visit_expr(stats, expr);
     }
 }
 
-fn visit_pair(w: Walk, a: HirExpr, b: HirExpr) {
-    visit_expr(w, a);
-    visit_expr(w, b);
+fn visit_pair(stats: list<LocalStats>, a: HirExpr, b: HirExpr) {
+    visit_expr(stats, a);
+    visit_expr(stats, b);
 }
 
-fn visit_optional(w: Walk, expr: HirExpr | None) {
+fn visit_optional(stats: list<LocalStats>, expr: HirExpr | None) {
     if expr is not None {
-        visit_expr(w, expr);
+        visit_expr(stats, expr);
     }
 }
 
-fn visit_fstring(w: Walk, parts: list<HirFStringPart>) {
+fn visit_fstring(stats: list<LocalStats>, parts: list<HirFStringPart>) {
     for part in parts {
         match part {
             HirFStringPart.Literal(_) => {}
-            HirFStringPart.Value(expr=expr, ..) => { visit_expr(w, expr); }
+            HirFStringPart.Value(expr=expr, ..) => { visit_expr(stats, expr); }
         }
     }
 }
 
-fn visit_bytes(w: Walk, expr: HirBytesExpr) {
+fn visit_bytes(stats: list<LocalStats>, expr: HirBytesExpr) {
     match expr {
         HirBytesExpr.Literal(_) => {}
-        HirBytesExpr.Len(a) => { visit_expr(w, a); }
-        HirBytesExpr.Ord(a) => { visit_expr(w, a); }
-        HirBytesExpr.Chr(a) => { visit_expr(w, a); }
-        HirBytesExpr.FloatToBits(a) => { visit_expr(w, a); }
-        HirBytesExpr.FloatFromBits(a) => { visit_expr(w, a); }
-        HirBytesExpr.Get(bytes=a, index=b) => { visit_pair(w, a, b); }
-        HirBytesExpr.Concat(lhs=a, rhs=b) => { visit_pair(w, a, b); }
-        HirBytesExpr.Eq(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
+        HirBytesExpr.Len(a) => { visit_expr(stats, a); }
+        HirBytesExpr.Ord(a) => { visit_expr(stats, a); }
+        HirBytesExpr.Chr(a) => { visit_expr(stats, a); }
+        HirBytesExpr.FloatToBits(a) => { visit_expr(stats, a); }
+        HirBytesExpr.FloatFromBits(a) => { visit_expr(stats, a); }
+        HirBytesExpr.Get(bytes=a, index=b) => { visit_pair(stats, a, b); }
+        HirBytesExpr.Concat(lhs=a, rhs=b) => { visit_pair(stats, a, b); }
+        HirBytesExpr.Eq(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
         HirBytesExpr.Slice(bytes=b, start=start, stop=stop) => {
-            visit_all(w, [b, start, stop]);
+            visit_all(stats, [b, start, stop]);
         }
         HirBytesExpr.Method(recv=recv, args=args, ..) => {
-            visit_expr(w, recv);
-            visit_all(w, args);
+            visit_expr(stats, recv);
+            visit_all(stats, args);
         }
-    }
-}
-
-fn note_expr(w: Walk, expr: HirExpr) {
-    let types = w.types;
-    if types is not None {
-        w.note(hooks.pending_expr(types, expr.kind));
     }
 }
 
 # Leaves and nodes with one operand.
-fn visit_expr(w: Walk, expr: HirExpr) {
-    note_expr(w, expr);
+fn visit_expr(stats: list<LocalStats>, expr: HirExpr) {
     match expr.kind {
         HirExprKind.Int(_) | HirExprKind.Float(_) | HirExprKind.Bool(_) | HirExprKind.Str(_) => {}
         HirExprKind.Unit | HirExprKind.NoneRef => {}
-        HirExprKind.Local(id) => { w.stats[id].other_uses = True; }
-        HirExprKind.IntNeg(a) => { visit_expr(w, a); }
-        HirExprKind.IntNot(a) => { visit_expr(w, a); }
-        HirExprKind.IntSquare(a) => { visit_expr(w, a); }
-        HirExprKind.IntAbs(a) => { visit_expr(w, a); }
-        HirExprKind.FloatAbs(a) => { visit_expr(w, a); }
-        HirExprKind.Not(a) => { visit_expr(w, a); }
-        HirExprKind.FloatNeg(a) => { visit_expr(w, a); }
-        HirExprKind.FloatSqrt(a) => { visit_expr(w, a); }
-        HirExprKind.FloatSquare(a) => { visit_expr(w, a); }
-        HirExprKind.FloatFence(a) => { visit_expr(w, a); }
-        HirExprKind.FloatToInt(a) => { visit_expr(w, a); }
-        HirExprKind.IntToFloat(a) => { visit_expr(w, a); }
-        HirExprKind.StrLen(a) => { visit_expr(w, a); }
-        HirExprKind.StrFrom(a) => { visit_expr(w, a); }
-        HirExprKind.Repr(a) => { visit_expr(w, a); }
-        HirExprKind.Hash(a) => { visit_expr(w, a); }
-        HirExprKind.ParseNumber(text=a, ..) => { visit_expr(w, a); }
-        HirExprKind.ListLen(a) => { visit_expr(w, a); }
-        HirExprKind.ListPop(a) => { visit_expr(w, a); }
-        HirExprKind.ListClear(a) => { visit_expr(w, a); }
-        HirExprKind.Sorted(a) => { visit_expr(w, a); }
-        HirExprKind.HashLen(a) => { visit_expr(w, a); }
-        HirExprKind.ListWithCapacity(cap=a, ..) => { visit_expr(w, a); }
-        HirExprKind.TupleGet(tuple=a, ..) => { visit_expr(w, a); }
-        HirExprKind.GetField(obj=a, ..) => { visit_expr(w, a); }
-        HirExprKind.IsNone(value=a, ..) => { visit_expr(w, a); }
-        HirExprKind.OptionalSome(a) => { visit_expr(w, a); }
-        HirExprKind.OptionalValue(a) => { visit_expr(w, a); }
-        HirExprKind.HashKeys(a) => { visit_expr(w, a); }
-        HirExprKind.DictValues(a) => { visit_expr(w, a); }
-        HirExprKind.DictItems(a) => { visit_expr(w, a); }
-        HirExprKind.EnumTag(a) => { visit_expr(w, a); }
-        HirExprKind.EnumField(value=a, ..) => { visit_expr(w, a); }
-        HirExprKind.ResultCtor(value=a, ..) => { visit_expr(w, a); }
-        HirExprKind.IsVariant(value=a, ..) => { visit_expr(w, a); }
-        HirExprKind.ResultPayload(value=a, ..) => { visit_expr(w, a); }
-        HirExprKind.Propagate(value=a, ..) => { visit_expr(w, a); }
-        HirExprKind.Bytes(b) => { visit_bytes(w, b); }
-        _ => { visit_operands(w, expr.kind); }
+        HirExprKind.Local(id) => { stats[id].other_uses = True; }
+        HirExprKind.IntNeg(a) => { visit_expr(stats, a); }
+        HirExprKind.IntNot(a) => { visit_expr(stats, a); }
+        HirExprKind.IntSquare(a) => { visit_expr(stats, a); }
+        HirExprKind.IntAbs(a) => { visit_expr(stats, a); }
+        HirExprKind.FloatAbs(a) => { visit_expr(stats, a); }
+        HirExprKind.Not(a) => { visit_expr(stats, a); }
+        HirExprKind.FloatNeg(a) => { visit_expr(stats, a); }
+        HirExprKind.FloatSqrt(a) => { visit_expr(stats, a); }
+        HirExprKind.FloatSquare(a) => { visit_expr(stats, a); }
+        HirExprKind.FloatFence(a) => { visit_expr(stats, a); }
+        HirExprKind.FloatToInt(a) => { visit_expr(stats, a); }
+        HirExprKind.IntToFloat(a) => { visit_expr(stats, a); }
+        HirExprKind.StrLen(a) => { visit_expr(stats, a); }
+        HirExprKind.StrFrom(a) => { visit_expr(stats, a); }
+        HirExprKind.Repr(a) => { visit_expr(stats, a); }
+        HirExprKind.Hash(a) => { visit_expr(stats, a); }
+        HirExprKind.ParseNumber(text=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.ListLen(a) => { visit_expr(stats, a); }
+        HirExprKind.ListPop(a) => { visit_expr(stats, a); }
+        HirExprKind.ListClear(a) => { visit_expr(stats, a); }
+        HirExprKind.Sorted(a) => { visit_expr(stats, a); }
+        HirExprKind.HashLen(a) => { visit_expr(stats, a); }
+        HirExprKind.ListWithCapacity(cap=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.TupleGet(tuple=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.GetField(obj=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.IsNone(value=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.OptionalSome(a) => { visit_expr(stats, a); }
+        HirExprKind.OptionalValue(a) => { visit_expr(stats, a); }
+        HirExprKind.HashKeys(a) => { visit_expr(stats, a); }
+        HirExprKind.DictValues(a) => { visit_expr(stats, a); }
+        HirExprKind.DictItems(a) => { visit_expr(stats, a); }
+        HirExprKind.EnumTag(a) => { visit_expr(stats, a); }
+        HirExprKind.EnumField(value=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.ResultCtor(value=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.IsVariant(value=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.ResultPayload(value=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.Propagate(value=a, ..) => { visit_expr(stats, a); }
+        HirExprKind.Bytes(b) => { visit_bytes(stats, b); }
+        _ => { visit_operands(stats, expr.kind); }
     }
 }
 
 # Nodes with two operands or a list of them.
-fn visit_operands(w: Walk, kind: HirExprKind) {
+fn visit_operands(stats: list<LocalStats>, kind: HirExprKind) {
     match kind {
-        HirExprKind.IntBin(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.IntDiv(lhs=a, rhs=b) => { visit_pair(w, a, b); }
-        HirExprKind.IntCmp(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.IntMinMax(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.FloatBin(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.FloatCmp(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.FloatMinMax(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.BoolCmp(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.StrCmp(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.StrConcat(lhs=a, rhs=b) => { visit_pair(w, a, b); }
-        HirExprKind.And(lhs=a, rhs=b) => { visit_pair(w, a, b); }
-        HirExprKind.Or(lhs=a, rhs=b) => { visit_pair(w, a, b); }
-        HirExprKind.ListConcat(lhs=a, rhs=b) => { visit_pair(w, a, b); }
-        HirExprKind.RefEq(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.StructEq(lhs=a, rhs=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.ListGet(list=a, index=b) => { visit_pair(w, a, b); }
-        HirExprKind.ListAppend(list=a, value=b) => { visit_pair(w, a, b); }
-        HirExprKind.Contains(haystack=a, needle=b, ..) => { visit_pair(w, a, b); }
-        HirExprKind.TableKey(table=a, pos=b) => { visit_pair(w, a, b); }
-        HirExprKind.ResultUnwrapOr(value=a, default=b) => { visit_pair(w, a, b); }
-        HirExprKind.Call(args=args, ..) => { visit_all(w, args); }
-        HirExprKind.Print(args=args, ..) => { visit_all(w, args); }
-        HirExprKind.ListNew(items=items, ..) => { visit_all(w, items); }
-        HirExprKind.TupleNew(items) => { visit_all(w, items); }
-        HirExprKind.New(fields=fields, ..) => { visit_all(w, fields); }
-        HirExprKind.SetNew(items=items, ..) => { visit_all(w, items); }
-        HirExprKind.EnumCtor(args=args, ..) => { visit_all(w, args); }
-        HirExprKind.StdCall(args=args, ..) => { visit_all(w, args); }
-        HirExprKind.ExternCall(call) => { visit_all(w, call.args); }
-        HirExprKind.FString(parts) => { visit_fstring(w, parts); }
+        HirExprKind.IntBin(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.IntDiv(lhs=a, rhs=b) => { visit_pair(stats, a, b); }
+        HirExprKind.IntCmp(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.IntMinMax(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.FloatBin(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.FloatCmp(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.FloatMinMax(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.BoolCmp(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.StrCmp(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.StrConcat(lhs=a, rhs=b) => { visit_pair(stats, a, b); }
+        HirExprKind.And(lhs=a, rhs=b) => { visit_pair(stats, a, b); }
+        HirExprKind.Or(lhs=a, rhs=b) => { visit_pair(stats, a, b); }
+        HirExprKind.ListConcat(lhs=a, rhs=b) => { visit_pair(stats, a, b); }
+        HirExprKind.RefEq(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.StructEq(lhs=a, rhs=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.ListGet(list=a, index=b) => { visit_pair(stats, a, b); }
+        HirExprKind.ListAppend(list=a, value=b) => { visit_pair(stats, a, b); }
+        HirExprKind.Contains(haystack=a, needle=b, ..) => { visit_pair(stats, a, b); }
+        HirExprKind.TableKey(table=a, pos=b) => { visit_pair(stats, a, b); }
+        HirExprKind.ResultUnwrapOr(value=a, default=b) => { visit_pair(stats, a, b); }
+        HirExprKind.Call(args=args, ..) => { visit_all(stats, args); }
+        HirExprKind.Print(args=args, ..) => { visit_all(stats, args); }
+        HirExprKind.ListNew(items=items, ..) => { visit_all(stats, items); }
+        HirExprKind.TupleNew(items) => { visit_all(stats, items); }
+        HirExprKind.New(fields=fields, ..) => { visit_all(stats, fields); }
+        HirExprKind.SetNew(items=items, ..) => { visit_all(stats, items); }
+        HirExprKind.EnumCtor(args=args, ..) => { visit_all(stats, args); }
+        HirExprKind.StdCall(args=args, ..) => { visit_all(stats, args); }
+        HirExprKind.ExternCall(call) => { visit_all(stats, call.args); }
+        HirExprKind.FString(parts) => { visit_fstring(stats, parts); }
         HirExprKind.StrMethod(recv=recv, args=args, ..) => {
-            visit_expr(w, recv);
-            visit_all(w, args);
+            visit_expr(stats, recv);
+            visit_all(stats, args);
         }
-        HirExprKind.ListInsert(list=a, index=b, value=c) => { visit_all(w, [a, b, c]); }
-        HirExprKind.StrSlice(string=a, start=b, stop=c) => { visit_all(w, [a, b, c]); }
+        HirExprKind.ListInsert(list=a, index=b, value=c) => { visit_all(stats, [a, b, c]); }
+        HirExprKind.StrSlice(string=a, start=b, stop=c) => { visit_all(stats, [a, b, c]); }
         HirExprKind.Seq(stmts=stmts, value=value) => {
-            visit_block(w, stmts);
-            visit_expr(w, value);
+            visit_block(stats, stmts);
+            visit_expr(stats, value);
         }
         HirExprKind.ResultUnwrap(value=value, message=message, ..) => {
-            visit_expr(w, value);
-            visit_optional(w, message);
+            visit_expr(stats, value);
+            visit_optional(stats, message);
         }
-        _ => { visit_table(w, kind); }
+        _ => { visit_table(stats, kind); }
     }
 }
 
 # Nodes over a `dict` or a `set`.
-fn visit_table(w: Walk, kind: HirExprKind) {
+fn visit_table(stats: list<LocalStats>, kind: HirExprKind) {
     match kind {
         HirExprKind.DictNew(entries=entries, ..) => {
             for entry in entries {
-                visit_pair(w, entry.key, entry.value);
+                visit_pair(stats, entry.key, entry.value);
             }
         }
-        HirExprKind.DictGet(dict=table, key=key) => { visit_table_key(w, table, key); }
-        HirExprKind.HashContains(table=table, key=key, ..) => { visit_table_key(w, table, key); }
-        HirExprKind.SetAdd(set=table, value=key) => { visit_table_key(w, table, key); }
-        HirExprKind.SetRemove(set=table, value=key, ..) => { visit_table_key(w, table, key); }
+        HirExprKind.DictGet(dict=table, key=key) => { visit_table_key(stats, table, key); }
+        HirExprKind.HashContains(table=table, key=key, ..) => { visit_table_key(stats, table, key); }
+        HirExprKind.SetAdd(set=table, value=key) => { visit_table_key(stats, table, key); }
+        HirExprKind.SetRemove(set=table, value=key, ..) => { visit_table_key(stats, table, key); }
         HirExprKind.DictGetOr(dict=table, key=key, default=default) => {
-            visit_table_key(w, table, key);
-            visit_expr(w, default);
+            visit_table_key(stats, table, key);
+            visit_expr(stats, default);
         }
         HirExprKind.DictPop(dict=table, key=key, default=default) => {
-            visit_table_key(w, table, key);
-            visit_optional(w, default);
+            visit_table_key(stats, table, key);
+            visit_optional(stats, default);
         }
         HirExprKind.TableProbe(table=table, hash=h, after=after) => {
-            visit_all(w, [table, h, after]);
+            visit_all(stats, [table, h, after]);
         }
         _ => { panic("codegen: an expression the walk does not know"); }
     }

@@ -8,11 +8,11 @@
 #
 # `codegen.state` holds the emitter. The other modules extend it through one
 # trait each: types, reading and writing values, operators, expressions,
-# containers and structs (`data*`, `dict*`), output, statements.
-# Nothing is ever dropped: a program that needs what has no lowering yet is
-# refused before anything is emitted, see `codegen.walk` and `codegen.hooks`.
+# containers, structs and `bytes` (`data*`, `dict*`), enums, `Result`s, calls of
+# the standard library (`std_*`) and of C, output, statements.
 
 import codegen.print as print_mod;
+import codegen.runtime;
 import codegen.state.Emitter;
 import codegen.stmts;
 import sema.hir_program.HirProgram;
@@ -80,9 +80,9 @@ fn declarations(e: Emitter) -> ByteBuf {
     # A C function the runtime already declares keeps that declaration.
     let known: set<str> = set();
     for decl in decls {
-        known.add(declared_symbol(decl));
+        known.add(runtime.symbol(decl));
     }
-    let externs = [decl for decl in e.extern_decls.sorted_lines() if declared_symbol(decl) not in known];
+    let externs = [decl for decl in e.extern_decls.sorted_lines() if runtime.symbol(decl) not in known];
     if len(externs) > 0 {
         tail.push_str("\n; -- extern C declarations ----------------------------------------\n");
         push_lines(tail, externs);
@@ -115,10 +115,4 @@ fn push_lines(out: ByteBuf, lines: list<str>) {
         out.push_str(line);
         out.push_byte(0x0A);
     }
-}
-
-# The `name` of a `declare ... @name(...)` line.
-fn declared_symbol(decl: str) -> str {
-    let start = decl.find("@") + 1;
-    return decl[start:decl.find("(")];
 }

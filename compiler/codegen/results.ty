@@ -1,0 +1,338 @@
+# `Result<T, E>` values, `?`, the parsing of numbers, and the calls of runtime
+# functions that can fail.
+#
+#   Result<T, E>   { i8 tag, T, E }, by value and in storage types; the tag is 0
+#                  for `Ok` and 1 for `Err`, a unit payload has no member, and
+#                  the payload that is not there is zero
+#
+# A runtime function that can fail returns null, or an error: a pointer to an
+# `IoError` or to the message, a `str`. The value it yields goes to a slot whose
+# address it takes last, and which holds a zero before the call.
+
+import ast.ops.Variant;
+import codegen.exprs;
+import codegen.print.PrintContext;
+import codegen.runtime;
+import codegen.state.Emitter;
+import codegen.types;
+import codegen.values;
+import sema.hir_kinds.NumberKind;
+import sema.hir_kinds.PropagateKind;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_program.HirFunction;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import support.buf.ByteBuf;
+
+pub trait EmitResults {
+    fn result_expr(self, func: HirFunction, expr: HirExpr) -> str;
+    fn print_result(self, ty: int, value: str);
+    fn results_equal(self, ty: int, lhs: str, rhs: str) -> str;
+    fn fallible_call(self, ty: int, decl: str, operands: list<str>, payload: str) -> str;
+    fn fallible_unit_call(self, ty: int, decl: str, operands: list<str>) -> str;
+    fn emit_result_entry_point(self, ret: int);
+}
+
+impl EmitResults for Emitter {
+    fn result_expr(self, func: HirFunction, expr: HirExpr) -> str {
+        match expr.kind {
+            HirExprKind.ResultCtor(variant=variant, value=value) => {
+                return new_result(self, expr.ty, variant, self.expr(func, value));
+            }
+            HirExprKind.IsVariant(value=value, variant=variant, negated=negated) => {
+                let holds = is_variant(self, value.ty, self.expr(func, value), variant);
+                return if negated { self.binop("xor", "i1", holds, "true") } else { holds };
+            }
+            HirExprKind.ResultPayload(value=value, variant=variant) => {
+                return payload_of(self, value.ty, self.expr(func, value), variant);
+            }
+            HirExprKind.Propagate(value=value, kind=kind) => { return propagate(self, func, value, kind); }
+            HirExprKind.ResultUnwrap(value=value, expected=expected, message=message) => {
+                return unwrap(self, func, value, expected, message);
+            }
+            HirExprKind.ResultUnwrapOr(value=value, default=default) => {
+                return unwrap_or(self, func, value, default);
+            }
+            HirExprKind.ParseNumber(kind=kind, text=text) => {
+                let operands = [f"ptr {self.expr(func, text)}"];
+                if kind == NumberKind.Int {
+                    return self.fallible_call(expr.ty, runtime.INT_PARSE, operands, "i64");
+                }
+                return self.fallible_call(expr.ty, runtime.FLOAT_PARSE, operands, "double");
+            }
+            _ => { panic("codegen: an expression no module generates code for"); }
+        }
+    }
+
+    # `Ok(<payload>)` or `Err(<payload>)`, the payload as inside a container.
+    fn print_result(self, ty: int, value: str) {
+        let is_ok = is_variant(self, ty, value, Variant.Ok_);
+        let ok = self.fresh_label("print.ok");
+        let err = self.fresh_label("print.err");
+        let end = self.fresh_label("print.end");
+        self.cond_br(is_ok, ok, err);
+        for variant in Variant.values() {
+            let label = if variant == Variant.Ok_ { ok } else { err };
+            self.start_block(label);
+            self.print_raw(f"{variant.as_str()}(");
+            print_payload(self, ty, value, variant);
+            self.print_raw(")");
+            self.br(end);
+        }
+        self.start_block(end);
+    }
+
+    # Whether two `Result`s of type `ty` hold the same variant with equal
+    # payloads, as an `i1`.
+    fn results_equal(self, ty: int, lhs: str, rhs: str) -> str {
+        let result = self.scratch("i1", 1);
+        self.emit(f"store i1 false, ptr {result}, align 1");
+        let left = tag_of(self, ty, lhs);
+        let right = tag_of(self, ty, rhs);
+        let same = self.binop("icmp eq", "i8", left, right);
+        let compare = self.fresh_label("res.eq");
+        let end = self.fresh_label("res.end");
+        self.cond_br(same, compare, end);
+        self.start_block(compare);
+        let is_ok = self.binop("icmp eq", "i8", left, "0");
+        let ok = self.fresh_label("res.ok");
+        let err = self.fresh_label("res.err");
+        self.cond_br(is_ok, ok, err);
+        for variant in Variant.values() {
+            let label = if variant == Variant.Ok_ { ok } else { err };
+            self.start_block(label);
+            let equal = payloads_equal(self, ty, lhs, rhs, variant);
+            self.emit(f"store i1 {equal}, ptr {result}, align 1");
+            self.br(end);
+        }
+        self.start_block(end);
+        let out = self.fresh();
+        self.emit(f"{out} = load i1, ptr {result}, align 1");
+        return out;
+    }
+
+    # Calls the runtime function `decl`, whose value is of the LLVM type
+    # `payload`, and packs its outcome into the `Result` `ty`.
+    fn fallible_call(self, ty: int, decl: str, operands: list<str>, payload: str) -> str {
+        let slot = self.scratch(payload, 8);
+        let zero = match payload {
+            "i64" => { "0" }
+            "double" => { "0.0" }
+            _ => { "null" }
+        };
+        self.emit(f"store {payload} {zero}, ptr {slot}, align 8");
+        let error = self.call_runtime(decl, "ptr", runtime.call(decl, operands + [f"ptr {slot}"]));
+        let failed = self.binop("icmp ne", "ptr", error, "null");
+        let value = self.fresh();
+        self.emit(f"{value} = load {payload}, ptr {slot}, align 8");
+        return pack(self, ty, failed, [f"{payload} {value}", f"ptr {error}"]);
+    }
+
+    # The same for a function that yields no value, and takes no slot.
+    fn fallible_unit_call(self, ty: int, decl: str, operands: list<str>) -> str {
+        let error = self.call_runtime(decl, "ptr", runtime.call(decl, operands));
+        let failed = self.binop("icmp ne", "ptr", error, "null");
+        return pack(self, ty, failed, [f"ptr {error}"]);
+    }
+
+    # The C `main` of a program whose `main` returns the `Result` `ret`: an `Ok`
+    # exits with 0, an `Err` is written to stderr and exits with 1.
+    fn emit_result_entry_point(self, ret: int) {
+        self.begin_function();
+        self.call_void(runtime.RT_INIT, "@ty_rt_init()");
+        let mut params = "";
+        if self.uses_env_args {
+            params = "i32 %argc, ptr %argv";
+            self.call_void(runtime.RT_SET_ARGS, f"@ty_rt_set_args({params})");
+        }
+        let value = self.fresh();
+        let symbol = self.program.function(self.program.main).symbol;
+        self.emit(f"{value} = call {self.llvm_ty(ret)} @{symbol}()");
+        let failed = is_variant(self, ret, value, Variant.Err_);
+        let fail = self.fresh_label("main.err");
+        let rest = self.fresh_label("main.ok");
+        self.cond_br(failed, fail, rest);
+        self.start_block(rest);
+        self.call_noreturn(runtime.RT_EXIT, "@ty_rt_exit(i32 0)");
+        self.start_block(fail);
+        self.capture_begin();
+        print_payload(self, ret, value, Variant.Err_);
+        let (data, count) = self.str_parts(self.capture_end());
+        self.call_noreturn(runtime.MAIN_ERROR, f"@ty_main_error(ptr {data}, i64 {count})");
+        let out = ByteBuf.new();
+        out.push_str(f"\n; the process entry point\ndefine i32 @main({params}) nounwind {{\nentry:\n");
+        out.data.extend(self.allocas.data);
+        out.data.extend(self.body.data);
+        out.push_str("}\n");
+        self.functions.append(out.data);
+    }
+}
+
+# ---- Values ----
+
+# The type of the payload of `variant` in the `Result` `ty`, and the index of its
+# member; the payload has none when it is unit.
+fn payload_member(arena: TypeArena, ty: int, variant: Variant) -> tuple<int, int> {
+    let payloads = arena.as_result(ty);
+    if payloads is None {
+        panic("codegen: a `Result` operation on another type");
+    }
+    let (ok, err) = payloads;
+    if variant == Variant.Ok_ {
+        return (ok, 1);
+    }
+    let index = if ok == types_defs.TYPE_UNIT { 1 } else { 2 };
+    return (err, index);
+}
+
+# `Ok(payload)` or `Err(payload)` as the `Result` `ty`.
+fn new_result(e: Emitter, ty: int, variant: Variant, payload: str) -> str {
+    let llvm = e.llvm_ty(ty);
+    let mut built = "zeroinitializer";
+    if variant == Variant.Err_ {
+        let tagged = e.fresh();
+        e.emit(f"{tagged} = insertvalue {llvm} {built}, i8 1, 0");
+        built = tagged;
+    }
+    let (payload_ty, index) = payload_member(e.types, ty, variant);
+    if payload_ty == types_defs.TYPE_UNIT {
+        return built;
+    }
+    let stored = e.widen(payload_ty, payload);
+    let out = e.fresh();
+    e.emit(f"{out} = insertvalue {llvm} {built}, {e.store_ty(payload_ty)} {stored}, {index}");
+    return out;
+}
+
+# The `Result` `ty` of a runtime call that failed if `failed` holds, from its
+# `members` after the tag.
+fn pack(e: Emitter, ty: int, failed: str, members: list<str>) -> str {
+    let llvm = e.llvm_ty(ty);
+    let tag = e.widen(types_defs.TYPE_BOOL, failed);
+    let mut built = "poison";
+    let mut index = 0;
+    for member in [f"i8 {tag}"] + members {
+        let out = e.fresh();
+        e.emit(f"{out} = insertvalue {llvm} {built}, {member}, {index}");
+        built = out;
+        index += 1;
+    }
+    return built;
+}
+
+fn tag_of(e: Emitter, ty: int, value: str) -> str {
+    let out = e.fresh();
+    e.emit(f"{out} = extractvalue {e.llvm_ty(ty)} {value}, 0");
+    return out;
+}
+
+# Whether the `Result` `value` holds `variant`, as an `i1`.
+fn is_variant(e: Emitter, ty: int, value: str, variant: Variant) -> str {
+    let tag = tag_of(e, ty, value);
+    let wanted = if variant == Variant.Ok_ { "0" } else { "1" };
+    return e.binop("icmp eq", "i8", tag, wanted);
+}
+
+# The payload of a `Result` that holds `variant`; an empty text when it is unit.
+fn payload_of(e: Emitter, ty: int, value: str, variant: Variant) -> str {
+    let (payload_ty, index) = payload_member(e.types, ty, variant);
+    if payload_ty == types_defs.TYPE_UNIT {
+        return "";
+    }
+    let raw = e.fresh();
+    e.emit(f"{raw} = extractvalue {e.llvm_ty(ty)} {value}, {index}");
+    return e.narrow(payload_ty, raw);
+}
+
+fn payloads_equal(e: Emitter, ty: int, lhs: str, rhs: str, variant: Variant) -> str {
+    let (payload_ty, _) = payload_member(e.types, ty, variant);
+    if payload_ty == types_defs.TYPE_UNIT {
+        return "true";
+    }
+    let a = payload_of(e, ty, lhs, variant);
+    let b = payload_of(e, ty, rhs, variant);
+    return e.values_equal(payload_ty, a, b);
+}
+
+# Writes the payload of a `Result` that holds `variant`; a unit one is `None`.
+fn print_payload(e: Emitter, ty: int, value: str, variant: Variant) {
+    let (payload_ty, _) = payload_member(e.types, ty, variant);
+    if payload_ty == types_defs.TYPE_UNIT {
+        e.print_raw("None");
+        return;
+    }
+    e.print_value(payload_ty, payload_of(e, ty, value, variant), PrintContext.Repr);
+}
+
+# ---- Operators and methods ----
+
+# `value?`: the payload, or a return of what is wrong, as an `Err` of the `Result`
+# the function returns or as its `None`.
+fn propagate(e: Emitter, func: HirFunction, value: HirExpr, kind: PropagateKind) -> str {
+    let operand = e.expr(func, value);
+    let fail = e.fresh_label("prop.err");
+    let rest = e.fresh_label("prop.ok");
+    match kind {
+        PropagateKind.Result => {
+            let failed = is_variant(e, value.ty, operand, Variant.Err_);
+            e.cond_br(failed, fail, rest);
+            e.start_block(fail);
+            let error = payload_of(e, value.ty, operand, Variant.Err_);
+            e.emit_return(func.ret, new_result(e, func.ret, Variant.Err_, error));
+            e.start_block(rest);
+            return payload_of(e, value.ty, operand, Variant.Ok_);
+        }
+        PropagateKind.Optional => {
+            let present = e.optional_present(value.ty, operand);
+            e.cond_br(present, rest, fail);
+            e.start_block(fail);
+            e.emit_return(func.ret, e.none_value(func.ret));
+            e.start_block(rest);
+            return e.optional_payload(value.ty, operand);
+        }
+    }
+}
+
+# `unwrap()`, `expect(message)` and `unwrap_err()`: the `expected` payload, or a
+# panic with the other one.
+fn unwrap(e: Emitter, func: HirFunction, value: HirExpr, expected: Variant, message: HirExpr | None) -> str {
+    let operand = e.expr(func, value);
+    let text: str | None = if message is None { None } else { e.expr(func, message) };
+    let holds = is_variant(e, value.ty, operand, expected);
+    let fail = e.fresh_label("unwrap.fail");
+    let rest = e.fresh_label("unwrap.ok");
+    e.cond_br(holds, rest, fail);
+    e.start_block(fail);
+    e.capture_begin();
+    let other = if expected == Variant.Ok_ { Variant.Err_ } else { Variant.Ok_ };
+    if text is not None {
+        e.print_value(types_defs.TYPE_STR, text, PrintContext.Stdout);
+        e.print_raw(": ");
+    } else if expected == Variant.Ok_ {
+        e.print_raw("called unwrap() on an Err value: ");
+    } else {
+        e.print_raw("called unwrap_err() on an Ok value: ");
+    }
+    print_payload(e, value.ty, operand, other);
+    let (data, count) = e.str_parts(e.capture_end());
+    e.panic_with(data, count);
+    e.start_block(rest);
+    return payload_of(e, value.ty, operand, expected);
+}
+
+# `value.unwrap_or(default)`; `default` is evaluated whether or not it is needed.
+fn unwrap_or(e: Emitter, func: HirFunction, value: HirExpr, default: HirExpr) -> str {
+    let operand = e.expr(func, value);
+    let fallback = e.expr(func, default);
+    let (ty, _) = payload_member(e.types, value.ty, Variant.Ok_);
+    if ty == types_defs.TYPE_UNIT {
+        return "";
+    }
+    let is_ok = is_variant(e, value.ty, operand, Variant.Ok_);
+    let payload = payload_of(e, value.ty, operand, Variant.Ok_);
+    let llvm = e.llvm_ty(ty);
+    let out = e.fresh();
+    e.emit(f"{out} = select i1 {is_ok}, {llvm} {payload}, {llvm} {fallback}");
+    return out;
+}

@@ -203,9 +203,6 @@ fn panic_if_missing(e: Emitter, slot: str, nominal: Nominal, key_ty: int, key: s
     } else {
         e.call_protocol(repr_fn, [(key_ty, key)])
     };
-    e.declare(runtime.DICT_KEY_MISSING);
-    e.emit(f"call void @ty_dict_key_missing(ptr {text})");
-    e.emit("unreachable");
-    e.terminated = True;
+    e.call_noreturn(runtime.DICT_KEY_MISSING, f"@ty_dict_key_missing(ptr {text})");
     e.start_block(found);
 }

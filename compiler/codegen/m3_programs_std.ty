@@ -1,0 +1,742 @@
+# Programs that call C functions and the standard library.
+# `codegen.m3_tests` compares the text generated for them with that of stage0. Each
+# function is built as the checker lowers the source above it.
+
+import ast.ops.Variant;
+import codegen.m1_support as hir;
+import sema.hir_kinds.CmpOp;
+import sema.hir_kinds.ExternRet;
+import sema.hir_kinds.ExternType;
+import sema.hir_kinds.IterKind;
+import sema.hir_kinds.PropagateKind;
+import sema.hir_kinds.StrMethod;
+import sema.hir_nodes.HirBytesExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_program.HirFunction;
+import sema.hir_program.HirProgram;
+import sema.hir_std.NetFn;
+import sema.hir_std.ProcessFn;
+import sema.hir_std.StdFn;
+import sema.types_core.TypeArena;
+import sema.types_defs.TYPE_BOOL;
+import sema.types_defs.TYPE_BYTES;
+import sema.types_defs.TYPE_FLOAT;
+import sema.types_defs.TYPE_INT;
+import sema.types_defs.TYPE_STR;
+import sema.types_defs.TYPE_UNIT;
+import sema.types_opaque.OpaqueKind;
+
+# fn copy() {
+#     let p = c.realloc(None, 16);
+#     print(c.strcpy(p, "copied"));
+#     c.free(p);
+#     c.free(c.malloc(1));
+# }
+fn foreign_copy(types: TypeArena) -> HirFunction {
+    let c_ptr_ty = types.c_ptr();
+    let opt_c_ptr = types.optional_of(c_ptr_ty);
+    let p = hir.get(0, c_ptr_ty);
+    return hir.function("copy", TYPE_UNIT, [hir.local("p", c_ptr_ty)], [
+        hir.set_(0, hir.c_call(
+            "c.realloc",
+            [ExternType.CPtrOpt, ExternType.Int],
+            ExternRet.Value(ExternType.CPtr),
+            [hir.ex(HirExprKind.NoneRef, opt_c_ptr), hir.int_(16)],
+            c_ptr_ty,
+        )),
+        hir.print_([hir.c_call(
+            "c.strcpy",
+            [ExternType.CPtr, ExternType.CStr],
+            ExternRet.Value(ExternType.CStr),
+            [p, hir.str_("copied")],
+            TYPE_STR,
+        )]),
+        HirStmt.Expr(
+            hir.c_call("c.free", [ExternType.CPtrOpt], ExternRet.Void, [hir.get(0, opt_c_ptr)], TYPE_UNIT),
+        ),
+        HirStmt.Expr(hir.c_call(
+            "c.free",
+            [ExternType.CPtrOpt],
+            ExternRet.Void,
+            [hir.c_call(
+                "c.malloc",
+                [ExternType.Int],
+                ExternRet.Value(ExternType.CPtrOpt),
+                [hir.int_(1)],
+                opt_c_ptr,
+            )],
+            TYPE_UNIT,
+        )),
+    ]);
+}
+
+# fn main() {
+#     print(c.labs(-7), c.abs(-8), c.fabs(-1.5), c.strlen("typhoon"));
+#     print(c.getenv("TYPHOON_NOT_SET"));
+#     copy();
+#     print(c.setlocale(0, None), c.setlocale(0, "C"));
+#     print(c.abs(2147483648));
+# }
+fn foreign_main(types: TypeArena) -> HirFunction {
+    let opt_str = types.optional_of(TYPE_STR);
+    return hir.function("main", TYPE_UNIT, [], [
+        hir.print_([
+            hir.c_call("c.labs", [ExternType.Int], ExternRet.Value(ExternType.Int), [hir.int_(-7)], TYPE_INT),
+            hir.c_call("c.abs", [ExternType.CInt], ExternRet.Value(ExternType.CInt), [hir.int_(-8)], TYPE_INT),
+            hir.c_call(
+                "c.fabs",
+                [ExternType.Float],
+                ExternRet.Value(ExternType.Float),
+                [hir.float_(-1.5)],
+                TYPE_FLOAT,
+            ),
+            hir.c_call(
+                "c.strlen",
+                [ExternType.CStr],
+                ExternRet.Value(ExternType.Int),
+                [hir.str_("typhoon")],
+                TYPE_INT,
+            ),
+        ]),
+        hir.print_([hir.c_call(
+            "c.getenv",
+            [ExternType.CStr],
+            ExternRet.Value(ExternType.CStrOpt),
+            [hir.str_("TYPHOON_NOT_SET")],
+            opt_str,
+        )]),
+        HirStmt.Expr(hir.call(0, [], TYPE_UNIT)),
+        hir.print_([
+            hir.c_call(
+                "c.setlocale",
+                [ExternType.CInt, ExternType.CStrOpt],
+                ExternRet.Value(ExternType.CStr),
+                [hir.int_(0), hir.ex(HirExprKind.NoneRef, opt_str)],
+                TYPE_STR,
+            ),
+            hir.c_call(
+                "c.setlocale",
+                [ExternType.CInt, ExternType.CStrOpt],
+                ExternRet.Value(ExternType.CStr),
+                [hir.int_(0), hir.str_("C")],
+                TYPE_STR,
+            ),
+        ]),
+        hir.print_([hir.c_call(
+            "c.abs",
+            [ExternType.CInt],
+            ExternRet.Value(ExternType.CInt),
+            [hir.int_(2147483648)],
+            TYPE_INT,
+        )]),
+    ]);
+}
+
+# extern c {
+#     fn labs(n: int) -> int;
+#     fn abs(n: c_int) -> c_int;
+#     fn fabs(x: float) -> float;
+#     fn strlen(s: c_str) -> int;
+#     fn getenv(name: c_str) -> c_str | None;
+#     fn strcpy(to: c_ptr, text: c_str) -> c_str;
+#     fn malloc(size: int) -> c_ptr | None;
+#     fn realloc(old: c_ptr | None, size: int) -> c_ptr;
+#     fn free(p: c_ptr | None);
+#     fn setlocale(category: c_int, name: c_str | None) -> c_str;
+# }
+pub fn foreign() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [foreign_copy(types), foreign_main(types)]);
+}
+
+# fn use(n: int, on: bool, s: str, maybe: str | None) -> bool {
+#     lib.done(lib.plain(n + 1, lib.ratio(), not on, n));
+#     let p = lib.raw(lib.handle(), None);
+#     if p is not None {
+#         lib.raw(p, p);
+#     }
+#     return lib.text(s, maybe) == s and lib.text(s + "!", None) is None;
+# }
+fn signatures_use(types: TypeArena) -> HirFunction {
+    let opt_str = types.optional_of(TYPE_STR);
+    let c_ptr_ty = types.c_ptr();
+    let opt_c_ptr = types.optional_of(c_ptr_ty);
+    let n = hir.get(0, TYPE_INT);
+    let on = hir.get(1, TYPE_BOOL);
+    let s = hir.get(2, TYPE_STR);
+    let maybe = hir.get(3, opt_str);
+    let p = hir.get(4, opt_c_ptr);
+    let locals = [
+        hir.param("n", TYPE_INT),
+        hir.param("on", TYPE_BOOL),
+        hir.param("s", TYPE_STR),
+        hir.param("maybe", opt_str),
+        hir.local("p", opt_c_ptr),
+    ];
+    return hir.function("use", TYPE_BOOL, locals, [
+        HirStmt.Expr(hir.c_call(
+            "lib.done",
+            [ExternType.Bool],
+            ExternRet.Void,
+            [hir.c_call(
+                "lib.plain",
+                [ExternType.Int, ExternType.Float, ExternType.Bool, ExternType.CInt],
+                ExternRet.Value(ExternType.Bool),
+                [
+                    hir.add(n, hir.int_(1)),
+                    hir.c_call("lib.ratio", [], ExternRet.Value(ExternType.Float), [], TYPE_FLOAT),
+                    hir.ex(HirExprKind.Not(on), TYPE_BOOL),
+                    n,
+                ],
+                TYPE_BOOL,
+            )],
+            TYPE_UNIT,
+        )),
+        hir.set_(4, hir.c_call(
+            "lib.raw",
+            [ExternType.CPtr, ExternType.CPtrOpt],
+            ExternRet.Value(ExternType.CPtrOpt),
+            [
+                hir.c_call("lib.handle", [], ExternRet.Value(ExternType.CPtr), [], c_ptr_ty),
+                hir.ex(HirExprKind.NoneRef, opt_c_ptr),
+            ],
+            opt_c_ptr,
+        )),
+        hir.if_(
+            hir.is_none(p, True),
+            [HirStmt.Expr(hir.c_call(
+                "lib.raw",
+                [ExternType.CPtr, ExternType.CPtrOpt],
+                ExternRet.Value(ExternType.CPtrOpt),
+                [hir.get(4, c_ptr_ty), p],
+                opt_c_ptr,
+            ))],
+        ),
+        hir.ret(hir.both(
+            hir.same(
+                hir.c_call(
+                    "lib.text",
+                    [ExternType.CStr, ExternType.CStrOpt],
+                    ExternRet.Value(ExternType.CStrOpt),
+                    [s, maybe],
+                    opt_str,
+                ),
+                hir.get(2, opt_str),
+            ),
+            hir.is_none(hir.c_call(
+                "lib.text",
+                [ExternType.CStr, ExternType.CStrOpt],
+                ExternRet.Value(ExternType.CStrOpt),
+                [hir.concat(s, hir.str_("!")), hir.ex(HirExprKind.NoneRef, opt_str)],
+                opt_str,
+            ), False),
+        )),
+    ]);
+}
+
+# fn main() {
+#     print(use(1, True, "a", None));
+# }
+fn signatures_main(types: TypeArena) -> HirFunction {
+    let opt_str = types.optional_of(TYPE_STR);
+    return hir.function("main", TYPE_UNIT, [], [hir.print_([hir.call(
+        0,
+        [hir.int_(1), hir.bool_(True), hir.str_("a"), hir.ex(HirExprKind.NoneRef, opt_str)],
+        TYPE_BOOL,
+    )])]);
+}
+
+# extern lib {
+#     fn plain(n: int, x: float, on: bool, small: c_int) -> bool;
+#     fn text(s: c_str, maybe: c_str | None) -> c_str | None;
+#     fn raw(p: c_ptr, maybe: c_ptr | None) -> c_ptr | None;
+#     fn handle() -> c_ptr;
+#     fn ratio() -> float;
+#     fn done(on: bool);
+# }
+pub fn signatures() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(types, [signatures_use(types), signatures_main(types)]);
+}
+
+# fn files(dir: str) -> Result<None, io.IoError> {
+#     let path = dir + "/a";
+#     fs.create_dir_all(dir)?;
+#     fs.write_text(path, "one\n")?;
+#     print(fs.read_text(path)?, fs.read_bytes(path)?, fs.list_dir(dir)?);
+#     fs.write_bytes(path, b"\xff")?;
+#     print(fs.exists(path), fs.is_file(dir), fs.is_dir(dir), len(fs.canonicalize(dir)?) > 0);
+#     fs.remove_file(path)?;
+#     let gone = fs.read_text(path);
+#     if gone is Err {
+#         print(gone.not_found(), gone.would_block(), len(gone.message()) > 0);
+#     }
+#     fs.remove_dir_all(dir)?;
+#     return Ok(None);
+# }
+fn system_files(types: TypeArena) -> HirFunction {
+    let io_error_ty = types.opaque_ty(OpaqueKind.IoError);
+    let unit_io_error_result = types.result_of(TYPE_UNIT, io_error_ty);
+    let str_io_error_result = types.result_of(TYPE_STR, io_error_ty);
+    let bytes_io_error_result = types.result_of(TYPE_BYTES, io_error_ty);
+    let str_list = types.list_of(TYPE_STR);
+    let str_list_io_error_result = types.result_of(str_list, io_error_ty);
+    let dir = hir.get(0, TYPE_STR);
+    let path = hir.get(1, TYPE_STR);
+    let gone = hir.get(2, str_io_error_result);
+    let locals = [
+        hir.param("dir", TYPE_STR),
+        hir.local("path", TYPE_STR),
+        hir.local("gone", str_io_error_result),
+    ];
+    return hir.function("files", unit_io_error_result, locals, [
+        hir.set_(1, hir.concat(dir, hir.str_("/a"))),
+        HirStmt.Expr(hir.propagate(hir.std_call(StdFn.FsCreateDirAll, [
+            dir,
+        ], unit_io_error_result), PropagateKind.Result, TYPE_UNIT)),
+        HirStmt.Expr(hir.propagate(hir.std_call(StdFn.FsWriteText, [
+            path,
+            hir.str_("one\n"),
+        ], unit_io_error_result), PropagateKind.Result, TYPE_UNIT)),
+        hir.print_([
+            hir.propagate(hir.std_call(StdFn.FsReadText, [
+                path,
+            ], str_io_error_result), PropagateKind.Result, TYPE_STR),
+            hir.propagate(hir.std_call(StdFn.FsReadBytes, [
+                path,
+            ], bytes_io_error_result), PropagateKind.Result, TYPE_BYTES),
+            hir.propagate(hir.std_call(StdFn.FsListDir, [
+                dir,
+            ], str_list_io_error_result), PropagateKind.Result, str_list),
+        ]),
+        HirStmt.Expr(hir.propagate(hir.std_call(StdFn.FsWriteBytes, [
+            path,
+            hir.on_bytes(HirBytesExpr.Literal(b"\xff"), TYPE_BYTES),
+        ], unit_io_error_result), PropagateKind.Result, TYPE_UNIT)),
+        hir.print_([
+            hir.std_call(StdFn.FsExists, [path], TYPE_BOOL),
+            hir.std_call(StdFn.FsIsFile, [dir], TYPE_BOOL),
+            hir.std_call(StdFn.FsIsDir, [dir], TYPE_BOOL),
+            hir.int_cmp(CmpOp.Gt, hir.ex(HirExprKind.StrLen(hir.propagate(hir.std_call(StdFn.FsCanonicalize, [
+                dir,
+            ], str_io_error_result), PropagateKind.Result, TYPE_STR)), TYPE_INT), hir.int_(0)),
+        ]),
+        HirStmt.Expr(hir.propagate(hir.std_call(StdFn.FsRemoveFile, [
+            path,
+        ], unit_io_error_result), PropagateKind.Result, TYPE_UNIT)),
+        hir.set_(2, hir.std_call(StdFn.FsReadText, [path], str_io_error_result)),
+        hir.if_(
+            hir.is_variant(gone, Variant.Err_, False),
+            [hir.print_([
+                hir.std_call(StdFn.IoErrorNotFound, [hir.payload(gone, Variant.Err_, io_error_ty)], TYPE_BOOL),
+                hir.std_call(StdFn.IoErrorWouldBlock, [
+                    hir.payload(gone, Variant.Err_, io_error_ty),
+                ], TYPE_BOOL),
+                hir.int_cmp(CmpOp.Gt, hir.ex(HirExprKind.StrLen(hir.std_call(StdFn.IoErrorMessage, [
+                    hir.payload(gone, Variant.Err_, io_error_ty),
+                ], TYPE_STR)), TYPE_INT), hir.int_(0)),
+            ])],
+        ),
+        HirStmt.Expr(hir.propagate(hir.std_call(StdFn.FsRemoveDirAll, [
+            dir,
+        ], unit_io_error_result), PropagateKind.Result, TYPE_UNIT)),
+        hir.ret(hir.ok(hir.ex(HirExprKind.Unit, TYPE_UNIT), unit_io_error_result)),
+    ]);
+}
+
+# fn commands() -> Result<None, io.IoError> {
+#     let cat = process.command("sh").arg("-c").args(["cat; echo $A; exit 3"]);
+#     let out = cat.env_clear().env("A", "b").stdin("in ").output()?;
+#     let status = out.status();
+#     print(out.stdout(), out.stderr(), status.success(), status.exit_code());
+#     print(status.code(), status.signal());
+#     print(process.command("cat").arg(b"-").stdin(b"").status()?.success());
+#     return Ok(None);
+# }
+fn system_commands(types: TypeArena) -> HirFunction {
+    let io_error_ty = types.opaque_ty(OpaqueKind.IoError);
+    let unit_io_error_result = types.result_of(TYPE_UNIT, io_error_ty);
+    let command_ty = types.opaque_ty(OpaqueKind.Command);
+    let output_ty = types.opaque_ty(OpaqueKind.Output);
+    let exit_status_ty = types.opaque_ty(OpaqueKind.ExitStatus);
+    let str_list = types.list_of(TYPE_STR);
+    let output_io_error_result = types.result_of(output_ty, io_error_ty);
+    let opt_int = types.optional_of(TYPE_INT);
+    let exit_status_io_error_result = types.result_of(exit_status_ty, io_error_ty);
+    let cat = hir.get(0, command_ty);
+    let out = hir.get(1, output_ty);
+    let status = hir.get(2, exit_status_ty);
+    let locals = [
+        hir.local("cat", command_ty),
+        hir.local("out", output_ty),
+        hir.local("status", exit_status_ty),
+    ];
+    return hir.function("commands", unit_io_error_result, locals, [
+        hir.set_(0, hir.std_call(StdFn.Process(ProcessFn.CmdArgs), [
+            hir.std_call(StdFn.Process(ProcessFn.CmdArg), [
+                hir.std_call(StdFn.Process(ProcessFn.Command), [hir.str_("sh")], command_ty),
+                hir.str_("-c"),
+            ], command_ty),
+            hir.new_list(TYPE_STR, [hir.str_("cat; echo $A; exit 3")], str_list),
+        ], command_ty)),
+        hir.set_(1, hir.propagate(hir.std_call(StdFn.Process(ProcessFn.CmdOutput), [
+            hir.std_call(StdFn.Process(ProcessFn.CmdStdin), [
+                hir.std_call(StdFn.Process(ProcessFn.CmdEnv), [
+                    hir.std_call(StdFn.Process(ProcessFn.CmdEnvClear), [cat], command_ty),
+                    hir.str_("A"),
+                    hir.str_("b"),
+                ], command_ty),
+                hir.str_("in "),
+            ], command_ty),
+        ], output_io_error_result), PropagateKind.Result, output_ty)),
+        hir.set_(2, hir.std_call(StdFn.Process(ProcessFn.OutputStatus), [out], exit_status_ty)),
+        hir.print_([
+            hir.std_call(StdFn.Process(ProcessFn.OutputStdout), [out], TYPE_BYTES),
+            hir.std_call(StdFn.Process(ProcessFn.OutputStderr), [out], TYPE_BYTES),
+            hir.std_call(StdFn.Process(ProcessFn.StatusSuccess), [status], TYPE_BOOL),
+            hir.std_call(StdFn.Process(ProcessFn.StatusExitCode), [status], TYPE_INT),
+        ]),
+        hir.print_([
+            hir.std_call(StdFn.Process(ProcessFn.StatusCode), [status], opt_int),
+            hir.std_call(StdFn.Process(ProcessFn.StatusSignal), [status], opt_int),
+        ]),
+        hir.print_([hir.std_call(StdFn.Process(ProcessFn.StatusSuccess), [hir.propagate(hir.std_call(
+            StdFn.Process(ProcessFn.CmdStatus),
+            [hir.std_call(StdFn.Process(ProcessFn.CmdStdin), [
+                hir.std_call(StdFn.Process(ProcessFn.CmdArg), [
+                    hir.std_call(StdFn.Process(ProcessFn.Command), [hir.str_("cat")], command_ty),
+                    hir.on_bytes(HirBytesExpr.Literal(b"-"), TYPE_BYTES),
+                ], command_ty),
+                hir.on_bytes(HirBytesExpr.Literal(b""), TYPE_BYTES),
+            ], command_ty)],
+            exit_status_io_error_result,
+        ), PropagateKind.Result, exit_status_ty)], TYPE_BOOL)]),
+        hir.ret(hir.ok(hir.ex(HirExprKind.Unit, TYPE_UNIT), unit_io_error_result)),
+    ]);
+}
+
+# fn clocks() -> bool {
+#     let start = time.monotonic();
+#     let ns = time.monotonic_ns();
+#     let late = time.monotonic() >= start and time.monotonic_ns() >= ns;
+#     return late and time.time() > 1.0 and time.time_ns() > 1;
+# }
+fn system_clocks() -> HirFunction {
+    let start = hir.get(0, TYPE_FLOAT);
+    let ns = hir.get(1, TYPE_INT);
+    let late = hir.get(2, TYPE_BOOL);
+    let locals = [hir.local("start", TYPE_FLOAT), hir.local("ns", TYPE_INT), hir.local("late", TYPE_BOOL)];
+    return hir.function("clocks", TYPE_BOOL, locals, [
+        hir.set_(0, hir.std_call(StdFn.TimeMonotonic, [], TYPE_FLOAT)),
+        hir.set_(1, hir.std_call(StdFn.TimeMonotonicNs, [], TYPE_INT)),
+        hir.set_(2, hir.both(
+            hir.ex(HirExprKind.FloatCmp(op=CmpOp.Ge, lhs=hir.std_call(
+                StdFn.TimeMonotonic,
+                [],
+                TYPE_FLOAT,
+            ), rhs=start), TYPE_BOOL),
+            hir.int_cmp(CmpOp.Ge, hir.std_call(StdFn.TimeMonotonicNs, [], TYPE_INT), ns),
+        )),
+        hir.ret(hir.both(
+            hir.both(late, hir.ex(HirExprKind.FloatCmp(op=CmpOp.Gt, lhs=hir.std_call(
+                StdFn.TimeTime,
+                [],
+                TYPE_FLOAT,
+            ), rhs=hir.float_(1.0)), TYPE_BOOL)),
+            hir.int_cmp(CmpOp.Gt, hir.std_call(StdFn.TimeTimeNs, [], TYPE_INT), hir.int_(1)),
+        )),
+    ]);
+}
+
+# fn main() {
+#     print(len(env.args()), env.get("TYPHOON_NOT_SET"), env.current_exe() is Ok, clocks());
+#     let temp = fs.make_temp_dir("typhoon-golden");
+#     print(files(temp.unwrap()), commands());
+#     print(io.read_line(), io.read_stdin(), io.read_stdin_bytes());
+#     signal.catch_shutdown();
+#     io.write("w");
+#     io.write(b"b\n");
+#     io.write_err("e");
+#     io.write_err(b"r\n");
+#     io.flush();
+#     if not signal.shutdown_requested() {
+#         process.exit(4);
+#     }
+# }
+fn system_main(types: TypeArena) -> HirFunction {
+    let io_error_ty = types.opaque_ty(OpaqueKind.IoError);
+    let str_io_error_result = types.result_of(TYPE_STR, io_error_ty);
+    let str_list = types.list_of(TYPE_STR);
+    let opt_str = types.optional_of(TYPE_STR);
+    let unit_io_error_result = types.result_of(TYPE_UNIT, io_error_ty);
+    let opt_str_io_error_result = types.result_of(opt_str, io_error_ty);
+    let bytes_io_error_result = types.result_of(TYPE_BYTES, io_error_ty);
+    let temp = hir.get(0, str_io_error_result);
+    return hir.function("main", TYPE_UNIT, [hir.local("temp", str_io_error_result)], [
+        hir.print_([
+            hir.length(hir.std_call(StdFn.EnvArgs, [], str_list)),
+            hir.std_call(StdFn.EnvGet, [hir.str_("TYPHOON_NOT_SET")], opt_str),
+            hir.is_variant(hir.std_call(StdFn.EnvCurrentExe, [], str_io_error_result), Variant.Ok_, False),
+            hir.call(2, [], TYPE_BOOL),
+        ]),
+        hir.set_(0, hir.std_call(StdFn.FsMakeTempDir, [hir.str_("typhoon-golden")], str_io_error_result)),
+        hir.print_([
+            hir.call(0, [hir.unwrap(temp, Variant.Ok_, None, TYPE_STR)], unit_io_error_result),
+            hir.call(1, [], unit_io_error_result),
+        ]),
+        hir.print_([
+            hir.std_call(StdFn.IoReadLine, [], opt_str_io_error_result),
+            hir.std_call(StdFn.IoReadStdin, [], str_io_error_result),
+            hir.std_call(StdFn.IoReadStdinBytes, [], bytes_io_error_result),
+        ]),
+        HirStmt.Expr(hir.std_call(StdFn.SignalCatchShutdown, [], TYPE_UNIT)),
+        HirStmt.Expr(hir.std_call(StdFn.IoWrite, [hir.str_("w")], TYPE_UNIT)),
+        HirStmt.Expr(hir.std_call(StdFn.IoWrite, [hir.on_bytes(HirBytesExpr.Literal(
+            b"b\x0a",
+        ), TYPE_BYTES)], TYPE_UNIT)),
+        HirStmt.Expr(hir.std_call(StdFn.IoWriteErr, [hir.str_("e")], TYPE_UNIT)),
+        HirStmt.Expr(hir.std_call(StdFn.IoWriteErr, [hir.on_bytes(HirBytesExpr.Literal(
+            b"r\x0a",
+        ), TYPE_BYTES)], TYPE_UNIT)),
+        HirStmt.Expr(hir.std_call(StdFn.IoFlush, [], TYPE_UNIT)),
+        hir.if_(
+            hir.ex(HirExprKind.Not(hir.std_call(StdFn.SignalShutdownRequested, [], TYPE_BOOL)), TYPE_BOOL),
+            [HirStmt.ProcessExit(hir.int_(4))],
+        ),
+    ]);
+}
+
+pub fn system() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(
+        types,
+        [system_files(types), system_commands(types), system_clocks(), system_main(types)],
+    );
+}
+
+# fn talk(server: net.TcpListener, poller: net.Poller) -> Result<bytes, io.IoError> {
+#     poller.register_listener(server, 1)?;
+#     let client = net.connect(server.local_addr()?, 1000)?;
+#     send(client)?;
+#     for event in poller.wait(-1)? {
+#         print(event.token(), event.is_readable(), event.is_writable());
+#     }
+#     let peer = server.accept()?;
+#     let got = receive(peer, poller)?;
+#     client.close();
+#     return Ok(got);
+# }
+fn network_talk(types: TypeArena) -> HirFunction {
+    let io_error_ty = types.opaque_ty(OpaqueKind.IoError);
+    let bytes_io_error_result = types.result_of(TYPE_BYTES, io_error_ty);
+    let tcp_listener_ty = types.opaque_ty(OpaqueKind.TcpListener);
+    let poller_ty = types.opaque_ty(OpaqueKind.Poller);
+    let tcp_stream_ty = types.opaque_ty(OpaqueKind.TcpStream);
+    let poll_event_ty = types.opaque_ty(OpaqueKind.PollEvent);
+    let unit_io_error_result = types.result_of(TYPE_UNIT, io_error_ty);
+    let str_io_error_result = types.result_of(TYPE_STR, io_error_ty);
+    let tcp_stream_io_error_result = types.result_of(tcp_stream_ty, io_error_ty);
+    let poll_event_list = types.list_of(poll_event_ty);
+    let poll_event_list_io_error_result = types.result_of(poll_event_list, io_error_ty);
+    let server = hir.get(0, tcp_listener_ty);
+    let poller = hir.get(1, poller_ty);
+    let client = hir.get(2, tcp_stream_ty);
+    let event = hir.get(3, poll_event_ty);
+    let peer = hir.get(4, tcp_stream_ty);
+    let got = hir.get(5, TYPE_BYTES);
+    let locals = [
+        hir.param("server", tcp_listener_ty),
+        hir.param("poller", poller_ty),
+        hir.local("client", tcp_stream_ty),
+        hir.local("event", poll_event_ty),
+        hir.local("peer", tcp_stream_ty),
+        hir.local("got", TYPE_BYTES),
+    ];
+    return hir.function("talk", bytes_io_error_result, locals, [
+        HirStmt.Expr(hir.propagate(hir.std_call(StdFn.Net(NetFn.PollerRegisterListener), [
+            poller,
+            server,
+            hir.int_(1),
+        ], unit_io_error_result), PropagateKind.Result, TYPE_UNIT)),
+        hir.set_(2, hir.propagate(hir.std_call(StdFn.Net(NetFn.Connect), [
+            hir.propagate(hir.std_call(StdFn.Net(NetFn.ListenerLocalAddr), [
+                server,
+            ], str_io_error_result), PropagateKind.Result, TYPE_STR),
+            hir.int_(1000),
+        ], tcp_stream_io_error_result), PropagateKind.Result, tcp_stream_ty)),
+        HirStmt.Expr(hir.propagate(hir.call(1, [
+            client,
+        ], unit_io_error_result), PropagateKind.Result, TYPE_UNIT)),
+        hir.for_each(
+            3,
+            hir.propagate(hir.std_call(StdFn.Net(NetFn.PollerWait), [
+                poller,
+                hir.int_(-1),
+            ], poll_event_list_io_error_result), PropagateKind.Result, poll_event_list),
+            IterKind.List,
+            [hir.print_([
+                hir.std_call(StdFn.Net(NetFn.EventToken), [event], TYPE_INT),
+                hir.std_call(StdFn.Net(NetFn.EventIsReadable), [event], TYPE_BOOL),
+                hir.std_call(StdFn.Net(NetFn.EventIsWritable), [event], TYPE_BOOL),
+            ])],
+        ),
+        hir.set_(4, hir.propagate(hir.std_call(StdFn.Net(NetFn.ListenerAccept), [
+            server,
+        ], tcp_stream_io_error_result), PropagateKind.Result, tcp_stream_ty)),
+        hir.set_(5, hir.propagate(hir.call(2, [
+            peer,
+            poller,
+        ], bytes_io_error_result), PropagateKind.Result, TYPE_BYTES)),
+        HirStmt.Expr(hir.std_call(StdFn.Net(NetFn.StreamClose), [client], TYPE_UNIT)),
+        hir.ret(hir.ok(got, bytes_io_error_result)),
+    ]);
+}
+
+# fn send(client: net.TcpStream) -> Result<None, io.IoError> {
+#     print(
+#         client.write("hello")?,
+#         client.write(b" you")?,
+#         client.write_from("..!", len("ab"))?,
+#         client.write_from(b"?", 0)?,
+#     );
+#     return client.shutdown_write();
+# }
+fn network_send(types: TypeArena) -> HirFunction {
+    let io_error_ty = types.opaque_ty(OpaqueKind.IoError);
+    let unit_io_error_result = types.result_of(TYPE_UNIT, io_error_ty);
+    let tcp_stream_ty = types.opaque_ty(OpaqueKind.TcpStream);
+    let int_io_error_result = types.result_of(TYPE_INT, io_error_ty);
+    let client = hir.get(0, tcp_stream_ty);
+    return hir.function("send", unit_io_error_result, [hir.param("client", tcp_stream_ty)], [
+        hir.print_([
+            hir.propagate(hir.std_call(StdFn.Net(NetFn.StreamWrite), [
+                client,
+                hir.str_("hello"),
+            ], int_io_error_result), PropagateKind.Result, TYPE_INT),
+            hir.propagate(hir.std_call(StdFn.Net(NetFn.StreamWrite), [
+                client,
+                hir.on_bytes(HirBytesExpr.Literal(b" you"), TYPE_BYTES),
+            ], int_io_error_result), PropagateKind.Result, TYPE_INT),
+            hir.propagate(hir.std_call(StdFn.Net(NetFn.StreamWriteFrom), [
+                client,
+                hir.str_("..!"),
+                hir.ex(HirExprKind.StrLen(hir.str_("ab")), TYPE_INT),
+            ], int_io_error_result), PropagateKind.Result, TYPE_INT),
+            hir.propagate(hir.std_call(StdFn.Net(NetFn.StreamWriteFrom), [
+                client,
+                hir.on_bytes(HirBytesExpr.Literal(b"?"), TYPE_BYTES),
+                hir.int_(0),
+            ], int_io_error_result), PropagateKind.Result, TYPE_INT),
+        ]),
+        hir.ret(hir.std_call(StdFn.Net(NetFn.StreamShutdownWrite), [client], unit_io_error_result)),
+    ]);
+}
+
+# fn receive(peer: net.TcpStream, poller: net.Poller) -> Result<bytes, io.IoError> {
+#     print(peer.peer_addr()?.startswith("127.0.0.1:"));
+#     poller.register(peer, 2, True, False)?;
+#     poller.modify(2, True, True)?;
+#     print(len(poller.wait(1000)?) > 0);
+#     poller.unregister(2);
+#     let got = bytes();
+#     while peer.read_into(got, 4)? > 0 {}
+#     peer.close();
+#     return Ok(got);
+# }
+fn network_receive(types: TypeArena) -> HirFunction {
+    let io_error_ty = types.opaque_ty(OpaqueKind.IoError);
+    let bytes_io_error_result = types.result_of(TYPE_BYTES, io_error_ty);
+    let tcp_stream_ty = types.opaque_ty(OpaqueKind.TcpStream);
+    let poller_ty = types.opaque_ty(OpaqueKind.Poller);
+    let str_io_error_result = types.result_of(TYPE_STR, io_error_ty);
+    let unit_io_error_result = types.result_of(TYPE_UNIT, io_error_ty);
+    let poll_event_ty = types.opaque_ty(OpaqueKind.PollEvent);
+    let poll_event_list = types.list_of(poll_event_ty);
+    let poll_event_list_io_error_result = types.result_of(poll_event_list, io_error_ty);
+    let int_io_error_result = types.result_of(TYPE_INT, io_error_ty);
+    let peer = hir.get(0, tcp_stream_ty);
+    let poller = hir.get(1, poller_ty);
+    let got = hir.get(2, TYPE_BYTES);
+    let locals = [
+        hir.param("peer", tcp_stream_ty),
+        hir.param("poller", poller_ty),
+        hir.local("got", TYPE_BYTES),
+    ];
+    return hir.function("receive", bytes_io_error_result, locals, [
+        hir.print_([hir.method(
+            StrMethod.StartsWith,
+            hir.propagate(hir.std_call(StdFn.Net(NetFn.StreamPeerAddr), [
+                peer,
+            ], str_io_error_result), PropagateKind.Result, TYPE_STR),
+            [hir.str_("127.0.0.1:")],
+            TYPE_BOOL,
+        )]),
+        HirStmt.Expr(hir.propagate(hir.std_call(
+            StdFn.Net(NetFn.PollerRegister),
+            [poller, peer, hir.int_(2), hir.bool_(True), hir.bool_(False)],
+            unit_io_error_result,
+        ), PropagateKind.Result, TYPE_UNIT)),
+        HirStmt.Expr(hir.propagate(hir.std_call(
+            StdFn.Net(NetFn.PollerModify),
+            [poller, hir.int_(2), hir.bool_(True), hir.bool_(True)],
+            unit_io_error_result,
+        ), PropagateKind.Result, TYPE_UNIT)),
+        hir.print_([hir.int_cmp(CmpOp.Gt, hir.length(hir.propagate(hir.std_call(StdFn.Net(NetFn.PollerWait), [
+            poller,
+            hir.int_(1000),
+        ], poll_event_list_io_error_result), PropagateKind.Result, poll_event_list)), hir.int_(0))]),
+        HirStmt.Expr(hir.std_call(StdFn.Net(NetFn.PollerUnregister), [poller, hir.int_(2)], TYPE_UNIT)),
+        hir.set_(2, hir.on_bytes(HirBytesExpr.Literal(b""), TYPE_BYTES)),
+        HirStmt.While(
+            cond=hir.int_cmp(CmpOp.Gt, hir.propagate(hir.std_call(StdFn.Net(NetFn.StreamReadInto), [
+                peer,
+                got,
+                hir.int_(4),
+            ], int_io_error_result), PropagateKind.Result, TYPE_INT), hir.int_(0)),
+            body=hir.block([]),
+        ),
+        HirStmt.Expr(hir.std_call(StdFn.Net(NetFn.StreamClose), [peer], TYPE_UNIT)),
+        hir.ret(hir.ok(got, bytes_io_error_result)),
+    ]);
+}
+
+# fn main() {
+#     let server = net.listen("127.0.0.1:0").unwrap();
+#     let poller = net.poller().unwrap();
+#     print(talk(server, poller));
+#     poller.close();
+#     server.close();
+# }
+fn network_main(types: TypeArena) -> HirFunction {
+    let tcp_listener_ty = types.opaque_ty(OpaqueKind.TcpListener);
+    let poller_ty = types.opaque_ty(OpaqueKind.Poller);
+    let io_error_ty = types.opaque_ty(OpaqueKind.IoError);
+    let tcp_listener_io_error_result = types.result_of(tcp_listener_ty, io_error_ty);
+    let poller_io_error_result = types.result_of(poller_ty, io_error_ty);
+    let bytes_io_error_result = types.result_of(TYPE_BYTES, io_error_ty);
+    let server = hir.get(0, tcp_listener_ty);
+    let poller = hir.get(1, poller_ty);
+    let locals = [hir.local("server", tcp_listener_ty), hir.local("poller", poller_ty)];
+    return hir.function("main", TYPE_UNIT, locals, [
+        hir.set_(0, hir.unwrap(hir.std_call(StdFn.Net(NetFn.Listen), [
+            hir.str_("127.0.0.1:0"),
+        ], tcp_listener_io_error_result), Variant.Ok_, None, tcp_listener_ty)),
+        hir.set_(1, hir.unwrap(hir.std_call(
+            StdFn.Net(NetFn.Poller),
+            [],
+            poller_io_error_result,
+        ), Variant.Ok_, None, poller_ty)),
+        hir.print_([hir.call(0, [server, poller], bytes_io_error_result)]),
+        HirStmt.Expr(hir.std_call(StdFn.Net(NetFn.PollerClose), [poller], TYPE_UNIT)),
+        HirStmt.Expr(hir.std_call(StdFn.Net(NetFn.ListenerClose), [server], TYPE_UNIT)),
+    ]);
+}
+
+pub fn network() -> HirProgram {
+    let types = TypeArena.new();
+    return hir.program(
+        types,
+        [network_talk(types), network_send(types), network_receive(types), network_main(types)],
+    );
+}

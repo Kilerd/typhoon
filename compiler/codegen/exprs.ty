@@ -22,7 +22,8 @@ pub trait EmitExprs {
 }
 
 impl EmitExprs for Emitter {
-    # Leaves, calls, output, and what names or wraps another value.
+    # Leaves, calls, output, and what names or wraps another value. Every match
+    # below hands what it does not know to the next.
     fn expr(self, func: HirFunction, expr: HirExpr) -> str {
         match expr.kind {
             HirExprKind.Int(v) => { return f"{v}"; }
@@ -41,9 +42,7 @@ impl EmitExprs for Emitter {
             HirExprKind.FString(parts) => { return self.fstring(func, parts); }
             HirExprKind.And(lhs=lhs, rhs=rhs) => { return short_circuit(self, func, lhs, rhs, True); }
             HirExprKind.Or(lhs=lhs, rhs=rhs) => { return short_circuit(self, func, lhs, rhs, False); }
-            HirExprKind.NoneRef => {
-                return if self.types.is_tagged_optional(expr.ty) { "zeroinitializer" } else { "null" };
-            }
+            HirExprKind.NoneRef => { return self.none_value(expr.ty); }
             HirExprKind.IsNone(value=value, negated=negated) => {
                 let pred = if negated { "ne" } else { "eq" };
                 return self.optional_is(pred, value.ty, self.expr(func, value));
@@ -59,6 +58,9 @@ impl EmitExprs for Emitter {
                 self.block(func, stmts);
                 return self.expr(func, value);
             }
+            HirExprKind.Bytes(node) => { return self.bytes_expr(func, node, expr.ty); }
+            HirExprKind.StdCall(func=callee, args=args) => { return self.std_call(func, callee, args, expr.ty); }
+            HirExprKind.ExternCall(node) => { return self.extern_call(func, node); }
             _ => { return binary(self, func, expr); }
         }
     }
