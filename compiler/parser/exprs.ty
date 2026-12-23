@@ -45,22 +45,28 @@ fn bool_op(op: BoolOp, op_span: tuple<int, int, int>, lhs: Expr, rhs: Expr) -> E
 }
 
 fn dotted_path(expr: Expr) -> Path | None {
-    match expr.kind {
-        ExprKind.Name(name) => { return Path.from_ident(name); }
-        ExprKind.Attribute(base=base, attr=attr) => {
-            let path = dotted_path(base);
-            if path is None {
-                return None;
+    let rev: list<Ident> = [];
+    let mut cur = expr;
+    while True {
+        match cur.kind {
+            ExprKind.Attribute(base=base, attr=attr) => {
+                rev.append(attr);
+                cur = base;
             }
-            let segs: list<Ident> = [];
-            for seg in path.segments {
-                segs.append(seg);
+            ExprKind.Name(name) => {
+                rev.append(name);
+                break;
             }
-            segs.append(attr);
-            return Path.new(segs);
+            _ => { return None; }
         }
-        _ => { return None; }
     }
+    let segs: list<Ident> = [];
+    let mut i = len(rev) - 1;
+    while i >= 0 {
+        segs.append(rev[i]);
+        i -= 1;
+    }
+    return Path.new(segs);
 }
 
 fn is_name_or_attr(expr: Expr) -> bool {

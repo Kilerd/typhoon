@@ -492,13 +492,40 @@ fn run_self_test() {
     render.run_render_self_test();
     p1_tests.run_parser_p1_self_test();
     p2_tests.run_parser_p2_self_test();
+    check_eq_str(
+        format_read_error("missing.ty", "read missing.ty: not found"),
+        "error: cannot read `missing.ty`: not found",
+        "format_read_error strip duplicate prefix",
+    );
+    check_eq_str(
+        format_read_error("dir/文档.ty", "read dir/文档.ty: permission denied"),
+        "error: cannot read `dir/文档.ty`: permission denied",
+        "format_read_error strip utf8 prefix",
+    );
+    check_eq_str(
+        format_read_error("other.ty", "unexpected error"),
+        "error: cannot read `other.ty`: unexpected error",
+        "format_read_error passthrough",
+    );
     print("bootstrap self-test ok");
+}
+
+fn format_read_error(file_path: str, raw_msg: str) -> str {
+    let prefix = f"read {file_path}: ";
+    let detail = if raw_msg.startswith(prefix) {
+        let raw = raw_msg.encode();
+        let p_len = len(prefix.encode());
+        raw[p_len:len(raw)].decode().expect("io error: valid UTF-8")
+    } else {
+        raw_msg
+    };
+    return f"error: cannot read `{file_path}`: {detail}";
 }
 
 fn run_dump_tokens(file_path: str) {
     let content = fs.read_text(file_path);
     if content is Err {
-        eprint(f"error: cannot read `{file_path}`: {content.message()}");
+        eprint(format_read_error(file_path, content.message()));
         process.exit(2);
     }
     let sm = source_map.SourceMap.new();
@@ -518,7 +545,7 @@ fn run_dump_tokens(file_path: str) {
 fn run_dump_ast(file_path: str) {
     let content = fs.read_text(file_path);
     if content is Err {
-        eprint(f"error: cannot read `{file_path}`: {content.message()}");
+        eprint(format_read_error(file_path, content.message()));
         process.exit(2);
     }
     let sm = source_map.SourceMap.new();
