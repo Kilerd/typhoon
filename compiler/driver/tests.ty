@@ -577,6 +577,59 @@ fn test_link_errors_and_archive_checks() {
     );
 }
 
+fn test_same_volume_staging_and_dir_rejection() {
+    let dir = temp.make_temp_dir("typhoon-stage-pub").expect("temp stage pub");
+    let dir_root = fs.canonicalize(dir.path()).expect("canonicalize stage pub");
+    let silent_tc = Toolchain.new(resolve_true_binary(), "", [], []);
+    let sample_ir = "define i32 @main() { ret i32 0 }\n";
+
+    # Same-volume staging directory must live inside the output's own parent dir.
+    let target_bin = path_util.join(dir_root, "published_app");
+    let stage_dir = link.create_stage_dir_for_output(target_bin).expect("create same-vol stage dir");
+    check_eq_str(path_util.parent(stage_dir), dir_root, "stage dir resides in output parent");
+    check_true(fs.is_dir(stage_dir), "stage dir exists");
+    check_true(path_util.file_name(stage_dir).startswith(".typhoon-link-"), "stage dir prefix");
+
+    # Publishing atomically replaces an existing output file and removes stage_out.
+    fs.write_text(target_bin, "old-bin").expect("seed old target_bin");
+    let stage_out = path_util.join(stage_dir, "out");
+    fs.write_text(stage_out, "new-bin").expect("write staged output");
+    link.publish_staged_output(stage_out, target_bin).expect("publish staged output");
+    check_eq_str(fs.read_text(target_bin).expect("read published"), "new-bin", "published content");
+    check_true(not fs.exists(stage_out), "staged file moved into target");
+    fs.remove_dir_all(stage_dir).expect("remove empty stage dir");
+
+    # Staging preparation failure (parent path is a regular file) fails cleanly.
+    let blocker = path_util.join(dir_root, "blocker");
+    fs.write_text(blocker, "block").expect("write blocker file");
+    let prep_err = driver_mod.link_ir(
+        silent_tc,
+        sample_ir,
+        path_util.join(blocker, "out"),
+        driver_mod.default_link_options(),
+    );
+    check_true(prep_err is Err, "staging under regular file fails");
+    check_eq_str(fs.read_text(blocker).expect("read blocker"), "block", "blocker untouched");
+
+    # Reject directory paths (non-existent `new/.`, `new/..`, `new/`, existing dir, `.`, `..`)
+    # before creating parent directories or invoking clang.
+    let new_dir = path_util.join(dir_root, "new");
+    for bad_out in [
+        path_util.join(new_dir, "."),
+        path_util.join(new_dir, ".."),
+        f"{new_dir}/",
+        dir_root,
+        ".",
+        "..",
+    ] {
+        let res = driver_mod.link_ir(silent_tc, sample_ir, bad_out, driver_mod.default_link_options());
+        check_true(res is Err, f"directory output rejected: {repr(bad_out)}");
+    }
+    check_true(not fs.exists(new_dir), "rejected dir paths never create new/");
+    check_true(not fs.exists(path_util.join(dir_root, "out")), "existing dir never receives out");
+    dir.cleanup_ignore_errors();
+}
+
 # Optional end-to-end live linker & determinism test enabled via
 # `TYPHOON_DRIVER_LIVE_LINK_DIR=<dir>` (or `TYPHOON_DRIVER_LIVE_LINK_TEST=1`).
 # Links minimal LLVM IR that invokes `ty_rt_init()` (pulling in
@@ -648,5 +701,6 @@ pub fn run_driver_self_test() {
     test_clang_args_valid_and_dedup();
     test_clang_args_negative_validation();
     test_link_errors_and_archive_checks();
+    test_same_volume_staging_and_dir_rejection();
     test_optional_live_link_determinism();
 }

@@ -4,7 +4,6 @@
 import std.fs;
 import std.process;
 
-import driver.temp as temp_mod;
 import driver.toolchain as toolchain_mod;
 import driver.toolchain.Toolchain;
 import support.buf.ByteBuf;
@@ -316,6 +315,18 @@ fn validate_extra_libs(
     return Ok(out);
 }
 
+# Validates that `output_path` is a lexically valid non-directory file path
+# (non-empty, no NUL bytes, no trailing `/`, and final segment not `.` or `..`).
+pub fn validate_output_path(output_path: str) -> Result<None, str> {
+    if output_path == "" or contains_nul_byte(output_path) {
+        return Err("output path must not be empty");
+    }
+    if output_path.endswith("/") or path_util.file_name(output_path) == "" {
+        return Err(f"output path `{output_path}` names a directory");
+    }
+    return Ok(None);
+}
+
 # Assembles the exact `clang` argv for linking LLVM IR piped over stdin,
 # validating `link_files` and `extra_libs` against `os_name`.
 #
@@ -329,8 +340,9 @@ pub fn build_clang_args_for_os(
     opts: LinkOptions,
     os_name: str,
 ) -> Result<list<str>, str> {
-    if output_path == "" or contains_nul_byte(output_path) {
-        return Err("output path must not be empty");
+    let out_ok = validate_output_path(output_path);
+    if out_ok is Err {
+        return Err(out_ok);
     }
     let base_flags = clang_compile_flags(opts.opt_level);
     if base_flags is Err {
@@ -388,6 +400,16 @@ pub fn build_clang_args(
     return build_clang_args_for_os(tc, output_path, opts, toolchain_mod.detect_host_os());
 }
 
+fn resolve_mktemp_binary() -> str {
+    if fs.is_file("/usr/bin/mktemp") {
+        return "/usr/bin/mktemp";
+    }
+    if fs.is_file("/bin/mktemp") {
+        return "/bin/mktemp";
+    }
+    return "mktemp";
+}
+
 fn resolve_mv_binary() -> str {
     if fs.is_file("/bin/mv") {
         return "/bin/mv";
@@ -396,6 +418,45 @@ fn resolve_mv_binary() -> str {
         return "/usr/bin/mv";
     }
     return "mv";
+}
+
+# Creates an exclusive staging directory inside `output_path`'s parent directory
+# so the staged binary and target share the same filesystem for atomic `rename`.
+pub fn create_stage_dir_for_output(output_path: str) -> Result<str, str> {
+    let out_ok = validate_output_path(output_path);
+    if out_ok is Err {
+        return Err(out_ok);
+    }
+    let raw_parent = path_util.parent(output_path);
+    let parent_dir = if raw_parent == "" { "." } else { raw_parent };
+    if raw_parent != "" {
+        let mk = fs.create_dir_all(raw_parent);
+        if mk is Err {
+            return Err(mk.message());
+        }
+    }
+    let safe_parent = if parent_dir == "." { "." } else { safe_clang_file_path(parent_dir) };
+    let expected_prefix = path_util.join(safe_parent, ".typhoon-link-");
+    let template = f"{expected_prefix}XXXXXX";
+    let mktemp_bin = resolve_mktemp_binary();
+    let res = process.command(mktemp_bin).args(["-d", template]).output();
+    if res is Err {
+        return Err(f"linking failed: cannot create staging directory in `{parent_dir}`: {res.message()}");
+    }
+    if not res.status().success() {
+        let msg = res.stderr().decode_lossy().strip();
+        if msg == "" {
+            return Err(
+                f"linking failed: `{mktemp_bin}` exited with {res.status().exit_code()} creating staging directory in `{parent_dir}`",
+            );
+        }
+        return Err(f"linking failed: cannot create staging directory in `{parent_dir}`: {msg}");
+    }
+    let created = res.stdout().decode_lossy().strip();
+    if created == "" or not created.startswith(expected_prefix) or not fs.is_dir(created) {
+        return Err(f"linking failed: `{mktemp_bin}` returned unexpected staging path `{created}`");
+    }
+    return Ok(created);
 }
 
 fn verify_staged_output(clang_path: str, stage_path: str, output_path: str) -> Result<None, str> {
@@ -418,13 +479,15 @@ fn verify_staged_output(clang_path: str, stage_path: str, output_path: str) -> R
     return Ok(None);
 }
 
-fn publish_staged_output(stage_path: str, output_path: str) -> Result<None, str> {
-    let out_parent = path_util.parent(output_path);
-    if out_parent != "" {
-        let mk = fs.create_dir_all(out_parent);
-        if mk is Err {
-            return Err(mk.message());
-        }
+# Atomically publishes a verified same-volume staged output into `output_path`,
+# preserving executable permissions and rejecting directory targets.
+pub fn publish_staged_output(stage_path: str, output_path: str) -> Result<None, str> {
+    let out_ok = validate_output_path(output_path);
+    if out_ok is Err {
+        return Err(out_ok);
+    }
+    if fs.is_dir(output_path) {
+        return Err(f"output path `{output_path}` is a directory");
     }
     let mv_bin = resolve_mv_binary();
     let res = process.command(mv_bin).args(["-f", "--", stage_path, output_path]).output();
@@ -446,9 +509,10 @@ fn publish_staged_output(stage_path: str, output_path: str) -> Result<None, str>
 # Optimises and links textual LLVM IR into a native executable at `output_path`
 # by piping `ir_text` into `clang -x ir -` via stdin.
 #
-# Links into an exclusive scratch output file first, verifies non-empty output,
-# and then publishes into `output_path` while preserving executable permissions.
-# Any failure cleans up only the scratch file and never modifies or deletes an
+# Links into an exclusive staging directory inside `output_path`'s own parent
+# directory (same filesystem), verifies non-empty output, and atomically
+# publishes into `output_path` while preserving executable permissions. Any
+# failure cleans up only the staging directory and never modifies or deletes an
 # existing `output_path`.
 pub fn link_ir(
     tc: Toolchain,
@@ -456,28 +520,32 @@ pub fn link_ir(
     output_path: str,
     opts: LinkOptions,
 ) -> Result<None, str> {
-    if output_path == "" or contains_nul_byte(output_path) {
-        return Err("output path must not be empty");
+    let out_ok = validate_output_path(output_path);
+    if out_ok is Err {
+        return Err(out_ok);
     }
     if fs.is_dir(output_path) {
         return Err(f"output path `{output_path}` is a directory");
     }
+    let precheck = build_clang_args(tc, output_path, opts);
+    if precheck is Err {
+        return Err(precheck);
+    }
 
-    let stage_dir = temp_mod.make_temp_dir("typhoon-link-stage");
+    let stage_dir = create_stage_dir_for_output(output_path);
     if stage_dir is Err {
         return Err(stage_dir);
     }
-    let stage_out = stage_dir.join("out");
-
+    let stage_out = path_util.join(stage_dir, "out");
     let args = build_clang_args(tc, stage_out, opts);
     if args is Err {
-        stage_dir.cleanup_ignore_errors();
+        let _ = fs.remove_dir_all(stage_dir);
         return Err(args);
     }
 
     let out = process.command(tc.clang).args(args).stdin(ir_text).output();
     if out is Err {
-        stage_dir.cleanup_ignore_errors();
+        let _ = fs.remove_dir_all(stage_dir);
         if out.not_found() {
             return Err(toolchain_mod.clang_not_found_message(tc.clang));
         }
@@ -485,7 +553,7 @@ pub fn link_ir(
     }
 
     if not out.status().success() {
-        stage_dir.cleanup_ignore_errors();
+        let _ = fs.remove_dir_all(stage_dir);
         let combined = ByteBuf.new();
         combined.push_str(out.stderr().decode_lossy());
         combined.push_str(out.stdout().decode_lossy());
@@ -498,12 +566,12 @@ pub fn link_ir(
 
     let verified = verify_staged_output(tc.clang, stage_out, output_path);
     if verified is Err {
-        stage_dir.cleanup_ignore_errors();
+        let _ = fs.remove_dir_all(stage_dir);
         return Err(verified);
     }
 
     let published = publish_staged_output(stage_out, output_path);
-    stage_dir.cleanup_ignore_errors();
+    let _ = fs.remove_dir_all(stage_dir);
     return published;
 }
 
