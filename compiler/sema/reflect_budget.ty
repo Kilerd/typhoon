@@ -1,0 +1,84 @@
+# The budgets of compile-time reflection: how many steps the constructs of one function, and
+# those of the whole program, may expand to, and how deep they may nest. Running out of one is
+# reported once.
+
+import diag.types as diag_types;
+import sema.state.Checker;
+
+# How many steps the constructs of one function instance may expand to.
+pub const MAX_CONST_UNROLL_STEPS: int = 4096;
+
+# How deep the constructs of one function instance may nest.
+pub const MAX_CONST_DEPTH: int = 16;
+
+# How many steps the constructs of the whole program may expand to.
+pub const MAX_PROGRAM_CONST_STEPS: int = 262144;
+
+# Charges one expansion step of the construct at `span` to its function and to the program.
+# Returns `False`, and charges nothing, when either has none left.
+pub fn charge_const_step(c: Checker, span: tuple<int, int, int>) -> bool {
+    let (local, program) = (c.fn_state.reflect, c.generics.reflect);
+    if local.unroll_steps >= MAX_CONST_UNROLL_STEPS {
+        if not local.step_limit_reported {
+            local.step_limit_reported = True;
+            report_function_steps(c, span);
+        }
+        return False;
+    }
+    if program.program_steps >= MAX_PROGRAM_CONST_STEPS {
+        # What the definition-time pass over a template reports is dropped, so it leaves this
+        # to the checks after it.
+        if not c.generics.must_use.in_pass and not program.program_limit_reported {
+            program.program_limit_reported = True;
+            report_program_steps(c, span);
+        }
+        return False;
+    }
+    local.unroll_steps += 1;
+    program.program_steps += 1;
+    return True;
+}
+
+fn report_function_steps(c: Checker, span: tuple<int, int, int>) {
+    let name = c.fn_state.fn_name;
+    let diag = diag_types.Diagnostic.error(
+        f"compile-time reflection in `{name}` exceeded the {MAX_CONST_UNROLL_STEPS}-step expansion budget",
+    );
+    diag.add_label(span, "expansion budget exceeded here");
+    diag.add_note("compile-time reflection expansion is bounded per function instance");
+    c.error(diag);
+}
+
+fn report_program_steps(c: Checker, span: tuple<int, int, int>) {
+    let diag = diag_types.Diagnostic.error(
+        f"program-wide compile-time reflection exceeded the {MAX_PROGRAM_CONST_STEPS}-step expansion budget",
+    );
+    diag.add_label(span, "program-wide expansion budget exceeded here");
+    diag.add_note("compile-time reflection expansion is bounded across the program");
+    c.error(diag);
+}
+
+# Enters the body of the construct at `span`, one level deeper. Returns `False`, and enters
+# nothing, when it is nested too deep; otherwise `leave_const_depth` must end the body. Inside a
+# body, a mistake that an earlier step reported is not reported again.
+pub fn enter_const_depth(c: Checker, span: tuple<int, int, int>) -> bool {
+    let local = c.fn_state.reflect;
+    if local.depth < MAX_CONST_DEPTH {
+        local.depth += 1;
+        return True;
+    }
+    if not local.depth_limit_reported {
+        local.depth_limit_reported = True;
+        let diag = diag_types.Diagnostic.error(
+            f"compile-time reflection exceeded the maximum nesting depth of {MAX_CONST_DEPTH}",
+        );
+        diag.add_label(span, "nesting depth limit exceeded here");
+        diag.add_note("nested reflection constructs are limited to depth 16");
+        c.error(diag);
+    }
+    return False;
+}
+
+pub fn leave_const_depth(c: Checker) {
+    c.fn_state.reflect.depth -= 1;
+}

@@ -73,7 +73,7 @@ impl StoreChecks for Checker {
 }
 
 # `value` as a `declared`, `None` after reporting that it is not one.
-fn stored_value(c: Checker, value: HirExpr, declared: int) -> HirExpr | None {
+pub fn stored_value(c: Checker, value: HirExpr, declared: int) -> HirExpr | None {
     if not c.assignable(declared, value.ty) {
         c.mismatch(value.span, declared, value.ty);
         return None;

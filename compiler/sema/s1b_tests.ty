@@ -1,7 +1,7 @@
 # Self-tests of the check of whole programs: values, blocks, control flow, stores,
 # calls, declarations, methods, structs, containers, declared traits, `Result`, `bytes`,
-# the standard library, C functions, unions and enums, `match`, generic items, and what is not
-# ported yet.
+# the standard library, C functions, unions and enums, `match`, generic items, the base of
+# compile-time reflection, and what is not ported yet.
 
 import sema.s1b_tests_blocks;
 import sema.s1b_tests_calls;
@@ -24,6 +24,7 @@ import sema.s4a_tests;
 import sema.s4b_tests;
 import sema.s4c_tests;
 import sema.s5_tests;
+import sema.s6a_tests;
 
 pub fn run_s1b_self_test() {
     s1b_tests_values.run();
@@ -47,4 +48,5 @@ pub fn run_s1b_self_test() {
     s4b_tests.run();
     s4c_tests.run();
     s5_tests.run();
+    s6a_tests.run();
 }

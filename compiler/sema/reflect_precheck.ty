@@ -1,0 +1,292 @@
+# A look at the reflective constructs inside a body that a definition-time check of a template
+# puts off, because it depends on a type parameter. What is wrong with them in every instance is
+# reported at the definition: patterns no type can match, arms that are never reached, names that
+# hide others, and a `const if` without a value.
+
+import ast.nodes.Block;
+import ast.nodes.ConstBuild;
+import ast.nodes.ConstFor;
+import ast.nodes.ConstIf;
+import ast.nodes.ConstMatch;
+import ast.nodes.ConstMatchKind;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MatchArm;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.patterns.Pattern;
+import ast.patterns.PatternKind;
+import ast.patterns.VariantPatArgs;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.reflect_desc;
+import sema.reflect_pats;
+import sema.reflect_pats.OuterNames;
+import sema.reflect_pats.ResolvedTypePat;
+import sema.rules_types;
+import sema.state.Checker;
+
+# Looks at `block`, a deferred body whose construct binds the descriptors `descs` and the types
+# `binders`; `in_value` is whether its value is used.
+pub fn precheck_deferred_block(
+    c: Checker,
+    block: Block,
+    descs: list<Ident>,
+    binders: list<str>,
+    in_value: bool,
+) {
+    let walk = Precheck(c=c, outer=OuterNames.new());
+    for ident in descs {
+        walk.bind(ident);
+    }
+    for name in binders {
+        walk.outer.type_binders.append(name);
+    }
+    walk.block(block, in_value);
+}
+
+# `outer` has the names bound around the current point, from the deferred body inwards; those
+# around the body are in the state of the checker.
+struct Precheck {
+    c: Checker
+    outer: OuterNames
+}
+
+impl Precheck {
+    # ---- Names ----
+
+    fn bind(self, ident: Ident) {
+        if ident.as_str() != "_" {
+            self.outer.descriptors.append((ident.as_str(), ident.span));
+        }
+    }
+
+    # Forgets the descriptors bound since there were `mark` of them.
+    fn unbind(self, mark: int) {
+        while len(self.outer.descriptors) > mark {
+            let _ = self.outer.descriptors.pop();
+        }
+    }
+
+    # Reports the descriptor `ident` when it hides another one, a local or a type.
+    fn descriptor(self, ident: Ident) {
+        if ident.as_str() == "_" {
+            return;
+        }
+        let previous = self.outer.descriptor_span(ident.as_str());
+        if previous is None {
+            reflect_desc.validate_descriptor_binder(self.c, ident);
+        } else {
+            reflect_desc.report_nested_descriptor(self.c, ident, previous);
+        }
+    }
+
+    # Reports the local `ident` when it hides a descriptor.
+    fn local(self, ident: Ident) {
+        let previous = self.outer.descriptor_span(ident.as_str());
+        if previous is None {
+            let _ = self.c.check_local_shadows_descriptor(ident.as_str(), ident.span);
+        } else {
+            self.c.report_shadowed_descriptor(ident.as_str(), ident.span, previous);
+        }
+    }
+
+    # Reports the names that a pattern of a `match` binds when they hide descriptors.
+    fn pattern(self, pattern: Pattern) {
+        match pattern.kind {
+            PatternKind.Binding(name=name, ..) => { self.local(name); }
+            PatternKind.Result(inner=inner, ..) => { self.pattern(inner); }
+            PatternKind.Tuple(items) => { self.patterns(items); }
+            PatternKind.Or(items) => { self.patterns(items); }
+            PatternKind.Variant(args=args, ..) => {
+                match args {
+                    VariantPatArgs.Unit => {}
+                    VariantPatArgs.Tuple(items) => { self.patterns(items); }
+                    VariantPatArgs.Named(fields=fields, ..) => {
+                        for field in fields {
+                            self.pattern(field.pattern);
+                        }
+                    }
+                }
+            }
+            PatternKind.Wildcard | PatternKind.Int(_) | PatternKind.Bool(_) => {}
+            PatternKind.Str(_) | PatternKind.None_ | PatternKind.Error => {}
+        }
+    }
+
+    fn patterns(self, items: list<Pattern>) {
+        for item in items {
+            self.pattern(item);
+        }
+    }
+
+    # ---- Blocks ----
+
+    fn block(self, block: Block, in_value: bool) {
+        let last = len(block.stmts) - 1;
+        for i in range(len(block.stmts)) {
+            let ends = in_value and i == last and block.tail is None;
+            self.stmt(block.stmts[i], ends and block.has_value_tail());
+        }
+        let tail = block.tail;
+        if tail is not None {
+            self.value(tail, True);
+        }
+    }
+
+    # `is_value` is whether the statement is the value of its block.
+    fn stmt(self, stmt: Stmt, is_value: bool) {
+        match stmt.kind {
+            StmtKind.Let(pattern=pattern, value=value, ..) => {
+                if value is not None {
+                    self.value(value, True);
+                }
+                for elem in pattern.elems() {
+                    self.local(elem.name);
+                }
+            }
+            StmtKind.Assign(value=value, ..) => { self.value(value, True); }
+            StmtKind.Return(value) => {
+                if value is not None {
+                    self.value(value, True);
+                }
+            }
+            StmtKind.Expr(expr) => { self.value(expr, False); }
+            StmtKind.If(then=then, elifs=elifs, else_=else_, ..) => {
+                self.branches(then, elifs, else_, is_value);
+            }
+            StmtKind.While(body=body, ..) => { self.block(body, False); }
+            StmtKind.For(var=var, body=body, ..) => {
+                self.local(var);
+                self.block(body, False);
+            }
+            StmtKind.Match(arms=arms, ..) => { self.arms(arms, is_value); }
+            StmtKind.Reflect(ReflectStmt.ConstMatch(dispatch)) => {
+                self.const_match(dispatch, is_value);
+            }
+            StmtKind.Reflect(ReflectStmt.ConstIf(chain)) => {
+                self.const_if(chain, stmt.span, is_value);
+            }
+            StmtKind.Reflect(ReflectStmt.ConstFor(unrolled)) => { self.const_for(unrolled); }
+            StmtKind.AugAssign(..) | StmtKind.Break | StmtKind.Continue => {}
+        }
+    }
+
+    # Only an expression that is the whole value of its statement has blocks. `is_value` is
+    # whether its value is used.
+    fn value(self, expr: Expr, is_value: bool) {
+        match expr.kind {
+            ExprKind.If(then=then, elifs=elifs, else_=else_, ..) => {
+                self.branches(then, elifs, else_, is_value);
+            }
+            ExprKind.Match(arms=arms, ..) => { self.arms(arms, is_value); }
+            ExprKind.Reflect(ReflectExpr.ConstMatch(dispatch)) => {
+                self.const_match(dispatch, is_value);
+            }
+            ExprKind.Reflect(ReflectExpr.ConstIf(chain)) => {
+                self.const_if(chain, expr.span, is_value);
+            }
+            ExprKind.Reflect(ReflectExpr.ConstBuild(build)) => { self.const_build(build); }
+            _ => {}
+        }
+    }
+
+    fn branches(self, then: Block, elifs: list<ElifBranch>, else_: Block | None, is_value: bool) {
+        self.block(then, is_value);
+        for branch in elifs {
+            self.block(branch.body, is_value);
+        }
+        if else_ is not None {
+            self.block(else_, is_value);
+        }
+    }
+
+    fn arms(self, arms: list<MatchArm>, is_value: bool) {
+        for arm in arms {
+            self.pattern(arm.pattern);
+            self.block(arm.body, is_value);
+        }
+    }
+
+    # ---- Reflective constructs ----
+
+    fn const_if(self, chain: ConstIf, span: tuple<int, int, int>, is_value: bool) {
+        if is_value and chain.else_ is None {
+            let diag = diag_types.Diagnostic.error(
+                "a `const if` used as a value must have an `else` branch",
+            );
+            diag.add_label(span, "this `const if` has no `else`");
+            diag.add_help("add `else { ... }` with a value");
+            self.c.error(diag);
+        }
+        self.branches(chain.then, chain.elifs, chain.else_, is_value);
+    }
+
+    fn const_for(self, unrolled: ConstFor) {
+        self.with_descriptor(unrolled.var, unrolled.body, False);
+    }
+
+    fn const_build(self, build: ConstBuild) {
+        let fields = build.fields;
+        if fields is not None {
+            self.with_descriptor(fields.var, fields.body, True);
+        }
+    }
+
+    # The body `body` of a construct that binds the descriptor `ident`.
+    fn with_descriptor(self, ident: Ident, body: Block, in_value: bool) {
+        self.descriptor(ident);
+        let mark = len(self.outer.descriptors);
+        self.bind(ident);
+        self.block(body, in_value);
+        self.unbind(mark);
+    }
+
+    fn const_match(self, dispatch: ConstMatch, is_value: bool) {
+        match dispatch.kind {
+            ConstMatchKind.Type(arms=arms, ..) => {
+                let resolved: list<ResolvedTypePat> = [];
+                let binders: list<list<str>> = [];
+                for arm in arms {
+                    let (pat, names) = reflect_pats.resolve_type_pat(
+                        self.c,
+                        arm.pattern,
+                        self.outer,
+                    );
+                    resolved.append(pat);
+                    binders.append(names);
+                }
+                reflect_pats.check_reachable_arms(self.c, dispatch.keyword, arms, resolved);
+                for i in range(len(arms)) {
+                    self.type_arm(arms[i].body, binders[i], is_value);
+                }
+            }
+            ConstMatchKind.Variant(variant=variant, payload=payload, body=body, ..) => {
+                self.descriptor(variant);
+                let mark = len(self.outer.descriptors);
+                self.bind(variant);
+                self.descriptor(payload);
+                if payload.as_str() != variant.as_str() {
+                    self.bind(payload);
+                }
+                self.block(body, is_value);
+                self.unbind(mark);
+            }
+        }
+    }
+
+    # The body of an arm whose pattern binds the types `names`.
+    fn type_arm(self, body: Block, names: list<str>, is_value: bool) {
+        let mark = len(self.outer.type_binders);
+        for name in names {
+            self.outer.type_binders.append(name);
+        }
+        self.block(body, is_value);
+        while len(self.outer.type_binders) > mark {
+            let _ = self.outer.type_binders.pop();
+        }
+    }
+}

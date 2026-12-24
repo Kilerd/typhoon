@@ -1,0 +1,604 @@
+# The patterns of `const match T`: checking and resolving them, which arms are never reached
+# whatever `T` is, and which arm a type matches.
+
+import ast.items.EnumKind;
+import ast.nodes.ConstMatchArm;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import ast.types.TypePattern;
+import ast.types.TypePatternKind;
+import diag.types as diag_types;
+import sema.reflect_desc;
+import sema.resolve;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# The checked pattern of one arm.
+#
+# `Concrete` is a type written without type parameters or descriptors. `Dependent` is one written
+# with them: an instance matches `ty`, but arms are compared by `key`, the way the type is
+# written, so that the result is the same for every instance.
+pub union ResolvedTypePat {
+    Wildcard
+    Struct
+    Union
+    Enum
+    Tuple
+    List(ResolvedPatArg)
+    Set(ResolvedPatArg)
+    Dict(ResolvedPatArg, ResolvedPatArg)
+    Result(ResolvedPatArg, ResolvedPatArg)
+    Optional(ResolvedPatArg)
+    Concrete(int)
+    Dependent(ty: int, key: str)
+    Error
+}
+
+# An argument of a pattern, such as the `K` and the `V` of `dict<K, V>`.
+pub union ResolvedPatArg {
+    Wildcard
+    Binder(str)
+    Concrete(int)
+    Dependent(ty: int, key: str)
+    Error
+}
+
+# The descriptors and the type names that the constructs around a deferred body bind. That body
+# is looked at without being checked, so they stand for nothing yet.
+pub struct OuterNames {
+    descriptors: list<tuple<str, tuple<int, int, int>>>
+    type_binders: list<str>
+}
+
+impl OuterNames {
+    pub fn new() -> Self {
+        return OuterNames(descriptors=[], type_binders=[]);
+    }
+
+    # Where the innermost descriptor `name` is bound.
+    pub fn descriptor_span(self, name: str) -> tuple<int, int, int> | None {
+        for i in range(len(self.descriptors) - 1, -1, -1) {
+            if self.descriptors[i][0] == name {
+                return self.descriptors[i][1];
+            }
+        }
+        return None;
+    }
+}
+
+# ---- Resolving ----
+
+# The patterns of `arms`, those of the `const match` whose keyword is at `keyword`. What is wrong
+# with one is reported each time, an arm that is never reached only the first time.
+pub fn resolve_type_patterns(
+    c: Checker,
+    keyword: tuple<int, int, int>,
+    arms: list<ConstMatchArm>,
+) -> list<ResolvedTypePat> {
+    let resolved = [resolve_type_pat(c, arm.pattern, None)[0] for arm in arms];
+    if not c.generics.must_use.in_pass {
+        check_reachable_arms(c, keyword, arms, resolved);
+    }
+    return resolved;
+}
+
+# Reports each of `arms` that an earlier one covers, unless the arms of the `const match` at
+# `keyword` were compared already.
+pub fn check_reachable_arms(
+    c: Checker,
+    keyword: tuple<int, int, int>,
+    arms: list<ConstMatchArm>,
+    resolved: list<ResolvedTypePat>,
+) {
+    let compared = c.generics.reflect.checked_subsumption;
+    if keyword in compared {
+        return;
+    }
+    compared.add(keyword);
+    for later in range(len(resolved)) {
+        for earlier in range(later) {
+            if type_pat_subsumes(c, resolved[earlier], resolved[later]) {
+                let diag = diag_types.Diagnostic.error("unreachable `const match` arm");
+                diag.add_label(arms[later].pattern.span, "this pattern is never matched");
+                diag.add_secondary(arms[earlier].pattern.span, "already covered by this pattern");
+                c.error(diag);
+                break;
+            }
+        }
+    }
+}
+
+# The names that one pattern has bound so far, and where.
+struct Bound {
+    names: list<tuple<str, tuple<int, int, int>>>
+}
+
+# Checks and resolves the pattern `pat`, and returns the names it binds, those that are reported
+# included.
+#
+# `outer` is `None` in code being checked. In a deferred body it has the names bound around it, and
+# a type that depends on them, or on a type parameter, is left unresolved.
+pub fn resolve_type_pat(
+    c: Checker,
+    pat: TypePattern,
+    outer: OuterNames | None,
+) -> tuple<ResolvedTypePat, list<str>> {
+    let bound = Bound(names=[]);
+    let resolved = resolve_pat(c, pat, outer, bound);
+    return (resolved, [entry[0] for entry in bound.names]);
+}
+
+fn resolve_pat(
+    c: Checker,
+    pat: TypePattern,
+    outer: OuterNames | None,
+    bound: Bound,
+) -> ResolvedTypePat {
+    match pat.kind {
+        TypePatternKind.Wildcard => { return ResolvedTypePat.Wildcard; }
+        TypePatternKind.Struct => { return ResolvedTypePat.Struct; }
+        TypePatternKind.Union => { return ResolvedTypePat.Union; }
+        TypePatternKind.Enum => { return ResolvedTypePat.Enum; }
+        TypePatternKind.Tuple => { return ResolvedTypePat.Tuple; }
+        TypePatternKind.List(elem) => {
+            return ResolvedTypePat.List(resolve_arg(c, elem, outer, bound));
+        }
+        TypePatternKind.Set(elem) => {
+            return ResolvedTypePat.Set(resolve_arg(c, elem, outer, bound));
+        }
+        TypePatternKind.Dict(key, value) => {
+            let first = resolve_arg(c, key, outer, bound);
+            return ResolvedTypePat.Dict(first, resolve_arg(c, value, outer, bound));
+        }
+        TypePatternKind.Result(ok, err) => {
+            let first = resolve_arg(c, ok, outer, bound);
+            return ResolvedTypePat.Result(first, resolve_arg(c, err, outer, bound));
+        }
+        TypePatternKind.Optional(inner) => {
+            return resolve_optional(c, inner, pat.span, outer, bound);
+        }
+        TypePatternKind.Type(written) => {
+            return pattern_of_type(resolve_written(c, written, pat.span, outer));
+        }
+        TypePatternKind.Binder(name) => {
+            if outer is not None {
+                return ResolvedTypePat.Error;
+            }
+            let kind = TypeExprKind.Named(name=Path.from_ident(name), args=[]);
+            let written = TypeExpr.new(kind, name.span);
+            return pattern_of_type(resolve_written(c, written, name.span, outer));
+        }
+        TypePatternKind.Error => { return ResolvedTypePat.Error; }
+    }
+}
+
+# An argument that is a type as the pattern of a whole arm.
+fn pattern_of_type(arg: ResolvedPatArg) -> ResolvedTypePat {
+    match arg {
+        ResolvedPatArg.Concrete(ty) => { return ResolvedTypePat.Concrete(ty); }
+        ResolvedPatArg.Dependent(ty=ty, key=key) => {
+            return ResolvedTypePat.Dependent(ty=ty, key=key);
+        }
+        ResolvedPatArg.Wildcard | ResolvedPatArg.Binder(_) | ResolvedPatArg.Error => {
+            return ResolvedTypePat.Error;
+        }
+    }
+}
+
+fn resolve_arg(
+    c: Checker,
+    arg: TypePattern,
+    outer: OuterNames | None,
+    bound: Bound,
+) -> ResolvedPatArg {
+    match arg.kind {
+        TypePatternKind.Wildcard => { return ResolvedPatArg.Wildcard; }
+        TypePatternKind.Binder(name) => { return bind_type_name(c, name, outer, bound); }
+        TypePatternKind.Type(written) => { return resolve_written(c, written, arg.span, outer); }
+        # The parser lets no other pattern be an argument.
+        _ => { return ResolvedPatArg.Error; }
+    }
+}
+
+# The type `written` in a pattern; `span` is that of the pattern.
+fn resolve_written(
+    c: Checker,
+    written: TypeExpr,
+    span: tuple<int, int, int>,
+    outer: OuterNames | None,
+) -> ResolvedPatArg {
+    if has_nested_optional_union(written) {
+        report_invalid_optional(c, span, brief_type_expr(written));
+        return ResolvedPatArg.Error;
+    }
+    let dependent = is_dependent(c, written, outer);
+    if dependent and outer is not None {
+        return ResolvedPatArg.Dependent(ty=types_defs.TYPE_ERROR, key=brief_type_expr(written));
+    }
+    let ty = c.resolve_type(written);
+    if ty == types_defs.TYPE_ERROR {
+        return ResolvedPatArg.Error;
+    }
+    if dependent {
+        return ResolvedPatArg.Dependent(ty=ty, key=brief_type_expr(written));
+    }
+    return ResolvedPatArg.Concrete(ty);
+}
+
+# The pattern `inner | None`, written at `span`.
+fn resolve_optional(
+    c: Checker,
+    inner: TypePattern,
+    span: tuple<int, int, int>,
+    outer: OuterNames | None,
+    bound: Bound,
+) -> ResolvedTypePat {
+    match inner.kind {
+        TypePatternKind.Type(written) => {
+            if is_none_or_optional(written) {
+                report_invalid_optional(c, span, f"{brief_type_expr(written)} | None");
+                return ResolvedTypePat.Error;
+            }
+        }
+        _ => {}
+    }
+    let arg = resolve_arg(c, inner, outer, bound);
+    let ty = match arg {
+        ResolvedPatArg.Concrete(ty) => { ty }
+        ResolvedPatArg.Dependent(ty=ty, ..) => { ty }
+        ResolvedPatArg.Wildcard | ResolvedPatArg.Binder(_) | ResolvedPatArg.Error => {
+            types_defs.TYPE_ERROR
+        }
+    };
+    # Only a type parameter or `f.Type` can still stand for `None` or an optional type.
+    if ty == types_defs.TYPE_UNIT or c.types.as_optional(ty) is not None {
+        report_invalid_optional(c, span, f"{c.types.name(ty)} | None");
+        return ResolvedTypePat.Error;
+    }
+    return ResolvedTypePat.Optional(arg);
+}
+
+fn report_invalid_optional(c: Checker, span: tuple<int, int, int>, text: str) {
+    let diag = diag_types.Diagnostic.error(f"invalid optional type pattern `{text}`");
+    diag.add_label(span, "an optional type never wraps `None` or another optional");
+    c.error(diag);
+}
+
+# The name `ident` that a pattern binds a type to: it may not be bound twice, nor hide a type.
+fn bind_type_name(
+    c: Checker,
+    ident: Ident,
+    outer: OuterNames | None,
+    bound: Bound,
+) -> ResolvedPatArg {
+    let name = ident.as_str();
+    for entry in bound.names {
+        if entry[0] == name {
+            let diag = diag_types.Diagnostic.error(
+                f"duplicate type binding `{name}` in pattern",
+            );
+            diag.add_label(ident.span, "bound again here");
+            diag.add_secondary(entry[1], "first bound here");
+            diag.add_help("use distinct names and compare them with `const if K == V`");
+            c.error(diag);
+            return ResolvedPatArg.Error;
+        }
+    }
+    bound.names.append((name, ident.span));
+    if reflect_desc.names_visible_type(c, ident) or binds_type(outer, name) {
+        let diag = diag_types.Diagnostic.error(
+            f"type pattern binding `{name}` shadows type `{name}` in scope",
+        );
+        diag.add_label(ident.span, f"`{name}` already names a type in scope");
+        diag.add_help(f"rename the binding, or bind `Elem` and test `const if Elem == {name}`");
+        c.error(diag);
+        return ResolvedPatArg.Error;
+    }
+    return ResolvedPatArg.Binder(name);
+}
+
+fn binds_type(outer: OuterNames | None, name: str) -> bool {
+    if outer is None {
+        return False;
+    }
+    return name in outer.type_binders;
+}
+
+fn binds_descriptor(c: Checker, outer: OuterNames | None, name: str) -> bool {
+    if c.fn_state.reflect.bindings.contains(name) {
+        return True;
+    }
+    if outer is None {
+        return False;
+    }
+    return outer.descriptor_span(name) is not None;
+}
+
+# Whether `written` names a type parameter, a type bound by a pattern, or `f.Type`.
+fn is_dependent(c: Checker, written: TypeExpr, outer: OuterNames | None) -> bool {
+    match written.kind {
+        TypeExprKind.None_ | TypeExprKind.Error => { return False; }
+        TypeExprKind.Union(members) => { return any_dependent(c, members, outer); }
+        TypeExprKind.Named(name=path, args=args) => {
+            let first = path.first().as_str();
+            if len(path.segments) == 1 {
+                if c.type_param(first) is not None or binds_type(outer, first) {
+                    return True;
+                }
+            } else if len(path.segments) == 2 and binds_descriptor(c, outer, first) {
+                return True;
+            }
+            return any_dependent(c, args, outer);
+        }
+    }
+}
+
+fn any_dependent(c: Checker, types: list<TypeExpr>, outer: OuterNames | None) -> bool {
+    for written in types {
+        if is_dependent(c, written, outer) {
+            return True;
+        }
+    }
+    return False;
+}
+
+# ---- Written types ----
+
+# Whether `written` is `None` or has `None` as a member.
+fn is_none_or_optional(written: TypeExpr) -> bool {
+    match written.kind {
+        TypeExprKind.None_ => { return True; }
+        TypeExprKind.Union(members) => {
+            for member in members {
+                if is_none_or_optional(member) {
+                    return True;
+                }
+            }
+            return False;
+        }
+        TypeExprKind.Named(..) | TypeExprKind.Error => { return False; }
+    }
+}
+
+# Whether `written`, or a type inside it, is an optional type of an optional type, such as
+# `None | None` or `(int | None) | None`.
+fn has_nested_optional_union(written: TypeExpr) -> bool {
+    match written.kind {
+        TypeExprKind.None_ | TypeExprKind.Error => { return False; }
+        TypeExprKind.Union(members) => {
+            let mut optional = 0;
+            for member in members {
+                if is_none_or_optional(member) {
+                    optional += 1;
+                }
+            }
+            return optional >= 2 or any_nested_optional(members);
+        }
+        TypeExprKind.Named(args=args, ..) => { return any_nested_optional(args); }
+    }
+}
+
+fn any_nested_optional(types: list<TypeExpr>) -> bool {
+    for written in types {
+        if has_nested_optional_union(written) {
+            return True;
+        }
+    }
+    return False;
+}
+
+# `written` as source text, for diagnostics and to compare types that depend on others.
+fn brief_type_expr(written: TypeExpr) -> str {
+    match written.kind {
+        TypeExprKind.None_ => { return "None"; }
+        TypeExprKind.Error => { return "{unknown}"; }
+        TypeExprKind.Named(name=path, args=args) => {
+            if len(args) == 0 {
+                return path.text();
+            }
+            let inner = ", ".join([brief_type_expr(arg) for arg in args]);
+            return f"{path.text()}<{inner}>";
+        }
+        TypeExprKind.Union(members) => {
+            return " | ".join([brief_member(member) for member in members]);
+        }
+    }
+}
+
+fn brief_member(written: TypeExpr) -> str {
+    match written.kind {
+        TypeExprKind.Union(_) => { return f"({brief_type_expr(written)})"; }
+        _ => { return brief_type_expr(written); }
+    }
+}
+
+# ---- Comparing patterns ----
+
+# Whether every type that `later` matches is one that `earlier` matches, in every instance.
+fn type_pat_subsumes(c: Checker, earlier: ResolvedTypePat, later: ResolvedTypePat) -> bool {
+    match (earlier, later) {
+        (ResolvedTypePat.Error, _) | (_, ResolvedTypePat.Error) => { return False; }
+        (ResolvedTypePat.Wildcard, _) => { return True; }
+        (ResolvedTypePat.Dependent(key=a, ..), ResolvedTypePat.Dependent(key=b, ..)) => {
+            return a == b;
+        }
+        (ResolvedTypePat.Dependent(..), _) | (_, ResolvedTypePat.Dependent(..)) => {
+            return False;
+        }
+        (_, ResolvedTypePat.Concrete(ty)) => { return covers_type(c, earlier, ty); }
+        (ResolvedTypePat.Concrete(ty), _) => { return is_whole_pattern(c, ty, later); }
+        (ResolvedTypePat.Struct, ResolvedTypePat.Struct) => { return True; }
+        (ResolvedTypePat.Union, ResolvedTypePat.Union) => { return True; }
+        (ResolvedTypePat.Enum, ResolvedTypePat.Enum) => { return True; }
+        (ResolvedTypePat.Tuple, ResolvedTypePat.Tuple) => { return True; }
+        (ResolvedTypePat.List(a), ResolvedTypePat.List(b)) => { return arg_subsumes(a, b); }
+        (ResolvedTypePat.Set(a), ResolvedTypePat.Set(b)) => { return arg_subsumes(a, b); }
+        (ResolvedTypePat.Optional(a), ResolvedTypePat.Optional(b)) => {
+            return arg_subsumes(a, b);
+        }
+        (ResolvedTypePat.Dict(k1, v1), ResolvedTypePat.Dict(k2, v2)) => {
+            return arg_subsumes(k1, k2) and arg_subsumes(v1, v2);
+        }
+        (ResolvedTypePat.Result(o1, e1), ResolvedTypePat.Result(o2, e2)) => {
+            return arg_subsumes(o1, o2) and arg_subsumes(e1, e2);
+        }
+        _ => { return False; }
+    }
+}
+
+fn arg_subsumes(earlier: ResolvedPatArg, later: ResolvedPatArg) -> bool {
+    match (earlier, later) {
+        (ResolvedPatArg.Error, _) | (_, ResolvedPatArg.Error) => { return False; }
+        (ResolvedPatArg.Wildcard, _) | (ResolvedPatArg.Binder(_), _) => { return True; }
+        (ResolvedPatArg.Concrete(a), ResolvedPatArg.Concrete(b)) => { return a == b; }
+        (ResolvedPatArg.Dependent(key=a, ..), ResolvedPatArg.Dependent(key=b, ..)) => {
+            return a == b;
+        }
+        (ResolvedPatArg.Concrete(_), _) | (ResolvedPatArg.Dependent(..), _) => { return False; }
+    }
+}
+
+# Whether `pat` matches the type `ty`, in every instance.
+fn covers_type(c: Checker, pat: ResolvedTypePat, ty: int) -> bool {
+    let parts = parts_matched(c, pat, ty);
+    if parts is None {
+        return False;
+    }
+    for part in parts {
+        match part[0] {
+            ResolvedPatArg.Wildcard | ResolvedPatArg.Binder(_) => {}
+            ResolvedPatArg.Concrete(wanted) => {
+                if wanted != part[1] {
+                    return False;
+                }
+            }
+            ResolvedPatArg.Dependent(..) | ResolvedPatArg.Error => { return False; }
+        }
+    }
+    return True;
+}
+
+# Whether `pat`, whose arguments are all types, matches `ty` and nothing else.
+fn is_whole_pattern(c: Checker, ty: int, pat: ResolvedTypePat) -> bool {
+    match pat {
+        ResolvedTypePat.List(ResolvedPatArg.Concrete(elem)) => {
+            return c.types.as_list(ty) == elem;
+        }
+        ResolvedTypePat.Set(ResolvedPatArg.Concrete(elem)) => {
+            return c.types.as_set(ty) == elem;
+        }
+        ResolvedTypePat.Optional(ResolvedPatArg.Concrete(inner)) => {
+            return c.types.as_optional(ty) == inner;
+        }
+        ResolvedTypePat.Dict(ResolvedPatArg.Concrete(key), ResolvedPatArg.Concrete(value)) => {
+            return c.types.as_dict(ty) == (key, value);
+        }
+        ResolvedTypePat.Result(ResolvedPatArg.Concrete(ok), ResolvedPatArg.Concrete(err)) => {
+            return c.types.as_result(ty) == (ok, err);
+        }
+        _ => { return False; }
+    }
+}
+
+# ---- Matching a type ----
+
+# The names `pat` binds, with their types, when it matches the type `subject`, which is not an
+# error.
+pub fn match_type_pat(
+    c: Checker,
+    pat: ResolvedTypePat,
+    subject: int,
+) -> list<tuple<str, int>> | None {
+    let parts = parts_matched(c, pat, subject);
+    if parts is None {
+        return None;
+    }
+    let bindings: list<tuple<str, int>> = [];
+    for part in parts {
+        match part[0] {
+            ResolvedPatArg.Wildcard => {}
+            ResolvedPatArg.Binder(name) => { bindings.append((name, part[1])); }
+            ResolvedPatArg.Concrete(wanted) => {
+                if wanted != part[1] {
+                    return None;
+                }
+            }
+            ResolvedPatArg.Dependent(ty=wanted, ..) => {
+                if wanted != part[1] {
+                    return None;
+                }
+            }
+            ResolvedPatArg.Error => { return None; }
+        }
+    }
+    return bindings;
+}
+
+# Each argument of `pat` with the type it must match for `pat` to match `ty`; `None` when `pat`
+# does not match, whatever its arguments are.
+fn parts_matched(
+    c: Checker,
+    pat: ResolvedTypePat,
+    ty: int,
+) -> list<tuple<ResolvedPatArg, int>> | None {
+    match pat {
+        ResolvedTypePat.Wildcard => { return []; }
+        ResolvedTypePat.Struct => { return none_if_not(is_struct(c, ty)); }
+        ResolvedTypePat.Union => { return none_if_not(is_enum_kind(c, ty, EnumKind.Union)); }
+        ResolvedTypePat.Enum => { return none_if_not(is_enum_kind(c, ty, EnumKind.Pure)); }
+        ResolvedTypePat.Tuple => { return none_if_not(c.types.as_tuple(ty) is not None); }
+        ResolvedTypePat.List(arg) => { return one_part(arg, c.types.as_list(ty)); }
+        ResolvedTypePat.Set(arg) => { return one_part(arg, c.types.as_set(ty)); }
+        ResolvedTypePat.Optional(arg) => { return one_part(arg, c.types.as_optional(ty)); }
+        ResolvedTypePat.Dict(key, value) => { return two_parts(key, value, c.types.as_dict(ty)); }
+        ResolvedTypePat.Result(ok, err) => { return two_parts(ok, err, c.types.as_result(ty)); }
+        ResolvedTypePat.Concrete(wanted) => { return none_if_not(wanted == ty); }
+        ResolvedTypePat.Dependent(ty=wanted, ..) => { return none_if_not(wanted == ty); }
+        ResolvedTypePat.Error => { return None; }
+    }
+}
+
+fn none_if_not(matches: bool) -> list<tuple<ResolvedPatArg, int>> | None {
+    if matches {
+        return [];
+    }
+    return None;
+}
+
+fn one_part(arg: ResolvedPatArg, ty: int | None) -> list<tuple<ResolvedPatArg, int>> | None {
+    if ty is None {
+        return None;
+    }
+    return [(arg, ty)];
+}
+
+fn two_parts(
+    first: ResolvedPatArg,
+    second: ResolvedPatArg,
+    types: tuple<int, int> | None,
+) -> list<tuple<ResolvedPatArg, int>> | None {
+    if types is None {
+        return None;
+    }
+    return [(first, types[0]), (second, types[1])];
+}
+
+# Whether `ty` is a struct, not a type parameter of the template being checked.
+fn is_struct(c: Checker, ty: int) -> bool {
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => { return not c.is_opaque(id); }
+        _ => { return False; }
+    }
+}
+
+fn is_enum_kind(c: Checker, ty: int, kind: EnumKind) -> bool {
+    match c.types.get(ty) {
+        TypeKind.Enum(id) => { return c.types.enum_info(id).kind == kind; }
+        _ => { return False; }
+    }
+}

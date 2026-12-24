@@ -1,0 +1,212 @@
+# Self-tests of patterns of `const match T` that are made by hand: those that the parser does not
+# write, and those that only a type parameter or `f.Type` can stand for.
+
+import ast.nodes.Block;
+import ast.nodes.ConstMatchArm;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import ast.types.TypePattern;
+import ast.types.TypePatternKind;
+import sema.mod_tests_support as t;
+import sema.reflect_pats;
+import sema.reflect_pats.OuterNames;
+import sema.reflect_pats.ResolvedPatArg;
+import sema.reflect_pats.ResolvedTypePat;
+import sema.s1b_tests_support as programs;
+import sema.state.Checker;
+import sema.state_fn.FnState;
+import sema.types_defs;
+
+fn small() -> programs.Declared {
+    let d = programs.declare([("main.ty", ["fn main() {}"])]);
+    d.checker.fn_state = FnState.new("f", types_defs.TYPE_UNIT);
+    return d;
+}
+
+# Where every pattern is: at `main`.
+fn here() -> tuple<int, int, int> {
+    return (0, 3, 7);
+}
+
+fn diags(d: programs.Declared) -> list<str> {
+    return t.bag_lines(d.checker.diags, d.sources, 0);
+}
+
+fn pattern(kind: TypePatternKind) -> TypePattern {
+    return TypePattern.new(kind, here());
+}
+
+fn named(name: str, args: list<TypeExpr>) -> TypeExpr {
+    let path = Path.from_ident(Ident.new(name, here()));
+    return TypeExpr.new(TypeExprKind.Named(name=path, args=args), here());
+}
+
+fn either(members: list<TypeExpr>) -> TypeExpr {
+    return TypeExpr.new(TypeExprKind.Union(members), here());
+}
+
+fn resolved(c: Checker, kind: TypePatternKind) -> ResolvedTypePat {
+    return reflect_pats.resolve_type_pat(c, pattern(kind), None)[0];
+}
+
+# Patterns that the parser does not write: a name as the pattern of an arm, and a pattern of a kind
+# as an argument.
+fn test_unwritten_patterns() {
+    let d = small();
+    let c = d.checker;
+    let name = pattern(TypePatternKind.Binder(Ident.new("int", here())));
+    let kind = pattern(TypePatternKind.List(pattern(TypePatternKind.Struct)));
+    let error = pattern(TypePatternKind.Error);
+    let (as_type, _) = reflect_pats.resolve_type_pat(c, name, None);
+    t.check_true(reflect_pats.match_type_pat(c, as_type, types_defs.TYPE_INT) == [], "a type");
+    t.check_true(reflect_pats.match_type_pat(c, as_type, types_defs.TYPE_STR) is None, "one");
+    let ints = c.types.list_of(types_defs.TYPE_INT);
+    let types = [ints, types_defs.TYPE_INT];
+    let deferred: list<tuple<TypePattern, OuterNames | None>> = [
+        (name, OuterNames.new()),
+        (kind, None),
+        (error, None),
+    ];
+    for entry in deferred {
+        let (pat, outer) = entry;
+        let (resolved, names) = reflect_pats.resolve_type_pat(c, pat, outer);
+        let found = [reflect_pats.match_type_pat(c, resolved, ty) is None for ty in types];
+        t.check_true(found == [True, True], "matches nothing");
+        t.check_true(len(names) == 0, "binds nothing");
+    }
+    t.check_lines(diags(d), [], "nothing to report");
+}
+
+# An optional type inside another, where the syntax has no parentheses to write it.
+fn test_nested_optional_types() {
+    let d = small();
+    let c = d.checker;
+    let none = TypeExpr.new(TypeExprKind.None_, here());
+    let inner = either([named("int", []), none]);
+    let twice = either([inner, none]);
+    let number = named("int", []);
+    let wrong = [twice, either([none, inner]), named("list", [twice]), either([number, twice])];
+    for written in wrong {
+        match resolved(c, TypePatternKind.Type(written)) {
+            ResolvedTypePat.Error => {}
+            _ => { t.fail("an optional type of an optional type"); }
+        }
+    }
+    match resolved(c, TypePatternKind.Optional(pattern(TypePatternKind.Type(inner)))) {
+        ResolvedTypePat.Error => {}
+        _ => { t.fail("a pattern of an optional type of an optional type"); }
+    }
+    let expected = [
+        "invalid optional type pattern `(int | None) | None` / ^[main] an optional type never wraps `None` or another optional",
+        "invalid optional type pattern `None | (int | None)` / ^[main] an optional type never wraps `None` or another optional",
+        "invalid optional type pattern `list<(int | None) | None>` / ^[main] an optional type never wraps `None` or another optional",
+        "invalid optional type pattern `int | ((int | None) | None)` / ^[main] an optional type never wraps `None` or another optional",
+        "invalid optional type pattern `int | None | None` / ^[main] an optional type never wraps `None` or another optional",
+    ];
+    t.check_lines(diags(d), expected, "nested optional types");
+    # One optional type, however it is written, is none of them.
+    let start = c.diags.len();
+    let _ = resolved(c, TypePatternKind.Type(either([either([named("int", [])]), none])));
+    for line in t.bag_lines(c.diags, d.sources, start) {
+        t.check_true(not line.startswith("invalid optional"), line);
+    }
+}
+
+# `T | None` where `T` stands for `None`, or for an optional type.
+fn test_optional_parameters() {
+    let d = small();
+    let c = d.checker;
+    let int_ty = types_defs.TYPE_INT;
+    let optional = c.types.optional_of(int_ty);
+    let kind = TypePatternKind.Optional(pattern(TypePatternKind.Type(named("T", []))));
+    for ty in [types_defs.TYPE_UNIT, optional] {
+        c.generics.env = [("T", ty)];
+        let found = reflect_pats.match_type_pat(c, resolved(c, kind), optional);
+        t.check_true(found is None, "such a pattern matches nothing");
+    }
+    let expected = [
+        "invalid optional type pattern `None | None` / ^[main] an optional type never wraps `None` or another optional",
+        "invalid optional type pattern `int | None | None` / ^[main] an optional type never wraps `None` or another optional",
+    ];
+    t.check_lines(diags(d), expected, "optional types of optional types");
+    c.generics.env = [("T", int_ty)];
+    t.check_true(reflect_pats.match_type_pat(c, resolved(c, kind), optional) == [], "`int | None`");
+    t.check_true(reflect_pats.match_type_pat(c, resolved(c, kind), int_ty) is None, "`int`");
+    t.check_true(c.diags.len() == 2, "nothing more");
+}
+
+# ---- Arms that cover others ----
+
+# Whether an arm with the pattern `earlier` makes one with `later` unreachable.
+fn covers(c: Checker, earlier: ResolvedTypePat, later: ResolvedTypePat) -> bool {
+    c.generics.reflect.checked_subsumption = set();
+    let start = c.diags.len();
+    let arm = ConstMatchArm(
+        pattern=pattern(TypePatternKind.Wildcard),
+        body=Block(stmts=[], tail=None, open_end=False, span=here()),
+        span=here(),
+    );
+    reflect_pats.check_reachable_arms(c, here(), [arm, arm], [earlier, later]);
+    return c.diags.len() > start;
+}
+
+# A type of a container as a whole against the pattern of its kind, either way round.
+fn test_whole_containers() {
+    let d = small();
+    let c = d.checker;
+    let (i, s) = (types_defs.TYPE_INT, types_defs.TYPE_STR);
+    let (ai, as_) = (ResolvedPatArg.Concrete(i), ResolvedPatArg.Concrete(s));
+    let (both, other_ok) = (ResolvedTypePat.Result(ai, as_), ResolvedTypePat.Result(as_, as_));
+    let rows = [
+        (c.types.list_of(i), ResolvedTypePat.List(ai), ResolvedTypePat.List(as_)),
+        (c.types.set_of(i), ResolvedTypePat.Set(ai), ResolvedTypePat.Set(as_)),
+        (c.types.optional_of(i), ResolvedTypePat.Optional(ai), ResolvedTypePat.Optional(as_)),
+        (c.types.dict_of(i, s), ResolvedTypePat.Dict(ai, as_), ResolvedTypePat.Dict(as_, as_)),
+        (c.types.dict_of(i, s), ResolvedTypePat.Dict(ai, as_), ResolvedTypePat.Dict(ai, ai)),
+        (c.types.result_of(i, s), both, other_ok),
+        (c.types.result_of(i, s), both, ResolvedTypePat.Result(ai, ai)),
+    ];
+    for row in rows {
+        let (ty, same, other) = row;
+        let whole = ResolvedTypePat.Concrete(ty);
+        let name = c.types.name(ty);
+        t.check_true(covers(c, whole, same) and covers(c, same, whole), f"`{name}`");
+        t.check_true(not covers(c, whole, other), f"`{name}` and another type");
+        t.check_true(not covers(c, other, whole), f"another type and `{name}`");
+        t.check_true(not covers(c, ResolvedTypePat.Concrete(i), same), f"`int` and `{name}`");
+        t.check_true(not covers(c, same, ResolvedTypePat.Concrete(i)), f"`{name}` and `int`");
+    }
+}
+
+# What an argument that is no known type covers in a whole container.
+fn test_arguments_of_whole_containers() {
+    let d = small();
+    let c = d.checker;
+    let i = types_defs.TYPE_INT;
+    let whole = ResolvedTypePat.Concrete(c.types.list_of(i));
+    let rows = [
+        (ResolvedPatArg.Wildcard, True, False),
+        (ResolvedPatArg.Binder("K"), True, False),
+        (ResolvedPatArg.Dependent(ty=i, key="T"), False, False),
+        (ResolvedPatArg.Error, False, False),
+        (ResolvedPatArg.Concrete(i), True, True),
+    ];
+    for index in range(len(rows)) {
+        let (arg, over, under) = rows[index];
+        let pat = ResolvedTypePat.List(arg);
+        t.check_true(covers(c, pat, whole) == over, f"argument {index} over a type");
+        t.check_true(covers(c, whole, pat) == under, f"argument {index} under a type");
+        let any = ResolvedTypePat.List(ResolvedPatArg.Wildcard);
+        t.check_true(covers(c, any, pat) == (index != 3), f"argument {index} under `_`");
+    }
+}
+
+pub fn run() {
+    test_unwritten_patterns();
+    test_nested_optional_types();
+    test_optional_parameters();
+    test_whole_containers();
+    test_arguments_of_whole_containers();
+}

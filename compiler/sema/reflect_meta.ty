@@ -1,0 +1,442 @@
+# The compile-time expressions `@field(x, f)`, which can also be assigned to, `@type_name(T)`,
+# `@union_tag(x)` and `@compile_error(message)`.
+
+import ast.items.EnumKind;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.assign;
+import sema.check_stores;
+import sema.consts;
+import sema.exprs_core;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.reflect_desc;
+import sema.reflect_opaque;
+import sema.reflect_vis;
+import sema.resolve;
+import sema.state.Checker;
+import sema.state_fn.ConstDescriptor;
+import sema.symbols.ConstValue;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub fn check_meta_expr(c: Checker, meta: MetaExpr, span: tuple<int, int, int>) -> HirExpr {
+    match meta {
+        MetaExpr.Field(target=target, desc=desc) => {
+            return check_field_read(c, target, desc, span);
+        }
+        MetaExpr.TypeName(ty) => { return check_type_name(c, ty, span); }
+        MetaExpr.UnionTag(target) => { return check_union_tag(c, target, span); }
+        MetaExpr.CompileError(message) => {
+            check_compile_error(c, message, span);
+            return c.error_expr(span);
+        }
+    }
+}
+
+# ---- `@type_name`, `@union_tag` and `@compile_error` ----
+
+# `@type_name(T)`; its value in a definition-time check of code on `T` is not known, nor needed.
+fn check_type_name(c: Checker, written: TypeExpr, span: tuple<int, int, int>) -> HirExpr {
+    let ty = c.resolve_type(written);
+    if ty == types_defs.TYPE_ERROR {
+        return c.error_expr(span);
+    }
+    let text = if is_deferred(c, ty) { "" } else { c.types.bare_name(ty) };
+    return HirExpr.new(HirExprKind.Str(text), types_defs.TYPE_STR, span);
+}
+
+# Whether this is a definition-time check that does not know the whole type `ty`.
+fn is_deferred(c: Checker, ty: int) -> bool {
+    return c.generics.validating and reflect_opaque.contains_opaque_param(c, ty);
+}
+
+# `@union_tag(x)`, the index of the variant that the union value `x` holds.
+fn check_union_tag(c: Checker, target: Expr, span: tuple<int, int, int>) -> HirExpr {
+    let value = c.check_expr(target);
+    if is_deferred(c, value.ty) {
+        return HirExpr.new(HirExprKind.Int(0), types_defs.TYPE_INT, span);
+    }
+    match c.types.get(value.ty) {
+        TypeKind.Error => { return c.error_expr(span); }
+        TypeKind.Enum(id) => {
+            if c.types.enum_info(id).kind == EnumKind.Union {
+                reflect_vis.check_reflect_enum_visibility(c, id, span);
+                return HirExpr.new(HirExprKind.EnumTag(value), types_defs.TYPE_INT, span);
+            }
+            report_tag_of_enum(c, target, c.types.name(value.ty));
+        }
+        _ => {
+            let found = c.types.name(value.ty);
+            let diag = diag_types.Diagnostic.error(
+                f"`@union_tag(...)` requires a `union` value, found `{found}`",
+            );
+            diag.add_label(target.span, f"expected a `union`, found `{found}`");
+            c.error(diag);
+        }
+    }
+    return c.error_expr(span);
+}
+
+fn report_tag_of_enum(c: Checker, target: Expr, found: str) {
+    let value = match target.kind {
+        ExprKind.Name(name) => { name.as_str() }
+        _ => { "x" }
+    };
+    let diag = diag_types.Diagnostic.error(
+        f"`@union_tag(...)` requires a `union` value, found `enum` `{found}`",
+    );
+    diag.add_label(target.span, f"expected a `union`, found pure `enum` `{found}`");
+    diag.add_help(f"use `{value}.ordinal` on a pure `enum`");
+    c.error(diag);
+}
+
+# `@compile_error(message)`, whose message must be a constant `str`.
+pub fn check_compile_error(c: Checker, message: Expr, span: tuple<int, int, int>) {
+    let value = c.eval_const(message);
+    if value is None {
+        return;
+    }
+    match value {
+        ConstValue.Str(text) => {
+            let diag = diag_types.Diagnostic.error(text);
+            diag.add_label(span, "compile-time error triggered here");
+            c.error(diag);
+        }
+        _ => { c.mismatch(message.span, types_defs.TYPE_STR, value.ty()); }
+    }
+}
+
+# The message of `expr` when it is a `@compile_error(...)`, which diverges as `panic(...)` does.
+pub fn compile_error_arg(expr: Expr) -> Expr | None {
+    match expr.kind {
+        ExprKind.Reflect(ReflectExpr.Meta(MetaExpr.CompileError(message))) => { return message; }
+        _ => { return None; }
+    }
+}
+
+# ---- Reading `@field` ----
+
+# What the payload handle of a `const match x as v(payload)` stands for: the local that holds the
+# union value, and its variant.
+struct Payload {
+    local: int
+    enum_id: int
+    variant: int
+}
+
+# The payload handle that `target` names.
+fn payload_of(c: Checker, target: Expr) -> Payload | None {
+    match target.kind {
+        ExprKind.Name(name) => {
+            let active = c.fn_state.reflect.bindings.get(name.as_str());
+            if active is None {
+                return None;
+            }
+            match active.desc {
+                ConstDescriptor.VariantPayload(local=local, enum_id=id, variant_idx=variant) => {
+                    return Payload(local=local, enum_id=id, variant=variant);
+                }
+                _ => { return None; }
+            }
+        }
+        _ => { return None; }
+    }
+}
+
+# `@field(target, desc)`
+fn check_field_read(
+    c: Checker,
+    target: Expr,
+    name: Ident,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let payload = payload_of(c, target);
+    if payload is not None {
+        return check_payload_read(c, payload, target.span, name, span);
+    }
+    let obj = c.check_expr(target);
+    let active = c.fn_state.reflect.bindings.get(name.as_str());
+    if active is None {
+        report_not_a_descriptor(c, name);
+        return c.error_expr(span);
+    }
+    let desc = active.desc;
+    match (c.types.get(obj.ty), desc) {
+        (TypeKind.Error, _) => { return c.error_expr(span); }
+        (TypeKind.Struct(id), ConstDescriptor.StructField(struct_id=owner, field_idx=field)) => {
+            if id == owner {
+                reflect_vis.check_reflect_struct_visibility(c, id, span);
+                let kind = HirExprKind.GetField(obj=obj, struct_id=id, field=field);
+                return HirExpr.new(kind, reflect_desc.descriptor_ty(c, desc), span);
+            }
+        }
+        (TypeKind.Tuple(id), ConstDescriptor.TupleMember(tuple_id=owner, member_idx=member)) => {
+            if id == owner {
+                let kind = HirExprKind.TupleGet(tuple=obj, index=member);
+                return HirExpr.new(kind, reflect_desc.descriptor_ty(c, desc), span);
+            }
+        }
+        (TypeKind.Enum(id), _) => {
+            report_field_of_enum(c, id, obj.ty, target.span, False);
+            return c.error_expr(span);
+        }
+        _ => {}
+    }
+    report_field_mismatch(c, name, desc, c.types.name(obj.ty), span);
+    return c.error_expr(span);
+}
+
+# `@field(payload, name)`, written at `span`, where the handle `payload` is written at `at`.
+fn check_payload_read(
+    c: Checker,
+    payload: Payload,
+    at: tuple<int, int, int>,
+    name: Ident,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let active = c.fn_state.reflect.bindings.get(name.as_str());
+    if active is None {
+        report_not_a_descriptor(c, name);
+        return c.error_expr(span);
+    }
+    let desc = active.desc;
+    let (enum_id, variant) = (payload.enum_id, payload.variant);
+    let expected = variant_text(c, enum_id, variant);
+    match desc {
+        ConstDescriptor.VariantField(enum_id=owner, variant_idx=of, field_idx=field) => {
+            if owner == enum_id and of == variant {
+                let ty = c.types.nominal_ty(Nominal.Enum(enum_id));
+                let kind = HirExprKind.EnumField(
+                    value=HirExpr.new(HirExprKind.Local(payload.local), ty, at),
+                    enum_id=enum_id,
+                    variant_idx=variant,
+                    field_idx=field,
+                );
+                return HirExpr.new(kind, reflect_desc.descriptor_ty(c, desc), span);
+            }
+            let found = f"variant `{variant_text(c, owner, of)}`";
+            report_other_payload(c, name, found, expected, span);
+        }
+        ConstDescriptor.StructField(..) | ConstDescriptor.TupleMember(..) => {
+            report_other_payload(c, name, f"`{owner_text(c, desc)}`", expected, span);
+        }
+        ConstDescriptor.EnumVariant(..)
+        | ConstDescriptor.VariantPayload(..)
+        | ConstDescriptor.EnumMember(..) => { report_not_a_field(c, name, desc); }
+    }
+    return c.error_expr(span);
+}
+
+# ---- Writing `@field` ----
+
+# `reflect = value`, where `reflect` is written at `target_span`: only a field of a struct can be
+# assigned to. The value is checked in any case.
+pub fn check_reflect_assign(
+    c: Checker,
+    reflect: ReflectExpr,
+    target_span: tuple<int, int, int>,
+    value: Expr,
+) -> HirStmt | None {
+    match reflect {
+        ReflectExpr.Meta(MetaExpr.Field(target=target, desc=desc)) => {
+            let place = writable_field(c, target, desc, target_span);
+            if place is not None {
+                let (obj, struct_id, field) = place;
+                let ty = c.types.class_info(struct_id).fields[field].ty;
+                let stored = check_stores.stored_value(c, c.check_expr_hint(value, ty), ty);
+                if stored is None {
+                    return None;
+                }
+                return HirStmt.SetField(
+                    obj=obj,
+                    struct_id=struct_id,
+                    field=field,
+                    value=stored,
+                );
+            }
+        }
+        _ => {}
+    }
+    let _ = c.check_expr(value);
+    return None;
+}
+
+# The object, the struct and the field that `@field(target, name)` assigns to; `None` after
+# reporting that it is no such place.
+fn writable_field(
+    c: Checker,
+    target: Expr,
+    name: Ident,
+    span: tuple<int, int, int>,
+) -> tuple<HirExpr, int, int> | None {
+    if payload_of(c, target) is not None {
+        report_payload_write(c, span);
+        return None;
+    }
+    let obj = c.check_expr(target);
+    let active = c.fn_state.reflect.bindings.get(name.as_str());
+    if active is None {
+        report_not_a_descriptor(c, name);
+        return None;
+    }
+    match (c.types.get(obj.ty), active.desc) {
+        (TypeKind.Error, _) => { return None; }
+        (TypeKind.Tuple(_), _) => {
+            let diag = diag_types.Diagnostic.error("cannot assign to a tuple member via `@field`");
+            diag.add_label(span, "tuple members are immutable");
+            c.error(diag);
+            return None;
+        }
+        (TypeKind.Enum(id), _) => {
+            report_field_of_enum(c, id, obj.ty, span, True);
+            return None;
+        }
+        (TypeKind.Struct(id), ConstDescriptor.StructField(struct_id=owner, field_idx=field)) => {
+            if id == owner {
+                reflect_vis.check_reflect_struct_visibility(c, id, span);
+                return (obj, id, field);
+            }
+        }
+        _ => {}
+    }
+    report_field_mismatch(c, name, active.desc, c.types.name(obj.ty), span);
+    return None;
+}
+
+# ---- Diagnostics ----
+
+fn variant_text(c: Checker, enum_id: int, variant: int) -> str {
+    let info = c.types.enum_info(enum_id);
+    return f"{info.name}.{info.variants[variant].name}";
+}
+
+# What `desc` describes a part of, for a diagnostic.
+fn owner_text(c: Checker, desc: ConstDescriptor) -> str {
+    match desc {
+        ConstDescriptor.StructField(struct_id=id, ..) => { return c.types.struct_name(id); }
+        ConstDescriptor.TupleMember(tuple_id=id, ..) => {
+            let members = ", ".join([c.types.name(ty) for ty in c.types.tuple_members(id)]);
+            return f"tuple<{members}>";
+        }
+        ConstDescriptor.EnumVariant(enum_id=id, variant_idx=index) => {
+            return variant_text(c, id, index);
+        }
+        ConstDescriptor.VariantField(enum_id=id, variant_idx=index, ..) => {
+            return variant_text(c, id, index);
+        }
+        ConstDescriptor.VariantPayload(enum_id=id, variant_idx=index, ..) => {
+            return variant_text(c, id, index);
+        }
+        ConstDescriptor.EnumMember(enum_id=id, member_idx=index) => {
+            return variant_text(c, id, index);
+        }
+    }
+}
+
+fn report_not_a_descriptor(c: Checker, name: Ident) {
+    let diag = diag_types.Diagnostic.error(
+        f"`{name.as_str()}` is not a compile-time field descriptor",
+    );
+    diag.add_label(name.span, "expected a field descriptor from `const for` or `const build`");
+    c.error(diag);
+}
+
+# Reports `name`, a descriptor of a field of `found`, used on a payload of the variant
+# `expected`.
+fn report_other_payload(
+    c: Checker,
+    name: Ident,
+    found: str,
+    expected: str,
+    span: tuple<int, int, int>,
+) {
+    let diag = diag_types.Diagnostic.error(
+        f"`@field` descriptor `{name.as_str()}` belongs to {found}, not active variant `{expected}`",
+    );
+    diag.add_label(span, f"active payload belongs to `{expected}`");
+    c.error(diag);
+}
+
+fn report_payload_write(c: Checker, at: tuple<int, int, int>) {
+    let diag = diag_types.Diagnostic.error(
+        "cannot assign to a union variant payload field via `@field`",
+    );
+    diag.add_label(at, "union variant payloads are immutable");
+    c.error(diag);
+}
+
+# Reports `@field` on a value of the union or enum `id`, of type `ty`; `writes` is whether it is
+# assigned to.
+fn report_field_of_enum(c: Checker, id: int, ty: int, at: tuple<int, int, int>, writes: bool) {
+    match c.types.enum_info(id).kind {
+        EnumKind.Union => {
+            if writes {
+                report_payload_write(c, at);
+                return;
+            }
+            let diag = diag_types.Diagnostic.error("`@field` on a union requires a payload handle from `const match ... as v(payload)`");
+            diag.add_label(at, "this is a union value, not a payload handle");
+            c.error(diag);
+        }
+        EnumKind.Pure => {
+            let diag = diag_types.Diagnostic.error(
+                f"`@field` cannot be used on pure `enum` `{c.types.name(ty)}`",
+            );
+            diag.add_label(at, "pure enums have no payload fields");
+            c.error(diag);
+        }
+    }
+}
+
+# Reports the descriptor `desc`, bound to `name`, where one of a field is expected.
+fn report_not_a_field(c: Checker, name: Ident, desc: ConstDescriptor) {
+    let kind = match desc {
+        ConstDescriptor.EnumVariant(..) => { "a union variant descriptor" }
+        ConstDescriptor.VariantPayload(..) => { "a variant payload handle" }
+        ConstDescriptor.EnumMember(..) => { "a pure `enum` member descriptor" }
+        ConstDescriptor.StructField(..)
+        | ConstDescriptor.TupleMember(..)
+        | ConstDescriptor.VariantField(..) => { "not a field descriptor" }
+    };
+    let diag = diag_types.Diagnostic.error(
+        f"`{name.as_str()}` is {kind}, not a field descriptor",
+    );
+    diag.add_label(name.span, "expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`");
+    c.error(diag);
+}
+
+# Reports the descriptor `desc`, bound to `name`, used on a value of the type `found`, which has
+# no such field.
+fn report_field_mismatch(
+    c: Checker,
+    name: Ident,
+    desc: ConstDescriptor,
+    found: str,
+    span: tuple<int, int, int>,
+) {
+    match desc {
+        ConstDescriptor.EnumVariant(..)
+        | ConstDescriptor.VariantPayload(..)
+        | ConstDescriptor.EnumMember(..) => {
+            report_not_a_field(c, name, desc);
+            return;
+        }
+        ConstDescriptor.StructField(..)
+        | ConstDescriptor.TupleMember(..)
+        | ConstDescriptor.VariantField(..) => {}
+    }
+    let diag = diag_types.Diagnostic.error(
+        f"`@field` descriptor `{name.as_str()}` belongs to `{owner_text(c, desc)}`, not `{found}`",
+    );
+    diag.add_label(span, f"target has type `{found}`");
+    c.error(diag);
+}

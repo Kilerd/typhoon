@@ -1,0 +1,68 @@
+# Who may reflect on a type: every module when it is `pub`, the module that declares it, and code
+# that this module instantiated, directly or not.
+
+import diag.types as diag_types;
+import sema.mod_names;
+import sema.mod_visibility;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.types_defs.StructPath;
+
+# Reports reflection at `at` on the struct `struct_id` when it is hidden there.
+pub fn check_reflect_struct_visibility(c: Checker, struct_id: int, at: tuple<int, int, int>) {
+    if not c.is_opaque(struct_id) {
+        check_nominal(c, "struct", c.types.class_info(struct_id).path, at);
+    }
+}
+
+# Reports reflection at `at` on the union or enum `enum_id` when it is hidden there.
+pub fn check_reflect_enum_visibility(c: Checker, enum_id: int, at: tuple<int, int, int>) {
+    let info = c.types.enum_info(enum_id);
+    check_nominal(c, info.kind.noun(), info.path, at);
+}
+
+fn check_nominal(c: Checker, kind: str, path: StructPath, at: tuple<int, int, int>) {
+    if c.modules.exempt or diag_types.span_is_dummy(at) {
+        return;
+    }
+    let hidden = hidden_path(c, path, at);
+    if hidden is None {
+        return;
+    }
+    let (home, decl) = hidden;
+    if not mod_visibility.first_report(c, at, decl) {
+        return;
+    }
+    let owner = c.display_item(c.modules.key(home, path.base), at);
+    let info = c.modules.get(home);
+    let diag = diag_types.Diagnostic.error(
+        f"cannot reflect on private {kind} `{owner}` from module `{info.path}`",
+    );
+    diag.add_label(at, f"`{owner}` is not `pub`");
+    diag.add_secondary(decl, f"`{owner}` declared here");
+    mod_visibility.add_fix(diag, info, f"make `{owner}` pub");
+    c.error(diag);
+}
+
+# The module and the declaration of `path` when it is private and neither the code at `at` nor
+# a use on the instantiation stack belongs to that module.
+fn hidden_path(
+    c: Checker,
+    path: StructPath,
+    at: tuple<int, int, int>,
+) -> tuple<int, tuple<int, int, int>> | None {
+    let declared = mod_visibility.declaration_of(c, path);
+    if declared is None {
+        return None;
+    }
+    let (home, item) = declared;
+    if item.is_pub or home == c.module_of(at) {
+        return None;
+    }
+    for frame in c.generics.stack {
+        if not diag_types.span_is_dummy(frame.at) and c.module_of(frame.at) == home {
+            return None;
+        }
+    }
+    return (home, item.span);
+}

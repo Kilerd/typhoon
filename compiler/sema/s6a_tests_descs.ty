@@ -1,0 +1,634 @@
+# Self-tests of compile-time descriptors: what they are called, their properties, and their types.
+
+import sema.s6a_tests_support as tests;
+
+fn test_properties_fields_of_a_struct() {
+    tests.check(
+        "properties: fields of a struct",
+        [],
+        "()",
+        [
+            "const for f in @fields(S) {",
+            "    f.name;",
+            "    f.index;",
+            "    f.has_default;",
+            "    f.default;",
+            "    f.zz;",
+            "}",
+        ],
+        [
+            "\"a\": str",
+            "0: int",
+            "False: bool",
+            "rejected",
+            "rejected",
+            "\"b\": str",
+            "1: int",
+            "True: bool",
+            "\"x\": str",
+            "rejected",
+            "\"c\": str",
+            "2: int",
+            "True: bool",
+            "None: float | None",
+            "rejected",
+            "\"d\": str",
+            "3: int",
+            "True: bool",
+            "1.5: float",
+            "rejected",
+            "field `a` of `S` has no default value / ^[f.default] this field has no default / help: guard with `const if f.has_default`",
+            "struct field descriptor `f` has no `.zz` property / ^[zz] unknown descriptor property / help: available properties: `f.name`, `f.index`, `f.Type`, `f.has_default`, `f.default`",
+        ],
+    );
+}
+
+fn test_properties_members_of_a_tuple() {
+    tests.check(
+        "properties: members of a tuple",
+        [],
+        "()",
+        [
+            "const for m in @tuple_fields(tuple<int, str>) {",
+            "    m.index;",
+            "    m.name;",
+            "    m.default;",
+            "    m.has_default;",
+            "    m.zz;",
+            "}",
+        ],
+        [
+            "0: int",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "1: int",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "tuple member descriptor `m` has no `.name` property / ^[name] tuple members are positional, not named / help: use `m.index`",
+            "tuple member descriptor `m` has no `.default` property / ^[m.default] tuple members do not have default values",
+            "tuple member descriptor `m` has no `.has_default` property / ^[has_default] tuple members do not have default values",
+            "tuple member descriptor `m` has no `.zz` property / ^[zz] unknown descriptor property / help: available properties: `m.index`, `m.Type`",
+        ],
+    );
+}
+
+fn test_properties_variants_of_a_union() {
+    tests.check(
+        "properties: variants of a union",
+        [],
+        "()",
+        [
+            "const for v in @variants(U) {",
+            "    v.name;",
+            "    v.tag;",
+            "    v.is_unit;",
+            "    v.is_tuple;",
+            "    v.is_named;",
+            "    v.arity;",
+            "    v.default;",
+            "    v.zz;",
+            "}",
+        ],
+        [
+            "\"A\": str",
+            "0: int",
+            "True: bool",
+            "False: bool",
+            "False: bool",
+            "0: int",
+            "rejected",
+            "rejected",
+            "\"B\": str",
+            "1: int",
+            "False: bool",
+            "True: bool",
+            "False: bool",
+            "2: int",
+            "rejected",
+            "rejected",
+            "\"C\": str",
+            "2: int",
+            "False: bool",
+            "False: bool",
+            "True: bool",
+            "2: int",
+            "rejected",
+            "rejected",
+            "union variant descriptor `v` has no `.default` property / ^[v.default] unknown descriptor property / help: available properties: `v.name`, `v.tag`, `v.is_unit`, `v.is_tuple`, `v.is_named`, `v.arity`",
+            "union variant descriptor `v` has no `.zz` property / ^[zz] unknown descriptor property / help: available properties: `v.name`, `v.tag`, `v.is_unit`, `v.is_tuple`, `v.is_named`, `v.arity`",
+        ],
+    );
+}
+
+fn test_properties_fields_of_a_variant() {
+    tests.check(
+        "properties: fields of a variant",
+        [],
+        "(u: U)",
+        [
+            "const match u as v(p) {",
+            "    const for f in @variant_fields(v) {",
+            "        f.index;",
+            "        f.name;",
+            "        f.default;",
+            "        f.has_default;",
+            "        f.zz;",
+            "    }",
+            "    p.name;",
+            "    p.default;",
+            "}",
+        ],
+        [
+            "rejected",
+            "rejected",
+            "0: int",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "1: int",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "0: int",
+            "\"n\": str",
+            "rejected",
+            "rejected",
+            "rejected",
+            "1: int",
+            "\"s\": str",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "variant payload handle `p` has no `.name` property / ^[name] payload handles only work with `@field` / help: read payload fields with `@field(p, f)`",
+            "variant payload handle `p` has no `.default` property / ^[p.default] payload handles only work with `@field` / help: read payload fields with `@field(p, f)`",
+            "tuple variant field descriptor `f` has no `.name` property / ^[name] tuple variant fields are positional, not named / help: guard with a nested `const if v.is_named { ... }` (`and` does not guard descriptor properties)",
+            "union variant field descriptor `f` has no `.default` property / ^[f.default] union variant fields do not have default values",
+            "union variant field descriptor `f` has no `.has_default` property / ^[has_default] union variant fields do not have default values",
+            "union variant field descriptor `f` has no `.zz` property / ^[zz] unknown descriptor property / help: available properties: `f.index`, `f.Type` (and `f.name` for named variants)",
+        ],
+    );
+}
+
+fn test_properties_members_of_a_pure_enum() {
+    tests.check(
+        "properties: members of a pure enum",
+        [],
+        "()",
+        [
+            "const for m in @members(E) {",
+            "    m.name;",
+            "    m.ordinal;",
+            "    m.has_value;",
+            "    m.value;",
+            "    m.default;",
+            "    m.zz;",
+            "}",
+        ],
+        [
+            "\"X\": str",
+            "0: int",
+            "False: bool",
+            "rejected",
+            "rejected",
+            "rejected",
+            "\"Y\": str",
+            "1: int",
+            "False: bool",
+            "rejected",
+            "rejected",
+            "rejected",
+            "pure `enum` `E` has no backing type, so `m.value` is not available / ^[value] this pure enum has no backing type / help: guard with a nested `const if m.has_value { ... }` (`and` does not guard descriptor properties)",
+            "pure `enum` member descriptor `m` has no `.default` property / ^[m.default] unknown descriptor property / help: available properties: `m.name`, `m.ordinal`, `m.has_value`, `m.value`, `m.ValueType`",
+            "pure `enum` member descriptor `m` has no `.zz` property / ^[zz] unknown descriptor property / help: available properties: `m.name`, `m.ordinal`, `m.has_value`, `m.value`, `m.ValueType`",
+        ],
+    );
+}
+
+fn test_properties_members_with_values() {
+    tests.check(
+        "properties: members with values",
+        [],
+        "()",
+        [
+            "const for m in @members(F) {",
+            "    m.ordinal;",
+            "    m.has_value;",
+            "    m.value;",
+            "}",
+            "const for m in @members(G) {",
+            "    m.name;",
+            "    m.value;",
+            "}",
+        ],
+        [
+            "0: int",
+            "True: bool",
+            "1: int",
+            "1: int",
+            "True: bool",
+            "7: int",
+            "\"R\": str",
+            "\"r\": str",
+        ],
+    );
+}
+
+fn test_types_the_type_of_a_field() {
+    tests.check(
+        "types: the type of a field",
+        [],
+        "()",
+        [
+            "const for f in @fields(S) {",
+            "    let a: f.Type;",
+            "    f.Type;",
+            "    let b: f.ValueType;",
+            "    let c: f.Type<int>;",
+            "    let d: f.Type.x;",
+            "}",
+        ],
+        [
+            "type int",
+            "rejected",
+            "type {unknown}",
+            "type {unknown}",
+            "type {unknown}",
+            "type str",
+            "rejected",
+            "type {unknown}",
+            "type {unknown}",
+            "type {unknown}",
+            "type float | None",
+            "rejected",
+            "type {unknown}",
+            "type {unknown}",
+            "type {unknown}",
+            "type float",
+            "rejected",
+            "type {unknown}",
+            "type {unknown}",
+            "type {unknown}",
+            "`f.Type` is a type, not a value / ^[f.Type] cannot use a type in an expression / help: use `@type_name(f.Type)` for its name as a `str`",
+            "compile-time descriptor `f` has no type property `.ValueType` / ^[ValueType] expected `.Type` / help: use `f.Type`",
+            "`f.Type` takes no type arguments / ^[f.Type<int>] unexpected type arguments",
+        ],
+    );
+}
+
+fn test_types_the_type_of_a_member_of_a_tuple() {
+    tests.check(
+        "types: the type of a member of a tuple",
+        [],
+        "()",
+        [
+            "const for m in @tuple_fields(tuple<int, str>) {",
+            "    let a: m.Type;",
+            "    m.Type;",
+            "    let b: m.name;",
+            "}",
+        ],
+        [
+            "type int",
+            "rejected",
+            "type {unknown}",
+            "type str",
+            "rejected",
+            "type {unknown}",
+            "`m.Type` is a type, not a value / ^[m.Type] cannot use a type in an expression / help: use `@type_name(m.Type)` for its name as a `str`",
+            "compile-time descriptor `m` has no type property `.name` / ^[name] expected `.Type` / help: use `m.Type`",
+        ],
+    );
+}
+
+fn test_types_the_type_of_a_field_of_a_variant() {
+    tests.check(
+        "types: the type of a field of a variant",
+        [],
+        "(u: U)",
+        [
+            "const match u as v(p) {",
+            "    const for f in @variant_fields(v) {",
+            "        let a: f.Type;",
+            "        f.Type;",
+            "        let b: f.ValueType;",
+            "    }",
+            "    let a: v.Type;",
+            "    v.Type;",
+            "    let b: p.Type;",
+            "}",
+        ],
+        [
+            "type {unknown}",
+            "rejected",
+            "type {unknown}",
+            "type int",
+            "rejected",
+            "type {unknown}",
+            "type str",
+            "rejected",
+            "type {unknown}",
+            "type {unknown}",
+            "rejected",
+            "type {unknown}",
+            "type int",
+            "rejected",
+            "type {unknown}",
+            "type str",
+            "rejected",
+            "type {unknown}",
+            "type {unknown}",
+            "rejected",
+            "type {unknown}",
+            "compile-time descriptor `v` has no type property `.Type` / ^[Type] this descriptor has no type property",
+            "union variant descriptor `v` has no `.Type` property / ^[Type] unknown descriptor property / help: available properties: `v.name`, `v.tag`, `v.is_unit`, `v.is_tuple`, `v.is_named`, `v.arity`",
+            "compile-time descriptor `p` has no type property `.Type` / ^[Type] this descriptor has no type property",
+            "`f.Type` is a type, not a value / ^[f.Type] cannot use a type in an expression / help: use `@type_name(f.Type)` for its name as a `str`",
+            "compile-time descriptor `f` has no type property `.ValueType` / ^[ValueType] expected `.Type` / help: use `f.Type`",
+        ],
+    );
+}
+
+fn test_types_the_values_of_an_enum() {
+    tests.check(
+        "types: the values of an enum",
+        [],
+        "()",
+        [
+            "const for m in @members(E) {",
+            "    let a: m.ValueType;",
+            "    m.ValueType;",
+            "    let b: m.Type;",
+            "}",
+            "const for m in @members(F) {",
+            "    let a: m.ValueType;",
+            "    let b: m.ValueType<int, str>;",
+            "    m.ValueType;",
+            "}",
+            "const for m in @members(G) {",
+            "    let a: m.ValueType;",
+            "}",
+        ],
+        [
+            "type {unknown}",
+            "rejected",
+            "type {unknown}",
+            "type {unknown}",
+            "rejected",
+            "type {unknown}",
+            "type int",
+            "type {unknown}",
+            "rejected",
+            "type int",
+            "type {unknown}",
+            "rejected",
+            "type str",
+            "pure `enum` `E` has no backing type, so `m.ValueType` is not available / ^[ValueType] this pure enum has no backing type / help: guard with a nested `const if m.has_value { ... }` (`and` does not guard descriptor properties)",
+            "`m.ValueType` is a type, not a value / ^[m.ValueType] cannot use a type in an expression / help: use `@type_name(m.ValueType)` for its name as a `str`",
+            "compile-time descriptor `m` has no type property `.Type` / ^[Type] expected `.ValueType` / help: use `m.ValueType`",
+            "`m.ValueType` takes no type arguments / ^[m.ValueType<int, str>] unexpected type arguments",
+            "`m.ValueType` is a type, not a value / ^[m.ValueType] cannot use a type in an expression / help: use `@type_name(m.ValueType)` for its name as a `str`",
+        ],
+    );
+}
+
+fn test_misuse_read() {
+    tests.check(
+        "misuse: read",
+        [],
+        "(u: U)",
+        [
+            "const for f in @fields(S) {",
+            "    f;",
+            "}",
+            "const for m in @tuple_fields(tuple<int>) {",
+            "    m;",
+            "}",
+            "const match u as v(p) {",
+            "    v;",
+            "    p;",
+            "    const for f in @variant_fields(v) {",
+            "        f;",
+            "    }",
+            "}",
+            "const for m in @members(E) {",
+            "    m;",
+            "}",
+        ],
+        [
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "rejected",
+            "compile-time descriptor `f` cannot be used as a runtime value / ^[f] compile-time descriptors cannot escape to runtime / help: use `f.name`, `f.index`, `f.Type`, or `@field(x, f)`",
+            "compile-time descriptor `m` cannot be used as a runtime value / ^[m] compile-time descriptors cannot escape to runtime / help: use `m.index`, `m.Type`, or `@field(x, m)`",
+            "compile-time descriptor `v` cannot be used as a runtime value / ^[v] compile-time descriptors cannot escape to runtime / help: use `v.name`, `v.tag`, `v.arity`, `@variant_fields(v)`, or `const build v ...`",
+            "compile-time descriptor `p` cannot be used as a runtime value / ^[p] compile-time descriptors cannot escape to runtime / help: read its fields with `@field(p, f)`",
+            "compile-time descriptor `f` cannot be used as a runtime value / ^[f] compile-time descriptors cannot escape to runtime / help: use `f.index`, `f.Type`, or `@field(payload, f)`",
+            "compile-time descriptor `m` cannot be used as a runtime value / ^[m] compile-time descriptors cannot escape to runtime / help: use `m.name`, `m.ordinal`, `m.has_value`, or `const build m {}`",
+        ],
+    );
+}
+
+fn test_misuse_read_of_a_named_variant() {
+    tests.check(
+        "misuse: read, of a named variant",
+        ["union N { C(n: int) }"],
+        "(n: N)",
+        [
+            "const match n as v(p) {",
+            "    const for f in @variant_fields(v) {",
+            "        f;",
+            "    }",
+            "}",
+        ],
+        [
+            "rejected",
+            "compile-time descriptor `f` cannot be used as a runtime value / ^[f] compile-time descriptors cannot escape to runtime / help: use `f.name`, `f.index`, `f.Type`, or `@field(payload, f)`",
+        ],
+    );
+}
+
+fn test_misuse_assigned() {
+    tests.check(
+        "misuse: assigned",
+        [],
+        "(s: S)",
+        [
+            "const for f in @fields(S) {",
+            "    f = 1;",
+            "    f.name = \"a\";",
+            "    f.name.x = \"a\";",
+            "    s = 1;",
+            "    s.a = 1;",
+            "    s.b[0] = 1;",
+            "}",
+        ],
+        [
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "no descriptor",
+            "cannot assign to compile-time descriptor `f` / ^[f] compile-time descriptors are immutable",
+            "cannot assign to compile-time descriptor property `f.name` / ^[f.name] compile-time descriptor properties are read-only",
+        ],
+    );
+}
+
+fn test_misuse_hidden_by_a_local() {
+    tests.check(
+        "misuse: hidden by a local",
+        ["struct E2 { a: int }"],
+        "()",
+        [
+            "const for f in @fields(E2) {",
+            "    let f = 1;",
+            "    f;",
+            "    let g = 2;",
+            "    let (a, f) = (1, 2);",
+            "}",
+        ],
+        [
+            "1: int",
+            "rejected",
+            "2: int",
+            "another value: tuple<int, int>",
+            "local variable `f` cannot shadow compile-time descriptor `f` / ^[f] `f` is an active compile-time descriptor / -[f] descriptor bound here / help: pick a different variable name",
+            "local variable `f` cannot shadow compile-time descriptor `f` / ^[f] `f` is an active compile-time descriptor / -[f] descriptor bound here / help: pick a different variable name",
+        ],
+    );
+}
+
+fn test_names_another_descriptor() {
+    tests.check(
+        "names: another descriptor",
+        ["struct E2 { a: int }"],
+        "(u: U)",
+        [
+            "const for f in @fields(E2) {",
+            "    const for f in @tuple_fields(tuple<int, int>) {",
+            "        f.index;",
+            "    }",
+            "    const for _ in @tuple_fields(tuple<int>) {",
+            "        const for _ in @tuple_fields(tuple<int>) { }",
+            "    }",
+            "    const match u as f(f) { }",
+            "}",
+        ],
+        [
+            "0: int",
+            "1: int",
+            "compile-time descriptor `f` shadows an existing `f` in scope / ^[f] shadows an outer compile-time descriptor / -[f] previous descriptor bound here",
+            "compile-time descriptor `f` shadows an existing `f` in scope / ^[f] shadows an outer compile-time descriptor / -[f] previous descriptor bound here",
+            "compile-time descriptor `f` shadows an existing `f` in scope / ^[f] shadows an outer compile-time descriptor / -[f] previous descriptor bound here",
+        ],
+    );
+}
+
+fn test_names_a_local() {
+    tests.check(
+        "names: a local",
+        ["struct E2 { a: int }"],
+        "(x: int)",
+        [
+            "const for x in @fields(E2) {",
+            "    x.name;",
+            "}",
+            "const for _ in @fields(E2) { }",
+        ],
+        [
+            "\"a\": str",
+            "compile-time descriptor `x` shadows an existing `x` in scope / ^[x] shadows an in-scope variable or parameter / -[x] previous binding here",
+        ],
+    );
+}
+
+fn test_names_a_type() {
+    tests.check(
+        "names: a type",
+        [
+            "import std.io.IoError;",
+            "struct E2 { a: int }",
+            "struct Box<A> { a: A }",
+            "union Opt<A> { No, Yes(A) }",
+        ],
+        "<T: Eq>(x: T)",
+        [
+            "const for int in @fields(E2) { }",
+            "const for Result in @fields(E2) { }",
+            "const for S in @fields(E2) { }",
+            "const for E in @fields(E2) { }",
+            "const for Box in @fields(E2) { }",
+            "const for T in @fields(E2) { }",
+            "const for Opt in @fields(E2) { }",
+            "const for IoError in @fields(E2) { }",
+            "const for main in @fields(E2) { }",
+            "const for list in @fields(E2) { }",
+        ],
+        [
+            "compile-time descriptor `int` shadows an existing `int` in scope / ^[int] `int` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `Result` shadows an existing `Result` in scope / ^[Result] `Result` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `S` shadows an existing `S` in scope / ^[S] `S` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `E` shadows an existing `E` in scope / ^[E] `E` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `Box` shadows an existing `Box` in scope / ^[Box] `Box` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `T` shadows an existing `T` in scope / ^[T] `T` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `Opt` shadows an existing `Opt` in scope / ^[Opt] `Opt` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `IoError` shadows an existing `IoError` in scope / ^[IoError] `IoError` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `list` shadows an existing `list` in scope / ^[list] `list` names a type in scope / help: pick another descriptor name",
+        ],
+    );
+}
+
+pub fn run() {
+    test_properties_fields_of_a_struct();
+    test_properties_members_of_a_tuple();
+    test_properties_variants_of_a_union();
+    test_properties_fields_of_a_variant();
+    test_properties_members_of_a_pure_enum();
+    test_properties_members_with_values();
+    test_types_the_type_of_a_field();
+    test_types_the_type_of_a_member_of_a_tuple();
+    test_types_the_type_of_a_field_of_a_variant();
+    test_types_the_values_of_an_enum();
+    test_misuse_read();
+    test_misuse_read_of_a_named_variant();
+    test_misuse_assigned();
+    test_misuse_hidden_by_a_local();
+    test_names_another_descriptor();
+    test_names_a_local();
+    test_names_a_type();
+}
