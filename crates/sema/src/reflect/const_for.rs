@@ -112,7 +112,7 @@ impl Checker<'_> {
     ) -> ResolvedIter {
         self.validate_descriptor_binder(binder);
         let ty = self.resolve_type(ty_expr);
-        if self.generics.validating && self.contains_opaque_param(ty) {
+        if self.depends_on_param(ty) {
             return ResolvedIter::Deferred;
         }
         if ty == TypeId::ERROR {
@@ -159,7 +159,7 @@ impl Checker<'_> {
     ) -> ResolvedIter {
         self.validate_descriptor_binder(binder);
         let ty = self.resolve_type(ty_expr);
-        if self.generics.validating && self.contains_opaque_param(ty) {
+        if self.depends_on_param(ty) {
             return ResolvedIter::Deferred;
         }
         if ty == TypeId::ERROR {
@@ -193,7 +193,7 @@ impl Checker<'_> {
     ) -> ResolvedIter {
         self.validate_descriptor_binder(binder);
         let ty = self.resolve_type(ty_expr);
-        if self.generics.validating && self.contains_opaque_param(ty) {
+        if self.depends_on_param(ty) {
             return ResolvedIter::Deferred;
         }
         if ty == TypeId::ERROR {
@@ -310,7 +310,7 @@ impl Checker<'_> {
     ) -> ResolvedIter {
         self.validate_descriptor_binder(binder);
         let ty = self.resolve_type(ty_expr);
-        if self.generics.validating && self.contains_opaque_param(ty) {
+        if self.depends_on_param(ty) {
             return ResolvedIter::Deferred;
         }
         if ty == TypeId::ERROR {

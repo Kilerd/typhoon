@@ -270,7 +270,7 @@ impl Checker<'_> {
             return self.resolve_descriptor_build_target(ident, desc, build.target.span);
         }
         let ty = self.resolve_type(&build.target);
-        if self.generics.validating && self.contains_opaque_param(ty) {
+        if self.depends_on_param(ty) {
             return ResolvedBuild::Deferred;
         }
         if ty == TypeId::ERROR {

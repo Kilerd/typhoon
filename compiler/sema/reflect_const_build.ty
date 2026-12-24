@@ -192,7 +192,7 @@ fn resolve_target(c: Checker, build: ConstBuild, fields: BuildFields) -> Resolve
         }
     }
     let ty = c.resolve_type(build.target);
-    if c.generics.validating and reflect_opaque.contains_opaque_param(c, ty) {
+    if reflect_opaque.depends_on_param(c, ty) {
         return ResolvedTarget.Deferred;
     }
     if ty == types_defs.TYPE_ERROR {

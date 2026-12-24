@@ -377,3 +377,40 @@ fn main() {}
     assert_eq!(err.matches(mistake).count(), 2, "{err}");
     assert_eq!(err.matches("error: ").count(), 2, "{err}");
 }
+
+#[test]
+fn a_target_without_a_type_yet_is_checked_in_each_instance() {
+    // Without a bound on `T`, `Set<T>` is no type until `T` is known.
+    let found = dropped(
+        r#"
+struct Set<A: Hash> { a: A }
+union Slot<A: Hash> { Full(A), Empty }
+
+fn work(n: int) -> Result<int, str> { Ok(n) }
+
+fn f<T>(x: T) {
+    const for f in @fields(Set<T>) { work(1); }
+    const for m in @tuple_fields(tuple<int, Set<T>>) {
+        const if m.index == 0 { work(2); }
+    }
+    const for v in @variants(Slot<T>) {
+        const if v.is_unit { work(3); }
+    }
+    let set = const build Set<T> for f { work(4); x };
+}
+
+fn never<T>(x: T) {
+    const for f in @fields(Set<T>) { work(5); }
+    let set = const build Set<T> for f { work(6); x };
+}
+
+fn main() {
+    f(1);
+}
+"#,
+    );
+    assert_eq!(
+        found,
+        ["1 in f<int>", "2 in f<int>", "3 in f<int>", "4 in f<int>"]
+    );
+}
