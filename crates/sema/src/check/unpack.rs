@@ -11,6 +11,31 @@ use crate::check::Checker;
 use crate::hir;
 use crate::types::TypeId;
 
+/// The expression that a value being unpacked comes from.
+#[derive(Clone, Copy)]
+struct Origin<'a> {
+    expr: &'a ast::Expr,
+    /// Whether `expr` is the value itself, rather than one that has it
+    /// somewhere inside.
+    exact: bool,
+}
+
+impl<'a> Origin<'a> {
+    /// Where the member `index` of the value comes from.
+    fn member(self, index: usize) -> Origin<'a> {
+        match &self.expr.kind {
+            ast::ExprKind::Tuple(items) => Origin {
+                expr: &items[index],
+                ..self
+            },
+            _ => Origin {
+                exact: false,
+                ..self
+            },
+        }
+    }
+}
+
 impl Checker<'_> {
     /// `a, b = t`: the right-hand side is evaluated once into a temporary and
     /// then destructured (DESIGN §4.2). Every name must already be a local in
@@ -21,19 +46,30 @@ impl Checker<'_> {
         value: &ast::Expr,
         span: Span,
     ) -> Option<hir::Stmt> {
+        let from = Origin {
+            expr: value,
+            exact: true,
+        };
         let value = self.check_expr(value);
-        self.unpack_checked(targets, value, span)
+        self.unpack_checked(targets, value, from, span)
     }
 
-    /// Stores the members of an already-checked tuple into `targets`, which
-    /// `span` covers.
+    /// Stores the members of an already-checked tuple, which comes from
+    /// `from`, into `targets`, which `span` covers.
     fn unpack_checked(
         &mut self,
         targets: &[ast::Expr],
         value: hir::Expr,
+        from: Origin,
         span: Span,
     ) -> Option<hir::Stmt> {
-        let Some(members) = self.tuple_members(value.span, value.ty, targets.len(), span) else {
+        let what = if from.exact {
+            "this"
+        } else {
+            "a member of this"
+        };
+        let at = (from.expr.span, what);
+        let Some(members) = self.tuple_members(at, value.ty, targets.len(), span) else {
             for target in targets {
                 self.check_target_without_value(target);
             }
@@ -56,7 +92,7 @@ impl Checker<'_> {
                 ty: members[index],
                 span: target.span,
             };
-            if let Some(stmt) = self.assign_checked(target, member) {
+            if let Some(stmt) = self.assign_checked(target, member, from.member(index)) {
                 stmts.push(stmt);
             }
         }
@@ -67,6 +103,9 @@ impl Checker<'_> {
     /// it, which is already reported. An unknown name is bound anyway, so that
     /// reading it afterwards adds no diagnostic of its own.
     fn check_target_without_value(&mut self, target: &ast::Expr) {
+        if self.reject_descriptor_assign(target) {
+            return;
+        }
         match &target.kind {
             ast::ExprKind::Name(name) => self.declare_poisoned_local(name),
             ast::ExprKind::Tuple(items) => {
@@ -76,13 +115,26 @@ impl Checker<'_> {
             }
             _ => {
                 let value = self.error_expr(target.span);
-                self.assign_checked(target, value);
+                let from = Origin {
+                    expr: target,
+                    exact: true,
+                };
+                self.assign_checked(target, value, from);
             }
         }
     }
 
-    /// Stores an already-checked value into an assignment target.
-    fn assign_checked(&mut self, target: &ast::Expr, value: hir::Expr) -> Option<hir::Stmt> {
+    /// Stores an already-checked value, which comes from `from`, into an
+    /// assignment target.
+    fn assign_checked(
+        &mut self,
+        target: &ast::Expr,
+        value: hir::Expr,
+        from: Origin,
+    ) -> Option<hir::Stmt> {
+        if self.reject_descriptor_assign(target) {
+            return None;
+        }
         match &target.kind {
             ast::ExprKind::Name(name) => self.assign_checked_name(name, target.span, value),
             ast::ExprKind::Attribute { base, attr } => {
@@ -127,7 +179,7 @@ impl Checker<'_> {
                 let value = self.coerce(value, elem);
                 Some(hir::Stmt::SetIndex { list, index, value })
             }
-            ast::ExprKind::Tuple(items) => self.unpack_checked(items, value, target.span),
+            ast::ExprKind::Tuple(items) => self.unpack_checked(items, value, from, target.span),
             // The parser has already reported an invalid target.
             _ => None,
         }

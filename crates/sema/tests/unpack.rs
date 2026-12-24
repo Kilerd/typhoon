@@ -109,6 +109,88 @@ fn a_nested_tuple_of_targets_is_checked_against_its_member() {
     );
 }
 
+/// The one mistake of `main` must have the labels `expected`, each a part of the program and
+/// what is said about it.
+#[track_caller]
+fn points_at(body: &str, expected: &[(&str, &str)]) {
+    let err = check(body).expect_err("expected the program to be rejected");
+    assert_eq!(err.matches("error: ").count(), 1, "{err}");
+    let text = err.lines().find(|line| line.contains(" | "));
+    let lines: Vec<&str> = err.lines().collect();
+    let text = text.expect("the line is shown");
+    let marks = lines[lines.iter().position(|line| *line == text).unwrap() + 1];
+    for (part, label) in expected {
+        let column = text.find(part).expect("the part is on the line");
+        let mark = marks.get(column..column + part.len()).unwrap_or_default();
+        assert!(
+            mark.chars().all(|c| c == '^' || c == '-') && !mark.is_empty(),
+            "`{part}` is not marked in\n{err}"
+        );
+        assert!(err.contains(label), "missing `{label}` in\n{err}");
+    }
+    let marked = marks.chars().filter(|c| matches!(c, '^' | '-')).count();
+    let parts: usize = expected.iter().map(|(part, _)| part.len()).sum();
+    assert_eq!(marked, parts, "{err}");
+}
+
+#[test]
+fn a_value_that_cannot_be_unpacked_is_the_one_pointed_at() {
+    // The member of a tuple that is written out, at any level.
+    points_at(
+        "let mut a = 0;\na, (a, a) = (1, 2_0);",
+        &[("2_0", "this is an `int`")],
+    );
+    points_at(
+        "let mut a = 0;\na, (a, (a, a)) = (1, (2, True));",
+        &[("True", "this is a `bool`")],
+    );
+    points_at(
+        "let mut a = 0;\na, (a, a) = (1, (2, 3, 4));",
+        &[
+            ("(a, a)", "2 target(s) here"),
+            ("(2, 3, 4)", "this is `tuple<int, int, int>`"),
+        ],
+    );
+    // Any other value is pointed at as a whole.
+    points_at(
+        "let mut a = 0;\nlet pair = (1, 2);\na, (a, a) = pair;",
+        &[("pair", "a member of this is an `int`")],
+    );
+    points_at(
+        "let mut a = 0;\nlet pair = (1, 2);\na, (a, (a, a)) = (1, pair);",
+        &[("pair", "a member of this is an `int`")],
+    );
+    points_at("let mut a = 0;\na, a = 17;", &[("17", "this is an `int`")]);
+}
+
+#[test]
+fn a_descriptor_among_the_targets_is_reported_like_a_single_one() {
+    let head = "let mut a = 0;\nconst for f in @fields(Point) {\n";
+    let immutable = "cannot assign to compile-time descriptor `f`";
+    let read_only = "cannot assign to compile-time descriptor property `f.name`";
+    rejects(
+        &format!("{head}f = 1;\nf.name = \"a\";\n}}"),
+        &[immutable, read_only],
+    );
+    rejects(
+        &format!("{head}a, f = (1, 2);\na, (f.name, a) = (1, (\"a\", 2));\n}}"),
+        &[immutable, read_only],
+    );
+    // The other targets are checked as well, and so are all of them without a value.
+    rejects(
+        &format!("{head}(f, missing), a = ((1, 2), \"a\");\n}}"),
+        &[
+            immutable,
+            "cannot assign to undeclared variable `missing`",
+            "mismatched types: expected `int`, found `str`",
+        ],
+    );
+    rejects(
+        &format!("{head}f, (f.name, late) = 1;\nprint(late);\n}}"),
+        &["cannot unpack an `int`", immutable, read_only],
+    );
+}
+
 #[test]
 fn what_is_no_container_takes_no_item() {
     let head =

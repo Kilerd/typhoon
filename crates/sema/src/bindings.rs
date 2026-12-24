@@ -498,7 +498,8 @@ impl Checker<'_> {
             (Some(first), Some(last)) => first.name.span.merge(last.name.span),
             _ => span,
         };
-        let Some(members) = self.tuple_members(value.span, tuple_ty, elems.len(), targets) else {
+        let members = self.tuple_members((value.span, "this"), tuple_ty, elems.len(), targets);
+        let Some(members) = members else {
             poison(self);
             return None;
         };
@@ -587,12 +588,13 @@ impl Checker<'_> {
         false
     }
 
-    /// The member types of `ty`, the type of the value at `value`, when it
-    /// is a tuple of exactly `count` members; reports why it cannot be
-    /// unpacked otherwise. `span` covers the targets.
+    /// The member types of `ty`, the type of a value, when it is a tuple of
+    /// exactly `count` members; reports why it cannot be unpacked otherwise.
+    /// `at` is where the value comes from and what it is there, such as
+    /// `this`; `span` covers the targets.
     pub(crate) fn tuple_members(
         &mut self,
-        value: Span,
+        (at, what): (Span, &str),
         ty: TypeId,
         count: usize,
         span: Span,
@@ -604,7 +606,7 @@ impl Checker<'_> {
             let found = self.types.name(ty);
             self.error(
                 Diagnostic::error(format!("cannot unpack {}", a_type(&found)))
-                    .with_label(value, format!("this is {}", a_type(&found)))
+                    .with_label(at, format!("{what} is {}", a_type(&found)))
                     .with_help("only a tuple can be unpacked"),
             );
             return None;
@@ -618,7 +620,7 @@ impl Checker<'_> {
                     members.len()
                 ))
                 .with_label(span, format!("{count} target(s) here"))
-                .with_secondary(value, format!("this is `{}`", self.types.name(ty))),
+                .with_secondary(at, format!("{what} is `{}`", self.types.name(ty))),
             );
             return None;
         }

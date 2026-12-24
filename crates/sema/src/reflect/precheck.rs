@@ -12,13 +12,14 @@
 //! * instance-independent pairwise subsumption on nested `const match T` arms
 //!   (§4.14 #9, cached by `keyword` span);
 //! * value-position `const if` missing `else` (§4.14 #12);
-//! * nested descriptor shadowing outer descriptors, visible types or outer
-//!   type pattern binders, and inner `let`/pattern bindings shadowing active
-//!   descriptors (§4.14 #7).
+//! * nested descriptor shadowing outer descriptors, locals, visible types or
+//!   outer type pattern binders, and inner `let`/pattern bindings shadowing
+//!   active descriptors (§4.14 #7).
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
+use super::descriptors::{hides_descriptor_diag, hides_local_diag, hides_type_diag};
 use super::patterns::{
     ResolvedPatArg, ResolvedTypePat, brief_type_expr, has_nested_optional_union,
     is_none_or_optional_ast,
@@ -26,26 +27,32 @@ use super::patterns::{
 use crate::check::Checker;
 use crate::types::TypeId;
 
-/// Lexical stacks of enclosing descriptors and type-pattern binders during
-/// deferred static pre-checking.
+/// Lexical stacks of enclosing descriptors, type-pattern binders and locals
+/// during deferred static pre-checking.
 #[derive(Default)]
 struct PrecheckEnv {
     descriptors: Vec<(String, Span)>,
     type_binders: Vec<String>,
+    locals: Vec<(String, Span)>,
 }
 
 impl PrecheckEnv {
     fn find_desc(&self, name: &str) -> Option<Span> {
-        self.descriptors
-            .iter()
-            .rev()
-            .find(|(n, _)| n == name)
-            .map(|(_, s)| *s)
+        innermost(&self.descriptors, name)
+    }
+
+    fn find_local(&self, name: &str) -> Option<Span> {
+        innermost(&self.locals, name)
     }
 
     fn has_binder(&self, name: &str) -> bool {
         self.type_binders.iter().any(|b| b == name)
     }
+}
+
+/// Where the last of `names` called `name` is bound.
+fn innermost(names: &[(String, Span)], name: &str) -> Option<Span> {
+    names.iter().rev().find(|(n, _)| n == name).map(|(_, s)| *s)
 }
 
 impl Checker<'_> {
@@ -70,6 +77,7 @@ impl Checker<'_> {
     }
 
     fn precheck_block(&mut self, block: &ast::Block, env: &mut PrecheckEnv, in_value: bool) {
+        let mark = env.locals.len();
         let last_idx = block.stmts.len().saturating_sub(1);
         for (idx, stmt) in block.stmts.iter().enumerate() {
             let open_value =
@@ -79,6 +87,7 @@ impl Checker<'_> {
         if let Some(tail) = &block.tail {
             self.precheck_expr(tail, env, true);
         }
+        env.locals.truncate(mark);
     }
 
     fn precheck_stmt(&mut self, stmt: &ast::Stmt, env: &mut PrecheckEnv, open_value: bool) {
@@ -100,8 +109,10 @@ impl Checker<'_> {
             } => self.precheck_if_blocks(then, elifs, else_.as_ref(), env, open_value),
             ast::StmtKind::While { body, .. } => self.precheck_block(body, env, false),
             ast::StmtKind::For { var, body, .. } => {
+                let mark = env.locals.len();
                 self.precheck_local_name(var.as_str(), var.span, env);
                 self.precheck_block(body, env, false);
+                env.locals.truncate(mark);
             }
             ast::StmtKind::Match { arms, .. } => self.precheck_match_arms(arms, env, open_value),
             ast::StmtKind::Reflect(reflect) => match reflect.as_ref() {
@@ -161,8 +172,10 @@ impl Checker<'_> {
         in_value: bool,
     ) {
         for arm in arms {
+            let mark = env.locals.len();
             self.precheck_pattern_names(&arm.pattern, env);
             self.precheck_block(&arm.body, env, in_value);
+            env.locals.truncate(mark);
         }
     }
 
@@ -428,36 +441,24 @@ impl Checker<'_> {
         if name == "_" {
             return;
         }
-        if let Some(prev_span) = env.find_desc(name) {
-            self.error(
-                Diagnostic::error(format!(
-                    "compile-time descriptor `{name}` shadows an existing `{name}` in scope"
-                ))
-                .with_label(ident.span, "shadows an outer compile-time descriptor")
-                .with_secondary(prev_span, "previous descriptor bound here"),
-            );
-            return;
+        // What `env` has is not in the checker's scope yet. As in an instance,
+        // a descriptor of that name is reported first, then the innermost
+        // local, then a type.
+        let outer_desc = self.fn_state.reflect.bindings.contains(name);
+        if let Some(previous) = env.find_desc(name) {
+            self.error(hides_descriptor_diag(ident, previous));
+        } else if !outer_desc && let Some(previous) = env.find_local(name) {
+            self.error(hides_local_diag(ident, previous));
+        } else if !outer_desc && env.has_binder(name) && !self.fn_state.scope.contains(name) {
+            self.error(hides_type_diag(ident));
+        } else {
+            self.validate_descriptor_binder(ident);
         }
-        // A type that a pattern around it binds is not in the checker's
-        // scope yet. As in an instance, an enclosing descriptor or a local of
-        // that name is reported first.
-        if env.has_binder(name)
-            && !self.fn_state.reflect.bindings.contains(name)
-            && !self.fn_state.scope.contains(name)
-        {
-            self.error(
-                Diagnostic::error(format!(
-                    "compile-time descriptor `{name}` shadows an existing `{name}` in scope"
-                ))
-                .with_label(ident.span, format!("`{name}` names a type in scope"))
-                .with_help("pick another descriptor name"),
-            );
-            return;
-        }
-        self.validate_descriptor_binder(ident);
     }
 
-    fn precheck_local_name(&mut self, name: &str, span: Span, env: &PrecheckEnv) {
+    /// Binds a local, and reports it when it hides a descriptor.
+    fn precheck_local_name(&mut self, name: &str, span: Span, env: &mut PrecheckEnv) {
+        env.locals.push((name.to_string(), span));
         if let Some(desc_span) = env.find_desc(name) {
             self.error(
                 Diagnostic::error(format!(
@@ -475,7 +476,7 @@ impl Checker<'_> {
         let _ = self.check_local_shadows_descriptor(name, span);
     }
 
-    fn precheck_pattern_names(&mut self, pat: &ast::Pattern, env: &PrecheckEnv) {
+    fn precheck_pattern_names(&mut self, pat: &ast::Pattern, env: &mut PrecheckEnv) {
         match &pat.kind {
             ast::PatternKind::Binding { name, .. } => {
                 self.precheck_local_name(name.as_str(), name.span, env);

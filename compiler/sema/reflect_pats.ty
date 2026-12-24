@@ -50,26 +50,58 @@ pub union ResolvedPatArg {
     Error
 }
 
-# The descriptors and the type names that the constructs around a deferred body bind. That body
-# is looked at without being checked, so they stand for nothing yet.
+# What the constructs and blocks around a deferred body, and inside it around the point being
+# looked at, bind: descriptors, types and locals. That body is looked at without being checked, so
+# they stand for nothing yet.
 pub struct OuterNames {
     descriptors: list<tuple<str, tuple<int, int, int>>>
     type_binders: list<str>
+    locals: list<tuple<str, tuple<int, int, int>>>
 }
 
 impl OuterNames {
     pub fn new() -> Self {
-        return OuterNames(descriptors=[], type_binders=[]);
+        return OuterNames(descriptors=[], type_binders=[], locals=[]);
     }
 
     # Where the innermost descriptor `name` is bound.
     pub fn descriptor_span(self, name: str) -> tuple<int, int, int> | None {
-        for i in range(len(self.descriptors) - 1, -1, -1) {
-            if self.descriptors[i][0] == name {
-                return self.descriptors[i][1];
-            }
+        return innermost(self.descriptors, name);
+    }
+
+    # Where the innermost local `name` is bound.
+    pub fn local_span(self, name: str) -> tuple<int, int, int> | None {
+        return innermost(self.locals, name);
+    }
+}
+
+fn innermost(
+    names: list<tuple<str, tuple<int, int, int>>>,
+    name: str,
+) -> tuple<int, int, int> | None {
+    for i in range(len(names) - 1, -1, -1) {
+        if names[i][0] == name {
+            return names[i][1];
         }
-        return None;
+    }
+    return None;
+}
+
+# The opaque type parameters that a pattern has so far, each with the types that an instance may
+# have for all its places in the pattern.
+struct ParamTypes {
+    types: dict<int, list<int>>
+}
+
+impl ParamTypes {
+    # Leaves only `types` to `param`, and returns whether there is one.
+    fn narrow(self, param: int, types: list<int>) -> bool {
+        if param in self.types {
+            self.types[param] = [ty for ty in self.types[param] if ty in types];
+        } else {
+            self.types[param] = types;
+        }
+        return len(self.types[param]) > 0;
     }
 }
 
@@ -553,8 +585,9 @@ pub fn arm_depends_on_param(c: Checker, patterns: list<ResolvedTypePat>, subject
     if not c.generics.validating {
         return False;
     }
-    if reflect_opaque.depends_on_param(c, subject) {
-        return True;
+    let depends = reflect_opaque.depends_on_param(c, subject);
+    if depends or subject == types_defs.TYPE_ERROR {
+        return depends;
     }
     for pat in patterns {
         if match_type_pat(c, pat, subject) is not None {
@@ -569,10 +602,44 @@ pub fn arm_depends_on_param(c: Checker, patterns: list<ResolvedTypePat>, subject
 
 # Whether `pat` may match the type `subject` in some instance.
 fn may_match(c: Checker, pat: ResolvedTypePat, subject: int) -> bool {
+    let args = ParamTypes(types={});
+    if not may_match_with(c, pat, subject, args) {
+        return False;
+    }
+    for param in args.types {
+        if not any_may_be_arg(c, param, args.types[param]) {
+            return False;
+        }
+    }
+    return True;
+}
+
+# Whether an instance may have one of `types` for the opaque type parameter `param`. One that
+# breaks a bound, or `None`, is refused.
+fn any_may_be_arg(c: Checker, param: int, types: list<int>) -> bool {
+    for ty in types {
+        if ty != types_defs.TYPE_UNIT and keeps_bounds(c, ty, c.traits.opaque[param]) {
+            return True;
+        }
+    }
+    return False;
+}
+
+fn keeps_bounds(c: Checker, ty: int, bounds: list<int>) -> bool {
+    for id in bounds {
+        if not c.satisfies(ty, id) {
+            return False;
+        }
+    }
+    return True;
+}
+
+# `may_match`, but for what the types in `args` may be.
+fn may_match_with(c: Checker, pat: ResolvedTypePat, subject: int, args: ParamTypes) -> bool {
     match pat {
-        ResolvedTypePat.Concrete(ty) => { return may_become(c, ty, subject); }
-        ResolvedTypePat.Dependent(ty=ty, ..) => { return may_become(c, ty, subject); }
-        ResolvedTypePat.Error => { return may_become(c, types_defs.TYPE_ERROR, subject); }
+        ResolvedTypePat.Concrete(ty) => { return may_become(c, ty, subject, args); }
+        ResolvedTypePat.Dependent(ty=ty, ..) => { return may_become(c, ty, subject, args); }
+        ResolvedTypePat.Error => { return may_become(c, types_defs.TYPE_ERROR, subject, args); }
         _ => {}
     }
     let parts = parts_matched(c, pat, subject);
@@ -582,9 +649,9 @@ fn may_match(c: Checker, pat: ResolvedTypePat, subject: int) -> bool {
     for part in parts {
         let matches = match part[0] {
             ResolvedPatArg.Wildcard | ResolvedPatArg.Binder(_) => { True }
-            ResolvedPatArg.Concrete(ty) => { may_become(c, ty, part[1]) }
-            ResolvedPatArg.Dependent(ty=ty, ..) => { may_become(c, ty, part[1]) }
-            ResolvedPatArg.Error => { may_become(c, types_defs.TYPE_ERROR, part[1]) }
+            ResolvedPatArg.Concrete(ty) => { may_become(c, ty, part[1], args) }
+            ResolvedPatArg.Dependent(ty=ty, ..) => { may_become(c, ty, part[1], args) }
+            ResolvedPatArg.Error => { may_become(c, types_defs.TYPE_ERROR, part[1], args) }
         };
         if not matches {
             return False;
@@ -594,51 +661,81 @@ fn may_match(c: Checker, pat: ResolvedTypePat, subject: int) -> bool {
 }
 
 # Whether the type `pattern` may be the type `subject` in some instance: an opaque type parameter
-# in `pattern` may stand for any type, and `subject` has none in it.
-fn may_become(c: Checker, pattern: int, subject: int) -> bool {
+# in `pattern` may stand for any type that it may still have in `args`, and `subject` has none in
+# it.
+fn may_become(c: Checker, pattern: int, subject: int, args: ParamTypes) -> bool {
     if is_same(pattern, subject) {
         return True;
+    }
+    let param = opaque_param(c, pattern);
+    if param is not None {
+        return args.narrow(param, [subject]);
     }
     match (c.types.get(pattern), c.types.get(subject)) {
         (TypeKind.Error, _) => { return reflect_opaque.depends_on_param(c, pattern); }
         (TypeKind.Struct(p), TypeKind.Struct(s)) => {
             let (written, actual) = (c.types.class_info(p).path, c.types.class_info(s).path);
-            return c.is_opaque(p) or path_may_become(c, written, actual);
+            return path_may_become(c, written, actual, args);
         }
-        (TypeKind.Struct(p), _) => { return c.is_opaque(p); }
         (TypeKind.Enum(p), TypeKind.Enum(s)) => {
-            return path_may_become(c, c.types.enum_info(p).path, c.types.enum_info(s).path);
+            let (written, actual) = (c.types.enum_info(p).path, c.types.enum_info(s).path);
+            return path_may_become(c, written, actual, args);
         }
         (TypeKind.Tuple(p), TypeKind.Tuple(s)) => {
-            return all_may_become(c, c.types.tuple_members(p), c.types.tuple_members(s));
+            return all_may_become(c, c.types.tuple_members(p), c.types.tuple_members(s), args);
         }
-        (TypeKind.List(p), TypeKind.List(s)) => { return may_become(c, p, s); }
-        (TypeKind.Set(p), TypeKind.Set(s)) => { return may_become(c, p, s); }
-        (TypeKind.Optional(p), TypeKind.Optional(s)) => { return may_become(c, p, s); }
+        (TypeKind.Optional(p), TypeKind.Optional(s)) => {
+            let inner = opaque_param(c, p);
+            if inner is None {
+                return may_become(c, p, s, args);
+            }
+            # `T | None` is `T` for a `T` that has a `None` already.
+            return args.narrow(inner, [s, subject]);
+        }
+        (TypeKind.List(p), TypeKind.List(s)) => { return may_become(c, p, s, args); }
+        (TypeKind.Set(p), TypeKind.Set(s)) => { return may_become(c, p, s, args); }
         (TypeKind.Dict(p1, p2), TypeKind.Dict(s1, s2)) => {
-            return all_may_become(c, [p1, p2], [s1, s2]);
+            return all_may_become(c, [p1, p2], [s1, s2], args);
         }
         (TypeKind.Result(p1, p2), TypeKind.Result(s1, s2)) => {
-            return all_may_become(c, [p1, p2], [s1, s2]);
+            return all_may_become(c, [p1, p2], [s1, s2], args);
         }
         _ => { return False; }
     }
 }
 
-fn path_may_become(c: Checker, pattern: StructPath, subject: StructPath) -> bool {
+# The opaque type parameter that `ty` is, if any.
+fn opaque_param(c: Checker, ty: int) -> int | None {
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => { return if c.is_opaque(id) { id } else { None }; }
+        _ => { return None; }
+    }
+}
+
+fn path_may_become(
+    c: Checker,
+    pattern: StructPath,
+    subject: StructPath,
+    args: ParamTypes,
+) -> bool {
     return (
         pattern.module == subject.module
         and pattern.base == subject.base
-        and all_may_become(c, pattern.args, subject.args)
+        and all_may_become(c, pattern.args, subject.args, args)
     );
 }
 
-fn all_may_become(c: Checker, patterns: list<int>, subjects: list<int>) -> bool {
+fn all_may_become(
+    c: Checker,
+    patterns: list<int>,
+    subjects: list<int>,
+    args: ParamTypes,
+) -> bool {
     if len(patterns) != len(subjects) {
         return False;
     }
     for i in range(len(patterns)) {
-        if not may_become(c, patterns[i], subjects[i]) {
+        if not may_become(c, patterns[i], subjects[i], args) {
             return False;
         }
     }

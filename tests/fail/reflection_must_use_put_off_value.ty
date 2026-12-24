@@ -1,0 +1,97 @@
+# What a `const` construct gives has no type where the function is defined when a type
+# parameter chooses its value. A later statement that drops a part of it is then judged
+# in the instances, with a bound on the parameter as without one (RFC-0016 §4.11 #3).
+# milestone: M4
+# errors: 8
+# error: unused `Result` value
+
+fn work() -> Result<int, str> {
+    Ok(1)
+}
+
+fn bounded<T: Eq>(x: T, xs: list<Result<int, str>>) {
+    let ys = const match int {
+        T => { xs }
+        _ => { xs }
+    };
+    ys.pop();
+    let _ = ys.pop();
+}
+
+fn free<T>(x: T, xs: list<Result<int, str>>) {
+    let ys = const match int {
+        T => { xs }
+        _ => { xs }
+    };
+    ys.pop();
+    let _ = ys.pop();
+}
+
+# A written type is known at the definition, which reports the statement alone.
+fn annotated<T: Eq>(x: T, xs: list<Result<int, str>>) {
+    let ys: list<Result<int, str>> = const match int {
+        T => { xs }
+        _ => { xs }
+    };
+    ys.pop();
+}
+
+# Only an instance on `int` drops a `Result`.
+fn by_instance<T: Eq>(x: T, xs: list<Result<int, str>>) {
+    let ys = const if T == int { xs } else { [1] };
+    ys.pop();
+}
+
+# Behind other statements, and as the value of a block that nothing uses.
+fn later<T: Hash>(x: T, xs: list<Result<int, str>>, again: bool) {
+    let ys = const match T {
+        int => { xs }
+        _ => { xs }
+    };
+    let zs = ys;
+    for z in [1, 2] {
+        zs.pop();
+    }
+    if again {
+        ys.pop()
+    }
+    match zs.pop() {
+        Ok(_) => { ys.pop(); }
+        Err(_) => {}
+    }
+}
+
+# The definition does not know that `maybe` is a list after the construct.
+fn narrowed<T: Eq>(x: T, maybe: list<Result<int, str>> | None) {
+    const if T == int {
+        if maybe is None { return; }
+    } else {
+        if maybe is None { return; }
+    }
+    maybe.pop();
+}
+
+# An item whose type is the parameter is no `Result` to the function.
+fn elements<T: Eq>(xs: list<T>) {
+    let ys = const match int {
+        T => { 1 }
+        _ => { 2 }
+    };
+    xs.pop();
+    print(ys);
+}
+
+fn main() {
+    let xs: list<Result<int, str>> = [work(), work(), work()];
+    bounded(1, xs);
+    bounded("a", xs);
+    free(1, xs);
+    free("a", xs);
+    annotated(1, xs);
+    by_instance("a", xs);
+    by_instance(1, xs);
+    later(1, xs, True);
+    narrowed(1, xs);
+    narrowed("a", xs);
+    elements(xs);
+}

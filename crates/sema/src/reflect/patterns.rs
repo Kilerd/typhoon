@@ -5,7 +5,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use crate::check::Checker;
-use crate::types::{EnumKind, StructPath, Type, TypeId};
+use crate::types::{EnumKind, StructId, StructPath, Type, TypeId};
 
 /// A validated type pattern for one arm of `const match T`.
 pub(super) enum ResolvedTypePat {
@@ -40,6 +40,27 @@ pub(super) enum ResolvedPatArg {
     Concrete(TypeId),
     Dependent { ty: TypeId, key: String },
     Error,
+}
+
+/// The opaque type parameters that a pattern has so far, each with the types
+/// that an instance may have for all its places in the pattern.
+#[derive(Default)]
+struct ParamTypes(Vec<(StructId, Vec<TypeId>)>);
+
+impl ParamTypes {
+    /// Leaves only `types` to `param`, and returns whether there is one.
+    fn narrow(&mut self, param: StructId, types: &[TypeId]) -> bool {
+        match self.0.iter_mut().find(|(known, _)| *known == param) {
+            Some((_, left)) => {
+                left.retain(|ty| types.contains(ty));
+                !left.is_empty()
+            }
+            None => {
+                self.0.push((param, types.to_vec()));
+                true
+            }
+        }
+    }
 }
 
 impl Checker<'_> {
@@ -345,43 +366,66 @@ impl Checker<'_> {
     /// are in `subject`, or in the first pattern that an instance may match
     /// (RFC-0016 §4.11 #2).
     pub(super) fn arm_depends_on_param(
-        &self,
+        &mut self,
         resolved: &[ResolvedTypePat],
         subject: TypeId,
     ) -> bool {
         if !self.generics.validating {
             return false;
         }
-        if self.depends_on_param(subject) {
-            return true;
+        let depends = self.depends_on_param(subject);
+        if depends || subject == TypeId::ERROR {
+            return depends;
         }
-        let may_equal = |expected, ty| self.may_become(expected, ty);
-        resolved
-            .iter()
-            .find(|pat| self.match_type_pat_by(pat, subject, &may_equal).is_some())
-            .is_some_and(|pat| self.match_type_pat(pat, subject).is_none())
+        for pat in resolved {
+            if self.match_type_pat(pat, subject).is_some() {
+                return false;
+            }
+            if self.may_match(pat, subject) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `pat` may match the type `subject` in some instance.
+    fn may_match(&mut self, pat: &ResolvedTypePat, subject: TypeId) -> bool {
+        let mut args = ParamTypes::default();
+        let mut same = |pattern, ty| self.may_become(pattern, ty, &mut args);
+        self.match_type_pat_by(pat, subject, &mut same).is_some()
+            && args
+                .0
+                .iter()
+                .all(|(param, types)| types.iter().any(|&ty| self.may_be_arg(*param, ty)))
+    }
+
+    /// Whether an instance may have the type `ty` for the opaque type
+    /// parameter `param`. One that breaks a bound, or `None`, is refused.
+    fn may_be_arg(&mut self, param: StructId, ty: TypeId) -> bool {
+        let bounds = self.traits.opaque.get(&param).cloned().unwrap_or_default();
+        ty != TypeId::UNIT && bounds.into_iter().all(|id| self.satisfies(ty, id))
     }
 
     /// Whether the type `pattern` may be the type `subject` in some instance:
-    /// an opaque type parameter in `pattern` may stand for any type, and
-    /// `subject` has none in it.
-    fn may_become(&self, pattern: TypeId, subject: TypeId) -> bool {
+    /// an opaque type parameter in `pattern` may stand for any type that it
+    /// may still have in `args`, and `subject` has none in it.
+    fn may_become(&self, pattern: TypeId, subject: TypeId, args: &mut ParamTypes) -> bool {
         if same_type(pattern, subject) {
             return true;
         }
-        let all = |patterns: &[TypeId], subjects: &[TypeId]| {
+        let mut all = |patterns: &[TypeId], subjects: &[TypeId]| {
             patterns.len() == subjects.len()
                 && patterns
                     .iter()
                     .zip(subjects)
-                    .all(|(&p, &s)| self.may_become(p, s))
+                    .all(|(&p, &s)| self.may_become(p, s, args))
         };
-        let of_path = |p: &StructPath, s: &StructPath| {
+        let mut of_path = |p: &StructPath, s: &StructPath| {
             p.module == s.module && p.base == s.base && all(&p.args, &s.args)
         };
         match (self.types.get(pattern), self.types.get(subject)) {
             (Type::Error, _) => self.depends_on_param(pattern),
-            (Type::Struct(p), _) if self.is_opaque(p) => true,
+            (Type::Struct(p), _) if self.is_opaque(p) => args.narrow(p, &[subject]),
             (Type::Struct(p), Type::Struct(s)) => {
                 of_path(&self.types.class(p).path, &self.types.class(s).path)
             }
@@ -391,9 +435,14 @@ impl Checker<'_> {
             (Type::Tuple(p), Type::Tuple(s)) => {
                 all(self.types.tuple_members(p), self.types.tuple_members(s))
             }
-            (Type::List(p), Type::List(s))
-            | (Type::Set(p), Type::Set(s))
-            | (Type::Optional(p), Type::Optional(s)) => self.may_become(p, s),
+            (Type::Optional(p), Type::Optional(s)) => match self.types.get(p) {
+                // `T | None` is `T` for a `T` that has a `None` already.
+                Type::Struct(param) if self.is_opaque(param) => args.narrow(param, &[s, subject]),
+                _ => self.may_become(p, s, args),
+            },
+            (Type::List(p), Type::List(s)) | (Type::Set(p), Type::Set(s)) => {
+                self.may_become(p, s, args)
+            }
             (Type::Dict(p1, p2), Type::Dict(s1, s2))
             | (Type::Result(p1, p2), Type::Result(s1, s2)) => all(&[p1, p2], &[s1, s2]),
             _ => false,
@@ -407,7 +456,7 @@ impl Checker<'_> {
         pat: &ResolvedTypePat,
         subject: TypeId,
     ) -> Option<Vec<(String, TypeId)>> {
-        self.match_type_pat_by(pat, subject, &same_type)
+        self.match_type_pat_by(pat, subject, &mut same_type)
     }
 
     /// [`Checker::match_type_pat`], where `same` tells whether a type written
@@ -416,7 +465,7 @@ impl Checker<'_> {
         &self,
         pat: &ResolvedTypePat,
         subject: TypeId,
-        same: &dyn Fn(TypeId, TypeId) -> bool,
+        same: &mut dyn FnMut(TypeId, TypeId) -> bool,
     ) -> Option<Vec<(String, TypeId)>> {
         let mut out = Vec::new();
         let matched = match pat {
@@ -553,7 +602,7 @@ fn same_type(a: TypeId, b: TypeId) -> bool {
 fn match_pat_arg(
     arg: &ResolvedPatArg,
     ty: TypeId,
-    same: &dyn Fn(TypeId, TypeId) -> bool,
+    same: &mut dyn FnMut(TypeId, TypeId) -> bool,
     out: &mut Vec<(String, TypeId)>,
 ) -> bool {
     match arg {

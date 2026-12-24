@@ -121,7 +121,7 @@ impl Checker<'_> {
             .filter(|_| self.distinct_let_names(elems))
             .and_then(|ty| {
                 let targets = targets_span(elems, span);
-                self.tuple_members(parts.span(), ty, elems.len(), targets)
+                self.tuple_members((parts.span(), "this"), ty, elems.len(), targets)
                     .map(|members| (ty, members))
             });
         let Some((tuple_ty, members)) = members else {

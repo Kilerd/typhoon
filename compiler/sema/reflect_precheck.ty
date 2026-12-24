@@ -71,38 +71,51 @@ impl Precheck {
         }
     }
 
+    # Forgets the locals bound since there were `mark` of them.
+    fn leave(self, mark: int) {
+        while len(self.outer.locals) > mark {
+            let _ = self.outer.locals.pop();
+        }
+    }
+
     # Reports the descriptor `ident` when it hides another one, a local or a type.
     fn descriptor(self, ident: Ident) {
-        if ident.as_str() == "_" {
+        let name = ident.as_str();
+        if name == "_" {
             return;
         }
-        let previous = self.outer.descriptor_span(ident.as_str());
-        if previous is not None {
-            reflect_desc.report_nested_descriptor(self.c, ident, previous);
-        } else if self.hides_type_binder(ident.as_str()) {
-            let label = f"`{ident.as_str()}` names a type in scope";
-            let diag = reflect_desc.shadowing_diag(ident, label);
-            diag.add_help("pick another descriptor name");
-            self.c.error(diag);
-        } else {
+        let descriptor = self.outer.descriptor_span(name);
+        if descriptor is not None {
+            reflect_desc.report_nested_descriptor(self.c, ident, descriptor);
+        } else if not self.hides_inner_name(ident) {
             reflect_desc.validate_descriptor_binder(self.c, ident);
         }
     }
 
-    # Whether a descriptor `name` hides a type that a pattern around it binds, which is not in
-    # the scope of the checker yet. As in an instance, an enclosing descriptor or a local of that
-    # name is reported first.
-    fn hides_type_binder(self, name: str) -> bool {
-        let state = self.c.fn_state;
-        return (
-            name in self.outer.type_binders
-            and not state.reflect.bindings.contains(name)
-            and not state.scope.contains(name)
-        );
+    # Reports the descriptor `ident` when it hides a local or a type that the deferred body
+    # binds, and returns whether it does. Those are not in the scope of the checker yet. As in an
+    # instance, a descriptor of that name is reported first, then the innermost local, then a
+    # type.
+    fn hides_inner_name(self, ident: Ident) -> bool {
+        let (name, state) = (ident.as_str(), self.c.fn_state);
+        if state.reflect.bindings.contains(name) {
+            return False;
+        }
+        let local = self.outer.local_span(name);
+        if local is not None {
+            reflect_desc.report_hidden_local(self.c, ident, local);
+            return True;
+        }
+        if name in self.outer.type_binders and not state.scope.contains(name) {
+            reflect_desc.report_hidden_type(self.c, ident);
+            return True;
+        }
+        return False;
     }
 
-    # Reports the local `ident` when it hides a descriptor.
+    # Binds the local `ident`, and reports it when it hides a descriptor.
     fn local(self, ident: Ident) {
+        self.outer.locals.append((ident.as_str(), ident.span));
         let previous = self.outer.descriptor_span(ident.as_str());
         if previous is None {
             let _ = self.c.check_local_shadows_descriptor(ident.as_str(), ident.span);
@@ -111,7 +124,7 @@ impl Precheck {
         }
     }
 
-    # Reports the names that a pattern of a `match` binds when they hide descriptors.
+    # Binds the names in a pattern of a `match`, and reports those that hide descriptors.
     fn pattern(self, pattern: Pattern) {
         match pattern.kind {
             PatternKind.Binding(name=name, ..) => { self.local(name); }
@@ -143,6 +156,7 @@ impl Precheck {
     # ---- Blocks ----
 
     fn block(self, block: Block, in_value: bool) {
+        let mark = len(self.outer.locals);
         let last = len(block.stmts) - 1;
         for i in range(len(block.stmts)) {
             let ends = in_value and i == last and block.tail is None;
@@ -152,6 +166,7 @@ impl Precheck {
         if tail is not None {
             self.value(tail, True);
         }
+        self.leave(mark);
     }
 
     # `is_value` is whether the statement is the value of its block.
@@ -177,8 +192,10 @@ impl Precheck {
             }
             StmtKind.While(body=body, ..) => { self.block(body, False); }
             StmtKind.For(var=var, body=body, ..) => {
+                let mark = len(self.outer.locals);
                 self.local(var);
                 self.block(body, False);
+                self.leave(mark);
             }
             StmtKind.Match(arms=arms, ..) => { self.arms(arms, is_value); }
             StmtKind.Reflect(ReflectStmt.ConstMatch(dispatch)) => {
@@ -223,8 +240,10 @@ impl Precheck {
 
     fn arms(self, arms: list<MatchArm>, is_value: bool) {
         for arm in arms {
+            let mark = len(self.outer.locals);
             self.pattern(arm.pattern);
             self.block(arm.body, is_value);
+            self.leave(mark);
         }
     }
 

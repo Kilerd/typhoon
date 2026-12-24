@@ -1,0 +1,242 @@
+# Self-tests of which arm of a `const match` the definition of a template takes, when its patterns
+# name type parameters, and of what an instance says about a value that the definition put off.
+
+import sema.s1b_tests_support as tests;
+
+fn test_arms_that_no_type_argument_can_take() {
+    tests.rejects(
+        "arms that no type argument can take",
+        [
+            "struct P<A, B> { a: A, b: B }",
+            "fn r(n: int) -> Result<int, str> { Ok(n) }",
+            "fn f<T, U>(x: T, y: U) {",
+            "    const match tuple<int, str> {",
+            "tuple<T, T> => { r(1); }",
+            "_ => { r(2); } }",
+            "    const match dict<str, P<int, list<str>>> {",
+            "dict<K, P<T, list<T>>> => { r(3); }",
+            "_ => { r(4); } }",
+            "    const match Result<tuple<int, bool>, tuple<str, bool>> {",
+            "Result<tuple<T, U>, tuple<T, U>> => { r(5); }",
+            "_ => { r(6); } }",
+            "    const match tuple<int | None, str | None> {",
+            "tuple<T | None, T | None> => { r(7); }",
+            "_ => { r(8); } }",
+            "    const match tuple<Result<None, str>, int> {",
+            "tuple<Result<T, str>, int> => { r(9); }",
+            "_ => { r(10); } }",
+            "    const match tuple<int, str> {",
+            "tuple<T, int> => { r(11); }",
+            "tuple<U, U> => { r(12); }",
+            "tuple<T, str> => { r(13); }",
+            "_ => { r(14); } }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "unused `Result` value / ^[r(2)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(4)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(6)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(8)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(10)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_arms_whose_type_breaks_a_bound() {
+    tests.rejects(
+        "arms whose type breaks a bound",
+        [
+            "trait N {",
+            "    fn name(self) -> str;",
+            "    fn all(self) {",
+            "        const match int {",
+            "Self => { r(1); }",
+            "_ => { r(2); } }",
+            "    }",
+            "}",
+            "@derive(Eq)",
+            "struct B<A> { a: A }",
+            "fn r(n: int) -> Result<int, str> { Ok(n) }",
+            "fn f<T: Hash>(x: T) {",
+            "    const match float {",
+            "T => { r(3); }",
+            "_ => { r(4); } }",
+            "    const match tuple<list<int> | None, int> {",
+            "tuple<T | None, int> => { r(5); }",
+            "_ => { r(6); } }",
+            "}",
+            "fn g<T: Eq>(x: T) {",
+            "    const match B<set<int>> {",
+            "T => { r(7); }",
+            "_ => { r(8); } }",
+            "}",
+            "fn h<T: N>(x: T) {",
+            "    const match int {",
+            "T => { r(9); }",
+            "_ => { r(10); } }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "unused `Result` value / ^[r(2)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(4)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(6)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(8)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(10)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_arms_that_some_type_argument_takes() {
+    tests.rejects(
+        "arms that some type argument takes",
+        [
+            "trait N { fn name(self) -> str; }",
+            "@derive(Eq)",
+            "struct B<A> { a: A }",
+            "struct S { a: int }",
+            "impl N for S { fn name(self) -> str { \"s\" } }",
+            "fn r(n: int) -> Result<int, str> { Ok(n) }",
+            "fn f<T, U>(x: T, y: U) {",
+            "    const match tuple<int, list<int>> {",
+            "tuple<T, list<T>> => { r(1); }",
+            "_ => { r(2); } }",
+            "    const match tuple<int | None, int | None> {",
+            "tuple<T | None, T> => { r(3); }",
+            "_ => { r(4); } }",
+            "    const match tuple<int, str> {",
+            "tuple<T, U> => { r(5); }",
+            "_ => { r(6); } }",
+            "}",
+            "fn g<T: Hash>(x: T) {",
+            "    const match tuple<int | None, bool> {",
+            "tuple<T | None, bool> => { r(7); }",
+            "_ => { r(8); } }",
+            "}",
+            "fn h<T: Eq>(x: T) {",
+            "    const match B<list<int>> {",
+            "T => { r(9); }",
+            "_ => { r(10); } }",
+            "}",
+            "fn i<T: N>(x: T) {",
+            "    const match S {",
+            "T => { r(11); }",
+            "_ => { r(12); } }",
+            "}",
+            "fn main() {",
+            "    let n: int | None = 1;",
+            "    f(1, \"s\");",
+            "    f(n, 1);",
+            "    g(1);",
+            "    g(\"s\");",
+            "    h(B(a=[1]));",
+            "    h(1);",
+            "    i(S(a=1));",
+            "}",
+        ],
+        [
+            "unused `Result` value / ^[r(1)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1, \"s\")] `f<int, str>` instantiated here / note: in instantiation of `f<int, str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(4)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1, \"s\")] `f<int, str>` instantiated here / note: in instantiation of `f<int, str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(5)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1, \"s\")] `f<int, str>` instantiated here / note: in instantiation of `f<int, str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(2)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(n, 1)] `f<int | None, int>` instantiated here / note: in instantiation of `f<int | None, int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(3)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(n, 1)] `f<int | None, int>` instantiated here / note: in instantiation of `f<int | None, int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(6)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(n, 1)] `f<int | None, int>` instantiated here / note: in instantiation of `f<int | None, int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(7)] this `Result<int, str>` may hold an error that would be silently dropped / -[g(1)] `g<int>` instantiated here / note: in instantiation of `g<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(8)] this `Result<int, str>` may hold an error that would be silently dropped / -[g(\"s\")] `g<str>` instantiated here / note: in instantiation of `g<str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(9)] this `Result<int, str>` may hold an error that would be silently dropped / -[h(B(a=[1]))] `h<B<list<int>>>` instantiated here / note: in instantiation of `h<B<list<int>>>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(10)] this `Result<int, str>` may hold an error that would be silently dropped / -[h(1)] `h<int>` instantiated here / note: in instantiation of `h<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(11)] this `Result<int, str>` may hold an error that would be silently dropped / -[i(S(a=1))] `i<S>` instantiated here / note: in instantiation of `i<S>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_dropped_parts_of_a_value_that_was_put_off() {
+    tests.rejects(
+        "dropped parts of a value that was put off",
+        [
+            "fn f<T: Eq>(x: T, xs: list<Result<int, str>>, c: bool) {",
+            "    let a = const match int {",
+            "T => { xs }",
+            "_ => { xs } };",
+            "    a.pop();",
+            "    let _ = a.pop();",
+            "    if c { a.pop(); } else { print(1); }",
+            "    if c { a.pop() }",
+            "    let b = a;",
+            "    while c { b.pop(); }",
+            "}",
+            "fn g<T>(x: T, xs: list<Result<int, str>>, c: bool) {",
+            "    let d = const if T == int { xs } else { [1] };",
+            "    d.pop();",
+            "    let _ = d.pop();",
+            "}",
+            "fn h<T: Eq>(x: T, xs: list<Result<int, str>>) {",
+            "    let e: list<Result<int, str>> = const match int {",
+            "T => { xs }",
+            "_ => { xs } };",
+            "    e.pop();",
+            "}",
+            "fn i<T: Eq>(x: T, o: list<Result<int, str>> | None) {",
+            "    const if T == int { if o is None { return; } } else { if o is None { return; } }",
+            "    o.pop();",
+            "}",
+            "fn j<T: Eq>(x: T, xs: list<Result<int, str>>) {",
+            "    let k = const if T == int { xs } else { xs };",
+            "    k.pop();",
+            "}",
+            "fn main() {",
+            "    let xs: list<Result<int, str>> = [];",
+            "    f(1, xs, True);",
+            "    f(\"s\", xs, True);",
+            "    g(\"s\", xs, True);",
+            "    g(1, xs, True);",
+            "    h(1, xs);",
+            "    i(1, xs);",
+            "}",
+        ],
+        [
+            "unused `Result` value / ^[e.pop()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[a.pop()] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1, xs, True)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[a.pop()] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1, xs, True)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[a.pop()] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1, xs, True)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[b.pop()] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1, xs, True)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[d.pop()] this `Result<int, str>` may hold an error that would be silently dropped / -[g(1, xs, True)] `g<int>` instantiated here / note: in instantiation of `g<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[o.pop()] this `Result<int, str>` may hold an error that would be silently dropped / -[i(1, xs)] `i<int>` instantiated here / note: in instantiation of `i<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_dropped_items_of_the_type_of_a_parameter() {
+    tests.accepts(
+        "dropped items of the type of a parameter",
+        [
+            "fn f<T: Eq>(xs: list<T>) {",
+            "    const match int {",
+            "T => {}",
+            "_ => {} }",
+            "    xs.pop();",
+            "}",
+            "fn main() {",
+            "    let xs: list<Result<int, str>> = [];",
+            "    f(xs);",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local xs: list<Result<int, str>>",
+            "  xs = []:list<Result<int, str>>",
+            "  f<Result<int, str>>(xs:list<Result<int, str>>):None",
+            "fn f<Result<int, str>>(xs: list<Result<int, str>>) -> None [id=1, sym=ty_user_f.LResult.Lint.Cstr.G.G, mod=<entry>]",
+            "  xs:list<Result<int, str>>.pop():Result<int, str>",
+        ],
+    );
+}
+
+pub fn run() {
+    test_arms_that_no_type_argument_can_take();
+    test_arms_whose_type_breaks_a_bound();
+    test_arms_that_some_type_argument_takes();
+    test_dropped_parts_of_a_value_that_was_put_off();
+    test_dropped_items_of_the_type_of_a_parameter();
+}

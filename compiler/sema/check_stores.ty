@@ -128,6 +128,23 @@ fn check_index_assign(c: Checker, base: Expr, index: Expr, value: Expr) -> HirSt
     return HirStmt.SetIndex(list=container, index=at, value=stored);
 }
 
+# The expression `expr` that a value being unpacked comes from. `exact` is whether it is the value
+# itself, rather than one that has it somewhere inside.
+struct Origin {
+    expr: Expr
+    exact: bool
+}
+
+impl Origin {
+    # Where the member `index` of the value comes from.
+    fn member(self, index: int) -> Origin {
+        match self.expr.kind {
+            ExprKind.Tuple(items) => { return Origin(expr=items[index], exact=self.exact); }
+            _ => { return Origin(expr=self.expr, exact=False); }
+        }
+    }
+}
+
 # `a, b = t`: the right-hand side is evaluated once into a temporary and then
 # destructured. Every name must already be a local in scope.
 fn check_unpack_assign(
@@ -136,17 +153,20 @@ fn check_unpack_assign(
     expr: Expr,
     span: tuple<int, int, int>,
 ) -> HirStmt | None {
-    return unpack_checked(c, targets, c.check_expr(expr), span);
+    return unpack_checked(c, targets, c.check_expr(expr), Origin(expr=expr, exact=True), span);
 }
 
-# Stores the members of an already checked tuple into `targets`, which `span` covers.
+# Stores the members of an already checked tuple, which comes from `origin`, into `targets`, which
+# `span` covers.
 fn unpack_checked(
     c: Checker,
     targets: list<Expr>,
     value: HirExpr,
+    origin: Origin,
     span: tuple<int, int, int>,
 ) -> HirStmt | None {
-    let members = c.tuple_members(value.span, value.ty, len(targets), span);
+    let what = if origin.exact { "this" } else { "a member of this" };
+    let members = c.tuple_members(origin.expr.span, what, value.ty, len(targets), span);
     if members is None {
         for target in targets {
             check_target_without_value(c, target);
@@ -159,7 +179,7 @@ fn unpack_checked(
         let at = targets[i].span;
         let read = HirExpr.new(HirExprKind.Local(temp), value.ty, at);
         let member = HirExpr.new(HirExprKind.TupleGet(tuple=read, index=i), members[i], at);
-        let stmt = assign_checked(c, targets[i], member);
+        let stmt = assign_checked(c, targets[i], member, origin.member(i));
         if stmt is not None {
             stmts.append(stmt);
         }
@@ -171,6 +191,9 @@ fn unpack_checked(
 # already reported. An unknown name is bound anyway, so that reading it afterwards adds no
 # diagnostic of its own.
 fn check_target_without_value(c: Checker, target: Expr) {
+    if c.reject_descriptor_assign(target) {
+        return;
+    }
     match target.kind {
         ExprKind.Name(name) => { c.declare_poisoned_local(name); }
         ExprKind.Tuple(items) => {
@@ -178,12 +201,18 @@ fn check_target_without_value(c: Checker, target: Expr) {
                 check_target_without_value(c, item);
             }
         }
-        _ => { let _ = assign_checked(c, target, c.error_expr(target.span)); }
+        _ => {
+            let origin = Origin(expr=target, exact=True);
+            let _ = assign_checked(c, target, c.error_expr(target.span), origin);
+        }
     }
 }
 
-# Stores an already checked value into an assignment target.
-fn assign_checked(c: Checker, target: Expr, value: HirExpr) -> HirStmt | None {
+# Stores an already checked value, which comes from `origin`, into an assignment target.
+fn assign_checked(c: Checker, target: Expr, value: HirExpr, origin: Origin) -> HirStmt | None {
+    if c.reject_descriptor_assign(target) {
+        return None;
+    }
     match target.kind {
         ExprKind.Name(name) => { return c.assign_checked_name(name, target.span, value); }
         ExprKind.Attribute(base=base, attr=attr) => {
@@ -205,7 +234,7 @@ fn assign_checked(c: Checker, target: Expr, value: HirExpr) -> HirStmt | None {
         ExprKind.Index(base=base, index=index) => {
             return assign_checked_index(c, base, index, value);
         }
-        ExprKind.Tuple(items) => { return unpack_checked(c, items, value, target.span); }
+        ExprKind.Tuple(items) => { return unpack_checked(c, items, value, origin, target.span); }
         # The parser has already reported an invalid target.
         _ => { return None; }
     }

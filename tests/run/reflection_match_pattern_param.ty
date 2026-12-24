@@ -8,6 +8,12 @@
 # expect: other
 # expect: first
 # expect: first
+# expect: same
+# expect: different
+# expect: optional
+# expect: no optional
+# expect: a key
+# expect: no key
 
 fn work() -> Result<int, str> {
     Ok(1)
@@ -43,6 +49,30 @@ fn decided<T>(x: T) {
     }
 }
 
+# `T` is the same type at both places, and `T | None` is `T` when that has a `None`.
+fn repeated<T>(x: T) {
+    const match tuple<int, list<int>> {
+        tuple<T, list<T>> => { print("same"); }
+        _ => { print("different"); }
+    }
+}
+
+fn repeated_optional<T>(x: T) {
+    const match tuple<int | None, int | None> {
+        tuple<T | None, T> => { print("optional"); }
+        _ => { print("no optional"); }
+    }
+}
+
+# A `float` has no `Hash`, so `T` may be the `int` alone.
+fn bounded<T: Hash>(x: T) {
+    const match tuple<float, int> {
+        tuple<T, int> => { work(); }
+        tuple<float, T> => { print("a key"); }
+        _ => { print("no key"); }
+    }
+}
+
 fn main() {
     whole(1);
     whole("a");
@@ -50,4 +80,11 @@ fn main() {
     dropped_by_int("a");
     decided(1);
     decided("a");
+    repeated(1);
+    repeated("a");
+    let maybe: int | None = 1;
+    repeated_optional(maybe);
+    repeated_optional(1);
+    bounded(1);
+    bounded("a");
 }
