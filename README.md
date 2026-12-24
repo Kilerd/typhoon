@@ -103,6 +103,11 @@ across module boundaries. It runs on both backends as part of the test suite.
 
 ## Playground
 
+> **Maintenance paused.** Since `v0.1.0`, development is about the self-hosted
+> native compiler ([Self-hosting](#self-hosting-bootstrap)), and the browser
+> playground is not maintained. It may be picked up again later, on top of the
+> self-hosted compiler. What follows describes it as it is.
+
 Write and run Typhoon in your browser: <https://kilerd.github.io/typhoon/>.
 The real compiler runs as WebAssembly in the page: it shows diagnostics,
 tokens, AST, HIR and LLVM IR as you type, and the Run button compiles your
@@ -146,6 +151,11 @@ docker run --rm -p 8080:8080 typhoon-site
 
 ## WebAssembly target
 
+> **Maintenance paused.** Since `v0.1.0`, development is about the self-hosted
+> native compiler ([Self-hosting](#self-hosting-bootstrap)), and the WebAssembly
+> backend (`--target wasm`) is not maintained. It may be picked up again later,
+> on top of the self-hosted compiler. What follows describes it as it is.
+
 Besides native binaries, `typhoon build --target wasm main.ty` emits
 `main.wasm`, the runtime module `typhoon_rt.wasm` and a small ES-module
 loader `main.js` that works in Node and browsers (`node main.js arg1 arg2 < in.txt`).
@@ -188,7 +198,7 @@ tracked by milestone; each one has a measurable exit criterion
 | **B2** Frontend port | Port `lexer`, `parser`, and `ast` to Typhoon; canonical token/AST dump differential testing | Canonical token and AST dumps match the Rust compiler on all golden sources | **Done** — token and AST dumps are byte-identical to the Rust compiler's for all 1,037 `.ty` files in the repository at the time, those with errors included |
 | **B3** Sema port | Port `loader` and `sema` to Typhoon; canonical HIR dump and diagnostic differential testing | Canonical HIR dumps match the Rust compiler and all fail-case diagnostic substrings match | **Done** — `dump-hir` gives the same exit code, stdout and stderr as the Rust compiler, byte for byte, for each of the 960 `.ty` files under `tests/` and `examples/` at the time, rejected ones included |
 | **B4** Backend & driver | Port native `codegen`, `diag`, `driver`, and `cli` to Typhoon (runtime stays in Rust; excludes wasm/playground); external-compiler golden mode | Stage1 passes all native golden tests | **Done** — [`compiler/`](compiler/) is a complete native compiler, and stage1 passes the whole native golden suite: 898 tests when B5 closed, 884 programs and 14 checks of the harness itself |
-| **B5** Self-hosting closure | Stage0 → stage1 → stage2 → stage3 bootstrap pipeline, CI integration, documentation | Stage2 and stage3 `emit-ir` match byte for byte (and Linux CI binaries match byte for byte); stage2 passes all native golden tests; CI runs stage0 → stage3 | **Done** — the `bootstrap` job runs stage0 → stage3 on Linux for every pull request. It requires that all four stages emit byte-identical IR for the compiler itself, that stage2 and stage3 are byte-identical executables, and that stage1 and stage2 each pass the whole native golden suite (898 tests when this milestone closed); it also reports whether stage1 and stage2 are the same executable |
+| **B5** Self-hosting closure | Stage0 → stage1 → stage2 → stage3 bootstrap pipeline, CI integration, documentation | Stage2 and stage3 `emit-ir` match byte for byte (and Linux CI binaries match byte for byte); stage2 passes all native golden tests; CI runs stage0 → stage3 | **Done** — the `bootstrap` job runs stage0 → stage3 on Linux for every pull request. It requires that stage1, stage2 and stage3 emit byte-identical IR for the compiler itself (as did stage0, then the Rust compiler, when this milestone closed), that stage2 and stage3 are byte-identical executables, and that stage1 and stage2 each pass the whole native golden suite (898 tests when this milestone closed); it also reports whether stage1 and stage2 are the same executable |
 | M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter | binary-trees ≤ 1.0x | Not started |
 | M6 Concurrency | Model undecided | TBD | Not started |
 
@@ -473,17 +483,24 @@ cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 ## Self-hosting (bootstrap)
 
 [`compiler/`](compiler/) is the native compiler written in Typhoon itself
-(`docs/DESIGN.md` §6.5). The Rust compiler (stage0) builds it into stage1,
-stage1 builds the same sources into stage2, and stage2 builds stage3. To
-reproduce the whole chain, with Python 3 besides what [Building](#building)
-asks for:
+(`docs/DESIGN.md` §6.5). The Rust compiler built the first release of it,
+`v0.1.0`. From then on it is built with the compiler of an earlier release, the
+seed, and `v0.1.0` is the first one: the seed (stage0) builds the sources into
+stage1, stage1 builds the same sources into stage2, and stage2 builds stage3. To
+reproduce the whole chain, with Python 3.9 or later besides what
+[Building](#building) asks for:
 
 ```sh
-cargo build --release --locked -p typhoon -p typhoon-runtime
-python3 .github/scripts/bootstrap.py
+cargo build --release --locked -p typhoon-runtime
+python3 .github/scripts/bootstrap.py --seed
 ```
 
-The script fails unless all four stages emit the same LLVM IR for
+[`.github/bootstrap-seed.json`](.github/bootstrap-seed.json) names the release
+and pins the SHA-256 of its archives, for Linux on x86-64 and macOS on Apple
+silicon. The script downloads the archive over HTTPS once, and checks it in
+every run.
+
+The script fails unless stage1, stage2 and stage3 emit the same LLVM IR for
 `compiler/main.ty`, byte for byte; stage2 and stage3 are the same executable
 (on Linux); stage1, stage2 and stage3 pass their own `--self-test`; and stage1
 and stage2 pass the native golden suite. Whether stage1 and stage2 are the same
@@ -492,6 +509,10 @@ runs it on Linux.
 
 | Option | Effect |
 |---|---|
+| `--seed` | Starts from the release in `.github/bootstrap-seed.json` |
+| `--seed-cache-dir DIR` | Where `--seed` keeps the archive; `$TYPHOON_SEED_CACHE_DIR`, or else `~/.cache/typhoon/seed`, by default. An archive in it with another SHA-256 is an error, and is not replaced |
+| `--stage0 PATH` | Starts from this compiler instead. Without `--seed`, the default is the Rust compiler, `target/release/typhoon` (`cargo build --release --locked -p typhoon`) |
+| `--stage0-ir`, `--no-stage0-ir` | Whether the IR that stage0 emits must be that of stage1 as well. By default it must with `--stage0`, and with `--seed` stage0 is not asked for it: `compiler/` goes on after a release, and a change to its code generator changes the IR |
 | `--skip-golden` | Leaves out the golden suite: only the stages, their IR and executables, and `--self-test` |
 | `--observe-binary` | Reports whether stage2 and stage3 are the same executable without requiring it. Always in effect on systems other than Linux, such as macOS |
 | `--work-dir DIR` | Where the stages, their IR and the logs go; `/tmp/typhoon-bootstrap` by default |
@@ -531,6 +552,7 @@ TYPHOON_COMPILER=/tmp/typhoon-bootstrap/stage2 cargo test -p typhoon-driver --te
 | `web/` | The playground page and its build script |
 | `docs/DESIGN.md` | The authoritative design document |
 | `docs/rfcs/` | Accepted language and library RFCs |
+| `.github/bootstrap-seed.json` | The release that the bootstrap starts from, with the SHA-256 of its archives |
 | `.github/scripts/bootstrap.py` | Builds and checks stage0 → stage3 |
 | `.github/scripts/gen_stdsrc.py` | Generates the standard library table of `compiler/` from `crates/std-sources` |
 
