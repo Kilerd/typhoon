@@ -1,6 +1,6 @@
 # How a missing pattern reads in a diagnostic.
 
-import sema.debug_text;
+import lexer.format as lex_format;
 import sema.match_budget;
 import sema.match_domain;
 import sema.match_domain.Fields;
@@ -264,7 +264,9 @@ pub fn quote(text: str) -> str {
             _ => {
                 let code = ord(ch);
                 if is_control(code) {
-                    out.push_str(f"\\u{{{debug_text.hex(code)}}}");
+                    out.push_str("\\u{");
+                    lex_format.push_hex_lower_trimmed(out, code);
+                    out.push_str("}");
                 } else {
                     out.push_str(ch);
                 }

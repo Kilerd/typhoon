@@ -16,7 +16,6 @@ import sema.rules_types;
 import sema.state.Checker;
 import sema.types_defs.Nominal;
 import sema.types_names;
-import support.buf.ByteBuf;
 
 pub trait NameRules {
     fn type_as_value(self, name: Ident) -> HirExpr | None;
@@ -267,11 +266,7 @@ fn snippet(expr: Expr) -> str {
     match expr.kind {
         ExprKind.Int(v) => { return str(v); }
         ExprKind.Float(v) => { return lex_format.format_float_debug(v); }
-        ExprKind.Str(v) => {
-            let out = ByteBuf.new();
-            lex_format.push_escaped_str(out, v);
-            return out.to_str();
-        }
+        ExprKind.Str(v) => { return lex_format.escape_str_debug(v); }
         ExprKind.Bool(v) => { return if v { "True" } else { "False" }; }
         ExprKind.Name(name) => { return name.name; }
         _ => { return "..."; }
