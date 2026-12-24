@@ -172,7 +172,7 @@ fn collect_struct_name(c: Checker, decl: StructDecl, def: TypeDef) {
         args=[],
     );
     let (id, _) = c.types.declare_struct(path);
-    c.classes.insert(key, StructEntry(id=id, name_span=decl.name.span, defaults=[]));
+    c.classes.insert(key, StructEntry(id=id, name_span=decl.name.span));
 }
 
 # Resolves the field types and the constant defaults of a struct.
@@ -185,8 +185,7 @@ fn collect_struct_fields(c: Checker, decl: StructDecl) {
     c.display_from(decl.name.span);
     let (fields, defaults) = resolve_fields(c, decl);
     c.types.set_fields(entry.id, fields);
-    c.defaults_by_struct[entry.id] = [default for default in defaults];
-    entry.defaults = defaults;
+    c.defaults_by_struct[entry.id] = defaults;
 }
 
 # The fields of a struct and their constant defaults, under the type parameters in scope.

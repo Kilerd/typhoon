@@ -53,7 +53,9 @@ const INSTANTIATED_HERE: str = "`{}` instantiated here";
 # `sigs` is indexed by function id. `fn_index`, `consts`, `classes` and `enums`
 # are by item key, and `methods` by nominal type and name; a method is an
 # ordinary function whose first parameter is `self`. `defaults_by_struct` holds
-# the field defaults of a struct by struct id, for compile-time reflection.
+# the field defaults of a struct, a declared one or an instance, by struct id: a
+# name is no key for them, since a type parameter that is checked as an opaque
+# type may have the name of a struct.
 #
 # `poisoned` are the names whose declaration was rejected; reading one is
 # silent.
@@ -241,6 +243,15 @@ impl Checker {
         return previous;
     }
 
+    # The constant defaults of the fields of the struct `struct_id`, none when it
+    # has no entry.
+    pub fn field_defaults(self, struct_id: int) -> list<ConstValue | None> {
+        if struct_id in self.defaults_by_struct {
+            return self.defaults_by_struct[struct_id];
+        }
+        return [];
+    }
+
     # ---- Rollback ----
 
     # Records the state a definition-time check rolls back to.
@@ -277,7 +288,6 @@ impl Checker {
             let _ = self.sigs.pop();
         }
         self.methods.retain(structs, enums, sigs);
-        self.classes.retain(structs);
         self.generics.restore(mark.generics, sigs, structs, enums);
         self.traits.eq_fns.retain(structs, enums, sigs);
         self.traits.repr_fns.retain(structs, enums, sigs);

@@ -294,11 +294,7 @@ fn construct_instance(
         ctor=True,
         assoc=None,
     );
-    let entry = c.classes.get(c.types.struct_key(id));
-    let mut defaults: list<ConstValue | None> = [];
-    if entry is not None {
-        defaults = entry.defaults;
-    }
+    let defaults = c.field_defaults(id);
     let decl = c.generics.classes[key].decl;
     let fields = c.types.class_info(id).fields;
     let params: list<ParamSig> = [];

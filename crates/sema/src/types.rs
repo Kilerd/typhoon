@@ -850,22 +850,6 @@ impl TypeTable {
         self.render_struct(&self.class(id).path, Spelling::Symbol)
     }
 
-    /// The name the checker files the class `id` under: the key of its item
-    /// (`geo.Point`), with the symbol names of an instance's type arguments
-    /// (`collections.Stack<geo$Point>`), so that no two classes share one.
-    pub(crate) fn struct_key(&self, id: StructId) -> String {
-        let path = &self.class(id).path;
-        let mut key = match path.module.as_str() {
-            "" => path.base.clone(),
-            module => format!("{module}.{}", path.base),
-        };
-        if !path.args.is_empty() {
-            let args: Vec<String> = path.args.iter().map(|a| self.symbol_name(*a)).collect();
-            key.push_str(&format!("<{}>", args.join(", ")));
-        }
-        key
-    }
-
     /// Makes [`TypeTable::name`] spell the classes of `module` bare; the
     /// empty path is the entry module.
     pub fn set_display_module(&mut self, module: &str) {

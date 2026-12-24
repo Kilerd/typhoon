@@ -484,6 +484,45 @@ fn test_fields_that_a_constructor_leaves_out() {
     );
 }
 
+# `Box<T>` for the struct `T` keeps its defaults although the definitions of `wrap` and `held`
+# make a `Box<T>` of their own, for a type parameter.
+fn test_a_type_parameter_with_the_name_of_a_struct() {
+    tests.accepts(
+        "a type parameter with the name of a struct",
+        [
+            "struct T { n: int }",
+            "struct Box<U> { x: U, flag: bool = True }",
+            "impl<U> Box<U> { fn of(x: U) -> Self { Self(x=x) } }",
+            "fn first() -> Box<T> { Box<T>(x=T(n=1)) }",
+            "fn wrap<T>(x: T) -> Box<T> { Box<T>(x=x) }",
+            "fn held<T: Eq>(x: T) -> bool { Box(x=x).flag }",
+            "fn main() {",
+            "    let a: Box<T> = Box(x=T(n=2));",
+            "    let b = Box(x=T(n=3));",
+            "    print(first().flag, wrap(4).flag, held(5), a.flag, b.flag, Box.of(T(n=6)).flag);",
+            "    const for f in @fields(Box<T>) { const if f.has_default { print(f.name, f.default); } }",
+            "}",
+        ],
+        [
+            "fn first() -> Box<T> [id=0, sym=ty_user_first, mod=<entry>]",
+            "  return Box<T>(x=T(n=1:int):T, flag=True:bool):Box<T> [eval=0]",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  local a: Box<T>",
+            "  local b: Box<T>",
+            "  a = Box<T>(x=T(n=2:int):T, flag=True:bool):Box<T> [eval=0]",
+            "  b = Box<T>(x=T(n=3:int):T, flag=True:bool):Box<T> [eval=0]",
+            "  print(first():Box<T>.flag:bool, wrap<int>(4:int):Box<int>.flag:bool, held<int>(5:int):bool, a:Box<T>.flag:bool, b:Box<T>.flag:bool, Box<T>.of(T(n=6:int):T):Box<T>.flag:bool):None",
+            "  print(\"flag\":str, True:bool):None",
+            "fn wrap<int>(x: int) -> Box<int> [id=2, sym=ty_user_wrap.Lint.G, mod=<entry>]",
+            "  return Box<int>(x=x:int, flag=True:bool):Box<int> [eval=0]",
+            "fn held<int>(x: int) -> bool [id=3, sym=ty_user_held.Lint.G, mod=<entry>]",
+            "  return Box<int>(x=x:int, flag=True:bool):Box<int> [eval=0].flag:bool",
+            "fn Box<T>.of(x: T) -> Box<T> [id=4, sym=ty_method_Box.LT.G.of, mod=<entry>]",
+            "  return Box<T>(x=x:T, flag=True:bool):Box<T> [eval=0]",
+        ],
+    );
+}
+
 pub fn run() {
     test_constructors_with_and_without_type_arguments();
     test_structs_that_hold_themselves_and_each_other();
@@ -495,4 +534,5 @@ pub fn run() {
     test_methods_and_fields_that_do_not_exist();
     test_a_constructor_whose_struct_is_rejected();
     test_fields_that_a_constructor_leaves_out();
+    test_a_type_parameter_with_the_name_of_a_struct();
 }

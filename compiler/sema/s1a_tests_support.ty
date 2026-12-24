@@ -233,7 +233,7 @@ fn declare_impls(c: Checker, nominal: Nominal, names: list<str>, at: tuple<int, 
 fn declare_struct(c: Checker, decl: StructDecl) {
     let key = c.decl_key(decl.name);
     let (id, _) = c.types.declare_struct(c.instance_path(key, []));
-    c.classes.insert(key, StructEntry(id=id, name_span=decl.name.span, defaults=[]));
+    c.classes.insert(key, StructEntry(id=id, name_span=decl.name.span));
 }
 
 fn set_fields(c: Checker, decl: StructDecl) {

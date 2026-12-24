@@ -505,6 +505,36 @@ fn main() {
 }
 
 #[test]
+fn a_type_parameter_named_like_a_struct_leaves_its_instances_alone() {
+    // The definitions of `wrap` and `held` are checked with a type `T` that is
+    // not the struct, so their `Box<T>` is not that of `first` and `main`.
+    let ir = ok("struct T { n: int }
+
+struct Box<U> { x: U, flag: bool = True }
+
+fn first() -> Box<T> {
+    return Box<T>(x=T(n=1));
+}
+
+fn wrap<T>(x: T) -> Box<T> {
+    return Box<T>(x=x);
+}
+
+fn held<T: Eq>(x: T) -> bool {
+    return Box(x=x).flag;
+}
+
+fn main() {
+    let a = Box<T>(x=T(n=2));
+    let b = Box(x=T(n=3));
+    print(first().flag, wrap(4).flag, held(5), a.flag, b.flag);
+}
+");
+    // Each of the five takes the default.
+    assert_eq!(ir.matches("flag=True:bool").count(), 5, "{ir}");
+}
+
+#[test]
 fn recursion_with_the_same_type_arguments_is_fine() {
     let src = "fn count<T>(xs: list<T>, i: int) -> int {
     if i == len(xs) {

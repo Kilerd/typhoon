@@ -520,7 +520,6 @@ impl<'a> Checker<'a> {
             StructEntry {
                 id,
                 name_span: decl.name.span,
-                defaults: Vec::new(),
             },
         );
     }
@@ -577,10 +576,7 @@ impl<'a> Checker<'a> {
             defaults.push(default);
         }
         self.types.set_fields(id, fields);
-        self.defaults_by_struct.insert(id, defaults.clone());
-        if let Some(entry) = self.classes.get_mut(&key) {
-            entry.defaults = defaults;
-        }
+        self.defaults_by_struct.insert(id, defaults);
     }
 
     fn collect_const(&mut self, decl: &ast::ConstDecl) {

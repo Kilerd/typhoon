@@ -34,7 +34,6 @@ pub trait TypeNames {
     fn struct_name(self, id: int) -> str;
     fn qualified_struct_name(self, id: int) -> str;
     fn struct_symbol(self, id: int) -> str;
-    fn struct_key(self, id: int) -> str;
     fn enum_pattern_name(self, id: int) -> str;
     fn enum_pattern_path(self, id: int) -> tuple<str, str>;
     fn set_display_module(self, module: str);
@@ -102,21 +101,6 @@ impl TypeNames for TypeArena {
 
     fn struct_symbol(self, id: int) -> str {
         return render_path(self, self.structs[id].path, Spelling.Symbol);
-    }
-
-    # The name the checker files the struct `id` under: the key of its item
-    # (`geo.Point`), with the symbol names of an instance's type arguments
-    # (`collections.Stack<geo$Point>`), so that no two structs share one.
-    fn struct_key(self, id: int) -> str {
-        let path = self.structs[id].path;
-        let out = ByteBuf.new();
-        if path.module != "" {
-            out.push_str(path.module);
-            out.push_byte(0x2E);
-        }
-        out.push_str(path.base);
-        push_args(self, out, path.args, Spelling.Symbol);
-        return out.to_str();
     }
 
     # The name of an enum as a pattern writes it: qualified outside its

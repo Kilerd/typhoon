@@ -266,9 +266,9 @@ impl Checker<'_> {
         };
         let instance = self.types.struct_name(class);
         let defaults = self
-            .classes
-            .get(&self.types.struct_key(class))
-            .map(|c| c.defaults.clone())
+            .defaults_by_struct
+            .get(&class)
+            .cloned()
             .unwrap_or_default();
         let info = self.types.class(class);
         let params: Vec<(String, TypeId, Span, Option<ConstValue>)> = info

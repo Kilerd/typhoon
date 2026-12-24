@@ -301,7 +301,6 @@ impl Checker<'_> {
         self.sigs.truncate(sigs);
         self.methods
             .retain(|(class, _), func| kept(*class, classes, enums) && func.index() < sigs);
-        self.classes.retain(|_, entry| entry.id.index() < classes);
         self.defaults_by_struct.retain(|id, _| id.index() < classes);
         self.generics.restore(mark.generics, sigs, classes, enums);
         let traits = &mut self.traits;

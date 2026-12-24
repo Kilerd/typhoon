@@ -411,14 +411,13 @@ fn test_field_defaults() {
         t.fail("`P` is not filed");
         return;
     }
-    for defaults in [entry.defaults, c.defaults_by_struct[entry.id]] {
-        let shown: list<str> = [];
-        for value in defaults {
-            let ty = if value is None { "-" } else { c.types.name(value.ty()) };
-            shown.append(ty);
-        }
-        t.check_lines(shown, ["-", "int", "None", "float"], "the defaults");
+    let shown: list<str> = [];
+    for value in c.field_defaults(entry.id) {
+        let ty = if value is None { "-" } else { c.types.name(value.ty()) };
+        shown.append(ty);
     }
+    t.check_lines(shown, ["-", "int", "None", "float"], "the defaults");
+    t.check_true(len(c.field_defaults(entry.id + 1)) == 0, "no such struct");
 }
 
 # A repeated field is reported and dropped.

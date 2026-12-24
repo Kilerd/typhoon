@@ -22,7 +22,6 @@ import sema.state_generics.TypeOrigin;
 import sema.state_tables.InstanceTable;
 import sema.symbols;
 import sema.symbols.MethodDecl;
-import sema.symbols.StructEntry;
 import sema.traits_conform;
 import sema.types_defs;
 import sema.types_defs.Nominal;
@@ -113,11 +112,7 @@ impl Instantiation for Checker {
         close_instance(self, nominal, key, saved);
         self.types.set_fields(id, fields);
         self.types.end_instantiation();
-        self.defaults_by_struct[id] = [default for default in defaults];
-        # Filed under the name of the instance, which is no identifier, so no source name
-        # finds it.
-        let entry = StructEntry(id=id, name_span=decl.name.span, defaults=defaults);
-        self.classes.insert(self.types.struct_key(id), entry);
+        self.defaults_by_struct[id] = defaults;
         return ty;
     }
 

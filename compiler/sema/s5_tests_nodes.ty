@@ -110,23 +110,17 @@ fn test_instances_of_types() {
     t.check_lines(diags(d), [], "nothing to report");
 }
 
-# The defaults of the fields are filed with the instance, and once more under its number.
+# The defaults of the fields are filed under the number of the instance, which has no entry
+# among the declared structs.
 fn test_defaults_of_an_instance() {
     let d = programs.declare([
         ("main.ty", ["struct Box<T> { x: T | None = None, n: int = 3, y: T }", "fn main() {}"]),
     ]);
     let c = d.checker;
     let _ = c.instantiate_class("Box", [types_defs.TYPE_INT], here());
-    let entry = c.classes.get(c.types.struct_key(0));
-    if entry is None {
-        t.fail("the instance is filed");
-        return;
-    }
-    t.check_true(entry.id == 0, "under its own name");
-    for defaults in [entry.defaults, c.defaults_by_struct[0]] {
-        let found = [default is not None for default in defaults];
-        t.check_true(found == [True, True, False], f"{found}");
-    }
+    let found = [default is not None for default in c.field_defaults(0)];
+    t.check_true(found == [True, True, False], f"{found}");
+    t.check_true(not c.classes.contains("Box<int>"), "the name of an instance is no key");
 }
 
 # The limit counts the instances of every kind together. A template that reached it is out of use.

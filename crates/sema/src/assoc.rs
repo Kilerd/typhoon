@@ -593,9 +593,9 @@ impl Checker<'_> {
             .map(|f| (f.name.clone(), f.ty))
             .collect();
         let defaults = self
-            .classes
-            .get(&self.types.struct_key(class))
-            .map(|c| c.defaults.clone())
+            .defaults_by_struct
+            .get(&class)
+            .cloned()
             .unwrap_or_default();
         let Some((fields, eval_order)) =
             self.keyword_fields(&class_name, &fields, &defaults, callee_span, args, span)

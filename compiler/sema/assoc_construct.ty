@@ -49,15 +49,10 @@ impl Constructors for Checker {
         args: list<Arg>,
         span: tuple<int, int, int>,
     ) -> HirExpr {
-        let entry = self.classes.get(self.types.struct_key(struct_id));
-        let mut defaults: list<ConstValue | None> = [];
-        if entry is not None {
-            defaults = entry.defaults;
-        }
         let callee = Callee(
             name=self.types.struct_name(struct_id),
             fields=self.types.class_info(struct_id).fields,
-            defaults=defaults,
+            defaults=self.field_defaults(struct_id),
             at=callee_span,
         );
         let values = keyword_fields(self, callee, args, span);
