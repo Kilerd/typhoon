@@ -24,6 +24,7 @@ pub trait TypeNames {
     fn name(self, id: int) -> str;
     fn qualified_name(self, id: int) -> str;
     fn symbol_name(self, id: int) -> str;
+    fn bare_name(self, id: int) -> str;
     fn bare_path_name(self, path: StructPath) -> str;
     fn nominal_name(self, nominal: Nominal) -> str;
     fn qualified_nominal_name(self, nominal: Nominal) -> str;
@@ -54,6 +55,11 @@ impl TypeNames for TypeArena {
     # The name of the type `id` as a symbol spells it.
     fn symbol_name(self, id: int) -> str {
         return render(self, id, Spelling.Symbol);
+    }
+
+    # The name of the type `id` as `@type_name` gives it: without any module.
+    fn bare_name(self, id: int) -> str {
+        return render(self, id, Spelling.Bare);
     }
 
     fn bare_path_name(self, path: StructPath) -> str {

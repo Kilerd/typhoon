@@ -1,0 +1,284 @@
+# The properties of compile-time descriptors, such as `f.name`: each is a constant, known where it
+# is written.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.assign;
+import sema.hir_nodes.HirExpr;
+import sema.reflect_desc;
+import sema.state.Checker;
+import sema.state_fn.ConstDescriptor;
+import sema.symbols.ConstValue;
+import sema.types_enums.EnumBacking;
+import sema.types_enums.VariantShape;
+import sema.types_names;
+
+const NESTED_GUARD: str = "guard with a nested `const if v.is_named { ... }` (`and` does not guard descriptor properties)";
+
+# `base.attr` as a value, for a descriptor `base`; `None` for any other base.
+pub fn check_descriptor_attr(
+    c: Checker,
+    base: Expr,
+    attr: Ident,
+    span: tuple<int, int, int>,
+) -> HirExpr | None {
+    match base.kind {
+        ExprKind.Name(name) => {
+            let active = c.fn_state.reflect.bindings.get(name.as_str());
+            if active is None {
+                return None;
+            }
+            if attr.as_str() == "default" {
+                return field_default(c, name.as_str(), active.desc, span);
+            }
+            let value = descriptor_property(c, name.as_str(), active.desc, attr, span);
+            if value is None {
+                return c.error_expr(span);
+            }
+            return value.to_expr(span);
+        }
+        _ => { return None; }
+    }
+}
+
+# The constant `name.attr`, written at `span`, for the descriptor `desc` bound to `name`; `None`
+# after reporting a property that `desc` does not have, or that is a type.
+pub fn descriptor_property(
+    c: Checker,
+    name: str,
+    desc: ConstDescriptor,
+    attr: Ident,
+    span: tuple<int, int, int>,
+) -> ConstValue | None {
+    let prop = attr.as_str();
+    if reflect_desc.type_property(desc) == prop {
+        report_type_as_value(c, name, prop, span);
+        return None;
+    }
+    match desc {
+        ConstDescriptor.StructField(struct_id=struct_id, field_idx=field) => {
+            match prop {
+                "name" => {
+                    return ConstValue.Str(c.types.class_info(struct_id).fields[field].name);
+                }
+                "index" => { return ConstValue.Int(field); }
+                "has_default" => {
+                    return ConstValue.Bool(default_of(c, struct_id, field) is not None);
+                }
+                _ => {}
+            }
+        }
+        ConstDescriptor.TupleMember(member_idx=member, ..) => {
+            if prop == "index" {
+                return ConstValue.Int(member);
+            }
+        }
+        ConstDescriptor.EnumVariant(enum_id=enum_id, variant_idx=variant) => {
+            let value = variant_property(c, enum_id, variant, prop);
+            if value is not None {
+                return value;
+            }
+        }
+        ConstDescriptor.VariantField(enum_id=enum_id, variant_idx=variant, field_idx=field) => {
+            match prop {
+                "index" => { return ConstValue.Int(field); }
+                "name" => { return payload_field_name(c, name, enum_id, variant, field, attr); }
+                _ => {}
+            }
+        }
+        ConstDescriptor.EnumMember(enum_id=enum_id, member_idx=member) => {
+            match prop {
+                "name" => {
+                    return ConstValue.Str(c.types.enum_info(enum_id).variants[member].name);
+                }
+                "ordinal" => { return ConstValue.Int(member); }
+                "has_value" => {
+                    return ConstValue.Bool(c.types.enum_info(enum_id).backing is not None);
+                }
+                "value" => { return member_value(c, name, enum_id, member, attr); }
+                _ => {}
+            }
+        }
+        ConstDescriptor.VariantPayload(..) => {}
+    }
+    report_unavailable(c, name, desc, prop, attr.span);
+    return None;
+}
+
+# The property `prop` of the variant numbered `variant` of a union; `None` when it has none.
+fn variant_property(c: Checker, enum_id: int, variant: int, prop: str) -> ConstValue | None {
+    let info = c.types.enum_info(enum_id).variants[variant];
+    let (shape, arity) = match info.shape {
+        VariantShape.Unit => { ("is_unit", 0) }
+        VariantShape.Tuple(types) => { ("is_tuple", len(types)) }
+        VariantShape.Named(fields) => { ("is_named", len(fields)) }
+    };
+    match prop {
+        "name" => { return ConstValue.Str(info.name); }
+        "tag" => { return ConstValue.Int(variant); }
+        "is_unit" | "is_tuple" | "is_named" => { return ConstValue.Bool(prop == shape); }
+        "arity" => { return ConstValue.Int(arity); }
+        _ => { return None; }
+    }
+}
+
+# `f.name` for a payload field, which only the fields of a named variant have.
+fn payload_field_name(
+    c: Checker,
+    name: str,
+    enum_id: int,
+    variant: int,
+    field: int,
+    attr: Ident,
+) -> ConstValue | None {
+    match c.types.enum_info(enum_id).variants[variant].shape {
+        VariantShape.Named(fields) => { return ConstValue.Str(fields[field].name); }
+        VariantShape.Unit | VariantShape.Tuple(_) => {
+            let diag = diag_types.Diagnostic.error(
+                f"tuple variant field descriptor `{name}` has no `.name` property",
+            );
+            diag.add_label(attr.span, "tuple variant fields are positional, not named");
+            diag.add_help(NESTED_GUARD);
+            c.error(diag);
+            return None;
+        }
+    }
+}
+
+# `m.value`, the backing value of an enum member.
+fn member_value(
+    c: Checker,
+    name: str,
+    enum_id: int,
+    member: int,
+    attr: Ident,
+) -> ConstValue | None {
+    let backing = c.types.enum_info(enum_id).backing;
+    if backing is not None {
+        match backing {
+            EnumBacking.Int(values) => {
+                if member < len(values) {
+                    return ConstValue.Int(values[member]);
+                }
+            }
+            EnumBacking.Str(values) => {
+                if member < len(values) {
+                    return ConstValue.Str(values[member]);
+                }
+            }
+        }
+    }
+    reflect_desc.report_unbacked(c, enum_id, name, "value", attr.span);
+    return None;
+}
+
+# ---- Defaults ----
+
+# The default of a field of the struct `struct_id`.
+fn default_of(c: Checker, struct_id: int, field: int) -> ConstValue | None {
+    if struct_id not in c.defaults_by_struct {
+        return None;
+    }
+    let defaults = c.defaults_by_struct[struct_id];
+    if field >= len(defaults) {
+        return None;
+    }
+    return defaults[field];
+}
+
+# `f.default` as a value of the type of the field, for the descriptor `desc` bound to `name`.
+fn field_default(
+    c: Checker,
+    name: str,
+    desc: ConstDescriptor,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    match desc {
+        ConstDescriptor.StructField(struct_id=struct_id, field_idx=field) => {
+            let value = default_of(c, struct_id, field);
+            if value is not None {
+                return c.coerce(value.to_expr(span), reflect_desc.descriptor_ty(c, desc));
+            }
+            let field_name = c.types.class_info(struct_id).fields[field].name;
+            let diag = diag_types.Diagnostic.error(
+                f"field `{field_name}` of `{c.types.struct_name(struct_id)}` has no default value",
+            );
+            diag.add_label(span, "this field has no default");
+            diag.add_help(f"guard with `const if {name}.has_default`");
+            c.error(diag);
+        }
+        _ => { report_unavailable(c, name, desc, "default", span); }
+    }
+    return c.error_expr(span);
+}
+
+# ---- Diagnostics ----
+
+fn report_type_as_value(c: Checker, name: str, prop: str, span: tuple<int, int, int>) {
+    let diag = diag_types.Diagnostic.error(f"`{name}.{prop}` is a type, not a value");
+    diag.add_label(span, "cannot use a type in an expression");
+    diag.add_help(f"use `@type_name({name}.{prop})` for its name as a `str`");
+    c.error(diag);
+}
+
+# Reports the property `prop`, written at `at`, that the descriptor `desc` does not have.
+fn report_unavailable(
+    c: Checker,
+    name: str,
+    desc: ConstDescriptor,
+    prop: str,
+    at: tuple<int, int, int>,
+) {
+    let what = match desc {
+        ConstDescriptor.StructField(..) => { "struct field descriptor" }
+        ConstDescriptor.TupleMember(..) => { "tuple member descriptor" }
+        ConstDescriptor.EnumVariant(..) => { "union variant descriptor" }
+        ConstDescriptor.VariantField(..) => { "union variant field descriptor" }
+        ConstDescriptor.VariantPayload(..) => { "variant payload handle" }
+        ConstDescriptor.EnumMember(..) => { "pure `enum` member descriptor" }
+    };
+    let diag = diag_types.Diagnostic.error(f"{what} `{name}` has no `.{prop}` property");
+    let (label, help) = unavailable_hints(name, desc, prop);
+    diag.add_label(at, label);
+    if help is not None {
+        diag.add_help(help);
+    }
+    c.error(diag);
+}
+
+# The label and the help for the property `prop` that the descriptor `desc` does not have.
+fn unavailable_hints(name: str, desc: ConstDescriptor, prop: str) -> tuple<str, str | None> {
+    let unknown = "unknown descriptor property";
+    let is_default = prop == "has_default" or prop == "default";
+    match desc {
+        ConstDescriptor.StructField(..) => {
+            return (unknown, f"available properties: `{name}.name`, `{name}.index`, `{name}.Type`, `{name}.has_default`, `{name}.default`");
+        }
+        ConstDescriptor.TupleMember(..) => {
+            if prop == "name" {
+                return ("tuple members are positional, not named", f"use `{name}.index`");
+            }
+            if is_default {
+                return ("tuple members do not have default values", None);
+            }
+            return (unknown, f"available properties: `{name}.index`, `{name}.Type`");
+        }
+        ConstDescriptor.EnumVariant(..) => {
+            return (unknown, f"available properties: `{name}.name`, `{name}.tag`, `{name}.is_unit`, `{name}.is_tuple`, `{name}.is_named`, `{name}.arity`");
+        }
+        ConstDescriptor.VariantField(..) => {
+            if is_default {
+                return ("union variant fields do not have default values", None);
+            }
+            return (unknown, f"available properties: `{name}.index`, `{name}.Type` (and `{name}.name` for named variants)");
+        }
+        ConstDescriptor.VariantPayload(..) => {
+            return ("payload handles only work with `@field`", f"read payload fields with `@field({name}, f)`");
+        }
+        ConstDescriptor.EnumMember(..) => {
+            return (unknown, f"available properties: `{name}.name`, `{name}.ordinal`, `{name}.has_value`, `{name}.value`, `{name}.ValueType`");
+        }
+    }
+}

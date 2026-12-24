@@ -1,0 +1,546 @@
+# Self-tests of single steps of the base of compile-time reflection: its budgets, who may reflect
+# on a type, and what the walk of the other tests does not show.
+
+import ast.nodes.ConstMatchKind;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.StmtKind;
+import ast.types.Ident;
+import ast.types.Path;
+import diag.types as diag_types;
+import sema.generics_inst;
+import sema.mod_tests_support as t;
+import sema.reflect_budget;
+import sema.reflect_desc;
+import sema.reflect_meta;
+import sema.reflect_pats;
+import sema.reflect_precheck;
+import sema.reflect_vis;
+import sema.rules_types;
+import sema.s1b_tests_support as programs;
+import sema.s6a_tests_support as tests;
+import sema.state.Checker;
+import sema.state_fn.ConstDescriptor;
+import sema.state_fn.FnState;
+import sema.state_generics.Frame;
+import sema.traits_defs;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+
+fn diags(d: programs.Declared) -> list<str> {
+    return t.bag_lines(d.checker.diags, d.sources, 0);
+}
+
+# ---- Budgets ----
+
+fn small() -> programs.Declared {
+    let d = programs.declare([("main.ty", ["fn main() {}"])]);
+    d.checker.fn_state = FnState.new("f", types_defs.TYPE_UNIT);
+    return d;
+}
+
+# `small`, in an instance of a function, whose notes come after those of a diagnostic.
+fn instance() -> programs.Declared {
+    let d = small();
+    d.checker.generics.stack.append(Frame(what="f<int>", at=(0, 0, 2)));
+    return d;
+}
+
+# How each of `count` steps went.
+fn charge(c: Checker, count: int) -> list<bool> {
+    return [reflect_budget.charge_const_step(c, (0, 3, 7)) for _ in range(count)];
+}
+
+fn test_the_steps_of_a_function() {
+    let d = instance();
+    let c = d.checker;
+    c.fn_state.reflect.unroll_steps = 4094;
+    t.check_true(charge(c, 4) == [True, True, False, False], "4096 steps");
+    t.check_true(c.fn_state.reflect.unroll_steps == 4096, "the steps of the function");
+    t.check_true(c.generics.reflect.program_steps == 2, "the steps of the program");
+    let expected = [
+        "compile-time reflection in `f` exceeded the 4096-step expansion budget / ^[main] expansion budget exceeded here / -[fn] `f<int>` instantiated here / note: compile-time reflection expansion is bounded per function instance / note: in instantiation of `f<int>`",
+    ];
+    t.check_lines(diags(d), expected, "the steps of `f` run out once");
+    # The next function has its own, and its own report.
+    c.fn_state = FnState.new("g", types_defs.TYPE_UNIT);
+    t.check_true(charge(c, 1) == [True], "another function");
+    c.fn_state.reflect.unroll_steps = 4096;
+    t.check_true(charge(c, 1) == [False], "none left there either");
+    t.check_true(len(diags(d)) == 2, "reported for each function");
+}
+
+fn test_the_steps_of_a_program() {
+    let d = instance();
+    let c = d.checker;
+    c.generics.reflect.program_steps = 262143;
+    t.check_true(charge(c, 1) == [True], "the last step");
+    c.generics.must_use.in_pass = True;
+    t.check_true(charge(c, 1) == [False], "none left");
+    t.check_lines(diags(d), [], "not reported while a template is checked");
+    c.generics.must_use.in_pass = False;
+    t.check_true(charge(c, 2) == [False, False], "none left");
+    c.fn_state = FnState.new("g", types_defs.TYPE_UNIT);
+    t.check_true(charge(c, 1) == [False], "nor in another function");
+    let expected = [
+        "program-wide compile-time reflection exceeded the 262144-step expansion budget / ^[main] program-wide expansion budget exceeded here / -[fn] `f<int>` instantiated here / note: compile-time reflection expansion is bounded across the program / note: in instantiation of `f<int>`",
+    ];
+    t.check_lines(diags(d), expected, "the steps of the program run out once");
+    t.check_true(c.fn_state.reflect.unroll_steps == 0, "a refused step is not counted");
+    t.check_true(c.generics.reflect.program_steps == 262144, "nor for the program");
+}
+
+fn test_the_depth() {
+    let d = instance();
+    let c = d.checker;
+    let entered = [reflect_budget.enter_const_depth(c, (0, 3, 7)) for _ in range(18)];
+    let expected = [i < 16 for i in range(18)];
+    t.check_true(entered == expected, f"16 levels: {entered}");
+    t.check_true(c.fn_state.reflect.depth == 16, "a refused level is not entered");
+    reflect_budget.leave_const_depth(c);
+    t.check_true(reflect_budget.enter_const_depth(c, (0, 3, 7)), "one level is free again");
+    t.check_true(not reflect_budget.enter_const_depth(c, (0, 0, 2)), "one only");
+    let expected = [
+        "compile-time reflection exceeded the maximum nesting depth of 16 / ^[main] nesting depth limit exceeded here / -[fn] `f<int>` instantiated here / note: nested reflection constructs are limited to depth 16 / note: in instantiation of `f<int>`",
+    ];
+    t.check_lines(diags(d), expected, "the depth of `f` run out once");
+}
+
+# ---- Visibility ----
+
+# Types of two modules and of `std`. `here`, `there` and `inside` are functions of each.
+fn modules() -> programs.Declared {
+    let text = "struct Hidden { a: int }\n\npub fn inside() {}\n";
+    let std = t.std_table([("std.text", text, False)]);
+    let files = [
+        (
+            "main.ty",
+            [
+                "import other;",
+                "import std.text;",
+                "struct Own { a: int }",
+                "fn here() {}",
+                "fn main() {}",
+            ],
+        ),
+        (
+            "other.ty",
+            [
+                "struct Hidden { a: int }",
+                "pub struct Shown { a: int }",
+                "union Tagged { A }",
+                "enum Plain { A }",
+                "pub enum Open { A }",
+                "struct Box<T> { a: T }",
+                "pub fn there() {}",
+            ],
+        ),
+    ];
+    return programs.declare_with(files, std);
+}
+
+fn spot(d: programs.Declared, name: str) -> tuple<int, int, int> {
+    return d.decls[d.id(name)].name.span;
+}
+
+# Reflects on the type `key` in the function `name`.
+fn reflect(d: programs.Declared, key: str, name: str) {
+    let c = d.checker;
+    match c.nominal_by_key(key) {
+        None => { t.fail(f"no type `{key}`"); }
+        Nominal.Struct(id) => {
+            reflect_vis.check_reflect_struct_visibility(c, id, spot(d, name));
+        }
+        Nominal.Enum(id) => { reflect_vis.check_reflect_enum_visibility(c, id, spot(d, name)); }
+    }
+}
+
+fn test_hidden_types() {
+    let d = modules();
+    for key in ["Own", "other.Hidden", "other.Tagged", "other.Plain", "other.Shown", "other.Open"] {
+        for name in ["here", "there"] {
+            reflect(d, key, name);
+        }
+    }
+    reflect(d, "std.text.Hidden", "here");
+    reflect(d, "std.text.Hidden", "inside");
+    reflect(d, "other.Hidden", "here");
+    reflect(d, "other.Hidden", "main");
+    let expected = [
+        "cannot reflect on private struct `Own` from module `main` / ^[there] `Own` is not `pub` / -[Own] `Own` declared here / help: make `Own` pub",
+        "cannot reflect on private struct `other.Hidden` from module `other` / ^[here] `other.Hidden` is not `pub` / -[Hidden] `other.Hidden` declared here / help: make `other.Hidden` pub",
+        "cannot reflect on private union `other.Tagged` from module `other` / ^[here] `other.Tagged` is not `pub` / -[Tagged] `other.Tagged` declared here / help: make `other.Tagged` pub",
+        "cannot reflect on private enum `other.Plain` from module `other` / ^[here] `other.Plain` is not `pub` / -[Plain] `other.Plain` declared here / help: make `other.Plain` pub",
+        "cannot reflect on private struct `std.text.Hidden` from module `std.text` / ^[here] `std.text.Hidden` is not `pub` / -[Hidden] `std.text.Hidden` declared here / note: this item is internal to the standard library",
+        "cannot reflect on private struct `other.Hidden` from module `other` / ^[main] `other.Hidden` is not `pub` / -[Hidden] `other.Hidden` declared here / help: make `other.Hidden` pub",
+    ];
+    t.check_lines(diags(d), expected, "who may reflect");
+}
+
+fn test_who_else_may_reflect() {
+    let d = modules();
+    let c = d.checker;
+    c.modules.exempt = True;
+    reflect(d, "other.Hidden", "here");
+    c.modules.exempt = False;
+    # Code that the module instantiated may, however far the instance is.
+    for name in ["there", "here"] {
+        c.generics.stack.append(Frame(what="f<int>", at=spot(d, name)));
+    }
+    reflect(d, "other.Hidden", "here");
+    let elsewhere = Frame(what="g<int>", at=spot(d, "here"));
+    c.generics.stack = [Frame(what="f<int>", at=diag_types.span_dummy()), elsewhere];
+    reflect(d, "other.Tagged", "here");
+    let expected = [
+        "cannot reflect on private union `other.Tagged` from module `other` / ^[here] `other.Tagged` is not `pub` / -[Tagged] `other.Tagged` declared here / -[:0] `f<int>` instantiated here / note: in instantiation of `g<int>` / note: in instantiation of `f<int>` / help: make `other.Tagged` pub",
+    ];
+    t.check_lines(diags(d), expected, "only where no such code is");
+}
+
+# An instance is as hidden as its template. A type parameter is not hidden, and neither is what
+# the compiler writes.
+fn test_other_types() {
+    let d = modules();
+    let c = d.checker;
+    let boxed = c.instantiate_class("other.Box", [types_defs.TYPE_INT], spot(d, "there"));
+    let param = traits_defs.opaque_param(c, "Own", []);
+    for ty in [boxed, param] {
+        match c.types.get(ty) {
+            TypeKind.Struct(id) => {
+                reflect_vis.check_reflect_struct_visibility(c, id, diag_types.span_dummy());
+                reflect_vis.check_reflect_struct_visibility(c, id, spot(d, "there"));
+                reflect_vis.check_reflect_struct_visibility(c, id, spot(d, "here"));
+            }
+            _ => { t.fail("a struct"); }
+        }
+    }
+    let expected = [
+        "cannot reflect on private struct `other.Box` from module `other` / ^[here] `other.Box` is not `pub` / -[Box] `other.Box` declared here / help: make `other.Box` pub",
+    ];
+    t.check_lines(diags(d), expected, "an instance of a hidden template");
+}
+
+# ---- Patterns ----
+
+# Two arms that cover one another, compared once for each `const match`, but not while the check
+# of a definition looks for dropped results.
+fn test_arms_are_compared_once() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            ["fn f() {", "const match int {", "_ => { }", "int => { }", "}", "}", "fn main() {}"],
+        ),
+    ]);
+    let c = d.checker;
+    c.fn_state = FnState.new("f", types_defs.TYPE_UNIT);
+    match d.decls[d.id("f")].body.stmts[0].kind {
+        StmtKind.Reflect(ReflectStmt.ConstMatch(dispatch)) => {
+            match dispatch.kind {
+                ConstMatchKind.Type(arms=arms, ..) => {
+                    c.generics.must_use.in_pass = True;
+                    let _ = reflect_pats.resolve_type_patterns(c, dispatch.keyword, arms);
+                    t.check_true(c.diags.len() == 0, "not compared");
+                    c.generics.must_use.in_pass = False;
+                    for _ in range(2) {
+                        let _ = reflect_pats.resolve_type_patterns(c, dispatch.keyword, arms);
+                        t.check_true(c.diags.len() == 1, "compared once");
+                    }
+                    let _ = reflect_pats.resolve_type_patterns(c, (0, 0, 1), arms);
+                    t.check_true(c.diags.len() == 2, "another `const match`");
+                }
+                _ => { t.fail("a match on a type"); }
+            }
+        }
+        _ => { t.fail("a `const match`"); }
+    }
+}
+
+# ---- Deferred bodies ----
+
+# What the construct around a deferred body binds, and the value of that body.
+fn test_what_is_around_a_body() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "fn f<T: Eq>(x: T) -> int {",
+                "    let g = 1;",
+                "    const match T {",
+                "        list<K> => { }",
+                "        _ => { }",
+                "    }",
+                "    const if T == int { 1 }",
+                "}",
+                "fn main() {}",
+            ],
+        ),
+    ]);
+    let c = d.checker;
+    let decl = c.generics.templates[c.generics.fns["f"]].decl;
+    let descs = [Ident.new("g", (0, 3, 4)), Ident.new("_", (0, 3, 4))];
+    c.fn_state = FnState.new("f", types_defs.TYPE_INT);
+    reflect_precheck.precheck_deferred_block(c, decl.body, descs, ["K"], True);
+    let expected = [
+        "local variable `g` cannot shadow compile-time descriptor `g` / ^[g] `g` is an active compile-time descriptor / -[f] descriptor bound here / help: pick a different variable name",
+        "type pattern binding `K` shadows type `K` in scope / ^[K] `K` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == K`",
+        "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
+    ];
+    t.check_lines(diags(d), expected, "with names, as a value");
+    let start = c.diags.len();
+    reflect_precheck.precheck_deferred_block(c, decl.body, [], [], False);
+    t.check_true(c.diags.len() == start, "without them");
+}
+
+# ---- Other steps ----
+
+# Only `@field` can be assigned to. The parser lets nothing else through.
+fn test_other_targets() {
+    let d = small();
+    let c = d.checker;
+    let at = (0, 3, 7);
+    let name = Expr.new(ExprKind.Name(Ident.new("nope", at)), at);
+    let made = reflect_meta.check_reflect_assign(
+        c,
+        ReflectExpr.Meta(MetaExpr.UnionTag(name)),
+        at,
+        name,
+    );
+    t.check_true(made is None, "no store");
+    let expected = [
+        "cannot find value `nope` in this scope / ^[main] not found in this scope",
+    ];
+    t.check_lines(diags(d), expected, "the value is checked");
+}
+
+# A type of a descriptor that is written with too many names, or of a name that is no descriptor.
+fn test_other_types_of_descriptors() {
+    let d = small();
+    let c = d.checker;
+    let at = (0, 3, 7);
+    let shown = ConstDescriptor.EnumMember(enum_id=0, member_idx=0);
+    c.fn_state.reflect.bindings.push("f", shown, at);
+    let error = types_defs.TYPE_ERROR;
+    for names in [["f", "Type", "x"], ["g", "Type"], ["f"]] {
+        let path = Path(segments=[Ident.new(name, at) for name in names]);
+        t.check_true(reflect_desc.resolve_descriptor_type(c, path, [], at) == error, f"{names}");
+    }
+    t.check_lines(diags(d), [], "reported elsewhere");
+}
+
+# Types of other modules, in the text of diagnostics and of `@type_name`.
+fn test_types_of_modules() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "import other;",
+                "import other.Shown;",
+                "fn f(s: other.Shown, o: Shown, u: other.Open) {",
+                "const for f in @fields(Shown) {",
+                "    @field(s, f);",
+                "    @field(1, f);",
+                "    f.default;",
+                "}",
+                "const for v in @variants(other.Open) {",
+                "    @field(s, v);",
+                "}",
+                "@type_name(other.Shown);",
+                "@type_name(list<other.Open>);",
+                "@union_tag(u);",
+                "@union_tag(s);",
+                "}",
+                "fn main() {}",
+            ],
+        ),
+        ("other.ty", ["pub struct Shown { a: int }", "pub union Open { A(Shown) }"]),
+    ]);
+    let expected = [
+        "s.a: int",
+        "rejected",
+        "rejected",
+        "rejected",
+        "\"Shown\": str",
+        "\"list<Open>\": str",
+        "tag(u): int",
+        "rejected",
+        "`@field` descriptor `f` belongs to `other.Shown`, not `int` / ^[@field(1, f)] target has type `int`",
+        "field `a` of `other.Shown` has no default value / ^[f.default] this field has no default / help: guard with `const if f.has_default`",
+        "`v` is a union variant descriptor, not a field descriptor / ^[v] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
+        "`@union_tag(...)` requires a `union` value, found `other.Shown` / ^[s] expected a `union`, found `other.Shown`",
+    ];
+    t.check_lines(tests.walk(d, "f", None), expected, "types of another module");
+}
+
+# The parts of a type parameter that stands for a type are those of the type.
+fn test_instances() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "struct S { a: int }",
+                "fn f<T, K>(x: T) {",
+                "    const for f in @fields(T) { @field(x, f); }",
+                "    @type_name(T);",
+                "    const if T == K { }",
+                "    const if K == int { }",
+                "    const match K {",
+                "        T => { }",
+                "        list<list<T>> => { }",
+                "        _ => { }",
+                "    }",
+                "    const match T {",
+                "        K => { }",
+                "        T => { }",
+                "    }",
+                "}",
+                "fn main() {}",
+            ],
+        ),
+    ]);
+    let s = d.checker.types.nominal_ty(Nominal.Struct(0));
+    let lists = d.checker.types.list_of(d.checker.types.list_of(s));
+    let expected = [
+        "x.a: int",
+        "\"S\": str",
+        "constant False: bool",
+        "constant True: bool",
+        "int takes arm 2",
+        "S takes arm 1",
+    ];
+    t.check_lines(tests.walk(d, "f", [s, types_defs.TYPE_INT]), expected, "`T` is a struct");
+    let expected = [
+        "x.a: int",
+        "\"S\": str",
+        "constant False: bool",
+        "constant False: bool",
+        "list<list<S>> takes arm 1",
+        "S takes arm 1",
+    ];
+    t.check_lines(tests.walk(d, "f", [s, lists]), expected, "`K` is a list");
+}
+
+# Names mean what they mean in the module of the code, and types keep to their module.
+fn test_code_of_another_module() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            ["import other;", "struct Own { a: int }", "const Shown: int = 1;", "fn main() {}"],
+        ),
+        (
+            "other.ty",
+            [
+                "pub struct Shown { a: int }",
+                "enum Plain { A }",
+                "const K: int = 1;",
+                "pub fn f() {",
+                "    const if Shown == Shown { }",
+                "    const if Plain == int { }",
+                "    const if c_ptr == c_ptr { }",
+                "    const if int == str { }",
+                "    const if K == 1 { }",
+                "    const for Shown in @fields(Shown) { }",
+                "    const for Own in @fields(Shown) { }",
+                "    const match Shown {",
+                "        int => { }",
+                "        Shown => { }",
+                "        Shown => { }",
+                "    }",
+                "}",
+            ],
+        ),
+    ]);
+    let expected = [
+        "constant True: bool",
+        "constant False: bool",
+        "constant True: bool",
+        "constant False: bool",
+        "not reflective",
+        "other.Shown takes arm 1",
+        "compile-time descriptor `Shown` shadows an existing `Shown` in scope / ^[Shown] `Shown` names a type in scope / help: pick another descriptor name",
+        "unreachable `const match` arm / ^[Shown] this pattern is never matched / -[Shown] already covered by this pattern",
+    ];
+    t.check_lines(tests.walk(d, "f", None), expected, "the code of another module");
+}
+
+# `@field` and `@union_tag` on a value of a type that is private to another module.
+fn test_values_of_hidden_types() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "import other;",
+                "fn f<T, U>(x: T, u: U) {",
+                "    const for f in @fields(T) {",
+                "        @field(x, f);",
+                "        @field(x, f) = 1;",
+                "    }",
+                "    @union_tag(u);",
+                "}",
+                "fn main() {}",
+            ],
+        ),
+        ("other.ty", ["struct Hidden { a: int }", "union Tagged { A }"]),
+    ]);
+    let hidden = d.checker.types.nominal_ty(Nominal.Struct(0));
+    let tagged = d.checker.types.nominal_ty(Nominal.Enum(0));
+    let expected = [
+        "x.a: int",
+        "x.a = 1: int",
+        "tag(u): int",
+        "cannot reflect on private struct `other.Hidden` from module `other` / ^[@field(x, f)] `other.Hidden` is not `pub` / -[Hidden] `other.Hidden` declared here / help: make `other.Hidden` pub",
+        "cannot reflect on private struct `other.Hidden` from module `other` / ^[@field(x, f)] `other.Hidden` is not `pub` / -[Hidden] `other.Hidden` declared here / help: make `other.Hidden` pub",
+        "cannot reflect on private union `other.Tagged` from module `other` / ^[@union_tag(u)] `other.Tagged` is not `pub` / -[Tagged] `other.Tagged` declared here / help: make `other.Tagged` pub",
+    ];
+    t.check_lines(tests.walk(d, "f", [hidden, tagged]), expected, "values of hidden types");
+}
+
+# A pattern that names a type by its module is that type, not one that depends on anything.
+fn test_patterns_that_name_modules() {
+    let d = programs.declare([
+        (
+            "main.ty",
+            [
+                "import other;",
+                "import other.Shown;",
+                "fn f() {",
+                "    const match Shown {",
+                "        list<other.Shown> => { }",
+                "        list<Shown> => { }",
+                "        other.Shown => { }",
+                "        Shown => { }",
+                "    }",
+                "}",
+                "fn main() {}",
+            ],
+        ),
+        ("other.ty", ["pub struct Shown { a: int }"]),
+    ]);
+    let expected = [
+        "other.Shown takes arm 2",
+        "type pattern binding `Shown` shadows type `Shown` in scope / ^[Shown] `Shown` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == Shown`",
+        "unreachable `const match` arm / ^[Shown] this pattern is never matched / -[other.Shown] already covered by this pattern",
+    ];
+    t.check_lines(tests.walk(d, "f", None), expected, "patterns that name modules");
+}
+
+pub fn run() {
+    test_the_steps_of_a_function();
+    test_the_steps_of_a_program();
+    test_the_depth();
+    test_hidden_types();
+    test_who_else_may_reflect();
+    test_other_types();
+    test_arms_are_compared_once();
+    test_what_is_around_a_body();
+    test_other_targets();
+    test_other_types_of_descriptors();
+    test_types_of_modules();
+    test_instances();
+    test_code_of_another_module();
+    test_values_of_hidden_types();
+    test_patterns_that_name_modules();
+}

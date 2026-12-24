@@ -1,0 +1,315 @@
+# Compile-time descriptors, such as the `f` of `const for f in @fields(T)`: the names they may
+# have, what is reported for one used as a value or assigned to, and `f.Type` as a type. Their
+# properties are in `sema.reflect_props`.
+
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import ast.types.Path;
+import diag.types as diag_types;
+import sema.hir_nodes.HirExpr;
+import sema.mod_names;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_fn.ConstDescriptor;
+import sema.types_defs;
+import sema.types_enums.VariantShape;
+
+# ---- The names of descriptors ----
+
+# Reports the descriptor `ident` when it hides another descriptor, a local, or a type in scope.
+# `_` binds nothing.
+pub fn validate_descriptor_binder(c: Checker, ident: Ident) {
+    let name = ident.as_str();
+    if name == "_" {
+        return;
+    }
+    let outer = c.fn_state.reflect.bindings.get(name);
+    if outer is not None {
+        report_nested_descriptor(c, ident, outer.span);
+        return;
+    }
+    let local = c.fn_state.scope.get(name);
+    if local is not None {
+        let diag = shadowing_diag(ident, "shadows an in-scope variable or parameter");
+        diag.add_secondary(c.fn_state.locals[local].span, "previous binding here");
+        c.error(diag);
+        return;
+    }
+    if names_visible_type(c, ident) {
+        let diag = shadowing_diag(ident, f"`{name}` names a type in scope");
+        diag.add_help("pick another descriptor name");
+        c.error(diag);
+    }
+}
+
+# Reports the descriptor `ident`, which hides the one bound at `previous`.
+pub fn report_nested_descriptor(c: Checker, ident: Ident, previous: tuple<int, int, int>) {
+    let diag = shadowing_diag(ident, "shadows an outer compile-time descriptor");
+    diag.add_secondary(previous, "previous descriptor bound here");
+    c.error(diag);
+}
+
+# The error for the descriptor `ident`, which hides something of the same name; `label` says
+# what.
+pub fn shadowing_diag(ident: Ident, label: str) -> diag_types.Diagnostic {
+    let name = ident.as_str();
+    let diag = diag_types.Diagnostic.error(
+        f"compile-time descriptor `{name}` shadows an existing `{name}` in scope",
+    );
+    diag.add_label(ident.span, label);
+    return diag;
+}
+
+# Whether `ident` names a type here: a builtin one, a type parameter, or a declared or imported
+# type, generic or not.
+pub fn names_visible_type(c: Checker, ident: Ident) -> bool {
+    let name = ident.as_str();
+    if types_defs.is_builtin_type(name) or name == "Result" or c.type_param(name) is not None {
+        return True;
+    }
+    let key = c.key_of(ident);
+    return (
+        c.nominal_by_key(key) is not None
+        or c.has_type_template(ident)
+        or c.opaque_type_by_key(key) is not None
+    );
+}
+
+# ---- Descriptors that are no values ----
+
+# The error for the descriptor `name` read as a value; `None` for any other name.
+pub fn check_descriptor_name(c: Checker, name: Ident) -> HirExpr | None {
+    let text = name.as_str();
+    let active = c.fn_state.reflect.bindings.get(text);
+    if active is None {
+        return None;
+    }
+    let local = c.fn_state.scope.get(text);
+    if local is not None {
+        # A `let` of the same name was reported, and its name bound to nothing.
+        if c.fn_state.locals[local].ty == types_defs.TYPE_ERROR {
+            return c.error_expr(name.span);
+        }
+    }
+    let diag = diag_types.Diagnostic.error(
+        f"compile-time descriptor `{text}` cannot be used as a runtime value",
+    );
+    diag.add_label(name.span, "compile-time descriptors cannot escape to runtime");
+    diag.add_help(escape_help(c, text, active.desc));
+    c.error(diag);
+    return c.error_expr(name.span);
+}
+
+# What the descriptor `name` can be used for instead.
+fn escape_help(c: Checker, name: str, desc: ConstDescriptor) -> str {
+    match desc {
+        ConstDescriptor.StructField(..) => {
+            return f"use `{name}.name`, `{name}.index`, `{name}.Type`, or `@field(x, {name})`";
+        }
+        ConstDescriptor.TupleMember(..) => {
+            return f"use `{name}.index`, `{name}.Type`, or `@field(x, {name})`";
+        }
+        ConstDescriptor.EnumVariant(..) => {
+            return f"use `{name}.name`, `{name}.tag`, `{name}.arity`, `@variant_fields({name})`, or `const build {name} ...`";
+        }
+        ConstDescriptor.VariantField(enum_id=enum_id, variant_idx=variant, ..) => {
+            match c.types.enum_info(enum_id).variants[variant].shape {
+                VariantShape.Named(_) => {
+                    return f"use `{name}.name`, `{name}.index`, `{name}.Type`, or `@field(payload, {name})`";
+                }
+                VariantShape.Unit | VariantShape.Tuple(_) => {
+                    return f"use `{name}.index`, `{name}.Type`, or `@field(payload, {name})`";
+                }
+            }
+        }
+        ConstDescriptor.VariantPayload(..) => {
+            return f"read its fields with `@field({name}, f)`";
+        }
+        ConstDescriptor.EnumMember(..) => {
+            return f"use `{name}.name`, `{name}.ordinal`, `{name}.has_value`, or `const build {name} {{}}`";
+        }
+    }
+}
+
+# Reports an assignment to `f` or to `f.name` for a descriptor `f`, returning whether `target`
+# is one of them.
+pub fn reject_descriptor_assign(c: Checker, target: Expr) -> bool {
+    match target.kind {
+        ExprKind.Name(name) => {
+            let text = name.as_str();
+            if not c.fn_state.reflect.bindings.contains(text) {
+                return False;
+            }
+            let diag = diag_types.Diagnostic.error(
+                f"cannot assign to compile-time descriptor `{text}`",
+            );
+            diag.add_label(target.span, "compile-time descriptors are immutable");
+            c.error(diag);
+            return True;
+        }
+        ExprKind.Attribute(base=base, attr=attr) => {
+            let name = named_descriptor(c, base);
+            if name is None {
+                return False;
+            }
+            let diag = diag_types.Diagnostic.error(
+                f"cannot assign to compile-time descriptor property `{name}.{attr.as_str()}`",
+            );
+            diag.add_label(target.span, "compile-time descriptor properties are read-only");
+            c.error(diag);
+            return True;
+        }
+        _ => { return False; }
+    }
+}
+
+# The name of the descriptor that `expr` is.
+fn named_descriptor(c: Checker, expr: Expr) -> str | None {
+    match expr.kind {
+        ExprKind.Name(name) => {
+            if c.fn_state.reflect.bindings.contains(name.as_str()) {
+                return name.as_str();
+            }
+            return None;
+        }
+        _ => { return None; }
+    }
+}
+
+# ---- Descriptors as types ----
+
+# The type `f.Type`, or `m.ValueType`, that `path` written at `span` stands for; its first
+# segment must name a descriptor.
+pub fn resolve_descriptor_type(
+    c: Checker,
+    path: Path,
+    args: list<int>,
+    span: tuple<int, int, int>,
+) -> int {
+    if len(path.segments) != 2 {
+        return types_defs.TYPE_ERROR;
+    }
+    let (name, prop) = (path.segments[0].as_str(), path.segments[1]);
+    let active = c.fn_state.reflect.bindings.get(name);
+    if active is None {
+        return types_defs.TYPE_ERROR;
+    }
+    let desc = active.desc;
+    if type_property(desc) != prop.as_str() {
+        report_no_type_property(c, name, desc, prop);
+        return types_defs.TYPE_ERROR;
+    }
+    if len(args) > 0 {
+        let diag = diag_types.Diagnostic.error(
+            f"`{name}.{prop.as_str()}` takes no type arguments",
+        );
+        diag.add_label(span, "unexpected type arguments");
+        c.error(diag);
+        return types_defs.TYPE_ERROR;
+    }
+    require_projected_type(c, name, desc, prop.span);
+    return projected_type(c, desc);
+}
+
+# The property of `desc` that is a type.
+pub fn type_property(desc: ConstDescriptor) -> str | None {
+    match desc {
+        ConstDescriptor.StructField(..) => { return "Type"; }
+        ConstDescriptor.TupleMember(..) => { return "Type"; }
+        ConstDescriptor.VariantField(..) => { return "Type"; }
+        ConstDescriptor.EnumMember(..) => { return "ValueType"; }
+        ConstDescriptor.EnumVariant(..) | ConstDescriptor.VariantPayload(..) => { return None; }
+    }
+}
+
+fn report_no_type_property(c: Checker, name: str, desc: ConstDescriptor, prop: Ident) {
+    let diag = diag_types.Diagnostic.error(
+        f"compile-time descriptor `{name}` has no type property `.{prop.as_str()}`",
+    );
+    let wanted = type_property(desc);
+    if wanted is None {
+        diag.add_label(prop.span, "this descriptor has no type property");
+    } else {
+        diag.add_label(prop.span, f"expected `.{wanted}`");
+        diag.add_help(f"use `{name}.{wanted}`");
+    }
+    c.error(diag);
+}
+
+# What the type property of `desc` stands for; an error for a member of an enum without backing
+# values.
+pub fn projected_type(c: Checker, desc: ConstDescriptor) -> int {
+    match desc {
+        ConstDescriptor.EnumMember(enum_id=enum_id, ..) => {
+            let ty = c.types.enum_info(enum_id).backing_type();
+            if ty is None {
+                return types_defs.TYPE_ERROR;
+            }
+            return ty;
+        }
+        _ => { return descriptor_ty(c, desc); }
+    }
+}
+
+# Reports the type property of `desc`, bound to `name` and written at `at`, when `desc` is a
+# member of an enum without backing values.
+pub fn require_projected_type(
+    c: Checker,
+    name: str,
+    desc: ConstDescriptor,
+    at: tuple<int, int, int>,
+) {
+    match desc {
+        ConstDescriptor.EnumMember(enum_id=enum_id, ..) => {
+            if c.types.enum_info(enum_id).backing is None {
+                report_unbacked(c, enum_id, name, "ValueType", at);
+            }
+        }
+        _ => {}
+    }
+}
+
+# The type of the field or member `desc` describes; an error for a descriptor of something else.
+pub fn descriptor_ty(c: Checker, desc: ConstDescriptor) -> int {
+    match desc {
+        ConstDescriptor.StructField(struct_id=struct_id, field_idx=field) => {
+            return c.types.class_info(struct_id).fields[field].ty;
+        }
+        ConstDescriptor.TupleMember(tuple_id=tuple_id, member_idx=member) => {
+            return c.types.tuple_members(tuple_id)[member];
+        }
+        ConstDescriptor.VariantField(enum_id=enum_id, variant_idx=variant, field_idx=field) => {
+            match c.types.enum_info(enum_id).variants[variant].shape {
+                VariantShape.Tuple(types) => { return types[field]; }
+                VariantShape.Named(fields) => { return fields[field].ty; }
+                VariantShape.Unit => { return types_defs.TYPE_ERROR; }
+            }
+        }
+        ConstDescriptor.EnumVariant(..) | ConstDescriptor.VariantPayload(..) => {
+            return types_defs.TYPE_ERROR;
+        }
+        ConstDescriptor.EnumMember(..) => { return types_defs.TYPE_ERROR; }
+    }
+}
+
+# Reports the property `prop` of the descriptor `name` of a member of the enum `enum_id`, which
+# has no backing values. An enum whose backing type was rejected was reported already.
+pub fn report_unbacked(
+    c: Checker,
+    enum_id: int,
+    name: str,
+    prop: str,
+    at: tuple<int, int, int>,
+) {
+    let info = c.types.enum_info(enum_id);
+    if info.backing_invalid {
+        return;
+    }
+    let diag = diag_types.Diagnostic.error(
+        f"pure `enum` `{info.name}` has no backing type, so `{name}.{prop}` is not available",
+    );
+    diag.add_label(at, "this pure enum has no backing type");
+    diag.add_help(f"guard with a nested `const if {name}.has_value {{ ... }}` (`and` does not guard descriptor properties)");
+    c.error(diag);
+}

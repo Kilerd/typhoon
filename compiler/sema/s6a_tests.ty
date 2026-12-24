@@ -1,0 +1,21 @@
+# Self-tests of the base of compile-time reflection: descriptors, `@field` and the other
+# compile-time expressions, reflective constants, the patterns of `const match`, bodies that are
+# put off, and the budgets.
+
+import sema.s6a_tests_consts;
+import sema.s6a_tests_descs;
+import sema.s6a_tests_meta;
+import sema.s6a_tests_nodes;
+import sema.s6a_tests_pats;
+import sema.s6a_tests_precheck;
+import sema.s6a_tests_shapes;
+
+pub fn run() {
+    s6a_tests_descs.run();
+    s6a_tests_meta.run();
+    s6a_tests_consts.run();
+    s6a_tests_pats.run();
+    s6a_tests_precheck.run();
+    s6a_tests_shapes.run();
+    s6a_tests_nodes.run();
+}

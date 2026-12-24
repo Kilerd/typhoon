@@ -1,0 +1,325 @@
+# What compile-time reflection adds to constant expressions: `@type_name(T)`, the properties of
+# descriptors, and `==` and `!=` on types.
+
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MetaExpr;
+import ast.nodes.ReflectExpr;
+import ast.ops.CmpOp;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.consts;
+import sema.consts.ConstAttempt;
+import sema.mod_names;
+import sema.reflect_desc;
+import sema.reflect_opaque;
+import sema.reflect_props;
+import sema.resolve;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.symbols.ConstValue;
+import sema.types_defs;
+import sema.types_names;
+
+# An operand of a comparison that has a type among its operands. `NoneLiteral` is the type of
+# `None` next to a type.
+union ConstOperand {
+    Type(int)
+    Value(ConstValue)
+    NoneLiteral
+}
+
+# Evaluates `@type_name(T)`, or a property of a descriptor, as a constant.
+pub fn try_eval_reflect_const(c: Checker, expr: Expr) -> ConstAttempt {
+    match expr.kind {
+        ExprKind.Reflect(ReflectExpr.Meta(MetaExpr.TypeName(written))) => {
+            let ty = c.resolve_type(written);
+            if ty == types_defs.TYPE_ERROR {
+                return ConstAttempt.Evaluated(None);
+            }
+            return ConstAttempt.Evaluated(ConstValue.Str(c.types.bare_name(ty)));
+        }
+        ExprKind.Reflect(_) => {
+            let diag = diag_types.Diagnostic.error("expected a constant expression");
+            diag.add_label(expr.span, "this reflection form is not a constant value");
+            c.error(diag);
+            return ConstAttempt.Evaluated(None);
+        }
+        ExprKind.Attribute(base=base, attr=attr) => {
+            match base.kind {
+                ExprKind.Name(name) => {
+                    let text = name.as_str();
+                    let active = c.fn_state.reflect.bindings.get(text);
+                    if active is None {
+                        return ConstAttempt.NotReflective;
+                    }
+                    let desc = active.desc;
+                    return ConstAttempt.Evaluated(
+                        reflect_props.descriptor_property(c, text, desc, attr, expr.span),
+                    );
+                }
+                _ => { return ConstAttempt.NotReflective; }
+            }
+        }
+        _ => { return ConstAttempt.NotReflective; }
+    }
+}
+
+# Evaluates the comparison `left tail`, written at `span`, when one of its operands is a type.
+pub fn try_eval_type_compare(
+    c: Checker,
+    left: Expr,
+    tail: list<CompareTail>,
+    span: tuple<int, int, int>,
+) -> ConstAttempt {
+    let mut has_type = names_type(c, left);
+    for link in tail {
+        has_type = has_type or names_type(c, link.rhs);
+    }
+    if not has_type {
+        return ConstAttempt.NotReflective;
+    }
+    return ConstAttempt.Evaluated(compare_chain(c, left, tail, span));
+}
+
+# Every operand is evaluated, also those after a link that does not hold.
+fn compare_chain(
+    c: Checker,
+    left: Expr,
+    tail: list<CompareTail>,
+    span: tuple<int, int, int>,
+) -> ConstValue | None {
+    let first = eval_operand(c, left);
+    if first is None {
+        return None;
+    }
+    let mut lhs: ConstOperand = first;
+    let mut holds = True;
+    for link in tail {
+        let rhs = eval_operand(c, link.rhs);
+        if rhs is None {
+            return None;
+        }
+        let same = same_type(c, lhs, rhs, span);
+        if same is None {
+            return None;
+        }
+        if link.op != CmpOp.Eq and link.op != CmpOp.Ne {
+            let diag = diag_types.Diagnostic.error(
+                f"`{link.op.as_str()}` cannot be applied to types",
+            );
+            diag.add_label(span, "types only support `==` and `!=`");
+            c.error(diag);
+            return None;
+        }
+        holds = holds and same == (link.op == CmpOp.Eq);
+        lhs = rhs;
+    }
+    return ConstValue.Bool(holds);
+}
+
+# Whether two neighbouring operands are the same type; `None` after reporting a value.
+fn same_type(
+    c: Checker,
+    lhs: ConstOperand,
+    rhs: ConstOperand,
+    span: tuple<int, int, int>,
+) -> bool | None {
+    match (lhs, rhs) {
+        (ConstOperand.Type(a), ConstOperand.Type(b)) => { return a == b; }
+        (ConstOperand.Type(ty), ConstOperand.NoneLiteral) => { return ty == types_defs.TYPE_UNIT; }
+        (ConstOperand.NoneLiteral, ConstOperand.Type(ty)) => { return ty == types_defs.TYPE_UNIT; }
+        (ConstOperand.NoneLiteral, ConstOperand.NoneLiteral) => { return True; }
+        (ConstOperand.Type(ty), ConstOperand.Value(value)) => {
+            report_type_and_value(c, ty, value, span);
+        }
+        (ConstOperand.Value(value), ConstOperand.Type(ty)) => {
+            report_type_and_value(c, ty, value, span);
+        }
+        (ConstOperand.Value(_), ConstOperand.Value(_))
+        | (ConstOperand.Value(_), ConstOperand.NoneLiteral)
+        | (ConstOperand.NoneLiteral, ConstOperand.Value(_)) => {
+            let diag = diag_types.Diagnostic.error(
+                "cannot mix value and type comparisons in a chain",
+            );
+            diag.add_label(span, "invalid constant comparison");
+            c.error(diag);
+        }
+    }
+    return None;
+}
+
+fn report_type_and_value(c: Checker, ty: int, value: ConstValue, span: tuple<int, int, int>) {
+    let (name, found) = (c.types.name(ty), c.types.name(value.ty()));
+    let diag = diag_types.Diagnostic.error(
+        f"cannot compare type `{name}` with value of type `{found}`",
+    );
+    diag.add_label(span, "mismatched type and value comparison");
+    c.error(diag);
+}
+
+fn eval_operand(c: Checker, expr: Expr) -> ConstOperand | None {
+    match expr.kind {
+        ExprKind.None_ => { return ConstOperand.NoneLiteral; }
+        _ => {}
+    }
+    let ty = type_operand(c, expr, True);
+    if ty is not None {
+        if ty == types_defs.TYPE_ERROR {
+            return None;
+        }
+        return ConstOperand.Type(ty);
+    }
+    let value = c.eval_const(expr);
+    if value is None {
+        return None;
+    }
+    return ConstOperand.Value(value);
+}
+
+# Whether `expr` names a type in a constant expression: a type parameter, a type that is not
+# generic, or `f.Type`. Makes no type and reports nothing.
+fn names_type(c: Checker, expr: Expr) -> bool {
+    match expr.kind {
+        ExprKind.Name(name) => {
+            let text = name.as_str();
+            if c.fn_state.reflect.bindings.contains(text) {
+                return False;
+            }
+            if c.type_param(text) is not None {
+                return True;
+            }
+            let key = c.key_of(name);
+            if key in c.consts {
+                return False;
+            }
+            return (
+                text == "c_ptr"
+                or types_defs.builtin_type_named(text) is not None
+                or c.nominal_by_key(key) is not None
+                or c.opaque_type_by_key(key) is not None
+            );
+        }
+        ExprKind.Attribute(base=base, attr=attr) => {
+            match base.kind {
+                ExprKind.Name(name) => {
+                    let active = c.fn_state.reflect.bindings.get(name.as_str());
+                    if active is None {
+                        return False;
+                    }
+                    return reflect_desc.type_property(active.desc) == attr.as_str();
+                }
+                _ => { return False; }
+            }
+        }
+        _ => { return False; }
+    }
+}
+
+# The type `expr` names in a constant expression; `None` when it names none. `report` is whether
+# to report `m.ValueType` for a member of an enum without backing values.
+fn type_operand(c: Checker, expr: Expr, report: bool) -> int | None {
+    match expr.kind {
+        ExprKind.Name(name) => { return named_type(c, name); }
+        ExprKind.Attribute(base=base, attr=attr) => {
+            match base.kind {
+                ExprKind.Name(name) => {
+                    let text = name.as_str();
+                    let active = c.fn_state.reflect.bindings.get(text);
+                    if active is None {
+                        return None;
+                    }
+                    let desc = active.desc;
+                    if reflect_desc.type_property(desc) != attr.as_str() {
+                        return None;
+                    }
+                    if report {
+                        reflect_desc.require_projected_type(c, text, desc, attr.span);
+                    }
+                    return reflect_desc.projected_type(c, desc);
+                }
+                _ => { return None; }
+            }
+        }
+        _ => { return None; }
+    }
+}
+
+fn named_type(c: Checker, name: Ident) -> int | None {
+    let text = name.as_str();
+    if c.fn_state.reflect.bindings.contains(text) {
+        return None;
+    }
+    let param = c.type_param(text);
+    if param is not None {
+        return param;
+    }
+    let key = c.key_of(name);
+    if key in c.consts {
+        return None;
+    }
+    if text == "c_ptr" {
+        return c.types.c_ptr();
+    }
+    let builtin = types_defs.builtin_type_named(text);
+    if builtin is not None {
+        return builtin;
+    }
+    let nominal = c.nominal_by_key(key);
+    if nominal is not None {
+        return c.types.nominal_ty(nominal);
+    }
+    let opaque = c.opaque_type_by_key(key);
+    if opaque is not None {
+        return c.types.opaque_ty(opaque);
+    }
+    return None;
+}
+
+# Whether the value of the constant expression `expr` depends on an opaque type parameter, so
+# that a definition-time check cannot know it. Without recursion, since a chain of operators may
+# be long.
+pub fn const_expr_has_opaque(c: Checker, expr: Expr) -> bool {
+    let rest = [expr];
+    while len(rest) > 0 {
+        let next = rest.pop();
+        let ty = opaque_candidate(c, next);
+        if ty is not None {
+            if reflect_opaque.contains_opaque_param(c, ty) {
+                return True;
+            }
+            continue;
+        }
+        match next.kind {
+            ExprKind.Unary(expr=inner, ..) => { rest.append(inner); }
+            ExprKind.Binary(lhs=lhs, rhs=rhs, ..) => {
+                rest.append(rhs);
+                rest.append(lhs);
+            }
+            ExprKind.BoolOp(lhs=lhs, rhs=rhs, ..) => {
+                rest.append(rhs);
+                rest.append(lhs);
+            }
+            ExprKind.Compare(left=left, tail=tail) => {
+                for i in range(len(tail) - 1, -1, -1) {
+                    rest.append(tail[i].rhs);
+                }
+                rest.append(left);
+            }
+            _ => {}
+        }
+    }
+    return False;
+}
+
+# The type that decides alone whether `expr` is opaque: the one it names, or the `T` of
+# `@type_name(T)`.
+fn opaque_candidate(c: Checker, expr: Expr) -> int | None {
+    match expr.kind {
+        ExprKind.Reflect(ReflectExpr.Meta(MetaExpr.TypeName(written))) => {
+            return c.resolve_type(written);
+        }
+        _ => { return type_operand(c, expr, False); }
+    }
+}

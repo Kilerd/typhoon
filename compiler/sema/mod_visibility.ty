@@ -16,11 +16,13 @@ import ast.types.Ident;
 import diag.types as diag_types;
 import sema.mod_std_diag.STD_INTERNAL_NOTE;
 import sema.state.Checker;
+import sema.state_modules.ItemInfo;
 import sema.state_modules.Member;
 import sema.state_modules.MemberVis;
 import sema.state_modules.ModuleInfo;
 import sema.state_traits.BuiltinTrait;
 import sema.type_decl.TypeDecl;
+import sema.types_defs.StructPath;
 
 pub trait MemberVisibility {
     fn record_member(self, method: FnDecl, owner: TypeDecl, via: int | None);
@@ -92,7 +94,7 @@ impl MemberVisibility for Checker {
 
 # Whether the use at `at` of what is declared at `decl` was not reported yet: a
 # builtin may dispatch twice at one place.
-fn first_report(c: Checker, at: tuple<int, int, int>, decl: tuple<int, int, int>) -> bool {
+pub fn first_report(c: Checker, at: tuple<int, int, int>, decl: tuple<int, int, int>) -> bool {
     let key = (at[0], at[1], at[2], decl[0], decl[1], decl[2]);
     if key in c.modules.reported {
         return False;
@@ -113,7 +115,7 @@ fn is_visible(c: Checker, member: Member, at: tuple<int, int, int>) -> bool {
 
 # How to fix a use of something private to `home`: an item of `std` cannot be
 # changed.
-fn add_fix(diag: diag_types.Diagnostic, home: ModuleInfo, help: str) {
+pub fn add_fix(diag: diag_types.Diagnostic, home: ModuleInfo, help: str) {
     if home.is_std {
         diag.add_note(STD_INTERNAL_NOTE);
     } else {
@@ -159,14 +161,9 @@ fn hidden_member_diag(
     }
 }
 
-# The module and the declaration of the struct `struct_id` when it is private to a
-# module other than the one of the code at `at`.
-fn hidden_struct(
-    c: Checker,
-    struct_id: int,
-    at: tuple<int, int, int>,
-) -> tuple<int, tuple<int, int, int>> | None {
-    let path = c.types.class_info(struct_id).path;
+# The module that declares the type `path` and what it records about it, unless it is not an
+# item of a module.
+pub fn declaration_of(c: Checker, path: StructPath) -> tuple<int, ItemInfo> | None {
     let mut home = c.modules.entry();
     if path.module != "" {
         let module = c.modules.by_path(path.module);
@@ -179,7 +176,21 @@ fn hidden_struct(
     if path.base not in items {
         return None;
     }
-    let item = items[path.base];
+    return (home, items[path.base]);
+}
+
+# The module and the declaration of the struct `struct_id` when it is private to a
+# module other than the one of the code at `at`.
+fn hidden_struct(
+    c: Checker,
+    struct_id: int,
+    at: tuple<int, int, int>,
+) -> tuple<int, tuple<int, int, int>> | None {
+    let declared = declaration_of(c, c.types.class_info(struct_id).path);
+    if declared is None {
+        return None;
+    }
+    let (home, item) = declared;
     if item.is_pub or home == c.module_of(at) {
         return None;
     }

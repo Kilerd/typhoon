@@ -1,0 +1,394 @@
+# Self-tests of what compile-time reflection adds to constant expressions.
+
+import sema.s6a_tests_support as tests;
+
+fn test_comparisons_with_types() {
+    tests.check(
+        "comparisons: with types",
+        [
+            "import std.io.IoError;",
+            "const K: int = 3;",
+            "const LONG: str = \"k\";",
+        ],
+        "()",
+        [
+            "const if int == int { }",
+            "const if int != str { }",
+            "const if int == str { }",
+            "const if S == S { }",
+            "const if S == U { }",
+            "const if E != E { }",
+            "const if c_ptr == c_ptr { }",
+            "const if bytes == str { }",
+            "const if IoError == IoError { }",
+        ],
+        [
+            "constant True: bool",
+            "constant True: bool",
+            "constant False: bool",
+            "constant True: bool",
+            "constant False: bool",
+            "constant False: bool",
+            "constant True: bool",
+            "constant False: bool",
+            "constant True: bool",
+        ],
+    );
+}
+
+fn test_comparisons_with_none() {
+    tests.check(
+        "comparisons: with None",
+        ["const K: int = 3;", "const LONG: str = \"k\";"],
+        "()",
+        [
+            "const if int == None { }",
+            "const if None != int { }",
+            "const if None == None == None != int { }",
+            "const if None == None { }",
+        ],
+        [
+            "constant False: bool",
+            "constant True: bool",
+            "constant True: bool",
+            "not reflective",
+        ],
+    );
+}
+
+fn test_comparisons_in_chains() {
+    tests.check(
+        "comparisons: in chains",
+        ["const K: int = 3;", "const LONG: str = \"k\";"],
+        "()",
+        [
+            "const if int == int != str { }",
+            "const if int == str == str { }",
+            "const if int != str != int { }",
+            "const if int == str == nope { }",
+            "const if int == None == 1 { }",
+            "const if 1 == None == int { }",
+            "const if None == 1 == int { }",
+            "const if 1 == 2 == int { }",
+        ],
+        [
+            "constant True: bool",
+            "constant False: bool",
+            "constant True: bool",
+            "no constant",
+            "no constant",
+            "no constant",
+            "no constant",
+            "no constant",
+            "expected a constant expression / ^[nope] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "cannot mix value and type comparisons in a chain / ^[int == None == 1] invalid constant comparison",
+            "cannot mix value and type comparisons in a chain / ^[1 == None == int] invalid constant comparison",
+            "cannot mix value and type comparisons in a chain / ^[None == 1 == int] invalid constant comparison",
+            "cannot mix value and type comparisons in a chain / ^[1 == 2 == int] invalid constant comparison",
+        ],
+    );
+}
+
+fn test_comparisons_with_values() {
+    tests.check(
+        "comparisons: with values",
+        ["const K: int = 3;", "const LONG: str = \"k\";"],
+        "()",
+        [
+            "const if int == 1 { }",
+            "const if \"a\" == str { }",
+            "const if S == K { }",
+            "const if int == 1.5 { }",
+            "const if True == int { }",
+            "const if int == nope { }",
+        ],
+        [
+            "no constant",
+            "no constant",
+            "no constant",
+            "no constant",
+            "no constant",
+            "no constant",
+            "cannot compare type `int` with value of type `int` / ^[int == 1] mismatched type and value comparison",
+            "cannot compare type `str` with value of type `str` / ^[\"a\" == str] mismatched type and value comparison",
+            "cannot compare type `S` with value of type `int` / ^[S == K] mismatched type and value comparison",
+            "cannot compare type `int` with value of type `float` / ^[int == 1.5] mismatched type and value comparison",
+            "cannot compare type `int` with value of type `bool` / ^[True == int] mismatched type and value comparison",
+            "expected a constant expression / ^[nope] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_comparisons_in_other_ways() {
+    tests.check(
+        "comparisons: in other ways",
+        ["const K: int = 3;", "const LONG: str = \"k\";"],
+        "()",
+        [
+            "const if int < str { }",
+            "const if int >= None { }",
+            "const if None <= int { }",
+            "const if int in str { }",
+            "const if int is not str { }",
+            "const if int == int < int { }",
+        ],
+        [
+            "no constant",
+            "no constant",
+            "no constant",
+            "no constant",
+            "no constant",
+            "no constant",
+            "`<` cannot be applied to types / ^[int < str] types only support `==` and `!=`",
+            "`>=` cannot be applied to types / ^[int >= None] types only support `==` and `!=`",
+            "`<=` cannot be applied to types / ^[None <= int] types only support `==` and `!=`",
+            "`in` cannot be applied to types / ^[int in str] types only support `==` and `!=`",
+            "`is not` cannot be applied to types / ^[int is not str] types only support `==` and `!=`",
+            "`<` cannot be applied to types / ^[int == int < int] types only support `==` and `!=`",
+        ],
+    );
+}
+
+fn test_comparisons_of_descriptors() {
+    tests.check(
+        "comparisons: of descriptors",
+        ["const K: int = 3;", "const LONG: str = \"k\";"],
+        "()",
+        [
+            "const for f in @fields(S) {",
+            "    const if f.Type == int { }",
+            "    const if str != f.Type { }",
+            "    const if f.name == \"a\" { }",
+            "    const if f == int { }",
+            "    const if f == 1 { }",
+            "}",
+            "const for m in @members(E) {",
+            "    const if m.ValueType == int { }",
+            "}",
+            "const for m in @members(F) {",
+            "    const if m.ValueType == int { }",
+            "}",
+        ],
+        [
+            "constant True: bool",
+            "constant True: bool",
+            "not reflective",
+            "no constant",
+            "not reflective",
+            "constant False: bool",
+            "constant False: bool",
+            "not reflective",
+            "no constant",
+            "not reflective",
+            "constant False: bool",
+            "constant True: bool",
+            "not reflective",
+            "no constant",
+            "not reflective",
+            "constant False: bool",
+            "constant True: bool",
+            "not reflective",
+            "no constant",
+            "not reflective",
+            "no constant",
+            "no constant",
+            "constant True: bool",
+            "constant True: bool",
+            "expected a constant expression / ^[f] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "pure `enum` `E` has no backing type, so `m.ValueType` is not available / ^[ValueType] this pure enum has no backing type / help: guard with a nested `const if m.has_value { ... }` (`and` does not guard descriptor properties)",
+        ],
+    );
+}
+
+fn test_comparisons_of_what_is_no_type() {
+    tests.check(
+        "comparisons: of what is no type",
+        [
+            "const K: int = 3;",
+            "const LONG: str = \"k\";",
+            "struct Box<A> { a: A }",
+        ],
+        "()",
+        [
+            "const if K == 3 { }",
+            "const if S.a == 1 { }",
+            "const if nope == 1 { }",
+            "const if Box == int { }",
+            "const if S(a=1) == 1 { }",
+            "const if S(a=1).a == 1 { }",
+        ],
+        [
+            "not reflective",
+            "not reflective",
+            "not reflective",
+            "no constant",
+            "not reflective",
+            "not reflective",
+            "expected a constant expression / ^[Box] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_values_properties() {
+    tests.check(
+        "values: properties",
+        ["const K: int = 3;", "const LONG: str = \"k\";"],
+        "()",
+        [
+            "const for f in @fields(S) {",
+            "    const if f.has_default { }",
+            "    const if f.name { }",
+            "    const if f.zz { }",
+            "    const if f.Type { }",
+            "    const if f.default { }",
+            "}",
+            "const for m in @members(F) {",
+            "    const if m.value { }",
+            "}",
+        ],
+        [
+            "constant False: bool",
+            "constant \"a\": str",
+            "no constant",
+            "no constant",
+            "no constant",
+            "constant True: bool",
+            "constant \"b\": str",
+            "no constant",
+            "no constant",
+            "no constant",
+            "constant True: bool",
+            "constant \"c\": str",
+            "no constant",
+            "no constant",
+            "no constant",
+            "constant True: bool",
+            "constant \"d\": str",
+            "no constant",
+            "no constant",
+            "no constant",
+            "constant 1: int",
+            "constant 7: int",
+            "struct field descriptor `f` has no `.zz` property / ^[zz] unknown descriptor property / help: available properties: `f.name`, `f.index`, `f.Type`, `f.has_default`, `f.default`",
+            "`f.Type` is a type, not a value / ^[f.Type] cannot use a type in an expression / help: use `@type_name(f.Type)` for its name as a `str`",
+            "struct field descriptor `f` has no `.default` property / ^[default] unknown descriptor property / help: available properties: `f.name`, `f.index`, `f.Type`, `f.has_default`, `f.default`",
+        ],
+    );
+}
+
+fn test_values_others() {
+    tests.check(
+        "values: others",
+        ["const K: int = 3;", "const LONG: str = \"k\";"],
+        "(s: S, u: U)",
+        [
+            "const if @type_name(int) { }",
+            "const if @type_name(list<S>) { }",
+            "const if @type_name(nope) { }",
+            "const if @union_tag(u) { }",
+            "const if @compile_error(\"a\") { }",
+            "const if True { }",
+            "const if s.a { }",
+            "const if (s).a { }",
+            "const if S(a=1).a { }",
+        ],
+        [
+            "constant \"int\": str",
+            "constant \"list<S>\": str",
+            "no constant",
+            "no constant",
+            "no constant",
+            "not reflective",
+            "not reflective",
+            "not reflective",
+            "not reflective",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "expected a constant expression / ^[@union_tag(u)] this reflection form is not a constant value",
+            "expected a constant expression / ^[@compile_error(\"a\")] this reflection form is not a constant value",
+        ],
+    );
+}
+
+fn test_opaque_conditions() {
+    tests.check(
+        "opaque: conditions",
+        [
+            "import std.io.IoError;",
+            "const K: int = 3;",
+            "const LONG: str = \"k\";",
+            "struct Box<A> { a: A }",
+            "union Opt<A> { No, Yes(A) }",
+        ],
+        "<T, V: Hash>(x: T)",
+        [
+            "const if T == int { }",
+            "const if int == V { }",
+            "const if int == str { }",
+            "const if int == int != T { }",
+            "const if not (T == int) { }",
+            "const if K == 3 and T == int { }",
+            "const if T == int and K == 3 { }",
+            "const if K == 3 or T == int { }",
+            "const if -K + K == @type_name(T) { }",
+            "const if @type_name(T) + \"a\" == \"b\" { }",
+            "const if \"b\" + @type_name(T) == \"b\" { }",
+            "const if int == T == int { }",
+            "const if int == int == T == int { }",
+            "const if @type_name(list<T>) == \"a\" { }",
+            "const if @type_name(int) { }",
+            "const if @type_name(Opt<T>) { }",
+            "const if @type_name(tuple<int, T>) { }",
+            "const if @type_name(dict<str, T | None>) { }",
+            "const if @type_name(Result<int, T>) { }",
+            "const if @type_name(Result<T, int>) { }",
+            "const if @type_name(set<V>) { }",
+            "const if @type_name(dict<V, int>) { }",
+            "const if @type_name(Box<T>) { }",
+            "const if @type_name(Box<int>) { }",
+            "const if @type_name(Opt<int>) { }",
+            "const if @type_name(tuple<int, IoError>) { }",
+        ],
+        [
+            "deferred",
+            "deferred",
+            "constant False: bool",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "constant \"int\": str",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "deferred",
+            "constant \"Box<int>\": str",
+            "constant \"Opt<int>\": str",
+            "constant \"tuple<int, IoError>\": str",
+        ],
+    );
+}
+
+pub fn run() {
+    test_comparisons_with_types();
+    test_comparisons_with_none();
+    test_comparisons_in_chains();
+    test_comparisons_with_values();
+    test_comparisons_in_other_ways();
+    test_comparisons_of_descriptors();
+    test_comparisons_of_what_is_no_type();
+    test_values_properties();
+    test_values_others();
+    test_opaque_conditions();
+}

@@ -1,0 +1,34 @@
+# Which types compile-time reflection cannot look into yet: those that name a type parameter of
+# the template being checked at its definition.
+
+import sema.rules_types;
+import sema.state.Checker;
+import sema.types_defs.TypeKind;
+
+# Whether `ty` is, or has inside it, an opaque type parameter of a definition-time check.
+pub fn contains_opaque_param(c: Checker, ty: int) -> bool {
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => {
+            return c.is_opaque(id) or any_contains(c, c.types.class_info(id).path.args);
+        }
+        TypeKind.Enum(id) => { return any_contains(c, c.types.enum_info(id).path.args); }
+        TypeKind.Tuple(id) => { return any_contains(c, c.types.tuple_members(id)); }
+        TypeKind.List(elem) => { return contains_opaque_param(c, elem); }
+        TypeKind.Set(elem) => { return contains_opaque_param(c, elem); }
+        TypeKind.Optional(inner) => { return contains_opaque_param(c, inner); }
+        TypeKind.Dict(key, value) => { return any_contains(c, [key, value]); }
+        TypeKind.Result(ok, err) => { return any_contains(c, [ok, err]); }
+        TypeKind.Error | TypeKind.Unit | TypeKind.Int | TypeKind.Float => { return False; }
+        TypeKind.Bool | TypeKind.Str | TypeKind.Bytes | TypeKind.CPtr => { return False; }
+        TypeKind.Opaque(_) => { return False; }
+    }
+}
+
+fn any_contains(c: Checker, types: list<int>) -> bool {
+    for ty in types {
+        if contains_opaque_param(c, ty) {
+            return True;
+        }
+    }
+    return False;
+}

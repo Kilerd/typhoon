@@ -36,6 +36,12 @@ pub trait TypeNameRules {
     fn derive_failed_in(self, ty: int, builtins: list<BuiltinTrait>) -> bool;
     fn reserved_name(self, name: str, span: tuple<int, int, int>) -> bool;
     fn check_local_shadows_descriptor(self, name: str, span: tuple<int, int, int>) -> bool;
+    fn report_shadowed_descriptor(
+        self,
+        name: str,
+        span: tuple<int, int, int>,
+        previous: tuple<int, int, int>,
+    );
 }
 
 impl TypeNameRules for Checker {
@@ -270,14 +276,25 @@ impl TypeNameRules for Checker {
         if active is None {
             return False;
         }
+        self.report_shadowed_descriptor(name, span, active.span);
+        return True;
+    }
+
+    # Reports the local `name`, bound at `span`, which hides the descriptor bound at
+    # `previous`.
+    fn report_shadowed_descriptor(
+        self,
+        name: str,
+        span: tuple<int, int, int>,
+        previous: tuple<int, int, int>,
+    ) {
         let diag = diag_types.Diagnostic.error(
             f"local variable `{name}` cannot shadow compile-time descriptor `{name}`",
         );
         diag.add_label(span, f"`{name}` is an active compile-time descriptor");
-        diag.add_secondary(active.span, "descriptor bound here");
+        diag.add_secondary(previous, "descriptor bound here");
         diag.add_help("pick a different variable name");
         self.error(diag);
-        return True;
     }
 }
 
