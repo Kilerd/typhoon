@@ -11,7 +11,8 @@ fn hex_lower(nibble: int) -> int {
     return 87 + nibble;
 }
 
-fn push_hex_lower_trimmed(out: ByteBuf, cp: int) {
+# Appends `cp` in hexadecimal, in lower case and without leading zeros.
+pub fn push_hex_lower_trimmed(out: ByteBuf, cp: int) {
     let mut started = False;
     let mut shift = 20;
     while shift >= 0 {
@@ -63,6 +64,7 @@ pub fn is_unicode_whitespace(cp: int) -> bool {
     return False;
 }
 
+# Appends `cp` as Rust's `char::escape_debug` writes it; the quotes only on demand.
 pub fn escape_debug_char(out: ByteBuf, cp: int, escape_single: bool, escape_double: bool) {
     if cp == 0x00 {
         out.push_str("\\0");
@@ -127,6 +129,7 @@ pub fn quoted_char(cp: int) -> str {
     return out.to_str();
 }
 
+# Appends `s` as Rust's `{:?}` writes a string, in quotes.
 pub fn push_escaped_str(out: ByteBuf, s: str) {
     let raw = s.encode();
     let n = len(raw);
@@ -138,6 +141,13 @@ pub fn push_escaped_str(out: ByteBuf, s: str) {
         i += width;
     }
     out.push_byte(0x22);
+}
+
+# `s` as Rust's `{:?}` writes a string, in quotes.
+pub fn escape_str_debug(s: str) -> str {
+    let out = ByteBuf.new();
+    push_escaped_str(out, s);
+    return out.to_str();
 }
 
 pub fn push_bytes_debug(out: ByteBuf, data: bytes) {

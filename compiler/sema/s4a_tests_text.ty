@@ -1,47 +1,64 @@
-# Self-tests of how a diagnostic writes the value of a `str` member.
+# Self-tests of how the dumps and the diagnostics write a `str` with code points that no
+# character is assigned to, such as U+0378 and U+10FFFF.
 
-import sema.debug_text;
+import ast.dump as ast_dump;
+import sema.dump as hir_dump;
 import sema.mod_tests_support as t;
+import sema.s1b_tests_support as tests;
 
-# The ranges, as a number that every bound changes, against those of Unicode 18.0.0.
-fn test_ranges() {
-    let ranges = debug_text.unassigned_ranges();
-    let (mut before, mut total, mut digest) = (0x7F, 0, 0);
-    for entry in ranges {
-        let (first, last) = entry;
-        t.check_true(before + 1 < first and first <= last, f"sorted and apart at {first}");
-        before = last;
-        total += last - first + 1;
-        digest = ((digest * 1000003 + first) % 2147483647 * 1000003 + last) % 2147483647;
+# In a dump they are escaped, as in the `{:?}` of Rust, next to a character that is not.
+fn test_dumps() {
+    let lines = [
+        "fn main() {",
+        "    print(\"\u{378}\u{37a}\\u{10ffff}\", f\"\u{fdd0}{1}\");",
+        "}",
+    ];
+    let tree = ast_dump.dump(tests.load([("main.ty", lines)]).modules[0].module);
+    for expected in ["Str \"\\u{378}\u{37a}\\u{10ffff}\" @", "literal \"\\u{fdd0}\" @"] {
+        t.check_true(tree.find(expected) >= 0, f"{expected} in {tree}");
     }
-    t.check_lines([f"{len(ranges)} {total} {digest}"], ["732 797954 1617699594"], "ranges");
+    let program = tests.check_files([("main.ty", lines)]).program;
+    let typed = if program is None { "" } else { hir_dump.dump(program) };
+    let expected = "print(\"\\u{378}\u{37a}\\u{10ffff}\":str, f(\"\\u{fdd0}\", {1:int}):str):None";
+    t.check_true(typed.find(expected) >= 0, f"{expected} in {typed}");
 }
 
-fn check_text(text: str, expected: str) {
-    t.check_lines([debug_text.debug_str(text)], [expected], "a text");
+# So they are in a value that two members share, and in the value a hint repeats.
+fn test_quoted_values() {
+    tests.rejects(
+        "values without a character",
+        [
+            "enum E: str { X = \"\u{378}\", Y = \"\\u{378}\", Z = \"\u{37a}\u{10ffff}\", W = \"\u{37a}\u{10ffff}\" }",
+            "fn f() -> Result<str, str> { return \"\u{38b}\u{38c}\"; }",
+            "fn main() {}",
+        ],
+        [
+            "duplicate backing value `\"\\u{378}\"` in enum `E` / ^[\"\\u{378}\"] duplicate backing value / -[\"\u{378}\"] first used by `X` here",
+            "duplicate backing value `\"\u{37a}\\u{10ffff}\"` in enum `E` / ^[\"\u{37a}\u{10ffff}\"] duplicate backing value / -[\"\u{37a}\u{10ffff}\"] first used by `Z` here",
+            "mismatched types: expected `Result<str, str>`, found `str` / ^[\"\u{38b}\u{38c}\"] expected `Result<str, str>`, found `str` / help: wrap it: `return Ok(\"\\u{38b}\u{38c}\");`",
+        ],
+    );
 }
 
-fn test_texts() {
-    check_text("", "\"\"");
-    check_text("a b~", "\"a b~\"");
-    check_text("'\"\\", "\"'\\\"\\\\\"");
-    check_text("\0\t\r\n\u{1b}\u{7f}", "\"\\0\\t\\r\\n\\u{1b}\\u{7f}\"");
-    check_text("é世🚀", "\"é世🚀\"");
-    # An accent on its own, a zero-width space and a private character.
-    check_text("\u{301}\u{200b}\u{e000}", "\"\\u{301}\\u{200b}\\u{e000}\"");
-}
-
-# The code points at both ends of a range and those next to it, and those that never
-# become a character.
-fn test_unassigned() {
-    check_text("\u{377}\u{378}\u{379}\u{37a}", "\"\u{377}\\u{378}\\u{379}\u{37a}\"");
-    check_text("\u{38a}\u{38b}\u{38c}\u{38d}", "\"\u{38a}\\u{38b}\u{38c}\\u{38d}\"");
-    check_text("\u{fdcf}\u{fdd0}\u{fffe}", "\"\u{fdcf}\\u{fdd0}\\u{fffe}\"");
-    check_text("\u{1ffff}\u{20000}\u{10ffff}", "\"\\u{1ffff}\u{20000}\\u{10ffff}\"");
+# A pattern is written as in source, where only control characters need an escape.
+fn test_missing_patterns() {
+    tests.rejects(
+        "a missing pattern without a character",
+        [
+            "fn f(x: tuple<str, bool>) {",
+            "    match x {",
+            "        (\"\u{378}\\u{10ffff}\\u{9f}\", True) => {}",
+            "        (_, True) => {}",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        ["non-exhaustive match / ^[match] missing patterns: `(\"\u{378}\u{10ffff}\\u{9f}\", False)`, `(_, False)` / help: add arms for the missing cases, or add a `_ => { ... }` arm"],
+    );
 }
 
 pub fn run() {
-    test_ranges();
-    test_texts();
-    test_unassigned();
+    test_dumps();
+    test_quoted_values();
+    test_missing_patterns();
 }

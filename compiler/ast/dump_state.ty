@@ -143,8 +143,8 @@ impl Dumper {
         self.end_line(sp);
     }
 
-    # Reuses `lexer.format.push_escaped_str`; inherits the known shared
-    # `lexer.unicode_table` scope limitation for unassigned (`Cn`) scalars.
+    # Reuses `lexer.format.push_escaped_str`, which escapes what Rust's `{:?}` does,
+    # unassigned (`Cn`) scalars included.
     pub fn line_str_debug(self, label: str, prefix: str, value: str, sp: tuple<int, int, int>) {
         self.begin_line(label);
         self.buf.push_str(prefix);

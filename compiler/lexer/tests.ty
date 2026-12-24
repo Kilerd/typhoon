@@ -4,8 +4,11 @@ import std.process;
 
 import diag.types;
 import lexer.dump;
+import lexer.format as lex_format;
 import lexer.mod as lexer_mod;
 import lexer.token;
+import lexer.unicode_cn;
+import lexer.unicode_table;
 
 fn fail(msg: str) {
     eprint(f"lexer self-test failed: {msg}");
@@ -163,6 +166,72 @@ fn test_unicode_escape_debug() {
     assert_lex_error("\"\\\u{301}\"", "unknown character escape `\\\\u{301}`", "escaped combining accent");
 }
 
+# The ranges of the code points without a character, or of all that Rust escapes from
+# U+0080 on: how many there are, how many code points they hold, and a number that every
+# bound changes.
+fn range_summary(unassigned: bool) -> str {
+    let (mut count, mut total, mut digest, mut first) = (0, 0, 0, -1);
+    for cp in range(0x80, 0x110001) {
+        let inside = if unassigned {
+            unicode_cn.is_unassigned(cp)
+        } else {
+            unicode_table.is_non_printable_unicode(cp)
+        };
+        if inside and first < 0 {
+            first = cp;
+        } else if first >= 0 and not inside {
+            count += 1;
+            total += cp - first;
+            digest = ((digest * 1000003 + first) % 2147483647 * 1000003 + cp - 1) % 2147483647;
+            first = -1;
+        }
+    }
+    return f"{count} {total} {digest}";
+}
+
+# Against Unicode 18.0.0, with which rustc 1.100 writes `{:?}`.
+fn test_unicode_ranges() {
+    assert_eq_str(range_summary(True), "732 797954 1617699594", "ranges without a character");
+    assert_eq_str(range_summary(False), "914 941585 195167518", "ranges that Rust escapes");
+}
+
+fn assert_text(text: str, expected: str) {
+    assert_eq_str(lex_format.escape_str_debug(text), expected, "a text as Rust writes it");
+}
+
+fn test_texts() {
+    assert_text("", "\"\"");
+    assert_text("a b~", "\"a b~\"");
+    assert_text("'\"\\", "\"'\\\"\\\\\"");
+    assert_text("\0\t\r\n\u{1b}\u{7f}", "\"\\0\\t\\r\\n\\u{1b}\\u{7f}\"");
+    assert_text("é世🚀", "\"é世🚀\"");
+    # An accent on its own, a zero-width space and a private character.
+    assert_text("\u{301}\u{200b}\u{e000}", "\"\\u{301}\\u{200b}\\u{e000}\"");
+    # The code points at both ends of a range without a character and those next to it, and
+    # those that never become one.
+    assert_text("\u{377}\u{378}\u{379}\u{37a}", "\"\u{377}\\u{378}\\u{379}\u{37a}\"");
+    assert_text("\u{38a}\u{38b}\u{38c}\u{38d}", "\"\u{38a}\\u{38b}\u{38c}\\u{38d}\"");
+    assert_text("\u{fdcf}\u{fdd0}\u{fffe}", "\"\u{fdcf}\\u{fdd0}\\u{fffe}\"");
+    assert_text("\u{1ffff}\u{20000}\u{10ffff}", "\"\\u{1ffff}\u{20000}\\u{10ffff}\"");
+}
+
+fn test_unassigned_code_points() {
+    assert_eq_str(
+        lex_dump_ok("'\\u{378}\\u{37a}' \"\u{10ffff}\"", "str without a character"),
+        "Str \"\\u{378}\u{37a}\" @0..16 line_start\nStr \"\\u{10ffff}\" @17..23\nEof @23..23",
+        "str without a character dump",
+    );
+    assert_eq_str(
+        lex_dump_ok("f'\u{378}{\"\u{38b}\":\u{530}>3}'", "fstring without a character"),
+        "FString @0..16 line_start\n    Literal \"\\u{378}\" @2..4\n    Expr \"\\\"\\u{38b}\\\"\" @5..9 spec \"\\u{530}>3\" @10..14 full @4..15\nEof @16..16",
+        "fstring without a character dump",
+    );
+    assert_lex_error("\u{378}", "unknown character `\\u{378}`", "bare U+0378");
+    assert_lex_error("\u{10ffff}", "unknown character `\\u{10ffff}`", "bare U+10FFFF");
+    assert_lex_error("'\\\u{378}'", "unknown character escape `\\\\u{378}`", "escaped U+0378");
+    assert_lex_error("b'\\\u{378}'", "unknown character escape `\\\\u{378}`", "escaped U+0378 in bytes");
+}
+
 fn assert_diag_fields(
     src: str,
     msg: str,
@@ -291,6 +360,9 @@ pub fn run_lexer_self_test() {
     test_numbers();
     test_strings_bytes_fstrings();
     test_unicode_escape_debug();
+    test_unicode_ranges();
+    test_texts();
+    test_unassigned_code_points();
     test_detailed_diagnostics();
     test_lexical_errors();
 }
