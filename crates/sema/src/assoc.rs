@@ -466,25 +466,9 @@ impl Checker<'_> {
         let Some(func) = self.assoc_instance(name, bindings, method, span) else {
             return self.error_expr(span);
         };
-        let sig = &self.sigs[func.index()];
-        let ret = sig.ret;
-        let params: Vec<(String, TypeId, Span, Option<ConstValue>)> = sig
-            .params
-            .iter()
-            .map(|p| (p.name.clone(), p.ty, p.span, p.default.clone()))
-            .collect();
-        let Some((args, eval_order)) = self.finish_args(&site, &params, checked) else {
-            return self.error_expr(span);
-        };
-        hir::Expr {
-            kind: hir::ExprKind::Call {
-                func,
-                args,
-                eval_order,
-            },
-            ty: ret,
-            span,
-        }
+        // As for the explicit form, `Stack<int>.empty()`.
+        self.check_member(func, method.span);
+        self.call_instance(&site, func, checked)
     }
 
     /// The associated function `method` of the generic struct or enum `name`,

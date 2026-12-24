@@ -6,7 +6,7 @@ use std::rc::Rc;
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use super::{FnTemplate, Site, Slot, bind, count};
+use super::{CheckedArg, FnTemplate, Site, Slot, bind, count};
 use crate::check::{Checker, ConstValue};
 use crate::hir;
 use crate::types::{Nominal, Type, TypeId};
@@ -161,6 +161,17 @@ impl Checker<'_> {
         let Some(func) = self.instantiate_fn(index, bindings, span) else {
             return self.error_expr(span);
         };
+        self.call_instance(&site, func, checked)
+    }
+
+    /// The call `site` of the function `func`, an instance, with the arguments
+    /// that inference checked.
+    pub(crate) fn call_instance(
+        &mut self,
+        site: &Site<'_>,
+        func: hir::FuncId,
+        checked: Vec<CheckedArg>,
+    ) -> hir::Expr {
         let sig = &self.sigs[func.index()];
         let ret = sig.ret;
         let params: Vec<(String, TypeId, Span, Option<ConstValue>)> = sig
@@ -168,8 +179,8 @@ impl Checker<'_> {
             .iter()
             .map(|p| (p.name.clone(), p.ty, p.span, p.default.clone()))
             .collect();
-        let Some((args, eval_order)) = self.finish_args(&site, &params, checked) else {
-            return self.error_expr(span);
+        let Some((args, eval_order)) = self.finish_args(site, &params, checked) else {
+            return self.error_expr(site.span);
         };
         hir::Expr {
             kind: hir::ExprKind::Call {
@@ -178,7 +189,7 @@ impl Checker<'_> {
                 eval_order,
             },
             ty: ret,
-            span,
+            span: site.span,
         }
     }
 

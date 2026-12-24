@@ -269,6 +269,51 @@ fn builtin_type_names_resolve_before_a_module_alias() {
 }
 
 #[test]
+fn inferred_type_arguments_do_not_open_a_private_associated_function() {
+    let shapes = "pub struct Box<T> { x: T }\n\nimpl<T> Box<T> {\n    fn quiet(x: T) {}\n    \
+                  pub fn shown(x: T) { Box.quiet(x); }\n}\n\npub union Opt<T> { No, Yes(T) }\n\n\
+                  impl<T> Opt<T> {\n    fn quiet(x: T) {}\n    \
+                  pub fn shown(x: T) { Opt.quiet(x); }\n}\n";
+    for (ty, inferred, written) in [
+        (
+            "Box",
+            "import shapes;\n\nfn main() { shapes.Box.quiet(1); }\n",
+            "import shapes;\n\nfn main() { shapes.Box<int>.quiet(1); }\n",
+        ),
+        (
+            "Opt",
+            "import shapes;\n\nfn main() { shapes.Opt.quiet(1); }\n",
+            "import shapes;\n\nfn main() { shapes.Opt<int>.quiet(1); }\n",
+        ),
+    ] {
+        let [inferred, written] =
+            [inferred, written].map(|main| err(&[("main.ty", main), ("shapes.ty", shapes)]));
+        assert_eq!(inferred.matches("error: ").count(), 1, "{inferred}");
+        assert!(
+            inferred.contains(&format!(
+                "associated function `quiet` of `shapes.{ty}` is private"
+            )),
+            "{inferred}"
+        );
+        // The same words at the same places, `<int>` aside.
+        let same = |text: &str| {
+            text.lines()
+                .filter(|line| !line.contains("-->") && !line.contains('^'))
+                .map(|line| line.replace("<int>", ""))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(same(&inferred), same(&written));
+    }
+    ok(&[
+        (
+            "main.ty",
+            "import shapes;\n\nfn main() {\n    shapes.Box.shown(1);\n    shapes.Opt.shown(1);\n}\n",
+        ),
+        ("shapes.ty", shapes),
+    ]);
+}
+
+#[test]
 fn std_extern_diagnostic_points_at_extern_keyword_with_pub_and_link() {
     use typhoon_loader::load_with_std_sources;
     use typhoon_sema::check_program_with_std_sources;

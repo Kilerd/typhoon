@@ -151,6 +151,7 @@ fn test_names_that_another_module_keeps_to_itself() {
             "struct `Private` is private to module `shapes` / ^[shapes.Private] `Private` is not `pub` / -[Private] declared here / help: mark it `pub`",
             "union `Own` is private to module `shapes` / ^[shapes.Own] `Own` is not `pub` / -[Own] declared here / help: mark it `pub`",
             "method `secret` of `shapes.Box` is private / ^[secret] `secret` is not `pub` / -[secret] declared here / help: mark it `pub`",
+            "associated function `of` of `shapes.Private` is private / ^[of] `of` is not `pub` / -[of] declared here / help: mark it `pub`",
             "cannot infer type argument `T` for `shapes.Own.A` / ^[shapes.Own.A] cannot infer `T` for this variant / help: annotate the type or write `shapes.Own<T>.A`",
             "cannot infer the type argument `T` of `shapes.Box.quiet` / ^[shapes.Box.quiet(1)] cannot infer `T` for this call / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / help: write the type arguments explicitly, e.g. `shapes.Box<int>.quiet(...)`, or annotate the variable the result is stored in",
             "associated function `quiet` of `shapes.Box` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
@@ -368,6 +369,61 @@ fn test_instances_of_the_types_and_functions_of_one_module() {
     );
 }
 
+# The associated functions that another module keeps to itself, with the type arguments written
+# and inferred: both forms report the same.
+fn test_members_that_an_inferred_call_may_not_use() {
+    tests.rejects_files(
+        "members that an inferred call may not use",
+        [
+            ("main.ty", [
+                "import shapes;",
+                "import shapes.Box as B;",
+                "fn make<T>(x: T) { B.quiet(x); B.shown(x); }",
+                "fn main() {",
+                "    shapes.Box.quiet(1);",
+                "    shapes.Box<int>.quiet(1);",
+                "    let b: B<int> = B.empty();",
+                "    shapes.Opt.quiet(1);",
+                "    shapes.Opt<int>.quiet(1);",
+                "    let a = shapes.Own.of(1);",
+                "    let c = shapes.Own<int>.of(1);",
+                "    shapes.Box.quiet(x=\"s\", y=1);",
+                "    shapes.Box.sized(\"s\", \"s\");",
+                "    make(\"s\");",
+                "    make(1);",
+                "}",
+            ]),
+            ("shapes.ty", [
+                "pub struct Box<T> { x: T | None }",
+                "impl<T> Box<T> {",
+                "    fn quiet(x: T) {}",
+                "    fn sized(x: T, n: int = 0) {}",
+                "    fn empty() -> Self { Self(x=None) }",
+                "    pub fn shown(x: T) { Box.quiet(x); Self.quiet(x); }",
+                "}",
+                "pub union Opt<T> { No, Yes(T) }",
+                "impl<T> Opt<T> { fn quiet(x: T) {} }",
+                "struct Own<T> { x: T }",
+                "impl<T> Own<T> { pub fn of(x: T) -> Self { Self(x=x) } }",
+            ]),
+        ],
+        [
+            "struct `Own` is private to module `shapes` / ^[shapes.Own] `Own` is not `pub` / -[Own] declared here / help: mark it `pub`",
+            "struct `Own` is private to module `shapes` / ^[shapes.Own] `Own` is not `pub` / -[Own] declared here / help: mark it `pub`",
+            "associated function `quiet` of `shapes.Box` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
+            "associated function `quiet` of `shapes.Box` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
+            "associated function `empty` of `shapes.Box` is private / ^[empty] `empty` is not `pub` / -[empty] declared here / help: mark it `pub`",
+            "associated function `quiet` of `shapes.Opt` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
+            "associated function `quiet` of `shapes.Opt` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
+            "associated function `of` of `shapes.Own` is private to module `shapes` / ^[of] `shapes.Own` is not `pub` / -[of] declared here / help: make `shapes.Own` pub; a `pub` method is only visible where its struct is",
+            "associated function `of` of `shapes.Own` is private to module `shapes` / ^[of] `shapes.Own` is not `pub` / -[of] declared here / help: make `shapes.Own` pub; a `pub` method is only visible where its struct is",
+            "`shapes.Box.quiet` has no parameter named `y` / ^[y] unknown keyword argument / -[quiet] `shapes.Box.quiet` declared here",
+            "associated function `sized` of `shapes.Box` is private / ^[sized] `sized` is not `pub` / -[sized] declared here / help: mark it `pub`",
+            "mismatched types: expected `int`, found `str` / ^[\"s\"] expected `int`, found `str`",
+        ],
+    );
+}
+
 pub fn run() {
     test_generic_items_of_another_module();
     test_names_that_another_module_keeps_to_itself();
@@ -376,4 +432,5 @@ pub fn run() {
     test_a_mistake_in_an_instance_that_another_module_requests();
     test_names_of_another_module_that_are_not_what_they_are_used_as();
     test_instances_of_the_types_and_functions_of_one_module();
+    test_members_that_an_inferred_call_may_not_use();
 }
