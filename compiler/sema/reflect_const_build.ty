@@ -332,20 +332,27 @@ fn check_without_fields(c: Checker, expr: Expr, build: ConstBuild, ctx: Context)
         return failed;
     }
     let (enum_id, index) = match active.desc {
-        ConstDescriptor.EnumVariant(enum_id=id, variant_idx=index) => { (id, index) }
-        ConstDescriptor.EnumMember(enum_id=id, member_idx=index) => { (id, index) }
+        ConstDescriptor.EnumVariant(enum_id=id, variant_idx=index) => {
+            reflect_vis.check_reflect_enum_visibility(c, id, at);
+            let info = c.types.enum_info(id);
+            let variant = info.variants[index];
+            if has_payload(variant.shape) {
+                report_payload(c, f"{info.name}.{variant.name}", name.as_str(), at);
+                return failed;
+            }
+            (id, index)
+        }
+        # The shape of a member is not looked at: after an `enum` and a `union` of the same name,
+        # which is reported where they are declared, it may be that of a variant.
+        ConstDescriptor.EnumMember(enum_id=id, member_idx=index) => {
+            reflect_vis.check_reflect_enum_visibility(c, id, at);
+            (id, index)
+        }
         _ => {
             report_no_unit(c, name.as_str(), at);
             return failed;
         }
     };
-    reflect_vis.check_reflect_enum_visibility(c, enum_id, at);
-    let info = c.types.enum_info(enum_id);
-    # A member of an enum never has a payload.
-    if has_payload(info.variants[index].shape) {
-        report_payload(c, f"{info.name}.{info.variants[index].name}", name.as_str(), at);
-        return failed;
-    }
     if not reflect_budget.charge_const_step(c, build.keyword) {
         return failed;
     }

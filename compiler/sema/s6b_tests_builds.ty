@@ -88,7 +88,9 @@ fn test_variants() {
         "variants",
         [
             "union U { A, B(int, str), C(n: int) }",
+            "union V { D(int), E, F }",
             "fn f(u: U) -> U {",
+            "    const for v in @variants(V) { const if v.is_unit { let a = const build v {}; } }",
             "    const for v in @variants(U) {",
             "        const if v.is_unit {",
             "            let a = const build v {};",
@@ -109,33 +111,37 @@ fn test_variants() {
         ],
         [
             "fn f(u: U) -> U [id=0, sym=ty_user_f, mod=<entry>]",
-            "  local a: U",
-            "  local const.field.2: int",
-            "  local const.field.3: str",
-            "  local a-4: U | None",
-            "  local const.field.5: int",
+            "  local a: V",
+            "  local a-2: V",
+            "  local a-3: U",
+            "  local const.field.4: int",
+            "  local const.field.5: str",
             "  local a-6: U | None",
-            "  local const.subj.7: U",
-            "  local const.field.8: int",
-            "  local const.field.9: str",
+            "  local const.field.7: int",
+            "  local a-8: U | None",
+            "  local const.subj.9: U",
             "  local const.field.10: int",
-            "  a = U.A:U",
-            "  const.field.2 = 0:int",
-            "  const.field.3 = \"s\":str",
-            "  a-4 = some(U.B(const.field.2:int, const.field.3:str):U):U | None",
-            "  const.field.5 = 0:int",
-            "  a-6 = some(U.C(n=const.field.5:int):U):U | None",
-            "  const.subj.7 = u:U",
-            "  switch tag(const.subj.7:U):int:",
+            "  local const.field.11: str",
+            "  local const.field.12: int",
+            "  a = V.E:V",
+            "  a-2 = V.F:V",
+            "  a-3 = U.A:U",
+            "  const.field.4 = 0:int",
+            "  const.field.5 = \"s\":str",
+            "  a-6 = some(U.B(const.field.4:int, const.field.5:str):U):U | None",
+            "  const.field.7 = 0:int",
+            "  a-8 = some(U.C(n=const.field.7:int):U):U | None",
+            "  const.subj.9 = u:U",
+            "  switch tag(const.subj.9:U):int:",
             "    case 0:",
             "      return U.A:U",
             "    case 1:",
-            "      const.field.8 = const.subj.7:U.B.0:int",
-            "      const.field.9 = const.subj.7:U.B.1:str",
-            "      return U.B(const.field.8:int, const.field.9:str):U",
+            "      const.field.10 = const.subj.9:U.B.0:int",
+            "      const.field.11 = const.subj.9:U.B.1:str",
+            "      return U.B(const.field.10:int, const.field.11:str):U",
             "    default:",
-            "      const.field.10 = const.subj.7:U.C.n:int",
-            "      return U.C(n=const.field.10:int):U",
+            "      const.field.12 = const.subj.9:U.C.n:int",
+            "      return U.C(n=const.field.12:int):U",
             "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
         ],
     );
@@ -384,6 +390,62 @@ fn test_the_values_of_fields() {
     );
 }
 
+fn test_a_member_of_an_enum_whose_name_a_union_takes() {
+    tests.rejects(
+        "a member of an enum whose name a union takes",
+        [
+            "enum E { A }",
+            "union E { B(int) }",
+            "fn main() {",
+            "    const for m in @members(E) {",
+            "        let x = const build m {};",
+            "    }",
+            "}",
+        ],
+        [
+            "the name `E` is defined multiple times / ^[E] `E` redefined here / -[E] previous definition here",
+        ],
+    );
+}
+
+fn test_one_inside_another_that_never_ends() {
+    tests.accepts(
+        "one inside another that never ends",
+        [
+            "struct Inner { v: int }",
+            "struct Outer { a: int, n: int }",
+            "fn check(flag: bool) -> int {",
+            "    if flag {",
+            "        let o = const build Outer for f {",
+            "            const if f.index == 0 {",
+            "                return 7;",
+            "            } else {",
+            "                let i = const build Inner for g { 1 };",
+            "                i.v",
+            "            }",
+            "        };",
+            "        return o.n;",
+            "    }",
+            "    0",
+            "}",
+            "fn main() { print(check(True)); }",
+        ],
+        [
+            "fn check(flag: bool) -> int [id=0, sym=ty_user_check, mod=<entry>]",
+            "  local const.field.1: int",
+            "  local const.field.2: int",
+            "  local const.field.3: int",
+            "  local i: Inner",
+            "  local o: Outer",
+            "  if flag:bool:",
+            "    return 7:int",
+            "  return 0:int",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  print(check(True:bool):int):None",
+        ],
+    );
+}
+
 pub fn run() {
     test_structs_and_tuples();
     test_variants();
@@ -393,4 +455,6 @@ pub fn run() {
     test_the_wrong_target();
     test_the_wrong_place();
     test_the_values_of_fields();
+    test_a_member_of_an_enum_whose_name_a_union_takes();
+    test_one_inside_another_that_never_ends();
 }
