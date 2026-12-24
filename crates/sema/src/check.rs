@@ -7,6 +7,7 @@
 //! silently accepts. That keeps one mistake to one diagnostic.
 
 mod resolve;
+mod unpack;
 
 use std::collections::{HashMap, HashSet};
 
@@ -534,96 +535,6 @@ impl<'a> Checker<'a> {
         }
         let value = self.coerce(value, elem);
         Some(hir::Stmt::SetIndex { list, index, value })
-    }
-
-    /// `a, b = t`: the right-hand side is evaluated once into a temporary and
-    /// then destructured (DESIGN §4.2). Every name must already be a local in
-    /// scope (RFC-0003 §4.2 #5).
-    fn check_unpack_assign(
-        &mut self,
-        targets: &[ast::Expr],
-        value: &ast::Expr,
-        span: Span,
-    ) -> Option<hir::Stmt> {
-        let value = self.check_expr(value);
-        let Some(members) = self.tuple_members(value.span, value.ty, targets.len(), span) else {
-            // The unknown names are bound anyway, so that reading them
-            // afterwards adds no diagnostic of its own.
-            for target in targets {
-                if let ast::ExprKind::Name(name) = &target.kind {
-                    self.declare_poisoned_local(name);
-                }
-            }
-            return None;
-        };
-
-        let temp = self.declare_temp(value.ty, span);
-        let temp_ty = value.ty;
-        let mut stmts = vec![hir::Stmt::Assign { local: temp, value }];
-        for (index, target) in targets.iter().enumerate() {
-            let member = hir::Expr {
-                kind: hir::ExprKind::TupleGet {
-                    tuple: Box::new(hir::Expr {
-                        kind: hir::ExprKind::Local(temp),
-                        ty: temp_ty,
-                        span: target.span,
-                    }),
-                    index: index as u32,
-                },
-                ty: members[index],
-                span: target.span,
-            };
-            if let Some(stmt) = self.assign_checked(target, member) {
-                stmts.push(stmt);
-            }
-        }
-        Some(hir::Stmt::Group(hir::Block { stmts }))
-    }
-
-    /// Stores an already-checked value into an assignment target.
-    fn assign_checked(&mut self, target: &ast::Expr, value: hir::Expr) -> Option<hir::Stmt> {
-        match &target.kind {
-            ast::ExprKind::Name(name) => self.assign_checked_name(name, target.span, value),
-            ast::ExprKind::Attribute { base, attr } => {
-                let obj = self.check_expr(base);
-                if self.reject_pure_enum_prop_assign(&obj, attr) {
-                    return None;
-                }
-                let (class, field) = self.resolve_field(&obj, attr)?;
-                let declared = self.types.class(class).fields[field as usize].ty;
-                if !self.assignable(declared, value.ty) {
-                    self.mismatch(value.span, declared, value.ty);
-                    return None;
-                }
-                let value = self.coerce(value, declared);
-                Some(hir::Stmt::SetField {
-                    obj,
-                    class,
-                    field,
-                    value,
-                })
-            }
-            ast::ExprKind::Index { base, index } => {
-                let list = self.check_expr(base);
-                if self.types.as_dict(list.ty).is_some() {
-                    let key = self.check_dict_key_of(&list, index)?;
-                    return self.dict_store(list, key, value);
-                }
-                if list.ty == TypeId::BYTES {
-                    return self.finish_bytes_index_assign(list, index, value);
-                }
-                let elem = self.types.as_list(list.ty)?;
-                let index = self.check_expr(index);
-                let index = self.expect_ty(index, TypeId::INT);
-                if !self.assignable(elem, value.ty) {
-                    self.mismatch(value.span, elem, value.ty);
-                    return None;
-                }
-                let value = self.coerce(value, elem);
-                Some(hir::Stmt::SetIndex { list, index, value })
-            }
-            _ => None,
-        }
     }
 
     fn check_return(&mut self, span: Span, value: Option<&ast::Expr>) -> Option<hir::Stmt> {
