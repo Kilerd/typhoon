@@ -7,24 +7,26 @@ The release workflow runs these commands on the stage2 executable that
     package_release.py check-version --tag v1.2.3 --cargo-toml Cargo.toml --cli-ty compiler/driver/cli.ty
     package_release.py check-deps --binary stage2 --platform linux-x86_64
     package_release.py package --binary stage2 --license LICENSE --tag v1.2.3 --target linux-x86_64 --out-dir dist
-    package_release.py checksums --in-dir dist --out dist/SHA256SUMS.txt
+    package_release.py checksums --tag v1.2.3 --in-dir dist --out SHA256SUMS.txt
     package_release.py --self-test
 
   - `check-version`: the workspace and the self-hosted compiler have the same
     version, and it is the one the tag names. `v1.2.3-rc.1` may stand for version
-    `1.2.3-rc.1` or `1.2.3`. With `--allow-dry-run` the tag may also be any name
-    that is safe in a file name, such as `dryrun-0123abc`.
+    `1.2.3-rc.1` or `1.2.3`. Versions are those of SemVer 2.0.0, without build
+    metadata. With `--allow-dry-run` the tag may also be any name that is safe in
+    a file name, such as `dryrun-0123abc`.
   - `check-deps`: the executable is one for the platform, and the only shared
-    libraries it needs are part of the system. Boehm GC never is: a compiler that
+    libraries it needs are the ones the compiler lets a program depend on
+    (`compiler/driver/deps.ty`). Boehm GC is not one of them: a compiler that
     needs `libgc.so` only runs where somebody installed it.
   - `package`: writes `typhoon-<tag>-<target>.tar.gz` and its `.sha256`, then
     unpacks the archive and compares it with the inputs. The same inputs always
-    give the same archive (with the same zlib); its files are dated
-    `$SOURCE_DATE_EPOCH`, or 1970 without it.
-  - `checksums`: compares the archives of all platforms with their `.sha256` and
-    writes the list that `sha256sum --check` reads.
+    give the same archive (with the same zlib), as all times in it are 0.
+  - `checksums`: requires the directory to hold the archives of the tag for all
+    platforms, each with a `.sha256` that matches, and nothing else, and writes
+    the list that `sha256sum --check` reads.
 
-No command replaces a file that exists.
+No command replaces a file that exists, or takes a symbolic link for a file.
 """
 
 from __future__ import annotations
@@ -32,11 +34,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import errno
 import gzip
 import hashlib
 import io
 import os
-import posixpath
 import re
 import stat
 import subprocess
@@ -48,19 +50,28 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
-PRERELEASE = r"-[0-9A-Za-z.-]+"
+try:
+    import tomllib
+except ModuleNotFoundError:  # before Python 3.11
+    tomllib = None
+
+# Those of SemVer 2.0.0: numbers have no leading zeros, and no part is empty.
+NUMBER = r"(?:0|[1-9][0-9]*)"
+IDENTIFIER = rf"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
+PRERELEASE = rf"-{IDENTIFIER}(?:\.{IDENTIFIER})*"
 VERSION_RE = re.compile(rf"{VERSION}(?:{PRERELEASE})?")
 RELEASE_TAG_RE = re.compile(rf"v({VERSION})({PRERELEASE})?")
 SAFE_TAG_RE = re.compile(r"[0-9A-Za-z._-]+")
 
 TOML_HEADER_RE = re.compile(r"\s*\[+([^\[\]]+)\]+\s*(?:#.*)?")
-TOML_VERSION_RE = re.compile(r'\s*version\s*=\s*"([^"\\]*)"\s*(?:#.*)?')
-TY_VERSION_RE = re.compile(r'const VERSION: str = "([^"\\]*)";')
+TOML_VERSION_RE = re.compile(r"""\s*version\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?""")
+TY_VERSION_RE = re.compile(r'const VERSION: str = "([^"\\]*)";\s*(?:#.*)?')
 
 NEEDED_RE = re.compile(r"\s*0x[0-9a-f]+\s+\(NEEDED\)\s+Shared library: \[([^\[\]]+)\]\s*")
 DYLIB_RE = re.compile(r"\t(.+) \(compatibility version [^()]+, current version [^()]+\)")
 
+# `allowed_dynamic_deps` of compiler/driver/deps.ty, for the two platforms.
 LINUX_LIBRARIES = frozenset((
     "libc.so.6",
     "libm.so.6",
@@ -68,11 +79,10 @@ LINUX_LIBRARIES = frozenset((
     "libpthread.so.0",
     "libdl.so.2",
     "librt.so.1",
+    "libutil.so.1",
     "ld-linux-x86-64.so.2",
 ))  # fmt: skip
-
-# The latest time that fits the field of a tar header.
-MAX_MTIME = 0o77777777777
+DARWIN_LIBRARIES = frozenset(("/usr/lib/libSystem.B.dylib",))
 
 
 class ReleaseError(Exception):
@@ -83,8 +93,21 @@ class ReleaseError(Exception):
 
 
 def cargo_version(text: str) -> str:
-    """`version` of `[workspace.package]`. Read line by line, as Python has no
-    TOML parser before 3.11."""
+    """`version` of `[workspace.package]`."""
+    if tomllib is None:
+        found = scan_toml(text)
+    else:
+        try:
+            package = tomllib.loads(text).get("workspace", {}).get("package", {})
+        except tomllib.TOMLDecodeError as err:
+            raise ReleaseError(f"Cargo.toml: {err}") from None
+        found = [package["version"]] if isinstance(package.get("version"), str) else []
+    return only_version("Cargo.toml", "`version` in [workspace.package]", found)
+
+
+def scan_toml(text: str) -> list[str]:
+    """The same without a TOML parser: every `version = ...` line of the section
+    with a string in it that has no escapes."""
     section = ""
     found = []
     for line in text.splitlines():
@@ -94,8 +117,8 @@ def cargo_version(text: str) -> str:
             continue
         version = TOML_VERSION_RE.fullmatch(line)
         if version and section == "workspace.package":
-            found.append(version[1])
-    return only_version("Cargo.toml", "`version` in [workspace.package]", found)
+            found.append(version[1] if version[1] is not None else version[2])
+    return found
 
 
 def cli_version(text: str) -> str:
@@ -116,7 +139,7 @@ def check_version(tag: str, cargo_toml: str, cli_ty: str, allow_dry_run: bool) -
     release = RELEASE_TAG_RE.fullmatch(tag)
     if release is None:
         if not allow_dry_run:
-            raise ReleaseError(f"{tag!r} is not a release tag: expected vX.Y.Z or vX.Y.Z-<pre>")
+            raise ReleaseError(f"{tag!r} is not a release tag: expected vX.Y.Z or vX.Y.Z-<pre> as in SemVer")
         check_tag(tag)
     version, other = cargo_version(cargo_toml), cli_version(cli_ty)
     if version != other:
@@ -149,7 +172,7 @@ def parse_readelf(text: str) -> list[str]:
 
 def parse_otool(text: str) -> list[str]:
     """The libraries in the output of `otool -L` for one file: its name on the
-    first line, then one library on each. The file itself does not count."""
+    first line, then one library on each."""
     lines = text.splitlines()
     if not lines or not lines[0].endswith(":"):
         raise ReleaseError("cannot read the output of otool: it does not start with the name of the file")
@@ -158,20 +181,8 @@ def parse_otool(text: str) -> list[str]:
         match = DYLIB_RE.fullmatch(line)
         if match is None:
             raise ReleaseError(f"cannot read {line.strip()!r} in the output of otool")
-        if match[1] != lines[0][:-1]:
-            found.append(match[1])
+        found.append(match[1])
     return found
-
-
-def is_linux_library(name: str) -> bool:
-    return name in LINUX_LIBRARIES
-
-
-def is_darwin_library(name: str) -> bool:
-    """Whether `name` is in `/usr/lib`, which only the system writes to. Boehm GC
-    is refused there too, in case that ever changes."""
-    inside = name.startswith("/usr/lib/") and posixpath.normpath(name) == name
-    return inside and not posixpath.basename(name).startswith("libgc.")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -180,20 +191,22 @@ class Platform:
     header: tuple[tuple[int, bytes], ...]
     tool: tuple[str, ...]
     parse: Callable[[str], list[str]]
-    is_system: Callable[[str], bool]
+    libraries: frozenset[str]
 
 
 PLATFORMS = {
     # 64-bit little-endian ELF for EM_X86_64.
     "linux-x86_64": Platform(
-        ((0, b"\x7fELF\x02\x01"), (18, b"\x3e\x00")), ("readelf", "-d", "-W"), parse_readelf, is_linux_library
+        ((0, b"\x7fELF\x02\x01"), (18, b"\x3e\x00")), ("readelf", "-d", "-W"), parse_readelf, LINUX_LIBRARIES
     ),
-    # 64-bit Mach-O for CPU_TYPE_ARM64, not a universal binary.
+    # 64-bit Mach-O for CPU_TYPE_ARM64 of type MH_EXECUTE, not a universal binary.
     "darwin-arm64": Platform(
-        ((0, b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"),), ("otool", "-L"), parse_otool, is_darwin_library
+        ((0, b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"), (12, b"\x02\x00\x00\x00")),
+        ("otool", "-L"),
+        parse_otool,
+        DARWIN_LIBRARIES,
     ),
 }
-ARCHIVE_RE = re.compile(rf"typhoon-({SAFE_TAG_RE.pattern})-({'|'.join(map(re.escape, PLATFORMS))})\.tar\.gz")
 
 
 def check_header(data: bytes, platform: str) -> None:
@@ -204,13 +217,13 @@ def check_header(data: bytes, platform: str) -> None:
 def check_libraries(names: list[str], platform: str) -> None:
     if not names:
         raise ReleaseError("no shared library found, but every Typhoon program needs those of the system")
-    refused = [name for name in names if not PLATFORMS[platform].is_system(name)]
+    refused = [name for name in names if name not in PLATFORMS[platform].libraries]
     if refused:
         raise ReleaseError(f"the binary needs {', '.join(refused)}, which a release for {platform} may not")
 
 
 def check_deps(binary: Path, platform: str) -> list[str]:
-    """The shared libraries `binary` needs, all of them part of the system."""
+    """The shared libraries `binary` needs, all of them allowed."""
     check_header(read_file(binary), platform)
     names = PLATFORMS[platform].parse(run_tool([*PLATFORMS[platform].tool, str(binary.absolute())]))
     check_libraries(names, platform)
@@ -249,9 +262,21 @@ class Member:
 
 
 def read_file(path: Path) -> bytes:
-    if not path.is_file():
-        raise ReleaseError(f"{path} is not a file")
-    data = path.read_bytes()
+    """A regular file that is not empty. `path` itself must not be a link; the
+    directories above it may be, such as `/tmp` on macOS."""
+    try:
+        # Without O_NONBLOCK this would wait for somebody to write to a pipe.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as err:
+        reason = "is a symbolic link" if err.errno == errno.ELOOP else f"cannot be read: {err.strerror}"
+        raise ReleaseError(f"{path} {reason}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ReleaseError(f"{path} is not a regular file")
+        with open(descriptor, "rb", closefd=False) as file:
+            data = file.read()
+    finally:
+        os.close(descriptor)
     if not data:
         raise ReleaseError(f"{path} is empty")
     return data
@@ -263,22 +288,22 @@ def create(path: Path, data: bytes) -> None:
         out.write(data)
 
 
-def source_date_epoch() -> int:
-    text = os.environ.get("SOURCE_DATE_EPOCH") or "0"
-    if not re.fullmatch(r"[0-9]{1,11}", text) or int(text) > MAX_MTIME:
-        raise ReleaseError(f"SOURCE_DATE_EPOCH is {text!r}, not a time in seconds")
-    return int(text)
+def check_source_date() -> None:
+    """All times in an archive are 0; whoever asks for another one is told so."""
+    epoch = os.environ.get("SOURCE_DATE_EPOCH") or "0"
+    if epoch != "0":
+        raise ReleaseError(f"SOURCE_DATE_EPOCH is {epoch!r}, but the times in an archive are always 0")
 
 
-def build_archive(members: list[Member], mtime: int) -> bytes:
+def build_archive(members: list[Member]) -> bytes:
     """A `.tar.gz` of `members` in the order given, with nothing in it that
     depends on where or when it is built. A new `TarInfo` is a regular file of
-    user and group 0 without names."""
+    user and group 0 without names, and its time is 0."""
     plain = io.BytesIO()
     with tarfile.open(fileobj=plain, mode="w", format=tarfile.PAX_FORMAT) as tar:
         for member in members:
             info = tarfile.TarInfo(member.name)
-            info.size, info.mode, info.mtime = len(member.data), member.mode, mtime
+            info.size, info.mode = len(member.data), member.mode
             tar.addfile(info, io.BytesIO(member.data))
     packed = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=packed, mtime=0) as out:
@@ -286,16 +311,20 @@ def build_archive(members: list[Member], mtime: int) -> bytes:
     return packed.getvalue()
 
 
-def check_archive(archive: Path, members: list[Member], mtime: int) -> None:
+def check_archive(archive: Path, members: list[Member]) -> None:
     """Unpacks `archive` and requires exactly `members`. What it lists is
     compared first, so nothing is written outside the temporary directory."""
-    expected = [(m.name, True, m.mode, 0, 0, "", "", mtime, len(m.data)) for m in members]
+    expected = [(m.name, True, m.mode, 0, 0, "", "", 0, len(m.data)) for m in members]
+    packed = read_file(archive)
+    # The magic number, deflate, no flags (so no file name), and the time.
+    if packed[:8] != b"\x1f\x8b\x08" + bytes(5):
+        raise ReleaseError(f"cannot unpack {archive.name}: not gzip, or with a name or a time")
     # Python 3.14 has it as the default, and versions before 3.12 may lack it.
     safely = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
     with tempfile.TemporaryDirectory(prefix="typhoon-release-") as directory:
         try:
             # Unpacked in full first: `tarfile` does not get to the checksum of gzip.
-            plain = io.BytesIO(gzip.decompress(archive.read_bytes()))
+            plain = io.BytesIO(gzip.decompress(packed))
             with tarfile.open(fileobj=plain, mode="r:") as tar:
                 found = [
                     (m.name, m.isreg(), m.mode, m.uid, m.gid, m.uname, m.gname, m.mtime, m.size)
@@ -318,7 +347,7 @@ def check_archive(archive: Path, members: list[Member], mtime: int) -> None:
 def package(binary: Path, license_file: Path, tag: str, target: str, out_dir: Path) -> Path:
     """Writes the archive and its `.sha256`, and returns the path of the first."""
     check_tag(tag)
-    mtime = source_date_epoch()
+    check_source_date()
     stem = f"typhoon-{tag}-{target}"
     members = [
         Member(f"{stem}/typhoon", 0o755, read_file(binary)),
@@ -327,10 +356,10 @@ def package(binary: Path, license_file: Path, tag: str, target: str, out_dir: Pa
     check_header(members[0].data, target)
     out_dir.mkdir(parents=True, exist_ok=True)
     archive = out_dir / f"{stem}.tar.gz"
-    create(archive, build_archive(members, mtime))
+    create(archive, build_archive(members))
     try:
-        check_archive(archive, members, mtime)
-        create(sidecar(archive), format_sums([(archive.name, sha256(archive))]))
+        check_archive(archive, members)
+        create(sidecar(archive), sum_line(archive))
     except BaseException:
         archive.unlink()
         raise
@@ -340,69 +369,54 @@ def package(binary: Path, license_file: Path, tag: str, target: str, out_dir: Pa
 # --- checksums --------------------------------------------------------------
 
 
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def sidecar(archive: Path) -> Path:
     return archive.with_name(f"{archive.name}.sha256")
 
 
-def format_sums(entries: list[tuple[str, str]]) -> bytes:
-    return "".join(f"{digest}  {name}\n" for name, digest in entries).encode()
+def sum_line(archive: Path) -> bytes:
+    """What `sha256sum` prints for `archive` in its own directory."""
+    return f"{hashlib.sha256(read_file(archive)).hexdigest()}  {archive.name}\n".encode()
 
 
-def parse_sums(file: str, data: bytes) -> list[tuple[str, str]]:
-    """The names and hashes in a file like the ones `sha256sum` writes. Only
-    names of archives are accepted, so none leads to another directory."""
-    text = data.decode("utf-8", errors="backslashreplace")
-    if not text.endswith("\n"):
-        raise ReleaseError(f"{file} is empty or does not end with a newline")
-    entries = {}
-    for line in text[:-1].split("\n"):
-        digest, _, name = line.partition("  ")
-        if not re.fullmatch(r"[0-9a-f]{64}", digest) or not ARCHIVE_RE.fullmatch(name):
-            raise ReleaseError(f"{file}: {line!r} is not a SHA-256 and the name of an archive")
-        if name in entries:
-            raise ReleaseError(f"{file} lists {name} twice")
-        entries[name] = digest
-    return list(entries.items())
+def release_archives(in_dir: Path, tag: str) -> list[Path]:
+    """The archives of `tag`, one for each platform, sorted by name."""
+    check_tag(tag)
+    return [in_dir / f"typhoon-{tag}-{target}.tar.gz" for target in sorted(PLATFORMS)]
 
 
-def checked_archive(path: Path) -> tuple[str, str, str]:
-    """The tag, the target and the hash of an archive that matches its `.sha256`."""
-    match = ARCHIVE_RE.fullmatch(path.name)
-    if match is None:
-        raise ReleaseError(f"{path.name!r} is not the name of an archive")
-    for file in (path, sidecar(path)):
-        if file.is_symlink() or not file.is_file():
-            raise ReleaseError(f"{file.name} is missing or not a regular file")
-    digest = sha256(path)
-    if parse_sums(sidecar(path).name, sidecar(path).read_bytes()) != [(path.name, digest)]:
-        raise ReleaseError(f"{path.name} has SHA-256 {digest}, not the one in {sidecar(path).name}")
-    return match[1], match[2], digest
+def release_sums(in_dir: Path, tag: str) -> bytes:
+    """What belongs in the `SHA256SUMS.txt` of `tag`: a line for each archive,
+    all of which must match their `.sha256`."""
+    lines = []
+    for archive in release_archives(in_dir, tag):
+        line = sum_line(archive)
+        if read_file(sidecar(archive)) != line:
+            raise ReleaseError(f"{archive.name} has SHA-256 {line[:64].decode()}, not the line in its .sha256")
+        lines.append(line)
+    return b"".join(lines)
 
 
-def checksums(in_dir: Path, out: Path) -> str:
-    """Writes the hashes of all archives of one release and returns the text."""
-    names = {path.name for path in in_dir.iterdir() if path.name.startswith("typhoon-")}
-    # An archive goes with its `.sha256`: with only one of the two, both are looked for.
-    archives = sorted({re.sub(r"\.sha256$", "", name) for name in names if re.search(r"\.tar\.gz(\.sha256)?$", name)})
-    entries = []
-    targets, tags = set(), set()
-    for name in archives:
-        tag, target, digest = checked_archive(in_dir / name)
-        entries.append((name, digest))
-        tags.add(tag)
-        targets.add(target)
-    if len(targets) < 2:
-        raise ReleaseError(f"expected the archives of at least 2 platforms in {in_dir}, found {len(targets)}")
-    if len(tags) != 1:
-        raise ReleaseError(f"{in_dir} holds archives of more than one release: {', '.join(sorted(tags))}")
-    data = format_sums(entries)
-    create(out, data)
-    if parse_sums(out.name, out.read_bytes()) != entries:
-        raise ReleaseError(f"{out} was not written correctly")
+def check_sums(in_dir: Path, tag: str, data: bytes) -> None:
+    """Requires `data`, the text of a `SHA256SUMS.txt`, to be the one of `tag`."""
+    if data != release_sums(in_dir, tag):
+        raise ReleaseError(f"the checksums are not exactly those of the archives of {tag}")
+
+
+def checksums(in_dir: Path, tag: str, out: Path) -> str:
+    """Writes the hashes of the archives of `tag`, which with their `.sha256`
+    must be all there is in `in_dir`, and returns the text."""
+    expected = {file.name for archive in release_archives(in_dir, tag) for file in (archive, sidecar(archive))}
+    found = {path.name for path in in_dir.iterdir()}
+    if found != expected:
+        wrong = [
+            f"{what} {', '.join(map(repr, sorted(names)))}"
+            for what, names in (("missing", expected - found), ("unexpected", found - expected))
+            if names
+        ]
+        raise ReleaseError(f"{in_dir} is not the archives of {tag} and nothing else: {'; '.join(wrong)}")
+    create(out, release_sums(in_dir, tag))
+    data = read_file(out)
+    check_sums(in_dir, tag, data)
     return data.decode()
 
 
@@ -493,21 +507,38 @@ def test_versions() -> None:
             refused("Cargo.toml has version 1.2.3, but cli.ty has 1.2.4", check, tag, "1.2.3", "1.2.4", dry_run)
         for tag in ("", "v1.2.3/..", "../v1.2.3", "v1.2.3\n", "v1.2.3 ", "$(id)", "v1.2.3;id", "a`id`", "v1.2.3-é"):
             refused("may only have" if dry_run else "is not a release tag", check, tag, "1.2.3", "1.2.3", dry_run)
-    for tag in ("dryrun-0123abc", "1.2.3", "v1.2", "v1.2.3.4", "V1.2.3", "v1.2.3-", "v1.2.3+x", "v1.2.3_1"):
+    for tag in ("dryrun-0123abc", "1.2.3", "v1.2", "v1.2.3.4", "V1.2.3", "v1.2.3+x", "v1.2.3_1", "v01.2.3", "v1.2.03"):
         refused("is not a release tag", check, tag)
+    for pre in ("0", "rc.0", "rc.10", "01a", "0-1", "-", "x-y.7.z"):
+        expect_equal(check(f"v1.2.3-{pre}"), "1.2.3")
+        expect_equal(check(f"v1.2.3-{pre}", f"1.2.3-{pre}", f"1.2.3-{pre}"), f"1.2.3-{pre}")
+    for pre in ("", ".rc", "rc.", "rc..1", ".", "rc.01", "01", "00", "rc.1.007", "rc_1", "rc.1+x"):
+        refused("is not a release tag", check, f"v1.2.3-{pre}")
+        refused("is not a version", check, "v1.2.3", f"1.2.3-{pre}", f"1.2.3-{pre}")
     expect_equal(check("dryrun-0123abc", dry_run=True), "1.2.3")
     refused("Cargo.toml has version 1.2.3, but cli.ty has 1.2.4", check, "dryrun-0", "1.2.3", "1.2.4", True)
 
 
 def test_version_files() -> None:
-    expect_equal(cargo_version(CARGO_TOML.format("0.1.0")), "0.1.0")
-    refused("found 0", cargo_version, "")
-    refused("found 0", cargo_version, '[package]\nversion = "1.2.3"\n')
-    refused("found 0", cargo_version, "[workspace.package]\nversion = 1\n[[bin]]\nversion = \"1.2.3\"\n")
-    refused("found 2", cargo_version, '[workspace.package]\nversion = "1.2.3"\nversion = "1.2.3"\n')
-    refused("'1.2' is not a version", cargo_version, CARGO_TOML.format("1.2"))
+    section = "[workspace.package]\nversion = {}\n"
+    # The parser of Python, where it has one, and the one of this script.
+    for parser in {id(tomllib): tomllib, id(None): None}.values():
+        with mock.patch.object(sys.modules[__name__], "tomllib", parser):
+            expect_equal(cargo_version(CARGO_TOML.format("0.1.0")), "0.1.0")
+            for value in ('"0.1.0-rc.1"', "'0.1.0-rc.1'", "'0.1.0-rc.1' # \"x\"", "  \"0.1.0-rc.1\"\t# 'x'"):
+                expect_equal(cargo_version(section.format(value)), "0.1.0-rc.1")
+            refused("found 0", cargo_version, "")
+            refused("found 0", cargo_version, '[package]\nversion = "1.2.3"\n')
+            refused("found 0", cargo_version, section.format(1) + '[[bin]]\nversion = "1.2.3"\n')
+            refused("Cargo.toml: ", cargo_version, section.format('"1.2.3"') + 'version = "1.2.3"\n')
+            refused("Cargo.toml: ", cargo_version, section.format("\"1.2.3'"))
+            for value in ("1.2", "", "1.2.3 ", "v1.2.3", "01.2.3"):
+                refused(f"{value!r} is not a version", cargo_version, CARGO_TOML.format(value))
     expect_equal(cli_version(CLI_TY.format("0.1.0")), "0.1.0")
-    refused("found 0", cli_version, '# const VERSION: str = "1.2.3";\n')
+    for end in (" ", "\t", " # comment", "# 'x'; \"y\""):
+        expect_equal(cli_version(f'const VERSION: str = "0.1.0";{end}\n'), "0.1.0")
+    for line in ('# const VERSION: str = "1.2.3";', 'const VERSION: str = "1.2.3"', 'const VERSION: str = "1.2.3"; x'):
+        refused("found 0", cli_version, f"{line}\n")
     refused("found 2", cli_version, CLI_TY.format("1.2.3") * 2)
     refused("'' is not a version", cli_version, CLI_TY.format(""))
     # The files of this repository, whatever their version is.
@@ -529,6 +560,9 @@ def test_headers() -> None:
         ("linux-x86_64", darwin),
         ("darwin-arm64", darwin.replace(b"\x0c", b"\x07")),  # x86-64
         ("darwin-arm64", b"\xca\xfe\xba\xbe\x00\x00\x00\x02" + darwin),  # universal
+        ("darwin-arm64", darwin[:12]),
+        ("darwin-arm64", darwin.replace(b"\x02", b"\x01")),  # an object file
+        ("darwin-arm64", darwin.replace(b"\x02", b"\x06")),  # a library
         ("darwin-arm64", linux),
     ):
         refused(f"not an executable for {platform}", check_header, data, platform)
@@ -539,7 +573,7 @@ def test_readelf() -> None:
     expect_equal(names, ["libgcc_s.so.1", "libm.so.6", "libc.so.6"])
     check_libraries(names, "linux-x86_64")
     check_libraries(sorted(LINUX_LIBRARIES), "linux-x86_64")
-    for name in ("libgc.so.1", "libgc.so", "libstdc++.so.6", "/opt/lib/libc.so.6", "libc.so.6.1", "LIBC.so.6"):
+    for name in ("libgc.so.1", "libgc.so", "libstdc++.so.6", "ld-linux-aarch64.so.1", "/opt/lib/libc.so.6", "libc.so.6.1", "LIBC.so.6"):
         found = parse_readelf(READELF.replace("libm.so.6", name))
         expect_equal(found[1], name)
         refused(f"needs {name}, which", check_libraries, found, "linux-x86_64")
@@ -552,13 +586,16 @@ def test_readelf() -> None:
 def test_otool() -> None:
     system = "/usr/lib/libSystem.B.dylib"
     expect_equal(parse_otool(OTOOL), [system])
-    check_libraries([system, "/usr/lib/libc++.1.dylib", "/usr/lib/swift/libswiftCore.dylib"], "darwin-arm64")
+    check_libraries([system], "darwin-arm64")
     for name in (
         "/opt/homebrew/opt/bdw-gc/lib/libgc.1.dylib",
         "/usr/local/lib/libgc.1.dylib",
         "/usr/lib/libgc.1.dylib",
         "/usr/lib/../../opt/homebrew/lib/libz.dylib",
-        "/usr/library/libz.dylib",
+        "/usr/lib/libc++.1.dylib",
+        "/usr/lib/system/libSystem.B.dylib",
+        # The name of the file on the first line does not excuse it.
+        "/tmp/typhoon-bootstrap/stage2",
         "@rpath/libgc.1.dylib",
         "@rpath/libSystem.B.dylib",
         "libSystem.B.dylib",
@@ -567,10 +604,7 @@ def test_otool() -> None:
         found = parse_otool(OTOOL + line)
         expect_equal(found, [system, name])
         refused(f"needs {name}, which", check_libraries, found, "darwin-arm64")
-    # A library lists itself first.
-    own = "\t/tmp/typhoon-bootstrap/stage2 (compatibility version 1.0.0, current version 1.0.0)\n"
     first, rest = OTOOL.split("\n", 1)
-    expect_equal(parse_otool(f"{first}\n{own}{rest}"), [system])
     refused("does not start with", parse_otool, "")
     refused("does not start with", parse_otool, rest)
     refused("no shared library found", check_libraries, parse_otool(first), "darwin-arm64")
@@ -614,7 +648,16 @@ def test_check_deps(root: Path) -> None:
             expect(code == 1 and f"not an executable for {other}" in err, err)
         text = root / "text"
         text.write_text("#!/bin/sh\n")
-        for file, message in ((text, "not an executable for"), (root / "none", "is not a file"), (root, "is not a file")):
+        link, pipe = root / f"link-{tool}", root / f"pipe-{tool}"
+        link.symlink_to(binary)
+        os.mkfifo(pipe)
+        for file, message in (
+            (text, "not an executable for"),
+            (root / "none", "none cannot be read: No such file"),
+            (root, "is not a regular file"),
+            (pipe, "is not a regular file"),
+            (link, f"{link} is a symbolic link"),
+        ):
             code, _, err = check(good, file=file)
             expect(code == 1 and message in err, err)
         code, _, err = cli("check-deps", "--binary", binary, "--platform", platform, PATH=str(root))
@@ -627,66 +670,71 @@ def test_package(root: Path) -> None:
     binary.write_bytes(data)
     binary.chmod(0o600)
     license_file.write_text("the license\n")
-    common = ("package", "--binary", binary, "--license", license_file, "--target", "linux-x86_64")
+    # A link above the files is fine, such as `/tmp` on macOS.
+    (root / "above").symlink_to(root)
+    common = ("package", "--license", license_file, "--target", "linux-x86_64", "--binary")
 
+    name = "typhoon-v1.2.3-linux-x86_64.tar.gz"
     archives = []
-    for directory, epoch in (("a", ""), ("b/c", "0"), ("d", "1700000000")):
+    for directory, source, env in (
+        ("a", binary, {}),
+        ("b/c", root / "above" / "stage2", {"SOURCE_DATE_EPOCH": "0"}),
+    ):
         out_dir = root / directory
-        code, out, err = cli(*common, "--tag", "v1.2.3", "--out-dir", out_dir, SOURCE_DATE_EPOCH=epoch)
+        code, out, err = cli(*common, source, "--tag", "v1.2.3", "--out-dir", out_dir, **env)
         expect(code == 0 and not err, err)
-        name = "typhoon-v1.2.3-linux-x86_64.tar.gz"
         expect_equal(sorted(p.name for p in out_dir.iterdir()), [name, f"{name}.sha256"])
         archives.append((out_dir / name).read_bytes())
         digest = hashlib.sha256(archives[-1]).hexdigest()
         expect_equal((out_dir / f"{name}.sha256").read_bytes(), f"{digest}  {name}\n".encode())
         expect(f"{digest}  {name}" in out, out)
-    # Neither the directory nor the time of the build is in it.
-    expect(archives[0] == archives[1] != archives[2], "the archives are not reproducible")
-    expect(archives[0][:4] == b"\x1f\x8b\x08\x00" and archives[2][4:8] == bytes(4), archives[0][:10])
-    for archive, mtime in zip(archives, (0, 0, 1700000000)):
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-            found = [(m.name, m.type, m.mode, m.uid, m.gid, m.uname, m.gname, m.mtime) for m in tar]
-            expect_equal(found, [
-                ("typhoon-v1.2.3-linux-x86_64/typhoon", tarfile.REGTYPE, 0o755, 0, 0, "", "", mtime),
-                ("typhoon-v1.2.3-linux-x86_64/LICENSE", tarfile.REGTYPE, 0o644, 0, 0, "", "", mtime),
-            ])  # fmt: skip
-            contents = [tar.extractfile(m).read() for m in tar]
-            expect(contents == [data, b"the license\n"], "the contents changed")
+        os.utime(binary, (1, 1))
+    expect(archives[0] == archives[1], "the archives are not reproducible")
+    expect(archives[0][3:8] == bytes(5), archives[0][:10])
+    with tarfile.open(fileobj=io.BytesIO(archives[0]), mode="r:gz") as tar:
+        found = [(m.name, m.type, m.mode, m.uid, m.gid, m.uname, m.gname, m.mtime) for m in tar]
+        expect_equal(found, [
+            ("typhoon-v1.2.3-linux-x86_64/typhoon", tarfile.REGTYPE, 0o755, 0, 0, "", "", 0),
+            ("typhoon-v1.2.3-linux-x86_64/LICENSE", tarfile.REGTYPE, 0o644, 0, 0, "", "", 0),
+        ])  # fmt: skip
+        contents = [tar.extractfile(m).read() for m in tar]
+        expect(contents == [data, b"the license\n"], "the contents changed")
 
-    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
-    empty = root / "empty"
+    empty, link, license_link = root / "empty", root / "stage2.link", root / "LICENSE.link"
     empty.touch()
+    link.symlink_to(binary)
+    license_link.symlink_to(license_file)
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     for changes, message in (
-        ({}, "File exists"),
+        ({"--out-dir": root / "a"}, "File exists"),
         ({"--tag": "../v1.2.3"}, "may only have"),
         ({"--tag": "v1/../../x"}, "may only have"),
         ({"--tag": ""}, "may only have"),
         ({"--target": "darwin-arm64"}, "not an executable for darwin-arm64"),
-        ({"--binary": license_file, "--tag": "v2.0.0"}, "not an executable for linux-x86_64"),
-        ({"--binary": root / "none"}, "is not a file"),
+        ({"--binary": license_file}, "not an executable for linux-x86_64"),
+        ({"--binary": root / "none"}, "cannot be read: No such file"),
+        ({"--binary": link}, "stage2.link is a symbolic link"),
+        ({"--license": license_link}, "LICENSE.link is a symbolic link"),
         ({"--license": empty}, "is empty"),
-        ({"--license": root}, "is not a file"),
+        ({"--license": root}, "is not a regular file"),
     ):
-        arguments = {**dict(zip(common[1::2], common[2::2])), "--tag": "v1.2.3", "--out-dir": root / "a", **changes}
+        arguments = {"--binary": binary, "--license": license_file, "--target": "linux-x86_64"}
+        arguments = {**arguments, "--tag": "v1.2.3", "--out-dir": root / "e", **changes}
         code, out, err = cli("package", *(part for item in arguments.items() for part in item))
         expect(code == 1 and not out and message in err, (changes, code, out, err))
-    code, _, err = cli(*common, "--tag", "v1.2.3", "--out-dir", root / "g", SOURCE_DATE_EPOCH="8589934591")
-    expect(code == 0, err)
-    for path in (root / "g").iterdir():
-        path.unlink()
-    for epoch in ("-1", "1.5", "x", " 1", "99999999999", "8589934592"):
-        code, _, err = cli(*common, "--tag", "v1.2.3", "--out-dir", root / "e", SOURCE_DATE_EPOCH=epoch)
-        expect(code == 1 and "SOURCE_DATE_EPOCH" in err, (epoch, err))
-    empty.unlink()
+    for epoch in ("1", "-1", "00", "x", "1700000000"):
+        code, _, err = cli(*common, binary, "--tag", "v1.2.3", "--out-dir", root / "e", SOURCE_DATE_EPOCH=epoch)
+        expect(code == 1 and f"SOURCE_DATE_EPOCH is '{epoch}'" in err, (epoch, err))
     expect({path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before, "a file changed")
 
     # Nothing stays behind when the archive fails its check, or has no `.sha256`.
-    with mock.patch.object(sys.modules[__name__], "build_archive", lambda members, mtime: b"not an archive"):
-        code, _, err = cli(*common, "--tag", "v1.2.3", "--out-dir", root / "f")
+    arguments = (*common, binary, "--tag", "v1.2.3", "--out-dir", root / "f")
+    with mock.patch.object(sys.modules[__name__], "build_archive", lambda members: b"not an archive"):
+        code, _, err = cli(*arguments)
     expect(code == 1 and "cannot unpack" in err, err)
     expect_equal(list((root / "f").iterdir()), [])
-    (root / "f" / "typhoon-v1.2.3-linux-x86_64.tar.gz.sha256").touch()
-    code, _, err = cli(*common, "--tag", "v1.2.3", "--out-dir", root / "f")
+    (root / "f" / f"{name}.sha256").touch()
+    code, _, err = cli(*arguments)
     expect(code == 1 and "File exists" in err and len(list((root / "f").iterdir())) == 1, err)
 
 
@@ -695,9 +743,9 @@ def test_check_archive(root: Path) -> None:
     members = [Member("top/typhoon", 0o755, b"binary"), Member("top/LICENSE", 0o644, b"text")]
     archive = root / "x.tar.gz"
 
-    def check(made: list[Member], mtime: int = 0) -> None:
-        archive.write_bytes(build_archive(made, mtime))
-        check_archive(archive, members, 0)
+    def check(made: list[Member]) -> None:
+        archive.write_bytes(build_archive(made))
+        check_archive(archive, members)
 
     check(members)
     typhoon, text = members
@@ -714,87 +762,116 @@ def test_check_archive(root: Path) -> None:
         [dataclasses.replace(typhoon, data=b"other binary"), text],
     ):
         refused("x.tar.gz holds", check, made)
-    refused("x.tar.gz holds", check, members, 1)
     refused("top/typhoon changed", check, [dataclasses.replace(typhoon, data=b"BINARY"), text])
-    # Links, and files of a user, which `build_archive` cannot make.
-    for changes in ({"type": tarfile.SYMTYPE, "linkname": "/bin/sh"}, {"uid": 1}, {"gname": "staff"}):
-        with tarfile.open(archive, "w:gz") as tar:
+    # Links, files of a user and files with a time, which `build_archive` cannot make.
+    for changes in ({"type": tarfile.SYMTYPE, "linkname": "/bin/sh"}, {"uid": 1}, {"gname": "staff"}, {"mtime": 1}):
+        plain = io.BytesIO()
+        with tarfile.open(fileobj=plain, mode="w") as tar:
             for member in members:
                 info = tarfile.TarInfo(member.name)
                 info.size, info.mode = len(member.data), member.mode
                 for key, value in changes.items():
                     setattr(info, key, value)
                 tar.addfile(info, io.BytesIO(member.data))
-        refused("x.tar.gz holds", check_archive, archive, members, 0)
-    good = build_archive(members, 0)
-    for broken in (b"", good[: len(good) // 2], good[:-8] + bytes(8)):
+        archive.write_bytes(gzip.compress(plain.getvalue(), mtime=0))
+        refused("x.tar.gz holds", check_archive, archive, members)
+    good = build_archive(members)
+    for broken in (good[: len(good) // 2], good[:-8] + bytes(8), good[:4] + b"\x01" + good[5:], b"x" + good[1:]):
         archive.write_bytes(broken)
-        refused("cannot unpack x.tar.gz", check_archive, archive, members, 0)
+        refused("cannot unpack x.tar.gz", check_archive, archive, members)
 
 
 def test_checksums(root: Path) -> None:
-    names = [f"typhoon-v1.2.3-{target}.tar.gz" for target in ("darwin-arm64", "linux-x86_64")]
-    good = {name: name.encode() * 9 for name in names}
-    digests = {name: hashlib.sha256(data).hexdigest() for name, data in good.items()}
-    for name in names:
-        good[f"{name}.sha256"] = f"{digests[name]}  {name}\n".encode()
+    def files(tag: str) -> dict[str, bytes]:
+        found = {f"typhoon-{tag}-{target}.tar.gz": f"{tag} {target}".encode() for target in PLATFORMS}
+        for name, data in list(found.items()):
+            found[f"{name}.sha256"] = f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+        return found
+
+    good = files("v1.2.3")
+    first, second = "typhoon-v1.2.3-darwin-arm64.tar.gz", "typhoon-v1.2.3-linux-x86_64.tar.gz"
     count = 0
 
-    def run(files: dict[str, bytes | None]) -> tuple[Path, int, str, str]:
-        """The command on the good files with `files` in their place."""
+    def run(changes: dict[str, bytes | None], tag: str = "v1.2.3") -> tuple[Path, int, str, str]:
+        """The command on the good files with `changes` made to them."""
         nonlocal count
         count += 1
         directory = root / str(count)
         directory.mkdir()
-        for name, data in {**good, **files}.items():
+        for name, data in {**good, **changes}.items():
             if data is not None:
                 (directory / name).write_bytes(data)
-        return directory, *cli("checksums", "--in-dir", directory, "--out", directory / "SHA256SUMS.txt")
+        return directory, *cli("checksums", "--tag", tag, "--in-dir", directory, "--out", directory / "SHA256SUMS.txt")
 
-    directory, code, out, err = run({"README": b"not an archive"})
+    directory, code, out, err = run({})
     expect(code == 0 and not err, err)
-    listed = "".join(f"{digests[name]}  {name}\n" for name in names)
+    listed = (good[f"{first}.sha256"] + good[f"{second}.sha256"]).decode()
     expect_equal((directory / "SHA256SUMS.txt").read_text(), listed)
     expect(listed in out, out)
-    code, _, err = cli("checksums", "--in-dir", directory, "--out", directory / "SHA256SUMS.txt")
-    expect(code == 1 and "File exists" in err, err)
+    arguments = ("checksums", "--tag", "v1.2.3", "--in-dir", directory, "--out", directory / "SHA256SUMS.txt")
+    code, _, err = cli(*arguments)
+    expect(code == 1 and "unexpected 'SHA256SUMS.txt'" in err, err)
+    code, _, err = cli(*arguments[:-1], root / "none" / "sums")
+    expect(code == 1, err)
 
-    first, second = names
-    flipped = bytes([good[second][0] ^ 1]) + good[second][1:]
     side = good[f"{second}.sha256"]
-    for files, message in (
-        ({second: flipped}, f"{second} has SHA-256"),
-        ({f"{second}.sha256": None}, f"{second}.sha256 is missing"),
-        ({second: None}, f"{second} is missing"),
-        ({second: None, f"{second}.sha256": None}, "at least 2 platforms"),
-        (dict.fromkeys(good), "at least 2 platforms"),
-        ({f"{second}.sha256": b""}, "is empty or"),
-        ({f"{second}.sha256": side[:-1]}, "is empty or"),
-        ({f"{second}.sha256": side + side}, "twice"),
-        ({f"{second}.sha256": side + good[f"{first}.sha256"]}, f"{second} has SHA-256"),
-        ({f"{second}.sha256": good[f"{first}.sha256"]}, f"{second} has SHA-256"),
-        ({f"{second}.sha256": side.replace(digests[second].encode(), digests[second].upper().encode())}, "is not a SHA-256"),
-        ({f"{second}.sha256": side[1:]}, "is not a SHA-256"),
-        ({f"{second}.sha256": side.replace(b"  ", b" *")}, "is not a SHA-256"),
-        ({f"{second}.sha256": side.replace(b"  ", b"  ../")}, "is not a SHA-256"),
-        ({f"{second}.sha256": side.replace(b"\n", b"\r\n")}, "is not a SHA-256"),
-        ({"typhoon-v1.2.3-plan9-mips.tar.gz": b"x"}, "is not the name of an archive"),
-        ({"typhoon-v1 2-linux-x86_64.tar.gz": b"x"}, "is not the name of an archive"),
+    digest = side[:64]
+    for changes, message in (
+        ({second: b"X" + good[second][1:]}, f"{second} has SHA-256"),
+        ({second: b""}, f"{second} is empty"),
+        ({second: None}, f"missing '{second}'"),
+        ({f"{second}.sha256": None}, f"missing '{second}.sha256'"),
+        ({second: None, f"{second}.sha256": None}, f"missing '{second}', '{second}.sha256'"),
+        (dict.fromkeys(good), "missing"),
+        ({"README": b"x"}, "unexpected 'README'"),
+        ({".hidden": b"x"}, "unexpected '.hidden'"),
+        ({f"{first}.bak": b"x"}, f"unexpected '{first}.bak'"),
+        ({"typhoon-v1.2.3-plan9-mips.tar.gz": b"x"}, "unexpected 'typhoon-v1.2.3-plan9-mips.tar.gz'"),
+        (files("v1.2.4"), "unexpected 'typhoon-v1.2.4-darwin-arm64.tar.gz'"),
+        ({**dict.fromkeys(good), **files("v1.2.4")}, "missing 'typhoon-v1.2.3-darwin-arm64.tar.gz'"),
+        ({f"{second}.sha256": b""}, f"{second}.sha256 is empty"),
+        ({f"{second}.sha256": side[:-1]}, "not the line in"),
+        ({f"{second}.sha256": side + side}, "not the line in"),
+        ({f"{second}.sha256": good[f"{first}.sha256"]}, "not the line in"),
+        ({f"{second}.sha256": side.replace(digest, digest.upper())}, "not the line in"),
+        ({f"{second}.sha256": side.replace(b"  ", b"  ../")}, "not the line in"),
+        ({f"{second}.sha256": side.replace(b"\n", b"\r\n")}, "not the line in"),
     ):
-        directory, code, out, err = run(files)
-        expect(code == 1 and not out and message in err, (files, code, out, err))
-        expect(not (directory / "SHA256SUMS.txt").exists(), files)
-    # Another release, complete, next to this one.
-    extra = "typhoon-v1.2.4-linux-x86_64.tar.gz"
-    _, code, _, err = run({extra: b"x", f"{extra}.sha256": format_sums([(extra, hashlib.sha256(b"x").hexdigest())])})
-    expect(code == 1 and "more than one release: v1.2.3, v1.2.4" in err, err)
-    # A link in place of an archive.
-    directory, *_ = run({second: None})
-    (directory / second).symlink_to(root / "1" / second)
-    code, _, err = cli("checksums", "--in-dir", directory, "--out", directory / "SHA256SUMS.txt")
-    expect(code == 1 and "not a regular file" in err, err)
-    code, _, err = cli("checksums", "--in-dir", root / "none", "--out", root / "sums")
+        directory, code, out, err = run(changes)
+        expect(code == 1 and not out and message in err, (changes, code, out, err))
+        expect(not (directory / "SHA256SUMS.txt").exists(), changes)
+    for tag, message in (("v1.2.4", "missing 'typhoon-v1.2.4-"), ("../v1.2.3", "may only have"), ("", "may only have")):
+        _, code, _, err = run({}, tag)
+        expect(code == 1 and message in err, (tag, err))
+    # A directory and a link in place of a file, and one directory too many.
+    for name, make, message in (
+        ("more", lambda path: path.mkdir(), "unexpected 'more'"),
+        (second, lambda path: path.mkdir(), f"{second} is not a regular file"),
+        (second, lambda path: path.symlink_to(root / "1" / second), f"{second} is a symbolic link"),
+        (f"{second}.sha256", lambda path: path.symlink_to(root / "1" / path.name), ".sha256 is a symbolic link"),
+    ):
+        directory, *_ = run({name: None, "SHA256SUMS.txt": None} if name in good else {"more": b"x"})
+        (directory / name).unlink(missing_ok=True)
+        make(directory / name)
+        code, _, err = cli(*arguments[:4], directory, "--out", directory / "SHA256SUMS.txt")
+        expect(code == 1 and message in err, (name, err))
+    code, _, err = cli(*arguments[:4], root / "none", "--out", root / "sums")
     expect(code == 1 and "No such file" in err, err)
+
+    # What is in the list: both lines, in order, and nothing else.
+    lines = listed.encode().splitlines(keepends=True)
+    check_sums(root / "1", "v1.2.3", b"".join(lines))
+    for data in (
+        b"",
+        lines[0],
+        lines[1],
+        lines[1] + lines[0],
+        b"".join(lines) + lines[0],
+        b"".join(lines)[:-1],
+        b"".join(lines) + b"\n",
+        lines[0] + lines[1].replace(digest, bytes(reversed(digest))),
+    ):
+        refused("are not exactly those", check_sums, root / "1", "v1.2.3", data)
 
 
 def test_check_version_command(root: Path) -> None:
@@ -804,7 +881,7 @@ def test_check_version_command(root: Path) -> None:
     code, out, err = cli("check-version", "--tag", "v1.2.3", *files)
     expect(code == 0 and "1.2.3" in out and not err, err)
     code, out, err = cli("check-version", "--tag", "dryrun-0", *files)
-    expect(code == 1 and not out and err == "error: 'dryrun-0' is not a release tag: expected vX.Y.Z or vX.Y.Z-<pre>\n", err)
+    expect(code == 1 and not out and err == "error: 'dryrun-0' is not a release tag: expected vX.Y.Z or vX.Y.Z-<pre> as in SemVer\n", err)
     code, _, err = cli("check-version", "--tag", "dryrun-0", *files, GITHUB_ACTIONS="true")
     expect(code == 1 and err.startswith("::error::'dryrun-0'"), err)
     code, _, err = cli("check-version", "--tag", "dryrun-0", "--allow-dry-run", *files)
@@ -853,6 +930,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     command.add_argument("--out-dir", type=Path, required=True)
 
     command = commands.add_parser("checksums", help="Write the hashes of the archives of all platforms")
+    command.add_argument("--tag", required=True)
     command.add_argument("--in-dir", type=Path, required=True)
     command.add_argument("--out", type=Path, required=True)
 
@@ -876,7 +954,7 @@ def run_command(args: argparse.Namespace) -> str:
     if args.command == "package":
         archive = package(args.binary, args.license, args.tag, args.target, args.out_dir)
         return f"{archive}: {archive.stat().st_size} bytes\n{sidecar(archive).read_text()}".rstrip()
-    return f"{args.out}:\n{checksums(args.in_dir, args.out)}".rstrip()
+    return f"{args.out}:\n{checksums(args.in_dir, args.tag, args.out)}".rstrip()
 
 
 def main(argv: list[str] | None = None) -> int:

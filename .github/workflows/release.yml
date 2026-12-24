@@ -42,8 +42,10 @@ jobs:
             target: linux-x86_64
           - os: macos-latest
             target: darwin-arm64
+    # The same from both platforms.
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      commit: ${{ steps.tag.outputs.commit }}
     env:
       TARGET: ${{ matrix.target }}
       TYPHOON_REQUIRE_WASM: "0"
@@ -83,8 +85,12 @@ jobs:
             tag="dryrun-${GITHUB_SHA:0:7}"
             echo "DRY_RUN=1" >> "$GITHUB_ENV"
           fi
+          commit="$(git rev-parse HEAD)"
           echo "TAG=$tag" >> "$GITHUB_ENV"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$tag"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Self-test the scripts and check the embedded stdsrc table
         run: |
@@ -120,9 +126,9 @@ jobs:
             --platform "$TARGET"
 
       - name: Package stage2
+        env:
+          SOURCE_DATE_EPOCH: "0"
         run: |
-          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          export SOURCE_DATE_EPOCH
           python3 .github/scripts/package_release.py package \
             --binary /tmp/typhoon-bootstrap/stage2 \
             --license LICENSE \
@@ -178,6 +184,7 @@ jobs:
     timeout-minutes: 10
     env:
       TAG: ${{ needs.build.outputs.tag }}
+      COMMIT: ${{ needs.build.outputs.commit }}
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -201,6 +208,7 @@ jobs:
         run: |
           python3 .github/scripts/package_release.py --self-test
           python3 .github/scripts/package_release.py checksums \
+            --tag "$TAG" \
             --in-dir bundle \
             --out bundle/SHA256SUMS.txt
 
@@ -220,6 +228,8 @@ jobs:
             printf '| `typhoon-%s-darwin-arm64.tar.gz` | macOS on Apple silicon |\n' "$TAG"
             cat <<'EOF'
 
+          Both need a system about as new as the one they were built on, the `ubuntu-latest` and `macos-latest` of GitHub Actions at the time.
+
           ### Using it
           Each archive holds the `typhoon` executable and the license. `typhoon check` and `typhoon emit-ir` work on their own. To build and run programs, `typhoon` also needs:
 
@@ -230,14 +240,14 @@ jobs:
           The compiler in Rust (stage 0) built stage 1 from `compiler/`, stage 1 built stage 2, and stage 2 built stage 3. The archives hold stage 2. On both platforms, all four stages emit the same LLVM IR for the compiler, and stages 1 and 2 pass the whole native test suite. On Linux, stages 2 and 3 are the same file, byte for byte.
 
           EOF
-            printf 'Built from %s by [this workflow run](%s).\n\n' "$GITHUB_SHA" "$RUN_URL"
+            printf 'Built from %s by [this workflow run](%s).\n\n' "$COMMIT" "$RUN_URL"
             printf '### SHA-256\n```text\n'
             cat bundle/SHA256SUMS.txt
             printf '```\n'
-          } > bundle/release-notes.md
+          } > bundle/RELEASE_NOTES.md
           {
             printf '## Release %s\n\n' "$TAG"
-            cat bundle/release-notes.md
+            cat bundle/RELEASE_NOTES.md
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the bundle
@@ -247,7 +257,7 @@ jobs:
           path: |
             bundle/typhoon-*.tar.gz
             bundle/SHA256SUMS.txt
-            bundle/release-notes.md
+            bundle/RELEASE_NOTES.md
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -257,7 +267,7 @@ jobs:
   # repository, just `gh` on the files of the bundle.
   publish:
     name: publish
-    needs: bundle
+    needs: [build, bundle]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -265,6 +275,7 @@ jobs:
       contents: write
     env:
       TAG: ${{ github.ref_name }}
+      COMMIT: ${{ needs.build.outputs.commit }}
 
     steps:
       - name: Download the bundle
@@ -273,11 +284,32 @@ jobs:
           name: release-bundle
           path: bundle
 
+      # Exactly the files of this tag, and a list of exactly the two archives:
+      # `sha256sum --check` accepts a list that lacks one of them.
       - name: Check the bundle
         working-directory: bundle
-        run: sha256sum --check --strict SHA256SUMS.txt
+        run: |
+          shopt -s nullglob dotglob
+          archives=("typhoon-$TAG-darwin-arm64.tar.gz" "typhoon-$TAG-linux-x86_64.tar.gz")
+          expected=("${archives[@]}" SHA256SUMS.txt RELEASE_NOTES.md)
+          found=(*)
+          for file in "${expected[@]}"; do
+            if [ ! -f "$file" ] || [ -L "$file" ]; then
+              echo "::error::$file is missing from the bundle or not a regular file"
+              exit 1
+            fi
+          done
+          if [ "${#found[@]}" -ne "${#expected[@]}" ]; then
+            echo "::error::the bundle holds more than it should: ${found[*]}"
+            exit 1
+          fi
+          if ! sha256sum "${archives[@]}" | cmp - SHA256SUMS.txt; then
+            echo "::error::SHA256SUMS.txt is not the list of the two archives"
+            exit 1
+          fi
 
-      # Never replaces a release, not even a draft, and never makes a tag.
+      # Never replaces a release, not even a draft, and never makes a tag. The tag
+      # has to be on the commit that was built, as it may have moved since.
       - name: Publish the release
         working-directory: bundle
         env:
@@ -291,13 +323,29 @@ jobs:
             echo "::error::cannot tell whether there is a release for $TAG: $found"
             exit 1
           fi
+
           prerelease=
           case "$TAG" in *-*) prerelease=1 ;; esac
+
+          # An annotated tag is an object that points to the commit, or to another tag.
+          query='"\(.object.type) \(.object.sha)"'
+          object="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq "$query")"
+          for _ in 1 2 3 4 5 6 7 8; do
+            case "$object" in
+              "tag "*) object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${object#tag }" --jq "$query")" ;;
+              *) break ;;
+            esac
+          done
+          if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || [ "$object" != "commit $COMMIT" ]; then
+            echo "::error::$TAG points to '$object', but '$COMMIT' was built"
+            exit 1
+          fi
+
           gh release create "$TAG" \
             --verify-tag \
             --title "Typhoon $TAG" \
-            --notes-file release-notes.md \
+            --notes-file RELEASE_NOTES.md \
             ${prerelease:+--prerelease} \
-            "typhoon-$TAG-linux-x86_64.tar.gz" \
             "typhoon-$TAG-darwin-arm64.tar.gz" \
+            "typhoon-$TAG-linux-x86_64.tar.gz" \
             SHA256SUMS.txt
