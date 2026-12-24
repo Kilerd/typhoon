@@ -3,12 +3,18 @@
 
 `compiler/` is the Typhoon compiler written in Typhoon. This script builds it
 three times over, each time with the compiler of the stage before, starting from
-the Rust compiler (stage0):
+one that exists already (stage0):
 
     stage0 -> stage1 -> stage2 -> stage3
 
-and requires that
-  1. every stage emits the same LLVM IR for `compiler/main.ty`, byte for byte;
+With `--seed`, stage0 is the compiler of an earlier release, the seed, which
+`.github/bootstrap-seed.json` pins by its SHA-256. With `--stage0` it is any
+compiler on this machine, by default the Rust one from `target/release`.
+
+The script requires that
+  1. every stage emits the same LLVM IR for `compiler/main.ty`, byte for byte.
+     A seed is left out of this, unless `--stage0-ir` is given: it is older than
+     `compiler/`, and any change to the code generator makes its IR another one;
   2. stage2 and stage3 are the same executable (Linux only; elsewhere, or with
      `--observe-binary`, the hashes are reported without being required);
   3. stage1, stage2 and stage3 pass their own `--self-test`, stage1 also under
@@ -17,16 +23,23 @@ and requires that
      programs stage2 builds when they run under the GC pressure mode.
 
 Usage:
+    cargo build --release --locked -p typhoon-runtime
+    python3 .github/scripts/bootstrap.py --seed                # the whole run
+    python3 .github/scripts/bootstrap.py --seed --skip-golden  # the stages only
+    python3 .github/scripts/bootstrap.py --self-test           # test this script
+
     cargo build --release --locked -p typhoon -p typhoon-runtime
-    python3 .github/scripts/bootstrap.py                # the whole run
-    python3 .github/scripts/bootstrap.py --skip-golden  # the stages only
-    python3 .github/scripts/bootstrap.py --self-test    # test this script
+    python3 .github/scripts/bootstrap.py                # from the Rust compiler
 
 Everything is built in `--work-dir`, always under the same names, so no path
 that finds its way into an executable changes from run to run. The executables,
 the IR and the log of every command stay there until the next run, which deletes
 these files and refuses a directory that holds any other. A lock on the file
 `<work-dir>.lock` keeps two runs from using the same directory at once.
+
+The archive of a seed is downloaded over HTTPS once and kept in
+`--seed-cache-dir`. Its SHA-256 is checked in every run, and nothing in it is
+used, nor anything in the work directory deleted, before it has passed.
 """
 
 from __future__ import annotations
@@ -34,24 +47,53 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import errno
 import fcntl
+import gzip
 import hashlib
+import http.client
 import io
+import json
 import os
 import re
 import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
-from collections.abc import Iterator
+import urllib.parse
+import urllib.request
+import urllib.response
+import zlib
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import IO
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENTRY = "compiler/main.ty"
 DEFAULT_WORK_DIR = Path("/tmp/typhoon-bootstrap")
 STAGES = ("stage0", "stage1", "stage2", "stage3")
+
+SEED_MANIFEST = REPO_ROOT / ".github" / "bootstrap-seed.json"
+# The platform of a release for each system and machine, as `uname` has them.
+SEED_TARGETS = {
+    ("Linux", "x86_64"): "linux-x86_64",
+    ("Linux", "amd64"): "linux-x86_64",
+    ("Darwin", "arm64"): "darwin-arm64",
+    ("Darwin", "aarch64"): "darwin-arm64",
+}
+# Many times the size of the files of a release: 4 MB, which unpack to 12 MB.
+MAX_MANIFEST_BYTES = 1 << 20
+MAX_ARCHIVE_BYTES = 64 << 20
+MAX_UNPACKED_BYTES = 128 << 20
+
+# One part of a path: never `.` or `..`, a hidden file, or an option.
+SAFE_NAME_RE = re.compile(r"(?!.*\.\.)[0-9A-Za-z_][0-9A-Za-z._-]*")
+# HTTPS alone, and no user, query or fragment that the archive would end up in.
+BASE_URL_RE = re.compile(r"https://[0-9A-Za-z.-]+(?::[0-9]+)?(?:/[0-9A-Za-z._~-]+)*/?")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 # Written to a work directory first, with the path of that directory in it: only
 # a directory with its own marker is cleared.
@@ -112,7 +154,7 @@ def log_name(step: str) -> str:
 # All that a run may leave in its work directory: these files, and directories
 # that hold only the files next to them. A stage that is killed leaves the
 # directory it links in, and in that the file it was about to move into place.
-WORK_FILES = frozenset((MARKER, *STAGES[1:], *(f"{stage}.ll" for stage in STAGES)))
+WORK_FILES = frozenset((MARKER, *STAGES, *(f"{stage}.ll" for stage in STAGES)))
 WORK_DIRS = (
     (re.compile("logs"), re.compile("|".join(re.escape(log_name(step)) for step in STEPS))),
     (re.compile(r"\.typhoon-link-[A-Za-z0-9]{6}"), re.compile(r"out(\.tmp[A-Za-z0-9]+)?")),
@@ -151,6 +193,9 @@ def reporting(what: str) -> Iterator[None]:
 class Timeouts:
     """Seconds each kind of command may take, several times what CI needs."""
 
+    # For the whole download of a seed, and for the server to say anything.
+    download: float = 600
+    download_idle: float = 120
     emit_ir: float = 120
     build: float = 300
     self_test: float = 120
@@ -160,8 +205,32 @@ class Timeouts:
 
 
 @dataclasses.dataclass(frozen=True)
+class Seed:
+    """The compiler of a release, as `manifest` pins it for one platform."""
+
+    tag: str
+    target: str
+    url: str
+    sha256: str
+    manifest: Path
+    # Where the archive is kept once it was downloaded.
+    cached: Path
+
+    def __str__(self) -> str:
+        return f"seed {self.tag} ({self.target}, sha256 {self.sha256})"
+
+    @property
+    def directory(self) -> str:
+        """The one directory in the archive, with everything else in it."""
+        return f"typhoon-{self.tag}-{self.target}"
+
+
+@dataclasses.dataclass(frozen=True)
 class Config:
-    stage0: Path
+    # An executable, or the seed to unpack into the work directory.
+    stage0: Path | Seed
+    # Whether stage0 must emit the same IR as stage1.
+    stage0_ir: bool
     runtime_lib: Path
     work_dir: Path
     # Whether a difference between stage2 and stage3 fails the run.
@@ -171,6 +240,8 @@ class Config:
     root: Path = REPO_ROOT
     cargo: str = "cargo"
     timeouts: Timeouts = Timeouts()
+    # What a seed is downloaded with; None stands for `https_opener()`.
+    opener: urllib.request.OpenerDirector | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -183,6 +254,7 @@ class Artifact:
 class Report:
     """What a run found out so far, for the Markdown summary."""
 
+    stage0: str = ""
     steps: list[tuple[str, str, float]] = dataclasses.field(default_factory=list)
     checks: list[tuple[str, str]] = dataclasses.field(default_factory=list)
     ir: dict[str, Artifact] = dataclasses.field(default_factory=dict)
@@ -459,6 +531,229 @@ def prepare_work_dir(work_dir: Path) -> None:
         (work_dir / "logs").mkdir()
 
 
+# --- seed ------------------------------------------------------------------
+
+
+def host_target(system: str, machine: str) -> str:
+    """The platform whose seed runs on this machine."""
+    target = SEED_TARGETS.get((system, machine))
+    if target is None:
+        known = ", ".join(sorted(set(SEED_TARGETS.values())))
+        raise BootstrapError(f"no seed runs on {system} {machine}, only on {known}; choose a compiler with --stage0")
+    return target
+
+
+def read_regular(path: Path, limit: int) -> bytes:
+    """A regular file of at most `limit` bytes. `path` itself must not be a link;
+    the directories above it may be."""
+    try:
+        # Without O_NONBLOCK this would wait for somebody to write to a pipe.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as err:
+        if err.errno == errno.ELOOP:
+            raise BootstrapError(f"{path} is a symbolic link") from None
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise BootstrapError(f"{path} is not a regular file")
+        with open(descriptor, "rb", closefd=False) as file:
+            data = file.read(limit + 1)
+    finally:
+        os.close(descriptor)
+    if len(data) > limit:
+        raise BootstrapError(f"{path} has more than {limit} bytes")
+    return data
+
+
+def text_field(table: object, key: str, pattern: re.Pattern[str], what: str) -> str:
+    """The string at `key` of a JSON object, all of which matches `pattern`."""
+    if not isinstance(table, dict):
+        raise BootstrapError(f"expected an object with {key!r}, found {type(table).__name__}")
+    if key not in table:
+        raise BootstrapError(f"{key!r} is missing")
+    value = table[key]
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise BootstrapError(f"{key!r} is not {what}: {value!r}")
+    return value
+
+
+def parse_manifest(data: bytes, manifest: Path, cache_dir: Path) -> dict[str, Seed]:
+    """The seeds of a manifest by platform. All are checked, so that a mistake in
+    one does not wait for somebody on that platform."""
+    try:
+        table = json.loads(data)
+    except (ValueError, RecursionError) as err:
+        raise BootstrapError(f"cannot read it as JSON: {err}") from None
+    tag = text_field(table, "tag", SAFE_NAME_RE, "a tag that is safe in a path")
+    base_url = text_field(table, "base_url", BASE_URL_RE, "a plain https:// URL")
+    targets = table.get("targets")
+    if not isinstance(targets, dict):
+        raise BootstrapError("'targets' is not an object")
+    seeds = {}
+    for target, entry in targets.items():
+        if not SAFE_NAME_RE.fullmatch(target):
+            raise BootstrapError(f"target {target!r} is not safe in a path")
+        try:
+            archive = text_field(entry, "archive", SAFE_NAME_RE, "a plain file name")
+            sha256 = text_field(entry, "sha256", SHA256_RE, "a SHA-256 of 64 lower-case hex digits")
+        except BootstrapError as err:
+            raise BootstrapError(f"target {target!r}: {err}") from None
+        url = f"{base_url.rstrip('/')}/{archive}"
+        seeds[target] = Seed(tag, target, url, sha256, manifest, cache_dir / tag / archive)
+    return seeds
+
+
+def load_seed(manifest: Path, cache_dir: Path, target: str) -> Seed:
+    """The seed for `target`; reads nothing but the manifest."""
+    with reporting(f"cannot read seed manifest {manifest}"):
+        data = read_regular(manifest, MAX_MANIFEST_BYTES)
+    try:
+        seeds = parse_manifest(data, manifest, cache_dir)
+    except BootstrapError as err:
+        raise BootstrapError(f"seed manifest {manifest}: {err}") from None
+    if target not in seeds:
+        raise BootstrapError(f"seed manifest {manifest} has no seed for {target}; choose a compiler with --stage0")
+    return seeds[target]
+
+
+def check_https(url: str) -> None:
+    """Refuses to go on with a URL other than HTTPS, of which only the host is
+    shown: the rest may be a signature."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or not parts.netloc:
+        raise BootstrapError(f"refused to download from {f'{parts.scheme}://{parts.netloc}'!r}, which is not HTTPS")
+
+
+class HttpsRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows redirects, which GitHub answers with, as long as they are HTTPS."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        check_https(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def https_opener(*handlers: urllib.request.BaseHandler) -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(HttpsRedirects, *handlers)
+
+
+def download(url: str, opener: urllib.request.OpenerDirector, timeouts: Timeouts) -> bytes:
+    """What `url` answers with, at most `MAX_ARCHIVE_BYTES`."""
+    check_https(url)
+    deadline = time.monotonic() + timeouts.download
+    data = bytearray()
+    try:
+        with opener.open(url, timeout=timeouts.download_idle) as response:
+            check_https(response.geturl())
+            # `read1` returns with what is there, so that the deadline also holds
+            # for a server that sends a byte now and then.
+            while chunk := response.read1(1 << 16):
+                data += chunk
+                if len(data) > MAX_ARCHIVE_BYTES:
+                    raise BootstrapError(f"{url} has more than {MAX_ARCHIVE_BYTES} bytes")
+                if time.monotonic() > deadline:
+                    raise BootstrapError(f"the download of {url} took longer than {timeouts.download:g} s")
+    except (OSError, http.client.HTTPException, ValueError) as err:
+        reason = " ".join(str(err).split()) or type(err).__name__
+        raise BootstrapError(f"cannot download {url}: {reason}") from None
+    return bytes(data)
+
+
+def store(path: Path, data: bytes) -> None:
+    """Writes `path` as a whole or not at all, also with another run doing so."""
+    descriptor, name = tempfile.mkstemp(prefix=".download-", dir=path.parent)
+    try:
+        with open(descriptor, "wb") as out:
+            out.write(data)
+        os.replace(name, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name)
+        raise
+
+
+def check_hash(data: bytes, seed: Seed, what: object) -> None:
+    found = hashlib.sha256(data).hexdigest()
+    if found != seed.sha256:
+        raise BootstrapError(f"{what} has SHA-256 {found}, expected {seed.sha256}")
+
+
+def seed_archive(seed: Seed, opener: urllib.request.OpenerDirector, timeouts: Timeouts) -> tuple[bytes, str]:
+    """The archive of `seed`, and where it is from: the cache or a download.
+
+    What is returned is what was hashed, not read once more from a file that may
+    have changed since, and a download is only stored when it is the right one.
+    A file in the cache that is not is left there: somebody should know.
+    """
+    path = seed.cached
+    with reporting(f"cannot use seed cache {path}"):
+        try:
+            data = read_regular(path, MAX_ARCHIVE_BYTES)
+            check_hash(data, seed, path)
+            return data, "cached"
+        except FileNotFoundError:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except BootstrapError as err:
+            raise BootstrapError(f"seed cache: {err}; delete it to have it downloaded again") from None
+        data = download(seed.url, opener, timeouts)
+        check_hash(data, seed, seed.url)
+        store(path, data)
+    return data, "downloaded"
+
+
+def check_member(member: tarfile.TarInfo, directory: str) -> None:
+    """Allows regular files below `directory`: no link, device or directory, and
+    no name that leads out of it."""
+    if not member.isreg() or member.issparse():
+        raise BootstrapError(f"{member.name!r} is not a regular file")
+    parts = member.name.split("/")
+    if parts[0] != directory or len(parts) < 2 or not all(map(SAFE_NAME_RE.fullmatch, parts)):
+        raise BootstrapError(f"{member.name!r} is not a plain path in {directory}/")
+
+
+def unpack_compiler(data: bytes, directory: str) -> bytes:
+    """The file `<directory>/typhoon` of a `.tar.gz`. The rest is checked too, but
+    nothing is written to the disk."""
+    # In full first: `tarfile` does not get to the checksum of gzip.
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as packed:
+        plain = packed.read(MAX_UNPACKED_BYTES + 1)
+    if len(plain) > MAX_UNPACKED_BYTES:
+        raise BootstrapError(f"it unpacks to more than {MAX_UNPACKED_BYTES} bytes")
+    with tarfile.open(fileobj=io.BytesIO(plain), mode="r:") as tar:
+        members: dict[str, tarfile.TarInfo] = {}
+        for member in tar:
+            check_member(member, directory)
+            if member.name in members:
+                raise BootstrapError(f"{member.name!r} is in it twice")
+            members[member.name] = member
+        name = f"{directory}/typhoon"
+        if name not in members:
+            raise BootstrapError(f"{name!r} is missing")
+        file = tar.extractfile(members[name])
+        compiler = file.read() if file else b""
+    if not compiler:
+        raise BootstrapError(f"{name!r} is empty")
+    return compiler
+
+
+def seed_compiler(seed: Seed, data: bytes) -> bytes:
+    """The compiler in `data`, the archive of `seed`."""
+    try:
+        return unpack_compiler(data, seed.directory)
+    except (BootstrapError, tarfile.TarError, zlib.error, EOFError, OSError, ValueError) as err:
+        raise BootstrapError(f"cannot unpack {seed.cached.name}: {err}") from None
+
+
+# --- run -------------------------------------------------------------------
+
+
 def failure_excerpt(log: str) -> str:
     """The end of a log, from the list of failed tests on when there is one."""
     lines = plain_text(log).splitlines()
@@ -488,7 +783,12 @@ class Bootstrap:
     def run(self) -> None:
         start = time.monotonic()
         try:
+            stage0 = self.config.stage0
+            self.report.stage0 = str(stage0) if isinstance(stage0, Seed) else f"`{stage0}`"
+            seed = self.fetch(stage0) if isinstance(stage0, Seed) else None
             prepare_work_dir(self.config.work_dir)
+            if seed is not None:
+                self.write_stage0(seed)
             for index in range(len(STAGES)):
                 self.stage(index)
             self.compare_binaries("stage1", "stage2", required=False)
@@ -500,16 +800,39 @@ class Bootstrap:
             self.report.seconds = time.monotonic() - start
 
     def compiler(self, stage: str) -> Path:
-        return self.config.stage0 if stage == "stage0" else self.config.work_dir / stage
+        stage0 = self.config.stage0
+        if stage == "stage0" and not isinstance(stage0, Seed):
+            return stage0
+        return self.config.work_dir / stage
+
+    def fetch(self, seed: Seed) -> bytes:
+        """The compiler in the archive of `seed`, from the cache or GitHub."""
+        say(f"{seed} ...")
+        start = time.monotonic()
+        data, origin = seed_archive(seed, self.config.opener or https_opener(), self.config.timeouts)
+        compiler = seed_compiler(seed, data)
+        self.passed(f"fetch seed {seed.tag}", f"{len(data)} bytes, {origin}", time.monotonic() - start)
+        return compiler
+
+    def write_stage0(self, compiler: bytes) -> None:
+        start = time.monotonic()
+        path = self.compiler("stage0")
+        with reporting(f"cannot write {path}"), path.open("xb") as out:
+            out.write(compiler)
+            os.fchmod(out.fileno(), 0o755)
+        self.report.binaries["stage0"] = self.artifact("unpack stage0", path, time.monotonic() - start)
 
     def stage(self, index: int) -> None:
-        """Self-tests one stage (stage0 has none), compares the IR it emits
-        with that of the stage before, and builds the next stage with it."""
+        """Self-tests one stage (not stage0, which was tested when it was built),
+        compares the IR it emits with that of the stage before, and builds the
+        next stage with it. The IR counts from stage1 on without `stage0_ir`."""
         stage = STAGES[index]
+        first = 0 if self.config.stage0_ir else 1
         if index > 0:
             self.compiler_self_test(stage)
-        self.emit_ir(stage)
-        if index > 0:
+        if index >= first:
+            self.emit_ir(stage)
+        if index > first:
             self.compare_ir(STAGES[index - 1], stage)
         if index + 1 < len(STAGES):
             self.build(stage, STAGES[index + 1])
@@ -656,6 +979,8 @@ def format_summary(report: Report) -> str:
     lines = [f"### Bootstrap `{' → '.join(STAGES)}`: {'passed' if report.finished else 'FAILED'}"]
     if not report.finished:
         lines += ["", f"**{report.failure}**"]
+    if report.stage0:
+        lines += ["", f"stage0: {report.stage0}"]
 
     def cells(item: Artifact | None) -> tuple[str, str]:
         return (f"{item.size}", f"`{item.sha256}`") if item else ("—", "—")
@@ -723,8 +1048,10 @@ def append_summary(descriptor: int, path: Path, report: Report) -> str | None:
 def check_paths(config: Config, summary_file: Path | None) -> None:
     """Refuses inputs that the run would delete, and a summary file that is one
     of the files the run reads, writes or deletes. Writes nothing itself."""
+    stage0 = config.stage0
+    seed = stage0 if isinstance(stage0, Seed) else None
     inputs = {
-        "stage0 compiler": config.stage0,
+        **({"seed manifest": seed.manifest} if seed else {"stage0 compiler": stage0}),
         "runtime library": config.runtime_lib,
         "compiler source": config.root / ENTRY,
     }
@@ -733,11 +1060,16 @@ def check_paths(config: Config, summary_file: Path | None) -> None:
             raise BootstrapError(f"{what} {path} does not exist")
         if is_inside(path, config.work_dir):
             raise BootstrapError(f"{what} {path} is inside the work directory {config.work_dir}")
+    # Not an input yet: the archive may still have to be downloaded.
+    cached = [seed.cached] if seed else []
+    for path in cached:
+        if is_inside(path, config.work_dir):
+            raise BootstrapError(f"seed cache {path} is inside the work directory {config.work_dir}")
     if summary_file is None:
         return
     if is_inside(summary_file, config.work_dir):
         raise BootstrapError(f"summary file {summary_file} is inside the work directory {config.work_dir}")
-    for path in (*inputs.values(), lock_file(config.work_dir)):
+    for path in (*inputs.values(), *cached, lock_file(config.work_dir)):
         if same_file(summary_file, path):
             raise BootstrapError(f"summary file {summary_file} is the same file as {path}")
 
@@ -824,12 +1156,77 @@ stage3 emit-ir stress= heap= dont_gc=
 {GOLDEN_CALL} -- --skip wasm/ stage=stage2 stress=16,poison compiler_stress=0
 """
 
+# With a seed the first of them is left out.
+SEED_CALLS = EXPECTED_CALLS.split("\n", 1)[1]
+
+# What seeds are downloaded from, under a name that no DNS server knows.
+SEED_BASE_URL = "https://seeds.invalid/download/v1"
+SEED_STORAGE_URL = "https://storage.invalid/seed?signature=secret"
+
 # Settings of the caller, none of which may reach a command.
 DIRTY_ENV = {**dict.fromkeys(CLEARED_ENV, "1"), "GC_DONT_GC": "1", "GC_MAXIMUM_HEAP_SIZE": "1"}
 
 
+class FakeServer(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    """Answers every request out of `pages`, by URL: the status, the headers and
+    the body, or an exception. All but the connection is that of `urllib`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pages: dict[str, object] = {}
+        self.requests: list[str] = []
+
+    def https_open(self, req: urllib.request.Request) -> urllib.response.addinfourl:
+        self.requests.append(req.full_url)
+        page = self.pages.get(req.full_url, (404, {}, b""))
+        if isinstance(page, Exception):
+            raise page
+        status, fields, body = page
+        headers = http.client.HTTPMessage()
+        for name, value in fields.items():
+            headers[name] = value
+        response = urllib.response.addinfourl(
+            io.BytesIO(body) if isinstance(body, bytes) else body, headers, req.full_url, status
+        )
+        response.msg = http.client.responses[status]
+        return response
+
+    http_open = https_open
+
+
+class SlowBody(io.BytesIO):
+    """A body that comes one byte at a time."""
+
+    def read1(self, size: int = -1) -> bytes:
+        time.sleep(0.02)
+        return super().read1(min(size, 1))
+
+
+def tar_member(name: str, data: bytes = b"", **fields: object) -> tuple[tarfile.TarInfo, bytes]:
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    for field, value in fields.items():
+        setattr(info, field, value)
+    return info, data
+
+
+def tar_archive(*members: tuple[tarfile.TarInfo, bytes]) -> bytes:
+    plain = io.BytesIO()
+    with tarfile.open(fileobj=plain, mode="w") as tar:
+        for info, data in members:
+            tar.addfile(info, io.BytesIO(data))
+    return gzip.compress(plain.getvalue())
+
+
+def seed_tar(compiler: str = FAKE_COMPILER + "# a release\n") -> bytes:
+    """An archive as a release has it, by default with a compiler that differs
+    from `Fixture.root / "stage0"`."""
+    top = "typhoon-v1-linux-x86_64"
+    return tar_archive(tar_member(f"{top}/typhoon", compiler.encode()), tar_member(f"{top}/LICENSE", b"license"))
+
+
 class Fixture:
-    """A directory with stand-ins for the compilers and for cargo."""
+    """A directory with stand-ins for the compilers, for cargo and for GitHub."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -842,8 +1239,10 @@ class Fixture:
         self.work = root / "work"
         self.summary = root / "summary.md"
         self.stderr = ""
+        self.server = FakeServer()
         self.config = Config(
             stage0=root / "stage0",
+            stage0_ir=True,
             runtime_lib=root / "runtime.a",
             work_dir=self.work,
             require_binary=True,
@@ -851,7 +1250,27 @@ class Fixture:
             env={**os.environ, **DIRTY_ENV, "FAKE_DIR": str(root)},
             root=root,
             cargo=str(root / "cargo"),
+            opener=https_opener(self.server),
         )
+
+    def write_manifest(self, sha256: str) -> Path:
+        """A manifest with a seed of this one SHA-256 for every platform."""
+        targets = {name: {"archive": "seed.tar.gz", "sha256": sha256} for name in SEED_TARGETS.values()}
+        path = self.root / "seed.json"
+        path.write_text(json.dumps({"tag": "v1", "base_url": SEED_BASE_URL, "targets": targets}))
+        return path
+
+    def seed(self, archive: bytes, served: bytes | None = None) -> Seed:
+        """The seed of a manifest that pins `archive`, not in the cache. Asked for
+        it, the server redirects to `served`, by default the same."""
+        manifest = self.write_manifest(hashlib.sha256(archive).hexdigest())
+        seed = load_seed(manifest, self.root / "cache", "linux-x86_64")
+        self.server.requests.clear()
+        self.server.pages = {
+            seed.url: (302, {"Location": SEED_STORAGE_URL}, b"moved"),
+            SEED_STORAGE_URL: (200, {}, archive if served is None else served),
+        }
+        return seed
 
     def set_plan(self, plan: str) -> None:
         (self.root / "plan").write_bytes(os.fsencode(plan))
@@ -909,11 +1328,14 @@ class Fixture:
             found[name] = (info.st_mode, info.st_ino, info.st_mtime_ns, data)
         return found
 
-    def command_line(self, *arguments: object, plan: str = "", **env: str) -> subprocess.CompletedProcess[str]:
+    def command_line(
+        self, *arguments: object, plan: str = "", stage0: tuple[object, ...] | None = None, **env: str
+    ) -> subprocess.CompletedProcess[str]:
         """Runs this script as CI does, on the stand-ins."""
         self.set_plan(plan)
-        base = {k: v for k, v in self.config.env.items() if k != "GITHUB_ACTIONS"}
-        argv = [sys.executable, __file__, "--stage0", self.config.stage0, "--runtime-lib", self.config.runtime_lib]
+        base = {k: v for k, v in self.config.env.items() if k not in ("GITHUB_ACTIONS", "TYPHOON_SEED_CACHE_DIR")}
+        start = ("--stage0", self.config.stage0) if stage0 is None else stage0
+        argv = [sys.executable, __file__, *start, "--runtime-lib", self.config.runtime_lib]
         return subprocess.run(
             [*map(str, argv), "--work-dir", str(self.work), *map(str, arguments)],
             env={**base, "CARGO": self.config.cargo, **env},
@@ -1102,8 +1524,11 @@ def test_passing_run(fixture: Fixture) -> None:
     widths = {line.count("|") for line in summary.splitlines() if line.startswith("|")}
     expect(widths == {3, 4, 6}, widths)
 
+    expect(f"\n\nstage0: `{fixture.root}/stage0`\n\n| Stage |" in summary, summary)
+
     # The names that the next run may delete are the ones this one used.
-    expect({path.name for path in fixture.work.iterdir()} == {*WORK_FILES, "logs"}, list(fixture.work.iterdir()))
+    names = {path.name for path in fixture.work.iterdir()}
+    expect(names == {*WORK_FILES, "logs"} - {"stage0"}, names)
     logs = {path.name for path in (fixture.work / "logs").iterdir()}
     expect(logs == set(map(log_name, STEPS)) and len(logs) == len(STEPS), logs)
 
@@ -1498,6 +1923,423 @@ def test_lock_alias(fixture: Fixture) -> None:
     expect(len(os.listdir("/dev/fd")) == opened, "a descriptor was left open")
 
 
+def refused(message: str, action: Callable[..., object], *arguments: object) -> None:
+    """Requires a `BootstrapError` of one line that contains `message`."""
+    try:
+        action(*arguments)
+    except BootstrapError as err:
+        expect(message in str(err) and "\n" not in str(err), f"expected {message!r} in {str(err)!r}")
+    else:
+        raise AssertionError(f"expected a failure: {message}")
+
+
+def test_host_target() -> None:
+    for system, machine, target in (
+        ("Linux", "x86_64", "linux-x86_64"),
+        ("Linux", "amd64", "linux-x86_64"),
+        ("Darwin", "arm64", "darwin-arm64"),
+        ("Darwin", "aarch64", "darwin-arm64"),
+    ):
+        expect(host_target(system, machine) == target, (system, machine))
+    for system, machine in (("Linux", "aarch64"), ("Linux", "arm64"), ("Darwin", "x86_64"), ("FreeBSD", "amd64")):
+        only = "only on darwin-arm64, linux-x86_64; choose a compiler with --stage0"
+        refused(f"no seed runs on {system} {machine}, {only}", host_target, system, machine)
+
+
+def test_seed_manifest() -> None:
+    # The one in the repository, as every platform reads it.
+    seeds = [load_seed(SEED_MANIFEST, Path("/cache"), target) for target in sorted(set(SEED_TARGETS.values()))]
+    for seed in seeds:
+        name = f"{seed.directory}.tar.gz"
+        expect(seed.url == f"https://github.com/Kilerd/typhoon/releases/download/{seed.tag}/{name}", seed)
+        expect(seed.cached == Path("/cache", seed.tag, name), seed)
+    expect(len({seed.sha256 for seed in seeds}) == 2, seeds)
+
+    def parse(data: bytes) -> Seed:
+        return parse_manifest(data, Path("/m"), Path("/c"))["t"]
+
+    def manifest(**changes: object) -> bytes:
+        entry = {"archive": "a.tar.gz", "sha256": "0" * 64}
+        table = {"tag": "v1", "base_url": "https://host/dir", "targets": {"t": entry}}
+        for key, value in changes.items():
+            place = entry if key in entry else table
+            place[key] = value
+            if value is None:
+                del place[key]
+        return json.dumps(table).encode()
+
+    seed = Seed("v1", "t", "https://host/dir/a.tar.gz", "0" * 64, Path("/m"), Path("/c/v1/a.tar.gz"))
+    expect(parse(manifest()) == seed, parse(manifest()))
+    for url in ("https://host", "https://host/", "https://host:8443/a-b/c~d/v1.2_3/"):
+        expect(parse(manifest(base_url=url)).url == f"{url.rstrip('/')}/a.tar.gz", url)
+    for data in (b"", b"{", b"\xff", b"[" * 200_000, manifest() + b"}"):
+        refused("cannot read it as JSON: ", parse, data)
+    for data in (b"[]", b"null", b"1", b'"tag"', b'["tag"]'):
+        refused("expected an object with 'tag'", parse, data)
+    for key in ("tag", "base_url", "archive", "sha256"):
+        refused(f"{key!r} is missing", parse, manifest(**{key: None}))
+        for value in ("", 1, True, [], ["v1"], {}, "a b", "a\n", "\u6728", "\ud800"):
+            refused(f"{key!r} is not ", parse, manifest(**{key: value}))
+    for key in ("tag", "archive"):
+        for value in (".", "..", "../a", "a/b", "/a", "a\\b", "a..b", ".hidden", "-option", "a/", "a\0", "a\nb"):
+            refused(f"{key!r} is not ", parse, manifest(**{key: value}))
+    for url in (
+        "http://host/dir",
+        "HTTPS://host/dir",
+        "file:///etc",
+        "ftp://host/dir",
+        "//host/dir",
+        "host/dir",
+        "https://",
+        "https:///dir",
+        "https://host//dir",
+        "https://user@host/dir",
+        "https://user:word@host/dir",
+        "https://host/dir?query=",
+        "https://host/dir#part",
+        "https://host/%2e",
+        "https://host/dir\n",
+        " https://host/dir",
+        "https://host:port/dir",
+        "https://[::1]/dir",
+    ):
+        refused("'base_url' is not a plain https:// URL", parse, manifest(base_url=url))
+    for value in ("0" * 63, "0" * 65, "A" * 64, "g" * 64, "0" * 64 + "\n", "sha256:" + "0" * 64):
+        refused("target 't': 'sha256' is not a SHA-256", parse, manifest(sha256=value))
+    for value in (None, [], "t", 1, [["t", {}]]):
+        refused("'targets' is not an object", parse, manifest(targets=value))
+    for value in ([], "archive", 1, ["archive", "sha256"]):
+        refused("target 'u': expected an object with 'archive'", parse, manifest(targets={"u": value}))
+    refused("target '../t' is not safe in a path", parse, manifest(targets={"../t": {}}))
+
+
+def test_seed_archive() -> None:
+    top = "typhoon-v1-linux-x86_64"
+    good = tar_member(f"{top}/typhoon", b"compiler")
+    more = [tar_member(f"{top}/LICENSE", b"license"), tar_member(f"{top}/lib/a.b", b"")]
+    for members in ([good], [good, *more], [*more, good]):
+        expect(unpack_compiler(tar_archive(*members), top) == b"compiler", members)
+    seed = Seed("v1", "linux-x86_64", "https://host/a", "", Path("m"), Path("c/seed.tar.gz"))
+
+    def unpack(*members: tuple[tarfile.TarInfo, bytes]) -> bytes:
+        return seed_compiler(seed, tar_archive(*members))
+
+    expect(unpack(good) == b"compiler")
+    refused(f"cannot unpack seed.tar.gz: '{top}/typhoon' is missing", unpack, *more)
+    refused("is missing", unpack)
+    refused(f"'{top}/typhoon' is empty", unpack, tar_member(f"{top}/typhoon"))
+    refused(f"'{top}/typhoon' is in it twice", unpack, good, good)
+    refused(f"'{top}/LICENSE' is in it twice", unpack, good, more[0], more[0])
+    # With or without the right file next to them, before it and after it.
+    for kind in (
+        tarfile.SYMTYPE,
+        tarfile.LNKTYPE,
+        tarfile.DIRTYPE,
+        tarfile.FIFOTYPE,
+        tarfile.CHRTYPE,
+        tarfile.BLKTYPE,
+    ):
+        for name in ("typhoon", "more"):
+            bad = tar_member(f"{top}/{name}", type=kind, linkname="/bin/sh")
+            for members in ([bad], [bad, good], [good, bad]):
+                refused(f"'{top}/{name}' is not a regular file", unpack, *members)
+    sparse = tar_member(f"{top}/typhoon", b"1\n0\n8\n".ljust(512, b"\0") + b"compiler")
+    sparse[0].pax_headers = {"GNU.sparse.major": "1", "GNU.sparse.minor": "0", "GNU.sparse.realsize": "8"}
+    refused(f"'{top}/typhoon' is not a regular file", unpack, sparse)
+    for name in (
+        "typhoon",
+        f"{top}",
+        f"/{top}/typhoon",
+        f"./{top}/typhoon",
+        f"../{top}/typhoon",
+        f"{top}/../typhoon",
+        f"{top}/../../typhoon",
+        f"{top}/./typhoon",
+        f"{top}//typhoon",
+        f"{top}/a\\b",
+        f"{top}/a\nb",
+        f"{top}/.hidden",
+        "typhoon-v2-linux-x86_64/typhoon",
+        "typhoon-v1-darwin-arm64/typhoon",
+    ):
+        for members in ([tar_member(name, b"x")], [good, tar_member(name, b"x")]):
+            refused(" is not a plain path in " + top, unpack, *members)
+
+    # Damaged archives, also where only the checksum of gzip tells.
+    data = tar_archive(good)
+    plain = gzip.decompress(data)
+    # The bytes after the header of gzip are no block that deflate has.
+    broken = [b"", b"typhoon", data[:-1], data[:40], data[:-8] + bytes(8), data[:10] + b"\xff" + data[11:]]
+    broken += map(gzip.compress, (b"", b"x" * 512, plain[:515], b"\0" + plain[1:]))
+    for data in broken:
+        refused("cannot unpack seed.tar.gz: ", seed_compiler, seed, data)
+
+    from unittest import mock
+
+    size = len(plain)
+    with mock.patch.dict(globals(), MAX_UNPACKED_BYTES=size):
+        expect(unpack(good) == b"compiler")
+    with mock.patch.dict(globals(), MAX_UNPACKED_BYTES=size - 1):
+        refused(f"it unpacks to more than {size - 1} bytes", unpack, good)
+
+
+def test_seed_run(fixture: Fixture) -> None:
+    root, server = fixture.root, fixture.server
+    archive = seed_tar()
+    seed = fixture.seed(archive)
+    # Asked for its IR, stage0 would fail: it is not.
+    old = on("stage0 emit-ir", "code=9")
+    changes = {"stage0": seed, "stage0_ir": False}
+    report = fixture.passes(old, **changes)
+    expect(fixture.calls() == SEED_CALLS, fixture.calls())
+    expect(server.requests == [seed.url, SEED_STORAGE_URL], server.requests)
+    expect(seed.cached.read_bytes() == archive and seed.cached == root / "cache" / "v1" / "seed.tar.gz")
+    expect([path.name for path in seed.cached.parent.iterdir()] == ["seed.tar.gz"])
+    expect((fixture.work / "stage0").stat().st_mode & 0o777 == 0o755)
+    expect(report.checks == [
+        ("stage1.ll == stage2.ll", "identical"),
+        ("stage2.ll == stage3.ll", "identical"),
+        ("stage1 == stage2 (executables)", "identical (not required)"),
+        ("stage2 == stage3 (executables)", "identical"),
+    ], report.checks)  # fmt: skip
+    expect(set(report.ir) == set(STAGES[1:]) and set(report.binaries) == set(STAGES), report)
+    summary = format_summary(report)
+    compiler = (FAKE_COMPILER + "# a release\n").encode()
+    for line in (
+        f"stage0: seed v1 (linux-x86_64, sha256 {hashlib.sha256(archive).hexdigest()})",
+        f"| stage0 | — | — | {len(compiler)} | `{hashlib.sha256(compiler).hexdigest()}` |",
+    ):
+        expect(line in summary.splitlines(), f"{line}\nnot in\n{summary}")
+    expect(f"| fetch seed v1 | {len(archive)} bytes, downloaded | " in summary, summary)
+    names = {path.name for path in fixture.work.iterdir()}
+    expect(names == {*WORK_FILES, "logs"} - {"stage0.ll"}, names)
+
+    # From the cache the second time, and into a clean directory.
+    server.requests.clear()
+    (fixture.work / "stage0").write_text("stale")
+    report = fixture.passes(old, **changes)
+    expect(fixture.calls() == SEED_CALLS and server.requests == [], (fixture.calls(), server.requests))
+    expect((fixture.work / "stage0").read_bytes() == compiler)
+    expect(f"| fetch seed v1 | {len(archive)} bytes, cached | " in format_summary(report), report)
+
+    # Both ways to start leave what the other one clears.
+    fixture.passes(golden=False)
+    expect(not (fixture.work / "stage0").exists())
+    fixture.passes(golden=False, **changes)
+    expect(not (fixture.work / "stage0.ll").exists())
+
+
+def test_seed_is_older(fixture: Fixture) -> None:
+    """A seed whose code generator is not that of `compiler/`."""
+    seed = fixture.seed(seed_tar())
+    changes = {"stage0": seed, "stage0_ir": False, "golden": False}
+    # It builds the compiler of today, which emits other IR and links differently.
+    older = on("stage0 emit-ir", "value=1") + on("stage0 build", 'exec cp "$FAKE_DIR/stage0" "$4"')
+    report = fixture.passes(older, **changes)
+    expect(report.binaries["stage0"] != report.binaries["stage1"], report)
+    report = fixture.passes(older + on("stage1 build", "drift='# drift'"), **changes)
+    expect(("stage1 == stage2 (executables)", "DIFFERENT (not required)") in report.checks, report.checks)
+    # Asked for, or with a compiler that is not a seed, its IR counts.
+    message = "stage0.ll and stage1.ll differ from byte offset"
+    fixture.fails(older, message, **{**changes, "stage0_ir": True})
+    fixture.fails(on("stage0 emit-ir", "value=1"), message, golden=False)
+    fixture.passes(on("stage0 emit-ir", "value=1"), golden=False, stage0_ir=False)
+    # From stage1 on nothing is let through.
+    for left, right in zip(STAGES[1:], STAGES[2:]):
+        plan = older + on(f"{right} emit-ir", "value=2")
+        message = f"{left}.ll and {right}.ll differ from byte offset"
+        for required in (True, False):
+            _, err = fixture.fails(plan, message, require_binary=required, **changes)
+            expect("ret i64 0" in err.details and "ret i64 2" in err.details, err.details)
+    fixture.fails(older + on("stage2 build", "drift=x"), "executables stage2 and stage3 differ", **changes)
+    for stage in STAGES[1:]:
+        plan = older + on(f"{stage} --self-test", "message=broken")
+        fixture.fails(plan, f"{stage} --self-test did not print", **changes)
+    stressed = 'case "$me ${TYPHOON_GC_STRESS-}" in "stage1 16,poison") code=1 ;; esac'
+    fixture.fails(older + stressed, "stage1 --self-test under GC stress exited with status 1", **changes)
+
+
+def test_seed_download(fixture: Fixture) -> None:
+    from unittest import mock
+
+    root, archive = fixture.root, seed_tar()
+    fixture.passes(golden=False)
+
+    def fails(message: str, seed: Seed, **changes: object) -> None:
+        """Nothing is left of a download that failed, and the work directory is
+        still that of the run before."""
+        fixture.refuses(message, stage0=seed, stage0_ir=False, **changes)
+        expect(not seed.cached.exists() and fixture.server.requests != [], fixture.server.requests)
+
+    (root / "cache" / "v1").mkdir(parents=True)
+    wrong = seed_tar("another")
+    seed = fixture.seed(archive, served=wrong)
+    found = f"{seed.url} has SHA-256 {hashlib.sha256(wrong).hexdigest()}, expected {seed.sha256}"
+    fails(found, seed)
+    fails("has SHA-256 ", fixture.seed(archive, served=archive[:-1]))
+    fails("has SHA-256 ", fixture.seed(archive, served=b""))
+
+    # Only the host of a URL that is refused is shown, and it is not asked.
+    for location, host in (
+        ("http://plain.invalid/seed?signature=secret", "http://plain.invalid"),
+        ("HTTP://plain.invalid/seed", "http://plain.invalid"),
+        ("ftp://plain.invalid/seed", "ftp://plain.invalid"),
+    ):
+        for first in (True, False):
+            seed = fixture.seed(archive)
+            fixture.server.pages[seed.url if first else SEED_STORAGE_URL] = (302, {"Location": location}, b"")
+            fixture.server.pages[location] = (200, {}, archive)
+            fails(f"refused to download from '{host}', which is not HTTPS", seed)
+            expect(len(fixture.server.requests) == (1 if first else 2), fixture.server.requests)
+    for location in ("file:///etc/passwd", "https://[bad/seed", "javascript:x"):
+        seed = fixture.seed(archive)
+        fixture.server.pages[seed.url] = (302, {"Location": location}, b"")
+        fails(f"cannot download {seed.url}: ", seed)
+    refused("refused to download from 'http://host'", download, "http://host/a", fixture.config.opener, Timeouts())
+    refused("refused to download from 'file://'", download, "file:///a", fixture.config.opener, Timeouts())
+    # Nor when it only turns out in the end.
+    seed = fixture.seed(archive)
+    with mock.patch.object(urllib.response.addinfourl, "geturl", lambda _: "http://plain.invalid/"):
+        fails("refused to download from 'http://plain.invalid'", seed)
+    for page, message in (
+        ((404, {}, b""), "HTTP Error 404: Not Found"),
+        ((500, {}, archive), "HTTP Error 500: Internal Server Error"),
+        ((302, {"Location": SEED_STORAGE_URL}, b""), "HTTP Error 302: "),
+        (TimeoutError("timed\nout"), "timed out"),
+        (http.client.BadStatusLine("nonsense"), "nonsense"),
+        (http.client.IncompleteRead(b""), "IncompleteRead"),
+        (ConnectionResetError(), "ConnectionResetError"),
+    ):
+        seed = fixture.seed(archive)
+        fixture.server.pages[SEED_STORAGE_URL] = page
+        fails(f"cannot download {seed.url}: {message}", seed)
+
+    size = len(archive)
+    with mock.patch.dict(globals(), MAX_ARCHIVE_BYTES=size - 1):
+        fails(f"{seed.url} has more than {size - 1} bytes", fixture.seed(archive))
+    seed = fixture.seed(archive)
+    fixture.server.pages[SEED_STORAGE_URL] = (200, {}, SlowBody(archive))
+    fails(f"the download of {seed.url} took longer than 0.1 s", seed, timeouts=Timeouts(download=0.1))
+
+    # The right SHA-256 does not make an archive a good one.
+    link = tar_member("typhoon-v1-linux-x86_64/typhoon", type=tarfile.SYMTYPE, linkname="/bin/sh")
+    seed = fixture.seed(tar_archive(link))
+    before = {name: item for name, item in fixture.snapshot().items() if name.startswith("work")}
+    fixture.fails("", "cannot unpack seed.tar.gz: ", stage0=seed, stage0_ir=False)
+    after = {name: item for name, item in fixture.snapshot().items() if name.startswith("work")}
+    expect(before == after and fixture.calls() == "", after)
+    seed.cached.unlink()
+
+    with mock.patch.dict(globals(), MAX_ARCHIVE_BYTES=size):
+        fixture.passes(golden=False, stage0=fixture.seed(archive), stage0_ir=False)
+
+
+def test_seed_cache(fixture: Fixture) -> None:
+    from unittest import mock
+
+    root = fixture.root
+    archive = seed_tar()
+    seed = fixture.seed(archive)
+    fixture.passes(golden=False)
+    seed.cached.parent.mkdir(parents=True)
+
+    def fails(message: str) -> None:
+        """Whatever is wrong with the cache, nothing takes its place."""
+        fixture.refuses(message, stage0=seed, stage0_ir=False)
+        expect(fixture.server.requests == [], fixture.server.requests)
+
+    advice = "; delete it to have it downloaded again"
+    for data in (b"", archive[:-1], archive + b"\0", archive[:100] + b"\0" + archive[101:]):
+        seed.cached.write_bytes(data)
+        found = hashlib.sha256(data).hexdigest()
+        fails(f"seed cache: {seed.cached} has SHA-256 {found}, expected {seed.sha256}{advice}")
+    seed.cached.write_bytes(archive)
+    with mock.patch.dict(globals(), MAX_ARCHIVE_BYTES=len(archive) - 1):
+        fails(f"{seed.cached} has more than {len(archive) - 1} bytes{advice}")
+    # Not even a link to the right file will do.
+    seed.cached.rename(root / "elsewhere")
+    seed.cached.symlink_to(root / "elsewhere")
+    fails(f"seed cache: {seed.cached} is a symbolic link{advice}")
+    seed.cached.unlink()
+    seed.cached.symlink_to(root / "none")
+    fails(f"{seed.cached} is a symbolic link")
+    expect(not (root / "none").exists())
+    seed.cached.unlink()
+    os.mkfifo(seed.cached)
+    fails(f"{seed.cached} is not a regular file{advice}")
+    seed.cached.unlink()
+    seed.cached.mkdir()
+    fails(f"{seed.cached} is not a regular file{advice}")
+    seed.cached.rmdir()
+
+    # A cache that cannot be written to, or that the next run would delete.
+    seed.cached.parent.rmdir()
+    seed.cached.parent.write_text("precious")
+    fails(f"cannot use seed cache {seed.cached}: ")
+    seed.cached.parent.unlink()
+    seed.cached.parent.mkdir()
+    with mock.patch.object(os, "replace", mock.Mock(side_effect=OSError("no space"))):
+        fixture.fails("", f"cannot use seed cache {seed.cached}: no space", stage0=seed, stage0_ir=False)
+    expect(list(seed.cached.parent.iterdir()) == [] and fixture.calls() == "", "a file was left in the cache")
+    inside = dataclasses.replace(seed, cached=fixture.work / "cache" / "seed.tar.gz")
+    fixture.refuses("is inside the work directory", stage0=inside, stage0_ir=False)
+    manifest = dataclasses.replace(seed, manifest=fixture.work / "stage1")
+    fixture.refuses("is inside the work directory", stage0=manifest, stage0_ir=False)
+    seed.cached.write_bytes(archive)
+    for path in (seed.cached, seed.manifest):
+        fixture.refuses(f"is the same file as {path}", summary=path, stage0=seed, stage0_ir=False)
+    fixture.passes(golden=False, stage0=seed, stage0_ir=False)
+
+
+def test_seed_command_line(fixture: Fixture) -> None:
+    host = os.uname()
+    if (host.sysname, host.machine) not in SEED_TARGETS:
+        done = fixture.command_line(stage0=("--seed",))
+        expect(done.returncode == 1 and f"no seed runs on {host.sysname} {host.machine}" in done.stderr, done)
+        return
+    target = SEED_TARGETS[host.sysname, host.machine]
+    archive = tar_archive(tar_member(f"typhoon-v1-{target}/typhoon", (FAKE_COMPILER + "# a release\n").encode()))
+    manifest = fixture.write_manifest(hashlib.sha256(archive).hexdigest())
+    cache = fixture.root / "cache"
+    (cache / "v1").mkdir(parents=True)
+    (cache / "v1" / "seed.tar.gz").write_bytes(archive)
+    seed = ("--seed", "--seed-manifest", manifest)
+    older = on("stage0 emit-ir", "value=1")
+    done = fixture.command_line("--seed-cache-dir", cache, "--summary-file", fixture.summary, stage0=seed, plan=older)
+    if target == "linux-x86_64" or sys.platform != "linux":
+        expect(done.returncode == 0 and "bootstrap OK in" in done.stdout and done.stderr == "", done)
+    expect(fixture.calls() == SEED_CALLS, fixture.calls())
+    expect(f"\nstage0: seed v1 ({target}, sha256 " in fixture.summary.read_text(encoding="utf-8"))
+
+    # The directory of the cache from the environment, and the default.
+    done = fixture.command_line("--skip-golden", stage0=seed, plan=older, TYPHOON_SEED_CACHE_DIR=str(cache))
+    expect(done.returncode == 0 and ", cached in " in done.stdout, done)
+    home = fixture.root / "home"
+    (home / ".cache" / "typhoon").mkdir(parents=True)
+    cache.rename(home / ".cache" / "typhoon" / "seed")
+    for unset in ({}, {"TYPHOON_SEED_CACHE_DIR": ""}):
+        done = fixture.command_line("--skip-golden", stage0=seed, plan=older, HOME=str(home), **unset)
+        expect(done.returncode == 0 and ", cached in " in done.stdout, done)
+    done = fixture.command_line("--skip-golden", "--stage0-ir", stage0=seed, plan=older, HOME=str(home))
+    expect(done.returncode == 1 and "stage0.ll and stage1.ll differ" in done.stderr, done)
+    done = fixture.command_line("--skip-golden", "--no-stage0-ir", plan=older)
+    expect(done.returncode == 0 and "stage0 emit-ir" not in fixture.calls(), done)
+    manifest.write_text("[]")
+    done = fixture.command_line(stage0=seed)
+    message = f"error: seed manifest {manifest}: expected an object with 'tag', found list"
+    expect(done.returncode == 1 and done.stderr.splitlines() == [message], done)
+
+    stage0 = ("--stage0", fixture.config.stage0)
+    for arguments, message in (
+        ((*seed, *stage0), "argument --stage0: not allowed with argument --seed"),
+        ((*stage0, *seed), "argument --seed: not allowed with argument --stage0"),
+        ((*stage0, "--seed-manifest", manifest), "--seed-manifest and --seed-cache-dir need --seed"),
+        (("--seed-cache-dir", cache), "--seed-manifest and --seed-cache-dir need --seed"),
+    ):
+        done = fixture.command_line(stage0=arguments)
+        expect(done.returncode == 2 and message in done.stderr and fixture.calls() == "", done)
+
+
 def test_file_errors(fixture: Fixture) -> None:
     root, work, summary = fixture.root, fixture.work, fixture.summary
     fixture.refuses(f"cannot lock work directory {root}/stage0/work", work_dir=root / "stage0" / "work")
@@ -1562,7 +2404,16 @@ def test_command_line(fixture: Fixture) -> None:
 
 
 def self_test() -> int:
-    for test in (test_first_difference, test_shown_differences, test_golden_summary, test_failure_excerpt, test_settings):
+    for test in (
+        test_first_difference,
+        test_shown_differences,
+        test_golden_summary,
+        test_failure_excerpt,
+        test_settings,
+        test_host_target,
+        test_seed_manifest,
+        test_seed_archive,
+    ):
         test()
     for test in (
         test_passing_run,
@@ -1579,6 +2430,11 @@ def self_test() -> int:
         test_lock_alias,
         test_file_errors,
         test_command_line,
+        test_seed_run,
+        test_seed_is_older,
+        test_seed_download,
+        test_seed_cache,
+        test_seed_command_line,
     ):
         with tempfile.TemporaryDirectory(prefix="typhoon-bootstrap-test-") as tmp:
             # A name whose length in bytes is not the one in characters.
@@ -1594,11 +2450,38 @@ def self_test() -> int:
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     release = REPO_ROOT / "target" / "release"
+    manifest = SEED_MANIFEST.relative_to(REPO_ROOT)
     runtime_lib = os.environ.get("TYPHOON_RUNTIME_LIB") or release / "libtyphoon_runtime.a"
     parser = argparse.ArgumentParser(
         description="Bootstrap the self-hosted compiler and check that it reproduces itself."
     )
-    parser.add_argument("--stage0", type=Path, default=release / "typhoon", help="The Rust compiler")
+    stage0 = parser.add_mutually_exclusive_group()
+    stage0.add_argument(
+        "--stage0",
+        type=Path,
+        default=release / "typhoon",
+        help="The compiler to start from (default: the release build of the Rust compiler)",
+    )
+    stage0.add_argument(
+        "--seed",
+        action="store_true",
+        help="Start from the compiler of the release in the seed manifest, downloaded and checked by its SHA-256",
+    )
+    parser.add_argument(
+        "--seed-manifest",
+        type=Path,
+        help=f"Which release --seed takes, and the SHA-256 of its archives (default: {manifest})",
+    )
+    parser.add_argument(
+        "--seed-cache-dir",
+        type=Path,
+        help="Where --seed keeps the archives (default: $TYPHOON_SEED_CACHE_DIR, or ~/.cache/typhoon/seed)",
+    )
+    parser.add_argument(
+        "--stage0-ir",
+        action=argparse.BooleanOptionalAction,
+        help="Whether stage0 must emit the same IR as stage1, the default for all but a seed",
+    )
     parser.add_argument(
         "--runtime-lib",
         type=Path,
@@ -1630,7 +2513,25 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="Append a Markdown summary to this file (e.g. $GITHUB_STEP_SUMMARY)",
     )
     parser.add_argument("--self-test", action="store_true", help="Run the tests of this script")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if not args.seed and (args.seed_manifest or args.seed_cache_dir):
+        parser.error("--seed-manifest and --seed-cache-dir need --seed")
+    if args.stage0_ir is None:
+        args.stage0_ir = not args.seed
+    return args
+
+
+def chosen_seed(args: argparse.Namespace) -> Seed:
+    """The seed for this machine from the options, and the environment."""
+    cache_dir = args.seed_cache_dir or os.environ.get("TYPHOON_SEED_CACHE_DIR")
+    if not cache_dir:
+        try:
+            cache_dir = Path.home() / ".cache" / "typhoon" / "seed"
+        except RuntimeError as err:
+            raise BootstrapError(f"no default for --seed-cache-dir: {err}") from None
+    host = os.uname()
+    target = host_target(host.sysname, host.machine)
+    return load_seed((args.seed_manifest or SEED_MANIFEST).absolute(), Path(cache_dir).absolute(), target)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1641,17 +2542,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return self_test()
 
-    config = Config(
-        stage0=args.stage0.absolute(),
-        runtime_lib=args.runtime_lib.absolute(),
-        work_dir=args.work_dir,
-        require_binary=binary_required(sys.platform, args.observe_binary),
-        golden=args.golden,
-        env=dict(os.environ),
-        cargo=os.environ.get("CARGO") or "cargo",
-    )
     report = Report()
     try:
+        config = Config(
+            stage0=chosen_seed(args) if args.seed else args.stage0.absolute(),
+            stage0_ir=args.stage0_ir,
+            runtime_lib=args.runtime_lib.absolute(),
+            work_dir=args.work_dir,
+            require_binary=binary_required(sys.platform, args.observe_binary),
+            golden=args.golden,
+            env=dict(os.environ),
+            cargo=os.environ.get("CARGO") or "cargo",
+        )
         bootstrap(config, report, args.summary_file)
     except BootstrapError as err:
         if err.details:
