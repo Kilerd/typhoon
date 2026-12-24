@@ -13,8 +13,9 @@ compiler on this machine, by default the Rust one from `target/release`.
 
 The script requires that
   1. every stage emits the same LLVM IR for `compiler/main.ty`, byte for byte.
-     A seed is left out of this, unless `--stage0-ir` is given: it is older than
-     `compiler/`, and any change to the code generator makes its IR another one;
+     A seed is left out of this, unless `--stage0-ir` is given: `compiler/` goes
+     on after the release, and a change to its code generator changes the IR.
+     `--no-stage0-ir` leaves out another stage0 as well;
   2. stage2 and stage3 are the same executable (Linux only; elsewhere, or with
      `--observe-binary`, the hashes are reported without being required);
   3. stage1, stage2 and stage3 pass their own `--self-test`, stage1 also under
@@ -63,6 +64,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.response
@@ -88,6 +90,10 @@ SEED_TARGETS = {
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_ARCHIVE_BYTES = 64 << 20
 MAX_UNPACKED_BYTES = 128 << 20
+
+# GitHub answers with one redirect, to where it stores the files.
+REDIRECTS = frozenset((301, 302, 303, 307, 308))
+MAX_REDIRECTS = 10
 
 # One part of a path: never `.` or `..`, a hidden file, or an option.
 SAFE_NAME_RE = re.compile(r"(?!.*\.\.)[0-9A-Za-z_][0-9A-Za-z._-]*")
@@ -193,7 +199,8 @@ def reporting(what: str) -> Iterator[None]:
 class Timeouts:
     """Seconds each kind of command may take, several times what CI needs."""
 
-    # For the whole download of a seed, and for the server to say anything.
+    # For the whole download of a seed, redirects included, and for a server to
+    # say anything, which may end that much after the whole.
     download: float = 600
     download_idle: float = 120
     emit_ir: float = 120
@@ -624,46 +631,64 @@ def check_https(url: str) -> None:
         raise BootstrapError(f"refused to download from {f'{parts.scheme}://{parts.netloc}'!r}, which is not HTTPS")
 
 
-class HttpsRedirects(urllib.request.HTTPRedirectHandler):
-    """Follows redirects, which GitHub answers with, as long as they are HTTPS."""
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Leaves redirects to `open_https`. `urllib` would read all of the body of
+    one first, whatever its size, and give each the whole timeout again."""
 
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: http.client.HTTPMessage,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        check_https(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    def http_error_302(self, *_: object) -> None:
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 def https_opener(*handlers: urllib.request.BaseHandler) -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(HttpsRedirects, *handlers)
+    return urllib.request.build_opener(NoRedirects, *handlers)
+
+
+def open_https(url: str, opener: urllib.request.OpenerDirector, timeout: Callable[[], float]) -> IO[bytes]:
+    """The answer to `url`, after redirects that are HTTPS as well. `timeout` is
+    asked before each request, and nothing is read of the body of a redirect."""
+    target = url
+    for _ in range(MAX_REDIRECTS + 1):
+        check_https(target)
+        try:
+            return opener.open(target, timeout=timeout())
+        except urllib.error.HTTPError as err:
+            err.close()
+            location = err.headers.get("Location")
+            if err.code not in REDIRECTS or location is None:
+                raise
+            target = urllib.parse.urljoin(target, location)
+    raise BootstrapError(f"{url} has more than {MAX_REDIRECTS} redirects")
 
 
 def download(url: str, opener: urllib.request.OpenerDirector, timeouts: Timeouts) -> bytes:
     """What `url` answers with, at most `MAX_ARCHIVE_BYTES`."""
-    check_https(url)
     deadline = time.monotonic() + timeouts.download
+
+    def time_left() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise BootstrapError(f"the download of {url} took longer than {timeouts.download:g} s")
+        return left
+
     data = bytearray()
     try:
-        with opener.open(url, timeout=timeouts.download_idle) as response:
+        with open_https(url, opener, lambda: min(timeouts.download_idle, time_left())) as response:
             check_https(response.geturl())
-            # `read1` returns with what is there, so that the deadline also holds
-            # for a server that sends a byte now and then.
-            while chunk := response.read1(1 << 16):
+            while True:
+                # `read1` returns with what is there, so that the deadline also
+                # holds for a server that sends a byte now and then, or no end.
+                chunk = response.read1(1 << 16)
+                time_left()
+                if not chunk:
+                    return bytes(data)
                 data += chunk
                 if len(data) > MAX_ARCHIVE_BYTES:
                     raise BootstrapError(f"{url} has more than {MAX_ARCHIVE_BYTES} bytes")
-                if time.monotonic() > deadline:
-                    raise BootstrapError(f"the download of {url} took longer than {timeouts.download:g} s")
     except (OSError, http.client.HTTPException, ValueError) as err:
         reason = " ".join(str(err).split()) or type(err).__name__
         raise BootstrapError(f"cannot download {url}: {reason}") from None
-    return bytes(data)
 
 
 def store(path: Path, data: bytes) -> None:
@@ -966,7 +991,8 @@ def run_process(argv: list[str], cwd: Path, env: dict[str, str], out: io.Buffere
             # Not `process.wait()`: a signal may have stopped the one above while
             # it held a lock, which the next one would wait for without end.
             with contextlib.suppress(ChildProcessError):
-                os.waitpid(process.pid, 0)
+                _, status = os.waitpid(process.pid, 0)
+                process.returncode = os.waitstatus_to_exitcode(status)
 
 
 def say(line: str) -> None:
@@ -1171,16 +1197,21 @@ DIRTY_ENV = {**dict.fromkeys(CLEARED_ENV, "1"), "GC_DONT_GC": "1", "GC_MAXIMUM_H
 
 
 class FakeServer(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
-    """Answers every request out of `pages`, by URL: the status, the headers and
-    the body, or an exception. All but the connection is that of `urllib`."""
+    """Answers every request out of `pages`, by URL and after `delay` seconds: the
+    status, the headers and the body, or an exception. All but the connection is
+    that of `urllib`."""
 
     def __init__(self) -> None:
         super().__init__()
         self.pages: dict[str, object] = {}
+        self.delay = 0.0
         self.requests: list[str] = []
+        self.timeouts: list[float] = []
 
     def https_open(self, req: urllib.request.Request) -> urllib.response.addinfourl:
         self.requests.append(req.full_url)
+        self.timeouts.append(req.timeout)
+        time.sleep(self.delay)
         page = self.pages.get(req.full_url, (404, {}, b""))
         if isinstance(page, Exception):
             raise page
@@ -1203,6 +1234,25 @@ class SlowBody(io.BytesIO):
     def read1(self, size: int = -1) -> bytes:
         time.sleep(0.02)
         return super().read1(min(size, 1))
+
+
+class LateEnd(io.BytesIO):
+    """A body that comes at once, but whose end does not."""
+
+    def read1(self, size: int = -1) -> bytes:
+        data = super().read1(size)
+        if not data:
+            time.sleep(0.7)
+        return data
+
+
+class UnreadBody(io.BytesIO):
+    """The body of a redirect, which may only be closed: it could be endless."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        raise AssertionError("read the body of a redirect")
+
+    read1 = readinto = readinto1 = readline = readlines = __next__ = read
 
 
 def tar_member(name: str, data: bytes = b"", **fields: object) -> tuple[tarfile.TarInfo, bytes]:
@@ -1269,8 +1319,9 @@ class Fixture:
         manifest = self.write_manifest(hashlib.sha256(archive).hexdigest())
         seed = load_seed(manifest, self.root / "cache", "linux-x86_64")
         self.server.requests.clear()
+        self.server.timeouts.clear()
         self.server.pages = {
-            seed.url: (302, {"Location": SEED_STORAGE_URL}, b"moved"),
+            seed.url: (302, {"Location": SEED_STORAGE_URL}, UnreadBody(b"moved")),
             SEED_STORAGE_URL: (200, {}, archive if served is None else served),
         }
         return seed
@@ -1628,6 +1679,8 @@ def test_interrupted_wait() -> None:
         else:
             raise AssertionError("went on after the signal")
     expect(time.monotonic() - start < 10, "the command was not killed")
+    # Without it, `Popen` would warn and ask for the process once more.
+    expect(waited[0].returncode == -signal.SIGKILL, waited[0].returncode)
     try:
         os.kill(waited[0].pid, 0)
     except ProcessLookupError:
@@ -2216,6 +2269,8 @@ def test_seed_download(fixture: Fixture) -> None:
         ("http://plain.invalid/seed?signature=secret", "http://plain.invalid"),
         ("HTTP://plain.invalid/seed", "http://plain.invalid"),
         ("ftp://plain.invalid/seed", "ftp://plain.invalid"),
+        ("file:///etc/passwd", "file://"),
+        ("javascript:x", "javascript://"),
     ):
         for first in (True, False):
             seed = fixture.seed(archive)
@@ -2223,10 +2278,14 @@ def test_seed_download(fixture: Fixture) -> None:
             fixture.server.pages[location] = (200, {}, archive)
             fails(f"refused to download from '{host}', which is not HTTPS", seed)
             expect(len(fixture.server.requests) == (1 if first else 2), fixture.server.requests)
-    for location in ("file:///etc/passwd", "https://[bad/seed", "javascript:x"):
+    for fields, message in (
+        ({"Location": "https://[bad/seed"}, ""),
+        ({"Location": "https://storage.invalid/a b"}, "HTTP Error 404"),
+        ({}, "HTTP Error 302: Found"),
+    ):
         seed = fixture.seed(archive)
-        fixture.server.pages[seed.url] = (302, {"Location": location}, b"")
-        fails(f"cannot download {seed.url}: ", seed)
+        fixture.server.pages[seed.url] = (302, fields, UnreadBody())
+        fails(f"cannot download {seed.url}: {message}", seed)
     refused("refused to download from 'http://host'", download, "http://host/a", fixture.config.opener, Timeouts())
     refused("refused to download from 'file://'", download, "file:///a", fixture.config.opener, Timeouts())
     # Nor when it only turns out in the end.
@@ -2236,7 +2295,7 @@ def test_seed_download(fixture: Fixture) -> None:
     for page, message in (
         ((404, {}, b""), "HTTP Error 404: Not Found"),
         ((500, {}, archive), "HTTP Error 500: Internal Server Error"),
-        ((302, {"Location": SEED_STORAGE_URL}, b""), "HTTP Error 302: "),
+        ((304, {"Location": SEED_STORAGE_URL}, b""), "HTTP Error 304: Not Modified"),
         (TimeoutError("timed\nout"), "timed out"),
         (http.client.BadStatusLine("nonsense"), "nonsense"),
         (http.client.IncompleteRead(b""), "IncompleteRead"),
@@ -2264,6 +2323,62 @@ def test_seed_download(fixture: Fixture) -> None:
 
     with mock.patch.dict(globals(), MAX_ARCHIVE_BYTES=size):
         fixture.passes(golden=False, stage0=fixture.seed(archive), stage0_ir=False)
+
+
+def test_seed_redirects(fixture: Fixture) -> None:
+    """The limits on a download hold for all of its redirects together."""
+    server, archive = fixture.server, seed_tar()
+    url, host = "https://hop.invalid/0", "https://next.invalid"
+
+    def chain(length: int) -> list[UnreadBody]:
+        """`length` redirects of all kinds and then the archive: the first is to
+        another host, the others to a path there. Returns their bodies."""
+        fixture.seed(archive)
+        bodies = [UnreadBody(b"moved") for _ in range(length)]
+        urls = [url, *(f"{host}/{index}" for index in range(1, length + 1))]
+        for index, body in enumerate(bodies):
+            location = f"/{index + 1}" if index else urls[1]
+            server.pages[urls[index]] = ((301, 302, 303, 307, 308)[index % 5], {"Location": location}, body)
+        server.pages[urls[length]] = (200, {}, archive)
+        return bodies
+
+    def get(**limits: float) -> bytes:
+        return download(url, fixture.config.opener, Timeouts(**limits))
+
+    for length in (0, 1, MAX_REDIRECTS):
+        bodies = chain(length)
+        expect(get() == archive and len(server.requests) == length + 1, server.requests)
+        expect(all(body.closed for body in bodies), "the body of a redirect was left open")
+    chain(MAX_REDIRECTS + 1)
+    refused(f"{url} has more than {MAX_REDIRECTS} redirects", get)
+    expect(len(server.requests) == MAX_REDIRECTS + 1, server.requests)
+    fixture.seed(archive)
+    server.pages[url] = (302, {"Location": url}, UnreadBody())
+    refused(f"{url} has more than {MAX_REDIRECTS} redirects", get)
+
+    # A request may take what is left of the whole, but no more than its own.
+    chain(3)
+    get(download=600, download_idle=120)
+    expect(server.timeouts == [120] * 4, server.timeouts)
+    chain(3)
+    server.delay = 0.01
+    get(download=60, download_idle=120)
+    left = server.timeouts
+    expect(60 >= left[0] > left[1] > left[2] > left[3] > 0, left)
+
+    # None of these is late by itself, or has to wait for a body.
+    late = f"the download of {url} took longer than "
+    chain(MAX_REDIRECTS)
+    server.delay = 0.1
+    refused(f"{late}0.35 s", lambda: get(download=0.35))
+    expect(len(server.requests) <= 4, server.requests)
+    server.delay = 0.0
+    chain(1)
+    server.pages[f"{host}/1"] = (200, {}, LateEnd(archive))
+    refused(f"{late}0.5 s", lambda: get(download=0.5))
+    chain(0)
+    server.pages[url] = (200, {}, LateEnd(archive))
+    expect(get(download=60) == archive)
 
 
 def test_seed_cache(fixture: Fixture) -> None:
@@ -2466,6 +2581,7 @@ def self_test() -> int:
         test_seed_run,
         test_seed_is_older,
         test_seed_download,
+        test_seed_redirects,
         test_seed_cache,
         test_seed_command_line,
     ):

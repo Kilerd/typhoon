@@ -483,10 +483,12 @@ cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 ## Self-hosting (bootstrap)
 
 [`compiler/`](compiler/) is the native compiler written in Typhoon itself
-(`docs/DESIGN.md` §6.5). It is built with the compiler of an earlier release,
-the seed: the seed (stage0) builds the sources into stage1, stage1 builds the
-same sources into stage2, and stage2 builds stage3. To reproduce the whole
-chain, with Python 3.9 or later besides what [Building](#building) asks for:
+(`docs/DESIGN.md` §6.5). The Rust compiler built the first release of it,
+`v0.1.0`. From then on it is built with the compiler of an earlier release, the
+seed, and `v0.1.0` is the first one: the seed (stage0) builds the sources into
+stage1, stage1 builds the same sources into stage2, and stage2 builds stage3. To
+reproduce the whole chain, with Python 3.9 or later besides what
+[Building](#building) asks for:
 
 ```sh
 cargo build --release --locked -p typhoon-runtime
@@ -507,9 +509,10 @@ runs it on Linux.
 
 | Option | Effect |
 |---|---|
-| `--seed` | Starts from the release in `.github/bootstrap-seed.json`. Its IR is not compared with that of stage1, as `compiler/` has moved on since; `--stage0-ir` asks for that as well |
+| `--seed` | Starts from the release in `.github/bootstrap-seed.json` |
 | `--seed-cache-dir DIR` | Where `--seed` keeps the archive; `$TYPHOON_SEED_CACHE_DIR`, or else `~/.cache/typhoon/seed`, by default. An archive in it with another SHA-256 is an error, and is not replaced |
-| `--stage0 PATH` | Starts from this compiler instead, whose IR must be the same as well unless `--no-stage0-ir` is given. Without `--seed`, the default is the Rust compiler, `target/release/typhoon` (`cargo build --release --locked -p typhoon`) |
+| `--stage0 PATH` | Starts from this compiler instead. Without `--seed`, the default is the Rust compiler, `target/release/typhoon` (`cargo build --release --locked -p typhoon`) |
+| `--stage0-ir`, `--no-stage0-ir` | Whether the IR that stage0 emits must be that of stage1 as well. By default it must with `--stage0`, and with `--seed` stage0 is not asked for it: `compiler/` goes on after a release, and a change to its code generator changes the IR |
 | `--skip-golden` | Leaves out the golden suite: only the stages, their IR and executables, and `--self-test` |
 | `--observe-binary` | Reports whether stage2 and stage3 are the same executable without requiring it. Always in effect on systems other than Linux, such as macOS |
 | `--work-dir DIR` | Where the stages, their IR and the logs go; `/tmp/typhoon-bootstrap` by default |

@@ -941,7 +941,7 @@ typed HIR
 
 `compiler/` 是用 Typhoon 写的原生编译器，入口是 `compiler/main.ty`。起点编译器称为 stage0：stage0 编译 `compiler/` 得到 stage1，stage1 编译同一份源码得到 stage2，stage2 再编译一次得到 stage3。CI 对每个 PR 跑完整条链（7.1）。
 
-**种子**：自 `v0.1.0` 起，CI 与发布流程用一个已发布版本的自举编译器作 stage0，称为种子，不再用 Rust 版编译器。`.github/bootstrap-seed.json` 是唯一的来源：写明版本，并钉死每个平台归档的 SHA-256。发布新版本后，改这一个文件就换了种子。由此有两条约束：
+**种子**：`v0.1.0` 自己仍以 Rust 版编译器为 stage0 构建。它发布之后，CI 与发布流程改用已发布版本的自举编译器作 stage0，称为种子，`v0.1.0` 就是第一个种子。`.github/bootstrap-seed.json` 是唯一的来源：写明版本，并钉死每个平台归档的 SHA-256。发布新版本后，改这一个文件就换了种子。由此有两条约束：
 
 - `compiler/` 只能用种子已经支持的语言与标准库特性。新特性要等带有它的版本发布、种子换成那个版本之后，才能在 `compiler/` 里使用。
 - stage1 是种子生成的代码，链接的却是当前源码构建的 runtime。改动 runtime 的 `ty_*` 接口时，种子生成的代码也要能继续链接、运行。
@@ -1004,12 +1004,12 @@ trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导�
 - **外部编译器模式**：`TYPHOON_COMPILER=<路径>` 让原生用例改用这个可执行文件，而不是进程内的 Rust 驱动：`tests/run` 与 `examples` 的用例用它 `build`，再运行产物；`tests/fail` 的用例用它 `check`，要求退出码是 1 并比对诊断。未设或为空时关闭。这个模式只测原生后端，不注册 `wasm/` 用例。带路径分隔符的相对路径在当前目录下找不到时，相对仓库根解析。
 - **外部编译器与 GC 压力**：外部编译器自己也可能是 Typhoon 程序（6.5），会读 `TYPHOON_GC_STRESS`。默认（`TYPHOON_COMPILER_GC_STRESS` 未设、为空或为 `1`）时，harness 环境里的 `TYPHOON_GC_STRESS` 既传给编译器，也传给它编出的程序；设为 `0` 时从编译器的环境里去掉它，只压编出的程序；其他值让用例失败。之所以需要 `0`：几个故意用尽 `match` 检查步数的用例会让处于压力模式的编译器跑约二十分钟。
 - **自举验证**：`.github/scripts/bootstrap.py --seed` 从 `.github/bootstrap-seed.json` 钉死的种子（6.5）开始依次构建 stage1、stage2、stage3，并要求：
-  1. stage1、stage2、stage3 对 `compiler/main.ty` 的 `emit-ir` 输出逐字节相同。种子比 `compiler/` 旧，`compiler/` 的代码生成一改，两者的 IR 就不同，所以不比较种子的 IR；
+  1. stage1、stage2、stage3 对 `compiler/main.ty` 的 `emit-ir` 输出逐字节相同。种子发布之后 `compiler/` 还会继续改，改到代码生成时两者的 IR 就会不同，所以默认不让种子执行 `emit-ir`，也不比较；加 `--stage0-ir` 则要求种子的 IR 也相同；
   2. stage2 与 stage3 的可执行文件在 Linux 上逐字节相同。在其他系统上，或带 `--observe-binary` 时，只报告是否相同，不作要求。stage1 与 stage2 的可执行文件是否相同始终只报告；
   3. stage1、stage2、stage3 都通过 `--self-test`，stage1 另在 `TYPHOON_GC_STRESS=16,poison` 下再通过一次；
   4. stage1 与 stage2 各自作为外部编译器通过全部原生 golden；stage2 再跑一遍，带 `TYPHOON_GC_STRESS=16,poison` 与 `TYPHOON_COMPILER_GC_STRESS=0`，压它编出的程序。每一遍都要求 0 个失败、0 个忽略、0 个被过滤掉。
 
-  种子的归档只从 HTTPS 下载，并缓存在本地；每次运行都重新核对 SHA-256，不符就报错，既不使用也不覆盖。PR 工作流的 `bootstrap` 作业在 Linux 上运行它，发布工作流在 Linux 与 macOS 上运行它；`--skip-golden` 跳过第 4 项。不带 `--seed` 时，以 `--stage0` 指定的编译器（默认是 `target/release` 里的 Rust 版）作 stage0，此时四个阶段的 IR 都必须相同。
+  种子的归档只从 HTTPS 下载，并缓存在本地；每次运行都重新核对 SHA-256，不符就报错，既不使用也不覆盖。PR 工作流的 `bootstrap` 作业在 Linux 上运行它，发布工作流在 Linux 与 macOS 上运行它；`--skip-golden` 跳过第 4 项。不带 `--seed` 时，以 `--stage0` 指定的编译器（默认是 `target/release` 里的 Rust 版）作 stage0，此时默认要求四个阶段的 IR 都相同，`--no-stage0-ir` 不要求 stage0 的。
 - 默认模式下，`tests/run` 与 `examples` 的每个用例由原生与 wasm 两个后端各编译、运行一遍，分别核对同一份预期（带 `# wasm:` 的例外见 6.2.1）；`tests/fail` 的用例只编译到报错、比对诊断，不运行，也没有 wasm 那一遍。`examples/` 下的示例同样带 `# expect:` 注释，纳入同一套驱动，保证文档里的例子永远是可运行且正确的。
 
 ```typhoon
