@@ -3,7 +3,12 @@
 //! When `TYPHOON_COMPILER` is set, native `tests/run`, `examples`, and
 //! `tests/fail` cases invoke that executable (`build` / `check`) instead of
 //! calling the in-process Rust driver library.
+//!
+//! A compiler written in Typhoon reads `TYPHOON_GC_STRESS` itself, so a GC
+//! pressure run slows it down along with the programs it builds. Set
+//! `TYPHOON_COMPILER_GC_STRESS=0` to keep the pressure on those programs only.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -39,14 +44,55 @@ fn resolve_compiler_path(path: PathBuf, repo_root: &Path) -> PathBuf {
     from_root
 }
 
+/// The GC pressure mode switch of the native runtime (DESIGN §5.1.1).
+const GC_STRESS: &str = "TYPHOON_GC_STRESS";
+
+/// Whether [`GC_STRESS`] reaches the external compiler too: `0` keeps it away.
+const COMPILER_GC_STRESS: &str = "TYPHOON_COMPILER_GC_STRESS";
+
 /// Builds a command for `compiler`, preserving `TYPHOON_GC_STRESS` when set in
-/// the harness environment so GC-pressure runs stress external compilers too.
+/// the harness environment so GC-pressure runs stress external compilers too,
+/// unless `TYPHOON_COMPILER_GC_STRESS=0` asks for an unstressed compiler.
 fn compiler_command(compiler: &Path) -> Command {
+    command_with_stress(
+        compiler,
+        std::env::var_os(GC_STRESS),
+        std::env::var_os(COMPILER_GC_STRESS).as_deref(),
+    )
+}
+
+/// [`compiler_command`] with the harness's [`GC_STRESS`] given as `stress` and
+/// its [`COMPILER_GC_STRESS`] as `switch`.
+fn command_with_stress(
+    compiler: &Path,
+    stress: Option<OsString>,
+    switch: Option<&OsStr>,
+) -> Command {
     let mut cmd = Command::new(compiler);
-    if let Some(stress) = std::env::var_os("TYPHOON_GC_STRESS") {
-        cmd.env("TYPHOON_GC_STRESS", stress);
+    if !stresses_compiler(switch).unwrap_or_else(|err| panic!("{err}")) {
+        // The child would inherit the variable if it were only left unset here.
+        cmd.env_remove(GC_STRESS);
+    } else if let Some(stress) = stress {
+        cmd.env(GC_STRESS, stress);
     }
     cmd
+}
+
+/// Reads [`COMPILER_GC_STRESS`]: unset, empty and `1` pass the pressure mode
+/// on, `0` does not, and anything else is refused, as a typo would otherwise
+/// run the compiler in the mode it was meant to turn off.
+fn stresses_compiler(switch: Option<&OsStr>) -> Result<bool, String> {
+    let Some(value) = switch else {
+        return Ok(true);
+    };
+    match value.to_str() {
+        Some("" | "1") => Ok(true),
+        Some("0") => Ok(false),
+        _ => Err(format!(
+            "{COMPILER_GC_STRESS} must be `0` or `1` (or empty or unset, the same as `1`), \
+             got {value:?}"
+        )),
+    }
 }
 
 /// Builds `case` with `compiler` (`build <entry> -o <bin>`), runs the
@@ -173,7 +219,48 @@ pub(super) fn trials() -> Vec<Trial> {
     vec![
         Trial::test("harness/external/error_count", error_count_check).with_kind("golden"),
         Trial::test("harness/external/path_resolution", path_resolution_check).with_kind("golden"),
+        Trial::test("harness/external/gc_stress", compiler_gc_stress_check).with_kind("golden"),
     ]
+}
+
+/// What [`COMPILER_GC_STRESS`] does to the compiler's environment: `0` removes
+/// [`GC_STRESS`], the other accepted values leave it as the harness has it, and
+/// an unknown value is refused with the ones that are accepted.
+fn compiler_gc_stress_check() -> Result<(), Failed> {
+    let stress = || Some(OsString::from("16,poison"));
+    let keep = Some(Some(OsString::from("16,poison")));
+    let checks = [
+        (None, stress(), keep.clone()),
+        (Some(""), stress(), keep.clone()),
+        (Some("1"), stress(), keep),
+        (Some("0"), stress(), Some(None)),
+        (Some("0"), None, Some(None)),
+        (None, None, None),
+        (Some("1"), None, None),
+    ];
+    for (switch, harness, expected) in checks {
+        let cmd = command_with_stress(Path::new("cc"), harness.clone(), switch.map(OsStr::new));
+        let got = cmd
+            .get_envs()
+            .find(|(name, _)| *name == GC_STRESS)
+            .map(|(_, value)| value.map(OsStr::to_os_string));
+        if got != expected {
+            return Err(Failed::from(format!(
+                "switch {switch:?} with harness {harness:?}: expected {expected:?}, got {got:?}"
+            )));
+        }
+    }
+    for bad in ["2", "00", " 0", "0 ", "off", "false", "no", "16,poison"] {
+        match stresses_compiler(Some(OsStr::new(bad))) {
+            Err(err) if err.contains("must be `0` or `1`") && err.contains(bad) => {}
+            other => {
+                return Err(Failed::from(format!(
+                    "expected {bad:?} to be refused with the accepted values, got {other:?}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn path_resolution_check() -> Result<(), Failed> {
