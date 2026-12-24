@@ -293,10 +293,9 @@ impl<'p> Emitter<'p> {
                 String::new()
             }
             hir::ExprKind::ListConcat { lhs, rhs } => {
-                let elem = self
-                    .types
-                    .as_list(expr.ty)
-                    .expect("`+` on lists yields a list");
+                // Not `expr.ty`, which is a `list<T> | None` where the sum is
+                // stored as one.
+                let elem = self.types.as_list(lhs.ty).expect("`+` adds two lists");
                 self.list_concat(func, lhs, rhs, elem)
             }
             hir::ExprKind::Contains {
