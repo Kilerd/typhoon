@@ -132,10 +132,65 @@ fn test_results_that_the_methods_of_another_module_drop() {
     );
 }
 
+# `@compile_error` is an error of the instances whatever it says; the definition reports the
+# `Result`s that are dropped, and what replaces them.
+fn test_errors_that_read_like_a_dropped_result() {
+    tests.rejects(
+        "errors that read like a dropped result",
+        [
+            "fn fails() -> Result<int, str> { Ok(1) }",
+            "fn never<T>(x: T) { @compile_error(\"unused `Result` value\"); }",
+            "struct Box<T> { x: T }",
+            "impl<T> Box<T> { fn never(self) { @compile_error(\"unused `Result` value\"); } }",
+            "fn once<T>(x: T) { @compile_error(\"unused `Result` value\"); }",
+            "fn both<T>(x: T) { fails(); @compile_error(\"unused `Result` value\"); }",
+            "fn tail<T>(x: T) { fails() }",
+            "fn ends<T>(x: T) -> Result<int, str> { fails(); }",
+            "fn says<T>(x: T) -> int { @compile_error(\"missing return in function `ends` returning `Result<int, str>`\"); }",
+            "fn main() { once(1); once(\"s\"); both(1); tail(1); let _ = ends(1); let _ = says(1); let b = Box(x=1); }",
+        ],
+        [
+            "unused `Result` value / ^[fails()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[fails()] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "missing return in function `ends` returning `Result<int, str>` / ^[ends] this function can reach its end without returning a value / -[;] help: remove this `;` to return the value / help: add a `return <Result<int, str>>` on every path",
+            "unused `Result` value / ^[@compile_error(\"unused `Result` value\")] compile-time error triggered here / -[once(1)] `once<int>` instantiated here / note: in instantiation of `once<int>`",
+            "unused `Result` value / ^[@compile_error(\"unused `Result` value\")] compile-time error triggered here / -[both(1)] `both<int>` instantiated here / note: in instantiation of `both<int>`",
+            "missing return in function `ends` returning `Result<int, str>` / ^[@compile_error(\"missing return in function `ends` returning `Result<int, str>`\")] compile-time error triggered here / -[says(1)] `says<int>` instantiated here / note: in instantiation of `says<int>`",
+        ],
+    );
+}
+
+# A derivation that failed at a definition whose diagnostics are dropped is reported by the
+# instances, once.
+fn test_derivations_that_fail_in_the_body_of_a_template() {
+    tests.rejects(
+        "derivations that fail in the body of a template",
+        [
+            "struct S { n: int }",
+            "@derive(Eq, Repr)",
+            "struct Box<T> { x: T }",
+            "@derive(Eq)",
+            "union Opt<T> { No, Yes(T) }",
+            "fn known(b: Box<S>, o: Opt<S>) {}",
+            "fn same<T>(x: T) -> bool { let b = Box(x=S(n=1)); b == b }",
+            "fn never<T>(x: T, o: Opt<S>) -> bool { o == o }",
+            "struct Held<T> { x: T }",
+            "impl<T> Held<T> { fn show(self, b: Box<S>) { print(b); } }",
+            "fn main() { print(same(1), same(\"s\")); Held(x=1).show(Box(x=S(n=2))); }",
+        ],
+        [
+            "cannot derive `Eq` for `Box<S>`: the field `x` has type `S`, which does not implement `Eq` / ^[Eq] `Eq` is derived field by field / -[same(1)] `same<int>` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `same<int>` / help: derive or implement `Eq` for `S`, or write `__eq__` in `impl Eq for Box<S> { ... }`",
+            "cannot derive `Repr` for `Box<S>`: the field `x` has type `S`, which does not implement `Repr` / ^[Repr] `Repr` is derived field by field / -[show] `Held<int>.show` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `Held<int>.show` / help: derive or implement `Repr` for `S`, or write `__repr__` in `impl Repr for Box<S> { ... }`",
+        ],
+    );
+}
+
 pub fn run() {
     test_results_that_a_generic_body_drops();
     test_what_only_the_instance_knows();
     test_a_semicolon_that_drops_the_value_of_a_block();
     test_results_in_a_body_with_a_bound();
     test_results_that_the_methods_of_another_module_drop();
+    test_errors_that_read_like_a_dropped_result();
+    test_derivations_that_fail_in_the_body_of_a_template();
 }

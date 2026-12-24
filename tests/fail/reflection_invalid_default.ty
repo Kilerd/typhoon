@@ -1,0 +1,23 @@
+# A default that is no value of its field is reported once, where it is written. The field has one
+# all the same, for `f.has_default` (RFC-0016 4.8).
+# milestone: M3
+# errors: 1
+# error: mismatched types: expected `int`, found `str`
+# error: |     n: int = "many"
+
+struct Job {
+    name: str
+    n: int = "many"
+}
+
+fn main() {
+    const for f in @fields(Job) {
+        const if f.name == "n" {
+            const if f.has_default {
+                print(f.default);
+            } else {
+                int.parse("1");
+            }
+        }
+    }
+}

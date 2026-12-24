@@ -10,7 +10,7 @@ use typhoon_diag::Diagnostic;
 use super::{Checked, Context, Discarded, NoValue, Outcome, SemiStmt, Sink};
 use crate::check::Checker;
 use crate::hir;
-use crate::must_use::{UNUSED_RESULT, contains, discardable};
+use crate::must_use::{Unused, contains, discardable};
 use crate::types::TypeId;
 
 impl Checker<'_> {
@@ -82,8 +82,8 @@ impl Checker<'_> {
     /// Reports the diagnostic that the statement of a block without a value
     /// got, now that no fix replaces it.
     pub(crate) fn report_unused(&mut self, semi: SemiStmt) {
-        if let Some(diag) = semi.unused {
-            self.error(diag);
+        if let Some(unused) = semi.unused {
+            self.error_unused(unused);
         }
     }
 
@@ -93,22 +93,17 @@ impl Checker<'_> {
     /// `` unused `Result` value ``, which the pass keeps; its instances then
     /// leave the statement to the definition.
     pub(crate) fn report_replacing(&mut self, diag: Diagnostic, semi: &SemiStmt) {
-        let replaces_must_use = semi
-            .unused
-            .as_ref()
-            .is_some_and(|unused| unused.message == UNUSED_RESULT);
         let must_use = &mut self.generics.must_use;
         if must_use.in_pass {
             // The pass keeps nothing else: every instance reports it.
-            if !replaces_must_use {
+            if !matches!(semi.unused, Some(Unused::MustUse(_))) {
                 return;
             }
             must_use.replaced.insert(semi.stmt);
-            must_use.kept.insert((diag.message.clone(), diag.span()));
         } else if must_use.replaced.contains(&semi.stmt) {
             return;
         }
-        self.error(diag);
+        self.error_kept(diag);
     }
 
     /// Reports the tail `expr` of a block in discard context when its value,
@@ -133,7 +128,7 @@ impl Checker<'_> {
         }
         if result {
             let diag = self.unused_result_diag(value);
-            self.error(diag);
+            self.error_kept(diag);
             return;
         }
         let ty_name = self.types.name(ty);

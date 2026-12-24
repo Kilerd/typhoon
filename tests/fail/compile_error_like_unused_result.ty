@@ -1,0 +1,43 @@
+# `@compile_error` in a generic body is an error of its instances, whatever it says: words
+# that the compiler uses for a dropped `Result`, which the definition reports, do not make it
+# one (RFC-0004 4.5 #3).
+# milestone: M3
+# errors: 3
+# error: unused `Result` value
+# error: |     fails();
+# error: |     @compile_error("unused `Result` value");
+# error: `both<int>` instantiated here
+# error: |     @compile_error("unused `Result` value");
+# error: in instantiation of `once<int>`
+
+struct Box<T> {
+    x: T
+}
+
+impl<T> Box<T> {
+    fn never(self) {
+        @compile_error("unused `Result` value");
+    }
+}
+
+fn fails() -> Result<int, str> { Ok(1) }
+
+fn both<T>(x: T) {
+    fails();
+    @compile_error("unused `Result` value");
+}
+
+fn once<T>(x: T) {
+    @compile_error("unused `Result` value");
+}
+
+fn never<T>(x: T) {
+    @compile_error("unused `Result` value");
+}
+
+fn main() {
+    both(1);
+    once(1);
+    once("s");
+    let b = Box(x=1);
+}

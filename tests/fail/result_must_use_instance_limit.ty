@@ -1,0 +1,149 @@
+# The definition of a generic item without a bound is judged for dropped `Result` values with
+# instances that count for nothing else, at most 10,000. So it is told what it drops even when
+# the program has all of its own, like this one. Only what a definition needs beyond that on its
+# own is left to its instances (DESIGN 4.5, RFC-0004 4.5 #3).
+# milestone: M3
+# errors: 4
+# error: unused `Result` value
+# error: this `Result<Wrap<int>, str>` may hold an error that would be silently dropped
+# error: |     make(1);
+# error: |         make(2)
+# error: |         make(self.x);
+# error: |         box.save();
+
+struct Wrap<T> {
+    x: T
+}
+
+fn make<T>(x: T) -> Result<Wrap<T>, str> {
+    Err("bad")
+}
+
+struct Box<T> {
+    x: T
+}
+
+impl<T> Box<T> {
+    fn save(self) -> Result<Wrap<T>, str> {
+        Err("bad")
+    }
+
+    fn drop_own(self) {
+        make(self.x);
+    }
+}
+
+union Opt<T> {
+    No
+    Yes(Box<T>)
+}
+
+impl<T> Opt<T> {
+    fn drop_all(self) {
+        let box = Box(x=1);
+        box.save();
+    }
+}
+
+# `Ni<T>` is 2 ** (i + 1) - 1 instances.
+struct N0<T> {
+    v: T
+}
+
+struct N1<T> {
+    a: N0<list<T>>
+    b: N0<tuple<T, int>>
+}
+
+struct N2<T> {
+    a: N1<list<T>>
+    b: N1<tuple<T, int>>
+}
+
+struct N3<T> {
+    a: N2<list<T>>
+    b: N2<tuple<T, int>>
+}
+
+struct N4<T> {
+    a: N3<list<T>>
+    b: N3<tuple<T, int>>
+}
+
+struct N5<T> {
+    a: N4<list<T>>
+    b: N4<tuple<T, int>>
+}
+
+struct N6<T> {
+    a: N5<list<T>>
+    b: N5<tuple<T, int>>
+}
+
+struct N7<T> {
+    a: N6<list<T>>
+    b: N6<tuple<T, int>>
+}
+
+struct N8<T> {
+    a: N7<list<T>>
+    b: N7<tuple<T, int>>
+}
+
+struct N9<T> {
+    a: N8<list<T>>
+    b: N8<tuple<T, int>>
+}
+
+struct N10<T> {
+    a: N9<list<T>>
+    b: N9<tuple<T, int>>
+}
+
+struct N11<T> {
+    a: N10<list<T>>
+    b: N10<tuple<T, int>>
+}
+
+struct N12<T> {
+    a: N11<list<T>>
+    b: N11<tuple<T, int>>
+}
+
+# 10,000 instances.
+fn all(
+    a: N12<int>,
+    b: N9<int>,
+    c: N8<int>,
+    d: N7<int>,
+    e: N3<int>,
+    f: N1<int>,
+    g: N0<int>,
+    h: N0<str>,
+) {}
+
+fn drop_one<T>(x: T) {
+    let kept = make(x);
+    make(1);
+}
+
+fn drop_tail<T>(x: T) {
+    if True {
+        make(2)
+    }
+}
+
+# 9,999 instances, and `make<int>` is the last one: its `Wrap<int>` is refused.
+fn need_more<T>(
+    a: N12<T>,
+    b: N9<T>,
+    c: N8<T>,
+    d: N7<T>,
+    e: N3<T>,
+    f: N1<T>,
+    g: N0<T>,
+) {
+    make(3);
+}
+
+fn main() {}

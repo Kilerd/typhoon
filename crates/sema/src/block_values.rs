@@ -12,11 +12,12 @@ mod reports;
 mod stores;
 
 use typhoon_ast as ast;
-use typhoon_diag::{Diagnostic, Span};
+use typhoon_diag::Span;
 
 use crate::check::{Checker, Flow};
 use crate::hir;
 use crate::matching::MatchTail;
+use crate::must_use::Unused;
 use crate::reflect::ConstSwitchTail;
 use crate::types::TypeId;
 
@@ -101,7 +102,7 @@ pub(crate) struct SemiStmt {
     /// The `value is not used` or `` unused `Result` value `` of the
     /// statement, held back until the block's result tells whether the
     /// "remove this `;`" fix replaces it (§4.9 #4).
-    pub(crate) unused: Option<Diagnostic>,
+    pub(crate) unused: Option<Unused>,
 }
 
 /// A value that ends a block, not stored yet.

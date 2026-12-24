@@ -19,7 +19,6 @@ import sema.s1b_tests_support as tests;
 import sema.s1b_tests_support.Declared;
 import sema.state.Checker;
 import sema.state_generics.Frame;
-import sema.state_tables;
 import sema.state_traits;
 import sema.state_traits.BuiltinTrait;
 import sema.state_traits.TraitInfo;
@@ -140,17 +139,19 @@ fn test_must_use_in_definition() {
     t.check_lines(p.check_one("ends"), [unused("")], "a dropped `Result` in a definition");
     t.check_lines(p.check_one("wrong"), [], "a missing return in a definition");
     t.check_lines(p.check_one("plain"), [], "an unused value in a definition");
-    t.check_true(len(rule.replaced) == 0 and len(rule.kept) == 0, "nothing is replaced");
+    t.check_true(len(rule.replaced) == 0, "nothing is replaced");
+    t.check_true(len(rule.kept) == 1, "only the dropped `Result` is kept");
     t.check_lines(p.check_one("forgets"), [forgets], "a missing return replaces the rule");
-    let name = p.decls[p.id("forgets")].name.span;
-    let message = forgets.split(" / ")[0];
     t.check_true(len(rule.replaced) == 1, "the statement is recorded");
-    t.check_true(state_tables.diag_key(message, name) in rule.kept, "the diagnostic is kept");
+    let kept = [diag.message for diag in rule.kept];
+    let messages = [line.split(" / ")[0] for line in [unused(""), forgets]];
+    t.check_lines(kept, messages, "the diagnostics are kept");
     rule.in_pass = False;
     t.check_lines(p.check_one("ends"), [], "a tail reported by the definition");
     t.check_lines(p.check_one("forgets"), [], "replaced by the definition");
     t.check_lines(p.check_one("counts"), [counts], "a dropped `int` in an instance");
     t.check_lines(p.check_one("counts"), [], "reported already");
+    t.check_true(len(rule.kept) == 2, "an instance keeps nothing");
 }
 
 # Whether an expression holds a `?` (P) or a call (C); `effects` looks for either.
@@ -411,14 +412,14 @@ fn test_field_defaults() {
         t.fail("`P` is not filed");
         return;
     }
-    for defaults in [entry.defaults, c.defaults_by_struct[entry.id]] {
-        let shown: list<str> = [];
-        for value in defaults {
-            let ty = if value is None { "-" } else { c.types.name(value.ty()) };
-            shown.append(ty);
-        }
-        t.check_lines(shown, ["-", "int", "None", "float"], "the defaults");
+    let shown: list<str> = [];
+    for default in c.field_defaults(entry.id) {
+        let value = default.value();
+        let ty = if value is None { "-" } else { c.types.name(value.ty()) };
+        shown.append(ty);
     }
+    t.check_lines(shown, ["-", "int", "None", "float"], "the defaults");
+    t.check_true(len(c.field_defaults(entry.id + 1)) == 0, "no such struct");
 }
 
 # A repeated field is reported and dropped.

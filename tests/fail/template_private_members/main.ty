@@ -1,0 +1,62 @@
+# The instances of a generic item report the private members of another module that its
+# body uses, once for each use. The definition cannot: nothing but a dropped `Result` is
+# reported there, and what it finds besides does not count as reported.
+# milestone: M3
+# errors: 6
+# error: method `in_function` of `shapes.Point` is private
+# error: associated function `origin` of `shapes.Point` is private
+# error: in instantiation of `show<int>`
+# error: method `in_struct` of `shapes.Point` is private
+# error: in instantiation of `Box<int>.go`
+# error: method `in_union` of `shapes.Point` is private
+# error: in instantiation of `Opt<int>.go`
+# error: method `with_bound` of `shapes.Point` is private
+# error: help: mark it `pub`
+
+import shapes;
+
+fn show<T>(x: T) {
+    let p = shapes.make();
+    p.in_function();
+    p.in_function();
+    shapes.Point.origin();
+}
+
+struct Box<T> {
+    x: T
+}
+
+impl<T> Box<T> {
+    fn go(self) {
+        shapes.make().in_struct();
+    }
+}
+
+union Opt<T> {
+    No
+    Yes(T)
+}
+
+impl<T> Opt<T> {
+    fn go(self) {
+        shapes.make().in_union();
+    }
+}
+
+fn never<T>(x: T) {
+    shapes.make().in_function();
+}
+
+# An item with a bound is checked in full where it is defined.
+fn bounded<T: Eq>(x: T) {
+    shapes.make().with_bound();
+}
+
+fn main() {
+    show(1);
+    show("s");
+    Box(x=1).go();
+    Box(x="s").go();
+    Opt.Yes(1).go();
+    bounded(1);
+}

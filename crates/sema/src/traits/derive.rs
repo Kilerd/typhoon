@@ -1,6 +1,8 @@
 //! Field-wise derivation (DESIGN §3.11): whether every field implements the
 //! derived trait, and the derived methods of generic struct instances.
 
+use std::collections::HashSet;
+
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
@@ -8,6 +10,44 @@ use super::Builtin;
 use crate::check::Checker;
 use crate::hir;
 use crate::types::{Nominal, Type, TypeId, VariantShape};
+
+/// The `(class, trait)` pairs that count as implemented while one of them is
+/// being decided: the fields of a class are looked at once, however many
+/// others hold it, and a class that holds itself does not recurse forever.
+#[derive(Default)]
+pub(crate) struct Satisfying {
+    pairs: HashSet<(Nominal, Builtin)>,
+    /// The same in the order they were met.
+    order: Vec<(Nominal, Builtin)>,
+}
+
+impl Satisfying {
+    /// Counts `pair` as implemented while its fields are looked at. Returns how
+    /// many pairs came before it, or `None` when it is one of them.
+    pub(super) fn assume(&mut self, pair: (Nominal, Builtin)) -> Option<usize> {
+        if !self.pairs.insert(pair) {
+            return None;
+        }
+        self.order.push(pair);
+        Some(self.order.len() - 1)
+    }
+
+    /// Ends what [`Satisfying::assume`] began. A pair that is not implemented
+    /// takes those with it that were met since, whose answer may rest on it.
+    pub(super) fn settle(&mut self, before: usize, implemented: bool) {
+        if !implemented || before == 0 {
+            for pair in self.order.drain(before..) {
+                self.pairs.remove(&pair);
+            }
+        }
+    }
+
+    /// Whether nothing is being decided.
+    #[cfg(test)]
+    pub(crate) fn is_settled(&self) -> bool {
+        self.pairs.is_empty() && self.order.is_empty()
+    }
+}
 
 impl Checker<'_> {
     /// Checks that every field of `class` implements `builtin`, which a

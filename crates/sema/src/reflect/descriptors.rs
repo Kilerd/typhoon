@@ -6,7 +6,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use super::ConstDescriptor;
-use crate::check::{Checker, ConstValue};
+use crate::check::{Checker, ConstValue, FieldDefault};
 use crate::generics::is_builtin_type;
 use crate::hir;
 use crate::types::{EnumBacking, EnumId, TypeId, VariantShape};
@@ -359,12 +359,8 @@ impl Checker<'_> {
             )),
             "index" => Some(ConstValue::Int(i64::from(field_idx))),
             "has_default" => {
-                let has = self
-                    .defaults_by_struct
-                    .get(&struct_id)
-                    .and_then(|defs| defs.get(field_idx as usize))
-                    .is_some_and(Option::is_some);
-                Some(ConstValue::Bool(has))
+                let default = self.field_default(struct_id, field_idx);
+                Some(ConstValue::Bool(default != FieldDefault::Absent))
             }
             "Type" => {
                 self.report_type_prop_as_expr(desc_name, "Type", span);
@@ -615,7 +611,8 @@ impl Checker<'_> {
 
     /// Lowers `f.default` via `self.coerce(const_val.to_expr(span), f.Type)`
     /// (RFC-0016 §4.8 #3), reporting §4.14 #5 when the field has no default or
-    /// the descriptor does not support defaults.
+    /// the descriptor does not support defaults. One without a value was
+    /// reported where it is written.
     fn lower_descriptor_default(
         &mut self,
         desc_name: &str,
@@ -631,12 +628,11 @@ impl Checker<'_> {
             self.report_unavailable_descriptor_prop(desc_name, desc, &ident);
             return self.error_expr(span);
         };
-        let default = self
-            .defaults_by_struct
-            .get(&struct_id)
-            .and_then(|defs| defs.get(field_idx as usize))
-            .and_then(Option::clone);
-        let Some(const_val) = default else {
+        let default = self.field_default(struct_id, field_idx);
+        if default == FieldDefault::Invalid {
+            return self.error_expr(span);
+        }
+        let Some(const_val) = default.value() else {
             let field_name = self.types.class(struct_id).fields[field_idx as usize]
                 .name
                 .clone();
@@ -652,6 +648,14 @@ impl Checker<'_> {
         };
         let field_ty = self.descriptor_ty(desc);
         self.coerce(const_val.to_expr(span), field_ty)
+    }
+
+    fn field_default(&self, struct_id: crate::types::StructId, field_idx: u32) -> FieldDefault {
+        self.defaults_by_struct
+            .get(&struct_id)
+            .and_then(|defaults| defaults.get(field_idx as usize))
+            .cloned()
+            .unwrap_or(FieldDefault::Absent)
     }
 
     /// Reports `` `f.Type` is a type, not a value `` (or `m.ValueType`, §4.14 #6).

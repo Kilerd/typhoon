@@ -1,5 +1,7 @@
 # Self-tests of generic items of several modules.
 
+import diag.types.LabelStyle;
+import sema.mod_tests_support as t;
 import sema.s1b_tests_support as tests;
 
 fn generic_items_of_another_module() -> list<str> {
@@ -151,6 +153,7 @@ fn test_names_that_another_module_keeps_to_itself() {
             "struct `Private` is private to module `shapes` / ^[shapes.Private] `Private` is not `pub` / -[Private] declared here / help: mark it `pub`",
             "union `Own` is private to module `shapes` / ^[shapes.Own] `Own` is not `pub` / -[Own] declared here / help: mark it `pub`",
             "method `secret` of `shapes.Box` is private / ^[secret] `secret` is not `pub` / -[secret] declared here / help: mark it `pub`",
+            "associated function `of` of `shapes.Private` is private / ^[of] `of` is not `pub` / -[of] declared here / help: mark it `pub`",
             "cannot infer type argument `T` for `shapes.Own.A` / ^[shapes.Own.A] cannot infer `T` for this variant / help: annotate the type or write `shapes.Own<T>.A`",
             "cannot infer the type argument `T` of `shapes.Box.quiet` / ^[shapes.Box.quiet(1)] cannot infer `T` for this call / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / help: write the type arguments explicitly, e.g. `shapes.Box<int>.quiet(...)`, or annotate the variable the result is stored in",
             "associated function `quiet` of `shapes.Box` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
@@ -368,6 +371,136 @@ fn test_instances_of_the_types_and_functions_of_one_module() {
     );
 }
 
+# The associated functions that another module keeps to itself, with the type arguments written
+# and inferred: both forms report the same.
+fn test_members_that_an_inferred_call_may_not_use() {
+    tests.rejects_files(
+        "members that an inferred call may not use",
+        [
+            ("main.ty", [
+                "import shapes;",
+                "import shapes.Box as B;",
+                "fn make<T>(x: T) { B.quiet(x); B.shown(x); }",
+                "fn main() {",
+                "    shapes.Box.quiet(1);",
+                "    shapes.Box<int>.quiet(1);",
+                "    let b: B<int> = B.empty();",
+                "    shapes.Opt.quiet(1);",
+                "    shapes.Opt<int>.quiet(1);",
+                "    let a = shapes.Own.of(1);",
+                "    let c = shapes.Own<int>.of(1);",
+                "    shapes.Box.quiet(x=\"s\", y=1);",
+                "    shapes.Box.sized(\"s\", \"s\");",
+                "    make(\"s\");",
+                "    make(1);",
+                "}",
+            ]),
+            ("shapes.ty", [
+                "pub struct Box<T> { x: T | None }",
+                "impl<T> Box<T> {",
+                "    fn quiet(x: T) {}",
+                "    fn sized(x: T, n: int = 0) {}",
+                "    fn empty() -> Self { Self(x=None) }",
+                "    pub fn shown(x: T) { Box.quiet(x); Self.quiet(x); }",
+                "}",
+                "pub union Opt<T> { No, Yes(T) }",
+                "impl<T> Opt<T> { fn quiet(x: T) {} }",
+                "struct Own<T> { x: T }",
+                "impl<T> Own<T> { pub fn of(x: T) -> Self { Self(x=x) } }",
+            ]),
+        ],
+        [
+            "struct `Own` is private to module `shapes` / ^[shapes.Own] `Own` is not `pub` / -[Own] declared here / help: mark it `pub`",
+            "struct `Own` is private to module `shapes` / ^[shapes.Own] `Own` is not `pub` / -[Own] declared here / help: mark it `pub`",
+            "associated function `quiet` of `shapes.Box` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
+            "associated function `quiet` of `shapes.Box` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
+            "associated function `empty` of `shapes.Box` is private / ^[empty] `empty` is not `pub` / -[empty] declared here / help: mark it `pub`",
+            "associated function `quiet` of `shapes.Opt` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
+            "associated function `quiet` of `shapes.Opt` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
+            "associated function `of` of `shapes.Own` is private to module `shapes` / ^[of] `shapes.Own` is not `pub` / -[of] declared here / help: make `shapes.Own` pub; a `pub` method is only visible where its struct is",
+            "associated function `of` of `shapes.Own` is private to module `shapes` / ^[of] `shapes.Own` is not `pub` / -[of] declared here / help: make `shapes.Own` pub; a `pub` method is only visible where its struct is",
+            "`shapes.Box.quiet` has no parameter named `y` / ^[y] unknown keyword argument / -[quiet] `shapes.Box.quiet` declared here",
+            "associated function `sized` of `shapes.Box` is private / ^[sized] `sized` is not `pub` / -[sized] declared here / help: mark it `pub`",
+            "mismatched types: expected `int`, found `str` / ^[\"s\"] expected `int`, found `str`",
+            "associated function `quiet` of `shapes.Box` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / -[make(\"s\")] `make<str>` instantiated here / note: in instantiation of `make<str>` / help: mark it `pub`",
+        ],
+    );
+}
+
+# Both forms report the name where it is called, and where that function is declared.
+fn test_where_a_private_associated_function_is_reported() {
+    let shapes = [
+        "pub struct Box<T> { x: T }",
+        "impl<T> Box<T> { fn quiet(x: T) {} }",
+        "pub union Opt<T> { No, Yes(T) }",
+        "impl<T> Opt<T> { fn quiet(x: T) {} }",
+    ];
+    for row in [("Box", 1), ("Opt", 3)] {
+        let (name, line) = row;
+        let mut declared = shapes[line].find("quiet");
+        for above in range(line) {
+            declared += len(shapes[above]) + 1;
+        }
+        for ty in [name, f"{name}<int>"] {
+            let call = f"fn main() {{ shapes.{ty}.quiet(1); }}";
+            let called = len("import shapes;") + 1 + call.find("quiet");
+            let checked = tests.check_files([
+                ("main.ty", ["import shapes;", call]),
+                ("shapes.ty", shapes),
+            ]);
+            let found: list<str> = [];
+            for diag in checked.diags.items {
+                found.append(diag.message);
+                for label in diag.labels {
+                    let mark = if label.style == LabelStyle.Primary { "^" } else { "-" };
+                    let (file, start, end) = label.span;
+                    found.append(f"{mark}{checked.sources.name(file)}:{start}..{end}");
+                }
+            }
+            let expected = [
+                f"associated function `quiet` of `shapes.{name}` is private",
+                f"^main.ty:{called}..{called + 5}",
+                f"-shapes.ty:{declared}..{declared + 5}",
+            ];
+            t.check_lines(found, expected, call);
+        }
+    }
+}
+
+# What the definition of an item without a bound comes across is dropped, and reported by the
+# first instance, once for each place. A bound makes the definition report it.
+fn test_members_that_the_body_of_a_template_may_not_use() {
+    tests.rejects_files(
+        "members that the body of a template may not use",
+        [
+            ("main.ty", [
+                "import shapes;",
+                "fn show<T>(x: T) { let p = shapes.make(); p.hidden(); p.hidden(); shapes.P.start(); }",
+                "struct Box<T> { x: T }",
+                "impl<T> Box<T> { fn go(self) { shapes.make().hidden(); } }",
+                "union Opt<T> { No, Yes(T) }",
+                "impl<T> Opt<T> { fn go(self) { shapes.make().hidden(); } }",
+                "fn never<T>(x: T) { shapes.make().hidden(); }",
+                "fn held<T: Eq>(x: T) { shapes.make().hidden(); }",
+                "fn main() { show(1); show(\"s\"); Box(x=1).go(); Box(x=\"s\").go(); Opt.Yes(1).go(); held(1); }",
+            ]),
+            ("shapes.ty", [
+                "pub struct P { n: int }",
+                "impl P { fn hidden(self) {} fn start() {} }",
+                "pub fn make() -> P { P(n=1) }",
+            ]),
+        ],
+        [
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / help: mark it `pub`",
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / -[show(1)] `show<int>` instantiated here / note: in instantiation of `show<int>` / help: mark it `pub`",
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / -[show(1)] `show<int>` instantiated here / note: in instantiation of `show<int>` / help: mark it `pub`",
+            "associated function `start` of `shapes.P` is private / ^[start] `start` is not `pub` / -[start] declared here / -[show(1)] `show<int>` instantiated here / note: in instantiation of `show<int>` / help: mark it `pub`",
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / -[go] `Box<int>.go` instantiated here / note: in instantiation of `Box<int>.go` / help: mark it `pub`",
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / -[go] `Opt<int>.go` instantiated here / note: in instantiation of `Opt<int>.go` / help: mark it `pub`",
+        ],
+    );
+}
+
 pub fn run() {
     test_generic_items_of_another_module();
     test_names_that_another_module_keeps_to_itself();
@@ -376,4 +509,7 @@ pub fn run() {
     test_a_mistake_in_an_instance_that_another_module_requests();
     test_names_of_another_module_that_are_not_what_they_are_used_as();
     test_instances_of_the_types_and_functions_of_one_module();
+    test_members_that_an_inferred_call_may_not_use();
+    test_where_a_private_associated_function_is_reported();
+    test_members_that_the_body_of_a_template_may_not_use();
 }

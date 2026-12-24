@@ -1,0 +1,31 @@
+pub struct Box<T> {
+    x: T | None
+}
+
+impl<T> Box<T> {
+    fn quiet(x: T) {}
+
+    fn empty() -> Self {
+        Self(x=None)
+    }
+
+    pub fn shown(x: T) {
+        Box.quiet(x);
+        Self.quiet(x);
+    }
+
+    pub fn get(self) {}
+}
+
+pub union Opt<T> {
+    No
+    Yes(T)
+}
+
+impl<T> Opt<T> {
+    fn quiet(x: T) {}
+
+    pub fn shown(x: T) {
+        Opt.quiet(x);
+    }
+}

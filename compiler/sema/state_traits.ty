@@ -265,8 +265,8 @@ pub fn nominal_trait_key(nominal: Nominal, builtin: BuiltinTrait) -> tuple<int, 
 #
 # The four `NominalFns` become the `HirProtocols` of the program. `synth`
 # memoizes the synthesized functions and `pending` queues their bodies.
-# `derive_failed` and `satisfying` hold `nominal_trait_key`s: the pairs whose
-# derivation was reported to fail, and those being decided right now.
+# `derive_failed` holds the `nominal_trait_key`s of the pairs whose derivation was
+# reported to fail, and `satisfying` those that are being decided.
 pub struct Traits {
     infos: list<TraitInfo>
     by_name: dict<str, int>
@@ -284,7 +284,39 @@ pub struct Traits {
     pending: SynthQueue
     derive_failed: set<tuple<int, int, int>>
     conformance: ConformanceQueue
-    satisfying: set<tuple<int, int, int>>
+    satisfying: Satisfying
+}
+
+# The pairs that count as implemented while one of them is being decided, in the order they
+# were met: the fields of a type are looked at once, however many others hold it, and a type
+# that holds itself does not recurse forever.
+pub struct Satisfying {
+    pairs: set<tuple<int, int, int>>
+    order: list<tuple<int, int, int>>
+}
+
+impl Satisfying {
+    # Counts `pair` as implemented while its fields are looked at. Returns how many pairs came
+    # before it, or `None` when it is one of them.
+    pub fn assume(self, pair: tuple<int, int, int>) -> int | None {
+        if pair in self.pairs {
+            return None;
+        }
+        self.pairs.add(pair);
+        self.order.append(pair);
+        return len(self.order) - 1;
+    }
+
+    # Ends what `assume` began. A pair that is not implemented takes those with it that were
+    # met since, whose answer may rest on it.
+    pub fn settle(self, before: int, implemented: bool) {
+        if implemented and before > 0 {
+            return;
+        }
+        while len(self.order) > before {
+            self.pairs.discard(self.order.pop());
+        }
+    }
 }
 
 impl Traits {
@@ -306,7 +338,7 @@ impl Traits {
             pending=SynthQueue.new(),
             derive_failed=set(),
             conformance=ConformanceQueue.new(),
-            satisfying=set(),
+            satisfying=Satisfying(pairs=set(), order=[]),
         );
     }
 

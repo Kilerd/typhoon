@@ -1,21 +1,20 @@
-# Insertion-ordered lookup tables of the checker state.
+# Lookup tables of the checker state.
 #
-# Each table keeps the order its keys were first inserted in beside a `dict` or
-# a `set`. The order is what `retain` and `truncate` walk when a
-# definition-time check is rolled back, so no `dict` is ever iterated.
+# A table that a definition-time check may add to keeps the order its keys were
+# first inserted in beside a `dict` or a `set`. The order is what `retain` and
+# `truncate` walk when the check is rolled back, so no `dict` is ever iterated.
 
 import sema.symbols.StructEntry;
 import sema.types_defs.Nominal;
 
-# The declared structs, and the instances of generic ones, by key.
+# The declared structs by key. The instances of generic ones have none.
 pub struct StructTable {
-    order: list<str>
     entries: dict<str, StructEntry>
 }
 
 impl StructTable {
     pub fn new() -> Self {
-        return StructTable(order=[], entries={});
+        return StructTable(entries={});
     }
 
     pub fn contains(self, key: str) -> bool {
@@ -30,23 +29,7 @@ impl StructTable {
     }
 
     pub fn insert(self, key: str, entry: StructEntry) {
-        if key not in self.entries {
-            self.order.append(key);
-        }
         self.entries[key] = entry;
-    }
-
-    # Forgets the structs with an id of `structs` or more.
-    pub fn retain(self, structs: int) {
-        let kept: list<str> = [];
-        for key in self.order {
-            if self.entries[key].id < structs {
-                kept.append(key);
-            } else {
-                let _ = self.entries.pop(key);
-            }
-        }
-        self.order = kept;
     }
 }
 

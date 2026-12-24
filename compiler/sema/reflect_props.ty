@@ -11,6 +11,7 @@ import sema.reflect_desc;
 import sema.state.Checker;
 import sema.state_fn.ConstDescriptor;
 import sema.symbols.ConstValue;
+import sema.symbols.FieldDefault;
 import sema.types_enums.EnumBacking;
 import sema.types_enums.VariantShape;
 import sema.types_names;
@@ -65,7 +66,7 @@ pub fn descriptor_property(
                 }
                 "index" => { return ConstValue.Int(field); }
                 "has_default" => {
-                    return ConstValue.Bool(default_of(c, struct_id, field) is not None);
+                    return ConstValue.Bool(default_of(c, struct_id, field) != FieldDefault.Absent);
                 }
                 _ => {}
             }
@@ -177,18 +178,16 @@ fn member_value(
 # ---- Defaults ----
 
 # The default of a field of the struct `struct_id`.
-fn default_of(c: Checker, struct_id: int, field: int) -> ConstValue | None {
-    if struct_id not in c.defaults_by_struct {
-        return None;
-    }
-    let defaults = c.defaults_by_struct[struct_id];
+fn default_of(c: Checker, struct_id: int, field: int) -> FieldDefault {
+    let defaults = c.field_defaults(struct_id);
     if field >= len(defaults) {
-        return None;
+        return FieldDefault.Absent;
     }
     return defaults[field];
 }
 
-# `f.default` as a value of the type of the field, for the descriptor `desc` bound to `name`.
+# `f.default` as a value of the type of the field, for the descriptor `desc` bound to `name`. A
+# default without a value was reported where it is written.
 fn field_default(
     c: Checker,
     name: str,
@@ -197,7 +196,11 @@ fn field_default(
 ) -> HirExpr {
     match desc {
         ConstDescriptor.StructField(struct_id=struct_id, field_idx=field) => {
-            let value = default_of(c, struct_id, field);
+            let default = default_of(c, struct_id, field);
+            if default == FieldDefault.Invalid {
+                return c.error_expr(span);
+            }
+            let value = default.value();
             if value is not None {
                 return c.coerce(value.to_expr(span), reflect_desc.descriptor_ty(c, desc));
             }

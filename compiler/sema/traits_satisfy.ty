@@ -58,14 +58,15 @@ fn nominal_satisfies(c: Checker, nominal: Nominal, trait_id: int) -> bool {
     if key in c.traits.derive_failed {
         return False;
     }
-    # A cycle through the type itself, as in `next: Node<T> | None`, counts as implemented.
-    if key in c.traits.satisfying {
+    # A cycle through the type itself, as in `next: Node<T> | None`, counts as implemented, and
+    # so does a type the fields before came across.
+    let before = c.traits.satisfying.assume(key);
+    if before is None {
         return True;
     }
-    c.traits.satisfying.add(key);
     let fields = [field[1] for field in traits_conform.member_fields(c, nominal)];
     let ok = all_satisfy(c, fields, trait_id);
-    c.traits.satisfying.discard(key);
+    c.traits.satisfying.settle(before, ok);
     return ok;
 }
 

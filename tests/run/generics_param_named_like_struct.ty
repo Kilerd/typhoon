@@ -1,0 +1,78 @@
+# A type parameter may have the name of a struct, and then `Box<T>` in the body of a generic
+# item is not the `Box<T>` of that struct: checking the definition leaves the defaults of the
+# fields of the latter alone.
+# milestone: M3
+# expect: True b True 7
+# expect: True 5 8
+# expect: True 5
+# expect: b 5 b
+# expect: b flag name none
+
+struct T {
+    n: int = 7
+}
+
+struct K {
+    n: int = 8
+}
+
+struct Box<U> {
+    x: U
+    flag: bool = True
+    name: str = "b"
+    none: U | None = None
+}
+
+struct Two<A, B> {
+    a: A
+    b: B
+    n: int = 5
+}
+
+impl<U> Box<U> {
+    fn of(x: U) -> Self {
+        Self(x=x)
+    }
+
+    fn two(self) -> Two<U, U> {
+        Two(a=self.x, b=self.x)
+    }
+}
+
+fn first() -> Box<T> {
+    Box<T>(x=T())
+}
+
+fn both() -> Two<T, K> {
+    Two(a=T(), b=K())
+}
+
+fn wrap<T>(x: T) -> Box<T> {
+    Box<T>(x=x)
+}
+
+fn pair<K, T>(k: K, t: T) -> Two<T, K> {
+    Two(a=t, b=k)
+}
+
+fn held<T: Eq>(x: T) -> bool {
+    let b = Box<T>(x=x);
+    b.flag and b.x == x
+}
+
+fn main() {
+    let b = Box<T>(x=T());
+    let c: Box<T> = Box(x=T());
+    let d = Box(x=T());
+    print(b.flag, c.name, d.none is None, first().x.n);
+    print(wrap(3).flag, both().n, both().b.n);
+    print(held(1), pair(K(), T()).n);
+    print(Box.of(T()).name, Box.of(T()).two().n, wrap(T()).name);
+    let mut names = "b";
+    const for f in @fields(Box<T>) {
+        const if f.has_default {
+            names += " " + f.name;
+        }
+    }
+    print(names);
+}

@@ -1,0 +1,43 @@
+# A trait that cannot be derived for a type is reported by the instances of a generic item
+# that needs it, also when its definition came across it first: what the definition finds
+# besides dropped `Result`s does not count as reported.
+# milestone: M3
+# errors: 2
+# error: cannot derive `Eq` for `Box<Plain>`: the field `x` has type `Plain`, which does not implement `Eq`
+# error: `same<int>` instantiated here
+# error: cannot derive `Repr` for `Box<Plain>`: the field `x` has type `Plain`, which does not implement `Repr`
+# error: in instantiation of `Holder<int>.show`
+
+struct Plain {
+    n: int
+}
+
+@derive(Eq, Repr)
+struct Box<T> {
+    x: T
+}
+
+fn known(b: Box<Plain>) {}
+
+fn same<T>(x: T) {
+    let b = Box(x=Plain(n=1));
+    if b == b {
+        print("same");
+    }
+}
+
+struct Holder<T> {
+    x: T
+}
+
+impl<T> Holder<T> {
+    fn show(self, b: Box<Plain>) {
+        print(b);
+    }
+}
+
+fn main() {
+    same(1);
+    same("s");
+    Holder(x=1).show(Box(x=Plain(n=1)));
+}

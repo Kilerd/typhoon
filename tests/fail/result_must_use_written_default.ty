@@ -1,0 +1,397 @@
+# `f.has_default` tells whether the declaration has a default, even where its value is not known.
+# The definitions below come to `Tag<int>` 64 types deep, where the `Box<int>` of its default is
+# one too many. Each is still told what its own branch drops, and `fetch(f.default)` is left to the
+# instance. The program itself has a `Box<int>` before, and 10,000 instances in all (DESIGN 4.5,
+# RFC-0016 4.8).
+# milestone: M3
+# errors: 2
+# error: unused `Result` value
+# error: this `Result<int, str>` may hold an error that would be silently dropped
+# error: this `Result<str, str>` may hold an error that would be silently dropped
+# error: |                 int.parse("1");
+# error: |                 fetch(f.default);
+
+struct Box<T> {
+    x: T
+}
+
+struct Tag<T> {
+    x: T
+    tag: str = @type_name(Box<T>)
+}
+
+fn fetch<T>(x: T) -> Result<T, str> {
+    Err("bad")
+}
+
+struct P1<T> {
+    t: Tag<T>
+}
+
+struct P2<T> {
+    p: P1<T>
+}
+
+struct P3<T> {
+    p: P2<T>
+}
+
+struct P4<T> {
+    p: P3<T>
+}
+
+struct P5<T> {
+    p: P4<T>
+}
+
+struct P6<T> {
+    p: P5<T>
+}
+
+struct P7<T> {
+    p: P6<T>
+}
+
+struct P8<T> {
+    p: P7<T>
+}
+
+struct P9<T> {
+    p: P8<T>
+}
+
+struct P10<T> {
+    p: P9<T>
+}
+
+struct P11<T> {
+    p: P10<T>
+}
+
+struct P12<T> {
+    p: P11<T>
+}
+
+struct P13<T> {
+    p: P12<T>
+}
+
+struct P14<T> {
+    p: P13<T>
+}
+
+struct P15<T> {
+    p: P14<T>
+}
+
+struct P16<T> {
+    p: P15<T>
+}
+
+struct P17<T> {
+    p: P16<T>
+}
+
+struct P18<T> {
+    p: P17<T>
+}
+
+struct P19<T> {
+    p: P18<T>
+}
+
+struct P20<T> {
+    p: P19<T>
+}
+
+struct P21<T> {
+    p: P20<T>
+}
+
+struct P22<T> {
+    p: P21<T>
+}
+
+struct P23<T> {
+    p: P22<T>
+}
+
+struct P24<T> {
+    p: P23<T>
+}
+
+struct P25<T> {
+    p: P24<T>
+}
+
+struct P26<T> {
+    p: P25<T>
+}
+
+struct P27<T> {
+    p: P26<T>
+}
+
+struct P28<T> {
+    p: P27<T>
+}
+
+struct P29<T> {
+    p: P28<T>
+}
+
+struct P30<T> {
+    p: P29<T>
+}
+
+struct P31<T> {
+    p: P30<T>
+}
+
+struct P32<T> {
+    p: P31<T>
+}
+
+struct P33<T> {
+    p: P32<T>
+}
+
+struct P34<T> {
+    p: P33<T>
+}
+
+struct P35<T> {
+    p: P34<T>
+}
+
+struct P36<T> {
+    p: P35<T>
+}
+
+struct P37<T> {
+    p: P36<T>
+}
+
+struct P38<T> {
+    p: P37<T>
+}
+
+struct P39<T> {
+    p: P38<T>
+}
+
+struct P40<T> {
+    p: P39<T>
+}
+
+struct P41<T> {
+    p: P40<T>
+}
+
+struct P42<T> {
+    p: P41<T>
+}
+
+struct P43<T> {
+    p: P42<T>
+}
+
+struct P44<T> {
+    p: P43<T>
+}
+
+struct P45<T> {
+    p: P44<T>
+}
+
+struct P46<T> {
+    p: P45<T>
+}
+
+struct P47<T> {
+    p: P46<T>
+}
+
+struct P48<T> {
+    p: P47<T>
+}
+
+struct P49<T> {
+    p: P48<T>
+}
+
+struct P50<T> {
+    p: P49<T>
+}
+
+struct P51<T> {
+    p: P50<T>
+}
+
+struct P52<T> {
+    p: P51<T>
+}
+
+struct P53<T> {
+    p: P52<T>
+}
+
+struct P54<T> {
+    p: P53<T>
+}
+
+struct P55<T> {
+    p: P54<T>
+}
+
+struct P56<T> {
+    p: P55<T>
+}
+
+struct P57<T> {
+    p: P56<T>
+}
+
+struct P58<T> {
+    p: P57<T>
+}
+
+struct P59<T> {
+    p: P58<T>
+}
+
+struct P60<T> {
+    p: P59<T>
+}
+
+struct P61<T> {
+    p: P60<T>
+}
+
+struct P62<T> {
+    p: P61<T>
+}
+
+struct P63<T> {
+    p: P62<T>
+}
+
+# `Ni<T>` is 2 ** (i + 1) - 1 instances.
+struct N0<T> {
+    v: T
+}
+
+struct N1<T> {
+    a: N0<list<T>>
+    b: N0<tuple<T, int>>
+}
+
+struct N2<T> {
+    a: N1<list<T>>
+    b: N1<tuple<T, int>>
+}
+
+struct N3<T> {
+    a: N2<list<T>>
+    b: N2<tuple<T, int>>
+}
+
+struct N4<T> {
+    a: N3<list<T>>
+    b: N3<tuple<T, int>>
+}
+
+struct N5<T> {
+    a: N4<list<T>>
+    b: N4<tuple<T, int>>
+}
+
+struct N6<T> {
+    a: N5<list<T>>
+    b: N5<tuple<T, int>>
+}
+
+struct N7<T> {
+    a: N6<list<T>>
+    b: N6<tuple<T, int>>
+}
+
+struct N8<T> {
+    a: N7<list<T>>
+    b: N7<tuple<T, int>>
+}
+
+struct N9<T> {
+    a: N8<list<T>>
+    b: N8<tuple<T, int>>
+}
+
+struct N10<T> {
+    a: N9<list<T>>
+    b: N9<tuple<T, int>>
+}
+
+struct N11<T> {
+    a: N10<list<T>>
+    b: N10<tuple<T, int>>
+}
+
+struct N12<T> {
+    a: N11<list<T>>
+    b: N11<tuple<T, int>>
+}
+
+# 9,931 instances. The others are `Box<int>`, `P63<int>` with all it holds, `fetch<str>`, and one
+# of each definition.
+fn pad(
+    a: N12<int>,
+    b: N9<int>,
+    c: N8<int>,
+    d: N6<int>,
+    e: N5<int>,
+    f: N3<int>,
+    g: N0<int>,
+) {}
+
+fn drop_one<T>(x: T) {
+    let p: P63<int> | None = None;
+    const for f in @fields(Tag<int>) {
+        const if f.name == "tag" {
+            const if f.has_default {
+                int.parse("1");
+            } else {
+                int.parse("2");
+            }
+        }
+    }
+}
+
+fn drop_default<T>(x: T) {
+    let p: P63<int> | None = None;
+    const for f in @fields(Tag<int>) {
+        const if f.name == "tag" {
+            const if f.has_default {
+                fetch(f.default);
+            }
+        }
+    }
+}
+
+fn drop_none<T>(x: T) {
+    let p: P63<int> | None = None;
+    const for f in @fields(Tag<int>) {
+        const if f.name == "tag" {
+            const if not f.has_default {
+                int.parse("3");
+            }
+        }
+    }
+}
+
+fn main() {
+    let b = Box(x=1);
+    let p: P63<int> | None = None;
+    drop_one(1);
+    drop_default(1);
+    drop_none(1);
+}

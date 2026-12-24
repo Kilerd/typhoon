@@ -505,6 +505,90 @@ fn main() {
 }
 
 #[test]
+fn a_type_parameter_named_like_a_struct_leaves_its_instances_alone() {
+    // The definitions of `wrap` and `held` are checked with a type `T` that is
+    // not the struct, so their `Box<T>` is not that of `first` and `main`.
+    let ir = ok("struct T { n: int }
+
+struct Box<U> { x: U, flag: bool = True }
+
+fn first() -> Box<T> {
+    return Box<T>(x=T(n=1));
+}
+
+fn wrap<T>(x: T) -> Box<T> {
+    return Box<T>(x=x);
+}
+
+fn held<T: Eq>(x: T) -> bool {
+    return Box(x=x).flag;
+}
+
+fn main() {
+    let a = Box<T>(x=T(n=2));
+    let b = Box(x=T(n=3));
+    print(first().flag, wrap(4).flag, held(5), a.flag, b.flag);
+}
+");
+    // Each of the five takes the default.
+    assert_eq!(ir.matches("flag=True:bool").count(), 5, "{ir}");
+}
+
+#[test]
+fn compile_error_is_never_taken_for_a_dropped_result() {
+    let never = "fn never<T>(x: T) { @compile_error(\"unused `Result` value\"); }\n";
+    ok(&format!("{never}\nfn main() {{}}\n"));
+    let rendered = rejects(
+        &format!("{never}\nfn main() {{\n    never(1);\n    never(\"s\");\n}}\n"),
+        &["in instantiation of `never<int>`"],
+    );
+    assert_eq!(errors(&rendered), 1, "{rendered}");
+    // The definition still reports a real one, which the instance does not
+    // repeat, and leaves the other to the instance.
+    let rendered = rejects(
+        "fn fails() -> Result<int, str> { return Ok(1); }
+
+fn both<T>(x: T) { fails(); @compile_error(\"unused `Result` value\"); }
+
+fn main() { both(1); }
+",
+        &["this `Result<int, str>` may hold an error"],
+    );
+    assert_eq!(errors(&rendered), 2, "{rendered}");
+    assert_eq!(
+        rendered.matches("in instantiation of `both<int>`").count(),
+        1,
+        "{rendered}"
+    );
+}
+
+#[test]
+fn an_instance_reports_a_derivation_that_failed_at_the_definition() {
+    let src = "struct S { n: int }
+
+@derive(Eq)
+struct Box<T> { x: T }
+
+fn known(b: Box<S>) {}
+
+fn same<T>(x: T) -> bool {
+    let b = Box(x=S(n=1));
+    return b == b;
+}
+
+fn main() { print(same(1), same(\"s\")); }
+";
+    let rendered = rejects(
+        src,
+        &[
+            "cannot derive `Eq` for `Box<S>`",
+            "in instantiation of `same<int>`",
+        ],
+    );
+    assert_eq!(errors(&rendered), 1, "{rendered}");
+}
+
+#[test]
 fn recursion_with_the_same_type_arguments_is_fine() {
     let src = "fn count<T>(xs: list<T>, i: int) -> int {
     if i == len(xs) {

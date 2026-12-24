@@ -17,6 +17,7 @@ import sema.generics_inst;
 import sema.generics_queries;
 import sema.hir_nodes.HirExpr;
 import sema.mod_names;
+import sema.mod_visibility;
 import sema.rules_names;
 import sema.state.Checker;
 import sema.symbols.MethodDecl;
@@ -83,6 +84,8 @@ impl GenericAssociated for Checker {
         if func is None {
             return self.error_expr(span);
         }
+        # As for the explicit form, `Stack<int>.empty()`.
+        self.check_member(func, method.span);
         return generics_calls.call_instance(self, site, func, inferred);
     }
 }

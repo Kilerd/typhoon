@@ -92,6 +92,36 @@ impl ConstValue {
     }
 }
 
+/// The default of a struct field (DESIGN §3.8).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FieldDefault {
+    /// The declaration has none.
+    Absent,
+    /// The one written has no value. That was reported, unless the instance it
+    /// belongs to is rolled back.
+    Invalid,
+    Value(ConstValue),
+}
+
+impl FieldDefault {
+    /// What a declaration says that has a default if `written`, which was found
+    /// to be `value`.
+    pub(crate) fn new(written: bool, value: Option<ConstValue>) -> Self {
+        match value {
+            Some(value) => Self::Value(value),
+            None if written => Self::Invalid,
+            None => Self::Absent,
+        }
+    }
+
+    pub(crate) fn value(&self) -> Option<&ConstValue> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Absent | Self::Invalid => None,
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Evaluates `expr` as a constant, reporting why it is not one. An error
     /// node is no constant without a diagnostic of its own.

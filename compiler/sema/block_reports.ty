@@ -14,13 +14,12 @@ import sema.block_types.NoValue;
 import sema.block_types.Outcome;
 import sema.block_types.SemiStmt;
 import sema.block_types.Sink;
+import sema.block_types.Unused;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
 import sema.must_use;
 import sema.must_use.Seek;
-import sema.must_use.UNUSED_RESULT;
 import sema.state.Checker;
-import sema.state_tables;
 import sema.types_defs;
 import sema.types_names;
 
@@ -61,7 +60,7 @@ impl BlockReports for Checker {
     fn report_unused(self, semi: SemiStmt) {
         let unused = semi.unused;
         if unused is not None {
-            self.error(unused);
+            self.error_unused(unused);
         }
     }
 
@@ -70,22 +69,17 @@ impl BlockReports for Checker {
     # replacement is made only for an unused `Result`, which the pass keeps; its
     # instances then leave the statement to the definition.
     fn report_replacing(self, diag: diag_types.Diagnostic, semi: SemiStmt) {
-        let unused = semi.unused;
         let rule = self.generics.must_use;
         if rule.in_pass {
             # The pass keeps nothing else: every instance reports it.
-            if unused is None {
-                return;
-            }
-            if unused.message != UNUSED_RESULT {
+            if not is_must_use(semi.unused) {
                 return;
             }
             rule.replaced.add(semi.stmt);
-            rule.kept.add(state_tables.diag_key(diag.message, diag.labels[0].span));
         } else if semi.stmt in rule.replaced {
             return;
         }
-        self.error(diag);
+        self.error_kept(diag);
     }
 
     # Reports the tail `expr` of a block in discard context when its value, `value`,
@@ -105,7 +99,7 @@ impl BlockReports for Checker {
         }
         rule.reported.add(value.span);
         if is_result {
-            self.error(self.unused_result_diag(value));
+            self.error_kept(self.unused_result_diag(value));
         } else if by == Discarded.Return {
             report_returned_nothing(self, expr, value);
         } else {
@@ -128,6 +122,17 @@ impl BlockReports for Checker {
         diag.add_label(expr.span, f"a value of type `{self.types.name(target)}` is expected here");
         diag.add_help(help);
         self.error(diag);
+    }
+}
+
+# Whether `unused` is the diagnostic of a dropped `Result`.
+fn is_must_use(unused: Unused | None) -> bool {
+    if unused is None {
+        return False;
+    }
+    match unused {
+        Unused.MustUse(_) => { return True; }
+        Unused.Value(_) => { return False; }
     }
 }
 

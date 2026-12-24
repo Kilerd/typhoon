@@ -1,7 +1,7 @@
 //! Programs of several modules (RFC-0005): what `check_program` accepts,
 //! the symbols it gives every item, and the diagnostics it reports.
 
-use typhoon_diag::{Diagnostics, SourceMap, render_all};
+use typhoon_diag::{Diagnostics, Label, SourceMap, render_all};
 use typhoon_loader::{MemoryProvider, load};
 use typhoon_sema::{check_module, check_program, hir};
 
@@ -30,6 +30,30 @@ fn err(files: &[(&str, &'static str)]) -> String {
         Ok(_) => panic!("expected the program to be rejected"),
         Err(rendered) => rendered,
     }
+}
+
+/// The diagnostics of the rejected program `files`: the message of each, and
+/// its labels as `file:start..end`, by the byte offsets, the primary one first.
+fn labels(files: &[(&str, &'static str)]) -> Vec<(String, Vec<String>)> {
+    let provider = MemoryProvider::with(files.iter().copied());
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let modules = load(&provider, "main.ty".as_ref(), &mut sources, &mut diags)
+        .expect("the entry file exists");
+    assert!(check_program(&modules, &mut diags).is_none());
+    let place = |label: &Label| {
+        let file = sources.name(label.span.file);
+        format!("{file}:{}..{}", label.span.start, label.span.end)
+    };
+    diags
+        .iter()
+        .map(|diag| {
+            let (primary, others): (Vec<_>, Vec<_>) = diag.labels.iter().partition(|l| l.primary);
+            assert_eq!(primary.len(), 1, "{}", diag.message);
+            let places = primary.into_iter().chain(others).map(place).collect();
+            (diag.message.clone(), places)
+        })
+        .collect()
 }
 
 fn symbols(program: &hir::Program) -> Vec<&str> {
@@ -266,6 +290,77 @@ fn builtin_type_names_resolve_before_a_module_alias() {
         ),
     ]);
     assert!(symbols(&program).contains(&"ty_user_str$shout"));
+}
+
+#[test]
+fn inferred_type_arguments_do_not_open_a_private_associated_function() {
+    let shapes = "pub struct Box<T> { x: T }\n\nimpl<T> Box<T> {\n    fn quiet(x: T) {}\n    \
+                  pub fn shown(x: T) { Box.quiet(x); }\n}\n\npub union Opt<T> { No, Yes(T) }\n\n\
+                  impl<T> Opt<T> {\n    fn quiet(x: T) {}\n    \
+                  pub fn shown(x: T) { Opt.quiet(x); }\n}\n";
+    for (ty, inferred, written) in [
+        (
+            "Box",
+            "import shapes;\n\nfn main() { shapes.Box.quiet(1); }\n",
+            "import shapes;\n\nfn main() { shapes.Box<int>.quiet(1); }\n",
+        ),
+        (
+            "Opt",
+            "import shapes;\n\nfn main() { shapes.Opt.quiet(1); }\n",
+            "import shapes;\n\nfn main() { shapes.Opt<int>.quiet(1); }\n",
+        ),
+    ] {
+        // Both forms report the name where it is called, and where that
+        // function is declared.
+        let declared = shapes.find(&format!("impl<T> {ty}<T>")).expect("its impl");
+        let declared = declared + shapes[declared..].find("quiet").expect("its function");
+        for main in [inferred, written] {
+            let called = main.find("quiet").expect("the call");
+            let found = labels(&[("main.ty", main), ("shapes.ty", shapes)]);
+            let expected = (
+                format!("associated function `quiet` of `shapes.{ty}` is private"),
+                vec![
+                    format!("main.ty:{called}..{}", called + 5),
+                    format!("shapes.ty:{declared}..{}", declared + 5),
+                ],
+            );
+            assert_eq!(found, [expected], "{main}");
+        }
+    }
+    ok(&[
+        (
+            "main.ty",
+            "import shapes;\n\nfn main() {\n    shapes.Box.shown(1);\n    shapes.Opt.shown(1);\n}\n",
+        ),
+        ("shapes.ty", shapes),
+    ]);
+}
+
+#[test]
+fn an_instance_reports_the_private_members_its_definition_came_across() {
+    let shapes = "pub struct P { n: int }\n\nimpl P {\n    fn hidden(self) {}\n}\n\n\
+                  pub fn make() -> P { P(n=1) }\n";
+    let main = "import shapes;\n\nfn show<T>(x: T) { shapes.make().hidden(); }\n\n\
+                struct Box<T> { x: T }\n\nimpl<T> Box<T> {\n    \
+                fn show(self) { shapes.make().hidden(); }\n}\n\nfn main() {\n    \
+                show(1);\n    show(\"s\");\n    Box(x=1).show();\n}\n";
+    let rendered = err(&[("main.ty", main), ("shapes.ty", shapes)]);
+    // Once for each place, not for each instance.
+    let message = "error: method `hidden` of `shapes.P` is private";
+    assert_eq!(rendered.matches(message).count(), 2, "{rendered}");
+    assert_eq!(rendered.matches("error: ").count(), 2, "{rendered}");
+    for instance in ["show<int>", "Box<int>.show"] {
+        let note = format!("in instantiation of `{instance}`");
+        assert!(rendered.contains(&note), "{rendered}");
+    }
+    // Without an instance there is nothing to report.
+    ok(&[
+        (
+            "main.ty",
+            "import shapes;\n\nfn show<T>(x: T) { shapes.make().hidden(); }\n\nfn main() {}\n",
+        ),
+        ("shapes.ty", shapes),
+    ]);
 }
 
 #[test]

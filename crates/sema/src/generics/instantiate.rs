@@ -6,7 +6,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use super::{Frame, Pending, bind, count, shorten, symbol_safe};
-use crate::check::{Checker, FnSig, ParamSig, StructEntry};
+use crate::check::{Checker, FnSig, ParamSig};
 use crate::hir;
 use crate::types::{Nominal, TypeId};
 
@@ -131,18 +131,7 @@ impl Checker<'_> {
 
         self.types.set_fields(id, fields);
         self.types.end_instantiation();
-        self.defaults_by_struct.insert(id, defaults.clone());
-        // Keyed by the instance name, which is not an identifier, so no
-        // source name can ever look it up; the constructor finds its field
-        // defaults here.
-        self.classes.insert(
-            self.types.struct_key(id),
-            StructEntry {
-                id,
-                name_span: decl.name.span,
-                defaults,
-            },
-        );
+        self.defaults_by_struct.insert(id, defaults);
         ty
     }
 
@@ -184,6 +173,9 @@ impl Checker<'_> {
             self.generics.templates[index].poisoned = true;
             return None;
         }
+        // Counted before its signature is resolved, which may instantiate
+        // types in turn (`fn make<T>(x: T) -> Wrap<T>`).
+        self.generics.count += 1;
 
         env.extend(bind(&decl.generics, &args));
         // Inside a method, `Self` is the struct or enum instance (DESIGN §3.11).
@@ -201,7 +193,6 @@ impl Checker<'_> {
 
         let id = hir::FuncId(self.sigs.len() as u32);
         self.sigs.push(sig);
-        self.generics.count += 1;
         self.generics.templates[index].instances.insert(args, id);
         let mut stack = self.generics.stack.clone();
         stack.push(frame);

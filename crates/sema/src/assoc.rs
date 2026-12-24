@@ -11,7 +11,7 @@
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use crate::check::{Checker, ConstValue};
+use crate::check::{Checker, FieldDefault};
 use crate::exprs::describe_fields;
 use crate::generics::{Site, Slot};
 use crate::hir;
@@ -466,25 +466,9 @@ impl Checker<'_> {
         let Some(func) = self.assoc_instance(name, bindings, method, span) else {
             return self.error_expr(span);
         };
-        let sig = &self.sigs[func.index()];
-        let ret = sig.ret;
-        let params: Vec<(String, TypeId, Span, Option<ConstValue>)> = sig
-            .params
-            .iter()
-            .map(|p| (p.name.clone(), p.ty, p.span, p.default.clone()))
-            .collect();
-        let Some((args, eval_order)) = self.finish_args(&site, &params, checked) else {
-            return self.error_expr(span);
-        };
-        hir::Expr {
-            kind: hir::ExprKind::Call {
-                func,
-                args,
-                eval_order,
-            },
-            ty: ret,
-            span,
-        }
+        // As for the explicit form, `Stack<int>.empty()`.
+        self.check_member(func, method.span);
+        self.call_instance(&site, func, checked)
     }
 
     /// The associated function `method` of the generic struct or enum `name`,
@@ -609,9 +593,9 @@ impl Checker<'_> {
             .map(|f| (f.name.clone(), f.ty))
             .collect();
         let defaults = self
-            .classes
-            .get(&self.types.struct_key(class))
-            .map(|c| c.defaults.clone())
+            .defaults_by_struct
+            .get(&class)
+            .cloned()
             .unwrap_or_default();
         let Some((fields, eval_order)) =
             self.keyword_fields(&class_name, &fields, &defaults, callee_span, args, span)
@@ -638,7 +622,7 @@ impl Checker<'_> {
         &mut self,
         class_name: &str,
         fields: &[(String, TypeId)],
-        defaults: &[Option<ConstValue>],
+        defaults: &[FieldDefault],
         callee_span: Span,
         args: &[ast::Arg],
         span: Span,
@@ -709,7 +693,7 @@ impl Checker<'_> {
     fn fill_defaults(
         &mut self,
         fields: &[(String, TypeId)],
-        defaults: &[Option<ConstValue>],
+        defaults: &[FieldDefault],
         callee_span: Span,
         slots: &mut [Option<hir::Expr>],
     ) -> Result<(), Vec<String>> {
@@ -718,7 +702,7 @@ impl Checker<'_> {
             if slot.is_some() {
                 continue;
             }
-            match defaults.get(index).and_then(|d| d.clone()) {
+            match defaults.get(index).and_then(FieldDefault::value) {
                 Some(default) => {
                     let expr = default.to_expr(callee_span);
                     *slot = Some(self.coerce(expr, fields[index].1));

@@ -187,8 +187,6 @@ fn test_module_spellings() {
 
     t.check_str(types.symbol_name(pair), "geo$Pair<geo$shapes$Circle, int>", "symbol");
     t.check_str(types.struct_symbol(local_id), "Local", "entry symbol");
-    t.check_str(types.struct_key(local_id), "Local", "entry key");
-    t.check_str(types.struct_key(pair_id), "geo.Pair<geo$shapes$Circle, int>", "instance key");
     let nominal = Nominal.Struct(pair_id);
     t.check_str(types.nominal_bare_name(nominal), "Pair<Circle, int>", "recorded bare name");
     t.check_str(types.bare_nominal_text(nominal), "Pair<Circle, int>", "rendered bare name");

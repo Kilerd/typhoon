@@ -87,6 +87,35 @@ impl ConstValue {
     }
 }
 
+# The default of a struct field: the declaration has none (`Absent`), or the one written has
+# no value (`Invalid`). That was reported, unless the instance it belongs to is rolled back.
+@derive(Eq)
+pub union FieldDefault {
+    Absent
+    Invalid
+    Value(ConstValue)
+}
+
+impl FieldDefault {
+    # What a declaration says that has a default if `written`, which was found to be `value`.
+    pub fn new(written: bool, value: ConstValue | None) -> Self {
+        if value is not None {
+            return FieldDefault.Value(value);
+        }
+        if written {
+            return FieldDefault.Invalid;
+        }
+        return FieldDefault.Absent;
+    }
+
+    pub fn value(self) -> ConstValue | None {
+        match self {
+            FieldDefault.Value(value) => { return value; }
+            _ => { return None; }
+        }
+    }
+}
+
 # A checked signature, available before any body is checked. `self_ty` is the
 # type a method or associated function belongs to; `has_receiver` tells the
 # first from the second.
@@ -112,11 +141,9 @@ pub struct ConstEntry {
     span: tuple<int, int, int>
 }
 
-# A declared struct: one constant default, or `None`, per field.
 pub struct StructEntry {
     id: int
     name_span: tuple<int, int, int>
-    defaults: list<ConstValue | None>
 }
 
 pub struct EnumEntry {
