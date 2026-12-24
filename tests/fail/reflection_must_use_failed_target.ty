@@ -1,0 +1,52 @@
+# What a function without bounds says about its type parameters is not checked where it is
+# defined, so a type there may fail to resolve. A `const for` or a `const build` over
+# such a type is checked in each instance (RFC-0016 §4.11 #1.3, #3).
+# milestone: M4
+# errors: 4
+# error: unused `Result` value
+
+struct Set<A: Hash> {
+    item: A
+}
+
+union Slot<A: Hash> {
+    Full(A)
+    Empty
+}
+
+fn work() -> Result<int, str> {
+    Ok(1)
+}
+
+fn over_fields<T>(x: T) {
+    const for f in @fields(Set<T>) {
+        work();
+    }
+}
+
+fn over_variants<T>(x: T) {
+    const for v in @variants(Slot<T>) {
+        work();
+    }
+}
+
+fn over_members<T>(x: T) {
+    const for m in @tuple_fields(tuple<int, Set<T>>) {
+        work();
+    }
+}
+
+fn building<T>(x: T) {
+    let set = const build Set<T> for f {
+        work();
+        @field(Set(item=x), f)
+    };
+    let _ = set;
+}
+
+fn main() {
+    over_fields(1);
+    over_variants(1);
+    over_members(1);
+    building(1);
+}

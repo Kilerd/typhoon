@@ -8,6 +8,7 @@ import sema.s6b_tests_ifs;
 import sema.s6b_tests_matches;
 import sema.s6b_tests_mixed;
 import sema.s6b_tests_nodes;
+import sema.s6b_tests_put_off;
 import sema.s6b_tests_variants;
 
 pub fn run() {
@@ -17,6 +18,7 @@ pub fn run() {
     s6b_tests_builds.run();
     s6b_tests_variants.run();
     s6b_tests_defer.run();
+    s6b_tests_put_off.run();
     s6b_tests_mixed.run();
     s6b_tests_nodes.run();
 }

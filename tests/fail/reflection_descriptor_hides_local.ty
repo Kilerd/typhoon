@@ -1,0 +1,72 @@
+# A descriptor may not take the name of a local, also in an arm that the definition of a
+# function puts off. The local comes before a type of that name that the arm binds, and
+# is forgotten where its block ends (RFC-0016 §4.11 #2.1, §4.14 #7).
+# milestone: M4
+# errors: 9
+# error: compile-time descriptor `E` shadows an existing `E` in scope
+# error: compile-time descriptor `n` shadows an existing `n` in scope
+# error: compile-time descriptor `b` shadows an existing `b` in scope
+# error: compile-time descriptor `i` shadows an existing `i` in scope
+# error: compile-time descriptor `v` shadows an existing `v` in scope
+# error: compile-time descriptor `m` shadows an existing `m` in scope
+# error: compile-time descriptor `f` shadows an existing `f` in scope
+
+struct Point {
+    x: int
+}
+
+fn never<T: Eq>(x: T, r: Result<int, str>) {
+    const match T {
+        list<E> => {
+            const for n in @fields(Point) {}
+            if x == x {
+                let E = 0;
+                const for E in @fields(Point) {}
+            }
+            const for E in @fields(Point) {}
+            let n = 0;
+            const for n in @fields(Point) {}
+            let (a, b) = (1, 2);
+            const for b in @fields(Point) {}
+            for i in range(3) {
+                const for i in @fields(Point) {}
+            }
+            match r {
+                Ok(v) => {
+                    const for v in @fields(Point) {}
+                }
+                Err(_) => {
+                    const for v in @fields(Point) {}
+                }
+            }
+            let m = if x == x {
+                const for m in @fields(Point) {}
+                1
+            } else {
+                2
+            };
+            const for m in @fields(Point) {}
+            const for i in @fields(Point) {}
+            const for f in @fields(Point) {
+                let g = 1;
+                const for f in @fields(Point) {}
+            }
+            const for g in @fields(Point) {}
+        }
+        _ => {
+            const for E in @fields(Point) {}
+        }
+    }
+}
+
+# In an instance, a local is reported the same way.
+fn plain() {
+    const match list<int> {
+        list<E> => {
+            let E = 0;
+            const for E in @fields(Point) {}
+        }
+    }
+}
+
+fn main() {}

@@ -92,6 +92,22 @@ impl Budget {
         Ok(())
     }
 
+    /// Gives up as [`Budget::charge`] does when that would, and counts
+    /// nothing otherwise.
+    pub(crate) fn afford(&mut self, amount: usize) -> Checked<()> {
+        if self.spent.saturating_add(amount) > self.limit {
+            return self.charge(amount);
+        }
+        Ok(())
+    }
+
+    /// The bytes of text that the work which can still be taken pays for.
+    pub(crate) fn left_bytes(&self) -> usize {
+        self.limit
+            .saturating_sub(self.spent)
+            .saturating_mul(size_of::<usize>())
+    }
+
     /// The work counted so far.
     #[cfg(test)]
     pub(crate) fn spent(&self) -> usize {

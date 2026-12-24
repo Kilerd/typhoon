@@ -58,7 +58,8 @@ pub trait LocalBindings {
     fn is_tuple_of(self, declared: int, count: int, span: tuple<int, int, int>) -> bool;
     fn tuple_members(
         self,
-        value: tuple<int, int, int>,
+        at: tuple<int, int, int>,
+        what: str,
         ty: int,
         count: int,
         span: tuple<int, int, int>,
@@ -212,12 +213,14 @@ impl LocalBindings for Checker {
         return False;
     }
 
-    # The member types of `ty`, the type of the value at `value`, when it is a tuple
-    # of exactly `count` members; reports why it cannot be unpacked otherwise.
-    # `span` covers the targets.
+    # The member types of `ty`, the type of a value, when it is a tuple of exactly
+    # `count` members; reports why it cannot be unpacked otherwise. `at` is where the
+    # value comes from and `what` what it is there, such as `this`; `span` covers the
+    # targets.
     fn tuple_members(
         self,
-        value: tuple<int, int, int>,
+        at: tuple<int, int, int>,
+        what: str,
         ty: int,
         count: int,
         span: tuple<int, int, int>,
@@ -225,11 +228,11 @@ impl LocalBindings for Checker {
         if ty == types_defs.TYPE_ERROR {
             return None;
         }
-        let name = self.types.name(ty);
         let members = self.types.as_tuple(ty);
         if members is None {
+            let name = self.types.name(ty);
             let diag = diag_types.Diagnostic.error(f"cannot unpack {assign.a_type(name)}");
-            diag.add_label(value, f"this is {assign.a_type(name)}");
+            diag.add_label(at, f"{what} is {assign.a_type(name)}");
             diag.add_help("only a tuple can be unpacked");
             self.error(diag);
             return None;
@@ -240,7 +243,7 @@ impl LocalBindings for Checker {
                 f"expected {count} value{s} to unpack, found {len(members)}",
             );
             diag.add_label(span, f"{count} target(s) here");
-            diag.add_secondary(value, f"this is `{name}`");
+            diag.add_secondary(at, f"{what} is `{self.types.name(ty)}`");
             self.error(diag);
             return None;
         }
@@ -367,7 +370,8 @@ fn let_tuple(
         let ty_span = if ty is None { span } else { ty.span };
         let tuple_ty = pattern_type(c, elems, declared, ty_span, value);
         if tuple_ty is not None {
-            let members = c.tuple_members(value.span, tuple_ty, len(elems), targets(elems, span));
+            let names = targets(elems, span);
+            let members = c.tuple_members(value.span, "this", tuple_ty, len(elems), names);
             if members is not None {
                 let stored = c.coerce(value, tuple_ty);
                 let temp = c.declare_temp(tuple_ty, span);

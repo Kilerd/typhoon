@@ -1,0 +1,74 @@
+# A tuple among the targets of an assignment is unpacked in turn: every name, field,
+# item and entry gets its member. The value is evaluated once and first, and the
+# targets are stored to from left to right (DESIGN 4.1).
+# milestone: M2
+# expect: value
+# expect: 1 2 z
+# expect: at 1
+# expect: at 2
+# expect: 7 [0, 8, 10] 9
+# expect: 7
+# expect: 6
+# expect: 3 1 2
+# expect: [[5, 0], [0, 6]] 4
+
+struct Point {
+    x: int
+    y: int
+}
+
+fn value() -> tuple<int, tuple<int, str>> {
+    print("value");
+    return (1, (2, "z"));
+}
+
+fn at(i: int) -> int {
+    print(f"at {i}");
+    return i;
+}
+
+fn assigned_once() -> int {
+    let a: int;
+    let b: int;
+    let c: int;
+    a, (b, c) = (1, (2, 3));
+    return a + b + c;
+}
+
+fn main() {
+    let mut a = 0;
+    let mut b = 0;
+    let mut c = "";
+    a, (b, c) = value();
+    print(a, b, c);
+
+    # Fields, items and entries, three levels deep.
+    let xs = [0, 0, 0];
+    let p = Point(x=0, y=0);
+    let d: dict<str, int> = {};
+    (p.x, (xs[at(1)], (d["k"], xs[at(2)]))) = (7, (8, (9, 10)));
+    print(p.x, xs, d["k"]);
+
+    # A member stored into an optional narrows it, as a plain assignment does.
+    let mut o: int | None = None;
+    a, (o,) = (3, (4,));
+    if o is not None {
+        print(o + a);
+    }
+
+    # Names declared without a value are assigned by every level.
+    print(assigned_once());
+
+    # The value is built before the first store, so a rotation needs no temporary.
+    let mut i = 1;
+    let mut j = 2;
+    let mut k = 3;
+    i, (j, k) = k, (i, j);
+    print(i, j, k);
+
+    # In the middle of the targets, and with items of items.
+    let grid = [[0, 0], [0, 0]];
+    let mut last = 0;
+    (grid[0][0], grid[1][1]), last = ((5, 6), 4);
+    print(grid, last);
+}

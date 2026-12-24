@@ -3,6 +3,7 @@
 
 import sema.rules_types;
 import sema.state.Checker;
+import sema.types_defs;
 import sema.types_defs.TypeKind;
 
 # Whether `ty` is, or has inside it, an opaque type parameter of a definition-time check.
@@ -22,6 +23,19 @@ pub fn contains_opaque_param(c: Checker, ty: int) -> bool {
         TypeKind.Bool | TypeKind.Str | TypeKind.Bytes | TypeKind.CPtr => { return False; }
         TypeKind.Opaque(_) => { return False; }
     }
+}
+
+# Whether the definition-time check of a template cannot tell what `ty` is in its instances: there
+# is an opaque type parameter in it; or it is an error in the must-use pass over a template without
+# bounds, which drops errors, as an instance may not have it.
+pub fn depends_on_param(c: Checker, ty: int) -> bool {
+    if not c.generics.validating {
+        return False;
+    }
+    if ty == types_defs.TYPE_ERROR {
+        return c.generics.must_use.in_pass;
+    }
+    return contains_opaque_param(c, ty);
 }
 
 fn any_contains(c: Checker, types: list<int>) -> bool {

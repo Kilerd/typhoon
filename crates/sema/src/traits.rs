@@ -126,7 +126,7 @@ pub(crate) struct Traits {
     template_derived: HashMap<String, Vec<Builtin>>,
     /// The pseudo-classes standing for type parameters during a
     /// definition-time check, with their bounds (closed under `Eq`).
-    opaque: HashMap<StructId, Vec<TraitId>>,
+    pub(crate) opaque: HashMap<StructId, Vec<TraitId>>,
     /// The name span of every default method of a user trait, which is also
     /// the name span of its copies in classes.
     defaults_by_span: HashMap<Span, (TraitId, usize)>,

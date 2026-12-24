@@ -1,0 +1,28 @@
+# A descriptor and its properties are no targets of an unpacking either. What is wrong
+# with the other targets is reported too (RFC-0016 §4.14 #4).
+# milestone: M4
+# errors: 8
+# error: cannot assign to compile-time descriptor `f`
+# error: cannot assign to compile-time descriptor property `f.name`
+# error: cannot assign to compile-time descriptor property `f.index`
+# error: cannot assign to undeclared variable `missing`
+# error: mismatched types: expected `int`, found `str`
+# error: expected 3 values to unpack, found 2
+
+struct Point {
+    x: int
+}
+
+fn main() {
+    let mut a = 0;
+    let mut b = 0;
+    const for f in @fields(Point) {
+        f = 1;
+        a, f = (1, 2);
+        a, (f.name, missing) = (1, ("a", 3));
+        (f, a), b = ((1, "a"), 2);
+        a, f.index, b = (1, 2);
+        a, b = (2, 1);
+    }
+    print(a, b);
+}

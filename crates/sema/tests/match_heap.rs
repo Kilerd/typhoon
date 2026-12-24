@@ -9,8 +9,10 @@
 //! that an enum of 10,000 does not have, or a field that a variant of 16
 //! long names does not have; the 10,000 fields of a variant written last
 //! first, and in order; alternatives with `..` over long field names; a
-//! tuple that holds two of a tuple, thirty-one deep; and a tuple of 100,000
-//! members that 2,000 `match`es read.
+//! tuple that holds two of a tuple, thirty-one deep; a tuple of 100,000
+//! members that 2,000 `match`es read; a missing value that names a union of
+//! a 96 KiB name in each of 1,024 columns; and patterns that name such a
+//! union 1,024 times.
 //!
 //! This is an empirical bound on the shapes known to stress the checks,
 //! not a proof that no other shape exceeds it: the peak of the heap is at
@@ -330,4 +332,42 @@ fn alternatives_with_rest_list_no_missing_fields() {
     assert!(messages.is_empty(), "{:?}", distinct(&messages));
     let bound = ALLOCATED_PER_SOURCE_BYTE * src.len() + 2 * PAID + FIXED;
     assert!(heap.allocated <= bound, "{heap:?}, past {bound}");
+}
+
+/// A method of a union whose name is `name`, which its patterns write as
+/// `Self`, with `body` as its own.
+fn in_a_long_union(name: &str, body: &str) -> String {
+    format!(
+        "union {name} {{\n    A(int)\n    B(int)\n}}\n\nimpl {name} {{\n    fn f(self) {{\n{body}    }}\n}}\n"
+    )
+}
+
+#[test]
+fn missing_values_that_repeat_a_long_name() {
+    // The three missing values listed would name the union 3,000 times:
+    // 288 MB of text, which is measured and not made.
+    const WIDTH: usize = 1024;
+    let name = format!("U{}", "x".repeat((96 << 10) - 1));
+    let selves = join(WIDTH, ", ", |_| "self".to_string());
+    let pats = join(WIDTH, ", ", |_| "Self.A(_)".to_string());
+    let body = format!(
+        "        let t = ({selves});\n        match t {{\n            ({pats}) => {{}}\n        }}\n"
+    );
+    let (messages, heap) = check(&in_a_long_union(&name, &body));
+    assert_eq!(messages, [TOO_COMPLEX]);
+    // The text alone would have been more than twice this.
+    assert!(heap.peak < 128 << 20, "{heap:?}");
+}
+
+#[test]
+fn patterns_that_match_make_no_path_of_a_long_name() {
+    // The path of each pattern would be 96 MB over time.
+    const ARMS: usize = 1024;
+    let name = format!("U{}", "x".repeat((96 << 10) - 1));
+    let arms = join(ARMS, "\n", |i| format!("            Self.A({i}) => {{}}"));
+    let body = format!("        match self {{\n{arms}\n            _ => {{}}\n        }}\n");
+    let src = in_a_long_union(&name, &body);
+    let (messages, heap) = check(&src);
+    assert!(messages.is_empty(), "{:?}", distinct(&messages));
+    assert!(heap.allocated < 64 << 20, "{heap:?}");
 }

@@ -229,41 +229,91 @@ fn test_assignments_into_lists() {
     );
 }
 
-fn test_targets_of_a_tuple_that_store_nothing() {
+fn test_tuples_among_the_targets_of_a_tuple() {
     tests.accepts(
-        "targets of a tuple that store nothing",
+        "tuples among the targets of a tuple",
         [
-            "fn f(s: str, t: tuple<int, int>, n: int) {",
+            "struct P { x: int }",
+            "fn f(p: P, mut xs: list<int>, mut d: dict<str, int | None>) -> int {",
             "    let mut a = 1;",
-            "    let mut b = 2;",
-            "    s[0], a = (\"a\", 2);",
-            "    a, t[0] = (3, 4);",
-            "    n[0], b = (5, 6);",
-            "    (a, b), a = ((7, 8), 9);",
-            "    print(a, b);",
+            "    let b: int;",
+            "    a, (b, a) = (1, (2, 3));",
+            "    (p.x, (xs[0], (d[\"k\"],))), a = ((1, (2, (3,))), 4);",
+            "    return a + b;",
             "}",
             "fn main() {}",
         ],
         [
-            "fn f(s: str, t: tuple<int, int>, n: int) -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "fn f(p: P, xs: list<int>, d: dict<str, int | None>) -> int [id=0, sym=ty_user_f, mod=<entry>]",
             "  local a: int",
             "  local b: int",
-            "  local unpack.5: tuple<str, int>",
+            "  local unpack.5: tuple<int, tuple<int, int>>",
             "  local unpack.6: tuple<int, int>",
-            "  local unpack.7: tuple<int, int>",
-            "  local unpack.8: tuple<tuple<int, int>, int>",
+            "  local unpack.7: tuple<tuple<int, tuple<int, tuple<int>>>, int>",
+            "  local unpack.8: tuple<int, tuple<int, tuple<int>>>",
+            "  local unpack.9: tuple<int, tuple<int>>",
+            "  local unpack.10: tuple<int>",
             "  a = 1:int",
-            "  b = 2:int",
-            "  unpack.5 = (\"a\":str, 2:int):tuple<str, int>",
-            "  a = unpack.5:tuple<str, int>[1]:int",
-            "  unpack.6 = (3:int, 4:int):tuple<int, int>",
-            "  a = unpack.6:tuple<int, int>[0]:int",
-            "  unpack.7 = (5:int, 6:int):tuple<int, int>",
-            "  b = unpack.7:tuple<int, int>[1]:int",
-            "  unpack.8 = ((7:int, 8:int):tuple<int, int>, 9:int):tuple<tuple<int, int>, int>",
-            "  a = unpack.8:tuple<tuple<int, int>, int>[1]:int",
-            "  print(a:int, b:int):None",
+            "  unpack.5 = (1:int, (2:int, 3:int):tuple<int, int>):tuple<int, tuple<int, int>>",
+            "  a = unpack.5:tuple<int, tuple<int, int>>[0]:int",
+            "  unpack.6 = unpack.5:tuple<int, tuple<int, int>>[1]:tuple<int, int>",
+            "  b = unpack.6:tuple<int, int>[0]:int",
+            "  a = unpack.6:tuple<int, int>[1]:int",
+            "  unpack.7 = ((1:int, (2:int, (3:int):tuple<int>):tuple<int, tuple<int>>):tuple<int, tuple<int, tuple<int>>>, 4:int):tuple<tuple<int, tuple<int, tuple<int>>>, int>",
+            "  unpack.8 = unpack.7:tuple<tuple<int, tuple<int, tuple<int>>>, int>[0]:tuple<int, tuple<int, tuple<int>>>",
+            "  p:P.x = unpack.8:tuple<int, tuple<int, tuple<int>>>[0]:int",
+            "  unpack.9 = unpack.8:tuple<int, tuple<int, tuple<int>>>[1]:tuple<int, tuple<int>>",
+            "  xs:list<int>[0:int] = unpack.9:tuple<int, tuple<int>>[0]:int",
+            "  unpack.10 = unpack.9:tuple<int, tuple<int>>[1]:tuple<int>",
+            "  d:dict<str, int | None>[\"k\":str] = some(unpack.10:tuple<int>[0]:int):int | None",
+            "  a = unpack.7:tuple<tuple<int, tuple<int, tuple<int>>>, int>[1]:int",
+            "  return (a:int + b:int):int",
             "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_targets_of_a_tuple_that_take_nothing() {
+    tests.rejects(
+        "targets of a tuple that take nothing",
+        [
+            "struct P { x: int }",
+            "fn f(s: str, t: tuple<int, int>, n: int, p: P, q: set<int>, xs: list<int>) {",
+            "    let mut a = 1;",
+            "    s[i1], a = (\"a\", 2);",
+            "    a, t[i2] = (3, 4);",
+            "    n[i3], (p[i4], q[i5]) = (5, (6, 7));",
+            "    g[i6], a = (8, 9);",
+            "    xs[i7], h.x, k.x[0] = 1;",
+            "    a, (xs[i8], b, (c, l.x)) = (1, 2, 3);",
+            "    a, (xs[i9], d, (e, m.x)) = (1, 2);",
+            "    print(b, c, d, e);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot assign through an index into `str` / ^[s] this is a `str` / help: `str` is immutable; build a new one with `+` or `replace`",
+            "cannot find value `i1` in this scope / ^[i1] not found in this scope",
+            "cannot assign through an index into `tuple<int, int>` / ^[t] this is a `tuple<int, int>` / help: tuples are values and cannot be mutated",
+            "cannot find value `i2` in this scope / ^[i2] not found in this scope",
+            "cannot assign through an index into `int` / ^[n] this is an `int` / help: only a `list<T>`, `bytes`, or `dict<K, V>` supports indexed assignment",
+            "cannot find value `i3` in this scope / ^[i3] not found in this scope",
+            "cannot assign through an index into `P` / ^[p] this is a `P` / help: only a `list<T>`, `bytes`, or `dict<K, V>` supports indexed assignment",
+            "cannot find value `i4` in this scope / ^[i4] not found in this scope",
+            "cannot assign through an index into `set<int>` / ^[q] this is a `set<int>` / help: use `s.add(x)` to add to a set",
+            "cannot find value `i5` in this scope / ^[i5] not found in this scope",
+            "cannot find value `g` in this scope / ^[g] not found in this scope",
+            "cannot find value `i6` in this scope / ^[i6] not found in this scope",
+            "cannot unpack an `int` / ^[1] this is an `int` / help: only a tuple can be unpacked",
+            "cannot find value `i7` in this scope / ^[i7] not found in this scope",
+            "cannot find value `h` in this scope / ^[h] not found in this scope",
+            "cannot find value `k` in this scope / ^[k] not found in this scope",
+            "expected 2 values to unpack, found 3 / ^[a, (xs[i8], b, (c, l.x))] 2 target(s) here / -[(1, 2, 3)] this is `tuple<int, int, int>`",
+            "cannot find value `i8` in this scope / ^[i8] not found in this scope",
+            "cannot find value `l` in this scope / ^[l] not found in this scope",
+            "cannot unpack an `int` / ^[2] this is an `int` / help: only a tuple can be unpacked",
+            "cannot find value `i9` in this scope / ^[i9] not found in this scope",
+            "cannot find value `m` in this scope / ^[m] not found in this scope",
         ],
     );
 }
@@ -286,6 +336,11 @@ fn test_assignments_of_tuples() {
             "    let mut o: int | None = None;",
             "    a, o = (1, 2);",
             "    print(o + 1);",
+            "    b, (a, a) = (1, (2, 3));",
+            "    a, (a, a) = (1, 2);",
+            "    a, (a, a) = (1, (2, 3, 4));",
+            "    a, (a, w) = (1, (2, 3));",
+            "    a, (a, a) = (1, (2, \"x\"));",
             "}",
             "fn main() {}",
         ],
@@ -299,6 +354,41 @@ fn test_assignments_of_tuples() {
             "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
             "cannot find value `nope` in this scope / ^[nope] not found in this scope",
             "`int | None` may be `None` here / ^[o] this is `int | None`, not `int` / note: narrowing happens only inside an `if`; it does not flow through `and`, `or` or a loop condition, see DESIGN.md section 3.8 / help: narrow it first: assign it to a local, then test it in an `if` with `x is None` / `x is not None`",
+            "cannot assign twice to immutable variable `b` / ^[b] cannot assign twice to immutable variable / -[b] `b` is declared here / help: consider making this binding mutable: `let mut b`",
+            "cannot unpack an `int` / ^[2] this is an `int` / help: only a tuple can be unpacked",
+            "expected 2 values to unpack, found 3 / ^[(a, a)] 2 target(s) here / -[(2, 3, 4)] this is `tuple<int, int, int>`",
+            "cannot assign to undeclared variable `w` / ^[w] not declared in this scope / help: declare it with `let w = ...` or `let mut w = ...`",
+            "mismatched types: expected `int`, found `str` / ^[a] expected `int`, found `str`",
+        ],
+    );
+}
+
+fn test_values_that_are_no_tuple() {
+    tests.rejects(
+        "values that are no tuple",
+        [
+            "fn q() -> tuple<int, int> { return (5, 6); }",
+            "fn f(p: tuple<int, int>) {",
+            "    let mut a = 1;",
+            "    a, (a, (a, a)) = (1, (2, True));",
+            "    a, (a, a) = p;",
+            "    a, (a, (a, a)) = (1, p);",
+            "    a, (a, a, a) = (1, (p, 2));",
+            "    (a, (a, a)), a = (p, (3, 4));",
+            "    a, (a, a) = q();",
+            "    a, (a, (a, (a, a))) = (1, (2, p, 3));",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot unpack a `bool` / ^[True] this is a `bool` / help: only a tuple can be unpacked",
+            "cannot unpack an `int` / ^[p] a member of this is an `int` / help: only a tuple can be unpacked",
+            "cannot unpack an `int` / ^[p] a member of this is an `int` / help: only a tuple can be unpacked",
+            "expected 3 values to unpack, found 2 / ^[(a, a, a)] 3 target(s) here / -[(p, 2)] this is `tuple<tuple<int, int>, int>`",
+            "cannot unpack an `int` / ^[p] a member of this is an `int` / help: only a tuple can be unpacked",
+            "mismatched types: expected `int`, found `tuple<int, int>` / ^[a] expected `int`, found `tuple<int, int>`",
+            "cannot unpack an `int` / ^[q()] a member of this is an `int` / help: only a tuple can be unpacked",
+            "expected 2 values to unpack, found 3 / ^[(a, (a, (a, a)))] 2 target(s) here / -[(2, p, 3)] this is `tuple<int, tuple<int, int>, int>`",
         ],
     );
 }
@@ -572,8 +662,10 @@ pub fn run() {
     test_wrong_compound_assignments_to_names();
     test_assignments_through_what_holds_nothing();
     test_assignments_into_lists();
-    test_targets_of_a_tuple_that_store_nothing();
+    test_tuples_among_the_targets_of_a_tuple();
+    test_targets_of_a_tuple_that_take_nothing();
     test_assignments_of_tuples();
+    test_values_that_are_no_tuple();
     test_lists_of_the_wrong_type();
     test_list_and_tuple_literals();
     test_tuples_of_the_wrong_type();

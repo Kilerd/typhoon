@@ -111,7 +111,7 @@ fn resolve_iter(c: Checker, unrolled: ConstFor) -> ResolvedIter {
         ConstIter.Members(ty) => { ty }
     };
     let ty = c.resolve_type(written);
-    if c.generics.validating and reflect_opaque.contains_opaque_param(c, ty) {
+    if reflect_opaque.depends_on_param(c, ty) {
         return ResolvedIter.Deferred;
     }
     if ty == types_defs.TYPE_ERROR {

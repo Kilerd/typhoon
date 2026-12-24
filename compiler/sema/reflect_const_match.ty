@@ -14,7 +14,6 @@ import sema.block_types.Context;
 import sema.block_types.Outcome;
 import sema.reflect_budget;
 import sema.reflect_defer;
-import sema.reflect_opaque;
 import sema.reflect_pats;
 import sema.reflect_taken;
 import sema.reflect_variant_match;
@@ -52,7 +51,7 @@ fn check_type_match(
     let keyword = dispatch.keyword;
     let ty = c.resolve_type(subject);
     let patterns = reflect_pats.resolve_type_patterns(c, keyword, arms);
-    if c.generics.validating and reflect_opaque.contains_opaque_param(c, ty) {
+    if reflect_pats.arm_depends_on_param(c, patterns, ty) {
         return defer_arms(c, dispatch, arms, ctx);
     }
     if ty == types_defs.TYPE_ERROR or not reflect_budget.charge_const_step(c, keyword) {

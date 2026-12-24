@@ -122,7 +122,10 @@ fn without_value(stmt: HirStmt | None, flow: Flow) -> ExprStmt {
 fn must_use_diag(c: Checker, value: HirExpr) -> diag_types.Diagnostic | None {
     let rule = c.generics.must_use;
     if value.ty == types_defs.TYPE_ERROR {
-        if rule.in_pass {
+        # A bounded template has no type for what comes of a construct that its check puts
+        # off, either.
+        let deferred = c.generics.validating and c.fn_state.reflect.saw_deferred_const;
+        if rule.in_pass or deferred {
             rule.recheck.add(value.span);
         }
         return None;

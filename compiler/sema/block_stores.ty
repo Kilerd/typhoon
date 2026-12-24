@@ -110,7 +110,8 @@ impl BranchingChecks for Checker {
         if tuple_ty is not None {
             if self.distinct_let_names(elems) {
                 let targets = targets_span(elems, span);
-                let members = self.tuple_members(parts.span(), tuple_ty, len(elems), targets);
+                let count = len(elems);
+                let members = self.tuple_members(parts.span(), "this", tuple_ty, count, targets);
                 if members is not None {
                     return (unpack(self, checked, elems, tuple_ty, members, span), flow);
                 }

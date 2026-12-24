@@ -61,7 +61,7 @@ impl Checker<'_> {
     ) -> Checked {
         let subject_ty = self.resolve_type(subject);
         let resolved = self.resolve_type_patterns(dispatch.keyword, arms);
-        if self.generics.validating && self.contains_opaque_param(subject_ty) {
+        if self.arm_depends_on_param(&resolved, subject_ty) {
             return self.defer_const_match(dispatch, arms, ctx);
         }
         if subject_ty == TypeId::ERROR {

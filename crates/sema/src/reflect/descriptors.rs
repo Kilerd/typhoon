@@ -20,35 +20,13 @@ impl Checker<'_> {
         if name == "_" {
             return;
         }
-        if let Some((_, prev_span)) = self.fn_state.reflect.bindings.get(name) {
-            self.error(
-                Diagnostic::error(format!(
-                    "compile-time descriptor `{name}` shadows an existing `{name}` in scope"
-                ))
-                .with_label(ident.span, "shadows an outer compile-time descriptor")
-                .with_secondary(prev_span, "previous descriptor bound here"),
-            );
-            return;
-        }
-        if let Some(local_id) = self.fn_state.scope.get(name) {
-            let prev_span = self.fn_state.locals[local_id.index()].span;
-            self.error(
-                Diagnostic::error(format!(
-                    "compile-time descriptor `{name}` shadows an existing `{name}` in scope"
-                ))
-                .with_label(ident.span, "shadows an in-scope variable or parameter")
-                .with_secondary(prev_span, "previous binding here"),
-            );
-            return;
-        }
-        if self.names_visible_type(ident) {
-            self.error(
-                Diagnostic::error(format!(
-                    "compile-time descriptor `{name}` shadows an existing `{name}` in scope"
-                ))
-                .with_label(ident.span, format!("`{name}` names a type in scope"))
-                .with_help("pick another descriptor name"),
-            );
+        if let Some((_, previous)) = self.fn_state.reflect.bindings.get(name) {
+            self.error(hides_descriptor_diag(ident, previous));
+        } else if let Some(local) = self.fn_state.scope.get(name) {
+            let previous = self.fn_state.locals[local.index()].span;
+            self.error(hides_local_diag(ident, previous));
+        } else if self.names_visible_type(ident) {
+            self.error(hides_type_diag(ident));
         }
     }
 
@@ -686,4 +664,32 @@ impl Checker<'_> {
                 )),
         );
     }
+}
+
+/// The error for the descriptor `ident`, which hides the one bound at
+/// `previous`.
+pub(super) fn hides_descriptor_diag(ident: &ast::Ident, previous: Span) -> Diagnostic {
+    shadowing_diag(ident, "shadows an outer compile-time descriptor")
+        .with_secondary(previous, "previous descriptor bound here")
+}
+
+/// The error for the descriptor `ident`, which hides the local bound at
+/// `previous`.
+pub(super) fn hides_local_diag(ident: &ast::Ident, previous: Span) -> Diagnostic {
+    shadowing_diag(ident, "shadows an in-scope variable or parameter")
+        .with_secondary(previous, "previous binding here")
+}
+
+/// The error for the descriptor `ident`, which hides a type.
+pub(super) fn hides_type_diag(ident: &ast::Ident) -> Diagnostic {
+    let label = format!("`{}` names a type in scope", ident.as_str());
+    shadowing_diag(ident, label).with_help("pick another descriptor name")
+}
+
+fn shadowing_diag(ident: &ast::Ident, label: impl Into<String>) -> Diagnostic {
+    let name = ident.as_str();
+    Diagnostic::error(format!(
+        "compile-time descriptor `{name}` shadows an existing `{name}` in scope"
+    ))
+    .with_label(ident.span, label)
 }

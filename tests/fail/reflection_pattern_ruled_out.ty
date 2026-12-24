@@ -1,0 +1,113 @@
+# An arm of a `const match` is ruled out when no type may stand for a type parameter at
+# every place that its pattern has for it: two places want different types, `None` is no
+# type argument, or the type breaks a bound. The arm that is taken instead is known where
+# the function is defined, so what it drops is reported there. None of these is called
+# (RFC-0016 §4.11 #2).
+# milestone: M4
+# errors: 9
+# error: unused `Result` value
+
+trait Shape {
+    fn area(self) -> int;
+
+    fn check(self) {
+        const match int {
+            Self => {}
+            _ => { work(); }
+        }
+    }
+}
+
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+
+@derive(Eq)
+struct Box<A> {
+    item: A
+}
+
+fn work() -> Result<int, str> {
+    Ok(1)
+}
+
+fn two_types<T>(x: T) {
+    const match tuple<int, str> {
+        tuple<T, T> => {}
+        _ => { work(); }
+    }
+}
+
+fn two_types_when_checked<T: Eq>(x: T) {
+    const match tuple<int, Pair<int, str>> {
+        tuple<T, Pair<T, T>> => {}
+        _ => { work(); }
+    }
+}
+
+# `T` is `int` or `int | None` at the first place, and `str` or `str | None` at the other.
+fn two_optionals<T>(x: T) {
+    const match tuple<int | None, str | None> {
+        tuple<T | None, T | None> => {}
+        _ => { work(); }
+    }
+}
+
+fn no_hash<T: Hash>(x: T) {
+    const match float {
+        T => {}
+        _ => { work(); }
+    }
+}
+
+fn no_hash_inside<T: Hash>(x: T) {
+    const match tuple<float | None, int> {
+        tuple<T | None, int> => {}
+        _ => { work(); }
+    }
+}
+
+# `Box<dict<int, int>>` derives `Eq`, but its field has none.
+fn no_eq<T: Eq>(x: T) {
+    const match Box<dict<int, int>> {
+        T => {}
+        _ => { work(); }
+    }
+}
+
+fn no_shape<T: Shape>(x: T) {
+    const match Box<int> {
+        T => {}
+        _ => { work(); }
+    }
+}
+
+fn no_value<T>(x: T) {
+    const match tuple<Result<None, str>, int> {
+        tuple<Result<T, str>, int> => {}
+        _ => { work(); }
+    }
+}
+
+# Some type may stand for `T` in each of these, so nothing is known before a call.
+fn may_be_taken<T: Hash, U>(x: T, y: U) {
+    const match tuple<int | None, int> {
+        tuple<T | None, T> => {}
+        _ => { work(); }
+    }
+    const match tuple<int, str> {
+        tuple<T, U> => {}
+        _ => { work(); }
+    }
+    const match tuple<int | None, int | None> {
+        tuple<U | None, U> => {}
+        _ => { work(); }
+    }
+    const match Box<dict<int, int>> {
+        U => {}
+        _ => { work(); }
+    }
+}
+
+fn main() {}

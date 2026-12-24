@@ -150,6 +150,110 @@ fn test_names_descriptors() {
     );
 }
 
+fn test_names_types_that_arms_bind() {
+    tests.rejects(
+        "names: types that arms bind",
+        ["struct S { a: int }", "union U { A, B(int) }"],
+        "<T: Hash>(x: T, u: U)",
+        [
+            "const match dict<T, tuple<int, T>> {",
+            "    dict<K, V> => {",
+            "        const for K in @fields(S) { }",
+            "        const for V in @fields(S) { const for V in @fields(S) { } }",
+            "        const match u as K(V) { }",
+            "        const match u as v(K) { }",
+            "        const match V {",
+            "            list<E> => { let a = const build S for E { 1 }; }",
+            "            set<W> => { const for E in @fields(S) { } }",
+            "            _ => { const for W in @fields(S) { } }",
+            "        }",
+            "        const for f in @fields(S) {",
+            "            const match V { list<f> => { const for f in @fields(S) { } }",
+            "_ => { } }",
+            "        }",
+            "    }",
+            "}",
+            "const match list<T> { list<x> => { const for x in @fields(S) { } } }",
+            "const match list<T> { list<S> => { const for S in @fields(S) { } } }",
+            "const for f in @fields(S) {",
+            "    const match list<T> { list<f> => { const for f in @fields(S) { } } }",
+            "}",
+            "const for K in @fields(S) { }",
+        ],
+        [
+            "compile-time descriptor `K` shadows an existing `K` in scope / ^[K] `K` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `V` shadows an existing `V` in scope / ^[V] `V` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `V` shadows an existing `V` in scope / ^[V] shadows an outer compile-time descriptor / -[V] previous descriptor bound here",
+            "compile-time descriptor `K` shadows an existing `K` in scope / ^[K] `K` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `V` shadows an existing `V` in scope / ^[V] `V` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `K` shadows an existing `K` in scope / ^[K] `K` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `E` shadows an existing `E` in scope / ^[E] `E` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `f` shadows an existing `f` in scope / ^[f] shadows an outer compile-time descriptor / -[f] previous descriptor bound here",
+            "compile-time descriptor `x` shadows an existing `x` in scope / ^[x] shadows an in-scope variable or parameter / -[x] previous binding here",
+            "type pattern binding `S` shadows type `S` in scope / ^[S] `S` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == S`",
+            "compile-time descriptor `S` shadows an existing `S` in scope / ^[S] `S` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `f` shadows an existing `f` in scope / ^[f] shadows an outer compile-time descriptor / -[f] previous descriptor bound here",
+        ],
+    );
+}
+
+fn test_names_locals_of_the_body() {
+    tests.rejects(
+        "names: locals of the body",
+        ["struct S { a: int }"],
+        "<T: Eq>(x: T, p: int, r: Result<int, str>)",
+        [
+            "const match T {",
+            "    list<K> => {",
+            "        const for a in @fields(S) { }",
+            "        const for K in @fields(S) { }",
+            "        let K = const build S for K { 1 };",
+            "        const for K in @fields(S) { }",
+            "        if p == 1 { let (a, K) = (1, 2); const for K in @fields(S) { } }",
+            "        const for a in @fields(S) { }",
+            "        for a in [1] { const for a in @fields(S) { } }",
+            "        while p == 1 { let a = 1; const for a in @fields(S) { } }",
+            "        match r {",
+            "            Ok(a) => { const for a in @fields(S) { } }",
+            "            Err(b) => { const for a in @fields(S) { } }",
+            "        }",
+            "        let c = match p {",
+            "            1 => { 1 }",
+            "            a => { let b = const build S for a { 1 }; b.a }",
+            "        };",
+            "        const for a in @fields(S) { let d = 1; }",
+            "        const for b in @fields(S) { }",
+            "        const for d in @fields(S) { }",
+            "        const for p in @fields(S) { }",
+            "        let p = 1;",
+            "        const for p in @fields(S) { let p = 2; const for p in @fields(S) { } }",
+            "    }",
+            "    set<E> => { const for K in @fields(S) { } }",
+            "    _ => { const for c in @fields(S) { } }",
+            "}",
+            "const for f in @fields(S) {",
+            "    const if T == int { let f = 1; const for f in @fields(S) { } }",
+            "}",
+        ],
+        [
+            "compile-time descriptor `K` shadows an existing `K` in scope / ^[K] `K` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `K` shadows an existing `K` in scope / ^[K] `K` names a type in scope / help: pick another descriptor name",
+            "compile-time descriptor `K` shadows an existing `K` in scope / ^[K] shadows an in-scope variable or parameter / -[K] previous binding here",
+            "compile-time descriptor `K` shadows an existing `K` in scope / ^[K] shadows an in-scope variable or parameter / -[K] previous binding here",
+            "compile-time descriptor `a` shadows an existing `a` in scope / ^[a] shadows an in-scope variable or parameter / -[a] previous binding here",
+            "compile-time descriptor `a` shadows an existing `a` in scope / ^[a] shadows an in-scope variable or parameter / -[a] previous binding here",
+            "compile-time descriptor `a` shadows an existing `a` in scope / ^[a] shadows an in-scope variable or parameter / -[a] previous binding here",
+            "compile-time descriptor `a` shadows an existing `a` in scope / ^[a] shadows an in-scope variable or parameter / -[a] previous binding here",
+            "compile-time descriptor `p` shadows an existing `p` in scope / ^[p] shadows an in-scope variable or parameter / -[p] previous binding here",
+            "compile-time descriptor `p` shadows an existing `p` in scope / ^[p] shadows an in-scope variable or parameter / -[p] previous binding here",
+            "local variable `p` cannot shadow compile-time descriptor `p` / ^[p] `p` is an active compile-time descriptor / -[p] descriptor bound here / help: pick a different variable name",
+            "compile-time descriptor `p` shadows an existing `p` in scope / ^[p] shadows an outer compile-time descriptor / -[p] previous descriptor bound here",
+            "local variable `f` cannot shadow compile-time descriptor `f` / ^[f] `f` is an active compile-time descriptor / -[f] descriptor bound here / help: pick a different variable name",
+            "compile-time descriptor `f` shadows an existing `f` in scope / ^[f] shadows an outer compile-time descriptor / -[f] previous descriptor bound here",
+        ],
+    );
+}
+
 fn test_names_variants() {
     tests.rejects(
         "names: variants",
@@ -378,6 +482,8 @@ pub fn run() {
     test_patterns_types_that_arms_bind();
     test_patterns_types_of_descriptors();
     test_names_descriptors();
+    test_names_types_that_arms_bind();
+    test_names_locals_of_the_body();
     test_names_variants();
     test_names_locals();
     test_names_around_the_body();

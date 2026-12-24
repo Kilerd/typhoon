@@ -1,0 +1,90 @@
+# The arms of a `const match` whose patterns name a type parameter are chosen in each
+# instance, so a `Result` that is dropped only where no instance goes is no error
+# (RFC-0016 §4.11 #3).
+# milestone: M4
+# expect: int
+# expect: other
+# expect: one
+# expect: other
+# expect: first
+# expect: first
+# expect: same
+# expect: different
+# expect: optional
+# expect: no optional
+# expect: a key
+# expect: no key
+
+fn work() -> Result<int, str> {
+    Ok(1)
+}
+
+fn whole<T>(x: T) {
+    const match int {
+        T => { print("int"); }
+        _ => { print("other"); }
+    }
+}
+
+fn dropped_by_str<T>(x: T) {
+    const match int {
+        T => { print("one"); }
+        _ => { work(); }
+    }
+}
+
+fn dropped_by_int<T>(x: T) {
+    const match tuple<int, str> {
+        tuple<T, str> => { work(); }
+        _ => { print("other"); }
+    }
+}
+
+# An arm that matches before any arm that depends on `T` is taken in every instance.
+fn decided<T>(x: T) {
+    const match int {
+        int => { print("first"); }
+        T => { print("second"); }
+        _ => { print("third"); }
+    }
+}
+
+# `T` is the same type at both places, and `T | None` is `T` when that has a `None`.
+fn repeated<T>(x: T) {
+    const match tuple<int, list<int>> {
+        tuple<T, list<T>> => { print("same"); }
+        _ => { print("different"); }
+    }
+}
+
+fn repeated_optional<T>(x: T) {
+    const match tuple<int | None, int | None> {
+        tuple<T | None, T> => { print("optional"); }
+        _ => { print("no optional"); }
+    }
+}
+
+# A `float` has no `Hash`, so `T` may be the `int` alone.
+fn bounded<T: Hash>(x: T) {
+    const match tuple<float, int> {
+        tuple<T, int> => { work(); }
+        tuple<float, T> => { print("a key"); }
+        _ => { print("no key"); }
+    }
+}
+
+fn main() {
+    whole(1);
+    whole("a");
+    dropped_by_str(1);
+    dropped_by_int("a");
+    decided(1);
+    decided("a");
+    repeated(1);
+    repeated("a");
+    let maybe: int | None = 1;
+    repeated_optional(maybe);
+    repeated_optional(1);
+    bounded(1);
+    bounded("a");
+}
