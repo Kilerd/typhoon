@@ -1,4 +1,5 @@
 use super::*;
+use crate::check::Checker;
 
 #[test]
 fn symbols_escape_type_punctuation() {
@@ -89,4 +90,67 @@ fn main() {
         "unexpected help: {:?}",
         diag.help
     );
+}
+
+/// The checker of the program `src`, its items collected and no body checked.
+fn collected<'a>(src: &str, diags: &'a mut typhoon_diag::Diagnostics) -> Checker<'a> {
+    let file = typhoon_diag::SourceMap::new().add("main.ty", src);
+    let module = typhoon_parser::parse_module(file, src, diags);
+    let parsed = ast::ParsedModule {
+        path: "main".to_string(),
+        is_entry: true,
+        is_std: false,
+        native_only: false,
+        file,
+        module: module.clone(),
+        submodules: Vec::new(),
+    };
+    let mut checker = Checker::new(diags, typhoon_std_sources::StdSources::production());
+    checker.modules = crate::modules::Modules::new(&[parsed]);
+    checker.register_traits(&module);
+    let types = checker.lower_types(&module);
+    checker.collect_items(&module, &types);
+    checker
+}
+
+#[test]
+fn the_types_in_a_signature_count_towards_the_limit_of_instances() {
+    let src = "\
+struct Wrap<T> { x: T }
+union Opt<T> { No, Yes(T) }
+fn same<T>(x: T) -> T { x }
+fn make<T>(x: T) -> Wrap<T> { Wrap(x=x) }
+fn deep<T>(x: Wrap<Opt<T>>) -> Opt<Wrap<T>> { Opt.No }
+fn main() {}
+";
+    // Each function, and how many instances one of it takes in all.
+    for (name, needed) in [("same", 1), ("make", 2), ("deep", 5)] {
+        for left in 0..=needed + 1 {
+            let mut diags = typhoon_diag::Diagnostics::new();
+            let mut checker = collected(src, &mut diags);
+            checker.generics.count = 10_000 - left;
+            let index = checker.generics.fns[name];
+            let at = Span::new(typhoon_diag::FileId(0), 0, 1);
+            let made = checker.instantiate_fn(index, vec![TypeId::INT], at);
+            assert_eq!(made.is_some(), left > 0, "`{name}` with {left} left");
+            let count = checker.generics.count;
+            assert_eq!(count, 10_000 - left + needed.min(left), "`{name}`");
+            // The function is counted first, so the one that is too many is a
+            // type of its signature unless none is left at all.
+            let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+            if left >= needed {
+                assert!(
+                    messages.is_empty(),
+                    "`{name}` with {left} left: {messages:?}"
+                );
+                continue;
+            }
+            let last = messages.first().expect("the limit is reported");
+            assert!(
+                last.ends_with("exceeds the limit of 10000 instantiations"),
+                "{last}"
+            );
+            assert_eq!(last.contains(name), left == 0, "{last}");
+        }
+    }
 }

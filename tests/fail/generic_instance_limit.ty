@@ -1,0 +1,41 @@
+# The types that the signature of a generic function names are instances too: when one of
+# them is one too many, it is the one reported, and the function itself is the last instance.
+# Every `grow` creates six of them, and `main` three before the first.
+# milestone: M3
+# errors: 4
+# error: instantiating `Wrap<R<R<L<L<L<L<L<R<L<R<int>>>>>>>>>>>` exceeds the limit of 10000 instantiations
+# error: `make<R<R<L<L<L<L<L<R<L<R<int>>>>>>>>>>>` instantiated here
+# error: instantiating `L<R<R<L<L<L<L<L<R<L<R<int>>>>>>>>>>>` exceeds the limit of 10000 instantiations
+# error: instantiating `R<R<R<L<L<L<L<L<R<L<R<int>>>>>>>>>>>` exceeds the limit of 10000 instantiations
+# error: instantiating `make<L<L<R<L<L<L<L<R<L<R<int>>>>>>>>>>>` exceeds the limit of 10000 instantiations
+
+struct Wrap<T> {
+    x: T
+}
+
+struct L<T> {
+    x: T
+}
+
+struct R<T> {
+    x: T
+}
+
+fn make<T>(x: T) -> Wrap<T> {
+    Wrap(x=x)
+}
+
+fn grow<T>(x: T) {
+    let w = make(x);
+    grow(L(x=x));
+    grow(R(x=x));
+}
+
+fn same<T>(x: T) -> T {
+    x
+}
+
+fn main() {
+    print(same(1), same("s"));
+    grow(1);
+}

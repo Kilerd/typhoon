@@ -179,6 +179,9 @@ impl Instantiation for Checker {
             template.poisoned = True;
             return None;
         }
+        # Counted before its signature is resolved, which may instantiate types in turn, as
+        # that of `fn make<T>(x: T) -> Wrap<T>`.
+        self.generics.count += 1;
 
         let env = template.outer + generics.bind(decl.generics, args);
         let nominal = template.nominal;
@@ -197,7 +200,6 @@ impl Instantiation for Checker {
 
         let id = len(self.sigs);
         self.sigs.append(sig);
-        self.generics.count += 1;
         template.instances.insert(args_key, id);
         self.generics.pending.push(PendingBody(
             id=id,

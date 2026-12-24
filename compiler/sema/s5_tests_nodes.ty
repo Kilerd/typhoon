@@ -147,6 +147,38 @@ fn test_the_limit_of_instances() {
     }
 }
 
+# The types in the signature of a function are instances too, and the function is counted
+# before them, so that they cannot take its place.
+fn test_the_limit_within_a_signature() {
+    let lines = [
+        "struct Wrap<T> { x: T }",
+        "union Opt<T> { No, Yes(T) }",
+        "fn same<T>(x: T) -> T { x }",
+        "fn make<T>(x: T) -> Wrap<T> { Wrap(x=x) }",
+        "fn deep<T>(x: Wrap<Opt<T>>) -> Opt<Wrap<T>> { Opt.No }",
+        "fn main() {}",
+    ];
+    for row in [("same", 1), ("make", 2), ("deep", 5)] {
+        let (name, needed) = row;
+        for left in range(needed + 2) {
+            let d = programs.declare([("main.ty", lines)]);
+            let c = d.checker;
+            c.generics.count = 10000 - left;
+            let made = c.instantiate_fn(c.generics.fns[name], [types_defs.TYPE_INT], here());
+            t.check_true((made is not None) == (left > 0), f"`{name}` with {left} left");
+            let taken = if left < needed { left } else { needed };
+            let count = c.generics.count;
+            t.check_true(count == 10000 - left + taken, f"`{name}` with {left} left: {count}");
+            t.check_true((c.diags.len() == 0) == (left >= needed), f"`{name}` with {left} left");
+            if c.diags.len() > 0 {
+                let message = c.diags.items[0].message;
+                let own = message.startswith(f"instantiating `{name}<int>` exceeds the limit");
+                t.check_true(own == (left == 0), message);
+            }
+        }
+    }
+}
+
 fn instance(c: Checker, name: str, args: list<int>) -> int | None {
     if name == "same" {
         return c.instantiate_fn(c.generics.fns[name], args, here());
@@ -622,6 +654,7 @@ pub fn run() {
     test_instances_of_types();
     test_defaults_of_an_instance();
     test_the_limit_of_instances();
+    test_the_limit_within_a_signature();
     test_methods_of_instances();
     test_the_order_of_functions();
     test_what_templates_tell();
