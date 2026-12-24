@@ -172,7 +172,7 @@ impl Checker<'_> {
         }
         if !self.within_limits(&what, at) {
             if let Some(entry) = self.generics.enums.get_mut(template) {
-                entry.poisoned = true;
+                entry.poisoned = !self.generics.must_use.in_pass;
             }
             return TypeId::ERROR;
         }
@@ -197,6 +197,11 @@ impl Checker<'_> {
         self.generics.stack.pop();
         self.generics.env = saved_env;
 
+        let payloads: Vec<TypeId> = variants
+            .iter()
+            .flat_map(|v| v.shape.field_types())
+            .collect();
+        self.note_cut(Nominal::Enum(id), payloads);
         self.types.set_variants(id, variants);
         self.types.end_instantiation();
         ty

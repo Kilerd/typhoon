@@ -331,6 +331,11 @@ impl TypeTable {
         self.batch_depth += 1;
     }
 
+    /// Whether an instantiation batch is open.
+    pub fn is_instantiating(&self) -> bool {
+        self.batch_depth > 0
+    }
+
     /// Closes an instantiation batch, freezing all newly created enums and
     /// updating `has_pointers` for all newly created structs when the
     /// outermost instantiation returns after item collection has finished.

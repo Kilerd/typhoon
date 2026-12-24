@@ -26,22 +26,29 @@ impl ExpressionChecks for Checker {
 
     # Checks one expression whose value is expected to have the type `expected`.
     fn check_expr_hint(self, expr: Expr, expected: int | None) -> HirExpr {
-        if not self.chain_operands.is_empty() {
-            let operand = self.chain_operand(expr, expected);
-            if operand is not None {
-                return operand;
-            }
-        }
-        let call = self.check_struct_call(expr, expected);
-        if call is not None {
-            return call;
-        }
-        let checked = check_against_hint(self, expr, expected);
-        if checked is not None {
-            return checked;
-        }
-        return synthesize(self, expr);
+        let value = check_whole(self, expr, expected);
+        self.complete_type(value.ty);
+        return value;
     }
+}
+
+# `check_expr_hint`, but for what the pass for dropped values still has to make of the type.
+fn check_whole(c: Checker, expr: Expr, expected: int | None) -> HirExpr {
+    if not c.chain_operands.is_empty() {
+        let operand = c.chain_operand(expr, expected);
+        if operand is not None {
+            return operand;
+        }
+    }
+    let call = c.check_struct_call(expr, expected);
+    if call is not None {
+        return call;
+    }
+    let checked = check_against_hint(c, expr, expected);
+    if checked is not None {
+        return checked;
+    }
+    return synthesize(c, expr);
 }
 
 # A container literal checked against `T | None` is checked against `T` and widened

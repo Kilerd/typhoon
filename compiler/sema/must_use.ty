@@ -39,8 +39,6 @@ pub trait ExpressionStatements {
     fn check_diverging(self, expr: Expr) -> ExprStmt | None;
     fn error_unused(self, unused: Unused);
     fn error_kept(self, diag: diag_types.Diagnostic);
-    fn error_refused(self, diag: diag_types.Diagnostic);
-    fn undecided(self);
     fn unused_result_diag(self, value: HirExpr) -> diag_types.Diagnostic;
 }
 
@@ -113,28 +111,11 @@ impl ExpressionStatements for Checker {
     # the definition-time pass keeps it. Which diagnostics those are is recorded here
     # rather than read off their message, which `@compile_error` can spell too.
     fn error_kept(self, diag: diag_types.Diagnostic) {
-        if error_in_pass(self, diag) {
+        let before = self.diags.len();
+        self.error(diag);
+        # A repeat is not reported.
+        if self.generics.must_use.in_pass and self.diags.len() > before {
             self.generics.must_use.kept.append(diag);
-        }
-    }
-
-    # Reports `diag`, that there are too many instances for one more. What needed that
-    # one has no type now, see `undecided`.
-    fn error_refused(self, diag: diag_types.Diagnostic) {
-        if error_in_pass(self, diag) {
-            self.generics.must_use.refused = diag;
-        }
-    }
-
-    # A dropped value whose type is not known. That is for the instances to judge, unless
-    # the definition-time pass has run out of instances: the value may be a `Result` that
-    # only the refusal tells of, so the pass keeps that.
-    fn undecided(self) {
-        let rule = self.generics.must_use;
-        let refused = rule.refused;
-        if refused is not None {
-            rule.kept.append(refused);
-            rule.refused = None;
         }
     }
 
@@ -151,14 +132,6 @@ impl ExpressionStatements for Checker {
     }
 }
 
-# Reports `diag`, and returns whether the definition-time pass did. A repeat is not
-# reported.
-fn error_in_pass(c: Checker, diag: diag_types.Diagnostic) -> bool {
-    let before = c.diags.len();
-    c.error(diag);
-    return c.generics.must_use.in_pass and c.diags.len() > before;
-}
-
 fn without_value(stmt: HirStmt | None, flow: Flow) -> ExprStmt {
     return ExprStmt(stmt=stmt, flow=flow, ty=types_defs.TYPE_ERROR, unused=None);
 }
@@ -172,7 +145,6 @@ fn must_use_diag(c: Checker, value: HirExpr) -> Unused | None {
         if rule.in_pass {
             rule.recheck.add(value.span);
         }
-        c.undecided();
         return None;
     }
     if c.types.as_result(value.ty) is None or not judges_must_use(c, value.span) {

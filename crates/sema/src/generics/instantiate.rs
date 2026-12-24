@@ -8,7 +8,7 @@ use typhoon_diag::{Diagnostic, Span};
 use super::{Frame, Pending, bind, count, shorten, symbol_safe};
 use crate::check::{Checker, FnSig, ParamSig};
 use crate::hir;
-use crate::types::{Nominal, TypeId};
+use crate::types::{Nominal, Type, TypeId};
 
 /// How deep a chain of instantiations may get before it is treated as
 /// polymorphic recursion.
@@ -17,6 +17,10 @@ const MAX_DEPTH: usize = 64;
 /// How many instances one program may create in total; a guard against a
 /// recursion that branches instead of growing one chain.
 const MAX_INSTANCES: usize = 10_000;
+
+/// How many of them each type has left at least that a definition asks for in
+/// the definition-time must-use pass.
+const SPARE_INSTANCES: usize = 10;
 
 /// How many frames of the instantiation stack a diagnostic lists.
 const MAX_NOTES: usize = 8;
@@ -100,7 +104,7 @@ impl Checker<'_> {
         }
         if !self.within_limits(&what, at) {
             if let Some(entry) = self.generics.classes.get_mut(template) {
-                entry.poisoned = true;
+                entry.poisoned = !self.generics.must_use.in_pass;
             }
             return TypeId::ERROR;
         }
@@ -129,6 +133,7 @@ impl Checker<'_> {
         self.generics.stack.pop();
         self.generics.env = saved_env;
 
+        self.note_cut(Nominal::Struct(id), fields.iter().map(|f| f.ty));
         self.types.set_fields(id, fields);
         self.types.end_instantiation();
         self.defaults_by_struct.insert(id, defaults);
@@ -170,12 +175,15 @@ impl Checker<'_> {
             return None;
         }
         if !self.within_limits(&what, at) {
-            self.generics.templates[index].poisoned = true;
+            self.generics.templates[index].poisoned = !self.generics.must_use.in_pass;
             return None;
         }
         // Counted before its signature is resolved, which may instantiate
-        // types in turn (`fn make<T>(x: T) -> Wrap<T>`).
-        self.generics.count += 1;
+        // types in turn (`fn make<T>(x: T) -> Wrap<T>`). The must-use pass
+        // only makes the types: it checks no body of an instance.
+        if !self.generics.must_use.in_pass {
+            self.generics.count += 1;
+        }
 
         env.extend(bind(&decl.generics, &args));
         // Inside a method, `Self` is the struct or enum instance (DESIGN §3.11).
@@ -267,30 +275,95 @@ impl Checker<'_> {
     }
 
     /// Enforces [`MAX_DEPTH`] and [`MAX_INSTANCES`].
+    ///
+    /// The must-use pass has to tell of every value that a definition drops
+    /// whether it is a `Result`. So it never refuses a type that the
+    /// definition or a signature it uses names, only one that a field of such
+    /// a type has: there are [`SPARE_INSTANCES`] left for each, no matter what
+    /// came before it, and a template stays in use after a refusal.
     pub(super) fn within_limits(&mut self, what: &str, at: Span) -> bool {
-        let deep = self.generics.stack.len() >= MAX_DEPTH;
-        if !deep && self.generics.count < MAX_INSTANCES {
+        if self.generics.must_use.in_pass && !self.types.is_instantiating() {
+            let most = MAX_INSTANCES - SPARE_INSTANCES;
+            self.generics.count = self.generics.count.min(most);
+        }
+        if self.generics.stack.len() < MAX_DEPTH && self.generics.count < MAX_INSTANCES {
             return true;
         }
-        let limit = if deep {
+        let limit = if self.generics.stack.len() >= MAX_DEPTH {
             format!("the depth limit of {MAX_DEPTH} nested instantiations")
         } else {
             format!("the limit of {MAX_INSTANCES} instantiations")
         };
-        let diag = Diagnostic::error(format!("instantiating `{}` exceeds {limit}", shorten(what)))
-            .with_label(at, "instantiated here")
-            .with_help(
-                "a generic function that calls itself with ever larger type arguments \
+        self.error(
+            Diagnostic::error(format!("instantiating `{}` exceeds {limit}", shorten(what)))
+                .with_label(at, "instantiated here")
+                .with_help(
+                    "a generic function that calls itself with ever larger type arguments \
                  (polymorphic recursion) cannot be monomorphized; make the recursive call \
                  use the same type arguments",
-            )
-            .with_note("generics are compiled by monomorphization, see DESIGN.md section 4.5");
-        if deep {
-            self.error(diag);
-        } else {
-            self.error_refused(diag);
-        }
+                )
+                .with_note("generics are compiled by monomorphization, see DESIGN.md section 4.5"),
+        );
         false
+    }
+
+    /// Notes in the must-use pass that `instance`, with fields of the types
+    /// `fields`, lacks some of them.
+    pub(super) fn note_cut(&mut self, instance: Nominal, fields: impl IntoIterator<Item = TypeId>) {
+        if self.generics.must_use.in_pass && fields.into_iter().any(|ty| ty == TypeId::ERROR) {
+            self.generics.must_use.cut.insert(instance);
+        }
+    }
+
+    /// Resolves in the must-use pass the fields that an instance lacks because
+    /// others were made before them ([`Checker::within_limits`]), now that an
+    /// expression of the definition has the type `ty`, which is or holds it.
+    /// Only the types of its own fields are made, so what this adds is bounded
+    /// by the expressions of the definition.
+    pub(crate) fn complete_type(&mut self, ty: TypeId) {
+        if self.generics.must_use.cut.is_empty() {
+            return;
+        }
+        let instance = match self.types.get(ty) {
+            Type::Struct(id) => Nominal::Struct(id),
+            Type::Enum(id) => Nominal::Enum(id),
+            Type::Optional(inner) => return self.complete_type(inner),
+            Type::Result(ok, err) => {
+                self.complete_type(ok);
+                return self.complete_type(err);
+            }
+            Type::Tuple(id) => {
+                for member in self.types.tuple_members(id).to_vec() {
+                    self.complete_type(member);
+                }
+                return;
+            }
+            _ => return,
+        };
+        if !self.generics.must_use.cut.remove(&instance) {
+            return;
+        }
+        let Some((template, args)) = self.generics.origins.get(&instance).cloned() else {
+            return;
+        };
+        match instance {
+            Nominal::Struct(id) => {
+                let decl = Rc::clone(&self.generics.classes[&template].decl);
+                let env = bind(&decl.generics, &args);
+                let saved_env = std::mem::replace(&mut self.generics.env, env);
+                let (fields, _) = self.resolve_fields(&decl);
+                self.generics.env = saved_env;
+                self.types.set_fields(id, fields);
+            }
+            Nominal::Enum(id) => {
+                let decl = Rc::clone(&self.generics.enums[&template].decl);
+                let env = bind(&decl.generics, &args);
+                let saved_env = std::mem::replace(&mut self.generics.env, env);
+                let variants = self.resolve_enum_variants(&decl);
+                self.generics.env = saved_env;
+                self.types.set_variants(id, variants);
+            }
+        }
     }
 
     /// Checks the bodies of every queued instance and builds every queued

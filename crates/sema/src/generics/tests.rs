@@ -156,8 +156,8 @@ fn main() {}
 }
 
 /// What the definition-time pass over the unbounded items of `src` reports,
-/// for a program that has `count` instances already. The pass has to leave the
-/// checker as it was.
+/// and where, for a program that has `count` instances already. The pass has
+/// to leave the checker as it was.
 fn judged(src: &str, count: usize) -> Vec<String> {
     let mut diags = typhoon_diag::Diagnostics::new();
     let mut checker = collected(src, &mut diags);
@@ -182,7 +182,18 @@ fn judged(src: &str, count: usize) -> Vec<String> {
             templates.push((name.clone(), template.poisoned, template.instances.len()));
         }
         let pending: Vec<hir::FuncId> = generics.pending.iter().map(|p| p.id).collect();
-        (templates, pending, checker.sigs.len(), generics.count)
+        let (types, sigs) = (&checker.types, checker.sigs.len());
+        let extent = (sigs, types.classes().len(), types.enums().len());
+        let defaults = checker.defaults_by_struct.len();
+        let origins = generics.origins.len() + generics.methods.len();
+        (
+            templates,
+            pending,
+            extent,
+            defaults,
+            origins,
+            generics.count,
+        )
     };
     let before = state(&checker);
     assert_eq!(before.1, [waiting.expect("the first instance")]);
@@ -191,84 +202,142 @@ fn judged(src: &str, count: usize) -> Vec<String> {
     assert_eq!(state(&checker), before, "{src}");
     let must_use = &checker.generics.must_use;
     assert!(!must_use.in_pass && must_use.is_settled());
-    diags.iter().map(|d| d.message.clone()).collect()
-}
-
-const UNUSED: &str = "unused `Result` value";
-
-#[test]
-fn definitions_are_judged_however_many_instances_the_program_has() {
-    let declared = "\
-struct Wrap<T> { x: T }
-fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }
-struct Box<T> { x: T }
-union Opt<T> { No, Yes(T) }
-fn main() {}
-";
-    let refused = "@compile_error(\"unused `Result` value\");";
-    for count in [9_998, 9_999, 10_000] {
-        for (body, dropped) in [
-            ("make(1);", true),
-            ("make(x);", true),
-            ("if True { make(1) }", true),
-            ("let r = make(1);", false),
-            ("let _ = make(1); x.show();", false),
-            (refused, false),
-        ] {
-            for item in [
-                format!("fn never<T>(x: T) {{ {body} }}"),
-                format!("impl<T> Box<T> {{ fn never(self, x: T) {{ {body} }} }}"),
-                format!("impl<T> Opt<T> {{ fn never(self, x: T) {{ {body} }} }}"),
-            ] {
-                let expected: &[&str] = if dropped { &[UNUSED] } else { &[] };
-                let found = judged(&format!("{declared}{item}\n"), count);
-                assert_eq!(found, expected, "{count}: {item}");
-            }
-        }
+    let mut found = Vec::new();
+    for diag in diags.iter() {
+        assert_eq!(diag.message, "unused `Result` value");
+        let at = diag.span().expect("a place");
+        found.push(src[at.start as usize..at.end as usize].to_string());
     }
+    found
 }
 
-#[test]
-fn a_definition_out_of_instances_reports_the_one_it_was_refused() {
-    // An `Ni<T>` is 2 ** (i + 1) - 1 instances.
-    let mut declared = String::from(
-        "struct Wrap<T> { x: T }\n\
-         fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }\n\
-         struct N0<T> { v: T }\n",
+/// What the definitions of the tests use, and `N0` to the last `Ni` of `most`:
+/// an `Ni<T>` is 2 ** (i + 1) - 1 instances.
+fn declarations(most: usize) -> String {
+    let mut src = String::from(
+        r#"struct Wrap<T> { x: T }
+fn make<T>(x: T) -> Result<Wrap<T>, str> { Err("bad") }
+fn id<T>(x: T) -> T { x }
+fn log<T>(x: T) {}
+struct Box<T> { x: T }
+impl<T> Box<T> {
+    fn save(self) -> Result<Wrap<T>, str> { Err("bad") }
+    fn num(self) -> int { 1 }
+}
+struct Held<T> { big: N7<T>, last: Box<T> }
+fn held<T>(x: T) -> Held<T> { panic("held") }
+union Opt<T> { No, Yes(N7<T>, Box<T>) }
+fn opt<T>(x: T) -> Opt<T> { Opt.No }
+struct Deep<T> { next: Deep<list<T>> | None, last: Box<T> }
+fn deep<T>(x: T) -> Deep<T> { panic("deep") }
+union Nest<T> { No, Also(Opt<T>) }
+fn nest<T>(x: T) -> Nest<T> { Nest.No }
+struct Own<T> { x: T }
+union Sum<T> { No, Yes(T) }
+struct N0<T> { v: T }
+"#,
     );
-    for i in 1..=12 {
+    for i in 1..=most {
         let below = i - 1;
-        declared.push_str(&format!(
+        src.push_str(&format!(
             "struct N{i}<T> {{ a: N{below}<list<T>>, b: N{below}<tuple<T, int>> }}\n"
         ));
     }
-    let params = "a: N12<T>, b: N9<T>, c: N8<T>, d: N7<T>, e: N3<T>, f: N1<T>";
-    let wrap = "instantiating `Wrap<int>` exceeds the limit of 10000 instantiations";
-    let make = "instantiating `make<int>` exceeds the limit of 10000 instantiations";
-    for (rest, expected) in [
-        // The signature takes 9,998 instances, 9,999 and 10,000.
-        ("", UNUSED),
-        (", g: N0<T>", wrap),
-        (", g: N0<T>, h: N0<T | None>", make),
-    ] {
-        for (body, dropped) in [
-            ("make(1);", true),
-            ("if True { make(1) }", true),
-            // The second one is refused in silence: `make` is out of use, or
-            // its `Wrap` is.
-            ("let r = make(1); make(2);", true),
-            ("let r = make(1);", false),
-            ("@compile_error(\"unused `Result` value\");", false),
-            (
-                "let r = make(1); @compile_error(\"unused `Result` value\");",
-                false,
-            ),
-        ] {
-            let item = format!("fn never<T>({params}{rest}) {{ {body} }}\n");
-            let expected: &[&str] = if dropped { &[expected] } else { &[] };
-            // The instances of the program make no difference.
-            let found = judged(&format!("{declared}{item}"), 9_999);
-            assert_eq!(found, expected, "{item}");
-        }
+    src.push_str("fn main() {}\n");
+    src
+}
+
+/// Bodies of a definition with a parameter `x: T`, and the values that each
+/// drops and that are `Result`s whatever `T` is.
+const BODIES: [(&str, &[&str]); 19] = [
+    ("make(1);", &["make(1)"]),
+    ("make(x);", &["make(x)"]),
+    ("if True { make(1) }", &["make(1)"]),
+    ("let r = make(1); make(2);", &["make(2)"]),
+    ("let _ = make(1); let _ = id(\"s\"); make(2);", &["make(2)"]),
+    ("id(make(1));", &["id(make(1))"]),
+    ("let b = Box(x=1); b.save();", &["b.save()"]),
+    ("let h = held(1); h.last.save();", &["h.last.save()"]),
+    (
+        "let h = held(x); make(h.last.x); make(h);",
+        &["make(h.last.x)", "make(h)"],
+    ),
+    (
+        "match opt(1) { Opt.Yes(n, b) => { b.save() }\n _ => {} }",
+        &["b.save()"],
+    ),
+    (
+        "let d = deep(1); d.last.save(); make(deep(d));",
+        &["d.last.save()", "make(deep(d))"],
+    ),
+    ("let r = make(1);", &[]),
+    ("let _ = make(1); x.show();", &[]),
+    ("x.show(); let _ = make(1);", &[]),
+    ("let _ = make(1); log(2); log(x);", &[]),
+    ("let b = Box(x=1); b.num();", &[]),
+    ("let h = held(1); h.last.num(); id(h);", &[]),
+    ("@compile_error(\"unused `Result` value\");", &[]),
+    (
+        "let r = make(1); @compile_error(\"unused `Result` value\");",
+        &[],
+    ),
+];
+
+/// `BODIES`, each as that of an item that `item` writes for its number and its
+/// text, and all that they drop.
+fn all_bodies(item: impl Fn(usize, &str) -> String) -> (String, Vec<&'static str>) {
+    let items = BODIES
+        .iter()
+        .enumerate()
+        .map(|(i, (body, _))| item(i, body));
+    let dropped = BODIES
+        .iter()
+        .flat_map(|(_, dropped)| dropped.iter().copied());
+    (items.collect(), dropped.collect())
+}
+
+#[test]
+fn definitions_are_judged_however_many_instances_the_program_has() {
+    let (fns, dropped) = all_bodies(|i, body| format!("fn f{i}<T>(x: T) {{ {body} }}\n"));
+    // What one method uses is nothing to the next one.
+    let (methods, _) = all_bodies(|i, body| {
+        format!("fn m{i}(self, x: T) {{ {body} }}\nfn n{i}(self, x: T) {{ x.show(); }}\n")
+    });
+    // A pattern in a pattern finds the types it needs while there is room for
+    // all that they hold.
+    let nested = "fn p<T>(x: T) {\nmatch nest(1) { Nest.Also(Opt.Yes(n, b)) => { b.save() }\n\
+                  _ => {} }\n}\n";
+    let src = format!(
+        "{}{fns}{nested}impl<T> Own<T> {{\n{methods}}}\nimpl<T> Sum<T> {{\n{methods}}}\n",
+        declarations(7)
+    );
+    let expected = [&dropped[..], &["b.save()"], &dropped, &dropped].concat();
+    for count in [9_998, 9_999, 10_000] {
+        assert_eq!(judged(&src, count), expected, "{count}");
     }
+}
+
+#[test]
+fn definitions_are_judged_however_many_instances_they_need() {
+    let declarations = declarations(12);
+    // 9,998 instances, and then 9,999 and 10,000.
+    let params = "x: T, a: N12<T>, b: N9<T>, c: N8<T>, d: N7<T>, e: N3<T>, f: N1<T>";
+    let few = "let r = make(1); make(2);";
+    let src = format!(
+        "{declarations}fn f<T>({params}) {{ {few} }}\nfn g<T>({params}, g: N0<T>) {{ {few} }}\n"
+    );
+    assert_eq!(judged(&src, 9_999), ["make(2)", "make(2)"]);
+    let (fns, dropped) = all_bodies(|i, body| {
+        format!("fn f{i}<T>({params}, g: N0<T>, h: N0<T | None>) {{ {body} }}\n")
+    });
+    assert_eq!(judged(&format!("{declarations}{fns}"), 0), dropped);
+    // Methods share the instances of one pass.
+    let methods = format!(
+        "impl<T> Own<T> {{ fn a(self, {params}) {{ let _ = make(1); }} \
+         fn b(self, x: T) {{ x.show(); log(2); }} fn c(self, x: T) {{ make(3); }} }}"
+    );
+    assert_eq!(
+        judged(&format!("{declarations}{methods}\n"), 0),
+        ["make(3)"]
+    );
 }

@@ -186,8 +186,7 @@ fn begin(c: Checker) -> Judgement {
     return judgement;
 }
 
-# Undoes everything since `begin`, except for the diagnostics of dropped values, or what kept
-# the pass from telling whether there are any.
+# Undoes everything since `begin`, except for the diagnostics of dropped values.
 fn finish(c: Checker, judgement: Judgement) {
     let rule = c.generics.must_use;
     rule.in_pass = False;
@@ -200,7 +199,7 @@ fn finish(c: Checker, judgement: Judgement) {
     c.traits.derive_failed = judgement.underived;
     let kept = rule.kept;
     rule.kept = [];
-    rule.refused = None;
+    rule.cut = set();
     for diag in kept {
         c.error(diag);
     }

@@ -118,9 +118,6 @@ impl Checker<'_> {
         by: Discarded,
     ) {
         let ty = value.ty;
-        if ty == TypeId::ERROR {
-            self.undecided();
-        }
         if ty == TypeId::UNIT || ty == TypeId::ERROR {
             return;
         }

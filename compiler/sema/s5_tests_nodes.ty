@@ -180,20 +180,26 @@ fn test_the_limit_within_a_signature() {
 }
 
 # What the pass for dropped values reports about the unbounded items of a program that has
-# `count` instances already. The pass has to leave the checker as it was.
+# `count` instances already, and where. The pass has to leave the checker as it was.
 fn judged(lines: list<str>, count: int) -> list<str> {
-    let c = programs.declare([("main.ty", lines)]).checker;
+    let d = programs.declare([("main.ty", lines)]);
+    let c = d.checker;
     let make = c.generics.fns["make"];
     let waiting = c.instantiate_fn(make, [types_defs.TYPE_STR], here());
     t.check_true(waiting is not None, "an instance of the program, whose body waits");
     c.generics.count = count;
     let before = extent(c);
     c.check_template_must_use();
-    t.check_lines(extent(c), before, f"what is left of {lines[-1]}");
+    t.check_lines(extent(c), before, f"what is left with {count} instances");
     let rule = c.generics.must_use;
     t.check_true(not rule.in_pass, "no pass is left open");
-    t.check_true(len(rule.kept) == 0 and rule.refused is None, "nothing is left to report");
-    return [diag.message for diag in c.diags.items];
+    t.check_true(len(rule.kept) == 0 and len(rule.cut) == 0, "nothing of a pass is left");
+    let found: list<str> = [];
+    for diag in c.diags.items {
+        t.check_str(diag.message, "unused `Result` value", "what is reported");
+        found.append(t.span_text(d.sources, diag.labels[0].span));
+    }
+    return found;
 }
 
 # Every template with whether it is out of use and the number of its instances, the bodies that
@@ -214,85 +220,89 @@ fn extent(c: Checker) -> list<str> {
     }
     let queue = state.pending;
     let waiting = [queue.items[index].id for index in range(queue.head, len(queue.items))];
-    out.append(f"{waiting} wait, {len(c.sigs)} functions, {state.count} instances");
+    out.append(f"{waiting} wait, {state.count} instances, {len(state.origins)} origins");
+    out.append(f"{len(c.types.structs)} structs, {len(c.types.enums)} unions, {len(c.sigs)} functions");
+    out.append(f"{len(c.defaults_by_struct)} defaults, {len(c.modules.reported)} private uses");
+    out.append(f"{len(c.traits.derive_failed)} failed derivations");
     return out;
 }
 
-const UNUSED: str = "unused `Result` value";
-const REFUSED: str = "@compile_error(\"unused `Result` value\");";
-
-# However many instances the program has, the pass has as many for each definition as if there
-# were none.
-fn test_dropped_values_near_the_limit() {
-    let bodies = [
-        ("make(1);", True),
-        ("make(x);", True),
-        ("if True { make(1) }", True),
-        ("let r = make(1);", False),
-        ("let _ = make(1); x.show();", False),
-        (REFUSED, False),
+# What the definitions below use. A `Deep` holds others without end.
+fn declarations() -> list<str> {
+    return [
+        "struct Wrap<T> { x: T }",
+        "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
+        "fn id<T>(x: T) -> T { x }",
+        "fn log<T>(x: T) {}",
+        "struct Box<T> { x: T }",
+        "impl<T> Box<T> { fn save(self) -> Result<Wrap<T>, str> { Err(\"bad\") } fn num(self) -> int { 1 } }",
+        "struct Deep<T> { next: Deep<list<T>> | None, last: Box<T> }",
+        "fn deep<T>(x: T) -> Deep<T> { panic(\"deep\") }",
+        "union Opt<T> { No, Yes(Deep<T>, Box<T>) }",
+        "fn opt<T>(x: T) -> Opt<T> { Opt.No }",
+        "union Nest<T> { No, Also(Opt<T>) }",
+        "fn nest<T>(x: T) -> Nest<T> { Nest.No }",
+        "struct Own<T> { x: T }",
+        "union Sum<T> { No, Yes(T) }",
+        "fn main() {}",
     ];
-    for count in [9998, 9999, 10000] {
-        for row in bodies {
-            let (body, dropped) = row;
-            let items = [
-                f"fn never<T>(x: T) {{ {body} }}",
-                f"impl<T> Box<T> {{ fn never(self, x: T) {{ {body} }} }}",
-                f"impl<T> Opt<T> {{ fn never(self, x: T) {{ {body} }} }}",
-            ];
-            for item in items {
-                let lines = [
-                    "struct Wrap<T> { x: T }",
-                    "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
-                    "struct Box<T> { x: T }",
-                    "union Opt<T> { No, Yes(T) }",
-                    "fn main() {}",
-                    item,
-                ];
-                let expected: list<str> = if dropped { [UNUSED] } else { [] };
-                t.check_lines(judged(lines, count), expected, f"{count}: {item}");
-            }
-        }
-    }
 }
 
-# A definition that needs more itself keeps the refusal, but only when a dropped value has no type
-# without the instance that was refused.
-fn test_a_pass_out_of_instances() {
-    let limit = "exceeds the limit of 10000 instantiations";
-    let rows = [
-        (2, UNUSED),
-        (1, f"instantiating `Wrap<int>` {limit}"),
-        (0, f"instantiating `make<int>` {limit}"),
+# Bodies of a definition with a parameter `x: T`, and the values that each drops and that are
+# `Result`s whatever `T` is.
+fn bodies() -> list<tuple<str, list<str>>> {
+    return [
+        ("make(1);", ["make(1)"]),
+        ("if True { make(x) }", ["make(x)"]),
+        ("let r = make(1); make(2);", ["make(2)"]),
+        ("let _ = make(1); let _ = id(\"s\"); make(2);", ["make(2)"]),
+        ("let b = Box(x=1); b.save();", ["b.save()"]),
+        ("let d = deep(1); d.last.save();", ["d.last.save()"]),
+        ("let d = deep(x); make(d.last.x); make(deep(d));", ["make(d.last.x)", "make(deep(d))"]),
+        ("match opt(1) { Opt.Yes(d, b) => { b.save() }\n _ => {} }", ["b.save()"]),
+        ("let r = make(1);", []),
+        ("let _ = make(1); x.show();", []),
+        ("x.show(); let _ = make(1);", []),
+        ("let _ = make(1); log(2); log(x);", []),
+        ("let b = Box(x=1); b.num();", []),
+        ("let d = deep(1); d.last.num(); id(d);", []),
+        ("let r = make(1); @compile_error(\"unused `Result` value\");", []),
     ];
-    let bodies = [
-        ("make(1);", True),
-        ("if True { make(1) }", True),
-        # The second `make` is refused in silence, since something it needs is out of use.
-        ("let r = make(1); if True { make(2) }", True),
-        ("let r = make(1);", False),
-        (REFUSED, False),
-        (f"let r = make(1); {REFUSED}", False),
-    ];
-    for row in rows {
-        let (left, message) = row;
-        for pair in bodies {
-            let (body, dropped) = pair;
-            let d = programs.declare([
-                ("main.ty", [
-                    "struct Wrap<T> { x: T }",
-                    "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
-                    f"fn main() {{ {body} }}",
-                ]),
-            ]);
-            let rule = d.checker.generics.must_use;
-            rule.in_pass = True;
-            d.checker.generics.count = 10000 - left;
-            let _ = d.check_one("main");
-            let expected: list<str> = if dropped { [message] } else { [] };
-            t.check_lines([diag.message for diag in rule.kept], expected, f"{left} left: {body}");
+}
+
+# However many instances the program has, the pass tells what a definition drops, and what one
+# method uses is nothing to the next one.
+fn test_dropped_values_near_the_limit() {
+    let functions = declarations();
+    let methods = ["impl<T> Own<T> {"];
+    let dropped: list<str> = [];
+    for row in bodies() {
+        let (body, values) = row;
+        let number = len(functions);
+        functions.append(f"fn f{number}<T>(x: T) {{ {body} }}");
+        methods.append(f"fn m{number}(self, x: T) {{ {body} }}");
+        methods.append(f"fn n{number}(self, x: T) {{ x.show(); }}");
+        for value in values {
+            dropped.append(value);
         }
     }
+    methods.append("}");
+    # A pattern in a pattern finds the types it needs while there is room for all that they hold.
+    let nested = "match nest(1) { Nest.Also(Opt.Yes(d, b)) => { b.save() }\n _ => {} }";
+    functions.append(f"fn p<T>(x: T) {{ {nested} }}");
+    for count in [9998, 9999, 10000] {
+        let found = judged(functions, count);
+        t.check_lines(found, dropped + ["b.save()"], f"{count} instances");
+    }
+    t.check_lines(judged(declarations() + methods, 10000), dropped, "methods of a struct");
+    let few = [
+        "impl<T> Sum<T> {",
+        "fn a(self) { let _ = make(1); }",
+        "fn b(self, x: T) { x.show(); log(1); }",
+        "fn c(self) { make(2); }",
+        "}",
+    ];
+    t.check_lines(judged(declarations() + few, 10000), ["make(2)"], "methods of a union");
 }
 
 fn instance(c: Checker, name: str, args: list<int>) -> int | None {
@@ -772,7 +782,6 @@ pub fn run() {
     test_the_limit_of_instances();
     test_the_limit_within_a_signature();
     test_dropped_values_near_the_limit();
-    test_a_pass_out_of_instances();
     test_methods_of_instances();
     test_the_order_of_functions();
     test_what_templates_tell();

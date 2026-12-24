@@ -25,6 +25,8 @@ import sema.symbols.MethodDecl;
 import sema.traits_conform;
 import sema.types_defs;
 import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_enums.VariantInfo;
 import sema.types_layout;
 import sema.types_names;
 import support.keys;
@@ -37,6 +39,10 @@ const MAX_DEPTH: int = 64;
 # instead of growing one chain.
 const MAX_INSTANCES: int = 10000;
 
+# How many of them each type has left at least that a definition asks for in the
+# definition-time pass for dropped values.
+const SPARE_INSTANCES: int = 10;
+
 pub trait Instantiation {
     fn resolve_generic_class(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
     fn resolve_generic_enum(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
@@ -44,6 +50,7 @@ pub trait Instantiation {
     fn instantiate_enum(self, key: str, args: list<int>, at: tuple<int, int, int>) -> int;
     fn instantiate_fn(self, index: int, args: list<int>, at: tuple<int, int, int>) -> int | None;
     fn instantiate_method(self, nominal: Nominal, name: Ident) -> int | None;
+    fn complete_type(self, ty: int);
 }
 
 impl Instantiation for Checker {
@@ -98,7 +105,7 @@ impl Instantiation for Checker {
             return types_defs.TYPE_ERROR;
         }
         if not within_limits(self, what, at) {
-            template.poisoned = True;
+            template.poisoned = not self.generics.must_use.in_pass;
             return types_defs.TYPE_ERROR;
         }
         # The instance is registered before its fields are resolved, so that a field of
@@ -110,6 +117,7 @@ impl Instantiation for Checker {
         let saved = open_instance(self, nominal, key, args, decl.generics, what, at);
         let (fields, defaults) = collect_decls.resolve_fields(self, decl);
         close_instance(self, nominal, key, saved);
+        note_cut(self, nominal, [field.ty for field in fields]);
         self.types.set_fields(id, fields);
         self.types.end_instantiation();
         self.defaults_by_struct[id] = defaults;
@@ -137,7 +145,7 @@ impl Instantiation for Checker {
             return types_defs.TYPE_ERROR;
         }
         if not within_limits(self, what, at) {
-            template.poisoned = True;
+            template.poisoned = not self.generics.must_use.in_pass;
             return types_defs.TYPE_ERROR;
         }
         # Registered before its variants are resolved, which may hold it.
@@ -148,6 +156,7 @@ impl Instantiation for Checker {
         let saved = open_instance(self, nominal, key, args, decl.generics, what, at);
         let variants = enums.resolve_variants(self, decl);
         close_instance(self, nominal, key, saved);
+        note_cut(self, nominal, payload_types(variants));
         self.types.set_variants(id, variants);
         self.types.end_instantiation();
         return ty;
@@ -176,12 +185,15 @@ impl Instantiation for Checker {
             return None;
         }
         if not within_limits(self, what, at) {
-            template.poisoned = True;
+            template.poisoned = not self.generics.must_use.in_pass;
             return None;
         }
         # Counted before its signature is resolved, which may instantiate types in turn, as
-        # that of `fn make<T>(x: T) -> Wrap<T>`.
-        self.generics.count += 1;
+        # that of `fn make<T>(x: T) -> Wrap<T>`. The pass for dropped values only makes the
+        # types: it checks no body of an instance.
+        if not self.generics.must_use.in_pass {
+            self.generics.count += 1;
+        }
 
         let env = template.outer + generics.bind(decl.generics, args);
         let nominal = template.nominal;
@@ -236,6 +248,74 @@ impl Instantiation for Checker {
         }
         return id;
     }
+
+    # Resolves in the pass for dropped values the fields that an instance lacks because others
+    # were made before them, see `within_limits`, now that an expression of the definition has
+    # the type `ty`, which is or holds it. Only the types of its own fields are made, so what
+    # this adds is bounded by the expressions of the definition.
+    fn complete_type(self, ty: int) {
+        if len(self.generics.must_use.cut) == 0 {
+            return;
+        }
+        match self.types.get(ty) {
+            TypeKind.Struct(id) => { complete_instance(self, Nominal.Struct(id)); }
+            TypeKind.Enum(id) => { complete_instance(self, Nominal.Enum(id)); }
+            TypeKind.Optional(inner) => { self.complete_type(inner); }
+            TypeKind.Result(ok, err) => {
+                self.complete_type(ok);
+                self.complete_type(err);
+            }
+            TypeKind.Tuple(id) => {
+                for member in self.types.tuple_members(id) {
+                    self.complete_type(member);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+# Notes in the pass for dropped values that `nominal`, with fields of the types `fields`,
+# lacks some of them.
+fn note_cut(c: Checker, nominal: Nominal, fields: list<int>) {
+    if c.generics.must_use.in_pass and types_defs.TYPE_ERROR in fields {
+        c.generics.must_use.cut.add(nominal);
+    }
+}
+
+fn payload_types(variants: list<VariantInfo>) -> list<int> {
+    let types: list<int> = [];
+    for variant in variants {
+        for ty in variant.shape.field_types() {
+            types.append(ty);
+        }
+    }
+    return types;
+}
+
+# `complete_type` for the instance `nominal`.
+fn complete_instance(c: Checker, nominal: Nominal) {
+    let cut = c.generics.must_use.cut;
+    if nominal not in cut or nominal not in c.generics.origins {
+        return;
+    }
+    cut.remove(nominal);
+    let origin = c.generics.origins[nominal];
+    let saved = c.generics.env;
+    match nominal {
+        Nominal.Struct(id) => {
+            let decl = c.generics.classes[origin.template].decl;
+            c.generics.env = generics.bind(decl.generics, origin.args);
+            let (fields, _) = collect_decls.resolve_fields(c, decl);
+            c.types.set_fields(id, fields);
+        }
+        Nominal.Enum(id) => {
+            let decl = c.generics.enums[origin.template].decl;
+            c.generics.env = generics.bind(decl.generics, origin.args);
+            c.types.set_variants(id, enums.resolve_variants(c, decl));
+        }
+    }
+    c.generics.env = saved;
 }
 
 # Files the method or associated function `method` of `nominal`, an instance of a generic
@@ -346,7 +426,18 @@ fn accepts(
 
 # Whether one more instance, `what`, keeps the program within the limits, reporting when it
 # does not.
+#
+# The pass for dropped values has to tell of every value that a definition drops whether it is a
+# `Result`. So it never refuses a type that the definition or a signature it uses names, only
+# one that a field of such a type has: there are `SPARE_INSTANCES` left for each, no matter what
+# came before it, and a template stays in use after a refusal.
 fn within_limits(c: Checker, what: str, at: tuple<int, int, int>) -> bool {
+    if c.generics.must_use.in_pass and c.types.batch_depth == 0 {
+        let most = MAX_INSTANCES - SPARE_INSTANCES;
+        if c.generics.count > most {
+            c.generics.count = most;
+        }
+    }
     let deep = len(c.generics.stack) >= MAX_DEPTH;
     if not deep and c.generics.count < MAX_INSTANCES {
         return True;
@@ -362,10 +453,6 @@ fn within_limits(c: Checker, what: str, at: tuple<int, int, int>) -> bool {
     diag.add_label(at, "instantiated here");
     diag.add_help("a generic function that calls itself with ever larger type arguments (polymorphic recursion) cannot be monomorphized; make the recursive call use the same type arguments");
     diag.add_note("generics are compiled by monomorphization, see DESIGN.md section 4.5");
-    if deep {
-        c.error(diag);
-    } else {
-        c.error_refused(diag);
-    }
+    c.error(diag);
     return False;
 }
