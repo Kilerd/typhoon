@@ -8,6 +8,7 @@
 import ast.items.EnumDecl;
 import ast.items.FnDecl;
 import ast.items.StructDecl;
+import diag.types as diag_types;
 import sema.state_tables.DiagSet;
 import sema.state_tables.InstanceTable;
 import sema.state_tables.MethodTable;
@@ -93,13 +94,14 @@ pub struct TypeOrigin {
 # The must-use rule's view of generic code, by statement span: `recheck` holds
 # the statements every instance judges with its own types, `reported` those
 # already reported, `replaced` those whose diagnostic gave way to a better one.
-# `kept` are the diagnostics the definition-time pass (`in_pass`) keeps.
+# `kept` are the diagnostics of the running definition-time pass (`in_pass`) that
+# outlive it.
 pub struct MustUse {
     recheck: set<tuple<int, int, int>>
     reported: set<tuple<int, int, int>>
     in_pass: bool
     replaced: set<tuple<int, int, int>>
-    kept: set<tuple<str, int, int, int>>
+    kept: list<diag_types.Diagnostic>
 }
 
 # Generic-checking state for compound assignment.
@@ -195,7 +197,7 @@ impl Generics {
                 reported=set(),
                 in_pass=False,
                 replaced=set(),
-                kept=set(),
+                kept=[],
             ),
             aug=AugGenerics(in_checked_instance=False, def_check_nominal=None),
             reflect=ProgramReflect(

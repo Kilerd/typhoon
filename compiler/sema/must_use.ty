@@ -13,6 +13,7 @@ import ast.nodes.FStringPart;
 import ast.nodes.MetaExpr;
 import ast.nodes.ReflectExpr;
 import diag.types as diag_types;
+import sema.block_types.Unused;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirStmt;
 import sema.rules_types;
@@ -22,9 +23,6 @@ import sema.types_defs;
 import sema.types_defs.TypeKind;
 import sema.types_names;
 
-# The message of the diagnostic for a dropped `Result`.
-pub const UNUSED_RESULT: str = "unused `Result` value";
-
 # A checked expression statement: what it lowers to, how it ends, the type of its
 # expression, and what it reports for a value that may not be dropped, not yet
 # reported.
@@ -32,13 +30,15 @@ pub struct ExprStmt {
     stmt: HirStmt | None
     flow: Flow
     ty: int
-    unused: diag_types.Diagnostic | None
+    unused: Unused | None
 }
 
 pub trait ExpressionStatements {
     fn check_expr_stmt(self, expr: Expr) -> tuple<HirStmt | None, Flow>;
     fn check_expr_stmt_parts(self, expr: Expr) -> ExprStmt;
     fn check_diverging(self, expr: Expr) -> ExprStmt | None;
+    fn error_unused(self, unused: Unused);
+    fn error_kept(self, diag: diag_types.Diagnostic);
     fn unused_result_diag(self, value: HirExpr) -> diag_types.Diagnostic;
 }
 
@@ -49,7 +49,7 @@ impl ExpressionStatements for Checker {
         let checked = self.check_expr_stmt_parts(expr);
         let unused = checked.unused;
         if unused is not None {
-            self.error(unused);
+            self.error_unused(unused);
         }
         return (checked.stmt, checked.flow);
     }
@@ -69,7 +69,7 @@ impl ExpressionStatements for Checker {
         let unused = if discardable(expr) {
             must_use_diag(self, value)
         } else {
-            unused_value_diag(expr, value.ty)
+            unused_value(expr, value.ty)
         };
         return ExprStmt(
             stmt=HirStmt.Expr(value),
@@ -99,10 +99,30 @@ impl ExpressionStatements for Checker {
         return None;
     }
 
+    # Reports `unused`.
+    fn error_unused(self, unused: Unused) {
+        match unused {
+            Unused.MustUse(diag) => { self.error_kept(diag); }
+            Unused.Value(diag) => { self.error(diag); }
+        }
+    }
+
+    # Reports `diag`, which is or replaces the diagnostic of a dropped `Result`, so that
+    # the definition-time pass keeps it. Which diagnostics those are is recorded here
+    # rather than read off their message, which `@compile_error` can spell too.
+    fn error_kept(self, diag: diag_types.Diagnostic) {
+        let before = self.diags.len();
+        self.error(diag);
+        # A repeat is not reported.
+        if self.generics.must_use.in_pass and self.diags.len() > before {
+            self.generics.must_use.kept.append(diag);
+        }
+    }
+
     # The diagnostic of the dropped `Result` `value`.
     fn unused_result_diag(self, value: HirExpr) -> diag_types.Diagnostic {
         let name = self.types.name(value.ty);
-        let diag = diag_types.Diagnostic.error(UNUSED_RESULT);
+        let diag = diag_types.Diagnostic.error("unused `Result` value");
         diag.add_label(
             value.span,
             f"this `{name}` may hold an error that would be silently dropped",
@@ -119,7 +139,7 @@ fn without_value(stmt: HirStmt | None, flow: Flow) -> ExprStmt {
 # The diagnostic of the dropped call `value` when it is a `Result`, which is
 # counted as reported. Only the top level counts: a `Result<T, E> | None` or a
 # tuple holding a `Result` is not flagged.
-fn must_use_diag(c: Checker, value: HirExpr) -> diag_types.Diagnostic | None {
+fn must_use_diag(c: Checker, value: HirExpr) -> Unused | None {
     let rule = c.generics.must_use;
     if value.ty == types_defs.TYPE_ERROR {
         if rule.in_pass {
@@ -134,7 +154,7 @@ fn must_use_diag(c: Checker, value: HirExpr) -> diag_types.Diagnostic | None {
         return None;
     }
     rule.reported.add(value.span);
-    return c.unused_result_diag(value);
+    return Unused.MustUse(c.unused_result_diag(value));
 }
 
 # Whether the body being checked judges the statement at `span`: it is not generic,
@@ -161,7 +181,7 @@ fn is_opaque_param(c: Checker, ty: int) -> bool {
 
 # The diagnostic of the expression statement `expr`, of type `ty`, that may not
 # stand alone.
-fn unused_value_diag(expr: Expr, ty: int) -> diag_types.Diagnostic | None {
+fn unused_value(expr: Expr, ty: int) -> Unused | None {
     if ty == types_defs.TYPE_ERROR {
         return None;
     }
@@ -172,7 +192,7 @@ fn unused_value_diag(expr: Expr, ty: int) -> diag_types.Diagnostic | None {
     if keep is not None {
         diag.add_help(keep);
     }
-    return diag;
+    return Unused.Value(diag);
 }
 
 # How to keep, or whether to drop, an expression statement of type `ty` that may not

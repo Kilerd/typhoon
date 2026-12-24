@@ -9,21 +9,17 @@
 
 import ast.types.GenericParam;
 import ast.types.Ident;
-import diag.types as diag_types;
 import sema.generics;
 import sema.generics_bounds;
 import sema.generics_inst;
 import sema.generics_queue;
 import sema.mod_names;
-import sema.must_use;
-import sema.state;
 import sema.state.Checker;
 import sema.state.CheckerMark;
 import sema.state_generics.EnumTemplate;
 import sema.state_generics.FnTemplate;
 import sema.state_generics.ReportMark;
 import sema.state_generics.StructTemplate;
-import sema.state_tables;
 import sema.symbols.MethodDecl;
 import sema.types_defs.Nominal;
 import sema.types_names;
@@ -166,14 +162,14 @@ fn opaque_instance(c: Checker, item: TypeItem) -> tuple<Nominal | None, list<int
 
 # What a pass that only judges dropped `Result` values returns to.
 struct Judgement {
-    reported: int
+    diags: int
     reports: ReportMark
     mark: CheckerMark
 }
 
 fn begin(c: Checker) -> Judgement {
     let judgement = Judgement(
-        reported=c.diags.len(),
+        diags=c.diags.len(),
         reports=c.generics.report_state(),
         mark=c.mark(),
     );
@@ -186,19 +182,12 @@ fn finish(c: Checker, judgement: Judgement) {
     let rule = c.generics.must_use;
     rule.in_pass = False;
     c.rollback(judgement.mark);
-    let kept: list<diag_types.Diagnostic> = [];
-    let reported = c.diags.items;
-    for index in range(judgement.reported, len(reported)) {
-        let diag = reported[index];
-        let key = state_tables.diag_key(diag.message, state.primary_span(diag));
-        if diag.message == must_use.UNUSED_RESULT or key in rule.kept {
-            kept.append(diag);
-        }
-    }
-    while len(reported) > judgement.reported {
-        let _ = reported.pop();
+    while c.diags.len() > judgement.diags {
+        let _ = c.diags.items.pop();
     }
     c.generics.restore_report_state(judgement.reports);
+    let kept = rule.kept;
+    rule.kept = [];
     for diag in kept {
         c.error(diag);
     }

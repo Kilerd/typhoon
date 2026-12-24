@@ -19,9 +19,6 @@ use crate::generics::bind;
 use crate::hir;
 use crate::types::{Nominal, Type, TypeId};
 
-/// The message of the must-use diagnostic.
-pub(crate) const UNUSED_RESULT: &str = "unused `Result` value";
-
 /// The must-use rule's view of generic code.
 #[derive(Default)]
 pub(crate) struct MustUse {
@@ -37,9 +34,9 @@ pub(crate) struct MustUse {
     /// pass replaced with the "remove this `;`" fix of the block around them
     /// (RFC-0015 §4.9 #4), which the instances do not report again.
     pub(crate) replaced: HashSet<Span>,
-    /// The diagnostics, by message and span, that the definition-time pass
-    /// keeps besides `` unused `Result` value ``: the replacing ones.
-    pub(crate) kept: HashSet<(String, Option<Span>)>,
+    /// The diagnostics of the running definition-time pass that outlive it
+    /// ([`Checker::error_kept`]).
+    kept: Vec<Diagnostic>,
 }
 
 impl MustUse {
@@ -48,6 +45,14 @@ impl MustUse {
     pub(crate) fn add_recheck(&mut self, span: Span) {
         self.recheck.insert(span);
     }
+}
+
+/// What an expression statement reports for a value that may not be dropped.
+pub(crate) enum Unused {
+    /// `` unused `Result` value ``, which the definition-time pass keeps.
+    MustUse(Diagnostic),
+    /// `value is not used`.
+    Value(Diagnostic),
 }
 
 /// A checked expression statement.
@@ -59,7 +64,7 @@ pub(crate) struct ExprStmt {
     pub(crate) ty: TypeId,
     /// What it reports for a value that may not be dropped, not yet
     /// reported.
-    pub(crate) unused: Option<Diagnostic>,
+    pub(crate) unused: Option<Unused>,
 }
 
 impl Checker<'_> {
@@ -67,10 +72,32 @@ impl Checker<'_> {
     /// `?`) whose value is discarded, which must not be a `Result`.
     pub(crate) fn check_expr_stmt(&mut self, expr: &ast::Expr) -> (Option<hir::Stmt>, Flow) {
         let checked = self.check_expr_stmt_parts(expr);
-        if let Some(diag) = checked.unused {
-            self.error(diag);
+        if let Some(unused) = checked.unused {
+            self.error_unused(unused);
         }
         (checked.stmt, checked.flow)
+    }
+
+    /// Reports `unused`.
+    pub(crate) fn error_unused(&mut self, unused: Unused) {
+        match unused {
+            Unused::MustUse(diag) => self.error_kept(diag),
+            Unused::Value(diag) => self.error(diag),
+        }
+    }
+
+    /// Reports `diag`, which is or replaces a must-use diagnostic, so that the
+    /// definition-time pass keeps it. Which diagnostics those are is recorded
+    /// here rather than read off their message, which `@compile_error` can
+    /// spell too.
+    pub(crate) fn error_kept(&mut self, diag: Diagnostic) {
+        let before = self.diags.len();
+        self.error(diag);
+        if self.generics.must_use.in_pass {
+            // Nothing for a repeat, which is not reported.
+            let reported = &self.diags.as_slice()[before..];
+            self.generics.must_use.kept.extend_from_slice(reported);
+        }
     }
 
     /// [`Checker::check_expr_stmt`], with its `value is not used` or
@@ -99,9 +126,9 @@ impl Checker<'_> {
             None => {
                 let value = self.check_expr(expr);
                 let unused = if discardable(expr) {
-                    self.must_use_diag(&value)
+                    self.must_use_diag(&value).map(Unused::MustUse)
                 } else {
-                    unused_value_diag(expr, value.ty)
+                    unused_value_diag(expr, value.ty).map(Unused::Value)
                 };
                 let ty = value.ty;
                 let stmt = Some(hir::Stmt::Expr(value));
@@ -144,7 +171,7 @@ impl Checker<'_> {
     /// `` unused `Result` value `` for `value`.
     pub(crate) fn unused_result_diag(&self, value: &hir::Expr) -> Diagnostic {
         let name = self.types.name(value.ty);
-        Diagnostic::error(UNUSED_RESULT)
+        Diagnostic::error("unused `Result` value")
             .with_label(
                 value.span,
                 format!("this `{name}` may hold an error that would be silently dropped"),
@@ -261,17 +288,9 @@ impl Checker<'_> {
         check(self);
         self.generics.must_use.in_pass = false;
         self.rollback(mark);
-        let replacing = &self.generics.must_use.kept;
-        let kept: Vec<Diagnostic> = self.diags.as_slice()[before..]
-            .iter()
-            .filter(|d| {
-                d.message == UNUSED_RESULT || replacing.contains(&(d.message.clone(), d.span()))
-            })
-            .cloned()
-            .collect();
         self.diags.truncate(before);
         self.generics.restore_report_state(reports);
-        for diag in kept {
+        for diag in std::mem::take(&mut self.generics.must_use.kept) {
             self.error(diag);
         }
     }

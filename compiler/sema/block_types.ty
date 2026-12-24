@@ -104,7 +104,15 @@ pub struct SemiStmt {
     none_literal: bool
     stmt: tuple<int, int, int>
     semi: tuple<int, int, int>
-    unused: diag_types.Diagnostic | None
+    unused: Unused | None
+}
+
+# What an expression statement reports for a value that may not be dropped: `MustUse` for a
+# `Result`, whose diagnostic the definition-time pass over generic items keeps, and `Value`
+# for an expression that cannot stand alone.
+pub union Unused {
+    MustUse(diag_types.Diagnostic)
+    Value(diag_types.Diagnostic)
 }
 
 # A value that ends a block, not stored yet: an expression, or an `if`, a `match` or a

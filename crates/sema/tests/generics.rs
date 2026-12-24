@@ -535,6 +535,34 @@ fn main() {
 }
 
 #[test]
+fn compile_error_is_never_taken_for_a_dropped_result() {
+    let never = "fn never<T>(x: T) { @compile_error(\"unused `Result` value\"); }\n";
+    ok(&format!("{never}\nfn main() {{}}\n"));
+    let rendered = rejects(
+        &format!("{never}\nfn main() {{\n    never(1);\n    never(\"s\");\n}}\n"),
+        &["in instantiation of `never<int>`"],
+    );
+    assert_eq!(errors(&rendered), 1, "{rendered}");
+    // The definition still reports a real one, which the instance does not
+    // repeat, and leaves the other to the instance.
+    let rendered = rejects(
+        "fn fails() -> Result<int, str> { return Ok(1); }
+
+fn both<T>(x: T) { fails(); @compile_error(\"unused `Result` value\"); }
+
+fn main() { both(1); }
+",
+        &["this `Result<int, str>` may hold an error"],
+    );
+    assert_eq!(errors(&rendered), 2, "{rendered}");
+    assert_eq!(
+        rendered.matches("in instantiation of `both<int>`").count(),
+        1,
+        "{rendered}"
+    );
+}
+
+#[test]
 fn recursion_with_the_same_type_arguments_is_fine() {
     let src = "fn count<T>(xs: list<T>, i: int) -> int {
     if i == len(xs) {
