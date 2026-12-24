@@ -3,7 +3,7 @@
 # So it is told what it drops even when its signature takes all of them, and what it uses or
 # leaves to its instances is not reported (RFC-0004 4.5 #3).
 # milestone: M3
-# errors: 9
+# errors: 16
 # error: unused `Result` value
 # error: this `Result<Wrap<int>, str>` may hold an error that would be silently dropped
 # error: |     make(1);
@@ -14,7 +14,14 @@
 # error: |     held.last.save();
 # error: |     make(held.last.x);
 # error: |         make(5);
-# error: |         make(6);
+# error: |             b.save()
+# error: |             make(b)
+# error: |             fetch<f.Type>();
+# error: |             fetch<g.Type>();
+# error: |                 make(6);
+# error: |     make(Tag<bool>(big=big(True)));
+# error: this `const if` branch has no value
+# error: |         make(7);
 
 struct Wrap<T> {
     x: T
@@ -44,7 +51,8 @@ impl<T> Box<T> {
     }
 }
 
-# The type of `last` is only made when it is needed.
+# The type of `last` is only made when it is needed, and so are the other types that come after
+# an `N7` below.
 struct Held<T> {
     big: N7<T>
     last: Box<T>
@@ -52,6 +60,42 @@ struct Held<T> {
 
 fn hold<T>(x: T) -> Held<T> {
     panic("not called")
+}
+
+struct Tag<T> {
+    big: N7<T>
+    tag: str = @type_name(Box<T>)
+}
+
+struct Built<T> {
+    big: N7<T>
+    made: Result<Wrap<T>, str>
+}
+
+union Opt<T> {
+    No
+    Yes(N7<T>, Box<T>)
+}
+
+fn opt<T>(x: T) -> Opt<T> {
+    Opt.No
+}
+
+union Nest<T> {
+    No
+    Also(Opt<T>)
+}
+
+fn nest<T>(x: T) -> Nest<T> {
+    Nest.No
+}
+
+fn big<T>(x: T) -> N7<T> {
+    panic("not called")
+}
+
+fn fetch<T>() -> Result<T, str> {
+    Err("bad")
 }
 
 # `Ni<T>` is 2 ** (i + 1) - 1 instances.
@@ -175,6 +219,59 @@ fn none_left<T>(
     }
 }
 
+# The same for the types that patterns, descriptors and constructors read.
+fn read<T>(
+    x: T,
+    a: N12<T>,
+    b: N9<T>,
+    c: N8<T>,
+    d: N7<T>,
+    e: N3<T>,
+    f: N1<T>,
+    g: N0<T>,
+    h: N0<T | None>,
+) {
+    match nest(1) {
+        Nest.Also(Opt.Yes(_, b)) => {
+            b.save()
+        }
+        _ => {}
+    }
+    let _ = opt("s");
+    match nest("s") {
+        Nest.Also(Opt.Yes(_, b)) => {
+            make(b)
+        }
+        _ => {}
+    }
+    const for f in @fields(Held<bool>) {
+        const if f.name == "last" {
+            fetch<f.Type>();
+        }
+    }
+    let _ = hold(1.5);
+    const for g in @fields(Held<float>) {
+        const if g.name == "last" {
+            fetch<g.Type>();
+        }
+    }
+    const for f in @fields(Tag<int>) {
+        const if f.name == "tag" {
+            const if f.has_default {
+                make(6);
+            }
+        }
+    }
+    make(Tag<bool>(big=big(True)));
+    let built = const build Built<bool> for f {
+        const if f.name == "made" {
+            make(True);
+        } else {
+            big(True)
+        }
+    };
+}
+
 # Nothing is dropped, or only an instance can tell.
 fn used<T>(
     x: T,
@@ -223,7 +320,7 @@ impl<T> Methods<T> {
     }
 
     fn third(self) {
-        make(6);
+        make(7);
     }
 }
 

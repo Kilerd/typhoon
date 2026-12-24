@@ -9,7 +9,7 @@ use super::ConstDescriptor;
 use crate::check::{Checker, ConstValue};
 use crate::generics::is_builtin_type;
 use crate::hir;
-use crate::types::{EnumBacking, EnumId, TypeId, VariantShape};
+use crate::types::{EnumBacking, EnumId, Nominal, TypeId, VariantShape};
 
 impl Checker<'_> {
     /// Checks whether binding descriptor `ident` would shadow an enclosing
@@ -255,12 +255,15 @@ impl Checker<'_> {
     }
 
     /// Returns the field or member [`TypeId`] of `desc`.
-    pub(super) fn descriptor_ty(&self, desc: ConstDescriptor) -> TypeId {
+    pub(super) fn descriptor_ty(&mut self, desc: ConstDescriptor) -> TypeId {
         match desc {
             ConstDescriptor::StructField {
                 struct_id,
                 field_idx,
-            } => self.types.class(struct_id).fields[field_idx as usize].ty,
+            } => {
+                self.complete_instance(Nominal::Struct(struct_id));
+                self.types.class(struct_id).fields[field_idx as usize].ty
+            }
             ConstDescriptor::TupleMember {
                 tuple_id,
                 member_idx,
@@ -269,11 +272,14 @@ impl Checker<'_> {
                 enum_id,
                 variant_idx,
                 field_idx,
-            } => match &self.types.enum_info(enum_id).variants[variant_idx as usize].shape {
-                VariantShape::Tuple(tys) => tys[field_idx as usize],
-                VariantShape::Named(fields) => fields[field_idx as usize].ty,
-                VariantShape::Unit => TypeId::ERROR,
-            },
+            } => {
+                self.complete_instance(Nominal::Enum(enum_id));
+                match &self.types.enum_info(enum_id).variants[variant_idx as usize].shape {
+                    VariantShape::Tuple(tys) => tys[field_idx as usize],
+                    VariantShape::Named(fields) => fields[field_idx as usize].ty,
+                    VariantShape::Unit => TypeId::ERROR,
+                }
+            }
             ConstDescriptor::EnumVariant { .. }
             | ConstDescriptor::VariantPayload { .. }
             | ConstDescriptor::EnumMember { .. } => TypeId::ERROR,
@@ -381,6 +387,7 @@ impl Checker<'_> {
             )),
             "index" => Some(ConstValue::Int(i64::from(field_idx))),
             "has_default" => {
+                self.complete_instance(Nominal::Struct(struct_id));
                 let has = self
                     .defaults_by_struct
                     .get(&struct_id)
@@ -653,6 +660,7 @@ impl Checker<'_> {
             self.report_unavailable_descriptor_prop(desc_name, desc, &ident);
             return self.error_expr(span);
         };
+        self.complete_instance(Nominal::Struct(struct_id));
         let default = self
             .defaults_by_struct
             .get(&struct_id)

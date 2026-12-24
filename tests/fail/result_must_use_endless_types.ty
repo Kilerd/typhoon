@@ -1,0 +1,96 @@
+# Types that hold two others of their kind, both larger, and so on have no instance that could
+# judge what a definition with them drops. The definition does, with a bounded number of them
+# (RFC-0004 4.5 #3).
+# milestone: M3
+# errors: 8
+# error: unused `Result` value
+# error: |     make(ring.d.a.c.d.b);
+# error: |     make(fork == fork);
+# error: |     make(twos == twos);
+# error: |     make(d.n);
+# error: |     same<Bad<int>>();
+# error: |     same<Ring<str>>();
+# error: |     same<Bad<str>>();
+# error: |     same<Wide<int>>();
+
+struct Wrap<T> {
+    x: T
+}
+
+fn make<T>(x: T) -> Result<Wrap<T>, str> {
+    Err("bad")
+}
+
+fn same<K: Eq>() -> Result<K, str> {
+    Err("bad")
+}
+
+@derive(Eq)
+struct Bad<T> {
+    a: Bad<list<T>> | None
+    b: Bad<tuple<T, T>> | None
+}
+
+@derive(Eq)
+struct Two<T> {
+    s: Two<list<T>>
+    n: Two<tuple<T, T>>
+}
+
+@derive(Eq)
+struct Wide<T> {
+    a: Wide<list<T>> | None
+    b: Wide<tuple<T, T, T, T, T, T, T, T>> | None
+}
+
+@derive(Eq)
+struct Ring<K> {
+    a: K
+    c: Ring<K> | None
+    d: Link<Link<K, K>, Link<K, K>>
+}
+
+@derive(Eq)
+struct Link<B, K> {
+    a: B
+    b: K
+    c: Ring<Ring<K>>
+    d: Link<B, K> | None
+}
+
+@derive(Eq)
+union Fork<E, T> {
+    End
+    One(Fork<list<E>, T>)
+    Two(Fork<int, T> | None, list<Fork<list<E>, T>>)
+}
+
+fn read_ring<T>(ring: Ring<T>) {
+    make(ring.d.a.c.d.b);
+}
+
+fn read_fork<T>(fork: Fork<T, int>) {
+    make(fork == fork);
+}
+
+# What deciding on `Eq` leaves out is there when it is read.
+fn decide_and_read<T>() {
+    let twos: list<Two<int>> = [];
+    make(twos == twos);
+    let a = twos[0].s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s;
+    let b = a.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s.s;
+    let d = b.n.n.n;
+    make(d.n);
+}
+
+fn derived<T>() {
+    same<Bad<int>>();
+    same<Ring<str>>();
+    same<Bad<str>>();
+}
+
+fn derived_wide<T>() {
+    same<Wide<int>>();
+}
+
+fn main() {}

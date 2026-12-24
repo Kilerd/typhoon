@@ -146,9 +146,8 @@ pub(crate) struct Traits {
     /// Generic struct or enum instances whose conformance is still to be
     /// checked, with the instantiation stack that created them.
     conformance: VecDeque<(Nominal, Vec<Frame>)>,
-    /// The `(class, trait)` pairs [`Checker::satisfies`] is deciding, so that
-    /// a self-referential class does not recurse forever.
-    satisfying: HashSet<(Nominal, Builtin)>,
+    /// What [`Checker::satisfies`] is deciding.
+    satisfying: derive::Satisfying,
 }
 
 /// The state [`Checker::check_definitions`] rolls back to. The queues are
@@ -914,23 +913,26 @@ impl Checker<'_> {
     }
 
     /// Whether every field of `class` implements `builtin`, silently. A cycle
-    /// through the class itself (`next: Node<T> | None`) counts as implemented.
+    /// through the class itself (`next: Node<T> | None`) counts as implemented,
+    /// and so does a type the fields before came across.
     fn fields_satisfy(&mut self, class: Nominal, builtin: Builtin) -> bool {
         if self.traits.derive_failed.contains(&(class, builtin)) {
             return false;
         }
-        if !self.traits.satisfying.insert((class, builtin)) {
+        let Some(before) = self.traits.satisfying.assume((class, builtin)) else {
             return true;
-        }
+        };
+        let known = self.fields_known(class);
         let fields: Vec<TypeId> = self
             .member_fields(class)
             .into_iter()
             .map(|(_, ty)| ty)
             .collect();
-        let ok = fields
-            .into_iter()
-            .all(|ty| self.satisfies(ty, builtin.id()));
-        self.traits.satisfying.remove(&(class, builtin));
+        let ok = known
+            && fields
+                .into_iter()
+                .all(|ty| self.satisfies(ty, builtin.id()));
+        self.traits.satisfying.settle(before, ok);
         ok
     }
 

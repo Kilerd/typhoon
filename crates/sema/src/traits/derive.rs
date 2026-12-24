@@ -1,6 +1,8 @@
 //! Field-wise derivation (DESIGN §3.11): whether every field implements the
 //! derived trait, and the derived methods of generic struct instances.
 
+use std::collections::HashSet;
+
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
@@ -9,7 +11,66 @@ use crate::check::Checker;
 use crate::hir;
 use crate::types::{Nominal, Type, TypeId, VariantShape};
 
+/// How many instances the must-use pass completes to tell whether types derive
+/// a trait.
+const MAX_COMPLETED: usize = 1_000;
+
+/// The `(class, trait)` pairs that count as implemented while one of them is
+/// being decided: the fields of a class are looked at once, however many
+/// others hold it, and a class that holds itself does not recurse forever.
+#[derive(Default)]
+pub(super) struct Satisfying {
+    pairs: HashSet<(Nominal, Builtin)>,
+    /// The same in the order they were met.
+    order: Vec<(Nominal, Builtin)>,
+}
+
+impl Satisfying {
+    /// Counts `pair` as implemented while its fields are looked at. Returns how
+    /// many pairs came before it, or `None` when it is one of them.
+    pub(super) fn assume(&mut self, pair: (Nominal, Builtin)) -> Option<usize> {
+        if !self.pairs.insert(pair) {
+            return None;
+        }
+        self.order.push(pair);
+        Some(self.order.len() - 1)
+    }
+
+    /// Ends what [`Satisfying::assume`] began. A pair that is not implemented
+    /// takes those with it that were met since, whose answer may rest on it.
+    pub(super) fn settle(&mut self, before: usize, implemented: bool) {
+        if !implemented || before == 0 {
+            for pair in self.order.drain(before..) {
+                self.pairs.remove(&pair);
+            }
+        }
+    }
+}
+
 impl Checker<'_> {
+    /// Whether the fields of `class`, which tell whether it derives a trait, are
+    /// known. An instance may lack some in the must-use pass
+    /// ([`Checker::complete_instance`]). When very many do, the instances of the
+    /// definition tell, unless there can be none: a type without end counts as
+    /// implemented, like a field that the depth limit cuts off.
+    pub(super) fn fields_known(&mut self, class: Nominal) -> bool {
+        let must_use = &mut self.generics.must_use;
+        if !must_use.cut.contains(&class) || must_use.for_traits.contains(&class) {
+            return true;
+        }
+        if must_use.for_traits.len() >= MAX_COMPLETED {
+            let origin = self.generics.origins.get(&class);
+            return origin.is_some_and(|(template, _)| must_use.endless.contains(template));
+        }
+        let saved = std::mem::replace(&mut must_use.deciding, true);
+        let completed = self.complete_instance(class);
+        self.generics.must_use.deciding = saved;
+        if completed {
+            self.generics.must_use.for_traits.insert(class);
+        }
+        completed
+    }
+
     /// Checks that every field of `class` implements `builtin`, which a
     /// field-wise derivation needs.
     pub(super) fn derive_fields_ok(
@@ -18,6 +79,7 @@ impl Checker<'_> {
         builtin: Builtin,
         span: Span,
     ) -> bool {
+        self.complete_instance(class);
         let class_name = self.types.nominal_bare_name(class).to_string();
         let trait_name = builtin.name();
         let mut ok = true;

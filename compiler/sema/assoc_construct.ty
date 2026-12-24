@@ -11,6 +11,7 @@ import sema.hir_nodes.HirExprKind;
 import sema.state.Checker;
 import sema.symbols.ConstValue;
 import sema.types_defs.FieldInfo;
+import sema.types_defs.Nominal;
 import sema.types_names;
 
 # What a constructor builds: how a diagnostic names it, its fields and their defaults, and
@@ -49,6 +50,7 @@ impl Constructors for Checker {
         args: list<Arg>,
         span: tuple<int, int, int>,
     ) -> HirExpr {
+        self.complete_instance(Nominal.Struct(struct_id));
         let callee = Callee(
             name=self.types.struct_name(struct_id),
             fields=self.types.class_info(struct_id).fields,

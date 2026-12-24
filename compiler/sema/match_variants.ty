@@ -79,6 +79,7 @@ impl VariantPatterns for Checker {
             check_failed_args(self, cx, args);
             return Pat.wild(span);
         }
+        self.complete_instance(Nominal.Enum(id));
         let tag = self.types.variant_index(id, variant.as_str());
         if tag is None {
             cx.report(self, enums_construct.no_variant(self, id, variant));

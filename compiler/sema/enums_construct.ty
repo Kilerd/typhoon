@@ -359,6 +359,7 @@ fn check_payload(
     args: list<Arg>,
     span: tuple<int, int, int>,
 ) -> tuple<list<HirExpr>, list<int>> | None {
+    c.complete_instance(Nominal.Enum(id));
     let info = c.types.enum_info(id);
     let path = variant_path(c, id, name);
     match info.variants[index].shape {

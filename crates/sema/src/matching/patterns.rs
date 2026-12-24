@@ -429,6 +429,7 @@ impl Checker<'_> {
             self.check_failed_args(cx, args);
             return Pat::wild(span);
         }
+        self.complete_instance(Nominal::Enum(id));
         let Some(tag) = self.types.variant_index(id, variant.as_str()) else {
             self.no_variant(id, variant);
             cx.failed = true;

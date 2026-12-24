@@ -20,6 +20,7 @@ import sema.generics_inst;
 import sema.hir_nodes.HirExpr;
 import sema.rules_names;
 import sema.state.Checker;
+import sema.types_defs.Nominal;
 import sema.types_defs.TypeKind;
 import sema.types_names;
 
@@ -72,6 +73,7 @@ pub fn infer_variant_call(
     }
     match c.types.get(c.instantiate_enum(call.key, inferred.bindings, call.span)) {
         TypeKind.Enum(id) => {
+            c.complete_instance(Nominal.Enum(id));
             let wanted = c.types.enum_info(id).variants[call.index].shape.field_types();
             let values = finish_payload(c, wanted, inferred.checked);
             if values is None {

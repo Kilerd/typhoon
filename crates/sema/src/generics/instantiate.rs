@@ -1,5 +1,6 @@
 //! Monomorphization, instance queues, limits, and instantiation-stack diagnostics.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use typhoon_ast as ast;
@@ -7,8 +8,9 @@ use typhoon_diag::{Diagnostic, Span};
 
 use super::{Frame, Pending, bind, count, shorten, symbol_safe};
 use crate::check::{Checker, FnSig, ParamSig};
+use crate::consts::ConstValue;
 use crate::hir;
-use crate::types::{Nominal, Type, TypeId};
+use crate::types::{FieldInfo, Nominal, Type, TypeId, VariantInfo};
 
 /// How deep a chain of instantiations may get before it is treated as
 /// polymorphic recursion.
@@ -21,6 +23,10 @@ const MAX_INSTANCES: usize = 10_000;
 /// How many of them each type has left at least that a definition asks for in
 /// the definition-time must-use pass.
 const SPARE_INSTANCES: usize = 10;
+
+/// How long the name of an instance may be that the must-use pass makes for
+/// another one, when its template has no end.
+const MAX_ENDLESS_NAME: usize = 2_000;
 
 /// How many frames of the instantiation stack a diagnostic lists.
 const MAX_NOTES: usize = 8;
@@ -102,10 +108,8 @@ impl Checker<'_> {
         if !self.check_type_bounds(&what, &decl.generics, &args, at) {
             return TypeId::ERROR;
         }
-        if !self.within_limits(&what, at) {
-            if let Some(entry) = self.generics.classes.get_mut(template) {
-                entry.poisoned = !self.generics.must_use.in_pass;
-            }
+        if self.is_too_long(template, &what) || !self.within_limits(&what, at) {
+            self.refuse_template(template);
             return TypeId::ERROR;
         }
 
@@ -126,18 +130,61 @@ impl Checker<'_> {
         let env = bind(&decl.generics, &args);
         let saved_env = std::mem::replace(&mut self.generics.env, env);
         self.generics.stack.push(Frame { what, at });
+        let maker = self.enter_instance(Nominal::Struct(id));
         let (fields, defaults) = self.resolve_fields(&decl);
+        self.generics.must_use.maker = maker;
         // The instance's trait conformance is checked once checking bodies
         // is safe, since it may instantiate methods (DESIGN §3.11).
         self.queue_conformance(Nominal::Struct(id), template);
         self.generics.stack.pop();
         self.generics.env = saved_env;
 
-        self.note_cut(Nominal::Struct(id), fields.iter().map(|f| f.ty));
+        self.note_cut(
+            Nominal::Struct(id),
+            has_all_fields(&decl, &fields, &defaults),
+        );
         self.types.set_fields(id, fields);
-        self.types.end_instantiation();
+        self.end_instantiation();
         self.defaults_by_struct.insert(id, defaults);
         ty
+    }
+
+    /// Closes the batch of an instance. With the outermost one the templates
+    /// that the must-use pass refused in it are back in use.
+    pub(super) fn end_instantiation(&mut self) {
+        self.types.end_instantiation();
+        if !self.types.is_instantiating() {
+            self.readmit_templates();
+        }
+    }
+
+    /// Takes the type template `key` out of use after an instance of it was
+    /// refused, so that this is reported once. In the must-use pass
+    /// only for the rest of the batch: a type that holds two of its kind, each
+    /// larger than itself, would not end before the limit of instances
+    /// otherwise, and their names get as long as the types are large.
+    pub(super) fn refuse_template(&mut self, key: &str) {
+        self.set_poisoned(key, true);
+        if self.generics.must_use.in_pass {
+            self.generics.must_use.refused.push(key.to_string());
+            if !self.types.is_instantiating() {
+                self.readmit_templates();
+            }
+        }
+    }
+
+    fn readmit_templates(&mut self) {
+        for key in std::mem::take(&mut self.generics.must_use.refused) {
+            self.set_poisoned(&key, false);
+        }
+    }
+
+    fn set_poisoned(&mut self, key: &str, poisoned: bool) {
+        if let Some(entry) = self.generics.classes.get_mut(key) {
+            entry.poisoned = poisoned;
+        } else if let Some(entry) = self.generics.enums.get_mut(key) {
+            entry.poisoned = poisoned;
+        }
     }
 
     /// The instance of a function template for `args`, created on first use:
@@ -280,16 +327,21 @@ impl Checker<'_> {
     /// whether it is a `Result`. So it never refuses a type that the
     /// definition or a signature it uses names, only one that a field of such
     /// a type has: there are [`SPARE_INSTANCES`] left for each, no matter what
-    /// came before it, and a template stays in use after a refusal.
+    /// came before it.
     pub(super) fn within_limits(&mut self, what: &str, at: Span) -> bool {
         if self.generics.must_use.in_pass && !self.types.is_instantiating() {
             let most = MAX_INSTANCES - SPARE_INSTANCES;
             self.generics.count = self.generics.count.min(most);
         }
-        if self.generics.stack.len() < MAX_DEPTH && self.generics.count < MAX_INSTANCES {
+        let nested = self.generics.must_use.depth + self.generics.stack.len();
+        let too_deep = nested >= MAX_DEPTH;
+        if !too_deep && self.generics.count < MAX_INSTANCES {
             return true;
         }
-        let limit = if self.generics.stack.len() >= MAX_DEPTH {
+        if too_deep && self.generics.must_use.in_pass {
+            self.note_endless();
+        }
+        let limit = if too_deep {
             format!("the depth limit of {MAX_DEPTH} nested instantiations")
         } else {
             format!("the limit of {MAX_INSTANCES} instantiations")
@@ -307,53 +359,120 @@ impl Checker<'_> {
         false
     }
 
-    /// Notes in the must-use pass that `instance`, with fields of the types
-    /// `fields`, lacks some of them.
-    pub(super) fn note_cut(&mut self, instance: Nominal, fields: impl IntoIterator<Item = TypeId>) {
-        if self.generics.must_use.in_pass && fields.into_iter().any(|ty| ty == TypeId::ERROR) {
+    /// Notes in the must-use pass that the fields of `instance` are resolved
+    /// next. Returns whose fields were, to put it back after them.
+    pub(super) fn enter_instance(&mut self, instance: Nominal) -> Option<Nominal> {
+        let must_use = &mut self.generics.must_use;
+        if !must_use.in_pass {
+            return None;
+        }
+        if let Some(maker) = must_use.maker {
+            must_use.made_by.insert(instance, maker);
+        }
+        must_use.maker.replace(instance)
+    }
+
+    /// `instance` and those that hold it in the must-use pass, up to the type
+    /// that the definition names.
+    fn holders(&self, instance: Option<Nominal>) -> impl Iterator<Item = Nominal> {
+        let made_by = &self.generics.must_use.made_by;
+        std::iter::successors(instance, |held| made_by.get(held).copied())
+    }
+
+    /// Notes in the must-use pass, when the instances are nested too deep, that
+    /// the templates which occur among them again and again have no end.
+    fn note_endless(&mut self) {
+        let mut met = HashSet::new();
+        let mut again = Vec::new();
+        for held in self.holders(self.generics.must_use.maker) {
+            if let Some((template, _)) = self.generics.origins.get(&held)
+                && !met.insert(template)
+            {
+                again.push(template.clone());
+            }
+        }
+        self.generics.must_use.endless.extend(again);
+    }
+
+    /// Whether the must-use pass leaves the instance `what` of `template` out,
+    /// which the definition does not name: it is one of those without end, and
+    /// their names can double from one to the next, long before they are nested
+    /// too deep.
+    pub(super) fn is_too_long(&self, template: &str, what: &str) -> bool {
+        let must_use = &self.generics.must_use;
+        must_use.endless.contains(template)
+            && (must_use.deciding || self.types.is_instantiating())
+            && what.chars().count() > MAX_ENDLESS_NAME
+    }
+
+    /// Notes in the must-use pass that `instance` lacks something, unless it
+    /// is `whole`.
+    pub(super) fn note_cut(&mut self, instance: Nominal, whole: bool) {
+        if self.generics.must_use.in_pass && !whole {
             self.generics.must_use.cut.insert(instance);
         }
     }
 
-    /// Resolves in the must-use pass the fields that an instance lacks because
-    /// others were made before them ([`Checker::within_limits`]), now that an
-    /// expression of the definition has the type `ty`, which is or holds it.
-    /// Only the types of its own fields are made, so what this adds is bounded
-    /// by the expressions of the definition.
+    /// [`Checker::complete_instance`] for every instance that a value of `ty`
+    /// is or holds, now that an expression of the definition has that type.
+    ///
+    /// A type may hold another many times, `(t, t)` of a `(u, u)` and so on,
+    /// so the walk goes through each type once in the whole pass: what it has
+    /// completed lacks nothing any more.
     pub(crate) fn complete_type(&mut self, ty: TypeId) {
         if self.generics.must_use.cut.is_empty() {
             return;
         }
-        let instance = match self.types.get(ty) {
-            Type::Struct(id) => Nominal::Struct(id),
-            Type::Enum(id) => Nominal::Enum(id),
-            Type::Optional(inner) => return self.complete_type(inner),
-            Type::Result(ok, err) => {
-                self.complete_type(ok);
-                return self.complete_type(err);
+        let mut waiting = vec![ty];
+        while let Some(ty) = waiting.pop() {
+            if !self.generics.must_use.walked.insert(ty) {
+                continue;
             }
-            Type::Tuple(id) => {
-                for member in self.types.tuple_members(id).to_vec() {
-                    self.complete_type(member);
+            match self.types.get(ty) {
+                Type::Struct(id) => {
+                    self.complete_instance(Nominal::Struct(id));
                 }
-                return;
+                Type::Enum(id) => {
+                    self.complete_instance(Nominal::Enum(id));
+                }
+                Type::Optional(inner) => waiting.push(inner),
+                Type::Result(ok, err) => waiting.extend([ok, err]),
+                Type::Tuple(id) => waiting.extend_from_slice(self.types.tuple_members(id)),
+                _ => {}
             }
-            _ => return,
-        };
-        if !self.generics.must_use.cut.remove(&instance) {
-            return;
+        }
+    }
+
+    /// Resolves in the must-use pass what `instance` lacks because others were
+    /// made before its fields ([`Checker::within_limits`]). Whatever reads the
+    /// fields, the defaults or the variants of a type asks for this first.
+    ///
+    /// Only the types of its own fields are made, as deep as they would have
+    /// been, so what this adds is bounded by the text of the definition. Returns
+    /// whether it did so: there is nothing to do for most instances, and while
+    /// others are being made there is no room for more.
+    pub(crate) fn complete_instance(&mut self, instance: Nominal) -> bool {
+        if self.types.is_instantiating() || !self.generics.must_use.cut.remove(&instance) {
+            return false;
         }
         let Some((template, args)) = self.generics.origins.get(&instance).cloned() else {
-            return;
+            return false;
         };
+        let depth = self.holders(Some(instance)).count();
+        let saved_depth = std::mem::replace(&mut self.generics.must_use.depth, depth);
+        let saved_maker = self.generics.must_use.maker.replace(instance);
+        let saved_stack = std::mem::take(&mut self.generics.stack);
+        let whole;
         match instance {
             Nominal::Struct(id) => {
                 let decl = Rc::clone(&self.generics.classes[&template].decl);
                 let env = bind(&decl.generics, &args);
                 let saved_env = std::mem::replace(&mut self.generics.env, env);
-                let (fields, _) = self.resolve_fields(&decl);
+                let (fields, defaults) = self.resolve_fields(&decl);
                 self.generics.env = saved_env;
+                whole = has_all_fields(&decl, &fields, &defaults);
                 self.types.set_fields(id, fields);
+                self.defaults_by_struct.insert(id, defaults);
             }
             Nominal::Enum(id) => {
                 let decl = Rc::clone(&self.generics.enums[&template].decl);
@@ -361,9 +480,16 @@ impl Checker<'_> {
                 let saved_env = std::mem::replace(&mut self.generics.env, env);
                 let variants = self.resolve_enum_variants(&decl);
                 self.generics.env = saved_env;
+                whole = has_all_payloads(&variants);
                 self.types.set_variants(id, variants);
             }
         }
+        self.generics.stack = saved_stack;
+        self.generics.must_use.maker = saved_maker;
+        self.generics.must_use.depth = saved_depth;
+        // To decide on a trait some instances are left out.
+        self.note_cut(instance, whole || !self.generics.must_use.deciding);
+        true
     }
 
     /// Checks the bodies of every queued instance and builds every queued
@@ -464,4 +590,23 @@ impl Checker<'_> {
         }
         Some(diag)
     }
+}
+
+/// Whether an instance of `decl` got a type for each of `fields` and a value
+/// for each default, which can name a type that no field has,
+/// `@type_name(Box<T>)`.
+fn has_all_fields(
+    decl: &ast::StructDecl,
+    fields: &[FieldInfo],
+    defaults: &[Option<ConstValue>],
+) -> bool {
+    let written = decl.fields.iter().filter(|f| f.default.is_some()).count();
+    fields.iter().all(|f| f.ty != TypeId::ERROR) && defaults.iter().flatten().count() == written
+}
+
+/// Whether every payload of `variants` has its types.
+pub(super) fn has_all_payloads(variants: &[VariantInfo]) -> bool {
+    variants
+        .iter()
+        .all(|v| !v.shape.field_types().contains(&TypeId::ERROR))
 }

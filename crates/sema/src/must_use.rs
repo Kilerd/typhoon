@@ -8,7 +8,7 @@
 //! template's definition-time pass could not type, which
 //! [`Checker::check_template_must_use`] records.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use typhoon_ast as ast;
@@ -37,9 +37,28 @@ pub(crate) struct MustUse {
     /// The diagnostics of the running definition-time pass that outlive it
     /// ([`Checker::error_kept`]).
     kept: Vec<Diagnostic>,
-    /// The instances the running definition-time pass made without the types
-    /// of some fields, see [`Checker::complete_type`].
+    /// The instances the running definition-time pass made without the type or
+    /// the default of some field, see [`Checker::complete_instance`].
     pub(crate) cut: HashSet<Nominal>,
+    /// The instance whose fields that pass is resolving, and for each it made
+    /// for a field the one that has the field.
+    pub(crate) maker: Option<Nominal>,
+    pub(crate) made_by: HashMap<Nominal, Nominal>,
+    /// How deep the instance is nested that [`Checker::complete_instance`]
+    /// completes, itself included.
+    pub(crate) depth: usize,
+    /// The templates that pass takes out of use until the type it is making is
+    /// done, see [`Checker::refuse_template`].
+    pub(crate) refused: Vec<String>,
+    /// The templates whose instances hold others without end.
+    pub(crate) endless: HashSet<String>,
+    /// The types [`Checker::complete_type`] has been through in that pass,
+    /// each of them once however many others hold it.
+    pub(crate) walked: HashSet<TypeId>,
+    /// The instances [`Checker::fields_known`] has completed in that pass, and
+    /// whether it is completing one.
+    pub(crate) for_traits: HashSet<Nominal>,
+    pub(crate) deciding: bool,
 }
 
 impl MustUse {
@@ -52,7 +71,25 @@ impl MustUse {
     /// Whether nothing of a definition-time pass is left.
     #[cfg(test)]
     pub(crate) fn is_settled(&self) -> bool {
-        self.kept.is_empty() && self.cut.is_empty()
+        self.kept.is_empty()
+            && self.cut.is_empty()
+            && self.maker.is_none()
+            && self.made_by.is_empty()
+            && self.depth == 0
+            && self.refused.is_empty()
+            && self.endless.is_empty()
+            && self.walked.is_empty()
+            && self.for_traits.is_empty()
+            && !self.deciding
+    }
+
+    /// Forgets what the definition-time pass noted about the types it made.
+    fn forget_types(&mut self) {
+        self.cut.clear();
+        self.made_by.clear();
+        self.endless.clear();
+        self.walked.clear();
+        self.for_traits.clear();
     }
 }
 
@@ -289,7 +326,7 @@ impl Checker<'_> {
 
     /// Runs `check` with every effect rolled back afterwards, except the
     /// must-use diagnostics it reports.
-    fn must_use_pass(&mut self, check: impl FnOnce(&mut Self)) {
+    pub(crate) fn must_use_pass(&mut self, check: impl FnOnce(&mut Self)) {
         let before = self.diags.len();
         // Everything that keeps a mistake from being reported twice: what the
         // pass drops is still to be reported by the instances.
@@ -300,15 +337,23 @@ impl Checker<'_> {
         // The instances of the pass are none of the program's, so the limit
         // holds for them alone, however many the program has already.
         self.generics.count = 0;
+        // What an instance lacks is filled in later, which changes its layout
+        // and those of the types that hold it. So a type of the pass gets none
+        // before all fields are known, and what is lowered here is dropped.
+        self.types.defer_layouts();
         self.generics.must_use.in_pass = true;
         check(self);
         self.generics.must_use.in_pass = false;
+        if cfg!(debug_assertions) {
+            self.types.freeze_layouts();
+            assert!(self.types.layouts_fit(), "a layout of a type since changed");
+        }
         self.rollback(mark);
         self.diags.truncate(before);
         self.generics.restore_report_state(reports);
         self.modules.reported = invisible;
         self.traits.derive_failed = underived;
-        self.generics.must_use.cut.clear();
+        self.generics.must_use.forget_types();
         for diag in std::mem::take(&mut self.generics.must_use.kept) {
             self.error(diag);
         }

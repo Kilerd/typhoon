@@ -11,6 +11,9 @@ import sema.types_defs.Nominal;
 import sema.types_defs.TypeKind;
 import sema.types_keys;
 
+# How many instances the pass for dropped values completes to tell whether types derive a trait.
+const MAX_COMPLETED: int = 1000;
+
 pub trait TraitQueries {
     fn satisfies(self, ty: int, trait_id: int) -> bool;
 }
@@ -58,15 +61,39 @@ fn nominal_satisfies(c: Checker, nominal: Nominal, trait_id: int) -> bool {
     if key in c.traits.derive_failed {
         return False;
     }
-    # A cycle through the type itself, as in `next: Node<T> | None`, counts as implemented.
-    if key in c.traits.satisfying {
+    # A cycle through the type itself, as in `next: Node<T> | None`, counts as implemented, and
+    # so does a type the fields before came across.
+    let before = c.traits.satisfying.assume(key);
+    if before is None {
         return True;
     }
-    c.traits.satisfying.add(key);
+    let known = fields_known(c, nominal);
     let fields = [field[1] for field in traits_conform.member_fields(c, nominal)];
-    let ok = all_satisfy(c, fields, trait_id);
-    c.traits.satisfying.discard(key);
+    let ok = known and all_satisfy(c, fields, trait_id);
+    c.traits.satisfying.settle(before, ok);
     return ok;
+}
+
+# Whether the fields of `nominal`, which tell whether it derives a trait, are known. An instance
+# may lack some in the pass for dropped values, see `complete_instance`. When very many do, the
+# instances of the definition tell, unless there can be none: a type without end counts as
+# implemented, like a field that the depth limit cuts off.
+fn fields_known(c: Checker, nominal: Nominal) -> bool {
+    let rule = c.generics.must_use;
+    if nominal not in rule.cut or nominal in rule.for_traits {
+        return True;
+    }
+    if len(rule.for_traits) >= MAX_COMPLETED {
+        return c.generics.origins[nominal].template in rule.endless;
+    }
+    let saved = rule.deciding;
+    rule.deciding = True;
+    let completed = c.complete_instance(nominal);
+    rule.deciding = saved;
+    if completed {
+        rule.for_traits.add(nominal);
+    }
+    return completed;
 }
 
 # Whether the builtin type `ty` implements `builtin`. A mutable type has no `Hash`, and

@@ -8,6 +8,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use super::infer::mentions;
+use super::instantiate::has_all_payloads;
 use super::{CheckedArg, EnumTemplate, Frame, bind, count, unknown_env};
 use crate::check::Checker;
 use crate::exprs::describe_fields;
@@ -170,10 +171,8 @@ impl Checker<'_> {
         {
             return TypeId::ERROR;
         }
-        if !self.within_limits(&what, at) {
-            if let Some(entry) = self.generics.enums.get_mut(template) {
-                entry.poisoned = !self.generics.must_use.in_pass;
-            }
+        if self.is_too_long(template, &what) || !self.within_limits(&what, at) {
+            self.refuse_template(template);
             return TypeId::ERROR;
         }
 
@@ -192,18 +191,16 @@ impl Checker<'_> {
         let env = bind(&decl.generics, &args);
         let saved_env = std::mem::replace(&mut self.generics.env, env);
         self.generics.stack.push(Frame { what, at });
+        let maker = self.enter_instance(Nominal::Enum(id));
         let variants = self.resolve_enum_variants(&decl);
+        self.generics.must_use.maker = maker;
         self.queue_conformance(Nominal::Enum(id), template);
         self.generics.stack.pop();
         self.generics.env = saved_env;
 
-        let payloads: Vec<TypeId> = variants
-            .iter()
-            .flat_map(|v| v.shape.field_types())
-            .collect();
-        self.note_cut(Nominal::Enum(id), payloads);
+        self.note_cut(Nominal::Enum(id), has_all_payloads(&variants));
         self.types.set_variants(id, variants);
-        self.types.end_instantiation();
+        self.end_instantiation();
         ty
     }
 
@@ -425,6 +422,7 @@ impl Checker<'_> {
         let Type::Enum(id) = self.types.get(ty) else {
             return self.error_expr(call.span);
         };
+        self.complete_instance(Nominal::Enum(id));
         let field_tys = self.types.enum_info(id).variants[v_idx].shape.field_types();
         let Some((values, eval_order)) = self.finish_variant_args(&field_tys, inferred.checked)
         else {

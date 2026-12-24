@@ -294,6 +294,7 @@ fn construct_instance(
         ctor=True,
         assoc=None,
     );
+    c.complete_instance(Nominal.Struct(id));
     let defaults = c.field_defaults(id);
     let decl = c.generics.classes[key].decl;
     let fields = c.types.class_info(id).fields;

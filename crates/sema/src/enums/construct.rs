@@ -72,6 +72,7 @@ impl Checker<'_> {
         let Some(variant) = self.types.variant_index(id, name.as_str()) else {
             return self.call_assoc(Nominal::Enum(id), name, args, span);
         };
+        self.complete_instance(Nominal::Enum(id));
         let path = self.variant_path(id, name);
         let shape = self.types.enum_info(id).variants[variant as usize]
             .shape

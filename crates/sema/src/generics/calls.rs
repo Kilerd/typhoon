@@ -264,6 +264,7 @@ impl Checker<'_> {
         let Type::Struct(class) = self.types.get(ty) else {
             return self.error_expr(span);
         };
+        self.complete_instance(Nominal::Struct(class));
         let instance = self.types.struct_name(class);
         let defaults = self
             .defaults_by_struct

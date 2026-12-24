@@ -1,0 +1,59 @@
+# Whether a type derives a trait takes the fields of its fields, and those of each type once: there
+# are 2 ** 40 ways from the type of `t40` to `int` (DESIGN 3.11).
+# milestone: M3
+# expect: 1
+
+@derive(Eq)
+struct Two<T> {
+    a: T
+    b: T
+}
+
+fn first<K: Eq>(x: K, y: int) -> int {
+    y
+}
+
+fn main() {
+    let t0 = Two(a=1, b=2);
+    let t1 = Two(a=t0, b=t0);
+    let t2 = Two(a=t1, b=t1);
+    let t3 = Two(a=t2, b=t2);
+    let t4 = Two(a=t3, b=t3);
+    let t5 = Two(a=t4, b=t4);
+    let t6 = Two(a=t5, b=t5);
+    let t7 = Two(a=t6, b=t6);
+    let t8 = Two(a=t7, b=t7);
+    let t9 = Two(a=t8, b=t8);
+    let t10 = Two(a=t9, b=t9);
+    let t11 = Two(a=t10, b=t10);
+    let t12 = Two(a=t11, b=t11);
+    let t13 = Two(a=t12, b=t12);
+    let t14 = Two(a=t13, b=t13);
+    let t15 = Two(a=t14, b=t14);
+    let t16 = Two(a=t15, b=t15);
+    let t17 = Two(a=t16, b=t16);
+    let t18 = Two(a=t17, b=t17);
+    let t19 = Two(a=t18, b=t18);
+    let t20 = Two(a=t19, b=t19);
+    let t21 = Two(a=t20, b=t20);
+    let t22 = Two(a=t21, b=t21);
+    let t23 = Two(a=t22, b=t22);
+    let t24 = Two(a=t23, b=t23);
+    let t25 = Two(a=t24, b=t24);
+    let t26 = Two(a=t25, b=t25);
+    let t27 = Two(a=t26, b=t26);
+    let t28 = Two(a=t27, b=t27);
+    let t29 = Two(a=t28, b=t28);
+    let t30 = Two(a=t29, b=t29);
+    let t31 = Two(a=t30, b=t30);
+    let t32 = Two(a=t31, b=t31);
+    let t33 = Two(a=t32, b=t32);
+    let t34 = Two(a=t33, b=t33);
+    let t35 = Two(a=t34, b=t34);
+    let t36 = Two(a=t35, b=t35);
+    let t37 = Two(a=t36, b=t36);
+    let t38 = Two(a=t37, b=t37);
+    let t39 = Two(a=t38, b=t38);
+    let t40 = Two(a=t39, b=t39);
+    print(first(t40, 1));
+}

@@ -11,6 +11,7 @@ import sema.reflect_desc;
 import sema.state.Checker;
 import sema.state_fn.ConstDescriptor;
 import sema.symbols.ConstValue;
+import sema.types_defs.Nominal;
 import sema.types_enums.EnumBacking;
 import sema.types_enums.VariantShape;
 import sema.types_names;
@@ -178,6 +179,7 @@ fn member_value(
 
 # The default of a field of the struct `struct_id`.
 fn default_of(c: Checker, struct_id: int, field: int) -> ConstValue | None {
+    c.complete_instance(Nominal.Struct(struct_id));
     let defaults = c.field_defaults(struct_id);
     if field >= len(defaults) {
         return None;

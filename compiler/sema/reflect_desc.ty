@@ -13,6 +13,7 @@ import sema.rules_types;
 import sema.state.Checker;
 import sema.state_fn.ConstDescriptor;
 import sema.types_defs;
+import sema.types_defs.Nominal;
 import sema.types_enums.VariantShape;
 
 # ---- The names of descriptors ----
@@ -274,12 +275,14 @@ pub fn require_projected_type(
 pub fn descriptor_ty(c: Checker, desc: ConstDescriptor) -> int {
     match desc {
         ConstDescriptor.StructField(struct_id=struct_id, field_idx=field) => {
+            c.complete_instance(Nominal.Struct(struct_id));
             return c.types.class_info(struct_id).fields[field].ty;
         }
         ConstDescriptor.TupleMember(tuple_id=tuple_id, member_idx=member) => {
             return c.types.tuple_members(tuple_id)[member];
         }
         ConstDescriptor.VariantField(enum_id=enum_id, variant_idx=variant, field_idx=field) => {
+            c.complete_instance(Nominal.Enum(enum_id));
             match c.types.enum_info(enum_id).variants[variant].shape {
                 VariantShape.Tuple(types) => { return types[field]; }
                 VariantShape.Named(fields) => { return fields[field].ty; }

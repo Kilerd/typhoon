@@ -1,0 +1,428 @@
+# Self-tests of the pass for dropped `Result` values near the limit of instances: what a type lacks
+# once they are used up is made when something asks for it.
+
+import sema.generics;
+import sema.generics_bounds;
+import sema.generics_defs;
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as programs;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_enums;
+import sema.types_layout;
+
+# Where the instances are requested: at the first character of the program.
+fn here() -> tuple<int, int, int> {
+    return (0, 0, 1);
+}
+
+# What the pass for dropped values reports about the unbounded items of a program that has
+# `count` instances already, and where. The pass has to leave the checker as it was.
+fn judged(lines: list<str>, count: int) -> list<str> {
+    let d = programs.declare([("main.ty", lines)]);
+    let c = d.checker;
+    let make = c.generics.fns["make"];
+    let waiting = c.instantiate_fn(make, [types_defs.TYPE_STR], here());
+    t.check_true(waiting is not None, "an instance of the program, whose body waits");
+    c.generics.count = count;
+    let before = extent(c);
+    c.check_template_must_use();
+    t.check_lines(extent(c), before, f"what is left with {count} instances");
+    check_settled(c);
+    return dropped(d);
+}
+
+# What is reported about each value that is dropped: the value, or the message of what replaces
+# the diagnostic of it.
+fn dropped(d: programs.Declared) -> list<str> {
+    let found: list<str> = [];
+    for diag in d.checker.diags.items {
+        if diag.message == "unused `Result` value" {
+            found.append(t.span_text(d.sources, diag.labels[0].span));
+        } else {
+            found.append(diag.message);
+        }
+    }
+    return found;
+}
+
+# Every template with whether it is out of use and the number of its instances, the bodies that
+# wait, and how much there is of everything.
+fn extent(c: Checker) -> list<str> {
+    let state = c.generics;
+    let out: list<str> = [];
+    for template in state.templates {
+        out.append(f"{template.name} {template.poisoned} {len(template.instances.order)}");
+    }
+    for key in state.class_order {
+        let template = state.classes[key];
+        out.append(f"{key} {template.poisoned} {len(template.instances.order)}");
+    }
+    for key in state.enum_order {
+        let template = state.enums[key];
+        out.append(f"{key} {template.poisoned} {len(template.instances.order)}");
+    }
+    let queue = state.pending;
+    let waiting = [queue.items[index].id for index in range(queue.head, len(queue.items))];
+    out.append(f"{waiting} wait, {state.count} instances, {len(state.origins)} origins");
+    out.append(f"{len(c.types.structs)} structs, {len(c.types.enums)} unions, {len(c.sigs)} functions");
+    out.append(f"{len(c.defaults_by_struct)} defaults, {len(c.modules.reported)} private uses");
+    out.append(f"{len(c.traits.derive_failed)} failed derivations");
+    return out;
+}
+
+# What the definitions below use. A `Deep` holds others without end.
+fn declarations() -> list<str> {
+    return [
+        "struct Wrap<T> { x: T }",
+        "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
+        "fn id<T>(x: T) -> T { x }",
+        "fn log<T>(x: T) {}",
+        "struct Box<T> { x: T }",
+        "impl<T> Box<T> { fn save(self) -> Result<Wrap<T>, str> { Err(\"bad\") } fn num(self) -> int { 1 } }",
+        "struct Deep<T> { next: Deep<list<T>> | None, last: Box<T> }",
+        "fn deep<T>(x: T) -> Deep<T> { panic(\"deep\") }",
+        "union Opt<T> { No, Yes(Deep<T>, Box<T>) }",
+        "fn opt<T>(x: T) -> Opt<T> { Opt.No }",
+        "union Nest<T> { No, Also(Opt<T>) }",
+        "fn nest<T>(x: T) -> Nest<T> { Nest.No }",
+        "struct Own<T> { x: T }",
+        "union Sum<T> { No, Yes(T) }",
+        "fn main() {}",
+    ];
+}
+
+# Bodies of a definition with a parameter `x: T`, and the values that each drops and that are
+# `Result`s whatever `T` is.
+fn bodies() -> list<tuple<str, list<str>>> {
+    return [
+        ("make(1);", ["make(1)"]),
+        ("if True { make(x) }", ["make(x)"]),
+        ("let r = make(1); make(2);", ["make(2)"]),
+        ("let _ = make(1); let _ = id(\"s\"); make(2);", ["make(2)"]),
+        ("let b = Box(x=1); b.save();", ["b.save()"]),
+        ("let d = deep(1); d.last.save();", ["d.last.save()"]),
+        ("let d = deep(x); make(d.last.x); make(deep(d));", ["make(d.last.x)", "make(deep(d))"]),
+        ("match opt(1) { Opt.Yes(d, b) => { b.save() }\n _ => {} }", ["b.save()"]),
+        ("let r = make(1);", []),
+        ("let _ = make(1); x.show();", []),
+        ("x.show(); let _ = make(1);", []),
+        ("let _ = make(1); log(2); log(x);", []),
+        ("let b = Box(x=1); b.num();", []),
+        ("let d = deep(1); d.last.num(); id(d);", []),
+        ("let r = make(1); @compile_error(\"unused `Result` value\");", []),
+    ];
+}
+
+# However many instances the program has, the pass tells what a definition drops, and what one
+# method uses is nothing to the next one.
+fn test_dropped_values_near_the_limit() {
+    let functions = declarations();
+    let methods = ["impl<T> Own<T> {"];
+    let values: list<str> = [];
+    for row in bodies() {
+        let (body, drops) = row;
+        let number = len(functions);
+        functions.append(f"fn f{number}<T>(x: T) {{ {body} }}");
+        methods.append(f"fn m{number}(self, x: T) {{ {body} }}");
+        methods.append(f"fn n{number}(self, x: T) {{ x.show(); }}");
+        for value in drops {
+            values.append(value);
+        }
+    }
+    methods.append("}");
+    t.check_lines(judged(functions, 10000), values, "functions");
+    t.check_lines(judged(declarations() + methods, 10000), values, "methods of a struct");
+    let few = [
+        "struct Wrap<T> { x: T }",
+        "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
+        "fn f<T>(x: T) { let r = make(1); make(2); }",
+        "fn main() {}",
+    ];
+    for count in [9998, 9999, 10000] {
+        t.check_lines(judged(few, count), ["make(2)"], f"{count} instances");
+    }
+    let union_methods = [
+        "impl<T> Sum<T> {",
+        "fn a(self) { let _ = make(1); }",
+        "fn b(self, x: T) { x.show(); log(1); }",
+        "fn c(self) { make(2); }",
+        "}",
+    ];
+    t.check_lines(judged(declarations() + union_methods, 10000), ["make(2)"], "methods of a union");
+}
+
+# Types with something that comes after a `Deep`, which uses up the instances left for them.
+fn late_declarations() -> list<str> {
+    return declarations() + [
+        "struct Held<T> { deep: Deep<T>, last: Box<T>, tag: str = @type_name(Box<T>) }",
+        "struct Tag<T> { deep: Deep<T>, tag: str = @type_name(Box<T>) }",
+        "struct Res<T> { deep: Deep<T>, r: Result<Wrap<T>, str> }",
+        "union Got<T> { No, Yes(Deep<T>, Result<Wrap<T>, str>) }",
+        "struct Late<T> { x: T, deep: Deep<T> | None = None, tag: str = @type_name(Box<T>) }",
+        "union Some<T> { No(Deep<T>), Yes(Box<T>, T) }",
+        "@derive(Eq)",
+        "struct Far<T> { next: Far<list<T>> | None }",
+        "@derive(Eq)",
+        "struct Part<T> { far: Far<T>, last: Box<T> }",
+        "@derive(Eq)",
+        "struct Whole<T> { far: Far<list<T>>, part: Part<T> }",
+        "@derive(Eq)",
+        "struct Same<T> { far: Far<T>, more: Far<tuple<T, int>> }",
+        "fn same<K: Eq>() -> Result<K, str> { Err(\"bad\") }",
+        "struct Set<K: Eq> { k: K }",
+        "struct Sets<T> { s: Set<Same<T>> }",
+        "@derive(Eq)",
+        "struct Mix<T> { s: Set<Part<T>> | None, part: Part<T> }",
+        "fn sets<T>(x: T) -> Sets<T> { panic(\"sets\") }",
+        "fn held<T>(x: T) -> Held<T> { panic(\"held\") }",
+        "fn fetch<T>() -> Result<T, str> { Err(\"bad\") }",
+    ];
+}
+
+# Bodies that read what a type lacks once its instances are used up, and what is reported about
+# the values each drops.
+fn late_bodies() -> list<tuple<str, list<str>>> {
+    let nested = "match nest(1) { Nest.Also(Opt.Yes(d, b)) => { b.save() }\n _ => {} }";
+    let field = "const for f in @fields(Held<bool>) { const if f.name == \"last\" { fetch<f.Type>(); } }";
+    let missing = "const if f.name == \"tag\" { const if f.has_default { make(1); } else { make(2); } }";
+    let no_value = "this `const if` branch has no value";
+    return [
+        # The payload of a variant in a pattern.
+        (nested, ["b.save()"]),
+        (f"let _ = opt(1); {nested}", ["b.save()"]),
+        # The type of a field, and of a field of a variant.
+        (field, ["fetch<f.Type>()"]),
+        (f"let _ = held(True); {field}", ["fetch<f.Type>()"]),
+        (
+            "const for v in @variants(Opt<bool>) { const for f in @variant_fields(v) { const if f.index == 1 { fetch<f.Type>(); } } }",
+            ["fetch<f.Type>()"],
+        ),
+        # The default of a field, the only thing missing in a `Tag`.
+        (f"const for f in @fields(Held<bool>) {{ {missing} }}", ["make(1)"]),
+        (f"const for f in @fields(Tag<bool>) {{ {missing} }}", ["make(1)"]),
+        (
+            "const for f in @fields(Tag<bool>) { const if f.name == \"tag\" { make(f.default); } }",
+            ["make(f.default)"],
+        ),
+        ("make(Tag<bool>(deep=deep(True)));", ["make(Tag<bool>(deep=deep(True)))"]),
+        ("make(Tag(deep=deep(True)));", ["make(Tag(deep=deep(True)))"]),
+        ("make(Late(x=True));", ["make(Late(x=True))"]),
+        # A mistake in the payload of a variant leaves the call without a type.
+        ("make(Opt<bool>.Yes(deep(True), 1));", []),
+        ("make(Opt.Yes(deep(True), 1));", []),
+        ("make(Some.Yes(1, True));", []),
+        # What a field or a variant is built from.
+        (
+            "let r = const build Res<bool> for f { const if f.name == \"r\" { make(True); } else { deep(True) } };",
+            [no_value],
+        ),
+        (
+            "const for v in @variants(Got<bool>) { const if v.name == \"Yes\" { let g = const build v for f { const if f.index == 1 { make(True); } else { deep(True) } }; } }",
+            [no_value],
+        ),
+        # The fields, and theirs, that tell whether a type derives a trait.
+        ("same<Same<bool>>();", ["same<Same<bool>>()"]),
+        ("let s = sets(True); make(s.s.k.more);", ["make(s.s.k.more)"]),
+        ("same<Part<bool>>();", []),
+        ("same<Whole<bool>>();", []),
+        ("same<Mix<bool>>();", []),
+        ("let q: list<Whole<bool>> = []; make(q == q);", []),
+    ];
+}
+
+# What a definition that has used up its instances drops is told as if it had them all.
+fn test_types_that_are_made_late() {
+    let rows = bodies() + late_bodies();
+    let functions = late_declarations();
+    for index in range(len(rows)) {
+        functions.append(f"fn late{index}<T>(x: T) {{ {rows[index][0]} }}");
+    }
+    let d = programs.declare([("main.ty", functions)]);
+    let c = d.checker;
+    let before = extent(c);
+    for index in range(len(rows)) {
+        let (body, drops) = rows[index];
+        let decl = c.generics.templates[c.generics.fns[f"late{index}"]].decl;
+        let judgement = generics_defs.begin(c);
+        c.generics.count = 10000;
+        let args = generics_bounds.opaque_params(c, decl.generics);
+        c.check_at_definition(decl, None, generics.bind(decl.generics, args), decl.name.as_str());
+        generics_defs.finish(c, judgement);
+        check_settled(c);
+        t.check_lines(dropped(d), drops, f"`{body}`");
+        c.diags.items.clear();
+    }
+    t.check_lines(extent(c), before, "what is left of all of them");
+}
+
+fn check_settled(c: Checker) {
+    let rule = c.generics.must_use;
+    t.check_true(not rule.in_pass, "no pass is left open");
+    let left = len(rule.kept) + len(rule.cut) + len(rule.made_by) + len(rule.refused);
+    let more = len(rule.endless) + len(rule.walked) + len(rule.for_traits) + rule.depth;
+    t.check_true(left + more == 0, "nothing of a pass is left");
+    t.check_true(rule.maker is None and not rule.deciding, "no type is left open");
+    t.check_true(len(c.traits.satisfying.order) == 0, "no trait is left undecided");
+}
+
+fn lacks_something(c: Checker, ty: int) -> bool {
+    let nominal = c.types.nominal_of(ty);
+    if nominal is None {
+        return False;
+    }
+    return nominal in c.generics.must_use.cut;
+}
+
+# `count` types that each hold the one before them twice, the first of them `ty` twice.
+fn pairs(c: Checker, ty: int, count: int) -> int {
+    let mut pair = ty;
+    for _ in range(count) {
+        pair = c.types.tuple_of([pair, pair]);
+    }
+    return pair;
+}
+
+# There are 2 ** 64 ways through the type below, and 65 types in it.
+fn test_shared_types_are_walked_once() {
+    let d = programs.declare([("main.ty", late_declarations())]);
+    let c = d.checker;
+    c.generics.count = 1;
+    let judgement = generics_defs.begin(c);
+    # Whatever the program has, the pass has the whole limit to itself.
+    t.check_true(c.generics.count == 0, f"{c.generics.count} instances");
+    # `Deep<str>` leaves a type without a field that nothing below holds.
+    let _ = c.instantiate_class("Deep", [types_defs.TYPE_STR], here());
+    c.generics.count = 10000;
+    let held = c.instantiate_class("Held", [types_defs.TYPE_INT], here());
+    let rule = c.generics.must_use;
+    t.check_true(lacks_something(c, held), "a type that lacks a field");
+    let ty = pairs(c, held, 64);
+    for _ in range(2) {
+        c.complete_type(ty);
+        t.check_true(len(rule.walked) == 65, f"{len(rule.walked)} types");
+    }
+    t.check_true(not lacks_something(c, held), "a type with all its fields");
+    t.check_true(len(rule.cut) > 0, "a type that was not asked for");
+    generics_defs.finish(c, judgement);
+}
+
+# To tell whether a type implements a trait, the pass completes so many types and no more, and
+# `done` of them are taken as completed before. Returns whether `name` counts as one with the
+# trait when there is no room for its fields, and how many were completed.
+fn decided(lines: list<str>, name: str, done: int) -> tuple<bool, int> {
+    let c = programs.declare([("main.ty", lines)]).checker;
+    let judgement = generics_defs.begin(c);
+    c.generics.count = 10000;
+    let ty = c.instantiate_class(name, [types_defs.TYPE_INT], here());
+    let rule = c.generics.must_use;
+    for id in range(done) {
+        rule.for_traits.add(Nominal.Struct(-1 - id));
+    }
+    let has = c.satisfies(ty, BuiltinTrait.Eq.ordinal);
+    let completed = len(rule.for_traits);
+    generics_defs.finish(c, judgement);
+    return (has, completed);
+}
+
+fn test_only_so_many_types_are_completed_for_a_trait() {
+    let lines = [
+        "@derive(Eq)",
+        "struct Both<T> { a: Both<list<T>> | None, b: Both<tuple<T, int>> | None, x: T }",
+        "@derive(Eq)",
+        "struct N0<T> { v: T }",
+        "fn main() {}",
+    ];
+    for i in range(1, 7) {
+        lines.append("@derive(Eq)");
+        lines.append(f"struct N{i}<T> {{ a: N{i - 1}<list<T>>, b: N{i - 1}<tuple<T, int>> }}");
+    }
+    # Up to 127 types.
+    let (has, completed) = decided(lines, "N6", 0);
+    t.check_true(has and completed == 20, f"a type with an end: {completed}");
+    # More types than are looked at: the instances tell.
+    t.check_true(decided(lines, "N6", 990) == (False, 1000), "a type with too many others");
+    # Of a type without end there are none.
+    t.check_true(decided(lines, "Both", 930) == (True, 1000), "a type without end");
+}
+
+# Types that each hold two others of their kind, both larger, and so on. What is made for them is
+# bounded, and what they hold is still known. `tests/fail/result_must_use_endless_types.ty` has
+# more of them.
+fn test_types_without_end() {
+    let lines = [
+        "struct Wrap<T> { x: T }",
+        "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
+        "struct Ring<K> { a: K, c: Ring<K> | None, d: Link<Link<K, K>, Link<K, K>> }",
+        "struct Link<B, K> { a: B, b: K, c: Ring<Ring<K>>, d: Link<B, K> | None }",
+        "@derive(Eq)",
+        "union Fork<E, T> { End, One(Fork<list<E>, T>), Two(Fork<int, T> | None, list<Fork<list<E>, T>>) }",
+        "fn ring<T>(r: Ring<T>) { make(r.d.a.c.d.b); }",
+        "fn fork<T>(f: Fork<T, int>) { make(f == f); }",
+        "fn main() {}",
+    ];
+    let d = programs.declare([("main.ty", lines)]);
+    d.checker.check_template_must_use();
+    check_settled(d.checker);
+    t.check_lines(dropped(d), ["make(r.d.a.c.d.b)", "make(f == f)"], "types without end");
+}
+
+# The slots of `Nest<int>` and of the `Opt<int>` it holds, made after `count` instances.
+fn slots(count: int) -> list<str> {
+    let lines = [
+        "struct Box<T> { x: T }",
+        # 15 types, more than the ten left for each.
+        "struct N0<T> { a: T }",
+        "struct N1<T> { a: N0<list<T>>, b: N0<tuple<T, int>> }",
+        "struct N2<T> { a: N1<list<T>>, b: N1<tuple<T, int>> }",
+        "struct N3<T> { a: N2<list<T>>, b: N2<tuple<T, int>> }",
+        "union Opt<T> { No, Yes(N3<T>, Box<T>) }",
+        "union Nest<T> { No, Also(Opt<T>) }",
+        "fn main() {}",
+    ];
+    let d = programs.declare([("main.ty", lines)]);
+    let c = d.checker;
+    let judgement = generics_defs.begin(c);
+    c.generics.count = count;
+    let nest = c.instantiate_enum("Nest", [types_defs.TYPE_INT], here());
+    let opt = c.instantiate_enum("Opt", [types_defs.TYPE_INT], here());
+    t.check_true(lacks_something(c, opt) == (count > 0), "whether `Opt<int>` lacks a field");
+    c.complete_type(opt);
+    c.types.freeze_layouts();
+    let out: list<str> = [];
+    for ty in [nest, opt] {
+        let id = c.types.enum_of(ty);
+        if id is not None {
+            out.append(f"{layout_name(c, id)} {len(c.types.leaves(ty))}");
+        }
+    }
+    generics_defs.finish(c, judgement);
+    return out;
+}
+
+fn layout_name(c: Checker, id: int) -> str {
+    match c.types.enum_info(id).layout {
+        types_enums.EnumLayout.Unit => { return "unit"; }
+        types_enums.EnumLayout.Heap => { return "heap"; }
+        types_enums.EnumLayout.Inline(inline) => {
+            let fields = [len(field) for variant in inline.fields for field in variant];
+            return f"{len(inline.slots)} slots, fields of {fields}";
+        }
+    }
+}
+
+# A union that got its payload late has the layout of that payload, and so has what holds it.
+fn test_layouts_of_types_that_are_made_late() {
+    t.check_lines(slots(10000), slots(0), "layouts");
+}
+
+pub fn run() {
+    test_dropped_values_near_the_limit();
+    test_types_that_are_made_late();
+    test_shared_types_are_walked_once();
+    test_only_so_many_types_are_completed_for_a_trait();
+    test_types_without_end();
+    test_layouts_of_types_that_are_made_late();
+}
