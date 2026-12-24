@@ -6,11 +6,10 @@
 use typhoon_diag::{Diagnostic, Label, Span};
 
 use super::patterns::{ArmPattern, Ctor, Pat, PatKind};
-use super::usefulness::{
-    Checked, MAX_WORK, PatId, RowIndex, Usefulness, Witness, ctor_fields, text_words, words_of,
-};
+use super::render;
+use super::usefulness::{Checked, MAX_WORK, PatId, RowIndex, Usefulness, text_words, words_of};
 use crate::check::Checker;
-use crate::types::{TypeId, TypeTable, VariantShape};
+use crate::types::{TypeId, TypeTable};
 
 /// How many missing patterns a diagnostic lists before `, and more`.
 const LISTED_WITNESSES: usize = 3;
@@ -145,17 +144,17 @@ impl Checker<'_> {
             return Ok(None);
         }
         let found = usefulness.witnesses(&self.types, ty, LISTED_WITNESSES + 1)?;
-        let shown: Vec<String> = found
-            .iter()
-            .take(LISTED_WITNESSES)
-            .map(|w| format!("`{}`", self.render_witness(usefulness, w, ty)))
-            .collect();
+        let shown = &found[..found.len().min(LISTED_WITNESSES)];
+        // The diagnostic is paid for once it is made, but one whose text
+        // alone is past the budget is not made.
+        let most = usefulness.left_bytes();
+        let size = render::measure(&self.types, usefulness, shown, ty, most);
+        usefulness.afford(text_words(size))?;
+        let listed = render::render(&self.types, usefulness, shown, ty, size);
         let label = match found.len() {
-            1 => format!("missing pattern: {}", shown.join(", ")),
-            n if n > LISTED_WITNESSES => {
-                format!("missing patterns: {}, and more", shown.join(", "))
-            }
-            _ => format!("missing patterns: {}", shown.join(", ")),
+            1 => format!("missing pattern: {listed}"),
+            n if n > LISTED_WITNESSES => format!("missing patterns: {listed}, and more"),
+            _ => format!("missing patterns: {listed}"),
         };
         let diag = Diagnostic::error("non-exhaustive match")
             .with_label(at, label)
@@ -176,78 +175,6 @@ impl Checker<'_> {
                 )
                 .with_help("split it into smaller matches, or match on fewer fields at once"),
         );
-    }
-
-    /// A missing value of type `ty` as a pattern reads.
-    fn render_witness(&self, usefulness: &Usefulness, w: &Witness, ty: TypeId) -> String {
-        let Witness::Ctor(id, fields) = w else {
-            return "_".to_string();
-        };
-        let Some(ctor) = usefulness.ctor_of(*id) else {
-            return "_".to_string();
-        };
-        let field_tys = ctor_fields(&self.types, ctor, ty);
-        let field = |i: usize| match (fields.get(i), field_tys.get(i)) {
-            (Some(field), Some(ty)) => self.render_witness(usefulness, field, ty),
-            (None, _) | (_, None) => "_".to_string(),
-        };
-        match ctor {
-            Ctor::Variant(tag) => self.render_variant(usefulness, ty, *tag, fields),
-            Ctor::Bool(true) => "True".to_string(),
-            Ctor::Bool(false) => "False".to_string(),
-            Ctor::None => "None".to_string(),
-            // There is no `Some`: a present value reads as itself.
-            Ctor::Present => field(0),
-            Ctor::Result(variant) => format!("{variant}({})", field(0)),
-            Ctor::Tuple if fields.len() == 1 => format!("({},)", field(0)),
-            Ctor::Tuple => {
-                let items: Vec<String> = (0..fields.len()).map(field).collect();
-                format!("({})", items.join(", "))
-            }
-            Ctor::Int(value) => value.to_string(),
-            Ctor::Str(value) => quote(value),
-        }
-    }
-
-    /// `E.V`, `E.V(a, _)`, `E.V(..)` or `E.V(f=p, ..)`.
-    fn render_variant(
-        &self,
-        usefulness: &Usefulness,
-        ty: TypeId,
-        tag: u32,
-        fields: &[Witness],
-    ) -> String {
-        let Some(id) = self.types.enum_of(ty) else {
-            return "_".to_string();
-        };
-        let info = self.types.enum_info(id);
-        let Some(variant) = info.variants.get(tag as usize) else {
-            return "_".to_string();
-        };
-        let path = format!("{}.{}", self.enum_display(id), variant.name);
-        let field_tys = ctor_fields(&self.types, &Ctor::Variant(tag), ty);
-        let field = |i: usize| match (fields.get(i), field_tys.get(i)) {
-            (Some(field), Some(ty)) => self.render_witness(usefulness, field, ty),
-            (None, _) | (_, None) => "_".to_string(),
-        };
-        match &variant.shape {
-            VariantShape::Unit => path,
-            VariantShape::Tuple(_) => {
-                let items: Vec<String> = (0..fields.len()).map(field).collect();
-                format!("{path}({})", items.join(", "))
-            }
-            VariantShape::Named(named) => {
-                let listed: Vec<String> = (0..fields.len())
-                    .filter(|&i| matches!(fields.get(i), Some(Witness::Ctor(..))))
-                    .filter_map(|i| Some(format!("{}={}", named.get(i)?.name, field(i))))
-                    .collect();
-                match listed.len() {
-                    0 => format!("{path}(..)"),
-                    n if n == fields.len() => format!("{path}({})", listed.join(", ")),
-                    _ => format!("{path}({}, ..)", listed.join(", ")),
-                }
-            }
-        }
     }
 }
 
@@ -395,25 +322,4 @@ fn has_or(pat: &Pat) -> bool {
         PatKind::Ctor(_, fields) => fields.iter().any(has_or),
         PatKind::Wild | PatKind::Bind(_) => false,
     }
-}
-
-/// A `str` literal as written in source, with the escapes the lexer reads:
-/// `\0` and the other control characters escaped too.
-fn quote(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
-            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }

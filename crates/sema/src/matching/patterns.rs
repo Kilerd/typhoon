@@ -26,7 +26,7 @@ use crate::check::Checker;
 use crate::exprs::describe_fields;
 use crate::hir;
 use crate::modules::UNRESOLVED;
-use crate::types::{EnumId, FieldInfo, Nominal, Type, TypeId, VariantShape};
+use crate::types::{EnumId, EnumKind, FieldInfo, Nominal, Type, TypeId, VariantShape};
 
 /// A checked pattern.
 #[derive(Debug, Clone)]
@@ -515,7 +515,8 @@ impl Checker<'_> {
         args: &ast::VariantPatArgs,
         span: Span,
     ) -> Option<Vec<Pat>> {
-        let path = self.variant_path(id, variant);
+        // A name can be long, so the path is made for an error only.
+        let path = || self.variant_path(id, variant);
         let diag = match (self.variant_shape(id, tag), args) {
             (VariantShape::Unit, ast::VariantPatArgs::Unit) => return Some(Vec::new()),
             (VariantShape::Tuple(types), ast::VariantPatArgs::Tuple(items)) => {
@@ -523,13 +524,7 @@ impl Checker<'_> {
                     let types = types.clone();
                     return Some(self.check_patterns(cx, items, &types));
                 }
-                Diagnostic::error(format!(
-                    "`{path}` has {} field{}, but this pattern has {}",
-                    types.len(),
-                    if types.len() == 1 { "" } else { "s" },
-                    items.len()
-                ))
-                .with_label(span, format!("expected {} sub-pattern(s)", types.len()))
+                wrong_count(&path(), types.len(), items.len(), span)
             }
             (
                 VariantShape::Named(_),
@@ -538,47 +533,23 @@ impl Checker<'_> {
                     rest,
                 },
             ) => {
-                return self.named_fields(cx, (id, tag), &path, (written, *rest), span);
+                return self.named_fields(cx, (id, tag), variant, (written, *rest), span);
             }
             (
                 VariantShape::Unit,
                 ast::VariantPatArgs::Tuple(_) | ast::VariantPatArgs::Named { .. },
-            ) => {
-                let (head, label) = match self.types.enum_info(id).kind {
-                    crate::types::EnumKind::Union => {
-                        ("unit variant", "this variant carries nothing")
-                    }
-                    crate::types::EnumKind::Pure => ("enum member", "this member carries nothing"),
-                };
-                Diagnostic::error(format!("{head} `{path}` has no payload"))
-                    .with_label(span, label)
-                    .with_help(format!("write `{path}` without `(...)`"))
+            ) => no_payload(&path(), self.types.enum_info(id).kind, span),
+            (VariantShape::Tuple(_), ast::VariantPatArgs::Named { fields, .. }) => {
+                named_for_tuple(&path(), fields.is_empty(), span)
             }
-            (VariantShape::Tuple(_), ast::VariantPatArgs::Named { fields, .. })
-                if fields.is_empty() =>
-            {
-                Diagnostic::error(format!(
-                    "`..` cannot be used in a pattern for tuple variant `{path}`"
-                ))
-                .with_label(span, "`..` only ignores the fields of a named variant")
-                .with_help("write `_` for each field")
+            (VariantShape::Named(_), ast::VariantPatArgs::Tuple(_)) => {
+                positional_for_named(&path(), span)
             }
-            (VariantShape::Tuple(_), ast::VariantPatArgs::Named { .. }) => Diagnostic::error(
-                format!("tuple variant `{path}` takes positional patterns only"),
-            )
-            .with_label(span, "remove the field names"),
-            (VariantShape::Named(_), ast::VariantPatArgs::Tuple(_)) => Diagnostic::error(format!(
-                "named variant `{path}` requires named field patterns"
-            ))
-            .with_label(span, "positional sub-patterns")
-            .with_help(format!(
-                "write `field=pattern` for each field, or `{path}(..)` to ignore them"
-            )),
             (VariantShape::Tuple(types), ast::VariantPatArgs::Unit) => {
-                payload_ignored(&path, &vec!["_"; types.len()].join(", "), span)
+                payload_ignored(&path(), &vec!["_"; types.len()].join(", "), span)
             }
             (VariantShape::Named(_), ast::VariantPatArgs::Unit) => {
-                payload_ignored(&path, "..", span)
+                payload_ignored(&path(), "..", span)
             }
         };
         self.error(diag);
@@ -587,14 +558,14 @@ impl Checker<'_> {
     }
 
     /// `V(name=p, ...)` and `V(name=p, ..)`, of the named variant `tag` of
-    /// `id`, shown as `path`. The fields the pattern leaves out become
+    /// `id`, written `variant`. The fields the pattern leaves out become
     /// wildcards, paid for before they are made; the names of those it
     /// misses are listed only when that is an error, without `..`.
     fn named_fields(
         &mut self,
         cx: &mut PatCx,
         (id, tag): (EnumId, u32),
-        path: &str,
+        variant: &ast::Ident,
         (written, rest): (&[(ast::Ident, ast::Pattern)], bool),
         span: Span,
     ) -> Option<Vec<Pat>> {
@@ -617,6 +588,7 @@ impl Checker<'_> {
                     .with_label(name.span, "already matched"),
                 None if cx.status.is_err() => return None,
                 None => {
+                    let path = self.variant_path(id, variant);
                     let fields = self.named_shape(id, tag).iter();
                     let known = describe_fields(fields.map(|f| f.name.as_str()));
                     Diagnostic::error(format!("`{path}` has no field `{}`", name.as_str()))
@@ -637,6 +609,7 @@ impl Checker<'_> {
                 .map(|(f, _)| format!("`{}`", f.name))
                 .collect();
             if !missing.is_empty() {
+                let path = self.variant_path(id, variant);
                 self.error(
                     Diagnostic::error(format!(
                         "pattern for `{path}` is missing field{}: {}",
@@ -761,6 +734,55 @@ impl Checker<'_> {
     pub(crate) fn enum_display(&self, id: EnumId) -> String {
         self.types.enum_pattern_name(id)
     }
+}
+
+/// The diagnostic of `items` positional patterns for a tuple variant of
+/// `count` fields.
+fn wrong_count(path: &str, count: usize, items: usize, span: Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "`{path}` has {count} field{}, but this pattern has {items}",
+        if count == 1 { "" } else { "s" },
+    ))
+    .with_label(span, format!("expected {count} sub-pattern(s)"))
+}
+
+/// The diagnostic of `(...)` after a variant of a `kind` that carries
+/// nothing.
+fn no_payload(path: &str, kind: EnumKind, span: Span) -> Diagnostic {
+    let (head, label) = match kind {
+        EnumKind::Union => ("unit variant", "this variant carries nothing"),
+        EnumKind::Pure => ("enum member", "this member carries nothing"),
+    };
+    Diagnostic::error(format!("{head} `{path}` has no payload"))
+        .with_label(span, label)
+        .with_help(format!("write `{path}` without `(...)`"))
+}
+
+/// The diagnostic of named patterns for a tuple variant, or of `..` alone
+/// when `only_rest` is set.
+fn named_for_tuple(path: &str, only_rest: bool, span: Span) -> Diagnostic {
+    if only_rest {
+        return Diagnostic::error(format!(
+            "`..` cannot be used in a pattern for tuple variant `{path}`"
+        ))
+        .with_label(span, "`..` only ignores the fields of a named variant")
+        .with_help("write `_` for each field");
+    }
+    Diagnostic::error(format!(
+        "tuple variant `{path}` takes positional patterns only"
+    ))
+    .with_label(span, "remove the field names")
+}
+
+/// The diagnostic of positional patterns for a named variant.
+fn positional_for_named(path: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "named variant `{path}` requires named field patterns"
+    ))
+    .with_label(span, "positional sub-patterns")
+    .with_help(format!(
+        "write `field=pattern` for each field, or `{path}(..)` to ignore them"
+    ))
 }
 
 /// The diagnostic of a variant pattern without the payload its variant

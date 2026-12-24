@@ -396,6 +396,17 @@ impl Usefulness {
         self.budget.charge(amount)
     }
 
+    /// Gives up when `amount` of work is more than what is left, and counts
+    /// nothing otherwise.
+    pub(super) fn afford(&mut self, amount: usize) -> Checked<()> {
+        self.budget.afford(amount)
+    }
+
+    /// The bytes of text that what is left of the budget pays for.
+    pub(super) fn left_bytes(&self) -> usize {
+        self.budget.left_bytes()
+    }
+
     /// The constructor `id` stands for.
     pub(crate) fn ctor_of(&self, id: CtorId) -> Option<&Ctor> {
         self.ctors.get(id)
