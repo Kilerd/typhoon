@@ -1,6 +1,7 @@
 # The structs, unions and enums used as table keys: each gets the functions the runtime
 # calls to hash and compare its values.
 
+import sema.generics_queries;
 import sema.protocols;
 import sema.protocols_synth;
 import sema.rules_types;
@@ -100,8 +101,12 @@ fn is_plain_tag(c: Checker, nominal: Nominal) -> bool {
 # Registers the `__repr__` of the key type `ty`, written or derived, when it has one.
 fn register_repr(c: Checker, nominal: Nominal, ty: int, span: tuple<int, int, int>) {
     let method = BuiltinTrait.Repr.method();
-    let has_method = c.methods.contains(nominal, method)
-        or c.satisfies(ty, BuiltinTrait.Repr.ordinal);
+    let mut written = c.methods.contains(nominal, method);
+    let key = c.template_of(nominal);
+    if key is not None {
+        written = written or c.template_has_method(key, method);
+    }
+    let has_method = written or c.satisfies(ty, BuiltinTrait.Repr.ordinal);
     if has_method and c.class_method(nominal, method, span) is not None {
         let _ = c.ensure_repr(ty, span);
     }

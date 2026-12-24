@@ -223,8 +223,45 @@ fn collect_params(c: Checker, decl: FnDecl, self_ty: int | None) -> list<ParamSi
     return params;
 }
 
+# The signature of `decl`, a function of `nominal` if it is one of a type, as the function
+# `name` with the symbol `symbol`, under the type parameters in scope. What is wrong with
+# the declaration itself was reported there.
+pub fn instance_sig(
+    c: Checker,
+    decl: FnDecl,
+    nominal: Nominal | None,
+    name: str,
+    symbol: str,
+) -> FnSig {
+    let mut self_ty: int | None = None;
+    if nominal is not None {
+        self_ty = c.types.nominal_ty(nominal);
+    }
+    let params: list<ParamSig> = [];
+    for param in decl.params {
+        let ty = param_type(c, param, self_ty);
+        params.append(ParamSig(
+            name=param.name.as_str(),
+            ty=ty,
+            span=param.name.span,
+            default=c.constant_default(param.default, ty),
+        ));
+    }
+    let written = decl.ret;
+    let ret = if written is None { types_defs.TYPE_UNIT } else { c.resolve_type(written) };
+    return FnSig(
+        name=name,
+        symbol=symbol,
+        params=params,
+        ret=ret,
+        name_span=decl.name.span,
+        self_ty=self_ty,
+        has_receiver=decl.is_method(),
+    );
+}
+
 # The type of `param`, where an untyped `self` is a `self_ty`.
-pub fn param_type(c: Checker, param: Param, self_ty: int | None) -> int {
+fn param_type(c: Checker, param: Param, self_ty: int | None) -> int {
     let written = param.ty;
     if written is not None {
         return c.resolve_type(written);

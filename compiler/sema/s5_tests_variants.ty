@@ -1,0 +1,307 @@
+# Self-tests of variants of generic unions that are rejected.
+
+import sema.s1b_tests_support as tests;
+
+fn test_type_arguments_that_nothing_fixes() {
+    tests.rejects(
+        "type arguments that nothing fixes",
+        [
+            "union Opt<T> { No, Yes(T) }",
+            "union Either<L, R> { Left(L), Right(R), Both(l: L, r: R) }",
+            "fn f<T>(o: Opt<T>) {}",
+            "fn g<A, B>(e: Either<A, B>) {}",
+            "fn main() {",
+            "    let a = Opt.No;",
+            "    let b = Either.Left(1);",
+            "    let c = Either.Right([]);",
+            "    f(Opt.No);",
+            "    g(Either.Left(1));",
+            "    g(Either.Right(nope));",
+            "    let d: int = Opt.No;",
+            "    let e = Either.Left(nope);",
+            "    let h: Nope = Opt.No;",
+            "    let i: Nope = Opt.Yes(nope);",
+            "    let j: int = Either.Left(1);",
+            "    let k = Opt.Yes(None);",
+            "}",
+        ],
+        [
+            "cannot infer type argument `T` for `Opt.No` / ^[Opt.No] cannot infer `T` for this variant / help: annotate the type or write `Opt<T>.No`",
+            "cannot infer type argument `R` for `Either.Left` / ^[Either.Left(1)] cannot infer `R` for this variant / help: annotate the type or write `Either<int, R>.Left(...)`",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "cannot infer type argument `T` for `Opt.No` / ^[Opt.No] cannot infer `T` for this variant / help: annotate the type or write `Opt<T>.No`",
+            "cannot infer type argument `R` for `Either.Left` / ^[Either.Left(1)] cannot infer `R` for this variant / help: annotate the type or write `Either<int, R>.Left(...)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer type argument `T` for `Opt.No` / ^[Opt.No] cannot infer `T` for this variant / help: annotate the type or write `Opt<T>.No`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer type argument `R` for `Either.Left` / ^[Either.Left(1)] cannot infer `R` for this variant / help: annotate the type or write `Either<int, R>.Left(...)`",
+            "`None` cannot be a type argument, in `Opt<None>` / ^[Opt.Yes(None)] `None` is not a value type / note: a type argument must be a type that has values",
+        ],
+    );
+}
+
+fn test_arguments_that_do_not_fit() {
+    tests.rejects(
+        "arguments that do not fit",
+        [
+            "union Opt<T> { No, Yes(T) }",
+            "union Two<A> { Of(A, A), Named(x: A, y: A), Mixed(x: int, y: A) }",
+            "fn main() {",
+            "    let a = Opt.No(1);",
+            "    let b = Opt.Yes;",
+            "    let c = Opt.Yes(1, 2);",
+            "    let d = Opt.Yes();",
+            "    let e = Opt.Yes(x=1);",
+            "    let f = Two.Of(1, \"a\");",
+            "    let g = Two.Of(\"a\");",
+            "    let h = Two.Named(1, 2);",
+            "    let i = Two.Named(x=1);",
+            "    let j = Two.Named(x=1, x=2, y=3);",
+            "    let k = Two.Named(x=1, z=nope, y=2);",
+            "    let l = Two.Named(x=1, y=\"a\");",
+            "    let m = Two.Mixed(x=\"a\", y=1);",
+            "    let n = Two.Named();",
+            "    let o: Opt<int> = Opt.Yes(\"a\");",
+            "    let p: Opt<int> = Opt.No();",
+            "    let q: Opt<int> = Opt.Yes;",
+            "    let r = Two.Mixed(x=1, x=2);",
+            "    let s = Two.Of(1, [nope]);",
+            "}",
+        ],
+        [
+            "unit variant `Opt.No` takes no arguments / ^[Opt.No(1)] called with `()` / help: write `Opt.No` without `()`",
+            "variant `Opt.Yes` requires arguments / ^[Opt.Yes] this variant carries a payload / help: call it as `Opt.Yes(...)`",
+            "`Opt.Yes` takes 1 argument but 2 were supplied / ^[2] `Opt.Yes` has 1 field(s)",
+            "`Opt.Yes` takes 1 argument but 0 were supplied / ^[Yes] `Opt.Yes` has 1 field(s)",
+            "tuple variant `Opt.Yes` takes positional arguments only / ^[x=1] remove the field name",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / -[1] `A` is inferred as `int` from this argument",
+            "`Two.Of` takes 2 arguments but 1 was supplied / ^[Of] `Two.Of` has 2 field(s)",
+            "named variant `Two.Named` requires keyword arguments / ^[1] name the field, e.g. `x=1`",
+            "missing field `y` in the constructor of `Two.Named` / ^[Two.Named(x=1)] every field without a default must be supplied / help: write `Two.Named(field=value, …)`",
+            "field `x` specified twice / ^[x] already supplied",
+            "`Two.Named` has no field `z` / ^[z] unknown field / help: `Two.Named` has the fields `x`, `y`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / -[1] `A` is inferred as `int` from this argument",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "missing fields `x`, `y` in the constructor of `Two.Named` / ^[Two.Named()] every field without a default must be supplied / help: write `Two.Named(field=value, …)`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+            "unit variant `Opt<int>.No` takes no arguments / ^[Opt.No()] called with `()` / help: write `Opt<int>.No` without `()`",
+            "variant `Opt.Yes` requires arguments / ^[Opt.Yes] this variant carries a payload / help: call it as `Opt.Yes(...)`",
+            "field `x` specified twice / ^[x] already supplied",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_names_that_are_no_variant() {
+    tests.rejects(
+        "names that are no variant",
+        [
+            "union Opt<T> { No, Yes(T) }",
+            "impl<T> Opt<T> {",
+            "    fn of(x: T) -> Self { Self.Yes(x) }",
+            "    fn is_no(self) -> bool { True }",
+            "}",
+            "fn main() {",
+            "    let a = Opt.Nope;",
+            "    let b = Opt.Nope(nope);",
+            "    let c = Opt.of;",
+            "    let d = Opt(1, nope);",
+            "    let e = Opt<int>(1);",
+            "    let f = Opt<int>.Nope;",
+            "    let g = Opt<int>.of;",
+            "    let h = Opt.is_no;",
+            "    let i = Opt;",
+            "    let j: Opt<int> = Opt.Yes(1);",
+            "    let k = j.Yes;",
+            "    let l = j.is_no;",
+            "    let m = j.Yes(1);",
+            "    let n = Opt<int, str>.No;",
+            "    let o = Opt<None>.No;",
+            "    let p: Opt = Opt.No;",
+            "    print(j is Opt.No);",
+            "}",
+        ],
+        [
+            "`Opt` has no variant `Nope` / ^[Nope] unknown variant / help: `Opt` has `No`, `Yes`",
+            "`Opt` has no associated function `Nope` / ^[Nope] unknown associated function",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "`Opt` has no variant `of` / ^[of] unknown variant / help: `of` is a function; call it",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "union `Opt` cannot be called / ^[Opt] a union is a type, not a function / help: construct a variant such as `Opt.No`",
+            "union `Opt` cannot be called / ^[Opt] a union is a type, not a function / help: construct a variant such as `Opt.No`",
+            "`Opt<int>` has no variant `Nope` / ^[Nope] unknown variant / help: `Opt<int>` has `No`, `Yes`",
+            "`Opt<int>` has no variant `of` / ^[of] unknown variant / help: `of` is a function; call it",
+            "`Opt` has no variant `is_no` / ^[is_no] unknown variant / help: `is_no` is a function; call it",
+            "union `Opt` is a type, not a value / ^[Opt] a type cannot be used as a value / help: construct a variant such as `Opt.No`",
+            "variant `Yes` must be accessed on the type `Opt<int>`, not a value / ^[Yes] accessed on a value / help: write `Opt<int>.Yes`",
+            "`Opt<int>` has no field `is_no` / ^[is_no] unknown field / help: `is_no` is a method; call it",
+            "variant `Yes` must be accessed on the type `Opt<int>`, not a value / ^[Yes] accessed on a value / help: write `Opt<int>.Yes`",
+            "`Opt` takes 1 type argument but 2 were supplied / ^[Opt<int, str] wrong number of type arguments / help: write `Opt<T>`",
+            "`None` cannot be a type argument, in `Opt<None>` / ^[Opt<None] `None` is not a value type / note: a type argument must be a type that has values",
+            "`Opt` takes 1 type argument but 0 were supplied / ^[Opt] wrong number of type arguments / help: write `Opt<T>`",
+            "`is` cannot test union variants; use `match` or `==` / ^[is] `is` compares struct and `bytes` references",
+        ],
+    );
+}
+
+fn test_a_union_that_is_rejected() {
+    tests.rejects(
+        "a union that is rejected",
+        [
+            "union Bad<T> { X(Nope), Y(T), Z }",
+            "fn f<T>(b: Bad<T>, x: T) {}",
+            "fn main() {",
+            "    let a = Bad.X(nope);",
+            "    let b = Bad.Z;",
+            "    let c: Bad<int> = Bad.Y(1);",
+            "    let d = Bad.of(nope);",
+            "    let e = Bad<int>.Z;",
+            "    f(Bad.Y(1), 1);",
+            "    c.go(nope);",
+            "}",
+        ],
+        [
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+fn test_patterns_of_a_generic_union() {
+    tests.rejects(
+        "patterns of a generic union",
+        [
+            "union Opt<T> { No, Yes(T) }",
+            "fn f(o: Opt<int>, p: Opt<str> | None) {",
+            "    match o {",
+            "        Opt.No => {}",
+            "    }",
+            "    match o {",
+            "        Opt.Yes(1) => {}",
+            "        Opt.No => {}",
+            "    }",
+            "    match o {",
+            "        Opt.Yes(\"a\") => {}",
+            "        Opt.Nope => {}",
+            "        Opt.Yes => {}",
+            "        _ => {}",
+            "    }",
+            "    match p {",
+            "        None => {}",
+            "        Opt.Yes(s) => { print(s + 1); }",
+            "        Opt.No => {}",
+            "        Opt.No => {}",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "non-exhaustive match / ^[match] missing pattern: `Opt.Yes(_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "non-exhaustive match / ^[match] missing pattern: `Opt.Yes(_)` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str` / note: a pattern must match the type of the value at its position",
+            "`Opt<int>` has no variant `Nope` / ^[Nope] unknown variant / help: `Opt<int>` has `No`, `Yes`",
+            "variant `Opt<int>.Yes` carries a payload / ^[Opt.Yes] this pattern does not match its payload / help: write `Opt<int>.Yes(_)` to ignore it",
+            "unreachable match arm / ^[Opt.No] this pattern is already covered by earlier arms",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / -[s] this is a `str`",
+        ],
+    );
+}
+
+fn test_a_union_that_is_called_and_values_of_rejected_types() {
+    tests.rejects(
+        "a union that is called, and values of rejected types",
+        [
+            "union One<T> { A(T) }",
+            "union Sets<T> { S(set<str>, T) }",
+            "fn main() {",
+            "    One(1);",
+            "    One<int>(missing);",
+            "    let a: Nope = One.A([]);",
+            "    let b: Nope = One.A(1);",
+            "    let c: Nope = One.B;",
+            "    let d: Nope = One.A;",
+            "    nope + Sets.S(set(), 1);",
+            "    nope + One.A([]);",
+            "}",
+        ],
+        [
+            "union `One` cannot be called / ^[One] a union is a type, not a function / help: construct a variant such as `One.A`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "union `One` cannot be called / ^[One] a union is a type, not a function / help: construct a variant such as `One.A`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "`One` has no variant `B` / ^[B] unknown variant / help: `One` has `A`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "variant `One.A` requires arguments / ^[One.A] this variant carries a payload / help: call it as `One.A(...)`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer the element type of an empty set / ^[set()] `set()` has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `s: set<int> = set()`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+        ],
+    );
+}
+
+fn test_type_arguments_that_a_variant_leaves_to_the_call_around_it() {
+    tests.rejects(
+        "type arguments that a variant leaves to the call around it",
+        [
+            "union Two<A, B> { L(A), R(B), N }",
+            "union Opt<T> { No, Yes(T) }",
+            "fn g<T, U>(o: Two<T, U>) {}",
+            "fn h<T, U>(x: T, o: Two<T, U>) {}",
+            "fn rest<T>(xs: list<T>, a: T) {}",
+            "fn set1<T>(xs: set<T>, a: T) {}",
+            "fn made<A, B>(n: int, b: B, bs: list<B>) -> list<A> { [] }",
+            "fn void<T>(r: Result<T, int>, d: dict<str, T>) {}",
+            "fn main() {",
+            "    let r: Result<None, int> = Ok(None);",
+            "    let ns = [1];",
+            "    g(Two.L(1));",
+            "    g(Two.L());",
+            "    g(Two.L(1, 2));",
+            "    g(Two.L([]));",
+            "    h(1, Two.L(2));",
+            "    g(Two.N);",
+            "    h(1, Two.R(None));",
+            "    h(\"a\", Two.L(1));",
+            "    rest(Opt.Yes(1), 2);",
+            "    set1(Opt.Yes([]), 2);",
+            "    let x: list<int> = made(1, \"s\", ns);",
+            "    void(r, {});",
+            "}",
+        ],
+        [
+            "cannot infer type argument `B` for `Two.L` / ^[Two.L(1)] cannot infer `B` for this variant / help: annotate the type or write `Two<int, B>.L(...)`",
+            "`Two.L` takes 1 argument but 0 were supplied / ^[L] `Two.L` has 1 field(s)",
+            "`Two.L` takes 1 argument but 2 were supplied / ^[2] `Two.L` has 1 field(s)",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "cannot infer type argument `B` for `Two.L` / ^[Two.L(2)] cannot infer `B` for this variant / help: annotate the type or write `Two<int, B>.L(...)`",
+            "cannot infer type argument `A` for `Two.N` / ^[Two.N] cannot infer `A` for this variant / help: annotate the type or write `Two<A, B>.N`",
+            "`None` cannot be a type argument, in `Two<int, None>` / ^[Two.R(None)] `None` is not a value type / note: a type argument must be a type that has values",
+            "cannot infer type argument `B` for `Two.L` / ^[Two.L(1)] cannot infer `B` for this variant / help: annotate the type or write `Two<str, B>.L(...)`",
+            "mismatched types: expected `list<int>`, found `Opt<int>` / ^[Opt.Yes(1)] expected `list<int>`, found `Opt<int>` / -[2] `T` is inferred as `int` from this argument",
+            "cannot infer the element type of an empty list / ^[[]] this literal has no elements to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `xs: list<int> = []`",
+            "mismatched types: expected `list<str>`, found `list<int>` / ^[ns] expected `list<str>`, found `list<int>` / -[\"s\"] `B` is inferred as `str` from this argument",
+            "cannot infer the key and value types of an empty dict / ^[{}] this literal has no entries to infer from / note: inference is local, so an empty container needs an annotation, see DESIGN.md section 4.4 / help: annotate the variable, e.g. `d: dict<str, int> = {}`",
+            "`None` cannot be a type argument, in `void<None>` / ^[void(r, {})] `None` is not a value type / note: a type argument must be a type that has values",
+        ],
+    );
+}
+
+pub fn run() {
+    test_type_arguments_that_nothing_fixes();
+    test_arguments_that_do_not_fit();
+    test_names_that_are_no_variant();
+    test_a_union_that_is_rejected();
+    test_patterns_of_a_generic_union();
+    test_a_union_that_is_called_and_values_of_rejected_types();
+    test_type_arguments_that_a_variant_leaves_to_the_call_around_it();
+}

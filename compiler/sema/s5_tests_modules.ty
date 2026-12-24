@@ -1,0 +1,379 @@
+# Self-tests of generic items of several modules.
+
+import sema.s1b_tests_support as tests;
+
+fn generic_items_of_another_module() -> list<str> {
+    return [
+        "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+        "  local a: shapes.Box<int>",
+        "  local b: shapes.Box<str>",
+        "  local c: shapes.Box<float>",
+        "  local d: shapes.Box<int>",
+        "  local e: shapes.Opt<int>",
+        "  local f: shapes.Opt<shapes.Box<int>>",
+        "  local x: shapes.Box<int>",
+        "  local match.tree.7: shapes.Opt<shapes.Box<int>>",
+        "  local match.field.8: shapes.Box<int>",
+        "  a = shapes.make<int>(1:int):shapes.Box<int>",
+        "  b = shapes.make<str>(\"s\":str):shapes.Box<str>",
+        "  c = Box<float>(x=1.5:float, n=1:int):shapes.Box<float>",
+        "  d = Box<int>(x=1:int, n=2:int):shapes.Box<int>",
+        "  e = Opt.No:shapes.Opt<int>",
+        "  f = Opt.Yes(d:shapes.Box<int>):shapes.Opt<shapes.Box<int>>",
+        "  print(shapes.Box<int>.get(a:shapes.Box<int>):int, shapes.Box<str>.get(b:shapes.Box<str>):str, shapes.Box<float>.get(c:shapes.Box<float>):float, shapes.Box<int>.get(shapes.Box<int>.of(1:int):shapes.Box<int>):int, shapes.Box<str>.of(\"t\":str):shapes.Box<str>.n:int, shapes.Opt<int>.__eq__(Opt.No:shapes.Opt<int>, e:shapes.Opt<int>):bool):None",
+        "  match.tree.7 = f:shapes.Opt<shapes.Box<int>>",
+        "  switch tag(match.tree.7:shapes.Opt<shapes.Box<int>>):int:",
+        "    case 1:",
+        "      match.field.8 = match.tree.7:shapes.Opt<shapes.Box<int>>.Yes.0:shapes.Box<int>",
+        "      x = match.field.8:shapes.Box<int>",
+        "      print(shapes.Box<int>.get(x:shapes.Box<int>):int):None",
+        "    default:",
+        "fn shapes.make<int>(x: int) -> shapes.Box<int> [id=1, sym=ty_user_shapes$make.Lint.G, mod=shapes]",
+        "  return Box<int>(x=x:int, n=1:int):shapes.Box<int>",
+        "fn shapes.make<str>(x: str) -> shapes.Box<str> [id=2, sym=ty_user_shapes$make.Lstr.G, mod=shapes]",
+        "  return Box<str>(x=x:str, n=1:int):shapes.Box<str>",
+        "fn shapes.Box<int>.get(self: shapes.Box<int>) -> int [id=3, sym=ty_method_shapes$Box.Lint.G.get, mod=shapes]",
+        "  return shapes.helper<int>(self:shapes.Box<int>.x:int):int",
+        "fn shapes.Box<str>.get(self: shapes.Box<str>) -> str [id=4, sym=ty_method_shapes$Box.Lstr.G.get, mod=shapes]",
+        "  return shapes.helper<str>(self:shapes.Box<str>.x:str):str",
+        "fn shapes.Box<float>.get(self: shapes.Box<float>) -> float [id=5, sym=ty_method_shapes$Box.Lfloat.G.get, mod=shapes]",
+        "  return shapes.helper<float>(self:shapes.Box<float>.x:float):float",
+        "fn shapes.Box<int>.of(x: int) -> shapes.Box<int> [id=6, sym=ty_method_shapes$Box.Lint.G.of, mod=shapes]",
+        "  return Box<int>(x=x:int, n=0:int):shapes.Box<int>",
+        "fn shapes.Box<str>.of(x: str) -> shapes.Box<str> [id=7, sym=ty_method_shapes$Box.Lstr.G.of, mod=shapes]",
+        "  return Box<str>(x=x:str, n=0:int):shapes.Box<str>",
+        "fn shapes.Opt<int>.__eq__(self: shapes.Opt<int>, other: shapes.Opt<int>) -> bool [id=8, sym=ty_method_shapes$Opt.Lint.G.__eq__, mod=<builtin>]",
+        "  if (tag(self:shapes.Opt<int>):int != tag(other:shapes.Opt<int>):int):bool:",
+        "    return False:bool",
+        "  switch tag(self:shapes.Opt<int>):int:",
+        "    case 1:",
+        "      return (self:shapes.Opt<int>.Yes.0:int == other:shapes.Opt<int>.Yes.0:int):bool",
+        "    default:",
+        "      return True:bool",
+        "fn shapes.helper<int>(x: int) -> int [id=9, sym=ty_user_shapes$helper.Lint.G, mod=shapes]",
+        "  return x:int",
+        "fn shapes.helper<str>(x: str) -> str [id=10, sym=ty_user_shapes$helper.Lstr.G, mod=shapes]",
+        "  return x:str",
+        "fn shapes.helper<float>(x: float) -> float [id=11, sym=ty_user_shapes$helper.Lfloat.G, mod=shapes]",
+        "  return x:float",
+    ];
+}
+
+fn test_generic_items_of_another_module() {
+    tests.accepts_files(
+        "generic items of another module",
+        [
+            ("main.ty", [
+                "import shapes;",
+                "import shapes.Box as B;",
+                "import shapes.make;",
+                "fn main() {",
+                "    let a = shapes.make(1);",
+                "    let b = make(\"s\");",
+                "    let c: B<float> = B(x=1.5, n=1);",
+                "    let d = shapes.Box<int>(x=1, n=2);",
+                "    let e: shapes.Opt<int> = shapes.Opt.No;",
+                "    let f = shapes.Opt.Yes(d);",
+                "    print(a.get(), b.get(), c.get(), shapes.Box.of(1).get(), B<str>.of(\"t\").n, shapes.Opt<int>.No == e);",
+                "    match f {",
+                "        shapes.Opt.Yes(x) => { print(x.get()); }",
+                "        shapes.Opt.No => {}",
+                "    }",
+                "}",
+            ]),
+            ("shapes.ty", [
+                "pub struct Box<T> { x: T, n: int }",
+                "impl<T> Box<T> {",
+                "    pub fn get(self) -> T { helper(self.x) }",
+                "    pub fn of(x: T) -> Self { Self(x=x, n=0) }",
+                "}",
+                "@derive(Eq)",
+                "pub union Opt<T> { No, Yes(T) }",
+                "fn helper<T>(x: T) -> T { x }",
+                "pub fn make<T>(x: T) -> Box<T> { Box(x=x, n=1) }",
+            ]),
+        ],
+        generic_items_of_another_module(),
+    );
+}
+
+fn test_names_that_another_module_keeps_to_itself() {
+    tests.rejects_files(
+        "names that another module keeps to itself",
+        [
+            ("main.ty", [
+                "import shapes;",
+                "import shapes.hidden;",
+                "import shapes.Nope;",
+                "fn main() {",
+                "    shapes.hidden(1);",
+                "    let a = shapes.Box.of(1);",
+                "    a.secret();",
+                "    let b = shapes.Private(x=1);",
+                "    let c: shapes.Private<int> = shapes.Private.of(1);",
+                "    let d = shapes.Own.A;",
+                "    shapes.Box.quiet(1);",
+                "    let e = shapes.Box<int>.quiet(1);",
+                "    let f = shapes.Box;",
+                "    let g = shapes.show;",
+                "    let h: int = shapes.Box.of(\"s\");",
+                "    let i = shapes.Opt.Nope;",
+                "    let j = shapes.Opt.No;",
+                "    shapes.Opt(1);",
+                "    shapes.Box.nope();",
+                "    shapes.show(S(n=1));",
+                "}",
+                "struct S { n: int }",
+            ]),
+            ("shapes.ty", [
+                "fn hidden<T>(x: T) {}",
+                "pub struct Box<T> { x: T }",
+                "impl<T> Box<T> {",
+                "    pub fn of(x: T) -> Self { Self(x=x) }",
+                "    fn secret(self) {}",
+                "    fn quiet(n: int) {}",
+                "}",
+                "struct Private<T> { x: T }",
+                "impl<T> Private<T> { fn of(x: T) -> Self { Self(x=x) } }",
+                "union Own<T> { A, B(T) }",
+                "pub union Opt<T> { No, Yes(T) }",
+                "pub fn show<T: Repr>(x: T) { print(x); }",
+                "pub fn leak<T>(x: T) -> Private<T> { Private(x=x) }",
+            ]),
+        ],
+        [
+            "function `hidden` is private to module `shapes` / ^[shapes.hidden] `hidden` is not `pub` / -[hidden] declared here / help: mark it `pub`",
+            "module `shapes` has no item `Nope` / ^[shapes.Nope] `Nope` is not declared in `shapes` / note: no file `shapes/Nope.ty` exists either",
+            "private struct `Private` in the public interface of `leak` / ^[Private] `Private` is not `pub` / -[Private] `Private` declared here / help: make `Private` pub, or make `leak` private",
+            "function `hidden` is private to module `shapes` / ^[shapes.hidden] `hidden` is not `pub` / -[hidden] declared here / help: mark it `pub`",
+            "struct `Private` is private to module `shapes` / ^[shapes.Private] `Private` is not `pub` / -[Private] declared here / help: mark it `pub`",
+            "struct `Private` is private to module `shapes` / ^[shapes.Private] `Private` is not `pub` / -[Private] declared here / help: mark it `pub`",
+            "struct `Private` is private to module `shapes` / ^[shapes.Private] `Private` is not `pub` / -[Private] declared here / help: mark it `pub`",
+            "union `Own` is private to module `shapes` / ^[shapes.Own] `Own` is not `pub` / -[Own] declared here / help: mark it `pub`",
+            "method `secret` of `shapes.Box` is private / ^[secret] `secret` is not `pub` / -[secret] declared here / help: mark it `pub`",
+            "cannot infer type argument `T` for `shapes.Own.A` / ^[shapes.Own.A] cannot infer `T` for this variant / help: annotate the type or write `shapes.Own<T>.A`",
+            "cannot infer the type argument `T` of `shapes.Box.quiet` / ^[shapes.Box.quiet(1)] cannot infer `T` for this call / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / help: write the type arguments explicitly, e.g. `shapes.Box<int>.quiet(...)`, or annotate the variable the result is stored in",
+            "associated function `quiet` of `shapes.Box` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / help: mark it `pub`",
+            "cannot declare `e` with type `None` / ^[shapes.Box<int>.quiet(1)] this expression produces no value / help: a variable must hold a value; annotate it to store `None`",
+            "struct `shapes.Box` is a type, not a value / ^[shapes.Box] a type cannot be used as a value / help: construct one with `shapes.Box(...)`, or call an associated function with `shapes.Box.name(...)`",
+            "`shapes.show` is a function, not a value / ^[shapes.show] functions cannot be used as values / help: call it: `shapes.show(...)`",
+            "mismatched types: expected `int`, found `shapes.Box<str>` / ^[shapes.Box.of(\"s\")] expected `int`, found `shapes.Box<str>`",
+            "`shapes.Opt` has no variant `Nope` / ^[Nope] unknown variant / help: `shapes.Opt` has `No`, `Yes`",
+            "cannot infer type argument `T` for `shapes.Opt.No` / ^[shapes.Opt.No] cannot infer `T` for this variant / help: annotate the type or write `shapes.Opt<T>.No`",
+            "union `shapes.Opt` cannot be called / ^[shapes.Opt] a union is a type, not a function / help: construct a variant such as `shapes.Opt.No`",
+            "`shapes.Box` has no associated function `nope` / ^[nope] unknown associated function",
+            "the type `S` does not implement the trait `Repr` / ^[shapes.show(S(n=1))] required by the bound `T: Repr` of `shapes.show` / -[Repr] bound declared here / note: see DESIGN.md section 3.11 / help: a struct implements a trait only when it says so: `@derive(Repr)` or `impl Repr for S { ... }`",
+        ],
+    );
+}
+
+fn test_a_generic_main_of_another_module() {
+    tests.rejects_files(
+        "a generic `main` of another module",
+        [
+            ("main.ty", ["import geo;", "fn main() {}"]),
+            ("geo.ty", ["fn main<T>() {}", "fn main() {}"]),
+        ],
+        [
+            "the name `main` is defined multiple times / ^[main] `main` redefined here / -[main] previous definition here",
+        ],
+    );
+}
+
+fn test_two_modules_with_items_of_the_same_names() {
+    tests.accepts_files(
+        "two modules with items of the same names",
+        [
+            ("main.ty", [
+                "import a;",
+                "import b;",
+                "struct Box<T> { x: T, y: int }",
+                "fn make<T>(x: T) -> Box<T> { Box(x=x, y=1) }",
+                "fn main() {",
+                "    print(make(1).y, a.make(a.make(1)).x.x, b.make(\"s\").z, b.twice(a.make(2)));",
+                "}",
+            ]),
+            ("a.ty", [
+                "pub struct Box<T> { x: T }",
+                "pub fn make<T>(x: T) -> Box<T> { Box(x=x) }",
+            ]),
+            ("b.ty", [
+                "import a;",
+                "import a.Box as Other;",
+                "pub struct Box<T> { z: T }",
+                "pub fn make<T>(x: T) -> Box<T> { Box(z=x) }",
+                "pub fn twice<T>(x: Other<T>) -> int { size(a.make(x)) + size(make(x)) }",
+                "fn size<T>(x: T) -> int { 1 }",
+            ]),
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  print(make<int>(1:int):Box<int>.y:int, a.make<a.Box<int>>(a.make<int>(1:int):a.Box<int>):a.Box<a.Box<int>>.x:a.Box<int>.x:int, b.make<str>(\"s\":str):b.Box<str>.z:str, b.twice<int>(a.make<int>(2:int):a.Box<int>):int):None",
+            "fn make<int>(x: int) -> Box<int> [id=1, sym=ty_user_make.Lint.G, mod=<entry>]",
+            "  return Box<int>(x=x:int, y=1:int):Box<int>",
+            "fn a.make<int>(x: int) -> a.Box<int> [id=2, sym=ty_user_a$make.Lint.G, mod=a]",
+            "  return Box<int>(x=x:int):a.Box<int>",
+            "fn a.make<a.Box<int>>(x: a.Box<int>) -> a.Box<a.Box<int>> [id=3, sym=ty_user_a$make.La$Box.Lint.G.G, mod=a]",
+            "  return Box<Box<int>>(x=x:a.Box<int>):a.Box<a.Box<int>>",
+            "fn b.make<str>(x: str) -> b.Box<str> [id=4, sym=ty_user_b$make.Lstr.G, mod=b]",
+            "  return Box<str>(z=x:str):b.Box<str>",
+            "fn b.twice<int>(x: a.Box<int>) -> int [id=5, sym=ty_user_b$twice.Lint.G, mod=b]",
+            "  return (b.size<a.Box<a.Box<int>>>(a.make<a.Box<int>>(x:a.Box<int>):a.Box<a.Box<int>>):int + b.size<b.Box<a.Box<int>>>(b.make<a.Box<int>>(x:a.Box<int>):b.Box<a.Box<int>>):int):int",
+            "fn b.size<a.Box<a.Box<int>>>(x: a.Box<a.Box<int>>) -> int [id=6, sym=ty_user_b$size.La$Box.La$Box.Lint.G.G.G, mod=b]",
+            "  return 1:int",
+            "fn b.make<a.Box<int>>(x: a.Box<int>) -> b.Box<a.Box<int>> [id=7, sym=ty_user_b$make.La$Box.Lint.G.G, mod=b]",
+            "  return Box<Box<int>>(z=x:a.Box<int>):b.Box<a.Box<int>>",
+            "fn b.size<b.Box<a.Box<int>>>(x: b.Box<a.Box<int>>) -> int [id=8, sym=ty_user_b$size.Lb$Box.La$Box.Lint.G.G.G, mod=b]",
+            "  return 1:int",
+        ],
+    );
+}
+
+fn test_a_mistake_in_an_instance_that_another_module_requests() {
+    tests.rejects_files(
+        "a mistake in an instance that another module requests",
+        [
+            ("main.ty", [
+                "import lib;",
+                "struct P { n: int }",
+                "fn main() { lib.show(P(n=1)); lib.both(P(n=1), 2); }",
+            ]),
+            ("lib.ty", [
+                "pub fn show<T>(x: T) { print(x); }",
+                "pub fn both<A, B>(a: A, b: B) { show(b); show(a); let c = Pair(a=a, b=b); print(c == c); }",
+                "struct Pair<A, B> { a: A, b: B }",
+            ]),
+        ],
+        [
+            "cannot print a `P` / ^[x] this is a `P` / -[lib.show(P(n=1))] `lib.show<P>` instantiated here / note: see DESIGN.md section 3.8 / note: in instantiation of `lib.show<P>` / help: derive or implement `Repr` for the struct",
+            "`Pair<P, int>` values cannot be compared with `==` / ^[==] no equality for struct instances / -[lib.both(P(n=1), 2)] `lib.both<P, int>` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `lib.both<P, int>` / help: use `is` to compare identity, or derive or implement `Eq`",
+        ],
+    );
+}
+
+fn test_names_of_another_module_that_are_not_what_they_are_used_as() {
+    tests.rejects_files(
+        "names of another module that are not what they are used as",
+        [
+            ("main.ty", [
+                "import lib;",
+                "import lib.Missing;",
+                "struct Held<T: Missing> { x: Nope }",
+                "struct Here<T> { x: T }",
+                "fn f<T: Missing>(x: T) -> T { nope }",
+                "fn main() { lib.run(); let a: str = f(1); }",
+            ]),
+            ("lib.ty", [
+                "import other.Gone;",
+                "struct Held<T: Gone> { x: Nope }",
+                "fn gone<T>(x: T) { Gone<int>(1); }",
+                "struct S { n: int }",
+                "struct G<T> { x: T }",
+                "enum E { A }",
+                "union U { A(int) }",
+                "union Opt<T> { No, Yes(T) }",
+                "fn same<T>(x: T) -> T { x }",
+                "fn bad<T: Nope>(x: T) {}",
+                "fn a<T: S>(x: T) {}",
+                "fn b<T: G>(x: T) {}",
+                "fn c<T: E>(x: T) {}",
+                "fn d<T: U>(x: T) {}",
+                "fn e<T: Opt>(x: T) {}",
+                "fn hidden(same: int) { same(2); }",
+                "struct Keys<T> { x: T, s: set<S> }",
+                "union Tags<T> { A(T), B(dict<S, T>) }",
+                "pub fn run() {",
+                "    Opt(1);",
+                "    bad<int>(missing);",
+                "    nope<int>(1);",
+                "    print<int>(1);",
+                "    S<int>(n=1);",
+                "    same<int, int>(1);",
+                "    Gone<int>(missing);",
+                "}",
+            ]),
+            ("other.ty", ["fn f() {}"]),
+        ],
+        [
+            "module `other` has no item `Gone` / ^[other.Gone] `Gone` is not declared in `other` / note: no file `other/Gone.ty` exists either",
+            "module `lib` has no item `Missing` / ^[lib.Missing] `Missing` is not declared in `lib` / note: no file `lib/Missing.ty` exists either",
+            "`lib.S` cannot be a set element / ^[set<S>] `lib.S` is not hashable / note: `lib.S` does not implement `Hash`; derive it on the struct, e.g. `@derive(Eq, Hash)` above `struct lib.S`, see DESIGN.md section 3.11 / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "cannot find trait `Nope` in this scope / ^[Nope] not a known trait / note: see DESIGN.md section 3.11",
+            "`S` is a struct, not a trait / ^[S] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `S`",
+            "`G` is a struct, not a trait / ^[G] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `G`",
+            "`E` is an enum, not a trait / ^[E] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `E`",
+            "`U` is a union, not a trait / ^[U] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `U`",
+            "`Opt` is a union, not a trait / ^[Opt] a bound must be a trait / note: see DESIGN.md section 3.11 / help: declare a trait for what `T` needs, and implement it on `Opt`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot call a value of type `int` / ^[same] `same` is a variable",
+            "union `Opt` cannot be called / ^[Opt] a union is a type, not a function / help: construct a variant such as `Opt.No`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+            "cannot find function `nope` in this scope / ^[nope] not found in this scope",
+            "`print` is not generic / ^[print] unexpected type arguments / help: remove the `<...>`",
+            "`S` is not generic / ^[S] unexpected type arguments / help: remove the `<...>`",
+            "`same` takes 1 type argument but 2 were supplied / ^[int, int] wrong number of type arguments / help: write `same<T>(...)`",
+            "cannot find value `missing` in this scope / ^[missing] not found in this scope",
+        ],
+    );
+}
+
+fn test_instances_of_the_types_and_functions_of_one_module() {
+    tests.accepts_files(
+        "instances of the types and functions of one module",
+        [
+            ("main.ty", ["import lib.run;", "fn main() { run(); }"]),
+            ("lib.ty", [
+                "struct S { n: int }",
+                "@derive(Eq, Repr)",
+                "struct G<T> { x: T, s: list<T> }",
+                "union Opt<T> { No, Yes(T) }",
+                "fn wrap<T>(x: T, g: G<T> | None, o: Opt<T>) -> G<T> { G(x=x, s=[]) }",
+                "fn both<T>(o: Opt<T>, s: S, x: T) {}",
+                "fn many<T>(x: T, gs: list<G<T>>, os: list<Opt<T>>) {}",
+                "fn plain<T>(xs: list<S>, x: T) {}",
+                "fn nums<T>(xs: list<int>, s: str | None, x: T) {}",
+                "pub fn run() {",
+                "    let g = wrap(1, None, Opt.No);",
+                "    print(g == wrap(2, g, Opt.Yes(3)), g);",
+                "    both(Opt.No, S(n=1), S(n=2));",
+                "    many(1, [], []);",
+                "    plain([], 1);",
+                "    nums([], None, 1);",
+                "}",
+            ]),
+        ],
+        [
+            "fn lib.run() -> None [id=0, sym=ty_user_lib$run, mod=lib]",
+            "  local g: lib.G<int>",
+            "  g = lib.wrap<int>(1:int, None:lib.G<int> | None, Opt.No:lib.Opt<int>):lib.G<int>",
+            "  print(lib.G<int>.__eq__(g:lib.G<int>, lib.wrap<int>(2:int, g:lib.G<int> | None, Opt.Yes(3:int):lib.Opt<int>):lib.G<int>):bool, g:lib.G<int>):None",
+            "  lib.both<lib.S>(Opt.No:lib.Opt<lib.S>, S(n=1:int):lib.S, S(n=2:int):lib.S):None",
+            "  lib.many<int>(1:int, []:list<lib.G<int>>, []:list<lib.Opt<int>>):None",
+            "  lib.plain<int>([]:list<lib.S>, 1:int):None",
+            "  lib.nums<int>([]:list<int>, None:str | None, 1:int):None",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "  lib.run():None",
+            "fn lib.wrap<int>(x: int, g: lib.G<int> | None, o: lib.Opt<int>) -> lib.G<int> [id=2, sym=ty_user_lib$wrap.Lint.G, mod=lib]",
+            "  return G<int>(x=x:int, s=[]:list<int>):lib.G<int>",
+            "fn lib.G<int>.__eq__(self: lib.G<int>, other: lib.G<int>) -> bool [id=3, sym=ty_method_lib$G.Lint.G.__eq__, mod=<builtin>]",
+            "  return ((self:lib.G<int>.x:int == other:lib.G<int>.x:int):bool and (self:lib.G<int>.s:list<int> == other:lib.G<int>.s:list<int>):bool):bool",
+            "fn lib.G<int>.__repr__(self: lib.G<int>) -> str [id=4, sym=ty_method_lib$G.Lint.G.__repr__, mod=<builtin>]",
+            "  return f(\"G(x=\", {str(self:lib.G<int>.x:int):str}, \", s=\", {repr(self:lib.G<int>.s:list<int>):str}, \")\"):str",
+            "fn lib.both<lib.S>(o: lib.Opt<lib.S>, s: lib.S, x: lib.S) -> None [id=5, sym=ty_user_lib$both.Llib$S.G, mod=lib]",
+            "fn lib.many<int>(x: int, gs: list<lib.G<int>>, os: list<lib.Opt<int>>) -> None [id=6, sym=ty_user_lib$many.Lint.G, mod=lib]",
+            "fn lib.plain<int>(xs: list<lib.S>, x: int) -> None [id=7, sym=ty_user_lib$plain.Lint.G, mod=lib]",
+            "fn lib.nums<int>(xs: list<int>, s: str | None, x: int) -> None [id=8, sym=ty_user_lib$nums.Lint.G, mod=lib]",
+            "repr lib.G<int> = lib.G<int>.__repr__",
+        ],
+    );
+}
+
+pub fn run() {
+    test_generic_items_of_another_module();
+    test_names_that_another_module_keeps_to_itself();
+    test_a_generic_main_of_another_module();
+    test_two_modules_with_items_of_the_same_names();
+    test_a_mistake_in_an_instance_that_another_module_requests();
+    test_names_of_another_module_that_are_not_what_they_are_used_as();
+    test_instances_of_the_types_and_functions_of_one_module();
+}

@@ -78,7 +78,7 @@ impl EnumDeclarations for Checker {
 # ---- Variants ----
 
 # The variants of `decl`, reporting a repeated one and a payload of the type `None`.
-fn resolve_variants(c: Checker, decl: EnumDecl) -> list<VariantInfo> {
+pub fn resolve_variants(c: Checker, decl: EnumDecl) -> list<VariantInfo> {
     let first: dict<str, tuple<int, int, int>> = {};
     let variants: list<VariantInfo> = [];
     for variant in decl.variants {

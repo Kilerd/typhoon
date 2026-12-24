@@ -1,0 +1,523 @@
+# The type arguments of a generic call are inferred from its arguments, by matching the
+# written type of each parameter against the type of the argument, and then from the
+# expected type. An argument that needs a type from its context to be checked at all, such
+# as `[]`, `None` or another generic call, is checked last, with whatever is known by then.
+# Every argument is checked once.
+
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.ops.Variant;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import sema.assign;
+import sema.generics;
+import sema.generics.CallSite;
+import sema.generics.CheckedArg;
+import sema.generics.Inferred;
+import sema.generics.Slot;
+import sema.generics.Solver;
+import sema.generics_unify;
+import sema.hir_nodes.HirExpr;
+import sema.result;
+import sema.state.Checker;
+import sema.symbols.ParamSig;
+import sema.types_defs;
+import sema.types_names;
+
+# ---- Inference ----
+
+# Matches the arguments of a generic call to the slots of the callee, and infers the
+# arguments of its type parameters `params`. `known` are those written explicitly; `ret` is
+# the return type of the callee and `expected` the type the context wants. `None` after
+# reporting what is wrong.
+pub fn infer_call(
+    c: Checker,
+    site: CallSite,
+    params: list<GenericParam>,
+    slots: list<Slot>,
+    ret: TypeExpr | None,
+    known: list<int> | None,
+    args: list<Arg>,
+    expected: int | None,
+) -> Inferred | None {
+    let assigned = assign_slots(c, site, slots, args);
+    let mut bindings = generics.unbound(params);
+    if known is not None {
+        bindings = [];
+        for arg in known {
+            bindings.append(arg);
+        }
+    }
+    let solver = Solver.new(params, bindings);
+    let checked = first_pass(c, solver, slots, assigned, args);
+    # The expected type fills in what the arguments left open.
+    if ret is not None {
+        if expected is not None {
+            if solver.first_open() is not None {
+                generics_unify.unify(c, solver, ret, expected);
+            }
+        }
+    }
+    second_pass(c, solver, slots, assigned, args, checked);
+    if has_unmatched(assigned) {
+        return None;
+    }
+    let missing = solver.first_open();
+    if missing is not None {
+        if not has_error(checked) {
+            report_open(c, site, solver, missing);
+        }
+        return None;
+    }
+    return pack(c, solver, slots, assigned, checked);
+}
+
+# Whether an argument fills no slot.
+pub fn has_unmatched(assigned: list<int | None>) -> bool {
+    for slot in assigned {
+        if slot is None {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Whether an argument was rejected.
+pub fn has_error(checked: list<HirExpr | None>) -> bool {
+    for value in checked {
+        if value is not None {
+            if value.ty == types_defs.TYPE_ERROR {
+                return True;
+            }
+        }
+    }
+    return False;
+}
+
+# Checks the arguments that need nothing from the others, each of which binds the type
+# parameters its slot mentions. Returns one value for each argument, `None` for those
+# without a slot and those left to `second_pass`.
+pub fn first_pass(
+    c: Checker,
+    solver: Solver,
+    slots: list<Slot>,
+    assigned: list<int | None>,
+    args: list<Arg>,
+) -> list<HirExpr | None> {
+    let checked: list<HirExpr | None> = [];
+    for index in range(len(args)) {
+        let arg = args[index].value;
+        let slot = assigned[index];
+        if slot is None {
+            let _ = c.check_expr(arg);
+            checked.append(None);
+            continue;
+        }
+        let declared = slots[slot].ty;
+        let hint = slot_hint(c, solver, declared);
+        if hint is None and needs_hint(c, arg) {
+            checked.append(None);
+            continue;
+        }
+        checked.append(check_arg(c, solver, declared, hint, arg));
+    }
+    return checked;
+}
+
+# Checks the arguments that `first_pass` left out.
+pub fn second_pass(
+    c: Checker,
+    solver: Solver,
+    slots: list<Slot>,
+    assigned: list<int | None>,
+    args: list<Arg>,
+    checked: list<HirExpr | None>,
+) {
+    for index in range(len(args)) {
+        let slot = assigned[index];
+        if slot is None {
+            continue;
+        }
+        if checked[index] is None {
+            checked[index] = check_deferred(c, solver, slots[slot].ty, args[index].value);
+        }
+    }
+}
+
+# The type a slot of the written type `declared` expects, once it is known.
+fn slot_hint(c: Checker, solver: Solver, declared: TypeExpr | None) -> int | None {
+    if declared is None {
+        return None;
+    }
+    return generics_unify.subst(c, solver, declared);
+}
+
+# Checks the argument `arg` of a slot against `hint`; without one, the argument binds the
+# type parameters that the type of the slot mentions.
+fn check_arg(
+    c: Checker,
+    solver: Solver,
+    declared: TypeExpr | None,
+    hint: int | None,
+    arg: Expr,
+) -> HirExpr {
+    let value = c.check_expr_hint(arg, hint);
+    if hint is None {
+        if declared is not None {
+            generics_unify.unify_from(c, solver, declared, value);
+        }
+    }
+    return value;
+}
+
+# An argument that waited for the others: checked against the type of its slot when that is
+# now known. Otherwise an `Ok(...)` or `Err(...)` of a `Result<T, E>` infers its own side,
+# a variant of a generic union what its payload tells, and anything else what it can.
+fn check_deferred(
+    c: Checker,
+    solver: Solver,
+    declared: TypeExpr | None,
+    arg: Expr,
+) -> HirExpr {
+    let hint = slot_hint(c, solver, declared);
+    if hint is None {
+        if declared is not None {
+            let of_result = deferred_result_ctor(c, solver, declared, arg);
+            if of_result is not None {
+                return of_result;
+            }
+            let of_union = c.deferred_enum_ctor(solver, declared, arg);
+            if of_union is not None {
+                return of_union;
+            }
+        }
+    }
+    return check_arg(c, solver, declared, hint, arg);
+}
+
+# An `Ok(...)` or `Err(...)` for a slot written `Result<T, E>` whose type arguments are not
+# all known: the payload infers its own side, and the other has to come from another
+# argument. `None` when `arg` is no constructor, or the slot no `Result`.
+fn deferred_result_ctor(
+    c: Checker,
+    solver: Solver,
+    declared: TypeExpr,
+    arg: Expr,
+) -> HirExpr | None {
+    match arg.kind {
+        ExprKind.ResultCtor(variant=variant, value=value) => {
+            let side = result_side(declared, variant);
+            if side is None {
+                return None;
+            }
+            let hint = generics_unify.subst(c, solver, side);
+            let payload = check_arg(c, solver, side, hint, value);
+            let ty = generics_unify.subst(c, solver, declared);
+            if ty is not None {
+                return result.finish_result_ctor(c, variant, payload, ty, arg.span);
+            }
+            if payload.ty != types_defs.TYPE_ERROR {
+                result.cannot_infer_ctor(c, variant, arg.span);
+            }
+            return c.error_expr(arg.span);
+        }
+        _ => { return None; }
+    }
+}
+
+# The side of a written `Result<T, E>` that `variant` holds.
+fn result_side(declared: TypeExpr, variant: Variant) -> TypeExpr | None {
+    match declared.kind {
+        TypeExprKind.Named(name=path, args=args) => {
+            if path.last().as_str() != "Result" or len(args) != 2 {
+                return None;
+            }
+            return if variant == Variant.Ok_ { args[0] } else { args[1] };
+        }
+        _ => { return None; }
+    }
+}
+
+# Whether `expr` can only be checked once its expected type is known.
+pub fn needs_hint(c: Checker, expr: Expr) -> bool {
+    if c.enum_ctor_needs_hint(expr) {
+        return True;
+    }
+    match expr.kind {
+        ExprKind.List(items) => {
+            for item in items {
+                if not needs_hint(c, item) {
+                    return False;
+                }
+            }
+            return True;
+        }
+        ExprKind.Tuple(items) => {
+            for item in items {
+                if needs_hint(c, item) {
+                    return True;
+                }
+            }
+            return False;
+        }
+        ExprKind.None_ | ExprKind.ResultCtor(..) => { return True; }
+        ExprKind.Call(callee=callee, type_args=type_args, ..) => {
+            return type_args is None and c.is_generic_call(callee, False);
+        }
+        _ => { return False; }
+    }
+}
+
+# Pairs each checked argument with the slot it fills, and with the argument that fixed a
+# type parameter of the slot, which explains a mismatch.
+pub fn pack(
+    c: Checker,
+    solver: Solver,
+    slots: list<Slot>,
+    assigned: list<int | None>,
+    checked: list<HirExpr | None>,
+) -> Inferred {
+    let bindings = solver.solved();
+    let packed: list<CheckedArg> = [];
+    for index in range(len(checked)) {
+        let (slot, value) = (assigned[index], checked[index]);
+        if slot is not None {
+            if value is not None {
+                let why = explain(c, solver, bindings, slots[slot].ty, value.span);
+                packed.append(CheckedArg(slot=slot, value=value, why=why));
+            }
+        }
+    }
+    return Inferred(bindings=bindings, checked=packed);
+}
+
+# The first type parameter that `declared` mentions and that an argument other than the one
+# at `at` fixed: that argument, and what it fixed.
+fn explain(
+    c: Checker,
+    solver: Solver,
+    bindings: list<int>,
+    declared: TypeExpr | None,
+    at: tuple<int, int, int>,
+) -> tuple<tuple<int, int, int>, str> | None {
+    if declared is None {
+        return None;
+    }
+    for index in range(len(solver.names)) {
+        let (name, origin) = (solver.names[index], solver.origin[index]);
+        if origin is None {
+            continue;
+        }
+        if origin != at and generics.mentions(declared, name) {
+            let ty = c.types.name(bindings[index]);
+            return (origin, f"`{name}` is inferred as `{ty}` from this argument");
+        }
+    }
+    return None;
+}
+
+# Reports the type parameter at `missing`, which nothing binds.
+fn report_open(c: Checker, site: CallSite, solver: Solver, missing: int) {
+    let param = solver.names[missing];
+    let diag = diag_types.Diagnostic.error(
+        f"cannot infer the type argument `{param}` of `{site.display}`",
+    );
+    diag.add_label(site.span, f"cannot infer `{param}` for this call");
+    diag.add_help(site.explicit_args_help(len(solver.names)));
+    diag.add_note("type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4");
+    c.error(diag);
+}
+
+# ---- Matching arguments to slots ----
+
+# The slot each argument fills; `None` for one that is surplus, unknown or repeated, which
+# is reported.
+fn assign_slots(
+    c: Checker,
+    site: CallSite,
+    slots: list<Slot>,
+    args: list<Arg>,
+) -> list<int | None> {
+    let assigned: list<int | None> = [];
+    let filled = [False for _ in slots];
+    let mut next = 0;
+    for arg in args {
+        let name = arg.name;
+        let mut slot: int | None = None;
+        if name is not None {
+            slot = named_slot(c, site, slots, filled, name);
+        } else if site.ctor {
+            let diag = diag_types.Diagnostic.error(
+                f"the constructor of `{site.display}` only takes keyword arguments",
+            );
+            diag.add_label(arg.span, "name the field, e.g. `x=1`");
+            diag.add_note("the generated constructor is keyword-only, see DESIGN.md 3.8");
+            c.error(diag);
+        } else if next < len(slots) {
+            slot = next;
+            next += 1;
+        } else {
+            let wanted = generics.count(len(slots), "argument");
+            let diag = diag_types.Diagnostic.error(
+                f"`{site.display}` takes {wanted} but {len(args)} {generics.was(len(args))} supplied",
+            );
+            diag.add_label(arg.span, "unexpected argument");
+            diag.add_secondary(site.callee_span, f"`{site.display}` declared here");
+            c.error(diag);
+        }
+        assigned.append(slot);
+        if slot is not None {
+            filled[slot] = True;
+        }
+    }
+    return assigned;
+}
+
+# The slot the keyword argument `name` fills; `None` after reporting that there is none, or
+# that it is in `filled`.
+fn named_slot(
+    c: Checker,
+    site: CallSite,
+    slots: list<Slot>,
+    filled: list<bool>,
+    name: Ident,
+) -> int | None {
+    let text = name.as_str();
+    for index in range(len(slots)) {
+        if slots[index].name != text {
+            continue;
+        }
+        if not filled[index] {
+            return index;
+        }
+        let what = if site.ctor { "field" } else { "argument" };
+        let diag = diag_types.Diagnostic.error(f"{what} `{text}` specified twice");
+        diag.add_label(name.span, "already supplied");
+        c.error(diag);
+        return None;
+    }
+    let what = if site.ctor { "field" } else { "parameter named" };
+    let diag = diag_types.Diagnostic.error(f"`{site.display}` has no {what} `{text}`");
+    if site.ctor {
+        diag.add_label(name.span, "unknown field");
+        diag.add_secondary(site.callee_span, f"`{site.display}` constructed here");
+    } else {
+        diag.add_label(name.span, "unknown keyword argument");
+        diag.add_secondary(site.callee_span, f"`{site.display}` declared here");
+    }
+    c.error(diag);
+    return None;
+}
+
+# ---- Against the instance ----
+
+# Checks the arguments, already checked on their own, against the parameters of the chosen
+# instance, and fills in the defaults of the others. Returns a value for each parameter and
+# the order they are evaluated in; `None` after reporting a mistake.
+pub fn finish_args(
+    c: Checker,
+    site: CallSite,
+    params: list<ParamSig>,
+    checked: list<CheckedArg>,
+) -> tuple<list<HirExpr>, list<int>> | None {
+    let slots: list<HirExpr | None> = [];
+    for _ in params {
+        slots.append(None);
+    }
+    let order: list<int> = [];
+    let accepted = coerce_args(c, [param.ty for param in params], checked, slots, order);
+    let missing: list<str> = [];
+    let values: list<HirExpr> = [];
+    for index in range(len(params)) {
+        let value = slots[index];
+        if value is not None {
+            values.append(value);
+            continue;
+        }
+        let param = params[index];
+        let default = param.default;
+        if default is None {
+            missing.append(f"`{param.name}`");
+        } else {
+            let at = if site.ctor { site.callee_span } else { param.span };
+            values.append(c.coerce(default.to_expr(at), param.ty));
+        }
+    }
+    if not accepted {
+        return None;
+    }
+    if len(missing) > 0 {
+        report_missing(c, site, missing);
+        return None;
+    }
+    return (values, order);
+}
+
+# Coerces each of `checked` to the type `wanted` of its slot and stores it in `slots`;
+# `order` gets the slots in the order they are evaluated. Returns whether every argument has
+# a type its slot takes, reporting those that do not.
+pub fn coerce_args(
+    c: Checker,
+    wanted: list<int>,
+    checked: list<CheckedArg>,
+    slots: list<HirExpr | None>,
+    order: list<int>,
+) -> bool {
+    let mut ok = True;
+    for arg in checked {
+        let (want, value) = (wanted[arg.slot], arg.value);
+        if c.assignable(want, value.ty) {
+            slots[arg.slot] = c.coerce(value, want);
+            order.append(arg.slot);
+        } else {
+            report_mismatch(c, want, arg);
+            ok = False;
+        }
+    }
+    return ok;
+}
+
+# Reports that `arg` is no `want`, with the argument that fixed the type parameter.
+fn report_mismatch(c: Checker, want: int, arg: CheckedArg) {
+    let (value, why) = (arg.value, arg.why);
+    let error = types_defs.TYPE_ERROR;
+    if why is None {
+        c.mismatch(value.span, want, value.ty);
+        return;
+    }
+    if want == error or value.ty == error {
+        c.mismatch(value.span, want, value.ty);
+        return;
+    }
+    let (expected, found) = (c.types.name(want), c.types.name(value.ty));
+    let diag = diag_types.Diagnostic.error(
+        f"mismatched types: expected `{expected}`, found `{found}`",
+    );
+    diag.add_label(value.span, f"expected `{expected}`, found `{found}`");
+    diag.add_secondary(why[0], why[1]);
+    c.error(diag);
+}
+
+# Reports the parameters or fields that a call leaves out.
+fn report_missing(c: Checker, site: CallSite, missing: list<str>) {
+    let listed = ", ".join(missing);
+    let plural = generics.plural(len(missing));
+    let name = site.display;
+    let what = if site.ctor { "field" } else { "argument" };
+    let place = if site.ctor { "constructor of" } else { "call to" };
+    let diag = diag_types.Diagnostic.error(
+        f"missing {what}{plural} {listed} in the {place} `{name}`",
+    );
+    if site.ctor {
+        diag.add_label(site.span, "every field without a default must be supplied");
+        diag.add_help(f"write `{name}(field=value, …)`");
+    } else {
+        diag.add_label(site.span, "call is missing arguments");
+        diag.add_secondary(site.callee_span, f"`{name}` declared here");
+    }
+    c.error(diag);
+}

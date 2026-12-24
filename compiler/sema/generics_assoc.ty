@@ -1,0 +1,181 @@
+# The associated functions of generic types, `Stack.empty()`, whose type arguments the call
+# infers from its arguments and from the expected type, as for a generic function. `Self`
+# in the signature stands for the instance inferred.
+
+import ast.nodes.Arg;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import sema.assoc;
+import sema.generics.CallSite;
+import sema.generics.Slot;
+import sema.generics_calls;
+import sema.generics_infer;
+import sema.generics_inst;
+import sema.generics_queries;
+import sema.hir_nodes.HirExpr;
+import sema.mod_names;
+import sema.rules_names;
+import sema.state.Checker;
+import sema.symbols.MethodDecl;
+
+pub trait GenericAssociated {
+    fn infer_assoc_call(
+        self,
+        target: Ident,
+        method: Ident,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl GenericAssociated for Checker {
+    # `target.method(args)` on a generic struct or union.
+    fn infer_assoc_call(
+        self,
+        target: Ident,
+        method: Ident,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let key = self.key_of(target);
+        let found = template_function(self, key, method, args);
+        if found is None {
+            return self.discard_call(args, span);
+        }
+        # `Self` is `Name<A, B>`, with the type parameters as the `impl` block names them.
+        let itself = TypeExpr.new(
+            TypeExprKind.Named(
+                name=Path.from_ident(target),
+                args=[param_type(param) for param in found.params],
+            ),
+            target.span,
+        );
+        let slots: list<Slot> = [];
+        for param in found.decl.params {
+            slots.append(Slot(name=param.name.as_str(), ty=with_self(param.ty, itself)));
+        }
+        let site = CallSite(
+            display=f"{key}.{method.as_str()}",
+            callee_span=method.span,
+            span=span,
+            ctor=False,
+            assoc=(key, method.as_str()),
+        );
+        let inferred = generics_infer.infer_call(
+            self,
+            site,
+            found.params,
+            slots,
+            with_self(found.decl.ret, itself),
+            None,
+            args,
+            expected,
+        );
+        if inferred is None {
+            return self.error_expr(span);
+        }
+        let func = instance_function(self, key, inferred.bindings, method, span);
+        if func is None {
+            return self.error_expr(span);
+        }
+        return generics_calls.call_instance(self, site, func, inferred);
+    }
+}
+
+# The associated function `method` of the generic type `key`; `None` after reporting why
+# there is none to call.
+fn template_function(
+    c: Checker,
+    key: str,
+    method: Ident,
+    args: list<Arg>,
+) -> MethodDecl | None {
+    let is_struct = key in c.generics.classes;
+    if not is_struct and key not in c.generics.enums {
+        return None;
+    }
+    let poisoned = if is_struct {
+        c.generics.classes[key].poisoned
+    } else {
+        c.generics.enums[key].poisoned
+    };
+    if poisoned {
+        return None;
+    }
+    let found = c.template_method(key, method.as_str());
+    if found is None {
+        assoc.report_no_function(c, key, method, is_struct and has_field(c, key, method.as_str()));
+        return None;
+    }
+    if found.decl.is_method() {
+        assoc.report_needs_instance(c, key, method, args);
+        return None;
+    }
+    return found;
+}
+
+# Whether the generic struct `key` has a field `name`.
+fn has_field(c: Checker, key: str, name: str) -> bool {
+    for field in c.generics.classes[key].decl.fields {
+        if field.name.as_str() == name {
+            return True;
+        }
+    }
+    return False;
+}
+
+# The associated function `method` of the instance of `key` for `bindings`.
+fn instance_function(
+    c: Checker,
+    key: str,
+    bindings: list<int>,
+    method: Ident,
+    span: tuple<int, int, int>,
+) -> int | None {
+    let ty = if key in c.generics.enums {
+        c.instantiate_enum(key, bindings, span)
+    } else {
+        c.instantiate_class(key, bindings, span)
+    };
+    let nominal = c.types.nominal_of(ty);
+    if nominal is None {
+        return None;
+    }
+    return c.instantiate_method(nominal, method);
+}
+
+# The written type that names the type parameter `param`.
+fn param_type(param: GenericParam) -> TypeExpr {
+    let kind = TypeExprKind.Named(name=Path.from_ident(param.name), args=[]);
+    return TypeExpr.new(kind, param.name.span);
+}
+
+# The written type `ty`, if there is one, with every `Self` replaced by `itself`.
+fn with_self(ty: TypeExpr | None, itself: TypeExpr) -> TypeExpr | None {
+    if ty is None {
+        return None;
+    }
+    return replace_self(ty, itself);
+}
+
+fn replace_self(ty: TypeExpr, itself: TypeExpr) -> TypeExpr {
+    match ty.kind {
+        TypeExprKind.Named(name=path, args=args) => {
+            if len(args) == 0 {
+                return if path.is_ident("Self") { TypeExpr.new(itself.kind, ty.span) } else { ty };
+            }
+            let replaced = [replace_self(arg, itself) for arg in args];
+            return TypeExpr.new(TypeExprKind.Named(name=path, args=replaced), ty.span);
+        }
+        TypeExprKind.Union(members) => {
+            let replaced = [replace_self(member, itself) for member in members];
+            return TypeExpr.new(TypeExprKind.Union(replaced), ty.span);
+        }
+        TypeExprKind.None_ | TypeExprKind.Error => { return ty; }
+    }
+}

@@ -1,0 +1,370 @@
+# The instances of templates. A type is registered with its fields or variants; the
+# signature of a function is resolved when it is first requested, and its body is queued
+# (`sema.generics_queue`).
+
+import ast.types.GenericParam;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.collect_decls;
+import sema.collect_fns;
+import sema.enums;
+import sema.generics;
+import sema.generics_bounds;
+import sema.generics_queries;
+import sema.generics_queue;
+import sema.mod_names;
+import sema.state;
+import sema.state.Checker;
+import sema.state_generics.FnTemplate;
+import sema.state_generics.Frame;
+import sema.state_generics.PendingBody;
+import sema.state_generics.TypeOrigin;
+import sema.state_tables.InstanceTable;
+import sema.symbols;
+import sema.symbols.MethodDecl;
+import sema.symbols.StructEntry;
+import sema.traits_conform;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_layout;
+import sema.types_names;
+import support.keys;
+
+# How deep a chain of instantiations may get before it is taken for a recursion with ever
+# larger type arguments.
+const MAX_DEPTH: int = 64;
+
+# How many instances one program may create: a guard against a recursion that branches
+# instead of growing one chain.
+const MAX_INSTANCES: int = 10000;
+
+pub trait Instantiation {
+    fn resolve_generic_class(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
+    fn resolve_generic_enum(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
+    fn instantiate_class(self, key: str, args: list<int>, at: tuple<int, int, int>) -> int;
+    fn instantiate_enum(self, key: str, args: list<int>, at: tuple<int, int, int>) -> int;
+    fn instantiate_fn(self, index: int, args: list<int>, at: tuple<int, int, int>) -> int | None;
+    fn instantiate_method(self, nominal: Nominal, name: Ident) -> int | None;
+}
+
+impl Instantiation for Checker {
+    # The written type `Name<args>` of the generic struct `name`.
+    fn resolve_generic_class(
+        self,
+        name: Ident,
+        args: list<int>,
+        span: tuple<int, int, int>,
+    ) -> int {
+        let key = self.key_of(name);
+        if key not in self.generics.classes {
+            return types_defs.TYPE_ERROR;
+        }
+        let template = self.generics.classes[key];
+        if template.poisoned or not takes(self, name, template.decl.generics, args, span) {
+            return types_defs.TYPE_ERROR;
+        }
+        return self.instantiate_class(key, args, span);
+    }
+
+    # The written type `Name<args>` of the generic union `name`.
+    fn resolve_generic_enum(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int {
+        let key = self.key_of(name);
+        if key not in self.generics.enums {
+            return types_defs.TYPE_ERROR;
+        }
+        let template = self.generics.enums[key];
+        if template.poisoned or not takes(self, name, template.decl.generics, args, span) {
+            return types_defs.TYPE_ERROR;
+        }
+        return self.instantiate_enum(key, args, span);
+    }
+
+    # The instance of the generic struct `key` for `args`, created on first use.
+    fn instantiate_class(self, key: str, args: list<int>, at: tuple<int, int, int>) -> int {
+        if types_defs.TYPE_ERROR in args or key not in self.generics.classes {
+            return types_defs.TYPE_ERROR;
+        }
+        let template = self.generics.classes[key];
+        if template.poisoned {
+            return types_defs.TYPE_ERROR;
+        }
+        let args_key = keys.encode_int_list_key(args);
+        let known = template.instances.get(args_key);
+        if known is not None {
+            return self.types.class_ty(known);
+        }
+        let decl = template.decl;
+        let what = instance_name(self, key, args);
+        if not accepts(self, what, decl.generics, args, at) {
+            return types_defs.TYPE_ERROR;
+        }
+        if not within_limits(self, what, at) {
+            template.poisoned = True;
+            return types_defs.TYPE_ERROR;
+        }
+        # The instance is registered before its fields are resolved, so that a field of
+        # its own type, `next: Node<T> | None`, finds it.
+        self.types.begin_instantiation();
+        let (id, ty) = self.types.declare_struct(self.instance_path(key, args));
+        let nominal = Nominal.Struct(id);
+        template.instances.insert(args_key, id);
+        let saved = open_instance(self, nominal, key, args, decl.generics, what, at);
+        let (fields, defaults) = collect_decls.resolve_fields(self, decl);
+        close_instance(self, nominal, key, saved);
+        self.types.set_fields(id, fields);
+        self.types.end_instantiation();
+        self.defaults_by_struct[id] = [default for default in defaults];
+        # Filed under the name of the instance, which is no identifier, so no source name
+        # finds it.
+        let entry = StructEntry(id=id, name_span=decl.name.span, defaults=defaults);
+        self.classes.insert(self.types.struct_key(id), entry);
+        return ty;
+    }
+
+    # The instance of the generic union `key` for `args`, created on first use. Its layout
+    # is fixed when the outermost instantiation is complete.
+    fn instantiate_enum(self, key: str, args: list<int>, at: tuple<int, int, int>) -> int {
+        if types_defs.TYPE_ERROR in args or key not in self.generics.enums {
+            return types_defs.TYPE_ERROR;
+        }
+        let template = self.generics.enums[key];
+        if template.poisoned {
+            return types_defs.TYPE_ERROR;
+        }
+        let args_key = keys.encode_int_list_key(args);
+        let known = template.instances.get(args_key);
+        if known is not None {
+            return self.types.enum_ty(known);
+        }
+        let decl = template.decl;
+        let what = instance_name(self, key, args);
+        if not accepts(self, what, decl.generics, args, at) {
+            return types_defs.TYPE_ERROR;
+        }
+        if not within_limits(self, what, at) {
+            template.poisoned = True;
+            return types_defs.TYPE_ERROR;
+        }
+        # Registered before its variants are resolved, which may hold it.
+        self.types.begin_instantiation();
+        let (id, ty) = self.types.declare_enum(self.instance_path(key, args));
+        let nominal = Nominal.Enum(id);
+        template.instances.insert(args_key, id);
+        let saved = open_instance(self, nominal, key, args, decl.generics, what, at);
+        let variants = enums.resolve_variants(self, decl);
+        close_instance(self, nominal, key, saved);
+        self.types.set_variants(id, variants);
+        self.types.end_instantiation();
+        return ty;
+    }
+
+    # The instance of the function template `index` for `args`, created on first use; `None`
+    # after reporting that there is none.
+    fn instantiate_fn(self, index: int, args: list<int>, at: tuple<int, int, int>) -> int | None {
+        let template = self.generics.templates[index];
+        if types_defs.TYPE_ERROR in args or template.poisoned {
+            return None;
+        }
+        let args_key = keys.encode_int_list_key(args);
+        let known = template.instances.get(args_key);
+        if known is not None {
+            return known;
+        }
+        let decl = template.decl;
+        let mut what = template.name;
+        let mut symbol = template.symbol;
+        if len(decl.generics) > 0 {
+            what = f"{what}<{type_list(self, args)}>";
+            symbol = f"{symbol}<{self.symbol_list(args)}>";
+        }
+        if not accepts(self, what, decl.generics, args, at) {
+            return None;
+        }
+        if not within_limits(self, what, at) {
+            template.poisoned = True;
+            return None;
+        }
+
+        let env = template.outer + generics.bind(decl.generics, args);
+        let nominal = template.nominal;
+        # In a method, `Self` is the instance of the type.
+        if nominal is not None {
+            env.append(("Self", self.types.nominal_ty(nominal)));
+        }
+        let saved = self.generics.env;
+        self.generics.env = env;
+        self.generics.stack.append(Frame(what=what, at=at));
+        let safe = symbols.symbol_safe(symbol);
+        let sig = collect_fns.instance_sig(self, decl, nominal, what, safe);
+        let stack = [frame for frame in self.generics.stack];
+        let _ = self.generics.stack.pop();
+        self.generics.env = saved;
+
+        let id = len(self.sigs);
+        self.sigs.append(sig);
+        self.generics.count += 1;
+        template.instances.insert(args_key, id);
+        self.generics.pending.push(PendingBody(
+            id=id,
+            decl=decl,
+            env=env,
+            stack=stack,
+            checked=self.is_checked_instance(nominal, decl),
+        ));
+        return id;
+    }
+
+    # The method `name` of `nominal`, an instance of a generic type, instantiated on its
+    # first call; `None` when the type has none, or it could not be instantiated.
+    fn instantiate_method(self, nominal: Nominal, name: Ident) -> int | None {
+        let text = name.as_str();
+        let known = self.generics.methods.get(nominal, text);
+        let mut index = len(self.generics.templates);
+        if known is None {
+            if nominal not in self.generics.origins {
+                return None;
+            }
+            let origin = self.generics.origins[nominal];
+            let method = self.template_method(origin.template, text);
+            if method is None {
+                return traits_conform.derive_for_instance(self, nominal, origin.template, text);
+            }
+            add_method_template(self, nominal, method, origin.args);
+        } else {
+            index = known;
+        }
+        let id = self.instantiate_fn(index, [], name.span);
+        if id is not None {
+            self.methods.insert(nominal, text, id);
+        }
+        return id;
+    }
+}
+
+# Files the method or associated function `method` of `nominal`, an instance of a generic
+# type for `args`, as a template without type parameters.
+fn add_method_template(c: Checker, nominal: Nominal, method: MethodDecl, args: list<int>) {
+    let name = method.decl.name.as_str();
+    c.generics.methods.insert(nominal, name, len(c.generics.templates));
+    c.generics.templates.append(FnTemplate(
+        decl=method.decl,
+        nominal=nominal,
+        # The type parameters as the `impl` block of the method names them.
+        outer=generics.bind(method.params, args),
+        name=f"{c.types.qualified_nominal_name(nominal)}.{name}",
+        symbol=symbols.method_symbol(c.types.nominal_symbol(nominal), name),
+        poisoned=False,
+        instances=InstanceTable.new(),
+    ));
+}
+
+# ---- Names ----
+
+# `Stack<int, str>` for the template `key`.
+fn instance_name(c: Checker, key: str, args: list<int>) -> str {
+    return f"{key}<{type_list(c, args)}>";
+}
+
+# `int, list<str>`
+fn type_list(c: Checker, args: list<int>) -> str {
+    return ", ".join([c.types.qualified_name(arg) for arg in args]);
+}
+
+# ---- Opening an instance of a type ----
+
+# Files the origin of the new instance `nominal`, and enters it: its type parameters are
+# in scope, and it is on the instantiation stack. Returns the type parameters it replaces,
+# which `close_instance` puts back.
+fn open_instance(
+    c: Checker,
+    nominal: Nominal,
+    key: str,
+    args: list<int>,
+    params: list<GenericParam>,
+    what: str,
+    at: tuple<int, int, int>,
+) -> list<tuple<str, int>> {
+    c.generics.count += 1;
+    c.generics.origins[nominal] = TypeOrigin(template=key, args=[arg for arg in args]);
+    let saved = c.generics.env;
+    c.generics.env = generics.bind(params, args);
+    c.generics.stack.append(Frame(what=what, at=at));
+    return saved;
+}
+
+# Leaves the instance. Its traits are checked once checking bodies is safe, since that may
+# instantiate methods.
+fn close_instance(c: Checker, nominal: Nominal, key: str, saved: list<tuple<str, int>>) {
+    generics_queue.queue_conformance(c, nominal, key);
+    let _ = c.generics.stack.pop();
+    c.generics.env = saved;
+}
+
+# ---- Rules for type arguments ----
+
+# Whether `Name<args>` gives as many type arguments as `name` has parameters, reporting a
+# wrong number.
+fn takes(
+    c: Checker,
+    name: Ident,
+    params: list<GenericParam>,
+    args: list<int>,
+    span: tuple<int, int, int>,
+) -> bool {
+    if len(args) == len(params) {
+        return True;
+    }
+    let text = name.as_str();
+    let wanted = generics.count(len(params), "type argument");
+    let diag = diag_types.Diagnostic.error(
+        f"`{text}` takes {wanted} but {len(args)} {generics.was(len(args))} supplied",
+    );
+    diag.add_label(span, "wrong number of type arguments");
+    let listed = ", ".join(generics.names_of(params));
+    diag.add_help(f"write `{text}<{listed}>`");
+    c.error(diag);
+    return False;
+}
+
+# Whether the instance `what` may have the type arguments `args`: none is `None`, which has
+# no values, and each implements the bounds of its parameter.
+fn accepts(
+    c: Checker,
+    what: str,
+    params: list<GenericParam>,
+    args: list<int>,
+    at: tuple<int, int, int>,
+) -> bool {
+    if types_defs.TYPE_UNIT in args {
+        let diag = diag_types.Diagnostic.error(
+            f"`None` cannot be a type argument, in `{what}`",
+        );
+        diag.add_label(at, "`None` is not a value type");
+        diag.add_note("a type argument must be a type that has values");
+        c.error(diag);
+        return False;
+    }
+    return generics_bounds.check_type_bounds(c, what, params, args, at);
+}
+
+# Whether one more instance, `what`, keeps the program within the limits, reporting when it
+# does not.
+fn within_limits(c: Checker, what: str, at: tuple<int, int, int>) -> bool {
+    let deep = len(c.generics.stack) >= MAX_DEPTH;
+    if not deep and c.generics.count < MAX_INSTANCES {
+        return True;
+    }
+    let limit = if deep {
+        f"the depth limit of {MAX_DEPTH} nested instantiations"
+    } else {
+        f"the limit of {MAX_INSTANCES} instantiations"
+    };
+    let diag = diag_types.Diagnostic.error(
+        f"instantiating `{state.shorten(what)}` exceeds {limit}",
+    );
+    diag.add_label(at, "instantiated here");
+    diag.add_help("a generic function that calls itself with ever larger type arguments (polymorphic recursion) cannot be monomorphized; make the recursive call use the same type arguments");
+    diag.add_note("generics are compiled by monomorphization, see DESIGN.md section 4.5");
+    c.error(diag);
+    return False;
+}

@@ -1,0 +1,352 @@
+# The variants of generic unions, constructed without explicit type arguments: `Opt.Empty`
+# takes them from the expected type, and `Either.Left(1)` from the expected type or from
+# its payload (`sema.generics_variants`).
+
+import ast.items.EnumDecl;
+import ast.items.VariantDecl;
+import ast.items.VariantPayload;
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.enums_construct;
+import sema.generics;
+import sema.generics.Solver;
+import sema.generics_assoc;
+import sema.generics_infer;
+import sema.generics_inst;
+import sema.generics_queries;
+import sema.generics_unify;
+import sema.generics_variants;
+import sema.generics_variants.VariantCall;
+import sema.hir_nodes.HirExpr;
+import sema.mod_names;
+import sema.rules_names;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_layout;
+
+pub trait GenericUnions {
+    fn generic_unit_variant(self, expr: Expr, expected: int | None) -> HirExpr | None;
+    fn infer_enum_assoc_call(
+        self,
+        target: Ident,
+        method: Ident,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+    fn deferred_enum_ctor(self, solver: Solver, declared: TypeExpr, arg: Expr) -> HirExpr | None;
+    fn enum_ctor_needs_hint(self, expr: Expr) -> bool;
+    fn generic_enum_called(self, key: str, name: Ident, span: tuple<int, int, int>) -> HirExpr;
+}
+
+impl GenericUnions for Checker {
+    # `E.V` on a generic union, which `expected` gives its type arguments; `None` for any
+    # other expression.
+    fn generic_unit_variant(self, expr: Expr, expected: int | None) -> HirExpr | None {
+        match expr.kind {
+            ExprKind.Attribute(base=base, attr=attr) => {
+                let target = type_name(self, base);
+                if target is None {
+                    return None;
+                }
+                if not self.has_enum_template(target) {
+                    return None;
+                }
+                return infer_unit_variant(self, target, attr, expected, expr.span);
+            }
+            _ => { return None; }
+        }
+    }
+
+    # `target.method(args)` on a generic union: a variant or an associated function.
+    fn infer_enum_assoc_call(
+        self,
+        target: Ident,
+        method: Ident,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        let key = self.key_of(target);
+        if key not in self.generics.enums {
+            return self.discard_call(args, span);
+        }
+        let template = self.generics.enums[key];
+        if template.poisoned {
+            return self.discard_call(args, span);
+        }
+        let decl = template.decl;
+        let index = variant_named(decl, method.as_str());
+        if index is None {
+            return self.infer_assoc_call(target, method, args, expected, span);
+        }
+        if expected is not None {
+            if expected == types_defs.TYPE_ERROR {
+                return self.discard_call(args, span);
+            }
+            let known = instance_args_of(self, key, expected);
+            if known is not None {
+                match self.types.get(self.instantiate_enum(key, known, span)) {
+                    TypeKind.Enum(id) => { return self.check_enum_call(id, method, args, span); }
+                    _ => { return self.discard_call(args, span); }
+                }
+            }
+        }
+        let call = VariantCall(
+            key=key,
+            display=self.display_item(key, target.span),
+            decl=decl,
+            index=index,
+            at=method.span,
+            span=span,
+        );
+        let solver = Solver.new(decl.generics, generics.unbound(decl.generics));
+        return generics_variants.infer_variant_call(self, call, solver, args);
+    }
+
+    # A variant `E.V(args)` in a slot written `E<A, B>`, or `E<A, B> | None`, of which only
+    # some type arguments are known: the payload gives the others, and the type of the
+    # variant binds the type parameters of `solver` in turn. `None` when `arg` is no such
+    # variant.
+    fn deferred_enum_ctor(self, solver: Solver, declared: TypeExpr, arg: Expr) -> HirExpr | None {
+        let written = written_variant(self, arg);
+        if written is None {
+            return None;
+        }
+        let (target, method, args, called) = written;
+        if not called {
+            return None;
+        }
+        let key = self.key_of(target);
+        if key not in self.generics.enums {
+            return None;
+        }
+        let template = self.generics.enums[key];
+        if template.poisoned {
+            return None;
+        }
+        let decl = template.decl;
+        let index = variant_named(decl, method.as_str());
+        if index is None {
+            return None;
+        }
+        let slot_args = union_args(self, declared, key, len(decl.generics));
+        if slot_args is None {
+            return None;
+        }
+        let bindings: list<int | None> = [];
+        for slot_arg in slot_args {
+            bindings.append(generics_unify.subst(self, solver, slot_arg));
+        }
+        let call = VariantCall(
+            key=key,
+            display=self.display_item(key, target.span),
+            decl=decl,
+            index=index,
+            at=method.span,
+            span=arg.span,
+        );
+        let own = Solver.new(decl.generics, bindings);
+        let value = generics_variants.infer_variant_call(self, call, own, args);
+        generics_unify.unify_from(self, solver, declared, value);
+        return value;
+    }
+
+    # Whether `expr` constructs a variant of a generic union, `Either.Left(42)` or
+    # `Opt.Empty`, that needs an expected type: its payload does not mention every type
+    # parameter, or an argument needs a type itself.
+    fn enum_ctor_needs_hint(self, expr: Expr) -> bool {
+        let written = written_variant(self, expr);
+        if written is None {
+            return False;
+        }
+        let (target, name, args, _) = written;
+        let key = self.key_of(target);
+        if key not in self.generics.enums {
+            return False;
+        }
+        let decl = self.generics.enums[key].decl;
+        let index = variant_named(decl, name.as_str());
+        if index is None {
+            return False;
+        }
+        let payload = payload_types(decl.variants[index]);
+        for param in decl.generics {
+            if not generics.any_mentions(payload, param.name.as_str()) {
+                return True;
+            }
+        }
+        for arg in args {
+            if generics_infer.needs_hint(self, arg.value) {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # The error for `Either(args)` or `Either<int, str>(args)`, whose arguments are
+    # checked already.
+    fn generic_enum_called(self, key: str, name: Ident, span: tuple<int, int, int>) -> HirExpr {
+        let display = self.display_item(key, name.span);
+        let variants = self.generics.enums[key].decl.variants;
+        let first = if len(variants) > 0 { variants[0].name.as_str() } else { "Name" };
+        let diag = diag_types.Diagnostic.error(f"union `{display}` cannot be called");
+        diag.add_label(name.span, "a union is a type, not a function");
+        diag.add_help(f"construct a variant such as `{display}.{first}`");
+        self.error(diag);
+        return self.error_expr(span);
+    }
+}
+
+# ---- What an expression names ----
+
+# The name `base` is written as, unless a local hides what it names.
+fn type_name(c: Checker, base: Expr) -> Ident | None {
+    match base.kind {
+        ExprKind.Name(name) => {
+            return if c.fn_state.scope.contains(name.as_str()) { None } else { name };
+        }
+        _ => { return None; }
+    }
+}
+
+# The type, the member and the arguments of `E.V` and of `E.V(args)`, and whether it is
+# called; `None` for any other expression.
+fn written_variant(c: Checker, expr: Expr) -> tuple<Ident, Ident, list<Arg>, bool> | None {
+    let mut member = expr;
+    let mut args: list<Arg> = [];
+    let mut called = False;
+    match expr.kind {
+        ExprKind.Call(callee=callee, type_args=type_args, args=given) => {
+            if type_args is not None {
+                return None;
+            }
+            member = callee;
+            args = given;
+            called = True;
+        }
+        _ => {}
+    }
+    match member.kind {
+        ExprKind.Attribute(base=base, attr=attr) => {
+            let target = type_name(c, base);
+            return if target is None { None } else { (target, attr, args, called) };
+        }
+        _ => { return None; }
+    }
+}
+
+fn variant_named(decl: EnumDecl, name: str) -> int | None {
+    for index in range(len(decl.variants)) {
+        if decl.variants[index].name.as_str() == name {
+            return index;
+        }
+    }
+    return None;
+}
+
+# The type arguments of `declared` when it is written as the generic union `key` with
+# `count` of them, or as `| None` of it.
+fn union_args(c: Checker, declared: TypeExpr, key: str, count: int) -> list<TypeExpr> | None {
+    let parts = generics.named_parts(declared);
+    if parts is None {
+        return None;
+    }
+    let (path, args) = parts;
+    return if c.key_of(path.last()) == key and len(args) == count { args } else { None };
+}
+
+# The written types of the payload of `variant`.
+fn payload_types(variant: VariantDecl) -> list<TypeExpr> {
+    match variant.payload {
+        VariantPayload.Unit => { return []; }
+        VariantPayload.Tuple(types) => { return types; }
+        VariantPayload.Named(fields) => { return [field.ty for field in fields]; }
+    }
+}
+
+# The type arguments of `ty` when it is an instance of the generic union `key`, or `| None`
+# of one.
+fn instance_args_of(c: Checker, key: str, ty: int) -> list<int> | None {
+    let id = c.types.enum_of(ty);
+    if id is None {
+        return None;
+    }
+    return c.origin_args(Nominal.Enum(id), key);
+}
+
+# ---- Variants without a payload ----
+
+# `target.variant` on a generic union, whose type arguments `expected` gives.
+fn infer_unit_variant(
+    c: Checker,
+    target: Ident,
+    variant: Ident,
+    expected: int | None,
+    span: tuple<int, int, int>,
+) -> HirExpr {
+    let key = c.key_of(target);
+    let template = c.generics.enums[key];
+    if template.poisoned {
+        return c.error_expr(span);
+    }
+    let decl = template.decl;
+    let display = c.display_item(key, target.span);
+    let index = variant_named(decl, variant.as_str());
+    if index is None {
+        report_unknown_variant(c, key, display, variant);
+        return c.error_expr(span);
+    }
+    if not is_unit(decl.variants[index]) {
+        let path = f"{display}.{variant.as_str()}";
+        let diag = diag_types.Diagnostic.error(f"variant `{path}` requires arguments");
+        diag.add_label(span, "this variant carries a payload");
+        diag.add_help(f"call it as `{path}(...)`");
+        c.error(diag);
+        return c.error_expr(span);
+    }
+    let mut known: list<int> | None = None;
+    if expected is not None {
+        if expected == types_defs.TYPE_ERROR {
+            return c.error_expr(span);
+        }
+        known = instance_args_of(c, key, expected);
+    }
+    if known is None {
+        let solver = Solver.new(decl.generics, generics.unbound(decl.generics));
+        generics_variants.report_open(c, display, variant.as_str(), "", solver, span);
+        return c.error_expr(span);
+    }
+    match c.types.get(c.instantiate_enum(key, known, span)) {
+        TypeKind.Enum(id) => { return enums_construct.construct(c, id, index, ([], []), span); }
+        _ => { return c.error_expr(span); }
+    }
+}
+
+fn is_unit(variant: VariantDecl) -> bool {
+    match variant.payload {
+        VariantPayload.Unit => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Reports `display.name`, where the generic union `key` has no variant `name`.
+fn report_unknown_variant(c: Checker, key: str, display: str, name: Ident) {
+    let text = name.as_str();
+    let template = c.generics.enums[key];
+    let diag = diag_types.Diagnostic.error(f"`{display}` has no variant `{text}`");
+    diag.add_label(name.span, "unknown variant");
+    if generics_queries.has_function(template.methods, text) {
+        diag.add_help(f"`{text}` is a function; call it");
+    } else {
+        let names = ", ".join([f"`{v.name.as_str()}`" for v in template.decl.variants]);
+        diag.add_help(f"`{display}` has {names}");
+    }
+    c.error(diag);
+}

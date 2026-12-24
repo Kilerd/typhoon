@@ -1,0 +1,133 @@
+# The bounds of type parameters: whether type arguments implement them, and the types that
+# stand for the parameters while a generic item is checked at its definition.
+
+import ast.items.EnumKind;
+import ast.types.GenericParam;
+import diag.types as diag_types;
+import sema.mod_names;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.traits_defs;
+import sema.traits_satisfy;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# The traits that the bounds of `param` name.
+fn param_bounds(c: Checker, param: GenericParam) -> list<int> {
+    let bounds: list<int> = [];
+    for bound in param.bounds {
+        let id = c.trait_of(bound.last());
+        if id is not None {
+            bounds.append(id);
+        }
+    }
+    return bounds;
+}
+
+# One type for each of `params` that is known by its bounds only.
+pub fn opaque_params(c: Checker, params: list<GenericParam>) -> list<int> {
+    let args: list<int> = [];
+    for param in params {
+        args.append(traits_defs.opaque_param(c, param.name.as_str(), param_bounds(c, param)));
+    }
+    return args;
+}
+
+# Whether each of `args` implements the bounds of its parameter, reporting nothing.
+pub fn bounds_hold(c: Checker, params: list<GenericParam>, args: list<int>) -> bool {
+    for index in range(min(len(params), len(args))) {
+        for id in param_bounds(c, params[index]) {
+            if not c.satisfies(args[index], id) {
+                return False;
+            }
+        }
+    }
+    return True;
+}
+
+# Checks that each of `args` implements the bounds of its parameter, for the instance
+# `what` requested at `at`, reporting every one that does not.
+pub fn check_type_bounds(
+    c: Checker,
+    what: str,
+    params: list<GenericParam>,
+    args: list<int>,
+    at: tuple<int, int, int>,
+) -> bool {
+    let mut ok = True;
+    for index in range(min(len(params), len(args))) {
+        let (param, arg) = (params[index], args[index]);
+        if arg == types_defs.TYPE_ERROR {
+            continue;
+        }
+        for path in param.bounds {
+            let bound = path.last();
+            let id = c.trait_of(bound);
+            if id is None {
+                continue;
+            }
+            if c.satisfies(arg, id) {
+                continue;
+            }
+            let ty = c.types.name(arg);
+            let trait_name = bound.as_str();
+            let diag = diag_types.Diagnostic.error(
+                f"the type `{ty}` does not implement the trait `{trait_name}`",
+            );
+            let item = what.split("<")[0];
+            diag.add_label(
+                at,
+                f"required by the bound `{param.name.as_str()}: {trait_name}` of `{item}`",
+            );
+            diag.add_secondary(bound.span, "bound declared here");
+            let help = bound_help(c, arg, id, trait_name, ty);
+            if help is not None {
+                diag.add_help(help);
+            }
+            diag.add_note("see DESIGN.md section 3.11");
+            c.error(diag);
+            ok = False;
+        }
+    }
+    return ok;
+}
+
+# How to make the type `arg`, spelled `ty`, implement the trait `id`.
+fn bound_help(c: Checker, arg: int, id: int, trait_name: str, ty: str) -> str | None {
+    match c.types.get(arg) {
+        TypeKind.Struct(struct_id) => {
+            if c.is_opaque(struct_id) {
+                return f"add the bound: `{ty}: {trait_name}`";
+            }
+            return nominal_help("a struct", True, id, trait_name, ty);
+        }
+        TypeKind.Enum(enum_id) => {
+            let kind = c.types.enum_info(enum_id).kind;
+            return nominal_help(kind.article(), kind == EnumKind.Union, id, trait_name, ty);
+        }
+        TypeKind.Optional(_) | TypeKind.Tuple(_) => {
+            if id == BuiltinTrait.Hash.ordinal {
+                return "`Hash` is what a dict key needs, and a `T | None` or a tuple holding a struct, union or enum cannot be a key yet";
+            }
+            return None;
+        }
+        _ => { return None; }
+    }
+}
+
+# How `ty`, which `article` describes, implements a trait. `needs_eq` is whether a
+# derivation has to list the `Eq` that the trait requires, which a pure `enum` has anyway.
+fn nominal_help(article: str, needs_eq: bool, id: int, trait_name: str, ty: str) -> str {
+    let mut how = f"`impl {trait_name} for {ty} {{ ... }}`";
+    let builtin = BuiltinTrait.of_id(id);
+    if builtin is not None {
+        if builtin.is_derivable() {
+            let with_eq = needs_eq and builtin.requires_eq();
+            let listed = if with_eq { f"Eq, {trait_name}" } else { trait_name };
+            how = f"`@derive({listed})` or {how}";
+        }
+    }
+    return f"{article} implements a trait only when it says so: {how}";
+}

@@ -1,6 +1,5 @@
-# Self-tests of the rules for containers that no whole program reaches yet: elements that
-# are unions, enums or type parameters, whose declarations no ported pass accepts, and
-# receivers that a caller has already ruled out.
+# Self-tests of single steps of the rules for containers: elements that are unions, enums or
+# type parameters, and receivers that a caller has already ruled out.
 
 import ast.types.Ident;
 import sema.hir_nodes.HirExpr;

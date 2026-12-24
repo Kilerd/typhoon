@@ -49,13 +49,22 @@ import sema.ffi_calls;
 import sema.ffi_decls;
 import sema.ffi_types;
 import sema.fields;
+import sema.generics_assoc;
+import sema.generics_calls;
+import sema.generics_collect;
+import sema.generics_defs;
+import sema.generics_enums;
+import sema.generics_impls;
+import sema.generics_inst;
+import sema.generics_queries;
+import sema.generics_queue;
+import sema.generics_validate;
 import sema.hir_program.HirFunction;
 import sema.hir_program.HirNativeOnlyUse;
 import sema.hir_program.HirProgram;
 import sema.hir_program.HirProtocols;
-import sema.hooks_decls;
-import sema.hooks_exprs;
 import sema.hooks_flow;
+import sema.hooks_templates;
 import sema.matching;
 import sema.mod_driver;
 import sema.mod_imports.ImportMode;
@@ -129,6 +138,8 @@ fn check_modules(
     # generic method still to build, and its body may introduce another key type.
     c.check_instances(functions);
     register_key_protocols(c, seen_keys, functions, whole_file);
+    # Last, so that it knows what the checks reported themselves.
+    c.report_reflection_in_templates();
     return finish(c, functions, main, errors_before);
 }
 

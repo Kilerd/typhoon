@@ -1,6 +1,6 @@
 # Self-tests of how diagnostics name a `match` and the compile-time constructs, and
-# the values in them. No program reaches these words yet: the passes that check those
-# constructs are not ported, but the diagnostics of their branches are.
+# the values in them. No program reaches those of the compile-time constructs yet: the pass
+# that checks them is not ported, but the diagnostics of their branches are.
 
 import sema.block_branches.Branch;
 import sema.block_branches.BranchResult;

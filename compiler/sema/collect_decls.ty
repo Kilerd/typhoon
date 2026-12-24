@@ -152,9 +152,6 @@ fn previous_definition(c: Checker, key: str) -> tuple<int, int, int> | None {
             return builtin;
         }
     }
-    if key in c.unported {
-        return c.unported[key];
-    }
     return None;
 }
 
@@ -186,6 +183,17 @@ fn collect_struct_fields(c: Checker, decl: StructDecl) {
         return;
     }
     c.display_from(decl.name.span);
+    let (fields, defaults) = resolve_fields(c, decl);
+    c.types.set_fields(entry.id, fields);
+    c.defaults_by_struct[entry.id] = [default for default in defaults];
+    entry.defaults = defaults;
+}
+
+# The fields of a struct and their constant defaults, under the type parameters in scope.
+pub fn resolve_fields(
+    c: Checker,
+    decl: StructDecl,
+) -> tuple<list<FieldInfo>, list<ConstValue | None>> {
     let fields: list<FieldInfo> = [];
     let defaults: list<ConstValue | None> = [];
     for field in decl.fields {
@@ -210,9 +218,7 @@ fn collect_struct_fields(c: Checker, decl: StructDecl) {
         fields.append(FieldInfo(name=name, ty=ty));
         defaults.append(default);
     }
-    c.types.set_fields(entry.id, fields);
-    c.defaults_by_struct[entry.id] = [default for default in defaults];
-    entry.defaults = defaults;
+    return (fields, defaults);
 }
 
 fn index_of(fields: list<FieldInfo>, name: str) -> int | None {

@@ -1,0 +1,340 @@
+# Calls of generic functions, and of the constructors of generic structs, with explicit
+# type arguments or with those the call infers.
+
+import ast.nodes.Arg;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import diag.types as diag_types;
+import sema.assoc_construct;
+import sema.exprs_names;
+import sema.ffi_calls;
+import sema.generics;
+import sema.generics.CallSite;
+import sema.generics.Inferred;
+import sema.generics.Slot;
+import sema.generics_infer;
+import sema.generics_inst;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.mod_names;
+import sema.resolve;
+import sema.rules_names;
+import sema.state.Checker;
+import sema.symbols.ConstValue;
+import sema.symbols.ParamSig;
+import sema.types_core;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# The written type arguments of a call, its arguments, the type its context expects, and
+# where it is.
+struct Call {
+    name: Ident
+    type_args: list<TypeExpr> | None
+    args: list<Arg>
+    expected: int | None
+    span: tuple<int, int, int>
+}
+
+pub trait GenericCalls {
+    fn check_generic_call(
+        self,
+        callee: Expr,
+        type_args: list<TypeExpr> | None,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr;
+}
+
+impl GenericCalls for Checker {
+    # A call of a generic function or constructor, or any call with explicit type
+    # arguments.
+    fn check_generic_call(
+        self,
+        callee: Expr,
+        type_args: list<TypeExpr> | None,
+        args: list<Arg>,
+        expected: int | None,
+        span: tuple<int, int, int>,
+    ) -> HirExpr {
+        if type_args is not None {
+            let of_c = self.try_reject_extern_type_args(callee, type_args, args, span);
+            if of_c is not None {
+                return of_c;
+            }
+        }
+        match callee.kind {
+            ExprKind.Name(name) => {
+                let call = Call(
+                    name=name,
+                    type_args=type_args,
+                    args=args,
+                    expected=expected,
+                    span=span,
+                );
+                return check_named_call(self, call, callee.span);
+            }
+            ExprKind.Attribute(base=base, attr=attr) => {
+                let _ = self.check_expr(base);
+                let result = self.discard_call(args, span);
+                let diag = diag_types.Diagnostic.error(
+                    f"the method `{attr.as_str()}` takes no type arguments",
+                );
+                diag.add_label(callee.span, "unexpected type arguments");
+                diag.add_help("a method uses the type parameters of its struct; remove the `<...>`");
+                diag.add_note("see DESIGN.md section 3.9");
+                self.error(diag);
+                return result;
+            }
+            _ => { return self.discard_call(args, span); }
+        }
+    }
+}
+
+# `name(args)` or `name<T>(args)`, where `at` is the callee.
+fn check_named_call(c: Checker, call: Call, at: tuple<int, int, int>) -> HirExpr {
+    let (name, args, span) = (call.name, call.args, call.span);
+    let (text, key) = (name.as_str(), c.key_of(name));
+    let is_local = c.fn_state.scope.contains(text);
+    if not is_local {
+        if key in c.generics.classes {
+            return check_generic_construct(c, call, key);
+        }
+        if key in c.generics.enums {
+            let _ = c.discard_call(args, span);
+            return c.generic_enum_called(key, name, span);
+        }
+        if key in c.generics.fns {
+            return check_generic_fn_call(c, call, c.generics.fns[key]);
+        }
+    }
+    # Explicit type arguments on something that is not generic.
+    let result = c.discard_call(args, span);
+    if key in c.poisoned {
+        return result;
+    }
+    if not is_local and not c.names_item(key) and not exprs_names.is_builtin(text) {
+        let diag = diag_types.Diagnostic.error(f"cannot find function `{text}` in this scope");
+        diag.add_label(name.span, "not found in this scope");
+        c.error(diag);
+        return result;
+    }
+    let diag = diag_types.Diagnostic.error(f"`{text}` is not generic");
+    diag.add_label(at, "unexpected type arguments");
+    diag.add_help("remove the `<...>`");
+    c.error(diag);
+    return result;
+}
+
+# ---- Functions ----
+
+# A call of the generic function with the template `index`.
+fn check_generic_fn_call(c: Checker, call: Call, index: int) -> HirExpr {
+    let (args, span) = (call.args, call.span);
+    let template = c.generics.templates[index];
+    let decl = template.decl;
+    if template.poisoned {
+        return c.discard_call(args, span);
+    }
+    let site = CallSite(
+        display=call.name.as_str(),
+        callee_span=call.name.span,
+        span=span,
+        ctor=False,
+        assoc=None,
+    );
+    let written = call.type_args;
+    let mut known: list<int> | None = None;
+    if written is not None {
+        known = explicit_type_args(c, site, decl.generics, written);
+        if known is None {
+            return c.discard_call(args, span);
+        }
+    }
+    let slots = [Slot(name=param.name.as_str(), ty=param.ty) for param in decl.params];
+    let inferred = generics_infer.infer_call(
+        c,
+        site,
+        decl.generics,
+        slots,
+        decl.ret,
+        known,
+        args,
+        call.expected,
+    );
+    if inferred is None {
+        return c.error_expr(span);
+    }
+    let func = c.instantiate_fn(index, inferred.bindings, span);
+    if func is None {
+        return c.error_expr(span);
+    }
+    return call_instance(c, site, func, inferred);
+}
+
+# The call `site` of the function `func`, an instance, with the arguments that inference
+# checked.
+pub fn call_instance(c: Checker, site: CallSite, func: int, inferred: Inferred) -> HirExpr {
+    let sig = c.sigs[func];
+    let ret = sig.ret;
+    let values = generics_infer.finish_args(c, site, sig.params, inferred.checked);
+    if values is None {
+        return c.error_expr(site.span);
+    }
+    let kind = HirExprKind.Call(func=func, args=values[0], eval_order=values[1]);
+    return HirExpr.new(kind, ret, site.span);
+}
+
+# The types that the explicit type arguments `written` name; `None` after reporting a wrong
+# number of them, or when one is no type.
+fn explicit_type_args(
+    c: Checker,
+    site: CallSite,
+    params: list<GenericParam>,
+    written: list<TypeExpr>,
+) -> list<int> | None {
+    if len(written) == len(params) {
+        let resolved = [c.resolve_type(arg) for arg in written];
+        return if types_defs.TYPE_ERROR in resolved { None } else { resolved };
+    }
+    let mut at = site.callee_span;
+    if len(written) > 0 {
+        at = diag_types.span_merge(written[0].span, written[len(written) - 1].span);
+    }
+    let wanted = generics.count(len(params), "type argument");
+    let diag = diag_types.Diagnostic.error(
+        f"`{site.display}` takes {wanted} but {len(written)} {generics.was(len(written))} supplied",
+    );
+    diag.add_label(at, "wrong number of type arguments");
+    let listed = ", ".join(generics.names_of(params));
+    diag.add_help(f"write `{site.display}<{listed}>(...)`");
+    c.error(diag);
+    return None;
+}
+
+# ---- Constructors ----
+
+# `C(field=value)` or `C<T>(field=value)` for the generic struct `key`.
+fn check_generic_construct(c: Checker, call: Call, key: str) -> HirExpr {
+    let (name, args, span) = (call.name, call.args, call.span);
+    let template = c.generics.classes[key];
+    let decl = template.decl;
+    if template.poisoned {
+        return c.discard_call(args, span);
+    }
+    let site = CallSite(
+        display=name.as_str(),
+        callee_span=name.span,
+        span=span,
+        ctor=True,
+        assoc=None,
+    );
+    # Explicit type arguments, or an expected type that is an instance of this struct,
+    # pick the instance up front, and the constructor of the instance checks the arguments
+    # as usual.
+    let written = call.type_args;
+    let mut known: list<int> | None = None;
+    if written is None {
+        known = instance_args_of(c, key, call.expected);
+    } else {
+        known = explicit_type_args(c, site, decl.generics, written);
+        if known is None {
+            return c.discard_call(args, span);
+        }
+    }
+    if known is not None {
+        match c.types.get(c.instantiate_class(key, known, span)) {
+            TypeKind.Struct(id) => { return c.check_construct(id, name.span, args, span); }
+            _ => { return c.discard_call(args, span); }
+        }
+    }
+    let slots: list<Slot> = [];
+    for field in decl.fields {
+        slots.append(Slot(name=field.name.as_str(), ty=field.ty));
+    }
+    # The expected type, an instance of another type, takes no part.
+    let inferred = generics_infer.infer_call(
+        c,
+        site,
+        decl.generics,
+        slots,
+        None,
+        None,
+        args,
+        call.expected,
+    );
+    if inferred is None {
+        return c.error_expr(span);
+    }
+    match c.types.get(c.instantiate_class(key, inferred.bindings, span)) {
+        TypeKind.Struct(id) => { return construct_instance(c, site, key, id, inferred); }
+        _ => { return c.error_expr(span); }
+    }
+}
+
+# Constructs the struct `id`, an instance of `key`, with the arguments that inference
+# checked.
+fn construct_instance(
+    c: Checker,
+    site: CallSite,
+    key: str,
+    id: int,
+    inferred: Inferred,
+) -> HirExpr {
+    let named = CallSite(
+        display=c.types.struct_name(id),
+        callee_span=site.callee_span,
+        span=site.span,
+        ctor=True,
+        assoc=None,
+    );
+    let entry = c.classes.get(c.types.struct_key(id));
+    let mut defaults: list<ConstValue | None> = [];
+    if entry is not None {
+        defaults = entry.defaults;
+    }
+    let decl = c.generics.classes[key].decl;
+    let fields = c.types.class_info(id).fields;
+    let params: list<ParamSig> = [];
+    for index in range(len(fields)) {
+        let mut at = site.callee_span;
+        if index < len(decl.fields) {
+            at = decl.fields[index].name.span;
+        }
+        let mut default: ConstValue | None = None;
+        if index < len(defaults) {
+            default = defaults[index];
+        }
+        params.append(ParamSig(
+            name=fields[index].name,
+            ty=fields[index].ty,
+            span=at,
+            default=default,
+        ));
+    }
+    let values = generics_infer.finish_args(c, named, params, inferred.checked);
+    if values is None {
+        return c.error_expr(site.span);
+    }
+    let kind = HirExprKind.New(struct_id=id, fields=values[0], eval_order=values[1]);
+    return HirExpr.new(kind, c.types.class_ty(id), site.span);
+}
+
+# The type arguments of `ty` when it is an instance of the generic struct `key`, or `| None`
+# of one.
+fn instance_args_of(c: Checker, key: str, ty: int | None) -> list<int> | None {
+    if ty is None {
+        return None;
+    }
+    let id = c.types.class_of(ty);
+    if id is None {
+        return None;
+    }
+    return c.origin_args(Nominal.Struct(id), key);
+}

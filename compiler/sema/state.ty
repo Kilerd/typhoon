@@ -56,8 +56,7 @@ const INSTANTIATED_HERE: str = "`{}` instantiated here";
 # the field defaults of a struct by struct id, for compile-time reflection.
 #
 # `poisoned` are the names whose declaration was rejected; reading one is
-# silent. `unported` is where those are declared that a pass not ported yet
-# registers: they take their names all the same.
+# silent.
 #
 # `const_unreached` is above zero while a constant expression is checked
 # that is never evaluated.
@@ -78,7 +77,6 @@ pub struct Checker {
     enums: dict<str, EnumEntry>
     methods: MethodTable
     poisoned: set<str>
-    unported: dict<str, tuple<int, int, int>>
     fn_state: FnState
     generics: Generics
     chain_operands: ChainOperands
@@ -116,7 +114,6 @@ impl Checker {
             enums={},
             methods=MethodTable.new(),
             poisoned=set(),
-            unported={},
             fn_state=FnState.new("", types_defs.TYPE_UNIT),
             generics=Generics.new(),
             chain_operands=ChainOperands.new(),
@@ -300,7 +297,7 @@ fn forget_nominal(c: Checker, nominal: Nominal) {
 }
 
 # The span of the primary label, or of the first label if none is primary.
-fn primary_span(diag: diag_types.Diagnostic) -> tuple<int, int, int> | None {
+pub fn primary_span(diag: diag_types.Diagnostic) -> tuple<int, int, int> | None {
     for label in diag.labels {
         if label.style == diag_types.LabelStyle.Primary {
             return label.span;

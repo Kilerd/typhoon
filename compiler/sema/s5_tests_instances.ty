@@ -1,0 +1,164 @@
+# Self-tests of mistakes inside instances, and recursion with ever larger type arguments.
+
+import sema.s1b_tests_support as tests;
+
+fn test_a_mistake_names_the_instances_around_it() {
+    tests.rejects(
+        "a mistake names the instances around it",
+        [
+            "struct P { n: int }",
+            "fn add<T>(a: T, b: T) -> T { a + b }",
+            "fn twice<T>(x: T) -> T { add(x, x) }",
+            "fn all<T>(xs: list<T>) -> T { twice(xs[0]) }",
+            "fn main() {",
+            "    let a = all([P(n=1)]);",
+            "    let b = add(True, False);",
+            "    let c = add(P(n=1), P(n=2));",
+            "    let d = twice(P(n=1));",
+            "}",
+        ],
+        [
+            "`+` cannot be applied to `bool` and `bool` / ^[+] no `+` operator for `bool` / -[add(True, False)] `add<bool>` instantiated here / note: in instantiation of `add<bool>`",
+            "`+` cannot be applied to `P` / ^[+] `P` has no `+` operator / -[add(P(n=1), P(n=2))] `add<P>` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `add<P>` / help: define `__add__` on `P`",
+        ],
+    );
+}
+
+fn test_ever_larger_type_arguments() {
+    tests.rejects(
+        "ever larger type arguments",
+        [
+            "fn grow<T>(x: T, n: int) -> int { if n == 0 { return 0; } return grow([x], n - 1); }",
+            "fn main() { print(grow(1, 3), grow(1.5, 2), grow(\"a\", 1)); }",
+        ],
+        [
+            "instantiating `grow<list<list<list<list<list<list<list<list<…>>>>>>>>>` exceeds the depth limit of 64 nested instantiations / ^[grow([x], n - 1)] instantiated here / -[grow(1, 3)] `grow<int>` instantiated here / note: generics are compiled by monomorphization, see DESIGN.md section 4.5 / note: in instantiation of `grow<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `grow<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `grow<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `grow<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `grow<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `grow<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: ... 56 more instantiations ... / note: in instantiation of `grow<list<int>>` / note: in instantiation of `grow<int>` / help: a generic function that calls itself with ever larger type arguments (polymorphic recursion) cannot be monomorphized; make the recursive call use the same type arguments",
+        ],
+    );
+}
+
+fn test_a_struct_that_holds_ever_larger_ones() {
+    tests.rejects(
+        "a struct that holds ever larger ones",
+        [
+            "struct Box<T> { x: T, next: Box<list<T>> | None }",
+            "union Tree<T> { Leaf, Node(Tree<tuple<T, int>>) }",
+            "fn main() {",
+            "    let a: Box<int> | None = None;",
+            "    let b: Tree<str> = Tree.Leaf;",
+            "}",
+        ],
+        [
+            "instantiating `Box<list<list<list<list<list<list<list<list<…>>>>>>>>>` exceeds the depth limit of 64 nested instantiations / ^[Box<list<T>>] instantiated here / -[Box<int>] `Box<int>` instantiated here / note: generics are compiled by monomorphization, see DESIGN.md section 4.5 / note: in instantiation of `Box<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `Box<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `Box<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `Box<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `Box<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: in instantiation of `Box<list<list<list<list<list<list<list<list<…>>>>>>>>>` / note: ... 56 more instantiations ... / note: in instantiation of `Box<list<int>>` / note: in instantiation of `Box<int>` / help: a generic function that calls itself with ever larger type arguments (polymorphic recursion) cannot be monomorphized; make the recursive call use the same type arguments",
+            "instantiating `Tree<tuple<tuple<tuple<tuple<tuple<tuple<tuple<…>>>>>>>>` exceeds the depth limit of 64 nested instantiations / ^[Tree<tuple<T, int>>] instantiated here / -[Tree<str>] `Tree<str>` instantiated here / note: generics are compiled by monomorphization, see DESIGN.md section 4.5 / note: in instantiation of `Tree<tuple<tuple<tuple<tuple<tuple<tuple<tuple<…>>>>>>>>` / note: in instantiation of `Tree<tuple<tuple<tuple<tuple<tuple<tuple<tuple<…>>>>>>>>` / note: in instantiation of `Tree<tuple<tuple<tuple<tuple<tuple<tuple<tuple<…>>>>>>>>` / note: in instantiation of `Tree<tuple<tuple<tuple<tuple<tuple<tuple<tuple<…>>>>>>>>` / note: in instantiation of `Tree<tuple<tuple<tuple<tuple<tuple<tuple<tuple<…>>>>>>>>` / note: in instantiation of `Tree<tuple<tuple<tuple<tuple<tuple<tuple<tuple<…>>>>>>>>` / note: ... 56 more instantiations ... / note: in instantiation of `Tree<tuple<str, int>>` / note: in instantiation of `Tree<str>` / help: a generic function that calls itself with ever larger type arguments (polymorphic recursion) cannot be monomorphized; make the recursive call use the same type arguments",
+        ],
+    );
+}
+
+fn test_a_long_name_is_cut_in_the_middle() {
+    tests.rejects(
+        "a long name is cut in the middle",
+        [
+            "struct APairOfTwoDifferentThings<A, B> { a: A, b: B }",
+            "fn f<T>(x: T) -> int { x.go() }",
+            "fn main() {",
+            "    let a = APairOfTwoDifferentThings(a=1, b=\"a\");",
+            "    f(APairOfTwoDifferentThings(a=a, b=a));",
+            "    f(((1, 2, 3, 4), (1, 2, 3, 4), (1, 2, 3, 4), (1, 2, 3, 4), (1, 2, 3, 4)));",
+            "}",
+        ],
+        [
+            "`APairOfTwoDifferentThings<APairOfTwoDifferentThings<int, str>, APairOfTwoDifferentThings<int, str>>` has no method `go` / ^[go] unknown method / -[f(APairOfTwoDifferentThings(a=a, b=a))] `f<APairOfTwoDifferentThings<…>>` instantiated here / note: in instantiation of `f<APairOfTwoDifferentThings<…>>`",
+            "`tuple<tuple<int, int, int, int>, tuple<int, int, int, int>, tuple<int, int, int, int>, tuple<int, int, int, int>, tuple<int, int, int, int>>` has no method `go` / ^[go] `tuple<tuple<int, int, int, int>, tuple<int, int, int, int>, tuple<int, int, int, int>, tuple<int, int, int, int>, tuple<int, int, int, int>>` has no methods / -[f(((1, 2, 3, 4), (1, 2, 3, 4), (1, 2, 3, 4), (1, 2, 3, 4), (1, 2, 3, 4)))] `f<tuple<tuple<int, int, int, int>, tuple<…>>>` instantiated here / note: in instantiation of `f<tuple<tuple<int, int, int, int>, tuple<…>>>` / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+        ],
+    );
+}
+
+fn test_deep_instances_leave_out_the_middle() {
+    tests.rejects(
+        "deep instances leave out the middle",
+        [
+            "fn f0<T>(x: T) { x.go(); }",
+            "fn f1<T>(x: T) { f0(x); }",
+            "fn f2<T>(x: T) { f1(x); }",
+            "fn f3<T>(x: T) { f2(x); }",
+            "fn f4<T>(x: T) { f3(x); }",
+            "fn f5<T>(x: T) { f4(x); }",
+            "fn f6<T>(x: T) { f5(x); }",
+            "fn f7<T>(x: T) { f6(x); }",
+            "fn f8<T>(x: T) { f7(x); }",
+            "fn f9<T>(x: T) { f8(x); }",
+            "fn main() { f7(1); f8(\"a\"); f9([1]); }",
+        ],
+        [
+            "`int` has no method `go` / ^[go] `int` has no methods / -[f0(x)] `f0<int>` instantiated here / -[f1(x)] `f1<int>` instantiated here / -[f2(x)] `f2<int>` instantiated here / -[f7(1)] `f7<int>` instantiated here / note: in instantiation of `f0<int>` / note: in instantiation of `f1<int>` / note: in instantiation of `f2<int>` / note: in instantiation of `f3<int>` / note: in instantiation of `f4<int>` / note: in instantiation of `f5<int>` / note: in instantiation of `f6<int>` / note: in instantiation of `f7<int>` / help: only `list`, `str`, `bytes`, `float`, and struct instances have methods, plus `dict` and `set`",
+            "`str` has no method `go` / ^[go] unknown method / -[f0(x)] `f0<str>` instantiated here / -[f1(x)] `f1<str>` instantiated here / -[f2(x)] `f2<str>` instantiated here / -[f8(\"a\")] `f8<str>` instantiated here / note: see DESIGN.md section 4.6 / note: in instantiation of `f0<str>` / note: in instantiation of `f1<str>` / note: in instantiation of `f2<str>` / note: in instantiation of `f3<str>` / note: in instantiation of `f4<str>` / note: in instantiation of `f5<str>` / note: ... 1 more instantiation ... / note: in instantiation of `f7<str>` / note: in instantiation of `f8<str>` / help: `str` has `upper`, `lower`, `strip`, `split`, `join`, `startswith`, `endswith`, `find`, `replace`, `encode` and `byte_len`",
+            "`list<int>` has no method `go` / ^[go] unknown method / -[f0(x)] `f0<list<int>>` instantiated here / -[f1(x)] `f1<list<int>>` instantiated here / -[f2(x)] `f2<list<int>>` instantiated here / -[f9([1])] `f9<list<int>>` instantiated here / note: see DESIGN.md section 4.6 / note: in instantiation of `f0<list<int>>` / note: in instantiation of `f1<list<int>>` / note: in instantiation of `f2<list<int>>` / note: in instantiation of `f3<list<int>>` / note: in instantiation of `f4<list<int>>` / note: in instantiation of `f5<list<int>>` / note: ... 2 more instantiations ... / note: in instantiation of `f8<list<int>>` / note: in instantiation of `f9<list<int>>` / help: `list` has `append`, `pop`, `insert` and `clear`",
+        ],
+    );
+}
+
+fn test_what_only_one_instance_rejects() {
+    tests.rejects(
+        "what only one instance rejects",
+        [
+            "fn at<K, V>(d: dict<K, V>, k: K) -> V { d[k] }",
+            "fn keys<T>(x: T) -> set<T> { {x} }",
+            "fn show<T>(x: T) { print(x); }",
+            "struct Q { n: int }",
+            "fn main() {",
+            "    print(at({1: 2}, 1), keys(\"a\"));",
+            "    keys([1]);",
+            "    keys(1.5);",
+            "    show(Q(n=1));",
+            "    show(2);",
+            "}",
+        ],
+        [
+            "`list<int>` cannot be a set element / ^[set<T>] `list<int>` is not hashable / -[keys([1])] `keys<list<int>>` instantiated here / note: in instantiation of `keys<list<int>>` / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`float` cannot be a set element / ^[set<T>] `float` is not hashable / -[keys(1.5)] `keys<float>` instantiated here / note: `float` keys are not supported; use an `int` key / note: in instantiation of `keys<float>` / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`list<int>` cannot be a set element / ^[x] `list<int>` is not hashable / -[keys([1])] `keys<list<int>>` instantiated here / note: in instantiation of `keys<list<int>>` / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "`float` cannot be a set element / ^[x] `float` is not hashable / -[keys(1.5)] `keys<float>` instantiated here / note: `float` keys are not supported; use an `int` key / note: in instantiation of `keys<float>` / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
+            "cannot print a `Q` / ^[x] this is a `Q` / -[show(Q(n=1))] `show<Q>` instantiated here / note: see DESIGN.md section 3.8 / note: in instantiation of `show<Q>` / help: derive or implement `Repr` for the struct",
+        ],
+    );
+}
+
+fn test_notes_come_before_the_names_of_the_instances() {
+    tests.rejects(
+        "notes come before the names of the instances",
+        [
+            "fn none<T>() -> T | None { None }",
+            "union Opt<T> { No, Yes(T) }",
+            "struct Box<T> { x: T, n: int }",
+            "fn f<T>(x: T) {",
+            "    none();",
+            "    let a = Opt.No;",
+            "    Box(x);",
+            "    Box(x=x);",
+            "    let b: Box<None> | None = None;",
+            "    if x { none<T>(1); }",
+            "}",
+            "fn main() { f(1); }",
+        ],
+        [
+            "cannot infer the type argument `T` of `none` / ^[none()] cannot infer `T` for this call / -[f(1)] `f<int>` instantiated here / note: type arguments are inferred from the arguments and from the expected type, see DESIGN.md section 4.4 / note: in instantiation of `f<int>` / help: write the type arguments explicitly, e.g. `none<int>(...)`",
+            "cannot infer type argument `T` for `Opt.No` / ^[Opt.No] cannot infer `T` for this variant / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: annotate the type or write `Opt<T>.No`",
+            "the constructor of `Box` only takes keyword arguments / ^[x] name the field, e.g. `x=1` / -[f(1)] `f<int>` instantiated here / note: the generated constructor is keyword-only, see DESIGN.md 3.8 / note: in instantiation of `f<int>`",
+            "missing field `n` in the constructor of `Box<int>` / ^[Box(x=x)] every field without a default must be supplied / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: write `Box<int>(field=value, …)`",
+            "`None` cannot be a type argument, in `Box<None>` / ^[Box<None>] `None` is not a value type / -[f(1)] `f<int>` instantiated here / note: a type argument must be a type that has values / note: in instantiation of `f<int>`",
+            "mismatched types: expected `bool`, found `int` / ^[x] expected `bool`, found `int` / -[f(1)] `f<int>` instantiated here / note: typhoon has no truthiness, see DESIGN.md section 3.6 / note: in instantiation of `f<int>` / help: compare explicitly, e.g. `x != 0`",
+            "`none` takes 0 arguments but 1 was supplied / ^[1] unexpected argument / -[none] `none` declared here / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_a_mistake_names_the_instances_around_it();
+    test_ever_larger_type_arguments();
+    test_a_struct_that_holds_ever_larger_ones();
+    test_a_long_name_is_cut_in_the_middle();
+    test_deep_instances_leave_out_the_middle();
+    test_what_only_one_instance_rejects();
+    test_notes_come_before_the_names_of_the_instances();
+}

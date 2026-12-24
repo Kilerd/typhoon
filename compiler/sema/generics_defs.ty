@@ -1,0 +1,240 @@
+# The checks of generic items at their definition. Everything they create is rolled back,
+# and only diagnostics remain.
+#
+# * An item with a bound, or of a source `std` module, is checked in full with its type
+#   parameters standing for types of which only the bounds are known. One that fails is
+#   poisoned, so that its uses add nothing.
+# * Any other item is only judged for dropped `Result` values, since an operator on a `T`
+#   has no meaning before `T` is known.
+
+import ast.types.GenericParam;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.generics;
+import sema.generics_bounds;
+import sema.generics_inst;
+import sema.generics_queue;
+import sema.mod_names;
+import sema.must_use;
+import sema.state;
+import sema.state.Checker;
+import sema.state.CheckerMark;
+import sema.state_generics.EnumTemplate;
+import sema.state_generics.FnTemplate;
+import sema.state_generics.ReportMark;
+import sema.state_generics.StructTemplate;
+import sema.state_tables;
+import sema.symbols.MethodDecl;
+import sema.types_defs.Nominal;
+import sema.types_names;
+
+pub trait GenericDefinitions {
+    fn check_generic_definitions(self);
+    fn check_template_must_use(self);
+}
+
+impl GenericDefinitions for Checker {
+    # Checks the generic functions, structs and unions that have to be sound on their own.
+    fn check_generic_definitions(self) {
+        for template in [template for template in self.generics.templates] {
+            # A method of an instance is checked with the type that declares it.
+            if template.nominal is not None {
+                continue;
+            }
+            if is_checked(self, template.decl.generics, template.decl.name, template.poisoned) {
+                check_function(self, template);
+            }
+        }
+        for key in self.generics.class_order {
+            let template = self.generics.classes[key];
+            let item = struct_item(key, template);
+            if is_checked(self, item.params, item.name, template.poisoned) {
+                template.poisoned = not is_sound(self, item);
+            }
+        }
+        for key in self.generics.enum_order {
+            let template = self.generics.enums[key];
+            let item = union_item(key, template);
+            if is_checked(self, item.params, item.name, template.poisoned) {
+                template.poisoned = not is_sound(self, item);
+            }
+        }
+    }
+
+    # Judges the dropped `Result` values in the bodies of the other generic items.
+    fn check_template_must_use(self) {
+        for template in [template for template in self.generics.templates] {
+            if template.nominal is None and not template.poisoned {
+                judge_function(self, template);
+            }
+        }
+        for key in self.generics.class_order {
+            let template = self.generics.classes[key];
+            if not template.poisoned {
+                judge_methods(self, struct_item(key, template));
+            }
+        }
+        for key in self.generics.enum_order {
+            let template = self.generics.enums[key];
+            if not template.poisoned and len(template.methods) > 0 {
+                judge_methods(self, union_item(key, template));
+            }
+        }
+    }
+}
+
+# A generic struct or union: its key, where it is declared, its type parameters and its
+# methods.
+struct TypeItem {
+    key: str
+    name: Ident
+    params: list<GenericParam>
+    methods: list<MethodDecl>
+}
+
+fn struct_item(key: str, template: StructTemplate) -> TypeItem {
+    let decl = template.decl;
+    return TypeItem(key=key, name=decl.name, params=decl.generics, methods=template.methods);
+}
+
+fn union_item(key: str, template: EnumTemplate) -> TypeItem {
+    let decl = template.decl;
+    return TypeItem(key=key, name=decl.name, params=decl.generics, methods=template.methods);
+}
+
+# ---- Full checks ----
+
+# Whether the item `name` with the type parameters `params` is checked at its definition.
+fn is_checked(c: Checker, params: list<GenericParam>, name: Ident, poisoned: bool) -> bool {
+    if poisoned {
+        return False;
+    }
+    return generics.has_bounds(params) or c.modules.get(c.module_of(name.span)).is_std;
+}
+
+# Checks the body of the generic function `template`, and poisons it when that fails.
+fn check_function(c: Checker, template: FnTemplate) {
+    let decl = template.decl;
+    let mark = c.mark();
+    let before = c.generics.errors;
+    let saved_flag = c.generics.validating;
+    c.generics.validating = True;
+    let args = generics_bounds.opaque_params(c, decl.generics);
+    c.check_at_definition(decl, None, generics.bind(decl.generics, args), decl.name.as_str());
+    let _ = c.drain_queues();
+    c.generics.validating = saved_flag;
+    c.rollback(mark);
+    if c.generics.errors != before {
+        template.poisoned = True;
+    }
+}
+
+# Checks the generic type `item` with every method, and returns whether it is sound.
+fn is_sound(c: Checker, item: TypeItem) -> bool {
+    let mark = c.mark();
+    let before = c.generics.errors;
+    let saved_flag = c.generics.validating;
+    c.generics.validating = True;
+    let nominal = opaque_instance(c, item)[0];
+    let saved_nominal = c.generics.aug.def_check_nominal;
+    c.generics.aug.def_check_nominal = nominal;
+    if nominal is not None {
+        for method in item.methods {
+            let _ = c.instantiate_method(nominal, method.decl.name);
+        }
+    }
+    let _ = c.drain_queues();
+    c.generics.aug.def_check_nominal = saved_nominal;
+    c.generics.validating = saved_flag;
+    c.rollback(mark);
+    return c.generics.errors == before;
+}
+
+# The instance of the generic type `item` for types known by the bounds of its parameters
+# only, and those types.
+fn opaque_instance(c: Checker, item: TypeItem) -> tuple<Nominal | None, list<int>> {
+    let args = generics_bounds.opaque_params(c, item.params);
+    let ty = if item.key in c.generics.classes {
+        c.instantiate_class(item.key, args, item.name.span)
+    } else {
+        c.instantiate_enum(item.key, args, item.name.span)
+    };
+    return (c.types.nominal_of(ty), args);
+}
+
+# ---- Dropped `Result` values ----
+
+# What a pass that only judges dropped `Result` values returns to.
+struct Judgement {
+    reported: int
+    reports: ReportMark
+    mark: CheckerMark
+}
+
+fn begin(c: Checker) -> Judgement {
+    let judgement = Judgement(
+        reported=c.diags.len(),
+        reports=c.generics.report_state(),
+        mark=c.mark(),
+    );
+    c.generics.must_use.in_pass = True;
+    return judgement;
+}
+
+# Undoes everything since `begin`, except for the diagnostics of dropped values.
+fn finish(c: Checker, judgement: Judgement) {
+    let rule = c.generics.must_use;
+    rule.in_pass = False;
+    c.rollback(judgement.mark);
+    let kept: list<diag_types.Diagnostic> = [];
+    let reported = c.diags.items;
+    for index in range(judgement.reported, len(reported)) {
+        let diag = reported[index];
+        let key = state_tables.diag_key(diag.message, state.primary_span(diag));
+        if diag.message == must_use.UNUSED_RESULT or key in rule.kept {
+            kept.append(diag);
+        }
+    }
+    while len(reported) > judgement.reported {
+        let _ = reported.pop();
+    }
+    c.generics.restore_report_state(judgement.reports);
+    for diag in kept {
+        c.error(diag);
+    }
+}
+
+# Judges the body of the generic function `template`, unless it has a bound and was
+# checked in full.
+fn judge_function(c: Checker, template: FnTemplate) {
+    let decl = template.decl;
+    if generics.has_bounds(decl.generics) {
+        return;
+    }
+    let judgement = begin(c);
+    let args = generics_bounds.opaque_params(c, decl.generics);
+    c.check_at_definition(decl, None, generics.bind(decl.generics, args), decl.name.as_str());
+    finish(c, judgement);
+}
+
+# Judges the bodies of the methods of the generic type `item`, unless it has a bound.
+fn judge_methods(c: Checker, item: TypeItem) {
+    if generics.has_bounds(item.params) {
+        return;
+    }
+    let judgement = begin(c);
+    let (nominal, args) = opaque_instance(c, item);
+    if nominal is not None {
+        let owner = c.types.nominal_bare_name(nominal);
+        for method in item.methods {
+            if len(method.decl.generics) > 0 {
+                continue;
+            }
+            let env = generics.bind(method.params, args);
+            env.append(("Self", c.types.nominal_ty(nominal)));
+            let shown = f"{owner}.{method.decl.name.as_str()}";
+            c.check_at_definition(method.decl, nominal, env, shown);
+        }
+    }
+    finish(c, judgement);
+}

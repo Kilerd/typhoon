@@ -1,0 +1,170 @@
+# What the template of a generic type declares and derives, for the instances of it.
+
+import ast.items.FnDecl;
+import sema.generics;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.state_traits.TraitImpl;
+import sema.symbols.MethodDecl;
+import sema.types_defs.Nominal;
+
+pub trait TemplateQueries {
+    fn template_of(self, nominal: Nominal) -> str | None;
+    fn origin_args(self, nominal: Nominal, key: str) -> list<int> | None;
+    fn declared_traits(self, nominal: Nominal) -> list<TraitImpl>;
+    fn derives(self, nominal: Nominal, builtin: BuiltinTrait) -> bool;
+    fn derived_lazily(self, nominal: Nominal, builtin: BuiltinTrait) -> bool;
+    fn template_method(self, key: str, name: str) -> MethodDecl | None;
+    fn template_has_method(self, key: str, name: str) -> bool;
+    fn template_derives(self, key: str, name: str) -> bool;
+    fn is_generic_method(self, nominal: Nominal, name: str) -> bool;
+    fn is_checked_instance(self, nominal: Nominal | None, decl: FnDecl) -> bool;
+}
+
+impl TemplateQueries for Checker {
+    # The key of the generic type `nominal` is an instance of, if it is one.
+    fn template_of(self, nominal: Nominal) -> str | None {
+        if nominal in self.generics.origins {
+            return self.generics.origins[nominal].template;
+        }
+        return None;
+    }
+
+    # The type arguments of `nominal` when it is an instance of the generic type `key`.
+    fn origin_args(self, nominal: Nominal, key: str) -> list<int> | None {
+        if nominal in self.generics.origins {
+            let origin = self.generics.origins[nominal];
+            if origin.template == key {
+                return origin.args;
+            }
+        }
+        return None;
+    }
+
+    # The traits `nominal` implements: its own, or those of its template.
+    fn declared_traits(self, nominal: Nominal) -> list<TraitImpl> {
+        if nominal in self.traits.declared {
+            return self.traits.declared[nominal];
+        }
+        let key = self.template_of(nominal);
+        if key is not None {
+            if key in self.traits.template_declared {
+                return self.traits.template_declared[key];
+            }
+        }
+        return [];
+    }
+
+    # Whether `nominal`, or its template, derives `builtin` with `@derive(...)`.
+    fn derives(self, nominal: Nominal, builtin: BuiltinTrait) -> bool {
+        if nominal in self.traits.derived {
+            return builtin in self.traits.derived[nominal];
+        }
+        let key = self.template_of(nominal);
+        if key is None {
+            return False;
+        }
+        return template_derives_trait(self, key, builtin);
+    }
+
+    # Whether `nominal` is an instance of a generic type that derives `builtin`, so that
+    # its method is derived on first use.
+    fn derived_lazily(self, nominal: Nominal, builtin: BuiltinTrait) -> bool {
+        let key = self.template_of(nominal);
+        if key is None {
+            return False;
+        }
+        let name = builtin.method();
+        return self.template_derives(key, name) and not self.template_has_method(key, name);
+    }
+
+    # The method or associated function `name` of the generic type `key`, unless its
+    # declaration was rejected.
+    fn template_method(self, key: str, name: str) -> MethodDecl | None {
+        if key in self.generics.classes {
+            let template = self.generics.classes[key];
+            if not template.poisoned {
+                return generics.method_named(template.methods, name);
+            }
+        }
+        if key in self.generics.enums {
+            let template = self.generics.enums[key];
+            if not template.poisoned {
+                return generics.method_named(template.methods, name);
+            }
+        }
+        return None;
+    }
+
+    # Whether the generic type `key` declares a method or associated function `name`.
+    fn template_has_method(self, key: str, name: str) -> bool {
+        if key in self.generics.classes {
+            if has_function(self.generics.classes[key].methods, name) {
+                return True;
+            }
+        }
+        if key in self.generics.enums {
+            return has_function(self.generics.enums[key].methods, name);
+        }
+        return False;
+    }
+
+    # Whether the generic type `key` derives the method `name`.
+    fn template_derives(self, key: str, name: str) -> bool {
+        let builtin = BuiltinTrait.from_method(name);
+        if builtin is None {
+            return False;
+        }
+        return builtin.is_derivable() and template_derives_trait(self, key, builtin);
+    }
+
+    # Whether `name` is a method of the generic type `nominal` is an instance of, whether
+    # or not it has been instantiated yet.
+    fn is_generic_method(self, nominal: Nominal, name: str) -> bool {
+        let key = self.template_of(nominal);
+        if key is None {
+            return False;
+        }
+        return self.template_has_method(key, name) or self.template_derives(key, name);
+    }
+
+    # Whether the function `decl`, a method of `nominal` if it has one, is an instance
+    # whose template was checked at its definition: one with a bound.
+    fn is_checked_instance(self, nominal: Nominal | None, decl: FnDecl) -> bool {
+        if nominal is None {
+            return generics.has_bounds(decl.generics);
+        }
+        let at_definition = self.generics.aug.def_check_nominal;
+        if at_definition is not None {
+            if at_definition == nominal {
+                return False;
+            }
+        }
+        let key = self.template_of(nominal);
+        if key is None {
+            return False;
+        }
+        if key in self.generics.classes {
+            if generics.has_bounds(self.generics.classes[key].decl.generics) {
+                return True;
+            }
+        }
+        if key in self.generics.enums {
+            return generics.has_bounds(self.generics.enums[key].decl.generics);
+        }
+        return False;
+    }
+}
+
+fn template_derives_trait(c: Checker, key: str, builtin: BuiltinTrait) -> bool {
+    return key in c.traits.template_derived and builtin in c.traits.template_derived[key];
+}
+
+pub fn has_function(methods: list<MethodDecl>, name: str) -> bool {
+    for method in methods {
+        if method.decl.name.as_str() == name {
+            return True;
+        }
+    }
+    return False;
+}

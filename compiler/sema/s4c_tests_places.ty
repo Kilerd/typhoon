@@ -86,7 +86,9 @@ fn elsewhere(lines: list<str>, apart: bool) -> list<str> {
     let declared = programs.declare([("main.ty", lines)]);
     let c = declared.checker;
     let function = if apart {
-        check_apart(declared, [0]).functions[0]
+        let lowered = check_apart(declared, [0]);
+        t.check_true(len(lowered.counted()) > 0, "each `match` is counted");
+        lowered.functions[0]
     } else {
         c.check_function(declared.decls[0], 0)
     };

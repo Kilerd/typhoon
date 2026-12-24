@@ -1,63 +1,12 @@
-# Self-tests of what no ported pass checks: each form is rejected, and says so.
+# Self-tests of compile-time reflection, which no ported pass checks: each form is rejected, and
+# says so.
 
 import sema.s1b_tests_support as tests;
-
-fn test_declarations() {
-    tests.rejects(
-        "declarations",
-        [
-            "union Shape<T> {",
-            "    Dot",
-            "    Round(T)",
-            "}",
-            "struct Pair<T> { a: T }",
-            "fn same<T>(x: T) -> T { x }",
-            "fn main() {}",
-        ],
-        [
-            "the generic union `Shape` cannot be checked by this compiler yet / ^[Shape] the checking pass for this is not ported",
-            "the generic struct `Pair` cannot be checked by this compiler yet / ^[Pair] the checking pass for this is not ported",
-            "the generic function `same` cannot be checked by this compiler yet / ^[same] the checking pass for this is not ported",
-        ],
-    );
-}
-
-fn test_uses_of_what_was_rejected() {
-    tests.rejects(
-        "uses of what was rejected",
-        [
-            "union Shape<T> {",
-            "    Dot",
-            "    Round(T)",
-            "}",
-            "struct Pair<T> { a: T }",
-            "fn same<T>(x: T) -> T { x }",
-            "fn paint(s: Shape<int>, p: Pair<int>) {}",
-            "fn main() {",
-            "    let a: Shape<int> = Shape.Dot;",
-            "    let b = Shape.Round(1);",
-            "    let c = Pair(a=1);",
-            "    let d: Pair<int> = Pair(a=1);",
-            "    let e = same(1);",
-            "    let f = same<int>(1);",
-            "    paint(a, c);",
-            "    let g = Shape<int>.Round(1);",
-            "    print(b is Shape.Dot);",
-            "}",
-        ],
-        [
-            "the generic union `Shape` cannot be checked by this compiler yet / ^[Shape] the checking pass for this is not ported",
-            "the generic struct `Pair` cannot be checked by this compiler yet / ^[Pair] the checking pass for this is not ported",
-            "the generic function `same` cannot be checked by this compiler yet / ^[same] the checking pass for this is not ported",
-        ],
-    );
-}
 
 fn test_compile_time_constructs() {
     tests.rejects(
         "compile-time constructs",
         [
-            "fn show<T>(x: T) -> str { @type_name(T) }",
             "fn main() {",
             "    let name = @type_name(int);",
             "    const if int == int {",
@@ -68,7 +17,6 @@ fn test_compile_time_constructs() {
             "}",
         ],
         [
-            "the generic function `show` cannot be checked by this compiler yet / ^[show] the checking pass for this is not ported",
             "compile-time reflection cannot be checked by this compiler yet / ^[@type_name(int)] the checking pass for this is not ported",
             "a `const if` cannot be checked by this compiler yet / ^[const if] the checking pass for this is not ported",
         ],
@@ -108,8 +56,6 @@ fn test_compile_time_branches() {
 }
 
 pub fn run() {
-    test_declarations();
-    test_uses_of_what_was_rejected();
     test_compile_time_constructs();
     test_compile_time_branches();
 }

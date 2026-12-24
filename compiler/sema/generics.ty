@@ -1,0 +1,250 @@
+# Generic functions, structs and unions, implemented by instantiation.
+#
+# A generic declaration is kept as AST, a *template*. Every distinct list of type
+# arguments it is used with gives one *instance*: an ordinary struct or union in the type
+# table, or an ordinary signature with a queued body. The body is checked like any other
+# function with the type parameters bound to the type arguments, so no backend knows that
+# generics exist.
+#
+# * Instances are kept for each template and list of type arguments.
+# * An item without a trait bound is a template: an operator applied to a `T` is checked
+#   once `T` is known, inside the instance, and every diagnostic raised there lists the
+#   instances around it. An item with a bound is also checked once at its definition
+#   (`sema.generics_defs`), and its type arguments must satisfy the bounds.
+# * The methods of a generic type are instantiated on their first call.
+# * A recursion with ever larger type arguments (`f<T>` calling `f<list<T>>`) cannot be
+#   instantiated; it runs into a depth limit with an error of its own.
+# * The signature of a template, and the fields and payloads of a generic type, are
+#   checked once at the declaration with the type parameters standing for "unknown"
+#   (`sema.generics_validate`).
+#
+# This module holds what the passes over generic code share.
+
+import ast.types.GenericParam;
+import ast.types.Path;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import sema.hir_nodes.HirExpr;
+import sema.symbols.MethodDecl;
+import sema.types_defs;
+
+# One parameter, or constructor field, that the arguments of a call are matched to.
+pub struct Slot {
+    name: str
+    ty: TypeExpr | None
+}
+
+# A call, for diagnostics: how the callee is named and where, the whole call, whether it
+# is a generated constructor, which only takes keyword arguments, and for a function of a
+# generic type the type and the function: explicit type arguments go on the type,
+# `Name<T>.f(...)`.
+pub struct CallSite {
+    display: str
+    callee_span: tuple<int, int, int>
+    span: tuple<int, int, int>
+    ctor: bool
+    assoc: tuple<str, str> | None
+}
+
+impl CallSite {
+    # How to write the `count` type arguments of this call, which could not be inferred.
+    pub fn explicit_args_help(self, count: int) -> str {
+        let example = ", ".join(["int" for _ in range(count)]);
+        let assoc = self.assoc;
+        if assoc is None {
+            return f"write the type arguments explicitly, e.g. `{self.display}<{example}>(...)`";
+        }
+        let (name, func) = assoc;
+        return f"write the type arguments explicitly, e.g. `{name}<{example}>.{func}(...)`, or annotate the variable the result is stored in";
+    }
+}
+
+# An argument of a generic call, checked while the type arguments were inferred: the slot
+# it fills, and, when the type of the slot mentions a type parameter that another argument
+# fixed, that argument and what it fixed, to explain a mismatch.
+pub struct CheckedArg {
+    slot: int
+    value: HirExpr
+    why: tuple<tuple<int, int, int>, str> | None
+}
+
+# What inferring a call gives: the type arguments, and the checked arguments in the order
+# they are written.
+pub struct Inferred {
+    bindings: list<int>
+    checked: list<CheckedArg>
+}
+
+# The type arguments of a call while they are inferred: the names of the type parameters,
+# what each is bound to so far, and the argument that bound it.
+pub struct Solver {
+    names: list<str>
+    bindings: list<int | None>
+    origin: list<tuple<int, int, int> | None>
+}
+
+impl Solver {
+    # A solver for `params`, of which `bindings`, which it takes over, are known already.
+    pub fn new(params: list<GenericParam>, bindings: list<int | None>) -> Self {
+        let origin: list<tuple<int, int, int> | None> = [];
+        for _ in bindings {
+            origin.append(None);
+        }
+        return Solver(names=names_of(params), bindings=bindings, origin=origin);
+    }
+
+    # The place of the type parameter `name`.
+    pub fn index_of(self, name: str) -> int | None {
+        for index in range(len(self.names)) {
+            if self.names[index] == name {
+                return index;
+            }
+        }
+        return None;
+    }
+
+    # The first type parameter that nothing binds.
+    pub fn first_open(self) -> int | None {
+        for index in range(len(self.bindings)) {
+            if self.bindings[index] is None {
+                return index;
+            }
+        }
+        return None;
+    }
+
+    # The type arguments, once every parameter is bound.
+    pub fn solved(self) -> list<int> {
+        let args: list<int> = [];
+        for binding in self.bindings {
+            if binding is not None {
+                args.append(binding);
+            }
+        }
+        return args;
+    }
+}
+
+# No binding for any of `params`.
+pub fn unbound(params: list<GenericParam>) -> list<int | None> {
+    let bindings: list<int | None> = [];
+    for _ in params {
+        bindings.append(None);
+    }
+    return bindings;
+}
+
+pub fn names_of(params: list<GenericParam>) -> list<str> {
+    return [param.name.as_str() for param in params];
+}
+
+# Binds each type parameter to "unknown", for the checks at a declaration.
+pub fn unknown_env(params: list<GenericParam>) -> list<tuple<str, int>> {
+    return [(param.name.as_str(), types_defs.TYPE_ERROR) for param in params];
+}
+
+# Binds each type parameter to its type argument.
+pub fn bind(params: list<GenericParam>, args: list<int>) -> list<tuple<str, int>> {
+    let env: list<tuple<str, int>> = [];
+    for index in range(min(len(params), len(args))) {
+        env.append((params[index].name.as_str(), args[index]));
+    }
+    return env;
+}
+
+pub fn has_bounds(params: list<GenericParam>) -> bool {
+    for param in params {
+        if len(param.bounds) > 0 {
+            return True;
+        }
+    }
+    return False;
+}
+
+# The method `name` of a template, which has no type parameters of its own.
+pub fn method_named(methods: list<MethodDecl>, name: str) -> MethodDecl | None {
+    for method in methods {
+        if method.decl.name.as_str() == name and len(method.decl.generics) == 0 {
+            return method;
+        }
+    }
+    return None;
+}
+
+# ---- Written types ----
+
+# Whether the written type `ty` mentions the type parameter `name`.
+pub fn mentions(ty: TypeExpr, name: str) -> bool {
+    match ty.kind {
+        TypeExprKind.Named(name=path, args=args) => {
+            return path.is_ident(name) or any_mentions(args, name);
+        }
+        TypeExprKind.Union(members) => { return any_mentions(members, name); }
+        TypeExprKind.None_ | TypeExprKind.Error => { return False; }
+    }
+}
+
+pub fn any_mentions(tys: list<TypeExpr>, name: str) -> bool {
+    for ty in tys {
+        if mentions(ty, name) {
+            return True;
+        }
+    }
+    return False;
+}
+
+pub fn is_none_type(ty: TypeExpr) -> bool {
+    match ty.kind {
+        TypeExprKind.None_ => { return True; }
+        _ => { return False; }
+    }
+}
+
+# `T` for the members of a written `T | None` or `None | T`.
+pub fn payload_of(members: list<TypeExpr>) -> TypeExpr | None {
+    if len(members) != 2 {
+        return None;
+    }
+    if is_none_type(members[0]) {
+        return members[1];
+    }
+    if is_none_type(members[1]) {
+        return members[0];
+    }
+    return None;
+}
+
+# The path and the type arguments of `ty` when it is a named type, or `T | None` of one.
+pub fn named_parts(ty: TypeExpr) -> tuple<Path, list<TypeExpr>> | None {
+    let mut named = ty;
+    match ty.kind {
+        TypeExprKind.Union(members) => {
+            let payload = payload_of(members);
+            if payload is None {
+                return None;
+            }
+            named = payload;
+        }
+        _ => {}
+    }
+    match named.kind {
+        TypeExprKind.Named(name=path, args=args) => { return (path, args); }
+        _ => { return None; }
+    }
+}
+
+# ---- Wording ----
+
+pub fn plural(n: int) -> str {
+    return if n == 1 { "" } else { "s" };
+}
+
+# `1 type argument`, `2 arguments`.
+pub fn count(n: int, what: str) -> str {
+    return f"{n} {what}{plural(n)}";
+}
+
+# `was` or `were`, for a number of things supplied.
+pub fn was(n: int) -> str {
+    return if n == 1 { "was" } else { "were" };
+}

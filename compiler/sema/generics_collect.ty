@@ -1,0 +1,160 @@
+# The declarations of generic functions, structs and unions: each is filed as a template,
+# and its type parameters and their bounds are checked.
+
+import ast.items.EnumDecl;
+import ast.items.FnDecl;
+import ast.items.StructDecl;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.collect_decls;
+import sema.collect_fns;
+import sema.generics;
+import sema.generics_validate;
+import sema.mod_names;
+import sema.state.Checker;
+import sema.state_generics.EnumTemplate;
+import sema.state_generics.FnTemplate;
+import sema.state_generics.StructTemplate;
+import sema.state_tables.InstanceTable;
+import sema.symbols;
+import sema.symbols.MethodDecl;
+import sema.types_defs;
+
+pub trait GenericDeclarations {
+    fn collect_generic_class(self, decl: StructDecl, methods: list<MethodDecl>);
+    fn collect_generic_enum(self, decl: EnumDecl, methods: list<MethodDecl>);
+    fn collect_generic_fn(self, decl: FnDecl);
+    fn check_generic_params(self, params: list<GenericParam>) -> bool;
+}
+
+impl GenericDeclarations for Checker {
+    # Registers a generic struct with its methods, before any type is resolved. Its name
+    # is known to be free.
+    fn collect_generic_class(self, decl: StructDecl, methods: list<MethodDecl>) {
+        let key = self.decl_key(decl.name);
+        let sound = self.check_generic_params(decl.generics);
+        self.generics.class_order.append(key);
+        self.generics.classes[key] = StructTemplate(
+            decl=decl,
+            methods=methods,
+            poisoned=not sound,
+            instances=InstanceTable.new(),
+        );
+    }
+
+    # Registers a generic union in the same way.
+    fn collect_generic_enum(self, decl: EnumDecl, methods: list<MethodDecl>) {
+        let key = self.decl_key(decl.name);
+        let sound = self.check_generic_params(decl.generics);
+        self.generics.enum_order.append(key);
+        self.generics.enums[key] = EnumTemplate(
+            decl=decl,
+            methods=methods,
+            poisoned=not sound,
+            instances=InstanceTable.new(),
+        );
+    }
+
+    # Registers a generic function, and checks its signature.
+    fn collect_generic_fn(self, decl: FnDecl) {
+        let key = self.decl_key(decl.name);
+        if decl.is_method() {
+            self.self_outside_impl(decl);
+            return;
+        }
+        if key == "main" {
+            let diag = diag_types.Diagnostic.error("`main` cannot be generic");
+            diag.add_label(decl.generics[0].span, "unexpected type parameter");
+            diag.add_note("the entry point is `fn main() {}`, see DESIGN.md section 3.3");
+            self.error(diag);
+            return;
+        }
+        if self.duplicate_name(key, decl.name.span) {
+            return;
+        }
+        let before = self.generics.errors;
+        if self.check_generic_params(decl.generics) {
+            let saved = generics_validate.enter(self, generics.unknown_env(decl.generics));
+            generics_validate.check_signature(self, decl);
+            generics_validate.leave(self, saved);
+        }
+        self.generics.fns[key] = len(self.generics.templates);
+        self.generics.templates.append(FnTemplate(
+            decl=decl,
+            nominal=None,
+            outer=[],
+            name=key,
+            symbol=symbols.mangle(symbols.symbol_of_key(key)),
+            poisoned=self.generics.errors != before,
+            instances=InstanceTable.new(),
+        ));
+    }
+
+    # Whether the type parameters `params` are sound, reporting a repeated name, one that
+    # would hide a builtin type, and a bound that is no trait.
+    fn check_generic_params(self, params: list<GenericParam>) -> bool {
+        let mut sound = True;
+        let seen: list<str> = [];
+        for param in params {
+            let name = param.name.as_str();
+            if types_defs.is_builtin_type(name) {
+                let diag = diag_types.Diagnostic.error(
+                    f"the type parameter `{name}` would hide the builtin type `{name}`",
+                );
+                diag.add_label(param.span, "pick another name, e.g. `T`");
+                self.error(diag);
+                sound = False;
+            } else if name in seen {
+                let diag = diag_types.Diagnostic.error(
+                    f"the type parameter `{name}` is declared twice",
+                );
+                diag.add_label(param.span, "duplicate type parameter");
+                self.error(diag);
+                sound = False;
+            }
+            seen.append(name);
+            for bound in param.bounds {
+                if not is_trait(self, bound.last(), param) {
+                    sound = False;
+                }
+            }
+        }
+        return sound;
+    }
+}
+
+# Whether the bound `bound` of the type parameter `param` names a trait, reporting one that
+# does not.
+fn is_trait(c: Checker, bound: Ident, param: GenericParam) -> bool {
+    if c.trait_of(bound) is not None {
+        return True;
+    }
+    let key = c.key_of(bound);
+    if key in c.poisoned {
+        return False;
+    }
+    let text = bound.as_str();
+    let mut kind: str | None = None;
+    if c.classes.contains(key) or c.generics.has_class(key) {
+        kind = "a struct";
+    } else if key in c.enums {
+        kind = c.types.enum_info(c.enums[key].id).kind.article();
+    } else if c.generics.has_enum(key) {
+        kind = "a union";
+    }
+    let mut message = f"cannot find trait `{text}` in this scope";
+    if kind is not None {
+        message = f"`{text}` is {kind}, not a trait";
+    }
+    let diag = diag_types.Diagnostic.error(message);
+    if kind is None {
+        diag.add_label(bound.span, "not a known trait");
+    } else {
+        diag.add_label(bound.span, "a bound must be a trait");
+        diag.add_help(f"declare a trait for what `{param.name.as_str()}` needs, and implement it on `{text}`");
+    }
+    diag.add_note("see DESIGN.md section 3.11");
+    c.error(diag);
+    return False;
+}

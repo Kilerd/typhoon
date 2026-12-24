@@ -1,0 +1,200 @@
+# Compile-time reflection in the bodies of generic items, which is not ported yet. The checks
+# of a generic item do not come across all of it: what is wrong with a body without a bound is
+# only known in an instance, so its other mistakes are dropped, with what they kept from being
+# checked, and no instance may ever be made. This module looks at the source instead, so that no
+# reflective construct goes unnoticed. It goes when the pass for reflection lands.
+
+import ast.nodes.Block;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MatchArm;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import sema.must_use;
+import sema.s1_hooks;
+import sema.state;
+import sema.state.Checker;
+
+pub trait TemplateReflection {
+    fn report_reflection_in_templates(self);
+}
+
+impl TemplateReflection for Checker {
+    # Reports each reflective construct in the body of a generic item, but for those that were
+    # reported already, in the order they are written.
+    fn report_reflection_in_templates(self) {
+        let search = Search(exprs=[], blocks=bodies_of_templates(self), found=[]);
+        search.run();
+        if len(search.found) == 0 {
+            return;
+        }
+        let known: set<tuple<int, int, int>> = set();
+        for diag in self.diags.items {
+            let span = state.primary_span(diag);
+            if span is not None {
+                if s1_hooks.is_stand_in(diag) {
+                    known.add(span);
+                }
+            }
+        }
+        for entry in sorted(search.found) {
+            let (file, start, end, what) = entry;
+            let span = (file, start, end);
+            if span not in known {
+                known.add(span);
+                s1_hooks.not_ported(self, what, span);
+            }
+        }
+    }
+}
+
+# The bodies of the generic functions, and of the methods of the generic types.
+fn bodies_of_templates(c: Checker) -> list<Block> {
+    let out: list<Block> = [];
+    for template in c.generics.templates {
+        if template.nominal is None {
+            out.append(template.decl.body);
+        }
+    }
+    for key in c.generics.class_order {
+        for method in c.generics.classes[key].methods {
+            out.append(method.decl.body);
+        }
+    }
+    for key in c.generics.enum_order {
+        for method in c.generics.enums[key].methods {
+            out.append(method.decl.body);
+        }
+    }
+    return out;
+}
+
+# What is still to be looked at, and the constructs found so far: where each is reported and
+# what it is called. Nothing inside a construct is looked at. Without recursion, since a chain
+# of operators may be longer than the stack is deep.
+struct Search {
+    exprs: list<Expr>
+    blocks: list<Block>
+    found: list<tuple<int, int, int, str>>
+}
+
+impl Search {
+    fn run(self) {
+        while len(self.exprs) + len(self.blocks) > 0 {
+            if len(self.exprs) > 0 {
+                self.look_at(self.exprs.pop());
+                continue;
+            }
+            let block = self.blocks.pop();
+            for stmt in block.stmts {
+                self.look_at_stmt(stmt);
+            }
+            self.expect(block.tail);
+        }
+    }
+
+    fn expect(self, expr: Expr | None) {
+        if expr is not None {
+            self.exprs.append(expr);
+        }
+    }
+
+    fn enter(self, block: Block | None) {
+        if block is not None {
+            self.blocks.append(block);
+        }
+    }
+
+    fn enter_elifs(self, elifs: list<ElifBranch>) {
+        for elif_ in elifs {
+            self.exprs.append(elif_.cond);
+            self.blocks.append(elif_.body);
+        }
+    }
+
+    fn enter_arms(self, arms: list<MatchArm>) {
+        for arm in arms {
+            self.blocks.append(arm.body);
+        }
+    }
+
+    fn add(self, what: str, span: tuple<int, int, int>) {
+        self.found.append((span[0], span[1], span[2], what));
+    }
+
+    fn look_at(self, expr: Expr) {
+        match expr.kind {
+            ExprKind.Reflect(reflect) => {
+                self.add_reflect(reflect, expr.span);
+                return;
+            }
+            ExprKind.If(then=then, elifs=elifs, else_=else_, ..) => {
+                self.enter(then);
+                self.enter_elifs(elifs);
+                self.enter(else_);
+            }
+            ExprKind.Match(arms=arms, ..) => { self.enter_arms(arms); }
+            _ => {}
+        }
+        for part in must_use.parts_of(expr) {
+            self.exprs.append(part);
+        }
+    }
+
+    # A construct in the place of an expression, which is written at `span`.
+    fn add_reflect(self, reflect: ReflectExpr, span: tuple<int, int, int>) {
+        match reflect {
+            ReflectExpr.ConstMatch(dispatch) => { self.add("a `const match`", dispatch.keyword); }
+            ReflectExpr.ConstIf(chain) => { self.add("a `const if`", chain.keyword); }
+            ReflectExpr.ConstBuild(build) => { self.add("a `const build`", build.keyword); }
+            ReflectExpr.Meta(_) => { self.add("compile-time reflection", span); }
+        }
+    }
+
+    fn look_at_stmt(self, stmt: Stmt) {
+        match stmt.kind {
+            StmtKind.Expr(value) => { self.exprs.append(value); }
+            StmtKind.Assign(target=target, value=value) => {
+                self.exprs.append(target);
+                self.exprs.append(value);
+            }
+            StmtKind.AugAssign(target=target, value=value, ..) => {
+                self.exprs.append(target);
+                self.exprs.append(value);
+            }
+            StmtKind.Let(value=value, ..) => { self.expect(value); }
+            StmtKind.Return(value) => { self.expect(value); }
+            StmtKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
+                self.exprs.append(cond);
+                self.enter(then);
+                self.enter_elifs(elifs);
+                self.enter(else_);
+            }
+            StmtKind.While(cond=cond, body=body) => {
+                self.exprs.append(cond);
+                self.blocks.append(body);
+            }
+            StmtKind.For(iter=iter, body=body, ..) => {
+                self.exprs.append(iter);
+                self.blocks.append(body);
+            }
+            StmtKind.Break | StmtKind.Continue => {}
+            StmtKind.Match(subject=subject, arms=arms, ..) => {
+                self.exprs.append(subject);
+                self.enter_arms(arms);
+            }
+            StmtKind.Reflect(ReflectStmt.ConstMatch(dispatch)) => {
+                self.add("a `const match`", dispatch.keyword);
+            }
+            StmtKind.Reflect(ReflectStmt.ConstIf(chain)) => {
+                self.add("a `const if`", chain.keyword);
+            }
+            StmtKind.Reflect(ReflectStmt.ConstFor(unrolled)) => {
+                self.add("a `const for`", unrolled.keyword);
+            }
+        }
+    }
+}

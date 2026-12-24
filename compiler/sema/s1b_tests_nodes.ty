@@ -1,6 +1,5 @@
-# Self-tests of what no whole program reaches yet: the rules for generic code, whose
-# passes are not ported, the methods of bounded type parameters, the methods the
-# operators call, and the entry points of the checker.
+# Self-tests of single steps of the checker: the rules for generic code, the methods of
+# bounded type parameters, the methods the operators call, and the entry points.
 
 import diag.source_map;
 import diag.types as diag_types;

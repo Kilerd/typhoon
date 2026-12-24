@@ -6,19 +6,14 @@
 # of a default that failed are not checked again, since they would only repeat them.
 
 import ast.items.FnDecl;
-import diag.types as diag_types;
 import sema.collect_fns;
-import sema.hir_program.HirFunction;
-import sema.hooks_decls;
 import sema.protocols_synth;
-import sema.resolve;
 import sema.state.Checker;
 import sema.state_traits.BuiltinTrait;
 import sema.state_traits.TraitInfo;
 import sema.symbols.FnSig;
 import sema.symbols.ParamSig;
 import sema.traits_conform;
-import sema.types_defs;
 import sema.types_defs.Nominal;
 
 # The symbol of what no backend ever sees.
@@ -63,7 +58,7 @@ impl DefinitionChecks for Checker {
         self.generics.stack = [];
         self.generics.validating = True;
         let saved_checked = self.generics.aug.swap_checked(False);
-        let sig = throwaway_sig(self, decl, nominal, name);
+        let sig = collect_fns.instance_sig(self, decl, nominal, name, THROWAWAY);
         let id = len(self.sigs);
         self.sigs.append(sig);
         let _ = self.check_function(decl, id);
@@ -100,8 +95,7 @@ fn check_defaults(c: Checker, id: int, info: TraitInfo) {
         c.generics.validating = True;
         c.check_at_definition(method.decl, nominal, [("Self", self_ty)], name);
         # The functions the body requests are built for their mistakes only.
-        let built: list<HirFunction> = [];
-        c.check_instances(built);
+        let _ = c.drain_queues();
         c.generics.validating = saved_flag;
         if c.generics.errors != before {
             failed.append(index);
@@ -111,35 +105,6 @@ fn check_defaults(c: Checker, id: int, info: TraitInfo) {
     for index in failed {
         info.methods[index].poisoned = True;
     }
-}
-
-# The signature of `decl` as the throwaway function `name`.
-fn throwaway_sig(c: Checker, decl: FnDecl, nominal: Nominal | None, name: str) -> FnSig {
-    let mut self_ty: int | None = None;
-    if nominal is not None {
-        self_ty = c.types.nominal_ty(nominal);
-    }
-    let params: list<ParamSig> = [];
-    for param in decl.params {
-        let ty = collect_fns.param_type(c, param, self_ty);
-        params.append(ParamSig(
-            name=param.name.as_str(),
-            ty=ty,
-            span=param.name.span,
-            default=c.constant_default(param.default, ty),
-        ));
-    }
-    let written = decl.ret;
-    let ret = if written is None { types_defs.TYPE_UNIT } else { c.resolve_type(written) };
-    return FnSig(
-        name=name,
-        symbol=THROWAWAY,
-        params=params,
-        ret=ret,
-        name_span=decl.name.span,
-        self_ty=self_ty,
-        has_receiver=decl.is_method(),
-    );
 }
 
 # A struct standing for a type parameter `name` with the bounds `bounds`: it has no
