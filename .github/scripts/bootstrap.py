@@ -682,14 +682,23 @@ def check_summary(descriptor: int, path: Path) -> None:
         raise BootstrapError(f"cannot write the summary to {path}: not a regular file with exactly one name")
 
 
-def open_summary(path: Path) -> int:
+def check_not_lock(descriptor: int, path: Path, lock: int, work_dir: Path) -> None:
+    """Refuses an open summary file that is the lock file. `check_paths` compares
+    their names before the lock file exists, and a file system may take two
+    spellings, such as `work.lock` and `WORK.LOCK`, for one name."""
+    if os.path.sameopenfile(descriptor, lock):
+        raise BootstrapError(f"summary file {path} is the same file as {lock_file(work_dir)}")
+
+
+def open_summary(path: Path, lock: int, work_dir: Path) -> int:
     """Opens the summary file, which stays open for the whole run, so that what
-    gets written to is what was checked."""
+    gets written to is what was checked. `lock` holds the lock of `work_dir`."""
     with reporting(f"cannot write the summary to {path}"):
         # Without O_NONBLOCK this would wait for somebody to read from a pipe.
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK
         descriptor = os.open(path, flags, 0o666)
         try:
+            check_not_lock(descriptor, path, lock, work_dir)
             check_summary(descriptor, path)
         except BaseException:
             os.close(descriptor)
@@ -743,7 +752,7 @@ def bootstrap(config: Config, report: Report, summary_file: Path | None = None) 
             lock = lock_work_dir(config.work_dir)
             # Not before: whoever has the lock may be writing to the same file.
             if summary_file is not None:
-                summary = open_summary(summary_file)
+                summary = open_summary(summary_file, lock, config.work_dir)
             Bootstrap(config, report).run()
     except BootstrapError as err:
         report.failure = str(err)
@@ -1373,8 +1382,9 @@ def test_lock(fixture: Fixture) -> None:
 def test_summary_file(fixture: Fixture) -> None:
     root, work, summary = fixture.root, fixture.work, fixture.summary
     inside = f"is inside the work directory {work}"
-    # Not even when the directory is yet to be made.
+    # Not even when the directory is yet to be made, nor is the lock file made for it.
     fixture.refuses(inside, summary=work / "summary.md")
+    fixture.refuses("is the same file as", summary=lock_file(work))
     expect(not work.exists() and not lock_file(work).exists())
     (root / "alias").symlink_to(work)
     fixture.refuses(inside, summary=root / "alias" / "summary.md")
@@ -1422,9 +1432,11 @@ def test_summary_file(fixture: Fixture) -> None:
         os.close(reader)
 
     # Others may append to the file as well.
-    descriptor = open_summary(summary)
+    lock = lock_work_dir(work)
+    descriptor = open_summary(summary, lock, work)
     flags = fcntl.fcntl(descriptor, fcntl.F_GETFL)
     os.close(descriptor)
+    os.close(lock)
     summary.unlink()
     expect(flags & os.O_APPEND, flags)
 
@@ -1438,6 +1450,52 @@ def test_summary_file(fixture: Fixture) -> None:
     text = summary.read_text(encoding="utf-8")
     expect(f"has no {MARKER}" in text, text)
     expect(format_summary(Report()).splitlines()[2] == "**the run was interrupted**")
+
+
+def test_lock_alias(fixture: Fixture) -> None:
+    """A summary file that turns out to be the lock file once that exists, as
+    `WORK.LOCK` does on a file system that ignores case."""
+    from unittest import mock
+
+    work, lock, alias = fixture.work, lock_file(fixture.work), fixture.root / "WORK.LOCK"
+    lock_before = lock_work_dir
+
+    def lock_with_alias(path: Path) -> int:
+        descriptor = lock_before(path)
+        # Such a file system already has it; elsewhere a link stands in.
+        if not alias.exists():
+            alias.symlink_to(lock)
+        return descriptor
+
+    message = f"summary file {alias} is the same file as {lock}"
+    opened = len(os.listdir("/dev/fd"))
+    for text in ("", "precious"):
+        with mock.patch.dict(globals(), lock_work_dir=lock_with_alias):
+            fixture.fails("", message, summary=alias)
+        expect(fixture.calls() == "" and not work.exists(), "a refused run went on")
+        expect(lock.read_text() == text, lock.read_text())
+        expect(len(os.listdir("/dev/fd")) == opened, "a descriptor was left open")
+        alias.unlink()
+        lock.write_text("precious")
+
+    # Under its own name, and with nothing but the open files to tell.
+    held = lock_work_dir(work)
+    try:
+        for name in (lock, fixture.root / "linked"):
+            if name != lock:
+                os.link(lock, name)
+            try:
+                os.close(open_summary(name, held, work))
+            except BootstrapError as err:
+                expect(str(err) == f"summary file {name} is the same file as {lock}", err)
+            else:
+                expect(False, f"{name} was opened")
+        (fixture.root / "linked").unlink()
+        os.close(open_summary(fixture.summary, held, work))
+    finally:
+        os.close(held)
+    expect(lock.read_text() == "precious", lock.read_text())
+    expect(len(os.listdir("/dev/fd")) == opened, "a descriptor was left open")
 
 
 def test_file_errors(fixture: Fixture) -> None:
@@ -1518,6 +1576,7 @@ def self_test() -> int:
         test_marker,
         test_lock,
         test_summary_file,
+        test_lock_alias,
         test_file_errors,
         test_command_line,
     ):
