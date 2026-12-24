@@ -120,8 +120,9 @@ WORK_DIRS = (
 
 # A control sequence of a terminal: colors, but also cursor movements.
 CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-# The title of each test binary in the output of `cargo test`.
-HEADING_RE = re.compile(r"^ *(?:Running|Doc-tests) (.+)$", re.M)
+# The title of the tests of each binary, and of each crate's documentation, in
+# the output of `cargo test`.
+HEADING_RE = re.compile(r"^ *(Running|Doc-tests) (.+)$", re.M)
 GOLDEN_TITLE_RE = re.compile(r"tests/golden\.rs \(.+\)")
 GOLDEN_RESULT_RE = re.compile(
     r"test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; "
@@ -293,6 +294,11 @@ def describe_difference(left_name: str, left: bytes, right_name: str, right: byt
     )
 
 
+def plain_text(log: str) -> str:
+    """A log without control sequences, and with `\\n` at the end of every line."""
+    return CSI_RE.sub("", log).replace("\r\n", "\n").replace("\r", "\n")
+
+
 def golden_passed(log: str) -> int:
     """The number of golden cases that passed, from the output of `cargo test`.
 
@@ -301,8 +307,12 @@ def golden_passed(log: str) -> int:
     the external compiler: only then are there no `wasm/` cases for `--skip` to
     filter out.
     """
-    parts = HEADING_RE.split(CSI_RE.sub("", log))
-    blocks = [text for title, text in zip(parts[1::2], parts[2::2]) if GOLDEN_TITLE_RE.fullmatch(title)]
+    parts = HEADING_RE.split(plain_text(log))
+    blocks = [
+        text
+        for kind, title, text in zip(parts[1::3], parts[2::3], parts[3::3])
+        if kind == "Running" and GOLDEN_TITLE_RE.fullmatch(title)
+    ]
     results = [line for text in blocks for line in text.split("\n") if line.startswith("test result:")]
     if len(blocks) != 1 or len(results) != 1:
         raise BootstrapError("golden test summary not found in the output of cargo test")
@@ -451,7 +461,7 @@ def prepare_work_dir(work_dir: Path) -> None:
 
 def failure_excerpt(log: str) -> str:
     """The end of a log, from the list of failed tests on when there is one."""
-    lines = CSI_RE.sub("", log).splitlines()
+    lines = plain_text(log).splitlines()
     failures = [i for i, line in enumerate(lines) if line == "failures:"]
     start = max(failures[0], len(lines) - 400) if failures else max(0, len(lines) - 60)
     return "\n".join(lines[start:])
@@ -664,14 +674,40 @@ def format_summary(report: Report) -> str:
     return "\n".join(lines) + "\n"
 
 
-def append_summary(path: Path, report: Report) -> str | None:
-    """Appends the summary to `path`; returns what went wrong instead of raising,
-    as this also runs while the failure of the run itself is on its way up."""
+def check_summary(descriptor: int, path: Path) -> None:
+    """Requires an open summary file to be a regular one with no other name: that
+    could be a file in the work directory, whether the run knows it or not."""
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise BootstrapError(f"cannot write the summary to {path}: not a regular file with exactly one name")
+
+
+def open_summary(path: Path) -> int:
+    """Opens the summary file, which stays open for the whole run, so that what
+    gets written to is what was checked."""
+    with reporting(f"cannot write the summary to {path}"):
+        # Without O_NONBLOCK this would wait for somebody to read from a pipe.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK
+        descriptor = os.open(path, flags, 0o666)
+        try:
+            check_summary(descriptor, path)
+        except BaseException:
+            os.close(descriptor)
+            raise
+    return descriptor
+
+
+def append_summary(descriptor: int, path: Path, report: Report) -> str | None:
+    """Appends the summary and closes the file; returns what went wrong instead
+    of raising, as the failure of the run itself may be on its way up."""
     try:
-        with path.open("a", encoding="utf-8", errors="backslashreplace") as out:
+        with open(descriptor, "a", encoding="utf-8", errors="backslashreplace") as out:
+            check_summary(descriptor, path)
             out.write(format_summary(report))
+    except BootstrapError as err:
+        return str(err)
     except OSError as err:
-        return f"cannot write the summary to {path}: {err.strerror}"
+        return f"cannot write the summary to {path}: {err}"
     return None
 
 
@@ -692,11 +728,7 @@ def check_paths(config: Config, summary_file: Path | None) -> None:
         return
     if is_inside(summary_file, config.work_dir):
         raise BootstrapError(f"summary file {summary_file} is inside the work directory {config.work_dir}")
-    if summary_file.is_dir() or not summary_file.parent.is_dir():
-        raise BootstrapError(f"summary file {summary_file} is a directory, or is in none")
-    # Two names of one file need not be links that `is_inside` can follow.
-    others = [*inputs.values(), lock_file(config.work_dir), *(config.work_dir / name for name in WORK_FILES)]
-    for path in others:
+    for path in (*inputs.values(), lock_file(config.work_dir)):
         if same_file(summary_file, path):
             raise BootstrapError(f"summary file {summary_file} is the same file as {path}")
 
@@ -708,14 +740,16 @@ def bootstrap(config: Config, report: Report, summary_file: Path | None = None) 
         with reporting("bootstrap"):
             config = dataclasses.replace(config, work_dir=canonical_work_dir(config.work_dir))
             check_paths(config, summary_file)
-            summary = summary_file
             lock = lock_work_dir(config.work_dir)
+            # Not before: whoever has the lock may be writing to the same file.
+            if summary_file is not None:
+                summary = open_summary(summary_file)
             Bootstrap(config, report).run()
     except BootstrapError as err:
         report.failure = str(err)
         raise
     finally:
-        problem = append_summary(summary, report) if summary else None
+        problem = None if summary is None else append_summary(summary, summary_file, report)
         if lock is not None:
             os.close(lock)
         if problem and not report.finished:
@@ -811,7 +845,7 @@ class Fixture:
         )
 
     def set_plan(self, plan: str) -> None:
-        (self.root / "plan").write_text(plan)
+        (self.root / "plan").write_bytes(os.fsencode(plan))
         (self.root / "calls").write_text("")
 
     def calls(self) -> str:
@@ -965,6 +999,9 @@ def test_golden_summary() -> None:
         # Other test binaries have summaries of their own.
         other + result.format("ok", 5, 0, 3, 0, 1) + title + good + other + result.format("ok", 4, 0, 2, 0, 0),
         title + good + doc_tests + result.format("ok", 1, 0, 0, 0, 0),
+        "   Doc-tests tests/golden.rs (x)\n" + result.format("ok", 1, 0, 0, 0, 0) + title + good,
+        (other + good + title + "running 9 tests\n" + good).replace("\n", "\r\n"),
+        "    Building [=====>  ] 9/10\r" + title + good,
     ):
         expect(golden_passed(log) == 9, log)
     missing = "golden test summary not found"
@@ -977,6 +1014,8 @@ def test_golden_summary() -> None:
         (title + other + good, missing),
         (other + good + title, missing),
         (title + doc_tests + good, missing),
+        (title.replace("Running", "Doc-tests") + good, missing),
+        ((title + good).replace("\n", "\r\n").replace("finished", "\r\nfinished"), unreadable),
         (title.replace("golden.rs", "golden.rs.bak") + good, missing),
         (title.replace("golden.rs", "golden_rs") + good, missing),
         (title.replace("tests/", "more/tests/") + good, missing),
@@ -1004,6 +1043,16 @@ def test_golden_summary() -> None:
             expect(message in str(err), f"expected {message!r} in {str(err)!r}")
         else:
             raise AssertionError(f"accepted: {log!r}")
+
+
+def test_failure_excerpt() -> None:
+    lines = [f"line {number}" for number in range(100)]
+    expect(failure_excerpt("\n".join(lines)).split("\n") == lines[-60:])
+    log = "\x1b[1mtest a\x1b[0m\r\nfailures:\r\n\r\na: \x1b[31mwrong\x1b[0m\r\n" + "more\r\n" * 70
+    shown = failure_excerpt(log).split("\n")
+    expect(shown == ["failures:", "", "a: wrong", *["more"] * 70], shown)
+    shown = failure_excerpt(log + "more\r\n" * 400).split("\n")
+    expect(shown == ["more"] * 400, len(shown))
 
 
 def test_settings() -> None:
@@ -1193,10 +1242,21 @@ def test_work_dir(fixture: Fixture) -> None:
         (work / name).mkdir()
         fixture.refuses(f"holds {name}, which is not from this script")
         (work / name).rmdir()
+    staging.symlink_to(work / "logs")
+    fixture.refuses(f"holds {staging.name}, which is not from this script")
+    staging.unlink()
     staging.mkdir()
-    (staging / "notes.txt").touch()
-    fixture.refuses(f"holds {staging.name}/notes.txt, which is not from this script")
-    (staging / "notes.txt").unlink()
+    for name in ("notes.txt", "out.o", "out.tmp", "out.tmp-1", "out.tmp1.old", "logout"):
+        (staging / name).touch()
+        fixture.refuses(f"holds {staging.name}/{name}, which is not from this script")
+        (staging / name).unlink()
+    for name in ("out", "out.tmp1"):
+        (staging / name).symlink_to(outside)
+        fixture.refuses(f"holds {staging.name}/{name}, which is not from this script")
+        (staging / name).unlink()
+        (staging / name).mkdir()
+        fixture.refuses(f"holds {staging.name}/{name}, which is not from this script")
+        (staging / name).rmdir()
     # Nor does a known name make a link or a directory one of its files.
     for name in ("stage3", "stage3.ll", "logs/stage0-emit-ir.log"):
         (work / name).unlink()
@@ -1230,7 +1290,7 @@ def test_marker(fixture: Fixture) -> None:
     copy = root / "marker"
     copy.write_bytes(text)
     # The size of a link is the length of what it says: here the right one.
-    marker.symlink_to("/" * (len(text) - len(str(copy))) + str(copy))
+    marker.symlink_to("/" * (len(text) - len(os.fsencode(copy))) + str(copy))
     expect(marker.lstat().st_size == len(text) and marker.read_bytes() == text)
     fixture.refuses(not_its_own)
     marker.unlink()
@@ -1264,10 +1324,16 @@ def test_lock(fixture: Fixture) -> None:
     (root / "alias").symlink_to(root)
     lock = lock_work_dir(work)
     try:
+        in_use = f"work directory {work} is in use by another run"
         for name in ("work", "alias/work"):
-            fixture.refuses(f"work directory {work} is in use by another run", work_dir=root / name)
+            fixture.refuses(in_use, work_dir=root / name)
+        # Nor does it write to a summary, which may well be the same one.
+        fixture.refuses(in_use, summary=fixture.summary)
+        expect(not fixture.summary.exists())
+        fixture.summary.write_text("of the first run\n")
+        fixture.refuses(in_use, summary=fixture.summary)
         before = fixture.snapshot()
-        done = fixture.command_line()
+        done = fixture.command_line("--summary-file", fixture.summary)
         expect(done.returncode == 1 and "is in use by another run" in done.stderr, done)
         expect(fixture.snapshot() == before, "a second run changed the directory")
         # Another directory has another lock.
@@ -1278,12 +1344,12 @@ def test_lock(fixture: Fixture) -> None:
     # Held until the summary is written, and not any longer.
     held = []
 
-    def write_and_try(path: Path, report: Report) -> str | None:
+    def write_and_try(*arguments: object) -> str | None:
         try:
             os.close(lock_work_dir(work))
         except BootstrapError as err:
             held.append(str(err))
-        return append_summary_before(path, report)
+        return append_summary_before(*arguments)
 
     append_summary_before = append_summary
     with mock.patch.dict(globals(), append_summary=write_and_try):
@@ -1318,12 +1384,49 @@ def test_summary_file(fixture: Fixture) -> None:
         fixture.refuses(inside, summary=work / name)
         fixture.refuses(inside, summary=root / "alias" / name)
     fixture.refuses(inside, summary=root / "to-marker")
-    os.link(work / "stage3.ll", root / "stage3-link")
-    fixture.refuses(f"is the same file as {work}/stage3.ll", summary=root / "stage3-link")
     for name in ("stage0", "runtime.a", ENTRY, "work.lock"):
         fixture.refuses("is the same file as", summary=root / name)
-    fixture.refuses("is a directory, or is in none", summary=root)
-    fixture.refuses("is a directory, or is in none", summary=root / "none" / "summary.md")
+        for link in (os.symlink, os.link):
+            link(root / name, root / "to-input")
+            fixture.refuses("is the same file as", summary=root / "to-input")
+            (root / "to-input").unlink()
+    fixture.refuses(f"cannot write the summary to {root}: ", summary=root)
+    fixture.refuses("cannot write the summary to ", summary=root / "none" / "summary.md")
+
+    # A file in the directory under a name outside of it, known to the run or
+    # not, and also when the directory itself is refused.
+    second = root / "second-name"
+    several = f"cannot write the summary to {second}: not a regular file with exactly one name"
+    for name in ("stage3.ll", MARKER, "notes.md", "logs/stage0-emit-ir.log", "logs/notes.md"):
+        if name.endswith("notes.md"):
+            (work / name).write_text("precious")
+        os.link(work / name, second)
+        fixture.refuses(several, summary=second)
+        text = (work / MARKER).read_bytes()
+        if name != MARKER:
+            (work / MARKER).unlink()
+            fixture.refuses(several, summary=second)
+            (work / MARKER).write_bytes(text)
+        second.unlink()
+        if name.endswith("notes.md"):
+            (work / name).unlink()
+
+    # A pipe, whether or not somebody reads from it.
+    pipe = root / "pipe"
+    os.mkfifo(pipe)
+    fixture.refuses(f"cannot write the summary to {pipe}: ", summary=pipe)
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        fixture.refuses(f"cannot write the summary to {pipe}: not a regular file", summary=pipe)
+    finally:
+        os.close(reader)
+
+    # Others may append to the file as well.
+    descriptor = open_summary(summary)
+    flags = fcntl.fcntl(descriptor, fcntl.F_GETFL)
+    os.close(descriptor)
+    summary.unlink()
+    expect(flags & os.O_APPEND, flags)
 
     # A directory that is refused gets no summary, but the one outside tells.
     (work / MARKER).unlink()
@@ -1332,7 +1435,8 @@ def test_summary_file(fixture: Fixture) -> None:
     fixture.fails("", f"has no {MARKER}", summary=summary)
     after = {name: item for name, item in fixture.snapshot().items() if name.startswith("work")}
     expect(after == before, after)
-    expect(f"has no {MARKER}" in summary.read_text(), summary.read_text())
+    text = summary.read_text(encoding="utf-8")
+    expect(f"has no {MARKER}" in text, text)
     expect(format_summary(Report()).splitlines()[2] == "**the run was interrupted**")
 
 
@@ -1349,11 +1453,16 @@ def test_file_errors(fixture: Fixture) -> None:
 
     # A summary that cannot be written fails a run that passed, and is told
     # apart from what made another one fail.
-    blocked = on("stage0 emit-ir", f'mkdir "{summary}"')
+    blocked = on("stage0 emit-ir", f'rm "{summary}"')
     problem = f"cannot write the summary to {summary}: "
     report, err = fixture.run(blocked, summary=summary, golden=False)
     expect(report.finished and problem in str(err) and fixture.stderr == "", (err, fixture.stderr))
-    summary.rmdir()
+    expect(not summary.exists())
+    linked = on("stage0 emit-ir", f'ln "{summary}" "{work}/notes.md"')
+    report, err = fixture.run(linked, summary=summary, golden=False)
+    expect(report.finished and problem in str(err), err)
+    expect((work / "notes.md").read_bytes() == b"")
+    (work / "notes.md").unlink()
     fixture.fails(blocked + on("stage0 build", "code=1"), "stage0 build stage1 exited with status 1", summary=summary)
     expect(fixture.stderr.startswith(problem), fixture.stderr)
 
@@ -1395,7 +1504,7 @@ def test_command_line(fixture: Fixture) -> None:
 
 
 def self_test() -> int:
-    for test in (test_first_difference, test_shown_differences, test_golden_summary, test_settings):
+    for test in (test_first_difference, test_shown_differences, test_golden_summary, test_failure_excerpt, test_settings):
         test()
     for test in (
         test_passing_run,
@@ -1413,7 +1522,10 @@ def self_test() -> int:
         test_command_line,
     ):
         with tempfile.TemporaryDirectory(prefix="typhoon-bootstrap-test-") as tmp:
-            test(Fixture(Path(tmp).resolve()))
+            # A name whose length in bytes is not the one in characters.
+            root = Path(tmp).resolve() / os.fsdecode("a \u6728".encode())
+            root.mkdir()
+            test(Fixture(root))
     print("bootstrap.py self-test OK")
     return 0
 
