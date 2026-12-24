@@ -59,6 +59,7 @@ fn test_the_steps_of_a_function() {
     let c = d.checker;
     c.fn_state.reflect.unroll_steps = 4094;
     t.check_true(charge(c, 4) == [True, True, False, False], "4096 steps");
+    t.check_true(not reflect_budget.charge_const_step(c, (0, 0, 2)), "nor for another construct");
     t.check_true(c.fn_state.reflect.unroll_steps == 4096, "the steps of the function");
     t.check_true(c.generics.reflect.program_steps == 2, "the steps of the program");
     let expected = [
@@ -83,6 +84,7 @@ fn test_the_steps_of_a_program() {
     t.check_lines(diags(d), [], "not reported while a template is checked");
     c.generics.must_use.in_pass = False;
     t.check_true(charge(c, 2) == [False, False], "none left");
+    t.check_true(not reflect_budget.charge_const_step(c, (0, 0, 2)), "nor for another construct");
     c.fn_state = FnState.new("g", types_defs.TYPE_UNIT);
     t.check_true(charge(c, 1) == [False], "nor in another function");
     let expected = [

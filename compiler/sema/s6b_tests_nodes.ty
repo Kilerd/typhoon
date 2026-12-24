@@ -1,6 +1,8 @@
 # Self-tests of the constructs of compile-time reflection where a budget runs out, one statement at
 # a time.
 
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
 import sema.hir_nodes.HirStmt;
 import sema.mod_tests_support as t;
 import sema.s1a_tests_open.Opened;
@@ -148,6 +150,63 @@ fn test_hidden_locals() {
     ], "hidden locals");
 }
 
+# The values that the statement `stmt` stores in locals, in the order they are written.
+fn stored_values(stmt: HirStmt, out: list<HirExpr>) {
+    match stmt {
+        HirStmt.Assign(value=value, ..) => { out.append(value); }
+        HirStmt.Group(block) => {
+            for inner in block.stmts {
+                stored_values(inner, out);
+            }
+        }
+        HirStmt.Switch(cases=cases, default=default, ..) => {
+            for arm in cases {
+                stored_values(HirStmt.Group(arm.body), out);
+            }
+            stored_values(HirStmt.Group(default), out);
+        }
+        _ => {}
+    }
+}
+
+# Where the values read through descriptors are, which only debugging sees.
+fn test_spans_of_reads() {
+    let table = [
+        ("let a = @union_tag(u);", ["@union_tag(u)"]),
+        (
+            "const for f in @fields(S) { let a = @field(s, f); }",
+            ["@field(s, f)", "@field(s, f)"],
+        ),
+        ("const for m in @tuple_fields(tuple<int>) { let a = @field(w, m); }", ["@field(w, m)"]),
+        (
+            "const match u as v(p) { const for f in @variant_fields(v) { let a = @field(p, f); } }",
+            ["u", "@field(p, f) of p"],
+        ),
+    ];
+    for row in table {
+        let (text, expected) = row;
+        let decls = ["struct S { x: int, y: int }", "union U { A, B(int) }"];
+        let f = open(decls, "(s: S, u: U, w: tuple<int>)", [text]);
+        let c = f.checker();
+        let (stmt, _) = c.check_stmt(f.decl.body.stmts[0]);
+        let values: list<HirExpr> = [];
+        if stmt is not None {
+            stored_values(stmt, values);
+        }
+        let spans: list<str> = [];
+        for value in values {
+            let at = t.span_text(f.merged.sources, value.span);
+            match value.kind {
+                HirExprKind.EnumField(value=read, ..) => {
+                    spans.append(f"{at} of {t.span_text(f.merged.sources, read.span)}");
+                }
+                _ => { spans.append(at); }
+            }
+        }
+        t.check_lines(spans, expected, text);
+    }
+}
+
 # The two names of a `const match` that are the same: which of them each label is at.
 fn test_the_same_name_twice() {
     let f = opened("const match u as f(f) { }");
@@ -164,4 +223,5 @@ pub fn run() {
     test_the_state_between_variants();
     test_hidden_locals();
     test_the_same_name_twice();
+    test_spans_of_reads();
 }

@@ -325,7 +325,7 @@ fn test_writes_a_struct_what_is_right() {
     tests.accepts(
         "writes: a struct, what is right",
         [
-            "struct L { a: int, b: list<int> }",
+            "struct L { b: list<int> }",
             "struct E2 { a: int }",
             "struct O { a: float | None }",
         ],
@@ -339,6 +339,7 @@ fn test_writes_a_struct_what_is_right() {
             "    @field(o, f) = 2.5;",
             "}",
             "const for f in @fields(L) {",
+            "    @field(l, f) = [];",
             "}",
         ],
         [
@@ -346,6 +347,7 @@ fn test_writes_a_struct_what_is_right() {
             "  s:E2.a = 1:int",
             "  o:O.a = None:float | None",
             "  o:O.a = some(2.5:float):float | None",
+            "  l:L.b = []:list<int>",
         ],
     );
 }
@@ -408,7 +410,7 @@ fn test_type_names_types() {
             "let a = @type_name(tuple<U, E>);",
             "let a = @type_name(Result<Box<int>, str>);",
             "let a = @type_name(set<bytes>);",
-            "let a = @type_name(nope);",
+            "let a: int = @type_name(nope);",
         ],
         [
             "`bytes` cannot be a set element / ^[set<bytes>] `bytes` is not hashable / note: `bytes` is mutable and does not implement `Hash`; use a `str` key, such as the `Ok` value of `b.decode()`, or `repr(b)` for arbitrary binary data / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
@@ -484,7 +486,8 @@ fn test_opaque_type_parameters() {
             "let a = @type_name(list<K>);",
             "let a = @type_name(int);",
             "let a = @union_tag(x);",
-            "let a = @union_tag(o);",
+            "let a: str = @union_tag(o);",
+            "let a = @union_tag(1);",
             "let a = @union_tag(y);",
             "let a = @union_tag(u);",
             "const for f in @fields(E2) {",
@@ -493,6 +496,8 @@ fn test_opaque_type_parameters() {
             "}",
         ],
         [
+            "mismatched types: expected `str`, found `int` / ^[@union_tag(o)] expected `str`, found `int`",
+            "`@union_tag(...)` requires a `union` value, found `int` / ^[1] expected a `union`, found `int`",
             "`@field` descriptor `f` belongs to `E2`, not `T` / ^[@field(x, f)] target has type `T`",
             "`@field` descriptor `f` belongs to `E2`, not `list<K>` / ^[@field(y, f)] target has type `list<K>`",
         ],

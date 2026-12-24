@@ -391,6 +391,9 @@ fn test_mistakes_in_instances() {
             "struct => { }",
             "int => { let b: str = x; } }",
             "    const match x as v(p) { print(v.name); }",
+            "    const match x as v(v) { }",
+            "    const for f in @fields(T) { const for g in @variant_fields(f) { } }",
+            "    let d = @field(x, zz);",
             "    let c = const build T for f { 1 };",
             "    1",
             "}",
@@ -400,13 +403,21 @@ fn test_mistakes_in_instances() {
             "`@fields(...)` requires a `struct` type, found `int` / ^[T] expected a `struct`, found `int` / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
             "mismatched types: expected `str`, found `int` / ^[x] expected `str`, found `int` / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
             "`const match ... as v(payload)` requires a `union` value, found `int` / ^[x] expected a `union`, found `int` / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "compile-time descriptor `v` shadows an existing `v` in scope / ^[v] shadows the variant descriptor in the same header / -[v] previous descriptor bound here / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "`const match ... as v(payload)` requires a `union` value, found `int` / ^[x] expected a `union`, found `int` / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "`@fields(...)` requires a `struct` type, found `int` / ^[T] expected a `struct`, found `int` / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "`zz` is not a compile-time field descriptor / ^[zz] expected a field descriptor from `const for` or `const build` / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
             "`const build` requires a `struct`, `tuple`, union variant, or enum member descriptor, found `int` / ^[T] cannot construct `int` with `const build` / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
             "mismatched types: expected `int`, found `str` / ^[@field(x, f)] expected `int`, found `str` / -[f(S(a=1, b=\"x\"))] `f<S>` instantiated here / note: in instantiation of `f<S>`",
             "`const match ... as v(payload)` requires a `union` value, found `S` / ^[x] expected a `union`, found `S` / -[f(S(a=1, b=\"x\"))] `f<S>` instantiated here / note: in instantiation of `f<S>`",
+            "`const match ... as v(payload)` requires a `union` value, found `S` / ^[x] expected a `union`, found `S` / -[f(S(a=1, b=\"x\"))] `f<S>` instantiated here / note: in instantiation of `f<S>`",
+            "`@variant_fields(...)` requires a union variant descriptor, found `f` / ^[f] not a union variant descriptor / -[f(S(a=1, b=\"x\"))] `f<S>` instantiated here / note: in instantiation of `f<S>`",
             "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int` / -[f(S(a=1, b=\"x\"))] `f<S>` instantiated here / note: in instantiation of `f<S>`",
             "`@fields(...)` requires a `struct` type, found `str` / ^[T] expected a `struct`, found `str` / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>`",
             "`const match` on type `str` has no matching arm / ^[T] no arm matches `str` / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>` / help: add an arm for `str` or a wildcard `_ => { ... }` arm",
             "`const match ... as v(payload)` requires a `union` value, found `str` / ^[x] expected a `union`, found `str` / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>`",
+            "`const match ... as v(payload)` requires a `union` value, found `str` / ^[x] expected a `union`, found `str` / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>`",
+            "`@fields(...)` requires a `struct` type, found `str` / ^[T] expected a `struct`, found `str` / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>`",
             "`const build` requires a `struct`, `tuple`, union variant, or enum member descriptor, found `str` / ^[T] cannot construct `str` with `const build` / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>`",
         ],
     );
@@ -431,10 +442,16 @@ fn test_names_that_patterns_bind() {
             "C => { }",
             "D => { }",
             "_ => { } } }",
-            "        Result<E, F> => { const match T {",
+            "        Result<E, F> => {",
+            "            const match T {",
             "E => { }",
             "F => { }",
-            "_ => { } } }",
+            "_ => { } }",
+            "            const match T {",
+            "Result<int, E> => { }",
+            "Result<int, str> => { }",
+            "_ => { } }",
+            "        }",
             "        G | None => { const match T {",
             "G => { }",
             "_ => { } } }",
@@ -444,6 +461,12 @@ fn test_names_that_patterns_bind() {
             "_ => { } } }",
             "    }",
             "    const match u as v(p) { let a: str = 1; }",
+            "    const for f in @fields(S) {",
+            "        const if T == int { const match T {",
+            "f.Type => { }",
+            "int => { }",
+            "_ => { } } }",
+            "    }",
             "    const match nope as v(p) { let v = 1; }",
             "    const match print(1) as v(p) { let v = 1; }",
             "    const match int {",
@@ -454,6 +477,7 @@ fn test_names_that_patterns_bind() {
         ],
         [
             "cannot find type `H` in this scope / ^[H] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "type pattern binding `E` shadows type `E` in scope / ^[E] `E` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == E`",
             "cannot find type `K` in this scope / ^[K] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
             "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
             "cannot find value `nope` in this scope / ^[nope] not found in this scope",
@@ -527,6 +551,36 @@ fn test_what_may_have_become_none() {
     );
 }
 
+fn test_mistakes_about_descriptors_in_an_instance() {
+    tests.rejects(
+        "mistakes about descriptors in an instance",
+        [
+            "union U { A }",
+            "enum E { X }",
+            "struct S { a: int }",
+            "fn f<T>(x: T, u: U, e: E) {",
+            "    const for f in @fields(S) {",
+            "        f = 1;",
+            "        f.name = 1;",
+            "        let a = @field(x, f);",
+            "        let a = @field(u, f);",
+            "        let a = @field(e, f);",
+            "    }",
+            "    let a = @union_tag(x);",
+            "}",
+            "fn main() { f(1, U.A, E.X); }",
+        ],
+        [
+            "cannot assign to compile-time descriptor `f` / ^[f] compile-time descriptors are immutable / -[f(1, U.A, E.X)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "cannot assign to compile-time descriptor property `f.name` / ^[f.name] compile-time descriptor properties are read-only / -[f(1, U.A, E.X)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "`@field` descriptor `f` belongs to `S`, not `int` / ^[@field(x, f)] target has type `int` / -[f(1, U.A, E.X)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "`@field` on a union requires a payload handle from `const match ... as v(payload)` / ^[u] this is a union value, not a payload handle / -[f(1, U.A, E.X)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "`@field` cannot be used on pure `enum` `E` / ^[e] pure enums have no payload fields / -[f(1, U.A, E.X)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "`@union_tag(...)` requires a `union` value, found `int` / ^[x] expected a `union`, found `int` / -[f(1, U.A, E.X)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+        ],
+    );
+}
+
 pub fn run() {
     test_what_depends_on_a_type_parameter_is_not_checked();
     test_what_each_instance_takes();
@@ -539,4 +593,5 @@ pub fn run() {
     test_names_that_patterns_bind();
     test_values_without_an_else();
     test_what_may_have_become_none();
+    test_mistakes_about_descriptors_in_an_instance();
 }
