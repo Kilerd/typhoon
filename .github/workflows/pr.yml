@@ -255,10 +255,11 @@ jobs:
             --head "target/wasm32-unknown-unknown/wasm-release/typhoon_runtime.wasm"
 
   # Bootstraps the self-hosted compiler (rules in .github/scripts/bootstrap.py):
-  # stage0, the Rust compiler, builds stage1, which builds stage2, which builds
-  # stage3. All four must emit the same IR for compiler/main.ty and stage2 must
-  # equal stage3 byte for byte; stage1 and stage2 must pass the native golden
-  # suite. The run writes its timings and hashes to $GITHUB_STEP_SUMMARY.
+  # stage0, the compiler of the release that .github/bootstrap-seed.json pins by
+  # its SHA-256, builds stage1, which builds stage2, which builds stage3. These
+  # three must emit the same IR for compiler/main.ty and stage2 must equal stage3
+  # byte for byte; stage1 and stage2 must pass the native golden suite. The run
+  # writes its timings and hashes to $GITHUB_STEP_SUMMARY.
   bootstrap:
     name: bootstrap
     runs-on: ubuntu-latest
@@ -292,8 +293,15 @@ jobs:
       - name: Self-test bootstrap verification script
         run: python3 .github/scripts/bootstrap.py --self-test
 
-      - name: Build stage0 compiler and runtime (release)
-        run: cargo build --release --locked -p typhoon -p typhoon-runtime
+      # bootstrap.py checks the SHA-256 of what is in the cache in every run.
+      - name: Cache the stage0 seed
+        uses: actions/cache@v4
+        with:
+          path: .typhoon-seed-cache
+          key: bootstrap-seed-${{ runner.os }}-${{ hashFiles('.github/bootstrap-seed.json') }}
+
+      - name: Build runtime (release)
+        run: cargo build --release --locked -p typhoon-runtime
 
       - name: Build the golden suite
         run: cargo test --locked --workspace --test golden --no-run
@@ -301,7 +309,8 @@ jobs:
       - name: Run full stage0 → stage3 bootstrap and golden verification
         run: |
           python3 .github/scripts/bootstrap.py \
-            --stage0 target/release/typhoon \
+            --seed \
+            --seed-cache-dir .typhoon-seed-cache \
             --runtime-lib target/release/libtyphoon_runtime.a \
             --work-dir /tmp/typhoon-bootstrap \
             --summary-file "$GITHUB_STEP_SUMMARY"
