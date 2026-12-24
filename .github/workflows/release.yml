@@ -1,0 +1,351 @@
+name: Release
+
+# Bootstraps the self-hosted compiler on Linux and macOS, packages stage2 of
+# each run (rules in .github/scripts/package_release.py) and, for a pushed `v*`
+# tag, publishes the archives as a GitHub Release. Started by hand it is a
+# rehearsal: the same jobs up to the `release-bundle` artifact, which holds
+# everything a release would, and nothing is published.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+# Only `publish` may write, and it only runs for a pushed tag.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+# Names that come from outside, such as the tag, reach a script as environment
+# variables only: a `${{ }}` inside `run:` would be run as part of the script.
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: macos-latest
+            target: darwin-arm64
+    # The same from both platforms.
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      commit: ${{ steps.tag.outputs.commit }}
+    env:
+      TARGET: ${{ matrix.target }}
+      TYPHOON_REQUIRE_WASM: "0"
+      TYPHOON_SKIP_WASM_RUNTIME: "1"
+      # As in the `bootstrap` job of pr.yml: every stage links the runtime of
+      # the release build, and crates/driver is rebuilt whenever this changes.
+      TYPHOON_RUNTIME_LIB: ${{ github.workspace }}/target/release/libtyphoon_runtime.a
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install clang and Boehm GC (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libgc-dev
+
+      - name: Install clang and Boehm GC (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install bdw-gc llvm
+          echo "TYPHOON_CLANG=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+
+      # A rehearsal of a tag is still a rehearsal, so the event counts as well.
+      - name: Choose the tag
+        id: tag
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="dryrun-${GITHUB_SHA:0:7}"
+            echo "DRY_RUN=1" >> "$GITHUB_ENV"
+          fi
+          commit="$(git rev-parse HEAD)"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          {
+            echo "tag=$tag"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Self-test the scripts and check the embedded stdsrc table
+        run: |
+          python3 .github/scripts/package_release.py --self-test
+          python3 .github/scripts/bootstrap.py --self-test
+          python3 .github/scripts/gen_stdsrc.py --check
+
+      - name: Check the version
+        run: |
+          python3 .github/scripts/package_release.py check-version \
+            --tag "$TAG" ${DRY_RUN:+--allow-dry-run} \
+            --cargo-toml Cargo.toml \
+            --cli-ty compiler/driver/cli.ty
+
+      - name: Build stage0 compiler and runtime (release)
+        run: cargo build --release --locked -p typhoon -p typhoon-runtime
+
+      - name: Build the golden suite
+        run: cargo test --locked --workspace --test golden --no-run
+
+      - name: Run full stage0 → stage3 bootstrap and golden verification
+        run: |
+          python3 .github/scripts/bootstrap.py \
+            --stage0 target/release/typhoon \
+            --runtime-lib target/release/libtyphoon_runtime.a \
+            --work-dir /tmp/typhoon-bootstrap \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the shared libraries stage2 needs
+        run: |
+          python3 .github/scripts/package_release.py check-deps \
+            --binary /tmp/typhoon-bootstrap/stage2 \
+            --platform "$TARGET"
+
+      - name: Package stage2
+        env:
+          SOURCE_DATE_EPOCH: "0"
+        run: |
+          python3 .github/scripts/package_release.py package \
+            --binary /tmp/typhoon-bootstrap/stage2 \
+            --license LICENSE \
+            --tag "$TAG" \
+            --target "$TARGET" \
+            --out-dir dist
+
+      # As somebody who downloads the archive would, with a copy of the runtime
+      # and away from the checkout, where the compiler also looks for a build.
+      - name: Compile a program with the packaged compiler
+        run: |
+          seed="$(mktemp -d)"
+          trap 'rm -rf "$seed"' EXIT
+          tar -xzf "dist/typhoon-$TAG-$TARGET.tar.gz" -C "$seed"
+          mkdir "$seed/runtime"
+          cp "$TYPHOON_RUNTIME_LIB" "$seed/runtime/"
+          export TYPHOON_RUNTIME_LIB="$seed/runtime/libtyphoon_runtime.a"
+          cd "$seed"
+          typhoon="$seed/typhoon-$TAG-$TARGET/typhoon"
+          "$typhoon" --version
+          "$typhoon" --self-test
+          cat > squares.ty <<'EOF'
+          fn main() {
+              let squares = [n * n for n in range(1, 6)];
+              print(f"squares: {squares}");
+          }
+          EOF
+          "$typhoon" build squares.ty -o squares
+          output="$(./squares)"
+          echo "$output"
+          if [ "$output" != "squares: [1, 4, 9, 16, 25]" ]; then
+            echo "::error::the packaged compiler built a program that prints something else"
+            exit 1
+          fi
+
+      # `overwrite` lets a job that is run again replace its own artifact.
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  # Puts together what `publish` uploads, also in a rehearsal: the archives of
+  # both platforms, their checksums and the text of the release.
+  bundle:
+    name: bundle
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      COMMIT: ${{ needs.build.outputs.commit }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # By name, as `release-*` would also match the bundle of an earlier attempt.
+      - name: Download the Linux archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-x86_64
+          path: bundle
+
+      - name: Download the macOS archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-darwin-arm64
+          path: bundle
+
+      - name: Check the archives and write SHA256SUMS.txt
+        run: |
+          python3 .github/scripts/package_release.py --self-test
+          python3 .github/scripts/package_release.py checksums \
+            --tag "$TAG" \
+            --in-dir bundle \
+            --out bundle/SHA256SUMS.txt
+
+      - name: Write the release notes
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # shellcheck disable=SC2016 # The backticks are Markdown.
+          {
+            cat <<'EOF'
+          Prebuilt binaries of the self-hosted Typhoon compiler: the compiler written in Typhoon, compiled by itself.
+
+          | Archive | Platform |
+          |---|---|
+          EOF
+            printf '| `typhoon-%s-linux-x86_64.tar.gz` | Linux on x86-64, with glibc |\n' "$TAG"
+            printf '| `typhoon-%s-darwin-arm64.tar.gz` | macOS on Apple silicon |\n' "$TAG"
+            cat <<'EOF'
+
+          Both need a system about as new as the one they were built on, the `ubuntu-latest` and `macos-latest` of GitHub Actions at the time.
+
+          ### Using it
+          Each archive holds the `typhoon` executable and the license. `typhoon check` and `typhoon emit-ir` work on their own. To build and run programs, `typhoon` also needs:
+
+          - `clang` and the static library of Boehm GC: `apt-get install clang libgc-dev`, or `brew install llvm bdw-gc`;
+          - the runtime library, which is not in the archive. Build it from the source of this release with `cargo build --release --locked -p typhoon-runtime`, then set `TYPHOON_RUNTIME_LIB` to the path of `target/release/libtyphoon_runtime.a`.
+
+          ### How it was built
+          The compiler in Rust (stage 0) built stage 1 from `compiler/`, stage 1 built stage 2, and stage 2 built stage 3. The archives hold stage 2. On both platforms, all four stages emit the same LLVM IR for the compiler, and stages 1 and 2 pass the whole native test suite. On Linux, stages 2 and 3 are the same file, byte for byte.
+
+          EOF
+            printf 'Built from %s by [this workflow run](%s).\n\n' "$COMMIT" "$RUN_URL"
+            printf '### SHA-256\n```text\n'
+            cat bundle/SHA256SUMS.txt
+            printf '```\n'
+          } > bundle/RELEASE_NOTES.md
+          {
+            printf '## Release %s\n\n' "$TAG"
+            cat bundle/RELEASE_NOTES.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle
+          path: |
+            bundle/typhoon-*.tar.gz
+            bundle/SHA256SUMS.txt
+            bundle/RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  # The only job that can write to the repository. It runs no code from the
+  # repository, just `gh` on the files of the bundle.
+  publish:
+    name: publish
+    needs: [build, bundle]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      COMMIT: ${{ needs.build.outputs.commit }}
+
+    steps:
+      - name: Download the bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle
+          path: bundle
+
+      # Exactly the files of this tag, and a list of exactly the two archives:
+      # `sha256sum --check` accepts a list that lacks one of them.
+      - name: Check the bundle
+        working-directory: bundle
+        run: |
+          shopt -s nullglob dotglob
+          archives=("typhoon-$TAG-darwin-arm64.tar.gz" "typhoon-$TAG-linux-x86_64.tar.gz")
+          expected=("${archives[@]}" SHA256SUMS.txt RELEASE_NOTES.md)
+          found=(*)
+          for file in "${expected[@]}"; do
+            if [ ! -f "$file" ] || [ -L "$file" ]; then
+              echo "::error::$file is missing from the bundle or not a regular file"
+              exit 1
+            fi
+          done
+          if [ "${#found[@]}" -ne "${#expected[@]}" ]; then
+            echo "::error::the bundle holds more than it should: ${found[*]}"
+            exit 1
+          fi
+          if ! sha256sum "${archives[@]}" | cmp - SHA256SUMS.txt; then
+            echo "::error::SHA256SUMS.txt is not the list of the two archives"
+            exit 1
+          fi
+
+      # Never replaces a release, not even a draft, and never makes a tag. The tag
+      # has to be on the commit that was built, as it may have moved since.
+      - name: Publish the release
+        working-directory: bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if found="$(gh release view "$TAG" --json url --jq .url 2>&1)"; then
+            echo "::error::there already is a release for $TAG: $found"
+            exit 1
+          elif [ "$found" != "release not found" ]; then
+            echo "::error::cannot tell whether there is a release for $TAG: $found"
+            exit 1
+          fi
+
+          prerelease=
+          case "$TAG" in *-*) prerelease=1 ;; esac
+
+          # An annotated tag is an object that points to the commit, or to another tag.
+          query='"\(.object.type) \(.object.sha)"'
+          object="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq "$query")"
+          for _ in 1 2 3 4 5 6 7 8; do
+            case "$object" in
+              "tag "*) object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${object#tag }" --jq "$query")" ;;
+              *) break ;;
+            esac
+          done
+          if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || [ "$object" != "commit $COMMIT" ]; then
+            echo "::error::$TAG points to '$object', but '$COMMIT' was built"
+            exit 1
+          fi
+
+          gh release create "$TAG" \
+            --verify-tag \
+            --title "Typhoon $TAG" \
+            --notes-file RELEASE_NOTES.md \
+            ${prerelease:+--prerelease} \
+            "typhoon-$TAG-darwin-arm64.tar.gz" \
+            "typhoon-$TAG-linux-x86_64.tar.gz" \
+            SHA256SUMS.txt
