@@ -77,11 +77,28 @@ impl Precheck {
             return;
         }
         let previous = self.outer.descriptor_span(ident.as_str());
-        if previous is None {
-            reflect_desc.validate_descriptor_binder(self.c, ident);
-        } else {
+        if previous is not None {
             reflect_desc.report_nested_descriptor(self.c, ident, previous);
+        } else if self.hides_type_binder(ident.as_str()) {
+            let label = f"`{ident.as_str()}` names a type in scope";
+            let diag = reflect_desc.shadowing_diag(ident, label);
+            diag.add_help("pick another descriptor name");
+            self.c.error(diag);
+        } else {
+            reflect_desc.validate_descriptor_binder(self.c, ident);
         }
+    }
+
+    # Whether a descriptor `name` hides a type that a pattern around it binds, which is not in
+    # the scope of the checker yet. As in an instance, an enclosing descriptor or a local of that
+    # name is reported first.
+    fn hides_type_binder(self, name: str) -> bool {
+        let state = self.c.fn_state;
+        return (
+            name in self.outer.type_binders
+            and not state.reflect.bindings.contains(name)
+            and not state.scope.contains(name)
+        );
     }
 
     # Reports the local `ident` when it hides a descriptor.

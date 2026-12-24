@@ -12,8 +12,9 @@
 //! * instance-independent pairwise subsumption on nested `const match T` arms
 //!   (§4.14 #9, cached by `keyword` span);
 //! * value-position `const if` missing `else` (§4.14 #12);
-//! * nested descriptor shadowing outer descriptors or visible types, and
-//!   inner `let`/pattern bindings shadowing active descriptors (§4.14 #7).
+//! * nested descriptor shadowing outer descriptors, visible types or outer
+//!   type pattern binders, and inner `let`/pattern bindings shadowing active
+//!   descriptors (§4.14 #7).
 
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
@@ -434,6 +435,22 @@ impl Checker<'_> {
                 ))
                 .with_label(ident.span, "shadows an outer compile-time descriptor")
                 .with_secondary(prev_span, "previous descriptor bound here"),
+            );
+            return;
+        }
+        // A type that a pattern around it binds is not in the checker's
+        // scope yet. As in an instance, an enclosing descriptor or a local of
+        // that name is reported first.
+        if env.has_binder(name)
+            && !self.fn_state.reflect.bindings.contains(name)
+            && !self.fn_state.scope.contains(name)
+        {
+            self.error(
+                Diagnostic::error(format!(
+                    "compile-time descriptor `{name}` shadows an existing `{name}` in scope"
+                ))
+                .with_label(ident.span, format!("`{name}` names a type in scope"))
+                .with_help("pick another descriptor name"),
             );
             return;
         }
