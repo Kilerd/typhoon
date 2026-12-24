@@ -9,8 +9,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    # Temporary: rehearses this file before it is on the default branch.
-    branches: [ci/release-workflow]
   workflow_dispatch:
 
 env:
