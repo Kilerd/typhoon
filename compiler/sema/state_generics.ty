@@ -95,42 +95,13 @@ pub struct TypeOrigin {
 # the statements every instance judges with its own types, `reported` those
 # already reported, `replaced` those whose diagnostic gave way to a better one.
 # `kept` are the diagnostics of the running definition-time pass (`in_pass`) that
-# outlive it. The rest is about the types it made:
-# - `cut` are the instances that lack the type or the default of some field, see
-#   `sema.generics_inst.complete_instance`, and `depth` is how deep the one is nested that it
-#   completes, itself included;
-# - `maker` is the instance whose fields are being resolved, and `made_by` has for each that
-#   was made for a field the one that has the field;
-# - `refused` are the templates out of use until the type it is making is done, and `endless`
-#   those whose instances hold others without end;
-# - `walked` are the types `complete_type` has been through, and `for_traits` the instances that
-#   `sema.traits_satisfy.fields_known` has completed. `deciding` is set while it does.
+# outlive it.
 pub struct MustUse {
     recheck: set<tuple<int, int, int>>
     reported: set<tuple<int, int, int>>
     in_pass: bool
     replaced: set<tuple<int, int, int>>
     kept: list<diag_types.Diagnostic>
-    cut: set<Nominal>
-    depth: int
-    maker: Nominal | None
-    made_by: dict<Nominal, Nominal>
-    refused: list<str>
-    endless: set<str>
-    walked: set<int>
-    for_traits: set<Nominal>
-    deciding: bool
-}
-
-impl MustUse {
-    # Forgets what the definition-time pass noted about the types it made.
-    pub fn forget_types(self) {
-        self.cut = set();
-        self.made_by = {};
-        self.endless = set();
-        self.walked = set();
-        self.for_traits = set();
-    }
 }
 
 # Generic-checking state for compound assignment.
@@ -227,15 +198,6 @@ impl Generics {
                 in_pass=False,
                 replaced=set(),
                 kept=[],
-                cut=set(),
-                depth=0,
-                maker=None,
-                made_by={},
-                refused=[],
-                endless=set(),
-                walked=set(),
-                for_traits=set(),
-                deciding=False,
             ),
             aug=AugGenerics(in_checked_instance=False, def_check_nominal=None),
             reflect=ProgramReflect(

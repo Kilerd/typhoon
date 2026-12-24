@@ -331,11 +331,6 @@ impl TypeTable {
         self.batch_depth += 1;
     }
 
-    /// Whether an instantiation batch is open.
-    pub fn is_instantiating(&self) -> bool {
-        self.batch_depth > 0
-    }
-
     /// Closes an instantiation batch, freezing all newly created enums and
     /// updating `has_pointers` for all newly created structs when the
     /// outermost instantiation returns after item collection has finished.
@@ -354,36 +349,6 @@ impl TypeTable {
     pub fn freeze_layouts(&mut self) {
         self.frozen = true;
         self.freeze_pending();
-    }
-
-    /// Leaves the layout of every type made from here on to the next
-    /// [`TypeTable::freeze_layouts`], as while items are collected: what these
-    /// types hold is not known for good when their batch closes.
-    pub(crate) fn defer_layouts(&mut self) {
-        self.frozen = false;
-    }
-
-    /// Whether every enum has a layout for the payloads it has now: `Unit`
-    /// for none at all, or one with the slots of each field in it.
-    pub(crate) fn layouts_fit(&self) -> bool {
-        self.enums.iter().all(|info| match &info.layout {
-            EnumLayout::Heap => true,
-            EnumLayout::Unit => {
-                let mut shapes = info.variants.iter().map(|v| &v.shape);
-                shapes.all(|shape| matches!(shape, VariantShape::Unit))
-            }
-            EnumLayout::Inline(inline) => {
-                let mut payloads = info.variants.iter().zip(&inline.fields);
-                payloads.all(|(variant, fields)| {
-                    let types = variant.shape.field_types();
-                    types.len() == fields.len()
-                        && types.iter().zip(fields).all(|(ty, stored)| {
-                            let slots = stored.iter().map(|&at| inline.slots[at as usize]);
-                            self.leaves(*ty).into_iter().eq(slots)
-                        })
-                })
-            }
-        })
     }
 
     /// Freezes every enum in `self.frozen_enums..` with Tarjan's SCC

@@ -155,7 +155,6 @@ fn can_derive(
     builtin: BuiltinTrait,
     span: tuple<int, int, int>,
 ) -> bool {
-    c.complete_instance(nominal);
     let owner = c.types.nominal_bare_name(nominal);
     let (trait_name, method) = (builtin.name, builtin.method());
     let mut ok = True;

@@ -7,7 +7,6 @@ import sema.s5_tests_declarations;
 import sema.s5_tests_dropped;
 import sema.s5_tests_functions;
 import sema.s5_tests_instances;
-import sema.s5_tests_limit;
 import sema.s5_tests_modules;
 import sema.s5_tests_nodes;
 import sema.s5_tests_stores;
@@ -29,7 +28,6 @@ pub fn run() {
     s5_tests_traits.run();
     s5_tests_stores.run();
     s5_tests_dropped.run();
-    s5_tests_limit.run();
     s5_tests_modules.run();
     s5_tests_nodes.run();
 }

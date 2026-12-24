@@ -200,8 +200,7 @@ fn judged(src: &str, count: usize) -> Vec<String> {
     assert!(before.0.iter().all(|(_, poisoned, _)| !poisoned));
     checker.check_template_must_use();
     assert_eq!(state(&checker), before, "{src}");
-    let must_use = &checker.generics.must_use;
-    assert!(!must_use.in_pass && must_use.is_settled());
+    assert!(!checker.generics.must_use.in_pass);
     // The value, or the message of what replaces the diagnostic of it.
     let found = |diag: &typhoon_diag::Diagnostic| {
         let at = diag.span().expect("a place");
@@ -213,54 +212,23 @@ fn judged(src: &str, count: usize) -> Vec<String> {
     diags.iter().map(found).collect()
 }
 
-/// What the definitions of the tests use, and `N0` to the last `Ni` of `most`:
-/// an `Ni<T>` is 2 ** (i + 1) - 1 instances.
-fn declarations(most: usize) -> String {
+/// Declarations for the definitions below. An `Ni<T>` is 2 ** (i + 1) - 1
+/// instances.
+fn declarations() -> String {
     let mut src = String::from(
-        r#"struct Wrap<T> { x: T }
+        r#"
+struct Wrap<T> { x: T }
 fn make<T>(x: T) -> Result<Wrap<T>, str> { Err("bad") }
-fn id<T>(x: T) -> T { x }
-fn log<T>(x: T) {}
 struct Box<T> { x: T }
-impl<T> Box<T> {
-    fn save(self) -> Result<Wrap<T>, str> { Err("bad") }
-    fn num(self) -> int { 1 }
-}
-struct Held<T> { big: N7<T>, last: Box<T>, tag: str = @type_name(Box<T>) }
+impl<T> Box<T> { fn save(self) -> Result<Wrap<T>, str> { Err("bad") } }
+struct Held<T> { last: Box<T> }
 fn held<T>(x: T) -> Held<T> { panic("held") }
-struct Tag<T> { big: N7<T>, tag: str = @type_name(Box<T>) }
-struct Res<T> { big: N7<T>, r: Result<Wrap<T>, str> }
-union Got<T> { No, Yes(N7<T>, Result<Wrap<T>, str>) }
-struct Late<T> { x: T, big: N7<T> | None = None, tag: str = @type_name(Box<T>) }
-union Some<T> { No(N7<T>), Yes(Box<T>, T) }
-fn big<T>(x: T) -> N7<T> { panic("big") }
-fn fetch<T>() -> Result<T, str> { Err("bad") }
-union Opt<T> { No, Yes(N7<T>, Box<T>) }
-fn opt<T>(x: T) -> Opt<T> { Opt.No }
-struct Deep<T> { next: Deep<list<T>> | None, last: Box<T> }
-fn deep<T>(x: T) -> Deep<T> { panic("deep") }
-union Nest<T> { No, Also(Opt<T>) }
-fn nest<T>(x: T) -> Nest<T> { Nest.No }
-@derive(Eq)
-struct Far<T> { next: Far<list<T>> | None }
-@derive(Eq)
-struct Part<T> { far: Far<T>, last: Box<T> }
-@derive(Eq)
-struct Whole<T> { far: Far<list<T>>, part: Part<T> }
-@derive(Eq)
-struct Same<T> { far: Far<T>, more: Far<tuple<T, int>> }
-fn same<K: Eq>() -> Result<K, str> { Err("bad") }
-struct Set<K: Eq> { k: K }
-struct Sets<T> { s: Set<Same<T>> }
-@derive(Eq)
-struct Mix<T> { s: Set<Part<T>> | None, part: Part<T> }
-fn sets<T>(x: T) -> Sets<T> { panic("sets") }
 struct Own<T> { x: T }
 union Sum<T> { No, Yes(T) }
 struct N0<T> { v: T }
 "#,
     );
-    for i in 1..=most {
+    for i in 1..=12 {
         let below = i - 1;
         src.push_str(&format!(
             "struct N{i}<T> {{ a: N{below}<list<T>>, b: N{below}<tuple<T, int>> }}\n"
@@ -271,292 +239,128 @@ struct N0<T> { v: T }
 }
 
 /// Bodies of a definition with a parameter `x: T`, and the values that each
-/// drops and that are `Result`s whatever `T` is. The last ones read what a type
-/// lacks once the instances are used up: the payload of a variant in a pattern,
-/// the type or the default of a field, what a field is built from, and the
-/// fields that tell whether a type derives a trait.
-const BODIES: [(&str, &[&str]); 41] = [
+/// drops and that are `Result`s whatever `T` is.
+const BODIES: [(&str, &[&str]); 9] = [
     ("make(1);", &["make(1)"]),
     ("make(x);", &["make(x)"]),
     ("if True { make(1) }", &["make(1)"]),
     ("let r = make(1); make(2);", &["make(2)"]),
-    ("let _ = make(1); let _ = id(\"s\"); make(2);", &["make(2)"]),
-    ("id(make(1));", &["id(make(1))"]),
     ("let b = Box(x=1); b.save();", &["b.save()"]),
-    ("let h = held(1); h.last.save();", &["h.last.save()"]),
-    (
-        "let h = held(x); make(h.last.x); make(h);",
-        &["make(h.last.x)", "make(h)"],
-    ),
-    (
-        "match opt(1) { Opt.Yes(n, b) => { b.save() }\n _ => {} }",
-        &["b.save()"],
-    ),
-    (
-        "let d = deep(1); d.last.save(); make(deep(d));",
-        &["d.last.save()", "make(deep(d))"],
-    ),
+    ("let h = held(x); h.last.save();", &["h.last.save()"]),
     ("let r = make(1);", &[]),
     ("let _ = make(1); x.show();", &[]),
-    ("x.show(); let _ = make(1);", &[]),
-    ("let _ = make(1); log(2); log(x);", &[]),
-    ("let b = Box(x=1); b.num();", &[]),
-    ("let h = held(1); h.last.num(); id(h);", &[]),
     ("@compile_error(\"unused `Result` value\");", &[]),
-    (
-        "let r = make(1); @compile_error(\"unused `Result` value\");",
-        &[],
-    ),
-    (
-        "match nest(1) { Nest.Also(Opt.Yes(n, b)) => { b.save() }\n _ => {} }",
-        &["b.save()"],
-    ),
-    (
-        "let _ = opt(1); match nest(1) { Nest.Also(Opt.Yes(n, b)) => { b.save() }\n _ => {} }",
-        &["b.save()"],
-    ),
-    (
-        "const for f in @fields(Held<bool>) { const if f.name == \"last\" { fetch<f.Type>(); } }",
-        &["fetch<f.Type>()"],
-    ),
-    (
-        "let _ = held(True); const for f in @fields(Held<bool>) { \
-         const if f.name == \"last\" { fetch<f.Type>(); } }",
-        &["fetch<f.Type>()"],
-    ),
-    (
-        "const for v in @variants(Opt<bool>) { const for f in @variant_fields(v) { \
-         const if f.index == 1 { fetch<f.Type>(); } } }",
-        &["fetch<f.Type>()"],
-    ),
-    (
-        "const for f in @fields(Held<bool>) { const if f.name == \"tag\" { \
-         const if f.has_default { make(1); } else { make(2); } } }",
-        &["make(1)"],
-    ),
-    (
-        "const for f in @fields(Tag<bool>) { const if f.name == \"tag\" { \
-         const if f.has_default { make(1); } else { make(2); } } }",
-        &["make(1)"],
-    ),
-    (
-        "const for f in @fields(Tag<bool>) { const if f.name == \"tag\" { make(f.default); } }",
-        &["make(f.default)"],
-    ),
-    (
-        "make(Tag<bool>(big=big(True)));",
-        &["make(Tag<bool>(big=big(True)))"],
-    ),
-    ("make(Tag(big=big(True)));", &["make(Tag(big=big(True)))"]),
-    ("make(Opt<bool>.Yes(big(True), 1));", &[]),
-    ("make(Opt.Yes(big(True), 1));", &[]),
-    ("make(Late(x=True));", &["make(Late(x=True))"]),
-    ("make(Some.Yes(1, True));", &[]),
-    (
-        "let r = const build Res<bool> for f { \
-         const if f.name == \"r\" { make(True); } else { big(True) } };",
-        &["this `const if` branch has no value"],
-    ),
-    (
-        "const for v in @variants(Got<bool>) { const if v.name == \"Yes\" { \
-         let g = const build v for f { \
-         const if f.index == 1 { make(True); } else { big(True) } }; } }",
-        &["this `const if` branch has no value"],
-    ),
-    ("same<Same<bool>>();", &["same<Same<bool>>()"]),
-    (
-        "let s = sets(True); make(s.s.k.more);",
-        &["make(s.s.k.more)"],
-    ),
-    ("same<Part<bool>>();", &[]),
-    ("same<Whole<bool>>();", &[]),
-    ("same<Mix<bool>>(); same<Part<bool>>();", &[]),
-    ("let q: list<Whole<bool>> = []; make(q == q);", &[]),
 ];
-
-/// `BODIES`, each as that of an item that `item` writes for its number and its
-/// text, and all that they drop.
-fn all_bodies(item: impl Fn(usize, &str) -> String) -> (String, Vec<&'static str>) {
-    let items = BODIES
-        .iter()
-        .enumerate()
-        .map(|(i, (body, _))| item(i, body));
-    let dropped = BODIES
-        .iter()
-        .flat_map(|(_, dropped)| dropped.iter().copied());
-    (items.collect(), dropped.collect())
-}
 
 #[test]
 fn definitions_are_judged_however_many_instances_the_program_has() {
-    let (fns, dropped) = all_bodies(|i, body| format!("fn f{i}<T>(x: T) {{ {body} }}\n"));
-    // What one method uses is nothing to the next one.
-    let (methods, _) = all_bodies(|i, body| {
-        format!("fn m{i}(self, x: T) {{ {body} }}\nfn n{i}(self, x: T) {{ x.show(); }}\n")
-    });
+    let mut items = [String::new(), String::new()];
+    let mut dropped = Vec::new();
+    for (i, (body, values)) in BODIES.iter().enumerate() {
+        items[0].push_str(&format!("fn f{i}<T>(x: T) {{ {body} }}\n"));
+        items[1].push_str(&format!("fn m{i}(self, x: T) {{ {body} }}\n"));
+        dropped.extend_from_slice(values);
+    }
+    let [fns, methods] = items;
     let src = format!(
         "{}{fns}impl<T> Own<T> {{\n{methods}}}\nimpl<T> Sum<T> {{\n{methods}}}\n",
-        declarations(7)
+        declarations()
     );
-    let expected = dropped.repeat(3);
     for count in [9_998, 9_999, 10_000] {
-        assert_eq!(judged(&src, count), expected, "{count}");
+        assert_eq!(judged(&src, count), dropped.repeat(3), "{count}");
     }
 }
 
+/// A definition has the limit to itself, and no more than that. What it needs
+/// beyond has no type, and is nothing to the next one.
 #[test]
-fn definitions_are_judged_however_many_instances_they_need() {
-    let declarations = declarations(12);
-    // 9,998 instances, and then 9,999 and 10,000.
-    let params = "x: T, a: N12<T>, b: N9<T>, c: N8<T>, d: N7<T>, e: N3<T>, f: N1<T>";
-    let few = "let r = make(1); make(2);";
+fn a_definition_has_as_many_instances_as_a_program() {
+    // 9,998 instances, and two for `make(1)`.
+    let most = "a: N12<T>, b: N9<T>, c: N8<T>, d: N7<T>, e: N3<T>, f: N1<T>";
     let src = format!(
-        "{declarations}fn f<T>({params}) {{ {few} }}\nfn g<T>({params}, g: N0<T>) {{ {few} }}\n"
+        "{}fn all<T>({most}) {{ make(1); }}\nfn more<T>({most}, g: N0<T>) {{ make(2); }}\n\
+         fn next<T>(x: T) {{ make(3); }}\n",
+        declarations()
     );
-    assert_eq!(judged(&src, 9_999), ["make(2)", "make(2)"]);
-    let (fns, dropped) = all_bodies(|i, body| {
-        format!("fn f{i}<T>({params}, g: N0<T>, h: N0<T | None>) {{ {body} }}\n")
-    });
-    assert_eq!(judged(&format!("{declarations}{fns}"), 0), dropped);
-    // Methods share the instances of one pass.
-    let methods = format!(
-        "impl<T> Own<T> {{ fn a(self, {params}) {{ let _ = make(1); }} \
-         fn b(self, x: T) {{ x.show(); log(2); }} fn c(self, x: T) {{ make(3); }} }}"
-    );
-    assert_eq!(
-        judged(&format!("{declarations}{methods}\n"), 0),
-        ["make(3)"]
-    );
+    for count in [0, 10_000] {
+        assert_eq!(judged(&src, count), ["make(1)", "make(3)"], "{count}");
+    }
 }
 
-/// Types that each hold two others of their kind, both larger, and so on. What
-/// is made for them is bounded, and what they hold is still known.
-#[test]
-fn definitions_with_types_without_end_are_judged() {
-    let src = "\
-struct Wrap<T> { x: T }
-fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }
-fn same<K: Eq>() -> Result<K, str> { Err(\"bad\") }
+/// Generic types that derive `Eq`: a pair that hold each other and of which
+/// one has a field without it, and the same pair without that field.
+const DERIVED: &str = "\
+struct Raw<T> { x: T }
 @derive(Eq)
-struct Bad<T> { a: Bad<list<T>> | None, b: Bad<tuple<T, T>> | None }
+struct Leaf<T> { x: T }
 @derive(Eq)
-struct Ring<K> { a: K, c: Ring<K> | None, d: Link<Link<K, K>, Link<K, K>> }
+struct Ping<T> { pong: Pong<T> | None, raw: Raw<T> }
 @derive(Eq)
-struct Link<B, K> { a: B, b: K, c: Ring<Ring<K>>, d: Link<B, K> | None }
+struct Pong<T> { ping: Ping<T> | None, leaf: Leaf<T> }
 @derive(Eq)
-union Fork<E, T> { End, One(Fork<list<E>, T>), Two(Fork<int, T> | None, list<Fork<list<E>, T>>) }
-fn ring<T>(r: Ring<T>) { make(r.d.a.c.d.b); }
-fn fork<T>(f: Fork<T, int>) { make(f == f); }
-fn bad<T>() { same<Bad<int>>(); same<Ring<str>>(); same<Bad<str>>(); }
+struct Tick<T> { tock: Tock<T> | None, leaf: Leaf<T> }
+@derive(Eq)
+struct Tock<T> { tick: Tick<T> | None, leaf: Leaf<T> }
+@derive(Eq)
+struct Held<T> { raw: Raw<T> }
 fn main() {}
 ";
-    let dropped = [
-        "make(r.d.a.c.d.b)",
-        "make(f == f)",
-        "same<Bad<int>>()",
-        "same<Ring<str>>()",
-        "same<Bad<str>>()",
-    ];
-    assert_eq!(judged(src, 0), dropped);
-}
 
-#[test]
-fn a_type_that_others_share_is_walked_once() {
-    let src = declarations(7);
+/// The instance `name<int>`, and whether it has `Eq`. Nothing may be left of
+/// finding that out.
+fn has_eq(checker: &mut Checker<'_>, name: &str) -> (Option<Nominal>, bool) {
     let at = Span::new(typhoon_diag::FileId(0), 0, 1);
-    let mut diags = typhoon_diag::Diagnostics::new();
-    let mut checker = collected(&src, &mut diags);
-    checker.generics.count = 1;
-    checker.must_use_pass(|checker| {
-        // Whatever the program has, the pass has the whole limit to itself.
-        assert_eq!(checker.generics.count, 0);
-        // `Deep<str>` leaves a type without a field that nothing below holds.
-        checker.instantiate_class("Deep", vec![TypeId::STR], at);
-        checker.generics.count = 10_000;
-        let held = checker.instantiate_class("Held", vec![TypeId::INT], at);
-        let instance = checker.types.nominal_of(held).expect("a struct");
-        assert!(checker.generics.must_use.cut.contains(&instance));
-        // There are 2 ** 64 ways through this type, and 65 types in it.
-        let mut ty = held;
-        for _ in 0..64 {
-            ty = checker.types.tuple_of(&[ty, ty]);
-        }
-        for _ in 0..2 {
-            checker.complete_type(ty);
-            assert_eq!(checker.generics.must_use.walked.len(), 65);
-        }
-        assert!(!checker.generics.must_use.cut.contains(&instance));
-        assert!(!checker.generics.must_use.cut.is_empty());
-    });
-    let shared: String = (0..64)
-        .map(|i| format!("let t{} = (t{i}, t{i});\n", i + 1))
-        .collect();
-    let never = format!("fn never<T>(d: Deep<T>) {{\nlet t0 = 1;\n{shared}make(1); }}\n");
-    assert_eq!(judged(&format!("{src}{never}"), 0), ["make(1)"]);
+    let ty = checker.instantiate_class(name, vec![TypeId::INT], at);
+    let has = checker.satisfies(ty, crate::traits::Builtin::Eq.id());
+    assert!(checker.traits.satisfying.is_settled(), "{name}");
+    (checker.types.nominal_of(ty), has)
 }
 
 #[test]
-fn only_so_many_types_are_completed_for_a_trait() {
-    let mut src = "\
-@derive(Eq)
-struct Both<T> { a: Both<list<T>> | None, b: Both<tuple<T, int>> | None, x: T }
-@derive(Eq)
-struct N0<T> { v: T }
-fn main() {}
-"
-    .to_string();
-    for i in 1..14 {
-        let below = i - 1;
-        src.push_str(&format!(
-            "@derive(Eq)\nstruct N{i}<T> {{ a: N{below}<list<T>>, b: N{below}<tuple<T, int>> }}\n"
-        ));
+fn types_that_hold_each_other_lack_a_trait_together() {
+    // `Pong` counts as implemented until the last field of `Ping` tells.
+    for names in [["Ping", "Pong"], ["Pong", "Ping"]] {
+        let mut diags = typhoon_diag::Diagnostics::new();
+        let mut checker = collected(DERIVED, &mut diags);
+        for name in names {
+            assert!(!has_eq(&mut checker, name).1, "{name} in {names:?}");
+        }
     }
-    let at = Span::new(typhoon_diag::FileId(0), 0, 1);
-    // Whether the type counts as one with the trait when there is no room for
-    // its fields, and how many types were completed to tell.
-    let decided = |name: &str| {
-        let mut diags = typhoon_diag::Diagnostics::new();
-        let mut found = (false, 0);
-        collected(&src, &mut diags).must_use_pass(|checker| {
-            checker.generics.count = 10_000;
-            let ty = checker.instantiate_class(name, vec![TypeId::INT], at);
-            let has = checker.satisfies(ty, crate::traits::Builtin::Eq.id());
-            found = (has, checker.generics.must_use.for_traits.len());
-        });
-        found
-    };
-    // Up to 511 types.
-    assert_eq!(decided("N8"), (true, 83));
-    // Up to 16,383 types, more than are looked at: the instances tell.
-    assert_eq!(decided("N13"), (false, 1_000));
-    // Of a type without end there are none.
-    assert_eq!(decided("Both"), (true, 1_000));
 }
 
 #[test]
-fn a_type_completed_late_has_the_layout_of_its_payload() {
-    let src = declarations(7);
-    let at = Span::new(typhoon_diag::FileId(0), 0, 1);
-    // The layouts of `Nest<int>` and of the `Opt<int>` it holds, made after
-    // `count` instances.
-    let layouts = |count: usize| {
-        let mut diags = typhoon_diag::Diagnostics::new();
-        let mut found = Vec::new();
-        collected(&src, &mut diags).must_use_pass(|checker| {
-            checker.generics.count = count;
-            let nest = checker.instantiate_enum("Nest", vec![TypeId::INT], at);
-            let opt = checker.instantiate_enum("Opt", vec![TypeId::INT], at);
-            let instance = checker.types.nominal_of(opt).expect("a union");
-            let cut = checker.generics.must_use.cut.contains(&instance);
-            assert_eq!(cut, count > 0);
-            checker.complete_type(opt);
-            checker.types.freeze_layouts();
-            for ty in [nest, opt] {
-                let id = checker.types.enum_of(ty).expect("a union");
-                found.push(checker.types.enum_info(id).layout.clone());
-            }
-        });
-        found
-    };
-    assert_eq!(layouts(10_000), layouts(0));
+fn what_a_failed_check_assumed_is_forgotten() {
+    let mut diags = typhoon_diag::Diagnostics::new();
+    let mut checker = collected(DERIVED, &mut diags);
+    for (name, expected) in [
+        ("Ping", false),
+        ("Tick", true),
+        ("Pong", false),
+        ("Tock", true),
+        ("Held", false),
+        ("Leaf", true),
+        ("Ping", false),
+    ] {
+        assert_eq!(has_eq(&mut checker, name).1, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_type_with_the_id_of_one_rolled_back_is_checked_anew() {
+    let mut diags = typhoon_diag::Diagnostics::new();
+    let mut checker = collected(DERIVED, &mut diags);
+    let mut ids = Vec::new();
+    for (name, expected) in [
+        ("Leaf", true),
+        ("Held", false),
+        ("Tick", true),
+        ("Ping", false),
+    ] {
+        let mark = checker.mark();
+        let (id, has) = has_eq(&mut checker, name);
+        assert_eq!(has, expected, "{name}");
+        ids.push(id.expect("a struct"));
+        checker.rollback(mark);
+    }
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
 }

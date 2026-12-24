@@ -15,7 +15,7 @@ use super::ConstDescriptor;
 use crate::block_values::{Branch, Checked, Construct, Context, Outcome, Sink, Tail};
 use crate::check::{Checker, Flow};
 use crate::hir;
-use crate::types::{EnumId, Nominal, StructId, Type, TypeId, VariantShape};
+use crate::types::{EnumId, StructId, Type, TypeId, VariantShape};
 
 /// Concrete target of `const build T for f { ... }` or `const build v for f`.
 enum BuildTarget {
@@ -283,7 +283,6 @@ impl Checker<'_> {
         match self.types.get(ty) {
             Type::Struct(sid) if !self.is_opaque(sid) => {
                 self.check_reflect_struct_visibility(sid, span);
-                self.complete_instance(Nominal::Struct(sid));
                 let fields = self
                     .types
                     .class(sid)
@@ -399,7 +398,6 @@ impl Checker<'_> {
         span: Span,
     ) -> ResolvedBuild {
         self.check_reflect_enum_visibility(enum_id, span);
-        self.complete_instance(Nominal::Enum(enum_id));
         let info = self.types.enum_info(enum_id);
         let variant = &info.variants[variant_idx as usize];
         if matches!(variant.shape, VariantShape::Unit) {

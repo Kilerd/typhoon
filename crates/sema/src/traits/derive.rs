@@ -11,15 +11,11 @@ use crate::check::Checker;
 use crate::hir;
 use crate::types::{Nominal, Type, TypeId, VariantShape};
 
-/// How many instances the must-use pass completes to tell whether types derive
-/// a trait.
-const MAX_COMPLETED: usize = 1_000;
-
 /// The `(class, trait)` pairs that count as implemented while one of them is
 /// being decided: the fields of a class are looked at once, however many
 /// others hold it, and a class that holds itself does not recurse forever.
 #[derive(Default)]
-pub(super) struct Satisfying {
+pub(crate) struct Satisfying {
     pairs: HashSet<(Nominal, Builtin)>,
     /// The same in the order they were met.
     order: Vec<(Nominal, Builtin)>,
@@ -45,32 +41,15 @@ impl Satisfying {
             }
         }
     }
+
+    /// Whether nothing is being decided.
+    #[cfg(test)]
+    pub(crate) fn is_settled(&self) -> bool {
+        self.pairs.is_empty() && self.order.is_empty()
+    }
 }
 
 impl Checker<'_> {
-    /// Whether the fields of `class`, which tell whether it derives a trait, are
-    /// known. An instance may lack some in the must-use pass
-    /// ([`Checker::complete_instance`]). When very many do, the instances of the
-    /// definition tell, unless there can be none: a type without end counts as
-    /// implemented, like a field that the depth limit cuts off.
-    pub(super) fn fields_known(&mut self, class: Nominal) -> bool {
-        let must_use = &mut self.generics.must_use;
-        if !must_use.cut.contains(&class) || must_use.for_traits.contains(&class) {
-            return true;
-        }
-        if must_use.for_traits.len() >= MAX_COMPLETED {
-            let origin = self.generics.origins.get(&class);
-            return origin.is_some_and(|(template, _)| must_use.endless.contains(template));
-        }
-        let saved = std::mem::replace(&mut must_use.deciding, true);
-        let completed = self.complete_instance(class);
-        self.generics.must_use.deciding = saved;
-        if completed {
-            self.generics.must_use.for_traits.insert(class);
-        }
-        completed
-    }
-
     /// Checks that every field of `class` implements `builtin`, which a
     /// field-wise derivation needs.
     pub(super) fn derive_fields_ok(
@@ -79,7 +58,6 @@ impl Checker<'_> {
         builtin: Builtin,
         span: Span,
     ) -> bool {
-        self.complete_instance(class);
         let class_name = self.types.nominal_bare_name(class).to_string();
         let trait_name = builtin.name();
         let mut ok = true;

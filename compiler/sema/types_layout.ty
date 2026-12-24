@@ -33,7 +33,6 @@ pub trait TypeLayout {
     fn begin_instantiation(self);
     fn end_instantiation(self);
     fn freeze_layouts(self);
-    fn defer_layouts(self);
     fn leaves(self, ty: int) -> list<SlotClass>;
     fn leaf_count(self, ty: int, cap: int, counts: dict<int, int>) -> int;
 }
@@ -134,13 +133,6 @@ impl TypeLayout for TypeArena {
     fn freeze_layouts(self) {
         self.frozen = True;
         freeze_pending(self);
-    }
-
-    # Leaves the layout of every type made from here on to the next
-    # `freeze_layouts`, as while items are collected: what these types hold is
-    # not known for good when their batch closes.
-    fn defer_layouts(self) {
-        self.frozen = False;
     }
 
     # The canonical slots of a value of `ty` inside a Tier 2 enum, in the order

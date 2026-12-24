@@ -163,7 +163,7 @@ fn opaque_instance(c: Checker, item: TypeItem) -> tuple<Nominal | None, list<int
 # What a pass that only judges dropped `Result` values returns to: the number of
 # diagnostics, and everything that keeps a mistake from being reported twice, since what the
 # pass drops is still to be reported by the instances.
-pub struct Judgement {
+struct Judgement {
     diags: int
     reports: ReportMark
     invisible: set<tuple<int, int, int, int, int, int>>
@@ -171,7 +171,7 @@ pub struct Judgement {
     mark: CheckerMark
 }
 
-pub fn begin(c: Checker) -> Judgement {
+fn begin(c: Checker) -> Judgement {
     let judgement = Judgement(
         diags=c.diags.len(),
         reports=c.generics.report_state(),
@@ -182,16 +182,12 @@ pub fn begin(c: Checker) -> Judgement {
     # The instances of the pass are none of the program's, so the limit holds for them alone,
     # however many the program has already.
     c.generics.count = 0;
-    # What an instance lacks is filled in later, which changes its layout and those of the
-    # types that hold it. So a type of the pass gets none before all fields are known, and what
-    # is lowered here is dropped.
-    c.types.defer_layouts();
     c.generics.must_use.in_pass = True;
     return judgement;
 }
 
 # Undoes everything since `begin`, except for the diagnostics of dropped values.
-pub fn finish(c: Checker, judgement: Judgement) {
+fn finish(c: Checker, judgement: Judgement) {
     let rule = c.generics.must_use;
     rule.in_pass = False;
     c.rollback(judgement.mark);
@@ -203,7 +199,6 @@ pub fn finish(c: Checker, judgement: Judgement) {
     c.traits.derive_failed = judgement.underived;
     let kept = rule.kept;
     rule.kept = [];
-    rule.forget_types();
     for diag in kept {
         c.error(diag);
     }

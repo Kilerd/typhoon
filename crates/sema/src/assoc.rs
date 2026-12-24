@@ -584,7 +584,6 @@ impl Checker<'_> {
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        self.complete_instance(Nominal::Struct(class));
         let class_name = self.types.struct_name(class);
         let fields: Vec<(String, TypeId)> = self
             .types

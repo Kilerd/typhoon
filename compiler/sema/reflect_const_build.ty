@@ -216,7 +216,6 @@ fn target_of_type(c: Checker, ty: int, at: tuple<int, int, int>) -> ResolvedTarg
         TypeKind.Struct(id) => {
             if not c.is_opaque(id) {
                 reflect_vis.check_reflect_struct_visibility(c, id, at);
-                c.complete_instance(Nominal.Struct(id));
                 let fields: list<tuple<ConstDescriptor, int>> = [];
                 for field in c.types.class_info(id).fields {
                     let index = len(fields);
@@ -275,7 +274,6 @@ fn target_of_variant(
     at: tuple<int, int, int>,
 ) -> ResolvedTarget {
     reflect_vis.check_reflect_enum_visibility(c, enum_id, at);
-    c.complete_instance(Nominal.Enum(enum_id));
     let info = c.types.enum_info(enum_id);
     let variant = info.variants[index];
     if not has_payload(variant.shape) {

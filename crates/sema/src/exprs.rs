@@ -38,14 +38,6 @@ impl Checker<'_> {
         expr: &ast::Expr,
         expected: Option<TypeId>,
     ) -> hir::Expr {
-        let value = self.check_expr_whole(expr, expected);
-        self.complete_type(value.ty);
-        value
-    }
-
-    /// [`Checker::check_expr_hint`], but for what the must-use pass still has
-    /// to make of the type.
-    fn check_expr_whole(&mut self, expr: &ast::Expr, expected: Option<TypeId>) -> hir::Expr {
         if !self.chain_operands.is_empty()
             && let Some(lowered) = self.chain_operand(expr, expected)
         {

@@ -147,7 +147,7 @@ pub(crate) struct Traits {
     /// checked, with the instantiation stack that created them.
     conformance: VecDeque<(Nominal, Vec<Frame>)>,
     /// What [`Checker::satisfies`] is deciding.
-    satisfying: derive::Satisfying,
+    pub(crate) satisfying: derive::Satisfying,
 }
 
 /// The state [`Checker::check_definitions`] rolls back to. The queues are
@@ -922,16 +922,14 @@ impl Checker<'_> {
         let Some(before) = self.traits.satisfying.assume((class, builtin)) else {
             return true;
         };
-        let known = self.fields_known(class);
         let fields: Vec<TypeId> = self
             .member_fields(class)
             .into_iter()
             .map(|(_, ty)| ty)
             .collect();
-        let ok = known
-            && fields
-                .into_iter()
-                .all(|ty| self.satisfies(ty, builtin.id()));
+        let ok = fields
+            .into_iter()
+            .all(|ty| self.satisfies(ty, builtin.id()));
         self.traits.satisfying.settle(before, ok);
         ok
     }

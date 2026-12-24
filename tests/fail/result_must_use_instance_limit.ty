@@ -1,27 +1,15 @@
 # The definition of a generic item without a bound is judged for dropped `Result` values with
-# instances that count for nothing else, at most 10,000 and a few more for each type it names.
-# So it is told what it drops even when its signature takes all of them, and what it uses or
-# leaves to its instances is not reported (RFC-0004 4.5 #3).
+# instances that count for nothing else, at most 10,000. So it is told what it drops even when
+# the program has all of its own, like this one. Only what a definition needs beyond that on its
+# own is left to its instances (DESIGN 4.5, RFC-0004 4.5 #3).
 # milestone: M3
-# errors: 16
+# errors: 4
 # error: unused `Result` value
 # error: this `Result<Wrap<int>, str>` may hold an error that would be silently dropped
 # error: |     make(1);
-# error: |     make(2);
-# error: |     make(3);
-# error: |         make(4)
-# error: |     box.save();
-# error: |     held.last.save();
-# error: |     make(held.last.x);
-# error: |         make(5);
-# error: |             b.save()
-# error: |             make(b)
-# error: |             fetch<f.Type>();
-# error: |             fetch<g.Type>();
-# error: |                 make(6);
-# error: |     make(Tag<bool>(big=big(True)));
-# error: this `const if` branch has no value
-# error: |         make(7);
+# error: |         make(2)
+# error: |         make(self.x);
+# error: |         box.save();
 
 struct Wrap<T> {
     x: T
@@ -30,12 +18,6 @@ struct Wrap<T> {
 fn make<T>(x: T) -> Result<Wrap<T>, str> {
     Err("bad")
 }
-
-fn id<T>(x: T) -> T {
-    x
-}
-
-fn log<T>(x: T) {}
 
 struct Box<T> {
     x: T
@@ -46,56 +28,21 @@ impl<T> Box<T> {
         Err("bad")
     }
 
-    fn num(self) -> int {
-        1
+    fn drop_own(self) {
+        make(self.x);
     }
-}
-
-# The type of `last` is only made when it is needed, and so are the other types that come after
-# an `N7` below.
-struct Held<T> {
-    big: N7<T>
-    last: Box<T>
-}
-
-fn hold<T>(x: T) -> Held<T> {
-    panic("not called")
-}
-
-struct Tag<T> {
-    big: N7<T>
-    tag: str = @type_name(Box<T>)
-}
-
-struct Built<T> {
-    big: N7<T>
-    made: Result<Wrap<T>, str>
 }
 
 union Opt<T> {
     No
-    Yes(N7<T>, Box<T>)
+    Yes(Box<T>)
 }
 
-fn opt<T>(x: T) -> Opt<T> {
-    Opt.No
-}
-
-union Nest<T> {
-    No
-    Also(Opt<T>)
-}
-
-fn nest<T>(x: T) -> Nest<T> {
-    Nest.No
-}
-
-fn big<T>(x: T) -> N7<T> {
-    panic("not called")
-}
-
-fn fetch<T>() -> Result<T, str> {
-    Err("bad")
+impl<T> Opt<T> {
+    fn drop_all(self) {
+        let box = Box(x=1);
+        box.save();
+    }
 }
 
 # `Ni<T>` is 2 ** (i + 1) - 1 instances.
@@ -163,65 +110,31 @@ struct N12<T> {
     b: N11<tuple<T, int>>
 }
 
-# 9,998 instances.
-fn fits<T>(
-    x: T,
-    a: N12<T>,
-    b: N9<T>,
-    c: N8<T>,
-    d: N7<T>,
-    e: N3<T>,
-    f: N1<T>,
-) {
+# 10,000 instances.
+fn all(
+    a: N12<int>,
+    b: N9<int>,
+    c: N8<int>,
+    d: N7<int>,
+    e: N3<int>,
+    f: N1<int>,
+    g: N0<int>,
+    h: N0<str>,
+) {}
+
+fn drop_one<T>(x: T) {
+    let kept = make(x);
     make(1);
 }
 
-# 9,999 instances.
-fn one_left<T>(
-    x: T,
-    a: N12<T>,
-    b: N9<T>,
-    c: N8<T>,
-    d: N7<T>,
-    e: N3<T>,
-    f: N1<T>,
-    g: N0<T>,
-) {
-    let r = make(1);
-    make(2);
-}
-
-# 10,000 instances.
-fn none_left<T>(
-    x: T,
-    a: N12<T>,
-    b: N9<T>,
-    c: N8<T>,
-    d: N7<T>,
-    e: N3<T>,
-    f: N1<T>,
-    g: N0<T>,
-    h: N0<T | None>,
-) {
-    let _ = make(1);
-    let _ = id("s");
-    make(3);
+fn drop_tail<T>(x: T) {
     if True {
-        make(4)
-    }
-    let box = Box(x=1);
-    box.save();
-    let held = hold("s");
-    held.last.save();
-    make(held.last.x);
-    const for f in @fields(Held<bool>) {
-        make(5);
+        make(2)
     }
 }
 
-# The same for the types that patterns, descriptors and constructors read.
-fn read<T>(
-    x: T,
+# 9,999 instances, and `make<int>` is the last one: its `Wrap<int>` is refused.
+fn need_more<T>(
     a: N12<T>,
     b: N9<T>,
     c: N8<T>,
@@ -229,99 +142,8 @@ fn read<T>(
     e: N3<T>,
     f: N1<T>,
     g: N0<T>,
-    h: N0<T | None>,
 ) {
-    match nest(1) {
-        Nest.Also(Opt.Yes(_, b)) => {
-            b.save()
-        }
-        _ => {}
-    }
-    let _ = opt("s");
-    match nest("s") {
-        Nest.Also(Opt.Yes(_, b)) => {
-            make(b)
-        }
-        _ => {}
-    }
-    const for f in @fields(Held<bool>) {
-        const if f.name == "last" {
-            fetch<f.Type>();
-        }
-    }
-    let _ = hold(1.5);
-    const for g in @fields(Held<float>) {
-        const if g.name == "last" {
-            fetch<g.Type>();
-        }
-    }
-    const for f in @fields(Tag<int>) {
-        const if f.name == "tag" {
-            const if f.has_default {
-                make(6);
-            }
-        }
-    }
-    make(Tag<bool>(big=big(True)));
-    let built = const build Built<bool> for f {
-        const if f.name == "made" {
-            make(True);
-        } else {
-            big(True)
-        }
-    };
-}
-
-# Nothing is dropped, or only an instance can tell.
-fn used<T>(
-    x: T,
-    a: N12<T>,
-    b: N9<T>,
-    c: N8<T>,
-    d: N7<T>,
-    e: N3<T>,
-    f: N1<T>,
-    g: N0<T>,
-    h: N0<T | None>,
-) {
-    let r = make(1);
-    x.show();
-    log(1);
-    let box = Box(x=1);
-    box.num();
-    let held = hold("s");
-    held.last.num();
-    @compile_error("unused `Result` value");
-}
-
-struct Methods<T> {
-    x: T
-}
-
-# What one method uses is nothing to the next one.
-impl<T> Methods<T> {
-    fn first(
-        self,
-        a: N12<T>,
-        b: N9<T>,
-        c: N8<T>,
-        d: N7<T>,
-        e: N3<T>,
-        f: N1<T>,
-        g: N0<T>,
-        h: N0<T | None>,
-    ) {
-        let _ = make(1);
-    }
-
-    fn second(self) {
-        self.x.show();
-        log(1);
-    }
-
-    fn third(self) {
-        make(7);
-    }
+    make(3);
 }
 
 fn main() {}

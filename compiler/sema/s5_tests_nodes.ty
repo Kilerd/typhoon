@@ -179,6 +179,168 @@ fn test_the_limit_within_a_signature() {
     }
 }
 
+# What the pass for dropped values reports about the unbounded items of a program that has
+# `count` instances already, and where. The pass has to leave the checker as it was.
+fn judged(lines: list<str>, count: int) -> list<str> {
+    let d = programs.declare([("main.ty", lines)]);
+    let c = d.checker;
+    let make = c.generics.fns["make"];
+    let waiting = c.instantiate_fn(make, [types_defs.TYPE_STR], here());
+    t.check_true(waiting is not None, "an instance of the program, whose body waits");
+    c.generics.count = count;
+    let before = extent(c);
+    c.check_template_must_use();
+    t.check_lines(extent(c), before, f"what is left with {count} instances");
+    let rule = c.generics.must_use;
+    t.check_true(not rule.in_pass and len(rule.kept) == 0, "no pass is left open");
+    let found: list<str> = [];
+    for diag in c.diags.items {
+        # The value that is dropped, or the message of what is no such diagnostic.
+        if diag.message == "unused `Result` value" {
+            found.append(t.span_text(d.sources, diag.labels[0].span));
+        } else {
+            found.append(diag.message);
+        }
+    }
+    return found;
+}
+
+# Every template with whether it is out of use and the number of its instances, the bodies that
+# wait, and how much there is of everything.
+fn extent(c: Checker) -> list<str> {
+    let state = c.generics;
+    let out: list<str> = [];
+    for template in state.templates {
+        out.append(f"{template.name} {template.poisoned} {len(template.instances.order)}");
+    }
+    for key in state.class_order {
+        let template = state.classes[key];
+        out.append(f"{key} {template.poisoned} {len(template.instances.order)}");
+    }
+    for key in state.enum_order {
+        let template = state.enums[key];
+        out.append(f"{key} {template.poisoned} {len(template.instances.order)}");
+    }
+    let queue = state.pending;
+    let waiting = [queue.items[index].id for index in range(queue.head, len(queue.items))];
+    out.append(f"{waiting} wait, {len(c.sigs)} functions, {state.count} instances");
+    out.append(f"{len(state.origins)} origins, {len(c.defaults_by_struct)} lists of defaults");
+    return out;
+}
+
+# However many instances the program has, the pass has as many for each definition as if there
+# were none.
+fn test_dropped_values_near_the_limit() {
+    let bodies: list<tuple<str, list<str>>> = [
+        ("make(1);", ["make(1)"]),
+        ("make(x);", ["make(x)"]),
+        ("if True { make(1) }", ["make(1)"]),
+        ("let r = make(1); make(2);", ["make(2)"]),
+        ("let b = Box(x=1); b.save();", ["b.save()"]),
+        ("let h = held(x); h.last.save();", ["h.last.save()"]),
+        ("let r = make(1);", []),
+        ("let _ = make(1); x.show();", []),
+        ("@compile_error(\"unused `Result` value\");", []),
+    ];
+    let lines = [
+        "struct Wrap<T> { x: T }",
+        "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
+        "struct Box<T> { x: T }",
+        "impl<T> Box<T> { fn save(self) -> Result<Wrap<T>, str> { Err(\"bad\") } }",
+        "struct Held<T> { last: Box<T> }",
+        "fn held<T>(x: T) -> Held<T> { panic(\"held\") }",
+        "struct Own<T> { x: T }",
+        "union Sum<T> { No, Yes(T) }",
+        "fn main() {}",
+    ];
+    let methods: list<str> = [];
+    let values: list<str> = [];
+    for index in range(len(bodies)) {
+        let (body, dropped) = bodies[index];
+        lines.append(f"fn f{index}<T>(x: T) {{ {body} }}");
+        methods.append(f"fn m{index}(self, x: T) {{ {body} }}");
+        for value in dropped {
+            values.append(value);
+        }
+    }
+    let own = ["impl<T> Own<T> {"] + methods + ["}"];
+    let sum = ["impl<T> Sum<T> {"] + methods + ["}"];
+    for count in [9998, 9999, 10000] {
+        let found = judged(lines + own + sum, count);
+        t.check_lines(found, values + values + values, f"{count} instances");
+    }
+}
+
+# The instance `name<int>`, and whether it has `Eq`. Nothing may be left of finding that out.
+fn has_eq(c: Checker, name: str) -> tuple<int, bool> {
+    let ty = c.instantiate_class(name, [types_defs.TYPE_INT], here());
+    let has = c.satisfies(ty, BuiltinTrait.Eq.ordinal);
+    let left = c.traits.satisfying;
+    t.check_true(len(left.pairs) == 0 and len(left.order) == 0, f"what is left of `{name}`");
+    return (ty, has);
+}
+
+# Generic types that derive `Eq`: a pair that hold each other and of which one has a field
+# without it, and the same pair without that field.
+fn derived() -> Checker {
+    return programs.declare([
+        (
+            "main.ty",
+            [
+                "struct Raw<T> { x: T }",
+                "@derive(Eq)",
+                "struct Leaf<T> { x: T }",
+                "@derive(Eq)",
+                "struct Ping<T> { pong: Pong<T> | None, raw: Raw<T> }",
+                "@derive(Eq)",
+                "struct Pong<T> { ping: Ping<T> | None, leaf: Leaf<T> }",
+                "@derive(Eq)",
+                "struct Tick<T> { tock: Tock<T> | None, leaf: Leaf<T> }",
+                "@derive(Eq)",
+                "struct Tock<T> { tick: Tick<T> | None, leaf: Leaf<T> }",
+                "@derive(Eq)",
+                "struct Held<T> { raw: Raw<T> }",
+                "fn main() {}",
+            ],
+        ),
+    ]).checker;
+}
+
+# Every type is looked at once to tell whether one derives a trait, and counts as one that does
+# until a field tells otherwise. None of that is left for the next type.
+fn test_types_that_derive_a_trait_together() {
+    # `Pong` has `Eq` until the last field of `Ping` tells.
+    for names in [["Ping", "Pong"], ["Pong", "Ping"]] {
+        let c = derived();
+        for name in names {
+            t.check_true(not has_eq(c, name)[1], f"`{name}` of {names} has no `Eq`");
+        }
+    }
+    let c = derived();
+    for row in [
+        ("Ping", False),
+        ("Tick", True),
+        ("Pong", False),
+        ("Tock", True),
+        ("Held", False),
+        ("Leaf", True),
+        ("Ping", False),
+    ] {
+        t.check_true(has_eq(c, row[0])[1] == row[1], f"`{row[0]}` after the others");
+    }
+    # A type with the number of one that was rolled back.
+    let again = derived();
+    let mut first = -1;
+    for row in [("Leaf", True), ("Held", False), ("Tick", True), ("Ping", False)] {
+        let mark = again.mark();
+        let (ty, has) = has_eq(again, row[0]);
+        t.check_true(has == row[1], f"`{row[0]}` in the place of another type");
+        t.check_true(first == -1 or ty == first, f"`{row[0]}` has the number {ty}");
+        first = ty;
+        again.rollback(mark);
+    }
+}
+
 fn instance(c: Checker, name: str, args: list<int>) -> int | None {
     if name == "same" {
         return c.instantiate_fn(c.generics.fns[name], args, here());
@@ -655,6 +817,8 @@ pub fn run() {
     test_defaults_of_an_instance();
     test_the_limit_of_instances();
     test_the_limit_within_a_signature();
+    test_dropped_values_near_the_limit();
+    test_types_that_derive_a_trait_together();
     test_methods_of_instances();
     test_the_order_of_functions();
     test_what_templates_tell();
