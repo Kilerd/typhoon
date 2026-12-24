@@ -11,10 +11,12 @@ import ast.types.TypePattern;
 import ast.types.TypePatternKind;
 import diag.types as diag_types;
 import sema.reflect_desc;
+import sema.reflect_opaque;
 import sema.resolve;
 import sema.rules_types;
 import sema.state.Checker;
 import sema.types_defs;
+import sema.types_defs.StructPath;
 import sema.types_defs.TypeKind;
 import sema.types_names;
 
@@ -542,6 +544,105 @@ pub fn match_type_pat(
         }
     }
     return bindings;
+}
+
+# Whether, in the definition-time check of a template, which of `patterns` is the first to match
+# `subject` depends on its type parameters: they are in `subject`, or in the first pattern that an
+# instance may match.
+pub fn arm_depends_on_param(c: Checker, patterns: list<ResolvedTypePat>, subject: int) -> bool {
+    if not c.generics.validating {
+        return False;
+    }
+    if reflect_opaque.depends_on_param(c, subject) {
+        return True;
+    }
+    for pat in patterns {
+        if match_type_pat(c, pat, subject) is not None {
+            return False;
+        }
+        if may_match(c, pat, subject) {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Whether `pat` may match the type `subject` in some instance.
+fn may_match(c: Checker, pat: ResolvedTypePat, subject: int) -> bool {
+    match pat {
+        ResolvedTypePat.Concrete(ty) => { return may_become(c, ty, subject); }
+        ResolvedTypePat.Dependent(ty=ty, ..) => { return may_become(c, ty, subject); }
+        ResolvedTypePat.Error => { return may_become(c, types_defs.TYPE_ERROR, subject); }
+        _ => {}
+    }
+    let parts = parts_matched(c, pat, subject);
+    if parts is None {
+        return False;
+    }
+    for part in parts {
+        let matches = match part[0] {
+            ResolvedPatArg.Wildcard | ResolvedPatArg.Binder(_) => { True }
+            ResolvedPatArg.Concrete(ty) => { may_become(c, ty, part[1]) }
+            ResolvedPatArg.Dependent(ty=ty, ..) => { may_become(c, ty, part[1]) }
+            ResolvedPatArg.Error => { may_become(c, types_defs.TYPE_ERROR, part[1]) }
+        };
+        if not matches {
+            return False;
+        }
+    }
+    return True;
+}
+
+# Whether the type `pattern` may be the type `subject` in some instance: an opaque type parameter
+# in `pattern` may stand for any type, and `subject` has none in it.
+fn may_become(c: Checker, pattern: int, subject: int) -> bool {
+    if is_same(pattern, subject) {
+        return True;
+    }
+    match (c.types.get(pattern), c.types.get(subject)) {
+        (TypeKind.Error, _) => { return reflect_opaque.depends_on_param(c, pattern); }
+        (TypeKind.Struct(p), TypeKind.Struct(s)) => {
+            let (written, actual) = (c.types.class_info(p).path, c.types.class_info(s).path);
+            return c.is_opaque(p) or path_may_become(c, written, actual);
+        }
+        (TypeKind.Struct(p), _) => { return c.is_opaque(p); }
+        (TypeKind.Enum(p), TypeKind.Enum(s)) => {
+            return path_may_become(c, c.types.enum_info(p).path, c.types.enum_info(s).path);
+        }
+        (TypeKind.Tuple(p), TypeKind.Tuple(s)) => {
+            return all_may_become(c, c.types.tuple_members(p), c.types.tuple_members(s));
+        }
+        (TypeKind.List(p), TypeKind.List(s)) => { return may_become(c, p, s); }
+        (TypeKind.Set(p), TypeKind.Set(s)) => { return may_become(c, p, s); }
+        (TypeKind.Optional(p), TypeKind.Optional(s)) => { return may_become(c, p, s); }
+        (TypeKind.Dict(p1, p2), TypeKind.Dict(s1, s2)) => {
+            return all_may_become(c, [p1, p2], [s1, s2]);
+        }
+        (TypeKind.Result(p1, p2), TypeKind.Result(s1, s2)) => {
+            return all_may_become(c, [p1, p2], [s1, s2]);
+        }
+        _ => { return False; }
+    }
+}
+
+fn path_may_become(c: Checker, pattern: StructPath, subject: StructPath) -> bool {
+    return (
+        pattern.module == subject.module
+        and pattern.base == subject.base
+        and all_may_become(c, pattern.args, subject.args)
+    );
+}
+
+fn all_may_become(c: Checker, patterns: list<int>, subjects: list<int>) -> bool {
+    if len(patterns) != len(subjects) {
+        return False;
+    }
+    for i in range(len(patterns)) {
+        if not may_become(c, patterns[i], subjects[i]) {
+            return False;
+        }
+    }
+    return True;
 }
 
 # Each argument of `pat` with the type it must match for `pat` to match `ty`; `None` when `pat`

@@ -60,6 +60,16 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the definition-time check of a template cannot tell what `ty`
+    /// is in its instances: there is an opaque type parameter in it; or it is
+    /// an error in the must-use pass over a template without bounds, which
+    /// drops errors, as an instance may not have it.
+    pub(super) fn depends_on_param(&self, ty: TypeId) -> bool {
+        self.generics.validating
+            && (self.contains_opaque_param(ty)
+                || ty == TypeId::ERROR && self.generics.must_use.in_pass)
+    }
+
     /// Marks the current definition-time check as having deferred a reflection
     /// construct, running immediate static pre-checks on nested reflection
     /// constructs (§4.11 #2.1), registering `must_use.recheck` spans (§4.11

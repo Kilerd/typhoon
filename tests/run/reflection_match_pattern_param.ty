@@ -1,0 +1,53 @@
+# The arms of a `const match` whose patterns name a type parameter are chosen in each
+# instance, so a `Result` that is dropped only where no instance goes is no error
+# (RFC-0016 §4.11 #3).
+# milestone: M4
+# expect: int
+# expect: other
+# expect: one
+# expect: other
+# expect: first
+# expect: first
+
+fn work() -> Result<int, str> {
+    Ok(1)
+}
+
+fn whole<T>(x: T) {
+    const match int {
+        T => { print("int"); }
+        _ => { print("other"); }
+    }
+}
+
+fn dropped_by_str<T>(x: T) {
+    const match int {
+        T => { print("one"); }
+        _ => { work(); }
+    }
+}
+
+fn dropped_by_int<T>(x: T) {
+    const match tuple<int, str> {
+        tuple<T, str> => { work(); }
+        _ => { print("other"); }
+    }
+}
+
+# An arm that matches before any arm that depends on `T` is taken in every instance.
+fn decided<T>(x: T) {
+    const match int {
+        int => { print("first"); }
+        T => { print("second"); }
+        _ => { print("third"); }
+    }
+}
+
+fn main() {
+    whole(1);
+    whole("a");
+    dropped_by_str(1);
+    dropped_by_int("a");
+    decided(1);
+    decided("a");
+}
