@@ -10,7 +10,6 @@ import sema.bindings;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.mod_tests_support;
-import sema.s1a_tests_open.missing;
 import sema.s1a_tests_open.open;
 import sema.s1a_tests_support as tests;
 import sema.state.Checker;
@@ -72,7 +71,7 @@ fn test_nested_type_params() {
 # What a type parameter stands for may be optional itself, and `v.Type` of a
 # compile-time name is a type.
 fn test_types_behind_names() {
-    let f = open([], "()", ["let a: T | None = b;", "let c: T | int = b;"]);
+    let f = open(["struct P { n: int }"], "()", ["let a: T | None = b;", "let c: T | int = b;"]);
     let c = f.checker();
     let maybe = c.types.optional_of(types_defs.TYPE_INT);
     c.generics.env.append(("T", maybe));
@@ -85,8 +84,8 @@ fn test_types_behind_names() {
     let path = Path.new([Ident.new("v", at), Ident.new("Type", at)]);
     let of_name = TypeExpr.new(TypeExprKind.Named(name=path, args=[]), at);
     let types = [c.resolve_type(ty) for ty in [f.annotation(0), f.annotation(1), of_name]];
-    mod_tests_support.check_true(types == [maybe, maybe, types_defs.TYPE_ERROR], f"{types}");
-    f.check_diags([missing("the compile-time type `v.Type`", "T | None")], "`v.Type`");
+    mod_tests_support.check_true(types == [maybe, maybe, types_defs.TYPE_INT], f"{types}");
+    f.check_diags([], "`v.Type`");
 }
 
 # A type whose derivation failed was reported there, and is quiet elsewhere.

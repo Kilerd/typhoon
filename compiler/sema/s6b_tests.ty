@@ -1,0 +1,22 @@
+# Self-tests of the constructs of compile-time reflection: `const if`, `const for`, both forms of
+# `const match`, `const build`, what depends on a type parameter, and the budgets.
+
+import sema.s6b_tests_builds;
+import sema.s6b_tests_defer;
+import sema.s6b_tests_fors;
+import sema.s6b_tests_ifs;
+import sema.s6b_tests_matches;
+import sema.s6b_tests_mixed;
+import sema.s6b_tests_nodes;
+import sema.s6b_tests_variants;
+
+pub fn run() {
+    s6b_tests_ifs.run();
+    s6b_tests_fors.run();
+    s6b_tests_matches.run();
+    s6b_tests_builds.run();
+    s6b_tests_variants.run();
+    s6b_tests_defer.run();
+    s6b_tests_mixed.run();
+    s6b_tests_nodes.run();
+}

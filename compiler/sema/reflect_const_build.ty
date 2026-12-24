@@ -1,0 +1,409 @@
+# `const build`, which makes a struct, a tuple, a variant of a union, or a member of an enum
+# without naming its fields.
+#
+# The body is checked once for each field, with the name after `for` bound to its descriptor. The
+# values are stored in hidden locals in the order the fields are declared, and the object is only
+# made once all of them are there, so leaving the body early leaves nothing half made.
+
+import ast.nodes.BuildFields;
+import ast.nodes.ConstBuild;
+import ast.nodes.Expr;
+import ast.types.Ident;
+import ast.types.TypeExpr;
+import ast.types.TypeExprKind;
+import diag.types as diag_types;
+import sema.assign;
+import sema.block_branches.Branch;
+import sema.block_types.Checked;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.Outcome;
+import sema.block_types.Sink;
+import sema.block_types.Tail;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.reflect_budget;
+import sema.reflect_defer;
+import sema.reflect_desc;
+import sema.reflect_opaque;
+import sema.reflect_vis;
+import sema.resolve;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_fn.ConstDescriptor;
+import sema.state_fn.Flow;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_enums.VariantShape;
+import sema.types_names;
+
+# What is made.
+union Made {
+    Struct(int)
+    Tuple
+    Variant(enum_id: int, variant_idx: int)
+}
+
+# What is made, its type, and the descriptor and the type of each of its fields.
+struct Target {
+    made: Made
+    ty: int
+    fields: list<tuple<ConstDescriptor, int>>
+}
+
+# The target of a `const build` with fields, unless its type depends on a type parameter or is a
+# reported mistake.
+union ResolvedTarget {
+    Ready(Target)
+    Deferred
+    Error
+}
+
+# The values of the fields, once each is in its local, and the statements that store them.
+struct Fields {
+    stmts: list<HirStmt>
+    args: list<HirExpr>
+    flow: Flow
+}
+
+# Checks `build`, which is the expression `expr`, in `ctx`.
+pub fn check_const_build(c: Checker, expr: Expr, build: ConstBuild, ctx: Context) -> Checked {
+    c.fn_state.reflect.last_build_ty = None;
+    let fields = build.fields;
+    if fields is None {
+        return check_without_fields(c, expr, build, ctx);
+    }
+    match resolve_target(c, build, fields) {
+        ResolvedTarget.Ready(target) => {
+            return check_with_fields(c, expr, build, fields, target, ctx);
+        }
+        ResolvedTarget.Deferred => {
+            reflect_defer.defer_block(c, fields.body, [fields.var], [], True);
+            c.assume_const_build_ran(build);
+            return reflect_defer.deferred_value(ctx, build.keyword);
+        }
+        ResolvedTarget.Error => {
+            c.assume_const_build_ran(build);
+            return Checked.bare(Outcome.reported(build.keyword));
+        }
+    }
+}
+
+fn check_with_fields(
+    c: Checker,
+    expr: Expr,
+    build: ConstBuild,
+    fields: BuildFields,
+    target: Target,
+    ctx: Context,
+) -> Checked {
+    if len(target.fields) == 0 {
+        return Checked.bare(adapt(c, expr, constructor(target, [], expr.span), ctx));
+    }
+    if not reflect_budget.enter_const_depth(c, build.keyword) {
+        return Checked.bare(Outcome.reported(build.keyword));
+    }
+    let values = check_fields(c, build, fields, target, expr.span);
+    reflect_budget.leave_const_depth(c);
+    if values is None {
+        return Checked.bare(Outcome.reported(build.keyword));
+    }
+    if values.flow.diverges() {
+        c.fn_state.reflect.last_build_ty = target.ty;
+        return Checked(block=HirBlock(stmts=values.stmts), outcome=Outcome.Diverges);
+    }
+    let outcome = adapt(c, expr, constructor(target, values.args, expr.span), ctx);
+    return Checked(block=HirBlock(stmts=values.stmts), outcome=outcome);
+}
+
+# ---- The values of the fields ----
+
+# Checks the body for each field; `None` when the budget of steps runs out.
+fn check_fields(
+    c: Checker,
+    build: ConstBuild,
+    fields: BuildFields,
+    target: Target,
+    span: tuple<int, int, int>,
+) -> Fields | None {
+    let out = Fields(stmts=[], args=[], flow=Flow.Falls);
+    for field in target.fields {
+        let (desc, ty) = field;
+        if not reflect_budget.charge_const_step(c, build.keyword) {
+            return None;
+        }
+        let local = c.declare_hidden("const.field", ty, fields.body.span);
+        let checked = check_field(c, fields, desc, ty);
+        let flow = checked.outcome.flow();
+        # What follows a field whose value is never there is dead, but still checked.
+        if out.flow == Flow.Falls {
+            let sink = if flow.diverges() { Sink.Discard } else { Sink.Assign(local) };
+            for stmt in c.store(checked, sink).stmts {
+                out.stmts.append(stmt);
+            }
+        }
+        if flow.diverges() {
+            out.flow = Flow.Diverges;
+        }
+        out.args.append(HirExpr.new(HirExprKind.Local(local), ty, span));
+    }
+    return out;
+}
+
+# Checks the body for the field `desc`, whose value must be a `ty`.
+fn check_field(c: Checker, fields: BuildFields, desc: ConstDescriptor, ty: int) -> Checked {
+    let bindings = c.fn_state.reflect.bindings;
+    let binds = fields.var.as_str() != "_";
+    if binds {
+        bindings.push(fields.var.as_str(), desc, fields.var.span);
+    }
+    let ctx = Context.Target(ty=ty, returns=False);
+    let entry = c.fn_state.assigned.copy();
+    let checked = c.check_block_in(fields.body, ctx);
+    if binds {
+        bindings.pop();
+    }
+    if checked.outcome.diverges() {
+        c.fn_state.assigned = entry;
+    }
+    match checked.outcome {
+        Outcome.NoValue(_) => {
+            let branch = Branch.of("`const build` body", fields.body, checked);
+            let _ = c.judge_branches(Construct.ConstBuild, ctx, [branch]);
+        }
+        Outcome.Value(..) | Outcome.Diverges => {}
+    }
+    return checked;
+}
+
+# ---- What to make ----
+
+fn resolve_target(c: Checker, build: ConstBuild, fields: BuildFields) -> ResolvedTarget {
+    reflect_desc.validate_descriptor_binder(c, fields.var);
+    let at = build.target.span;
+    let name = bare_name(build.target);
+    if name is not None {
+        let active = c.fn_state.reflect.bindings.get(name.as_str());
+        if active is not None {
+            return target_of_descriptor(c, name.as_str(), active.desc, at);
+        }
+    }
+    let ty = c.resolve_type(build.target);
+    if c.generics.validating and reflect_opaque.contains_opaque_param(c, ty) {
+        return ResolvedTarget.Deferred;
+    }
+    if ty == types_defs.TYPE_ERROR {
+        return ResolvedTarget.Error;
+    }
+    return target_of_type(c, ty, at);
+}
+
+# The name `T` when `written` is nothing more.
+fn bare_name(written: TypeExpr) -> Ident | None {
+    match written.kind {
+        TypeExprKind.Named(name=path, args=args) => {
+            return if len(args) == 0 { path.as_ident() } else { None };
+        }
+        _ => { return None; }
+    }
+}
+
+fn target_of_type(c: Checker, ty: int, at: tuple<int, int, int>) -> ResolvedTarget {
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => {
+            if not c.is_opaque(id) {
+                reflect_vis.check_reflect_struct_visibility(c, id, at);
+                let fields: list<tuple<ConstDescriptor, int>> = [];
+                for field in c.types.class_info(id).fields {
+                    let index = len(fields);
+                    let desc = ConstDescriptor.StructField(struct_id=id, field_idx=index);
+                    fields.append((desc, field.ty));
+                }
+                return ResolvedTarget.Ready(Target(made=Made.Struct(id), ty=ty, fields=fields));
+            }
+        }
+        TypeKind.Tuple(id) => {
+            let fields: list<tuple<ConstDescriptor, int>> = [];
+            for member in c.types.tuple_members(id) {
+                let index = len(fields);
+                let desc = ConstDescriptor.TupleMember(tuple_id=id, member_idx=index);
+                fields.append((desc, member));
+            }
+            return ResolvedTarget.Ready(Target(made=Made.Tuple, ty=ty, fields=fields));
+        }
+        _ => {}
+    }
+    report_wrong_target(c, c.types.name(ty), at);
+    return ResolvedTarget.Error;
+}
+
+# The target `name`, written at `at`, which is the descriptor `desc`.
+fn target_of_descriptor(
+    c: Checker,
+    name: str,
+    desc: ConstDescriptor,
+    at: tuple<int, int, int>,
+) -> ResolvedTarget {
+    match desc {
+        ConstDescriptor.EnumVariant(enum_id=id, variant_idx=index) => {
+            return target_of_variant(c, name, id, index, at);
+        }
+        ConstDescriptor.EnumMember(enum_id=id, member_idx=index) => {
+            let info = c.types.enum_info(id);
+            let member = f"{info.name}.{info.variants[index].name}";
+            let diag = diag_types.Diagnostic.error(
+                f"pure `enum` member `{member}` has no payload fields; use `const build {name} {{}}`",
+            );
+            diag.add_label(at, "pure enum members have no payload fields");
+            diag.add_help(f"use `const build {name} {{}}`");
+            c.error(diag);
+        }
+        _ => { report_wrong_target(c, name, at); }
+    }
+    return ResolvedTarget.Error;
+}
+
+fn target_of_variant(
+    c: Checker,
+    name: str,
+    enum_id: int,
+    index: int,
+    at: tuple<int, int, int>,
+) -> ResolvedTarget {
+    reflect_vis.check_reflect_enum_visibility(c, enum_id, at);
+    let info = c.types.enum_info(enum_id);
+    let variant = info.variants[index];
+    if not has_payload(variant.shape) {
+        let diag = diag_types.Diagnostic.error(
+            f"variant `{info.name}.{variant.name}` has no payload fields; use `const build {name} {{}}`",
+        );
+        diag.add_label(at, "this variant has no payload fields");
+        diag.add_help(f"use `const build {name} {{}}` for a unit variant");
+        c.error(diag);
+        return ResolvedTarget.Error;
+    }
+    let fields: list<tuple<ConstDescriptor, int>> = [];
+    for ty in variant.shape.field_types() {
+        let desc = ConstDescriptor.VariantField(
+            enum_id=enum_id,
+            variant_idx=index,
+            field_idx=len(fields),
+        );
+        fields.append((desc, ty));
+    }
+    return ResolvedTarget.Ready(Target(
+        made=Made.Variant(enum_id=enum_id, variant_idx=index),
+        ty=c.types.nominal_ty(Nominal.Enum(enum_id)),
+        fields=fields,
+    ));
+}
+
+fn has_payload(shape: VariantShape) -> bool {
+    match shape {
+        VariantShape.Unit => { return False; }
+        VariantShape.Tuple(_) | VariantShape.Named(_) => { return True; }
+    }
+}
+
+fn report_wrong_target(c: Checker, found: str, at: tuple<int, int, int>) {
+    let diag = diag_types.Diagnostic.error(
+        f"`const build` requires a `struct`, `tuple`, union variant, or enum member descriptor, found `{found}`",
+    );
+    diag.add_label(at, f"cannot construct `{found}` with `const build`");
+    c.error(diag);
+}
+
+# ---- Without fields ----
+
+# `const build v {}`, for the descriptor `v` of a variant without a payload or of an enum member.
+fn check_without_fields(c: Checker, expr: Expr, build: ConstBuild, ctx: Context) -> Checked {
+    let failed = Checked.bare(Outcome.reported(build.keyword));
+    let name = bare_name(build.target);
+    if name is None {
+        return failed;
+    }
+    let at = build.target.span;
+    let active = c.fn_state.reflect.bindings.get(name.as_str());
+    if active is None {
+        report_no_unit(c, name.as_str(), at);
+        return failed;
+    }
+    let (enum_id, index) = match active.desc {
+        ConstDescriptor.EnumVariant(enum_id=id, variant_idx=index) => { (id, index) }
+        ConstDescriptor.EnumMember(enum_id=id, member_idx=index) => { (id, index) }
+        _ => {
+            report_no_unit(c, name.as_str(), at);
+            return failed;
+        }
+    };
+    reflect_vis.check_reflect_enum_visibility(c, enum_id, at);
+    let info = c.types.enum_info(enum_id);
+    # A member of an enum never has a payload.
+    if has_payload(info.variants[index].shape) {
+        report_payload(c, f"{info.name}.{info.variants[index].name}", name.as_str(), at);
+        return failed;
+    }
+    if not reflect_budget.charge_const_step(c, build.keyword) {
+        return failed;
+    }
+    let target = Target(
+        made=Made.Variant(enum_id=enum_id, variant_idx=index),
+        ty=c.types.nominal_ty(Nominal.Enum(enum_id)),
+        fields=[],
+    );
+    return Checked.bare(adapt(c, expr, constructor(target, [], expr.span), ctx));
+}
+
+# Reports `variant`, which the descriptor `name` stands for, because it has a payload.
+fn report_payload(c: Checker, variant: str, name: str, at: tuple<int, int, int>) {
+    let diag = diag_types.Diagnostic.error(
+        f"variant `{variant}` carries payload fields; use `const build {name} for f {{ ... }}`",
+    );
+    diag.add_label(at, "this variant has payload fields");
+    diag.add_help(f"use `const build {name} for f {{ ... }}` to supply payload fields");
+    c.error(diag);
+}
+
+fn report_no_unit(c: Checker, name: str, at: tuple<int, int, int>) {
+    let diag = diag_types.Diagnostic.error(
+        "`const build` with `{}` requires a unit union variant or pure enum member descriptor",
+    );
+    diag.add_label(at, f"`{name}` is not a unit variant or pure enum member descriptor");
+    diag.add_help(
+        "use `const build v {}` with a descriptor from `@variants(T)` or `const build m {}` with `@members(T)`",
+    );
+    c.error(diag);
+}
+
+# ---- Making it ----
+
+fn constructor(target: Target, args: list<HirExpr>, span: tuple<int, int, int>) -> HirExpr {
+    let order = [i for i in range(len(args))];
+    let kind = match target.made {
+        Made.Struct(id) => { HirExprKind.New(struct_id=id, fields=args, eval_order=order) }
+        Made.Tuple => { HirExprKind.TupleNew(args) }
+        Made.Variant(enum_id=id, variant_idx=index) => {
+            HirExprKind.EnumCtor(enum_id=id, variant_idx=index, args=args, eval_order=order)
+        }
+    };
+    return HirExpr.new(kind, target.ty, span);
+}
+
+# The result of the block that ends in `made`, the value of `expr`, in `ctx`.
+fn adapt(c: Checker, expr: Expr, made: HirExpr, ctx: Context) -> Outcome {
+    match ctx {
+        Context.Discard(by) => { c.check_discarded_tail(expr, made, by); }
+        Context.NoTarget => {}
+        Context.Target(ty=wanted, ..) => {
+            if not c.assignable(wanted, made.ty) {
+                c.mismatch(made.span, wanted, made.ty);
+                return Outcome.reported(made.span);
+            }
+            return Outcome.Value(tail=Tail.Expr(c.coerce(made, wanted)), ty=wanted);
+        }
+    }
+    return Outcome.Value(tail=Tail.Expr(made), ty=made.ty);
+}

@@ -1,0 +1,285 @@
+# Self-tests of compile-time reflection in several modules, and on the types that type parameters
+# stand for.
+
+import sema.s1b_tests_support as tests;
+
+fn test_types_of_another_module() {
+    tests.rejects_files(
+        "types of another module",
+        [
+            ("main.ty", [
+                "import other;",
+                "import other.Shown;",
+                "fn f(s: other.Shown, u: other.Open) {",
+                "    const for f in @fields(Shown) {",
+                "        let a = @field(s, f);",
+                "        let b = @field(1, f);",
+                "        let c = f.default;",
+                "    }",
+                "    const for v in @variants(other.Open) {",
+                "        let a = @field(s, v);",
+                "    }",
+                "    let d = @union_tag(s);",
+                "}",
+                "fn main() {}",
+            ]),
+            ("other.ty", [
+                "pub struct Shown { a: int }",
+                "pub union Open { A(Shown) }",
+            ]),
+        ],
+        [
+            "`@field` descriptor `f` belongs to `other.Shown`, not `int` / ^[@field(1, f)] target has type `int`",
+            "field `a` of `other.Shown` has no default value / ^[f.default] this field has no default / help: guard with `const if f.has_default`",
+            "`v` is a union variant descriptor, not a field descriptor / ^[v] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
+            "`@union_tag(...)` requires a `union` value, found `other.Shown` / ^[s] expected a `union`, found `other.Shown`",
+        ],
+    );
+}
+
+fn test_types_of_another_module_in_names_and_in_values() {
+    tests.accepts_files(
+        "types of another module, in names and in values",
+        [
+            ("main.ty", [
+                "import other;",
+                "import other.Shown;",
+                "fn f(s: other.Shown, u: other.Open) -> str {",
+                "    const for f in @fields(Shown) {",
+                "        print(@field(s, f), @type_name(f.Type));",
+                "    }",
+                "    print(@union_tag(u));",
+                "    @type_name(list<other.Open>) + @type_name(Shown)",
+                "}",
+                "fn main() {}",
+            ]),
+            ("other.ty", [
+                "pub struct Shown { a: int }",
+                "pub union Open { A(Shown) }",
+            ]),
+        ],
+        [
+            "fn f(s: other.Shown, u: other.Open) -> str [id=0, sym=ty_user_f, mod=<entry>]",
+            "  print(s:other.Shown.a:int, \"int\":str):None",
+            "  print(tag(u:other.Open):int):None",
+            "  return (\"list<Open>\":str + \"Shown\":str):str",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_the_parts_of_a_type_parameter() {
+    tests.accepts(
+        "the parts of a type parameter",
+        [
+            "struct S { a: int }",
+            "fn f<T, K>(x: T) {",
+            "    const for f in @fields(T) { print(@field(x, f)); }",
+            "    let a = const if T == K { 1 } else const if K == int { 2 } else { 3 };",
+            "    print(@type_name(T), a);",
+            "    const match K {",
+            "        T => { print(\"T\"); }",
+            "        list<list<T>> => { print(\"lists\"); }",
+            "        _ => { print(\"other\"); }",
+            "    }",
+            "    const match T {",
+            "        K => { print(\"K\"); }",
+            "        T => { print(\"T\"); }",
+            "    }",
+            "}",
+            "fn main() {",
+            "    f<S, int>(S(a=1));",
+            "    f<S, list<list<S>>>(S(a=1));",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  f<S, int>(S(a=1:int):S):None",
+            "  f<S, list<list<S>>>(S(a=1:int):S):None",
+            "fn f<S, int>(x: S) -> None [id=1, sym=ty_user_f.LS.Cint.G, mod=<entry>]",
+            "  local a: int",
+            "  print(x:S.a:int):None",
+            "  a = 2:int",
+            "  print(\"S\":str, a:int):None",
+            "  print(\"other\":str):None",
+            "  print(\"T\":str):None",
+            "fn f<S, list<list<S>>>(x: S) -> None [id=2, sym=ty_user_f.LS.Clist.Llist.LS.G.G.G, mod=<entry>]",
+            "  local a: int",
+            "  print(x:S.a:int):None",
+            "  a = 3:int",
+            "  print(\"S\":str, a:int):None",
+            "  print(\"lists\":str):None",
+            "  print(\"T\":str):None",
+        ],
+    );
+}
+
+fn test_names_of_the_module_of_the_code() {
+    tests.rejects_files(
+        "names of the module of the code",
+        [
+            ("main.ty", [
+                "import other;",
+                "struct Own { a: int }",
+                "const Shown: int = 1;",
+                "fn main() {}",
+            ]),
+            ("other.ty", [
+                "pub struct Shown { a: int }",
+                "enum Plain { A }",
+                "const K: int = 1;",
+                "pub fn f() {",
+                "    const if Shown == Shown { yes1; } else { no1; }",
+                "    const if Plain == int { yes2; } else { no2; }",
+                "    const if c_ptr == c_ptr { yes3; } else { no3; }",
+                "    const if K == 1 { yes4; } else { no4; }",
+                "    const for Shown in @fields(Shown) { }",
+                "    const for Own in @fields(Shown) { print(Own.name); }",
+                "    const match Shown {",
+                "        int => { }",
+                "        Shown => { }",
+                "        Shown => { }",
+                "    }",
+                "}",
+            ]),
+        ],
+        [
+            "cannot find value `yes1` in this scope / ^[yes1] not found in this scope",
+            "cannot find value `no2` in this scope / ^[no2] not found in this scope",
+            "cannot find value `yes3` in this scope / ^[yes3] not found in this scope",
+            "cannot find value `yes4` in this scope / ^[yes4] not found in this scope",
+            "compile-time descriptor `Shown` shadows an existing `Shown` in scope / ^[Shown] `Shown` names a type in scope / help: pick another descriptor name",
+            "unreachable `const match` arm / ^[Shown] this pattern is never matched / -[Shown] already covered by this pattern",
+        ],
+    );
+}
+
+fn test_values_of_hidden_types() {
+    tests.rejects_files(
+        "values of hidden types",
+        [
+            ("main.ty", [
+                "import other;",
+                "fn f<T, U>(x: T, u: U) {",
+                "    const for f in @fields(T) {",
+                "        print(@field(x, f));",
+                "        @field(x, f) = 1;",
+                "    }",
+                "    print(@union_tag(u));",
+                "}",
+                "fn main() {",
+                "    f(other.hidden(), other.tagged());",
+                "}",
+            ]),
+            ("other.ty", [
+                "struct Hidden { a: int }",
+                "union Tagged { A }",
+                "pub fn hidden() -> Hidden { Hidden(a=1) }",
+                "pub fn tagged() -> Tagged { Tagged.A }",
+            ]),
+        ],
+        [
+            "private struct `Hidden` in the public interface of `hidden` / ^[Hidden] `Hidden` is not `pub` / -[Hidden] `Hidden` declared here / help: make `Hidden` pub, or make `hidden` private",
+            "private union `Tagged` in the public interface of `tagged` / ^[Tagged] `Tagged` is not `pub` / -[Tagged] `Tagged` declared here / help: make `Tagged` pub, or make `tagged` private",
+            "cannot reflect on private struct `other.Hidden` from module `other` / ^[@fields(T)] `other.Hidden` is not `pub` / -[Hidden] `other.Hidden` declared here / -[f(other.hidden(), other.tagged())] `f<other.Hidden, other.Tagged>` instantiated here / note: in instantiation of `f<other.Hidden, other.Tagged>` / help: make `other.Hidden` pub",
+            "cannot reflect on private struct `other.Hidden` from module `other` / ^[@field(x, f)] `other.Hidden` is not `pub` / -[Hidden] `other.Hidden` declared here / -[f(other.hidden(), other.tagged())] `f<other.Hidden, other.Tagged>` instantiated here / note: in instantiation of `f<other.Hidden, other.Tagged>` / help: make `other.Hidden` pub",
+            "cannot reflect on private struct `other.Hidden` from module `other` / ^[@field(x, f)] `other.Hidden` is not `pub` / -[Hidden] `other.Hidden` declared here / -[f(other.hidden(), other.tagged())] `f<other.Hidden, other.Tagged>` instantiated here / note: in instantiation of `f<other.Hidden, other.Tagged>` / help: make `other.Hidden` pub",
+            "cannot reflect on private union `other.Tagged` from module `other` / ^[@union_tag(u)] `other.Tagged` is not `pub` / -[Tagged] `other.Tagged` declared here / -[f(other.hidden(), other.tagged())] `f<other.Hidden, other.Tagged>` instantiated here / note: in instantiation of `f<other.Hidden, other.Tagged>` / help: make `other.Tagged` pub",
+        ],
+    );
+}
+
+fn test_patterns_that_name_modules() {
+    tests.rejects_files(
+        "patterns that name modules",
+        [
+            ("main.ty", [
+                "import other;",
+                "import other.Shown;",
+                "fn f() {",
+                "    const match Shown {",
+                "        list<other.Shown> => { }",
+                "        list<Shown> => { }",
+                "        other.Shown => { }",
+                "        Shown => { }",
+                "    }",
+                "}",
+                "fn main() {}",
+            ]),
+            ("other.ty", ["pub struct Shown { a: int }"]),
+        ],
+        [
+            "type pattern binding `Shown` shadows type `Shown` in scope / ^[Shown] `Shown` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == Shown`",
+            "unreachable `const match` arm / ^[Shown] this pattern is never matched / -[other.Shown] already covered by this pattern",
+        ],
+    );
+}
+
+fn test_constructs_on_hidden_types() {
+    tests.rejects_files(
+        "constructs on hidden types",
+        [
+            ("main.ty", [
+                "import other;",
+                "fn f<T, U, E>(u: U) {",
+                "    const for f in @fields(T) { }",
+                "    const for v in @variants(U) { }",
+                "    const for m in @members(E) {",
+                "        let made = const build m {};",
+                "    }",
+                "    const match u as v(p) { let tag = v.tag; }",
+                "    let made = const build T for f { 1 };",
+                "}",
+                "fn g<U>(u: U) {",
+                "    const match u as v(p) {",
+                "        const if v.is_unit {",
+                "            let made = const build v {};",
+                "        } else {",
+                "            let made = const build v for f { @field(p, f) };",
+                "        }",
+                "    }",
+                "}",
+                "fn main() {",
+                "    f<int, int, int>(1);",
+                "    other.each();",
+                "    g(other.tagged());",
+                "}",
+            ]),
+            ("other.ty", [
+                "struct Hidden { a: int }",
+                "union Tagged { A, B(int) }",
+                "enum Plain { X }",
+                "pub fn tagged() -> Tagged { Tagged.A }",
+                "pub fn each() { own<Hidden, Tagged, Plain>(Hidden(a=1), Tagged.A, Plain.X); }",
+                "fn own<T, U, E>(x: T, u: U, e: E) {",
+                "    const for f in @fields(T) { print(@field(x, f)); }",
+                "    const for v in @variants(U) { print(v.name); }",
+                "    const for m in @members(E) { let made = const build m {}; }",
+                "    const match u as v(p) { print(v.tag); }",
+                "    let made = const build T for f { 1 };",
+                "}",
+            ]),
+        ],
+        [
+            "private union `Tagged` in the public interface of `tagged` / ^[Tagged] `Tagged` is not `pub` / -[Tagged] `Tagged` declared here / help: make `Tagged` pub, or make `tagged` private",
+            "`@fields(...)` requires a `struct` type, found `int` / ^[T] expected a `struct`, found `int` / -[f<int, int, int>(1)] `f<int, int, int>` instantiated here / note: in instantiation of `f<int, int, int>`",
+            "`@variants(...)` requires a `union` type, found `int` / ^[U] expected a `union`, found `int` / -[f<int, int, int>(1)] `f<int, int, int>` instantiated here / note: in instantiation of `f<int, int, int>`",
+            "`@members(...)` requires a pure `enum` type, found `int` / ^[E] expected a pure `enum`, found `int` / -[f<int, int, int>(1)] `f<int, int, int>` instantiated here / note: in instantiation of `f<int, int, int>`",
+            "`const match ... as v(payload)` requires a `union` value, found `int` / ^[u] expected a `union`, found `int` / -[f<int, int, int>(1)] `f<int, int, int>` instantiated here / note: in instantiation of `f<int, int, int>`",
+            "`const build` requires a `struct`, `tuple`, union variant, or enum member descriptor, found `int` / ^[T] cannot construct `int` with `const build` / -[f<int, int, int>(1)] `f<int, int, int>` instantiated here / note: in instantiation of `f<int, int, int>`",
+            "cannot reflect on private union `other.Tagged` from module `other` / ^[u] `other.Tagged` is not `pub` / -[Tagged] `other.Tagged` declared here / -[g(other.tagged())] `g<other.Tagged>` instantiated here / note: in instantiation of `g<other.Tagged>` / help: make `other.Tagged` pub",
+            "cannot reflect on private union `other.Tagged` from module `other` / ^[v] `other.Tagged` is not `pub` / -[Tagged] `other.Tagged` declared here / -[g(other.tagged())] `g<other.Tagged>` instantiated here / note: in instantiation of `g<other.Tagged>` / help: make `other.Tagged` pub",
+            "cannot reflect on private union `other.Tagged` from module `other` / ^[v] `other.Tagged` is not `pub` / -[Tagged] `other.Tagged` declared here / -[g(other.tagged())] `g<other.Tagged>` instantiated here / note: in instantiation of `g<other.Tagged>` / help: make `other.Tagged` pub",
+        ],
+    );
+}
+
+pub fn run() {
+    test_types_of_another_module();
+    test_types_of_another_module_in_names_and_in_values();
+    test_the_parts_of_a_type_parameter();
+    test_names_of_the_module_of_the_code();
+    test_values_of_hidden_types();
+    test_patterns_that_name_modules();
+    test_constructs_on_hidden_types();
+}

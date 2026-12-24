@@ -1,0 +1,196 @@
+# Compile-time reflection: which module checks each construct.
+#
+# `const match`, `const if`, `const for`, `const build`, `@field(...)` and the other forms are gone
+# after the check of a function: they become ordinary statements and expressions of its instance.
+
+import ast.nodes.CompareTail;
+import ast.nodes.Expr;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.types.Ident;
+import ast.types.Path;
+import sema.block_types;
+import sema.block_types.Checked;
+import sema.block_types.ConstSwitchTail;
+import sema.block_types.Context;
+import sema.block_types.Discarded;
+import sema.block_types.ReflectValue;
+import sema.block_types.Sink;
+import sema.consts.ConstAttempt;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirStmt;
+import sema.reflect_const;
+import sema.reflect_const_build;
+import sema.reflect_const_for;
+import sema.reflect_const_if;
+import sema.reflect_const_match;
+import sema.reflect_desc;
+import sema.reflect_meta;
+import sema.reflect_props;
+import sema.reflect_variant_match;
+import sema.state.Checker;
+import sema.state_fn.Flow;
+
+# What type names and constant expressions need.
+pub trait ReflectionConstants {
+    fn resolve_descriptor_type(
+        self,
+        path: Path,
+        args: list<int>,
+        span: tuple<int, int, int>,
+    ) -> int;
+    fn try_eval_reflect_const(self, expr: Expr) -> ConstAttempt;
+    fn try_eval_type_compare(
+        self,
+        left: Expr,
+        tail: list<CompareTail>,
+        span: tuple<int, int, int>,
+    ) -> ConstAttempt;
+}
+
+impl ReflectionConstants for Checker {
+    # `f.Type` for a compile-time descriptor `f`.
+    fn resolve_descriptor_type(
+        self,
+        path: Path,
+        args: list<int>,
+        span: tuple<int, int, int>,
+    ) -> int {
+        return reflect_desc.resolve_descriptor_type(self, path, args, span);
+    }
+
+    # `@type_name(T)` and the properties of a descriptor.
+    fn try_eval_reflect_const(self, expr: Expr) -> ConstAttempt {
+        return reflect_const.try_eval_reflect_const(self, expr);
+    }
+
+    # `T == U` on types; a comparison without a type among its operands is an ordinary
+    # one.
+    fn try_eval_type_compare(
+        self,
+        left: Expr,
+        tail: list<CompareTail>,
+        span: tuple<int, int, int>,
+    ) -> ConstAttempt {
+        return reflect_const.try_eval_type_compare(self, left, tail, span);
+    }
+}
+
+# What statements and expressions need.
+pub trait ReflectionChecks {
+    fn check_reflect_stmt(self, stmt: ReflectStmt) -> tuple<HirStmt | None, Flow>;
+    fn check_reflect_value(self, value: ReflectValue, ctx: Context) -> Checked;
+    fn store_const_switch(self, tail: ConstSwitchTail, sink: Sink) -> HirStmt;
+    fn check_reflect_expr(self, expr: Expr, reflect: ReflectExpr) -> HirExpr;
+    fn check_reflect_assign(
+        self,
+        reflect: ReflectExpr,
+        target_span: tuple<int, int, int>,
+        value: Expr,
+    ) -> HirStmt | None;
+    fn compile_error_arg(self, expr: Expr) -> Expr | None;
+    fn check_compile_error(self, message: Expr, span: tuple<int, int, int>);
+    fn check_descriptor_name(self, name: Ident) -> HirExpr | None;
+    fn check_descriptor_attr(
+        self,
+        base: Expr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None;
+    fn reject_descriptor_assign(self, target: Expr) -> bool;
+}
+
+impl ReflectionChecks for Checker {
+    # `const match`, `const if` or `const for` as a statement.
+    fn check_reflect_stmt(self, stmt: ReflectStmt) -> tuple<HirStmt | None, Flow> {
+        let checked = match stmt {
+            ReflectStmt.ConstMatch(dispatch) => {
+                let ctx = Context.Discard(Discarded.ConstMatch);
+                reflect_const_match.check_const_match(self, dispatch, ctx)
+            }
+            ReflectStmt.ConstIf(chain) => {
+                let ctx = Context.Discard(Discarded.ConstIf);
+                reflect_const_if.check_const_if(self, chain, chain.keyword, ctx)
+            }
+            ReflectStmt.ConstFor(unrolled) => {
+                return reflect_const_for.check_const_for(self, unrolled);
+            }
+        };
+        let flow = checked.outcome.flow();
+        return (block_types.into_stmt(self.store(checked, Sink.Discard)), flow);
+    }
+
+    # A compile-time construct whose value is used, whose blocks are in `ctx`.
+    fn check_reflect_value(self, value: ReflectValue, ctx: Context) -> Checked {
+        match value {
+            ReflectValue.Match(dispatch=dispatch, ..) => {
+                return reflect_const_match.check_const_match(self, dispatch, ctx);
+            }
+            ReflectValue.If(chain=chain, span=span) => {
+                return reflect_const_if.check_const_if(self, chain, span, ctx);
+            }
+            ReflectValue.Build(expr=expr, build=build) => {
+                return reflect_const_build.check_const_build(self, expr, build, ctx);
+            }
+        }
+    }
+
+    # The checked `const match x as v(payload)` `tail`, with its value stored by `sink`.
+    fn store_const_switch(self, tail: ConstSwitchTail, sink: Sink) -> HirStmt {
+        return reflect_variant_match.store_const_switch(self, tail, sink);
+    }
+
+    # `@field(...)`, `@type_name(...)` and the other compile-time expressions. The parser
+    # reported a construct with blocks that is written where no value position takes it.
+    fn check_reflect_expr(self, expr: Expr, reflect: ReflectExpr) -> HirExpr {
+        match reflect {
+            ReflectExpr.Meta(meta) => {
+                return reflect_meta.check_meta_expr(self, meta, expr.span);
+            }
+            ReflectExpr.ConstMatch(_) | ReflectExpr.ConstIf(_) | ReflectExpr.ConstBuild(_) => {
+                return self.check_misplaced_branching(expr);
+            }
+        }
+    }
+
+    # `@field(x, f) = value`
+    fn check_reflect_assign(
+        self,
+        reflect: ReflectExpr,
+        target_span: tuple<int, int, int>,
+        value: Expr,
+    ) -> HirStmt | None {
+        return reflect_meta.check_reflect_assign(self, reflect, target_span, value);
+    }
+
+    # The message of `expr` when it is a `@compile_error(...)`, which diverges.
+    fn compile_error_arg(self, expr: Expr) -> Expr | None {
+        return reflect_meta.compile_error_arg(expr);
+    }
+
+    # `@compile_error(message)`
+    fn check_compile_error(self, message: Expr, span: tuple<int, int, int>) {
+        reflect_meta.check_compile_error(self, message, span);
+    }
+
+    # The error for a compile-time descriptor read as a value; `None` for any other name.
+    fn check_descriptor_name(self, name: Ident) -> HirExpr | None {
+        return reflect_desc.check_descriptor_name(self, name);
+    }
+
+    # `f.name` for a compile-time descriptor `f`; `None` for any other base.
+    fn check_descriptor_attr(
+        self,
+        base: Expr,
+        attr: Ident,
+        span: tuple<int, int, int>,
+    ) -> HirExpr | None {
+        return reflect_props.check_descriptor_attr(self, base, attr, span);
+    }
+
+    # Rejects an assignment to a compile-time descriptor or a property of one; `False` for
+    # any other target.
+    fn reject_descriptor_assign(self, target: Expr) -> bool {
+        return reflect_desc.reject_descriptor_assign(self, target);
+    }
+}

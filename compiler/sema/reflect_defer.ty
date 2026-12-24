@@ -1,0 +1,147 @@
+# Reflective constructs that the definition-time check of a template puts off, because they depend
+# on a type parameter. What does not depend on it is looked at right away; the rest is left to the
+# instances.
+
+import ast.nodes.Block;
+import ast.nodes.ConstIf;
+import ast.nodes.ConstMatch;
+import ast.nodes.ConstMatchKind;
+import ast.nodes.ElifBranch;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MatchArm;
+import ast.nodes.ReflectExpr;
+import ast.nodes.ReflectStmt;
+import ast.nodes.Stmt;
+import ast.nodes.StmtKind;
+import ast.types.Ident;
+import sema.block_types.Checked;
+import sema.block_types.Context;
+import sema.block_types.Outcome;
+import sema.block_types.Tail;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.reflect_precheck;
+import sema.state.Checker;
+
+# Puts off `block`, the body of a construct that binds the descriptors `descs` and the types
+# `binders`; `in_value` is whether its value is used. The constructs inside it are looked at now,
+# and each instance checks its statements for `Result`s that nothing uses.
+pub fn defer_block(
+    c: Checker,
+    block: Block,
+    descs: list<Ident>,
+    binders: list<str>,
+    in_value: bool,
+) {
+    c.fn_state.reflect.saw_deferred_const = True;
+    recheck_block(c, block);
+    if c.generics.validating and not c.generics.must_use.in_pass {
+        reflect_precheck.precheck_deferred_block(c, block, descs, binders, in_value);
+    }
+}
+
+# What stands in `ctx` for the value of the construct at `span`, which was put off: it is accepted
+# whatever type is wanted.
+pub fn deferred_value(ctx: Context, span: tuple<int, int, int>) -> Checked {
+    match ctx {
+        Context.Discard(_) => { return Checked.bare(Outcome.Diverges); }
+        Context.Target(ty=ty, ..) => {
+            let value = HirExpr.new(HirExprKind.Unit, ty, span);
+            return Checked.bare(Outcome.Value(tail=Tail.Expr(value), ty=ty));
+        }
+        Context.NoTarget => { return Checked.bare(Outcome.reported(span)); }
+    }
+}
+
+# ---- Dropped results ----
+
+# Has the instances check each statement `e;` in `block`, and in the blocks inside it, for a
+# `Result` that nothing uses.
+fn recheck_block(c: Checker, block: Block) {
+    for stmt in block.stmts {
+        recheck_stmt(c, stmt);
+    }
+    let tail = block.tail;
+    if tail is not None {
+        recheck_expr(c, tail);
+    }
+}
+
+fn recheck_stmt(c: Checker, stmt: Stmt) {
+    match stmt.kind {
+        StmtKind.Expr(expr) => {
+            c.generics.must_use.recheck.add(expr.span);
+            recheck_expr(c, expr);
+        }
+        StmtKind.Let(value=value, ..) => { recheck_optional(c, value); }
+        StmtKind.Return(value) => { recheck_optional(c, value); }
+        StmtKind.Assign(value=value, ..) => { recheck_expr(c, value); }
+        StmtKind.If(then=then, elifs=elifs, else_=else_, ..) => {
+            recheck_branches(c, then, elifs, else_);
+        }
+        StmtKind.While(body=body, ..) => { recheck_block(c, body); }
+        StmtKind.For(body=body, ..) => { recheck_block(c, body); }
+        StmtKind.Match(arms=arms, ..) => { recheck_arms(c, arms); }
+        StmtKind.Reflect(ReflectStmt.ConstMatch(dispatch)) => { recheck_const_match(c, dispatch); }
+        StmtKind.Reflect(ReflectStmt.ConstIf(chain)) => { recheck_const_if(c, chain); }
+        StmtKind.Reflect(ReflectStmt.ConstFor(unrolled)) => { recheck_block(c, unrolled.body); }
+        StmtKind.AugAssign(..) | StmtKind.Break | StmtKind.Continue => {}
+    }
+}
+
+fn recheck_optional(c: Checker, value: Expr | None) {
+    if value is not None {
+        recheck_expr(c, value);
+    }
+}
+
+# Only an expression that is the whole value of its statement has blocks.
+fn recheck_expr(c: Checker, expr: Expr) {
+    match expr.kind {
+        ExprKind.If(then=then, elifs=elifs, else_=else_, ..) => {
+            recheck_branches(c, then, elifs, else_);
+        }
+        ExprKind.Match(arms=arms, ..) => { recheck_arms(c, arms); }
+        ExprKind.Reflect(ReflectExpr.ConstMatch(dispatch)) => { recheck_const_match(c, dispatch); }
+        ExprKind.Reflect(ReflectExpr.ConstIf(chain)) => { recheck_const_if(c, chain); }
+        ExprKind.Reflect(ReflectExpr.ConstBuild(build)) => {
+            let fields = build.fields;
+            if fields is not None {
+                recheck_block(c, fields.body);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn recheck_branches(c: Checker, then: Block, elifs: list<ElifBranch>, else_: Block | None) {
+    recheck_block(c, then);
+    for branch in elifs {
+        recheck_block(c, branch.body);
+    }
+    if else_ is not None {
+        recheck_block(c, else_);
+    }
+}
+
+fn recheck_arms(c: Checker, arms: list<MatchArm>) {
+    for arm in arms {
+        recheck_block(c, arm.body);
+    }
+}
+
+fn recheck_const_if(c: Checker, chain: ConstIf) {
+    recheck_branches(c, chain.then, chain.elifs, chain.else_);
+}
+
+fn recheck_const_match(c: Checker, dispatch: ConstMatch) {
+    match dispatch.kind {
+        ConstMatchKind.Type(arms=arms, ..) => {
+            for arm in arms {
+                recheck_block(c, arm.body);
+            }
+        }
+        ConstMatchKind.Variant(body=body, ..) => { recheck_block(c, body); }
+    }
+}

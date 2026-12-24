@@ -5,6 +5,7 @@
 import sema.s6a_tests_consts;
 import sema.s6a_tests_descs;
 import sema.s6a_tests_meta;
+import sema.s6a_tests_modules;
 import sema.s6a_tests_nodes;
 import sema.s6a_tests_pats;
 import sema.s6a_tests_precheck;
@@ -16,6 +17,7 @@ pub fn run() {
     s6a_tests_consts.run();
     s6a_tests_pats.run();
     s6a_tests_precheck.run();
+    s6a_tests_modules.run();
     s6a_tests_shapes.run();
     s6a_tests_nodes.run();
 }

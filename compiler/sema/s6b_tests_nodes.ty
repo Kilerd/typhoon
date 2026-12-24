@@ -1,0 +1,167 @@
+# Self-tests of the constructs of compile-time reflection where a budget runs out, one statement at
+# a time.
+
+import sema.hir_nodes.HirStmt;
+import sema.mod_tests_support as t;
+import sema.s1a_tests_open.Opened;
+import sema.s1a_tests_open.open;
+import sema.state_fn.Flow;
+
+const STEPS: str = "compile-time reflection in `f` exceeded the 4096-step expansion budget / ^[NAME] expansion budget exceeded here / note: compile-time reflection expansion is bounded per function instance";
+const DEPTH: str = "compile-time reflection exceeded the maximum nesting depth of 16 / ^[NAME] nesting depth limit exceeded here / note: nested reflection constructs are limited to depth 16";
+
+# One statement of each kind, with its keyword and with how many steps it takes. Each assigns `a`.
+fn constructs() -> list<tuple<str, str, int>> {
+    return [
+        ("const if True { a = 1; }", "const if", 1),
+        ("const if False { a = 1; }", "const if", 1),
+        ("const if False { a = 1; } else { a = 1; }", "const if", 1),
+        ("let b = const if True { a = 1; 1 } else { 2 };", "const if", 1),
+        ("const match int {\n_ => { a = 1; }\n}", "const match", 1),
+        ("let b = const match int {\n_ => { a = 1; 1 }\n};", "const match", 1),
+        ("const for f in @fields(S) { a = 1; }", "const for", 2),
+        ("let b = const build S for f { a = 1; 1 };", "const build", 2),
+        ("const match u as v(p) { a = 1; }", "const match", 2),
+        ("let b = const match u as v(p) { a = 1; 1 };", "const match", 2),
+    ];
+}
+
+fn opened(text: str) -> Opened {
+    let types = ["struct S { x: int, y: int }", "union U { A, B(int) }"];
+    return open(types, "(u: U)", ["let mut a = 0;", text]);
+}
+
+# Checks the statements of the body of `f`; `steps` and `depth` are what the function has used.
+fn check_body(f: Opened, steps: int, depth: int) -> tuple<HirStmt | None, Flow> {
+    let c = f.checker();
+    c.fn_state.fn_name = "f";
+    let _ = c.check_stmt(f.decl.body.stmts[0]);
+    c.fn_state.reflect.unroll_steps = steps;
+    c.fn_state.reflect.depth = depth;
+    let checked = c.check_stmt(f.decl.body.stmts[1]);
+    t.check_true(c.fn_state.reflect.depth == depth, "the depth is what it was");
+    t.check_true(c.fn_state.reflect.const_for_depth == 0, "no `const for` is left open");
+    t.check_true(len(c.fn_state.reflect.bindings.entries) == 0, "no name is left bound");
+    return checked;
+}
+
+# A construct may use the last steps, but not one more.
+fn test_the_last_steps() {
+    for row in constructs() {
+        let (text, keyword, steps) = row;
+        let f = opened(text);
+        let _ = check_body(f, 4096 - steps, 0);
+        f.check_diags([], text);
+        t.check_true(f.checker().fn_state.reflect.unroll_steps == 4096, f"the steps of {text}");
+        t.check_true(f.checker().generics.reflect.program_steps == steps, "those of the program");
+        let f = opened(text);
+        let _ = check_body(f, 4097 - steps, 0);
+        f.check_diags([STEPS.replace("NAME", keyword)], text);
+    }
+}
+
+# A construct may be the sixteenth inside others, but not the seventeenth.
+fn test_the_last_level() {
+    for row in constructs() {
+        let (text, keyword, _) = row;
+        let f = opened(text);
+        let _ = check_body(f, 0, 15);
+        f.check_diags([], text);
+        # Without a branch that is taken there is nothing to enter.
+        if not text.endswith("False { a = 1; }") {
+            let f = opened(text);
+            let _ = check_body(f, 0, 16);
+            f.check_diags([DEPTH.replace("NAME", keyword)], text);
+        }
+    }
+}
+
+# What is left of a construct that is given up.
+fn test_what_is_left() {
+    let text = "const for f in @fields(S) { print(f.name); }";
+    let (stmt, flow) = check_body(opened(text), 4095, 0);
+    t.check_true(flow == Flow.Falls, "the steps before it are kept");
+    if stmt is None {
+        t.fail("no steps are left");
+        return;
+    }
+    match stmt {
+        HirStmt.Group(block) => { t.check_true(len(block.stmts) == 1, "one step is left"); }
+        _ => { t.fail("the steps are not together"); }
+    }
+    let (stmt, flow) = check_body(opened(text), 0, 16);
+    t.check_true(stmt is None and flow == Flow.Falls, "a `const for` that is too deep is nothing");
+    for text in [
+        "const if True { return; }",
+        "const match u as v(p) { return; }",
+        "let b = const match u as v(p) { return; };",
+        "let b = const build S for f { return; };",
+    ] {
+        for used in [(4096, 0), (0, 16)] {
+            let (stmt, flow) = check_body(opened(text), used[0], used[1]);
+            t.check_true(flow == Flow.Falls, f"what follows {text} is checked");
+        }
+    }
+}
+
+# Every copy of the body of a `const match` on a value starts from the same state, also when the
+# steps run out between two of them.
+fn test_the_state_between_variants() {
+    let f = open(
+        ["union U { A, B(int) }"],
+        "(u: U, x: int | None)",
+        ["let b: int;", "const match u as v(p) { if x is None { return; } b = 1; }"],
+    );
+    let c = f.checker();
+    let _ = c.check_stmt(f.decl.body.stmts[0]);
+    c.fn_state.reflect.unroll_steps = 4095;
+    let _ = c.check_stmt(f.decl.body.stmts[1]);
+    let (x, b) = (c.fn_state.scope.get("x"), c.fn_state.scope.get("b"));
+    if x is None {
+        t.fail("`x` is in scope");
+    } else {
+        t.check_true(c.fn_state.narrowed.get(x) is None, "`x` may be `None` again");
+    }
+    if b is None {
+        t.fail("`b` is in scope");
+    } else {
+        t.check_true(not c.fn_state.assigned.is_definite(b), "`b` has no value again");
+    }
+}
+
+# Where the locals that no name stands for are, which only debugging sees.
+fn test_hidden_locals() {
+    let f = opened("let b = const match u as v(p) { const build S for f { 1 } };");
+    let _ = check_body(f, 0, 0);
+    let spans: list<str> = [];
+    for local in f.checker().fn_state.locals {
+        if local.name.startswith("const.") {
+            spans.append(f"{local.name} [{t.span_text(f.merged.sources, local.span)}]");
+        }
+    }
+    t.check_lines(spans, [
+        "const.subj.2 [u]",
+        "const.field.3 [{ 1 }]",
+        "const.field.4 [{ 1 }]",
+        "const.field.5 [{ 1 }]",
+        "const.field.6 [{ 1 }]",
+    ], "hidden locals");
+}
+
+# The two names of a `const match` that are the same: which of them each label is at.
+fn test_the_same_name_twice() {
+    let f = opened("const match u as f(f) { }");
+    let _ = check_body(f, 0, 0);
+    let labels = f.merged.diags.items[0].labels;
+    t.check_true(len(labels) == 2, "both names have a label");
+    t.check_true(labels[1].span[1] < labels[0].span[1], "the second label is at the first name");
+}
+
+pub fn run() {
+    test_the_last_steps();
+    test_the_last_level();
+    test_what_is_left();
+    test_the_state_between_variants();
+    test_hidden_locals();
+    test_the_same_name_twice();
+}

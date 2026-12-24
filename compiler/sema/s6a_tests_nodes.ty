@@ -1,5 +1,5 @@
 # Self-tests of single steps of the base of compile-time reflection: its budgets, who may reflect
-# on a type, and what the walk of the other tests does not show.
+# on a type, and what no program shows.
 
 import ast.nodes.ConstMatchKind;
 import ast.nodes.Expr;
@@ -21,7 +21,6 @@ import sema.reflect_precheck;
 import sema.reflect_vis;
 import sema.rules_types;
 import sema.s1b_tests_support as programs;
-import sema.s6a_tests_support as tests;
 import sema.state.Checker;
 import sema.state_fn.ConstDescriptor;
 import sema.state_fn.FnState;
@@ -331,202 +330,6 @@ fn test_other_types_of_descriptors() {
     t.check_lines(diags(d), [], "reported elsewhere");
 }
 
-# Types of other modules, in the text of diagnostics and of `@type_name`.
-fn test_types_of_modules() {
-    let d = programs.declare([
-        (
-            "main.ty",
-            [
-                "import other;",
-                "import other.Shown;",
-                "fn f(s: other.Shown, o: Shown, u: other.Open) {",
-                "const for f in @fields(Shown) {",
-                "    @field(s, f);",
-                "    @field(1, f);",
-                "    f.default;",
-                "}",
-                "const for v in @variants(other.Open) {",
-                "    @field(s, v);",
-                "}",
-                "@type_name(other.Shown);",
-                "@type_name(list<other.Open>);",
-                "@union_tag(u);",
-                "@union_tag(s);",
-                "}",
-                "fn main() {}",
-            ],
-        ),
-        ("other.ty", ["pub struct Shown { a: int }", "pub union Open { A(Shown) }"]),
-    ]);
-    let expected = [
-        "s.a: int",
-        "rejected",
-        "rejected",
-        "rejected",
-        "\"Shown\": str",
-        "\"list<Open>\": str",
-        "tag(u): int",
-        "rejected",
-        "`@field` descriptor `f` belongs to `other.Shown`, not `int` / ^[@field(1, f)] target has type `int`",
-        "field `a` of `other.Shown` has no default value / ^[f.default] this field has no default / help: guard with `const if f.has_default`",
-        "`v` is a union variant descriptor, not a field descriptor / ^[v] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
-        "`@union_tag(...)` requires a `union` value, found `other.Shown` / ^[s] expected a `union`, found `other.Shown`",
-    ];
-    t.check_lines(tests.walk(d, "f", None), expected, "types of another module");
-}
-
-# The parts of a type parameter that stands for a type are those of the type.
-fn test_instances() {
-    let d = programs.declare([
-        (
-            "main.ty",
-            [
-                "struct S { a: int }",
-                "fn f<T, K>(x: T) {",
-                "    const for f in @fields(T) { @field(x, f); }",
-                "    @type_name(T);",
-                "    const if T == K { }",
-                "    const if K == int { }",
-                "    const match K {",
-                "        T => { }",
-                "        list<list<T>> => { }",
-                "        _ => { }",
-                "    }",
-                "    const match T {",
-                "        K => { }",
-                "        T => { }",
-                "    }",
-                "}",
-                "fn main() {}",
-            ],
-        ),
-    ]);
-    let s = d.checker.types.nominal_ty(Nominal.Struct(0));
-    let lists = d.checker.types.list_of(d.checker.types.list_of(s));
-    let expected = [
-        "x.a: int",
-        "\"S\": str",
-        "constant False: bool",
-        "constant True: bool",
-        "int takes arm 2",
-        "S takes arm 1",
-    ];
-    t.check_lines(tests.walk(d, "f", [s, types_defs.TYPE_INT]), expected, "`T` is a struct");
-    let expected = [
-        "x.a: int",
-        "\"S\": str",
-        "constant False: bool",
-        "constant False: bool",
-        "list<list<S>> takes arm 1",
-        "S takes arm 1",
-    ];
-    t.check_lines(tests.walk(d, "f", [s, lists]), expected, "`K` is a list");
-}
-
-# Names mean what they mean in the module of the code, and types keep to their module.
-fn test_code_of_another_module() {
-    let d = programs.declare([
-        (
-            "main.ty",
-            ["import other;", "struct Own { a: int }", "const Shown: int = 1;", "fn main() {}"],
-        ),
-        (
-            "other.ty",
-            [
-                "pub struct Shown { a: int }",
-                "enum Plain { A }",
-                "const K: int = 1;",
-                "pub fn f() {",
-                "    const if Shown == Shown { }",
-                "    const if Plain == int { }",
-                "    const if c_ptr == c_ptr { }",
-                "    const if int == str { }",
-                "    const if K == 1 { }",
-                "    const for Shown in @fields(Shown) { }",
-                "    const for Own in @fields(Shown) { }",
-                "    const match Shown {",
-                "        int => { }",
-                "        Shown => { }",
-                "        Shown => { }",
-                "    }",
-                "}",
-            ],
-        ),
-    ]);
-    let expected = [
-        "constant True: bool",
-        "constant False: bool",
-        "constant True: bool",
-        "constant False: bool",
-        "not reflective",
-        "other.Shown takes arm 1",
-        "compile-time descriptor `Shown` shadows an existing `Shown` in scope / ^[Shown] `Shown` names a type in scope / help: pick another descriptor name",
-        "unreachable `const match` arm / ^[Shown] this pattern is never matched / -[Shown] already covered by this pattern",
-    ];
-    t.check_lines(tests.walk(d, "f", None), expected, "the code of another module");
-}
-
-# `@field` and `@union_tag` on a value of a type that is private to another module.
-fn test_values_of_hidden_types() {
-    let d = programs.declare([
-        (
-            "main.ty",
-            [
-                "import other;",
-                "fn f<T, U>(x: T, u: U) {",
-                "    const for f in @fields(T) {",
-                "        @field(x, f);",
-                "        @field(x, f) = 1;",
-                "    }",
-                "    @union_tag(u);",
-                "}",
-                "fn main() {}",
-            ],
-        ),
-        ("other.ty", ["struct Hidden { a: int }", "union Tagged { A }"]),
-    ]);
-    let hidden = d.checker.types.nominal_ty(Nominal.Struct(0));
-    let tagged = d.checker.types.nominal_ty(Nominal.Enum(0));
-    let expected = [
-        "x.a: int",
-        "x.a = 1: int",
-        "tag(u): int",
-        "cannot reflect on private struct `other.Hidden` from module `other` / ^[@field(x, f)] `other.Hidden` is not `pub` / -[Hidden] `other.Hidden` declared here / help: make `other.Hidden` pub",
-        "cannot reflect on private struct `other.Hidden` from module `other` / ^[@field(x, f)] `other.Hidden` is not `pub` / -[Hidden] `other.Hidden` declared here / help: make `other.Hidden` pub",
-        "cannot reflect on private union `other.Tagged` from module `other` / ^[@union_tag(u)] `other.Tagged` is not `pub` / -[Tagged] `other.Tagged` declared here / help: make `other.Tagged` pub",
-    ];
-    t.check_lines(tests.walk(d, "f", [hidden, tagged]), expected, "values of hidden types");
-}
-
-# A pattern that names a type by its module is that type, not one that depends on anything.
-fn test_patterns_that_name_modules() {
-    let d = programs.declare([
-        (
-            "main.ty",
-            [
-                "import other;",
-                "import other.Shown;",
-                "fn f() {",
-                "    const match Shown {",
-                "        list<other.Shown> => { }",
-                "        list<Shown> => { }",
-                "        other.Shown => { }",
-                "        Shown => { }",
-                "    }",
-                "}",
-                "fn main() {}",
-            ],
-        ),
-        ("other.ty", ["pub struct Shown { a: int }"]),
-    ]);
-    let expected = [
-        "other.Shown takes arm 2",
-        "type pattern binding `Shown` shadows type `Shown` in scope / ^[Shown] `Shown` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == Shown`",
-        "unreachable `const match` arm / ^[Shown] this pattern is never matched / -[other.Shown] already covered by this pattern",
-    ];
-    t.check_lines(tests.walk(d, "f", None), expected, "patterns that name modules");
-}
-
 pub fn run() {
     test_the_steps_of_a_function();
     test_the_steps_of_a_program();
@@ -538,9 +341,4 @@ pub fn run() {
     test_what_is_around_a_body();
     test_other_targets();
     test_other_types_of_descriptors();
-    test_types_of_modules();
-    test_instances();
-    test_code_of_another_module();
-    test_values_of_hidden_types();
-    test_patterns_that_name_modules();
 }

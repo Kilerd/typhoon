@@ -1,0 +1,213 @@
+# Self-tests of `const match T`.
+
+import sema.s1b_tests_support as tests;
+
+fn test_the_arm_that_is_taken() {
+    tests.accepts(
+        "the arm that is taken",
+        [
+            "struct S { a: int }",
+            "fn f() {",
+            "    const match S {",
+            "        int => { nope; }",
+            "        struct => { print(\"struct\"); }",
+            "        _ => { nope; }",
+            "    }",
+            "    const match dict<str, list<S>> {",
+            "        list<K> => { nope; }",
+            "        dict<K, list<int>> => { nope; }",
+            "        dict<K, V> => {",
+            "            let a: V = [];",
+            "            print(@type_name(K), len(a));",
+            "        }",
+            "        _ => { nope; }",
+            "    }",
+            "    const match int | None {",
+            "        K | None => {",
+            "            const match K {",
+            "                int => { print(@type_name(K)); }",
+            "                _ => { nope; }",
+            "            }",
+            "        }",
+            "        _ => { nope; }",
+            "    }",
+            "    const match int {",
+            "_ => { } }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f() -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: list<S>",
+            "  print(\"struct\":str):None",
+            "  a = []:list<S>",
+            "  print(\"str\":str, len(a:list<S>):int):None",
+            "  print(\"int\":str):None",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_values() {
+    tests.accepts(
+        "values",
+        [
+            "fn f(x: int) -> str {",
+            "    let a = const match int {",
+            "        str => { nope }",
+            "        int => { x }",
+            "    };",
+            "    let b: int | None = const match str {",
+            "        str => { 1 }",
+            "        _ => { nope }",
+            "    };",
+            "    let c: int;",
+            "    const match int {",
+            "_ => { c = 1; } }",
+            "    print(a, c);",
+            "    const match bool {",
+            "        bool => {",
+            "            let d = \"d\";",
+            "            d",
+            "        }",
+            "        _ => { 1 }",
+            "    }",
+            "}",
+            "fn g() -> int { const match int {",
+            "_ => { return 1; } } }",
+            "fn main() {}",
+        ],
+        [
+            "fn f(x: int) -> str [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local b: int | None",
+            "  local c: int",
+            "  local d: str",
+            "  a = x:int",
+            "  b = some(1:int):int | None",
+            "  c = 1:int",
+            "  print(a:int, c:int):None",
+            "  d = \"d\":str",
+            "  return d:str",
+            "fn g() -> int [id=1, sym=ty_user_g, mod=<entry>]",
+            "  return 1:int",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_names_that_an_arm_binds() {
+    tests.rejects(
+        "names that an arm binds",
+        [
+            "fn f() {",
+            "    const match list<int> {",
+            "        list<K> => { let a: K = 1; }",
+            "        _ => { }",
+            "    }",
+            "    let b: K = 1;",
+            "    const match dict<int, str> {",
+            "        dict<K, V> => {",
+            "            const match V {",
+            "                K | None => { }",
+            "                V => { let c: K = \"a\"; }",
+            "                _ => { }",
+            "            }",
+            "        }",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find type `K` in this scope / ^[K] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "type pattern binding `K` shadows type `K` in scope / ^[K] `K` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == K`",
+            "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
+        ],
+    );
+}
+
+fn test_no_arm() {
+    tests.rejects(
+        "no arm",
+        [
+            "struct S { a: int }",
+            "fn f() -> int {",
+            "    const match S {",
+            "        int => { }",
+            "        list<K> => { }",
+            "    }",
+            "    let a = const match S {",
+            "int => { 1 } };",
+            "    let b: int;",
+            "    const match nope {",
+            "nope2 => { }",
+            "_ => { b = 1; nope; } }",
+            "    let c = const match nope {",
+            "_ => { \"c\" } };",
+            "    let d: int = c;",
+            "    b",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`const match` on type `S` has no matching arm / ^[S] no arm matches `S` / help: add an arm for `S` or a wildcard `_ => { ... }` arm",
+            "`const match` on type `S` has no matching arm / ^[S] no arm matches `S` / help: add an arm for `S` or a wildcard `_ => { ... }` arm",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `nope2` in this scope / ^[nope2] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "use of possibly-uninitialized variable `b` / ^[b] `b` may be uninitialized here / -[b] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+        ],
+    );
+}
+
+fn test_arms_without_a_value_and_mistakes_in_the_arm() {
+    tests.rejects(
+        "arms without a value, and mistakes in the arm",
+        [
+            "fn f() -> int {",
+            "    let a: int = const match int {",
+            "_ => { 1; } };",
+            "    let b = const match int {",
+            "_ => { nope; return 1; } };",
+            "    let c = const match int {",
+            "_ => { return 1; } };",
+            "    let g = const match int {",
+            "_ => { } };",
+            "    let d: str = const match int {",
+            "int => { 1 } };",
+            "    let e: int;",
+            "    const match int {",
+            "_ => { e = 1; return e; } }",
+            "    print(e);",
+            "    const match int {",
+            "_ => { 2 } }",
+            "}",
+            "fn g() {",
+            "    const match int {",
+            "_ => { 2 } }",
+            "    const match int {",
+            "_ => { 2; } }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "this `const match` arm has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer the type of this `const match`: every branch exits / ^[const match int {\n_ => { return 1; } }] no arm of this `const match` produces a value / help: use a `const match` statement, or annotate the type",
+            "this `const match` arm has no value / ^[}] the branch can reach its end without a value / help: give the matched arm a value that a variable can hold, or use a `const match` statement",
+            "cannot infer the type of this `const match`: every branch exits / ^[const match int {\n_ => { } }] no arm of this `const match` produces a value / help: use a `const match` statement, or annotate the type",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "use of possibly-uninitialized variable `e` / ^[e] `e` may be uninitialized here / -[e] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "the value of this `const match` arm is not used / ^[2] this `int` value ends the block / help: remove this expression",
+            "value is not used / ^[2] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+        ],
+    );
+}
+
+pub fn run() {
+    test_the_arm_that_is_taken();
+    test_values();
+    test_names_that_an_arm_binds();
+    test_no_arm();
+    test_arms_without_a_value_and_mistakes_in_the_arm();
+}

@@ -1,0 +1,377 @@
+# Self-tests of `const for`.
+
+import sema.s1b_tests_support as tests;
+
+fn test_what_it_goes_over() {
+    tests.accepts(
+        "what it goes over",
+        [
+            "struct S { a: int, b: str = \"x\" }",
+            "union U { A, B(int, str), C(n: int) }",
+            "enum E: str { X = \"x\", Y = \"y\" }",
+            "fn f(s: S, t: tuple<int, S>) {",
+            "    const for f in @fields(S) { print(f.name, f.index, @field(s, f)); }",
+            "    const for m in @tuple_fields(tuple<int, S>) { let a = @field(t, m); }",
+            "    const for v in @variants(U) {",
+            "        print(v.name, v.arity);",
+            "        const for f in @variant_fields(v) { print(v.tag, f.index, @type_name(f.Type)); }",
+            "    }",
+            "    const for m in @members(E) { print(m.name, m.value); }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(s: S, t: tuple<int, S>) -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local a-3: S",
+            "  print(\"a\":str, 0:int, s:S.a:int):None",
+            "  print(\"b\":str, 1:int, s:S.b:str):None",
+            "  a = t:tuple<int, S>[0]:int",
+            "  a-3 = t:tuple<int, S>[1]:S",
+            "  print(\"A\":str, 0:int):None",
+            "  print(\"B\":str, 2:int):None",
+            "  print(1:int, 0:int, \"int\":str):None",
+            "  print(1:int, 1:int, \"str\":str):None",
+            "  print(\"C\":str, 1:int):None",
+            "  print(2:int, 0:int, \"int\":str):None",
+            "  print(\"X\":str, \"x\":str):None",
+            "  print(\"Y\":str, \"y\":str):None",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+            "fn E.__eq__(self: E, other: E) -> bool [id=2, sym=ty_method_E.__eq__, mod=<builtin>]",
+            "  if (tag(self:E):int != tag(other:E):int):bool:",
+            "    return False:bool",
+            "  switch tag(self:E):int:",
+            "    default:",
+            "      return True:bool",
+            "fn E.__hash__(self: E) -> int [id=3, sym=ty_method_E.__hash__, mod=<builtin>]",
+            "  switch tag(self:E):int:",
+            "    default:",
+            "      return ((-3750763034362895579:int ^ tag(self:E):int):int * 1099511628211:int):int",
+            "fn E.__repr__(self: E) -> str [id=4, sym=ty_method_E.__repr__, mod=<builtin>]",
+            "  switch tag(self:E):int:",
+            "    case 0:",
+            "      return \"E.X\":str",
+            "    case 1:",
+            "      return \"E.Y\":str",
+            "    default:",
+            "      return \"\":str",
+        ],
+    );
+}
+
+fn test_nothing_to_go_over() {
+    tests.accepts(
+        "nothing to go over",
+        [
+            "struct None_ { }",
+            "union U { A }",
+            "fn f() {",
+            "    let a = 1;",
+            "    const for f in @fields(None_) { nope; }",
+            "    const for v in @variants(U) {",
+            "        const for f in @variant_fields(v) { nope; }",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f() -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  a = 1:int",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_what_each_step_leaves_behind() {
+    tests.accepts(
+        "what each step leaves behind",
+        [
+            "struct S { a: int, b: str }",
+            "fn f(x: int | None) -> int {",
+            "    let a: int;",
+            "    const for f in @fields(S) {",
+            "        const if f.index == 0 { a = 1; }",
+            "        let b = f.index;",
+            "        let c = b + 1;",
+            "        if x is None { return c; }",
+            "    }",
+            "    a + x",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(x: int | None) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local b: int",
+            "  local c: int",
+            "  local b-4: int",
+            "  local c-5: int",
+            "  a = 1:int",
+            "  b = 0:int",
+            "  c = (b:int + 1:int):int",
+            "  if (x:int | None is None):bool:",
+            "    return c:int",
+            "  b-4 = 1:int",
+            "  c-5 = (b-4:int + 1:int):int",
+            "  if (x:int | None is None):bool:",
+            "    return c-5:int",
+            "  return (a:int + value(x:int | None):int):int",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_a_step_that_never_ends() {
+    tests.accepts(
+        "a step that never ends",
+        [
+            "struct S { a: int, b: str, c: bool }",
+            "fn f() -> str {",
+            "    const for f in @fields(S) {",
+            "        print(f.name);",
+            "        const if f.index == 1 { return f.name; }",
+            "    }",
+            "}",
+            "fn g() {",
+            "    while True {",
+            "        const for f in @fields(S) { let g = f.name; }",
+            "        return;",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f() -> str [id=0, sym=ty_user_f, mod=<entry>]",
+            "  print(\"a\":str):None",
+            "  print(\"b\":str):None",
+            "  return \"b\":str",
+            "fn g() -> None [id=1, sym=ty_user_g, mod=<entry>]",
+            "  local g: str",
+            "  local g-1: str",
+            "  local g-2: str",
+            "  while True:bool:",
+            "    g = \"a\":str",
+            "    g-1 = \"b\":str",
+            "    g-2 = \"c\":str",
+            "    return",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_names() {
+    tests.accepts(
+        "names",
+        [
+            "struct S { a: int }",
+            "fn f(x: S) {",
+            "    const for _ in @fields(S) {",
+            "        const for _ in @fields(S) { print(\"a\"); }",
+            "        const for f in @fields(S) { print(f.name); }",
+            "    }",
+            "    const for f in @fields(S) { print(f.name); }",
+            "    let f = 1;",
+            "    print(f);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(x: S) -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local f: int",
+            "  print(\"a\":str):None",
+            "  print(\"a\":str):None",
+            "  print(\"a\":str):None",
+            "  f = 1:int",
+            "  print(f:int):None",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_steps_after_one_that_never_ends() {
+    tests.rejects(
+        "steps after one that never ends",
+        [
+            "struct S { a: int, b: str, c: bool }",
+            "fn f() -> int {",
+            "    let a: int;",
+            "    const for f in @fields(S) {",
+            "        const if f.index == 0 { a = 1; return a; }",
+            "        const if f.index == 1 { print(a); }",
+            "        const if f.index == 2 { let b: f.Type = 1; }",
+            "    }",
+            "}",
+            "fn g() -> int {",
+            "    let a: int;",
+            "    const for f in @fields(S) {",
+            "        const if f.index == 1 { print(a); }",
+            "        a = 1;",
+            "        return a;",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "use of possibly-uninitialized variable `a` / ^[a] `a` may be uninitialized here / -[a] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "mismatched types: expected `bool`, found `int` / ^[1] expected `bool`, found `int` / help: compare explicitly, e.g. `x != 0`",
+            "use of possibly-uninitialized variable `a` / ^[a] `a` may be uninitialized here / -[a] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+        ],
+    );
+}
+
+fn test_jumps() {
+    tests.rejects(
+        "jumps",
+        [
+            "struct S { a: int }",
+            "fn f() {",
+            "    const for f in @fields(S) { break; }",
+            "    while True {",
+            "        const for f in @fields(S) { continue; }",
+            "        const for f in @fields(S) {",
+            "            while True { break; }",
+            "            const for g in @fields(S) { }",
+            "            break;",
+            "        }",
+            "        break;",
+            "    }",
+            "    break;",
+            "    const for f in @fields(S) {",
+            "        const for g in @fields(S) { }",
+            "        continue;",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`break` outside of a loop / ^[break] not inside a `while` or `for` loop / note: `const for` is unrolled at compile time and is not a loop target",
+            "`break` outside of a loop / ^[break] not inside a `while` or `for` loop",
+            "`continue` outside of a loop / ^[continue] not inside a `while` or `for` loop / note: `const for` is unrolled at compile time and is not a loop target",
+        ],
+    );
+}
+
+fn test_other_types() {
+    tests.rejects(
+        "other types",
+        [
+            "struct S { a: int }",
+            "union U { A }",
+            "enum E { X }",
+            "fn f(s: S) {",
+            "    const for f in @fields(int) { nope; }",
+            "    const for f in @fields(U) { nope; }",
+            "    const for f in @fields(tuple<int>) { nope; }",
+            "    const for f in @tuple_fields(S) { nope; }",
+            "    const for f in @tuple_fields(int | None) { nope; }",
+            "    const for f in @variants(S) { nope; }",
+            "    const for f in @variants(E) { nope; }",
+            "    const for f in @members(U) { nope; }",
+            "    const for f in @members(list<int>) { nope; }",
+            "    const for f in @fields(nope) { nope; }",
+            "    const for f in @members(nope) { nope; }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`@fields(...)` requires a `struct` type, found `int` / ^[int] expected a `struct`, found `int`",
+            "`@fields(...)` requires a `struct` type, found `U` / ^[U] expected a `struct`, found `U`",
+            "`@fields(...)` requires a `struct` type, found `tuple<int>` / ^[tuple<int>] expected a `struct`, found `tuple<int>`",
+            "`@tuple_fields(...)` requires a `tuple` type, found `S` / ^[S] expected a `tuple`, found `S`",
+            "`@tuple_fields(...)` requires a `tuple` type, found `int | None` / ^[int | None] expected a `tuple`, found `int | None`",
+            "`@variants(...)` requires a `union` type, found `S` / ^[S] expected a `union`, found `S`",
+            "`@variants(...)` requires a `union` type, found `enum` `E` / ^[E] expected a `union`, found pure `enum` `E` / help: use `@members(E)` for a pure `enum`",
+            "`@members(...)` requires a pure `enum` type, found `union` `U` / ^[U] expected a pure `enum`, found `union` `U` / help: use `@variants(U)` for a `union`",
+            "`@members(...)` requires a pure `enum` type, found `list<int>` / ^[list<int>] expected a pure `enum`, found `list<int>`",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_the_fields_of_what_is_no_variant() {
+    tests.rejects(
+        "the fields of what is no variant",
+        [
+            "struct S { a: int }",
+            "union U { A(int) }",
+            "enum E { X }",
+            "fn f(u: U) {",
+            "    let x = 1;",
+            "    const for f in @variant_fields(x) { nope; }",
+            "    const for g in @fields(S) {",
+            "        const for f in @variant_fields(g) { nope; }",
+            "    }",
+            "    const for m in @members(E) {",
+            "        const for f in @variant_fields(m) { nope; }",
+            "    }",
+            "    const match u as v(p) {",
+            "        const for f in @variant_fields(p) { nope; }",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`x` is not a union variant descriptor / ^[x] expected a variant descriptor from `@variants(...)` or `const match ... as v(payload)`",
+            "`@variant_fields(...)` requires a union variant descriptor, found `g` / ^[g] not a union variant descriptor",
+            "`@variant_fields(...)` requires a union variant descriptor, found pure `enum` member descriptor `m` / ^[m] pure enum members have no payload fields",
+            "`@variant_fields(...)` requires a union variant descriptor, found `p` / ^[p] not a union variant descriptor",
+        ],
+    );
+}
+
+fn test_after_one_that_is_not_checked() {
+    tests.rejects(
+        "after one that is not checked",
+        [
+            "fn f() -> int {",
+            "    let a: int;",
+            "    const for f in @fields(nope) { a = 1; }",
+            "    print(a);",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
+fn test_mistakes_of_several_steps() {
+    tests.rejects(
+        "mistakes of several steps",
+        [
+            "struct S { a: int, b: str, c: int }",
+            "fn f() {",
+            "    const for f in @fields(S) {",
+            "        let a: f.Type = 1;",
+            "        nope;",
+            "        f.name",
+            "    }",
+            "    nope;",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "the value of this `const for` body is not used / ^[f.name] this `str` value ends the block / help: remove this expression",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+        ],
+    );
+}
+
+pub fn run() {
+    test_what_it_goes_over();
+    test_nothing_to_go_over();
+    test_what_each_step_leaves_behind();
+    test_a_step_that_never_ends();
+    test_names();
+    test_steps_after_one_that_never_ends();
+    test_jumps();
+    test_other_types();
+    test_the_fields_of_what_is_no_variant();
+    test_after_one_that_is_not_checked();
+    test_mistakes_of_several_steps();
+}

@@ -203,10 +203,54 @@ fn test_arguments_of_whole_containers() {
     }
 }
 
+# ---- Types with a mistake in them ----
+
+# A type with a mistake in it matches no other, so it covers nothing and nothing covers it. An arm
+# that takes any type takes it too.
+fn test_types_with_a_mistake() {
+    let d = small();
+    let c = d.checker;
+    let error = types_defs.TYPE_ERROR;
+    let wrong = ResolvedPatArg.Concrete(error);
+    let lists = c.types.list_of(error);
+    let results = c.types.result_of(types_defs.TYPE_INT, error);
+    let any = ResolvedPatArg.Wildcard;
+    let whole = ResolvedTypePat.Concrete(lists);
+    for arg in [any, ResolvedPatArg.Binder("K"), wrong] {
+        t.check_true(not covers(c, ResolvedTypePat.List(arg), whole), "over a list");
+        let both = ResolvedTypePat.Result(ResolvedPatArg.Wildcard, arg);
+        t.check_true(not covers(c, both, ResolvedTypePat.Concrete(results)), "over a result");
+    }
+    t.check_true(not covers(c, ResolvedTypePat.List(wrong), ResolvedTypePat.List(wrong)), "same");
+    t.check_true(covers(c, ResolvedTypePat.List(any), ResolvedTypePat.List(wrong)), "under `_`");
+    let same = ResolvedTypePat.Concrete(error);
+    t.check_true(not covers(c, same, same), "the same mistake");
+    let dependent = ResolvedTypePat.Dependent(ty=error, key="T");
+    for pat in [same, dependent, ResolvedTypePat.Error] {
+        t.check_true(reflect_pats.match_type_pat(c, pat, error) is None, "matches no mistake");
+    }
+    t.check_true(
+        reflect_pats.match_type_pat(c, ResolvedTypePat.Wildcard, error) == [],
+        "any arm takes a mistake",
+    );
+    let bound = reflect_pats.match_type_pat(
+        c,
+        ResolvedTypePat.List(ResolvedPatArg.Binder("K")),
+        lists,
+    );
+    t.check_true(bound == [("K", error)], "a name is bound to a mistake");
+    let named = ResolvedPatArg.Dependent(ty=error, key="T");
+    for arg in [wrong, named, ResolvedPatArg.Error] {
+        let found = reflect_pats.match_type_pat(c, ResolvedTypePat.List(arg), lists);
+        t.check_true(found is None, "a mistake in a list is no other");
+    }
+}
+
 pub fn run() {
     test_unwritten_patterns();
     test_nested_optional_types();
     test_optional_parameters();
     test_whole_containers();
     test_arguments_of_whole_containers();
+    test_types_with_a_mistake();
 }

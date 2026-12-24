@@ -1,0 +1,134 @@
+# `const if`: its conditions are constants, and only the branch that is taken is checked and
+# lowered.
+
+import ast.nodes.Block;
+import ast.nodes.ConstIf;
+import ast.nodes.Expr;
+import diag.types as diag_types;
+import sema.block_types.Checked;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.NoValue;
+import sema.block_types.Outcome;
+import sema.reflect_budget;
+import sema.reflect_const;
+import sema.reflect_defer;
+import sema.reflect_taken;
+import sema.state.Checker;
+import sema.symbols.ConstValue;
+import sema.types_defs;
+import sema.types_names;
+
+# A branch with a condition, and how diagnostics call it.
+struct Conditional {
+    cond: Expr
+    body: Block
+    kind: str
+}
+
+# Checks `chain`, written at `span`, with its branches in `ctx`.
+pub fn check_const_if(
+    c: Checker,
+    chain: ConstIf,
+    span: tuple<int, int, int>,
+    ctx: Context,
+) -> Checked {
+    let keyword = chain.keyword;
+    let else_ = chain.else_;
+    if else_ is None and not ctx.discards() {
+        report_missing_else(c, span, ctx);
+    }
+    let branches = [Conditional(cond=chain.cond, body=chain.then, kind="`const if` branch")];
+    for elif_ in chain.elifs {
+        branches.append(
+            Conditional(cond=elif_.cond, body=elif_.body, kind="`else const if` branch"),
+        );
+    }
+    for i in range(len(branches)) {
+        let branch = branches[i];
+        if c.generics.validating and reflect_const.const_expr_has_opaque(c, branch.cond) {
+            return defer_from(c, chain, branches, i, ctx);
+        }
+        let taken = holds(c, branch.cond);
+        if taken is None {
+            return Checked.bare(Outcome.reported(keyword));
+        }
+        if taken {
+            return check_branch(c, keyword, branch.kind, branch.body, ctx);
+        }
+    }
+    if else_ is not None {
+        return check_branch(c, keyword, "`else` branch", else_, ctx);
+    }
+    if not reflect_budget.charge_const_step(c, keyword) or not ctx.discards() {
+        return Checked.bare(Outcome.reported(keyword));
+    }
+    return Checked.bare(Outcome.NoValue(NoValue.Plain));
+}
+
+# The value of the condition `cond`; `None` after reporting one that is no constant `bool`.
+fn holds(c: Checker, cond: Expr) -> bool | None {
+    let value = c.eval_const(cond);
+    if value is None {
+        return None;
+    }
+    match value {
+        ConstValue.Bool(taken) => { return taken; }
+        _ => {
+            c.mismatch(cond.span, types_defs.TYPE_BOOL, value.ty());
+            return None;
+        }
+    }
+}
+
+fn check_branch(
+    c: Checker,
+    keyword: tuple<int, int, int>,
+    kind: str,
+    body: Block,
+    ctx: Context,
+) -> Checked {
+    if not reflect_budget.charge_const_step(c, keyword) {
+        return Checked.bare(Outcome.reported(keyword));
+    }
+    return reflect_taken.check_taken(c, Construct.ConstIf, keyword, kind, body, [], ctx);
+}
+
+# Puts off `chain` from the branch numbered `first` on, whose condition depends on a type
+# parameter. The branches before it are never taken.
+fn defer_from(
+    c: Checker,
+    chain: ConstIf,
+    branches: list<Conditional>,
+    first: int,
+    ctx: Context,
+) -> Checked {
+    let in_value = not ctx.discards();
+    for i in range(first, len(branches)) {
+        reflect_defer.defer_block(c, branches[i].body, [], [], in_value);
+    }
+    let else_ = chain.else_;
+    if else_ is not None {
+        reflect_defer.defer_block(c, else_, [], [], in_value);
+    }
+    c.assume_const_if_ran(chain);
+    return reflect_defer.deferred_value(ctx, chain.keyword);
+}
+
+fn report_missing_else(c: Checker, span: tuple<int, int, int>, ctx: Context) {
+    let mut help = "add `else { ... }` with a value";
+    match ctx {
+        Context.Target(ty=ty, ..) => {
+            if ty != types_defs.TYPE_ERROR {
+                help = f"add `else {{ ... }}` with a value of type `{c.types.name(ty)}`";
+            }
+        }
+        Context.Discard(_) | Context.NoTarget => {}
+    }
+    let diag = diag_types.Diagnostic.error(
+        "a `const if` used as a value must have an `else` branch",
+    );
+    diag.add_label(span, "this `const if` has no `else`");
+    diag.add_help(help);
+    c.error(diag);
+}

@@ -14,7 +14,6 @@ import sema.mod_tests_support as t;
 import sema.must_use;
 import sema.must_use.Seek;
 import sema.pipeline;
-import sema.s1a_tests_open.missing;
 import sema.s1a_tests_open.open;
 import sema.s1b_tests_support as tests;
 import sema.s1b_tests_support.Declared;

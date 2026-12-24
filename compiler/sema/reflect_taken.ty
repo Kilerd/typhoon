@@ -1,0 +1,63 @@
+# The one branch of a `const if`, or arm of a `const match T`, that is taken: the others are not
+# checked at all.
+
+import ast.nodes.Block;
+import sema.block_branches.Branch;
+import sema.block_types.Checked;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.Outcome;
+import sema.reflect_budget;
+import sema.state.Checker;
+
+# Checks `body` in `ctx`, the branch that diagnostics call `kind` of the construct whose keyword is
+# at `keyword`, with the type names `types` bound.
+pub fn check_taken(
+    c: Checker,
+    construct: Construct,
+    keyword: tuple<int, int, int>,
+    kind: str,
+    body: Block,
+    types: list<tuple<str, int>>,
+    ctx: Context,
+) -> Checked {
+    if not reflect_budget.enter_const_depth(c, keyword) {
+        return Checked.bare(Outcome.reported(keyword));
+    }
+    let entry = c.fn_state.assigned.copy();
+    let errors = c.generics.errors;
+    let checked = check_with_types(c, body, types, ctx);
+    if checked.outcome.diverges() {
+        c.fn_state.assigned = entry;
+        if ctx == Context.NoTarget and c.generics.errors > errors {
+            checked.outcome = Outcome.reported(keyword);
+        }
+    }
+    match checked.outcome {
+        Outcome.NoValue(_) => {
+            if not ctx.discards() {
+                let _ = c.judge_branches(construct, ctx, [Branch.of(kind, body, checked)]);
+            }
+        }
+        Outcome.Value(..) | Outcome.Diverges => {}
+    }
+    reflect_budget.leave_const_depth(c);
+    return checked;
+}
+
+fn check_with_types(
+    c: Checker,
+    body: Block,
+    types: list<tuple<str, int>>,
+    ctx: Context,
+) -> Checked {
+    let mark = len(c.generics.env);
+    for binding in types {
+        c.generics.env.append(binding);
+    }
+    let checked = c.check_block_in(body, ctx);
+    while len(c.generics.env) > mark {
+        let _ = c.generics.env.pop();
+    }
+    return checked;
+}

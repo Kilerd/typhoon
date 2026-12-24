@@ -1,0 +1,290 @@
+# `const for`: its body is checked and lowered once for each field, member or variant of a type,
+# with the loop variable bound to the descriptor of that one.
+
+import ast.items.EnumKind;
+import ast.nodes.ConstFor;
+import ast.types.ConstIter;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.block_types.Discarded;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirStmt;
+import sema.reflect_budget;
+import sema.reflect_defer;
+import sema.reflect_desc;
+import sema.reflect_opaque;
+import sema.reflect_vis;
+import sema.resolve;
+import sema.rules_types;
+import sema.state.Checker;
+import sema.state_fn.ConstDescriptor;
+import sema.state_fn.Flow;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# What a `const for` goes over: descriptors, nothing yet because its type depends on a type
+# parameter, or nothing because of a reported mistake.
+union ResolvedIter {
+    Descriptors(list<ConstDescriptor>)
+    Deferred
+    Error
+}
+
+pub fn check_const_for(c: Checker, unrolled: ConstFor) -> tuple<HirStmt | None, Flow> {
+    match resolve_iter(c, unrolled) {
+        ResolvedIter.Descriptors(descs) => { return unroll(c, unrolled, descs); }
+        ResolvedIter.Deferred => {
+            reflect_defer.defer_block(c, unrolled.body, [unrolled.var], [], False);
+        }
+        ResolvedIter.Error => {}
+    }
+    c.assume_const_for_ran(unrolled);
+    return (None, Flow.Diverges);
+}
+
+# ---- Unrolling ----
+
+fn unroll(
+    c: Checker,
+    unrolled: ConstFor,
+    descs: list<ConstDescriptor>,
+) -> tuple<HirStmt | None, Flow> {
+    if len(descs) == 0 {
+        return (HirStmt.Group(HirBlock.empty()), Flow.Falls);
+    }
+    if not reflect_budget.enter_const_depth(c, unrolled.keyword) {
+        return (None, Flow.Falls);
+    }
+    c.fn_state.reflect.const_for_depth += 1;
+    let stmts: list<HirStmt> = [];
+    let mut flow = Flow.Falls;
+    for desc in descs {
+        if not reflect_budget.charge_const_step(c, unrolled.keyword) {
+            break;
+        }
+        let (block, ends) = check_step(c, unrolled, desc);
+        # What follows a step that never ends is dead, but still checked.
+        if flow == Flow.Falls {
+            for stmt in block.stmts {
+                stmts.append(stmt);
+            }
+        }
+        if ends.diverges() {
+            flow = Flow.Diverges;
+        }
+    }
+    c.fn_state.reflect.const_for_depth -= 1;
+    reflect_budget.leave_const_depth(c);
+    return (HirStmt.Group(HirBlock(stmts=stmts)), flow);
+}
+
+# Checks the body for one descriptor. A step that never ends leaves the locals as they were before
+# it, for the check of the steps after it.
+fn check_step(c: Checker, unrolled: ConstFor, desc: ConstDescriptor) -> tuple<HirBlock, Flow> {
+    let var = unrolled.var;
+    let bindings = c.fn_state.reflect.bindings;
+    let binds = var.as_str() != "_";
+    if binds {
+        bindings.push(var.as_str(), desc, var.span);
+    }
+    let entry = c.fn_state.assigned.copy();
+    let (block, flow) = c.check_block(unrolled.body, Discarded.ConstFor);
+    if flow.diverges() {
+        c.fn_state.assigned = entry;
+    }
+    if binds {
+        bindings.pop();
+    }
+    return (block, flow);
+}
+
+# ---- What it goes over ----
+
+fn resolve_iter(c: Checker, unrolled: ConstFor) -> ResolvedIter {
+    reflect_desc.validate_descriptor_binder(c, unrolled.var);
+    let written = match unrolled.iter {
+        ConstIter.VariantFields(variant) => { return fields_of_variant(c, variant); }
+        ConstIter.Fields(ty) => { ty }
+        ConstIter.TupleFields(ty) => { ty }
+        ConstIter.Variants(ty) => { ty }
+        ConstIter.Members(ty) => { ty }
+    };
+    let ty = c.resolve_type(written);
+    if c.generics.validating and reflect_opaque.contains_opaque_param(c, ty) {
+        return ResolvedIter.Deferred;
+    }
+    if ty == types_defs.TYPE_ERROR {
+        return ResolvedIter.Error;
+    }
+    let descs = match unrolled.iter {
+        ConstIter.TupleFields(_) => { members_of_tuple(c, ty, written.span) }
+        ConstIter.Variants(_) => { variants_of(c, ty, written.span, unrolled.iter_span) }
+        ConstIter.Members(_) => { members_of_enum(c, ty, written.span, unrolled.iter_span) }
+        ConstIter.Fields(_) | ConstIter.VariantFields(_) => {
+            fields_of(c, ty, written.span, unrolled.iter_span)
+        }
+    };
+    if descs is None {
+        return ResolvedIter.Error;
+    }
+    return ResolvedIter.Descriptors(descs);
+}
+
+# `@fields(T)`, written at `iter`, where the type is written at `at`.
+fn fields_of(
+    c: Checker,
+    ty: int,
+    at: tuple<int, int, int>,
+    iter: tuple<int, int, int>,
+) -> list<ConstDescriptor> | None {
+    match c.types.get(ty) {
+        TypeKind.Struct(id) => {
+            if c.is_opaque(id) {
+                let diag = diag_types.Diagnostic.error(
+                    "`@fields(...)` requires a concrete `struct` type",
+                );
+                diag.add_label(at, "type parameter is not concrete");
+                c.error(diag);
+                return None;
+            }
+            reflect_vis.check_reflect_struct_visibility(c, id, iter);
+            return [
+                ConstDescriptor.StructField(struct_id=id, field_idx=i)
+                for i in range(len(c.types.class_info(id).fields))
+            ];
+        }
+        _ => {
+            report_wrong_type(c, "fields", "a `struct`", ty, at);
+            return None;
+        }
+    }
+}
+
+# `@tuple_fields(T)`
+fn members_of_tuple(
+    c: Checker,
+    ty: int,
+    at: tuple<int, int, int>,
+) -> list<ConstDescriptor> | None {
+    match c.types.get(ty) {
+        TypeKind.Tuple(id) => {
+            return [
+                ConstDescriptor.TupleMember(tuple_id=id, member_idx=i)
+                for i in range(len(c.types.tuple_members(id)))
+            ];
+        }
+        _ => {
+            report_wrong_type(c, "tuple_fields", "a `tuple`", ty, at);
+            return None;
+        }
+    }
+}
+
+# `@variants(T)`
+fn variants_of(
+    c: Checker,
+    ty: int,
+    at: tuple<int, int, int>,
+    iter: tuple<int, int, int>,
+) -> list<ConstDescriptor> | None {
+    match c.types.get(ty) {
+        TypeKind.Enum(id) => {
+            let info = c.types.enum_info(id);
+            if info.kind == EnumKind.Union {
+                reflect_vis.check_reflect_enum_visibility(c, id, iter);
+                return [
+                    ConstDescriptor.EnumVariant(enum_id=id, variant_idx=i)
+                    for i in range(len(info.variants))
+                ];
+            }
+            let found = c.types.name(ty);
+            let diag = diag_types.Diagnostic.error(
+                f"`@variants(...)` requires a `union` type, found `enum` `{found}`",
+            );
+            diag.add_label(at, f"expected a `union`, found pure `enum` `{found}`");
+            diag.add_help(f"use `@members({found})` for a pure `enum`");
+            c.error(diag);
+        }
+        _ => { report_wrong_type(c, "variants", "a `union`", ty, at); }
+    }
+    return None;
+}
+
+# `@members(T)`
+fn members_of_enum(
+    c: Checker,
+    ty: int,
+    at: tuple<int, int, int>,
+    iter: tuple<int, int, int>,
+) -> list<ConstDescriptor> | None {
+    match c.types.get(ty) {
+        TypeKind.Enum(id) => {
+            let info = c.types.enum_info(id);
+            if info.kind == EnumKind.Pure {
+                reflect_vis.check_reflect_enum_visibility(c, id, iter);
+                return [
+                    ConstDescriptor.EnumMember(enum_id=id, member_idx=i)
+                    for i in range(len(info.variants))
+                ];
+            }
+            let found = c.types.name(ty);
+            let diag = diag_types.Diagnostic.error(
+                f"`@members(...)` requires a pure `enum` type, found `union` `{found}`",
+            );
+            diag.add_label(at, f"expected a pure `enum`, found `union` `{found}`");
+            diag.add_help(f"use `@variants({found})` for a `union`");
+            c.error(diag);
+        }
+        _ => { report_wrong_type(c, "members", "a pure `enum`", ty, at); }
+    }
+    return None;
+}
+
+fn report_wrong_type(
+    c: Checker,
+    iter: str,
+    wanted: str,
+    ty: int,
+    at: tuple<int, int, int>,
+) {
+    let found = c.types.name(ty);
+    let diag = diag_types.Diagnostic.error(
+        f"`@{iter}(...)` requires {wanted} type, found `{found}`",
+    );
+    diag.add_label(at, f"expected {wanted}, found `{found}`");
+    c.error(diag);
+}
+
+# `@variant_fields(variant)`
+fn fields_of_variant(c: Checker, variant: Ident) -> ResolvedIter {
+    let name = variant.as_str();
+    let active = c.fn_state.reflect.bindings.get(name);
+    if active is None {
+        let diag = diag_types.Diagnostic.error(f"`{name}` is not a union variant descriptor");
+        diag.add_label(
+            variant.span,
+            "expected a variant descriptor from `@variants(...)` or `const match ... as v(payload)`",
+        );
+        c.error(diag);
+        return ResolvedIter.Error;
+    }
+    let wanted = "`@variant_fields(...)` requires a union variant descriptor";
+    let (found, label) = match active.desc {
+        ConstDescriptor.EnumVariant(enum_id=id, variant_idx=index) => {
+            let types = c.types.enum_info(id).variants[index].shape.field_types();
+            return ResolvedIter.Descriptors([
+                ConstDescriptor.VariantField(enum_id=id, variant_idx=index, field_idx=i)
+                for i in range(len(types))
+            ]);
+        }
+        ConstDescriptor.EnumMember(..) => {
+            ("pure `enum` member descriptor ", "pure enum members have no payload fields")
+        }
+        _ => { ("", "not a union variant descriptor") }
+    };
+    let diag = diag_types.Diagnostic.error(f"{wanted}, found {found}`{name}`");
+    diag.add_label(variant.span, label);
+    c.error(diag);
+    return ResolvedIter.Error;
+}
