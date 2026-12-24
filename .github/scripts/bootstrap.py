@@ -963,7 +963,10 @@ def run_process(argv: list[str], cwd: Path, env: dict[str, str], out: io.Buffere
         if process.returncode is None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            # Not `process.wait()`: a signal may have stopped the one above while
+            # it held a lock, which the next one would wait for without end.
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(process.pid, 0)
 
 
 def say(line: str) -> None:
@@ -1601,6 +1604,32 @@ def test_timeout(fixture: Fixture) -> None:
         raise AssertionError("the child of the command never ran")
     finally:
         os.close(reader)
+
+
+def test_interrupted_wait() -> None:
+    """A signal that arrives while the script waits for a command. It may leave
+    the lock in `Popen.wait` taken, so that must not be called again."""
+    from unittest import mock
+
+    pids = []
+
+    def wait(process: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        pids.append(process.pid)
+        expect(len(pids) == 1, "waited with `Popen.wait` again")
+        sys.exit(143)
+
+    with tempfile.TemporaryFile() as out, mock.patch.object(subprocess.Popen, "wait", wait):
+        try:
+            run_process(["sleep", "20"], Path("/"), dict(os.environ), out, 60)
+        except SystemExit as err:
+            expect(err.code == 143, err)
+        else:
+            raise AssertionError("went on after the signal")
+    try:
+        os.kill(pids[0], 0)
+    except ProcessLookupError:
+        return
+    raise AssertionError("the command outlived the script")
 
 
 def read_until_closed(reader: int, seconds: float) -> bytes:
@@ -2410,6 +2439,7 @@ def self_test() -> int:
         test_golden_summary,
         test_failure_excerpt,
         test_settings,
+        test_interrupted_wait,
         test_host_target,
         test_seed_manifest,
         test_seed_archive,
