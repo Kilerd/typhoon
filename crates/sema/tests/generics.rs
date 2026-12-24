@@ -563,6 +563,32 @@ fn main() { both(1); }
 }
 
 #[test]
+fn an_instance_reports_a_derivation_that_failed_at_the_definition() {
+    let src = "struct S { n: int }
+
+@derive(Eq)
+struct Box<T> { x: T }
+
+fn known(b: Box<S>) {}
+
+fn same<T>(x: T) -> bool {
+    let b = Box(x=S(n=1));
+    return b == b;
+}
+
+fn main() { print(same(1), same(\"s\")); }
+";
+    let rendered = rejects(
+        src,
+        &[
+            "cannot derive `Eq` for `Box<S>`",
+            "in instantiation of `same<int>`",
+        ],
+    );
+    assert_eq!(errors(&rendered), 1, "{rendered}");
+}
+
+#[test]
 fn recursion_with_the_same_type_arguments_is_fine() {
     let src = "fn count<T>(xs: list<T>, i: int) -> int {
     if i == len(xs) {

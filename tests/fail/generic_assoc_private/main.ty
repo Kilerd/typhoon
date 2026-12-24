@@ -2,7 +2,7 @@
 # private when the call infers the type arguments, as when they are written (RFC-0005
 # 4.4 #2).
 # milestone: M3
-# errors: 5
+# errors: 6
 # error: associated function `quiet` of `shapes.Box` is private
 # error: |     shapes.Box.quiet(1);
 # error: |     shapes.Box<int>.quiet(1);
@@ -10,6 +10,7 @@
 # error: associated function `quiet` of `shapes.Opt` is private
 # error: |     shapes.Opt.quiet(1);
 # error: |     shapes.Opt<int>.quiet(1);
+# error: `make<str>` instantiated here
 # error: help: mark it `pub`
 
 import shapes;

@@ -420,6 +420,41 @@ fn test_members_that_an_inferred_call_may_not_use() {
             "`shapes.Box.quiet` has no parameter named `y` / ^[y] unknown keyword argument / -[quiet] `shapes.Box.quiet` declared here",
             "associated function `sized` of `shapes.Box` is private / ^[sized] `sized` is not `pub` / -[sized] declared here / help: mark it `pub`",
             "mismatched types: expected `int`, found `str` / ^[\"s\"] expected `int`, found `str`",
+            "associated function `quiet` of `shapes.Box` is private / ^[quiet] `quiet` is not `pub` / -[quiet] declared here / -[make(\"s\")] `make<str>` instantiated here / note: in instantiation of `make<str>` / help: mark it `pub`",
+        ],
+    );
+}
+
+# What the definition of an item without a bound comes across is dropped, and reported by the
+# first instance, once for each place. A bound makes the definition report it.
+fn test_members_that_the_body_of_a_template_may_not_use() {
+    tests.rejects_files(
+        "members that the body of a template may not use",
+        [
+            ("main.ty", [
+                "import shapes;",
+                "fn show<T>(x: T) { let p = shapes.make(); p.hidden(); p.hidden(); shapes.P.start(); }",
+                "struct Box<T> { x: T }",
+                "impl<T> Box<T> { fn go(self) { shapes.make().hidden(); } }",
+                "union Opt<T> { No, Yes(T) }",
+                "impl<T> Opt<T> { fn go(self) { shapes.make().hidden(); } }",
+                "fn never<T>(x: T) { shapes.make().hidden(); }",
+                "fn held<T: Eq>(x: T) { shapes.make().hidden(); }",
+                "fn main() { show(1); show(\"s\"); Box(x=1).go(); Box(x=\"s\").go(); Opt.Yes(1).go(); held(1); }",
+            ]),
+            ("shapes.ty", [
+                "pub struct P { n: int }",
+                "impl P { fn hidden(self) {} fn start() {} }",
+                "pub fn make() -> P { P(n=1) }",
+            ]),
+        ],
+        [
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / help: mark it `pub`",
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / -[show(1)] `show<int>` instantiated here / note: in instantiation of `show<int>` / help: mark it `pub`",
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / -[show(1)] `show<int>` instantiated here / note: in instantiation of `show<int>` / help: mark it `pub`",
+            "associated function `start` of `shapes.P` is private / ^[start] `start` is not `pub` / -[start] declared here / -[show(1)] `show<int>` instantiated here / note: in instantiation of `show<int>` / help: mark it `pub`",
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / -[go] `Box<int>.go` instantiated here / note: in instantiation of `Box<int>.go` / help: mark it `pub`",
+            "method `hidden` of `shapes.P` is private / ^[hidden] `hidden` is not `pub` / -[hidden] declared here / -[go] `Opt<int>.go` instantiated here / note: in instantiation of `Opt<int>.go` / help: mark it `pub`",
         ],
     );
 }
@@ -433,4 +468,5 @@ pub fn run() {
     test_names_of_another_module_that_are_not_what_they_are_used_as();
     test_instances_of_the_types_and_functions_of_one_module();
     test_members_that_an_inferred_call_may_not_use();
+    test_members_that_the_body_of_a_template_may_not_use();
 }

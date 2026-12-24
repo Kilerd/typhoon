@@ -314,6 +314,33 @@ fn inferred_type_arguments_do_not_open_a_private_associated_function() {
 }
 
 #[test]
+fn an_instance_reports_the_private_members_its_definition_came_across() {
+    let shapes = "pub struct P { n: int }\n\nimpl P {\n    fn hidden(self) {}\n}\n\n\
+                  pub fn make() -> P { P(n=1) }\n";
+    let main = "import shapes;\n\nfn show<T>(x: T) { shapes.make().hidden(); }\n\n\
+                struct Box<T> { x: T }\n\nimpl<T> Box<T> {\n    \
+                fn show(self) { shapes.make().hidden(); }\n}\n\nfn main() {\n    \
+                show(1);\n    show(\"s\");\n    Box(x=1).show();\n}\n";
+    let rendered = err(&[("main.ty", main), ("shapes.ty", shapes)]);
+    // Once for each place, not for each instance.
+    let message = "error: method `hidden` of `shapes.P` is private";
+    assert_eq!(rendered.matches(message).count(), 2, "{rendered}");
+    assert_eq!(rendered.matches("error: ").count(), 2, "{rendered}");
+    for instance in ["show<int>", "Box<int>.show"] {
+        let note = format!("in instantiation of `{instance}`");
+        assert!(rendered.contains(&note), "{rendered}");
+    }
+    // Without an instance there is nothing to report.
+    ok(&[
+        (
+            "main.ty",
+            "import shapes;\n\nfn show<T>(x: T) { shapes.make().hidden(); }\n\nfn main() {}\n",
+        ),
+        ("shapes.ty", shapes),
+    ]);
+}
+
+#[test]
 fn std_extern_diagnostic_points_at_extern_keyword_with_pub_and_link() {
     use typhoon_loader::load_with_std_sources;
     use typhoon_sema::check_program_with_std_sources;

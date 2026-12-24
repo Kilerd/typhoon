@@ -282,7 +282,11 @@ impl Checker<'_> {
     /// must-use diagnostics it reports.
     fn must_use_pass(&mut self, check: impl FnOnce(&mut Self)) {
         let before = self.diags.len();
+        // Everything that keeps a mistake from being reported twice: what the
+        // pass drops is still to be reported by the instances.
         let reports = self.generics.report_state();
+        let invisible = self.modules.reported.clone();
+        let underived = self.traits.derive_failed.clone();
         let mark = self.mark();
         self.generics.must_use.in_pass = true;
         check(self);
@@ -290,6 +294,8 @@ impl Checker<'_> {
         self.rollback(mark);
         self.diags.truncate(before);
         self.generics.restore_report_state(reports);
+        self.modules.reported = invisible;
+        self.traits.derive_failed = underived;
         for diag in std::mem::take(&mut self.generics.must_use.kept) {
             self.error(diag);
         }

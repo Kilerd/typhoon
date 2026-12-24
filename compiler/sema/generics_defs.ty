@@ -160,10 +160,14 @@ fn opaque_instance(c: Checker, item: TypeItem) -> tuple<Nominal | None, list<int
 
 # ---- Dropped `Result` values ----
 
-# What a pass that only judges dropped `Result` values returns to.
+# What a pass that only judges dropped `Result` values returns to: the number of
+# diagnostics, and everything that keeps a mistake from being reported twice, since what the
+# pass drops is still to be reported by the instances.
 struct Judgement {
     diags: int
     reports: ReportMark
+    invisible: set<tuple<int, int, int, int, int, int>>
+    underived: set<tuple<int, int, int>>
     mark: CheckerMark
 }
 
@@ -171,6 +175,8 @@ fn begin(c: Checker) -> Judgement {
     let judgement = Judgement(
         diags=c.diags.len(),
         reports=c.generics.report_state(),
+        invisible={key for key in c.modules.reported},
+        underived={key for key in c.traits.derive_failed},
         mark=c.mark(),
     );
     c.generics.must_use.in_pass = True;
@@ -186,6 +192,8 @@ fn finish(c: Checker, judgement: Judgement) {
         let _ = c.diags.items.pop();
     }
     c.generics.restore_report_state(judgement.reports);
+    c.modules.reported = judgement.invisible;
+    c.traits.derive_failed = judgement.underived;
     let kept = rule.kept;
     rule.kept = [];
     for diag in kept {

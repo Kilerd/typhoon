@@ -160,6 +160,31 @@ fn test_errors_that_read_like_a_dropped_result() {
     );
 }
 
+# A derivation that failed at a definition whose diagnostics are dropped is reported by the
+# instances, once.
+fn test_derivations_that_fail_in_the_body_of_a_template() {
+    tests.rejects(
+        "derivations that fail in the body of a template",
+        [
+            "struct S { n: int }",
+            "@derive(Eq, Repr)",
+            "struct Box<T> { x: T }",
+            "@derive(Eq)",
+            "union Opt<T> { No, Yes(T) }",
+            "fn known(b: Box<S>, o: Opt<S>) {}",
+            "fn same<T>(x: T) -> bool { let b = Box(x=S(n=1)); b == b }",
+            "fn never<T>(x: T, o: Opt<S>) -> bool { o == o }",
+            "struct Held<T> { x: T }",
+            "impl<T> Held<T> { fn show(self, b: Box<S>) { print(b); } }",
+            "fn main() { print(same(1), same(\"s\")); Held(x=1).show(Box(x=S(n=2))); }",
+        ],
+        [
+            "cannot derive `Eq` for `Box<S>`: the field `x` has type `S`, which does not implement `Eq` / ^[Eq] `Eq` is derived field by field / -[same(1)] `same<int>` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `same<int>` / help: derive or implement `Eq` for `S`, or write `__eq__` in `impl Eq for Box<S> { ... }`",
+            "cannot derive `Repr` for `Box<S>`: the field `x` has type `S`, which does not implement `Repr` / ^[Repr] `Repr` is derived field by field / -[show] `Held<int>.show` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `Held<int>.show` / help: derive or implement `Repr` for `S`, or write `__repr__` in `impl Repr for Box<S> { ... }`",
+        ],
+    );
+}
+
 pub fn run() {
     test_results_that_a_generic_body_drops();
     test_what_only_the_instance_knows();
@@ -167,4 +192,5 @@ pub fn run() {
     test_results_in_a_body_with_a_bound();
     test_results_that_the_methods_of_another_module_drop();
     test_errors_that_read_like_a_dropped_result();
+    test_derivations_that_fail_in_the_body_of_a_template();
 }

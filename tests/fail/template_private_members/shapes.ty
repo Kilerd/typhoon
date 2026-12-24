@@ -1,0 +1,19 @@
+pub struct Point {
+    n: int
+}
+
+impl Point {
+    fn origin() {}
+
+    fn in_function(self) {}
+
+    fn in_struct(self) {}
+
+    fn in_union(self) {}
+
+    fn with_bound(self) {}
+}
+
+pub fn make() -> Point {
+    Point(n=1)
+}
