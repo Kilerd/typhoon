@@ -1,7 +1,7 @@
 //! Programs of several modules (RFC-0005): what `check_program` accepts,
 //! the symbols it gives every item, and the diagnostics it reports.
 
-use typhoon_diag::{Diagnostics, SourceMap, render_all};
+use typhoon_diag::{Diagnostics, Label, SourceMap, render_all};
 use typhoon_loader::{MemoryProvider, load};
 use typhoon_sema::{check_module, check_program, hir};
 
@@ -30,6 +30,30 @@ fn err(files: &[(&str, &'static str)]) -> String {
         Ok(_) => panic!("expected the program to be rejected"),
         Err(rendered) => rendered,
     }
+}
+
+/// The diagnostics of the rejected program `files`: the message of each, and
+/// its labels as `file:start..end`, by the byte offsets, the primary one first.
+fn labels(files: &[(&str, &'static str)]) -> Vec<(String, Vec<String>)> {
+    let provider = MemoryProvider::with(files.iter().copied());
+    let mut sources = SourceMap::new();
+    let mut diags = Diagnostics::new();
+    let modules = load(&provider, "main.ty".as_ref(), &mut sources, &mut diags)
+        .expect("the entry file exists");
+    assert!(check_program(&modules, &mut diags).is_none());
+    let place = |label: &Label| {
+        let file = sources.name(label.span.file);
+        format!("{file}:{}..{}", label.span.start, label.span.end)
+    };
+    diags
+        .iter()
+        .map(|diag| {
+            let (primary, others): (Vec<_>, Vec<_>) = diag.labels.iter().partition(|l| l.primary);
+            assert_eq!(primary.len(), 1, "{}", diag.message);
+            let places = primary.into_iter().chain(others).map(place).collect();
+            (diag.message.clone(), places)
+        })
+        .collect()
 }
 
 fn symbols(program: &hir::Program) -> Vec<&str> {
@@ -286,23 +310,22 @@ fn inferred_type_arguments_do_not_open_a_private_associated_function() {
             "import shapes;\n\nfn main() { shapes.Opt<int>.quiet(1); }\n",
         ),
     ] {
-        let [inferred, written] =
-            [inferred, written].map(|main| err(&[("main.ty", main), ("shapes.ty", shapes)]));
-        assert_eq!(inferred.matches("error: ").count(), 1, "{inferred}");
-        assert!(
-            inferred.contains(&format!(
-                "associated function `quiet` of `shapes.{ty}` is private"
-            )),
-            "{inferred}"
-        );
-        // The same words at the same places, `<int>` aside.
-        let same = |text: &str| {
-            text.lines()
-                .filter(|line| !line.contains("-->") && !line.contains('^'))
-                .map(|line| line.replace("<int>", ""))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(same(&inferred), same(&written));
+        // Both forms report the name where it is called, and where that
+        // function is declared.
+        let declared = shapes.find(&format!("impl<T> {ty}<T>")).expect("its impl");
+        let declared = declared + shapes[declared..].find("quiet").expect("its function");
+        for main in [inferred, written] {
+            let called = main.find("quiet").expect("the call");
+            let found = labels(&[("main.ty", main), ("shapes.ty", shapes)]);
+            let expected = (
+                format!("associated function `quiet` of `shapes.{ty}` is private"),
+                vec![
+                    format!("main.ty:{called}..{}", called + 5),
+                    format!("shapes.ty:{declared}..{}", declared + 5),
+                ],
+            );
+            assert_eq!(found, [expected], "{main}");
+        }
     }
     ok(&[
         (

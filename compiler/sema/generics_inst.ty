@@ -362,6 +362,10 @@ fn within_limits(c: Checker, what: str, at: tuple<int, int, int>) -> bool {
     diag.add_label(at, "instantiated here");
     diag.add_help("a generic function that calls itself with ever larger type arguments (polymorphic recursion) cannot be monomorphized; make the recursive call use the same type arguments");
     diag.add_note("generics are compiled by monomorphization, see DESIGN.md section 4.5");
-    c.error(diag);
+    if deep {
+        c.error(diag);
+    } else {
+        c.error_refused(diag);
+    }
     return False;
 }

@@ -179,11 +179,15 @@ fn begin(c: Checker) -> Judgement {
         underived={key for key in c.traits.derive_failed},
         mark=c.mark(),
     );
+    # The instances of the pass are none of the program's, so the limit holds for them alone,
+    # however many the program has already.
+    c.generics.count = 0;
     c.generics.must_use.in_pass = True;
     return judgement;
 }
 
-# Undoes everything since `begin`, except for the diagnostics of dropped values.
+# Undoes everything since `begin`, except for the diagnostics of dropped values, or what kept
+# the pass from telling whether there are any.
 fn finish(c: Checker, judgement: Judgement) {
     let rule = c.generics.must_use;
     rule.in_pass = False;
@@ -196,6 +200,7 @@ fn finish(c: Checker, judgement: Judgement) {
     c.traits.derive_failed = judgement.underived;
     let kept = rule.kept;
     rule.kept = [];
+    rule.refused = None;
     for diag in kept {
         c.error(diag);
     }

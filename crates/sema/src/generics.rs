@@ -132,7 +132,7 @@ pub(crate) struct Generics {
     /// Every error reported so far, including suppressed duplicates.
     pub(crate) errors: usize,
     /// Instances created so far.
-    count: usize,
+    pub(crate) count: usize,
     /// The must-use rule's view of generic code (RFC-0004 §4.5 #3).
     pub(crate) must_use: crate::must_use::MustUse,
     pub(crate) aug: crate::aug_assign::AugGenerics,

@@ -86,6 +86,9 @@ impl BlockReports for Checker {
     # is not `None`. Each tail is reported once across a template's definition and its
     # instances; the definition-time pass reports only an unused `Result`.
     fn check_discarded_tail(self, expr: Expr, value: HirExpr, by: Discarded) {
+        if value.ty == types_defs.TYPE_ERROR {
+            self.undecided();
+        }
         if value.ty == types_defs.TYPE_UNIT or value.ty == types_defs.TYPE_ERROR {
             return;
         }

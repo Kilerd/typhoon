@@ -95,13 +95,15 @@ pub struct TypeOrigin {
 # the statements every instance judges with its own types, `reported` those
 # already reported, `replaced` those whose diagnostic gave way to a better one.
 # `kept` are the diagnostics of the running definition-time pass (`in_pass`) that
-# outlive it.
+# outlive it, and `refused` is the last instance refused to it because it had too
+# many, unless `kept` has it.
 pub struct MustUse {
     recheck: set<tuple<int, int, int>>
     reported: set<tuple<int, int, int>>
     in_pass: bool
     replaced: set<tuple<int, int, int>>
     kept: list<diag_types.Diagnostic>
+    refused: diag_types.Diagnostic | None
 }
 
 # Generic-checking state for compound assignment.
@@ -198,6 +200,7 @@ impl Generics {
                 in_pass=False,
                 replaced=set(),
                 kept=[],
+                refused=None,
             ),
             aug=AugGenerics(in_checked_instance=False, def_check_nominal=None),
             reflect=ProgramReflect(

@@ -154,3 +154,121 @@ fn main() {}
         }
     }
 }
+
+/// What the definition-time pass over the unbounded items of `src` reports,
+/// for a program that has `count` instances already. The pass has to leave the
+/// checker as it was.
+fn judged(src: &str, count: usize) -> Vec<String> {
+    let mut diags = typhoon_diag::Diagnostics::new();
+    let mut checker = collected(src, &mut diags);
+    // An instance of the program, whose body waits.
+    let make = checker.generics.fns["make"];
+    let at = Span::new(typhoon_diag::FileId(0), 0, 1);
+    let waiting = checker.instantiate_fn(make, vec![TypeId::STR], at);
+    checker.generics.count = count;
+    let state = |checker: &Checker<'_>| {
+        let generics = &checker.generics;
+        let mut templates: Vec<(String, bool, usize)> = Vec::new();
+        for template in &generics.templates {
+            let made = template.instances.len();
+            templates.push((template.name.clone(), template.poisoned, made));
+        }
+        for name in &generics.class_order {
+            let template = &generics.classes[name];
+            templates.push((name.clone(), template.poisoned, template.instances.len()));
+        }
+        for name in &generics.enum_order {
+            let template = &generics.enums[name];
+            templates.push((name.clone(), template.poisoned, template.instances.len()));
+        }
+        let pending: Vec<hir::FuncId> = generics.pending.iter().map(|p| p.id).collect();
+        (templates, pending, checker.sigs.len(), generics.count)
+    };
+    let before = state(&checker);
+    assert_eq!(before.1, [waiting.expect("the first instance")]);
+    assert!(before.0.iter().all(|(_, poisoned, _)| !poisoned));
+    checker.check_template_must_use();
+    assert_eq!(state(&checker), before, "{src}");
+    let must_use = &checker.generics.must_use;
+    assert!(!must_use.in_pass && must_use.is_settled());
+    diags.iter().map(|d| d.message.clone()).collect()
+}
+
+const UNUSED: &str = "unused `Result` value";
+
+#[test]
+fn definitions_are_judged_however_many_instances_the_program_has() {
+    let declared = "\
+struct Wrap<T> { x: T }
+fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }
+struct Box<T> { x: T }
+union Opt<T> { No, Yes(T) }
+fn main() {}
+";
+    let refused = "@compile_error(\"unused `Result` value\");";
+    for count in [9_998, 9_999, 10_000] {
+        for (body, dropped) in [
+            ("make(1);", true),
+            ("make(x);", true),
+            ("if True { make(1) }", true),
+            ("let r = make(1);", false),
+            ("let _ = make(1); x.show();", false),
+            (refused, false),
+        ] {
+            for item in [
+                format!("fn never<T>(x: T) {{ {body} }}"),
+                format!("impl<T> Box<T> {{ fn never(self, x: T) {{ {body} }} }}"),
+                format!("impl<T> Opt<T> {{ fn never(self, x: T) {{ {body} }} }}"),
+            ] {
+                let expected: &[&str] = if dropped { &[UNUSED] } else { &[] };
+                let found = judged(&format!("{declared}{item}\n"), count);
+                assert_eq!(found, expected, "{count}: {item}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_definition_out_of_instances_reports_the_one_it_was_refused() {
+    // An `Ni<T>` is 2 ** (i + 1) - 1 instances.
+    let mut declared = String::from(
+        "struct Wrap<T> { x: T }\n\
+         fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }\n\
+         struct N0<T> { v: T }\n",
+    );
+    for i in 1..=12 {
+        let below = i - 1;
+        declared.push_str(&format!(
+            "struct N{i}<T> {{ a: N{below}<list<T>>, b: N{below}<tuple<T, int>> }}\n"
+        ));
+    }
+    let params = "a: N12<T>, b: N9<T>, c: N8<T>, d: N7<T>, e: N3<T>, f: N1<T>";
+    let wrap = "instantiating `Wrap<int>` exceeds the limit of 10000 instantiations";
+    let make = "instantiating `make<int>` exceeds the limit of 10000 instantiations";
+    for (rest, expected) in [
+        // The signature takes 9,998 instances, 9,999 and 10,000.
+        ("", UNUSED),
+        (", g: N0<T>", wrap),
+        (", g: N0<T>, h: N0<T | None>", make),
+    ] {
+        for (body, dropped) in [
+            ("make(1);", true),
+            ("if True { make(1) }", true),
+            // The second one is refused in silence: `make` is out of use, or
+            // its `Wrap` is.
+            ("let r = make(1); make(2);", true),
+            ("let r = make(1);", false),
+            ("@compile_error(\"unused `Result` value\");", false),
+            (
+                "let r = make(1); @compile_error(\"unused `Result` value\");",
+                false,
+            ),
+        ] {
+            let item = format!("fn never<T>({params}{rest}) {{ {body} }}\n");
+            let expected: &[&str] = if dropped { &[expected] } else { &[] };
+            // The instances of the program make no difference.
+            let found = judged(&format!("{declared}{item}"), 9_999);
+            assert_eq!(found, expected, "{item}");
+        }
+    }
+}

@@ -268,24 +268,28 @@ impl Checker<'_> {
 
     /// Enforces [`MAX_DEPTH`] and [`MAX_INSTANCES`].
     pub(super) fn within_limits(&mut self, what: &str, at: Span) -> bool {
-        if self.generics.stack.len() < MAX_DEPTH && self.generics.count < MAX_INSTANCES {
+        let deep = self.generics.stack.len() >= MAX_DEPTH;
+        if !deep && self.generics.count < MAX_INSTANCES {
             return true;
         }
-        let limit = if self.generics.stack.len() >= MAX_DEPTH {
+        let limit = if deep {
             format!("the depth limit of {MAX_DEPTH} nested instantiations")
         } else {
             format!("the limit of {MAX_INSTANCES} instantiations")
         };
-        self.error(
-            Diagnostic::error(format!("instantiating `{}` exceeds {limit}", shorten(what)))
-                .with_label(at, "instantiated here")
-                .with_help(
-                    "a generic function that calls itself with ever larger type arguments \
+        let diag = Diagnostic::error(format!("instantiating `{}` exceeds {limit}", shorten(what)))
+            .with_label(at, "instantiated here")
+            .with_help(
+                "a generic function that calls itself with ever larger type arguments \
                  (polymorphic recursion) cannot be monomorphized; make the recursive call \
                  use the same type arguments",
-                )
-                .with_note("generics are compiled by monomorphization, see DESIGN.md section 4.5"),
-        );
+            )
+            .with_note("generics are compiled by monomorphization, see DESIGN.md section 4.5");
+        if deep {
+            self.error(diag);
+        } else {
+            self.error_refused(diag);
+        }
         false
     }
 

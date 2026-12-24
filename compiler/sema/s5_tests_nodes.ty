@@ -179,6 +179,122 @@ fn test_the_limit_within_a_signature() {
     }
 }
 
+# What the pass for dropped values reports about the unbounded items of a program that has
+# `count` instances already. The pass has to leave the checker as it was.
+fn judged(lines: list<str>, count: int) -> list<str> {
+    let c = programs.declare([("main.ty", lines)]).checker;
+    let make = c.generics.fns["make"];
+    let waiting = c.instantiate_fn(make, [types_defs.TYPE_STR], here());
+    t.check_true(waiting is not None, "an instance of the program, whose body waits");
+    c.generics.count = count;
+    let before = extent(c);
+    c.check_template_must_use();
+    t.check_lines(extent(c), before, f"what is left of {lines[-1]}");
+    let rule = c.generics.must_use;
+    t.check_true(not rule.in_pass, "no pass is left open");
+    t.check_true(len(rule.kept) == 0 and rule.refused is None, "nothing is left to report");
+    return [diag.message for diag in c.diags.items];
+}
+
+# Every template with whether it is out of use and the number of its instances, the bodies that
+# wait, and how much there is of everything.
+fn extent(c: Checker) -> list<str> {
+    let state = c.generics;
+    let out: list<str> = [];
+    for template in state.templates {
+        out.append(f"{template.name} {template.poisoned} {len(template.instances.order)}");
+    }
+    for key in state.class_order {
+        let template = state.classes[key];
+        out.append(f"{key} {template.poisoned} {len(template.instances.order)}");
+    }
+    for key in state.enum_order {
+        let template = state.enums[key];
+        out.append(f"{key} {template.poisoned} {len(template.instances.order)}");
+    }
+    let queue = state.pending;
+    let waiting = [queue.items[index].id for index in range(queue.head, len(queue.items))];
+    out.append(f"{waiting} wait, {len(c.sigs)} functions, {state.count} instances");
+    return out;
+}
+
+const UNUSED: str = "unused `Result` value";
+const REFUSED: str = "@compile_error(\"unused `Result` value\");";
+
+# However many instances the program has, the pass has as many for each definition as if there
+# were none.
+fn test_dropped_values_near_the_limit() {
+    let bodies = [
+        ("make(1);", True),
+        ("make(x);", True),
+        ("if True { make(1) }", True),
+        ("let r = make(1);", False),
+        ("let _ = make(1); x.show();", False),
+        (REFUSED, False),
+    ];
+    for count in [9998, 9999, 10000] {
+        for row in bodies {
+            let (body, dropped) = row;
+            let items = [
+                f"fn never<T>(x: T) {{ {body} }}",
+                f"impl<T> Box<T> {{ fn never(self, x: T) {{ {body} }} }}",
+                f"impl<T> Opt<T> {{ fn never(self, x: T) {{ {body} }} }}",
+            ];
+            for item in items {
+                let lines = [
+                    "struct Wrap<T> { x: T }",
+                    "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
+                    "struct Box<T> { x: T }",
+                    "union Opt<T> { No, Yes(T) }",
+                    "fn main() {}",
+                    item,
+                ];
+                let expected: list<str> = if dropped { [UNUSED] } else { [] };
+                t.check_lines(judged(lines, count), expected, f"{count}: {item}");
+            }
+        }
+    }
+}
+
+# A definition that needs more itself keeps the refusal, but only when a dropped value has no type
+# without the instance that was refused.
+fn test_a_pass_out_of_instances() {
+    let limit = "exceeds the limit of 10000 instantiations";
+    let rows = [
+        (2, UNUSED),
+        (1, f"instantiating `Wrap<int>` {limit}"),
+        (0, f"instantiating `make<int>` {limit}"),
+    ];
+    let bodies = [
+        ("make(1);", True),
+        ("if True { make(1) }", True),
+        # The second `make` is refused in silence, since something it needs is out of use.
+        ("let r = make(1); if True { make(2) }", True),
+        ("let r = make(1);", False),
+        (REFUSED, False),
+        (f"let r = make(1); {REFUSED}", False),
+    ];
+    for row in rows {
+        let (left, message) = row;
+        for pair in bodies {
+            let (body, dropped) = pair;
+            let d = programs.declare([
+                ("main.ty", [
+                    "struct Wrap<T> { x: T }",
+                    "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
+                    f"fn main() {{ {body} }}",
+                ]),
+            ]);
+            let rule = d.checker.generics.must_use;
+            rule.in_pass = True;
+            d.checker.generics.count = 10000 - left;
+            let _ = d.check_one("main");
+            let expected: list<str> = if dropped { [message] } else { [] };
+            t.check_lines([diag.message for diag in rule.kept], expected, f"{left} left: {body}");
+        }
+    }
+}
+
 fn instance(c: Checker, name: str, args: list<int>) -> int | None {
     if name == "same" {
         return c.instantiate_fn(c.generics.fns[name], args, here());
@@ -655,6 +771,8 @@ pub fn run() {
     test_defaults_of_an_instance();
     test_the_limit_of_instances();
     test_the_limit_within_a_signature();
+    test_dropped_values_near_the_limit();
+    test_a_pass_out_of_instances();
     test_methods_of_instances();
     test_the_order_of_functions();
     test_what_templates_tell();

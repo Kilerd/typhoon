@@ -1,5 +1,7 @@
 # Self-tests of generic items of several modules.
 
+import diag.types.LabelStyle;
+import sema.mod_tests_support as t;
 import sema.s1b_tests_support as tests;
 
 fn generic_items_of_another_module() -> list<str> {
@@ -425,6 +427,46 @@ fn test_members_that_an_inferred_call_may_not_use() {
     );
 }
 
+# Both forms report the name where it is called, and where that function is declared.
+fn test_where_a_private_associated_function_is_reported() {
+    let shapes = [
+        "pub struct Box<T> { x: T }",
+        "impl<T> Box<T> { fn quiet(x: T) {} }",
+        "pub union Opt<T> { No, Yes(T) }",
+        "impl<T> Opt<T> { fn quiet(x: T) {} }",
+    ];
+    for row in [("Box", 1), ("Opt", 3)] {
+        let (name, line) = row;
+        let mut declared = shapes[line].find("quiet");
+        for above in range(line) {
+            declared += len(shapes[above]) + 1;
+        }
+        for ty in [name, f"{name}<int>"] {
+            let call = f"fn main() {{ shapes.{ty}.quiet(1); }}";
+            let called = len("import shapes;") + 1 + call.find("quiet");
+            let checked = tests.check_files([
+                ("main.ty", ["import shapes;", call]),
+                ("shapes.ty", shapes),
+            ]);
+            let found: list<str> = [];
+            for diag in checked.diags.items {
+                found.append(diag.message);
+                for label in diag.labels {
+                    let mark = if label.style == LabelStyle.Primary { "^" } else { "-" };
+                    let (file, start, end) = label.span;
+                    found.append(f"{mark}{checked.sources.name(file)}:{start}..{end}");
+                }
+            }
+            let expected = [
+                f"associated function `quiet` of `shapes.{name}` is private",
+                f"^main.ty:{called}..{called + 5}",
+                f"-shapes.ty:{declared}..{declared + 5}",
+            ];
+            t.check_lines(found, expected, call);
+        }
+    }
+}
+
 # What the definition of an item without a bound comes across is dropped, and reported by the
 # first instance, once for each place. A bound makes the definition report it.
 fn test_members_that_the_body_of_a_template_may_not_use() {
@@ -468,5 +510,6 @@ pub fn run() {
     test_names_of_another_module_that_are_not_what_they_are_used_as();
     test_instances_of_the_types_and_functions_of_one_module();
     test_members_that_an_inferred_call_may_not_use();
+    test_where_a_private_associated_function_is_reported();
     test_members_that_the_body_of_a_template_may_not_use();
 }

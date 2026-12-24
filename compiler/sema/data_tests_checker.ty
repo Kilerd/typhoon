@@ -150,14 +150,14 @@ fn sig(name: str) -> FnSig {
     );
 }
 
-# Registers a struct with one method, everything the tables may file under it,
-# and queued work.
+# Registers a struct with one method, everything the tables may file under it
+# while a definition is checked, and queued work. A name is only filed with the
+# declarations, before the first check.
 fn add_struct(c: Checker, name: str) -> Nominal {
     let (id, ty) = c.types.declare_class(name);
     let nominal = Nominal.Struct(id);
     let func = len(c.sigs);
     c.sigs.append(sig(name));
-    c.classes.insert(name, StructEntry(id=id, name_span=t.sp(0, 1)));
     c.defaults_by_struct[id] = [];
     c.methods.insert(nominal, "area", func);
     c.generics.methods.insert(nominal, "area", 0);
@@ -210,6 +210,7 @@ fn mk_generic_checker() -> Checker {
 fn test_rollback() {
     let c = mk_generic_checker();
     let old = add_struct(c, "Old");
+    c.classes.insert("Old", StructEntry(id=0, name_span=t.sp(0, 1)));
     let types = c.types.len();
     let mark = c.mark();
     t.check_true(c.generics.pending.pop_front() is None, "queued bodies are set aside");
@@ -237,7 +238,15 @@ fn test_rollback() {
     t.check_opt(c.methods.get(old, "scale"), None, "a new method of an old type");
     t.check_opt(c.methods.get(new, "area"), None, "a method of a new type");
     t.check_opt(c.methods.get(Nominal.Enum(0), "area"), None, "a method of a new enum");
-    t.check_true(0 in c.defaults_by_struct and 1 not in c.defaults_by_struct, "defaults");
+    let declared = c.classes.get("Old");
+    if declared is None {
+        t.fail("a declared struct keeps its name");
+    } else {
+        t.check_int(declared.id, 0, "a declared struct");
+    }
+    t.check_true(not c.classes.contains("New"), "a struct of the check has no name to find");
+    t.check_true(0 in c.defaults_by_struct, "the defaults of a declared struct");
+    t.check_true(1 not in c.defaults_by_struct, "the defaults of a struct of the check");
     check_rolled_back_generics(c, old, new);
     check_rolled_back_traits(c, old, new);
 }

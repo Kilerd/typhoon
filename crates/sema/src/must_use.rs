@@ -37,6 +37,9 @@ pub(crate) struct MustUse {
     /// The diagnostics of the running definition-time pass that outlive it
     /// ([`Checker::error_kept`]).
     kept: Vec<Diagnostic>,
+    /// The last instance refused to the running definition-time pass because
+    /// it had too many, unless `kept` has it.
+    refused: Option<Diagnostic>,
 }
 
 impl MustUse {
@@ -44,6 +47,12 @@ impl MustUse {
     /// instantiation (RFC-0016 §4.11 #3).
     pub(crate) fn add_recheck(&mut self, span: Span) {
         self.recheck.insert(span);
+    }
+
+    /// Whether nothing of a definition-time pass is left to report.
+    #[cfg(test)]
+    pub(crate) fn is_settled(&self) -> bool {
+        self.kept.is_empty() && self.refused.is_none()
     }
 }
 
@@ -91,13 +100,34 @@ impl Checker<'_> {
     /// here rather than read off their message, which `@compile_error` can
     /// spell too.
     pub(crate) fn error_kept(&mut self, diag: Diagnostic) {
+        let reported = self.error_in_pass(diag);
+        self.generics.must_use.kept.extend(reported);
+    }
+
+    /// Reports `diag`, that there are too many instances for one more. What
+    /// needed that one has no type now, see [`Checker::undecided`].
+    pub(crate) fn error_refused(&mut self, diag: Diagnostic) {
+        if let Some(reported) = self.error_in_pass(diag) {
+            self.generics.must_use.refused = Some(reported);
+        }
+    }
+
+    /// Reports `diag`, and returns it as reported in the definition-time
+    /// pass. A repeat is not reported.
+    fn error_in_pass(&mut self, diag: Diagnostic) -> Option<Diagnostic> {
         let before = self.diags.len();
         self.error(diag);
-        if self.generics.must_use.in_pass {
-            // Nothing for a repeat, which is not reported.
-            let reported = &self.diags.as_slice()[before..];
-            self.generics.must_use.kept.extend_from_slice(reported);
-        }
+        let reported = self.diags.as_slice().get(before);
+        reported.filter(|_| self.generics.must_use.in_pass).cloned()
+    }
+
+    /// A dropped value whose type is not known. That is for the instances to
+    /// judge, unless the definition-time pass has run out of instances: the
+    /// value may be a `Result` that only the refusal tells of, so the pass
+    /// keeps that.
+    pub(crate) fn undecided(&mut self) {
+        let must_use = &mut self.generics.must_use;
+        must_use.kept.extend(must_use.refused.take());
     }
 
     /// [`Checker::check_expr_stmt`], with its `value is not used` or
@@ -157,6 +187,7 @@ impl Checker<'_> {
             if self.generics.must_use.in_pass {
                 self.generics.must_use.recheck.insert(span);
             }
+            self.undecided();
             return None;
         }
         if self.types.as_result(value.ty).is_none()
@@ -279,7 +310,8 @@ impl Checker<'_> {
     }
 
     /// Runs `check` with every effect rolled back afterwards, except the
-    /// must-use diagnostics it reports.
+    /// must-use diagnostics it reports, or what kept it from telling whether
+    /// there are any.
     fn must_use_pass(&mut self, check: impl FnOnce(&mut Self)) {
         let before = self.diags.len();
         // Everything that keeps a mistake from being reported twice: what the
@@ -288,6 +320,9 @@ impl Checker<'_> {
         let invisible = self.modules.reported.clone();
         let underived = self.traits.derive_failed.clone();
         let mark = self.mark();
+        // The instances of the pass are none of the program's, so the limit
+        // holds for them alone, however many the program has already.
+        self.generics.count = 0;
         self.generics.must_use.in_pass = true;
         check(self);
         self.generics.must_use.in_pass = false;
@@ -296,6 +331,7 @@ impl Checker<'_> {
         self.generics.restore_report_state(reports);
         self.modules.reported = invisible;
         self.traits.derive_failed = underived;
+        self.generics.must_use.refused = None;
         for diag in std::mem::take(&mut self.generics.must_use.kept) {
             self.error(diag);
         }
