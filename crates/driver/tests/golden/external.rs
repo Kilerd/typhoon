@@ -250,9 +250,15 @@ fn compiler_gc_stress_check() -> Result<(), Failed> {
             )));
         }
     }
-    for bad in ["2", "00", " 0", "0 ", "off", "false", "no", "16,poison"] {
-        match stresses_compiler(Some(OsStr::new(bad))) {
-            Err(err) if err.contains("must be `0` or `1`") && err.contains(bad) => {}
+    let mut refused = ["2", "00", " 0", "0 ", "off", "false", "no", "16,poison"]
+        .map(OsStr::new)
+        .to_vec();
+    #[cfg(unix)]
+    refused.push(std::os::unix::ffi::OsStrExt::from_bytes(b"0\xff"));
+    for bad in refused {
+        let ending = format!("got {bad:?}");
+        match stresses_compiler(Some(bad)) {
+            Err(err) if err.contains("must be `0` or `1`") && err.ends_with(&ending) => {}
             other => {
                 return Err(Failed::from(format!(
                     "expected {bad:?} to be refused with the accepted values, got {other:?}"
