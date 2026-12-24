@@ -773,7 +773,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 
 **这条论证的边界**：别名语义约束的是读到的值，不约束机器码怎样表示根。回收点上仍然要有可扫描的头部指针、块内指针或等价的可达链留在寄存器或栈上。理论上后端可以把头部指针存成「头部 + 常量」这样的块外地址跨过调用、回来再还原，这在语义上同样合法，只是目前的目标上没有见到。所以升级 clang、LLVM 或新增目标平台时，要在下面的 GC 压力模式下跑回归用例，并检查汇编；要得到与后端无关的硬保证，需要显式的可扫描根或与 GC 协作的机制（例如 5.2 的精确 GC）。
 
-**GC 压力模式**：这类问题平时要靠运气才暴露，所以原生 runtime 带一个默认关闭的压力模式。环境变量 `TYPHOON_GC_STRESS=<N>`（`N` 是十进制正整数，最大到 `usize` 的上限）让每第 `N` 次分配之前先做一次完整回收。写成 `<N>,poison`（后缀只能是小写的 `poison`）时，每个块都登记一个终结器：回收判定块不可达之后，终结器执行时把整个块填成 `0xDB`。压力模式在每次分配之前和返回之前都会跑完已经排队的终结器（分配和登记本身也可能触发回收），所以一次回收判定为不可达的块，在触发这次回收的分配返回之前就已经毒化，按需终结（finalize on demand）的 Boehm 也一样。保守扫描还会把回收时所有活着的栈帧里还没写过的槽当成根。这些槽里是更早的调用留下的旧值，可能正好指向一个已经丢了基址的块，这个块于是既不被毒化也不被复用，压力模式就漏检；而哪些槽没写过，取决于编译器怎么排栈帧。所以压力模式的分配入口先调用一个函数，把它的一个 16 KiB 局部数组清零，再在这段栈上调用真正做回收、分配和登记的函数；登记终结器用的输出参数也放在单独的函数里，不在发起回收的帧中。这样做是为了减少这类假根，不能杜绝：清零的只是那个数组，不含清栈函数自己保存的返回地址和寄存器；同一次压力分配里，较早的 Boehm 调用（回收、分配、登记）也会重新写这块栈，后面的回收仍可能扫到留下的值。16 KiB 是经验值，所以升级 Rust 或 clang 工具链时，要复核这几个函数的汇编，并在去掉第 2 条的情况下重跑压力模式，确认 `gc_derived_ptr_*` 仍然失败。于是经由回收器看不见的指针读到的多半是垃圾，而不是碰巧还没被复用的旧数据。这是尽力而为的检测：保守扫描误留下的块、没落在采样点上的回收、原内容恰好是 `0xDB`、毒化之后块又被复用，都可能漏检。未设或设成空串时关闭。以下情况程序以 `panic:` 和退出码 101 结束，而不是不带压力地照常运行：值不合法、回收被禁用（`GC_DONT_GC`），这两种在进入 `main` 之前；以及 runtime 检测到 Boehm 没能登记某个块的终结器。Boehm 若在建终结器表时就内存不足，会自己中止进程，这种情况的退出码不由 runtime 决定。打开时换掉的是分配入口（一个函数指针），而不是每次分配都要检查的标志，所以关闭时分配和原来一样，是一次对 Boehm 的间接调用，没有多出的判断。wasm 没有 GC，不受影响。golden 把自己环境里的这个变量传给每个原生用例（7.1），CI 用 `16,poison` 把原生 golden 再跑一遍。
+**GC 压力模式**：这类问题平时要靠运气才暴露，所以原生 runtime 带一个默认关闭的压力模式。环境变量 `TYPHOON_GC_STRESS=<N>`（`N` 是十进制正整数，最大到 `usize` 的上限）让每第 `N` 次分配之前先做一次完整回收。写成 `<N>,poison`（后缀只能是小写的 `poison`）时，每个块都登记一个终结器：回收判定块不可达之后，终结器执行时把整个块填成 `0xDB`。压力模式在每次分配之前和返回之前都会跑完已经排队的终结器（分配和登记本身也可能触发回收），所以一次回收判定为不可达的块，在触发这次回收的分配返回之前就已经毒化，按需终结（finalize on demand）的 Boehm 也一样。保守扫描还会把回收时所有活着的栈帧里还没写过的槽当成根。这些槽里是更早的调用留下的旧值，可能正好指向一个已经丢了基址的块，这个块于是既不被毒化也不被复用，压力模式就漏检；而哪些槽没写过，取决于编译器怎么排栈帧。所以压力模式的分配入口先调用一个函数，把它的一个 16 KiB 局部数组清零，再在这段栈上调用真正做回收、分配和登记的函数；登记终结器用的输出参数也放在单独的函数里，不在发起回收的帧中。这样做是为了减少这类假根，不能杜绝：清零的只是那个数组，不含清栈函数自己保存的返回地址和寄存器；同一次压力分配里，较早的 Boehm 调用（回收、分配、登记）也会重新写这块栈，后面的回收仍可能扫到留下的值。16 KiB 是经验值，所以升级 Rust 或 clang 工具链时，要复核这几个函数的汇编，并在去掉第 2 条的情况下重跑压力模式，确认 `gc_derived_ptr_*` 仍然失败。于是经由回收器看不见的指针读到的多半是垃圾，而不是碰巧还没被复用的旧数据。这是尽力而为的检测：保守扫描误留下的块、没落在采样点上的回收、原内容恰好是 `0xDB`、毒化之后块又被复用，都可能漏检。未设或设成空串时关闭。以下情况程序以 `panic:` 和退出码 101 结束，而不是不带压力地照常运行：值不合法、回收被禁用（`GC_DONT_GC`），这两种在进入 `main` 之前；以及 runtime 检测到 Boehm 没能登记某个块的终结器。Boehm 若在建终结器表时就内存不足，会自己中止进程，这种情况的退出码不由 runtime 决定。打开时换掉的是分配入口（一个函数指针），而不是每次分配都要检查的标志，所以关闭时分配和原来一样，是一次对 Boehm 的间接调用，没有多出的判断。wasm 没有 GC，不受影响。golden 把自己环境里的这个变量传给每个原生用例（7.1），CI 用 `16,poison` 把原生 golden 再跑一遍。自举编译器（6.5）也是带着这个 runtime 的 Typhoon 程序，同样读取这个变量；golden 改用外部编译器时要不要把变量传给编译器，由 `TYPHOON_COMPILER_GC_STRESS` 决定（7.1）。
 
 **加并发时必须重新设计。** 其他线程的分配可以在任意一条指令处触发回收，第 4 条不再成立，上面的论证随之失效，要和 GC 方案（5.2、第 9 节第 3 条）一起重做。届时的后备方案是**访问点保活**：每次变量下标访问之后插入一条以 `data` 为输入的空内联汇编（同 bdwgc 的 `GC_reachable_here`），让数据块的基址在之前的每个回收点都还活着。它不依赖第 4 条，代价是不含调用的 list 循环失去向量化，要先解决这部分性能损失。将来逃逸分析（5.2）如果要给头部加回 `noalias`，也要先换成这个方案。
 
@@ -793,6 +793,8 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 
 ## 6. 编译器架构
 
+编译器有两份实现：`crates/` 里用 Rust 写的（6.1–6.4），和 `compiler/` 里用 Typhoon 写的原生编译器（6.5），后者由前者移植而来。
+
 ### 6.1 Crate 划分（Rust workspace）
 
 | crate | 职责 |
@@ -804,8 +806,8 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 | `std-sources` | 零依赖 crate（RFC-0012）：定义 `Targets`、`StdSourceModule`、`StdSources`、以 `include_str!` 内嵌的 `std/*.ty` 源码标准库清单（`STD_SOURCE_MODULES`），以及共享的 `<std>/...` 诊断原文与 import 路径段规则，供 `loader` 与 `sema` 共用 |
 | `loader` | 模块发现（RFC-0005、RFC-0012）：经 `SourceProvider`（读文件、列目录；driver 用文件系统，测试与单文件入口用 `MemoryProvider`）加载用户模块，并按需加载被导入的源码 `std` 模块（路径登记为 `<std>/<rel>.ty`、禁止反向导入用户代码），检查导入环与路径冲突后按深度优先后序交给 sema；剩余虚拟/未知 `std.*` 路径标为 `ImportKind::Std` 而不读文件（RFC-0006）；`load_single_source` 统一服务所有单文件与 playground 入口 |
 | `sema` | 名字解析、类型推断与检查、定值分析、单态化；内置虚拟标准库表（`stdlib.rs`，RFC-0006）并复用 `std-sources` 的 `Targets`；对源码 `std` 模块禁止 v1 `extern`、定义期检查全部泛型、调整 `<std>/...` 诊断并追踪原生专用源码 `std` 使用（RFC-0012）；类型经 interning 表示为 `TypeId`。`check_program` 与 `check_program_single_file` 检查 loader 组装的程序，`check_module` 仅保留给 sema 直接 AST 单测 |
-| `ir` | 带类型的中间表示（CFG + 简单 SSA），后端无关；逃逸分析等优化在此层。**推迟到 M3**（排在逃逸分析之前）：M0–M2 没有独立的 IR crate，`codegen` 直接下降 `sema` 输出的 typed HIR |
-| `codegen` | IR → LLVM IR（M0–M2 是 typed HIR → LLVM IR）；`emit_program` 接受检查过的 `hir::Program`，单文件入口 `compile_to_llvm_ir` 经 `loader::load_single_source` + `sema::check_program_single_file` 包装 |
+| `ir` | **规划中，尚无这个 crate**：带类型的中间表示（CFG + 简单 SSA），后端无关，逃逸分析（M5）等优化放在此层。目前 `codegen` 与 `codegen-wasm` 直接下降 `sema` 输出的 typed HIR |
+| `codegen` | typed HIR → LLVM IR；`emit_program` 接受检查过的 `hir::Program`，单文件入口 `compile_to_llvm_ir` 经 `loader::load_single_source` + `sema::check_program_single_file` 包装 |
 | `codegen-wasm` | typed HIR → WebAssembly 二进制（`wasm-encoder` 直出），与 `codegen` 语义对齐；用于浏览器执行与 `typhoon build --target wasm`；同样有 HIR 入口 `emit_program` 与经 `load_single_source` 包装的 `compile_to_wasm`，并在编译期拒绝原生专用 C 调用、虚拟 `std` 与源码 `std` 模块（RFC-0007、RFC-0010、RFC-0012） |
 | `runtime` | Rust `staticlib`，`extern "C"` 导出 `ty_alloc`、str/list/dict 操作、`ty_print_*`、`ty_panic` 以及标准库 I/O 入口（`io.rs`，RFC-0006） |
 | `driver` | 串起整条管线：`compile_path` 与 `compile_source` 均经 `loader`（文件系统或 `load_single_source`）加载并检查整个程序，再调用 `clang` 链接或打包 wasm |
@@ -817,7 +819,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 
 **为什么不用 nom 做 parser**：(a) rustc 风格的带上下文报错来自 `Span` + `Diagnostic` + 渲染器这三件套，与用什么解析技术无关——rustc、Go、Swift、Zig、ruff 的 parser 全都是手写的；(b) nom 用在 parser 层有三个硬伤：`alt` 的回溯会放大工作量（现有仓库里 `expression = alt((sum, call))` 最坏会把 `call` 解析三次）、错误信息只有字节偏移量和组合子名字（说不出「这里期待 `{`」之类的上下文提示）、以及没有错误恢复，一次编译只能报一个错；(c) parser 性能根本不是编译速度的瓶颈，`clang -O2` 占绝对大头，何况在 token 流上手写递归下降通常比 nom 更快（ruff 从 lalrpop 换成手写 parser 后解析速度约翻倍）；(d) lexer 层手写同样极简，直接处理 f-string 插值洞与 span 映射。
 
-`sema` 输出 typed AST，`ir` 从 typed AST 下降。单态化发生在 sema 末尾（此时类型信息完整），IR 里已经没有泛型。
+`sema` 输出 typed HIR，代码生成后端直接从它下降。单态化发生在 sema 末尾（此时类型信息完整），HIR 里已经没有泛型。
 
 ### 6.2 后端策略（已决定：不用 inkwell）
 
@@ -852,7 +854,7 @@ runtime 声明上的 `noalias` 和内存属性不只是优化提示：保守式 
 2. **双模块共享内存**：用户程序是独立的第二个 wasm 模块，`import` runtime 实例的 `env.memory` 与用到的每个 `env.ty_*`。加载器先实例化 runtime（提供上述 14 个宿主函数），再用它的导出实例化用户模块，然后调用用户模块导出的 `_start`。加载器 JS 只有一份（`crates/driver/assets/loader.js`），`runTyphoon(options)` 接受 `stdout`、`stderr`、`stdoutBytes`、`stderrBytes`、`args`、`env`（仅查自身属性）、`stdin`（字节/字符串/流式读回调）、`readFile`、`writeFile`、`listDir` 和 `stat`（缺省时对应文件导入返回 `-4` `not supported on this host`），返回 `{ exitCode, trapped, exitReason }`（`exitReason` 取值为 `"return"` / `"exit"` / `"error"` / `"panic"` / `"pipe"` / `"trap"` / `"unknown"`；当 runtime 缺少 `ty_rt_exit_reason` 导出或返回未知码时为 `"unknown"`）；CLI 内嵌它并在 Node 下接入 `node:fs`（标准流写入按 RFC-0010 §4.2 #9 循环续写、重试 `EINTR`、`Atomics.wait` 等待 `EAGAIN`、遇 `EPIPE` 以状态 141 和 `exitReason: "pipe"` 结束），playground 也用它。
 3. **`wasm-encoder` 直出**：不经过 LLVM、也不经过文本 WAT，`codegen-wasm` 把 typed HIR 直接下降成二进制模块——HIR 的结构化控制流与 wasm 的 `block` / `loop` / `if` / `br` 一一对应。指针是 i32，因此布局是 target-aware 的：指针 4 字节，`str` / `list` 的头部字段顺序与原生一致，只有指针宽度不同；`int` = i64、`float` = f64、`bool` 在局部变量里是 i32、在内存里是 i8。
 4. **字符串字面量用被动数据段**：用户字符串字面量放进 passive data segment，`_start` 里先 `ty_alloc_atomic` 分配、写入 `{byte_len, char_len}` 头部，再用 `memory.init` 拷贝字节，指针存进 wasm global。这样字面量与运行时分配共用同一个堆，不需要为静态数据预留地址空间。
-5. **差分测试**：`tests/run/*.ty`、`examples/*.ty` 以及多文件目录用例（7.1）中，凡是两个后端都能编译的用例都在 wasmtime 下用相同的参数、环境变量、stdin 与临时工作目录再跑一遍，stdout、stderr 与写入的文件内容逐字节比对，`# exit:` / `# stderr:` / `# stderr-exact:` 同样生效，测试名为 `wasm/run/<name>`（目录用例是 `wasm/run/<dir>`）。包含原生专用使用（调用 C 函数或使用 `std.signal` / `std.net`）的用例用 `# wasm: error <substring>` 断言 wasm 后端在编译期按规定拒绝（RFC-0007 §4.11 #1、RFC-0010 §4.5 #6、RFC-0013 §4.8）。`# wasm: skip <reason>` 仅保留给触及内存或栈资源边界的用例，`<reason>` 必须以 `memory` 或 `stack` 开头（RFC-0006 §4.11、§4.12 #8；harness 启动前确保 `RLIMIT_FSIZE` 为无限，RFC-0010 §4.14 #8）。此外每个产出的模块都用 `wasmparser` 校验，并对小程序做 `wasmprinter` 的 WAT 快照。
+5. **差分测试**：`tests/run/*.ty`、`examples/*.ty` 以及多文件目录用例（7.1）中，凡是两个后端都能编译的用例都在 wasmtime 下用相同的参数、环境变量、stdin 与同样内容的临时工作目录再跑一遍，与原生那一遍核对同一份预期：stdout 逐字节相同，`# exit:` / `# stderr:` / `# stderr-exact:` 同样生效；测试名为 `wasm/run/<name>`（目录用例是 `wasm/run/<dir>`）。两个后端的输出直接互比的是 `crates/driver/tests/wasm_vs_native.rs`，它用自己的一组边界程序比对 stdout 与退出码。包含原生专用使用（调用 C 函数，或使用 `std.signal`、`std.net`、`process.command` 等）的用例用 `# wasm: error <substring>` 断言 wasm 后端在编译期按规定拒绝（RFC-0007 §4.11 #1、RFC-0010 §4.5 #6、RFC-0013 §4.8）。`# wasm: skip <reason>` 仅保留给触及内存或栈资源边界的用例，`<reason>` 必须以 `memory` 或 `stack` 开头（RFC-0006 §4.11、§4.12 #8；harness 启动前确保 `RLIMIT_FSIZE` 为无限，RFC-0010 §4.14 #8）。此外每个产出的模块都用 `wasmparser` 校验，并对小程序做 `wasmprinter` 的 WAT 快照。
 
 wasm 输出的性能不是 v1 的目标——第 2 节的基准比值一律只针对原生后端——正确性对齐才是。**双后端规则**由两条组成：**wasm 后端编译原生后端编译的每一个程序，除非该程序包含原生专用使用（RFC-0007 §4.10 #1、RFC-0010 §4.5 #6、RFC-0012 §4.6、RFC-0013 §4.8，即调用 C 函数、使用 `std.signal` / `std.net` 等原生专用虚拟 `std`，或导入/调用标为 `Targets::NativeOnly` 的源码 `std` 模块），此时 wasm 后端与 playground 以固定诊断在编译期拒绝；可移植（`Targets::Both`）源码 `std` 模块在两个后端与 playground 上一视同仁运行；**对两个后端都能编译的程序，在相同输入（参数、stdin、相对路径可见的文件系统状态、环境变量与时钟读数）且未触及资源限制（内存——含超过 `2^31 - 1` 字节的 wasm 宿主结果——、栈或文件大小上限 `RLIMIT_FSIZE`）且标准流写入未失败时，stdout、stderr、合并到同一文件/管道时的交错字节、写入文件内容与退出码必须逐字节一致（允许的差异仅有宿主缺少能力时返回的确定性结果与 flush 时机，RFC-0006 §4.11、RFC-0007 §4.10 #6、RFC-0010 §4.14）。
 
@@ -863,18 +865,19 @@ entry file (.ty)
   → loader     (module graph: load user modules & imported embedded source `std` modules in DFS post-order, cycle check)
   → lexer      (tokens with spans and line-start marks; once per file)
   → parser     (AST; once per file)
-  → sema       (whole program: name resolution → type inference/check → definite assignment → monomorphization ⇒ typed AST)
-  → ir lowering(typed CFG / SSA, escape analysis @M5)          （M3 起）
+  → sema       (whole program: name resolution → type inference/check → definite assignment → monomorphization ⇒ typed HIR)
   → codegen    (text LLVM IR)
   → clang -O2  (optimize + link with runtime & GC; in programs calling C, also compile linked .c sources and link archives)
   → dep check  (verify dynamic dependencies against the allowed system library list, RFC-0007 §4.5 #2)
   → native binary
 ```
 
-wasm 后端（6.2.1）从 typed AST 处分叉，共用整个前端：
+独立的 `ir` 层（6.1）仍在规划中，加入后位于 `sema` 与 `codegen` 之间。
+
+wasm 后端（6.2.1）从 typed HIR 处分叉，共用整个前端：
 
 ```
-typed AST
+typed HIR
   → codegen-wasm (binary wasm module，wasm-encoder 直出)
   → <name>.wasm + typhoon_rt.wasm + loader.js
   → node / 浏览器 / wasmtime
@@ -884,7 +887,7 @@ typed AST
 
 ### 6.4 编译期内存上限
 
-编译器并非对每种输入都线性：二十几个泛型函数、每层把参数复制成二元 tuple 往下传，源码只有 1 KB 多，类型却逐层翻倍，编译要几 GB 乃至更多。我们不逐个特性证明线性，而是在会编译任意输入的两个入口——`typhoon` 命令（仅 Unix，见“超限时”）与 playground——给编译的堆设一个总上限，超了就干净地报错退出。库调用方（driver 及其测试、其他直接用编译器 crate 的程序）不装这个分配器，不受约束。
+编译器并非对每种输入都线性：二十几个泛型函数、每层把参数复制成二元 tuple 往下传，源码只有 1 KB 多，类型却逐层翻倍，编译要几 GB 乃至更多。我们不逐个特性证明线性，而是在会编译任意输入的两个入口——`typhoon` 命令（仅 Unix，见“超限时”）与 playground——给编译的堆设一个总上限，超了就干净地报错退出。库调用方（driver 及其测试、其他直接用编译器 crate 的程序）不装这个分配器，不受约束。自举编译器也不设上限（6.5）。
 
 **上限管哪几步**：只管编译器自己在内存里做的事——读源码、加载、检查、生成 LLVM IR 或 wasm 字节。CLI 检查完命令行（含 `--target` 等用法错误）才设限；这几步一返回，不论成败，立即解除（`MeteredFs::lift`），之后才写输出文件、建临时目录（`typhoon-build-*`、`typhoon-wasm-*`）、起子进程（`clang`，以及找 Boehm GC 时的 `brew --prefix`）、为依赖检查读回可执行文件、`run` 运行编出的程序。driver 为此把 `compile_path` 拆成 `compile_path_in_memory` 与 `Compiled::write` 两半，前一半只读文件（源码与 `@link` 输入的文件头），不写、不建目录、不起进程。所以超限只会发生在没有任何输出、临时目录和子进程的时候：`_exit(1)` 不留下东西，旧的输出原样保留；读回可执行文件、收集 `clang` 的输出都不受上限约束，子进程自己的内存本来就不计入。playground 的上限只在 `compile` / `compile_wasm` 内部（含结果的 JSON 序列化），返回前解除。
 
@@ -901,7 +904,7 @@ typed AST
 
 **playground 的封顶**：wasm32 的 `usize` 只有 32 位，64 MiB + 1024 × 源码字节在源码达到 4,128,768 字节（4032 KiB）时饱和成 `usize::MAX`，而那正是“无上限”。封顶 1 GiB 是 wasm32 内存 4 GiB 地址空间的四分之一，计数看不到的部分——分配器自身的开销与碎片、栈与静态数据、页面在 JS 与 wasm 之间复制的源码和结果——都落在余量里。按下文在 wasm32 上实测的最坏比例（`compile` 每字节源码 196 字节），超过约 5 MB 的程序即使正常也可能撞到封顶；playground 面向的是小程序。CLI 不封顶（内部用 `isize::MAX` 字节，只为在 32 位主机上不饱和成“无上限”），资源有限时用 `TYPHOON_MEMORY_LIMIT` 设固定值。
 
-**常数的依据**（实测共享计数的峰值，即与上限比较的那个数；CLI 测的是 x86_64 Linux 上的原生构建，playground 测的是 Node 里运行的 wasm32 构建本身）：仓库全部语料 751 个程序（`tests/run`、`tests/fail`、`examples`、`bench`、`site` 的单文件与多文件入口）在 CLI 的 `check`、wasm 编译与原生 `build -O0` 中，受限的这几步峰值不超过 3.8 MiB（`site/server.ty`）；例外是故意让 `match` 检查撞上步数上限的三个 `tests/fail/match_too_complex*.ty`，不超过 25 MiB。playground 的两个入口不超过 2.1 MiB，那三个例外不超过 13 MiB。语料里最大的入口文件只有 12 KB，所以另以五种形状生成了 0.4–8.7 MB 的普通大程序（成组的 struct / impl / 函数、一个函数里成千上万条并列的 `if`、长列表字面量、长串字符串拼接、大量函数调用，每种 0.4、1、2、4、8.7 MB）：每字节源码在 CLI 的 `check` 与原生编译中 86–169 字节，wasm 编译 88–131 字节；在 playground 的 `compile` 中 89–196 字节，`compile_wasm` 59–100 字节。其中 8 个（长列表字面量、最大的两个字符串拼接、最大的函数调用程序）在 wasm 编译时撞上 wasm 后端已有的局部变量数与数据段数限制而失败（master 上同样失败），不计入 wasm 编译的比例。
+**常数的依据**（实测共享计数的峰值，即与上限比较的那个数；CLI 测的是 x86_64 Linux 上的原生构建，playground 测的是 Node 里运行的 wasm32 构建本身）：测量当时仓库的全部语料 751 个程序（`tests/run`、`tests/fail`、`examples`、`bench`、`site` 的单文件与多文件入口）在 CLI 的 `check`、wasm 编译与原生 `build -O0` 中，受限的这几步峰值不超过 3.8 MiB（`site/server.ty`）；例外是故意让 `match` 检查撞上步数上限的三个 `tests/fail/match_too_complex*.ty`，不超过 25 MiB。playground 的两个入口不超过 2.1 MiB，那三个例外不超过 13 MiB。语料里最大的入口文件只有 12 KB，所以另以五种形状生成了 0.4–8.7 MB 的普通大程序（成组的 struct / impl / 函数、一个函数里成千上万条并列的 `if`、长列表字面量、长串字符串拼接、大量函数调用，每种 0.4、1、2、4、8.7 MB）：每字节源码在 CLI 的 `check` 与原生编译中 86–169 字节，wasm 编译 88–131 字节；在 playground 的 `compile` 中 89–196 字节，`compile_wasm` 59–100 字节。其中 8 个（长列表字面量、最大的两个字符串拼接、最大的函数调用程序）在 wasm 编译时撞上 wasm 后端已有的局部变量数与数据段数限制而失败（master 上同样失败），不计入 wasm 编译的比例。
 
 余量（上限 ÷ 峰值，取各程序中最小的）：CLI 对语料 70 倍，对那三个例外 10 倍，对生成的大程序至少 6.4 倍（`check` 与原生编译，长列表字面量最紧；wasm 编译至少 8.8 倍）。playground 对语料 36 倍，对那三个例外 5.3 倍；生成的大程序在 960 KiB 以内至少 6.1 倍，过了封顶点余量随程序变大而下降：1 MB 时至少 5.5 倍，2 MB 时至少 2.7 倍，4 MB 时至少 1.4 倍，8.7 MB 时长列表字面量要 1.6 GiB，撞上封顶，其余形状只剩 1.05–1.97 倍。
 
@@ -932,6 +935,55 @@ typed AST
 5. playground 里浏览器先于上限拒绝增长 wasm 内存时，按 crashed 处理。
 6. 封顶处报错可能要等好几秒：CI 的 Node 检查里那个 4 MB 的程序在 1 GiB 上限下用时 6.8–7 秒才报错，这段时间页面没有响应。
 
+### 6.5 自举编译器 `compiler/`
+
+`compiler/` 是用 Typhoon 写的原生编译器，入口是 `compiler/main.ty`。Rust 版编译器称为 stage0：stage0 编译 `compiler/` 得到 stage1，stage1 编译同一份源码得到 stage2，stage2 再编译一次得到 stage3。CI 对每个 PR 跑完整条链（7.1）。
+
+**目录**（自举闭环时的规模；行数是物理行，含空行与注释）：
+
+| 目录 | 文件 | 行数 | 内容 |
+|---|---:|---:|---|
+| `support/` | 6 | 664 | 字节缓冲、带溢出检查的算术、路径，以及 list、set 与 key 的辅助函数 |
+| `diag/` | 8 | 3,257 | `Span`、`Diagnostic`、源文件表与渲染器 |
+| `lexer/` | 12 | 3,008 | 词法器与 token dump |
+| `ast/` | 11 | 4,277 | 语法树节点与 AST dump |
+| `parser/` | 22 | 8,191 | 递归下降 + Pratt 解析器 |
+| `loader/` | 5 | 1,859 | 模块发现与导入图 |
+| `stdsrc/` | 2 | 377 | 内嵌的源码标准库表 |
+| `sema/` | 345 | 96,397 | 名字解析、类型检查、单态化、编译期反射、HIR 与 HIR dump |
+| `codegen/` | 59 | 22,489 | HIR → LLVM IR 文本 |
+| `driver/` | 21 | 5,970 | 命令行（`cli.ty`）、调用 `clang` 链接、`@link` 与动态依赖检查 |
+| `main.ty` | 1 | 521 | 入口与 `--self-test` |
+| 合计 | 492 | 147,010 | |
+
+其中 222 个文件、77,598 行只有 `--self-test` 用到；编译器本身连同 `main.ty` 是 270 个文件、69,412 行。
+
+**无环的模块组织**：导入不能成环（3.10），而解析器、检查器与代码生成的函数天然跨文件互相递归。做法是把一个阶段的状态放进一个 struct（`parser/state.ty` 的 `Parser`、`sema/state.ty` 的 `Checker`、`codegen/state.ty` 的 `Emitter`），每个实现文件声明自己的 `pub trait`，再写 `impl` 把它实现给这个 struct：
+
+```typhoon
+# sema/exprs_index.ty (excerpt)
+pub trait IndexChecks {
+    fn check_index(self, base: Expr, index: Expr, span: tuple<int, int, int>) -> HirExpr;
+}
+
+impl IndexChecks for Checker {
+    fn check_index(self, base: Expr, index: Expr, span: tuple<int, int, int>) -> HirExpr {
+        let value = self.check_expr(base);    # declared in sema/exprs_core.ty, not imported here
+        ...
+    }
+}
+```
+
+trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导入 trait（3.10），所以两个文件可以互相调用而互不导入。各阶段的入口文件（如 `parser/mod.ty`、`sema/pipeline.ty`）负责把这些实现文件导入进程序。分派仍是静态的。整棵树的导入图因此无环，不需要另立模块组织 RFC。
+
+**范围与边界**：
+
+- **runtime 只有一份**：stage1、stage2、stage3，以及各阶段编出的原生 Typhoon 程序，都链接 Rust 构建的 `libtyphoon_runtime.a`（6.1 的 `runtime`），runtime 不移植。stage0 自己是 Rust 可执行文件，不链接它，只在调用 `clang` 链接产物时传入。
+- **只有原生后端**：wasm 后端与 playground 保留 Rust 实现，`--target wasm` 是用法错误（退出码 2），报 ``error: target `wasm` is not supported in this compiler; only `native` is supported``。
+- **不设内存上限**：6.4 的上限只在 Rust 版的 `typhoon` 命令与 playground 里生效。自举编译器按同样的语法检查 `TYPHOON_MEMORY_LIMIT`，不合法的值照样是用法错误，但合法的值不起作用。
+- **源码标准库表是生成的**：`compiler/stdsrc/generated_table.ty` 由 `.github/scripts/gen_stdsrc.py` 从 `crates/std-sources` 的清单与 `std/*.ty` 源码生成，不手改；CI 用 `gen_stdsrc.py --check` 检查它没有漂移。
+- **两份实现一起改**：CI 用 stage1 与 stage2 各跑一遍全部原生 golden，所以改动语言、标准库或诊断并带上新用例时，`crates/` 与 `compiler/` 要在同一个 PR 里改。两边都有隐藏的 `dump-tokens`、`dump-ast`、`dump-hir` 命令，输出规范化的中间结果，用来定位差异。
+
 ---
 
 ## 7. 测试与基准
@@ -941,8 +993,17 @@ typed AST
 - 成功用例放 `tests/run/*.ty`，在文件内用 `# expect: <line>` 注释声明期望的 stdout，**逐行比对**（顺序、数量都要一致）。还支持 `# arg: <value>`（命令行参数）、`# env: NAME=value`（环境变量，RFC-0010 §4.15 #1）、`# stdin: <line>`（追加 `<line>\n` 到标准输入）、`# stdin-file: <name>`（仅目录用例，原样读入夹具文件字节）、`# stderr-exact: <line>`（整段 stderr 逐字节比对，与 `# stderr:` 互斥）；这些指令的载荷保留原始空白不做 trim（RFC-0006 §4.12、RFC-0010 §4.15）。原生专用用例用 `# wasm: error <substring>` 断言 wasm 后端的编译期拒绝（RFC-0007 §4.11 #1、RFC-0010 §4.5 #6），与 `# wasm: skip <reason>` 互斥且不得出现在 `tests/fail` 中。每次运行（原生或 wasm）都在清空后的环境（仅含 `# env:` 变量；原生运行另外可能带上 harness 的 `TYPHOON_GC_STRESS`，见下一条）和各自全新的临时工作目录中执行：目录用例拷贝整个目录（含 `.ty` 源码，清单检查拒绝目录内存在符号链接），单文件用例使用空目录（RFC-0010 §4.15 #2–#4）。
 - 失败用例放 `tests/fail/*.ty`，用 `# error: <substring>` 声明期望的诊断信息子串（子串匹配，避免绑定完整措辞）。
 - 多文件用例是 `tests/run`、`tests/fail` 或 `examples` 下含 `main.ty` 的子目录，用例名取子目录名（`run/<dir>`、`wasm/run/<dir>`）；目录里的其他 `.ty` 文件是它的模块，非 `.ty` 文件可作文件夹具或 `@link` 链接的 `.c` 夹具（RFC-0007 §4.11 #3），指令只能写在 `main.ty` 里，`# error:` 匹配任何一个模块的诊断。测试驱动的清单检查拒绝一切会让用例静默不跑的布局：没有 `main.ty` 的子目录、与 `foo/` 用例并存的 `foo.ty`、写在 `main.ty` 之外的指令、`main.ty` 导入不到的 `.ty` 文件、单文件用例里对非 `std` 模块的 `import`，以及不合规的指令写法（如 `# wasm: skip` 原因不以 `memory`/`stack` 开头、同一用例写多条 `# wasm:`、或在 `tests/fail` 里写 `# wasm:`）。
-- 原生用例另外会在 GC 压力模式下再跑一遍（5.1.1）：harness 自己的环境里有 `TYPHOON_GC_STRESS` 时，把它原样加进每个原生用例的环境；用例自己用 `# env:` 设了这个变量（设成空串也算）就以用例为准；wasm 运行只拿到 `# env:` 里的值。harness 的值不是 UTF-8 时，原生用例直接失败，而不是当成没设。CI 用 `TYPHOON_GC_STRESS=16,poison` 跑一遍 `cargo test --workspace --test golden -- --skip wasm/`。
-- 测试驱动统一编译并运行每个文件，比对实际输出。`examples/` 下的示例同样带 `# expect:` 注释，纳入同一套驱动，保证文档里的例子永远是可运行且正确的。
+- 原生用例另外会在 GC 压力模式下再跑一遍（5.1.1）：harness 自己的环境里有 `TYPHOON_GC_STRESS` 时，把它原样加进每个原生用例的环境；用例自己用 `# env:` 设了这个变量（设成空串也算）就以用例为准；wasm 运行只拿到 `# env:` 里的值。harness 的值不是 UTF-8 时，原生用例直接失败，而不是当成没设。CI 用 `TYPHOON_GC_STRESS=16,poison` 跑一遍 `cargo test --locked --workspace --test golden -- --skip wasm/`。
+- **外部编译器模式**：`TYPHOON_COMPILER=<路径>` 让原生用例改用这个可执行文件，而不是进程内的 Rust 驱动：`tests/run` 与 `examples` 的用例用它 `build`，再运行产物；`tests/fail` 的用例用它 `check`，要求退出码是 1 并比对诊断。未设或为空时关闭。这个模式只测原生后端，不注册 `wasm/` 用例。带路径分隔符的相对路径在当前目录下找不到时，相对仓库根解析。
+- **外部编译器与 GC 压力**：外部编译器自己也可能是 Typhoon 程序（6.5），会读 `TYPHOON_GC_STRESS`。默认（`TYPHOON_COMPILER_GC_STRESS` 未设、为空或为 `1`）时，harness 环境里的 `TYPHOON_GC_STRESS` 既传给编译器，也传给它编出的程序；设为 `0` 时从编译器的环境里去掉它，只压编出的程序；其他值让用例失败。之所以需要 `0`：几个故意用尽 `match` 检查步数的用例会让处于压力模式的编译器跑约二十分钟。
+- **自举验证**：`.github/scripts/bootstrap.py` 从 Rust 版编译器开始依次构建 stage1、stage2、stage3，并要求：
+  1. 四个阶段对 `compiler/main.ty` 的 `emit-ir` 输出逐字节相同；
+  2. stage2 与 stage3 的可执行文件在 Linux 上逐字节相同。在其他系统上，或带 `--observe-binary` 时，只报告是否相同，不作要求。stage1 与 stage2 的可执行文件是否相同始终只报告；
+  3. stage1、stage2、stage3 都通过 `--self-test`，stage1 另在 `TYPHOON_GC_STRESS=16,poison` 下再通过一次；
+  4. stage1 与 stage2 各自作为外部编译器通过全部原生 golden；stage2 再跑一遍，带 `TYPHOON_GC_STRESS=16,poison` 与 `TYPHOON_COMPILER_GC_STRESS=0`，压它编出的程序。每一遍都要求 0 个失败、0 个忽略、0 个被过滤掉。
+
+  PR 工作流的 `bootstrap` 作业在 Linux 上运行它；`--skip-golden` 跳过第 4 项。
+- 默认模式下，`tests/run` 与 `examples` 的每个用例由原生与 wasm 两个后端各编译、运行一遍，分别核对同一份预期（带 `# wasm:` 的例外见 6.2.1）；`tests/fail` 的用例只编译到报错、比对诊断，不运行，也没有 wasm 那一遍。`examples/` 下的示例同样带 `# expect:` 注释，纳入同一套驱动，保证文档里的例子永远是可运行且正确的。
 
 ```typhoon
 # examples/hello.ty
@@ -957,7 +1018,7 @@ fn main() {
 
 - 每个基准一个目录：`bench/<name>/main.ty` 与同目录下等价的 `main.go`。两份实现必须算法一致（同样的数据结构、同样的循环结构），否则比值没有意义。
 - `bench/run.sh` 各跑 N 次取**中位数**，输出 typhoon 相对 Go 的耗时比值表。
-- **从 M1 开始每个 PR 都跑基准**，比值回退超过阈值时 CI 标红。性能是可回归的功能，不是一次性冲刺。
+- **目标是每个 PR 都跑基准**，比值回退超过阈值时 CI 标红：性能是可回归的功能，不是一次性冲刺。目前 PR 的 CI 还没有接入性能门禁，基准靠手动运行 `bench/run.sh`，有比值超出目标时它以非零状态退出。
 
 ---
 
@@ -974,11 +1035,11 @@ fn main() {
 | H1 运行时服务 | `bytes` 与可增长缓冲区（[RFC-0009](rfcs/0009-bytes-and-buffers.md)，已实现）、标准库服务基础（stderr/`flush`、`exit`、环境变量、时间、信号、写文件、目录与文件类型查询，[RFC-0010](rfcs/0010-standard-library-services.md)，已实现）、复合赋值 `+=`（[RFC-0011](rfcs/0011-compound-assignment.md)，已实现） | `bytes`、stderr/`flush`、环境变量、时间、信号、写文件、目录操作与 `+=` 均有 golden 覆盖；长期运行进程的输出 1 s 内可见 |
 | H2 网络与 HTTP | Typhoon 源码编写的 std 模块打包与加载（[RFC-0012](rfcs/0012-source-std-modules.md)，已实现）、原生 TCP 与 `poll` 事件循环（`std.net`，[RFC-0013](rfcs/0013-std-net.md)，已实现）、HTTP/1.1 服务端与静态文件及 JSON 写入器（`std.json`、`std.http.proto`、`std.http`，[RFC-0014](rfcs/0014-std-json-http.md)，已实现） | 源码 std 模块可随编译器打包并加载；原生 HTTP 服务端通过健壮性测试（400/404/405/431、路径穿越防护、慢连接隔离与 30 s 空闲超时） |
 | H3 官网上线 | 官网服务（静态 playground 资源、`/healthz` 与 `/api/examples`、`/api/examples/<name>`、`/api/version` 只读 JSON 接口、访问日志，已实现）、distroless 镜像与 CI 构建（已实现）、压测与浸泡测试（已通过）；已上线 <https://typhoon.kilerd.me> | distroless 镜像 ≤ 40 MB 且启动 1 s 内 `/healthz` 返回 200、`docker stop` ≤ 2 s 优雅退出；单核 50 并发压测 `/healthz` ≥ 3,000 rps（p99 ≤ 20 ms）、50 KB 静态文件 ≥ 1,000 rps（p99 ≤ 50 ms）且 0 错误；1 h 浸泡 RSS 不持续上涨且 ≤ 64 MB；浏览器端到端跑通 playground 示例且经反向代理公网可访问 |
-| B1 自举前置 | 带标签 `union`、纯 `enum` + `match`（RFC-0008、RFC-0018）、`std.process`（RFC-0017）、编译期反射（RFC-0016）；多模块 `sema` 结构试排（排不通时另提模块组织 RFC）；实测 `clang -O2` 编译约 3 万行程序的耗时与内存 | `union` / `enum` + `match`、`std.process` 与编译期反射均有 golden 覆盖；`sema` 模块结构试排有结论；`clang -O2` 编译约 3 万行程序的耗时与内存有实测数据 |
-| B2 前端移植 | 用 Typhoon 重写 `lexer`、`parser`、`ast`；规范化 token / AST dump 差分 | 全部 golden 源码的规范化 token 与 AST dump 与 Rust 版编译器一致 |
-| B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`；规范化 HIR dump 与诊断差分 | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
-| B4 后端与驱动 | 用 Typhoon 重写原生 `codegen`、`diag`、`driver`、`cli`（runtime 保留 Rust，不含 wasm 后端与 playground）；golden harness 支持外部编译器模式 | stage1 通过全部原生 golden 测试 |
-| B5 自举闭环 | stage0 → stage1 → stage2 → stage3 全链路验证（共用 Rust 构建的 runtime）、CI 接入与文档 | stage2 与 stage3 的 `emit-ir` 输出逐字节一致、Linux CI 上二进制逐字节一致；stage2 通过全部原生 golden 测试；CI 运行完整的 stage0 → stage3 |
+| B1 自举前置 | 带标签 `union`、纯 `enum` + `match`（[RFC-0008](rfcs/0008-enums-and-match.md)、[RFC-0018](rfcs/0018-tagged-unions-and-pure-enums.md)，已实现）、`std.process`（[RFC-0017](rfcs/0017-std-process.md)，已实现）、编译期反射（[RFC-0016](rfcs/0016-compile-time-reflection.md)，已实现）；多模块 `sema` 结构试排（已完成：按扩展 trait 拆分即可，见 6.5，不需要模块组织 RFC）；实测 `clang -O2` 编译约 3 万行程序的耗时与内存（已完成：B1 期间在 x86_64 Linux 上的一次性实测，生成的 30,291 行程序用时约 4.1 s，峰值约 171 MiB RSS；该程序不在仓库里） | `union` / `enum` + `match`、`std.process` 与编译期反射均有 golden 覆盖；`sema` 模块结构试排有结论；`clang -O2` 编译约 3 万行程序的耗时与内存有实测数据 |
+| B2 前端移植 | 用 Typhoon 重写 `lexer`、`parser`、`ast`（已实现）；规范化 token / AST dump 差分（已通过：当时仓库的全部 1,037 个 `.ty` 文件与 Rust 版逐字节一致，含报错的文件） | 全部 golden 源码的规范化 token 与 AST dump 与 Rust 版编译器一致 |
+| B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`（已实现）；规范化 HIR dump 与诊断差分（已通过：以当时 `tests/` 与 `examples/` 下全部 960 个 `.ty` 文件逐个作入口，`dump-hir` 的退出码、stdout 与 stderr 与 Rust 版逐字节一致，含报错的文件） | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
+| B4 后端与驱动 | 用 Typhoon 重写原生 `codegen`、`diag`、`driver`、`cli`（runtime 保留 Rust，不含 wasm 后端与 playground）（已实现）；golden harness 支持外部编译器模式（已实现，见 7.1）；stage1 通过全部原生 golden 测试（自举闭环时共 898 项：884 个程序与 14 项 harness 自检） | stage1 通过全部原生 golden 测试 |
+| B5 自举闭环 | stage0 → stage1 → stage2 → stage3 全链路验证（共用 Rust 构建的 runtime）、CI 接入与文档（均已实现，见 6.5 与 7.1）；CI 强制四个阶段的 `emit-ir` 输出逐字节一致、Linux 上 stage2 与 stage3 的二进制逐字节一致、stage1 与 stage2 各自通过全部原生 golden 测试（自举闭环时共 898 项），并报告 stage1 与 stage2 的二进制是否相同 | stage2 与 stage3 的 `emit-ir` 输出逐字节一致、Linux CI 上二进制逐字节一致；stage2 通过全部原生 golden 测试；CI 运行完整的 stage0 → stage3 |
 | M5 性能与体验 | 逃逸分析、GC 替换评估、JIT `run`、诊断（ariadne / miette 风格）、formatter | binary-trees ≤ 1.0x |
 | M6 并发 | 模型待定（见开放问题） | 待定 |
 

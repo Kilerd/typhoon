@@ -108,16 +108,18 @@ The real compiler runs as WebAssembly in the page: it shows diagnostics,
 tokens, AST, HIR and LLVM IR as you type, and the Run button compiles your
 program with the WebAssembly backend and executes it in a Web Worker.
 The playground compiles a single file, so user-module `import`s need the
-command-line compiler, while portable virtual standard library modules
-(`std.env`, `std.io`, `std.fs`, `std.process`, `std.time`) work directly in the
-browser (`std.signal` is native-only and rejected at compile time). An arguments
-field (split on whitespace) and a standard-input box feed `std.env.args()`,
-`std.io.read_line()`, `std.io.read_stdin()`, and `std.io.read_stdin_bytes()`;
-standard output and standard error appear in one output pane in program order.
-Because the browser has no environment variables or file system, `std.env.get()`
-always returns `None`, `std.fs.exists()` / `is_file()` / `is_dir()` return
-`False`, and `std.fs.read_*` / `write_*` / `list_dir()` return a deterministic
-`Err` (`not supported on this host`).
+command-line compiler, while the portable members of `std.env`, `std.io`,
+`std.fs`, `std.process` and `std.time`, such as `process.exit`, work directly in
+the browser. Native-only ones are rejected at compile time: `process.command`,
+`env.current_exe`, the calls of `std.fs` that create or remove directories,
+remove files or resolve paths, and all of `std.signal`, `std.net` and
+`std.http`. An arguments field (split on whitespace) and a standard-input box
+feed `std.env.args()`, `std.io.read_line()`, `std.io.read_stdin()`, and
+`std.io.read_stdin_bytes()`; standard output and standard error appear in one
+output pane in program order. Because the browser has no environment variables
+or file system, `std.env.get()` always returns `None`, `std.fs.exists()` /
+`is_file()` / `is_dir()` return `False`, and `std.fs.read_*` / `write_*` /
+`list_dir()` return a deterministic `Err` (`not supported on this host`).
 
 ### Website server
 
@@ -152,9 +154,12 @@ raw stdout and stderr bytes to descriptors 1 and 2, reads standard input
 synchronously, and reads, writes, lists, and queries files relative to the
 current working directory.
 The wasm backend shares the runtime and the type checker with the native
-backend. Every golden case that both backends compile runs under wasmtime with
-the same inputs and is compared with the native output byte for byte. A
-native-only case (one that calls C through `extern` or uses `std.signal`)
+backend. Every golden case of `tests/run` and `examples` that both backends
+compile also runs under wasmtime, with the same inputs and against the same
+expectations as the native binary; `crates/driver/tests/wasm_vs_native.rs`
+compares the output of the two backends directly, on programs of its own. A
+native-only case (one that calls C through `extern`, or uses a native-only part
+of the standard library such as `std.signal`, `std.net` or `process.command`)
 instead asserts the wasm backend's compile-time diagnostic with `# wasm: error`.
 A case may skip the wasm comparison only for a resource limit, with a
 `# wasm: skip` reason that begins with `memory` or `stack` (such as the lack of
@@ -179,17 +184,19 @@ tracked by milestone; each one has a measurable exit criterion
 | **H1** Runtime services | `bytes` and growable buffers ([RFC-0009](docs/rfcs/0009-bytes-and-buffers.md)), service stdlib ([RFC-0010](docs/rfcs/0010-standard-library-services.md): stderr/`flush`, `exit`, env, time, signals, file writes, directories, file-type queries), compound assignment `+=` ([RFC-0011](docs/rfcs/0011-compound-assignment.md)) | Golden coverage for `bytes`, service stdlib, and `+=`; long-running output visible within 1 s | **Done** |
 | **H2** Networking & HTTP | Source-written stdlib module packaging and loading ([RFC-0012](docs/rfcs/0012-source-std-modules.md)), native TCP and `poll` event loop (`std.net`), HTTP/1.1 server, static files, and JSON writer (`std.http`, `std.json`) (via RFCs) | Source stdlib modules package and load; native HTTP server passes robustness tests (400/404/405/431, path traversal, slow-client isolation, 30 s idle timeout) | **Done** |
 | **H3** Website launch | Website server (static playground, `/healthz`, read-only JSON APIs, access logs), distroless Docker image and CI build, load and soak tests | Distroless image ≤ 40 MB, `/healthz` 200 within 1 s, graceful stop ≤ 2 s; 1-core 50-concurrency `/healthz` ≥ 3,000 rps (p99 ≤ 20 ms) and 50 KB static ≥ 1,000 rps (p99 ≤ 50 ms) with 0 errors; 1 h soak RSS flat and ≤ 64 MB; public E2E playground check passes | **Done** — live at <https://typhoon.kilerd.me>. Distroless image ~20.6 MB uncompressed; `/healthz` returns 200 at p99 ~0.21 s after start; all 120 SIGTERM stops exit 0 within 2 s (max 0.94 s). 1-core 50-concurrency 30 s: `/healthz` 73,685 rps (p99 0.88 ms) and 50 KB static 44,253 rps (p99 1.47 ms) with 0 errors. 1 h soak RSS flat at ~7 MB. A headless browser runs the playground `fib` example over the public internet with correct output |
-| B1 Self-hosting prerequisites | Tagged `union` & pure `enum` + `match` ([RFC-0008](docs/rfcs/0008-enums-and-match.md), [RFC-0018](docs/rfcs/0018-tagged-unions-and-pure-enums.md)), `std.process` ([RFC-0017](docs/rfcs/0017-std-process.md)), compile-time reflection ([RFC-0016](docs/rfcs/0016-compile-time-reflection.md)); module-layout trial for `sema`; `clang -O2` compile-time benchmark at ~30k LOC | Golden coverage for `union`/`enum` + `match`, `std.process`, and compile-time reflection; `sema` layout decided; ~30k LOC `clang -O2` time and memory measured | In progress |
-| B2 Frontend port | Port `lexer`, `parser`, and `ast` to Typhoon; canonical token/AST dump differential testing | Canonical token and AST dumps match the Rust compiler on all golden sources | Not started |
-| B3 Sema port | Port `loader` and `sema` to Typhoon; canonical HIR dump and diagnostic differential testing | Canonical HIR dumps match the Rust compiler and all fail-case diagnostic substrings match | Not started |
-| B4 Backend & driver | Port native `codegen`, `diag`, `driver`, and `cli` to Typhoon (runtime stays in Rust; excludes wasm/playground); external-compiler golden mode | Stage1 passes all native golden tests | Not started |
-| B5 Self-hosting closure | Stage0 → stage1 → stage2 → stage3 bootstrap pipeline, CI integration, documentation | Stage2 and stage3 `emit-ir` match byte for byte (and Linux CI binaries match byte for byte); stage2 passes all native golden tests; CI runs stage0 → stage3 | Not started |
+| **B1** Self-hosting prerequisites | Tagged `union` & pure `enum` + `match` ([RFC-0008](docs/rfcs/0008-enums-and-match.md), [RFC-0018](docs/rfcs/0018-tagged-unions-and-pure-enums.md)), `std.process` ([RFC-0017](docs/rfcs/0017-std-process.md)), compile-time reflection ([RFC-0016](docs/rfcs/0016-compile-time-reflection.md)); module-layout trial for `sema`; `clang -O2` compile-time benchmark at ~30k LOC | Golden coverage for `union`/`enum` + `match`, `std.process`, and compile-time reflection; `sema` layout decided; ~30k LOC `clang -O2` time and memory measured | **Done** — RFC-0008, RFC-0016, RFC-0017 and RFC-0018 are implemented. Splitting `sema` over many modules through extension traits works without a new module system. Measured once during B1, on x86-64 Linux: `clang -O2` took about 4.1 s, with a peak of about 171 MiB RSS, on a generated program of 30,291 lines, which is not in the repository |
+| **B2** Frontend port | Port `lexer`, `parser`, and `ast` to Typhoon; canonical token/AST dump differential testing | Canonical token and AST dumps match the Rust compiler on all golden sources | **Done** — token and AST dumps are byte-identical to the Rust compiler's for all 1,037 `.ty` files in the repository at the time, those with errors included |
+| **B3** Sema port | Port `loader` and `sema` to Typhoon; canonical HIR dump and diagnostic differential testing | Canonical HIR dumps match the Rust compiler and all fail-case diagnostic substrings match | **Done** — `dump-hir` gives the same exit code, stdout and stderr as the Rust compiler, byte for byte, for each of the 960 `.ty` files under `tests/` and `examples/` at the time, rejected ones included |
+| **B4** Backend & driver | Port native `codegen`, `diag`, `driver`, and `cli` to Typhoon (runtime stays in Rust; excludes wasm/playground); external-compiler golden mode | Stage1 passes all native golden tests | **Done** — [`compiler/`](compiler/) is a complete native compiler, and stage1 passes the whole native golden suite: 898 tests when B5 closed, 884 programs and 14 checks of the harness itself |
+| **B5** Self-hosting closure | Stage0 → stage1 → stage2 → stage3 bootstrap pipeline, CI integration, documentation | Stage2 and stage3 `emit-ir` match byte for byte (and Linux CI binaries match byte for byte); stage2 passes all native golden tests; CI runs stage0 → stage3 | **Done** — the `bootstrap` job runs stage0 → stage3 on Linux for every pull request. It requires that all four stages emit byte-identical IR for the compiler itself, that stage2 and stage3 are byte-identical executables, and that stage1 and stage2 each pass the whole native golden suite (898 tests when this milestone closed); it also reports whether stage1 and stage2 are the same executable |
 | M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter | binary-trees ≤ 1.0x | Not started |
 | M6 Concurrency | Model undecided | TBD | Not started |
 
-The whole pipeline is in place for the M4 language subset: `lexer` → `parser`
-→ `sema` (name resolution, type checking, definite assignment, `is None` /
-`is Ok` / `is Err` narrowing) → `codegen` (textual LLVM IR) → `clang -O2` → native binary. On top
+The whole pipeline is in place for the language up to B1; B2–B5 port the
+compiler and add nothing to the language. It runs `lexer` → `parser` → `sema`
+(name resolution, type checking, definite assignment, `is None` / `is Ok` /
+`is Err` narrowing) → `codegen` (textual LLVM IR) → `clang -O2` → native
+binary, and exists twice: in Rust (`crates/`) and in Typhoon (`compiler/`). On top
 of M1's numeric core — `int`, `float`, `bool`, functions with default and
 keyword arguments, top-level `const` constants, `if`/`while`/`for range`, recursion,
 f-strings — M2 adds:
@@ -207,7 +214,6 @@ f-strings — M2 adds:
   substring test, `upper` / `lower` / `strip` / `split` / `join` /
   `startswith` / `endswith` / `find` / `replace`, `for c in s` over code
   points, and `str(x)`.
-* **`bytes`** ([RFC-0009](docs/rfcs/0009-bytes-and-buffers.md)): mutable growable byte buffers with `b"..."` / `b'...'` literals, `bytes()`, indexing/slicing/iteration/comprehensions, `append` / `extend` / `clear` / `find` / `startswith` / `endswith` / `decode` / `decode_lossy`, `ord` / `chr`, `float.to_bits` / `float.from_bits`, and `std.fs.read_bytes`.
 * **`tuple<A, B, …>`** as a by-value aggregate: literals, constant indexing,
   destructuring (`let (a, b) = t`), simultaneous assignment (`a, b = b, a`),
   parameters and return values, `==` and `print`.
@@ -306,6 +312,27 @@ fn main() {
 }
 ```
 
+H1, H2 and B1 add:
+
+* **`bytes`** ([RFC-0009](docs/rfcs/0009-bytes-and-buffers.md)): mutable growable byte buffers with `b"..."` / `b'...'` literals, `bytes()`, indexing/slicing/iteration/comprehensions, `append` / `extend` / `clear` / `find` / `startswith` / `endswith` / `decode` / `decode_lossy`, `ord` / `chr`, `float.to_bits` / `float.from_bits`, and `std.fs.read_bytes`.
+* **Compound assignment** ([RFC-0011](docs/rfcs/0011-compound-assignment.md)):
+  `+=`, `-=`, `*=`, `/=`, `//=`, `%=`, `**=`, `&=`, `|=`, `^=`, `<<=` and `>>=`,
+  as statements only.
+* **`union`, `enum` and `match`** ([RFC-0008](docs/rfcs/0008-enums-and-match.md),
+  [RFC-0018](docs/rfcs/0018-tagged-unions-and-pure-enums.md)): a `union` has
+  variants with payloads and may be generic, an `enum` is a plain set of names
+  with optional `int` or `str` values, and `match` must cover every case.
+* **Compile-time reflection** ([RFC-0016](docs/rfcs/0016-compile-time-reflection.md)):
+  `const if`, `const for`, `const match` and `const build` inspect types and
+  build values field by field; all of it is expanded before code generation.
+* **More of the standard library**: standard error, exit codes, time, signals
+  and directories ([RFC-0010](docs/rfcs/0010-standard-library-services.md)),
+  non-blocking TCP in `std.net` ([RFC-0013](docs/rfcs/0013-std-net.md)),
+  `std.json` and `std.http` ([RFC-0014](docs/rfcs/0014-std-json-http.md)), and
+  subprocesses in `std.process` ([RFC-0017](docs/rfcs/0017-std-process.md)).
+  Signals, TCP, the HTTP server, subprocesses, and the calls that RFC-0017 adds
+  to `std.env` and `std.fs` are native-only.
+
 Local variables are declared explicitly
 ([RFC-0003](docs/rfcs/0003-explicit-variable-bindings.md)): `let x = v` is
 immutable and `let mut x = v` may be assigned again, every `{ ... }` block is
@@ -398,11 +425,18 @@ overridden.
 | `TYPHOON_MEMORY_LIMIT` | The most memory one compilation may take, on Unix: a positive whole number of MiB in plain digits, or `off` in any case; anything else is a usage error (on every platform) | Unset or empty: 256 MiB plus 1 KiB per byte of the program's source (`docs/DESIGN.md` §6.4); no limit on other platforms |
 | `TYPHOON_MILESTONE` | Milestone the golden harness enforces | The `CURRENT_MILESTONE` constant in `crates/driver/tests/golden.rs` |
 | `TYPHOON_LLVM_AS` | `llvm-as` used by the codegen tests to verify the emitted IR | `llvm-as` if present, otherwise `clang -c -x ir` |
+| `TYPHOON_GC_STRESS` | GC pressure mode of native programs, for testing: `<N>`, a positive whole number, collects before every `N`th allocation, and `<N>,poison` also overwrites unreachable blocks; anything else ends the program with a panic. The golden harness passes its own value on to every native case that does not set the variable with `# env:` (`docs/DESIGN.md` §5.1.1) | Unset or empty: off |
+| `TYPHOON_COMPILER` | Compiler executable the golden harness runs for the native cases (`build` for `tests/run` and `examples`, `check` for `tests/fail`); there are no `wasm/` cases in this mode. A relative path with a separator that does not exist from the working directory is taken from the repository root | Unset or empty: the Rust driver, inside the test process |
+| `TYPHOON_COMPILER_GC_STRESS` | Whether the golden harness lets `TYPHOON_GC_STRESS` reach the compiler named by `TYPHOON_COMPILER`: `0` keeps it away from the compiler, and only the programs it builds get it; `1` gives it to both; anything else fails the cases | Unset or empty: the same as `1` |
 
 ## Tests
 
 Golden tests are plain Typhoon programs that declare their own expectations in
-comments (`docs/DESIGN.md` §7.1). Each file becomes its own named test case.
+comments (`docs/DESIGN.md` §7.1). Each case has a name of its own. A case that
+must run is checked twice against the same expectations, as a native binary and,
+unless a `# wasm:` line makes an exception, as a wasm module (`wasm/<name>`); a
+case that must fail is only compiled. With `TYPHOON_COMPILER` set, the suite
+covers the native backend alone.
 
 | Directory | Must | Declares |
 |---|---|---|
@@ -436,6 +470,41 @@ TYPHOON_MILESTONE=M1 cargo test -p typhoon-driver --test golden
 cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 ```
 
+## Self-hosting (bootstrap)
+
+[`compiler/`](compiler/) is the native compiler written in Typhoon itself
+(`docs/DESIGN.md` §6.5). The Rust compiler (stage0) builds it into stage1,
+stage1 builds the same sources into stage2, and stage2 builds stage3. To
+reproduce the whole chain, with Python 3 besides what [Building](#building)
+asks for:
+
+```sh
+cargo build --release --locked -p typhoon -p typhoon-runtime
+python3 .github/scripts/bootstrap.py
+```
+
+The script fails unless all four stages emit the same LLVM IR for
+`compiler/main.ty`, byte for byte; stage2 and stage3 are the same executable
+(on Linux); stage1, stage2 and stage3 pass their own `--self-test`; and stage1
+and stage2 pass the native golden suite. Whether stage1 and stage2 are the same
+executable is only reported. The `bootstrap` job of the pull request workflow
+runs it on Linux.
+
+| Option | Effect |
+|---|---|
+| `--skip-golden` | Leaves out the golden suite: only the stages, their IR and executables, and `--self-test` |
+| `--observe-binary` | Reports whether stage2 and stage3 are the same executable without requiring it. Always in effect on systems other than Linux, such as macOS |
+| `--work-dir DIR` | Where the stages, their IR and the logs go; `/tmp/typhoon-bootstrap` by default |
+
+The self-hosted compiler links the same Rust-built `libtyphoon_runtime.a`. It
+has no WebAssembly backend (`--target wasm` is a usage error), and it checks the
+value of `TYPHOON_MEMORY_LIMIT` without limiting its memory. To run the golden
+suite against one stage by hand:
+
+```sh
+TYPHOON_COMPILER=/tmp/typhoon-bootstrap/stage2 cargo test -p typhoon-driver --test golden
+```
+
 ## Repository layout
 
 | Path | Contents |
@@ -447,12 +516,23 @@ cargo test -p typhoon-driver --test golden -- --ignored   # run the future cases
 | `crates/loader` | Module discovery: resolves `import` paths from the entry file, checks for cycles, and loads each module once |
 | `crates/sema` | Name resolution, type inference and checking, definite assignment; produces the typed HIR |
 | `crates/codegen` | Typed HIR → textual LLVM IR |
+| `crates/codegen-wasm` | Typed HIR → WebAssembly module |
+| `crates/std-sources` | The standard library modules written in Typhoon (`crates/std-sources/std/`) and their manifest |
 | `crates/runtime` | `staticlib` runtime: `ty_alloc`, `ty_print_*`, `ty_panic`, `ty_int_parse` / `ty_float_parse`, `ty_main_error` |
 | `crates/driver` | Compile → link → run pipeline, plus the golden test harness |
 | `crates/cli` | The `typhoon` binary |
 | `crates/memlimit` | The counting global allocator behind the compiler's memory limit, shared by the CLI and the playground |
+| `crates/playground` | The compiler as a WebAssembly module for the browser playground |
+| `compiler/` | The self-hosted native compiler, written in Typhoon; `compiler/main.ty` is its entry file |
+| `tests/run/`, `tests/fail/` | Golden cases that must run, and cases that must be rejected |
 | `examples/` | Runnable, tested example programs; `examples/prototype/` is the multi-module showcase |
+| `bench/` | Benchmarks, each in Typhoon and in Go |
+| `site/` | The website server, written in Typhoon |
+| `web/` | The playground page and its build script |
 | `docs/DESIGN.md` | The authoritative design document |
+| `docs/rfcs/` | Accepted language and library RFCs |
+| `.github/scripts/bootstrap.py` | Builds and checks stage0 → stage3 |
+| `.github/scripts/gen_stdsrc.py` | Generates the standard library table of `compiler/` from `crates/std-sources` |
 
 ## License
 
