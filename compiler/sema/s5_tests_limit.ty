@@ -228,7 +228,7 @@ fn late_bodies() -> list<tuple<str, list<str>>> {
         ("let s = sets(True); make(s.s.k.more);", ["make(s.s.k.more)"]),
         ("same<Part<bool>>();", []),
         ("same<Whole<bool>>();", []),
-        ("same<Mix<bool>>();", []),
+        ("same<Mix<bool>>(); same<Part<bool>>();", []),
         ("let q: list<Whole<bool>> = []; make(q == q);", []),
     ];
 }

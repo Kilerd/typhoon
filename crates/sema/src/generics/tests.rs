@@ -370,7 +370,7 @@ const BODIES: [(&str, &[&str]); 41] = [
     ),
     ("same<Part<bool>>();", &[]),
     ("same<Whole<bool>>();", &[]),
-    ("same<Mix<bool>>();", &[]),
+    ("same<Mix<bool>>(); same<Part<bool>>();", &[]),
     ("let q: list<Whole<bool>> = []; make(q == q);", &[]),
 ];
 
