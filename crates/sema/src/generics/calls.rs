@@ -7,7 +7,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use super::{CheckedArg, FnTemplate, Site, Slot, bind, count};
-use crate::check::{Checker, ConstValue};
+use crate::check::{Checker, ConstValue, FieldDefault};
 use crate::hir;
 use crate::types::{Nominal, Type, TypeId};
 
@@ -277,7 +277,7 @@ impl Checker<'_> {
             .enumerate()
             .map(|(i, f)| {
                 let span = decl.fields.get(i).map_or(name.span, |d| d.name.span);
-                let default = defaults.get(i).cloned().flatten();
+                let default = defaults.get(i).and_then(FieldDefault::value).cloned();
                 (f.name.clone(), f.ty, span, default)
             })
             .collect();

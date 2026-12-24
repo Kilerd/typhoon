@@ -17,7 +17,7 @@ use typhoon_std_sources::StdSources;
 
 use crate::bindings::{Assigned, Binding, BindingKind, Scopes};
 use crate::block_values::{Branching, Discarded};
-pub(crate) use crate::consts::ConstValue;
+pub(crate) use crate::consts::{ConstValue, FieldDefault};
 use crate::hir;
 use crate::matching::MatchParts;
 use crate::narrow::{self, Narrowed};
@@ -81,9 +81,9 @@ pub(crate) struct Checker<'a> {
     pub(crate) consts: HashMap<String, ConstEntry>,
     /// Every struct by name (DESIGN §3.8).
     pub(crate) classes: HashMap<String, StructEntry>,
-    /// Evaluated field defaults indexed by [`StructId`] for compile-time
-    /// reflection `f.default` (RFC-0016 §4.8 #3).
-    pub(crate) defaults_by_struct: HashMap<StructId, Vec<Option<ConstValue>>>,
+    /// The default of every field of each struct, for constructors and for
+    /// compile-time reflection (RFC-0016 §4.8 #3).
+    pub(crate) defaults_by_struct: HashMap<StructId, Vec<FieldDefault>>,
     /// Every enum by name (RFC-0008).
     pub(crate) enums: crate::enums::Enums,
     /// `(type, name)` to the function a method or associated function was

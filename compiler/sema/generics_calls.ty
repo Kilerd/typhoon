@@ -305,7 +305,7 @@ fn construct_instance(
         }
         let mut default: ConstValue | None = None;
         if index < len(defaults) {
-            default = defaults[index];
+            default = defaults[index].value();
         }
         params.append(ParamSig(
             name=fields[index].name,

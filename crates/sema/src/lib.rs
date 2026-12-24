@@ -91,7 +91,7 @@ use typhoon_diag::{Diagnostic, Diagnostics, FileId, Span};
 use typhoon_std_sources::StdSources;
 
 use crate::bindings::Binding;
-use crate::check::{Checker, ConstEntry, ConstValue, FnSig, FnState, ParamSig, StructEntry};
+use crate::check::{Checker, ConstEntry, FieldDefault, FnSig, FnState, ParamSig, StructEntry};
 use crate::modules::{ImportMode, ModuleId, Modules, Qualify, UNRESOLVED};
 use crate::structs::{TypeDecl, TypeDef};
 use crate::types::{FieldInfo, Nominal, StructPath, Type, TypeId};
@@ -532,7 +532,7 @@ impl<'a> Checker<'a> {
         };
         self.display_from(decl.name.span);
         let mut fields: Vec<FieldInfo> = Vec::with_capacity(decl.fields.len());
-        let mut defaults: Vec<Option<ConstValue>> = Vec::with_capacity(decl.fields.len());
+        let mut defaults: Vec<FieldDefault> = Vec::with_capacity(decl.fields.len());
         for field in &decl.fields {
             let ty = self.resolve_type(&field.ty);
             if ty == TypeId::UNIT {
@@ -573,7 +573,7 @@ impl<'a> Checker<'a> {
                 name: field.name.name.clone(),
                 ty,
             });
-            defaults.push(default);
+            defaults.push(FieldDefault::new(field.default.is_some(), default));
         }
         self.types.set_fields(id, fields);
         self.defaults_by_struct.insert(id, defaults);

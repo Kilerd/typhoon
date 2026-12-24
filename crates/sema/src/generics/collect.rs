@@ -7,7 +7,7 @@ use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
 use super::{FnTemplate, StructTemplate, is_builtin_type, unknown_env};
-use crate::check::{Checker, ConstValue};
+use crate::check::{Checker, FieldDefault};
 use crate::structs::Method;
 use crate::types::{FieldInfo, TypeId};
 
@@ -225,9 +225,9 @@ impl Checker<'_> {
     pub(super) fn resolve_fields(
         &mut self,
         decl: &ast::StructDecl,
-    ) -> (Vec<FieldInfo>, Vec<Option<ConstValue>>) {
+    ) -> (Vec<FieldInfo>, Vec<FieldDefault>) {
         let mut fields: Vec<FieldInfo> = Vec::with_capacity(decl.fields.len());
-        let mut defaults: Vec<Option<ConstValue>> = Vec::with_capacity(decl.fields.len());
+        let mut defaults: Vec<FieldDefault> = Vec::with_capacity(decl.fields.len());
         for field in &decl.fields {
             let ty = self.resolve_type(&field.ty);
             if ty == TypeId::UNIT {
@@ -265,7 +265,7 @@ impl Checker<'_> {
                 name: field.name.name.clone(),
                 ty,
             });
-            defaults.push(default);
+            defaults.push(FieldDefault::new(field.default.is_some(), default));
         }
         (fields, defaults)
     }

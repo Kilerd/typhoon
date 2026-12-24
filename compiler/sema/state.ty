@@ -29,9 +29,9 @@ import sema.state_traits.SynthQueue;
 import sema.state_traits.Traits;
 import sema.std_items.StdTable;
 import sema.symbols.ConstEntry;
-import sema.symbols.ConstValue;
 import sema.symbols.EnumEntry;
 import sema.symbols.Ffi;
+import sema.symbols.FieldDefault;
 import sema.symbols.FnSig;
 import sema.types_core.TypeArena;
 import sema.types_defs;
@@ -75,7 +75,7 @@ pub struct Checker {
     fn_index: dict<str, int>
     consts: dict<str, ConstEntry>
     classes: StructTable
-    defaults_by_struct: dict<int, list<ConstValue | None>>
+    defaults_by_struct: dict<int, list<FieldDefault>>
     enums: dict<str, EnumEntry>
     methods: MethodTable
     poisoned: set<str>
@@ -243,9 +243,9 @@ impl Checker {
         return previous;
     }
 
-    # The constant defaults of the fields of the struct `struct_id`, none when it
-    # has no entry.
-    pub fn field_defaults(self, struct_id: int) -> list<ConstValue | None> {
+    # The defaults of the fields of the struct `struct_id`, none when it has no
+    # entry.
+    pub fn field_defaults(self, struct_id: int) -> list<FieldDefault> {
         if struct_id in self.defaults_by_struct {
             return self.defaults_by_struct[struct_id];
         }

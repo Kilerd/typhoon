@@ -413,7 +413,8 @@ fn test_field_defaults() {
         return;
     }
     let shown: list<str> = [];
-    for value in c.field_defaults(entry.id) {
+    for default in c.field_defaults(entry.id) {
+        let value = default.value();
         let ty = if value is None { "-" } else { c.types.name(value.ty()) };
         shown.append(ty);
     }

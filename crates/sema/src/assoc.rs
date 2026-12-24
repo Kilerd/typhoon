@@ -11,7 +11,7 @@
 use typhoon_ast as ast;
 use typhoon_diag::{Diagnostic, Span};
 
-use crate::check::{Checker, ConstValue};
+use crate::check::{Checker, FieldDefault};
 use crate::exprs::describe_fields;
 use crate::generics::{Site, Slot};
 use crate::hir;
@@ -622,7 +622,7 @@ impl Checker<'_> {
         &mut self,
         class_name: &str,
         fields: &[(String, TypeId)],
-        defaults: &[Option<ConstValue>],
+        defaults: &[FieldDefault],
         callee_span: Span,
         args: &[ast::Arg],
         span: Span,
@@ -693,7 +693,7 @@ impl Checker<'_> {
     fn fill_defaults(
         &mut self,
         fields: &[(String, TypeId)],
-        defaults: &[Option<ConstValue>],
+        defaults: &[FieldDefault],
         callee_span: Span,
         slots: &mut [Option<hir::Expr>],
     ) -> Result<(), Vec<String>> {
@@ -702,7 +702,7 @@ impl Checker<'_> {
             if slot.is_some() {
                 continue;
             }
-            match defaults.get(index).and_then(|d| d.clone()) {
+            match defaults.get(index).and_then(FieldDefault::value) {
                 Some(default) => {
                     let expr = default.to_expr(callee_span);
                     *slot = Some(self.coerce(expr, fields[index].1));

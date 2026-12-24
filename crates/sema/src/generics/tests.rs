@@ -287,6 +287,38 @@ fn a_definition_has_as_many_instances_as_a_program() {
     }
 }
 
+/// A default that is written counts, even when the depth of the instance
+/// leaves it without a value: `Tag<int>` is made below `links` types, and
+/// `Box<int>` is the 65th below 63.
+#[test]
+fn a_default_beyond_the_depth_limit_is_still_written() {
+    let mut src = declarations();
+    src.push_str("struct Tag<T> { x: T, tag: str = @type_name(Box<T>) }\n");
+    src.push_str("struct P1<T> { t: Tag<T> }\n");
+    for i in 2..=63 {
+        src.push_str(&format!("struct P{i}<T> {{ p: P{}<T> }}\n", i - 1));
+    }
+    let bodies: [(&str, &str, &[&str]); 3] = [
+        ("make(1);", "", &["make(1)"]),
+        ("", "make(2);", &[]),
+        ("let d: str = f.default; make(3);", "", &["make(3)"]),
+    ];
+    let mut dropped = Vec::new();
+    for links in [62, 63] {
+        for (i, (then, other, values)) in bodies.iter().enumerate() {
+            src.push_str(&format!(
+                "fn demo{links}_{i}<T>(x: T) {{\nlet p: P{links}<int> | None = None;\n\
+                 const for f in @fields(Tag<int>) {{ const if f.name == \"tag\" {{\n\
+                 const if f.has_default {{ {then} }} else {{ {other} }}\n}} }} }}\n"
+            ));
+            dropped.extend_from_slice(values);
+        }
+    }
+    for count in [0, 9_934] {
+        assert_eq!(judged(&src, count), dropped, "{count}");
+    }
+}
+
 /// Generic types that derive `Eq`: a pair that hold each other and of which
 /// one has a field without it, and the same pair without that field.
 const DERIVED: &str = "\

@@ -10,6 +10,7 @@ import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.state.Checker;
 import sema.symbols.ConstValue;
+import sema.symbols.FieldDefault;
 import sema.types_defs.FieldInfo;
 import sema.types_names;
 
@@ -18,7 +19,7 @@ import sema.types_names;
 pub struct Callee {
     name: str
     fields: list<FieldInfo>
-    defaults: list<ConstValue | None>
+    defaults: list<FieldDefault>
     at: tuple<int, int, int>
 }
 
@@ -163,7 +164,7 @@ fn fill_defaults(c: Checker, callee: Callee, supplied: Supplied) -> list<str> {
         let field = callee.fields[index];
         let mut default: ConstValue | None = None;
         if index < len(callee.defaults) {
-            default = callee.defaults[index];
+            default = callee.defaults[index].value();
         }
         if default is None {
             missing.append(field.name);

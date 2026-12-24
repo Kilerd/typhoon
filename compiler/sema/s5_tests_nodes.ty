@@ -118,7 +118,7 @@ fn test_defaults_of_an_instance() {
     ]);
     let c = d.checker;
     let _ = c.instantiate_class("Box", [types_defs.TYPE_INT], here());
-    let found = [default is not None for default in c.field_defaults(0)];
+    let found = [default.value() is not None for default in c.field_defaults(0)];
     t.check_true(found == [True, True, False], f"{found}");
     t.check_true(not c.classes.contains("Box<int>"), "the name of an instance is no key");
 }
@@ -268,6 +268,43 @@ fn test_dropped_values_near_the_limit() {
     for count in [9998, 9999, 10000] {
         let found = judged(lines + own + sum, count);
         t.check_lines(found, values + values + values, f"{count} instances");
+    }
+}
+
+# A default that is written counts, even when the depth of the instance leaves it without a
+# value: `Tag<int>` is made below `links` types, and `Box<int>` is the 65th below 63.
+fn test_a_default_beyond_the_depth_limit() {
+    let lines = [
+        "struct Box<T> { x: T }",
+        "struct Tag<T> { x: T, tag: str = @type_name(Box<T>) }",
+        "struct P1<T> { t: Tag<T> }",
+        "struct Wrap<T> { x: T }",
+        "fn make<T>(x: T) -> Result<Wrap<T>, str> { Err(\"bad\") }",
+        "fn main() {}",
+    ];
+    for index in range(2, 64) {
+        lines.append(f"struct P{index}<T> {{ p: P{index - 1}<T> }}");
+    }
+    let bodies: list<tuple<str, str, list<str>>> = [
+        ("make(1);", "", ["make(1)"]),
+        ("", "make(2);", []),
+        ("let d: str = f.default; make(3);", "", ["make(3)"]),
+    ];
+    let dropped: list<str> = [];
+    for links in [62, 63] {
+        for row in bodies {
+            lines.append(f"fn demo{len(lines)}<T>(x: T) {{");
+            lines.append(f"let p: P{links}<int> | None = None;");
+            lines.append("const for f in @fields(Tag<int>) { const if f.name == \"tag\" {");
+            lines.append(f"const if f.has_default {{ {row[0]} }} else {{ {row[1]} }}");
+            lines.append("} } }");
+            for value in row[2] {
+                dropped.append(value);
+            }
+        }
+    }
+    for count in [0, 9934] {
+        t.check_lines(judged(lines, count), dropped, f"defaults, {count} instances");
     }
 }
 
@@ -818,6 +855,7 @@ pub fn run() {
     test_the_limit_of_instances();
     test_the_limit_within_a_signature();
     test_dropped_values_near_the_limit();
+    test_a_default_beyond_the_depth_limit();
     test_types_that_derive_a_trait_together();
     test_methods_of_instances();
     test_the_order_of_functions();
