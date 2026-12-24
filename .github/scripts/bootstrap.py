@@ -1611,13 +1611,15 @@ def test_interrupted_wait() -> None:
     the lock in `Popen.wait` taken, so that must not be called again."""
     from unittest import mock
 
-    pids = []
+    # Kept until the end, as a `Popen` that is dropped reaps its process.
+    waited = []
 
     def wait(process: subprocess.Popen[bytes], timeout: float | None = None) -> int:
-        pids.append(process.pid)
-        expect(len(pids) == 1, "waited with `Popen.wait` again")
+        waited.append(process)
+        expect(len(waited) == 1, "waited with `Popen.wait` again")
         sys.exit(143)
 
+    start = time.monotonic()
     with tempfile.TemporaryFile() as out, mock.patch.object(subprocess.Popen, "wait", wait):
         try:
             run_process(["sleep", "20"], Path("/"), dict(os.environ), out, 60)
@@ -1625,8 +1627,9 @@ def test_interrupted_wait() -> None:
             expect(err.code == 143, err)
         else:
             raise AssertionError("went on after the signal")
+    expect(time.monotonic() - start < 10, "the command was not killed")
     try:
-        os.kill(pids[0], 0)
+        os.kill(waited[0].pid, 0)
     except ProcessLookupError:
         return
     raise AssertionError("the command outlived the script")
