@@ -380,6 +380,201 @@ fn test_dropped_results_in_blocks_of_blocks() {
     );
 }
 
+fn test_dropped_results_in_arms_that_a_parameter_chooses() {
+    tests.rejects(
+        "dropped results in arms that a parameter chooses",
+        [
+            "struct P<A, B> { a: A, b: B }",
+            "union M<A> { S(A), N }",
+            "struct H<A: Hash> { a: A }",
+            "fn r(n: int) -> Result<int, str> { Ok(n) }",
+            "fn f<T>(x: T) {",
+            "    const match int {",
+            "T => { r(1); }",
+            "_ => { r(2); } }",
+            "    const match tuple<int, str> {",
+            "tuple<int, T> => { r(3); }",
+            "tuple<T, str> => { r(4); }",
+            "_ => { r(5); } }",
+            "    const match list<dict<str, tuple<int, bool>>> {",
+            "list<dict<str, tuple<T, bool>>> => { r(6); }",
+            "_ => { r(7); } }",
+            "    const match P<M<int>, int | None> {",
+            "P<M<T>, T | None> => { r(8); }",
+            "_ => { r(9); } }",
+            "    const match H<int> {",
+            "H<T> => { r(10); }",
+            "_ => { r(11); } }",
+            "    let a = const match int {",
+            "T => { r(12); 1 }",
+            "_ => { r(13); 2 } };",
+            "}",
+            "fn g<T: Hash>(x: T) {",
+            "    const match H<int> | None {",
+            "H<T> | None => { r(14); }",
+            "_ => { r(15); } }",
+            "}",
+            "fn main() {",
+            "    f(1);",
+            "    f(\"a\");",
+            "    g(1);",
+            "    g(\"a\");",
+            "}",
+        ],
+        [
+            "unused `Result` value / ^[r(1)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(4)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(6)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(8)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(10)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(12)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(2)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(3)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(7)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(9)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(11)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(13)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(\"a\")] `f<str>` instantiated here / note: in instantiation of `f<str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(14)] this `Result<int, str>` may hold an error that would be silently dropped / -[g(1)] `g<int>` instantiated here / note: in instantiation of `g<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(15)] this `Result<int, str>` may hold an error that would be silently dropped / -[g(\"a\")] `g<str>` instantiated here / note: in instantiation of `g<str>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_dropped_results_behind_parts_of_patterns() {
+    tests.rejects(
+        "dropped results behind parts of patterns",
+        [
+            "struct P<A, B> { a: A, b: B }",
+            "struct H<A: Hash> { a: A }",
+            "fn r(n: int) -> Result<int, str> { Ok(n) }",
+            "fn f<T>(x: T) {",
+            "    const match tuple<list<int>, Result<int, str>> {",
+            "tuple<list<T>, Result<T, str>> => { r(1); }",
+            "_ => { r(2); } }",
+            "    const match dict<str, H<int>> {",
+            "dict<_, H<T>> => { r(3); }",
+            "_ => { r(4); } }",
+            "    const match dict<str, tuple<int, bool>> {",
+            "dict<K, tuple<T, bool>> => { r(5); }",
+            "_ => { r(6); } }",
+            "    const match P<int, str> {",
+            "T => { r(7); }",
+            "_ => { r(8); } }",
+            "}",
+            "fn g<T: Hash>(x: T) {",
+            "    const match tuple<set<int>, int> {",
+            "tuple<set<T>, int> => { r(9); }",
+            "_ => { r(10); } }",
+            "}",
+            "fn main() {",
+            "    f(1);",
+            "    f(P(a=1, b=\"b\"));",
+            "    g(1);",
+            "}",
+        ],
+        [
+            "unused `Result` value / ^[r(1)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(3)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(5)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(8)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(2)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(P(a=1, b=\"b\"))] `f<P<int, str>>` instantiated here / note: in instantiation of `f<P<int, str>>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "the type `P<int, str>` does not implement the trait `Hash` / ^[H<T] required by the bound `A: Hash` of `H` / -[Hash] bound declared here / -[f(P(a=1, b=\"b\"))] `f<P<int, str>>` instantiated here / note: see DESIGN.md section 3.11 / note: in instantiation of `f<P<int, str>>` / help: a struct implements a trait only when it says so: `@derive(Eq, Hash)` or `impl Hash for P<int, str> { ... }`",
+            "unused `Result` value / ^[r(4)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(P(a=1, b=\"b\"))] `f<P<int, str>>` instantiated here / note: in instantiation of `f<P<int, str>>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(6)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(P(a=1, b=\"b\"))] `f<P<int, str>>` instantiated here / note: in instantiation of `f<P<int, str>>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(7)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(P(a=1, b=\"b\"))] `f<P<int, str>>` instantiated here / note: in instantiation of `f<P<int, str>>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(9)] this `Result<int, str>` may hold an error that would be silently dropped / -[g(1)] `g<int>` instantiated here / note: in instantiation of `g<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_arms_that_no_parameter_chooses() {
+    tests.rejects(
+        "arms that no parameter chooses",
+        [
+            "struct P<A, B> { a: A, b: B }",
+            "struct Q<A, B> { a: A, b: B }",
+            "enum E { X }",
+            "fn r(n: int) -> Result<int, str> { Ok(n) }",
+            "fn f<T>(x: T) {",
+            "    const match int {",
+            "int => { r(1); }",
+            "T => { r(2); }",
+            "_ => { r(3); } }",
+            "    const match tuple<int, str> {",
+            "tuple<T, int> => { r(4); }",
+            "tuple<T, str, T> => { r(5); }",
+            "list<tuple<int, T>> => { r(6); }",
+            "P<T, str> => { r(7); }",
+            "_ => { r(8); } }",
+            "    const match P<int, E> {",
+            "P<T, int> => { r(9); }",
+            "Q<T, E> => { r(13); }",
+            "struct => { r(10); }",
+            "P<int, T> => { r(11); }",
+            "_ => { r(12); } }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "unused `Result` value / ^[r(1)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(8)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(10)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_arms_for_types_of_another_module() {
+    tests.rejects_files(
+        "arms for types of another module",
+        [
+            ("main.ty", [
+                "import m;",
+                "struct P<A, B> { a: A, b: B }",
+                "fn r(n: int) -> Result<int, str> { Ok(n) }",
+                "fn f<T>(x: T) {",
+                "    const match P<int, str> {",
+                "m.P<T, str> => { r(1); }",
+                "_ => { r(2); } }",
+                "    const match m.P<int, str> {",
+                "m.P<T, str> => { r(3); }",
+                "_ => { r(4); } }",
+                "}",
+                "fn main() { f(1); }",
+            ]),
+            ("m.ty", ["pub struct P<A, B> { a: A, b: B }"]),
+        ],
+        [
+            "unused `Result` value / ^[r(2)] this `Result<int, str>` may hold an error that would be silently dropped / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(3)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+        ],
+    );
+}
+
+fn test_types_that_no_instance_has() {
+    tests.rejects(
+        "types that no instance has",
+        [
+            "struct S { a: int }",
+            "fn f<T: Eq>(x: T) {",
+            "    const match nope {",
+            "_ => { gone; } }",
+            "    const match nope {",
+            "T => { const for x in @fields(S) { } }",
+            "_ => {} }",
+            "    const for f in @fields(nope) {",
+            "        const for f in @fields(S) { }",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
 fn test_mistakes_in_instances() {
     tests.rejects(
         "mistakes in instances",
@@ -589,6 +784,11 @@ pub fn run() {
     test_what_follows();
     test_dropped_results();
     test_dropped_results_in_blocks_of_blocks();
+    test_dropped_results_in_arms_that_a_parameter_chooses();
+    test_dropped_results_behind_parts_of_patterns();
+    test_arms_that_no_parameter_chooses();
+    test_arms_for_types_of_another_module();
+    test_types_that_no_instance_has();
     test_mistakes_in_instances();
     test_names_that_patterns_bind();
     test_values_without_an_else();

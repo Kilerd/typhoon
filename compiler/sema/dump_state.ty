@@ -196,8 +196,8 @@ impl HirDumper {
         self.buf.push_str(lex_format.format_float_debug(value));
     }
 
-    # Reuses `lexer.format.push_escaped_str`; inherits the known shared
-    # `lexer.unicode_table` scope limitation for unassigned (`Cn`) scalars.
+    # Reuses `lexer.format.push_escaped_str`, which escapes what Rust's `{:?}` does,
+    # unassigned (`Cn`) scalars included.
     pub fn push_str_debug(self, value: str) {
         lex_format.push_escaped_str(self.buf, value);
     }

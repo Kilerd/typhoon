@@ -1,0 +1,27 @@
+# A tuple among the targets of an assignment is checked like the outer one: its names,
+# its arity and the types of its members (DESIGN 4.1).
+# milestone: M2
+# errors: 8
+# error: cannot assign to undeclared variable `missing`
+# error: cannot unpack an `int`
+# error: expected 2 values to unpack, found 3
+# error: cannot assign to undeclared variable `other`
+# error: mismatched types: expected `int`, found `str`
+# error: cannot assign twice to immutable variable `fixed`
+# error: cannot assign to undeclared variable `deep`
+
+fn main() {
+    let fixed = 0;
+    let mut a = 0;
+    let mut b = 0;
+    a, (b, missing) = (1, (2, 3));
+    a, (a, b) = (1, 2);
+    a, (a, b) = (1, (2, 3, 4));
+    a, (b, other) = (1, (2, 3));
+    a, (a, b) = (1, (2, "x"));
+    (a, fixed), b = ((1, 2), 3);
+    a, (b, (a, deep)) = (1, (2, (3, 4)));
+    # The names of targets without a value are bound, so reading them adds nothing.
+    a, (one, (two, three)) = 3;
+    print(one, two, three);
+}

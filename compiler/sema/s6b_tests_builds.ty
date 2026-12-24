@@ -446,6 +446,30 @@ fn test_one_inside_another_that_never_ends() {
     );
 }
 
+fn test_targets_that_no_parameter_makes_valid_yet() {
+    tests.rejects(
+        "targets that no parameter makes valid yet",
+        [
+            "struct H<A: Hash> { a: A }",
+            "fn r(n: int) -> Result<int, str> { Ok(n) }",
+            "fn f<T>(x: T) { let a = const build H<T> for f { r(1); x }; }",
+            "fn g<T>(x: T) { let a = const build tuple<H<T>, int> for f { r(2); @field((H(a=x), 1), f) }; }",
+            "fn h<T>(x: T) { let a = const build Nope for f { r(3); x }; }",
+            "fn never<T>(x: T) { let a = const build H<T> for f { r(4); x }; }",
+            "fn main() {",
+            "    f(1);",
+            "    g(1);",
+            "    h(1);",
+            "}",
+        ],
+        [
+            "unused `Result` value / ^[r(1)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(2)] this `Result<int, str>` may hold an error that would be silently dropped / -[g(1)] `g<int>` instantiated here / note: in instantiation of `g<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / -[h(1)] `h<int>` instantiated here / note: in instantiation of `h<int>` / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
 pub fn run() {
     test_structs_and_tuples();
     test_variants();
@@ -457,4 +481,5 @@ pub fn run() {
     test_the_values_of_fields();
     test_a_member_of_an_enum_whose_name_a_union_takes();
     test_one_inside_another_that_never_ends();
+    test_targets_that_no_parameter_makes_valid_yet();
 }

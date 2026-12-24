@@ -1,0 +1,110 @@
+# Which arm of a `const match` is taken may depend on a type parameter that only a
+# pattern names. The arm is then chosen in each instance, and what it drops is reported
+# there: nothing where no instance takes the arm (RFC-0016 §4.11 #3).
+# milestone: M4
+# errors: 9
+# error: unused `Result` value
+
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+
+union Maybe<A> {
+    Some(A)
+    Nothing
+}
+
+struct Set<A: Hash> {
+    items: set<A>
+}
+
+fn work() -> Result<int, str> {
+    Ok(1)
+}
+
+fn taken<T>(x: T) {
+    const match int {
+        T => { work(); }
+        _ => {}
+    }
+}
+
+fn taken_when_checked<T: Eq>(x: T) {
+    const match int {
+        T => { work(); }
+        _ => {}
+    }
+}
+
+fn not_taken<T>(x: T) {
+    const match int {
+        T => {}
+        _ => { work(); }
+    }
+}
+
+fn as_a_value<T>(x: T) -> int {
+    const match int {
+        T => { work(); 1 }
+        _ => { 2 }
+    }
+}
+
+fn in_a_tuple<T>(x: T) {
+    const match tuple<int, str> {
+        tuple<T, str> => { work(); }
+        _ => {}
+    }
+}
+
+fn in_a_list<T>(x: T) {
+    const match list<tuple<int, dict<str, int>>> {
+        list<tuple<int, dict<str, T>>> => { work(); }
+        _ => {}
+    }
+}
+
+fn in_a_struct<T>(x: T) {
+    const match Pair<int, str> {
+        Pair<T, str> => { work(); }
+        _ => {}
+    }
+}
+
+fn in_a_union<T>(x: T) {
+    const match Maybe<int> {
+        Maybe<T> => { work(); }
+        _ => {}
+    }
+}
+
+# `Set<T>` is no type for every `T`, so the pattern has none until `T` is known.
+fn in_a_bounded_struct<T: Hash>(x: T) {
+    const match tuple<int, Set<int>> {
+        tuple<int, Set<T>> => { work(); }
+        _ => {}
+    }
+}
+
+fn main() {
+    taken(1);
+    taken_when_checked(1);
+    not_taken("a");
+    let _ = as_a_value(1);
+    in_a_tuple(1);
+    in_a_list(1);
+    in_a_struct(1);
+    in_a_union(1);
+    in_a_bounded_struct(1);
+    # These take the other arm.
+    taken("a");
+    taken_when_checked("a");
+    not_taken(1);
+    let _ = as_a_value("a");
+    in_a_tuple("a");
+    in_a_list("a");
+    in_a_struct("a");
+    in_a_union("a");
+    in_a_bounded_struct("a");
+}

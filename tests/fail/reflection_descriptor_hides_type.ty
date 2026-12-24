@@ -1,0 +1,56 @@
+# A descriptor may not take the name of a type that an arm around it binds. That needs
+# no concrete type, so it is reported where the function is defined, and an instance
+# reports nothing of its own (RFC-0016 §4.11 #1.3, §4.14 #7).
+# milestone: M4
+# errors: 5
+# error: compile-time descriptor `E` shadows an existing `E` in scope
+# error: compile-time descriptor `K` shadows an existing `K` in scope
+# error: compile-time descriptor `V` shadows an existing `V` in scope
+# error: compile-time descriptor `P` shadows an existing `P` in scope
+
+struct Point {
+    x: int
+}
+
+union Shape {
+    Dot
+    Circle(int)
+}
+
+# Never called: only the definition can report it.
+fn never<T: Eq>(x: T) {
+    const match list<T> {
+        list<E> => {
+            const for E in @fields(Point) {}
+        }
+    }
+}
+
+fn called<T: Hash>(x: T, shape: Shape) {
+    const match dict<T, tuple<int, T>> {
+        dict<K, V> => {
+            const for K in @variants(Shape) {}
+            const match shape as V(value) {}
+            const match shape as v(K) {}
+            const match list<V> {
+                list<P> => {
+                    let point = const build Point for P { 1 };
+                    print(point.x);
+                    # A name that nothing around it has taken, and a type of another arm.
+                    const for f in @fields(Point) {}
+                }
+            }
+            const match K {
+                list<Q> => {}
+                _ => {
+                    const for Q in @fields(Point) {}
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    called(1, Shape.Dot);
+    called("a", Shape.Circle(1));
+}

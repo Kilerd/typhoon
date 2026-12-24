@@ -362,6 +362,36 @@ fn test_mistakes_of_several_steps() {
     );
 }
 
+fn test_types_that_no_parameter_makes_valid_yet() {
+    tests.rejects(
+        "types that no parameter makes valid yet",
+        [
+            "struct H<A: Hash> { a: A }",
+            "union U<A: Hash> { F(A), N }",
+            "fn r(n: int) -> Result<int, str> { Ok(n) }",
+            "fn f<T>(x: T) {",
+            "    const for f in @fields(H<T>) { r(1); }",
+            "    const for m in @tuple_fields(tuple<int, H<T>>) { r(2); }",
+            "    const for v in @variants(U<T>) { r(3); }",
+            "    const for m in @members(list<H<T>>) { r(4); }",
+            "}",
+            "fn g<T>(x: T) { const for f in @fields(Nope) { r(5); } }",
+            "fn never<T>(x: T) { const for f in @fields(H<T>) { r(6); } }",
+            "fn main() {",
+            "    f(1);",
+            "    g(1);",
+            "}",
+        ],
+        [
+            "unused `Result` value / ^[r(1)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(2)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "unused `Result` value / ^[r(3)] this `Result<int, str>` may hold an error that would be silently dropped / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>` / help: propagate it with `?`, handle it with `if r is Err { ... }`, assert it with `.expect(\"...\")`, or discard it deliberately with `let _ = ...`",
+            "`@members(...)` requires a pure `enum` type, found `list<H<int>>` / ^[list<H<T>>] expected a pure `enum`, found `list<H<int>>` / -[f(1)] `f<int>` instantiated here / note: in instantiation of `f<int>`",
+            "cannot find type `Nope` in this scope / ^[Nope] not a known type / -[g(1)] `g<int>` instantiated here / note: in instantiation of `g<int>` / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+        ],
+    );
+}
+
 pub fn run() {
     test_what_it_goes_over();
     test_nothing_to_go_over();
@@ -374,4 +404,5 @@ pub fn run() {
     test_the_fields_of_what_is_no_variant();
     test_after_one_that_is_not_checked();
     test_mistakes_of_several_steps();
+    test_types_that_no_parameter_makes_valid_yet();
 }

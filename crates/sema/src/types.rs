@@ -761,11 +761,20 @@ impl TypeTable {
     /// The display name of an enum as a pattern writes it — module-qualified
     /// outside its declaring module, without generic type arguments.
     pub fn enum_pattern_name(&self, id: EnumId) -> String {
+        match self.enum_pattern_path(id) {
+            ("", base) => base.to_string(),
+            (module, base) => format!("{module}.{base}"),
+        }
+    }
+
+    /// The two parts of [`TypeTable::enum_pattern_name`]: the module, empty
+    /// where the name is written without one, and the name in it.
+    pub(crate) fn enum_pattern_path(&self, id: EnumId) -> (&str, &str) {
         let path = &self.enum_info(id).path;
-        if path.module.is_empty() || path.module == self.display {
-            path.base.clone()
+        if path.module == self.display {
+            ("", &path.base)
         } else {
-            format!("{}.{}", path.module, path.base)
+            (&path.module, &path.base)
         }
     }
 

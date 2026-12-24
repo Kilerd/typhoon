@@ -1,0 +1,41 @@
+# An item of something that is not a container is reported when it is a target of an
+# unpacking too, and so is what is wrong in its index, whatever becomes of the value
+# (DESIGN 4.1).
+# milestone: M2
+# errors: 13
+# error: cannot find value `index` in this scope
+# error: cannot assign through an index into `int`
+# error: cannot assign through an index into `str`
+# error: cannot assign through an index into `tuple<int, int>`
+# error: cannot assign through an index into `set<int>`
+# error: cannot assign through an index into `Point`
+# error: cannot find value `gone` in this scope
+# error: cannot find value `with_gone` in this scope
+# error: cannot find value `in_a_tuple` in this scope
+# error: cannot unpack an `int`
+# error: cannot find value `without_value` in this scope
+# error: expected 2 values to unpack, found 3
+# error: cannot find value `nowhere` in this scope
+
+struct Point {
+    x: int
+}
+
+fn main() {
+    let n = 1;
+    let s = "abc";
+    let t = (1, 2);
+    let q = {1, 2};
+    let p = Point(x=1);
+    let xs = [1];
+    let mut a = 0;
+    (n[index], a) = (1, 2);
+    s[0], a = ("z", 1);
+    t[0], a = (3, 1);
+    q[0], a = (3, 1);
+    p[0], a = (3, 1);
+    gone[with_gone], a = (3, 1);
+    a, (a, xs[in_a_tuple]) = (1, (2, 3));
+    xs[without_value], a = 1;
+    nowhere.x, a = (1, 2, 3);
+}

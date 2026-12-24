@@ -200,7 +200,10 @@ impl Checker<'_> {
     fn must_use_diag(&mut self, value: &hir::Expr) -> Option<Diagnostic> {
         let span = value.span;
         if value.ty == TypeId::ERROR {
-            if self.generics.must_use.in_pass {
+            // A bounded template has no type for what comes of a construct
+            // that its check puts off, either.
+            let deferred = self.generics.validating && self.fn_state.reflect.saw_deferred_const;
+            if self.generics.must_use.in_pass || deferred {
                 self.generics.must_use.recheck.insert(span);
             }
             return None;

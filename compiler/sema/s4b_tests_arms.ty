@@ -1,6 +1,6 @@
 # How the checked patterns of a `match` read in the self-tests.
 
-import sema.debug_text;
+import lexer.format as lex_format;
 import sema.match_pats.ArmPattern;
 import sema.match_pats.Ctor;
 import sema.match_pats.Pat;
@@ -52,6 +52,6 @@ fn ctor_text(ctor: Ctor) -> str {
         Ctor.Result(variant) => { return variant.as_str(); }
         Ctor.Tuple => { return ""; }
         Ctor.Int(value) => { return f"{value}"; }
-        Ctor.Str(text) => { return debug_text.debug_str(text); }
+        Ctor.Str(text) => { return lex_format.escape_str_debug(text); }
     }
 }

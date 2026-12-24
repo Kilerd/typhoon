@@ -566,6 +566,37 @@ fn test_misuse_assigned() {
     );
 }
 
+fn test_misuse_assigned_in_a_tuple() {
+    tests.rejects(
+        "misuse: assigned in a tuple",
+        ["struct S { a: int }"],
+        "(mut s: S)",
+        [
+            "const for f in @fields(S) {",
+            "    s.a, f = (1, 2);",
+            "    s.a, (f.name, gone) = (1, (\"a\", 2));",
+            "    (f, s.a), f.index = ((1, \"a\"), 2);",
+            "    f, (f.name, late) = 1;",
+            "    print(late);",
+            "    s.a, f = (1, 2, 3);",
+            "}",
+        ],
+        [
+            "cannot assign to compile-time descriptor `f` / ^[f] compile-time descriptors are immutable",
+            "cannot assign to compile-time descriptor property `f.name` / ^[f.name] compile-time descriptor properties are read-only",
+            "cannot assign to undeclared variable `gone` / ^[gone] not declared in this scope / help: declare it with `let gone = ...` or `let mut gone = ...`",
+            "cannot assign to compile-time descriptor `f` / ^[f] compile-time descriptors are immutable",
+            "mismatched types: expected `int`, found `str` / ^[s.a] expected `int`, found `str`",
+            "cannot assign to compile-time descriptor property `f.index` / ^[f.index] compile-time descriptor properties are read-only",
+            "cannot unpack an `int` / ^[1] this is an `int` / help: only a tuple can be unpacked",
+            "cannot assign to compile-time descriptor `f` / ^[f] compile-time descriptors are immutable",
+            "cannot assign to compile-time descriptor property `f.name` / ^[f.name] compile-time descriptor properties are read-only",
+            "expected 2 values to unpack, found 3 / ^[s.a, f] 2 target(s) here / -[(1, 2, 3)] this is `tuple<int, int, int>`",
+            "cannot assign to compile-time descriptor `f` / ^[f] compile-time descriptors are immutable",
+        ],
+    );
+}
+
 fn test_misuse_assigned_what_is_right() {
     tests.accepts(
         "misuse: assigned, what is right",
@@ -730,6 +761,7 @@ pub fn run() {
     test_misuse_read_what_is_right();
     test_misuse_read_of_a_named_variant();
     test_misuse_assigned();
+    test_misuse_assigned_in_a_tuple();
     test_misuse_assigned_what_is_right();
     test_misuse_hidden_by_a_local();
     test_misuse_hidden_by_a_local_what_is_right();

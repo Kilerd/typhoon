@@ -1,0 +1,861 @@
+# The code points that no character is assigned to (general category `Cn`), as sorted
+# ranges, in the form of `lexer.unicode_table`. Left out are those that table lists
+# already, as they are default ignorable: U+2065, U+FFF0 to U+FFF8, and those from
+# U+E0000 to U+E0FFF.
+#
+# Both tables have to agree with the `{:?}` of the Rust compiler, whose version of
+# Unicode is `char::UNICODE_VERSION`: 18.0.0 for rustc 1.100. Each version assigns some of
+# these code points. When rustc moves to another one, take the ranges from `Cn` in
+# `extracted/DerivedGeneralCategory.txt` of the Unicode Character Database, move the new
+# characters that do not print to `lexer.unicode_table`, and update the number of ranges
+# and the digest that `lexer.tests` checks. The two compilers must then print the same for
+# `dump-tokens` on a string literal of every code point from U+0080 to U+10FFFF.
+
+fn in_bucket_0(cp: int) -> bool {
+    if cp <= 0x0379 { return cp >= 0x0378; }
+    if cp <= 0x0383 { return cp >= 0x0380; }
+    if cp <= 0x038B { return cp == 0x038B; }
+    if cp <= 0x038D { return cp == 0x038D; }
+    if cp <= 0x03A2 { return cp == 0x03A2; }
+    if cp <= 0x0530 { return cp == 0x0530; }
+    if cp <= 0x0557 { return cp == 0x0557; }
+    if cp <= 0x0590 { return cp == 0x0590; }
+    if cp <= 0x05CF { return cp >= 0x05CA; }
+    if cp <= 0x05EE { return cp >= 0x05EB; }
+    if cp <= 0x05FF { return cp >= 0x05F5; }
+    if cp <= 0x070E { return cp == 0x070E; }
+    if cp <= 0x074C { return cp >= 0x074B; }
+    if cp <= 0x07BF { return cp >= 0x07B2; }
+    if cp <= 0x07FC { return cp >= 0x07FB; }
+    if cp <= 0x082F { return cp >= 0x082E; }
+    if cp <= 0x083F { return cp == 0x083F; }
+    if cp <= 0x085D { return cp >= 0x085C; }
+    if cp <= 0x085F { return cp == 0x085F; }
+    if cp <= 0x086F { return cp >= 0x086B; }
+    if cp <= 0x0896 { return cp >= 0x0892; }
+    if cp <= 0x0984 { return cp == 0x0984; }
+    if cp <= 0x098E { return cp >= 0x098D; }
+    if cp <= 0x0992 { return cp >= 0x0991; }
+    if cp <= 0x09A9 { return cp == 0x09A9; }
+    if cp <= 0x09B1 { return cp == 0x09B1; }
+    if cp <= 0x09B5 { return cp >= 0x09B3; }
+    if cp <= 0x09BB { return cp >= 0x09BA; }
+    if cp <= 0x09C6 { return cp >= 0x09C5; }
+    if cp <= 0x09CA { return cp >= 0x09C9; }
+    if cp <= 0x09D6 { return cp >= 0x09CF; }
+    if cp <= 0x09DB { return cp >= 0x09D8; }
+    if cp <= 0x09DE { return cp == 0x09DE; }
+    if cp <= 0x09E5 { return cp >= 0x09E4; }
+    if cp <= 0x0A00 { return cp >= 0x09FF; }
+    if cp <= 0x0A04 { return cp == 0x0A04; }
+    if cp <= 0x0A0E { return cp >= 0x0A0B; }
+    if cp <= 0x0A12 { return cp >= 0x0A11; }
+    if cp <= 0x0A29 { return cp == 0x0A29; }
+    if cp <= 0x0A31 { return cp == 0x0A31; }
+    if cp <= 0x0A34 { return cp == 0x0A34; }
+    if cp <= 0x0A37 { return cp == 0x0A37; }
+    if cp <= 0x0A3B { return cp >= 0x0A3A; }
+    if cp <= 0x0A3D { return cp == 0x0A3D; }
+    if cp <= 0x0A46 { return cp >= 0x0A43; }
+    if cp <= 0x0A4A { return cp >= 0x0A49; }
+    return False;
+}
+
+fn in_bucket_1(cp: int) -> bool {
+    if cp <= 0x0A50 { return cp >= 0x0A4E; }
+    if cp <= 0x0A58 { return cp >= 0x0A52; }
+    if cp <= 0x0A5D { return cp == 0x0A5D; }
+    if cp <= 0x0A65 { return cp >= 0x0A5F; }
+    if cp <= 0x0A80 { return cp >= 0x0A77; }
+    if cp <= 0x0A84 { return cp == 0x0A84; }
+    if cp <= 0x0A8E { return cp == 0x0A8E; }
+    if cp <= 0x0A92 { return cp == 0x0A92; }
+    if cp <= 0x0AA9 { return cp == 0x0AA9; }
+    if cp <= 0x0AB1 { return cp == 0x0AB1; }
+    if cp <= 0x0AB4 { return cp == 0x0AB4; }
+    if cp <= 0x0ABB { return cp >= 0x0ABA; }
+    if cp <= 0x0AC6 { return cp == 0x0AC6; }
+    if cp <= 0x0ACA { return cp == 0x0ACA; }
+    if cp <= 0x0ACF { return cp >= 0x0ACE; }
+    if cp <= 0x0ADF { return cp >= 0x0AD1; }
+    if cp <= 0x0AE5 { return cp >= 0x0AE4; }
+    if cp <= 0x0AF8 { return cp >= 0x0AF2; }
+    if cp <= 0x0B00 { return cp == 0x0B00; }
+    if cp <= 0x0B04 { return cp == 0x0B04; }
+    if cp <= 0x0B0E { return cp >= 0x0B0D; }
+    if cp <= 0x0B12 { return cp >= 0x0B11; }
+    if cp <= 0x0B29 { return cp == 0x0B29; }
+    if cp <= 0x0B31 { return cp == 0x0B31; }
+    if cp <= 0x0B34 { return cp == 0x0B34; }
+    if cp <= 0x0B3B { return cp >= 0x0B3A; }
+    if cp <= 0x0B46 { return cp >= 0x0B45; }
+    if cp <= 0x0B4A { return cp >= 0x0B49; }
+    if cp <= 0x0B52 { return cp >= 0x0B4E; }
+    if cp <= 0x0B5B { return cp >= 0x0B58; }
+    if cp <= 0x0B5E { return cp == 0x0B5E; }
+    if cp <= 0x0B65 { return cp >= 0x0B64; }
+    if cp <= 0x0B81 { return cp >= 0x0B78; }
+    if cp <= 0x0B84 { return cp == 0x0B84; }
+    if cp <= 0x0B8D { return cp >= 0x0B8B; }
+    if cp <= 0x0B91 { return cp == 0x0B91; }
+    if cp <= 0x0B98 { return cp >= 0x0B96; }
+    if cp <= 0x0B9B { return cp == 0x0B9B; }
+    if cp <= 0x0B9D { return cp == 0x0B9D; }
+    if cp <= 0x0BA2 { return cp >= 0x0BA0; }
+    if cp <= 0x0BA7 { return cp >= 0x0BA5; }
+    if cp <= 0x0BAD { return cp >= 0x0BAB; }
+    if cp <= 0x0BBD { return cp >= 0x0BBA; }
+    if cp <= 0x0BC5 { return cp >= 0x0BC3; }
+    if cp <= 0x0BC9 { return cp == 0x0BC9; }
+    if cp <= 0x0BCF { return cp >= 0x0BCE; }
+    return False;
+}
+
+fn in_bucket_2(cp: int) -> bool {
+    if cp <= 0x0BD6 { return cp >= 0x0BD1; }
+    if cp <= 0x0BE5 { return cp >= 0x0BD8; }
+    if cp <= 0x0BFF { return cp >= 0x0BFB; }
+    if cp <= 0x0C0D { return cp == 0x0C0D; }
+    if cp <= 0x0C11 { return cp == 0x0C11; }
+    if cp <= 0x0C29 { return cp == 0x0C29; }
+    if cp <= 0x0C3B { return cp >= 0x0C3A; }
+    if cp <= 0x0C45 { return cp == 0x0C45; }
+    if cp <= 0x0C49 { return cp == 0x0C49; }
+    if cp <= 0x0C54 { return cp >= 0x0C4E; }
+    if cp <= 0x0C57 { return cp == 0x0C57; }
+    if cp <= 0x0C5B { return cp == 0x0C5B; }
+    if cp <= 0x0C5F { return cp >= 0x0C5E; }
+    if cp <= 0x0C65 { return cp >= 0x0C64; }
+    if cp <= 0x0C76 { return cp >= 0x0C70; }
+    if cp <= 0x0C8D { return cp == 0x0C8D; }
+    if cp <= 0x0C91 { return cp == 0x0C91; }
+    if cp <= 0x0CA9 { return cp == 0x0CA9; }
+    if cp <= 0x0CB4 { return cp == 0x0CB4; }
+    if cp <= 0x0CBB { return cp >= 0x0CBA; }
+    if cp <= 0x0CC5 { return cp == 0x0CC5; }
+    if cp <= 0x0CC9 { return cp == 0x0CC9; }
+    if cp <= 0x0CD4 { return cp >= 0x0CCE; }
+    if cp <= 0x0CDB { return cp >= 0x0CD7; }
+    if cp <= 0x0CDF { return cp == 0x0CDF; }
+    if cp <= 0x0CE5 { return cp >= 0x0CE4; }
+    if cp <= 0x0CF0 { return cp == 0x0CF0; }
+    if cp <= 0x0CFF { return cp >= 0x0CF4; }
+    if cp <= 0x0D0D { return cp == 0x0D0D; }
+    if cp <= 0x0D11 { return cp == 0x0D11; }
+    if cp <= 0x0D45 { return cp == 0x0D45; }
+    if cp <= 0x0D49 { return cp == 0x0D49; }
+    if cp <= 0x0D53 { return cp >= 0x0D50; }
+    if cp <= 0x0D65 { return cp >= 0x0D64; }
+    if cp <= 0x0D80 { return cp == 0x0D80; }
+    if cp <= 0x0D84 { return cp == 0x0D84; }
+    if cp <= 0x0D99 { return cp >= 0x0D97; }
+    if cp <= 0x0DB2 { return cp == 0x0DB2; }
+    if cp <= 0x0DBC { return cp == 0x0DBC; }
+    if cp <= 0x0DBF { return cp >= 0x0DBE; }
+    if cp <= 0x0DC9 { return cp >= 0x0DC7; }
+    if cp <= 0x0DCE { return cp >= 0x0DCB; }
+    if cp <= 0x0DD5 { return cp == 0x0DD5; }
+    if cp <= 0x0DD7 { return cp == 0x0DD7; }
+    if cp <= 0x0DE5 { return cp >= 0x0DE0; }
+    if cp <= 0x0DF1 { return cp >= 0x0DF0; }
+    return False;
+}
+
+fn in_bucket_3(cp: int) -> bool {
+    if cp <= 0x0E00 { return cp >= 0x0DF5; }
+    if cp <= 0x0E3E { return cp >= 0x0E3B; }
+    if cp <= 0x0E80 { return cp >= 0x0E5C; }
+    if cp <= 0x0E83 { return cp == 0x0E83; }
+    if cp <= 0x0E85 { return cp == 0x0E85; }
+    if cp <= 0x0E8B { return cp == 0x0E8B; }
+    if cp <= 0x0EA4 { return cp == 0x0EA4; }
+    if cp <= 0x0EA6 { return cp == 0x0EA6; }
+    if cp <= 0x0EBF { return cp >= 0x0EBE; }
+    if cp <= 0x0EC5 { return cp == 0x0EC5; }
+    if cp <= 0x0EC7 { return cp == 0x0EC7; }
+    if cp <= 0x0ECF { return cp == 0x0ECF; }
+    if cp <= 0x0EDB { return cp >= 0x0EDA; }
+    if cp <= 0x0EFF { return cp >= 0x0EE0; }
+    if cp <= 0x0F48 { return cp == 0x0F48; }
+    if cp <= 0x0F70 { return cp >= 0x0F6D; }
+    if cp <= 0x0F98 { return cp == 0x0F98; }
+    if cp <= 0x0FBD { return cp == 0x0FBD; }
+    if cp <= 0x0FCD { return cp == 0x0FCD; }
+    if cp <= 0x0FFF { return cp >= 0x0FDB; }
+    if cp <= 0x10C6 { return cp == 0x10C6; }
+    if cp <= 0x10CC { return cp >= 0x10C8; }
+    if cp <= 0x10CF { return cp >= 0x10CE; }
+    if cp <= 0x1249 { return cp == 0x1249; }
+    if cp <= 0x124F { return cp >= 0x124E; }
+    if cp <= 0x1257 { return cp == 0x1257; }
+    if cp <= 0x1259 { return cp == 0x1259; }
+    if cp <= 0x125F { return cp >= 0x125E; }
+    if cp <= 0x1289 { return cp == 0x1289; }
+    if cp <= 0x128F { return cp >= 0x128E; }
+    if cp <= 0x12B1 { return cp == 0x12B1; }
+    if cp <= 0x12B7 { return cp >= 0x12B6; }
+    if cp <= 0x12BF { return cp == 0x12BF; }
+    if cp <= 0x12C1 { return cp == 0x12C1; }
+    if cp <= 0x12C7 { return cp >= 0x12C6; }
+    if cp <= 0x12D7 { return cp == 0x12D7; }
+    if cp <= 0x1311 { return cp == 0x1311; }
+    if cp <= 0x1317 { return cp >= 0x1316; }
+    if cp <= 0x135C { return cp >= 0x135B; }
+    if cp <= 0x137F { return cp >= 0x137D; }
+    if cp <= 0x139F { return cp >= 0x139A; }
+    if cp <= 0x13F7 { return cp >= 0x13F6; }
+    if cp <= 0x13FF { return cp >= 0x13FE; }
+    if cp <= 0x169F { return cp >= 0x169D; }
+    if cp <= 0x16FF { return cp >= 0x16F9; }
+    if cp <= 0x171E { return cp >= 0x1716; }
+    return False;
+}
+
+fn in_bucket_4(cp: int) -> bool {
+    if cp <= 0x173F { return cp >= 0x1737; }
+    if cp <= 0x175F { return cp >= 0x1754; }
+    if cp <= 0x176D { return cp == 0x176D; }
+    if cp <= 0x1771 { return cp == 0x1771; }
+    if cp <= 0x177F { return cp >= 0x1774; }
+    if cp <= 0x17DF { return cp >= 0x17DE; }
+    if cp <= 0x17EF { return cp >= 0x17EA; }
+    if cp <= 0x17FF { return cp >= 0x17FA; }
+    if cp <= 0x181F { return cp >= 0x181A; }
+    if cp <= 0x187F { return cp >= 0x1879; }
+    if cp <= 0x18AF { return cp >= 0x18AB; }
+    if cp <= 0x18FF { return cp >= 0x18F6; }
+    if cp <= 0x191F { return cp == 0x191F; }
+    if cp <= 0x192F { return cp >= 0x192C; }
+    if cp <= 0x193F { return cp >= 0x193C; }
+    if cp <= 0x1943 { return cp >= 0x1941; }
+    if cp <= 0x196F { return cp >= 0x196E; }
+    if cp <= 0x197F { return cp >= 0x1975; }
+    if cp <= 0x19AF { return cp >= 0x19AC; }
+    if cp <= 0x19CF { return cp >= 0x19CA; }
+    if cp <= 0x19DD { return cp >= 0x19DB; }
+    if cp <= 0x1A1D { return cp >= 0x1A1C; }
+    if cp <= 0x1A5F { return cp == 0x1A5F; }
+    if cp <= 0x1A7E { return cp >= 0x1A7D; }
+    if cp <= 0x1A8F { return cp >= 0x1A8A; }
+    if cp <= 0x1A9F { return cp >= 0x1A9A; }
+    if cp <= 0x1AAF { return cp >= 0x1AAE; }
+    if cp <= 0x1AFF { return cp >= 0x1AF1; }
+    if cp <= 0x1B4D { return cp == 0x1B4D; }
+    if cp <= 0x1BFB { return cp >= 0x1BF4; }
+    if cp <= 0x1C3A { return cp >= 0x1C38; }
+    if cp <= 0x1C4C { return cp >= 0x1C4A; }
+    if cp <= 0x1C8F { return cp >= 0x1C8B; }
+    if cp <= 0x1CBC { return cp >= 0x1CBB; }
+    if cp <= 0x1CCF { return cp >= 0x1CC8; }
+    if cp <= 0x1CFF { return cp >= 0x1CFB; }
+    if cp <= 0x1F17 { return cp >= 0x1F16; }
+    if cp <= 0x1F1F { return cp >= 0x1F1E; }
+    if cp <= 0x1F47 { return cp >= 0x1F46; }
+    if cp <= 0x1F4F { return cp >= 0x1F4E; }
+    if cp <= 0x1F58 { return cp == 0x1F58; }
+    if cp <= 0x1F5A { return cp == 0x1F5A; }
+    if cp <= 0x1F5C { return cp == 0x1F5C; }
+    if cp <= 0x1F5E { return cp == 0x1F5E; }
+    if cp <= 0x1F7F { return cp >= 0x1F7E; }
+    if cp <= 0x1FB5 { return cp == 0x1FB5; }
+    return False;
+}
+
+fn in_bucket_5(cp: int) -> bool {
+    if cp <= 0x1FC5 { return cp == 0x1FC5; }
+    if cp <= 0x1FD5 { return cp >= 0x1FD4; }
+    if cp <= 0x1FDC { return cp == 0x1FDC; }
+    if cp <= 0x1FF1 { return cp >= 0x1FF0; }
+    if cp <= 0x1FF5 { return cp == 0x1FF5; }
+    if cp <= 0x1FFF { return cp == 0x1FFF; }
+    if cp <= 0x2073 { return cp >= 0x2072; }
+    if cp <= 0x20CF { return cp >= 0x20C5; }
+    if cp <= 0x20FF { return cp >= 0x20F1; }
+    if cp <= 0x218F { return cp >= 0x218C; }
+    if cp <= 0x243F { return cp >= 0x242A; }
+    if cp <= 0x245F { return cp >= 0x244B; }
+    if cp <= 0x2B75 { return cp >= 0x2B74; }
+    if cp <= 0x2CF8 { return cp >= 0x2CF4; }
+    if cp <= 0x2D26 { return cp == 0x2D26; }
+    if cp <= 0x2D2C { return cp >= 0x2D28; }
+    if cp <= 0x2D2F { return cp >= 0x2D2E; }
+    if cp <= 0x2D6E { return cp >= 0x2D68; }
+    if cp <= 0x2D7E { return cp >= 0x2D71; }
+    if cp <= 0x2D9F { return cp >= 0x2D97; }
+    if cp <= 0x2DA7 { return cp == 0x2DA7; }
+    if cp <= 0x2DAF { return cp == 0x2DAF; }
+    if cp <= 0x2DB7 { return cp == 0x2DB7; }
+    if cp <= 0x2DBF { return cp == 0x2DBF; }
+    if cp <= 0x2DC7 { return cp == 0x2DC7; }
+    if cp <= 0x2DCF { return cp == 0x2DCF; }
+    if cp <= 0x2DD7 { return cp == 0x2DD7; }
+    if cp <= 0x2DDF { return cp == 0x2DDF; }
+    if cp <= 0x2E5F { return cp >= 0x2E5E; }
+    if cp <= 0x2E7F { return cp >= 0x2E64; }
+    if cp <= 0x2E9A { return cp == 0x2E9A; }
+    if cp <= 0x2EFF { return cp >= 0x2EF4; }
+    if cp <= 0x2FEF { return cp >= 0x2FD6; }
+    if cp <= 0x3040 { return cp == 0x3040; }
+    if cp <= 0x3098 { return cp >= 0x3097; }
+    if cp <= 0x3104 { return cp >= 0x3100; }
+    if cp <= 0x3130 { return cp == 0x3130; }
+    if cp <= 0x318F { return cp == 0x318F; }
+    if cp <= 0x31EE { return cp >= 0x31E6; }
+    if cp <= 0x321F { return cp == 0x321F; }
+    if cp <= 0xA48F { return cp >= 0xA48D; }
+    if cp <= 0xA4CF { return cp >= 0xA4C7; }
+    if cp <= 0xA63F { return cp >= 0xA62C; }
+    if cp <= 0xA6FF { return cp >= 0xA6F8; }
+    if cp <= 0xA7E1 { return cp >= 0xA7DE; }
+    if cp <= 0xA7F0 { return cp >= 0xA7E3; }
+    return False;
+}
+
+fn in_bucket_6(cp: int) -> bool {
+    if cp <= 0xA82F { return cp >= 0xA82D; }
+    if cp <= 0xA83F { return cp >= 0xA83A; }
+    if cp <= 0xA87F { return cp >= 0xA878; }
+    if cp <= 0xA8CD { return cp >= 0xA8C6; }
+    if cp <= 0xA8DF { return cp >= 0xA8DA; }
+    if cp <= 0xA95E { return cp >= 0xA954; }
+    if cp <= 0xA97F { return cp >= 0xA97D; }
+    if cp <= 0xA9CE { return cp == 0xA9CE; }
+    if cp <= 0xA9DD { return cp >= 0xA9DA; }
+    if cp <= 0xA9FF { return cp == 0xA9FF; }
+    if cp <= 0xAA3F { return cp >= 0xAA37; }
+    if cp <= 0xAA4F { return cp >= 0xAA4E; }
+    if cp <= 0xAA5B { return cp >= 0xAA5A; }
+    if cp <= 0xAADA { return cp >= 0xAAC3; }
+    if cp <= 0xAB00 { return cp >= 0xAAF7; }
+    if cp <= 0xAB08 { return cp >= 0xAB07; }
+    if cp <= 0xAB10 { return cp >= 0xAB0F; }
+    if cp <= 0xAB1F { return cp >= 0xAB17; }
+    if cp <= 0xAB27 { return cp == 0xAB27; }
+    if cp <= 0xAB2F { return cp == 0xAB2F; }
+    if cp <= 0xAB6F { return cp >= 0xAB6E; }
+    if cp <= 0xABEF { return cp >= 0xABEE; }
+    if cp <= 0xABFF { return cp >= 0xABFA; }
+    if cp <= 0xD7AF { return cp >= 0xD7A4; }
+    if cp <= 0xD7CA { return cp >= 0xD7C7; }
+    if cp <= 0xD7FF { return cp >= 0xD7FC; }
+    if cp <= 0xFA6F { return cp >= 0xFA6E; }
+    if cp <= 0xFAFF { return cp >= 0xFADA; }
+    if cp <= 0xFB12 { return cp >= 0xFB07; }
+    if cp <= 0xFB1C { return cp >= 0xFB18; }
+    if cp <= 0xFB37 { return cp == 0xFB37; }
+    if cp <= 0xFB3D { return cp == 0xFB3D; }
+    if cp <= 0xFB3F { return cp == 0xFB3F; }
+    if cp <= 0xFB42 { return cp == 0xFB42; }
+    if cp <= 0xFB45 { return cp == 0xFB45; }
+    if cp <= 0xFDEF { return cp >= 0xFDD0; }
+    if cp <= 0xFE1F { return cp >= 0xFE1A; }
+    if cp <= 0xFE53 { return cp == 0xFE53; }
+    if cp <= 0xFE67 { return cp == 0xFE67; }
+    if cp <= 0xFE6F { return cp >= 0xFE6C; }
+    if cp <= 0xFE75 { return cp == 0xFE75; }
+    if cp <= 0xFEFE { return cp >= 0xFEFD; }
+    if cp <= 0xFF00 { return cp == 0xFF00; }
+    if cp <= 0xFFC1 { return cp >= 0xFFBF; }
+    if cp <= 0xFFC9 { return cp >= 0xFFC8; }
+    if cp <= 0xFFD1 { return cp >= 0xFFD0; }
+    return False;
+}
+
+fn in_bucket_7(cp: int) -> bool {
+    if cp <= 0xFFD9 { return cp >= 0xFFD8; }
+    if cp <= 0xFFDF { return cp >= 0xFFDD; }
+    if cp <= 0xFFE7 { return cp == 0xFFE7; }
+    if cp <= 0xFFEF { return cp == 0xFFEF; }
+    if cp <= 0xFFFF { return cp >= 0xFFFE; }
+    if cp <= 0x1000C { return cp == 0x1000C; }
+    if cp <= 0x10027 { return cp == 0x10027; }
+    if cp <= 0x1003B { return cp == 0x1003B; }
+    if cp <= 0x1003E { return cp == 0x1003E; }
+    if cp <= 0x1004F { return cp >= 0x1004E; }
+    if cp <= 0x1007F { return cp >= 0x1005E; }
+    if cp <= 0x100FF { return cp >= 0x100FB; }
+    if cp <= 0x10106 { return cp >= 0x10103; }
+    if cp <= 0x10136 { return cp >= 0x10134; }
+    if cp <= 0x1018F { return cp == 0x1018F; }
+    if cp <= 0x1019F { return cp >= 0x1019D; }
+    if cp <= 0x101CF { return cp >= 0x101A1; }
+    if cp <= 0x1027F { return cp >= 0x101FE; }
+    if cp <= 0x1029F { return cp >= 0x1029D; }
+    if cp <= 0x102DF { return cp >= 0x102D1; }
+    if cp <= 0x102FF { return cp >= 0x102FC; }
+    if cp <= 0x1032C { return cp >= 0x10324; }
+    if cp <= 0x1034F { return cp >= 0x1034B; }
+    if cp <= 0x1037F { return cp >= 0x1037B; }
+    if cp <= 0x1039E { return cp == 0x1039E; }
+    if cp <= 0x103C7 { return cp >= 0x103C4; }
+    if cp <= 0x103FF { return cp >= 0x103D6; }
+    if cp <= 0x1049F { return cp >= 0x1049E; }
+    if cp <= 0x104AF { return cp >= 0x104AA; }
+    if cp <= 0x104D7 { return cp >= 0x104D4; }
+    if cp <= 0x104FF { return cp >= 0x104FC; }
+    if cp <= 0x1052F { return cp >= 0x10528; }
+    if cp <= 0x1056E { return cp >= 0x10564; }
+    if cp <= 0x1057B { return cp == 0x1057B; }
+    if cp <= 0x1058B { return cp == 0x1058B; }
+    if cp <= 0x10593 { return cp == 0x10593; }
+    if cp <= 0x10596 { return cp == 0x10596; }
+    if cp <= 0x105A2 { return cp == 0x105A2; }
+    if cp <= 0x105B2 { return cp == 0x105B2; }
+    if cp <= 0x105BA { return cp == 0x105BA; }
+    if cp <= 0x105BF { return cp >= 0x105BD; }
+    if cp <= 0x105FF { return cp >= 0x105F4; }
+    if cp <= 0x1073F { return cp >= 0x10737; }
+    if cp <= 0x1075F { return cp >= 0x10756; }
+    if cp <= 0x1077F { return cp >= 0x10768; }
+    if cp <= 0x10786 { return cp == 0x10786; }
+    return False;
+}
+
+fn in_bucket_8(cp: int) -> bool {
+    if cp <= 0x107B1 { return cp == 0x107B1; }
+    if cp <= 0x107FF { return cp >= 0x107C0; }
+    if cp <= 0x10807 { return cp >= 0x10806; }
+    if cp <= 0x10809 { return cp == 0x10809; }
+    if cp <= 0x10836 { return cp == 0x10836; }
+    if cp <= 0x1083B { return cp >= 0x10839; }
+    if cp <= 0x1083E { return cp >= 0x1083D; }
+    if cp <= 0x10856 { return cp == 0x10856; }
+    if cp <= 0x108A6 { return cp >= 0x1089F; }
+    if cp <= 0x108DF { return cp >= 0x108B0; }
+    if cp <= 0x108F3 { return cp == 0x108F3; }
+    if cp <= 0x108FA { return cp >= 0x108F6; }
+    if cp <= 0x1091E { return cp >= 0x1091C; }
+    if cp <= 0x1093E { return cp >= 0x1093A; }
+    if cp <= 0x1097F { return cp >= 0x1095A; }
+    if cp <= 0x109BB { return cp >= 0x109B8; }
+    if cp <= 0x109D1 { return cp >= 0x109D0; }
+    if cp <= 0x10A04 { return cp == 0x10A04; }
+    if cp <= 0x10A0B { return cp >= 0x10A07; }
+    if cp <= 0x10A14 { return cp == 0x10A14; }
+    if cp <= 0x10A18 { return cp == 0x10A18; }
+    if cp <= 0x10A37 { return cp >= 0x10A36; }
+    if cp <= 0x10A3E { return cp >= 0x10A3B; }
+    if cp <= 0x10A4F { return cp >= 0x10A49; }
+    if cp <= 0x10A5F { return cp >= 0x10A59; }
+    if cp <= 0x10ABF { return cp >= 0x10AA0; }
+    if cp <= 0x10AEA { return cp >= 0x10AE7; }
+    if cp <= 0x10AFF { return cp >= 0x10AF7; }
+    if cp <= 0x10B38 { return cp >= 0x10B36; }
+    if cp <= 0x10B57 { return cp >= 0x10B56; }
+    if cp <= 0x10B77 { return cp >= 0x10B73; }
+    if cp <= 0x10B98 { return cp >= 0x10B92; }
+    if cp <= 0x10BA8 { return cp >= 0x10B9D; }
+    if cp <= 0x10BFF { return cp >= 0x10BB0; }
+    if cp <= 0x10C7F { return cp >= 0x10C49; }
+    if cp <= 0x10CBF { return cp >= 0x10CB3; }
+    if cp <= 0x10CF9 { return cp >= 0x10CF3; }
+    if cp <= 0x10D2F { return cp >= 0x10D28; }
+    if cp <= 0x10D3F { return cp >= 0x10D3A; }
+    if cp <= 0x10D68 { return cp >= 0x10D66; }
+    if cp <= 0x10D8D { return cp >= 0x10D86; }
+    if cp <= 0x10E5F { return cp >= 0x10D90; }
+    if cp <= 0x10E7F { return cp == 0x10E7F; }
+    if cp <= 0x10EAA { return cp == 0x10EAA; }
+    if cp <= 0x10EAF { return cp >= 0x10EAE; }
+    if cp <= 0x10EC1 { return cp >= 0x10EB2; }
+    return False;
+}
+
+fn in_bucket_9(cp: int) -> bool {
+    if cp <= 0x10EC8 { return cp == 0x10EC8; }
+    if cp <= 0x10EEF { return cp == 0x10EEF; }
+    if cp <= 0x10F2F { return cp >= 0x10F28; }
+    if cp <= 0x10F6F { return cp >= 0x10F5A; }
+    if cp <= 0x10FAF { return cp >= 0x10F8A; }
+    if cp <= 0x10FDF { return cp >= 0x10FCC; }
+    if cp <= 0x10FFF { return cp >= 0x10FF7; }
+    if cp <= 0x11051 { return cp >= 0x1104E; }
+    if cp <= 0x1107E { return cp >= 0x11076; }
+    if cp <= 0x110CC { return cp >= 0x110C3; }
+    if cp <= 0x110CF { return cp >= 0x110CE; }
+    if cp <= 0x110EF { return cp >= 0x110E9; }
+    if cp <= 0x110FF { return cp >= 0x110FA; }
+    if cp <= 0x11135 { return cp == 0x11135; }
+    if cp <= 0x1114F { return cp >= 0x11148; }
+    if cp <= 0x1117F { return cp >= 0x11177; }
+    if cp <= 0x111E0 { return cp == 0x111E0; }
+    if cp <= 0x111FF { return cp >= 0x111F5; }
+    if cp <= 0x11212 { return cp == 0x11212; }
+    if cp <= 0x1127F { return cp >= 0x11242; }
+    if cp <= 0x11287 { return cp == 0x11287; }
+    if cp <= 0x11289 { return cp == 0x11289; }
+    if cp <= 0x1128E { return cp == 0x1128E; }
+    if cp <= 0x1129E { return cp == 0x1129E; }
+    if cp <= 0x112AF { return cp >= 0x112AA; }
+    if cp <= 0x112EF { return cp >= 0x112EB; }
+    if cp <= 0x112FF { return cp >= 0x112FA; }
+    if cp <= 0x11304 { return cp == 0x11304; }
+    if cp <= 0x1130E { return cp >= 0x1130D; }
+    if cp <= 0x11312 { return cp >= 0x11311; }
+    if cp <= 0x11329 { return cp == 0x11329; }
+    if cp <= 0x11331 { return cp == 0x11331; }
+    if cp <= 0x11334 { return cp == 0x11334; }
+    if cp <= 0x1133A { return cp == 0x1133A; }
+    if cp <= 0x11346 { return cp >= 0x11345; }
+    if cp <= 0x1134A { return cp >= 0x11349; }
+    if cp <= 0x1134F { return cp >= 0x1134E; }
+    if cp <= 0x11356 { return cp >= 0x11351; }
+    if cp <= 0x1135C { return cp >= 0x11358; }
+    if cp <= 0x11365 { return cp >= 0x11364; }
+    if cp <= 0x1136F { return cp >= 0x1136D; }
+    if cp <= 0x1137F { return cp >= 0x11375; }
+    if cp <= 0x1138A { return cp == 0x1138A; }
+    if cp <= 0x1138D { return cp >= 0x1138C; }
+    if cp <= 0x1138F { return cp == 0x1138F; }
+    if cp <= 0x113B6 { return cp == 0x113B6; }
+    return False;
+}
+
+fn in_bucket_10(cp: int) -> bool {
+    if cp <= 0x113C1 { return cp == 0x113C1; }
+    if cp <= 0x113C4 { return cp >= 0x113C3; }
+    if cp <= 0x113C6 { return cp == 0x113C6; }
+    if cp <= 0x113CB { return cp == 0x113CB; }
+    if cp <= 0x113D6 { return cp == 0x113D6; }
+    if cp <= 0x113E0 { return cp >= 0x113D9; }
+    if cp <= 0x113FF { return cp >= 0x113E3; }
+    if cp <= 0x1145C { return cp == 0x1145C; }
+    if cp <= 0x1147F { return cp >= 0x11462; }
+    if cp <= 0x114CF { return cp >= 0x114C8; }
+    if cp <= 0x1157F { return cp >= 0x114DA; }
+    if cp <= 0x115B7 { return cp >= 0x115B6; }
+    if cp <= 0x115FF { return cp >= 0x115DE; }
+    if cp <= 0x1164F { return cp >= 0x11645; }
+    if cp <= 0x1165F { return cp >= 0x1165A; }
+    if cp <= 0x1167F { return cp >= 0x1166D; }
+    if cp <= 0x116BF { return cp >= 0x116BA; }
+    if cp <= 0x116CF { return cp >= 0x116CA; }
+    if cp <= 0x116FF { return cp >= 0x116E4; }
+    if cp <= 0x1171C { return cp >= 0x1171B; }
+    if cp <= 0x1172F { return cp >= 0x1172C; }
+    if cp <= 0x117FF { return cp >= 0x11747; }
+    if cp <= 0x1189F { return cp >= 0x1183C; }
+    if cp <= 0x118FE { return cp >= 0x118F3; }
+    if cp <= 0x11908 { return cp >= 0x11907; }
+    if cp <= 0x1190B { return cp >= 0x1190A; }
+    if cp <= 0x11914 { return cp == 0x11914; }
+    if cp <= 0x11917 { return cp == 0x11917; }
+    if cp <= 0x11936 { return cp == 0x11936; }
+    if cp <= 0x1193A { return cp >= 0x11939; }
+    if cp <= 0x1194F { return cp >= 0x11947; }
+    if cp <= 0x1199F { return cp >= 0x1195A; }
+    if cp <= 0x119A9 { return cp >= 0x119A8; }
+    if cp <= 0x119D9 { return cp >= 0x119D8; }
+    if cp <= 0x119FF { return cp >= 0x119E5; }
+    if cp <= 0x11A4F { return cp >= 0x11A48; }
+    if cp <= 0x11AAF { return cp >= 0x11AA3; }
+    if cp <= 0x11AFF { return cp >= 0x11AF9; }
+    if cp <= 0x11B5F { return cp >= 0x11B0B; }
+    if cp <= 0x11BBF { return cp >= 0x11B68; }
+    if cp <= 0x11BEF { return cp >= 0x11BE2; }
+    if cp <= 0x11BFF { return cp >= 0x11BFA; }
+    if cp <= 0x11C09 { return cp == 0x11C09; }
+    if cp <= 0x11C37 { return cp == 0x11C37; }
+    if cp <= 0x11C4F { return cp >= 0x11C46; }
+    if cp <= 0x11C6F { return cp >= 0x11C6D; }
+    return False;
+}
+
+fn in_bucket_11(cp: int) -> bool {
+    if cp <= 0x11C91 { return cp >= 0x11C90; }
+    if cp <= 0x11CA8 { return cp == 0x11CA8; }
+    if cp <= 0x11CFF { return cp >= 0x11CB7; }
+    if cp <= 0x11D07 { return cp == 0x11D07; }
+    if cp <= 0x11D0A { return cp == 0x11D0A; }
+    if cp <= 0x11D39 { return cp >= 0x11D37; }
+    if cp <= 0x11D3B { return cp == 0x11D3B; }
+    if cp <= 0x11D3E { return cp == 0x11D3E; }
+    if cp <= 0x11D4F { return cp >= 0x11D48; }
+    if cp <= 0x11D5F { return cp >= 0x11D5A; }
+    if cp <= 0x11D66 { return cp == 0x11D66; }
+    if cp <= 0x11D69 { return cp == 0x11D69; }
+    if cp <= 0x11D8F { return cp == 0x11D8F; }
+    if cp <= 0x11D92 { return cp == 0x11D92; }
+    if cp <= 0x11D9F { return cp >= 0x11D99; }
+    if cp <= 0x11DAF { return cp >= 0x11DAA; }
+    if cp <= 0x11DDF { return cp >= 0x11DDC; }
+    if cp <= 0x11DEF { return cp >= 0x11DEA; }
+    if cp <= 0x11EDF { return cp >= 0x11DF2; }
+    if cp <= 0x11EFF { return cp >= 0x11EF9; }
+    if cp <= 0x11F11 { return cp == 0x11F11; }
+    if cp <= 0x11F3D { return cp >= 0x11F3B; }
+    if cp <= 0x11FAF { return cp >= 0x11F5B; }
+    if cp <= 0x11FBF { return cp >= 0x11FB1; }
+    if cp <= 0x11FFE { return cp >= 0x11FF2; }
+    if cp <= 0x123FF { return cp >= 0x1239A; }
+    if cp <= 0x1254F { return cp >= 0x12544; }
+    if cp <= 0x12F8F { return cp >= 0x12687; }
+    if cp <= 0x12FFF { return cp >= 0x12FF3; }
+    if cp <= 0x1345F { return cp >= 0x13456; }
+    if cp <= 0x143FF { return cp >= 0x143FB; }
+    if cp <= 0x160FF { return cp >= 0x14647; }
+    if cp <= 0x167FF { return cp >= 0x1613A; }
+    if cp <= 0x16A3F { return cp >= 0x16A39; }
+    if cp <= 0x16A5F { return cp == 0x16A5F; }
+    if cp <= 0x16A6D { return cp >= 0x16A6A; }
+    if cp <= 0x16ABF { return cp == 0x16ABF; }
+    if cp <= 0x16ACF { return cp >= 0x16ACA; }
+    if cp <= 0x16AEF { return cp >= 0x16AEE; }
+    if cp <= 0x16AFF { return cp >= 0x16AF6; }
+    if cp <= 0x16B4F { return cp >= 0x16B46; }
+    if cp <= 0x16B5A { return cp == 0x16B5A; }
+    if cp <= 0x16B62 { return cp == 0x16B62; }
+    if cp <= 0x16B7C { return cp >= 0x16B78; }
+    if cp <= 0x16D3F { return cp >= 0x16B90; }
+    if cp <= 0x16E3F { return cp >= 0x16D7A; }
+    return False;
+}
+
+fn in_bucket_12(cp: int) -> bool {
+    if cp <= 0x16E9F { return cp >= 0x16E9B; }
+    if cp <= 0x16EBA { return cp >= 0x16EB9; }
+    if cp <= 0x16EFF { return cp >= 0x16ED4; }
+    if cp <= 0x16F4E { return cp >= 0x16F4B; }
+    if cp <= 0x16F8E { return cp >= 0x16F88; }
+    if cp <= 0x16FDF { return cp >= 0x16FA0; }
+    if cp <= 0x16FEF { return cp >= 0x16FE5; }
+    if cp <= 0x16FFF { return cp >= 0x16FF7; }
+    if cp <= 0x18CFE { return cp >= 0x18CDB; }
+    if cp <= 0x18D7F { return cp >= 0x18D21; }
+    if cp <= 0x18DFF { return cp >= 0x18DF3; }
+    if cp <= 0x1919F { return cp >= 0x19192; }
+    if cp <= 0x1AFEF { return cp >= 0x191D3; }
+    if cp <= 0x1AFF4 { return cp == 0x1AFF4; }
+    if cp <= 0x1AFFC { return cp == 0x1AFFC; }
+    if cp <= 0x1AFFF { return cp == 0x1AFFF; }
+    if cp <= 0x1B131 { return cp >= 0x1B129; }
+    if cp <= 0x1B14F { return cp >= 0x1B133; }
+    if cp <= 0x1B154 { return cp >= 0x1B153; }
+    if cp <= 0x1B163 { return cp >= 0x1B156; }
+    if cp <= 0x1B16F { return cp >= 0x1B169; }
+    if cp <= 0x1BBFF { return cp >= 0x1B2FC; }
+    if cp <= 0x1BC6F { return cp >= 0x1BC6B; }
+    if cp <= 0x1BC7F { return cp >= 0x1BC7D; }
+    if cp <= 0x1BC8F { return cp >= 0x1BC89; }
+    if cp <= 0x1BC9B { return cp >= 0x1BC9A; }
+    if cp <= 0x1CBFF { return cp >= 0x1BCA4; }
+    if cp <= 0x1CCFF { return cp >= 0x1CCFD; }
+    if cp <= 0x1CEB9 { return cp >= 0x1CEB4; }
+    if cp <= 0x1CED1 { return cp == 0x1CED1; }
+    if cp <= 0x1CEDC { return cp >= 0x1CED5; }
+    if cp <= 0x1CEFF { return cp >= 0x1CEFE; }
+    if cp <= 0x1CF2F { return cp >= 0x1CF2E; }
+    if cp <= 0x1CF4F { return cp >= 0x1CF47; }
+    if cp <= 0x1CFFF { return cp >= 0x1CFC4; }
+    if cp <= 0x1D0FF { return cp >= 0x1D0F6; }
+    if cp <= 0x1D24F { return cp >= 0x1D246; }
+    if cp <= 0x1D2BF { return cp >= 0x1D282; }
+    if cp <= 0x1D2DF { return cp >= 0x1D2D4; }
+    if cp <= 0x1D2FF { return cp >= 0x1D2F4; }
+    if cp <= 0x1D35F { return cp >= 0x1D357; }
+    if cp <= 0x1D3FF { return cp >= 0x1D379; }
+    if cp <= 0x1D455 { return cp == 0x1D455; }
+    if cp <= 0x1D49D { return cp == 0x1D49D; }
+    if cp <= 0x1D4A1 { return cp >= 0x1D4A0; }
+    if cp <= 0x1D4A4 { return cp >= 0x1D4A3; }
+    return False;
+}
+
+fn in_bucket_13(cp: int) -> bool {
+    if cp <= 0x1D4A8 { return cp >= 0x1D4A7; }
+    if cp <= 0x1D4AD { return cp == 0x1D4AD; }
+    if cp <= 0x1D4BA { return cp == 0x1D4BA; }
+    if cp <= 0x1D4BC { return cp == 0x1D4BC; }
+    if cp <= 0x1D4C4 { return cp == 0x1D4C4; }
+    if cp <= 0x1D506 { return cp == 0x1D506; }
+    if cp <= 0x1D50C { return cp >= 0x1D50B; }
+    if cp <= 0x1D515 { return cp == 0x1D515; }
+    if cp <= 0x1D51D { return cp == 0x1D51D; }
+    if cp <= 0x1D53A { return cp == 0x1D53A; }
+    if cp <= 0x1D53F { return cp == 0x1D53F; }
+    if cp <= 0x1D545 { return cp == 0x1D545; }
+    if cp <= 0x1D549 { return cp >= 0x1D547; }
+    if cp <= 0x1D551 { return cp == 0x1D551; }
+    if cp <= 0x1D6A7 { return cp == 0x1D6A7; }
+    if cp <= 0x1D7CD { return cp >= 0x1D7CC; }
+    if cp <= 0x1DA9A { return cp >= 0x1DA8C; }
+    if cp <= 0x1DAA0 { return cp == 0x1DAA0; }
+    if cp <= 0x1DAFF { return cp >= 0x1DAB0; }
+    if cp <= 0x1DEFF { return cp >= 0x1DB1D; }
+    if cp <= 0x1DF8F { return cp >= 0x1DF82; }
+    if cp <= 0x1DFCC { return cp >= 0x1DF97; }
+    if cp <= 0x1E007 { return cp == 0x1E007; }
+    if cp <= 0x1E01A { return cp >= 0x1E019; }
+    if cp <= 0x1E022 { return cp == 0x1E022; }
+    if cp <= 0x1E025 { return cp == 0x1E025; }
+    if cp <= 0x1E02F { return cp >= 0x1E02B; }
+    if cp <= 0x1E08E { return cp >= 0x1E06E; }
+    if cp <= 0x1E0FF { return cp >= 0x1E090; }
+    if cp <= 0x1E12F { return cp >= 0x1E12D; }
+    if cp <= 0x1E13F { return cp >= 0x1E13E; }
+    if cp <= 0x1E14D { return cp >= 0x1E14A; }
+    if cp <= 0x1E28F { return cp >= 0x1E150; }
+    if cp <= 0x1E2BF { return cp >= 0x1E2AF; }
+    if cp <= 0x1E2FE { return cp >= 0x1E2FA; }
+    if cp <= 0x1E4CF { return cp >= 0x1E300; }
+    if cp <= 0x1E5CF { return cp >= 0x1E4FA; }
+    if cp <= 0x1E5FE { return cp >= 0x1E5FB; }
+    if cp <= 0x1E6BF { return cp >= 0x1E600; }
+    if cp <= 0x1E6DF { return cp == 0x1E6DF; }
+    if cp <= 0x1E6FD { return cp >= 0x1E6F6; }
+    if cp <= 0x1E7DF { return cp >= 0x1E700; }
+    if cp <= 0x1E7E7 { return cp == 0x1E7E7; }
+    if cp <= 0x1E7EC { return cp == 0x1E7EC; }
+    if cp <= 0x1E7EF { return cp == 0x1E7EF; }
+    if cp <= 0x1E7FF { return cp == 0x1E7FF; }
+    return False;
+}
+
+fn in_bucket_14(cp: int) -> bool {
+    if cp <= 0x1E8C6 { return cp >= 0x1E8C5; }
+    if cp <= 0x1E8FF { return cp >= 0x1E8D7; }
+    if cp <= 0x1E94F { return cp >= 0x1E94C; }
+    if cp <= 0x1E95D { return cp >= 0x1E95A; }
+    if cp <= 0x1EC70 { return cp >= 0x1E960; }
+    if cp <= 0x1ED00 { return cp >= 0x1ECB5; }
+    if cp <= 0x1EDFF { return cp >= 0x1ED3E; }
+    if cp <= 0x1EE04 { return cp == 0x1EE04; }
+    if cp <= 0x1EE20 { return cp == 0x1EE20; }
+    if cp <= 0x1EE23 { return cp == 0x1EE23; }
+    if cp <= 0x1EE26 { return cp >= 0x1EE25; }
+    if cp <= 0x1EE28 { return cp == 0x1EE28; }
+    if cp <= 0x1EE33 { return cp == 0x1EE33; }
+    if cp <= 0x1EE38 { return cp == 0x1EE38; }
+    if cp <= 0x1EE3A { return cp == 0x1EE3A; }
+    if cp <= 0x1EE41 { return cp >= 0x1EE3C; }
+    if cp <= 0x1EE46 { return cp >= 0x1EE43; }
+    if cp <= 0x1EE48 { return cp == 0x1EE48; }
+    if cp <= 0x1EE4A { return cp == 0x1EE4A; }
+    if cp <= 0x1EE4C { return cp == 0x1EE4C; }
+    if cp <= 0x1EE50 { return cp == 0x1EE50; }
+    if cp <= 0x1EE53 { return cp == 0x1EE53; }
+    if cp <= 0x1EE56 { return cp >= 0x1EE55; }
+    if cp <= 0x1EE58 { return cp == 0x1EE58; }
+    if cp <= 0x1EE5A { return cp == 0x1EE5A; }
+    if cp <= 0x1EE5C { return cp == 0x1EE5C; }
+    if cp <= 0x1EE5E { return cp == 0x1EE5E; }
+    if cp <= 0x1EE60 { return cp == 0x1EE60; }
+    if cp <= 0x1EE63 { return cp == 0x1EE63; }
+    if cp <= 0x1EE66 { return cp >= 0x1EE65; }
+    if cp <= 0x1EE6B { return cp == 0x1EE6B; }
+    if cp <= 0x1EE73 { return cp == 0x1EE73; }
+    if cp <= 0x1EE78 { return cp == 0x1EE78; }
+    if cp <= 0x1EE7D { return cp == 0x1EE7D; }
+    if cp <= 0x1EE7F { return cp == 0x1EE7F; }
+    if cp <= 0x1EE8A { return cp == 0x1EE8A; }
+    if cp <= 0x1EEA0 { return cp >= 0x1EE9C; }
+    if cp <= 0x1EEA4 { return cp == 0x1EEA4; }
+    if cp <= 0x1EEAA { return cp == 0x1EEAA; }
+    if cp <= 0x1EEEF { return cp >= 0x1EEBC; }
+    if cp <= 0x1EFFF { return cp >= 0x1EEF2; }
+    if cp <= 0x1F02F { return cp >= 0x1F02C; }
+    if cp <= 0x1F09F { return cp >= 0x1F094; }
+    if cp <= 0x1F0B0 { return cp >= 0x1F0AF; }
+    if cp <= 0x1F0C0 { return cp == 0x1F0C0; }
+    if cp <= 0x1F0D0 { return cp == 0x1F0D0; }
+    return False;
+}
+
+fn in_bucket_15(cp: int) -> bool {
+    if cp <= 0x1F0FF { return cp >= 0x1F0F6; }
+    if cp <= 0x1F1E5 { return cp >= 0x1F1AF; }
+    if cp <= 0x1F20F { return cp >= 0x1F203; }
+    if cp <= 0x1F23F { return cp >= 0x1F23C; }
+    if cp <= 0x1F24F { return cp >= 0x1F249; }
+    if cp <= 0x1F25F { return cp >= 0x1F252; }
+    if cp <= 0x1F2FF { return cp >= 0x1F266; }
+    if cp <= 0x1F6DB { return cp >= 0x1F6DA; }
+    if cp <= 0x1F6EF { return cp >= 0x1F6ED; }
+    if cp <= 0x1F6FF { return cp >= 0x1F6FD; }
+    if cp <= 0x1F7DF { return cp >= 0x1F7DC; }
+    if cp <= 0x1F7EF { return cp >= 0x1F7EC; }
+    if cp <= 0x1F80F { return cp >= 0x1F80C; }
+    if cp <= 0x1F84F { return cp >= 0x1F848; }
+    if cp <= 0x1F85F { return cp >= 0x1F85A; }
+    if cp <= 0x1F88F { return cp >= 0x1F888; }
+    if cp <= 0x1F8AF { return cp >= 0x1F8AE; }
+    if cp <= 0x1F8BF { return cp >= 0x1F8BC; }
+    if cp <= 0x1F8CF { return cp >= 0x1F8C2; }
+    if cp <= 0x1F8FF { return cp >= 0x1F8D9; }
+    if cp <= 0x1FA5F { return cp >= 0x1FA58; }
+    if cp <= 0x1FA6F { return cp >= 0x1FA6E; }
+    if cp <= 0x1FA7F { return cp >= 0x1FA7D; }
+    if cp <= 0x1FAC7 { return cp == 0x1FAC7; }
+    if cp <= 0x1FACB { return cp >= 0x1FAC9; }
+    if cp <= 0x1FADE { return cp == 0x1FADE; }
+    if cp <= 0x1FAEE { return cp >= 0x1FAEC; }
+    if cp <= 0x1FAFF { return cp >= 0x1FAFB; }
+    if cp <= 0x1FB93 { return cp == 0x1FB93; }
+    if cp <= 0x1FFFF { return cp >= 0x1FBFB; }
+    if cp <= 0x2A6FF { return cp >= 0x2A6E0; }
+    if cp <= 0x2B81F { return cp == 0x2B81F; }
+    if cp <= 0x2CEAF { return cp >= 0x2CEAE; }
+    if cp <= 0x2EBEF { return cp >= 0x2EBE1; }
+    if cp <= 0x2F7FF { return cp >= 0x2EE5E; }
+    if cp <= 0x2FFFF { return cp >= 0x2FA1E; }
+    if cp <= 0x3134F { return cp >= 0x3134B; }
+    if cp <= 0x3CFFF { return cp >= 0x3347A; }
+    if cp <= 0xDFFFF { return cp >= 0x3FC40; }
+    if cp <= 0xEFFFF { return cp >= 0xE1000; }
+    if cp <= 0xFFFFF { return cp >= 0xFFFFE; }
+    if cp <= 0x10FFFF { return cp >= 0x10FFFE; }
+    return False;
+}
+
+# Whether no character is assigned to `cp`, by a binary search over the buckets.
+pub fn is_unassigned(cp: int) -> bool {
+    if cp < 0x0378 {
+        return False;
+    }
+    if cp <= 0x10786 {
+        if cp <= 0x171E {
+            if cp <= 0x0BCF {
+                if cp <= 0x0A4A {
+                    return in_bucket_0(cp);
+                }
+                return in_bucket_1(cp);
+            }
+            if cp <= 0x0DF1 {
+                return in_bucket_2(cp);
+            }
+            return in_bucket_3(cp);
+        }
+        if cp <= 0xA7F0 {
+            if cp <= 0x1FB5 {
+                return in_bucket_4(cp);
+            }
+            return in_bucket_5(cp);
+        }
+        if cp <= 0xFFD1 {
+            return in_bucket_6(cp);
+        }
+        return in_bucket_7(cp);
+    }
+    if cp <= 0x16E3F {
+        if cp <= 0x113B6 {
+            if cp <= 0x10EC1 {
+                return in_bucket_8(cp);
+            }
+            return in_bucket_9(cp);
+        }
+        if cp <= 0x11C6F {
+            return in_bucket_10(cp);
+        }
+        return in_bucket_11(cp);
+    }
+    if cp <= 0x1E7FF {
+        if cp <= 0x1D4A4 {
+            return in_bucket_12(cp);
+        }
+        return in_bucket_13(cp);
+    }
+    if cp <= 0x1F0D0 {
+        return in_bucket_14(cp);
+    }
+    return in_bucket_15(cp);
+}

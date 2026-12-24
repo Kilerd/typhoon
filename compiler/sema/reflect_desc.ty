@@ -32,15 +32,9 @@ pub fn validate_descriptor_binder(c: Checker, ident: Ident) {
     }
     let local = c.fn_state.scope.get(name);
     if local is not None {
-        let diag = shadowing_diag(ident, "shadows an in-scope variable or parameter");
-        diag.add_secondary(c.fn_state.locals[local].span, "previous binding here");
-        c.error(diag);
-        return;
-    }
-    if names_visible_type(c, ident) {
-        let diag = shadowing_diag(ident, f"`{name}` names a type in scope");
-        diag.add_help("pick another descriptor name");
-        c.error(diag);
+        report_hidden_local(c, ident, c.fn_state.locals[local].span);
+    } else if names_visible_type(c, ident) {
+        report_hidden_type(c, ident);
     }
 }
 
@@ -48,6 +42,20 @@ pub fn validate_descriptor_binder(c: Checker, ident: Ident) {
 pub fn report_nested_descriptor(c: Checker, ident: Ident, previous: tuple<int, int, int>) {
     let diag = shadowing_diag(ident, "shadows an outer compile-time descriptor");
     diag.add_secondary(previous, "previous descriptor bound here");
+    c.error(diag);
+}
+
+# Reports the descriptor `ident`, which hides the local bound at `previous`.
+pub fn report_hidden_local(c: Checker, ident: Ident, previous: tuple<int, int, int>) {
+    let diag = shadowing_diag(ident, "shadows an in-scope variable or parameter");
+    diag.add_secondary(previous, "previous binding here");
+    c.error(diag);
+}
+
+# Reports the descriptor `ident`, which hides a type.
+pub fn report_hidden_type(c: Checker, ident: Ident) {
+    let diag = shadowing_diag(ident, f"`{ident.as_str()}` names a type in scope");
+    diag.add_help("pick another descriptor name");
     c.error(diag);
 }
 

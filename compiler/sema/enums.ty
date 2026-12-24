@@ -12,9 +12,9 @@ import ast.items.VariantPayload;
 import ast.types.Ident;
 import ast.types.TypeExpr;
 import diag.types as diag_types;
+import lexer.format as lex_format;
 import sema.assign;
 import sema.consts;
-import sema.debug_text;
 import sema.mod_names;
 import sema.resolve;
 import sema.state.Checker;
@@ -208,7 +208,11 @@ fn member_values(c: Checker, decl: EnumDecl, want: int) -> list<ConstValue | Non
         let text = value_text(value);
         if text in first {
             let (name, span) = first[text];
-            let shown = if want == types_defs.TYPE_STR { debug_text.debug_str(text) } else { text };
+            let shown = if want == types_defs.TYPE_STR {
+                lex_format.escape_str_debug(text)
+            } else {
+                text
+            };
             let diag = diag_types.Diagnostic.error(
                 f"duplicate backing value `{shown}` in enum `{owner}`",
             );

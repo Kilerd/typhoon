@@ -803,4 +803,5 @@ fn main() {
     res.expect("outer diverging const build must retain Outer type across nested Inner build");
 }
 
+mod definition;
 mod union_enum;

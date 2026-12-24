@@ -3,10 +3,12 @@
 # White_Space, Grapheme_Extend (excluding U+FF9E and U+FF9F),
 # Default_Ignorable_Code_Point, and Format (Cf).
 #
-# Unassigned (Cn) code points are intentionally omitted because their
-# membership shifts whenever rustc updates its Unicode version.
+# Unassigned (Cn) code points, which every version of Unicode has fewer of, are in
+# `lexer.unicode_cn`; how to follow rustc to another version is described there.
 # Dispatched via a 4-level binary search over 16 sorted buckets (zero heap
 # allocation per lookup).
+
+import lexer.unicode_cn;
 
 fn in_bucket_0(cp: int) -> bool {
     if cp <= 0x00A0 { return cp >= 0x0080; }
@@ -477,7 +479,13 @@ fn in_bucket_15(cp: int) -> bool {
     return False;
 }
 
+# Whether Rust writes `cp`, from U+0080 on, as `\u{...}` in `{:?}`.
 pub fn is_non_printable_unicode(cp: int) -> bool {
+    return is_listed(cp) or unicode_cn.is_unassigned(cp);
+}
+
+# Whether one of the ranges in this file contains `cp`.
+fn is_listed(cp: int) -> bool {
     if cp < 0x0080 or cp > 0x10FFFD {
         return False;
     }

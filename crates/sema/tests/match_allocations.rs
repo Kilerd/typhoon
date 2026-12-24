@@ -96,9 +96,12 @@ const TREE: &str = "the decision tree: within its limits on nodes and on work";
 /// `if` does.
 const PER_ARM: &str = "per arm, binding, or `|` an arm nests: in proportion to the source";
 /// A diagnostic: at most one per arm or alternative, and the missing
-/// patterns, of which three are rendered, each as large as its type. Each
-/// is paid for by its size as soon as it is made.
+/// patterns. Each is paid for by its size as soon as it is made.
 const DIAGNOSTIC: &str = "a diagnostic, paid for by its size as soon as it is made";
+/// The text of three missing patterns, each as large as its type: its size
+/// is counted first, and it is made when what is left of the budget pays
+/// for that. Counting keeps a size per `str` literal in the patterns.
+const MISSING: &str = "the missing patterns, made once their size is known to be affordable";
 /// A constructor is copied into the two tables of constructors when first
 /// met: once per literal of the `match`'s patterns, and per constructor
 /// of its types' domains. Only a `str` literal holds anything on the heap,
@@ -169,10 +172,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/analysis.rs", "binding_types", 3, PER_ARM),
     ("matching/analysis.rs", "bindings", 1, PER_ARM),
     ("matching/analysis.rs", "find_unreachable", 3, PER_ARM),
-    ("matching/analysis.rs", "non_exhaustive", 8, DIAGNOSTIC),
-    ("matching/analysis.rs", "quote", 14, DIAGNOSTIC),
-    ("matching/analysis.rs", "render_variant", 14, DIAGNOSTIC),
-    ("matching/analysis.rs", "render_witness", 12, DIAGNOSTIC),
+    ("matching/analysis.rs", "non_exhaustive", 3, DIAGNOSTIC),
     ("matching/analysis.rs", "report_too_complex", 1, DIAGNOSTIC),
     ("matching/analysis.rs", "unreachable_arm", 1, DIAGNOSTIC),
     ("matching/arm_by_arm.rs", "arm_by_arm", 1, COUNTING),
@@ -200,18 +200,28 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("matching/patterns.rs", "check_patterns", 1, PATTERN),
     ("matching/patterns.rs", "literal_pattern", 2, PATTERN),
     ("matching/patterns.rs", "named_fields", 9, PATTERN),
+    ("matching/patterns.rs", "named_for_tuple", 2, PATTERN),
+    ("matching/patterns.rs", "no_payload", 2, PATTERN),
     ("matching/patterns.rs", "none_pattern", 1, PATTERN),
     ("matching/patterns.rs", "or_pattern", 4, PATTERN),
     ("matching/patterns.rs", "pattern_enum", 2, PATTERN),
     ("matching/patterns.rs", "pattern_mismatch", 2, PATTERN),
     ("matching/patterns.rs", "pattern_of", 1, PATTERN),
     ("matching/patterns.rs", "payload_ignored", 2, PATTERN),
+    ("matching/patterns.rs", "positional_for_named", 2, PATTERN),
     ("matching/patterns.rs", "result_pattern", 2, PATTERN),
     ("matching/patterns.rs", "shadows_const", 1, PATTERN),
     ("matching/patterns.rs", "tuple_pattern", 3, PATTERN),
-    ("matching/patterns.rs", "variant_fields", 12, PATTERN),
+    ("matching/patterns.rs", "variant_fields", 4, PATTERN),
     ("matching/patterns.rs", "variant_pattern", 1, PATTERN),
     ("matching/patterns.rs", "wrap_present", 1, PATTERN),
+    ("matching/patterns.rs", "wrong_count", 2, PATTERN),
+    ("matching/render.rs", "literal", 1, MISSING),
+    ("matching/render.rs", "new", 1, MISSING),
+    ("matching/render.rs", "quote", 12, MISSING),
+    ("matching/render.rs", "render", 2, MISSING),
+    ("matching/render.rs", "text", 1, MISSING),
+    ("matching/render.rs", "witness", 1, MISSING),
     ("matching/tree.rs", "build", 8, TREE),
     ("matching/tree.rs", "case", 14, TREE),
     ("matching/tree.rs", "copy", 1, TREE),

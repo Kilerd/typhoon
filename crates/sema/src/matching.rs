@@ -12,6 +12,7 @@ mod analysis;
 mod arm_by_arm;
 mod lower;
 mod patterns;
+mod render;
 mod tree;
 mod usefulness;
 
