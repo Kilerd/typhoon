@@ -98,6 +98,7 @@ fn store_tail(c: Checker, tail: Tail, sink: Sink) -> HirStmt | None {
             return HirStmt.If(cond=cond, then=then_block, else_=c.store(else_, sink));
         }
         Tail.Match(checked) => { return c.store_match(checked, sink); }
+        Tail.ConstSwitch(checked) => { return c.store_const_switch(checked, sink); }
     }
 }
 

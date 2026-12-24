@@ -3,9 +3,9 @@
 import sema.s6a_tests_support as tests;
 
 fn test_patterns_arms() {
-    tests.check(
+    tests.rejects(
         "patterns: arms",
-        [],
+        ["struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }"],
         "<T: Eq>(x: T)",
         [
             "const if T == int {",
@@ -28,7 +28,6 @@ fn test_patterns_arms() {
             "}",
         ],
         [
-            "deferred",
             "invalid optional type pattern `None | None` / ^[None | None] an optional type never wraps `None` or another optional",
             "duplicate type binding `K` in pattern / ^[K] bound again here / -[K] first bound here / help: use distinct names and compare them with `const if K == V`",
             "type pattern binding `T` shadows type `T` in scope / ^[T] `T` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == T`",
@@ -43,7 +42,7 @@ fn test_patterns_arms() {
 }
 
 fn test_patterns_types_that_arms_bind() {
-    tests.check(
+    tests.rejects(
         "patterns: types that arms bind",
         ["struct L { a: int, b: list<int> }"],
         "<T: Eq>(x: T)",
@@ -77,7 +76,6 @@ fn test_patterns_types_that_arms_bind() {
             "}",
         ],
         [
-            "deferred",
             "type pattern binding `L` shadows type `L` in scope / ^[L] `L` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == L`",
             "type pattern binding `K` shadows type `K` in scope / ^[K] `K` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == K`",
             "type pattern binding `K` shadows type `K` in scope / ^[K] `K` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == K`",
@@ -93,7 +91,7 @@ fn test_patterns_types_that_arms_bind() {
 }
 
 fn test_patterns_types_of_descriptors() {
-    tests.check(
+    tests.rejects(
         "patterns: types of descriptors",
         [],
         "<T: Eq>(x: T)",
@@ -110,7 +108,8 @@ fn test_patterns_types_of_descriptors() {
             "}",
         ],
         [
-            "deferred",
+            "cannot find module `f` / ^[f] `f` is not a module",
+            "cannot find module `g` / ^[g] not an imported module / help: import it with `import g`",
             "invalid optional type pattern `None | None` / ^[None | None] an optional type never wraps `None` or another optional",
             "unreachable `const match` arm / ^[f.Type] this pattern is never matched / -[f.Type] already covered by this pattern",
         ],
@@ -118,9 +117,9 @@ fn test_patterns_types_of_descriptors() {
 }
 
 fn test_names_descriptors() {
-    tests.check(
+    tests.rejects(
         "names: descriptors",
-        [],
+        ["struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }"],
         "<T: Eq>(x: T)",
         [
             "const for f in @fields(T) {",
@@ -140,7 +139,6 @@ fn test_names_descriptors() {
             "}",
         ],
         [
-            "deferred",
             "compile-time descriptor `f` shadows an existing `f` in scope / ^[f] shadows an outer compile-time descriptor / -[f] previous descriptor bound here",
             "compile-time descriptor `f` shadows an existing `f` in scope / ^[f] shadows an outer compile-time descriptor / -[f] previous descriptor bound here",
             "compile-time descriptor `g` shadows an existing `g` in scope / ^[g] shadows an outer compile-time descriptor / -[g] previous descriptor bound here",
@@ -153,7 +151,7 @@ fn test_names_descriptors() {
 }
 
 fn test_names_variants() {
-    tests.check(
+    tests.rejects(
         "names: variants",
         [],
         "<T: Eq>(x: T)",
@@ -173,7 +171,6 @@ fn test_names_variants() {
             "}",
         ],
         [
-            "deferred",
             "compile-time descriptor `v` shadows an existing `v` in scope / ^[v] shadows an outer compile-time descriptor / -[v] previous descriptor bound here",
             "compile-time descriptor `p` shadows an existing `p` in scope / ^[p] shadows an outer compile-time descriptor / -[p] previous descriptor bound here",
             "compile-time descriptor `q` shadows an existing `q` in scope / ^[q] shadows an outer compile-time descriptor / -[q] previous descriptor bound here",
@@ -187,9 +184,9 @@ fn test_names_variants() {
 }
 
 fn test_names_locals() {
-    tests.check(
+    tests.rejects(
         "names: locals",
-        [],
+        ["union U { A, B(int, str), C(n: int, s: str) }"],
         "<T: Eq>(x: T)",
         [
             "const for f in @fields(T) {",
@@ -214,7 +211,6 @@ fn test_names_locals() {
             "}",
         ],
         [
-            "deferred",
             "local variable `f` cannot shadow compile-time descriptor `f` / ^[f] `f` is an active compile-time descriptor / -[f] descriptor bound here / help: pick a different variable name",
             "local variable `f` cannot shadow compile-time descriptor `f` / ^[f] `f` is an active compile-time descriptor / -[f] descriptor bound here / help: pick a different variable name",
             "local variable `f` cannot shadow compile-time descriptor `f` / ^[f] `f` is an active compile-time descriptor / -[f] descriptor bound here / help: pick a different variable name",
@@ -234,7 +230,7 @@ fn test_names_locals() {
 }
 
 fn test_names_around_the_body() {
-    tests.check(
+    tests.rejects(
         "names: around the body",
         ["struct E2 { a: int }"],
         "<T: Eq>(x: T)",
@@ -251,7 +247,6 @@ fn test_names_around_the_body() {
             "}",
         ],
         [
-            "deferred",
             "local variable `f` cannot shadow compile-time descriptor `f` / ^[f] `f` is an active compile-time descriptor / -[f] descriptor bound here / help: pick a different variable name",
             "compile-time descriptor `f` shadows an existing `f` in scope / ^[f] shadows an outer compile-time descriptor / -[f] previous descriptor bound here",
             "unreachable `const match` arm / ^[f.Type] this pattern is never matched / -[f.Type] already covered by this pattern",
@@ -260,7 +255,7 @@ fn test_names_around_the_body() {
 }
 
 fn test_values_statements() {
-    tests.check(
+    tests.rejects(
         "values: statements",
         [],
         "<T: Eq>(x: T)",
@@ -274,7 +269,6 @@ fn test_values_statements() {
             "}",
         ],
         [
-            "deferred",
             "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
             "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
             "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
@@ -283,9 +277,9 @@ fn test_values_statements() {
 }
 
 fn test_values_blocks_in_blocks() {
-    tests.check(
+    tests.rejects(
         "values: blocks in blocks",
-        [],
+        ["struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }"],
         "<T: Eq>(x: T)",
         [
             "const if T == int {",
@@ -305,7 +299,6 @@ fn test_values_blocks_in_blocks() {
             "}",
         ],
         [
-            "deferred",
             "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
             "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
             "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
@@ -317,7 +310,7 @@ fn test_values_blocks_in_blocks() {
 }
 
 fn test_values_discarded_values() {
-    tests.check(
+    tests.accepts(
         "values: discarded values",
         [],
         "<T: Eq>(x: T)",
@@ -335,16 +328,16 @@ fn test_values_discarded_values() {
             "    const match x as v(p) { const if T == int { 1 } }",
             "    const for f in @fields(T) { const if T == int { 1 } }",
             "    const if T == int { const if T == int { 1 } }",
-            "    let a = 1;",
+            "    print(1);",
             "}",
             "const if T == int { const if T == int { 1 } }",
         ],
-        ["deferred", "deferred"],
+        [],
     );
 }
 
 fn test_values_blocks() {
-    tests.check(
+    tests.rejects(
         "values: blocks",
         [],
         "<T: Eq>(x: T)",
@@ -368,7 +361,6 @@ fn test_values_blocks() {
             "}",
         ],
         [
-            "deferred",
             "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
             "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
             "a `const if` used as a value must have an `else` branch / ^[const if T == int { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",

@@ -1,0 +1,117 @@
+# `const match T`: the first arm whose pattern matches the type `T` is checked and lowered. The
+# other form, `const match x as v(payload)`, is in `sema.reflect_variant_match`.
+
+import ast.nodes.ConstMatch;
+import ast.nodes.ConstMatchArm;
+import ast.nodes.ConstMatchKind;
+import ast.types.TypeExpr;
+import ast.types.TypePattern;
+import ast.types.TypePatternKind;
+import diag.types as diag_types;
+import sema.block_types.Checked;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.Outcome;
+import sema.reflect_budget;
+import sema.reflect_defer;
+import sema.reflect_opaque;
+import sema.reflect_pats;
+import sema.reflect_taken;
+import sema.reflect_variant_match;
+import sema.resolve;
+import sema.state.Checker;
+import sema.types_defs;
+import sema.types_names;
+
+# Checks either form of `const match`, with its arms in `ctx`.
+pub fn check_const_match(c: Checker, dispatch: ConstMatch, ctx: Context) -> Checked {
+    match dispatch.kind {
+        ConstMatchKind.Type(subject=subject, arms=arms) => {
+            return check_type_match(c, dispatch, subject, arms, ctx);
+        }
+        ConstMatchKind.Variant(subject=subject, variant=variant, payload=payload, body=body) => {
+            let parts = reflect_variant_match.VariantMatchParts(
+                dispatch=dispatch,
+                subject=subject,
+                variant=variant,
+                payload=payload,
+                body=body,
+            );
+            return reflect_variant_match.check_const_variant_match(c, parts, ctx);
+        }
+    }
+}
+
+fn check_type_match(
+    c: Checker,
+    dispatch: ConstMatch,
+    subject: TypeExpr,
+    arms: list<ConstMatchArm>,
+    ctx: Context,
+) -> Checked {
+    let keyword = dispatch.keyword;
+    let ty = c.resolve_type(subject);
+    let patterns = reflect_pats.resolve_type_patterns(c, keyword, arms);
+    if c.generics.validating and reflect_opaque.contains_opaque_param(c, ty) {
+        return defer_arms(c, dispatch, arms, ctx);
+    }
+    if ty == types_defs.TYPE_ERROR or not reflect_budget.charge_const_step(c, keyword) {
+        return Checked.bare(Outcome.reported(keyword));
+    }
+    for i in range(len(arms)) {
+        let types = reflect_pats.match_type_pat(c, patterns[i], ty);
+        if types is not None {
+            let (kind, body) = ("`const match` arm", arms[i].body);
+            return reflect_taken.check_taken(
+                c,
+                Construct.ConstMatch,
+                keyword,
+                kind,
+                body,
+                types,
+                ctx,
+            );
+        }
+    }
+    let name = c.types.name(ty);
+    let diag = diag_types.Diagnostic.error(f"`const match` on type `{name}` has no matching arm");
+    diag.add_label(subject.span, f"no arm matches `{name}`");
+    diag.add_help(f"add an arm for `{name}` or a wildcard `_ => {{ ... }}` arm");
+    c.error(diag);
+    return Checked.bare(Outcome.reported(keyword));
+}
+
+# Puts off a `const match` on a type that depends on a type parameter.
+fn defer_arms(
+    c: Checker,
+    dispatch: ConstMatch,
+    arms: list<ConstMatchArm>,
+    ctx: Context,
+) -> Checked {
+    for arm in arms {
+        let binders: list<str> = [];
+        collect_binders(arm.pattern, binders);
+        reflect_defer.defer_block(c, arm.body, [], binders, not ctx.discards());
+    }
+    c.assume_const_match_ran(dispatch);
+    return reflect_defer.deferred_value(ctx, dispatch.keyword);
+}
+
+# Adds the names that `pat` binds types to, in the order they are written.
+fn collect_binders(pat: TypePattern, out: list<str>) {
+    match pat.kind {
+        TypePatternKind.Binder(name) => { out.append(name.as_str()); }
+        TypePatternKind.List(inner) => { collect_binders(inner, out); }
+        TypePatternKind.Set(inner) => { collect_binders(inner, out); }
+        TypePatternKind.Optional(inner) => { collect_binders(inner, out); }
+        TypePatternKind.Dict(key, value) => {
+            collect_binders(key, out);
+            collect_binders(value, out);
+        }
+        TypePatternKind.Result(ok, err) => {
+            collect_binders(ok, out);
+            collect_binders(err, out);
+        }
+        _ => {}
+    }
+}

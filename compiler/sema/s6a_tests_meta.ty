@@ -3,215 +3,250 @@
 import sema.s6a_tests_support as tests;
 
 fn test_reads_of_a_struct() {
-    tests.check(
+    tests.rejects(
         "reads: of a struct",
-        [],
+        ["struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }"],
         "(s: S, t: tuple<int, str>)",
         [
             "const for f in @fields(S) {",
-            "    @field(s, f);",
-            "    @field(t, f);",
-            "    @field(1, f);",
+            "    let a = @field(s, f);",
+            "    let a = @field(t, f);",
+            "    let a = @field(1, f);",
             "}",
         ],
         [
-            "s.a: int",
-            "rejected",
-            "rejected",
-            "s.b: str",
-            "rejected",
-            "rejected",
-            "s.c: float | None",
-            "rejected",
-            "rejected",
-            "s.d: float",
-            "rejected",
-            "rejected",
             "`@field` descriptor `f` belongs to `S`, not `tuple<int, str>` / ^[@field(t, f)] target has type `tuple<int, str>`",
             "`@field` descriptor `f` belongs to `S`, not `int` / ^[@field(1, f)] target has type `int`",
         ],
     );
 }
 
-fn test_reads_of_a_tuple() {
-    tests.check(
-        "reads: of a tuple",
-        [],
-        "(s: S, t: tuple<int, str>, o: tuple<int, int>)",
+fn test_reads_of_a_struct_what_is_right() {
+    tests.accepts(
+        "reads: of a struct, what is right",
+        ["struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }"],
+        "(s: S, t: tuple<int, str>)",
         [
-            "const for m in @tuple_fields(tuple<int, str>) {",
-            "    @field(t, m);",
-            "    @field(s, m);",
-            "    @field(o, m);",
+            "const for f in @fields(S) {",
+            "    print(@field(s, f));",
             "}",
         ],
         [
-            "t[0]: int",
-            "rejected",
-            "rejected",
-            "t[1]: str",
-            "rejected",
-            "rejected",
+            "fn f(s: S, t: tuple<int, str>) -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  print(s:S.a:int):None",
+            "  print(s:S.b:str):None",
+            "  print(s:S.c:float | None):None",
+            "  print(s:S.d:float):None",
+        ],
+    );
+}
+
+fn test_reads_of_a_tuple() {
+    tests.rejects(
+        "reads: of a tuple",
+        ["struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }"],
+        "(s: S, t: tuple<int, str>, o: tuple<int, int>)",
+        [
+            "const for m in @tuple_fields(tuple<int, str>) {",
+            "    let a = @field(t, m);",
+            "    let a = @field(s, m);",
+            "    let a = @field(o, m);",
+            "}",
+        ],
+        [
             "`@field` descriptor `m` belongs to `tuple<int, str>`, not `S` / ^[@field(s, m)] target has type `S`",
             "`@field` descriptor `m` belongs to `tuple<int, str>`, not `tuple<int, int>` / ^[@field(o, m)] target has type `tuple<int, int>`",
         ],
     );
 }
 
-fn reads_of_a_payload() -> list<str> {
-    return [
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "(u: U).B.0: int",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "(u: U).B.1: str",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "(u: U).B.0: int",
-        "rejected",
-        "(u: U).B.1: str",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "(u: U).C.0: int",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "(u: U).C.1: str",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "(u: U).C.0: int",
-        "rejected",
-        "(u: U).C.1: str",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "rejected",
-        "`@field` descriptor `f` belongs to variant `U.B`, not active variant `U.A` / ^[@field(p, f)] active payload belongs to `U.A`",
-        "`@field` descriptor `f` belongs to `U.B`, not `S` / ^[@field(s, f)] target has type `S`",
-        "`@field` descriptor `f` belongs to variant `U.C`, not active variant `U.A` / ^[@field(p, f)] active payload belongs to `U.A`",
-        "`@field` descriptor `f` belongs to `U.C`, not `S` / ^[@field(s, f)] target has type `S`",
-        "`@field` descriptor `f` belongs to variant `Opt.Yes`, not active variant `U.A` / ^[@field(p, f)] active payload belongs to `U.A`",
-        "`@field` descriptor `f` belongs to `E2`, not active variant `U.A` / ^[@field(p, f)] active payload belongs to `U.A`",
-        "`@field` descriptor `m` belongs to `tuple<int, str>`, not active variant `U.A` / ^[@field(p, m)] active payload belongs to `U.A`",
-        "`m` is a pure `enum` member descriptor, not a field descriptor / ^[m] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
-    ];
-}
-
-fn reads_of_a_payload_2() -> list<str> {
-    return [
-        "`@field` on a union requires a payload handle from `const match ... as v(payload)` / ^[u] this is a union value, not a payload handle",
-        "`v` is a union variant descriptor, not a field descriptor / ^[v] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
-        "`p` is a variant payload handle, not a field descriptor / ^[p] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
-        "`w` is not a compile-time field descriptor / ^[w] expected a field descriptor from `const for` or `const build`",
-        "`@field` descriptor `f` belongs to variant `U.C`, not active variant `U.B` / ^[@field(p, f)] active payload belongs to `U.B`",
-        "`@field` descriptor `f` belongs to variant `Opt.Yes`, not active variant `U.B` / ^[@field(p, f)] active payload belongs to `U.B`",
-        "`@field` descriptor `f` belongs to `E2`, not active variant `U.B` / ^[@field(p, f)] active payload belongs to `U.B`",
-        "`@field` descriptor `m` belongs to `tuple<int, str>`, not active variant `U.B` / ^[@field(p, m)] active payload belongs to `U.B`",
-        "`@field` descriptor `f` belongs to variant `U.B`, not active variant `U.C` / ^[@field(p, f)] active payload belongs to `U.C`",
-        "`@field` descriptor `f` belongs to variant `Opt.Yes`, not active variant `U.C` / ^[@field(p, f)] active payload belongs to `U.C`",
-        "`@field` descriptor `f` belongs to `E2`, not active variant `U.C` / ^[@field(p, f)] active payload belongs to `U.C`",
-        "`@field` descriptor `m` belongs to `tuple<int, str>`, not active variant `U.C` / ^[@field(p, m)] active payload belongs to `U.C`",
-    ];
+fn test_reads_of_a_tuple_what_is_right() {
+    tests.accepts(
+        "reads: of a tuple, what is right",
+        ["struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }"],
+        "(s: S, t: tuple<int, str>, o: tuple<int, int>)",
+        [
+            "const for m in @tuple_fields(tuple<int, str>) {",
+            "    print(@field(t, m));",
+            "}",
+        ],
+        [
+            "fn f(s: S, t: tuple<int, str>, o: tuple<int, int>) -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  print(t:tuple<int, str>[0]:int):None",
+            "  print(t:tuple<int, str>[1]:str):None",
+        ],
+    );
 }
 
 fn test_reads_of_a_payload() {
-    tests.check(
+    tests.rejects(
         "reads: of a payload",
-        ["struct E2 { a: int }", "union Opt<A> { No, Yes(A) }"],
+        [
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+            "struct E2 { a: int }",
+            "union Opt<A> { No, Yes(A) }",
+        ],
         "(u: U, w: U, o: Opt<int>, s: S)",
         [
             "const match u as v(p) {",
             "    const for f in @variant_fields(v) {",
-            "        @field(p, f);",
-            "        @field(u, f);",
-            "        @field(p, v);",
-            "        @field(p, p);",
-            "        @field(p, w);",
+            "        let a = @field(p, f);",
+            "        let a = @field(u, f);",
+            "        let a = @field(p, v);",
+            "        let a = @field(p, p);",
+            "        let a = @field(p, w);",
             "    }",
             "    const match w as q(r) {",
             "        const for f in @variant_fields(q) {",
-            "            @field(p, f);",
-            "            @field(s, f);",
+            "            let a = @field(p, f);",
+            "            let a = @field(s, f);",
             "        }",
             "    }",
             "    const match o as q(r) {",
             "        const for f in @variant_fields(q) {",
-            "            @field(p, f);",
+            "            let a = @field(p, f);",
             "        }",
             "    }",
             "    const for f in @fields(E2) {",
-            "        @field(p, f);",
+            "        let a = @field(p, f);",
             "    }",
             "    const for m in @tuple_fields(tuple<int, str>) {",
-            "        @field(p, m);",
+            "        let a = @field(p, m);",
             "    }",
             "    const for m in @members(E) {",
-            "        @field(p, m);",
+            "        let a = @field(p, m);",
             "    }",
             "}",
         ],
-        reads_of_a_payload() + reads_of_a_payload_2(),
+        [
+            "`@field` descriptor `f` belongs to variant `U.B`, not active variant `U.A` / ^[@field(p, f)] active payload belongs to `U.A`",
+            "`@field` descriptor `f` belongs to `U.B`, not `S` / ^[@field(s, f)] target has type `S`",
+            "`@field` descriptor `f` belongs to variant `U.C`, not active variant `U.A` / ^[@field(p, f)] active payload belongs to `U.A`",
+            "`@field` descriptor `f` belongs to `U.C`, not `S` / ^[@field(s, f)] target has type `S`",
+            "`@field` descriptor `f` belongs to variant `Opt.Yes`, not active variant `U.A` / ^[@field(p, f)] active payload belongs to `U.A`",
+            "`@field` descriptor `f` belongs to `E2`, not active variant `U.A` / ^[@field(p, f)] active payload belongs to `U.A`",
+            "`@field` descriptor `m` belongs to `tuple<int, str>`, not active variant `U.A` / ^[@field(p, m)] active payload belongs to `U.A`",
+            "`m` is a pure `enum` member descriptor, not a field descriptor / ^[m] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
+            "`@field` on a union requires a payload handle from `const match ... as v(payload)` / ^[u] this is a union value, not a payload handle",
+            "`v` is a union variant descriptor, not a field descriptor / ^[v] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
+            "`p` is a variant payload handle, not a field descriptor / ^[p] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
+            "`w` is not a compile-time field descriptor / ^[w] expected a field descriptor from `const for` or `const build`",
+            "`@field` descriptor `f` belongs to variant `U.C`, not active variant `U.B` / ^[@field(p, f)] active payload belongs to `U.B`",
+            "`@field` descriptor `f` belongs to variant `Opt.Yes`, not active variant `U.B` / ^[@field(p, f)] active payload belongs to `U.B`",
+            "`@field` descriptor `f` belongs to `E2`, not active variant `U.B` / ^[@field(p, f)] active payload belongs to `U.B`",
+            "`@field` descriptor `m` belongs to `tuple<int, str>`, not active variant `U.B` / ^[@field(p, m)] active payload belongs to `U.B`",
+            "`@field` descriptor `f` belongs to variant `U.B`, not active variant `U.C` / ^[@field(p, f)] active payload belongs to `U.C`",
+            "`@field` descriptor `f` belongs to variant `Opt.Yes`, not active variant `U.C` / ^[@field(p, f)] active payload belongs to `U.C`",
+            "`@field` descriptor `f` belongs to `E2`, not active variant `U.C` / ^[@field(p, f)] active payload belongs to `U.C`",
+            "`@field` descriptor `m` belongs to `tuple<int, str>`, not active variant `U.C` / ^[@field(p, m)] active payload belongs to `U.C`",
+        ],
+    );
+}
+
+fn test_reads_of_a_payload_what_is_right() {
+    tests.accepts(
+        "reads: of a payload, what is right",
+        [
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+            "struct E2 { a: int }",
+            "union Opt<A> { No, Yes(A) }",
+        ],
+        "(u: U, w: U, o: Opt<int>, s: S)",
+        [
+            "const match u as v(p) {",
+            "    const for f in @variant_fields(v) {",
+            "        print(@field(p, f));",
+            "    }",
+            "    const match w as q(r) {",
+            "        const for f in @variant_fields(q) {",
+            "        }",
+            "    }",
+            "    const match o as q(r) {",
+            "        const for f in @variant_fields(q) {",
+            "        }",
+            "    }",
+            "    const for f in @fields(E2) {",
+            "    }",
+            "    const for m in @tuple_fields(tuple<int, str>) {",
+            "    }",
+            "    const for m in @members(E) {",
+            "    }",
+            "}",
+        ],
+        [
+            "fn f(u: U, w: U, o: Opt<int>, s: S) -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local const.subj.4: U",
+            "  local const.subj.5: U",
+            "  local const.subj.6: Opt<int>",
+            "  local const.subj.7: U",
+            "  local const.subj.8: Opt<int>",
+            "  local const.subj.9: U",
+            "  local const.subj.10: Opt<int>",
+            "  const.subj.4 = u:U",
+            "  switch tag(const.subj.4:U):int:",
+            "    case 0:",
+            "      const.subj.5 = w:U",
+            "      switch tag(const.subj.5:U):int:",
+            "        case 0:",
+            "        case 1:",
+            "        default:",
+            "      const.subj.6 = o:Opt<int>",
+            "      switch tag(const.subj.6:Opt<int>):int:",
+            "        case 0:",
+            "        default:",
+            "    case 1:",
+            "      print(const.subj.4:U.B.0:int):None",
+            "      print(const.subj.4:U.B.1:str):None",
+            "      const.subj.7 = w:U",
+            "      switch tag(const.subj.7:U):int:",
+            "        case 0:",
+            "        case 1:",
+            "        default:",
+            "      const.subj.8 = o:Opt<int>",
+            "      switch tag(const.subj.8:Opt<int>):int:",
+            "        case 0:",
+            "        default:",
+            "    default:",
+            "      print(const.subj.4:U.C.n:int):None",
+            "      print(const.subj.4:U.C.s:str):None",
+            "      const.subj.9 = w:U",
+            "      switch tag(const.subj.9:U):int:",
+            "        case 0:",
+            "        case 1:",
+            "        default:",
+            "      const.subj.10 = o:Opt<int>",
+            "      switch tag(const.subj.10:Opt<int>):int:",
+            "        case 0:",
+            "        default:",
+        ],
     );
 }
 
 fn test_reads_of_other_values() {
-    tests.check(
+    tests.rejects(
         "reads: of other values",
-        ["struct E2 { a: int }"],
+        [
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+            "struct E2 { a: int }",
+        ],
         "(s: S, u: U, e: E)",
         [
             "const for f in @fields(E2) {",
-            "    @field(u, f);",
-            "    @field(e, f);",
-            "    @field(nope, f);",
-            "    @field(s, f);",
+            "    let a = @field(u, f);",
+            "    let a = @field(e, f);",
+            "    let a = @field(nope, f);",
+            "    let a = @field(s, f);",
             "}",
-            "@field(s, s);",
-            "@field(nope, zz);",
+            "let a = @field(s, s);",
+            "let a = @field(nope, zz);",
         ],
         [
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
             "`@field` on a union requires a payload handle from `const match ... as v(payload)` / ^[u] this is a union value, not a payload handle",
             "`@field` cannot be used on pure `enum` `E` / ^[e] pure enums have no payload fields",
             "cannot find value `nope` in this scope / ^[nope] not found in this scope",
@@ -224,42 +259,37 @@ fn test_reads_of_other_values() {
 }
 
 fn test_reads_with_other_descriptors() {
-    tests.check(
+    tests.rejects(
         "reads: with other descriptors",
-        [],
+        [
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+        ],
         "(s: S, u: U)",
         [
             "const match u as v(p) {",
-            "    @field(s, v);",
-            "    @field(s, p);",
+            "    let a = @field(s, v);",
+            "    let a = @field(s, p);",
             "}",
             "const for m in @members(E) {",
-            "    @field(s, m);",
-            "    @field(1, m);",
+            "    let a = @field(s, m);",
+            "    let a = @field(1, m);",
             "}",
             "const for f in @variant_fields(v) { }",
         ],
         [
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
             "`v` is a union variant descriptor, not a field descriptor / ^[v] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
             "`p` is a variant payload handle, not a field descriptor / ^[p] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
             "`m` is a pure `enum` member descriptor, not a field descriptor / ^[m] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
             "`m` is a pure `enum` member descriptor, not a field descriptor / ^[m] expected a field descriptor from `@fields(...)`, `@tuple_fields(...)`, `@variant_fields(...)`, or `const build`",
+            "`v` is not a union variant descriptor / ^[v] expected a variant descriptor from `@variants(...)` or `const match ... as v(payload)`",
         ],
     );
 }
 
 fn test_writes_a_struct() {
-    tests.check(
+    tests.rejects(
         "writes: a struct",
         [
             "struct L { a: int, b: list<int> }",
@@ -283,14 +313,6 @@ fn test_writes_a_struct() {
             "}",
         ],
         [
-            "s.a = 1: int",
-            "no store",
-            "s.a = rejected",
-            "o.a = None: float | None",
-            "no store",
-            "o.a = some(2.5): float | None",
-            "l.a = rejected",
-            "l.b = another value: list<int>",
             "mismatched types: expected `int`, found `str` / ^[\"a\"] expected `int`, found `str`",
             "cannot find value `nope` in this scope / ^[nope] not found in this scope",
             "mismatched types: expected `float | None`, found `int` / ^[2] expected `float | None`, found `int`",
@@ -299,10 +321,46 @@ fn test_writes_a_struct() {
     );
 }
 
+fn test_writes_a_struct_what_is_right() {
+    tests.accepts(
+        "writes: a struct, what is right",
+        [
+            "struct L { b: list<int> }",
+            "struct E2 { a: int }",
+            "struct O { a: float | None }",
+        ],
+        "(s: E2, o: O, l: L)",
+        [
+            "const for f in @fields(E2) {",
+            "    @field(s, f) = 1;",
+            "}",
+            "const for f in @fields(O) {",
+            "    @field(o, f) = None;",
+            "    @field(o, f) = 2.5;",
+            "}",
+            "const for f in @fields(L) {",
+            "    @field(l, f) = [];",
+            "}",
+        ],
+        [
+            "fn f(s: E2, o: O, l: L) -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  s:E2.a = 1:int",
+            "  o:O.a = None:float | None",
+            "  o:O.a = some(2.5:float):float | None",
+            "  l:L.b = []:list<int>",
+        ],
+    );
+}
+
 fn test_writes_other_places() {
-    tests.check(
+    tests.rejects(
         "writes: other places",
-        ["struct E2 { a: int }"],
+        [
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+            "struct E2 { a: int }",
+        ],
         "(s: S, t: tuple<int, str>, u: U, e: E)",
         [
             "const for f in @fields(E2) {",
@@ -320,19 +378,6 @@ fn test_writes_other_places() {
             "@field(s, s) = 1;",
         ],
         [
-            "no store",
-            "no store",
-            "no store",
-            "no store",
-            "no store",
-            "no store",
-            "no store",
-            "no store",
-            "no store",
-            "no store",
-            "no store",
-            "no store",
-            "no store",
             "`@field` descriptor `f` belongs to `E2`, not `S` / ^[@field(s, f)] target has type `S`",
             "cannot assign to a tuple member via `@field` / ^[@field(t, f)] tuple members are immutable",
             "cannot assign to a union variant payload field via `@field` / ^[@field(u, f)] union variant payloads are immutable",
@@ -349,27 +394,25 @@ fn test_writes_other_places() {
 }
 
 fn test_type_names_types() {
-    tests.check(
+    tests.rejects(
         "type names: types",
-        ["struct Box<A> { a: A }"],
+        [
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+            "struct Box<A> { a: A }",
+        ],
         "()",
         [
-            "@type_name(int);",
-            "@type_name(None);",
-            "@type_name(list<dict<str, S | None>>);",
-            "@type_name(tuple<U, E>);",
-            "@type_name(Result<Box<int>, str>);",
-            "@type_name(set<bytes>);",
-            "@type_name(nope);",
+            "let a = @type_name(int);",
+            "let a = @type_name(None);",
+            "let a = @type_name(list<dict<str, S | None>>);",
+            "let a = @type_name(tuple<U, E>);",
+            "let a = @type_name(Result<Box<int>, str>);",
+            "let a = @type_name(set<bytes>);",
+            "let a: int = @type_name(nope);",
         ],
         [
-            "\"int\": str",
-            "\"None\": str",
-            "\"list<dict<str, S | None>>\": str",
-            "\"tuple<U, E>\": str",
-            "\"Result<Box<int>, str>\": str",
-            "rejected",
-            "rejected",
             "`bytes` cannot be a set element / ^[set<bytes>] `bytes` is not hashable / note: `bytes` is mutable and does not implement `Hash`; use a `str` key, such as the `Ok` value of `b.decode()`, or `repr(b)` for arbitrary binary data / help: keys must be `int`, `bool`, `str`, a tuple of those, or a struct, union or enum that implements `Eq` and `Hash`",
             "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
         ],
@@ -377,27 +420,24 @@ fn test_type_names_types() {
 }
 
 fn test_tags_values() {
-    tests.check(
+    tests.rejects(
         "tags: values",
-        [],
+        [
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+        ],
         "(u: U, e: E, o: U | None, s: S)",
         [
-            "@union_tag(u);",
-            "@union_tag(e);",
-            "@union_tag(E.X);",
-            "@union_tag(o);",
-            "@union_tag(s);",
-            "@union_tag(1);",
-            "@union_tag(nope);",
+            "let a = @union_tag(u);",
+            "let a = @union_tag(e);",
+            "let a = @union_tag(E.X);",
+            "let a = @union_tag(o);",
+            "let a = @union_tag(s);",
+            "let a = @union_tag(1);",
+            "let a = @union_tag(nope);",
         ],
         [
-            "tag(u): int",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
-            "rejected",
             "`@union_tag(...)` requires a `union` value, found `enum` `E` / ^[e] expected a `union`, found pure `enum` `E` / help: use `e.ordinal` on a pure `enum`",
             "`@union_tag(...)` requires a `union` value, found `enum` `E` / ^[E.X] expected a `union`, found pure `enum` `E` / help: use `x.ordinal` on a pure `enum`",
             "`@union_tag(...)` requires a `union` value, found `U | None` / ^[o] expected a `union`, found `U | None`",
@@ -409,7 +449,7 @@ fn test_tags_values() {
 }
 
 fn test_messages_messages() {
-    tests.check(
+    tests.rejects(
         "messages: messages",
         [],
         "(s: str)",
@@ -422,7 +462,6 @@ fn test_messages_messages() {
             "@compile_error(None);",
         ],
         [
-            "rejected",
             "a message / ^[@compile_error(\"a message\")] compile-time error triggered here",
             "two parts / ^[@compile_error(\"two \" + \"parts\")] compile-time error triggered here",
             "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
@@ -434,33 +473,31 @@ fn test_messages_messages() {
 }
 
 fn test_opaque_type_parameters() {
-    tests.check(
+    tests.rejects(
         "opaque: type parameters",
-        ["struct E2 { a: int }", "union Opt<A> { No, Yes(A) }"],
+        [
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "struct E2 { a: int }",
+            "union Opt<A> { No, Yes(A) }",
+        ],
         "<T, K: Eq>(x: T, y: list<K>, o: Opt<T>, u: U)",
         [
-            "@type_name(T);",
-            "@type_name(list<K>);",
-            "@type_name(int);",
-            "@union_tag(x);",
-            "@union_tag(o);",
-            "@union_tag(y);",
-            "@union_tag(u);",
+            "let a = @type_name(T);",
+            "let a = @type_name(list<K>);",
+            "let a = @type_name(int);",
+            "let a = @union_tag(x);",
+            "let a: str = @union_tag(o);",
+            "let a = @union_tag(1);",
+            "let a = @union_tag(y);",
+            "let a = @union_tag(u);",
             "const for f in @fields(E2) {",
-            "    @field(x, f);",
-            "    @field(y, f);",
+            "    let a = @field(x, f);",
+            "    let a = @field(y, f);",
             "}",
         ],
         [
-            "\"\": str",
-            "\"\": str",
-            "\"int\": str",
-            "0: int",
-            "0: int",
-            "0: int",
-            "tag(u): int",
-            "rejected",
-            "rejected",
+            "mismatched types: expected `str`, found `int` / ^[@union_tag(o)] expected `str`, found `int`",
+            "`@union_tag(...)` requires a `union` value, found `int` / ^[1] expected a `union`, found `int`",
             "`@field` descriptor `f` belongs to `E2`, not `T` / ^[@field(x, f)] target has type `T`",
             "`@field` descriptor `f` belongs to `E2`, not `list<K>` / ^[@field(y, f)] target has type `list<K>`",
         ],
@@ -469,11 +506,15 @@ fn test_opaque_type_parameters() {
 
 pub fn run() {
     test_reads_of_a_struct();
+    test_reads_of_a_struct_what_is_right();
     test_reads_of_a_tuple();
+    test_reads_of_a_tuple_what_is_right();
     test_reads_of_a_payload();
+    test_reads_of_a_payload_what_is_right();
     test_reads_of_other_values();
     test_reads_with_other_descriptors();
     test_writes_a_struct();
+    test_writes_a_struct_what_is_right();
     test_writes_other_places();
     test_type_names_types();
     test_tags_values();

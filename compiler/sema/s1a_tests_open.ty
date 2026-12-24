@@ -67,8 +67,3 @@ pub fn open(decls: list<str>, sig: str, body: list<str>) -> Opened {
     let _ = tests.open_function(merged.program.checker, decl);
     return Opened(merged=merged, decl=decl);
 }
-
-# The diagnostic of `text`, which needs a pass that is not ported yet.
-pub fn missing(what: str, text: str) -> str {
-    return f"{what} cannot be checked by this compiler yet / ^[{text}] the checking pass for this is not ported";
-}

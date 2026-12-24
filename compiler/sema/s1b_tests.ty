@@ -1,18 +1,16 @@
 # Self-tests of the check of whole programs: values, blocks, control flow, stores,
 # calls, declarations, methods, structs, containers, declared traits, `Result`, `bytes`,
-# the standard library, C functions, unions and enums, `match`, generic items, the base of
-# compile-time reflection, and what is not ported yet.
+# the standard library, C functions, unions and enums, `match`, generic items, and
+# compile-time reflection.
 
 import sema.s1b_tests_blocks;
 import sema.s1b_tests_calls;
 import sema.s1b_tests_decls;
 import sema.s1b_tests_errors;
 import sema.s1b_tests_flow;
-import sema.s1b_tests_hooks;
 import sema.s1b_tests_methods;
 import sema.s1b_tests_nodes;
 import sema.s1b_tests_scopes;
-import sema.s1b_tests_standins;
 import sema.s1b_tests_stores;
 import sema.s1b_tests_values;
 import sema.s1b_tests_wording;
@@ -25,6 +23,7 @@ import sema.s4b_tests;
 import sema.s4c_tests;
 import sema.s5_tests;
 import sema.s6a_tests;
+import sema.s6b_tests;
 
 pub fn run_s1b_self_test() {
     s1b_tests_values.run();
@@ -37,8 +36,6 @@ pub fn run_s1b_self_test() {
     s1b_tests_methods.run();
     s1b_tests_errors.run();
     s1b_tests_nodes.run();
-    s1b_tests_hooks.run();
-    s1b_tests_standins.run();
     s1b_tests_wording.run();
     s2a_tests.run();
     s2b_tests.run();
@@ -49,4 +46,5 @@ pub fn run_s1b_self_test() {
     s4c_tests.run();
     s5_tests.run();
     s6a_tests.run();
+    s6b_tests.run();
 }

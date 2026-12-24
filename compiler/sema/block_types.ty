@@ -62,6 +62,14 @@ impl Context {
     pub fn unknown() -> Context {
         return Context.Target(ty=types_defs.TYPE_ERROR, returns=False);
     }
+
+    # Whether the value of the code is dropped.
+    pub fn discards(self) -> bool {
+        match self {
+            Context.Discard(_) => { return True; }
+            Context.Target(..) | Context.NoTarget => { return False; }
+        }
+    }
 }
 
 # A checked block. `block` has its statements, without the store of its value.
@@ -99,13 +107,13 @@ pub struct SemiStmt {
     unused: diag_types.Diagnostic | None
 }
 
-# A value that ends a block, not stored yet: an expression, or an `if` or a `match`
-# whose branches store their own values. The tails of the compile-time constructs
-# join these with their pass.
+# A value that ends a block, not stored yet: an expression, or an `if`, a `match` or a
+# `const match x as v(payload)` whose branches store their own values.
 pub union Tail {
     Expr(HirExpr)
     If(cond: HirExpr, then: Checked, else_: Checked, span: tuple<int, int, int>)
     Match(MatchTail)
+    ConstSwitch(ConstSwitchTail)
 }
 
 # A checked `match` whose arms store their own values: its decision tree is built
@@ -127,6 +135,15 @@ pub struct ArmValue {
     pat: Pat
     locals: list<int>
     body: Checked
+}
+
+# A checked `const match x as v(payload)`: `subject` is `x`, which is stored in the hidden
+# `local`, and `arms` has the body checked for each variant in turn. `span` is the keyword.
+pub struct ConstSwitchTail {
+    local: int
+    subject: HirExpr
+    arms: list<Checked>
+    span: tuple<int, int, int>
 }
 
 # Where the value of a block is stored: dropped, as `e;` does, returned from the
@@ -171,6 +188,7 @@ impl Tail {
             Tail.Expr(value) => { return value.span; }
             Tail.If(span=span, ..) => { return span; }
             Tail.Match(tail) => { return tail.span; }
+            Tail.ConstSwitch(tail) => { return tail.span; }
         }
     }
 }

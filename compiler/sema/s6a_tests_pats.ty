@@ -4,133 +4,142 @@
 import sema.s6a_tests_support as tests;
 
 fn test_matching_the_kind_of_a_type() {
-    tests.check(
+    tests.accepts(
         "matching: the kind of a type",
-        ["import std.io.IoError;"],
+        [
+            "import std.io.IoError;",
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+        ],
         "()",
         [
             "const for m in @tuple_fields(tuple<S, U, E, tuple<int>, int, U | None, list<S>, IoError>) {",
             "    const match m.Type {",
-            "        struct => { }",
-            "        union => { }",
-            "        enum => { }",
-            "        tuple => { }",
-            "        _ => { }",
+            "        struct => { print(0); }",
+            "        union => { print(1); }",
+            "        enum => { print(2); }",
+            "        tuple => { print(3); }",
+            "        _ => { print(4); }",
             "    }",
             "}",
         ],
         [
-            "S takes arm 0",
-            "U takes arm 1",
-            "E takes arm 2",
-            "tuple<int> takes arm 3",
-            "int takes arm 4",
-            "U | None takes arm 4",
-            "list<S> takes arm 4",
-            "std.io.IoError takes arm 4",
+            "fn f() -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  print(0:int):None",
+            "  print(1:int):None",
+            "  print(2:int):None",
+            "  print(3:int):None",
+            "  print(4:int):None",
+            "  print(4:int):None",
+            "  print(4:int):None",
+            "  print(4:int):None",
         ],
     );
 }
 
 fn test_matching_containers() {
-    tests.check(
+    tests.rejects(
         "matching: containers",
         [],
         "()",
         [
             "const for m in @tuple_fields(tuple<list<int>, list<str>, set<int>, dict<int, str>, dict<str, int>, Result<int, str>, int | None, str>) {",
             "    const match m.Type {",
-            "        list<int> => { }",
-            "        list<K> => { }",
-            "        set<K> => { }",
-            "        dict<int, V> => { }",
-            "        dict<K, V> => { }",
-            "        Result<K, V> => { }",
-            "        K | None => { }",
+            "        list<int> => { print(0); }",
+            "        list<K> => { print(1, @type_name(K)); }",
+            "        set<K> => { print(2, @type_name(K)); }",
+            "        dict<int, V> => { print(3, @type_name(V)); }",
+            "        dict<K, V> => { print(4, @type_name(K), @type_name(V)); }",
+            "        Result<K, V> => { print(5, @type_name(K), @type_name(V)); }",
+            "        K | None => { print(6, @type_name(K)); }",
             "    }",
             "}",
         ],
         [
-            "list<int> takes arm 0",
-            "list<str> takes arm 1 K=str",
-            "set<int> takes arm 2 K=int",
-            "dict<int, str> takes arm 3 V=str",
-            "dict<str, int> takes arm 4 K=str V=int",
-            "Result<int, str> takes arm 5 K=int V=str",
-            "int | None takes arm 6 K=int",
-            "str takes no arm",
+            "`const match` on type `str` has no matching arm / ^[m.Type] no arm matches `str` / help: add an arm for `str` or a wildcard `_ => { ... }` arm",
         ],
     );
 }
 
 fn test_matching_types() {
-    tests.check(
+    tests.accepts(
         "matching: types",
-        [],
+        ["struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }"],
         "()",
         [
             "const for m in @tuple_fields(tuple<int, S, list<int>, set<str>, bytes, dict<int, str>, dict<int, int>, dict<str, str>>) {",
             "    const match m.Type {",
-            "        int => { }",
-            "        S => { }",
-            "        None => { }",
-            "        list<int> => { }",
-            "        set<_> => { }",
-            "        bytes => { }",
-            "        dict<_, str> => { }",
-            "        dict<int, _> => { }",
+            "        int => { print(0); }",
+            "        S => { print(1); }",
+            "        None => { print(2); }",
+            "        list<int> => { print(3); }",
+            "        set<_> => { print(4); }",
+            "        bytes => { print(5); }",
+            "        dict<_, str> => { print(6); }",
+            "        dict<int, _> => { print(7); }",
             "    }",
             "}",
         ],
         [
-            "int takes arm 0",
-            "S takes arm 1",
-            "list<int> takes arm 3",
-            "set<str> takes arm 4",
-            "bytes takes arm 5",
-            "dict<int, str> takes arm 6",
-            "dict<int, int> takes arm 7",
-            "dict<str, str> takes arm 6",
+            "fn f() -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  print(0:int):None",
+            "  print(1:int):None",
+            "  print(3:int):None",
+            "  print(4:int):None",
+            "  print(5:int):None",
+            "  print(6:int):None",
+            "  print(7:int):None",
+            "  print(6:int):None",
         ],
     );
 }
 
 fn test_matching_none() {
-    tests.check(
+    tests.accepts(
         "matching: None",
         [],
         "()",
         [
             "const match None {",
-            "    int => { }",
-            "    K | None => { }",
-            "    None => { }",
+            "    int => { print(0); }",
+            "    K | None => { print(1, @type_name(K)); }",
+            "    None => { print(2); }",
             "}",
         ],
-        ["None takes arm 2"],
+        [
+            "fn f() -> None [id=0, sym=ty_user_f, mod=<entry>]",
+            "  print(2:int):None",
+        ],
     );
 }
 
 fn test_matching_no_arm() {
-    tests.check(
+    tests.rejects(
         "matching: no arm",
         [],
         "()",
         [
             "const match int {",
-            "    str => { }",
-            "    list<_> => { }",
-            "    dict<K, V> => { }",
+            "    str => { print(0); }",
+            "    list<_> => { print(1); }",
+            "    dict<K, V> => { print(2, @type_name(K), @type_name(V)); }",
             "}",
         ],
-        ["int takes no arm"],
+        [
+            "`const match` on type `int` has no matching arm / ^[int] no arm matches `int` / help: add an arm for `int` or a wildcard `_ => { ... }` arm",
+        ],
     );
 }
 
 fn test_unreachable_kinds() {
-    tests.check(
+    tests.rejects(
         "unreachable: kinds",
-        [],
+        [
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+        ],
         "()",
         [
             "const for m in @tuple_fields(tuple<int>) {",
@@ -154,7 +163,6 @@ fn test_unreachable_kinds() {
             "}",
         ],
         [
-            "int takes arm 12",
             "unreachable `const match` arm / ^[S] this pattern is never matched / -[struct] already covered by this pattern",
             "unreachable `const match` arm / ^[struct] this pattern is never matched / -[struct] already covered by this pattern",
             "unreachable `const match` arm / ^[U] this pattern is never matched / -[union] already covered by this pattern",
@@ -170,9 +178,9 @@ fn test_unreachable_kinds() {
 }
 
 fn test_unreachable_one_argument() {
-    tests.check(
+    tests.rejects(
         "unreachable: one argument",
-        [],
+        ["struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }"],
         "()",
         [
             "const for m in @tuple_fields(tuple<int>) {",
@@ -196,7 +204,6 @@ fn test_unreachable_one_argument() {
             "}",
         ],
         [
-            "int takes no arm",
             "type pattern binding `S` shadows type `S` in scope / ^[S] `S` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == S`",
             "unreachable `const match` arm / ^[list<int>] this pattern is never matched / -[list<int>] already covered by this pattern",
             "unreachable `const match` arm / ^[list<bytes>] this pattern is never matched / -[list<K>] already covered by this pattern",
@@ -205,12 +212,13 @@ fn test_unreachable_one_argument() {
             "unreachable `const match` arm / ^[set<int>] this pattern is never matched / -[set<_>] already covered by this pattern",
             "unreachable `const match` arm / ^[int | None] this pattern is never matched / -[int | None] already covered by this pattern",
             "unreachable `const match` arm / ^[_ | None] this pattern is never matched / -[K | None] already covered by this pattern",
+            "`const match` on type `int` has no matching arm / ^[m.Type] no arm matches `int` / help: add an arm for `int` or a wildcard `_ => { ... }` arm",
         ],
     );
 }
 
 fn test_unreachable_two_arguments() {
-    tests.check(
+    tests.rejects(
         "unreachable: two arguments",
         [],
         "()",
@@ -233,17 +241,17 @@ fn test_unreachable_two_arguments() {
             "}",
         ],
         [
-            "int takes no arm",
             "unreachable `const match` arm / ^[dict<int, str>] this pattern is never matched / -[dict<int, str>] already covered by this pattern",
             "unreachable `const match` arm / ^[dict<int, int>] this pattern is never matched / -[dict<int, V>] already covered by this pattern",
             "unreachable `const match` arm / ^[Result<int, str>] this pattern is never matched / -[Result<_, str>] already covered by this pattern",
             "unreachable `const match` arm / ^[Result<bytes, _>] this pattern is never matched / -[Result<K, V>] already covered by this pattern",
+            "`const match` on type `int` has no matching arm / ^[m.Type] no arm matches `int` / help: add an arm for `int` or a wildcard `_ => { ... }` arm",
         ],
     );
 }
 
 fn test_unreachable_several_earlier_arms() {
-    tests.check(
+    tests.rejects(
         "unreachable: several earlier arms",
         [],
         "()",
@@ -256,14 +264,13 @@ fn test_unreachable_several_earlier_arms() {
             "}",
         ],
         [
-            "int takes arm 3",
             "unreachable `const match` arm / ^[list<int>] this pattern is never matched / -[list<int>] already covered by this pattern",
         ],
     );
 }
 
 fn test_unreachable_other_arguments() {
-    tests.check(
+    tests.rejects(
         "unreachable: other arguments",
         [],
         "()",
@@ -285,16 +292,19 @@ fn test_unreachable_other_arguments() {
             "}",
         ],
         [
-            "int takes no arm",
             "unreachable `const match` arm / ^[set<int>] this pattern is never matched / -[set<int>] already covered by this pattern",
+            "`const match` on type `int` has no matching arm / ^[m.Type] no arm matches `int` / help: add an arm for `int` or a wildcard `_ => { ... }` arm",
         ],
     );
 }
 
 fn test_unreachable_other_kinds_do_not_cover() {
-    tests.check(
+    tests.accepts(
         "unreachable: other kinds do not cover",
-        [],
+        [
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
+        ],
         "()",
         [
             "const for m in @tuple_fields(tuple<int>) {",
@@ -312,12 +322,12 @@ fn test_unreachable_other_kinds_do_not_cover() {
             "    }",
             "}",
         ],
-        ["int takes arm 9"],
+        ["fn f() -> None [id=0, sym=ty_user_f, mod=<entry>]"],
     );
 }
 
 fn test_unreachable_patterns_and_types() {
-    tests.check(
+    tests.rejects(
         "unreachable: patterns and types",
         [],
         "()",
@@ -338,18 +348,18 @@ fn test_unreachable_patterns_and_types() {
             "}",
         ],
         [
-            "int takes no arm",
             "unreachable `const match` arm / ^[list<int>] this pattern is never matched / -[list<int>] already covered by this pattern",
             "unreachable `const match` arm / ^[dict<int, str>] this pattern is never matched / -[dict<int, str>] already covered by this pattern",
             "unreachable `const match` arm / ^[Result<int, str>] this pattern is never matched / -[Result<int, str>] already covered by this pattern",
             "unreachable `const match` arm / ^[int | None] this pattern is never matched / -[int | None] already covered by this pattern",
             "unreachable `const match` arm / ^[set<int>] this pattern is never matched / -[set<int>] already covered by this pattern",
+            "`const match` on type `int` has no matching arm / ^[m.Type] no arm matches `int` / help: add an arm for `int` or a wildcard `_ => { ... }` arm",
         ],
     );
 }
 
 fn test_mistakes_optional_types() {
-    tests.check(
+    tests.rejects(
         "mistakes: optional types",
         [],
         "()",
@@ -366,21 +376,24 @@ fn test_mistakes_optional_types() {
             "}",
         ],
         [
-            "int takes no arm",
             "invalid optional type pattern `None | None` / ^[None | None] an optional type never wraps `None` or another optional",
             "invalid optional type pattern `int | None | None` / ^[int | None | None] an optional type never wraps `None` or another optional",
             "invalid optional type pattern `list<None | None>` / ^[list<None | None] an optional type never wraps `None` or another optional",
             "invalid optional type pattern `dict<int, None | None>` / ^[dict<int, None | None] an optional type never wraps `None` or another optional",
             "invalid optional type pattern `None | None` / ^[None | None] an optional type never wraps `None` or another optional",
+            "`const match` on type `int` has no matching arm / ^[m.Type] no arm matches `int` / help: add an arm for `int` or a wildcard `_ => { ... }` arm",
         ],
     );
 }
 
 fn test_mistakes_bindings() {
-    tests.check(
+    tests.rejects(
         "mistakes: bindings",
         [
             "import std.io.IoError;",
+            "struct S { a: int, b: str = \"x\", c: float | None = None, d: float = 1.5 }",
+            "union U { A, B(int, str), C(n: int, s: str) }",
+            "enum E { X, Y }",
             "struct Box<A> { a: A }",
             "union Opt<A> { No, Yes(A) }",
         ],
@@ -401,7 +414,6 @@ fn test_mistakes_bindings() {
             "}",
         ],
         [
-            "int takes no arm",
             "duplicate type binding `K` in pattern / ^[K] bound again here / -[K] first bound here / help: use distinct names and compare them with `const if K == V`",
             "type pattern binding `S` shadows type `S` in scope / ^[S] `S` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == S`",
             "type pattern binding `U` shadows type `U` in scope / ^[U] `U` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == U`",
@@ -410,12 +422,13 @@ fn test_mistakes_bindings() {
             "type pattern binding `Opt` shadows type `Opt` in scope / ^[Opt] `Opt` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == Opt`",
             "type pattern binding `IoError` shadows type `IoError` in scope / ^[IoError] `IoError` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == IoError`",
             "type pattern binding `Result` shadows type `Result` in scope / ^[Result] `Result` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == Result`",
+            "`const match` on type `int` has no matching arm / ^[m.Type] no arm matches `int` / help: add an arm for `int` or a wildcard `_ => { ... }` arm",
         ],
     );
 }
 
 fn test_mistakes_types() {
-    tests.check(
+    tests.rejects(
         "mistakes: types",
         ["struct Box<A> { a: A }"],
         "()",
@@ -433,18 +446,19 @@ fn test_mistakes_types() {
             "}",
         ],
         [
-            "int takes no arm",
+            "cannot find module `nope` / ^[nope] not an imported module / help: import it with `import nope`",
             "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
             "cannot find type `nope` in this scope / ^[nope<int] not a known type",
             "`Box` takes 1 type argument but 0 were supplied / ^[Box] wrong number of type arguments / help: write `Box<A>`",
             "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
             "`int` takes no type arguments / ^[int<str>] wrong number of type arguments",
+            "`const match` on type `int` has no matching arm / ^[m.Type] no arm matches `int` / help: add an arm for `int` or a wildcard `_ => { ... }` arm",
         ],
     );
 }
 
 fn test_parameters_type_parameters() {
-    tests.check(
+    tests.rejects(
         "parameters: type parameters",
         [],
         "<T, V: Eq>(x: T)",
@@ -471,7 +485,6 @@ fn test_parameters_type_parameters() {
             "}",
         ],
         [
-            "int takes arm 2",
             "type pattern binding `V` shadows type `V` in scope / ^[V] `V` already names a type in scope / help: rename the binding, or bind `Elem` and test `const if Elem == V`",
             "unreachable `const match` arm / ^[T] this pattern is never matched / -[T] already covered by this pattern",
             "unreachable `const match` arm / ^[list<list<T>>] this pattern is never matched / -[list<list<T>>] already covered by this pattern",

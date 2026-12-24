@@ -1,0 +1,239 @@
+# `const match x as v(payload) { ... }`: the body is checked once for each variant of the union
+# that `x` is, with `v` bound to the variant and `payload` to its fields, and becomes one `switch`
+# on the tag of `x`.
+#
+# As for the arms of a `match`, every copy of the body starts from the state before the construct,
+# and the states of those that fall through are joined.
+
+import ast.items.EnumKind;
+import ast.nodes.Block;
+import ast.nodes.ConstMatch;
+import ast.nodes.Expr;
+import ast.types.Ident;
+import diag.types as diag_types;
+import sema.block_branches.Branch;
+import sema.block_types.Checked;
+import sema.block_types.ConstSwitchTail;
+import sema.block_types.Construct;
+import sema.block_types.Context;
+import sema.block_types.Outcome;
+import sema.block_types.Sink;
+import sema.block_types.Tail;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.hir_nodes.HirSwitchArm;
+import sema.matching.ArmJoin;
+import sema.reflect_budget;
+import sema.reflect_defer;
+import sema.reflect_desc;
+import sema.reflect_opaque;
+import sema.reflect_vis;
+import sema.state.Checker;
+import sema.state_fn.ConstDescriptor;
+import sema.state_fn.Flow;
+import sema.types_defs;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+# The parts of `const match subject as variant(payload) { body }`.
+pub struct VariantMatchParts {
+    dispatch: ConstMatch
+    subject: Expr
+    variant: Ident
+    payload: Ident
+    body: Block
+}
+
+# The checked subject, a value of the union `enum_id`, and the hidden local it is stored in.
+struct Subject {
+    enum_id: int
+    local: int
+    value: HirExpr
+}
+
+pub fn check_const_variant_match(c: Checker, parts: VariantMatchParts, ctx: Context) -> Checked {
+    let keyword = parts.dispatch.keyword;
+    validate_binders(c, parts.variant, parts.payload);
+    let value = c.check_expr(parts.subject);
+    if c.generics.validating {
+        # What is wrong with the subject may be the same in no instance.
+        if value.ty == types_defs.TYPE_ERROR or reflect_opaque.contains_opaque_param(c, value.ty) {
+            let descs = [parts.variant, parts.payload];
+            reflect_defer.defer_block(c, parts.body, descs, [], not ctx.discards());
+            c.assume_const_match_ran(parts.dispatch);
+            return reflect_defer.deferred_value(ctx, keyword);
+        }
+    }
+    let at = parts.subject.span;
+    let enum_id = union_of(c, value.ty, at);
+    if enum_id is None {
+        c.assume_const_match_ran(parts.dispatch);
+        let outcome = if ctx.discards() { Outcome.Diverges } else { Outcome.reported(keyword) };
+        return Checked.bare(outcome);
+    }
+    reflect_vis.check_reflect_enum_visibility(c, enum_id, at);
+    let local = c.declare_hidden("const.subj", value.ty, at);
+    if not reflect_budget.enter_const_depth(c, keyword) {
+        return Checked.bare(Outcome.reported(keyword));
+    }
+    let subject = Subject(enum_id=enum_id, local=local, value=value);
+    let checked = expand_variants(c, parts, subject, ctx);
+    reflect_budget.leave_const_depth(c);
+    return checked;
+}
+
+fn validate_binders(c: Checker, variant: Ident, payload: Ident) {
+    reflect_desc.validate_descriptor_binder(c, variant);
+    if variant.as_str() != "_" and variant.as_str() == payload.as_str() {
+        let diag = reflect_desc.shadowing_diag(
+            payload,
+            "shadows the variant descriptor in the same header",
+        );
+        diag.add_secondary(variant.span, "previous descriptor bound here");
+        c.error(diag);
+    } else {
+        reflect_desc.validate_descriptor_binder(c, payload);
+    }
+}
+
+# The union that `ty`, the type of the subject written at `at`, is; `None` after reporting another
+# type.
+fn union_of(c: Checker, ty: int, at: tuple<int, int, int>) -> int | None {
+    let wanted = "`const match ... as v(payload)` requires a `union` value";
+    match c.types.get(ty) {
+        TypeKind.Error => {}
+        TypeKind.Enum(id) => {
+            if c.types.enum_info(id).kind == EnumKind.Union {
+                return id;
+            }
+            let found = c.types.name(ty);
+            let diag = diag_types.Diagnostic.error(f"{wanted}, found `enum` `{found}`");
+            diag.add_label(at, f"expected a `union`, found pure `enum` `{found}`");
+            diag.add_help(
+                "use `match` on a pure `enum`, or iterate its members with `@members(...)`",
+            );
+            c.error(diag);
+        }
+        _ => {
+            let found = c.types.name(ty);
+            let diag = diag_types.Diagnostic.error(f"{wanted}, found `{found}`");
+            diag.add_label(at, f"expected a `union`, found `{found}`");
+            c.error(diag);
+        }
+    }
+    return None;
+}
+
+# ---- Expanding ----
+
+fn expand_variants(
+    c: Checker,
+    parts: VariantMatchParts,
+    subject: Subject,
+    ctx: Context,
+) -> Checked {
+    let keyword = parts.dispatch.keyword;
+    let entry = c.save_flow_snapshot();
+    let visible = len(c.fn_state.locals);
+    let errors = c.generics.errors;
+    let arms: list<Checked> = [];
+    let branches: list<Branch> = [];
+    let join = ArmJoin.new();
+    for index in range(len(c.types.enum_info(subject.enum_id).variants)) {
+        c.restore_flow_snapshot(entry);
+        if not reflect_budget.charge_const_step(c, keyword) {
+            return Checked.bare(Outcome.reported(keyword));
+        }
+        let checked = check_variant(c, parts, subject, index, ctx);
+        branches.append(Branch.of("`const match` arm", parts.body, checked));
+        join.add(checked.outcome.flow(), c.save_flow_snapshot(), visible);
+        arms.append(checked);
+    }
+    # A union without variants was reported where it is declared.
+    if join.arms == 0 {
+        return Checked.bare(Outcome.reported(keyword));
+    }
+    let left = if join.flow.diverges() { entry } else { join.state };
+    c.restore_flow_snapshot(left);
+    let ty = c.judge_branches(Construct.ConstMatch, ctx, branches);
+    let tail = ConstSwitchTail(
+        local=subject.local,
+        subject=subject.value,
+        arms=arms,
+        span=keyword,
+    );
+    return outcome_of(c, tail, join.flow, ty, errors, ctx);
+}
+
+# Checks the body for the variant numbered `index`.
+fn check_variant(
+    c: Checker,
+    parts: VariantMatchParts,
+    subject: Subject,
+    index: int,
+    ctx: Context,
+) -> Checked {
+    let (variant, payload) = (parts.variant, parts.payload);
+    let bindings = c.fn_state.reflect.bindings;
+    let mark = len(bindings.entries);
+    if variant.as_str() != "_" {
+        let desc = ConstDescriptor.EnumVariant(enum_id=subject.enum_id, variant_idx=index);
+        bindings.push(variant.as_str(), desc, variant.span);
+    }
+    if payload.as_str() != "_" and payload.as_str() != variant.as_str() {
+        let handle = ConstDescriptor.VariantPayload(
+            local=subject.local,
+            enum_id=subject.enum_id,
+            variant_idx=index,
+        );
+        bindings.push(payload.as_str(), handle, payload.span);
+    }
+    let checked = c.check_block_in(parts.body, ctx);
+    while len(bindings.entries) > mark {
+        bindings.pop();
+    }
+    return checked;
+}
+
+# The result of the checked copies `tail`, which together leave with `flow` and are of the type
+# `ty`: `errors` errors were known before them.
+fn outcome_of(
+    c: Checker,
+    tail: ConstSwitchTail,
+    flow: Flow,
+    ty: int,
+    errors: int,
+    ctx: Context,
+) -> Checked {
+    let keyword = tail.span;
+    if flow == Flow.Falls and not ctx.discards() {
+        return Checked.bare(Outcome.Value(tail=Tail.ConstSwitch(tail), ty=ty));
+    }
+    let stmt = store_const_switch(c, tail, Sink.Discard);
+    let mut outcome = Outcome.Diverges;
+    if flow == Flow.Falls {
+        let unit = HirExpr.new(HirExprKind.Unit, types_defs.TYPE_UNIT, keyword);
+        outcome = Outcome.Value(tail=Tail.Expr(unit), ty=types_defs.TYPE_UNIT);
+    } else if ctx == Context.NoTarget and c.generics.errors > errors {
+        outcome = Outcome.reported(keyword);
+    }
+    return Checked(block=HirBlock(stmts=[stmt]), outcome=outcome);
+}
+
+# ---- Lowering ----
+
+# The statement that evaluates the subject into its local and switches on its tag, with the value
+# of each copy stored by `sink`. The last variant is the default.
+pub fn store_const_switch(c: Checker, tail: ConstSwitchTail, sink: Sink) -> HirStmt {
+    let blocks = [c.store(arm, sink) for arm in tail.arms];
+    let default = blocks.pop();
+    let cases = [HirSwitchArm(value=i, body=blocks[i]) for i in range(len(blocks))];
+    let read = HirExpr.new(HirExprKind.Local(tail.local), tail.subject.ty, tail.span);
+    let tag = HirExpr.new(HirExprKind.EnumTag(read), types_defs.TYPE_INT, tail.span);
+    return HirStmt.Group(HirBlock(stmts=[
+        HirStmt.Assign(local=tail.local, value=tail.subject),
+        HirStmt.Switch(scrutinee=tag, cases=cases, default=default),
+    ]));
+}

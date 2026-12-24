@@ -63,8 +63,6 @@ import sema.hir_program.HirFunction;
 import sema.hir_program.HirNativeOnlyUse;
 import sema.hir_program.HirProgram;
 import sema.hir_program.HirProtocols;
-import sema.hooks_flow;
-import sema.hooks_templates;
 import sema.matching;
 import sema.mod_driver;
 import sema.mod_imports.ImportMode;
@@ -72,12 +70,12 @@ import sema.must_use;
 import sema.protocols;
 import sema.protocols_keys;
 import sema.protocols_synth;
+import sema.reflect_checks;
 import sema.result;
 import sema.result_api;
 import sema.rules_builtins;
 import sema.rules_decls;
 import sema.rules_names;
-import sema.s1_hooks;
 import sema.state.Checker;
 import sema.stdlib;
 import sema.str_api;
@@ -138,8 +136,6 @@ fn check_modules(
     # generic method still to build, and its body may introduce another key type.
     c.check_instances(functions);
     register_key_protocols(c, seen_keys, functions, whole_file);
-    # Last, so that it knows what the checks reported themselves.
-    c.report_reflection_in_templates();
     return finish(c, functions, main, errors_before);
 }
 

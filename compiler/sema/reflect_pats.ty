@@ -248,6 +248,9 @@ fn resolve_optional(
         _ => {}
     }
     let arg = resolve_arg(c, inner, outer, bound);
+    if outer is not None {
+        return ResolvedTypePat.Optional(arg);
+    }
     let ty = match arg {
         ResolvedPatArg.Concrete(ty) => { ty }
         ResolvedPatArg.Dependent(ty=ty, ..) => { ty }
@@ -455,7 +458,7 @@ fn arg_subsumes(earlier: ResolvedPatArg, later: ResolvedPatArg) -> bool {
     match (earlier, later) {
         (ResolvedPatArg.Error, _) | (_, ResolvedPatArg.Error) => { return False; }
         (ResolvedPatArg.Wildcard, _) | (ResolvedPatArg.Binder(_), _) => { return True; }
-        (ResolvedPatArg.Concrete(a), ResolvedPatArg.Concrete(b)) => { return a == b; }
+        (ResolvedPatArg.Concrete(a), ResolvedPatArg.Concrete(b)) => { return is_same(a, b); }
         (ResolvedPatArg.Dependent(key=a, ..), ResolvedPatArg.Dependent(key=b, ..)) => {
             return a == b;
         }
@@ -470,10 +473,13 @@ fn covers_type(c: Checker, pat: ResolvedTypePat, ty: int) -> bool {
         return False;
     }
     for part in parts {
+        if part[1] == types_defs.TYPE_ERROR {
+            return False;
+        }
         match part[0] {
             ResolvedPatArg.Wildcard | ResolvedPatArg.Binder(_) => {}
             ResolvedPatArg.Concrete(wanted) => {
-                if wanted != part[1] {
+                if not is_same(wanted, part[1]) {
                     return False;
                 }
             }
@@ -507,8 +513,7 @@ fn is_whole_pattern(c: Checker, ty: int, pat: ResolvedTypePat) -> bool {
 
 # ---- Matching a type ----
 
-# The names `pat` binds, with their types, when it matches the type `subject`, which is not an
-# error.
+# The names `pat` binds, with their types, when it matches the type `subject`.
 pub fn match_type_pat(
     c: Checker,
     pat: ResolvedTypePat,
@@ -524,12 +529,12 @@ pub fn match_type_pat(
             ResolvedPatArg.Wildcard => {}
             ResolvedPatArg.Binder(name) => { bindings.append((name, part[1])); }
             ResolvedPatArg.Concrete(wanted) => {
-                if wanted != part[1] {
+                if not is_same(wanted, part[1]) {
                     return None;
                 }
             }
             ResolvedPatArg.Dependent(ty=wanted, ..) => {
-                if wanted != part[1] {
+                if not is_same(wanted, part[1]) {
                     return None;
                 }
             }
@@ -557,10 +562,16 @@ fn parts_matched(
         ResolvedTypePat.Optional(arg) => { return one_part(arg, c.types.as_optional(ty)); }
         ResolvedTypePat.Dict(key, value) => { return two_parts(key, value, c.types.as_dict(ty)); }
         ResolvedTypePat.Result(ok, err) => { return two_parts(ok, err, c.types.as_result(ty)); }
-        ResolvedTypePat.Concrete(wanted) => { return none_if_not(wanted == ty); }
-        ResolvedTypePat.Dependent(ty=wanted, ..) => { return none_if_not(wanted == ty); }
+        ResolvedTypePat.Concrete(wanted) => { return none_if_not(is_same(wanted, ty)); }
+        ResolvedTypePat.Dependent(ty=wanted, ..) => { return none_if_not(is_same(wanted, ty)); }
         ResolvedTypePat.Error => { return None; }
     }
+}
+
+# Whether two types are the same. A type with a mistake in it is the same as no other, not even as
+# another one with a mistake.
+fn is_same(a: int, b: int) -> bool {
+    return a == b and a != types_defs.TYPE_ERROR;
 }
 
 fn none_if_not(matches: bool) -> list<tuple<ResolvedPatArg, int>> | None {

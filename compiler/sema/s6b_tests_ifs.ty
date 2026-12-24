@@ -1,0 +1,264 @@
+# Self-tests of `const if`.
+
+import sema.s1b_tests_support as tests;
+
+fn test_the_branch_that_is_taken() {
+    tests.accepts(
+        "the branch that is taken",
+        [
+            "const K: int = 3;",
+            "fn f() -> int {",
+            "    const if K == 3 { print(\"then\"); } else { nope; }",
+            "    const if K == 4 { nope; } else const if K == 3 { print(\"elif\"); } else { nope; }",
+            "    const if K == 4 { nope; } else const if False { nope; } else { print(\"else\"); }",
+            "    const if K == 4 { nope; } else const if False { nope; }",
+            "    const if True { }",
+            "    const if True {",
+            "        let a = 1;",
+            "        print(a);",
+            "    }",
+            "    let a = 2;",
+            "    a",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "fn f() -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local a-1: int",
+            "  print(\"then\":str):None",
+            "  print(\"elif\":str):None",
+            "  print(\"else\":str):None",
+            "  a = 1:int",
+            "  print(a:int):None",
+            "  a-1 = 2:int",
+            "  return a-1:int",
+            "fn main() -> None [id=1, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_values() {
+    tests.accepts(
+        "values",
+        [
+            "fn f(x: int) -> str {",
+            "    let a = const if True { 1 } else { nope };",
+            "    let b: int | None = const if False { nope } else { x };",
+            "    let mut c = 1.5;",
+            "    c = const if int == str { \"s\" } else const if int == int { let d = x; print(d); 2.5 } else { nope };",
+            "    const if int != str {",
+            "        print(a, c);",
+            "        const if True { \"in\" } else { 1 }",
+            "    } else {",
+            "        1",
+            "    }",
+            "}",
+            "fn g() -> int | None { return const if True { 1 } else { \"a\" }; }",
+            "fn h() -> int { const if True { return 1; } else { 2 } }",
+            "fn main() {}",
+        ],
+        [
+            "fn f(x: int) -> str [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local b: int | None",
+            "  local c: float",
+            "  local d: int",
+            "  a = 1:int",
+            "  b = some(x:int):int | None",
+            "  c = 1.5:float",
+            "  d = x:int",
+            "  print(d:int):None",
+            "  c = 2.5:float",
+            "  print(a:int, c:float):None",
+            "  return \"in\":str",
+            "fn g() -> int | None [id=1, sym=ty_user_g, mod=<entry>]",
+            "  return some(1:int):int | None",
+            "fn h() -> int [id=2, sym=ty_user_h, mod=<entry>]",
+            "  return 1:int",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_what_a_branch_leaves_behind() {
+    tests.accepts(
+        "what a branch leaves behind",
+        [
+            "fn f(x: int | None) -> int {",
+            "    let a: int;",
+            "    const if True { a = 1; }",
+            "    let b: int;",
+            "    const if False { } else { b = 2; }",
+            "    const if True {",
+            "        if x is None { return a; }",
+            "    }",
+            "    let c: int;",
+            "    const if False { c = 3; return 1; } else { c = 4; }",
+            "    return a + b + c + x;",
+            "}",
+            "fn g() -> int {",
+            "    const if True { return 1; }",
+            "    nope_is_dead();",
+            "}",
+            "fn nope_is_dead() {}",
+            "fn main() {}",
+        ],
+        [
+            "fn f(x: int | None) -> int [id=0, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local b: int",
+            "  local c: int",
+            "  a = 1:int",
+            "  b = 2:int",
+            "  if (x:int | None is None):bool:",
+            "    return a:int",
+            "  c = 4:int",
+            "  return (((a:int + b:int):int + c:int):int + value(x:int | None):int):int",
+            "fn g() -> int [id=1, sym=ty_user_g, mod=<entry>]",
+            "  return 1:int",
+            "fn nope_is_dead() -> None [id=2, sym=ty_user_nope_is_dead, mod=<entry>]",
+            "fn main() -> None [id=3, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_what_a_branch_leaves_behind_when_it_does_not() {
+    tests.rejects(
+        "what a branch leaves behind, when it does not",
+        [
+            "fn f() -> int {",
+            "    let a: int;",
+            "    const if False { a = 1; }",
+            "    print(a);",
+            "    let b: int;",
+            "    const if True { b = 1; return b; }",
+            "    print(b);",
+            "    let c = const if True { return 1; } else { 2 };",
+            "    c",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "use of possibly-uninitialized variable `a` / ^[a] `a` may be uninitialized here / -[a] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "use of possibly-uninitialized variable `b` / ^[b] `b` may be uninitialized here / -[b] it is only assigned on some paths / note: every path reaching a read must assign the variable, see DESIGN.md section 3.4",
+            "cannot infer the type of this `const if`: every branch exits / ^[const if True { return 1; } else { 2 }] no branch of this `const if` produces a value / help: use a `const if` statement, or annotate the type",
+        ],
+    );
+}
+
+fn test_no_else() {
+    tests.rejects(
+        "no `else`",
+        [
+            "struct S { a: int }",
+            "fn f(x: int) -> S {",
+            "    let a = const if True { 1 };",
+            "    let b: int = const if False { 1 };",
+            "    let c: nope = const if True { 1 };",
+            "    let mut d = 1;",
+            "    d = const if False { 1 } else const if True { 2 };",
+            "    const if False { S(a=1) }",
+            "}",
+            "fn g() -> int { let a = const if False { 1 }; }",
+            "fn main() {}",
+        ],
+        [
+            "a `const if` used as a value must have an `else` branch / ^[const if True { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
+            "a `const if` used as a value must have an `else` branch / ^[const if False { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value of type `int`",
+            "cannot find type `nope` in this scope / ^[nope] not a known type / help: M2 has `int`, `float`, `bool`, `str`, `list<T>`, `tuple<A, B>` and the structs declared in this file",
+            "a `const if` used as a value must have an `else` branch / ^[const if True { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
+            "a `const if` used as a value must have an `else` branch / ^[const if False { 1 } else const if True { 2 }] this `const if` has no `else` / help: add `else { ... }` with a value of type `int`",
+            "a `const if` used as a value must have an `else` branch / ^[const if False { S(a=1) }] this `const if` has no `else` / help: add `else { ... }` with a value of type `S`",
+            "a `const if` used as a value must have an `else` branch / ^[const if False { 1 }] this `const if` has no `else` / help: add `else { ... }` with a value",
+            "missing return in function `g` returning `int` / ^[g] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+        ],
+    );
+}
+
+fn test_conditions_that_are_no_constant_bool() {
+    tests.rejects(
+        "conditions that are no constant `bool`",
+        [
+            "fn f(x: bool) -> int {",
+            "    const if x { print(\"x\"); } else { nope; }",
+            "    const if 1 { print(\"1\"); } else { nope; }",
+            "    const if False { nope; } else const if \"a\" { nope; }",
+            "    let a = const if @type_name(int) { 1 } else { nope };",
+            "    let b: int = const if nope { nope } else { nope };",
+            "    a",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "expected a constant expression / ^[x] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+            "mismatched types: expected `bool`, found `int` / ^[1] expected `bool`, found `int` / help: compare explicitly, e.g. `x != 0`",
+            "mismatched types: expected `bool`, found `str` / ^[\"a\"] expected `bool`, found `str` / help: compare explicitly, e.g. `x != 0`",
+            "mismatched types: expected `bool`, found `str` / ^[@type_name(int)] expected `bool`, found `str` / help: compare explicitly, e.g. `x != 0`",
+            "expected a constant expression / ^[nope] only constants declared earlier may be used / note: constants and default arguments are evaluated at compile time, see DESIGN.md section 3.3",
+        ],
+    );
+}
+
+fn test_branches_without_a_value() {
+    tests.rejects(
+        "branches without a value",
+        [
+            "fn f() -> int {",
+            "    let a: int = const if True { 1; } else { 2 };",
+            "    let b = const if False { 1 } else { };",
+            "    let c: int = const if False { 1 } else const if True { print(\"a\"); } else { 2 };",
+            "    const if True { 3; } else { 4 }",
+            "}",
+            "fn g() {",
+            "    const if True { 1 }",
+            "    const if True { 2; }",
+            "    const if False { 1 } else { None }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "this `const if` branch has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+            "this `else` branch has no value / ^[}] the branch can reach its end without a value / help: give the taken branch a value that a variable can hold, or use a `const if` statement",
+            "cannot infer the type of this `const if`: every branch exits / ^[const if False { 1 } else { }] no branch of this `const if` produces a value / help: use a `const if` statement, or annotate the type",
+            "this `else const if` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "this `const if` branch has no value / ^[}] the branch can reach its end without a value / -[;] help: remove this `;`",
+            "missing return in function `f` returning `int` / ^[f] this function can reach its end without returning a value / help: add a `return <int>` on every path",
+            "the value of this `const if` is not used / ^[1] this `int` value ends the block / help: remove this expression",
+            "value is not used / ^[2] this expression's value is discarded / help: only a call, or `?` applied to a call, can stand alone as a statement / help: write `let _ = ...;` to evaluate it and discard the value",
+        ],
+    );
+}
+
+fn test_mistakes_in_the_branch_that_is_taken() {
+    tests.rejects(
+        "mistakes in the branch that is taken",
+        [
+            "fn f() -> int {",
+            "    let a = const if True { nope; return 1; } else { 2 };",
+            "    let b = const if True { return 1; } else { 2 };",
+            "    let c: str = const if True { 1 } else { \"a\" };",
+            "    let d: str = const if False { \"a\" } else { 2 };",
+            "    1",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "cannot find value `nope` in this scope / ^[nope] not found in this scope",
+            "cannot infer the type of this `const if`: every branch exits / ^[const if True { return 1; } else { 2 }] no branch of this `const if` produces a value / help: use a `const if` statement, or annotate the type",
+            "mismatched types: expected `str`, found `int` / ^[1] expected `str`, found `int`",
+            "mismatched types: expected `str`, found `int` / ^[2] expected `str`, found `int`",
+        ],
+    );
+}
+
+pub fn run() {
+    test_the_branch_that_is_taken();
+    test_values();
+    test_what_a_branch_leaves_behind();
+    test_what_a_branch_leaves_behind_when_it_does_not();
+    test_no_else();
+    test_conditions_that_are_no_constant_bool();
+    test_branches_without_a_value();
+    test_mistakes_in_the_branch_that_is_taken();
+}

@@ -10,21 +10,27 @@ import sema.types_defs.StructPath;
 
 # Reports reflection at `at` on the struct `struct_id` when it is hidden there.
 pub fn check_reflect_struct_visibility(c: Checker, struct_id: int, at: tuple<int, int, int>) {
-    if not c.is_opaque(struct_id) {
-        check_nominal(c, "struct", c.types.class_info(struct_id).path, at);
+    if is_exempt(c, at) or c.is_opaque(struct_id) {
+        return;
     }
+    check_nominal(c, "struct", c.types.class_info(struct_id).path, at);
 }
 
 # Reports reflection at `at` on the union or enum `enum_id` when it is hidden there.
 pub fn check_reflect_enum_visibility(c: Checker, enum_id: int, at: tuple<int, int, int>) {
+    if is_exempt(c, at) {
+        return;
+    }
     let info = c.types.enum_info(enum_id);
     check_nominal(c, info.kind.noun(), info.path, at);
 }
 
+# Whether what is at `at` may use everything: code that the compiler writes.
+fn is_exempt(c: Checker, at: tuple<int, int, int>) -> bool {
+    return c.modules.exempt or diag_types.span_is_dummy(at);
+}
+
 fn check_nominal(c: Checker, kind: str, path: StructPath, at: tuple<int, int, int>) {
-    if c.modules.exempt or diag_types.span_is_dummy(at) {
-        return;
-    }
     let hidden = hidden_path(c, path, at);
     if hidden is None {
         return;
