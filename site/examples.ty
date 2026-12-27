@@ -1,4 +1,4 @@
-# The examples the playground offers, read once at start-up from the
+# The examples the website shows, read once at start-up from the
 # `examples/*.ty` sources. Each one carries the fields web/build.sh writes to
 # web/examples/index.json, and its source without the golden-test directives,
 # as the static copy in web/examples/ has it.
@@ -14,8 +14,8 @@ pub struct Example {
     source: str
 }
 
-# The directives of the golden harness (DESIGN 7.1). They mean nothing in the
-# browser, so the playground never shows them.
+# The directives of the golden harness (DESIGN 7.1). They mean nothing to a
+# reader of the example, so the website never shows them.
 fn is_directive(word: str) -> bool {
     return (
         word == "milestone"

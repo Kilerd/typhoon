@@ -170,59 +170,61 @@ jobs:
           CC_aarch64_apple_darwin: ${{ runner.temp }}/empty-cc
         run: cargo clippy --locked --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
 
-  # The playground as Pages builds it (web/build.sh), then the memory limit of
-  # DESIGN 6.4 under Node: a program over the limit must come back from both
-  # entry points as the limit's error, with the compiler still working,
-  # rather than crash the tab.
-  playground:
-    name: playground
+  # The website as Pages publishes it (web/build.sh): one page with its two
+  # content-hashed assets and the examples. It is static, so there must be no
+  # WebAssembly in it, and another build must give the same files.
+  web-assets:
+    name: web-assets
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     permissions:
       contents: read
 
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: playground
-
-      # The wasm-bindgen CLI has to be the exact version of the wasm-bindgen
-      # crate in the lockfile, which is also what web/build.sh checks; the cache
-      # key is the one pages.yml uses.
-      - name: Resolve the wasm-bindgen version
-        id: wasm-bindgen-version
+      - name: Check the scripts
         run: |
-          version="$(
-            awk '/^name = "wasm-bindgen"$/ { found = 1; next }
-                 found && /^version = / { gsub(/[",]/, "", $3); print $3; exit }' Cargo.lock
-          )"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "wasm-bindgen $version"
+          shellcheck web/build.sh
+          node --check web/main.js
 
-      - name: Cache wasm-bindgen-cli
-        id: cache-wasm-bindgen
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wasm-bindgen-version.outputs.version }}
+      - name: Build the site twice
+        run: |
+          bash web/build.sh
+          cp -R web "$RUNNER_TEMP/first"
+          bash web/build.sh
+          diff -r "$RUNNER_TEMP/first" web
 
-      - name: Install wasm-bindgen-cli
-        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
-        env:
-          WASM_BINDGEN_VERSION: ${{ steps.wasm-bindgen-version.outputs.version }}
-        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+      - name: Check what was built
+        working-directory: web
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
 
-      - name: Build the playground
-        run: bash web/build.sh
+          # Both assets are named after their content, and the page links to them.
+          files=(assets/*)
+          [ "${#files[@]}" -eq 2 ] || fail "assets/ holds ${files[*]} instead of two files"
+          for file in "${files[@]}"; do
+            hash="$(sha256sum "$file" | cut -c 1-10)"
+            case "$file" in
+              "assets/main.$hash.js") link="src=\"./$file\"" ;;
+              "assets/style.$hash.css") link="href=\"./$file\"" ;;
+              *) fail "$file is not named after its SHA-256, $hash..." ;;
+            esac
+            grep -Fq "$link" index.html || fail "index.html does not link to $file"
+          done
 
-      - name: Check the memory limit
-        run: node .github/scripts/check_playground_memory_limit.mjs web
+          # Every example is in the index, under a name the page can fetch.
+          jq -e 'all(.[]; keys == ["description", "file", "milestone", "name"] and all(.[]; type == "string"))' \
+            examples/index.json || fail "an entry of examples/index.json lacks a field"
+          diff <(jq -r '.[].file' examples/index.json) <(cd ../examples && LC_ALL=C ls -- *.ty)
+          diff <(jq -r '.[].file' examples/index.json) <(cd examples && LC_ALL=C ls -- *.ty)
+
+          modules="$(find . -name '*.wasm')"
+          [ -z "$modules" ] || fail "the site is static, but holds $modules"
+          ! grep -rnF .wasm index.html assets || fail "the page mentions a .wasm file"
+
+      - name: Check that the build output is ignored by git
+        run: test -z "$(git status --porcelain)"
 
   # Ratcheted size limits for every .rs file: files over a hard limit are
   # listed in ci/module_size_exceptions.txt and may only shrink (rules in

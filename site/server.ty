@@ -1,4 +1,4 @@
-# The typhoon website, written in Typhoon: the playground's static files, a
+# The typhoon website, written in Typhoon: the static files of the page, a
 # health check, and read-only JSON APIs over the examples, served by `std.http`
 # on one thread. Everything it serves is read into memory at start-up, so it
 # never writes a file and runs on a read-only root file system.

@@ -1,15 +1,20 @@
-# The typhoon website: site/server.ty compiled to a native binary by the
-# compiler in this repository, serving the playground that web/build.sh builds.
-# From the repository root:
+# The typhoon website: site/server.ty compiled to a native binary by a released
+# Typhoon compiler, serving the static files that web/build.sh writes. From the
+# repository root:
 #
 #     docker build --build-arg GIT_SHA="$(git rev-parse HEAD)" -t typhoon-site .
 #     docker run --rm -p 8080:8080 typhoon-site
 #
+# The compiler is the release that .github/bootstrap-seed.json pins by its
+# SHA-256. There is one for Linux on x86-64 only, so on another architecture
+# add `--platform linux/amd64`. Rust builds nothing but the runtime library that
+# is linked into the server.
+#
 # The final image is distroless (glibc only, no shell) and runs as the
 # unprivileged user nonroot (uid 65532). It holds the server binary, the one
 # shared library the binary needs beyond glibc (libgcc_s; Boehm GC is linked
-# statically), the built playground under /srv/web and the example sources
-# under /srv/examples. The server reads them into memory at start-up and never
+# statically), the built page under /srv/web and the example sources under
+# /srv/examples. The server reads them into memory at start-up and never
 # writes, so a read-only root file system with no writable mount is enough. It
 # listens on $PORT when that is set (as Dokku does), else on 8080.
 #
@@ -24,43 +29,62 @@ ARG RUNTIME_IMAGE=gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece
 # ------------------------------------------------------------------ toolchain
 #
 # clang links the programs the compiler emits (DESIGN 6.2), libgc-dev provides
-# the static libgc.a it links them with, and the playground is WebAssembly.
+# the static libgc.a it links them with, and python3 downloads the compiler.
 FROM ${RUST_IMAGE} AS toolchain
 RUN apt-get update \
- && apt-get install -y --no-install-recommends clang llvm libgc-dev \
+ && apt-get install -y --no-install-recommends ca-certificates clang libgc-dev llvm python3 \
  && rm -rf /var/lib/apt/lists/*
-RUN rustup target add wasm32-unknown-unknown
 WORKDIR /src
 ENV CARGO_TARGET_DIR=/src/target
 
-# The wasm-bindgen CLI has to be the exact version of the wasm-bindgen crate in
-# the lockfile (web/build.sh checks). Its own stage, so it builds in parallel
-# with the compiler and stays cached while Cargo.lock does not change.
-FROM toolchain AS wasm-bindgen
-COPY Cargo.lock ./
-RUN version="$(awk '/^name = "wasm-bindgen"$/ { found = 1; next } \
-                    found && /^version = / { gsub(/[",]/, "", $3); print $3; exit }' Cargo.lock)" \
- && test -n "$version" \
- && CARGO_TARGET_DIR=/tmp/wasm-bindgen-target \
-    cargo install wasm-bindgen-cli --version "$version" --locked --root /opt/wasm-bindgen \
- && rm -rf /tmp/wasm-bindgen-target
+# ------------------------------------------------------------------- compiler
+#
+# Downloaded, checked and unpacked by the functions the bootstrap itself uses:
+# HTTPS only, redirects included; nothing is read from the archive before its
+# SHA-256 is the pinned one; and it may hold only regular files with plain names
+# below its one directory. Its own stage, so it stays cached while neither file
+# changes, and only the compiler goes on to the next one.
+FROM toolchain AS compiler
+COPY .github/bootstrap-seed.json .github/
+COPY .github/scripts/bootstrap.py .github/scripts/
+RUN python3 - <<'EOF'
+import platform
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/src/.github/scripts")
+import bootstrap
+
+if platform.machine() != "x86_64":
+    sys.exit(f"error: no Typhoon release runs on Linux {platform.machine()}; build with --platform linux/amd64")
+try:
+    seed = bootstrap.load_seed(bootstrap.SEED_MANIFEST, Path("/tmp/seed"), "linux-x86_64")
+    archive, _ = bootstrap.seed_archive(seed, bootstrap.https_opener(), bootstrap.Timeouts())
+    compiler = bootstrap.seed_compiler(seed, archive)
+except bootstrap.BootstrapError as err:
+    sys.exit(f"error: {err}")
+typhoon = Path("/usr/local/bin/typhoon")
+typhoon.write_bytes(compiler)
+typhoon.chmod(0o755)
+print(f"installed {seed}")
+EOF
+RUN typhoon --version
 
 # ---------------------------------------------------------------------- build
 #
 # Ordered from what changes least to what changes most, so that an edit to the
-# site or the frontend does not rebuild the compiler.
+# site or the page does not rebuild the runtime.
 FROM toolchain AS build
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 
-# The compiler and the runtime archive it links into every program. A native
-# build does not need the wasm runtime the driver can embed.
-RUN TYPHOON_SKIP_WASM_RUNTIME=1 cargo build --release --locked -p typhoon -p typhoon-runtime
+# The runtime archive the compiler links into every program.
+RUN cargo build --release --locked -p typhoon-runtime
+ENV TYPHOON_RUNTIME_LIB=/src/target/release/libtyphoon_runtime.a
+COPY --from=compiler /usr/local/bin/typhoon /usr/local/bin/typhoon
 
-# The website and playground: web/index.html, content-hashed web/assets/ and
-# web/examples/. Unhashed source files and web/pkg/ stay out of the image so
-# the wasm modules are not duplicated.
-COPY --from=wasm-bindgen /opt/wasm-bindgen/bin/wasm-bindgen /usr/local/bin/wasm-bindgen
+# The page: web/index.html, content-hashed web/assets/ and web/examples/. The
+# unhashed sources they are made from stay out of the image.
 COPY examples examples
 COPY web web
 RUN bash web/build.sh \
@@ -73,7 +97,8 @@ RUN bash web/build.sh \
 COPY site site
 ARG GIT_SHA=unknown
 RUN case "$GIT_SHA" in *[!0-9A-Za-z._-]*|"") echo "invalid GIT_SHA: $GIT_SHA" >&2; exit 1 ;; esac \
- && version="$(target/release/typhoon --version | awk '{ print $2 }')" \
+ && version="$(typhoon --version | awk '{ print $2 }')" \
+ && test -n "$version" \
  && printf '%s\n' \
       '# Written by the Dockerfile.' \
       "pub const COMPILER_VERSION: str = \"$version\";" \
@@ -83,7 +108,7 @@ RUN case "$GIT_SHA" in *[!0-9A-Za-z._-]*|"") echo "invalid GIT_SHA: $GIT_SHA" >&
 # The server, stripped, and the shared libraries it needs that the runtime
 # image lacks: everything but glibc, which is only libgcc_s.
 RUN mkdir -p /out/rootfs/usr/local/bin \
- && target/release/typhoon build site/server.ty -o /out/rootfs/usr/local/bin/typhoon-site \
+ && typhoon build site/server.ty -o /out/rootfs/usr/local/bin/typhoon-site \
  && llvm-strip /out/rootfs/usr/local/bin/typhoon-site \
  && for lib in $(readelf -d /out/rootfs/usr/local/bin/typhoon-site | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do \
       case "$lib" in \
@@ -97,7 +122,7 @@ RUN mkdir -p /out/rootfs/usr/local/bin \
 FROM ${RUNTIME_IMAGE}
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.source="https://github.com/Kilerd/typhoon" \
-      org.opencontainers.image.description="The Typhoon playground, served by a server written in Typhoon" \
+      org.opencontainers.image.description="The Typhoon website, served by a server written in Typhoon" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.revision="${GIT_SHA}"
 COPY --from=build /out/rootfs/ /

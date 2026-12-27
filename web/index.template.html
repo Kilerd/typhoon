@@ -6,7 +6,7 @@
   <title>Typhoon — Pythonic Clarity, Go-Class Speed, One Static Binary</title>
   <meta
     name="description"
-    content="Typhoon pairs Pythonic readability and uniform brace blocks with static semantics, LLVM native binaries, and an interactive WebAssembly playground."
+    content="Typhoon pairs Pythonic readability and uniform brace blocks with static semantics and native binaries through LLVM. Its compiler is written in Typhoon and compiles itself."
   />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -60,18 +60,18 @@
           </svg>
         </span>
         <span class="brand-name">Typhoon</span>
-        <span class="brand-tag">LLVM + WASM</span>
+        <span class="brand-tag">Self-hosted · v0.1.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Language</a>
         <a href="#benchmarks">Benchmarks</a>
-        <a href="#playground">Playground</a>
+        <a href="#examples">Examples</a>
         <a href="#roadmap">Roadmap</a>
         <a href="#cli">CLI</a>
       </nav>
       <div class="nav-actions">
         <a class="btn-ghost" href="https://github.com/Kilerd/typhoon" target="_blank" rel="noreferrer">GitHub</a>
-        <a class="btn-primary-sm" href="#playground" data-focus-playground>Try in Browser</a>
+        <a class="btn-primary-sm" href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">Download v0.1.0</a>
       </div>
     </div>
   </header>
@@ -83,7 +83,7 @@
         <div class="hero-copy">
           <div class="eyebrow">
             <span class="pulse-dot"></span>
-            <span>Active development · M0–M4, W1, H1–H3 shipped</span>
+            <span>v0.1.0 released · the compiler compiles itself</span>
           </div>
           <h1>
             Pythonic clarity.<br />
@@ -91,15 +91,15 @@
             One static binary.
           </h1>
           <p class="hero-lead">
-            Typhoon pairs uniform <code>{ ... }</code> blocks and Python's clean ergonomics with strictly static semantics, a Rust compiler toolchain, LLVM native binaries, and a shared WebAssembly backend.
+            Typhoon pairs uniform <code>{ ... }</code> blocks and Python's clean ergonomics with strictly static semantics and native binaries through LLVM. Its compiler is written in Typhoon and compiles itself.
           </p>
 
           <div class="hero-cta-row">
-            <a class="btn-primary" href="#playground" data-focus-playground>
-              <span>Launch WASM Playground</span>
+            <a class="btn-primary" href="#examples">
+              <span>Browse the Examples</span>
               <span aria-hidden="true">→</span>
             </a>
-            <div class="cli-pill" title="Compile a single native static binary">
+            <div class="cli-pill" title="Compile to a single native binary">
               <span class="prompt">$</span>
               <code>typhoon build main.ty</code>
               <button class="copy-btn" type="button" data-copy="typhoon build main.ty">Copy</button>
@@ -151,7 +151,7 @@
           <div class="pipeline-card" id="compiler-pipeline" aria-label="Typhoon compiler pipeline">
             <div class="pipeline-head">
               <span class="pipeline-title">COMPILER PIPELINE</span>
-              <span class="pipeline-sub">Shared Rust frontend · Dual backend</span>
+              <span class="pipeline-sub">Written in Typhoon · Compiles itself</span>
             </div>
             <div class="pipeline-flow">
               <div class="pipe-stages">
@@ -175,9 +175,9 @@
                   <span class="branch-dot"></span>
                   <span>LLVM IR → <code>clang -O2</code> + Boehm GC → <strong>Native ELF/Mach-O</strong></span>
                 </div>
-                <div class="pipe-branch pipe-wasm">
+                <div class="pipe-branch pipe-bootstrap">
                   <span class="branch-dot"></span>
-                  <span>WASM Codegen + <code>typhoon_rt.wasm</code> → <strong>Browser / Node</strong></span>
+                  <span>Bootstrap: <code>v0.1.0</code> → stage1 → stage2 → stage3, <strong>identical LLVM IR</strong></span>
                 </div>
               </div>
             </div>
@@ -271,14 +271,15 @@ http.serve_listener(ln, site, cfg)?;</pre>
           <article class="feature-card">
             <div class="feature-top">
               <span class="feature-idx">06</span>
-              <span class="feature-badge">W1 / M4</span>
+              <span class="feature-badge">B4 / B5</span>
             </div>
-            <h3>Native Binary + WebAssembly Parity</h3>
-            <p>Emit one native binary with static Boehm GC, or <code>--target wasm</code> with <code>typhoon_rt.wasm</code> and an ES loader verified byte-for-byte against native under <code>wasmtime</code>.</p>
-            <pre class="mini-code" data-highlight># Native static executable (macOS / Linux)
+            <h3>Self-Hosted Native Compiler</h3>
+            <p>One <code>typhoon</code> executable, written in Typhoon, takes modules to a native binary with Boehm GC linked in. On every pull request a pinned release rebuilds it in three stages, which must emit identical LLVM IR.</p>
+            <pre class="mini-code" data-highlight># One native executable (macOS / Linux)
 typhoon build -O2 main.ty -o app
-# WebAssembly + ES loader (Node &amp; Browser)
-typhoon build --target wasm main.ty</pre>
+# Type-check, or print the LLVM IR
+typhoon check main.ty
+typhoon emit-ir main.ty</pre>
           </article>
         </div>
       </div>
@@ -317,7 +318,7 @@ typhoon build --target wasm main.ty</pre>
             <div class="dogfood-badge">H3 VERIFIED · DOGFOODING</div>
             <h3>Served by Typhoon itself.</h3>
             <p class="dogfood-desc">
-              <code>site/server.ty</code> serves the playground, <code>/healthz</code>, and read-only JSON APIs on the single-threaded <code>std.http</code> poll event loop inside a read-only distroless container.
+              <code>site/server.ty</code> serves this page, <code>/healthz</code>, and read-only JSON APIs on the single-threaded <code>std.http</code> poll event loop inside a read-only distroless container.
             </p>
             <div class="dogfood-stats">
               <div class="df-stat">
@@ -349,101 +350,74 @@ typhoon build --target wasm main.ty</pre>
       </div>
     </section>
 
-    <!-- Full-Width IDE WASM Playground -->
-    <section id="playground" class="section playground-section">
+    <!-- Examples Browser -->
+    <section id="examples" class="section examples-section">
       <div class="container">
-        <div class="pg-section-head">
+        <div class="ex-section-head">
           <div>
-            <div class="section-kicker">03 / INTERACTIVE WEBASSEMBLY PLAYGROUND</div>
-            <h2>Inspect every stage. Run in a Web Worker.</h2>
+            <div class="section-kicker">03 / EXAMPLES BROWSER</div>
+            <h2>Read the code. Run it natively.</h2>
           </div>
-          <p class="pg-honest-note">
-            Real Rust compiler compiled to WASM (64 MiB + 1 KiB/B memory cap, reset on trap). Single-file editor with virtual <code>std.*</code> modules; 10&nbsp;s worker timeout; v1 WASM has no GC yet so allocation-heavy loops run out of memory. Native execution: <code>typhoon run file.ty</code>.
+          <p class="ex-note">
+            <strong>The in-browser playground is paused.</strong> The WebAssembly backend behind it is not maintained while the project focuses on the self-hosted native compiler; it may be picked up again on top of that compiler. To run these programs, get <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">v0.1.0 from GitHub Releases</a>.
           </p>
         </div>
 
         <div class="ide-shell">
-          <!-- IDE Toolbar -->
+          <!-- Toolbar -->
           <div class="ide-toolbar">
             <div class="ide-tb-left">
               <label class="ide-label" for="example-select">Example</label>
-              <select id="example-select" class="ide-select" aria-label="Load an example program">
+              <select id="example-select" class="ide-select" disabled>
                 <option value="">loading…</option>
               </select>
               <div class="ide-pills" id="example-pills" role="group" aria-label="Quick examples"></div>
             </div>
             <div class="ide-tb-right">
-              <span class="ide-shortcut">Ctrl/&#8984;+Enter compiles · +Shift runs</span>
-              <button id="run" class="btn-run" type="button" title="Compile and run (Ctrl/&#8984;+Shift+Enter)">
-                <span class="run-tri" aria-hidden="true">▶</span> Run WASM
-              </button>
+              <button id="copy-source" class="btn-copy" type="button" disabled>Copy code</button>
             </div>
           </div>
 
-          <!-- Dual Pane Workspace -->
+          <!-- Source + Details -->
           <div class="ide-panes">
-            <!-- Left: Editor + Args/Stdin -->
-            <div class="ide-pane ide-editor-pane">
+            <div class="ide-pane ide-code-pane">
               <div class="pane-subhead">
-                <span class="pane-file" id="pg-filename">fib.ty</span>
-                <span class="pane-desc" id="example-description"></span>
+                <span class="pane-file" id="example-file">examples/</span>
+                <span class="pane-desc">read-only</span>
               </div>
-              <div id="editor" class="ide-editor-host"></div>
-              <div class="ide-io">
-                <div class="io-grid">
-                  <div class="io-field">
-                    <label for="args-input">Args <span class="io-hint">std.env.args()</span></label>
-                    <input
-                      id="args-input"
-                      type="text"
-                      placeholder="space-separated CLI arguments (e.g. --limit 200)"
-                      autocomplete="off"
-                      spellcheck="false"
-                    />
-                  </div>
-                  <div class="io-field">
-                    <label for="stdin-input">Stdin <span class="io-hint">std.io.read_line() / read_stdin()</span></label>
-                    <textarea
-                      id="stdin-input"
-                      rows="3"
-                      placeholder="standard input lines passed to the WASM worker"
-                      spellcheck="false"
-                    ></textarea>
-                  </div>
-                </div>
-              </div>
+              <div id="example-source" class="ide-code" role="region" aria-label="Example source" tabindex="0"></div>
             </div>
 
-            <!-- Right: Output / IR / HIR / AST / Tokens / Diagnostics -->
-            <div class="ide-pane ide-output-pane">
-              <div class="ide-tabs" role="tablist" aria-label="Compiler output">
-                <button class="ide-tab tab" role="tab" data-tab="diagnostics" aria-selected="false">
-                  Diagnostics <span id="diag-count" class="diag-pill">0</span>
-                </button>
-                <button class="ide-tab tab" role="tab" data-tab="output" aria-selected="false">Output</button>
-                <button class="ide-tab tab active" role="tab" data-tab="llvm_ir" aria-selected="true">LLVM IR</button>
-                <button class="ide-tab tab" role="tab" data-tab="hir" aria-selected="false">HIR</button>
-                <button class="ide-tab tab" role="tab" data-tab="ast" aria-selected="false">AST</button>
-                <button class="ide-tab tab" role="tab" data-tab="tokens" aria-selected="false">Tokens</button>
+            <div class="ide-pane ex-details">
+              <div class="ex-block">
+                <div class="ex-title">
+                  <h3 id="example-name">Examples</h3>
+                  <span class="feature-badge" id="example-milestone" hidden></span>
+                </div>
+                <p id="example-description">Every program here is also a test case of the compiler.</p>
               </div>
-              <div class="ide-panels">
-                <pre class="ide-panel panel" id="panel-diagnostics" role="tabpanel" hidden></pre>
-                <pre class="ide-panel panel" id="panel-output" role="tabpanel" hidden></pre>
-                <pre class="ide-panel panel" id="panel-llvm_ir" role="tabpanel"></pre>
-                <pre class="ide-panel panel" id="panel-hir" role="tabpanel" hidden></pre>
-                <pre class="ide-panel panel" id="panel-ast" role="tabpanel" hidden></pre>
-                <pre class="ide-panel panel" id="panel-tokens" role="tabpanel" hidden></pre>
+              <div class="ex-block">
+                <h4>From a checkout of the repository</h4>
+                <div class="ex-commands" id="example-commands"></div>
+              </div>
+              <div class="ex-block">
+                <h4>Get the compiler</h4>
+                <p>
+                  Prebuilt for Linux on x86-64 and macOS on Apple silicon:
+                  <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">Typhoon v0.1.0</a>.
+                  Building programs also takes <code>clang</code>, Boehm GC and the runtime library; the <a href="#cli">quickstart</a> has the steps.
+                </p>
               </div>
             </div>
           </div>
 
           <!-- Status Bar -->
-          <div class="ide-statusbar" id="status" title="Show the Diagnostics tab">
+          <div class="ide-statusbar" role="status">
             <span class="status-left">
               <span class="status-dot busy" id="status-dot"></span>
-              <span id="status-state" class="state busy">loading the compiler…</span>
+              <span id="status-state">loading the examples…</span>
             </span>
-            <span class="status-right" id="status-timings"></span>
+            <span class="status-right" id="status-lines"></span>
           </div>
         </div>
       </div>
@@ -465,12 +439,12 @@ typhoon build --target wasm main.ty</pre>
             <div class="rm-col-head">
               <span class="rm-dot done"></span>
               <h3>Shipped Foundations</h3>
-              <span class="rm-count">9 Done</span>
+              <span class="rm-count">M0–M4 · H1–H3</span>
             </div>
             <ul class="rm-list">
               <li><span class="rm-id done">M0–M1</span><div><strong>Numeric Core</strong><p>Toolchain, Boehm GC linkage, fib 0.82×, nbody 0.68×, spectral-norm 0.81× Go.</p></div></li>
               <li><span class="rm-id done">M2</span><div><strong>Data Structures</strong><p><code>struct</code>/<code>impl</code>, <code>str</code>, <code>list&lt;T&gt;</code>, <code>tuple</code>, fannkuch 0.99×, binary-trees 1.06×.</p></div></li>
-              <li><span class="rm-id done">W1</span><div><strong>WebAssembly Backend</strong><p>HIR → WASM, shared runtime, CLI <code>--target wasm</code>, byte-identical under <code>wasmtime</code>.</p></div></li>
+              <li><span class="rm-id paused">W1</span><div><strong>WebAssembly Backend · Paused</strong><p>Shipped with the Rust compiler. Not maintained since <code>v0.1.0</code>; may return on the self-hosted compiler.</p></div></li>
               <li><span class="rm-id done">M3–M4</span><div><strong>Generics, Traits, Errors &amp; Modules</strong><p>Monomorphised generics, nominal traits, <code>Result</code>+<code>?</code>, <code>import</code>, C FFI, k-nucleotide 0.65×, fasta 0.88×.</p></div></li>
               <li><span class="rm-id done">H1–H3</span><div><strong>Runtime, HTTP &amp; Self-Hosted Site</strong><p><code>bytes</code>, <code>std.net</code>, <code>std.http</code>, <code>std.json</code>, <code>site/server.ty</code> live in 20.6 MB distroless image.</p></div></li>
             </ul>
@@ -478,16 +452,17 @@ typhoon build --target wasm main.ty</pre>
 
           <div class="rm-column">
             <div class="rm-col-head">
-              <span class="rm-dot active"></span>
+              <span class="rm-dot done"></span>
               <h3>Self-Hosting Track</h3>
-              <span class="rm-count">B1–B5</span>
+              <span class="rm-count">B1–B5 · v0.1.0</span>
             </div>
             <ul class="rm-list">
-              <li><span class="rm-id active">B1</span><div><strong>Bootstrap Prerequisites</strong><p>Tagged <code>union</code> + <code>match</code> decision trees, <code>std.process</code> &amp; core reflection landed; pure <code>enum</code> &amp; ~30k LOC bench in progress.</p></div></li>
-              <li><span class="rm-id next">B2</span><div><strong>Frontend Port</strong><p>Port <code>lexer</code>, <code>parser</code>, and <code>ast</code> to Typhoon with canonical dump diffing.</p></div></li>
-              <li><span class="rm-id next">B3</span><div><strong>Sema Port</strong><p>Port <code>loader</code> and <code>sema</code> with HIR &amp; diagnostic parity checks.</p></div></li>
-              <li><span class="rm-id next">B4</span><div><strong>Native Backend &amp; Driver</strong><p>Port native codegen, diagnostics, and CLI driver (runtime stays in Rust).</p></div></li>
-              <li><span class="rm-id next">B5</span><div><strong>Bootstrap Closure</strong><p>Stage0 → Stage3 pipeline with byte-identical Stage2/Stage3 LLVM IR and Linux binaries.</p></div></li>
+              <li><span class="rm-id done">B1</span><div><strong>Bootstrap Prerequisites</strong><p>Tagged <code>union</code>, pure <code>enum</code>, <code>match</code>, <code>std.process</code> and compile-time reflection.</p></div></li>
+              <li><span class="rm-id done">B2</span><div><strong>Frontend Port</strong><p>Lexer and parser in Typhoon: token and AST dumps identical to the Rust compiler's on all 1,037 <code>.ty</code> files of the time.</p></div></li>
+              <li><span class="rm-id done">B3</span><div><strong>Sema Port</strong><p>Loader and type checker: typed HIR and diagnostics identical on all 960 test and example files of the time.</p></div></li>
+              <li><span class="rm-id done">B4</span><div><strong>Native Backend &amp; Driver</strong><p>Codegen, diagnostics and CLI. The runtime library stays in Rust.</p></div></li>
+              <li><span class="rm-id done">B5</span><div><strong>Bootstrap Closure</strong><p>Stage2 and stage3 are the same Linux binary, byte for byte; stage1 and stage2 pass the native golden suite.</p></div></li>
+              <li><span class="rm-id release">v0.1.0</span><div><strong>First Self-Hosted Release</strong><p>2026-12-24, for Linux x86-64 and macOS arm64: <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">GitHub Releases</a>. It now bootstraps the compiler in CI.</p></div></li>
             </ul>
           </div>
 
@@ -503,7 +478,7 @@ typhoon build --target wasm main.ty</pre>
             </ul>
             <div class="rm-callout">
               <strong>Open Design Process</strong>
-              <p>All 15 accepted RFCs — from brace blocks to source-written <code>std.http</code> — are documented openly in <code>docs/rfcs/</code>.</p>
+              <p>All 18 accepted RFCs — from brace blocks to compile-time reflection — are documented openly in <code>docs/rfcs/</code>.</p>
             </div>
           </div>
         </div>
@@ -516,10 +491,10 @@ typhoon build --target wasm main.ty</pre>
         <div class="cli-card">
           <div class="cli-card-copy">
             <div class="section-kicker">05 / QUICKSTART CLI</div>
-            <h2>Build from source in three commands.</h2>
-            <p>Requires Rust, system <code>clang</code>/LLVM, and Boehm GC (<code>bdw-gc</code> / <code>libgc-dev</code>). Run single files, multi-module projects, WASM builds, or the self-hosted website server.</p>
+            <h2>From download to native binary.</h2>
+            <p>The release holds the compiler as one executable. To link programs it needs system <code>clang</code>, Boehm GC (<code>bdw-gc</code> / <code>libgc-dev</code>) and the runtime library, which <code>cargo</code> builds from the source of the release.</p>
             <div class="cli-cmd-grid">
-              <div><code>typhoon build main.ty</code><span>Native static binary</span></div>
+              <div><code>typhoon build main.ty</code><span>One native binary</span></div>
               <div><code>typhoon run main.ty</code><span>Compile &amp; execute</span></div>
               <div><code>typhoon emit-ir main.ty</code><span>Print textual LLVM IR</span></div>
               <div><code>typhoon check main.ty</code><span>Frontend type-check only</span></div>
@@ -527,28 +502,29 @@ typhoon build --target wasm main.ty</pre>
           </div>
           <div class="cli-terminal">
             <div class="term-bar">
-              <span>terminal · zsh</span>
+              <span>terminal · Linux x86-64</span>
               <div class="term-bar-right">
                 <span class="term-badge">MIT License</span>
-                <button
-                  class="copy-btn"
-                  type="button"
-                  data-copy="cargo build --release --workspace &amp;&amp; target/release/typhoon run examples/traits.ty"
-                >Copy</button>
+                <button class="copy-btn" type="button" data-copy-from="cli-commands">Copy</button>
               </div>
             </div>
-            <pre class="term-body"><span class="t-dim"># 1. Install toolchain dependencies (macOS / Debian)</span>
-<span class="t-pr">$</span> brew install llvm bdw-gc
-<span class="t-dim"># or: sudo apt-get install -y clang llvm libgc-dev</span>
+            <pre class="term-body" id="cli-commands"><span class="t-dim"># 1. Linker and garbage collector</span>
+<span class="t-pr">$</span> sudo apt-get install -y clang libgc-dev
 
-<span class="t-dim"># 2. Build compiler, runtime &amp; verify golden suite</span>
-<span class="t-pr">$</span> cargo build --release --workspace
-<span class="t-pr">$</span> cargo test --workspace
+<span class="t-dim"># 2. The source of the release, and its runtime library</span>
+<span class="t-pr">$</span> git clone --branch v0.1.0 https://github.com/Kilerd/typhoon
+<span class="t-pr">$</span> cd typhoon
+<span class="t-pr">$</span> cargo build --release --locked -p typhoon-runtime
 
-<span class="t-dim"># 3. Compile native, emit WASM, or run the website server</span>
-<span class="t-pr">$</span> target/release/typhoon run examples/traits.ty
-<span class="t-pr">$</span> target/release/typhoon build --target wasm examples/fib.ty
-<span class="t-pr">$</span> target/release/typhoon run site/server.ty</pre>
+<span class="t-dim"># 3. The compiler</span>
+<span class="t-pr">$</span> curl -LO https://github.com/Kilerd/typhoon/releases/download/v0.1.0/typhoon-v0.1.0-linux-x86_64.tar.gz
+<span class="t-pr">$</span> tar -xzf typhoon-v0.1.0-linux-x86_64.tar.gz
+<span class="t-pr">$</span> export PATH="$PWD/typhoon-v0.1.0-linux-x86_64:$PATH"
+
+<span class="t-pr">$</span> typhoon run examples/traits.ty
+
+<span class="t-dim"># macOS on Apple silicon: brew install llvm bdw-gc,</span>
+<span class="t-dim"># and the darwin-arm64 archive of the same release</span></pre>
           </div>
         </div>
       </div>
@@ -559,10 +535,11 @@ typhoon build --target wasm main.ty</pre>
     <div class="container footer-inner">
       <div class="footer-brand">
         <strong>Typhoon</strong>
-        <span>Pythonic readability · Static semantics · LLVM &amp; WebAssembly · MIT License</span>
+        <span>Pythonic readability · Static semantics · Self-hosted native compiler · MIT License</span>
       </div>
       <div class="footer-links">
         <a href="https://github.com/Kilerd/typhoon" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/Kilerd/typhoon/releases" target="_blank" rel="noreferrer">Releases</a>
         <a href="https://github.com/Kilerd/typhoon/blob/master/docs/DESIGN.md" target="_blank" rel="noreferrer">DESIGN.md</a>
         <a href="https://github.com/Kilerd/typhoon/tree/master/docs/rfcs" target="_blank" rel="noreferrer">RFCs</a>
         <a href="https://typhoon.kilerd.me" target="_blank" rel="noreferrer">typhoon.kilerd.me</a>
