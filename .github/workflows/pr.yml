@@ -37,6 +37,8 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
+      # Without a `key`, so that a new pull request starts from the cache of the
+      # same job on master (build-latest.yml). The architecture is in there anyway.
       - uses: Swatinem/rust-cache@v2
 
       # The compiler shells out to clang to optimise and link the LLVM IR it
@@ -117,25 +119,51 @@ jobs:
           targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy-macos-cross
 
       # The build scripts of wasmtime, which the tests of two crates use, compile
       # C for the target, and that takes the headers of the macOS SDK. Clippy has
-      # no use for the objects, so this compiler (the clang of the runner image)
-      # makes an empty one of every source. Without `-o` it is the cc crate
-      # asking what kind of compiler this is.
-      - name: Write a C compiler that ignores its source
+      # no use for the objects, so this compiler makes an empty one. It does so
+      # only for `-c` with one source and an output `*.o`; whatever else the cc
+      # crate runs, such as its checks of flags and of the kind of compiler, goes
+      # to the clang of the runner image as it is.
+      - name: Write a C compiler that makes empty objects
         run: |
-          cat > "$RUNNER_TEMP/empty-cc" <<'EOF'
+          script="$(mktemp "$RUNNER_TEMP/empty-cc.XXXXXX")"
+          cat > "$script" <<'EOF'
           #!/bin/sh
-          out= previous=
+          compile='' other='' out='' source='' sources=0 value_of='' options=1
           for arg; do
-            [ "$previous" = -o ] && out=$arg
-            previous=$arg
+            if [ -n "$value_of" ]; then
+              [ "$value_of" = -o ] && out=$arg
+              value_of=''
+              continue
+            fi
+            if [ -n "$options" ]; then
+              case $arg in
+                --) options='' && continue ;;
+                -c) compile=1 && continue ;;
+                -o | -x | -arch | -target | -isysroot | -isystem | -iquote | -include | -[DFILU] | -M[FQT] | -X* | -mllvm)
+                  value_of=$arg && continue ;;
+                -o*) out=${arg#-o} && continue ;;
+                -[ES] | -M | -MM | -emit-* | -fsyntax-only | -help | --help | -version | --version | -print-* | --print-* | -dump* | -cc1* | '-###')
+                  other=1 && continue ;;
+                -*) continue ;;
+              esac
+            fi
+            source=$arg sources=$((sources + 1))
           done
-          [ -n "$out" ] || exec clang "$@"
-          exec clang --target=arm64-apple-macosx -c -x c /dev/null -o "$out"
+          if [ -n "$compile" ] && [ -z "$other" ] && [ -z "$value_of" ] && [ "$sources" = 1 ] && [ -f "$source" ]; then
+            case $out in
+              *.o) exec clang --target=arm64-apple-macosx -c -x c /dev/null -o "$out" ;;
+            esac
+          fi
+          exec clang "$@"
           EOF
-          chmod +x "$RUNNER_TEMP/empty-cc"
+          chmod 0700 "$script"
+          # Always the same path: the build scripts run again when it changes.
+          mv "$script" "$RUNNER_TEMP/empty-cc"
 
       - name: Clippy (aarch64-apple-darwin)
         env:
@@ -186,7 +214,9 @@ jobs:
 
       - name: Install wasm-bindgen-cli
         if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
-        run: cargo install wasm-bindgen-cli --version ${{ steps.wasm-bindgen-version.outputs.version }} --locked
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.wasm-bindgen-version.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
 
       - name: Build the playground
         run: bash web/build.sh

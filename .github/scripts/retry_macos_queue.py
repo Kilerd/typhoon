@@ -17,13 +17,14 @@ The jobs run again only if all of this holds:
      and every such job
        - was cancelled,
        - has no steps, so it never started,
-       - asks for a macOS runner by its labels, or by its name if it has none,
+       - asks for a macOS runner: it has the label `macos` or `macos-...`, or no
+         labels at all and the name of a job known to run on macOS,
        - has the annotation GitHub leaves on a job that got no runner.
   3. Nobody has started the run again in the meantime.
 
 Otherwise the script says why not and exits with status 0. It exits with status
-1, without running anything again, when it cannot tell: an API request fails, or
-the answer is not what it expects.
+1, without running anything again, when it cannot tell: an API request fails, an
+answer does not have the expected shape, or a list is incomplete or too long.
 
 Read from the environment: GITHUB_REPOSITORY, RUN_ID, RUN_ATTEMPT,
 RUN_CONCLUSION, GH_TOKEN and, optionally, GITHUB_API_URL.
@@ -44,17 +45,61 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Iterator, Mapping, NamedTuple, Optional
 
 # The first attempt and three retries.
 MAX_ATTEMPTS = 4
 NO_RUNNER = "was not acquired by Runner"
+# The jobs on macOS in build-latest.yml and release.yml.
+MACOS_JOBS = ("check (macos-latest)", "build (darwin-arm64)")
 PER_PAGE = 100
+MAX_PAGES = 20
 TIMEOUT = 30
 
 
 class RetryError(Exception):
     """The script cannot tell whether to run the jobs again."""
+
+
+class Job(NamedTuple):
+    id: int
+    name: str
+    conclusion: Optional[str]
+    steps: int
+    labels: list[str]
+
+
+def checked(value: Any, kind: type, what: str) -> Any:
+    """`value`, if it is exactly a `kind`: True is no int here."""
+    if type(value) is not kind:
+        raise RetryError(f"the API gave {what} as {type(value).__name__}, not {kind.__name__}")
+    return value
+
+
+def field(record: dict[str, Any], key: str, kind: type, what: str) -> Any:
+    if key not in record:
+        raise RetryError(f"the API gave {what} without {key!r}")
+    return checked(record[key], kind, f"{key!r} of {what}")
+
+
+def number(record: dict[str, Any], key: str, least: int, what: str) -> int:
+    value = field(record, key, int, what)
+    if value < least:
+        raise RetryError(f"the API gave {key!r} of {what} as {value}")
+    return value
+
+
+def text_or_null(record: dict[str, Any], key: str, what: str) -> Optional[str]:
+    if key in record and record[key] is None:
+        return None
+    return field(record, key, str, what)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Makes a redirect an error, as it would take the token along."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
 
 
 class GitHub:
@@ -63,6 +108,7 @@ class GitHub:
     def __init__(self, api_url: str, repository: str, token: str) -> None:
         self.base = f"{api_url.rstrip('/')}/repos/{repository}"
         self.token = token
+        self.opener = urllib.request.build_opener(NoRedirect)
 
     def request(self, method: str, path: str) -> Any:
         """The decoded JSON answer, or None if the answer is empty."""
@@ -72,7 +118,7 @@ class GitHub:
         request.add_header("X-GitHub-Api-Version", "2022-11-28")
         request.add_header("User-Agent", "retry-macos-queue")
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            with self.opener.open(request, timeout=TIMEOUT) as response:
                 body = response.read()
             return json.loads(body) if body.strip() else None
         except urllib.error.HTTPError as err:
@@ -83,40 +129,69 @@ class GitHub:
             raise RetryError(f"{method} {path}: {err}") from err
 
     def pages(self, path: str) -> Iterator[Any]:
-        """Every page of a list; the caller stops at the last one."""
-        page = 1
-        while True:
+        """The pages of a list. The caller stops at the last one: to ask for more
+        than MAX_PAGES is an error."""
+        for page in range(1, MAX_PAGES + 1):
             yield self.request("GET", f"{path}?per_page={PER_PAGE}&page={page}")
-            page += 1
+        raise RetryError(f"{path} has more than {MAX_PAGES} pages")
 
-    def jobs(self, run_id: int, attempt: int) -> list[dict[str, Any]]:
-        """All jobs of one attempt of a run."""
-        jobs: list[dict[str, Any]] = []
+    def job(self, record: Any) -> Job:
+        checked(record, dict, "a job")
+        name = field(record, "name", str, "a job")
+        what = f"job {name!r}"
+        job_id = number(record, "id", 1, what)
+        labels = field(record, "labels", list, what)
+        for label in labels:
+            checked(label, str, f"a label of {what}")
+        # The id of a job is that of its check run, which is where its annotations are.
+        if "check_run_url" in record and record["check_run_url"] != f"{self.base}/check-runs/{job_id}":
+            raise RetryError(f"{what} has another check run than {job_id}: {record['check_run_url']!r}")
+        steps = len(field(record, "steps", list, what))
+        return Job(job_id, name, text_or_null(record, "conclusion", what), steps, labels)
+
+    def jobs(self, run_id: int, attempt: int) -> list[Job]:
+        """All jobs of one attempt of a run. One that is missing could be a real
+        failure, so the list has to agree with the count of its first page."""
+        jobs: dict[int, Job] = {}
+        total = None
         for page in self.pages(f"/actions/runs/{run_id}/attempts/{attempt}/jobs"):
-            jobs += page["jobs"]
-            if len(page["jobs"]) < PER_PAGE:
-                # A job missing from the list could be a real failure.
-                if len(jobs) != page["total_count"]:
-                    raise RetryError(f"the API lists {len(jobs)} jobs but counts {page['total_count']}")
+            checked(page, dict, "a page of jobs")
+            count = number(page, "total_count", 0, "a page of jobs")
+            if total is None:
+                total = count
+            if count != total:
+                raise RetryError(f"the API counted {total} jobs, then {count}")
+            records = field(page, "jobs", list, "a page of jobs")
+            for job in map(self.job, records):
+                if job.id in jobs:
+                    raise RetryError(f"the API lists job {job.id} twice")
+                jobs[job.id] = job
+            if len(jobs) > total or (len(jobs) < total and len(records) < PER_PAGE):
+                raise RetryError(f"the API lists {len(jobs)} jobs but counts {total}")
+            if len(jobs) == total:
                 break
-        return jobs
+        return list(jobs.values())
 
-    def got_no_runner(self, job: Mapping[str, Any]) -> bool:
+    def got_no_runner(self, job: Job) -> bool:
         """Whether GitHub noted on the job that no runner picked it up."""
-        for page in self.pages(f"/check-runs/{job['id']}/annotations"):
-            if any(NO_RUNNER in (note["message"] or "") for note in page):
+        for page in self.pages(f"/check-runs/{job.id}/annotations"):
+            notes = [
+                text_or_null(checked(note, dict, "an annotation"), "message", "an annotation")
+                for note in checked(page, list, "a page of annotations")
+            ]
+            if any(NO_RUNNER in (note or "") for note in notes):
                 return True
-            if len(page) < PER_PAGE:
+            if len(notes) < PER_PAGE:
                 break
         return False
 
 
-def wants_macos(job: Mapping[str, Any]) -> bool:
-    """Whether the job asks for a macOS runner. The labels decide: a job on Linux
-    may well have `macos` in its name."""
-    if job["labels"]:
-        return any("macos" in label.lower() for label in job["labels"])
-    return re.search("macos|darwin", job["name"].lower()) is not None
+def wants_macos(job: Job) -> bool:
+    """Whether the job asks for a macOS runner. The labels decide if there are any,
+    as a job on Linux may well have `macos` in its name."""
+    if job.labels:
+        return any(label == "macos" or label.startswith("macos-") for label in map(str.lower, job.labels))
+    return job.name in MACOS_JOBS
 
 
 def reason_against(github: GitHub, run_id: int, attempt: int, conclusion: str) -> Optional[str]:
@@ -126,25 +201,25 @@ def reason_against(github: GitHub, run_id: int, attempt: int, conclusion: str) -
     if attempt >= MAX_ATTEMPTS:
         return f"this was attempt {attempt}, and {MAX_ATTEMPTS} are the most"
 
-    bad = [job for job in github.jobs(run_id, attempt) if job["conclusion"] not in ("success", "skipped")]
+    bad = [job for job in github.jobs(run_id, attempt) if job.conclusion not in ("success", "skipped")]
     if not bad:
         return "no job failed or was cancelled"
     for job in bad:
-        name = job["name"]
-        if job["conclusion"] != "cancelled":
-            return f"job {name!r} ended as {job['conclusion']!r}"
-        if len(job["steps"]) != 0:
-            return f"job {name!r} was cancelled after it had started"
+        if job.conclusion != "cancelled":
+            return f"job {job.name!r} ended as {job.conclusion!r}"
+        if job.steps != 0:
+            return f"job {job.name!r} was cancelled after it had started"
         if not wants_macos(job):
-            return f"job {name!r} does not run on macOS"
+            return f"job {job.name!r} does not run on macOS"
     for job in bad:
         if not github.got_no_runner(job):
-            return f"job {job['name']!r} was cancelled, but not for want of a runner"
+            return f"job {job.name!r} was cancelled, but not for want of a runner"
 
-    run = github.request("GET", f"/actions/runs/{run_id}")
-    if (run["run_attempt"], run["status"]) != (attempt, "completed"):
-        return f"the run is at attempt {run['run_attempt']} ({run['status']}) by now"
-    print("No runner for: " + ", ".join(repr(job["name"]) for job in bad))
+    run = checked(github.request("GET", f"/actions/runs/{run_id}"), dict, "the run")
+    now, status = number(run, "run_attempt", 1, "the run"), field(run, "status", str, "the run")
+    if (now, status) != (attempt, "completed"):
+        return f"the run is at attempt {now} ({status}) by now"
+    print("No runner for: " + ", ".join(repr(job.name) for job in bad))
     return None
 
 
@@ -157,7 +232,8 @@ def positive(env: Mapping[str, str], name: str) -> int:
 
 def retry(env: Mapping[str, str], dry_run: bool) -> None:
     repository = env.get("GITHUB_REPOSITORY", "")
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII):
+    # `.` and `..` would make it another path.
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII) or {".", ".."} & set(repository.split("/")):
         raise RetryError(f"GITHUB_REPOSITORY is not a repository: {repository!r}")
     run_id, attempt = positive(env, "RUN_ID"), positive(env, "RUN_ATTEMPT")
     conclusion, token = env.get("RUN_CONCLUSION", ""), env.get("GH_TOKEN", "")
@@ -165,10 +241,7 @@ def retry(env: Mapping[str, str], dry_run: bool) -> None:
         raise RetryError("RUN_CONCLUSION and GH_TOKEN must be set")
 
     github = GitHub(env.get("GITHUB_API_URL") or "https://api.github.com", repository, token)
-    try:
-        reason = reason_against(github, run_id, attempt, conclusion)
-    except (KeyError, TypeError, AttributeError) as err:
-        raise RetryError(f"the API gave an answer of an unexpected shape: {err!r}") from err
+    reason = reason_against(github, run_id, attempt, conclusion)
     if reason is not None:
         print(f"Not running run {run_id} again: {reason}.")
     elif dry_run:
@@ -209,19 +282,26 @@ def unserved(name: str, **changes: Any) -> dict[str, Any]:
     return {**fake_job(name, "cancelled", notes=(BUSY, NOTE)), **changes}
 
 
+def without(key: str, job: dict[str, Any]) -> dict[str, Any]:
+    """`job` for a `FakeApi` that leaves `key` out of its answer."""
+    return {**job, "left out": key}
+
+
 def passed(name: str) -> dict[str, Any]:
     return fake_job(name, "success", steps=9, labels=("ubuntu-latest",))
 
 
 class FakeApi:
-    """Answers for one run. `broken` maps a pattern for paths to (status, body)."""
+    """Answers for one run. `broken` maps a pattern for paths to (status, body), and
+    `counts` a page to its `total_count`, if that is not the number of jobs."""
 
-    def __init__(self, jobs: list[dict[str, Any]], attempt: int = 1, now: Any = None, broken: Any = None, count: Optional[int] = None) -> None:
-        self.jobs = [{**job, "id": 100 + index} for index, job in enumerate(jobs)]
+    def __init__(self, jobs: list[dict[str, Any]], attempt: int = 1, now: Any = None, broken: Any = None, counts: Any = None) -> None:
+        self.url = ""
+        self.jobs = [{"id": 100 + index, **job} for index, job in enumerate(jobs)]
         self.attempt = attempt
         self.now = now or {"run_attempt": attempt, "status": "completed"}
         self.broken = broken or {}
-        self.count = len(jobs) if count is None else count
+        self.counts = counts or {}
         self.requests: list[str] = []
 
     def answer(self, method: str, target: str, token: Optional[str]) -> tuple[int, bytes]:
@@ -237,8 +317,13 @@ class FakeApi:
         part = slice((page - 1) * size, page * size)
         runs = f"/repos/{REPOSITORY}/actions/runs/{RUN}"
         if (method, url.path) == ("GET", f"{runs}/attempts/{self.attempt}/jobs"):
-            shown = [{key: value for key, value in job.items() if key != "notes"} for job in self.jobs[part]]
-            return 200, json.dumps({"total_count": self.count, "jobs": shown}).encode()
+            shown = [
+                {"check_run_url": f"{self.url}/repos/{REPOSITORY}/check-runs/{job['id']}", **job}
+                for job in self.jobs[part]
+            ]
+            for job in shown:
+                job.pop(job.pop("left out", ""), None)
+            return 200, json.dumps({"total_count": self.counts.get(page, len(self.jobs)), "jobs": shown}).encode()
         if (method, url.path) == ("GET", runs):
             return 200, json.dumps(self.now).encode()
         if (method, url.path) == ("POST", f"{runs}/rerun-failed-jobs"):
@@ -256,6 +341,8 @@ def serving(api: FakeApi) -> Iterator[str]:
             status, body = api.answer(self.command, self.path, self.headers.get("Authorization"))
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
+            if status == 302:
+                self.send_header("Location", body.decode())
             self.end_headers()
             self.wfile.write(body)
 
@@ -267,8 +354,9 @@ def serving(api: FakeApi) -> Iterator[str]:
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
+    api.url = f"http://127.0.0.1:{server.server_port}"
     try:
-        yield f"http://127.0.0.1:{server.server_port}"
+        yield api.url
     finally:
         server.shutdown()
         thread.join()
@@ -320,10 +408,17 @@ def self_test() -> int:
     runs_again("a cancelled run", linux, mac, RUN_CONCLUSION="cancelled")
     runs_again("the second attempt", linux, mac, attempt=2, text="Started attempt 3")
     runs_again("the third attempt", linux, mac, attempt=3, text="Started attempt 4")
-    runs_again("a larger macOS runner", unserved("check", labels=["macOS-26-xlarge"]))
-    runs_again("no labels, macOS in the name", unserved("build (Darwin-arm64)", labels=[]))
+    for label in ("macos", "macOS", "macos-26-xlarge", "macOS-latest"):
+        runs_again(f"the label {label}", unserved("check", labels=["self-hosted", label]))
+    for name in ("check (macos-latest)", "build (darwin-arm64)"):
+        runs_again(f"no labels, {name}", unserved(name, labels=[]))
+    runs_again("no check_run_url", without("check_run_url", mac))
+    runs_again("one full page of jobs", *many[1:], mac)
     runs_again("the job on the second page", *many, mac)
+    runs_again("two full pages of jobs", *many, *many[1:], mac)
+    runs_again("as many pages of jobs as allowed", *many * (MAX_PAGES - 1), *many[1:], mac)
     runs_again("the annotation on the second page", unserved("check", notes=[BUSY] * PER_PAGE + [NOTE]))
+    runs_again("the annotation at the end of the last page", unserved("check", notes=[BUSY] * (PER_PAGE * MAX_PAGES - 1) + [NOTE]))
 
     leaves("the fourth attempt", "this was attempt 4", linux, mac, attempt=4)
     leaves("a later attempt", "this was attempt 11", linux, mac, attempt=11)
@@ -341,11 +436,17 @@ def self_test() -> int:
     leaves("a job without a conclusion", "ended as None", mac, unserved("build", conclusion=None))
     leaves("cancelled by hand in the queue", "not for want of a runner", linux, unserved("check", notes=[]))
     leaves("cancelled by hand, runners short", "not for want of a runner", linux, unserved("check", notes=[BUSY, None]))
+    leaves("cancelled by hand, a full page of annotations", "not for want of a runner", unserved("check", notes=[BUSY] * PER_PAGE))
+    leaves("no request after the last page", "not for want of a runner", unserved("check", notes=[BUSY]), broken={"&page=2": (500, b"")})
     leaves("one of two cancelled by hand", "job 'build' was cancelled, but", mac, unserved("build", notes=[]))
     leaves("cancelled while running", "after it had started", linux, unserved("check", steps=[{"name": "Set up job"}]))
     leaves("Linux without a runner", "does not run on macOS", unserved("check", labels=["ubuntu-latest"]))
     leaves("Linux with macOS in its name", "does not run on macOS", unserved("clippy-macos-cross", labels=["ubuntu-latest"]))
-    leaves("no labels, no macOS in the name", "does not run on macOS", unserved("check", labels=[]))
+    for label in ("not-macos", "macosx", "xmacos-latest", "darwin"):
+        leaves(f"the label {label}", "does not run on macOS", unserved("check (macos-latest)", labels=[label]))
+    for name in ("clippy-macos-cross", "check (macos-latest) 2", "build (darwin-x86_64)", "check"):
+        leaves(f"no labels, {name}", "does not run on macOS", unserved(name, labels=[]))
+    leaves("not over yet", "at attempt 1 (in_progress)", mac, now={"run_attempt": 1, "status": "in_progress"})
     leaves("started again meanwhile", "at attempt 2 (queued)", mac, now={"run_attempt": 2, "status": "queued"})
     leaves("finished again meanwhile", "at attempt 2 (completed)", mac, now={"run_attempt": 2, "status": "completed"})
     leaves("a dry run", "would start attempt 2", linux, mac, args=("--dry-run",))
@@ -357,18 +458,55 @@ def self_test() -> int:
     gives_up("the run cannot be read", f"runs/{RUN}: HTTP 403", mac, broken={f"/runs/{RUN}$": denied})
     gives_up("no such run", "HTTP 404", mac, RUN_ID="7001")
     gives_up("the retry is refused", "HTTP 403", mac, posts=1, broken={"rerun-failed-jobs": denied})
+    gives_up("a redirect", "HTTP 302", mac, broken={"/jobs": (302, b"/elsewhere")})
     gives_up("not JSON", "GET /actions/runs", mac, broken={"/jobs": (200, b"<html>")})
-    gives_up("an empty answer", "unexpected shape", mac, broken={"/jobs": (200, b"")})
-    gives_up("another shape", "unexpected shape", mac, broken={"/jobs": (200, b"[]")})
-    gives_up("a job without steps", "unexpected shape", {key: value for key, value in mac.items() if key != "steps"})
-    gives_up("steps that are null", "unexpected shape", unserved("check", steps=None))
-    gives_up("fewer jobs than counted", "lists 1 jobs but counts 2", mac, count=2)
+    gives_up("the second page of annotations cannot be read", "HTTP 403", unserved("check", notes=[BUSY] * PER_PAGE + [NOTE]), broken={"/annotations.*&page=2": denied})
+
+    gives_up("a job missing from the page", "lists 1 jobs but counts 2", mac, counts={1: 2})
+    gives_up("a job too many", "lists 2 jobs but counts 1", linux, mac, counts={1: 1})
+    gives_up("jobs, but a count of 0", "lists 1 jobs but counts 0", mac, counts={1: 0})
+    gives_up("an empty second page", f"lists {PER_PAGE} jobs but counts", *many[1:], mac, counts={1: PER_PAGE + 1, 2: PER_PAGE + 1})
+    for count in (PER_PAGE, PER_PAGE + 2):
+        gives_up("another count on the second page", f"counted {PER_PAGE + 1} jobs, then {count}", *many, mac, counts={2: count})
+    gives_up("the same job twice", "lists job 7 twice", {**linux, "id": 7}, {**mac, "id": 7})
+    gives_up("the same job on two pages", "lists job 100 twice", *many, {**mac, "id": 100})
+    gives_up("too many pages of jobs", f"more than {MAX_PAGES} pages", *many * MAX_PAGES, mac)
+    gives_up("too many pages of annotations", f"more than {MAX_PAGES} pages", unserved("check", notes=[BUSY] * PER_PAGE * MAX_PAGES + [NOTE]))
+
+    shape = "the API gave "
+    wrong_jobs: tuple[tuple[str, Any], ...] = (
+        ("id", None), ("id", "100"), ("id", True), ("id", 100.0), ("id", 0), ("id", -1),
+        ("name", None), ("name", 5), ("conclusion", False), ("conclusion", ["cancelled"]),
+        ("steps", None), ("steps", {}), ("steps", ""), ("steps", 0),
+        ("labels", None), ("labels", "macos-latest"), ("labels", {"macos-latest": 1}),
+        ("labels", [None]), ("labels", ["macos-latest", 5]), ("labels", [["macos-latest"]]),
+    )  # fmt: skip
+    for key, value in wrong_jobs:
+        gives_up(f"a job with {key} {value!r}", shape, linux, {**mac, key: value})
+        gives_up(f"a job that passed with {key} {value!r}", shape, {**linux, key: value}, mac)
+    for key in ("id", "name", "conclusion", "steps", "labels"):
+        gives_up(f"a job without {key}", f"without {key!r}", without(key, mac))
+    for url in (None, "", "https://example.com/repos/owner/repo/check-runs/100", f"/repos/{REPOSITORY}/check-runs/100"):
+        gives_up(f"the check run {url!r}", "another check run than 100", {**mac, "check_run_url": url})
+    for body in ("", "null", "[]", "{}", '{"total_count": 1}', '{"jobs": []}'):
+        gives_up(f"jobs as {body!r}", shape, mac, broken={"/jobs": (200, body.encode())})
+    for jobs in ("null", "{}", '"x"', "[null]", "[[]]", "[1]"):
+        gives_up(f"a list of jobs as {jobs}", shape, mac, broken={"/jobs": (200, b'{"total_count": 1, "jobs": %s}' % jobs.encode())})
+    for count in ("null", '"1"', "true", "1.0", "-1", "[]"):
+        gives_up(f"a count of {count}", shape, mac, broken={"/jobs": (200, b'{"total_count": %s, "jobs": []}' % count.encode())})
+    for notes in ("", "null", "{}", "[null]", "[1]", "[[]]", "[{}]", '[{"message": 5}]', f'[{{"message": ["{NOTE}"]}}]', f'[{{"message": "{NOTE}"}}, 1]'):
+        gives_up(f"annotations as {notes!r}", shape, mac, broken={"/annotations": (200, notes.encode())})
+    for run in ("", "[]", "{}", *(f'{{"run_attempt": {n}, "status": "completed"}}' for n in ("null", "true", "1.0", '"1"', "0")), '{"run_attempt": 1, "status": null}'):
+        gives_up(f"the run as {run!r}", shape, mac, broken={f"/runs/{RUN}$": (200, run.encode())})
+
     gives_up("a wrong token", "HTTP 401", mac, GH_TOKEN="other")
     gives_up("nobody answers", "GET /actions/runs", mac, GITHUB_API_URL="http://127.0.0.1:1")
     for key in ("GITHUB_REPOSITORY", "RUN_ID", "RUN_ATTEMPT", "RUN_CONCLUSION", "GH_TOKEN"):
         gives_up(f"{key} is empty", key, mac, **{key: ""})
-    for key, value in (("RUN_ID", "7000/x"), ("RUN_ID", "7\n"), ("RUN_ATTEMPT", "0"), ("GITHUB_REPOSITORY", "a/b/../c")):
+    for key, value in (("RUN_ID", "7000/x"), ("RUN_ID", "7\n"), ("RUN_ATTEMPT", "0")):
         gives_up(f"{key} is {value!r}", key, mac, **{key: value})
+    for repository in ("../repo", "./repo", "owner/..", "owner/.", "../..", "owner", "owner/repo/", "owner/repo/../x", "owner/re po"):
+        gives_up(f"the repository {repository!r}", "is not a repository", mac, GITHUB_REPOSITORY=repository)
 
     print("retry_macos_queue.py self-test OK")
     return 0
