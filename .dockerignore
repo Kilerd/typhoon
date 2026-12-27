@@ -16,6 +16,7 @@
 web/index.html
 web/assets
 web/examples
+web/pkg
 **/.DS_Store
 **/.env*
 **/*.pem

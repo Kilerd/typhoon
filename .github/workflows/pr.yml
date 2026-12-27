@@ -188,9 +188,13 @@ jobs:
           shellcheck web/build.sh
           node --check web/main.js
 
+      # The first time over what a checkout may still hold from before the site
+      # was static only.
       - name: Build the site twice
         run: |
+          mkdir -p web/pkg && touch web/pkg/old.wasm
           bash web/build.sh
+          [ ! -e web/pkg ]
           cp -R web "$RUNNER_TEMP/first"
           bash web/build.sh
           diff -r "$RUNNER_TEMP/first" web
@@ -213,9 +217,10 @@ jobs:
             grep -Fq "$link" index.html || fail "index.html does not link to $file"
           done
 
-          # Every example is in the index, under a name the page can fetch.
-          jq -e 'all(.[]; keys == ["description", "file", "milestone", "name"] and all(.[]; type == "string"))' \
-            examples/index.json || fail "an entry of examples/index.json lacks a field"
+          # Every example is in the index, with a name that web/main.js accepts.
+          jq -e 'all(.[]; keys == ["description", "file", "milestone", "name"] and all(.[]; type == "string")
+                     and (.name | test("^[A-Za-z0-9_][A-Za-z0-9_-]*$")) and .file == .name + ".ty")' \
+            examples/index.json || fail "examples/index.json has an entry the page would leave out"
           diff <(jq -r '.[].file' examples/index.json) <(cd ../examples && LC_ALL=C ls -- *.ty)
           diff <(jq -r '.[].file' examples/index.json) <(cd examples && LC_ALL=C ls -- *.ty)
 

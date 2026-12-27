@@ -516,9 +516,10 @@ typhoon emit-ir main.ty</pre>
 <span class="t-pr">$</span> cd typhoon
 <span class="t-pr">$</span> cargo build --release --locked -p typhoon-runtime
 
-<span class="t-dim"># 3. The compiler</span>
-<span class="t-pr">$</span> curl -LO https://github.com/Kilerd/typhoon/releases/download/v0.1.0/typhoon-v0.1.0-linux-x86_64.tar.gz
-<span class="t-pr">$</span> tar -xzf typhoon-v0.1.0-linux-x86_64.tar.gz
+<span class="t-dim"># 3. The compiler, unpacked only if its SHA-256 is right</span>
+<span class="t-pr">$</span> curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/Kilerd/typhoon/releases/download/v0.1.0/typhoon-v0.1.0-linux-x86_64.tar.gz &amp;&amp;
+<span class="t-pr">&gt;</span> echo "42d8e02a149fc0793ec57962124559f015627b534ba0d3f9b11af5708b92ecc4  typhoon-v0.1.0-linux-x86_64.tar.gz" | sha256sum -c - &amp;&amp;
+<span class="t-pr">&gt;</span> tar -xzf typhoon-v0.1.0-linux-x86_64.tar.gz
 <span class="t-pr">$</span> export PATH="$PWD/typhoon-v0.1.0-linux-x86_64:$PATH"
 
 <span class="t-pr">$</span> typhoon run examples/traits.ty

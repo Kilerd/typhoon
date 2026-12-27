@@ -7,6 +7,13 @@
 const DEFAULT_EXAMPLE = "fib.ty";
 const QUICK_PILL_FILES = ["fib.ty", "traits.ty", "generics.ty", "dict_count.ty"];
 
+// How long the example API may take before the page goes on to the static
+// copies.
+const API_TIMEOUT_MS = 3000;
+
+// The names of examples end up in URLs and in commands to copy into a shell.
+const EXAMPLE_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+
 // ------------------------------------------------ hero specimens & telemetry
 
 const HERO_SNIPPETS = {
@@ -253,13 +260,18 @@ function copyOnClick(btn, text) {
   });
 }
 
-/** The commands of a terminal session: the lines after a `$` prompt. */
+/** The commands of a terminal session as one that stops at the first failure.
+ * A command follows a `$` prompt, and each further line of it a `>`. */
 function shellCommands(session) {
-  return session
-    .split("\n")
-    .filter((line) => line.startsWith("$ "))
-    .map((line) => `${line.slice(2)}\n`)
-    .join("");
+  const commands = [];
+  for (const line of session.split("\n")) {
+    if (line.startsWith("$ ")) {
+      commands.push(line.slice(2));
+    } else if (line.startsWith("> ")) {
+      commands[commands.length - 1] += `\n${line.slice(2)}`;
+    }
+  }
+  return commands.join(" &&\n");
 }
 
 function initShowcase() {
@@ -334,37 +346,52 @@ function setStatus(cls, text) {
   els.state.textContent = text;
 }
 
-async function fetchOk(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url}: ${response.status}`);
-  return response;
+/** What `read` makes of the response to `url`. With `timeoutMs`, all of it has
+ * to arrive in that time, the body included. */
+async function fetchOk(url, read, timeoutMs) {
+  const controller = new AbortController();
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`${url}: ${response.status}`);
+    return await read(response);
+  } finally {
+    clearTimeout(timer);
+  }
 }
+
+const asJson = (response) => response.json();
+const asText = (response) => response.text();
 
 // The examples come from the website server's API (site/server.ty) when it
 // serves the page, and otherwise from the static copies web/build.sh writes to
 // ./examples/, which is all a static host such as GitHub Pages has. Both have
-// the same fields and the same sources. A list that is not a list fails, and
-// an entry without a `name` and a `file` is left out.
-async function fetchIndex(url) {
-  const data = await (await fetchOk(url)).json();
+// the same fields and the same sources. An entry without a plain name and the
+// file of that name is left out, and a list with no other entries fails.
+async function fetchIndex(url, timeoutMs) {
+  const data = await fetchOk(url, asJson, timeoutMs);
   if (!Array.isArray(data)) throw new Error(`${url}: not a list`);
-  return data.filter((e) => typeof e?.name === "string" && typeof e?.file === "string");
+  const examples = data.filter(
+    (e) => typeof e?.name === "string" && EXAMPLE_NAME_RE.test(e.name) && e.file === `${e.name}.ty`,
+  );
+  if (examples.length === 0) throw new Error(`${url}: no examples`);
+  return examples;
 }
 
 async function apiSource(example) {
-  const url = `./api/examples/${encodeURIComponent(example.name)}`;
-  const data = await (await fetchOk(url)).json();
+  const url = `./api/examples/${example.name}`;
+  const data = await fetchOk(url, asJson, API_TIMEOUT_MS);
   if (typeof data?.source !== "string") throw new Error(`${url}: no source`);
   return data.source;
 }
 
-async function staticSource(example) {
-  return (await fetchOk(`./examples/${encodeURIComponent(example.file)}`)).text();
+function staticSource(example) {
+  return fetchOk(`./examples/${example.file}`, asText);
 }
 
 async function loadExamples() {
   try {
-    const examples = await fetchIndex("./api/examples");
+    const examples = await fetchIndex("./api/examples", API_TIMEOUT_MS);
     const source = (example) => apiSource(example).catch(() => staticSource(example));
     return { examples, source, from: "served by site/server.ty" };
   } catch (err) {
@@ -399,9 +426,8 @@ async function initExamples() {
   let from;
   try {
     ({ examples, source, from } = await loadExamples());
-    if (examples.length === 0) throw new Error("the list of examples is empty");
   } catch (err) {
-    console.warn("no examples/index.json; run web/build.sh to generate it", err);
+    console.warn("no examples; web/build.sh generates examples/index.json", err);
     els.select.options[0].textContent = "(unavailable)";
     setStatus("error", "the examples could not be loaded");
     return;

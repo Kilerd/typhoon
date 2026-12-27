@@ -2,3 +2,5 @@
 index.html
 assets/
 examples/
+# Written by earlier versions of build.sh, which now deletes it.
+pkg/

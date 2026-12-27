@@ -19,6 +19,9 @@ export LC_ALL=C
 web_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root_dir="$(cd "$web_dir/.." && pwd)"
 
+# Left by builds from before the site was static only.
+rm -rf "$web_dir/pkg"
+
 # ---------------------------------------------------------------- examples
 #
 # On a host without `/api/examples`, such as GitHub Pages, the page fetches

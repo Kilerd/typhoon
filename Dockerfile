@@ -105,18 +105,43 @@ RUN case "$GIT_SHA" in *[!0-9A-Za-z._-]*|"") echo "invalid GIT_SHA: $GIT_SHA" >&
       "pub const GIT_SHA: str = \"$GIT_SHA\";" \
       > site/build_info.ty
 
-# The server, stripped, and the shared libraries it needs that the runtime
-# image lacks: everything but glibc, which is only libgcc_s.
+# The server, stripped.
 RUN mkdir -p /out/rootfs/usr/local/bin \
  && typhoon build site/server.ty -o /out/rootfs/usr/local/bin/typhoon-site \
- && llvm-strip /out/rootfs/usr/local/bin/typhoon-site \
- && for lib in $(readelf -d /out/rootfs/usr/local/bin/typhoon-site | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do \
-      case "$lib" in \
-        libc.so.6|libm.so.6|ld-linux-*.so.*) ;; \
-        libgcc_s.so.1) cp --parents "$(realpath "$(gcc -print-file-name=libgcc_s.so.1)")" /out/rootfs/ ;; \
-        *) echo "unexpected shared library: $lib" >&2; exit 1 ;; \
-      esac; \
-    done
+ && llvm-strip /out/rootfs/usr/local/bin/typhoon-site
+
+# The shared libraries it needs that the runtime image lacks: everything but
+# glibc, which is only libgcc_s. Whatever cannot be read or is not expected here
+# stops the build, as the server would only fail to start later.
+RUN bash -euo pipefail <<'EOF'
+dynamic="$(readelf -d /out/rootfs/usr/local/bin/typhoon-site)"
+count=0
+while IFS= read -r line; do
+  [[ "$line" == *"(NEEDED)"* ]] || continue
+  if ! [[ "$line" =~ \[([^][]+)\]$ ]]; then
+    echo "error: no library name in this line of readelf: $line" >&2
+    exit 1
+  fi
+  library="${BASH_REMATCH[1]}"
+  count=$((count + 1))
+  case "$library" in
+    libc.so.6 | libm.so.6 | ld-linux-x86-64.so.2) ;;
+    libgcc_s.so.1)
+      file="$(gcc -print-file-name=libgcc_s.so.1)"
+      file="$(realpath -e "$file")"
+      cp --parents "$file" /out/rootfs/
+      ;;
+    *)
+      echo "error: unexpected shared library: $library" >&2
+      exit 1
+      ;;
+  esac
+done <<< "$dynamic"
+if [ "$count" -eq 0 ]; then
+  echo "error: readelf lists no shared library, not even libc" >&2
+  exit 1
+fi
+EOF
 
 # -------------------------------------------------------------------- runtime
 FROM ${RUNTIME_IMAGE}
