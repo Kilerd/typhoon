@@ -1,4 +1,4 @@
-# The static files of the playground (web/build.sh's output), read into memory
+# The static files of the website (web/build.sh's output), read into memory
 # once at start-up. Requests are then answered from memory: `std.http` writes a
 # large body straight from the cached `bytes`, without copying it
 # (RFC-0014 §4.4.2 #4), and nothing touches the file system after start-up.
@@ -17,7 +17,7 @@ pub struct Asset {
 }
 
 # Every file under `root`, keyed by its path relative to `root`
-# (`index.html`, `pkg/loader.js`): the key `proto.resolve_static_path` makes of
+# (`index.html`, `examples/fib.ty`): the key `proto.resolve_static_path` makes of
 # a request path. What `skipped` names is left out.
 pub fn load(root: str) -> Result<dict<str, Asset>, str> {
     let files: dict<str, Asset> = {};

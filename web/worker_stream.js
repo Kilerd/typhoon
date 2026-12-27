@@ -1,3 +1,7 @@
+// Not part of the website any more, and not published with it. It stays for the
+// test `playground_worker_stream_and_exit_note` of crates/driver, which imports
+// it, and goes when that test does.
+//
 // Pure stream-decoding and exit-label helpers for the playground worker
 // (RFC-0010 §4.13 #7). Kept dependency-free so Node.js tests can import and
 // exercise the exact worker logic directly.

@@ -1,7 +1,7 @@
 name: Pages
 
-# Builds the WebAssembly playground (crates/playground + web/) and publishes
-# web/ to GitHub Pages at https://kilerd.github.io/typhoon/.
+# Builds the website (web/build.sh), which is static files only, and publishes
+# it to GitHub Pages at https://kilerd.github.io/typhoon/.
 
 on:
   push:
@@ -19,10 +19,6 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
-env:
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
-
 jobs:
   build:
     name: build
@@ -30,45 +26,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # No clang and no Boehm GC here: the playground is the frontend plus the
-      # wasm backend, so it stops at textual LLVM IR / a wasm module and never
-      # links anything natively. web/build.sh also builds crates/runtime for
-      # wasm32-unknown-unknown, hence the target below.
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: pages
-
-      # The wasm-bindgen CLI has to be the exact version of the wasm-bindgen
-      # crate in the lockfile, which is also what web/build.sh checks.
-      - name: Resolve the wasm-bindgen version
-        id: wasm-bindgen-version
+      # `bash …` rather than `./…` so the build does not depend on the exec bit
+      # surviving the checkout. `_site` gets what the website image serves: the
+      # page without the sources it was built from.
+      - name: Build the site
         run: |
-          version="$(
-            awk '/^name = "wasm-bindgen"$/ { found = 1; next }
-                 found && /^version = / { gsub(/[",]/, "", $3); print $3; exit }' Cargo.lock
-          )"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "wasm-bindgen $version"
+          bash web/build.sh
+          mkdir _site
+          cp -R web/index.html web/assets web/examples _site/
 
-      - name: Cache wasm-bindgen-cli
-        id: cache-wasm-bindgen
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wasm-bindgen-version.outputs.version }}
-
-      - name: Install wasm-bindgen-cli
-        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
-        run: cargo install wasm-bindgen-cli --version ${{ steps.wasm-bindgen-version.outputs.version }} --locked
-
-      - name: Build the playground
-        # `bash …` rather than `./…` so the build does not depend on the exec
-        # bit surviving the checkout.
-        run: bash web/build.sh
+      - name: Check what will be published
+        run: |
+          test -s _site/index.html
+          jq -e 'length > 0' _site/examples/index.json
+          modules="$(find _site -name '*.wasm')"
+          if [ -n "$modules" ]; then
+            echo "::error::the site is static, but holds $modules"
+            exit 1
+          fi
 
       - uses: actions/configure-pages@v5
         with:
@@ -76,7 +51,7 @@ jobs:
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: web
+          path: _site
 
   deploy:
     name: deploy

@@ -1,7 +1,8 @@
-# The Dockerfile copies Cargo.toml, Cargo.lock, crates/, examples/, web/ and
-# site/ one by one; everything else stays out of the build context. Build
-# output of a local checkout stays out too: the image builds its own. So do
-# environment files and keys left lying in the directories that are copied.
+# The Dockerfile copies Cargo.toml, Cargo.lock, crates/, examples/, web/, site/
+# and the two files that say which compiler to download and how to check it, one
+# by one; everything else stays out of the build context. Build output of a
+# local checkout stays out too: the image builds its own. So do environment
+# files and keys left lying in the directories that are copied.
 *
 !Cargo.toml
 !Cargo.lock
@@ -9,11 +10,13 @@
 !examples/
 !web/
 !site/
+!.github/bootstrap-seed.json
+!.github/scripts/bootstrap.py
 **/target
 web/index.html
 web/assets
-web/pkg
 web/examples
+web/pkg
 **/.DS_Store
 **/.env*
 **/*.pem
