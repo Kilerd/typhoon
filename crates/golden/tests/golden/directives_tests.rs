@@ -3,7 +3,7 @@
 use libtest_mimic::{Failed, Trial};
 
 use super::directives::{Directives, WasmDirective, parse_directives, wasm_directive_problem};
-use super::{check, manifest, milestones};
+use super::{check, milestones};
 
 /// Registers the checks of the directive parser.
 pub(super) fn trials() -> Vec<Trial> {
@@ -11,10 +11,6 @@ pub(super) fn trials() -> Vec<Trial> {
         check("directives", every_directive_check),
         check("directives/malformed", malformed_check),
         check("directives/wasm_skip", wasm_check),
-        check(
-            "directives/wasm_skip_native_only",
-            wasm_skip_native_only_check,
-        ),
     ]
 }
 
@@ -177,41 +173,6 @@ fn wasm_check() -> Result<(), Failed> {
             return Err(Failed::from(format!(
                 "{source:?}: expected {wasm:?} and {problem:?}, got {parsed:?} and {found:?}"
             )));
-        }
-    }
-    Ok(())
-}
-
-/// A case that calls C cannot use `# wasm: skip`, wherever it declares the C
-/// functions, but `# wasm: error`.
-fn wasm_skip_native_only_check() -> Result<(), Failed> {
-    let native = "extern libc {\n    fn abs(n: c_int) -> c_int;\n}\n";
-    let skip = "# wasm: skip memory limit\n";
-    let error = "# wasm: error native target\n";
-    for (files, native_only) in [
-        (vec![("a.ty", [skip, native].concat())], true),
-        (vec![("a.ty", [error, native].concat())], false),
-        (vec![("a.ty", skip.to_string())], false),
-        (
-            vec![
-                ("a/main.ty", [skip, "import c.lib;\n"].concat()),
-                ("a/c/lib.ty", native.to_string()),
-            ],
-            true,
-        ),
-        // Another case is none of its files.
-        (
-            vec![("a.ty", skip.to_string()), ("b.ty", native.to_string())],
-            false,
-        ),
-    ] {
-        let files: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
-        let found = manifest::problems_of("golden-wasm-skip", "tests/run", &files)?;
-        let reported = found
-            .iter()
-            .any(|p| p.contains("`# wasm: skip` never applies to a native-only case"));
-        if reported != native_only {
-            return Err(Failed::from(format!("{files:?} gave {found:?}")));
         }
     }
     Ok(())

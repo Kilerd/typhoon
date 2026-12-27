@@ -6,7 +6,6 @@ use libtest_mimic::Failed;
 
 use super::case::{Case, Kind, SUITES, collect_dir};
 use super::case_tests::write_files;
-use super::directives::WasmDirective;
 use super::scratch::Scratch;
 use super::{layout, repo_root};
 
@@ -38,7 +37,6 @@ pub(super) fn problems(root: &Path) -> Vec<String> {
         layout::check(&dir, prefix, &mut problems);
         for case in &cases {
             check_expectations(case, &mut problems);
-            check_wasm(case, &mut problems);
             layout::check_directives(case, &mut problems);
         }
     }
@@ -74,26 +72,6 @@ fn check_expectations(case: &Case, problems: &mut Vec<String>) {
                 ));
             }
         }
-    }
-}
-
-/// `# wasm:` is only for a running case, and `# wasm: skip` never for one that
-/// calls C (RFC-0007 §4.11 #1): it is reserved for resource limits. Which
-/// functions of `std` a WebAssembly backend lacks is not checked, as that
-/// takes a compiler.
-fn check_wasm(case: &Case, problems: &mut Vec<String>) {
-    let name = &case.name;
-    let wasm = &case.directives.wasm;
-    if case.kind == Kind::Fail && !wasm.is_empty() {
-        problems.push(format!(
-            "{name} declares `# wasm:`, which is not allowed in `tests/fail`"
-        ));
-    }
-    if wasm.iter().any(|d| matches!(d, WasmDirective::Skip(_))) && layout::declares_extern(case) {
-        problems.push(format!(
-            "{name}: `# wasm: skip` never applies to a native-only case; \
-             use `# wasm: error <substring>` instead"
-        ));
     }
 }
 

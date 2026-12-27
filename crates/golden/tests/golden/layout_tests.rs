@@ -108,6 +108,21 @@ fn modules_check() -> Result<(), Failed> {
             "run/c: util.ty is not reached",
         ],
     )?;
+    // The compiler refuses these paths and reads no `util.ty` for them.
+    for refused in [
+        "util.Eq",
+        "util.self",
+        "util.Self",
+        "util.FloorDiv.div",
+        "Neg",
+    ] {
+        with(
+            &main(&format!("import {refused};\n")),
+            &[("util.ty", "")],
+            &["run/c: util.ty is not reached from main.ty"],
+        )?;
+    }
+    with(&main("import util.Equal;\n"), &[("util.ty", "")], &[])?;
     with(
         &main("import util;\n"),
         &[("util.ty", "# expect: 1\n")],
@@ -119,17 +134,18 @@ fn modules_check() -> Result<(), Failed> {
         &["run/c: util.ty has golden directives"],
     )?;
 
-    let single = main("import std.io;\nimport geo;\n");
-    expect_problems(
-        "tests/run",
-        &[("one.ty", &single)],
-        &["run/one: a single-file case cannot import non-`std` modules"],
-    )?;
-    expect_problems(
-        "tests/run",
-        &[("one.ty", &main("import std.io.File;\n"))],
-        &[],
-    )
+    let not_std = "run/one: a single-file case cannot import non-`std` modules";
+    for (imports, expected) in [
+        ("import std.io.File;\n", &[] as &[&str]),
+        ("import std.io;\nimport geo;\n", &[not_std]),
+        // With an error that does not keep the compiler from looking for `geo`,
+        // and with one that does.
+        ("import geo as enum;\n", &[not_std]),
+        ("from geo.shapes\nimport Circle;\n", &[]),
+    ] {
+        expect_problems("tests/run", &[("one.ty", &main(imports))], expected)?;
+    }
+    Ok(())
 }
 
 /// The rules for a case in `tests/run` or `examples`.
@@ -166,6 +182,11 @@ fn run_directives_check() -> Result<(), Failed> {
             &["reserved for resource limits"],
         ),
         ("# milestone: M1\n# expect: 1\n# wasm: error x\n", &[]),
+        // Whether the program suits the directive takes a compiler.
+        (
+            "# milestone: M1\n# expect: 1\n# wasm: skip memory\nextern c {}\n",
+            &[],
+        ),
         (
             "# milestone: M1\n# expect: 1\n# stdin-file: a\n# stdin-file: b\n",
             &["may appear only once"],

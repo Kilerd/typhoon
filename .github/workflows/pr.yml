@@ -60,7 +60,8 @@ jobs:
 
       # Includes the golden test harness over tests/run, tests/fail and
       # examples/ (DESIGN 7.1). Also enforces RFC-0010 §4.15 #9 (zero ignored
-      # golden tests) and §4.20 #2 (PID 1 closed-pipe test runs on Linux CI).
+      # golden tests, in crates/driver and in crates/golden) and §4.20 #2 (PID 1
+      # closed-pipe test runs on Linux CI).
       - name: Test
         shell: bash
         env:
@@ -74,13 +75,17 @@ jobs:
           import re, sys
           raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
           clean = re.sub(r"\x1b\[[0-9;]*m", "", raw)
-          m = re.search(r"Running tests/golden\.rs.*?\ntest result: ok\. \d+ passed; 0 failed; (\d+) ignored;", clean, re.S)
-          if not m:
-              sys.exit("golden test summary not found in cargo test output")
-          ignored = int(m.group(1))
-          if ignored != 0:
-              sys.exit(f"expected 0 ignored golden tests, found {ignored}")
-          print("Golden summary verified: 0 ignored.")
+          # Up to the next test binary, so that none can pass with the summary of another.
+          suites = re.findall(r"Running tests/golden\.rs(?:(?!\n *(?:Running|Doc-tests) ).)*", clean, re.S)
+          if len(suites) < 2:
+              sys.exit(f"expected the golden tests of two crates in cargo test output, found {len(suites)}")
+          for suite in suites:
+              m = re.search(r"\ntest result: ok\. \d+ passed; 0 failed; (\d+) ignored;", suite)
+              if not m:
+                  sys.exit("golden test summary not found in cargo test output")
+              if int(m.group(1)) != 0:
+                  sys.exit(f"expected 0 ignored golden tests, found {m.group(1)}")
+          print(f"Golden summaries verified: {len(suites)}, each with 0 ignored.")
           ' "$log_file"
 
       # The native golden cases again under the GC pressure mode of DESIGN

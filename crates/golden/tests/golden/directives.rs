@@ -3,8 +3,12 @@
 
 use super::milestones::{self, directive};
 
-/// A `# wasm:` directive line (RFC-0006 §4.12 #8, RFC-0007 §4.11 #1). The
-/// suite is native, so it only holds these lines to their form.
+/// A `# wasm:` directive line (RFC-0006 §4.12 #8, RFC-0007 §4.11 #1).
+///
+/// This suite is native and has no type checker, so it only holds these lines
+/// to their form. Whether a directive fits its program, such as that `skip` is
+/// not for one that only runs natively, is for the suite of a WebAssembly
+/// backend to check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum WasmDirective {
     /// `# wasm: skip <reason>`: a resource-limit case (`memory...` or

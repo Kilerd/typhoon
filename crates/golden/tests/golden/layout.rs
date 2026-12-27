@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::case::{Case, Kind, is_source, sorted_entries};
 use super::directives::{Directives, parse_directives, wasm_directive_problem};
-use super::imports::outline;
+use super::imports::imports;
 
 /// Adds a problem for every such layout among the cases in `dir`.
 pub(super) fn check(dir: &Path, prefix: &str, problems: &mut Vec<String>) {
@@ -71,10 +71,18 @@ fn check_case_dir(dir: &Path, case: &str, problems: &mut Vec<String>) {
     }
 }
 
+/// What no segment of an import path may be, besides a keyword (RFC-0005
+/// §4.2 #2): `self`, `Self` and the builtin traits.
+const RESERVED_SEGMENTS: [&str; 13] = [
+    "self", "Self", "Eq", "Ord", "Hash", "Repr", "Add", "Sub", "Mul", "Div", "FloorDiv", "Mod",
+    "Neg",
+];
+
 /// The ones of `files`, all the source files below `dir`, that a compiler
-/// reads for the program `dir/main.ty` (RFC-0005 §4.2 #3): the import path
-/// `a.b.c` names the module `a/b/c.ty`, or else an item of `a/b.ty`. Names are
-/// compared byte for byte, whatever the file system does.
+/// reads for the program `dir/main.ty` (RFC-0005 §4.2 #2, #3): the import path
+/// `a.b.c` names the module `a/b/c.ty`, or else an item of `a/b.ty`, unless a
+/// segment is one of [`RESERVED_SEGMENTS`]. Names are compared byte for byte,
+/// whatever the file system does.
 fn reached(dir: &Path, files: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
     let mut reached = BTreeSet::new();
     let mut pending = vec![dir.join("main.ty")];
@@ -86,17 +94,20 @@ fn reached(dir: &Path, files: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
             continue;
         };
         reached.insert(file);
-        for path in outline(&source).imports {
-            if path[0] == "std" {
+        for path in imports(&source) {
+            let refused = |segment: &String| RESERVED_SEGMENTS.contains(&segment.as_str());
+            if path[0] == "std" || path.iter().any(refused) {
                 continue;
             }
             let module = |segments: &[String]| dir.join(segments.join("/") + ".ty");
             let whole = module(&path);
-            pending.push(if files.contains(&whole) {
-                whole
-            } else {
-                module(&path[..path.len() - 1])
-            });
+            if files.contains(&whole) {
+                pending.push(whole);
+            } else if let [parent @ .., _] = path.as_slice()
+                && !parent.is_empty()
+            {
+                pending.push(module(parent));
+            }
         }
     }
     reached
@@ -106,7 +117,7 @@ fn reached(dir: &Path, files: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
 /// use the shared test directory as its root (RFC-0006 §4.12 #5).
 fn check_file_case(path: &Path, prefix: &str, problems: &mut Vec<String>) {
     let source = std::fs::read_to_string(path).unwrap_or_default();
-    if outline(&source).imports.iter().any(|path| path[0] != "std") {
+    if imports(&source).iter().any(|path| path[0] != "std") {
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -134,6 +145,11 @@ pub(super) fn check_directives(case: &Case, problems: &mut Vec<String>) {
     if !directives.stderr.is_empty() && !directives.stderr_exact.is_empty() {
         problems.push(format!(
             "{name}: `# stderr:` and `# stderr-exact:` cannot be combined"
+        ));
+    }
+    if case.kind == Kind::Fail && !directives.wasm.is_empty() {
+        problems.push(format!(
+            "{name} declares `# wasm:`, which is not allowed in `tests/fail`"
         ));
     }
     if let Some(problem) = wasm_directive_problem(&directives.wasm) {
@@ -206,17 +222,6 @@ fn files_below(root: &Path) -> (BTreeSet<PathBuf>, Vec<PathBuf>) {
         }
     }
     (files, links)
-}
-
-/// Whether a source file of `case` declares C functions.
-pub(super) fn declares_extern(case: &Case) -> bool {
-    let files = match case.path.parent() {
-        Some(dir) if case.dir => files_below(dir).0,
-        _ => BTreeSet::from([case.path.clone()]),
-    };
-    files.iter().any(|file| {
-        std::fs::read_to_string(file).is_ok_and(|source| outline(&source).declares_extern)
-    })
 }
 
 /// `file` relative to the case directory `dir`, for a message.
