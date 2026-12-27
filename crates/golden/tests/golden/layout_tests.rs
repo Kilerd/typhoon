@@ -151,6 +151,9 @@ fn wrong_imports_check() -> Result<(), Failed> {
         ("from util.shapes\nimport Circle;\n", false),
         ("fn bad(\n    import util;\n) {}\n", false),
         ("fn bad(\n    x: int\n    import util;\n) {}\n", true),
+        ("fn bad(x: float = 1.5,\n    import util;\n) {}\n", false),
+        ("const A: float = 1.5 +\n    2.0; import util;\n", true),
+        ("fn bad<T: A<B>,\n    import util;\n>() {}\n", true),
     ] {
         in_directory(imports, if followed { &[] } else { &[UNREACHED] })?;
         alone(imports, if followed { &[NOT_STD] } else { &[] })?;

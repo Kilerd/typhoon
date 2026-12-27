@@ -1,5 +1,7 @@
 //! Checks of `imports.rs`.
 
+use std::time::{Duration, Instant};
+
 use libtest_mimic::{Failed, Trial};
 
 use super::check;
@@ -14,6 +16,8 @@ pub(super) fn trials() -> Vec<Trial> {
         check("imports/declarations", declarations_check),
         check("imports/values", values_check),
         check("imports/literals", literals_check),
+        check("imports/numbers", numbers_check),
+        check("imports/nesting", nesting_check),
     ]
 }
 
@@ -138,6 +142,9 @@ fn headers_check() -> Result<(), Failed> {
         ("fn bad(x: dict<str,\n    import geo;\n>) {}\n", &["geo"]),
         ("fn bad(x: int = f(1,\n    import geo;\n)) {}\n", &["geo"]),
         ("fn bad() ->\n    import geo;\n", &["geo"]),
+        // `->` has no `>` that ends a list, and `==` is no `=`.
+        ("fn bad<T, ->\n    import geo;\n", &[]),
+        ("fn bad(x: int == 1,\n    import geo;\n) {}\n", &["geo"]),
         ("fn\n    import geo;\n", &["geo"]),
         ("struct Bad\n    import geo;\n", &["geo"]),
         ("impl a.B<int> for\n    import geo;\n{}\n", &["geo"]),
@@ -150,6 +157,8 @@ fn headers_check() -> Result<(), Failed> {
         ("fn bad(x: a<b = 1,\n    import geo;\n) {}\n", &["geo"]),
         ("fn bad<1\n    T\n    import geo;\n> {}\n", &["geo"]),
         ("fn bad<T: A B,\n    import geo;\n> {}\n", &["geo"]),
+        ("fn bad<T: A<B>,\n    import geo;\n>() {}\n", &["geo"]),
+        ("fn bad<T: a.A + None,\n    import geo;\n>() {}\n", &["geo"]),
         ("struct Bad(1\n    import geo;\n) {}\n", &["geo"]),
     ] {
         expect_imports(source, expected)?;
@@ -224,6 +233,8 @@ fn values_check() -> Result<(), Failed> {
             &["geo"],
         ),
         ("const A: int; import geo;\nimport b;\n", &["b"]),
+        ("const A: int == 1; import geo;\nimport b;\n", &["b"]),
+        ("const A: bool = 1 ==\n1; import geo;\n", &["geo"]),
         ("const import geo;\n", &["geo"]),
         // A list or a call ends at an `import`, wherever that stands.
         ("const A: a = [\n    import geo;\n];\n", &["geo"]),
@@ -292,4 +303,93 @@ fn literals_check() -> Result<(), Failed> {
     }
     // Only the letter in front of a quote belongs to a literal.
     expect_imports("import f; const A: str = \"{\"; import b;", &["f", "b"])
+}
+
+/// A number is one token, whatever it looks like, and takes no `.` along that
+/// belongs to what comes next.
+fn numbers_check() -> Result<(), Failed> {
+    for number in [
+        "1", "1_000", "1.5", "0.5", "1_0.2_5", "1e3", "1E3", "1e-3", "1.5e+2", "1.5E-1_0", "0x1F",
+        "0Xe", "0b10", "0B1", "0o17", "0O7", // With an error in it.
+        "1.", "1.e5", ".5", ".5e-3", "1e", "1e+", "1.5e-", "12abc", "1.5f", "0x", "0b12e", "007",
+    ] {
+        // Two operands would end the value, and so would half of a number.
+        let parameter = format!("fn bad(x: float = {number},\n    import geo;\n) {{}}\n");
+        expect_imports(&parameter, &[])?;
+        let constant = format!("const A: float = {number} +\n    {number}; import geo;\n");
+        expect_imports(&constant, &["geo"])?;
+    }
+    for (source, expected) in [
+        (
+            "const A: int = 1.f(2.g); import geo;\n",
+            &["geo"] as &[&str],
+        ),
+        ("const A: int = 1 ..\n2; import geo;\n", &[]),
+        ("const A: int = 1..2\nx; import geo;\n", &[]),
+        ("const A: int = ..\nx; import geo;\n", &[]),
+        ("const A: float = 1e+\nx; import geo;\n", &[]),
+        ("fn bad(x: int = 1.f(),\n    import geo;\n) {}\n", &[]),
+        ("const A: float = 1.\nx; import geo;\n", &[]),
+        ("fn bad(x: int = 1..2,\n    import geo;\n) {}\n", &["geo"]),
+        ("fn bad(x: int = 1..f,\n    import geo;\n) {}\n", &["geo"]),
+        ("const A: int = 1\n.5; import geo;\n", &[]),
+        ("const A: int = 0x1.e; import geo;\n", &["geo"]),
+        ("const A: int = 0xe+\n1; import geo;\n", &["geo"]),
+        ("import a.5; import geo;\n", &["a", "geo"]),
+    ] {
+        expect_imports(source, expected)?;
+    }
+    Ok(())
+}
+
+/// Brackets may be nested to any depth, closed or not, and take a time that
+/// only grows with the length of the file.
+fn nesting_check() -> Result<(), Failed> {
+    const DEPTH: usize = 100_000;
+    let start = Instant::now();
+    let nested = |open: &str, close: &str| open.repeat(DEPTH) + "int" + &close.repeat(DEPTH);
+    let types = nested("list<", ">");
+    let parameter = |ty: &str| format!("fn bad(x: {ty},\n    import geo;\n) {{}}\n");
+    expect_imports_of("types", &parameter(&types), &[])?;
+    expect_imports_of(
+        "open types",
+        &parameter(&types[..types.len() - 1]),
+        &["geo"],
+    )?;
+    for (open, close) in [
+        ("(", ")"),
+        ("[", "]"),
+        ("{", "}"),
+        ("{1: ", "}"),
+        ("f(", ")"),
+    ] {
+        let value = nested(open, close);
+        let source = format!("const A: a = {value}; import geo;\n");
+        expect_imports_of(open, &source, &["geo"])?;
+        let source = format!("const A: a = {}\nimport geo\n", open.repeat(DEPTH));
+        expect_imports_of(open, &source, &["geo"])?;
+    }
+    // With statements, which make blocks of them: all open, all closed, and
+    // with an error in each one after the end of the one within.
+    let open = format!("const A: a = {}", "{;".repeat(DEPTH));
+    expect_imports_of("open blocks", &format!("{open}\nimport geo;\n"), &[])?;
+    let closed = format!("{open}{}; import geo;\n", "}".repeat(DEPTH));
+    expect_imports_of("blocks", &closed, &["geo"])?;
+    let braces = "{".repeat(DEPTH) + &"; }".repeat(DEPTH);
+    let source = format!("const A: a = {braces}; import geo;\n");
+    expect_imports_of("blocks with late errors", &source, &["geo"])?;
+
+    // A few milliseconds each. One that reads the rest of the file again for
+    // every bracket would take minutes.
+    let time = start.elapsed();
+    if time > Duration::from_secs(20) {
+        return Err(Failed::from(format!("that took {time:?}")));
+    }
+    Ok(())
+}
+
+/// Like [`expect_imports`], for a source that is too long for the message.
+fn expect_imports_of(what: &str, source: &str, expected: &[&str]) -> Result<(), Failed> {
+    expect_imports(source, expected)
+        .map_err(|_| Failed::from(format!("the imports next to nested `{what}` are wrong")))
 }

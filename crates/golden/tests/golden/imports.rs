@@ -7,9 +7,9 @@
 //!
 //! Files in `tests/fail/` may be wrong in these lines too. What an `import` with
 //! an error in it still imports, and where the next declaration begins after an
-//! error in another one, is as in the parser of the compiler. Two places are too
-//! involved for that: brackets that do not match within a block, and an error in
-//! an `if` that is the value of a constant.
+//! error in another one, is as in the parser of the compiler. Only blocks and
+//! values are not taken apart as far as it does: some errors in them, such as
+//! brackets that do not match, may put the next declaration elsewhere.
 
 use super::tokens::{Cursor, KEYWORDS, PUNCTUATION, is_name};
 
@@ -155,8 +155,7 @@ impl Cursor<'_> {
                 if self.eat("(") {
                     self.skip_params();
                 }
-                if self.peek() == Some("-") && self.peek_nth(1) == Some(">") {
-                    self.at += 2;
+                if self.eat("->") {
                     self.skip_type();
                 }
             }
@@ -261,7 +260,13 @@ impl Cursor<'_> {
                 continue;
             }
             if self.eat(":") {
-                while self.skip_type() && self.eat("+") {}
+                // A trait has no type arguments.
+                while self.expect_name() {
+                    self.skip_segments();
+                    if !self.eat("+") {
+                        break;
+                    }
+                }
             }
             more = self.eat(",");
             if !more {
@@ -293,44 +298,55 @@ impl Cursor<'_> {
         self.eat(")");
     }
 
+    /// Moves past the `.b.C` of a path, after its first name.
+    fn skip_segments(&mut self) {
+        while self.peek() == Some(".") && self.peek_nth(1).is_some_and(is_name) {
+            self.at += 2;
+        }
+    }
+
     /// Moves past a type, or stays at one that has an error in it.
     fn skip_type(&mut self) -> bool {
         let start = self.at;
-        let mut valid = self.skip_type_member();
-        while valid && self.eat("|") {
-            valid = self.skip_type_member();
-        }
+        let valid = self.skip_valid_type();
         if !valid {
             self.at = start;
         }
         valid
     }
 
-    /// Moves past a type without a `|`: `None`, `a.B` or `dict<str, int>`.
-    fn skip_type_member(&mut self) -> bool {
-        if self.eat("None") {
-            return true;
-        }
-        if !self.eat_name() {
-            return false;
-        }
-        while self.peek() == Some(".") && self.peek_nth(1).is_some_and(is_name) {
-            self.at += 2;
-        }
-        let mut more = self.eat("<");
-        while more {
-            if !self.skip_type() {
-                return false;
+    /// Moves past a type such as `dict<str, a.B | None>`, or up to the first
+    /// error in it. Types may be nested to any depth.
+    fn skip_valid_type(&mut self) -> bool {
+        // How many lists of type arguments are open.
+        let mut depth = 0usize;
+        loop {
+            if !self.eat("None") {
+                if !self.eat_name() {
+                    return false;
+                }
+                self.skip_segments();
+                if self.eat("<") {
+                    depth += 1;
+                    continue;
+                }
             }
-            more = self.eat(",");
-            if self.eat(">") {
-                return true;
-            }
-            if !more {
-                return false;
+            // What ends here may be the last argument of a list, and that one
+            // the last argument of another.
+            while !self.eat("|") {
+                if depth == 0 {
+                    return true;
+                }
+                let more = self.eat(",");
+                if self.eat(">") {
+                    depth -= 1;
+                } else if more {
+                    break;
+                } else {
+                    return false;
+                }
             }
         }
-        true
     }
 
     /// Moves past an expression, up to what cannot go on with it. That may be
@@ -345,17 +361,11 @@ impl Cursor<'_> {
             }
             // But braces with a statement in them were no literal, and the
             // parser leaves out all of them.
-            let block = loop {
-                match open.pop() {
-                    None => return,
-                    Some(bracket) if bracket.end == "}" && self.holds_statement(bracket.at) => {
-                        break bracket.at;
-                    }
-                    Some(_) => {}
-                }
+            let mut inner_first = std::iter::from_fn(|| open.pop());
+            let Some(end) = inner_first.find_map(|bracket: Bracket| bracket.block_end) else {
+                return;
             };
-            self.at = block + 1;
-            self.skip_block();
+            self.at = end;
             operand = true;
         }
     }
@@ -372,19 +382,19 @@ impl Cursor<'_> {
                 return Some(true);
             }
             "(" | "[" | "{" if !operand || !self.at_line_start() => {
-                let end = match text {
+                let closing = match text {
                     "(" => ")",
                     "[" => "]",
                     _ => "}",
                 };
                 open.push(Bracket {
-                    at: self.at,
-                    end,
+                    closing,
                     lenient: !operand && text != "[",
+                    block_end: self.tokens[self.at].block_end,
                 });
                 false
             }
-            ")" | "]" | "}" if open.last().is_some_and(|bracket| bracket.end == text) => {
+            ")" | "]" | "}" if open.last().is_some_and(|bracket| bracket.closing == text) => {
                 open.pop();
                 true
             }
@@ -398,7 +408,8 @@ impl Cursor<'_> {
             // A `{` comes next, and is that of a block.
             "else" => true,
             "@" | "const" if !operand => false,
-            "@" | "const" | "(" | "[" | ")" | "]" | "}" | "," | ";" => return None,
+            "@" | "const" | "(" | "[" | ")" | "]" | "}" | "," | ";" | ".." | "->" => return None,
+            "==" => false,
             _ if OPERATORS.contains(&text) || PUNCTUATION.contains(text) => false,
             _ if operand || ends_expression(text) => return None,
             _ => true,
@@ -406,39 +417,16 @@ impl Cursor<'_> {
         self.at += 1;
         Some(is_operand)
     }
-
-    /// Whether the braces from the token `open` on have a statement right in
-    /// them, by its `;` or by its first word.
-    fn holds_statement(&self, open: usize) -> bool {
-        let (mut braces, mut others) = (0usize, 0usize);
-        for token in &self.tokens[open..] {
-            match token.text {
-                "{" => braces += 1,
-                "}" if braces == 1 => return false,
-                "}" => braces -= 1,
-                "(" | "[" => others += 1,
-                ")" | "]" => others = others.saturating_sub(1),
-                ";" | "let" | "return" | "break" | "continue" | "while" | "match"
-                    if braces == 1 && others == 0 =>
-                {
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        false
-    }
 }
 
 /// An open bracket of an expression.
 struct Bracket {
-    /// The index of its token.
-    at: usize,
-    /// The bracket that closes it.
-    end: &'static str,
+    closing: &'static str,
     /// Whether the parser leaves out a token that is no operand after a `,`: in
     /// a tuple, `dict` or `set`, but not in a list or a call.
     lenient: bool,
+    /// That of its token.
+    block_end: Option<usize>,
 }
 
 /// Whether `text` begins a declaration that may have a `pub`.

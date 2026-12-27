@@ -22,6 +22,9 @@ pub(super) fn is_name(text: &str) -> bool {
 pub(super) struct Token<'a> {
     pub(super) text: &'a str,
     pub(super) first_on_line: bool,
+    /// For the `{` of braces with a statement right in them, the index of the
+    /// token after those braces. They cannot be a `dict` or a `set` then.
+    pub(super) block_end: Option<usize>,
 }
 
 /// The characters outside of literals and words that belong to a token.
@@ -36,7 +39,8 @@ pub(super) struct Cursor<'a> {
 impl<'a> Cursor<'a> {
     /// The start of `source`.
     pub(super) fn new(source: &'a str) -> Self {
-        let tokens = tokens(source);
+        let mut tokens = tokens(source);
+        mark_blocks(&mut tokens);
         Self { tokens, at: 0 }
     }
 
@@ -117,15 +121,24 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
                 start += 1;
                 start + 1
             }
-            c if is_word(c) => {
-                while scanner.peek().is_some_and(is_word) {
-                    scanner.pos += 1;
-                }
+            '0'..='9' => {
+                scanner.skip_number(c);
                 scanner.pos
             }
-            // `..` and `.5` have no `.` of a path.
-            '.' if matches!(scanner.peek(), Some('.' | '0'..='9')) => {
+            '.' if scanner.peek().is_some_and(|c| c.is_ascii_digit()) => {
+                scanner.skip_number(c);
+                scanner.pos
+            }
+            // The other tokens of more than one character may be taken apart.
+            _ if ["..", "->", "=="]
+                .iter()
+                .any(|t| source[start..].starts_with(t)) =>
+            {
                 scanner.pos += 1;
+                scanner.pos
+            }
+            c if is_word(c) => {
+                scanner.skip_while(is_word);
                 scanner.pos
             }
             c if PUNCTUATION.contains(c) => scanner.pos,
@@ -136,9 +149,63 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
         tokens.push(Token {
             text: &source[start..end],
             first_on_line: std::mem::take(&mut first_on_line),
+            block_end: None,
         });
     }
     tokens
+}
+
+/// Sets the `block_end` of all `tokens`, in one pass. A statement is known by its
+/// `;` or its first word, as in the parser. That counts `(` and `[` apart from
+/// braces, so that one without its end hides nothing after the next `}`.
+fn mark_blocks(tokens: &mut [Token]) {
+    /// Braces that are open.
+    struct Braces {
+        at: usize,
+        hold_statement: bool,
+        /// The lowest `level` since their `{`.
+        lowest: isize,
+    }
+    let mut open: Vec<Braces> = Vec::new();
+    // How many more `(` and `[` than `)` and `]` there were.
+    let mut level = 0isize;
+    let mut previous = "";
+    for at in 0..tokens.len() {
+        let text = tokens[at].text;
+        match text {
+            "{" => open.push(Braces {
+                at,
+                hold_statement: false,
+                lowest: level,
+            }),
+            "}" => {
+                if let Some(braces) = open.pop() {
+                    tokens[braces.at].block_end = braces.hold_statement.then_some(at + 1);
+                    if let Some(outer) = open.last_mut() {
+                        outer.lowest = outer.lowest.min(braces.lowest);
+                    }
+                }
+            }
+            "(" | "[" => level += 1,
+            ")" | "]" => level -= 1,
+            _ => {}
+        }
+        if let Some(braces) = open.last_mut() {
+            braces.lowest = braces.lowest.min(level);
+            let begins_statement = match text {
+                ";" | "let" | "return" | "break" | "continue" | "while" | "match" => true,
+                // Elsewhere these may be part of an expression.
+                "if" | "for" | "const" => matches!(previous, "{" | "}"),
+                _ => false,
+            };
+            braces.hold_statement |= begins_statement && level == braces.lowest;
+        }
+        previous = text;
+    }
+    let end = tokens.len();
+    for braces in open {
+        tokens[braces.at].block_end = braces.hold_statement.then_some(end);
+    }
 }
 
 fn is_word(c: char) -> bool {
@@ -162,6 +229,36 @@ impl Scanner<'_> {
         let c = self.peek().filter(|&c| c != '\n')?;
         self.pos += c.len_utf8();
         Some(c)
+    }
+
+    /// Moves past all characters up to the first one that is not `wanted`.
+    fn skip_while(&mut self, wanted: fn(char) -> bool) {
+        while let Some(c) = self.peek().filter(|&c| wanted(c)) {
+            self.pos += c.len_utf8();
+        }
+    }
+
+    /// Moves past the rest of a number after its `first` character, a digit or a
+    /// `.` with a digit after it. Letters right after it belong to it as well:
+    /// they are the rest of `0x1F`, or an error.
+    fn skip_number(&mut self, first: char) {
+        let is_digit = |c: char| c == '_' || c.is_ascii_digit();
+        self.skip_while(is_digit);
+        // The first `.` of `1..2` or `1.f()` is not that of a number.
+        let mut rest = self.source[self.pos..].chars();
+        let has_point = first != '.' && rest.next() == Some('.');
+        let next = rest.next().unwrap_or_default();
+        if has_point && (next.is_ascii_digit() || next != '.' && !is_word(next)) {
+            self.pos += 1;
+            self.skip_while(is_digit);
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some('+' | '-')) {
+                self.pos += 1;
+            }
+        }
+        self.skip_while(is_word);
     }
 
     /// Moves past the rest of a string after its opening `quote`.
