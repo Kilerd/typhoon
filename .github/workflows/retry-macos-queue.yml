@@ -1,0 +1,46 @@
+name: Retry macOS queue
+
+# Runs the macOS jobs of `Build master` and `Release` again when GitHub had no
+# runner for them, up to three times. The rules are in
+# .github/scripts/retry_macos_queue.py: a run with any other failure, or one
+# that somebody cancelled, is left alone.
+#
+# A retry ends as another `completed` event of the same run, which starts this
+# workflow again. GitHub only takes it from the default branch, so a change here
+# has no effect before it is merged.
+
+on:
+  workflow_run:
+    workflows: ["Build master", "Release"]
+    types: [completed]
+
+# `actions: write` is what starting a run again needs.
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: retry-macos-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: retry
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      # The script of the default branch, never that of the run.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Run the jobs again that got no runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: python3 .github/scripts/retry_macos_queue.py

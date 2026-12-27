@@ -14,13 +14,16 @@ env:
   TYPHOON_REQUIRE_WASM: "1"
 
 jobs:
+  # On Linux only: macOS runners are too often not to be had, and a job that
+  # waits 15 minutes for one is cancelled. The macOS check runs on master
+  # (build-latest.yml); clippy-macos-cross is what checks macOS code here.
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
 
     steps:
       - uses: actions/checkout@v4
@@ -38,15 +41,8 @@ jobs:
 
       # The compiler shells out to clang to optimise and link the LLVM IR it
       # emits (DESIGN 6.2), and links Boehm GC into every binary (DESIGN 5.1).
-      - name: Install clang and Boehm GC (Linux)
-        if: runner.os == 'Linux'
+      - name: Install clang and Boehm GC
         run: sudo apt-get update && sudo apt-get install -y clang llvm libgc-dev
-
-      - name: Install clang and Boehm GC (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install bdw-gc llvm
-          echo "TYPHOON_CLANG=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -66,7 +62,7 @@ jobs:
       - name: Test
         shell: bash
         env:
-          TYPHOON_REQUIRE_PID_NS: ${{ runner.os == 'Linux' && '1' || '' }}
+          TYPHOON_REQUIRE_PID_NS: "1"
         run: |
           set -o pipefail
           log_file="$(mktemp)"
@@ -97,6 +93,54 @@ jobs:
         env:
           TYPHOON_GC_STRESS: "16,poison"
         run: cargo test --locked --workspace --test golden -- --skip wasm/
+
+  # Clippy for the macOS target, on Linux: every target `check` lints, with the
+  # code behind `cfg(target_os = "macos")`. Nothing is linked or run, so this
+  # needs no Apple SDK, and does not find what only fails at link or run time.
+  clippy-macos-cross:
+    name: clippy-macos-cross
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # `check` builds the wasm runtime; it is the same for every host.
+      TYPHOON_REQUIRE_WASM: "0"
+      TYPHOON_SKIP_WASM_RUNTIME: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The build scripts of wasmtime, which the tests of two crates use, compile
+      # C for the target, and that takes the headers of the macOS SDK. Clippy has
+      # no use for the objects, so this compiler (the clang of the runner image)
+      # makes an empty one of every source. Without `-o` it is the cc crate
+      # asking what kind of compiler this is.
+      - name: Write a C compiler that ignores its source
+        run: |
+          cat > "$RUNNER_TEMP/empty-cc" <<'EOF'
+          #!/bin/sh
+          out= previous=
+          for arg; do
+            [ "$previous" = -o ] && out=$arg
+            previous=$arg
+          done
+          [ -n "$out" ] || exec clang "$@"
+          exec clang --target=arm64-apple-macosx -c -x c /dev/null -o "$out"
+          EOF
+          chmod +x "$RUNNER_TEMP/empty-cc"
+
+      - name: Clippy (aarch64-apple-darwin)
+        env:
+          CC_aarch64_apple_darwin: ${{ runner.temp }}/empty-cc
+        run: cargo clippy --locked --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
 
   # The playground as Pages builds it (web/build.sh), then the memory limit of
   # DESIGN 6.4 under Node: a program over the limit must come back from both
@@ -188,6 +232,11 @@ jobs:
 
       - name: Check for conflict markers
         run: python3 .github/scripts/check_conflict_markers.py
+
+      # retry-macos-queue.yml only ever runs from master, so this is where a
+      # change to its script is tested.
+      - name: Self-test the retry of macOS jobs
+        run: python3 .github/scripts/retry_macos_queue.py --self-test
 
   # The website image (Dockerfile) builds from a clean checkout and passes the
   # smoke test in .github/scripts/check_site_image.py: at most 40 MB unpacked,
