@@ -101,17 +101,39 @@ jobs:
   # Clippy for the macOS target on a Linux runner. It only type-checks and
   # lints, so nothing is linked and no Apple SDK is needed; it covers the code
   # behind `cfg(target_os = "macos")`, which the Linux checks never compile.
+  #
+  # The obstacle is wasmtime, a dev-dependency of two crates: its build scripts
+  # compile C for the target, which needs the headers of the macOS SDK. Two ways
+  # around it, side by side:
+  # - clippy-macos-cross leaves out the tests of those two crates;
+  # - clippy-macos-cross-all lints everything `check` does, and gives the build
+  #   scripts a C compiler that compiles every source as an empty file. Clippy
+  #   never reads the objects.
   clippy-macos-cross:
-    name: clippy-macos-cross
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clippy-macos-cross
+            selections: |-
+              --workspace --exclude typhoon-driver --exclude typhoon-codegen-wasm --all-targets
+              -p typhoon-driver -p typhoon-codegen-wasm --lib --bins
+          - name: clippy-macos-cross-all
+            empty-c: true
+            selections: --workspace --all-targets
     env:
       # The embedded wasm runtime does not depend on the host or the target;
       # `check` builds it.
       TYPHOON_REQUIRE_WASM: "0"
       TYPHOON_SKIP_WASM_RUNTIME: "1"
+      CARGO_BUILD_TARGET: aarch64-apple-darwin
+      # The arguments of one `cargo clippy` per line.
+      SELECTIONS: ${{ matrix.selections }}
 
     steps:
       - uses: actions/checkout@v4
@@ -122,9 +144,58 @@ jobs:
           targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      # Without `-o` it is the cc crate asking which compiler this is.
+      - name: Compile C sources as empty files
+        if: matrix.empty-c
+        run: |
+          cat > "$RUNNER_TEMP/empty-c" <<'EOF'
+          #!/bin/sh
+          out= previous=
+          for arg; do
+            [ "$previous" = -o ] && out=$arg
+            previous=$arg
+          done
+          [ -n "$out" ] || exec clang "$@"
+          exec clang --target=arm64-apple-macosx -c -x c /dev/null -o "$out"
+          EOF
+          chmod +x "$RUNNER_TEMP/empty-c"
+          echo "CC_aarch64_apple_darwin=$RUNNER_TEMP/empty-c" >> "$GITHUB_ENV"
 
       - name: Clippy (aarch64-apple-darwin)
-        run: cargo clippy --locked --workspace --all-targets --keep-going --target aarch64-apple-darwin -- -D warnings
+        run: |
+          while read -r -a selection; do
+            cargo clippy --locked "${selection[@]}" -- -D warnings < /dev/null
+          done <<< "$SELECTIONS"
+
+      # Evaluation only: puts a lint violation behind a copy of every `#[cfg]`
+      # that names an operating system and lists the ones Clippy then reports,
+      # which are the places this job really checks.
+      - name: Report which target_os code is checked
+        run: |
+          pattern='^\s*(#\[cfg\(.*target_os.*\)\])\s*$'
+          git grep -nP "$pattern" -- 'crates/*.rs' | sort > "$RUNNER_TEMP/all"
+          # shellcheck disable=SC2016
+          git grep -lzP "$pattern" -- 'crates/*.rs' | PATTERN="$pattern" xargs -0 perl -i -pe '
+            $_ = "$1 #[allow(dead_code)] fn cfg_probe_$.() { return; }\n$_" if /$ENV{PATTERN}/;
+            close ARGV if eof;
+          '
+          while read -r -a selection; do
+            cargo clippy --locked --message-format=json "${selection[@]}" < /dev/null
+          done <<< "$SELECTIONS" > "$RUNNER_TEMP/messages"
+          jq -r '
+            select(.reason == "compiler-message") | .message
+            | select(.code.code == "clippy::needless_return") | .spans[]
+            | "\(.file_name):\(.text[0].text | capture("cfg_probe_(?<line>[0-9]+)").line):"
+          ' "$RUNNER_TEMP/messages" | sort -u > "$RUNNER_TEMP/checked"
+          {
+            echo "checked: $(wc -l < "$RUNNER_TEMP/checked") of $(wc -l < "$RUNNER_TEMP/all")"
+            grep -Ff "$RUNNER_TEMP/checked" "$RUNNER_TEMP/all" | sed 's/^/checked      /'
+            grep -vFf "$RUNNER_TEMP/checked" "$RUNNER_TEMP/all" | sed 's/^/not checked  /'
+          } | tee "$RUNNER_TEMP/report"
+          { echo '```'; cat "$RUNNER_TEMP/report"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   # The playground as Pages builds it (web/build.sh), then the memory limit of
   # DESIGN 6.4 under Node: a program over the limit must come back from both
