@@ -848,6 +848,8 @@ runtime 声明上的 `noalias` 和内存属性不只是优化提示：保守式 
 
 #### 6.2.1 wasm 后端
 
+> **暂停维护**：自 `v0.1.0`（自举里程碑）起，项目重心是自举的原生编译器，WebAssembly 后端（`--target wasm`）与浏览器 Playground 暂停维护；以后有需要，再在自举编译器上重新拾起。本节描述的是现有的 Rust 实现。
+
 浏览器执行与 `typhoon build --target wasm` 走一条独立于 LLVM 的下降路径，由 `codegen-wasm` 承担。以下五条已定稿：
 
 1. **runtime 单一实现**：`crates/runtime` 只有一份源码，既编译为原生 `staticlib`，也用 `cargo rustc --crate-type cdylib --target wasm32-unknown-unknown` 编译成一个 wasm 模块，导出同一套 `ty_*` C ABI、线性内存 `memory` 以及 wasm 专用的 `ty_rt_exit_reason() -> i32`（`0` 正常返回、`1` `process.exit`、`2` `main` 返回 `Err`、`3` panic，RFC-0010 §4.12 #3）。wasm 下只有四处不同：分配走 Rust 全局分配器且永不回收（v1 无 GC）；stdout / stderr 经宿主导入函数 `host_write(fd, ptr, len)` 输出；`ty_rt_exit` / `ty_panic` / `ty_process_exit` 记录退出原因并调用宿主导入的 `host_exit(code)` 后以 `unreachable` 陷入；标准库服务（RFC-0006 §4.9、RFC-0010 §4.13）经另外 12 个宿主导入函数交互：`host_read(fd, ptr, len)`、`host_open(ptr, len)`、`host_close(fd)`、`host_args_count()`、`host_arg_len(i)`、`host_arg_copy(i, ptr)`、`host_env_get(ptr, len)`、`host_clock(clock)`、`host_write_file(path_ptr, path_len, data_ptr, data_len)`、`host_list_dir(ptr, len)`、`host_stat(ptr, len)`、`host_take(ptr)`（共 14 个 `env.host_*` 导入）。宿主将所有地址与长度按无符号 32 位读取并做无溢出越界检查（越界即 trap）。runtime 模块总是导入全部 14 个宿主函数，每个宿主都要提供。原生行为不变。
@@ -937,7 +939,12 @@ typed HIR
 
 ### 6.5 自举编译器 `compiler/`
 
-`compiler/` 是用 Typhoon 写的原生编译器，入口是 `compiler/main.ty`。Rust 版编译器称为 stage0：stage0 编译 `compiler/` 得到 stage1，stage1 编译同一份源码得到 stage2，stage2 再编译一次得到 stage3。CI 对每个 PR 跑完整条链（7.1）。
+`compiler/` 是用 Typhoon 写的原生编译器，入口是 `compiler/main.ty`。起点编译器称为 stage0：stage0 编译 `compiler/` 得到 stage1，stage1 编译同一份源码得到 stage2，stage2 再编译一次得到 stage3。CI 对每个 PR 跑完整条链（7.1）。
+
+**种子**：`v0.1.0` 自己仍以 Rust 版编译器为 stage0 构建。它发布之后，CI 与发布流程改用已发布版本的自举编译器作 stage0，称为种子，`v0.1.0` 就是第一个种子。`.github/bootstrap-seed.json` 是唯一的来源：写明版本，并钉死每个平台归档的 SHA-256。发布新版本后，改这一个文件就换了种子。由此有两条约束：
+
+- `compiler/` 只能用种子已经支持的语言与标准库特性。新特性要等带有它的版本发布、种子换成那个版本之后，才能在 `compiler/` 里使用。
+- stage1 是种子生成的代码，链接的却是当前源码构建的 runtime。改动 runtime 的 `ty_*` 接口时，种子生成的代码也要能继续链接、运行。
 
 **目录**（自举闭环时的规模；行数是物理行，含空行与注释）：
 
@@ -978,8 +985,8 @@ trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导�
 
 **范围与边界**：
 
-- **runtime 只有一份**：stage1、stage2、stage3，以及各阶段编出的原生 Typhoon 程序，都链接 Rust 构建的 `libtyphoon_runtime.a`（6.1 的 `runtime`），runtime 不移植。stage0 自己是 Rust 可执行文件，不链接它，只在调用 `clang` 链接产物时传入。
-- **只有原生后端**：wasm 后端与 playground 保留 Rust 实现，`--target wasm` 是用法错误（退出码 2），报 ``error: target `wasm` is not supported in this compiler; only `native` is supported``。
+- **runtime 只有一份**：stage1、stage2、stage3，以及各阶段编出的原生 Typhoon 程序，都链接 Rust 构建的 `libtyphoon_runtime.a`（6.1 的 `runtime`），runtime 不移植。种子里已经链接了它发布时的 runtime；Rust 版编译器是 Rust 可执行文件，不链接它，只在调用 `clang` 链接产物时传入。
+- **只有原生后端**：wasm 后端与 playground 只有 Rust 实现，且暂停维护（6.2.1）；`--target wasm` 是用法错误（退出码 2），报 ``error: target `wasm` is not supported in this compiler; only `native` is supported``。
 - **不设内存上限**：6.4 的上限只在 Rust 版的 `typhoon` 命令与 playground 里生效。自举编译器按同样的语法检查 `TYPHOON_MEMORY_LIMIT`，不合法的值照样是用法错误，但合法的值不起作用。
 - **源码标准库表是生成的**：`compiler/stdsrc/generated_table.ty` 由 `.github/scripts/gen_stdsrc.py` 从 `crates/std-sources` 的清单与 `std/*.ty` 源码生成，不手改；CI 用 `gen_stdsrc.py --check` 检查它没有漂移。
 - **两份实现一起改**：CI 用 stage1 与 stage2 各跑一遍全部原生 golden，所以改动语言、标准库或诊断并带上新用例时，`crates/` 与 `compiler/` 要在同一个 PR 里改。两边都有隐藏的 `dump-tokens`、`dump-ast`、`dump-hir` 命令，输出规范化的中间结果，用来定位差异。
@@ -996,13 +1003,13 @@ trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导�
 - 原生用例另外会在 GC 压力模式下再跑一遍（5.1.1）：harness 自己的环境里有 `TYPHOON_GC_STRESS` 时，把它原样加进每个原生用例的环境；用例自己用 `# env:` 设了这个变量（设成空串也算）就以用例为准；wasm 运行只拿到 `# env:` 里的值。harness 的值不是 UTF-8 时，原生用例直接失败，而不是当成没设。CI 用 `TYPHOON_GC_STRESS=16,poison` 跑一遍 `cargo test --locked --workspace --test golden -- --skip wasm/`。
 - **外部编译器模式**：`TYPHOON_COMPILER=<路径>` 让原生用例改用这个可执行文件，而不是进程内的 Rust 驱动：`tests/run` 与 `examples` 的用例用它 `build`，再运行产物；`tests/fail` 的用例用它 `check`，要求退出码是 1 并比对诊断。未设或为空时关闭。这个模式只测原生后端，不注册 `wasm/` 用例。带路径分隔符的相对路径在当前目录下找不到时，相对仓库根解析。
 - **外部编译器与 GC 压力**：外部编译器自己也可能是 Typhoon 程序（6.5），会读 `TYPHOON_GC_STRESS`。默认（`TYPHOON_COMPILER_GC_STRESS` 未设、为空或为 `1`）时，harness 环境里的 `TYPHOON_GC_STRESS` 既传给编译器，也传给它编出的程序；设为 `0` 时从编译器的环境里去掉它，只压编出的程序；其他值让用例失败。之所以需要 `0`：几个故意用尽 `match` 检查步数的用例会让处于压力模式的编译器跑约二十分钟。
-- **自举验证**：`.github/scripts/bootstrap.py` 从 Rust 版编译器开始依次构建 stage1、stage2、stage3，并要求：
-  1. 四个阶段对 `compiler/main.ty` 的 `emit-ir` 输出逐字节相同；
+- **自举验证**：`.github/scripts/bootstrap.py --seed` 从 `.github/bootstrap-seed.json` 钉死的种子（6.5）开始依次构建 stage1、stage2、stage3，并要求：
+  1. stage1、stage2、stage3 对 `compiler/main.ty` 的 `emit-ir` 输出逐字节相同。种子发布之后 `compiler/` 还会继续改，改到代码生成时两者的 IR 就会不同，所以默认不让种子执行 `emit-ir`，也不比较；加 `--stage0-ir` 则要求种子的 IR 也相同；
   2. stage2 与 stage3 的可执行文件在 Linux 上逐字节相同。在其他系统上，或带 `--observe-binary` 时，只报告是否相同，不作要求。stage1 与 stage2 的可执行文件是否相同始终只报告；
   3. stage1、stage2、stage3 都通过 `--self-test`，stage1 另在 `TYPHOON_GC_STRESS=16,poison` 下再通过一次；
   4. stage1 与 stage2 各自作为外部编译器通过全部原生 golden；stage2 再跑一遍，带 `TYPHOON_GC_STRESS=16,poison` 与 `TYPHOON_COMPILER_GC_STRESS=0`，压它编出的程序。每一遍都要求 0 个失败、0 个忽略、0 个被过滤掉。
 
-  PR 工作流的 `bootstrap` 作业在 Linux 上运行它；`--skip-golden` 跳过第 4 项。
+  种子的归档只从 HTTPS 下载，并缓存在本地；每次运行都重新核对 SHA-256，不符就报错，既不使用也不覆盖。PR 工作流的 `bootstrap` 作业在 Linux 上运行它，发布工作流在 Linux 与 macOS 上运行它；`--skip-golden` 跳过第 4 项。不带 `--seed` 时，以 `--stage0` 指定的编译器（默认是 `target/release` 里的 Rust 版）作 stage0，此时默认要求四个阶段的 IR 都相同，`--no-stage0-ir` 不要求 stage0 的。
 - 默认模式下，`tests/run` 与 `examples` 的每个用例由原生与 wasm 两个后端各编译、运行一遍，分别核对同一份预期（带 `# wasm:` 的例外见 6.2.1）；`tests/fail` 的用例只编译到报错、比对诊断，不运行，也没有 wasm 那一遍。`examples/` 下的示例同样带 `# expect:` 注释，纳入同一套驱动，保证文档里的例子永远是可运行且正确的。
 
 ```typhoon
@@ -1039,7 +1046,7 @@ fn main() {
 | B2 前端移植 | 用 Typhoon 重写 `lexer`、`parser`、`ast`（已实现）；规范化 token / AST dump 差分（已通过：当时仓库的全部 1,037 个 `.ty` 文件与 Rust 版逐字节一致，含报错的文件） | 全部 golden 源码的规范化 token 与 AST dump 与 Rust 版编译器一致 |
 | B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`（已实现）；规范化 HIR dump 与诊断差分（已通过：以当时 `tests/` 与 `examples/` 下全部 960 个 `.ty` 文件逐个作入口，`dump-hir` 的退出码、stdout 与 stderr 与 Rust 版逐字节一致，含报错的文件） | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
 | B4 后端与驱动 | 用 Typhoon 重写原生 `codegen`、`diag`、`driver`、`cli`（runtime 保留 Rust，不含 wasm 后端与 playground）（已实现）；golden harness 支持外部编译器模式（已实现，见 7.1）；stage1 通过全部原生 golden 测试（自举闭环时共 898 项：884 个程序与 14 项 harness 自检） | stage1 通过全部原生 golden 测试 |
-| B5 自举闭环 | stage0 → stage1 → stage2 → stage3 全链路验证（共用 Rust 构建的 runtime）、CI 接入与文档（均已实现，见 6.5 与 7.1）；CI 强制四个阶段的 `emit-ir` 输出逐字节一致、Linux 上 stage2 与 stage3 的二进制逐字节一致、stage1 与 stage2 各自通过全部原生 golden 测试（自举闭环时共 898 项），并报告 stage1 与 stage2 的二进制是否相同 | stage2 与 stage3 的 `emit-ir` 输出逐字节一致、Linux CI 上二进制逐字节一致；stage2 通过全部原生 golden 测试；CI 运行完整的 stage0 → stage3 |
+| B5 自举闭环 | stage0 → stage1 → stage2 → stage3 全链路验证（共用 Rust 构建的 runtime）、CI 接入与文档（均已实现，见 6.5 与 7.1）；CI 强制 stage1、stage2、stage3 的 `emit-ir` 输出逐字节一致（自举闭环时 stage0 是 Rust 版编译器，四个阶段都一致）、Linux 上 stage2 与 stage3 的二进制逐字节一致、stage1 与 stage2 各自通过全部原生 golden 测试（自举闭环时共 898 项），并报告 stage1 与 stage2 的二进制是否相同 | stage2 与 stage3 的 `emit-ir` 输出逐字节一致、Linux CI 上二进制逐字节一致；stage2 通过全部原生 golden 测试；CI 运行完整的 stage0 → stage3 |
 | M5 性能与体验 | 逃逸分析、GC 替换评估、JIT `run`、诊断（ariadne / miette 风格）、formatter | binary-trees ≤ 1.0x |
 | M6 并发 | 模型待定（见开放问题） | 待定 |
 
