@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
 
     steps:
       - uses: actions/checkout@v4
@@ -97,6 +97,34 @@ jobs:
         env:
           TYPHOON_GC_STRESS: "16,poison"
         run: cargo test --locked --workspace --test golden -- --skip wasm/
+
+  # Clippy for the macOS target on a Linux runner. It only type-checks and
+  # lints, so nothing is linked and no Apple SDK is needed; it covers the code
+  # behind `cfg(target_os = "macos")`, which the Linux checks never compile.
+  clippy-macos-cross:
+    name: clippy-macos-cross
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # The embedded wasm runtime does not depend on the host or the target;
+      # `check` builds it.
+      TYPHOON_REQUIRE_WASM: "0"
+      TYPHOON_SKIP_WASM_RUNTIME: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (aarch64-apple-darwin)
+        run: cargo clippy --locked --workspace --all-targets --keep-going --target aarch64-apple-darwin -- -D warnings
 
   # The playground as Pages builds it (web/build.sh), then the memory limit of
   # DESIGN 6.4 under Node: a program over the limit must come back from both
