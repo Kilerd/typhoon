@@ -15,11 +15,18 @@ const RUN: &str = "# milestone: M1\n# expect: 1\n";
 /// A file that is well formed in `tests/fail`.
 const FAIL: &str = "# milestone: M1\n# error: no\n";
 
+/// The problem of a `util.ty` in the case `c` that nothing imports.
+const UNREACHED: &str = "run/c: util.ty is not reached from main.ty";
+
+/// The problem of the case `one`, a file on its own, that does import one.
+const NOT_STD: &str = "run/one: a single-file case cannot import non-`std` modules";
+
 /// Registers the checks of the manifest check.
 pub(super) fn trials() -> Vec<Trial> {
     vec![
         check("layout/places", places_check),
         check("layout/modules", modules_check),
+        check("layout/wrong_imports", wrong_imports_check),
         check("layout/run_directives", run_directives_check),
         check("layout/fail_directives", fail_directives_check),
         check("layout/stdin_file", stdin_file_check),
@@ -98,7 +105,7 @@ fn modules_check() -> Result<(), Failed> {
     with(
         &main("import util.helper;\n"),
         &[("util.ty", ""), ("util/helper.ty", "")],
-        &["run/c: util.ty is not reached from main.ty"],
+        &[UNREACHED],
     )?;
     with(
         &main("import Util;\n# import util;\n"),
@@ -108,21 +115,6 @@ fn modules_check() -> Result<(), Failed> {
             "run/c: util.ty is not reached",
         ],
     )?;
-    // The compiler refuses these paths and reads no `util.ty` for them.
-    for refused in [
-        "util.Eq",
-        "util.self",
-        "util.Self",
-        "util.FloorDiv.div",
-        "Neg",
-    ] {
-        with(
-            &main(&format!("import {refused};\n")),
-            &[("util.ty", "")],
-            &["run/c: util.ty is not reached from main.ty"],
-        )?;
-    }
-    with(&main("import util.Equal;\n"), &[("util.ty", "")], &[])?;
     with(
         &main("import util;\n"),
         &[("util.ty", "# expect: 1\n")],
@@ -133,17 +125,46 @@ fn modules_check() -> Result<(), Failed> {
         &[("util.ty", "# errors: many\n")],
         &["run/c: util.ty has golden directives"],
     )?;
+    Ok(())
+}
 
-    let not_std = "run/one: a single-file case cannot import non-`std` modules";
-    for (imports, expected) in [
-        ("import std.io.File;\n", &[] as &[&str]),
-        ("import std.io;\nimport geo;\n", &[not_std]),
-        // With an error that does not keep the compiler from looking for `geo`,
-        // and with one that does.
-        ("import geo as enum;\n", &[not_std]),
-        ("from geo.shapes\nimport Circle;\n", &[]),
+/// An `import` with an error in or before it counts as much as it does for the
+/// compiler: whether a `util.ty` is part of the case then, or that a file on its
+/// own cannot have it.
+fn wrong_imports_check() -> Result<(), Failed> {
+    let in_directory = |imports: &str, expected: &[&str]| {
+        let main = format!("{RUN}{imports}fn main() {{}}\n");
+        let files = [("c/main.ty", main.as_str()), ("c/util.ty", "")];
+        expect_problems("tests/run", &files, expected)
+    };
+    let alone = |imports: &str, expected: &[&str]| {
+        let source = format!("{RUN}{imports}fn main() {{}}\n");
+        expect_problems("tests/run", &[("one.ty", &source)], expected)
+    };
+    for (imports, followed) in [
+        ("import util.Equal;\n", true),
+        ("import std.io;\nimport util;\n", true),
+        ("import util as enum;\n", true),
+        ("import util.\n    enum;\n", false),
+        ("import\n    enum; import util;\n", true),
+        ("import\n    union; import util;\n", true),
+        ("from util.shapes\nimport Circle;\n", false),
+        ("fn bad(\n    import util;\n) {}\n", false),
+        ("fn bad(\n    x: int\n    import util;\n) {}\n", true),
     ] {
-        expect_problems("tests/run", &[("one.ty", &main(imports))], expected)?;
+        in_directory(imports, if followed { &[] } else { &[UNREACHED] })?;
+        alone(imports, if followed { &[NOT_STD] } else { &[] })?;
+    }
+    alone("import std.io.File;\n", &[])?;
+    // The compiler refuses these paths and reads no `util.ty` for them.
+    for path in [
+        "util.Eq",
+        "util.self",
+        "util.Self",
+        "util.FloorDiv.div",
+        "Neg",
+    ] {
+        in_directory(&format!("import {path};\n"), &[UNREACHED])?;
     }
     Ok(())
 }

@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::Chars;
 
 use libtest_mimic::{Failed, Trial};
 
@@ -44,7 +45,9 @@ pub(super) fn build(root: &Path) -> Result<PathBuf, String> {
     match built {
         Ok(out) if out.status.success() => {
             let messages = String::from_utf8_lossy(&out.stdout);
-            built_archive(&messages).ok_or_else(|| {
+            // Cargo leaves a few control characters out of what it writes.
+            let archive = built_archive(&messages)?.filter(|path| path.is_file());
+            archive.ok_or_else(|| {
                 format!("`cargo build -p typhoon-runtime` made no {FILE_NAME}:\n{messages}")
             })
         }
@@ -67,37 +70,100 @@ pub(super) fn build(root: &Path) -> Result<PathBuf, String> {
 /// The path of the archive in the JSON `messages` of Cargo, one to a line: in
 /// that of the crate, which comes for an archive that was up to date as well,
 /// it is a string of the list `filenames`.
-fn built_archive(messages: &str) -> Option<PathBuf> {
-    messages
+fn built_archive(messages: &str) -> Result<Option<PathBuf>, String> {
+    let artifacts = messages
         .lines()
-        .filter(|line| line.contains(r#""reason":"compiler-artifact""#))
-        .filter_map(|line| line.split_once(r#""filenames":["#))
-        .flat_map(|(_, names)| json_strings(names))
-        .map(PathBuf::from)
-        .find(|path| path.file_name() == Some(OsStr::new(FILE_NAME)))
+        .filter(|line| line.contains(r#""reason":"compiler-artifact""#));
+    for line in artifacts {
+        let Some((_, names)) = line.split_once(r#""filenames":["#) else {
+            continue;
+        };
+        let names = json_strings(names)
+            .map_err(|err| format!("cannot read this message of Cargo: {err}\n{line}"))?;
+        let mut paths = names.into_iter().map(PathBuf::from);
+        let archive = paths.find(|path| path.file_name() == Some(OsStr::new(FILE_NAME)));
+        if archive.is_some() {
+            return Ok(archive);
+        }
+    }
+    Ok(None)
 }
 
-/// The strings of a JSON list, from the text after its `[`. Of the escapes
-/// only those of `"` and `\` are decoded; Cargo writes any other character of
-/// a path as it is, but for control characters.
-fn json_strings(list: &str) -> Vec<String> {
+/// The strings of a JSON list without any blanks, as Cargo writes it, from the
+/// text after its `[`.
+fn json_strings(list: &str) -> Result<Vec<String>, String> {
     let mut strings = Vec::new();
-    let mut chars = list.chars();
-    while chars.next() == Some('"') {
-        let mut string = String::new();
-        loop {
-            match chars.next() {
-                None => return strings,
-                Some('"') => break,
-                Some('\\') => string.extend(chars.next()),
-                Some(c) => string.push(c),
-            }
-        }
-        strings.push(string);
-        // A comma, or the end of the list.
-        chars.next();
+    if list.starts_with(']') {
+        return Ok(strings);
     }
-    strings
+    let mut chars = list.chars();
+    loop {
+        if chars.next() != Some('"') {
+            return Err("a list has something else than strings".to_string());
+        }
+        strings.push(json_string(&mut chars)?);
+        match chars.next() {
+            Some(',') => {}
+            Some(']') => return Ok(strings),
+            _ => return Err("a list is not closed".to_string()),
+        }
+    }
+}
+
+/// The text of a JSON string, from its `chars` after the opening quote through
+/// the closing one.
+fn json_string(chars: &mut Chars) -> Result<String, String> {
+    let mut string = String::new();
+    loop {
+        match chars.next() {
+            None => return Err("a string is not closed".to_string()),
+            Some('"') => return Ok(string),
+            Some('\\') => string.push(json_escape(chars)?),
+            Some(c) if c < ' ' => return Err(format!("a string has a bare {c:?}")),
+            Some(c) => string.push(c),
+        }
+    }
+}
+
+/// The character that an escape in a JSON string stands for (RFC 8259, section
+/// 7), from the `chars` after its `\`.
+fn json_escape(chars: &mut Chars) -> Result<char, String> {
+    let rest = chars.as_str();
+    let decoded = match chars.next() {
+        Some(c @ ('"' | '\\' | '/')) => Some(c),
+        Some('b') => Some('\u{8}'),
+        Some('f') => Some('\u{c}'),
+        Some('n') => Some('\n'),
+        Some('r') => Some('\r'),
+        Some('t') => Some('\t'),
+        Some('u') => utf16_escape(chars),
+        _ => None,
+    };
+    decoded.ok_or_else(|| {
+        // As long as the longest one.
+        let escape: String = rest.chars().take(11).collect();
+        format!("a string has a wrong escape at `\\{escape}`")
+    })
+}
+
+/// The character of a `\uXXXX`, or of two that are a surrogate pair, from the
+/// `chars` after the first `\u`.
+fn utf16_escape(chars: &mut Chars) -> Option<char> {
+    let mut units = vec![utf16_unit(chars)?];
+    if (0xD800..0xDC00).contains(&units[0]) {
+        *chars = chars.as_str().strip_prefix("\\u")?.chars();
+        units.push(utf16_unit(chars)?);
+    }
+    char::decode_utf16(units).next()?.ok()
+}
+
+/// The number that the next four `chars` are in hexadecimal.
+fn utf16_unit(chars: &mut Chars) -> Option<u16> {
+    let mut unit = 0;
+    for _ in 0..4 {
+        unit = unit << 4 | u16::try_from(chars.next()?.to_digit(16)?).ok()?;
+    }
+    Some(unit)
 }
 
 /// Finds an archive that is already there for the test `exe`: next to it, or
@@ -108,9 +174,12 @@ fn json_strings(list: &str) -> Vec<String> {
 /// one of `debug` and `release` comes last.
 fn find(exe: &Path) -> Result<PathBuf, String> {
     let above = |levels| exe.ancestors().nth(levels);
-    let profile = match above(4) {
-        Some(build) if build.file_name() == Some(OsStr::new("build")) => above(5),
-        _ => above(2),
+    let is_named = |levels, name| above(levels).and_then(Path::file_name) == Some(OsStr::new(name));
+    // Any directory further up may have the name `build` as well.
+    let profile = if is_named(1, "out") && is_named(4, "build") {
+        above(5)
+    } else {
+        above(2)
     };
     let target = profile.and_then(Path::parent);
     let candidates: Vec<PathBuf> = [above(1), profile]
@@ -141,6 +210,7 @@ pub(super) fn trials() -> Vec<Trial> {
     vec![
         check("runtime_lib/setting", setting_check),
         check("runtime_lib/built", built_check),
+        check("runtime_lib/escapes", escapes_check),
         check("runtime_lib/search", search_check),
     ]
 }
@@ -195,16 +265,20 @@ fn built_check() -> Result<(), Failed> {
             r#""/t/x86_64-unknown-linux-gnu/debug/libtyphoon_runtime.rlib","/t/x86_64-unknown-linux-gnu/debug/libtyphoon_runtime.a""#,
             Some("/t/x86_64-unknown-linux-gnu/debug/libtyphoon_runtime.a"),
         ),
+        // The brackets, quotes and commas of a path are not those of the list.
         (
             r#""/a \"b\" [é],\\c/libtyphoon_runtime.a""#,
             Some(r#"/a "b" [é],\c/libtyphoon_runtime.a"#),
         ),
+        (
+            r#""/a\tb/libtyphoon_runtime.a""#,
+            Some("/a\tb/libtyphoon_runtime.a"),
+        ),
         (r#""/t/debug/libtyphoon_runtime.a.d""#, None),
-        (r#""/t/debug/libtyphoon_runtime.a"#, None),
         ("", None),
     ] {
         let messages = [&libm, script, &artifact(names), finished].join("\n");
-        let found = built_archive(&messages);
+        let found = built_archive(&messages)?;
         if found.as_deref() != wanted.map(Path::new) {
             return Err(Failed::from(format!(
                 "{names}: expected {wanted:?}, found {found:?}"
@@ -212,6 +286,72 @@ fn built_check() -> Result<(), Failed> {
         }
     }
     Ok(())
+}
+
+/// Every escape is decoded; a wrong one, or a list that is cut off, is an error
+/// and not another path.
+fn escapes_check() -> Result<(), Failed> {
+    for (list, expected) in [
+        (r#"]"#, &[] as &[&str]),
+        (r#""a","","b"]"#, &["a", "", "b"]),
+        (r#""\"\\\/\b\f\n\r\t"]"#, &["\"\\/\u{8}\u{c}\n\r\t"]),
+        (r#""\\t\\u0041"]"#, &[r"\t\u0041"]),
+        (r#""\u0001\u00e9\u00E9\uffff1"]"#, &["\u{1}éé\u{ffff}1"]),
+        (r#""\ud83d\ude00\uDBFF\uDFFF"]"#, &["\u{1f600}\u{10ffff}"]),
+        (
+            r#""\ud7ff\ue000","é\u007f"]"#,
+            &["\u{d7ff}\u{e000}", "é\u{7f}"],
+        ),
+    ] {
+        let found = json_strings(list)?;
+        if found != expected {
+            return Err(Failed::from(format!(
+                "{list}: expected {expected:?}, found {found:?}"
+            )));
+        }
+    }
+    let escape = "wrong escape at `\\";
+    for (list, problem) in [
+        (r#""a\x41"]"#, escape),
+        (r#""\U0041"]"#, escape),
+        (r#""\'"]"#, escape),
+        (r#""\0"]"#, escape),
+        (r#""\"#, escape),
+        (r#""\u"]"#, escape),
+        (r#""\u004"]"#, escape),
+        (r#""\u00g1"]"#, escape),
+        (r#""\u+041"]"#, escape),
+        // Half of a surrogate pair, or two that are none.
+        (r#""\ud83d"]"#, escape),
+        (r#""\ude00"]"#, escape),
+        (r#""\ud83dude00"]"#, escape),
+        (r#""\ud83d\n"]"#, escape),
+        (r#""\ud83d\u0041"]"#, escape),
+        (r#""\ud83d\ud83d"]"#, escape),
+        ("\"a\tb\"]", r"a bare '\t'"),
+        (r#""a"#, "a string is not closed"),
+        (r#""a\""#, "a string is not closed"),
+        (r#""a""#, "a list is not closed"),
+        (r#""a" "b"]"#, "a list is not closed"),
+        (r#""a",]"#, "something else than strings"),
+        ("", "something else than strings"),
+        ("null]", "something else than strings"),
+    ] {
+        match json_strings(list) {
+            Err(err) if err.contains(problem) => {}
+            other => {
+                return Err(Failed::from(format!(
+                    "{list}: expected {problem:?}, found {other:?}"
+                )));
+            }
+        }
+    }
+    // The error says which message it is about.
+    let message = r#"{"reason":"compiler-artifact","filenames":["/t\x/libtyphoon_runtime.a"]}"#;
+    match built_archive(message) {
+        Err(err) if err.contains(message) && err.contains(escape) => Ok(()),
+        other => Err(Failed::from(format!("{message} gave {other:?}"))),
+    }
 }
 
 /// Without Cargo, the archive is found from where any version of it puts the
@@ -231,6 +371,23 @@ fn search_check() -> Result<(), Failed> {
                 "target/debug",
             ]
             .map(String::from),
+        ),
+        // A `build` further up is not the one of the profile.
+        (
+            "build/target/debug/deps/golden-1".to_string(),
+            ["debug/deps", "debug", "release"].map(|dir| format!("build/target/{dir}")),
+        ),
+        (
+            "build/t/ci/deps/golden-1".to_string(),
+            ["build/t/ci/deps", "build/t/ci", "build/t/debug"].map(String::from),
+        ),
+        (
+            "build/t/ci/bin/golden-1".to_string(),
+            ["build/t/ci/bin", "build/t/ci", "build/t/debug"].map(String::from),
+        ),
+        (
+            "t/ci/a/out/golden-1".to_string(),
+            ["t/ci/a/out", "t/ci/a", "t/ci/release"].map(String::from),
         ),
         (
             format!("{triple}/debug/deps/golden-1"),

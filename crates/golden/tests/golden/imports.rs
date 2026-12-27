@@ -1,119 +1,89 @@
 //! What a source file imports.
 //!
-//! The suite links with no compiler, and so with no parser. For the layout
-//! checks it is enough to split a file into words and punctuation, leaving out
-//! comments and what literals hold, and to look for declarations outside of
-//! all braces: `import` and `from` are reserved words, so there each of them
-//! begins one or is an error.
+//! The suite links with no compiler, and so with no parser. This is as much of
+//! one as the layout checks take: it goes from declaration to declaration and
+//! leaves out what is in blocks. Outside of those `import` and `from` are
+//! reserved words that begin a declaration of their own, or are an error.
 //!
 //! Files in `tests/fail/` may be wrong in these lines too. What an `import` with
-//! an error in it still imports, and where the next declaration then begins, is
-//! as in the parser of the compiler.
+//! an error in it still imports, and where the next declaration begins after an
+//! error in another one, is as in the parser of the compiler. Two places are too
+//! involved for that: brackets that do not match within a block, and an error in
+//! an `if` that is the value of a constant.
 
-use libtest_mimic::{Failed, Trial};
-
-use super::check;
-
-/// The reserved words, none of which is an identifier.
-#[rustfmt::skip]
-const KEYWORDS: [&str; 39] = [
-    "fn", "struct", "union", "enum", "impl", "trait", "let", "mut", "const", "pub", "extern",
-    "if", "elif", "else", "while", "for", "in", "not", "and", "or", "return", "break", "continue",
-    "pass", "True", "False", "None", "Ok", "Err", "is", "import", "from", "try", "except",
-    "finally", "raise", "match", "case", "as",
-];
+use super::tokens::{Cursor, KEYWORDS, PUNCTUATION, is_name};
 
 /// What the parser takes for the start of a declaration after one with an error.
-const DECLARATIONS: [&str; 12] = [
+const DECLARATIONS: [&str; 13] = [
     "import", "from", "fn", "struct", "union", "enum", "impl", "trait", "const", "extern", "pub",
-    "@",
+    "let", "@",
 ];
+
+/// The reserved words that go on with an expression, before its next operand.
+const OPERATORS: [&str; 9] = ["if", "elif", "for", "in", "not", "and", "or", "is", "match"];
+
+/// The reserved words that are operands, as is an `enum` or `union` in place of
+/// a name. Any other one ends an expression.
+const OPERANDS: [&str; 7] = ["True", "False", "None", "Ok", "Err", "enum", "union"];
 
 /// The path of every `import` that the compiler follows, split at its dots.
 pub(super) fn imports(source: &str) -> Vec<Vec<String>> {
-    let mut parser = Parser {
-        tokens: tokens(source),
-        at: 0,
-    };
+    let mut parser = Cursor::new(source);
     let mut imports = Vec::new();
-    while parser.peek().is_some() {
+    while let Some(text) = parser.peek() {
         if parser.eat("import") {
             imports.extend(parser.import());
         } else if parser.eat("from") {
             parser.skip_from();
-        } else if !parser.eat(";") {
+        } else if text == ";" || (text == "pub" && parser.peek_nth(1) == Some("import")) {
+            parser.at += 1;
+        } else {
             parser.skip_item();
         }
     }
     imports
 }
 
-/// A position among the tokens of a file.
-struct Parser<'a> {
-    tokens: Vec<Token<'a>>,
-    at: usize,
-}
-
-impl<'a> Parser<'a> {
-    /// The text of the next token.
-    fn peek(&self) -> Option<&'a str> {
-        self.peek_nth(0)
-    }
-
-    /// The text of the token that comes `ahead` tokens after the next one.
-    fn peek_nth(&self, ahead: usize) -> Option<&'a str> {
-        let token = self.tokens.get(self.at + ahead);
-        token.map(|token| token.text)
-    }
-
-    /// Whether the next token is the first of its line.
-    fn at_line_start(&self) -> bool {
-        let next = self.tokens.get(self.at);
-        next.is_some_and(|token| token.first_on_line)
-    }
-
-    /// Moves past the next token if it is `text`.
-    fn eat(&mut self, text: &str) -> bool {
-        let found = self.peek() == Some(text);
-        self.at += usize::from(found);
-        found
-    }
-
-    /// Moves past the next token if it is an identifier.
-    fn name(&mut self) -> Option<&'a str> {
-        let name = self.peek().filter(|text| is_name(text))?;
-        self.at += 1;
-        Some(name)
-    }
-
-    /// `a.b.c`, or `None` at the first token that does not belong there.
-    fn path(&mut self) -> Option<Vec<String>> {
-        let mut path = vec![self.name()?.to_string()];
-        while self.eat(".") {
-            path.push(self.name()?.to_string());
-        }
-        Some(path)
+impl Cursor<'_> {
+    /// Moves past the name that has to come next, for which the parser also
+    /// takes an `enum` or `union`, after reporting it.
+    fn expect_name(&mut self) -> bool {
+        self.eat_name() || self.eat("enum") || self.eat("union")
     }
 
     /// The path of an `import path [as name];`, after the `import`. An error in
-    /// the path or the name makes it `None`, as the compiler does not follow
-    /// such an import; but it takes `enum` and `union` for the name they were
-    /// meant to be, and reports a missing `;` without giving up the import.
+    /// the path, or no name after the `as`, makes it `None`, as the compiler
+    /// does not follow such an import. It does follow one without its `;`.
     fn import(&mut self) -> Option<Vec<String>> {
-        let path = self.path().filter(|_| {
-            !self.eat("as") || self.name().is_some() || self.eat("enum") || self.eat("union")
-        });
+        let start = self.at;
+        while self.expect_name() && self.eat(".") {}
+        // Names and the dots between them.
+        let path: Vec<&str> = self.tokens[start..self.at]
+            .iter()
+            .map(|token| token.text)
+            .collect();
+        let valid = path.len() % 2 == 1 && path.iter().step_by(2).all(|name| is_name(name));
+        let followed = valid && (!self.eat("as") || self.expect_name());
         self.skip_statement();
-        path
+        followed.then(|| {
+            path.iter()
+                .step_by(2)
+                .map(|name| name.to_string())
+                .collect()
+        })
     }
 
     /// Moves past a `from path import name`, which is an error, after the
     /// `from`: up to the end of its line, wherever its `import` stands.
     fn skip_from(&mut self) {
-        if self.path().is_some() && self.eat("import") {
-            self.name();
+        let mut path = self.eat_name();
+        while path && self.eat(".") {
+            path = self.eat_name();
         }
-        while !matches!(self.peek(), None | Some(";" | "}")) && !self.at_line_start() {
+        if path && self.eat("import") {
+            self.eat_name();
+        }
+        while !self.at_any(&[";", "}"]) && !self.at_line_start() {
             self.at += 1;
         }
         self.eat(";");
@@ -136,183 +106,323 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Moves past any other declaration, or into it, to where the next one may
-    /// begin. That is outside of all braces: on a new line, or after the end of
-    /// a declaration, which is a `}` or, if it is a constant, a `;`.
+    /// Moves past any other declaration. After an error in what comes before
+    /// its `{`, that is up to where the parser goes on.
     fn skip_item(&mut self) {
-        let first = self.peek();
-        let constant = match (first, self.peek_nth(1)) {
-            (Some("pub"), Some("import")) => {
-                self.at += 1;
-                return;
+        loop {
+            match (self.peek(), self.peek_nth(1)) {
+                (Some("@"), _) => self.skip_attribute(),
+                (Some("pub"), Some(next)) if next == "@" || is_item(next) => self.at += 1,
+                _ => break,
             }
-            // The one with a `:` lacks its `const`.
-            (Some("const"), _) | (Some("pub"), Some("const")) | (_, Some(":")) => true,
+        }
+        let Some(first) = self.peek() else { return };
+        if self.eat("const") || (is_name(first) && self.peek_nth(1) == Some(":")) {
+            return self.skip_constant();
+        }
+        // An attribute goes with neither of them, which leaves them as they are.
+        if !matches!(first, "import" | "from") {
+            self.at += 1;
+        }
+        if matches!(first, "try" | "except" | "finally" | "raise") {
+            self.skip_statement();
+            if self.eat("{") {
+                self.skip_block();
+            }
+            return;
+        }
+        let named = match first {
+            "fn" | "struct" | "union" | "enum" | "trait" => self.expect_name(),
+            "extern" => self.eat("\"") || self.eat("'") || self.expect_name(),
+            "impl" => true,
             _ => false,
         };
-        let mut ended = first == Some("}");
-        let mut depth = 0usize;
-        self.at += 1;
+        if named && self.skip_header(first) && self.eat("{") {
+            self.skip_block();
+        } else {
+            self.skip_to_declaration();
+        }
+    }
+
+    /// Moves past what is between the name of the declaration that begins with
+    /// `first` and its `{`. Returns whether the parser looks for a `{` then.
+    fn skip_header(&mut self, first: &str) -> bool {
+        if first != "extern" {
+            self.skip_type_params();
+        }
+        match first {
+            "fn" => {
+                if self.eat("(") {
+                    self.skip_params();
+                }
+                if self.peek() == Some("-") && self.peek_nth(1) == Some(">") {
+                    self.at += 2;
+                    self.skip_type();
+                }
+            }
+            "struct" if self.eat("(") => self.skip_names(),
+            "enum" if self.eat(":") => {
+                self.skip_type();
+            }
+            "impl" => return self.skip_type() && (!self.eat("for") || self.skip_type()),
+            _ => {}
+        }
+        true
+    }
+
+    /// Moves past the rest of a block, after its `{`.
+    fn skip_block(&mut self) {
+        let mut depth = 1usize;
+        while depth > 0 && self.peek().is_some() {
+            depth += usize::from(self.peek() == Some("{"));
+            depth -= usize::from(self.peek() == Some("}"));
+            self.at += 1;
+        }
+    }
+
+    /// Moves to what may be the next declaration: outside of all braces, but not
+    /// of other brackets, on a new line or after a `}`.
+    fn skip_to_declaration(&mut self) {
+        let mut depth = 0i32;
         while let Some(text) = self.peek() {
-            let may_begin = depth == 0 && (ended || self.at_line_start());
-            if may_begin && DECLARATIONS.contains(&text) {
+            let after_block = self.at > 0 && self.tokens[self.at - 1].text == "}";
+            let constant = is_name(text) && self.peek_nth(1) == Some(":");
+            if depth <= 0
+                && (after_block || self.at_line_start())
+                && (constant || DECLARATIONS.contains(&text))
+            {
                 return;
             }
             self.at += 1;
-            ended = match text {
-                "{" => {
-                    depth += 1;
-                    false
+            depth += i32::from(text == "{") - i32::from(text == "}");
+        }
+    }
+
+    /// Moves past an attribute, `@derive(Eq)`, `@link("m")` or an unknown one,
+    /// and an error in the rest of its line.
+    fn skip_attribute(&mut self) {
+        self.at += 1;
+        if self.peek_nth(1) == Some("(") && self.eat("derive") {
+            self.at += 1;
+            self.skip_names();
+        } else if self.peek_nth(1) == Some("(") && self.eat("link") {
+            self.at += 1;
+            if self.peek() != Some(")") {
+                // The string, or whatever stands in its place.
+                self.at += 1;
+            }
+            if self.eat(",") {
+                self.skip_to(&[")", "{", "}"]);
+            }
+            if !self.eat(")") {
+                self.skip_to(&["{", "}"]);
+            }
+        }
+        if !self.at_any(&["@", "struct", "union", "enum", "pub"]) {
+            self.skip_statement();
+        }
+    }
+
+    /// Moves past the names of `(Eq, Repr)`, after its `(`.
+    fn skip_names(&mut self) {
+        while !self.at_any(&[")", "{", "}"]) {
+            if !self.expect_name() {
+                self.at += 1;
+            }
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.eat(")");
+    }
+
+    /// Moves past a constant, from its name.
+    fn skip_constant(&mut self) {
+        if !self.expect_name() {
+            return;
+        }
+        self.eat(":");
+        self.skip_type();
+        if self.eat("=") {
+            self.skip_expression();
+            self.skip_statement();
+        } else {
+            self.skip_to_declaration();
+        }
+    }
+
+    /// Moves past the `<T, U: A + B>` of a declaration, if it has one. The
+    /// parser leaves out what stands in place of a name.
+    fn skip_type_params(&mut self) {
+        let mut more = self.eat("<");
+        while more && !self.eat(">") && !self.at_any(&["{", "}", "("]) {
+            if !self.expect_name() {
+                self.at += 1;
+                continue;
+            }
+            if self.eat(":") {
+                while self.skip_type() && self.eat("+") {}
+            }
+            more = self.eat(",");
+            if !more {
+                self.eat(">");
+            }
+        }
+    }
+
+    /// Moves past the parameters of a function, after their `(`. The parser
+    /// leaves out what stands in place of a name, be it an `import`; after any
+    /// other error it gives up the list where it is.
+    fn skip_params(&mut self) {
+        while !self.at_any(&[")", "{", "}"]) {
+            let mutable = self.eat("mut");
+            if self.expect_name() {
+                if self.eat(":") {
+                    self.skip_type();
                 }
-                "}" => {
-                    depth = depth.saturating_sub(1);
-                    true
+                if self.eat("=") {
+                    self.skip_expression();
                 }
-                ";" => ended || constant,
-                _ => false,
+            } else if !mutable {
+                self.at += 1;
+            }
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.eat(")");
+    }
+
+    /// Moves past a type, or stays at one that has an error in it.
+    fn skip_type(&mut self) -> bool {
+        let start = self.at;
+        let mut valid = self.skip_type_member();
+        while valid && self.eat("|") {
+            valid = self.skip_type_member();
+        }
+        if !valid {
+            self.at = start;
+        }
+        valid
+    }
+
+    /// Moves past a type without a `|`: `None`, `a.B` or `dict<str, int>`.
+    fn skip_type_member(&mut self) -> bool {
+        if self.eat("None") {
+            return true;
+        }
+        if !self.eat_name() {
+            return false;
+        }
+        while self.peek() == Some(".") && self.peek_nth(1).is_some_and(is_name) {
+            self.at += 2;
+        }
+        let mut more = self.eat("<");
+        while more {
+            if !self.skip_type() {
+                return false;
+            }
+            more = self.eat(",");
+            if self.eat(">") {
+                return true;
+            }
+            if !more {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Moves past an expression, up to what cannot go on with it. That may be
+    /// within brackets: the parser does not look for their end then.
+    fn skip_expression(&mut self) {
+        let mut open = Vec::new();
+        let mut operand = false;
+        loop {
+            if let Some(is_operand) = self.skip_expression_token(operand, &mut open) {
+                operand = is_operand;
+                continue;
+            }
+            // But braces with a statement in them were no literal, and the
+            // parser leaves out all of them.
+            let block = loop {
+                match open.pop() {
+                    None => return,
+                    Some(bracket) if bracket.end == "}" && self.holds_statement(bracket.at) => {
+                        break bracket.at;
+                    }
+                    Some(_) => {}
+                }
             };
+            self.at = block + 1;
+            self.skip_block();
+            operand = true;
         }
     }
-}
 
-/// Whether the text of a token is an identifier.
-fn is_name(text: &str) -> bool {
-    text.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic()) && !KEYWORDS.contains(&text)
-}
-
-/// A token, as far as [`Parser`] tells tokens apart: a word (a name, a keyword
-/// or a number), a character of punctuation, or a literal, of which `text` is
-/// only the opening quote.
-#[derive(Debug, Clone, Copy)]
-struct Token<'a> {
-    text: &'a str,
-    first_on_line: bool,
-}
-
-/// The characters outside of literals and words that belong to a token.
-const PUNCTUATION: &str = "+-*/%=<>|&^~.:,;@?()[]{}";
-
-/// Splits `source` into tokens, leaving out blanks and comments.
-fn tokens(source: &str) -> Vec<Token<'_>> {
-    let mut scanner = Scanner { source, pos: 0 };
-    let mut tokens = Vec::new();
-    let mut first_on_line = true;
-    while let Some(c) = scanner.peek() {
-        let start = scanner.pos;
-        scanner.pos += c.len_utf8();
-        let end = match c {
-            '\n' => {
-                first_on_line = true;
-                continue;
+    /// Moves past the next token of an expression with the brackets `open`, which
+    /// comes after an `operand` or an operator. Returns whether it is an operand
+    /// or the end of one, or `None` if the expression cannot go on with it.
+    fn skip_expression_token(&mut self, operand: bool, open: &mut Vec<Bracket>) -> Option<bool> {
+        let text = self.peek()?;
+        let is_operand = match text {
+            "{" if operand => {
+                self.at += 1;
+                self.skip_block();
+                return Some(true);
             }
-            ' ' | '\t' | '\r' => continue,
-            '#' => {
-                while scanner.bump().is_some() {}
-                continue;
+            "(" | "[" | "{" if !operand || !self.at_line_start() => {
+                let end = match text {
+                    "(" => ")",
+                    "[" => "]",
+                    _ => "}",
+                };
+                open.push(Bracket {
+                    at: self.at,
+                    end,
+                    lenient: !operand && text != "[",
+                });
+                false
             }
-            '"' | '\'' => {
-                scanner.skip_string(c);
-                start + 1
+            ")" | "]" | "}" if open.last().is_some_and(|bracket| bracket.end == text) => {
+                open.pop();
+                true
             }
-            'f' | 'b' if matches!(scanner.peek(), Some('"' | '\'')) => {
-                let quote = scanner.bump().unwrap_or_default();
-                if c == 'f' {
-                    scanner.skip_format_string(quote);
-                } else {
-                    scanner.skip_string(quote);
-                }
-                // `f` or `b` alone would be a name.
-                start + 2
+            "," if !open.is_empty() => {
+                let lenient = open.last().is_some_and(|bracket| bracket.lenient);
+                let left_out = lenient && self.peek_nth(1).is_some_and(ends_expression);
+                self.at += usize::from(left_out);
+                left_out
             }
-            c if is_word(c) => {
-                while scanner.peek().is_some_and(is_word) {
-                    scanner.pos += 1;
-                }
-                scanner.pos
-            }
-            // `..` and `.5` have no `.` of a path.
-            '.' if matches!(scanner.peek(), Some('.' | '0'..='9')) => {
-                scanner.pos += 1;
-                scanner.pos
-            }
-            c if PUNCTUATION.contains(c) => scanner.pos,
-            // The compiler reports any other character and goes on without it,
-            // but for the `!` of `!=`, whose `=` does as well here.
-            _ => continue,
+            "?" if operand => true,
+            // A `{` comes next, and is that of a block.
+            "else" => true,
+            "@" | "const" if !operand => false,
+            "@" | "const" | "(" | "[" | ")" | "]" | "}" | "," | ";" => return None,
+            _ if OPERATORS.contains(&text) || PUNCTUATION.contains(text) => false,
+            _ if operand || ends_expression(text) => return None,
+            _ => true,
         };
-        tokens.push(Token {
-            text: &source[start..end],
-            first_on_line: std::mem::take(&mut first_on_line),
-        });
-    }
-    tokens
-}
-
-fn is_word(c: char) -> bool {
-    c == '_' || c.is_ascii_alphanumeric()
-}
-
-/// A position in a source text.
-struct Scanner<'a> {
-    source: &'a str,
-    pos: usize,
-}
-
-impl Scanner<'_> {
-    fn peek(&self) -> Option<char> {
-        self.source[self.pos..].chars().next()
+        self.at += 1;
+        Some(is_operand)
     }
 
-    /// Moves past the next character of this line and returns it; `None` at the
-    /// end of the line, which also ends every comment and literal.
-    fn bump(&mut self) -> Option<char> {
-        let c = self.peek().filter(|&c| c != '\n')?;
-        self.pos += c.len_utf8();
-        Some(c)
-    }
-
-    /// Moves past the rest of a string after its opening `quote`.
-    fn skip_string(&mut self, quote: char) {
-        while let Some(c) = self.bump() {
-            if c == quote {
-                return;
-            }
-            if c == '\\' {
-                self.bump();
-            }
-        }
-    }
-
-    /// Moves past the rest of an f-string after its opening `quote`.
-    fn skip_format_string(&mut self, quote: char) {
-        while let Some(c) = self.bump() {
-            if c == quote {
-                return;
-            }
-            match c {
-                '\\' => {
-                    self.bump();
+    /// Whether the braces from the token `open` on have a statement right in
+    /// them, by its `;` or by its first word.
+    fn holds_statement(&self, open: usize) -> bool {
+        let (mut braces, mut others) = (0usize, 0usize);
+        for token in &self.tokens[open..] {
+            match token.text {
+                "{" => braces += 1,
+                "}" if braces == 1 => return false,
+                "}" => braces -= 1,
+                "(" | "[" => others += 1,
+                ")" | "]" => others = others.saturating_sub(1),
+                ";" | "let" | "return" | "break" | "continue" | "while" | "match"
+                    if braces == 1 && others == 0 =>
+                {
+                    return true;
                 }
-                '{' if self.peek() == Some('{') => self.pos += 1,
-                '{' if !self.skip_hole(quote) => return,
-                _ => {}
-            }
-        }
-    }
-
-    /// Moves past the rest of an f-string hole after its `{`. A string of the
-    /// other kind of quote may stand in it, and hold `quote` or a bracket.
-    /// Returns `false` when the hole is not closed: at the end of the line, or
-    /// at a `quote`, which ends the f-string as well.
-    fn skip_hole(&mut self, quote: char) -> bool {
-        let mut depth = 0usize;
-        while let Some(c) = self.bump() {
-            match c {
-                _ if c == quote => return false,
-                '"' | '\'' => self.skip_string(c),
-                '(' | '[' | '{' => depth += 1,
-                '}' if depth == 0 => return true,
-                ')' | ']' | '}' => depth = depth.saturating_sub(1),
                 _ => {}
             }
         }
@@ -320,128 +430,26 @@ impl Scanner<'_> {
     }
 }
 
-/// Registers the checks of this module.
-pub(super) fn trials() -> Vec<Trial> {
-    vec![
-        check("imports/forms", forms_check),
-        check("imports/recovery", recovery_check),
-        check("imports/literals", literals_check),
-    ]
+/// An open bracket of an expression.
+struct Bracket {
+    /// The index of its token.
+    at: usize,
+    /// The bracket that closes it.
+    end: &'static str,
+    /// Whether the parser leaves out a token that is no operand after a `,`: in
+    /// a tuple, `dict` or `set`, but not in a list or a call.
+    lenient: bool,
 }
 
-/// Fails unless `source` has exactly the imports `expected`, joined with dots.
-fn expect_imports(source: &str, expected: &[&str]) -> Result<(), Failed> {
-    let found: Vec<String> = imports(source).iter().map(|path| path.join(".")).collect();
-    if found != expected {
-        return Err(Failed::from(format!(
-            "expected the imports {expected:?}, found {found:?} in:\n{source}"
-        )));
-    }
-    Ok(())
+/// Whether `text` begins a declaration that may have a `pub`.
+fn is_item(text: &str) -> bool {
+    DECLARATIONS.contains(&text) && !matches!(text, "import" | "from" | "pub" | "let" | "@")
 }
 
-/// The `import`s of a file, one after the other and in any layout.
-fn forms_check() -> Result<(), Failed> {
-    for (source, expected) in [
-        ("", &[] as &[&str]),
-        ("import geo;\n", &["geo"]),
-        ("import geo.shapes.Circle;", &["geo.shapes.Circle"]),
-        ("import geo as g;import a.b_1;", &["geo", "a.b_1"]),
-        ("\r\nimport geo;\r\nimport std.io;\r\n", &["geo", "std.io"]),
-        ("import\n    geo # why\n    .shapes;\n", &["geo.shapes"]),
-        // `importer` and `f` are ordinary names.
-        ("import importer.f;\nfn fromage() {}\n", &["importer.f"]),
-        // Too late, or with a `pub`: errors, but still followed.
-        ("fn f() {} import late;", &["late"]),
-        ("const N: int = 1; import late;", &["late"]),
-        ("pub import geo;\n", &["geo"]),
-    ] {
-        expect_imports(source, expected)?;
-    }
-    Ok(())
-}
-
-/// Which `import`s with an error in or before them count, as in the parser of
-/// the compiler.
-fn recovery_check() -> Result<(), Failed> {
-    for (source, expected) in [
-        // Followed: a missing or misplaced `;`, more than one path, and a name
-        // that `enum` or `union` was meant to be.
-        (
-            "import geo\nimport b\nfn main() {}\n",
-            &["geo", "b"] as &[&str],
-        ),
-        ("import geo\n;import b;\n", &["geo", "b"]),
-        ("import geo, b;import c;\n", &["geo", "c"]),
-        ("import geo import b; import c;\n", &["geo", "c"]),
-        ("import geo as enum;\n", &["geo"]),
-        ("import geo as union;\n", &["geo"]),
-        ("import geo..b;\nimport c.0;\n", &["geo", "c"]),
-        // Not followed.
-        ("import geo.*;\n", &[]),
-        ("import .geo;\n", &[]),
-        ("import enum;\n", &[]),
-        ("import geo.match;\n", &[]),
-        ("import geo as fn;\n", &[]),
-        ("import 1;\n", &[]),
-        ("import \"geo\";\n", &[]),
-        ("import", &[]),
-        ("import geo.", &[]),
-        ("import geo.\nimport b;\n", &["b"]),
-        ("import (\n    geo\n); import b;\n", &["b"]),
-        ("fn main() {\n    import geo;\n}\n", &[]),
-        // `from` takes its `import` along, on the next line too, but no more.
-        ("from geo.shapes import Circle; import b;\n", &["b"]),
-        ("from geo.shapes\nimport Circle;\nimport b;\n", &["b"]),
-        ("from geo\nimport Circle, Square\nimport b;\n", &["b"]),
-        ("from geo.\nimport b;\n", &["b"]),
-        ("from geo import *; import b;\n", &["b"]),
-        ("from geo import\n    Circle; import b;\n", &["b"]),
-        ("from geo.shapes\n", &[]),
-        ("fn main() {\n    if a {}\n    import geo;\n}\n", &[]),
-        // What is no declaration goes on to the end of its line, or a `}`.
-        ("x = 1; import geo;\nimport b;\n", &["b"]),
-        ("x import geo;\nimport b;\n", &["b"]),
-        ("} import geo;\n", &["geo"]),
-    ] {
-        expect_imports(source, expected)?;
-    }
-    Ok(())
-}
-
-/// No comment or literal is taken for code, and none hides the code after it.
-fn literals_check() -> Result<(), Failed> {
-    // These end where they say, or at the first quote of their own kind.
-    for literal in [
-        "\"import no; { #\"",
-        "'import no; { \" #'",
-        r#""\" import no; {""#,
-        r#""ends in \\""#,
-        r#"b"\" import no; {""#,
-        r#"f"import no; }} {{ \" {{""#,
-        r#"f"{x} { } {{""#,
-        r#"f"{d['}']} {d['\'}"']:>{w}} {{""#,
-        r#"f"{ {1: (2, [3])}[1] } import no; {{ {""#,
-        r#"f"{ {(1): 2}['"'] }'{(x)}""#,
-        r#"f"{x""#,
-        "f'{\"' {\"}'",
-        "\"é\\é\"",
-        "é\u{1f600}",
-    ] {
-        let source = format!("import a;\nconst A: str = {literal}; import b;\n");
-        expect_imports(&source, &["a", "b"])?;
-    }
-    // These end with their line.
-    for text in [
-        "# import no; {",
-        "\"never closed; import no; {",
-        "'never closed; import no; {\\",
-        "b'never closed; import no; {",
-        "f\"never closed {x; import no;",
-        "f\"never closed {'x; import no;",
-    ] {
-        expect_imports(&format!("import a;\n{text}\nimport b;\n"), &["a", "b"])?;
-    }
-    // Only the letter in front of a quote belongs to a literal.
-    expect_imports("import f; const A: str = \"{\"; import b;", &["f", "b"])
+/// Whether `text` is a reserved word that no expression has.
+fn ends_expression(text: &str) -> bool {
+    KEYWORDS.contains(&text)
+        && !OPERATORS.contains(&text)
+        && !OPERANDS.contains(&text)
+        && !matches!(text, "else" | "const")
 }

@@ -79,6 +79,8 @@ mod directives_tests;
 mod gc_stress;
 #[path = "golden/imports.rs"]
 mod imports;
+#[path = "golden/imports_tests.rs"]
+mod imports_tests;
 #[path = "golden/layout.rs"]
 mod layout;
 #[path = "golden/layout_tests.rs"]
@@ -97,6 +99,8 @@ mod process;
 mod runtime_lib;
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
+#[path = "golden/tokens.rs"]
+mod tokens;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -141,7 +145,7 @@ fn harness_trials() -> Vec<Trial> {
     trials.extend(output::trials());
     trials.extend(case_tests::trials());
     trials.extend(layout_tests::trials());
-    trials.extend(imports::trials());
+    trials.extend(imports_tests::trials());
     trials.extend(process::trials());
     trials.extend(gc_stress::trials());
     trials.extend(runtime_lib::trials());
