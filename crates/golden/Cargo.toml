@@ -1,0 +1,25 @@
+[package]
+name = "typhoon-golden"
+version.workspace = true
+edition.workspace = true
+description = "The native golden test suite, run against any Typhoon compiler executable"
+
+# Nothing to test in the library: the crate is its `golden` test.
+[lib]
+name = "typhoon_golden"
+path = "src/lib.rs"
+test = false
+doctest = false
+
+# No compiler crate and no wasm engine: the suite builds in seconds, and tests
+# whatever executable `TYPHOON_COMPILER` names.
+[dev-dependencies]
+libtest-mimic = "0.8"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.189"
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+harness = false

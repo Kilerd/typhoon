@@ -120,13 +120,17 @@ CLEARED_ENV = {
     "TYPHOON_DRIVER_LIVE_LINK_DIR",
     "TYPHOON_DRIVER_LIVE_LINK_TEST",
     "TYPHOON_GC_STRESS",
+    "TYPHOON_GOLDEN_REQUIRE_COMPILER",
     "TYPHOON_MEMORY_LIMIT",
     "TYPHOON_MILESTONE",
     "TYPHOON_TIMINGS",
 }
 
-GOLDEN_TEST = ["test", "--locked", "--workspace", "--test", "golden"]
+GOLDEN_TEST = ["test", "--locked", "-p", "typhoon-golden", "--test", "golden"]
 GOLDEN_BUILD = "build the golden suite"
+
+# Without a compiler the suite passes with the checks of the suite itself.
+GOLDEN_ENV = {"TYPHOON_GOLDEN_REQUIRE_COMPILER": "1"}
 
 # The compiler under test in each golden run, and what the run adds to the
 # environment. The last one keeps the pressure mode away from stage2 itself:
@@ -382,9 +386,7 @@ def golden_passed(log: str) -> int:
     """The number of golden cases that passed, from the output of `cargo test`.
 
     Requires the one summary of `tests/golden.rs`, and no other, to report no
-    failed, ignored or filtered case. The last also shows that the suite drove
-    the external compiler: only then are there no `wasm/` cases for `--skip` to
-    filter out.
+    failed, ignored or filtered case.
     """
     parts = HEADING_RE.split(plain_text(log))
     blocks = [
@@ -924,9 +926,8 @@ class Bootstrap:
         self.passed(GOLDEN_BUILD, "ok", seconds)
         counts = set()
         for name, stage, extra in GOLDEN_RUNS:
-            env = {"TYPHOON_COMPILER": str(self.compiler(stage)), **extra}
-            argv = [*cargo, "--", "--skip", "wasm/"]
-            seconds, log = self.command(name, argv, timeouts.golden, env)
+            env = {**GOLDEN_ENV, "TYPHOON_COMPILER": str(self.compiler(stage)), **extra}
+            seconds, log = self.command(name, cargo, timeouts.golden, env)
             try:
                 passed = golden_passed(log)
             except BootstrapError as err:
@@ -1154,7 +1155,8 @@ exit $code
 
 FAKE_CARGO = r"""#!/bin/sh
 stage=${TYPHOON_COMPILER##*/}
-echo "cargo $* stage=$stage stress=${TYPHOON_GC_STRESS-} compiler_stress=${TYPHOON_COMPILER_GC_STRESS-}" >> "$FAKE_DIR/calls"
+required=${TYPHOON_GOLDEN_REQUIRE_COMPILER-}
+echo "cargo $* required=$required stage=$stage stress=${TYPHOON_GC_STRESS-} compiler_stress=${TYPHOON_COMPILER_GC_STRESS-}" >> "$FAKE_DIR/calls"
 case "$*" in *--no-run) exit 0 ;; esac
 status=ok passed=7 failed=0 ignored=0 filtered=0 code=0
 . "$FAKE_DIR/plan"
@@ -1164,7 +1166,7 @@ printf 'test result: \033[32m%s\033[0m. %s passed; %s failed; %s ignored; 0 meas
 exit $code
 """
 
-GOLDEN_CALL = "cargo test --locked --workspace --test golden"
+GOLDEN_CALL = "cargo test --locked -p typhoon-golden --test golden"
 
 # Every command of a passing run, in order, as the stand-ins log them.
 EXPECTED_CALLS = f"""\
@@ -1179,10 +1181,10 @@ stage2 emit-ir stress= heap= dont_gc=
 stage2 build stress= heap= dont_gc=
 stage3 --self-test stress= heap=2G dont_gc=
 stage3 emit-ir stress= heap= dont_gc=
-{GOLDEN_CALL} --no-run stage= stress= compiler_stress=
-{GOLDEN_CALL} -- --skip wasm/ stage=stage1 stress= compiler_stress=
-{GOLDEN_CALL} -- --skip wasm/ stage=stage2 stress= compiler_stress=
-{GOLDEN_CALL} -- --skip wasm/ stage=stage2 stress=16,poison compiler_stress=0
+{GOLDEN_CALL} --no-run required= stage= stress= compiler_stress=
+{GOLDEN_CALL} required=1 stage=stage1 stress= compiler_stress=
+{GOLDEN_CALL} required=1 stage=stage2 stress= compiler_stress=
+{GOLDEN_CALL} required=1 stage=stage2 stress=16,poison compiler_stress=0
 """
 
 # With a seed the first of them is left out.
@@ -1547,7 +1549,10 @@ def test_settings() -> None:
     expect(not binary_required("freebsd15", observe=False))
     kept = {"PATH": "/bin", "TYPHOON_CLANG": "clang-21", "TYPHOON_GC_LIB_DIR": "/gc"}
     expect(clean_env({**DIRTY_ENV, **kept}) == kept, clean_env({**DIRTY_ENV, **kept}))
-    names = "COMPILER COMPILER_GC_STRESS DRIVER_LIVE_LINK_DIR DRIVER_LIVE_LINK_TEST GC_STRESS MEMORY_LIMIT MILESTONE TIMINGS"
+    names = (
+        "COMPILER COMPILER_GC_STRESS DRIVER_LIVE_LINK_DIR DRIVER_LIVE_LINK_TEST GC_STRESS GOLDEN_REQUIRE_COMPILER"
+        " MEMORY_LIMIT MILESTONE TIMINGS"
+    )
     expect(CLEARED_ENV == {f"TYPHOON_{name}" for name in names.split()}, CLEARED_ENV)
 
 

@@ -116,7 +116,7 @@ jobs:
         run: cargo build --release --locked -p typhoon-runtime
 
       - name: Build the golden suite
-        run: cargo test --locked --workspace --test golden --no-run
+        run: cargo test --locked -p typhoon-golden --test golden --no-run
 
       - name: Run full stage0 → stage3 bootstrap and golden verification
         run: |

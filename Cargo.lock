@@ -1425,6 +1425,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "typhoon-golden"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libtest-mimic",
+]
+
+[[package]]
 name = "typhoon-lexer"
 version = "0.1.0"
 dependencies = [

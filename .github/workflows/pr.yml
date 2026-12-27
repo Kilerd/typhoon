@@ -348,8 +348,7 @@ jobs:
     env:
       TYPHOON_REQUIRE_WASM: "0"
       TYPHOON_SKIP_WASM_RUNTIME: "1"
-      # Every stage links the runtime of the release build. Set for the whole
-      # job because crates/driver is rebuilt whenever the value changes.
+      # Every stage links the runtime of the release build.
       TYPHOON_RUNTIME_LIB: ${{ github.workspace }}/target/release/libtyphoon_runtime.a
 
     steps:
@@ -383,7 +382,7 @@ jobs:
         run: cargo build --release --locked -p typhoon-runtime
 
       - name: Build the golden suite
-        run: cargo test --locked --workspace --test golden --no-run
+        run: cargo test --locked -p typhoon-golden --test golden --no-run
 
       - name: Run full stage0 → stage3 bootstrap and golden verification
         run: |
