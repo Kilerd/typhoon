@@ -1,8 +1,9 @@
 //! Safety-related integration tests for `typhoon fmt`: symlink refusal,
-//! intermediate/trailing-slash/dot-suffix symlinks, atomic rewrite,
-//! read-only/setuid/hardlink refusal, unsearchable directory, non-UTF-8
-//! directory entries, stdin NUL, root-dir refusal, `/dev/full`, concurrent
-//! invocations, and walker-raced type changes. All tests live under the
+//! intermediate/trailing-slash/dot-suffix symlinks, single-file staging
+//! atomic rewrite, read-only/setuid/hardlink refusal, unsearchable
+//! directory, non-UTF-8 directory entries, stdin NUL, root-dir refusal,
+//! `/dev/full`, setgid-dir gid inheritance, search-only ancestor, and
+//! restrictive-umask resilience. All tests live under the
 //! canonicalised scratch root (`canon_root(&scratch)`) so macOS'
 //! `/var/folders` symlink never trips the "intermediate symlink" walker
 //! check, but the target-path suffix the test crafted (trailing `/`, `..`,
@@ -356,12 +357,19 @@ pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc:
     unprivileged(&mut pre);
     let pre_out = ended(&mut pre);
     // `--check` exits 1 when a file would reformat and 0 otherwise,
-    // both of which prove the walker reached the file.
+    // `a.ty` is NEEDS_FORMAT, so --check must exit 1 and list the
+    // path on stdout — anything else would mean the walker could not
+    // reach it.
+    assert_eq!(
+        pre_out.code, 1,
+        "`fmt --check` must see the unformatted file: stdout {:?} stderr {:?}",
+        pre_out.stdout, pre_out.stderr,
+    );
     assert!(
-        pre_out.code == 0 || pre_out.code == 1,
-        "`fmt --check` must reach the file: code {}, stderr {:?}",
-        pre_out.code,
-        pre_out.stderr,
+        pre_out.stdout.contains(utf8(&a)),
+        "`fmt --check` must list `{}`: stdout {:?}",
+        utf8(&a),
+        pre_out.stdout,
     );
     assert_eq!(
         pre_out.stderr, "",
@@ -836,6 +844,45 @@ pub(super) fn fmt_refuses_file_with_setuid_bit(cc: &Compiler) {
     assert_eq!(read(&a), NEEDS_FORMAT, "setuid/setgid file must stay");
     let after = std::fs::metadata(&a).unwrap().mode() & 0o7777;
     assert_eq!(after, target_mode, "privileged mode bits must survive");
+}
+
+pub(super) fn fmt_succeeds_under_restrictive_umask(cc: &Compiler) {
+    // A `umask 0o200` strips every write bit at creation time, so a
+    // careless rewrite would land its staging file at `0o400` and
+    // then fail its own `0o600`-expected private-period checks. The
+    // real primitive tightens with an explicit `fchmod(tmp_fd,
+    // 0o600)` first and only restores the source's mode after the
+    // reverification, so this subprocess sees the file formatted
+    // normally with its original `0o644` preserved.
+    use std::os::unix::process::CommandExt;
+    let dir = Scratch::new("fmt-umask");
+    let root = canon_root(&dir);
+    let a = root.join("a.ty");
+    write(&a, NEEDS_FORMAT);
+    chmod(&a, 0o644);
+    let mut c = command(cc, &["fmt", utf8(&a)]);
+    // SAFETY: `umask` is async-signal-safe and only touches the
+    // newly-forked child process.
+    unsafe {
+        c.pre_exec(|| {
+            libc::umask(0o200);
+            Ok(())
+        });
+    }
+    let out = ended(&mut c);
+    assert_eq!(
+        out.code, 0,
+        "restrictive umask must not defeat the rewrite: stderr {}",
+        out.stderr,
+    );
+    assert_eq!(out.stdout, "", "stdout must be empty: {}", out.stdout);
+    assert_eq!(out.stderr, "", "stderr must be empty: {}", out.stderr);
+    assert_eq!(read(&a), CANONICAL, "file must be formatted canonically");
+    let got = std::fs::metadata(&a).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(
+        got, 0o644,
+        "source mode must still be 0o644 after a restrictive-umask rewrite",
+    );
 }
 
 use std::os::unix::fs::MetadataExt;

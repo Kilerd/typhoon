@@ -18,7 +18,7 @@ pub(crate) enum HookPoint {
 }
 
 /// Program the deterministic outcome of the very first `fstat` on a
-/// freshly created staging file. Exercised by the M1 tests.
+/// freshly created staging file. Exercised by the first-fstat unit tests.
 #[derive(Clone, Copy)]
 pub(crate) enum FirstFstatInjection {
     /// First call returns `EINTR`, second call falls through to the

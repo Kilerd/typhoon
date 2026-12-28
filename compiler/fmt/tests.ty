@@ -409,13 +409,15 @@ fn t_default_value_with_generics() {
     );
     # The *adjacent* `>>` the formatter prints here *is* a single
     # `GtGt` token on re-lex (the parser's `>` + `>` closer reading
-    # of nested generics only exists at parse time). The invariant
-    # under test is that the surrounding `-> int` stays clean and
-    # that the subsequent `=` outside the generic body does not glue
-    # into `GtGtEq`. A truly-separated `> >` form — forced by the
-    # author writing a literal space between the two closers — is
-    # covered by the `explicitly spaced closers` case below, which
-    # re-lexes as two distinct `Gt` tokens.
+    # of nested generics only exists at parse time). The nested
+    # closer sits inside the *parameter* list `xs: list<list<int>>`;
+    # the formatter then prints `-> int` (no trailing `=`) and the
+    # invariant under test is that the `>>` → `)` transition stays
+    # clean on a round trip. The case directly above covers the
+    # `>>` → ` = ` adjacency. A truly-separated `> >` form, forced
+    # by the author writing a literal space between the two closers,
+    # is covered by the `explicitly spaced closers` case below —
+    # that one re-lexes as two distinct `Gt` tokens.
     check(
         "nested generic close (>>) in a return type",
         "fn f(xs: list<list<int>>) -> int { return 0; }\n",

@@ -288,7 +288,7 @@ fn fstat_fd(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
 }
 
 /// `fstat_fd` wrapper for the *first* post-create stat, honouring the
-/// `InjectFirstFstat` test hook so the M1 tests can drive both the
+/// `InjectFirstFstat` test hook so the first-fstat unit tests can drive both the
 /// `EINTR` retry path and the permanent `EIO` failure path.
 #[cfg(test)]
 fn fstat_fd_first(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {

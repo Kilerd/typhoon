@@ -64,6 +64,7 @@ pub(super) fn tests() -> Vec<Test> {
         fmt_trailing_slash_on_regular_file_rejected,
         fmt_stdout_root_directory_rejected,
         fmt_refuses_file_with_setuid_bit,
+        fmt_succeeds_under_restrictive_umask,
     ]
 }
 

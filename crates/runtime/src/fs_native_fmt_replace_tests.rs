@@ -6,8 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::{typhoon_fmt_list_dir_nofollow, typhoon_fmt_read_nofollow};
 use super::{
-    FirstFstatInjection, HookPoint, clear_hooks, set_candidate_name, set_hook,
-    set_inject_cleanup_stat_errno, set_inject_close_error, set_inject_first_fstat,
+    HookPoint, clear_hooks, set_candidate_name, set_hook, set_inject_close_error,
     typhoon_fmt_replace_file,
 };
 
@@ -817,83 +816,5 @@ fn posix_acl_on_source_is_refused() {
     assert_eq!(std::fs::read(&p).unwrap(), b"content\n");
 }
 
-// -------- First-fstat and cleanup fault injection ---------------------------
-
-#[test]
-fn first_fstat_eintr_retries_and_succeeds() {
-    // The very first post-create `fstat` returns `EINTR` once; the
-    // second call falls through to the real syscall and succeeds, so
-    // the whole rewrite publishes normally.
-    let dir = Scratch::new("first-fstat-eintr");
-    let p = dir.join("a.ty");
-    write_file(&p, b"old\n");
-    let (ident, content) = read_snapshot(&p);
-    set_inject_first_fstat(FirstFstatInjection::EintrThenOk);
-    let r = call_replace(&p, &ident, &content, "new\n");
-    assert_eq!(r, "", "EINTR must retry transparently: got {r:?}");
-    assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
-    assert_no_staging_leftovers(dir.path());
-}
-
-#[test]
-fn first_fstat_permanent_eio_retains_file_and_discloses_name() {
-    // The first post-create `fstat` keeps returning `EIO`. The
-    // primitive must surface the specific "identity could not be
-    // verified" reason and leave the staging entry on disk under its
-    // visible name (we refuse to blind-unlink an entry whose identity
-    // we never confirmed).
-    let dir = Scratch::new("first-fstat-eio");
-    let p = dir.join("a.ty");
-    write_file(&p, b"old\n");
-    let (ident, content) = read_snapshot(&p);
-    set_inject_first_fstat(FirstFstatInjection::PermanentEio);
-    let r = call_replace(&p, &ident, &content, "new\n");
-    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
-    assert!(
-        r.contains("staging file retained: identity could not be verified"),
-        "want identity-retained reason, got {r:?}",
-    );
-    assert_eq!(std::fs::read(&p).unwrap(), b"old\n");
-    let mut leftover: Option<String> = None;
-    for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
-        let n = entry.file_name().to_string_lossy().into_owned();
-        if n.starts_with(".ty-fmt-") {
-            leftover = Some(n);
-        }
-    }
-    let name = leftover.expect("staging file must be retained");
-    assert!(
-        r.contains(&name),
-        "error must disclose the retained name {name:?}, got {r:?}",
-    );
-    // Clean up manually so Scratch::drop can remove the dir.
-    let _ = std::fs::remove_file(dir.path().join(&name));
-}
-
-#[test]
-fn cleanup_stat_injection_chains_on_any_platform() {
-    // Deterministic cover for the `cleanup stat failed:` branch that
-    // the DAC-based tests can only reach as non-root on Linux. A
-    // mid-flight source mutation refuses, and the injected `EACCES`
-    // from the cleanup `fstatat` chains into the primary reason.
-    let dir = Scratch::new("cleanup-stat-inject");
-    let p = dir.join("a.ty");
-    write_file(&p, b"before\n");
-    let (ident, content) = read_snapshot(&p);
-    let source = p.clone();
-    set_hook(
-        HookPoint::AfterFirstReadChunk,
-        Box::new(move || {
-            let _ = std::fs::write(&source, b"RACED!\n");
-        }),
-    );
-    // Program the cleanup_stat errno outside the hook so no re-entrant
-    // `HOOKS.borrow_mut()` fires while `fire()` holds the cell.
-    set_inject_cleanup_stat_errno(libc::EACCES);
-    let r = call_replace(&p, &ident, &content, "new\n");
-    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
-    assert!(
-        r.contains("cleanup stat failed:"),
-        "want cleanup stat failed suffix, got {r:?}",
-    );
-}
+#[path = "fs_native_fmt_replace_tests_ext.rs"]
+mod tests_ext;
