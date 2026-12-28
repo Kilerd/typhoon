@@ -60,7 +60,7 @@
           </svg>
         </span>
         <span class="brand-name">Typhoon</span>
-        <span class="brand-tag">Self-hosted · v0.1.0</span>
+        <span class="brand-tag">Self-hosted · v0.2.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Language</a>
@@ -71,7 +71,7 @@
       </nav>
       <div class="nav-actions">
         <a class="btn-ghost" href="https://github.com/Kilerd/typhoon" target="_blank" rel="noreferrer">GitHub</a>
-        <a class="btn-primary-sm" href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">Download v0.1.0</a>
+        <a class="btn-primary-sm" href="https://github.com/Kilerd/typhoon/releases/tag/v0.2.0" target="_blank" rel="noreferrer">Download v0.2.0</a>
       </div>
     </div>
   </header>
@@ -83,7 +83,7 @@
         <div class="hero-copy">
           <div class="eyebrow">
             <span class="pulse-dot"></span>
-            <span>v0.1.0 released · the compiler compiles itself</span>
+            <span>v0.2.0 released · the compiler compiles itself on three platforms</span>
           </div>
           <h1>
             Pythonic clarity.<br />
@@ -177,7 +177,7 @@
                 </div>
                 <div class="pipe-branch pipe-bootstrap">
                   <span class="branch-dot"></span>
-                  <span>Bootstrap: <code>v0.1.0</code> → stage1 → stage2 → stage3, <strong>identical LLVM IR</strong></span>
+                  <span>Bootstrap: <code>v0.2.0</code> → stage1 → stage2 → stage3, <strong>identical LLVM IR</strong></span>
                 </div>
               </div>
             </div>
@@ -359,7 +359,7 @@ typhoon emit-ir main.ty</pre>
             <h2>Read the code. Run it natively.</h2>
           </div>
           <p class="ex-note">
-            <strong>The in-browser playground is paused.</strong> The WebAssembly backend behind it is not maintained while the project focuses on the self-hosted native compiler; it may be picked up again on top of that compiler. To run these programs, get <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">v0.1.0 from GitHub Releases</a>.
+            <strong>The in-browser playground is paused.</strong> The WebAssembly backend behind it is not maintained while the project focuses on the self-hosted native compiler; it may be picked up again on top of that compiler. To run these programs, get <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.2.0" target="_blank" rel="noreferrer">v0.2.0 from GitHub Releases</a>.
           </p>
         </div>
 
@@ -403,8 +403,8 @@ typhoon emit-ir main.ty</pre>
               <div class="ex-block">
                 <h4>Get the compiler</h4>
                 <p>
-                  Prebuilt for Linux on x86-64 and macOS on Apple silicon:
-                  <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">Typhoon v0.1.0</a>.
+                  Prebuilt for Linux on x86-64 and arm64, and macOS on Apple silicon:
+                  <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.2.0" target="_blank" rel="noreferrer">Typhoon v0.2.0</a>.
                   Building programs also takes <code>clang</code>, Boehm GC and the runtime library; the <a href="#cli">quickstart</a> has the steps.
                 </p>
               </div>
@@ -454,7 +454,7 @@ typhoon emit-ir main.ty</pre>
             <div class="rm-col-head">
               <span class="rm-dot done"></span>
               <h3>Self-Hosting Track</h3>
-              <span class="rm-count">B1–B5 · v0.1.0</span>
+              <span class="rm-count">B1–B5 · v0.1.0 · v0.2.0</span>
             </div>
             <ul class="rm-list">
               <li><span class="rm-id done">B1</span><div><strong>Bootstrap Prerequisites</strong><p>Tagged <code>union</code>, pure <code>enum</code>, <code>match</code>, <code>std.process</code> and compile-time reflection.</p></div></li>
@@ -462,7 +462,8 @@ typhoon emit-ir main.ty</pre>
               <li><span class="rm-id done">B3</span><div><strong>Sema Port</strong><p>Loader and type checker: typed HIR and diagnostics identical on all 960 test and example files of the time.</p></div></li>
               <li><span class="rm-id done">B4</span><div><strong>Native Backend &amp; Driver</strong><p>Codegen, diagnostics and CLI. The runtime library stays in Rust.</p></div></li>
               <li><span class="rm-id done">B5</span><div><strong>Bootstrap Closure</strong><p>Stage2 and stage3 are the same Linux binary, byte for byte; stage1 and stage2 pass the native golden suite.</p></div></li>
-              <li><span class="rm-id release">v0.1.0</span><div><strong>First Self-Hosted Release</strong><p>2026-12-24, for Linux x86-64 and macOS arm64: <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">GitHub Releases</a>. It now bootstraps the compiler in CI.</p></div></li>
+              <li><span class="rm-id release">v0.1.0</span><div><strong>First Self-Hosted Release</strong><p>2026-12-24, for Linux x86-64 and macOS arm64: <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">GitHub Releases</a>. It was the first release that bootstraps the compiler in CI.</p></div></li>
+              <li><span class="rm-id release">v0.2.0</span><div><strong>Pure Self-Hosted on Three Platforms</strong><p>2026-12-28: the Rust compiler is gone; the three archives on <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.2.0" target="_blank" rel="noreferrer">GitHub Releases</a> — Linux x86-64, Linux arm64, macOS arm64 — were each built by the compiler of <code>v0.1.0</code> or another <code>v0.2.0</code> archive. <code>typhoon run</code> now forwards arguments to the program as raw bytes.</p></div></li>
             </ul>
           </div>
 
@@ -502,7 +503,7 @@ typhoon emit-ir main.ty</pre>
           </div>
           <div class="cli-terminal">
             <div class="term-bar">
-              <span>terminal · Linux x86-64</span>
+              <span>terminal · Linux x86-64 / arm64 · macOS arm64</span>
               <div class="term-bar-right">
                 <span class="term-badge">MIT License</span>
                 <button class="copy-btn" type="button" data-copy-from="cli-commands">Copy</button>
@@ -512,20 +513,23 @@ typhoon emit-ir main.ty</pre>
 <span class="t-pr">$</span> sudo apt-get install -y clang libgc-dev
 
 <span class="t-dim"># 2. The source of the release, and its runtime library</span>
-<span class="t-pr">$</span> git clone --branch v0.1.0 https://github.com/Kilerd/typhoon
+<span class="t-pr">$</span> git clone --branch v0.2.0 https://github.com/Kilerd/typhoon
 <span class="t-pr">$</span> cd typhoon
 <span class="t-pr">$</span> cargo build --release --locked -p typhoon-runtime
 
 <span class="t-dim"># 3. The compiler, unpacked only if its SHA-256 is right</span>
-<span class="t-pr">$</span> curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/Kilerd/typhoon/releases/download/v0.1.0/typhoon-v0.1.0-linux-x86_64.tar.gz &amp;&amp;
-<span class="t-pr">&gt;</span> echo "42d8e02a149fc0793ec57962124559f015627b534ba0d3f9b11af5708b92ecc4  typhoon-v0.1.0-linux-x86_64.tar.gz" | sha256sum -c - &amp;&amp;
-<span class="t-pr">&gt;</span> tar -xzf typhoon-v0.1.0-linux-x86_64.tar.gz
-<span class="t-pr">$</span> export PATH="$PWD/typhoon-v0.1.0-linux-x86_64:$PATH"
+<span class="t-pr">$</span> curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/Kilerd/typhoon/releases/download/v0.2.0/typhoon-v0.2.0-linux-x86_64.tar.gz &amp;&amp;
+<span class="t-pr">&gt;</span> echo "fb280ad5e43598c62e32b6f6f27d9edced0431d3db8632b1bf22ccc0afd442ab  typhoon-v0.2.0-linux-x86_64.tar.gz" | sha256sum -c - &amp;&amp;
+<span class="t-pr">&gt;</span> tar -xzf typhoon-v0.2.0-linux-x86_64.tar.gz
+<span class="t-pr">$</span> export PATH="$PWD/typhoon-v0.2.0-linux-x86_64:$PATH"
 
 <span class="t-pr">$</span> typhoon run examples/traits.ty
 
-<span class="t-dim"># macOS on Apple silicon: brew install llvm bdw-gc,</span>
-<span class="t-dim"># and the darwin-arm64 archive of the same release</span></pre>
+<span class="t-dim"># Linux on arm64: the typhoon-v0.2.0-linux-aarch64.tar.gz archive of the</span>
+<span class="t-dim"># same release (sha256 cd0c4739a0db86d3d9c43e44a9ac5ba9ae3d64033d6d3a67511f13c58b1b219a)</span>
+
+<span class="t-dim"># macOS on Apple silicon: brew install llvm bdw-gc, and the</span>
+<span class="t-dim"># typhoon-v0.2.0-darwin-arm64.tar.gz archive (sha256 9171c416f23b7a8a24947ead4f21a3ca43f29fc501c42b92a93bdef4f1f5312d)</span></pre>
           </div>
         </div>
       </div>

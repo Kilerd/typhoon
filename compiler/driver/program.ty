@@ -382,10 +382,11 @@ pub fn build(file_path: str, opts: BuildOptions) -> Result<None, Failure> {
     return Ok(None);
 }
 
-# Compiles a program in a scratch directory and runs it with `args` on the standard
-# streams of this process. Returns its exit code, `128 + n` for one that signal `n`
-# ended. The scratch directory is gone before this returns, whatever happened.
-pub fn run(file_path: str, level: int, args: list<str>) -> Result<int, Failure> {
+# Compiles a program in a scratch directory and runs it with `args`, the raw
+# bytes of the program's command line, on the standard streams of this process.
+# Returns its exit code, `128 + n` for one that signal `n` ended. The scratch
+# directory is gone before this returns, whatever happened.
+pub fn run(file_path: str, level: int, args: list<bytes>) -> Result<int, Failure> {
     let opt_level = parse_level(level)?;
     let compiled = compile(file_path)?;
     let started = time.monotonic_ns();
@@ -406,7 +407,7 @@ fn link_and_run(
     binary: str,
     level: OptLevel,
     started: int,
-    args: list<str>,
+    args: list<bytes>,
 ) -> Result<int, Failure> {
     link_compiled(tc, compiled, binary, level, started)?;
     let code = link.run_binary_inherit(binary, args);

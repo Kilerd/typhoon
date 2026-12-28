@@ -48,6 +48,7 @@ pub(super) fn tests() -> Vec<Test> {
         a_missing_module_is_a_compile_error,
         run_forwards_arguments_and_standard_input_to_the_program,
         run_forwards_arguments_that_are_not_utf8,
+        a_non_utf8_compiler_argument_is_a_usage_error,
         run_propagates_process_exit_status,
         run_sigint_to_process_group_exits_130,
         run_sigint_with_blocked_runner_mask_still_exits_130,
@@ -357,14 +358,30 @@ fn run_forwards_arguments_and_standard_input_to_the_program(cc: &Compiler) {
     out.assert_printed("[\"a\", \"b c\"]\npiped\n\n");
 }
 
-/// As the program sees them, in `std.env.args()`: a byte that is not UTF-8 is
-/// U+FFFD there. Nothing here tells whether `run` or the program replaced it.
+/// As the program sees them, in `std.env.args_bytes()`: a byte that is not
+/// UTF-8 reaches the program unchanged. The program writes its first argument
+/// to stdout as raw bytes, which this test compares byte for byte, so nothing
+/// could have replaced the byte along the way.
 fn run_forwards_arguments_that_are_not_utf8(cc: &Compiler) {
-    let source = "import std.env;\n\nfn main() {\n    let args = env.args();\n    \
-                  print(len(args), len(args[0]), args[0]);\n}\n";
+    let source = "import std.env;\nimport std.io;\n\n\
+                  fn main() -> Result<None, io.IoError> {\n    \
+                  let args = env.args_bytes();\n    \
+                  if len(args) != 1 {\n        \
+                  panic(f\"expected one argument, got {len(args)}\");\n    \
+                  }\n    io.write(args[0])?;\n    return Ok(None);\n}\n";
     let (_dir, main) = program("cli-raw-args", &[("main.ty", source)]);
     let mut run = command(cc, &["run", utf8(&main), "--"]);
-    ended(run.arg(OsStr::from_bytes(b"caf\xe9"))).assert_printed("1 4 caf\u{FFFD}\n");
+    let out = run_raw(run.arg(OsStr::from_bytes(b"caf\xe9")), b"", LIMIT);
+    out.assert_is(0, b"caf\xe9", b"");
+}
+
+/// A byte that is not UTF-8 in an argument the compiler reads for itself is a
+/// clean usage error with exit code 2: `v0.1.0` and earlier silently replaced
+/// it with U+FFFD, which could turn a nonexistent path into a different one.
+fn a_non_utf8_compiler_argument_is_a_usage_error(cc: &Compiler) {
+    let mut run = command(cc, &["run"]);
+    let out = Ended::of(run_raw(run.arg(OsStr::from_bytes(b"caf\xe9")), b"", LIMIT));
+    out.assert_failed(2, "not valid UTF-8");
 }
 
 fn run_propagates_process_exit_status(cc: &Compiler) {

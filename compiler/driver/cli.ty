@@ -28,7 +28,9 @@ pub union Command {
     Show(str)
     # `target` is checked when the command is carried out, like the environment.
     Build(file: str, target: str, opts: BuildOptions)
-    Run(file: str, opt_level: int, args: list<str>)
+    # The arguments after `--` for `run` are the raw bytes of the command line,
+    # so that a byte that is not UTF-8 reaches the program unchanged.
+    Run(file: str, opt_level: int, args: list<bytes>)
     # Without `output` the IR goes to stdout.
     EmitIr(file: str, output: str | None)
     Check(str)
@@ -216,26 +218,32 @@ fn mistake(usage: str, message: str) -> Failure {
     return program.usage_failure(f"{message}\n\nUsage: {NAME} {usage}\n\nFor more information, try '--help'.");
 }
 
-# What the arguments of one command hold. A flag has an empty value.
+# What the arguments of one command hold. A flag has an empty value. `forwarded`
+# keeps the raw bytes of the command line, so that a byte that is not UTF-8 is
+# not replaced on its way to the program `run` starts.
 struct Parsed {
     file: str | None
     values: dict<str, str>
-    forwarded: list<str>
+    forwarded: list<bytes>
     wants_help: bool
 }
 
-# Reads the arguments of one command.
+# Reads the arguments of one command. `args` are the strict UTF-8 decoding of
+# `raw_args`, the bytes of the command line; both have the same length and
+# positions, so `args[i]` is `raw_args[i].decode().unwrap()`. `forwarded` goes
+# back to `raw_args`, so that the program `run` starts receives the raw bytes.
 struct ArgParser {
     spec: Spec
     args: list<str>
+    raw_args: list<bytes>
     next: int
     out: Parsed
 }
 
 impl ArgParser {
-    fn new(spec: Spec, args: list<str>) -> Self {
+    fn new(spec: Spec, args: list<str>, raw_args: list<bytes>) -> Self {
         let out = Parsed(file=None, values={}, forwarded=[], wants_help=False);
-        return ArgParser(spec=spec, args=args, next=0, out=out);
+        return ArgParser(spec=spec, args=args, raw_args=raw_args, next=0, out=out);
     }
 
     fn error(self, message: str) -> Failure {
@@ -265,12 +273,13 @@ impl ArgParser {
 
     # The arguments after `--`, all the rest.
     fn after_separator(self) -> Result<None, Failure> {
-        let rest = lists.slice_str(self.args, self.next, len(self.args));
-        self.next = len(self.args);
         if self.spec.forwards {
-            self.out.forwarded = rest;
+            self.out.forwarded = lists.slice_bytes(self.raw_args, self.next, len(self.raw_args));
+            self.next = len(self.args);
             return Ok(None);
         }
+        let rest = lists.slice_str(self.args, self.next, len(self.args));
+        self.next = len(self.args);
         for arg in rest {
             self.positional(arg)?;
         }
@@ -390,8 +399,8 @@ impl ArgParser {
     }
 }
 
-fn parse_command(spec: Spec, args: list<str>) -> Result<Command, Failure> {
-    let parser = ArgParser.new(spec, args);
+fn parse_command(spec: Spec, args: list<str>, raw_args: list<bytes>) -> Result<Command, Failure> {
+    let parser = ArgParser.new(spec, args, raw_args);
     let parsed = parser.parse()?;
     let file = parsed.file;
     if parsed.wants_help {
@@ -442,13 +451,16 @@ fn parse_help(args: list<str>) -> Result<Command, Failure> {
     return Ok(Command.Show(text));
 }
 
-# What `args`, the arguments of the process, ask for.
-pub fn parse_args(args: list<str>) -> Result<Command, Failure> {
+# What `args`, the arguments of the process, ask for. `raw_args` is the same
+# command line as the raw bytes the process was started with, same length and
+# order as `args`; `args[i]` is the strict UTF-8 decoding of `raw_args[i]`.
+pub fn parse_args(args: list<str>, raw_args: list<bytes>) -> Result<Command, Failure> {
     if len(args) == 0 {
         return Err(Failure(code=program.EXIT_USAGE, text=main_help()));
     }
     let first = args[0];
     let rest = lists.slice_str(args, 1, len(args));
+    let raw_rest = lists.slice_bytes(raw_args, 1, len(raw_args));
     if first == "help" {
         return parse_help(rest);
     }
@@ -465,7 +477,7 @@ pub fn parse_args(args: list<str>) -> Result<Command, Failure> {
     if spec is None {
         return Err(unknown_command(first));
     }
-    return parse_command(spec, rest);
+    return parse_command(spec, rest, raw_rest);
 }
 
 # Writes `text` to stdout, with a line break at the end unless it is empty.
@@ -522,8 +534,8 @@ fn perform(command: Command) -> Result<int, Failure> {
     return Ok(0);
 }
 
-fn parse_and_perform(args: list<str>) -> Result<int, Failure> {
-    let command = parse_args(args)?;
+fn parse_and_perform(args: list<str>, raw_args: list<bytes>) -> Result<int, Failure> {
+    let command = parse_args(args, raw_args)?;
     match command {
         Command.Show(_) => {}
         _ => { check_environment()?; }
@@ -531,9 +543,10 @@ fn parse_and_perform(args: list<str>) -> Result<int, Failure> {
     return perform(command);
 }
 
-# Runs the compiler with `args` and returns the exit code of the process.
-pub fn run(args: list<str>) -> int {
-    let code = parse_and_perform(args);
+# Runs the compiler with `args` (strict UTF-8 decoding) and `raw_args` (same
+# arguments as raw bytes); returns the exit code of the process.
+pub fn run(args: list<str>, raw_args: list<bytes>) -> int {
+    let code = parse_and_perform(args, raw_args);
     if code is Err {
         eprint(code.text);
         return code.code;

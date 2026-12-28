@@ -7,6 +7,11 @@ name: Release
 # holds everything a release would, and nothing is published.
 #
 # retry-macos-queue.yml knows this workflow and the macOS job by their names.
+#
+# The three `build` jobs are independent: each starts from the seed that
+# .github/bootstrap-seed.json pins for its platform. The `--stage0-ir` path of
+# bootstrap.py is kept, so that a new platform without a seed yet can be
+# started from the IR of another one.
 
 on:
   push:
@@ -34,8 +39,8 @@ defaults:
 #
 # The three `build` jobs have most steps in common: `&name` marks one that another
 # job has as well, as `*name`. What differs in it comes from the environment of the
-# job. They are no matrix, so that arm64 Linux waits for x86-64 only, and the outputs
-# of x86-64 are still there when nothing but the macOS job is run again.
+# job. They are no matrix, so that each outputs stays on when another is run again,
+# and share no artifact: each starts from the seed of .github/bootstrap-seed.json.
 jobs:
   build-linux-x86_64:
     name: build (linux-x86_64)
@@ -44,7 +49,6 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       commit: ${{ steps.tag.outputs.commit }}
-      ir-sha256: ${{ steps.ir.outputs.sha256 }}
     env:
       TARGET: linux-x86_64
       # As in the `bootstrap` job of pr.yml: every stage links the runtime of
@@ -136,22 +140,6 @@ jobs:
             --work-dir /tmp/typhoon-bootstrap \
             --summary-file "$GITHUB_STEP_SUMMARY"
 
-      # What `build-linux-aarch64` starts from, and how it knows the file.
-      - name: Hash the IR of the compiler
-        id: ir
-        run: |
-          sha256="$(sha256sum < /tmp/typhoon-bootstrap/stage2.ll)"
-          echo "sha256=${sha256%% *}" | tee -a "$GITHUB_OUTPUT"
-
-      - name: Upload the IR of the compiler
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: compiler-ir
-          path: /tmp/typhoon-bootstrap/stage2.ll
-          if-no-files-found: error
-          retention-days: 14
-          overwrite: true
-
       - &check-deps
         name: Check the shared libraries stage2 needs
         run: |
@@ -212,14 +200,12 @@ jobs:
           compression-level: 0
           overwrite: true
 
-  # The release that .github/bootstrap-seed.json pins has no compiler for Linux on
-  # arm64. The IR of the compiler is the same on every platform, so stage0 is
-  # linked here from the one that stage2 emitted on x86-64. The rest is the
-  # bootstrap of the other jobs, which must arrive at that IR again: input.ll,
-  # stage0.ll, stage1.ll, stage2.ll and stage3.ll are the same, byte for byte.
+  # Independent of the x86-64 job: .github/bootstrap-seed.json pins a seed for
+  # every platform, so stage0 here is downloaded and checked like the others.
+  # bootstrap.py also has a `--stage0-ir` path, kept for a future platform that
+  # has no seed yet: it would start from the IR of a build on another platform.
   build-linux-aarch64:
     name: build (linux-aarch64)
-    needs: build-linux-x86_64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     env:
@@ -234,35 +220,10 @@ jobs:
       - *choose-tag
       - *self-test
       - *check-version
+      - *cache-seed
       - *build-runtime
       - *build-suites
-
-      - name: Download the IR of the compiler
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: compiler-ir
-          path: compiler-ir
-
-      - name: Check the IR of the compiler
-        env:
-          IR_SHA256: ${{ needs.build-linux-x86_64.outputs.ir-sha256 }}
-        run: |
-          if [[ ! "$IR_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::build (linux-x86_64) gave no SHA-256 of its IR"
-            exit 1
-          fi
-          echo "$IR_SHA256  compiler-ir/stage2.ll" | sha256sum --check --strict
-
-      - name: Run full stage0 → stage3 bootstrap and the native test suites
-        env:
-          TYPHOON_REQUIRE_PID_NS: "1"
-        run: |
-          python3 .github/scripts/bootstrap.py \
-            --stage0-ir compiler-ir/stage2.ll \
-            --runtime-lib target/release/libtyphoon_runtime.a \
-            --work-dir /tmp/typhoon-bootstrap \
-            --summary-file "$GITHUB_STEP_SUMMARY"
-
+      - *bootstrap-seed
       - *check-deps
       - *package
       - *try-package
@@ -367,9 +328,9 @@ jobs:
           - the runtime library, which is not in the archive. Build it from the source of this release with `cargo build --release --locked -p typhoon-runtime`, then set `TYPHOON_RUNTIME_LIB` to the path of `target/release/libtyphoon_runtime.a`.
 
           ### How it was built
-          Stage 0 is the compiler of an earlier release, which `.github/bootstrap-seed.json` pins by its SHA-256. It built stage 1 from `compiler/`, stage 1 built stage 2, and stage 2 built stage 3. The archives hold stage 2. For Linux on arm64, stage 0 was linked from the LLVM IR that stage 2 emitted for the compiler on x86-64.
+          Stage 0 is the compiler of an earlier release, which `.github/bootstrap-seed.json` pins by its SHA-256 for every platform. It built stage 1 from `compiler/`, stage 1 built stage 2, and stage 2 built stage 3. The archives hold stage 2.
 
-          On every platform, stages 1, 2 and 3 emit the same LLVM IR for the compiler, byte for byte, and on arm64 Linux it is the one from x86-64. Stages 1 and 2 pass every case of the golden suite, and stage 2 also passes the native integration tests and the HTTP flood test. On Linux, stages 2 and 3 are the same file, byte for byte.
+          On every platform, stages 1, 2 and 3 emit the same LLVM IR for the compiler, byte for byte. Stages 1 and 2 pass every case of the golden suite, and stage 2 also passes the native integration tests and the HTTP flood test. On Linux, stages 2 and 3 are the same file, byte for byte.
 
           EOF
             printf 'Built from %s by [this workflow run](%s).\n\n' "$COMMIT" "$RUN_URL"

@@ -37,7 +37,8 @@ fn describe_failure(failure: Failure) -> str {
 
 # A command line in one line of text, with every value it was given.
 fn describe(args: list<str>) -> str {
-    let command = cli.parse_args(args);
+    let raw_args: list<bytes> = [a.encode() for a in args];
+    let command = cli.parse_args(args, raw_args);
     if command is Err {
         return describe_failure(command);
     }
@@ -46,7 +47,10 @@ fn describe(args: list<str>) -> str {
         Command.Build(file=file, target=target, opts=opts) => {
             return f"build {file} {target} O{opts.opt_level} ir={opts.emit_ir} temps={opts.keep_temps} {opts.output}";
         }
-        Command.Run(file=file, opt_level=level, args=forwarded) => { return f"run {file} O{level} {forwarded}"; }
+        Command.Run(file=file, opt_level=level, args=forwarded) => {
+            let shown: list<str> = [b.decode_lossy() for b in forwarded];
+            return f"run {file} O{level} {shown}";
+        }
         Command.EmitIr(file=file, output=output) => { return f"emit-ir {file} {output}"; }
         Command.Check(file) => { return f"check {file}"; }
         Command.DumpTokens(file) => { return f"dump-tokens {file}"; }
@@ -162,7 +166,8 @@ fn test_help_lines() {
 }
 
 fn help_text(args: list<str>) -> str {
-    let command = cli.parse_args(args);
+    let raw_args: list<bytes> = [a.encode() for a in args];
+    let command = cli.parse_args(args, raw_args);
     if command is Err {
         return command.text;
     }

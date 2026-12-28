@@ -6,9 +6,9 @@
 #     docker run --rm -p 8080:8080 typhoon-site
 #
 # The compiler is the release that .github/bootstrap-seed.json pins by its
-# SHA-256. There is one for Linux on x86-64 only, so on another architecture
-# add `--platform linux/amd64`. Rust builds nothing but the runtime library that
-# is linked into the server.
+# SHA-256. Releases are pinned for Linux on x86-64 and on arm64, so this image
+# builds natively on both `linux/amd64` and `linux/arm64`. Rust builds nothing
+# but the runtime library that is linked into the server.
 #
 # The final image is distroless (glibc only, no shell) and runs as the
 # unprivileged user nonroot (uid 65532). It holds the server binary, the one
@@ -55,10 +55,9 @@ from pathlib import Path
 sys.path.insert(0, "/src/.github/scripts")
 import bootstrap
 
-if platform.machine() != "x86_64":
-    sys.exit(f"error: no Typhoon release runs on Linux {platform.machine()}; build with --platform linux/amd64")
 try:
-    seed = bootstrap.load_seed(bootstrap.SEED_MANIFEST, Path("/tmp/seed"), "linux-x86_64")
+    target = bootstrap.host_target(platform.system(), platform.machine())
+    seed = bootstrap.load_seed(bootstrap.SEED_MANIFEST, Path("/tmp/seed"), target)
     archive, _ = bootstrap.seed_archive(seed, bootstrap.https_opener(), bootstrap.Timeouts())
     compiler = bootstrap.seed_compiler(seed, archive)
 except bootstrap.BootstrapError as err:
@@ -125,8 +124,11 @@ while IFS= read -r line; do
   library="${BASH_REMATCH[1]}"
   count=$((count + 1))
   case "$library" in
-    libc.so.6 | libm.so.6 | ld-linux-x86-64.so.2) ;;
+    libc.so.6 | libm.so.6 | ld-linux-x86-64.so.2 | ld-linux-aarch64.so.1) ;;
     libgcc_s.so.1)
+      # `gcc -print-file-name` gives the path for the current architecture, so
+      # `cp --parents` preserves it: `/lib/x86_64-linux-gnu/` or
+      # `/lib/aarch64-linux-gnu/` on Debian trixie.
       file="$(gcc -print-file-name=libgcc_s.so.1)"
       file="$(realpath -e "$file")"
       cp --parents "$file" /out/rootfs/
