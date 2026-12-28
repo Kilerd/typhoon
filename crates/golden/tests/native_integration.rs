@@ -1,0 +1,87 @@
+//! The native integration tests (DESIGN section 7.1): what a case of the golden
+//! corpus cannot express — servers and their clients, signals, pipes, C code to
+//! link, programs of thousands of lines.
+//!
+//! Like the `golden` test, this one links with no compiler: it builds programs
+//! with the executable that `TYPHOON_COMPILER` names, and then runs them. The
+//! environment variables are those of `golden`, but for `TYPHOON_MILESTONE`,
+//! and one more: with `TYPHOON_REQUIRE_PID_NS=1` the tests that need a PID
+//! namespace of their own fail on a host that allows none, instead of being
+//! left out.
+//!
+//! Without a compiler only the `harness/` checks run. No test is then reported
+//! at all, not even as ignored; `TYPHOON_GOLDEN_REQUIRE_COMPILER=1` makes that
+//! an error.
+//!
+//! The runtime that the programs need exists for Linux and macOS alone, so there
+//! is nothing to build these tests for anywhere else.
+
+#[path = "support/build.rs"]
+mod build;
+#[path = "support/compiler.rs"]
+mod compiler;
+#[path = "support/deps.rs"]
+mod deps;
+#[cfg(target_os = "linux")]
+#[path = "support/pid_ns.rs"]
+mod pid_ns;
+#[path = "support/proc.rs"]
+mod proc;
+#[path = "support/run.rs"]
+mod run;
+#[path = "support/runtime_lib.rs"]
+mod runtime_lib;
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
+#[path = "native/ffi.rs"]
+mod ffi;
+#[path = "native/fs_native.rs"]
+mod fs_native;
+#[path = "native/match_scale.rs"]
+mod match_scale;
+#[path = "native/net.rs"]
+mod net;
+#[path = "native/net_poller.rs"]
+mod net_poller;
+#[path = "native/process.rs"]
+mod process;
+#[path = "native/runtime_contract.rs"]
+mod runtime_contract;
+#[path = "native/semantics.rs"]
+mod semantics;
+#[path = "native/std_http.rs"]
+mod std_http;
+#[path = "native/std_io.rs"]
+mod std_io;
+#[path = "native/std_services.rs"]
+mod std_services;
+#[path = "native/std_services_fs_signal.rs"]
+mod std_services_fs_signal;
+
+use std::process::ExitCode;
+
+use run::Suite;
+
+/// Every suite, in the order in which its tests start: those that measure time
+/// first, and those that keep the compiler busy last.
+fn suites() -> Vec<Suite> {
+    vec![
+        ("std_http", std_http::tests()),
+        ("net_poller", net_poller::tests()),
+        ("net", net::tests()),
+        ("process", process::tests()),
+        ("std_services", std_services::tests()),
+        ("std_services_fs_signal", std_services_fs_signal::tests()),
+        ("std_io", std_io::tests()),
+        ("fs_native", fs_native::tests()),
+        ("ffi", ffi::tests()),
+        ("runtime_contract", runtime_contract::tests()),
+        ("semantics", semantics::tests()),
+        ("match_scale", match_scale::tests()),
+    ]
+}
+
+fn main() -> ExitCode {
+    run::run(deps::trials(), suites)
+}

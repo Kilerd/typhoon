@@ -2,16 +2,16 @@
 name = "typhoon-golden"
 version.workspace = true
 edition.workspace = true
-description = "The native golden test suite, run against any Typhoon compiler executable"
+description = "The native test suites, run against any Typhoon compiler executable"
 
-# Nothing to test in the library: the crate is its `golden` test.
+# Nothing to test in the library: the crate is its three tests.
 [lib]
 name = "typhoon_golden"
 path = "src/lib.rs"
 test = false
 doctest = false
 
-# No compiler crate and no wasm engine: the suite builds in seconds, and tests
+# No compiler crate and no wasm engine: the suites build in seconds, and test
 # whatever executable `TYPHOON_COMPILER` names.
 [dev-dependencies]
 libtest-mimic = "0.8"
@@ -22,4 +22,15 @@ libc = "0.2.189"
 [[test]]
 name = "golden"
 path = "tests/golden.rs"
+harness = false
+
+[[test]]
+name = "native_integration"
+path = "tests/native_integration.rs"
+harness = false
+
+# On its own, as it measures how fast a server is.
+[[test]]
+name = "std_http_flood"
+path = "tests/std_http_flood.rs"
 harness = false
