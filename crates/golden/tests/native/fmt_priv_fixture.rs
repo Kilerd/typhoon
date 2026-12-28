@@ -3,17 +3,27 @@
 //! directory, and performs the whole teardown through `*at` syscalls
 //! anchored on a held-open parent-directory fd.
 //!
-//! Scope of what the identity check protects: the fixture keeps the
-//! same starting-point directory fd across setup and teardown, opens
-//! every component with `O_NOFOLLOW`, and on `Drop` re-stats the
-//! top-level entry under the pinned parent fd before `unlinkat` —
-//! so a racer that swaps our directory out from under its visible
-//! name is detected at the final step and the impostor is left in
-//! place. It does *not* claim to eliminate every by-name race
-//! between the recursive sweep's own `fstatat`/`openat`/`unlinkat`
-//! calls on nested entries, and it still assumes the parent
-//! directory itself cannot be renamed out from under the fixture by
-//! an untrusted principal.
+//! Scope of what the identity check protects:
+//!
+//! * The parent path the caller supplies is treated as **trusted**:
+//!   the fixture assumes no untrusted principal can rename or swap
+//!   the parent directory itself out from under the held-open
+//!   parent fd.
+//! * The `OwnedFd` on the created directory stays alive for the
+//!   fixture's whole lifetime, so even after a racer unlinks the
+//!   directory entry the kernel cannot reuse the pinned inode
+//!   under us.
+//! * Every path lookup inside the fixture (`openat`, `fstatat`,
+//!   `unlinkat`) is anchored on the pinned parent fd and goes
+//!   through `O_NOFOLLOW` where applicable, so an intermediate
+//!   symlink surfaces as `ELOOP` rather than redirecting the
+//!   operation.
+//! * The top-level teardown is still two separate syscalls
+//!   (`fstatat` then `unlinkat`) under the pinned parent fd; a
+//!   racer that swaps the entry between those two calls could in
+//!   principle cause `unlinkat` to act on a different entry. The
+//!   identity-reverify check only catches a visible substitution
+//!   that persists through the `fstatat`.
 
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -22,6 +32,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static PRIV_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Diagnostic logger that never panics — a `Drop` path running
+/// during stack unwinding must not trigger a second panic. The
+/// stdlib's default `eprintln!` can panic when `Stderr` has already
+/// been dropped by the process shutdown logic, which happens in
+/// exactly the scenarios these diagnostics exist for.
+fn warn_no_panic(msg: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "{msg}");
+}
 
 #[cfg(target_os = "linux")]
 unsafe fn set_errno(v: libc::c_int) {
@@ -103,10 +123,10 @@ impl Drop for InitGuard {
         }
         match self.verified_ident {
             None => {
-                eprintln!(
+                warn_no_panic(&format!(
                     "PrivateRoot init failed before identity capture — leaving {:?} on disk",
                     self.dir_name,
-                );
+                ));
                 // Both OwnedFds close via their own Drop below.
             }
             Some((dev, ino)) => {
@@ -123,22 +143,23 @@ impl Drop for InitGuard {
                         )
                     };
                     if rc != 0 {
-                        eprintln!(
+                        warn_no_panic(&format!(
                             "InitGuard teardown: fstatat on {:?} failed: {}; leaving on disk",
                             self.dir_name,
                             std::io::Error::last_os_error(),
-                        );
+                        ));
                         return;
                     }
                     if (st.st_dev as u64) != dev || (st.st_ino as u64) != ino {
-                        eprintln!(
+                        warn_no_panic(&format!(
                             "InitGuard teardown: identity mismatch on {:?}; leaving impostor",
                             self.dir_name,
-                        );
+                        ));
                         return;
                     }
-                    // Release the child fd first so AT_REMOVEDIR can land.
-                    drop(self.child_fd.take());
+                    // Keep the child `OwnedFd` alive through `unlinkat`
+                    // so the pinned inode cannot be reused mid-call;
+                    // it is dropped naturally when this scope ends.
                     // SAFETY: parent_fd open, dir_name NUL-terminated.
                     let rc = unsafe {
                         libc::unlinkat(
@@ -148,11 +169,11 @@ impl Drop for InitGuard {
                         )
                     };
                     if rc != 0 {
-                        eprintln!(
+                        warn_no_panic(&format!(
                             "InitGuard teardown: unlinkat on {:?} failed: {}",
                             self.dir_name,
                             std::io::Error::last_os_error(),
-                        );
+                        ));
                     }
                 }
             }
@@ -331,8 +352,10 @@ impl PrivateRoot {
             ));
         }
         cleanup_dir_contents_at(fd.as_raw_fd())?;
-        // Release the child fd so the final unlinkat can proceed.
-        drop(fd);
+        // Keep `fd` alive through the identity-verified `unlinkat`:
+        // the pinned inode cannot be reused mid-syscall while the
+        // `OwnedFd` still holds it open, and it's dropped naturally
+        // at the end of this function.
         // SAFETY: zero-init stat is valid.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         let rc = unsafe {
@@ -380,7 +403,7 @@ impl Drop for PrivateRoot {
             return;
         }
         if let Err(e) = self.cleanup_inner() {
-            eprintln!("PrivateRoot Drop fallback: {e}");
+            warn_no_panic(&format!("PrivateRoot Drop fallback: {e}"));
         }
     }
 }
@@ -404,9 +427,19 @@ fn cleanup_dir_contents_at(dir_fd: std::os::fd::RawFd) -> Result<(), String> {
         unsafe { libc::close(dup) };
         return Err(format!("fdopendir: {e}"));
     }
-    let r = sweep_loop(dir_fd, dirp);
-    unsafe { libc::closedir(dirp) };
-    r
+    let sweep_res = sweep_loop(dir_fd, dirp);
+    // SAFETY: `dirp` is a valid DIR* we just finished iterating.
+    let close_rc = unsafe { libc::closedir(dirp) };
+    if close_rc != 0 {
+        let e = std::io::Error::last_os_error();
+        // Keep a pre-existing sweep error as the primary cause; only
+        // surface the closedir error when sweep itself succeeded.
+        return match sweep_res {
+            Ok(()) => Err(format!("closedir: {e}")),
+            Err(prior) => Err(prior),
+        };
+    }
+    sweep_res
 }
 
 fn sweep_loop(dir_fd: std::os::fd::RawFd, dirp: *mut libc::DIR) -> Result<(), String> {
@@ -526,6 +559,8 @@ pub(super) fn verify_private_root_normalises_setgid_parent(parent: &Path) {
 pub(super) fn verify_private_root_impostor_survives_drop() {
     let outer = PrivateRoot::new("priv-impostor-host");
 
+    // Positive control #1: `cleanup()` on a normal fixture removes
+    // the directory and its visible entry.
     let normal = PrivateRoot::new_in(outer.path(), "normal");
     let normal_path = normal.path().to_path_buf();
     normal.cleanup().expect("clean normal");
@@ -536,12 +571,16 @@ pub(super) fn verify_private_root_impostor_survives_drop() {
         "clean normal PrivateRoot must leave no entry behind: {err:?}",
     );
 
+    // Negative control: a byte-equivalent empty impostor swapped
+    // under the fixture's visible name. Rename the real directory
+    // aside first (so the fixture's fd still points at a valid
+    // directory that the pre-unlinkat sweep can descend through),
+    // then plant an empty `0o700` directory at the original name.
+    // `victim.cleanup()` must fail at the identity-reverify step.
     let victim = PrivateRoot::new_in(outer.path(), "victim");
     let victim_path = victim.path().to_path_buf();
-    // Remove the fixture's directory and replace it with an empty
-    // impostor at the same name; the impostor's `(dev, ino)` differs
-    // from what the fixture captured, so Drop must leave it alone.
-    std::fs::remove_dir(&victim_path).expect("remove original empty dir");
+    let moved_path = outer.path().join("victim-moved");
+    std::fs::rename(&victim_path, &moved_path).expect("rename victim aside");
     let vp_cstr = CString::new(victim_path.to_str().unwrap()).unwrap();
     // SAFETY: `vp_cstr` is NUL-terminated.
     let rc = unsafe { libc::mkdir(vp_cstr.as_ptr(), 0o700) };
@@ -549,7 +588,11 @@ pub(super) fn verify_private_root_impostor_survives_drop() {
     let md = std::fs::symlink_metadata(&victim_path).expect("stat impostor");
     let imp_dev = md.dev();
     let imp_ino = md.ino();
-    drop(victim);
+    let err = victim.cleanup().expect_err("impostor must refuse cleanup");
+    assert!(
+        err.contains("identity mismatch"),
+        "cleanup error must carry 'identity mismatch', got {err:?}",
+    );
     let md2 = std::fs::symlink_metadata(&victim_path).expect("impostor survives");
     assert!(
         md2.file_type().is_dir(),
@@ -558,6 +601,19 @@ pub(super) fn verify_private_root_impostor_survives_drop() {
     assert_eq!(md2.dev(), imp_dev, "impostor dev stable");
     assert_eq!(md2.ino(), imp_ino, "impostor ino stable");
     std::fs::remove_dir(&victim_path).expect("clean impostor");
+    std::fs::remove_dir(&moved_path).expect("clean moved victim");
+
+    // Positive control #2: Drop-fallback on an un-cleaned fixture
+    // removes the directory the same way `cleanup()` would.
+    let dropped = PrivateRoot::new_in(outer.path(), "drop-fallback");
+    let dropped_path = dropped.path().to_path_buf();
+    drop(dropped);
+    let err = std::fs::symlink_metadata(&dropped_path).unwrap_err();
+    assert_eq!(
+        err.kind(),
+        std::io::ErrorKind::NotFound,
+        "Drop-fallback must remove the dropped fixture: {err:?}",
+    );
 
     outer.cleanup().expect("clean outer");
 }

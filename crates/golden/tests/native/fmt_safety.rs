@@ -343,7 +343,10 @@ pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc:
     );
     let got = std::fs::metadata(&subdir).unwrap().mode() & 0o7777;
     if got & 0o2000 == 0 {
-        // Some tmpfs mounts strip setgid; skip gracefully.
+        // Some tmpfs mounts strip setgid; skip gracefully, but run
+        // the fixture's explicit cleanup so the private root is not
+        // left behind for Drop to best-effort tear down.
+        private.cleanup().expect("cleanup private root on skip");
         return;
     }
     // While the setgid parent is live, prove PrivateRoot still
