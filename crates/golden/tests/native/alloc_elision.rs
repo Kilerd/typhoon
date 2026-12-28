@@ -126,15 +126,25 @@ fn frontend_ir(binary: &Path) -> String {
     fs::read_to_string(binary.with_extension("ll")).expect("read frontend IR")
 }
 
-/// Every `@ty_alloc_fixed[_atomic]` call that remains in `ir` (lines that
-/// start with `declare` or `;` do not count).
+/// Every call line to any of the four allocator entry points left in `ir`
+/// (lines that start with `declare` or `;` do not count). Covers both the
+/// variable-size `ty_alloc`/`ty_alloc_atomic` families and the fixed-size
+/// `ty_alloc_fixed`/`ty_alloc_fixed_atomic` ones, so a regression that
+/// accidentally emitted a struct/variant through `ty_alloc` after the
+/// fast-path split would still show up here.
 fn allocator_call_lines(ir: &str) -> Vec<&str> {
+    const SYMS: [&str; 4] = [
+        "@ty_alloc(",
+        "@ty_alloc_atomic(",
+        "@ty_alloc_fixed(",
+        "@ty_alloc_fixed_atomic(",
+    ];
     ir.lines()
         .filter(|line| {
             let t = line.trim_start();
             !t.starts_with("declare")
                 && !t.starts_with(';')
-                && (line.contains("@ty_alloc_fixed(") || line.contains("@ty_alloc_fixed_atomic("))
+                && SYMS.iter().any(|s| line.contains(s))
         })
         .collect()
 }

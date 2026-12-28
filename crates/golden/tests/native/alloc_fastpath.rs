@@ -31,6 +31,14 @@ const CLANG_LIMIT: Duration = Duration::from_secs(60);
 /// default `clang` search path). The size probes allocate from the runtime
 /// entry points themselves and return `GC_size` of the resulting block, so
 /// the Typhoon side only ever passes integers.
+///
+/// A `__attribute__((constructor))` here runs at ELF load time, before
+/// `ty_rt_init`: it calls `GC_INIT` to bring Boehm up, registers a
+/// `start_callback` that only ticks a counter, and lets the runtime see
+/// that callback already installed. The runtime must respect it (leave
+/// it in place, mark the per-size cache as disabled), and the fixed
+/// allocator must still work through the single-block `GC_malloc_kind`
+/// slow path.
 const PROBE_C: &str = r#"
 #include <stdint.h>
 #include <stddef.h>
@@ -41,6 +49,22 @@ extern void *ty_alloc_fixed(size_t);
 extern void *ty_alloc_fixed_atomic(size_t);
 extern void *ty_alloc(size_t);
 extern void *ty_alloc_atomic(size_t);
+extern void GC_init(void);
+extern void GC_gcollect(void);
+extern unsigned long GC_get_gc_no(void);
+extern void GC_set_start_callback(void (*cb)(void));
+extern void (*GC_get_start_callback(void))(void);
+
+static volatile int64_t PREINSTALLED_TICKS = 0;
+static void (*PREINSTALLED_CALLBACK)(void) = 0;
+static void preinstalled_start_cb(void) { PREINSTALLED_TICKS++; }
+
+__attribute__((constructor))
+static void preinstall_callback(void) {
+    GC_init();
+    GC_set_start_callback(preinstalled_start_cb);
+    PREINSTALLED_CALLBACK = preinstalled_start_cb;
+}
 
 int64_t probe_fixed_size(int64_t size) {
     return (int64_t)GC_size(ty_alloc_fixed((size_t)size));
@@ -61,6 +85,43 @@ int64_t probe_default_atomic_size(int64_t size) {
 int64_t probe_interior_pointers(void) {
     return (int64_t)GC_get_all_interior_pointers();
 }
+
+/// Allocates a scanned block of `size` through the fast path and returns 1
+/// when every byte in `[0, size)` reads as zero, 0 otherwise. The loop
+/// reads through a `volatile` pointer so the compiler cannot use the
+/// `allockind("alloc,zeroed")` attribute to hoist the whole check out as
+/// true.
+int64_t probe_fixed_zero_before_write(int64_t size) {
+    size_t n = (size_t)size;
+    volatile unsigned char *p = (volatile unsigned char *)ty_alloc_fixed(n);
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] != 0) { return 0; }
+    }
+    return 1;
+}
+
+/// `GC_get_start_callback` value: non-null means someone has a callback
+/// installed. The test compares it to the preinstalled address to tell
+/// "ours", "theirs", and "none" apart.
+int64_t probe_start_callback_is_preinstalled(void) {
+    return GC_get_start_callback() == PREINSTALLED_CALLBACK ? 1 : 0;
+}
+
+/// Number of times the preinstalled callback has fired so far.
+int64_t probe_preinstalled_ticks(void) {
+    return PREINSTALLED_TICKS;
+}
+
+/// Runs a full collection, so the preinstalled callback (or whichever
+/// callback the collector currently holds) fires once.
+void probe_force_collect(void) {
+    GC_gcollect();
+}
+
+/// The collector's current collection count.
+int64_t probe_gc_no(void) {
+    return (int64_t)GC_get_gc_no();
+}
 "#;
 
 /// The tests this module contributes to the `alloc_elision` suite.
@@ -73,18 +134,31 @@ pub(super) fn tests() -> Vec<Test> {
         tail_word_pointer_in_16byte_struct_survives_gc_stress,
         atomic_fixed_struct_contents_survive_gc_stress,
         alignment_edge_cases_route_without_corruption,
+        preinstalled_start_callback_is_kept_and_fires,
+        fixed_scanned_block_is_zero_before_the_first_write,
+        every_edge_size_rounds_to_its_expected_bucket,
+        impossibly_large_request_exits_with_code_101,
+        scanned_chain_survives_non_stress_collections,
     ]
 }
 
 fn run_args(program: &Path, args: &[&str]) -> RawRun {
     let mut command = Command::new(program);
+    // A `TYPHOON_GC_STRESS` inherited from the test harness would turn a
+    // plain run into a pressure run and change the bucket path: scrub it
+    // so this helper really does run under default settings.
+    command.env_remove(GC_STRESS);
     command.args(args);
     run_raw(&mut command, b"", LIMIT)
 }
 
 fn run_with_stress(program: &Path, stress: &str, args: &[&str]) -> RawRun {
     let mut command = Command::new(program);
-    command.env(GC_STRESS, stress);
+    if stress.is_empty() {
+        command.env_remove(GC_STRESS);
+    } else {
+        command.env(GC_STRESS, stress);
+    }
     command.args(args);
     run_raw(&mut command, b"", LIMIT)
 }
@@ -109,8 +183,10 @@ fn build_probe_object(scratch: &Scratch) -> PathBuf {
 }
 
 /// Writes `source` into a temporary directory alongside a copy of the probe
-/// object, compiles it as `name`, and returns the path of the binary.
-fn build_with_probe(cc: &Compiler, name: &str, source: &str) -> PathBuf {
+/// object, compiles it as `name`, and returns both the binary path and the
+/// `Scratch` that owns it so the caller can keep the on-disk directory alive
+/// until the binary has been spawned.
+fn build_with_probe(cc: &Compiler, name: &str, source: &str) -> (Scratch, PathBuf) {
     let scratch = Scratch::new(&format!("alloc-fastpath-{name}"));
     let obj = build_probe_object(&scratch);
     let source_dir = Scratch::new(&format!("alloc-fastpath-{name}-src"));
@@ -120,11 +196,7 @@ fn build_with_probe(cc: &Compiler, name: &str, source: &str) -> PathBuf {
     let binary = scratch.join(name);
     cc.build(&src, &binary, &[])
         .unwrap_or_else(|err| panic!("{name} did not compile:\n{err}"));
-    // Leak the scratch handle by returning the binary path; the parent
-    // scratch keeps both the probe and the binary alive until the test
-    // process exits.
-    std::mem::forget(scratch);
-    binary
+    (scratch, binary)
 }
 
 /// For a scanned-kind block, `GC_size` equals the bucket size (16, 32, 48,
@@ -146,7 +218,7 @@ fn main() {
     );
 }
 "#;
-    let binary = build_with_probe(cc, "sizes_scan", source);
+    let (_scratch, binary) = build_with_probe(cc, "sizes_scan", source);
     run_args(&binary, &[]).assert_is(0, b"16 32 32 48 64 128\n", b"");
 }
 
@@ -166,7 +238,7 @@ fn main() {
     );
 }
 "#;
-    let binary = build_with_probe(cc, "sizes_atom", source);
+    let (_scratch, binary) = build_with_probe(cc, "sizes_atom", source);
     run_args(&binary, &[]).assert_is(0, b"16 32 32 64 112\n", b"");
 }
 
@@ -175,24 +247,33 @@ fn main() {
 /// padding that `GC_all_interior_pointers = 1` requires. A request of
 /// 16 bytes therefore lives inside a 32-byte Boehm block, 32 in 48, 48
 /// in 64 — the no-padding benefit is scoped to fixed-size structs and
-/// heap union variants (DESIGN §5.1).
+/// heap union variants (DESIGN §5.1). The run also calls
+/// `probe_interior_pointers` so the attribute's actual value is checked
+/// against the padding evidence, and both the scanned and atomic default
+/// entry points are exercised (the padding rule is the same for either).
 fn default_kind_keeps_padding(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
-extern gc_probe { fn probe_default_size(size: int) -> int; }
+extern gc_probe {
+    fn probe_default_size(size: int) -> int;
+    fn probe_default_atomic_size(size: int) -> int;
+    fn probe_interior_pointers() -> int;
+}
 
 fn main() {
     print(
+        gc_probe.probe_interior_pointers(),
         gc_probe.probe_default_size(16),
         gc_probe.probe_default_size(32),
         gc_probe.probe_default_size(48),
+        gc_probe.probe_default_atomic_size(16),
+        gc_probe.probe_default_atomic_size(32),
+        gc_probe.probe_default_atomic_size(48),
     );
 }
 "#;
-    let binary = build_with_probe(cc, "default_padded", source);
-    // Boehm with `GC_all_interior_pointers = 1` pads each request by one
-    // byte, then rounds up to the next granule (16 bytes).
-    run_args(&binary, &[]).assert_is(0, b"32 48 64\n", b"");
+    let (_scratch, binary) = build_with_probe(cc, "default_padded", source);
+    run_args(&binary, &[]).assert_is(0, b"1 32 48 64 32 48 64\n", b"");
 }
 
 /// A struct larger than the top bucket (128 bytes) still allocates
@@ -249,9 +330,6 @@ fn main() {
     }
 }
 
-/// The default kinds (`ty_alloc`, `ty_alloc_atomic`), still used for `str`,
-/// `list`, `bytes` and `dict`, continue to carry the one trailing byte of
-/// padding that `GC_all_interior_pointers = 1` requires: a 16-byte `str`
 /// A chain of 16-byte scanned structs, each linked to the next only through
 /// its second word (byte offset 8..16), must survive repeated full
 /// collections. The custom scanned kind's `GC_DS_LENGTH, 1, 1` descriptor
@@ -433,4 +511,290 @@ fn main() {
             b"",
         );
     }
+}
+
+/// A C constructor runs `GC_INIT` and installs a tick-counter start
+/// callback before `ty_rt_init`. The runtime's `init_fixed` must observe
+/// the callback already in place (`GC_get_start_callback` non-null) and
+/// leave it alone — turning the per-size cache off instead of displacing
+/// the caller's callback — while the fixed allocator must still work
+/// through the single-block `GC_malloc_kind` slow path. A forced
+/// collection confirms the preinstalled callback itself still fires.
+fn preinstalled_start_callback_is_kept_and_fires(cc: &Compiler) {
+    let source = r#"
+@link("probe.o")
+extern gc_probe {
+    fn probe_start_callback_is_preinstalled() -> int;
+    fn probe_preinstalled_ticks() -> int;
+    fn probe_force_collect();
+    fn probe_fixed_size(size: int) -> int;
+}
+
+fn main() {
+    let kept = gc_probe.probe_start_callback_is_preinstalled();
+    let before = gc_probe.probe_preinstalled_ticks();
+    gc_probe.probe_force_collect();
+    let after = gc_probe.probe_preinstalled_ticks();
+    # Fixed allocator must still return a bucket-sized block.
+    let sz = gc_probe.probe_fixed_size(16);
+    print(kept, after - before, sz);
+}
+"#;
+    let (_scratch, binary) = build_with_probe(cc, "preinstalled", source);
+    // The runtime must have kept the preinstalled callback, the collection
+    // must have fired it at least once, and the fixed allocation must
+    // have returned a 16-byte bucket block even with the per-size cache
+    // disabled.
+    let out = run_args(&binary, &[]);
+    assert_eq!(out.status.code(), Some(0), "preinstalled: {out:?}");
+    assert_eq!(out.stderr, b"", "preinstalled: {out:?}");
+    let text = std::str::from_utf8(&out.stdout).expect("utf-8 stdout");
+    let fields: Vec<&str> = text.split_whitespace().collect();
+    assert_eq!(fields.len(), 3, "preinstalled stdout: {text:?}");
+    assert_eq!(
+        fields[0], "1",
+        "preinstalled callback was displaced: {text:?}"
+    );
+    let delta: i64 = fields[1]
+        .parse()
+        .unwrap_or_else(|_| panic!("delta is an int: {text:?}"));
+    assert!(delta >= 1, "preinstalled callback never fired: {text:?}");
+    assert_eq!(fields[2], "16", "fixed(16) must return 16 bytes: {text:?}");
+}
+
+/// Every allocation path returns a block whose bytes are all zero before
+/// any write: the scanned custom kind's `clear = 1` fills the block
+/// before Boehm hands it out, and the bucket pop clears the one word
+/// Boehm wrote the free-list next pointer into. The probe reads through
+/// a `volatile` pointer so the `allockind("alloc,zeroed")` attribute
+/// cannot let the compiler fold the check out. Verified across
+/// first/refill/reuse and across both an in-bucket (16, 32, 64, 128)
+/// and an out-of-bucket (129, 160) request, under the default, light
+/// and poisoning pressure modes.
+fn fixed_scanned_block_is_zero_before_the_first_write(cc: &Compiler) {
+    let source = r#"
+import std.env;
+
+@link("probe.o")
+extern gc_probe {
+    fn probe_fixed_zero_before_write(size: int) -> int;
+}
+
+fn main() {
+    let args = env.args();
+    let size = int.parse(args[0]).expect("size");
+    let rounds = int.parse(args[1]).expect("rounds");
+    let mut i: int = 0;
+    let mut nonzero: int = 0;
+    while i < rounds {
+        if gc_probe.probe_fixed_zero_before_write(size) == 0 {
+            nonzero = nonzero + 1;
+        }
+        i = i + 1;
+    }
+    print(nonzero);
+}
+"#;
+    let (_scratch, binary) = build_with_probe(cc, "zero_before_write", source);
+    for &size in &[16, 32, 64, 128, 129, 160] {
+        for stress in ["", "16", "16,poison"] {
+            let size_s = size.to_string();
+            run_with_stress(&binary, stress, &[&size_s, "64"]).assert_is(0, b"0\n", b"");
+        }
+    }
+}
+
+/// Every one of the canonical edge-size requests routes into the
+/// expected block: 0 and 1 go to the 16-byte bucket (`.max(1) - 1` makes
+/// 0 fall into bucket 0), 15/16 stay at 16, 17/24/32 at 32, 33/48 at
+/// 48, 49/64 at 64, 65/80 at 80, 81/96 at 96, 97/112 at 112,
+/// 113/127/128 at 128, and 129 escapes the bucket set and goes through
+/// `GC_malloc_kind`, which with 16-byte granules returns a 144-byte
+/// block (the first multiple of the granule that fits the request).
+/// The probe returns `GC_size` of the fresh block, so the mapping is
+/// read against Boehm's own view of the block length.
+fn every_edge_size_rounds_to_its_expected_bucket(cc: &Compiler) {
+    let source = r#"
+import std.env;
+
+@link("probe.o")
+extern gc_probe {
+    fn probe_fixed_size(size: int) -> int;
+    fn probe_fixed_atomic_size(size: int) -> int;
+}
+
+fn main() {
+    let args = env.args();
+    let size = int.parse(args[0]).expect("size");
+    let mode = args[1];
+    if mode == "scan" {
+        print(gc_probe.probe_fixed_size(size));
+    } else {
+        print(gc_probe.probe_fixed_atomic_size(size));
+    }
+}
+"#;
+    let (_scratch, binary) = build_with_probe(cc, "edge_sizes", source);
+    // Requests of `size` → expected `GC_size` in bytes.
+    let cases: &[(i64, i64)] = &[
+        (0, 16),
+        (1, 16),
+        (8, 16),
+        (15, 16),
+        (16, 16),
+        (17, 32),
+        (24, 32),
+        (32, 32),
+        (33, 48),
+        (48, 48),
+        (49, 64),
+        (64, 64),
+        (65, 80),
+        (80, 80),
+        (81, 96),
+        (96, 96),
+        (97, 112),
+        (112, 112),
+        (113, 128),
+        (127, 128),
+        (128, 128),
+        // Above the top bucket: 129 B goes through `GC_malloc_kind` on
+        // the custom kind. Boehm rounds up to the next 16-byte granule
+        // (16 B over the request), giving 144.
+        (129, 144),
+    ];
+    for &(size, expected) in cases {
+        let size_s = size.to_string();
+        let exp = format!("{expected}\n");
+        run_args(&binary, &[&size_s, "scan"]).assert_is(0, exp.as_bytes(), b"");
+        run_args(&binary, &[&size_s, "atom"]).assert_is(0, exp.as_bytes(), b"");
+    }
+}
+
+/// An impossibly large request panics with `out of memory` on stderr and
+/// exits with code 101: the fast path returns null to `ty_alloc_fixed`,
+/// which calls `out_of_memory` (DESIGN §5.2 + `crates/runtime/src/lib.rs`).
+/// The test runs as its own subprocess so the panic exit does not kill
+/// the harness.
+fn impossibly_large_request_exits_with_code_101(cc: &Compiler) {
+    let source = r#"
+import std.env;
+
+@link("probe.o")
+extern gc_probe {
+    fn probe_fixed_size(size: int) -> int;
+}
+
+fn main() {
+    # Larger than any machine's address space: forces a null return
+    # from the fast path, which panics with `out of memory`.
+    let huge = 1 << 60;
+    let _ = gc_probe.probe_fixed_size(huge);
+    print(0);
+}
+"#;
+    let (_scratch, binary) = build_with_probe(cc, "oom_subprocess", source);
+    let out = run_args(&binary, &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(101),
+        "oom: expected exit 101, got {out:?}"
+    );
+    let stderr = std::str::from_utf8(&out.stderr).unwrap_or("");
+    assert!(
+        stderr.contains("panic: out of memory"),
+        "oom: expected `panic: out of memory` on stderr, got {stderr:?}"
+    );
+}
+
+/// A scanned chain of 16-byte structs linked only through the tail word
+/// survives across several explicit `GC_gcollect()` calls, with no
+/// `TYPHOON_GC_STRESS` set: the `drain_fixed_heads` pre-mark callback
+/// drops bucket chains before each mark so the atomic chain cannot keep
+/// a dangling link, and the scanned-kind descriptor covers the whole
+/// block, so the tail pointer remains visible. Runs the collection
+/// through `probe_force_collect` so the test does not rely on Boehm
+/// deciding to collect on its own, and reads back `GC_get_gc_no()` to
+/// prove collections actually ran.
+fn scanned_chain_survives_non_stress_collections(cc: &Compiler) {
+    let source = r#"
+import std.env;
+
+@link("probe.o")
+extern gc_probe {
+    fn probe_force_collect();
+    fn probe_gc_no() -> int;
+}
+
+struct Node {
+    marker: int,
+    tail: Node | None,
+}
+
+fn build_chain(n: int) -> Node {
+    let head = Node(marker=0, tail=None);
+    let mut cur = head;
+    let mut i: int = 1;
+    while i < n {
+        let next = Node(marker=i, tail=None);
+        cur.tail = next;
+        cur = next;
+        i = i + 1;
+    }
+    return head;
+}
+
+fn walk(head: Node) -> int {
+    let mut cur: Node | None = head;
+    let mut sum: int = 0;
+    while True {
+        if cur is None { return sum; }
+        let node = cur;
+        sum = sum + node.marker;
+        cur = node.tail;
+    }
+    return sum;
+}
+
+fn main() {
+    let head = build_chain(1024);
+    let before = gc_probe.probe_gc_no();
+    let mut round: int = 0;
+    while round < 4 {
+        gc_probe.probe_force_collect();
+        # Keep allocating so refills exercise the bucket path after the
+        # pre-mark callback has drained each chain.
+        let mut filler: list<int> = [];
+        let mut k: int = 0;
+        while k < 1000 {
+            filler.append(k);
+            k = k + 1;
+        }
+        let sum = walk(head);
+        if sum != 523776 { print(-1, round); return; }
+        round = round + 1;
+    }
+    let after = gc_probe.probe_gc_no();
+    # 1024 * 1023 / 2 = 523776; delta >= 4 because we forced four collections.
+    print(walk(head), after - before);
+}
+"#;
+    let (_scratch, binary) = build_with_probe(cc, "nonstress_chain", source);
+    let out = run_args(&binary, &[]);
+    assert_eq!(out.status.code(), Some(0), "nonstress chain: {out:?}");
+    assert_eq!(out.stderr, b"", "nonstress chain: {out:?}");
+    let text = std::str::from_utf8(&out.stdout).expect("utf-8 stdout");
+    let fields: Vec<&str> = text.split_whitespace().collect();
+    assert_eq!(fields.len(), 2, "nonstress chain stdout: {text:?}");
+    assert_eq!(
+        fields[0], "523776",
+        "nonstress chain: chain walk returned wrong sum ({text:?})"
+    );
+    let delta: i64 = fields[1]
+        .parse()
+        .unwrap_or_else(|_| panic!("delta is an int: {text:?}"));
+    assert!(
+        delta >= 4,
+        "nonstress chain: expected at least 4 forced collections, got {delta}"
+    );
 }

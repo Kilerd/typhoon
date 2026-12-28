@@ -284,9 +284,24 @@ fn fixed_alloc(size: usize, atomic: bool) -> *mut u8 {
     unsafe { gc::alloc_fixed(size, atomic) }
 }
 
+/// On a target without the Boehm custom kinds (the test harness and the wasm
+/// build), fall back to Rust's allocator. The scanned entry point's LLVM
+/// attributes declare `allockind("alloc,zeroed")`, so this fallback must
+/// clear the block before returning: `alloc_zeroed` matches that contract so
+/// the compiler is free to assume a fresh field is zero. The atomic entry
+/// point's `allockind("alloc,uninitialized")` does not require clearing and
+/// stays on `raw_alloc`, which keeps `cargo test` performance in line with
+/// `ty_alloc`.
 #[cfg(any(test, target_arch = "wasm32"))]
 fn fixed_alloc(size: usize, atomic: bool) -> *mut u8 {
-    raw_alloc(size, atomic)
+    if atomic {
+        return raw_alloc(size, true);
+    }
+    let Ok(layout) = std::alloc::Layout::from_size_align(size.max(1), 8) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: `layout` has a non-zero size.
+    unsafe { std::alloc::alloc_zeroed(layout) }
 }
 
 fn out_of_memory() -> ! {
