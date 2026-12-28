@@ -40,38 +40,17 @@ extern void GC_register_finalizer_no_order(void *, void (*)(void *, void *),
                                            void *, void (**)(void *, void *),
                                            void **);
 
-int64_t probe_fixed_size(int64_t size) {
-    return (int64_t)GC_size(ty_alloc_fixed((size_t)size));
-}
-int64_t probe_fixed_atomic_size(int64_t size) {
-    return (int64_t)GC_size(ty_alloc_fixed_atomic((size_t)size));
-}
-int64_t probe_default_size(int64_t size) {
-    return (int64_t)GC_size(ty_alloc((size_t)size));
-}
-int64_t probe_default_atomic_size(int64_t size) {
-    return (int64_t)GC_size(ty_alloc_atomic((size_t)size));
-}
-int64_t probe_interior_pointers(void) {
-    return (int64_t)GC_get_all_interior_pointers();
-}
-int64_t probe_gc_no(void) {
-    return (int64_t)GC_get_gc_no();
-}
+int64_t probe_fixed_size(int64_t size) { return (int64_t)GC_size(ty_alloc_fixed((size_t)size)); }
+int64_t probe_fixed_atomic_size(int64_t size) { return (int64_t)GC_size(ty_alloc_fixed_atomic((size_t)size)); }
+int64_t probe_default_size(int64_t size) { return (int64_t)GC_size(ty_alloc((size_t)size)); }
+int64_t probe_default_atomic_size(int64_t size) { return (int64_t)GC_size(ty_alloc_atomic((size_t)size)); }
+int64_t probe_interior_pointers(void) { return (int64_t)GC_get_all_interior_pointers(); }
+int64_t probe_gc_no(void) { return (int64_t)GC_get_gc_no(); }
 void probe_force_collect(void) { GC_gcollect(); }
-
-/// `GC_get_start_callback() != NULL` — i.e. the runtime's own
-/// `drain_fixed_heads` is installed and the per-size cache is active.
-int64_t probe_start_callback_is_installed(void) {
-    return GC_get_start_callback() != NULL ? 1 : 0;
-}
-
-int64_t probe_edge_scan(int64_t size) {
-    return (int64_t)GC_size(ty_alloc_fixed((size_t)size));
-}
-int64_t probe_edge_atom(int64_t size) {
-    return (int64_t)GC_size(ty_alloc_fixed_atomic((size_t)size));
-}
+/// Non-NULL start callback means the runtime's drain callback is on.
+int64_t probe_start_callback_is_installed(void) { return GC_get_start_callback() != NULL ? 1 : 0; }
+int64_t probe_edge_scan(int64_t size) { return (int64_t)GC_size(ty_alloc_fixed((size_t)size)); }
+int64_t probe_edge_atom(int64_t size) { return (int64_t)GC_size(ty_alloc_fixed_atomic((size_t)size)); }
 
 /// Write-dirty + reuse. A `noinline` helper writes `0xAA` and
 /// returns `~(uintptr_t)p` so the conservative scan sees no pointer.
@@ -94,11 +73,11 @@ static void probe_scrub_stack(void) {
 }
 int64_t probe_scanned_dirty_reuse(int64_t size, int64_t max_attempts) {
     size_t sz = (size_t)size;
-    unsigned long gc_no_before = GC_get_gc_no();
     enum { CAND = 256 };
     uintptr_t tags[CAND];
     for (int i = 0; i < CAND; i++) { tags[i] = probe_alloc_write_tag(size); }
     probe_scrub_stack();
+    unsigned long gc_no_before = GC_get_gc_no();
     GC_gcollect();
     if (GC_get_gc_no() <= gc_no_before) { return -2; }
     for (int64_t attempt = 0; attempt < max_attempts; attempt++) {
@@ -201,11 +180,11 @@ int64_t probe_scanned_chain_survival(int64_t n) {
     return sum;
 }
 
-/// Continuous sweep 0..=129 on both entry points, 4 live blocks per
-/// (size, kind). Unique byte pattern per slot, exact bucket `GC_size`
-/// for `sz <= 128` (`>= 129` for `sz == 129`), pairwise distinct
-/// addresses across all `2 * 130 * 4`. 1 on success, negative on fail.
-int64_t probe_dual_entry_continuous_hold(void) {
+/// Continuous sweep 0..=129, both entry points, 4 live blocks per
+/// (size, kind). Pattern readback and pairwise-distinct addresses
+/// always; `strict_bucket_size != 0` asserts exact bucket, otherwise
+/// (stress) relaxes to `>= max(sz, 1)`. 1 on success, negative on fail.
+int64_t probe_dual_entry_continuous_hold(int64_t strict_bucket_size) {
     enum { N = 130, K = 4 };
     void *scan[N][K];
     void *atom[N][K];
@@ -225,7 +204,6 @@ int64_t probe_dual_entry_continuous_hold(void) {
             }
         }
     }
-    // Pattern readback.
     for (int sz = 1; sz < N; sz++) {
         for (int i = 0; i < K; i++) {
             unsigned char *s = (unsigned char *)scan[sz][i];
@@ -240,23 +218,27 @@ int64_t probe_dual_entry_continuous_hold(void) {
             }
         }
     }
-    // Exact GC_size for `sz <= 128`, `>= 129` for `sz == 129`.
     static const size_t BUCKETS[8] = {16, 32, 48, 64, 80, 96, 112, 128};
     for (int sz = 0; sz < N; sz++) {
+        size_t min_sz = sz == 0 ? 1u : (size_t)sz;
         for (int i = 0; i < K; i++) {
             size_t ss = GC_size(scan[sz][i]);
             size_t aa = GC_size(atom[sz][i]);
-            if (sz <= 128) {
-                int idx = sz == 0 ? 0 : (int)(((size_t)sz - 1) >> 4);
-                if (ss != BUCKETS[idx]) { return -2000 - sz; }
-                if (aa != BUCKETS[idx]) { return -3000 - sz; }
+            if (strict_bucket_size) {
+                if (sz <= 128) {
+                    int idx = sz == 0 ? 0 : (int)(((size_t)sz - 1) >> 4);
+                    if (ss != BUCKETS[idx]) { return -2000 - sz; }
+                    if (aa != BUCKETS[idx]) { return -3000 - sz; }
+                } else {
+                    if (ss < 129) { return -4000 - sz; }
+                    if (aa < 129) { return -5000 - sz; }
+                }
             } else {
-                if (ss < 129) { return -4000 - sz; }
-                if (aa < 129) { return -5000 - sz; }
+                if (ss < min_sz) { return -2000 - sz; }
+                if (aa < min_sz) { return -3000 - sz; }
             }
         }
     }
-    // Pairwise distinct addresses across the full 2 * N * K set.
     void *all[2 * N * K];
     int m = 0;
     for (int sz = 0; sz < N; sz++) {
@@ -273,79 +255,101 @@ int64_t probe_dual_entry_continuous_hold(void) {
     return 1;
 }
 
-static void probe_dummy_start_cb(void) {}
+static volatile int probe_dummy_ticks = 0;
+static void probe_dummy_start_cb(void) { probe_dummy_ticks++; }
 
-/// Callback-swap safety: prime scanned + atomic bucket chains, swap
-/// the start callback to a dummy, force a `GC_gcollect` (asserting
-/// `GC_get_gc_no()` advanced), restore the original callback, then
-/// re-allocate from both buckets. Holds all blocks live, verifies
-/// distinct addresses pairwise, and that the content of each block
-/// survives. Returns 1 on success, negative sentinel otherwise.
+/// Callback-swap safety. Prime both buckets (warm `GC_size == 16`),
+/// swap to a counting dummy, GC (gc_no advances, `dummy_ticks >= 1`),
+/// restore `orig != NULL`, re-alloc. First post-swap request on each
+/// kind lands via single-block `GC_malloc_kind` (padded, `>= 16`).
+/// Warm bytes survive, all 32 addresses pairwise distinct.
 int64_t probe_swap_callback_sequence(void) {
     enum { WARM = 8, FRESH = 8 };
     void *scan_warm[WARM];
     void *atom_warm[WARM];
-    // Prime caches with blocks we will not keep alive past the swap.
     for (int i = 0; i < WARM; i++) {
         scan_warm[i] = ty_alloc_fixed(16);
         atom_warm[i] = ty_alloc_fixed_atomic(16);
+        if (GC_size(scan_warm[i]) != 16) { return -10 - i; }
+        if (GC_size(atom_warm[i]) != 16) { return -20 - i; }
         ((unsigned char *)scan_warm[i])[0] = (unsigned char)(0x80 | i);
         ((unsigned char *)atom_warm[i])[0] = (unsigned char)(0xC0 | i);
     }
-    // Swap in dummy callback, force a collection, restore.
     gc_start_cb orig = GC_get_start_callback();
+    if (orig == NULL) { return -1; }
+    probe_dummy_ticks = 0;
     GC_set_start_callback(probe_dummy_start_cb);
     unsigned long gc_no_before = GC_get_gc_no();
     GC_gcollect();
-    if (GC_get_gc_no() <= gc_no_before) { return -1; }
+    if (GC_get_gc_no() <= gc_no_before) { return -2; }
+    if (probe_dummy_ticks < 1) { return -3; }
     GC_set_start_callback(orig);
-    // Re-pop from the same buckets, hold all live.
     void *scan_fresh[FRESH];
     void *atom_fresh[FRESH];
-    for (int i = 0; i < FRESH; i++) {
+    scan_fresh[0] = ty_alloc_fixed(16);
+    atom_fresh[0] = ty_alloc_fixed_atomic(16);
+    if (GC_size(scan_fresh[0]) < 16) { return -4; }
+    if (GC_size(atom_fresh[0]) < 16) { return -5; }
+    for (int i = 1; i < FRESH; i++) {
         scan_fresh[i] = ty_alloc_fixed(16);
         atom_fresh[i] = ty_alloc_fixed_atomic(16);
+    }
+    for (int i = 0; i < FRESH; i++) {
         ((unsigned char *)scan_fresh[i])[7] = (unsigned char)(0x10 | i);
         ((unsigned char *)atom_fresh[i])[7] = (unsigned char)(0x20 | i);
     }
-    // Pattern readback on fresh blocks.
     for (int i = 0; i < FRESH; i++) {
         if (((unsigned char *)scan_fresh[i])[7] != (unsigned char)(0x10 | i)) {
-            return -2;
+            return -30 - i;
         }
         if (((unsigned char *)atom_fresh[i])[7] != (unsigned char)(0x20 | i)) {
-            return -3;
+            return -40 - i;
         }
     }
-    // Pairwise distinct across fresh ∪ fresh.
-    void *all[2 * FRESH];
+    for (int i = 0; i < WARM; i++) {
+        if (((unsigned char *)scan_warm[i])[0] != (unsigned char)(0x80 | i)) {
+            return -50 - i;
+        }
+        if (((unsigned char *)atom_warm[i])[0] != (unsigned char)(0xC0 | i)) {
+            return -60 - i;
+        }
+    }
+    void *all[2 * WARM + 2 * FRESH];
     int m = 0;
+    for (int i = 0; i < WARM; i++) {
+        all[m++] = scan_warm[i];
+        all[m++] = atom_warm[i];
+    }
     for (int i = 0; i < FRESH; i++) {
         all[m++] = scan_fresh[i];
         all[m++] = atom_fresh[i];
     }
     for (int a = 0; a < m; a++) {
         for (int b = a + 1; b < m; b++) {
-            if (all[a] == all[b]) { return -4; }
+            if (all[a] == all[b]) { return -200 - a; }
         }
     }
     return 1;
 }
 
-/// Allocate one 16 B scanned (or atomic) block, record its `GC_size`
-/// and address; force a collection; allocate another 16 B block.
-/// Returns `size * 10 + (a != b ? 1 : 0)` — tests expect `161`.
+/// Allocate 16 B, record `GC_size`; force GC (asserting gc_no
+/// advanced); allocate another 16 B. Returns `size * 10 + (a != b)`,
+/// tests expect 161; -1 if gc_no did not advance.
 int64_t probe_scanned_cross_gc(void) {
     void *a = ty_alloc_fixed(16);
     size_t sz = GC_size(a);
+    unsigned long before = GC_get_gc_no();
     GC_gcollect();
+    if (GC_get_gc_no() <= before) { return -1; }
     void *b = ty_alloc_fixed(16);
     return (int64_t)(sz * 10 + (a != b ? 1 : 0));
 }
 int64_t probe_atomic_cross_gc(void) {
     void *a = ty_alloc_fixed_atomic(16);
     size_t sz = GC_size(a);
+    unsigned long before = GC_get_gc_no();
     GC_gcollect();
+    if (GC_get_gc_no() <= before) { return -1; }
     void *b = ty_alloc_fixed_atomic(16);
     return (int64_t)(sz * 10 + (a != b ? 1 : 0));
 }
@@ -732,20 +736,27 @@ fn main() {
 
 /// Continuous 0..=129 sweep on both entry points, 4 live blocks
 /// per (size, kind). The C probe writes a unique pattern per
-/// (size, slot, kind, byte), reads it back, asserts exact bucket
-/// `GC_size` (`>= 129` for size 129), and pairwise distinct
-/// addresses across all `2 * 130 * 4` pointers.
+/// (size, slot, kind, byte), reads it back and asserts pairwise
+/// distinct addresses across all `2 * 130 * 4`. `strict_bucket_size`
+/// = 1 asserts exact bucket `GC_size`; under `TYPHOON_GC_STRESS`
+/// the alloc goes through `GC_malloc_kind` which may pad, so the
+/// pass drops to `>= max(sz, 1)`.
 fn continuous_sweep_holds_both_kinds_live(cc: &Compiler) {
     let source = r#"
+import std.env;
 @link("probe.o")
-extern gc_probe { fn probe_dual_entry_continuous_hold() -> int; }
-fn main() { print(gc_probe.probe_dual_entry_continuous_hold()); }
+extern gc_probe { fn probe_dual_entry_continuous_hold(strict: int) -> int; }
+fn main() {
+    let args = env.args();
+    let strict = int.parse(args[0]).expect("strict");
+    print(gc_probe.probe_dual_entry_continuous_hold(strict));
+}
 "#;
     let (_scratch, binary) = build_with_probe(cc, "continuous_sweep", source);
-    // Plain mode only: exact-bucket `GC_size` only holds on the
-    // bucket path. `TYPHOON_GC_STRESS` routes every allocation
-    // through `GC_malloc_kind`, which pads non-bucket sizes.
-    run_args(&binary, &[]).assert_is(0, b"1\n", b"");
+    run_args(&binary, &["1"]).assert_is(0, b"1\n", b"");
+    for stress in ["16", "16,poison"] {
+        run_with_stress(&binary, stress, &["0"]).assert_is(0, b"1\n", b"");
+    }
 }
 
 /// Scanned blocks read as all-zero before any write, across both
@@ -881,57 +892,33 @@ fn main() { print(gc_probe.probe_swap_callback_sequence()); }
     run_args(&binary, &[]).assert_is(0, b"1\n", b"");
 }
 
-/// A stress run over a pure `ty_alloc_fixed` loop crosses
-/// `GC_get_gc_no` at least `1024 / 16 = 64` times; plain still
-/// exits 0.
-fn scanned_stress_counts_collections(cc: &Compiler) {
-    let source = r#"
+/// Stress loop must cross `GC_get_gc_no` at least `1024 / 16 = 64`
+/// times on the stressed path; plain still exits 0 with a lower delta.
+fn stress_counts_body(cc: &Compiler, kind: &str, probe: &str) {
+    let source = format!(
+        r#"
 @link("probe.o")
-extern gc_probe { fn probe_stress_count_scan(n: int) -> int; }
-fn main() { print(gc_probe.probe_stress_count_scan(1024)); }
-"#;
-    let (_scratch, binary) = build_with_probe(cc, "stress_scan", source);
+extern gc_probe {{ fn {probe}(n: int) -> int; }}
+fn main() {{ print(gc_probe.{probe}(1024)); }}
+"#
+    );
+    let parse = |b: &[u8]| -> i64 { std::str::from_utf8(b).unwrap().trim().parse().expect("int") };
+    let (_scratch, binary) = build_with_probe(cc, &format!("stress_{kind}"), &source);
     let out = run_with_stress(&binary, "16", &[]);
-    assert_eq!(out.status.code(), Some(0), "stress scan: {out:?}");
-    let delta: i64 = std::str::from_utf8(&out.stdout)
-        .unwrap()
-        .trim()
-        .parse()
-        .expect("int");
-    assert!(delta >= 64, "stress scan: {delta} < 64");
+    assert_eq!(out.status.code(), Some(0), "stress {kind}: {out:?}");
+    let delta = parse(&out.stdout);
+    assert!(delta >= 64, "stress {kind}: {delta} < 64");
     let plain = run_args(&binary, &[]);
-    assert_eq!(plain.status.code(), Some(0), "plain scan: {plain:?}");
-    let base: i64 = std::str::from_utf8(&plain.stdout)
-        .unwrap()
-        .trim()
-        .parse()
-        .expect("int");
+    assert_eq!(plain.status.code(), Some(0), "plain {kind}: {plain:?}");
+    let base = parse(&plain.stdout);
     assert!(delta > base, "stress ({delta}) must beat plain ({base})");
 }
 
+fn scanned_stress_counts_collections(cc: &Compiler) {
+    stress_counts_body(cc, "scan", "probe_stress_count_scan");
+}
 fn atomic_stress_counts_collections(cc: &Compiler) {
-    let source = r#"
-@link("probe.o")
-extern gc_probe { fn probe_stress_count_atom(n: int) -> int; }
-fn main() { print(gc_probe.probe_stress_count_atom(1024)); }
-"#;
-    let (_scratch, binary) = build_with_probe(cc, "stress_atom", source);
-    let out = run_with_stress(&binary, "16", &[]);
-    assert_eq!(out.status.code(), Some(0), "stress atom: {out:?}");
-    let delta: i64 = std::str::from_utf8(&out.stdout)
-        .unwrap()
-        .trim()
-        .parse()
-        .expect("int");
-    assert!(delta >= 64, "stress atom: {delta} < 64");
-    let plain = run_args(&binary, &[]);
-    assert_eq!(plain.status.code(), Some(0), "plain atom: {plain:?}");
-    let base: i64 = std::str::from_utf8(&plain.stdout)
-        .unwrap()
-        .trim()
-        .parse()
-        .expect("int");
-    assert!(delta > base, "stress ({delta}) must beat plain ({base})");
+    stress_counts_body(cc, "atom", "probe_stress_count_atom");
 }
 
 /// The probe presets `(old_fn, old_cd)` to sentinel values before

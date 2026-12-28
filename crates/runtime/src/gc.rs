@@ -559,11 +559,12 @@ unsafe fn stressed(size: usize, atomic: bool) -> *mut c_void {
 // `drain_fixed_heads` is the collector's pre-mark callback and zeroes
 // every head so no chain survives a mark. As a belt-and-braces measure
 // `pop_or_refill` also requires `GC_is_incremental_mode() == 0` and
-// `GC_get_gc_no() == <kind>_gc_no[idx]` on every pop, with a per-kind
-// `scanned_gc_no` / `atomic_gc_no` so refills on one kind do not reset
-// freshness on the other. A bumped collection count or a flipped mode
-// means the chain may already be reclaimed; the head is dropped without
-// dereferencing `*p` and the request falls back to `GC_malloc_kind`.
+// `GC_get_gc_no() == <kind>_gc_no[idx]` on every pop, for both kinds,
+// with a per-kind `scanned_gc_no` / `atomic_gc_no` so refills on one
+// kind do not reset freshness on the other. A bumped collection count
+// or a flipped mode means the chain may already be reclaimed; the head
+// is dropped without dereferencing `*p` and the request falls back to
+// `GC_malloc_kind`.
 
 /// Fixed-size bucket table; `idx = (size.max(1) - 1) >> 4`.
 #[cfg(not(test))]
@@ -755,13 +756,13 @@ fn bucket_index(size: usize) -> Option<usize> {
 /// `GC_generic_malloc_many(lb, kind, head)` when empty and then pops.
 ///
 /// Every pop checks `GC_is_incremental_mode() == 0` and
-/// `GC_get_gc_no() == <kind>_gc_no[idx]` before dereferencing the head
-/// — for the atomic kind because the collector cannot see the chain's
-/// next-pointers and would reclaim the tail; for the scanned kind
-/// because an incremental collection could see an uninitialised block
-/// between pop and first-write. On mismatch the head is discarded
-/// without touching `*p` and the request goes to single-block
-/// `GC_malloc_kind(size, kind)`.
+/// `GC_get_gc_no() == <kind>_gc_no[idx]` (per-kind, so refills on one
+/// kind do not reset the other) before dereferencing the head: a
+/// bumped collection count means the chain may already be reclaimed
+/// (atomic) or re-laid (scanned), and an incremental mode flip could
+/// see an uninitialised block between pop and first-write. On
+/// mismatch the head is discarded without touching `*p` and the
+/// request goes to single-block `GC_malloc_kind(size, kind)`.
 ///
 /// # Safety
 ///
@@ -790,14 +791,12 @@ unsafe fn pop_or_refill(
     if !p.is_null() {
         // SAFETY: plain Boehm getters.
         let incremental = unsafe { GC_is_incremental_mode() } != 0;
-        // The atomic kind's chain next-pointers are invisible to the
-        // collector, so a bumped `GC_get_gc_no()` means the tail may
-        // already be reclaimed. The scanned kind's full-length
-        // descriptor keeps the tail live, so only incremental mode
-        // (a mid-pop collection between the load and the write)
-        // disqualifies the pop there.
-        let guard_ok = !incremental
-            && (!atomic || unsafe { GC_get_gc_no() } == gc_no_slot.load(Ordering::Relaxed));
+        // Both kinds track their own gc_no in `gc_no_slot`; a bump
+        // means a collection crossed the chain and the tail may be
+        // reclaimed (atomic) or the chain re-laid (scanned). Either
+        // way, the stored head is no longer safe to follow.
+        let guard_ok =
+            !incremental && unsafe { GC_get_gc_no() } == gc_no_slot.load(Ordering::Relaxed);
         if !guard_ok {
             // Drop the head without touching `*p`; the chain's blocks
             // go back to the collector on the next sweep.
