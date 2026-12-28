@@ -487,10 +487,8 @@ fn allocates_row(ir: &str) -> bool {
     false
 }
 
-/// The lines of the first function in `ir` whose `define` line names a
-/// function ending in `name_suffix`, spanning from the `define` line to
-/// the first line that starts with `}`. Returns `None` if there is no
-/// such function.
+/// Lines of the first function in `ir` whose `define` names a function
+/// ending in `name_suffix`, up to the first `}`. `None` if absent.
 fn function_body_lines<'a>(ir: &'a str, name_suffix: &str) -> Option<Vec<&'a str>> {
     let needle = format!("{name_suffix}(");
     let lines: Vec<&str> = ir.lines().collect();
@@ -534,17 +532,10 @@ fn tylist_data_bases<'a>(body: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
-/// Walk the `list` element-slot chain from a `%TyList` base to a
-/// `store ptr <value_ssa>, ptr <slot>`. Every link must be present with
-/// the SSA threaded through so no unrelated pointer write can satisfy it:
-///
-/// - `%field = getelementptr inbounds %TyList, ptr <list_base>, i32 0, i32 2`
-/// - `%data = load ptr, ptr %field, align _`
-/// - `%slot = getelementptr inbounds ptr, ptr %data, i64 <idx>`
-/// - `store ptr <value_ssa>, ptr %slot, align _`
-///
-/// `slot_index` matches literally when `Some("<idx>")` (e.g. `"0"` pins
-/// the chain to `xs[0]`); `None` accepts any index.
+/// Walks the `list` element-slot chain from `list_base` to a
+/// `store ptr <value_ssa>, ptr <slot>`, requiring every SSA to thread
+/// through so no unrelated store can satisfy it. `slot_index = Some("0")`
+/// pins the chain to `xs[0]`; `None` accepts any index.
 fn stores_through_list_chain(
     body: &[&str],
     list_base: &str,
@@ -603,19 +594,16 @@ fn singleton_is_stored_into_slot_zero(body: &[&str], singleton: &str, capacity: 
     stores_through_list_chain(body, list, singleton, Some("0"))
 }
 
-/// A union that spans every shape the heap layout can emit — an empty
-/// variant (becomes a private constant singleton), one atomic payload
-/// (`Running(int)` → `@ty_alloc_fixed_atomic(i64 16)`), one scanned payload
-/// (`Named(str, int)` → `@ty_alloc_fixed(i64 24)`), and one five-integer payload
-/// that pushes the inline canonical size past `MAX_INLINE_BYTES = 32`
-/// (`Big(int, int, int, int, int)` → `@ty_alloc_fixed_atomic(i64 48)`;
-/// the threshold lives in `compiler/sema/types_enums.ty`, the decision in
-/// `compiler/sema/types_layout.ty`). The frontend IR must show each
-/// allocation followed by `store i32 <tag>, ptr <same-ssa>`, and the
-/// `Idle` variant must appear as `@E.<id>.0 = private unnamed_addr
-/// constant %E.<id>.0 { i32 0 }` and then be written into the `xs` list.
-/// Four combinations of `-O0`/`-O2` × unstressed/`TYPHOON_GC_STRESS=16,poison`
-/// must agree on the output.
+/// A union that spans every shape the heap layout emits — an empty
+/// variant (private constant singleton), an atomic payload
+/// (`Running(int)` → `@ty_alloc_fixed_atomic(i64 16)`), a scanned
+/// payload (`Named(str, int)` → `@ty_alloc_fixed(i64 24)`), and a
+/// five-integer payload past the inline threshold
+/// (`Big(int, int, int, int, int)` → `@ty_alloc_fixed_atomic(i64 48)`).
+/// The frontend IR shows each allocation paired with `store i32 <tag>`,
+/// and `Idle` lands as `@E.<id>.0 = private unnamed_addr constant
+/// %E.<id>.0 { i32 0 }` written into `xs[0]`. Four `-O0`/`-O2` ×
+/// unstressed/`=16,poison` combinations must agree on the output.
 fn heap_union_variants_match_the_backend_layout_under_gc_stress(cc: &Compiler) {
     let source = r#"
 union Status {
