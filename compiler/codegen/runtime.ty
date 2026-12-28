@@ -26,8 +26,8 @@ pub const PROCESS_EXIT: str = "declare void @ty_process_exit(i64) noreturn nounw
 
 # ---- Memory ----
 
-pub const ALLOC: str = "declare noalias ptr @ty_alloc(i64) nounwind";
-pub const ALLOC_ATOMIC: str = "declare noalias ptr @ty_alloc_atomic(i64) nounwind";
+pub const ALLOC: str = "declare noalias ptr @ty_alloc(i64) allockind(\"alloc,zeroed\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind";
+pub const ALLOC_ATOMIC: str = "declare noalias ptr @ty_alloc_atomic(i64) allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind";
 
 # ---- Arithmetic ----
 

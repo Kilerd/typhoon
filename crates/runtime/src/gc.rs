@@ -43,8 +43,10 @@ type RegisterFn = unsafe extern "C" fn(
 // writes through only when they are not null.
 unsafe extern "C" {
     fn GC_init();
+    fn GC_is_init_called() -> c_int;
     fn GC_set_all_interior_pointers(enable: c_int);
     fn GC_get_all_interior_pointers() -> c_int;
+    fn GC_set_free_space_divisor(value: usize);
     // Unused in `cfg(test)`, where allocation goes through Rust's allocator;
     // see `crate::raw_alloc`.
     #[cfg_attr(test, allow(dead_code))]
@@ -71,14 +73,44 @@ unsafe extern "C" {
     );
 }
 
-/// Enables Boehm interior-pointer recognition before `GC_init` and verifies
-/// that it remained active after initialization (required by string/bytes
-/// slice and FFI helpers that keep payload pointers live across allocations).
+/// The default `GC_free_space_divisor` for programs that have not set
+/// `GC_FREE_SPACE_DIVISOR`.
+///
+/// The divisor sets how often Boehm runs a full collection relative to the
+/// live heap: Boehm's own default is 3, lowering it to 1 reduces how often
+/// full collections run on a large heap (DESIGN §5.2). Peak RSS rises in
+/// exchange. Measured on x86_64 Linux:
+/// * the self-hosted compiler's own `emit-ir compiler/main.ty` run goes
+///   from 252 MB to 280 MB (+11.1 %);
+/// * `bench/binary_trees` goes from 67 MB to 118 MB (+76.1 %);
+/// * the long-lived web server at `site/server.ty` settles at 6.6 MB
+///   instead of 5.0 MB after 20 000 serial `/healthz` requests.
+///
+/// `GC_FREE_SPACE_DIVISOR` overrides this default on any valid positive value.
+pub(crate) const DEFAULT_FREE_SPACE_DIVISOR: usize = 1;
+
+/// Sets a low default `GC_free_space_divisor` (unless something has already
+/// initialised the collector), enables Boehm interior-pointer recognition,
+/// runs the collector's initialisation, and reports whether interior
+/// pointers remained active after it (required by string/bytes slice and
+/// FFI helpers that keep payload pointers live across allocations).
+///
+/// The divisor is set *before* `GC_init`: `GC_init` reads
+/// `GC_FREE_SPACE_DIVISOR` and overwrites the divisor on a valid positive
+/// integer, so a user that sets the environment variable still wins; an
+/// unset, empty or non-positive value leaves the low default in place.
+/// If a C constructor has already run `GC_INIT` before `ty_rt_init`, the
+/// divisor is left alone and whatever value that code chose stays.
 pub(crate) fn init_gc_with(
+    is_init_called: impl FnOnce() -> c_int,
+    set_divisor: impl FnOnce(usize),
     set_interior: impl FnOnce(c_int),
     init: impl FnOnce(),
     get_interior: impl FnOnce() -> c_int,
 ) -> bool {
+    if is_init_called() == 0 {
+        set_divisor(DEFAULT_FREE_SPACE_DIVISOR);
+    }
     set_interior(1);
     init();
     get_interior() != 0
@@ -95,6 +127,8 @@ pub(crate) unsafe fn init() -> bool {
     // SAFETY: Caller guarantees this runs once via `Once` before any GC allocation.
     let interior = unsafe {
         init_gc_with(
+            || GC_is_init_called(),
+            |value| GC_set_free_space_divisor(value),
             |enable| GC_set_all_interior_pointers(enable),
             || GC_init(),
             || GC_get_all_interior_pointers(),

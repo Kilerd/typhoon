@@ -858,8 +858,8 @@ pub fn records() -> str {
         ],
         records_body1() + records_body2() + records_body3(),
         [
-            "declare noalias ptr @ty_alloc(i64) nounwind",
-            "declare noalias ptr @ty_alloc_atomic(i64) nounwind",
+            "declare noalias ptr @ty_alloc(i64) allockind(\"alloc,zeroed\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind",
+            "declare noalias ptr @ty_alloc_atomic(i64) allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind",
             "declare void @ty_print_bool(i8) nounwind",
             "declare void @ty_print_end() nounwind",
             "declare void @ty_print_int(i64) nounwind",

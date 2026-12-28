@@ -703,8 +703,8 @@ pub fn trees() -> str {
         ]),
         [
             "declare i8 @ty_str_eq(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn",
-            "declare noalias ptr @ty_alloc(i64) nounwind",
-            "declare noalias ptr @ty_alloc_atomic(i64) nounwind",
+            "declare noalias ptr @ty_alloc(i64) allockind(\"alloc,zeroed\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind",
+            "declare noalias ptr @ty_alloc_atomic(i64) allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind",
             "declare noalias ptr @ty_repr_end() nounwind",
             "declare noalias ptr @ty_str_concat(ptr nocapture readonly, ptr nocapture readonly) nounwind",
             "declare noalias ptr @ty_str_from_int(i64) nounwind",
