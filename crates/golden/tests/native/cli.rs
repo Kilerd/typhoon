@@ -364,11 +364,11 @@ fn run_forwards_arguments_and_standard_input_to_the_program(cc: &Compiler) {
 /// could have replaced the byte along the way.
 fn run_forwards_arguments_that_are_not_utf8(cc: &Compiler) {
     let source = "import std.env;\nimport std.io;\n\n\
-                  fn main() -> Result<None, io.IoError> {\n    \
+                  fn main() {\n    \
                   let args = env.args_bytes();\n    \
                   if len(args) != 1 {\n        \
                   panic(f\"expected one argument, got {len(args)}\");\n    \
-                  }\n    io.write(args[0])?;\n    return Ok(None);\n}\n";
+                  }\n    io.write(args[0]);\n}\n";
     let (_dir, main) = program("cli-raw-args", &[("main.ty", source)]);
     let mut run = command(cc, &["run", utf8(&main), "--"]);
     let out = run_raw(run.arg(OsStr::from_bytes(b"caf\xe9")), b"", LIMIT);
