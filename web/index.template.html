@@ -463,7 +463,7 @@ typhoon emit-ir main.ty</pre>
               <li><span class="rm-id done">B4</span><div><strong>Native Backend &amp; Driver</strong><p>Codegen, diagnostics and CLI. The runtime library stays in Rust.</p></div></li>
               <li><span class="rm-id done">B5</span><div><strong>Bootstrap Closure</strong><p>Stage2 and stage3 are the same Linux binary, byte for byte; stage1 and stage2 pass the native golden suite.</p></div></li>
               <li><span class="rm-id release">v0.1.0</span><div><strong>First Self-Hosted Release</strong><p>2026-12-24, for Linux x86-64 and macOS arm64: <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.1.0" target="_blank" rel="noreferrer">GitHub Releases</a>. It was the first release that bootstraps the compiler in CI.</p></div></li>
-              <li><span class="rm-id release">v0.2.0</span><div><strong>Pure Self-Hosted on Three Platforms</strong><p>2026-12-28: the Rust compiler is gone; the three archives on <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.2.0" target="_blank" rel="noreferrer">GitHub Releases</a> — Linux x86-64, Linux arm64, macOS arm64 — were each built by the compiler of <code>v0.1.0</code> or another <code>v0.2.0</code> archive. <code>typhoon run</code> now forwards arguments to the program as raw bytes.</p></div></li>
+              <li><span class="rm-id release">v0.2.0</span><div><strong>Pure Self-Hosted on Three Platforms</strong><p>2026-12-28, the first release built end-to-end by the self-hosted compiler: the Rust compiler is gone and the three archives on <a href="https://github.com/Kilerd/typhoon/releases/tag/v0.2.0" target="_blank" rel="noreferrer">GitHub Releases</a> cover Linux x86-64, Linux arm64 and macOS arm64. The arm64 Linux archive was first built from the <code>stage2.ll</code> that x86-64 emits (<code>bootstrap.py --stage0-ir</code>); from this release on, every platform starts from its own seed. The release also added <code>std.env.args_bytes()</code> and <code>Command.args_bytes()</code> to the standard library.</p></div></li>
             </ul>
           </div>
 
@@ -503,7 +503,7 @@ typhoon emit-ir main.ty</pre>
           </div>
           <div class="cli-terminal">
             <div class="term-bar">
-              <span>terminal · Linux x86-64 / arm64 · macOS arm64</span>
+              <span>terminal · Linux x86-64</span>
               <div class="term-bar-right">
                 <span class="term-badge">MIT License</span>
                 <button class="copy-btn" type="button" data-copy-from="cli-commands">Copy</button>
@@ -525,11 +525,15 @@ typhoon emit-ir main.ty</pre>
 
 <span class="t-pr">$</span> typhoon run examples/traits.ty
 
-<span class="t-dim"># Linux on arm64: the typhoon-v0.2.0-linux-aarch64.tar.gz archive of the</span>
-<span class="t-dim"># same release (sha256 cd0c4739a0db86d3d9c43e44a9ac5ba9ae3d64033d6d3a67511f13c58b1b219a)</span>
+<span class="t-dim"># Linux on arm64: replace both file names with</span>
+<span class="t-dim">#   typhoon-v0.2.0-linux-aarch64.tar.gz</span>
+<span class="t-dim">#   sha256 cd0c4739a0db86d3d9c43e44a9ac5ba9ae3d64033d6d3a67511f13c58b1b219a</span>
 
-<span class="t-dim"># macOS on Apple silicon: brew install llvm bdw-gc, and the</span>
-<span class="t-dim"># typhoon-v0.2.0-darwin-arm64.tar.gz archive (sha256 9171c416f23b7a8a24947ead4f21a3ca43f29fc501c42b92a93bdef4f1f5312d)</span></pre>
+<span class="t-dim"># macOS on Apple silicon:</span>
+<span class="t-dim">#   brew install llvm bdw-gc  (instead of apt-get),</span>
+<span class="t-dim">#   shasum -a 256 (instead of sha256sum),</span>
+<span class="t-dim">#   typhoon-v0.2.0-darwin-arm64.tar.gz</span>
+<span class="t-dim">#   sha256 9171c416f23b7a8a24947ead4f21a3ca43f29fc501c42b92a93bdef4f1f5312d</span></pre>
           </div>
         </div>
       </div>

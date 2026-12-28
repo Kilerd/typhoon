@@ -38,7 +38,7 @@ fn describe_failure(failure: Failure) -> str {
 # A command line in one line of text, with every value it was given.
 fn describe(args: list<str>) -> str {
     let raw_args: list<bytes> = [a.encode() for a in args];
-    let command = cli.parse_args(args, raw_args);
+    let command = cli.parse_args(raw_args);
     if command is Err {
         return describe_failure(command);
     }
@@ -68,6 +68,81 @@ fn check_line(line: str, expected: str) {
         }
     }
     check_text(describe(args), expected, f"the command line `{line}`");
+}
+
+# Same as `describe`, but the arguments come as raw bytes, so that non-UTF-8
+# bytes can be tested.
+fn describe_raw(raw_args: list<bytes>) -> str {
+    let command = cli.parse_args(raw_args);
+    if command is Err {
+        return describe_failure(command);
+    }
+    match command {
+        Command.Show(text) => { return f"show {first_line(text)}"; }
+        Command.Build(file=file, target=target, opts=opts) => {
+            return f"build {file} {target} O{opts.opt_level} ir={opts.emit_ir} temps={opts.keep_temps} {opts.output}";
+        }
+        Command.Run(file=file, opt_level=level, args=forwarded) => {
+            return f"run {file} O{level} forwarded_count={len(forwarded)}";
+        }
+        Command.EmitIr(file=file, output=output) => { return f"emit-ir {file} {output}"; }
+        Command.Check(file) => { return f"check {file}"; }
+        Command.DumpTokens(file) => { return f"dump-tokens {file}"; }
+        Command.DumpAst(file) => { return f"dump-ast {file}"; }
+        Command.DumpHir(file) => { return f"dump-hir {file}"; }
+    }
+}
+
+fn test_non_utf8_arguments() {
+    let bad = b"\xe9.ty";
+    let bad_val = b"\xe9";
+    # A non-UTF-8 positional for a non-forwarding command.
+    check_text(
+        describe_raw([b"check", bad]),
+        "2 error: an argument is not valid UTF-8",
+        "non-UTF-8 positional after `check`",
+    );
+    # A non-UTF-8 subcommand name.
+    check_text(
+        describe_raw([bad]),
+        "2 error: an argument is not valid UTF-8",
+        "non-UTF-8 subcommand",
+    );
+    # A non-UTF-8 value given to `-O` and to `--output`.
+    check_text(
+        describe_raw([b"build", b"a.ty", b"-O", bad_val]),
+        "2 error: invalid value for '-O <LEVEL>': not valid UTF-8",
+        "non-UTF-8 value after `-O`",
+    );
+    check_text(
+        describe_raw([b"build", b"a.ty", b"--output=\xe9"]),
+        "2 error: an argument is not valid UTF-8",
+        "non-UTF-8 `--output=` attached",
+    );
+    # A non-UTF-8 positional after `--` for a command that does not forward.
+    check_text(
+        describe_raw([b"check", b"--", bad]),
+        "2 error: an argument is not valid UTF-8",
+        "non-UTF-8 after `--` for `check`",
+    );
+    # `--help` short-circuits past a non-UTF-8 argument that follows.
+    check_text(
+        describe_raw([b"build", b"--help", bad]),
+        "show Compile a program to a native executable",
+        "`--help` short-circuits past non-UTF-8",
+    );
+    # `--nope` is the first mistake, not the non-UTF-8 byte that follows.
+    check_text(
+        describe_raw([b"build", b"--nope", bad]),
+        "2 error: unexpected argument '--nope' found",
+        "first error wins over later non-UTF-8",
+    );
+    # For `run`, non-UTF-8 bytes after `--` reach the started program.
+    check_text(
+        describe_raw([b"run", b"a.ty", b"--", b"", bad, b"--", b"ok"]),
+        "run a.ty O2 forwarded_count=4",
+        "mixed forwarded arguments past `--`",
+    );
 }
 
 fn test_accepted_lines() {
@@ -167,7 +242,7 @@ fn test_help_lines() {
 
 fn help_text(args: list<str>) -> str {
     let raw_args: list<bytes> = [a.encode() for a in args];
-    let command = cli.parse_args(args, raw_args);
+    let command = cli.parse_args(raw_args);
     if command is Err {
         return command.text;
     }
@@ -417,6 +492,7 @@ pub fn run_cli_self_test() {
     test_rejected_lines();
     test_help_lines();
     test_help_text();
+    test_non_utf8_arguments();
     test_entry_paths();
     test_stream_names();
     test_file_kinds();

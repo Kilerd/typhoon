@@ -22,7 +22,9 @@
 # the checkout out of the build context.
 
 # Pinned by digest, so that a commit always builds on the same base images; the
-# tag in front says which ones they were.
+# tag in front says which ones they were. Both digests are OCI image indices
+# that carry a linux/amd64 and a linux/arm64 submanifest, so Buildx picks the
+# one for the current `--platform` without rewriting the pin.
 ARG RUST_IMAGE=rust:1.100-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2
 ARG RUNTIME_IMAGE=gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
 

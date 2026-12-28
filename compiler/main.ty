@@ -514,35 +514,11 @@ fn main() {
         run_self_test();
         return;
     }
-    # Strict-decode each argument to UTF-8. The byte sequences after `--` for
-    # `run` reach the started program unchanged, but the arguments that the
-    # compiler reads for itself (the subcommand, options, and source paths) must
-    # be valid UTF-8, since they are compared with the text of the command line.
-    let args: list<str> = [];
-    let mut i = 0;
-    let mut hit_separator = False;
-    let mut done = False;
-    while i < len(raw) and not done {
-        let decoded = raw[i].decode();
-        if decoded is Err {
-            # After the first top-level `--` with `run`, the remaining bytes are
-            # forwarded to the started program; those bytes are not required to
-            # be UTF-8. Before that, non-UTF-8 is a usage error.
-            if hit_separator and len(args) > 0 and args[0] == "run" {
-                done = True;
-            } else {
-                eprint(f"error: argument {i + 1} is not valid UTF-8\n\nUsage: typhoon <COMMAND>\n\nFor more information, try '--help'.");
-                process.exit(2);
-            }
-        } else {
-            args.append(decoded);
-            if decoded == "--" {
-                hit_separator = True;
-            }
-            i += 1;
-        }
-    }
-    let code = cli.run(args, raw);
+    # `cli.run` reads the raw bytes directly: it strict-decodes each argument
+    # it needs as UTF-8 at the moment it needs it, so that `--help` and the
+    # first mistake short-circuit past arguments that come later, and the bytes
+    # after `--` for `run` reach the started program as they are.
+    let code = cli.run(raw);
     if code != 0 {
         process.exit(code);
     }

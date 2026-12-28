@@ -49,6 +49,10 @@ pub(super) fn tests() -> Vec<Test> {
         run_forwards_arguments_and_standard_input_to_the_program,
         run_forwards_arguments_that_are_not_utf8,
         a_non_utf8_compiler_argument_is_a_usage_error,
+        a_non_utf8_option_value_is_a_usage_error,
+        a_non_utf8_attached_output_value_is_a_usage_error,
+        a_non_utf8_positional_after_dash_dash_is_a_usage_error_for_check,
+        help_short_circuits_past_a_non_utf8_argument,
         run_propagates_process_exit_status,
         run_sigint_to_process_group_exits_130,
         run_sigint_with_blocked_runner_mask_still_exits_130,
@@ -359,20 +363,33 @@ fn run_forwards_arguments_and_standard_input_to_the_program(cc: &Compiler) {
 }
 
 /// As the program sees them, in `std.env.args_bytes()`: a byte that is not
-/// UTF-8 reaches the program unchanged. The program writes its first argument
-/// to stdout as raw bytes, which this test compares byte for byte, so nothing
-/// could have replaced the byte along the way.
+/// UTF-8 reaches the program unchanged. The program writes each of its
+/// arguments to stdout as raw bytes, with `|` between them, so that this test
+/// can compare the whole output byte for byte. Mixes an empty argument, a
+/// non-UTF-8 byte, a second `--` (which is forwarded, not another separator)
+/// and a normal trailing word — as from `v0.2.0` on.
 fn run_forwards_arguments_that_are_not_utf8(cc: &Compiler) {
     let source = "import std.env;\nimport std.io;\n\n\
                   fn main() {\n    \
                   let args = env.args_bytes();\n    \
-                  if len(args) != 1 {\n        \
-                  panic(f\"expected one argument, got {len(args)}\");\n    \
-                  }\n    io.write(args[0]);\n}\n";
+                  let mut i = 0;\n    \
+                  while i < len(args) {\n        \
+                  if i > 0 {\n            \
+                  io.write(b\"|\");\n        \
+                  }\n        \
+                  io.write(args[i]);\n        \
+                  i += 1;\n    \
+                  }\n}\n";
     let (_dir, main) = program("cli-raw-args", &[("main.ty", source)]);
     let mut run = command(cc, &["run", utf8(&main), "--"]);
-    let out = run_raw(run.arg(OsStr::from_bytes(b"caf\xe9")), b"", LIMIT);
-    out.assert_is(0, b"caf\xe9", b"");
+    run.args([
+        OsStr::from_bytes(b""),
+        OsStr::from_bytes(b"caf\xe9"),
+        OsStr::from_bytes(b"--"),
+        OsStr::from_bytes(b"ok"),
+    ]);
+    let out = run_raw(&mut run, b"", LIMIT);
+    out.assert_is(0, b"|caf\xe9|--|ok", b"");
 }
 
 /// A byte that is not UTF-8 in an argument the compiler reads for itself is a
@@ -382,6 +399,47 @@ fn a_non_utf8_compiler_argument_is_a_usage_error(cc: &Compiler) {
     let mut run = command(cc, &["run"]);
     let out = Ended::of(run_raw(run.arg(OsStr::from_bytes(b"caf\xe9")), b"", LIMIT));
     out.assert_failed(2, "not valid UTF-8");
+    assert_eq!(&*out.stdout, "", "stdout: {}", out.stdout);
+}
+
+/// A non-UTF-8 value given to an option whose value is a separate argument.
+fn a_non_utf8_option_value_is_a_usage_error(cc: &Compiler) {
+    let mut run = command(cc, &["run", "examples/hello.ty", "-O"]);
+    let out = Ended::of(run_raw(run.arg(OsStr::from_bytes(b"\xe9")), b"", LIMIT));
+    out.assert_failed(2, "-O <LEVEL>");
+    assert!(out.stderr.contains("not valid UTF-8"), "{}", out.stderr);
+    assert_eq!(&*out.stdout, "", "stdout: {}", out.stdout);
+}
+
+/// A non-UTF-8 value attached to `--output=` within the same argument.
+fn a_non_utf8_attached_output_value_is_a_usage_error(cc: &Compiler) {
+    let mut build = command(cc, &["build", "examples/hello.ty"]);
+    // `--output=\xe9` as one argument: valid UTF-8 up to the `=`, then \xe9.
+    let out = Ended::of(run_raw(
+        build.arg(OsStr::from_bytes(b"--output=\xe9")),
+        b"",
+        LIMIT,
+    ));
+    out.assert_failed(2, "not valid UTF-8");
+    assert_eq!(&*out.stdout, "", "stdout: {}", out.stdout);
+}
+
+/// `check` does not forward: a non-UTF-8 positional after `--` is still a
+/// usage error. ($'caf\xe9' after `--` would have been a positional file name
+/// for `check`, which this rejects.)
+fn a_non_utf8_positional_after_dash_dash_is_a_usage_error_for_check(cc: &Compiler) {
+    let mut check = command(cc, &["check", "--"]);
+    let out = Ended::of(run_raw(check.arg(OsStr::from_bytes(b"caf\xe9")), b"", LIMIT));
+    out.assert_failed(2, "not valid UTF-8");
+    assert_eq!(&*out.stdout, "", "stdout: {}", out.stdout);
+}
+
+/// `--help` short-circuits: a non-UTF-8 argument that comes after it is never
+/// decoded, so the command prints help and exits 0.
+fn help_short_circuits_past_a_non_utf8_argument(cc: &Compiler) {
+    let mut build = command(cc, &["build", "--help"]);
+    let out = Ended::of(run_raw(build.arg(OsStr::from_bytes(b"\xe9")), b"", LIMIT));
+    out.assert_printed_part("Compile a program to a native executable");
 }
 
 fn run_propagates_process_exit_status(cc: &Compiler) {
