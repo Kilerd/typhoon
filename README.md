@@ -349,8 +349,9 @@ sudo apt-get install -y clang llvm libgc-dev golang-go
 ```
 
 A [release](https://github.com/Kilerd/typhoon/releases) has the compiler as one
-executable, for Linux on x86-64 and macOS on Apple silicon. It needs the runtime
-library, built from the source of the same release with
+executable, for Linux on x86-64 and arm64 and macOS on Apple silicon; `v0.1.0`
+has none for Linux on arm64. The compiler needs the runtime library, built from
+the source of the same release with
 `cargo build --release --locked -p typhoon-runtime`; `TYPHOON_RUNTIME_LIB` tells
 where that is.
 

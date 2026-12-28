@@ -71,7 +71,8 @@ TY_VERSION_RE = re.compile(r'const VERSION: str = "([^"\\]*)";\s*(?:#.*)?')
 NEEDED_RE = re.compile(r"\s*0x[0-9a-f]+\s+\(NEEDED\)\s+Shared library: \[([^\[\]]+)\]\s*")
 DYLIB_RE = re.compile(r"\t(.+) \(compatibility version [^()]+, current version [^()]+\)")
 
-# `allowed_dynamic_deps` of compiler/driver/deps.ty, for the two platforms.
+# `allowed_dynamic_deps` of compiler/driver/deps.ty. That one allows the dynamic
+# linker of every architecture on Linux; an archive is for one of them.
 LINUX_LIBRARIES = frozenset((
     "libc.so.6",
     "libm.so.6",
@@ -80,7 +81,6 @@ LINUX_LIBRARIES = frozenset((
     "libdl.so.2",
     "librt.so.1",
     "libutil.so.1",
-    "ld-linux-x86-64.so.2",
 ))  # fmt: skip
 DARWIN_LIBRARIES = frozenset(("/usr/lib/libSystem.B.dylib",))
 
@@ -194,11 +194,16 @@ class Platform:
     libraries: frozenset[str]
 
 
+def linux(machine: bytes, dynamic_linker: str) -> Platform:
+    """64-bit little-endian ELF for `machine`, the two bytes of `e_machine`."""
+    header = ((0, b"\x7fELF\x02\x01"), (18, machine))
+    return Platform(header, ("readelf", "-d", "-W"), parse_readelf, LINUX_LIBRARIES | {dynamic_linker})
+
+
 PLATFORMS = {
-    # 64-bit little-endian ELF for EM_X86_64.
-    "linux-x86_64": Platform(
-        ((0, b"\x7fELF\x02\x01"), (18, b"\x3e\x00")), ("readelf", "-d", "-W"), parse_readelf, LINUX_LIBRARIES
-    ),
+    # EM_X86_64 and EM_AARCH64.
+    "linux-x86_64": linux(b"\x3e\x00", "ld-linux-x86-64.so.2"),
+    "linux-aarch64": linux(b"\xb7\x00", "ld-linux-aarch64.so.1"),
     # 64-bit Mach-O for CPU_TYPE_ARM64 of type MH_EXECUTE, not a universal binary.
     "darwin-arm64": Platform(
         ((0, b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"), (12, b"\x02\x00\x00\x00")),
@@ -549,21 +554,33 @@ def test_version_files() -> None:
 
 def test_headers() -> None:
     linux = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00\x3e\x00\x01\x00\x00\x00"
+    arm = linux.replace(b"\x3e", b"\xb7")
     darwin = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01\x00\x00\x00\x00\x02\x00\x00\x00"
     check_header(linux, "linux-x86_64")
+    check_header(arm, "linux-aarch64")
     check_header(darwin, "darwin-arm64")
     for platform, data in (
         ("linux-x86_64", b""),
         ("linux-x86_64", linux[:18]),
-        ("linux-x86_64", linux.replace(b"\x3e", b"\xb7")),  # arm64
+        ("linux-x86_64", arm),
         ("linux-x86_64", linux.replace(b"F\x02", b"F\x01")),  # 32-bit
+        ("linux-x86_64", linux.replace(b"\x3e\x00", b"\x3e\x01")),
         ("linux-x86_64", darwin),
+        ("linux-aarch64", b""),
+        ("linux-aarch64", arm[:19]),
+        ("linux-aarch64", linux),
+        ("linux-aarch64", arm.replace(b"\xb7", b"\x28")),  # 32-bit arm
+        ("linux-aarch64", arm.replace(b"F\x02", b"F\x01")),  # 32-bit
+        ("linux-aarch64", arm.replace(b"F\x02\x01", b"F\x02\x02")),  # big-endian
+        ("linux-aarch64", arm.replace(b"\xb7\x00", b"\x00\xb7")),
+        ("linux-aarch64", darwin),
         ("darwin-arm64", darwin.replace(b"\x0c", b"\x07")),  # x86-64
         ("darwin-arm64", b"\xca\xfe\xba\xbe\x00\x00\x00\x02" + darwin),  # universal
         ("darwin-arm64", darwin[:12]),
         ("darwin-arm64", darwin.replace(b"\x02", b"\x01")),  # an object file
         ("darwin-arm64", darwin.replace(b"\x02", b"\x06")),  # a library
         ("darwin-arm64", linux),
+        ("darwin-arm64", arm),
     ):
         refused(f"not an executable for {platform}", check_header, data, platform)
 
@@ -571,15 +588,22 @@ def test_headers() -> None:
 def test_readelf() -> None:
     names = parse_readelf(READELF)
     expect_equal(names, ["libgcc_s.so.1", "libm.so.6", "libc.so.6"])
-    check_libraries(names, "linux-x86_64")
-    check_libraries(sorted(LINUX_LIBRARIES), "linux-x86_64")
-    for name in ("libgc.so.1", "libgc.so", "libstdc++.so.6", "ld-linux-aarch64.so.1", "/opt/lib/libc.so.6", "libc.so.6.1", "LIBC.so.6"):
-        found = parse_readelf(READELF.replace("libm.so.6", name))
-        expect_equal(found[1], name)
-        refused(f"needs {name}, which", check_libraries, found, "linux-x86_64")
-    refused("needs libgc.so.1, libz.so.1, which", check_libraries, ["libgc.so.1", "libc.so.6", "libz.so.1"], "linux-x86_64")
-    for text in ("", "\nThere is no dynamic section in this file.\n"):
-        refused("no shared library found", check_libraries, parse_readelf(text), "linux-x86_64")
+    linkers = {"linux-x86_64": "ld-linux-x86-64.so.2", "linux-aarch64": "ld-linux-aarch64.so.1"}
+    wrong = ("libgc.so.1", "libgc.so", "libstdc++.so.6", "/opt/lib/libc.so.6", "libc.so.6.1", "LIBC.so.6")
+    for platform, linker in linkers.items():
+        check_libraries(names, platform)
+        check_libraries([*sorted(LINUX_LIBRARIES), linker], platform)
+        # The dynamic linker of the other architecture is as wrong as any library.
+        others = [other for other in linkers.values() if other != linker]
+        expect_equal(len(others), 1)
+        for name in (*wrong, *others, "ld-linux.so.2", "ld-linux-armhf.so.3"):
+            found = parse_readelf(READELF.replace("libm.so.6", name))
+            expect_equal(found[1], name)
+            refused(f"needs {name}, which a release for {platform} may not", check_libraries, found, platform)
+        several = ["libgc.so.1", "libc.so.6", "libz.so.1"]
+        refused("needs libgc.so.1, libz.so.1, which", check_libraries, several, platform)
+        for text in ("", "\nThere is no dynamic section in this file.\n"):
+            refused("no shared library found", check_libraries, parse_readelf(text), platform)
     refused("cannot read", parse_readelf, " 0x0000000000000001 (NEEDED)   Shared library: libgc.so.1\n")
 
 
@@ -619,8 +643,10 @@ def test_check_deps(root: Path) -> None:
         (tools / name).write_text(f'#!/bin/sh\necho "{name} $LC_ALL $*" > "$0.call"\ncat "$0.out"\nexit "$CODE"\n')
         (tools / name).chmod(0o755)
     path = f"{tools}{os.pathsep}{os.environ['PATH']}"
+    arm_linker, x86_linker = "ld-linux-aarch64.so.1", "ld-linux-x86-64.so.2"
     bad = {
-        "linux-x86_64": ("readelf", "-d -W", READELF, READELF.replace("libm.so.6", "libgc.so.1"), "libgc.so.1"),
+        "linux-x86_64": ("readelf", "-d -W", READELF, READELF.replace("libm.so.6", arm_linker), arm_linker),
+        "linux-aarch64": ("readelf", "-d -W", READELF, READELF.replace("libm.so.6", x86_linker), x86_linker),
         "darwin-arm64": ("otool", "-L", OTOOL, OTOOL.replace("/usr/lib/", "/opt/homebrew/"), "/opt/homebrew/libSystem.B.dylib"),
     }
     expect_equal(sorted(bad), sorted(PLATFORMS))
@@ -642,13 +668,13 @@ def test_check_deps(root: Path) -> None:
         ):
             code, out, err = check(output, status)
             expect(code == 1 and not out and message in err, (code, out, err))
-        # An executable for the other platform, or none at all.
+        # An executable for another platform, or none at all.
         for other in set(PLATFORMS) - {platform}:
             code, _, err = check(good, of=other)
             expect(code == 1 and f"not an executable for {other}" in err, err)
         text = root / "text"
         text.write_text("#!/bin/sh\n")
-        link, pipe = root / f"link-{tool}", root / f"pipe-{tool}"
+        link, pipe = root / f"link-{platform}", root / f"pipe-{platform}"
         link.symlink_to(binary)
         os.mkfifo(pipe)
         for file, message in (
@@ -711,6 +737,7 @@ def test_package(root: Path) -> None:
         ({"--tag": "v1/../../x"}, "may only have"),
         ({"--tag": ""}, "may only have"),
         ({"--target": "darwin-arm64"}, "not an executable for darwin-arm64"),
+        ({"--target": "linux-aarch64"}, "not an executable for linux-aarch64"),
         ({"--binary": license_file}, "not an executable for linux-x86_64"),
         ({"--binary": root / "none"}, "cannot be read: No such file"),
         ({"--binary": link}, "stage2.link is a symbolic link"),
@@ -736,6 +763,21 @@ def test_package(root: Path) -> None:
     (root / "f" / f"{name}.sha256").touch()
     code, _, err = cli(*arguments)
     expect(code == 1 and "File exists" in err and len(list((root / "f").iterdir())) == 1, err)
+
+
+def test_package_platforms(root: Path) -> None:
+    """Each platform has an archive of its own name, and only for its executables."""
+    binary, license_file = root / "stage2", root / "LICENSE.txt"
+    license_file.write_text("the license\n")
+    for target in PLATFORMS:
+        binary.write_bytes(fake_binary(target))
+        for other in PLATFORMS:
+            arguments = ("--tag", "v1.2.3", "--target", other, "--out-dir", root / "g")
+            code, _, err = cli("package", "--binary", binary, "--license", license_file, *arguments)
+            expect(code == (0 if other == target else 1), (target, other, err))
+    archives = [f"typhoon-v1.2.3-{target}.tar.gz" for target in PLATFORMS]
+    found = {path.name for path in (root / "g").iterdir()}
+    expect_equal(found, {*archives, *(f"{name}.sha256" for name in archives)})
 
 
 def test_check_archive(root: Path) -> None:
@@ -789,7 +831,9 @@ def test_checksums(root: Path) -> None:
         return found
 
     good = files("v1.2.3")
-    first, second = "typhoon-v1.2.3-darwin-arm64.tar.gz", "typhoon-v1.2.3-linux-x86_64.tar.gz"
+    names = [f"typhoon-v1.2.3-{target}.tar.gz" for target in ("darwin-arm64", "linux-aarch64", "linux-x86_64")]
+    expect_equal(sorted(good), sorted([*names, *(f"{name}.sha256" for name in names)]))
+    first, second = names[:2]
     count = 0
 
     def run(changes: dict[str, bytes | None], tag: str = "v1.2.3") -> tuple[Path, int, str, str]:
@@ -805,7 +849,7 @@ def test_checksums(root: Path) -> None:
 
     directory, code, out, err = run({})
     expect(code == 0 and not err, err)
-    listed = (good[f"{first}.sha256"] + good[f"{second}.sha256"]).decode()
+    listed = b"".join(good[f"{name}.sha256"] for name in names).decode()
     expect_equal((directory / "SHA256SUMS.txt").read_text(), listed)
     expect(listed in out, out)
     arguments = ("checksums", "--tag", "v1.2.3", "--in-dir", directory, "--out", directory / "SHA256SUMS.txt")
@@ -822,6 +866,8 @@ def test_checksums(root: Path) -> None:
         ({second: None}, f"missing '{second}'"),
         ({f"{second}.sha256": None}, f"missing '{second}.sha256'"),
         ({second: None, f"{second}.sha256": None}, f"missing '{second}', '{second}.sha256'"),
+        ({f"{name}{end}": None for name in names[1:] for end in ("", ".sha256")}, f"missing '{names[1]}', "),
+        ({names[2]: None, f"{names[2]}.sha256": None}, f"missing '{names[2]}', '{names[2]}.sha256'"),
         (dict.fromkeys(good), "missing"),
         ({"README": b"x"}, "unexpected 'README'"),
         ({".hidden": b"x"}, "unexpected '.hidden'"),
@@ -858,18 +904,21 @@ def test_checksums(root: Path) -> None:
     code, _, err = cli(*arguments[:4], root / "none", "--out", root / "sums")
     expect(code == 1 and "No such file" in err, err)
 
-    # What is in the list: both lines, in order, and nothing else.
+    # What is in the list: all three lines, in order, and nothing else.
     lines = listed.encode().splitlines(keepends=True)
     check_sums(root / "1", "v1.2.3", b"".join(lines))
     for data in (
         b"",
-        lines[0],
-        lines[1],
-        lines[1] + lines[0],
+        *lines,
+        lines[0] + lines[1],
+        lines[0] + lines[2],
+        lines[1] + lines[2],
+        lines[0] + lines[2] + lines[1],
+        lines[1] + lines[0] + lines[2],
         b"".join(lines) + lines[0],
         b"".join(lines)[:-1],
         b"".join(lines) + b"\n",
-        lines[0] + lines[1].replace(digest, bytes(reversed(digest))),
+        lines[0] + lines[1].replace(digest, bytes(reversed(digest))) + lines[2],
     ):
         refused("are not exactly those", check_sums, root / "1", "v1.2.3", data)
 
@@ -897,7 +946,14 @@ def test_check_version_command(root: Path) -> None:
 def self_test() -> int:
     for test in (test_versions, test_version_files, test_headers, test_readelf, test_otool):
         test()
-    for test in (test_check_deps, test_package, test_check_archive, test_checksums, test_check_version_command):
+    for test in (
+        test_check_deps,
+        test_package,
+        test_package_platforms,
+        test_check_archive,
+        test_checksums,
+        test_check_version_command,
+    ):
         with tempfile.TemporaryDirectory(prefix="typhoon-release-test-") as root:
             test(Path(root).resolve())
     print("package_release.py self-test OK")

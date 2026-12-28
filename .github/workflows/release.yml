@@ -1,10 +1,12 @@
 name: Release
 
-# Bootstraps the self-hosted compiler on Linux and macOS, packages stage2 of
-# each run (rules in .github/scripts/package_release.py) and, for a pushed `v*`
-# tag, publishes the archives as a GitHub Release. Started by hand it is a
-# rehearsal: the same jobs up to the `release-bundle` artifact, which holds
-# everything a release would, and nothing is published.
+# Bootstraps the self-hosted compiler on Linux (x86-64 and arm64) and macOS,
+# packages stage2 of each run (rules in .github/scripts/package_release.py) and,
+# for a pushed `v*` tag, publishes the archives as a GitHub Release. Started by
+# hand it is a rehearsal: the same jobs up to the `release-bundle` artifact, which
+# holds everything a release would, and nothing is published.
+#
+# retry-macos-queue.yml knows this workflow and the macOS job by their names.
 
 on:
   push:
@@ -29,6 +31,9 @@ defaults:
 
 # Names that come from outside, such as the tag, reach a script as environment
 # variables only: a `${{ }}` inside `run:` would be run as part of the script.
+#
+# `&name` marks a step that `build-linux-aarch64` has as well, as `*name`. Such a
+# step may not use `matrix`, which only `build` has, but the environment of the job.
 jobs:
   build:
     name: build (${{ matrix.target }})
@@ -42,7 +47,7 @@ jobs:
             target: linux-x86_64
           - os: macos-latest
             target: darwin-arm64
-    # The same from both platforms.
+    # The same from all platforms.
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       commit: ${{ steps.tag.outputs.commit }}
@@ -53,17 +58,21 @@ jobs:
       TYPHOON_RUNTIME_LIB: ${{ github.workspace }}/target/release/libtyphoon_runtime.a
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - &rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - &rust-cache
+        uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          key: release-${{ env.TARGET }}
 
-      - name: Install clang and Boehm GC (Linux)
+      - &install-linux
+        name: Install clang and Boehm GC (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang llvm libgc-dev
 
@@ -74,7 +83,8 @@ jobs:
           echo "TYPHOON_CLANG=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
 
       # A rehearsal of a tag is still a rehearsal, so the event counts as well.
-      - name: Choose the tag
+      - &choose-tag
+        name: Choose the tag
         id: tag
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -90,13 +100,15 @@ jobs:
             echo "commit=$commit"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Self-test the scripts and check the embedded stdsrc table
+      - &self-test
+        name: Self-test the scripts and check the embedded stdsrc table
         run: |
           python3 .github/scripts/package_release.py --self-test
           python3 .github/scripts/bootstrap.py --self-test
           python3 .github/scripts/gen_stdsrc.py --check
 
-      - name: Check the version
+      - &check-version
+        name: Check the version
         run: |
           python3 .github/scripts/package_release.py check-version \
             --tag "$TAG" ${DRY_RUN:+--allow-dry-run} \
@@ -110,10 +122,12 @@ jobs:
           path: .typhoon-seed-cache
           key: bootstrap-seed-${{ matrix.target }}-${{ hashFiles('.github/bootstrap-seed.json') }}
 
-      - name: Build runtime (release)
+      - &build-runtime
+        name: Build runtime (release)
         run: cargo build --release --locked -p typhoon-runtime
 
-      - name: Build the native test suites
+      - &build-suites
+        name: Build the native test suites
         run: |
           cargo test --locked -p typhoon-golden \
             --test golden --test native_integration --test std_http_flood --no-run
@@ -130,13 +144,26 @@ jobs:
             --work-dir /tmp/typhoon-bootstrap \
             --summary-file "$GITHUB_STEP_SUMMARY"
 
-      - name: Check the shared libraries stage2 needs
+      # What `build-linux-aarch64` starts from, which only this run needs.
+      - name: Upload the IR of the compiler
+        if: matrix.target == 'linux-x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiler-ir
+          path: /tmp/typhoon-bootstrap/stage2.ll
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+      - &check-deps
+        name: Check the shared libraries stage2 needs
         run: |
           python3 .github/scripts/package_release.py check-deps \
             --binary /tmp/typhoon-bootstrap/stage2 \
             --platform "$TARGET"
 
-      - name: Package stage2
+      - &package
+        name: Package stage2
         env:
           SOURCE_DATE_EPOCH: "0"
         run: |
@@ -149,7 +176,8 @@ jobs:
 
       # As somebody who downloads the archive would, with a copy of the runtime
       # and away from the checkout, where the compiler also looks for a build.
-      - name: Compile a program with the packaged compiler
+      - &try-package
+        name: Compile a program with the packaged compiler
         run: |
           seed="$(mktemp -d)"
           trap 'rm -rf "$seed"' EXIT
@@ -176,21 +204,68 @@ jobs:
           fi
 
       # `overwrite` lets a job that is run again replace its own artifact.
-      - name: Upload the archive
+      - &upload-archive
+        name: Upload the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ matrix.target }}
+          name: release-${{ env.TARGET }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
           overwrite: true
 
+  # The release that .github/bootstrap-seed.json pins has no compiler for Linux on
+  # arm64. The IR of the compiler is the same on every platform, so stage0 is
+  # linked here from the one that stage2 emitted on x86-64. The rest is the
+  # bootstrap of `build`, which must arrive at that IR again: input.ll, stage0.ll,
+  # stage1.ll, stage2.ll and stage3.ll are the same, byte for byte.
+  build-linux-aarch64:
+    name: build (linux-aarch64)
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      TARGET: linux-aarch64
+      TYPHOON_RUNTIME_LIB: ${{ github.workspace }}/target/release/libtyphoon_runtime.a
+
+    steps:
+      - *checkout
+      - *rust
+      - *rust-cache
+      - *install-linux
+      - *choose-tag
+      - *self-test
+      - *check-version
+      - *build-runtime
+      - *build-suites
+
+      - name: Download the IR of the compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiler-ir
+          path: compiler-ir
+
+      - name: Run full stage0 → stage3 bootstrap and the native test suites
+        env:
+          TYPHOON_REQUIRE_PID_NS: "1"
+        run: |
+          python3 .github/scripts/bootstrap.py \
+            --stage0-ir compiler-ir/stage2.ll \
+            --runtime-lib target/release/libtyphoon_runtime.a \
+            --work-dir /tmp/typhoon-bootstrap \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - *check-deps
+      - *package
+      - *try-package
+      - *upload-archive
+
   # Puts together what `publish` uploads, also in a rehearsal: the archives of
-  # both platforms, their checksums and the text of the release.
+  # all platforms, their checksums and the text of the release.
   bundle:
     name: bundle
-    needs: build
+    needs: [build, build-linux-aarch64]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -203,10 +278,16 @@ jobs:
           persist-credentials: false
 
       # By name, as `release-*` would also match the bundle of an earlier attempt.
-      - name: Download the Linux archive
+      - name: Download the Linux archive (x86-64)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-linux-x86_64
+          path: bundle
+
+      - name: Download the Linux archive (arm64)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-aarch64
           path: bundle
 
       - name: Download the macOS archive
@@ -236,10 +317,11 @@ jobs:
           |---|---|
           EOF
             printf '| `typhoon-%s-linux-x86_64.tar.gz` | Linux on x86-64, with glibc |\n' "$TAG"
+            printf '| `typhoon-%s-linux-aarch64.tar.gz` | Linux on arm64, with glibc |\n' "$TAG"
             printf '| `typhoon-%s-darwin-arm64.tar.gz` | macOS on Apple silicon |\n' "$TAG"
             cat <<'EOF'
 
-          Both need a system about as new as the one they were built on, the `ubuntu-latest` and `macos-latest` of GitHub Actions at the time.
+          Each needs a system about as new as the one it was built on: in this order, the `ubuntu-latest`, `ubuntu-24.04-arm` and `macos-latest` of GitHub Actions at the time.
 
           ### Using it
           Each archive holds the `typhoon` executable and the license. `typhoon check` and `typhoon emit-ir` work on their own. To build and run programs, `typhoon` also needs:
@@ -248,7 +330,9 @@ jobs:
           - the runtime library, which is not in the archive. Build it from the source of this release with `cargo build --release --locked -p typhoon-runtime`, then set `TYPHOON_RUNTIME_LIB` to the path of `target/release/libtyphoon_runtime.a`.
 
           ### How it was built
-          Stage 0 is the compiler of an earlier release, which `.github/bootstrap-seed.json` pins by its SHA-256. It built stage 1 from `compiler/`, stage 1 built stage 2, and stage 2 built stage 3. The archives hold stage 2. On both platforms, stages 1, 2 and 3 emit the same LLVM IR for the compiler, byte for byte. Stages 1 and 2 pass every case of the golden suite, and stage 2 also passes the native integration tests and the HTTP flood test. On Linux, stages 2 and 3 are the same file, byte for byte.
+          Stage 0 is the compiler of an earlier release, which `.github/bootstrap-seed.json` pins by its SHA-256. It built stage 1 from `compiler/`, stage 1 built stage 2, and stage 2 built stage 3. The archives hold stage 2. For Linux on arm64, stage 0 was linked from the LLVM IR that stage 2 emitted for the compiler on x86-64.
+
+          On every platform, stages 1, 2 and 3 emit the same LLVM IR for the compiler, byte for byte, and on arm64 Linux it is the one from x86-64. Stages 1 and 2 pass every case of the golden suite, and stage 2 also passes the native integration tests and the HTTP flood test. On Linux, stages 2 and 3 are the same file, byte for byte.
 
           EOF
             printf 'Built from %s by [this workflow run](%s).\n\n' "$COMMIT" "$RUN_URL"
@@ -278,7 +362,7 @@ jobs:
   # repository, just `gh` on the files of the bundle.
   publish:
     name: publish
-    needs: [build, bundle]
+    needs: [build, build-linux-aarch64, bundle]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -295,13 +379,17 @@ jobs:
           name: release-bundle
           path: bundle
 
-      # Exactly the files of this tag, and a list of exactly the two archives:
+      # Exactly the files of this tag, and a list of exactly the three archives:
       # `sha256sum --check` accepts a list that lacks one of them.
       - name: Check the bundle
         working-directory: bundle
         run: |
           shopt -s nullglob dotglob
-          archives=("typhoon-$TAG-darwin-arm64.tar.gz" "typhoon-$TAG-linux-x86_64.tar.gz")
+          archives=(
+            "typhoon-$TAG-darwin-arm64.tar.gz"
+            "typhoon-$TAG-linux-aarch64.tar.gz"
+            "typhoon-$TAG-linux-x86_64.tar.gz"
+          )
           expected=("${archives[@]}" SHA256SUMS.txt RELEASE_NOTES.md)
           found=(*)
           for file in "${expected[@]}"; do
@@ -315,7 +403,7 @@ jobs:
             exit 1
           fi
           if ! sha256sum "${archives[@]}" | cmp - SHA256SUMS.txt; then
-            echo "::error::SHA256SUMS.txt is not the list of the two archives"
+            echo "::error::SHA256SUMS.txt is not the list of the three archives"
             exit 1
           fi
 
@@ -358,5 +446,6 @@ jobs:
             --notes-file RELEASE_NOTES.md \
             ${prerelease:+--prerelease} \
             "typhoon-$TAG-darwin-arm64.tar.gz" \
+            "typhoon-$TAG-linux-aarch64.tar.gz" \
             "typhoon-$TAG-linux-x86_64.tar.gz" \
             SHA256SUMS.txt
