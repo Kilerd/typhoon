@@ -8,6 +8,10 @@ that disagree is meaningless (DESIGN section 7.2).
 The Go toolchain used for the baseline is pinned in [`GO_VERSION`](GO_VERSION)
 (`go1.27.1`); update it and the numbers below together.
 
+The current numbers are under [Self-hosted results](#self-hosted-results) and
+[Compile time](#compile-time). The two tables after them, measured on an Apple M4 in
+the days of the Rust compiler, are kept for comparison.
+
 ## Running
 
 ```sh
@@ -24,7 +28,7 @@ The Go toolchain used for the baseline is pinned in [`GO_VERSION`](GO_VERSION)
 |---|---|
 | `--runs N` | timed runs per binary, median reported (default 5; after one untimed warm-up per binary, each round interleaves Go and Typhoon and alternates which runs first) |
 | `--only NAME` | restrict to one benchmark, repeatable |
-| `--typhoon PATH` | compiler to use; default `target/release/typhoon`, then `target/debug/typhoon` |
+| `--typhoon PATH` | compiler to use; default `target/release/typhoon` |
 | `--no-typhoon` | skip typhoon even if a compiler is present |
 | `--go PATH` | Go toolchain to use; default the one on `$PATH` |
 | `--tolerance F` | slack on every target before deciding PASS/FAIL, e.g. `0.05` for 1.05x |
@@ -65,6 +69,11 @@ cp /tmp/typhoon-bootstrap/stage2 target/release/typhoon
 
 Use `--no-typhoon` to just refresh the Go baselines.
 
+Both scripts print the version of the compiler and the start of its SHA-256, and put
+them in the JSON: a checkout from before the Rust compiler was removed may still hold
+one at `target/release/typhoon`, and its version is `0.1.0` as well. The code for this
+is in `host.py`, and `python3 host_test.py` tests it.
+
 `bench/go.mod` exists only so `go vet ./...` works inside a benchmark directory; the Go
 programs import nothing outside the standard library (`fmt` and `math`, plus `sort` and
 `strings` in `k_nucleotide`, `bufio`, `os` and `strings` in `fasta`, and `bytes` in
@@ -94,11 +103,59 @@ from a `[]byte` buffer (`1.000-1.010 s`, ratio `1.22x-1.23x`) to the DESIGN sect
 moved only ~3% (`1.226-1.234 s` to `1.183-1.196 s`, likely from file vs pipe stdout).
 See each benchmark's own `README.md` for details.
 
-The last three rows are the M2 benchmarks. DESIGN section 2 lists `spectral-norm` as an
-M1 float target, but it needs `list<float>` (an n-element vector multiplied by an
-implicit matrix), so it lands with M2 and keeps its `<= 1.0x` target; `nbody` and
-`mandelbrot` carried the float target until then. `binary_trees` needs `struct` and
+`binary_trees`, `fannkuch` and `spectral_norm` are the M2 benchmarks. DESIGN section 2
+lists `spectral-norm` as an M1 float target, but it needs `list<float>` (an n-element
+vector multiplied by an implicit matrix), so it lands with M2 and keeps its `<= 1.0x`
+target; `nbody` and `mandelbrot` carried the float target until then. `binary_trees` needs `struct` and
 nullable references, `fannkuch` needs `list<int>` and `tuple`.
+
+## Self-hosted results
+
+The compiler of this repository, compiled by itself: `stage2` of
+`bootstrap.py --seed` at commit `579b4579` (`typhoon 0.1.0`).
+
+- machine: x86-64, AMD EPYC (Turin, Zen 5), a KVM guest with 96 vCPUs that other
+  workloads share; the container may use 32 CPUs and 48 GiB and was never throttled
+- system: Debian 13, Linux 7.0, `go1.27.1 linux/amd64`, clang 19.1.7, Boehm GC 8.2.8
+- `./run.sh --runs 7`, four whole runs of the suite; medians over all 28 timed runs per
+  side, 2026-12-28
+
+| benchmark | go (s) | typhoon (s) | spread go / ty (s) | ratio ty/go | target | result |
+|---|---|---|---|---|---|---|
+| `fib` | 2.230 | 1.199 | 2.213-2.564 / 1.175-1.458 | 0.54x | <= 1.0x | PASS |
+| `loops` | 2.896 | 2.137 | 2.879-2.946 / 2.113-2.240 | 0.74x | <= 1.0x | PASS |
+| `mandelbrot` | 2.313 | 2.266 | 2.298-2.356 / 2.252-2.314 | 0.98x | <= 1.0x | PASS |
+| `nbody` | 2.091 | 1.280 | 2.079-2.186 / 1.272-1.325 | 0.61x | <= 1.0x | PASS |
+| `binary_trees` | 3.638 | 2.410 | 2.818-5.030 / 2.354-2.713 | 0.66x | <= 2.0x | PASS |
+| `fannkuch` | 1.852 | 1.793 | 1.826-1.939 / 1.772-1.819 | 0.97x | <= 1.0x | PASS |
+| `spectral_norm` | 1.499 | 1.462 | 1.486-1.591 / 1.454-1.507 | 0.98x | <= 1.0x | PASS |
+| `k_nucleotide` | 1.369 | 0.708 | 1.299-1.519 / 0.698-0.752 | 0.52x | <= 1.0x | PASS |
+| `fasta` | 1.322 | 1.150 | 1.276-1.577 / 1.136-1.221 | 0.87x | <= 1.0x | PASS |
+| `bytes_scan` | 0.424 | 0.392 | 0.404-0.641 / 0.374-0.436 | 0.92x | <= 1.0x | PASS |
+
+In each of the four runs of the suite, the ratio of the medians is within the target for
+every benchmark, and every output is byte for byte that of Go. What to keep in mind when
+reading the table:
+
+- `mandelbrot`, `fannkuch` and `spectral_norm` pass by 2-3% only, which the noise of a
+  busier machine can turn into a failure.
+- The ratio of `binary_trees` was between 0.57x and 0.87x in the four runs, mostly
+  because the Go time varies: Go collects on several cores (about 8 s of CPU time for
+  3-4 s), Typhoon runs on one. The ratio does not depend on having many cores, though.
+  Medians of 5 runs with the CPU affinity limited:
+
+  | CPUs | go (s) | typhoon (s) | ratio ty/go |
+  |---:|---:|---:|---:|
+  | 32 | 3.766 | 2.411 | 0.64x |
+  | 4 | 3.235 | 2.403 | 0.74x |
+  | 2 | 3.586 | 2.394 | 0.67x |
+  | 1 | 3.716 | 2.366 | 0.64x |
+
+  This already meets the `<= 1.0x` that M5 asks for, on this machine. It is a comparison
+  at default settings: with `GOGC=400` Go needs 2.37 s, as much as Typhoon.
+- **arm64 has not been measured again.** The two rows that were above 1.0x on the
+  Apple M4 with the Rust compiler, `loops` (1.04x) and `binary_trees` (1.06x), are well
+  below it here, which says nothing about arm64.
 
 ## Compile time
 
@@ -118,12 +175,31 @@ python3 compile_time.py --check    # exit non-zero on a miss
 | `nbody` | `nbody/main.ty` | 500 ms | 1500 ms |
 | `prototype` | `examples/prototype/main.ty` and its five modules | 500 ms | 1500 ms |
 
-`--check` also fails when a binary links `libgc` dynamically (`ldd` on Linux,
-`otool -L` on macOS): the collector must be linked in statically.
+`--check` also fails when a binary links `libgc` dynamically (`readelf -d` or `ldd` on
+Linux, `otool -L` on macOS): the collector must be linked in statically.
+
+On the machine of the [self-hosted results](#self-hosted-results), `--runs 9`:
+
+| case | opt | frontend+IR (ms) | clang+link (ms) | total (ms) | go build (ms) | budget (ms) | result |
+|---|---|---:|---:|---:|---:|---:|---|
+| `traits` | `-O0` | 0.7 | 101.0 | 103.1 | - | <= 300 | PASS |
+| `traits` | `-O2` | 0.7 | 101.9 | 104.7 | - | <= 800 | PASS |
+| `k_nucleotide` | `-O0` | 0.7 | 94.3 | 96.5 | 122.1 | <= 500 | PASS |
+| `k_nucleotide` | `-O2` | 0.7 | 111.6 | 114.0 | 122.1 | <= 1500 | PASS |
+| `nbody` | `-O0` | 1.3 | 98.2 | 101.0 | 130.1 | <= 500 | PASS |
+| `nbody` | `-O2` | 1.3 | 106.7 | 109.4 | 130.1 | <= 1500 | PASS |
+| `prototype` | `-O0` | 3.8 | 102.1 | 107.5 | - | <= 500 | PASS |
+| `prototype` | `-O2` | 4.0 | 247.1 | 253.7 | - | <= 1500 | PASS |
+
+Every budget is met. `frontend+IR` is the compiler itself, which is Typhoon code;
+`clang+link` is what `clang` takes to compile the IR and to link. Measured apart from
+these builds, linking alone took 74 ms, for `traits` as for `prototype`. For the small
+programs that is most of `clang+link`, so `-O0` saves them little. For `prototype` at
+`-O2` it is not: compiling its IR took 162 ms.
 
 ## Go baseline
 
-Measured with `./run.sh --runs 5 --no-typhoon` on:
+Historical, Apple M4. Measured with `./run.sh --runs 5 --no-typhoon` on:
 
 - machine: `arm64` / Apple M4 (`uname -m` = `arm64`,
   `sysctl -n machdep.cpu.brand_string` = `Apple M4`), macOS 26.3 (Darwin 25.3.0)
@@ -146,8 +222,9 @@ anywhere in 0.98x-1.02x, which is what `--tolerance` is for in CI.
 
 ## M2 results
 
-Measured with `./run.sh --runs 7 --typhoon target/release/typhoon` on the same
-machine, with the Rust compiler of the time:
+Historical, Apple M4. Measured in `bench/` with
+`./run.sh --runs 7 --typhoon ../target/release/typhoon` on the same machine, with the Rust
+compiler of the time:
 
 | benchmark | go (s) | typhoon (s) | ratio ty/go | target | result |
 |---|---|---|---|---|---|
@@ -164,10 +241,12 @@ emitted IR is what `clang -O2` produces for the identical C loop, which is itsel
 faster than Go's, so this is an LLVM-versus-`gc` codegen difference rather than a
 lowering defect. It is tracked, not fixed.
 
-`binary_trees` lands well inside its `<= 2.0x` Boehm-phase target because typhoon's
-nodes are two words allocated with `GC_malloc` while Go's are two words plus a header
-allocated from an mcache; the M5 escape-analysis work is what has to hold the line
-when the target tightens to `<= 1.0x`.
+`binary_trees` lands well inside its `<= 2.0x` Boehm-phase target. The explanation at the
+time assumed that a node of typhoon takes two words in the heap, against two words and a
+header in Go, and that escape analysis would hold the line in M5, when the target
+tightens to `<= 1.0x`. Neither holds for typhoon: Boehm GC pads a block by one byte when
+interior pointers count, which turns the 16 bytes of a node into 32, and every node
+escapes into its tree, which leaves escape analysis nothing to put on the stack.
 
 `fannkuch` needed two codegen changes to reach parity, both now in
 `compiler/codegen/data_list.ty`: the emitter attaches TBAA metadata that separates a
