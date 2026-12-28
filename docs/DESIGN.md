@@ -526,7 +526,7 @@ fn main() {
 - **可见性**：使用别的模块的私有条目报错，如 ``constant `FEE` is private to module `bank` ``，并提示 ``mark it `pub` ``。trait 方法的可见性随 trait（不需要导入 trait 就能调用它的方法，只有在约束与 `impl` 头里提到 trait 时才要写 `geo.Shape` 或导入它）；内建 trait 的方法与全部派生方法处处可见。字段的可见性就是 struct 的可见性，固有 `impl` 里的 `pub` 方法也只在能看见 struct 的模块里可用：别的模块的模板拿到一个私有 struct 时，读写它的字段、调用它的 `pub` 方法都报错（如 ``field `n` of `Secret` is private to module `main` ``），经由可见 trait 分派的方法照常可用。运算符与 `print` / `hash` / `sorted` 等内建函数调用的 dunder 方法在使用处同样必须可见：固有 `impl` 里不带 `pub` 的 `__mul__` 让 `v * 2.0` 在别的模块里报错。`pub` 条目的接口（参数与返回类型、泛型约束、`pub struct` 的字段类型、`pub trait` 的方法签名、`pub const` 的类型）不能提到私有的 struct 或 trait。没有再导出：`pub import` 报错，一个模块的导入绑定对其他模块不可见，所以每个公开条目只有一条路径。
 - **跨模块的 `impl`**：固有 `impl S` 必须写在声明 `S` 的模块里；`impl Trait for S` 遵循孤儿规则，`Trait` 与 `S` 至少有一个声明在当前模块，所以给别的模块的 struct 实现内建 trait 只能在那个模块里做。`S` 的全部 dunder 方法都必须来自 `S` 的模块（派生、固有 `impl` 或那里的 `impl Trait for S`），因此一个 struct 怎么打印、比较、哈希只由它自己的模块决定。成员命名空间（3.8）与重复实现在整个程序范围内检查。
 - **显示名与运行时文本**：诊断里与主标签同一模块的 struct / trait 用裸名，其他模块的用完整路径（`geo.shapes.Circle`），所以单文件程序的诊断不变；运行时文本（派生的 `Repr` 与 `<Point object>`）在两个后端都只用裸名。两个模块里的同名 struct 是不同的类型。
-- **工具**：`typhoon build` / `run` / `emit-ir` / `check` 都以入口文件的路径编译整个程序（一个 `.ll`、一次 `clang`），单文件程序的 LLVM IR 逐字节不变。
+- **工具**：`typhoon build` / `run` / `emit-ir` / `check` 都以入口文件的路径编译整个程序，单文件程序的 LLVM IR 逐字节不变。整个程序只有一份 LLVM IR；`build` 与 `run` 用它调用一次 `clang`，`emit-ir` 只输出它，`check` 只做检查，后两者都不调用 `clang`。
 
 ### 3.11 trait 与运算符重载（M3，2026-10-12 决定，同日实现）
 
@@ -587,7 +587,7 @@ fn main() {
 }
 ```
 
-（等效的完整用例收在 `tests/run/traits_design_example.ty`，两个后端都跑。）
+（等效的完整用例收在 `tests/run/traits_design_example.ty`，目前只在原生后端上运行，见 6.2.1。）
 
 **trait 与实现**
 

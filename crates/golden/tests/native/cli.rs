@@ -112,10 +112,12 @@ impl Ended {
     }
 }
 
-/// The compiler with `args`, in the root of the repository.
+/// The compiler with `args`, in the root of the repository. It is not to report
+/// how long it took on stderr, which these tests compare.
 fn command(cc: &Compiler, args: &[&str]) -> Command {
     let mut command = cc.command();
     command.args(args).current_dir(repo_root());
+    command.env_remove("TYPHOON_TIMINGS");
     command.env(RUNTIME_LIB, &cc.runtime_lib);
     command
 }
@@ -631,10 +633,24 @@ fn a_usable_memory_limit_changes_nothing(cc: &Compiler) {
     run_raw(&mut Command::new(&output), b"", LIMIT).assert_is(0, b"1\n", b"");
 }
 
+/// What the values are, and that they have no effect.
 fn help_describes_the_memory_limit(cc: &Compiler) {
     let out = typhoon(cc, &["--help"]);
     out.assert_printed_part("\nEnvironment:\n");
-    out.assert_printed_part(&format!("\n  {MEMORY_LIMIT} "));
+    let start = format!("\n  {MEMORY_LIMIT} ");
+    out.assert_printed_part(&start);
+
+    // Up to the next variable, without the line breaks.
+    let (_, entry) = out.stdout.split_once(&start).expect("the entry");
+    let entry = entry.split("\n  TYPHOON_").next().expect("its text");
+    let entry = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+    for part in [
+        "positive whole number of MiB",
+        "`off`",
+        "does not limit its memory",
+    ] {
+        assert!(entry.contains(part), "no {part:?} in {entry:?}");
+    }
 }
 
 /// All of it, however much: 32 MiB here. The build then leaves nothing behind.
@@ -664,10 +680,11 @@ fn what_clang_prints_is_passed_on(cc: &Compiler) {
         assert_eq!((ended.code, &*ended.stdout), (1, ""), "{args:?}");
         let printed = ended.stderr.strip_prefix("linking failed:\n");
         let printed = printed.unwrap_or_else(|| panic!("{args:?}: {:.200}", ended.stderr));
+        let printed = printed.strip_suffix('\n').expect("a line feed at the end");
+        assert_eq!(printed.len(), PRINTED, "{args:?}");
         assert!(
-            printed.trim_end_matches('\n').len() == PRINTED && printed.starts_with("xxxx"),
-            "{args:?}: {} bytes",
-            printed.len()
+            printed.bytes().all(|byte| byte == b'x'),
+            "{args:?}: not only `x`"
         );
         for left in [&tmp, &out] {
             assert_eq!(names_in(left.path()), [""; 0], "left by {args:?}");

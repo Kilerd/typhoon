@@ -134,6 +134,10 @@ docker build --build-arg GIT_SHA="$(git rev-parse HEAD)" -t typhoon-site .
 docker run --rm -p 8080:8080 typhoon-site
 ```
 
+On a machine that is not x86-64, such as a Mac with Apple silicon, add
+`--platform linux/amd64` to both commands: the released compiler for Linux is for
+x86-64 only.
+
 ## WebAssembly
 
 **Maintenance paused.** The WebAssembly backend (`--target wasm`) and the browser
@@ -361,7 +365,8 @@ cp /tmp/typhoon-bootstrap/stage2 target/release/typhoon
 ```
 
 There it finds `target/release/libtyphoon_runtime.a` next to itself. Without
-`--skip-golden` the script runs all tests as well ([Tests](#tests)).
+`--skip-golden` the script runs the three native test suites as well; the unit
+tests of the Rust workspace are run apart from it ([Tests](#tests)).
 
 ## Using the CLI
 
@@ -401,7 +406,8 @@ overridden.
 |---|---|---|
 | `TYPHOON_CLANG` | The `clang` used to optimise and link | `clang` from `PATH` |
 | `TYPHOON_RUNTIME_LIB` | Path of `libtyphoon_runtime.a` | Searched next to the running executable and one directory up, then in `target/release/` and `target/debug/` of the working directory |
-| `TYPHOON_GC_LIB_DIR` | Directory holding Boehm GC (`libgc`) | `brew --prefix bdw-gc`/lib, then the usual system library directories |
+| `TYPHOON_GC_LIB` | Path of `libgc.a`, the static library of Boehm GC, or of the directory that holds it. It comes before `TYPHOON_GC_LIB_DIR` | Unset or empty |
+| `TYPHOON_GC_LIB_DIR` | Directory that holds `libgc.a` | Searched in the usual library directories of Homebrew and Linux, then in `lib` under `brew --prefix bdw-gc` |
 | `TYPHOON_MEMORY_LIMIT` | Nothing: the value is checked, but this compiler has no memory limit. It is a positive whole number of MiB in plain digits, or `off` in any case; anything else is a usage error (`docs/DESIGN.md` §6.4) | Unset or empty |
 | `TYPHOON_GC_STRESS` | GC pressure mode of the programs, for testing: `<N>`, a positive whole number, collects before every `N`th allocation, and `<N>,poison` also overwrites unreachable blocks; anything else ends the program with a panic. The compiler is a Typhoon program too, and reads it (`docs/DESIGN.md` §5.1.1) | Unset or empty: off |
 
@@ -472,7 +478,7 @@ than failed, so the suite can carry future milestones' cases from day one:
 
 ```sh
 TYPHOON_MILESTONE=M1 cargo test --locked -p typhoon-golden --test golden
-cargo test --locked -p typhoon-golden --test golden -- --ignored   # run the future cases
+TYPHOON_MILESTONE=M1 cargo test --locked -p typhoon-golden --test golden -- --ignored   # only the cases above M1
 ```
 
 A `# wasm:` line says what a WebAssembly backend must do with a case. There is
