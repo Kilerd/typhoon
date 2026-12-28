@@ -12,12 +12,22 @@
 //! a small tagged grammar so the formatter never has to translate `errno`
 //! itself and never collapses an unknown failure into a "False" verdict.
 //!
-//! * `ty_fmt_inspect_path`: `"F:<dev>:<ino>"` / `"D:<dev>:<ino>"` /
+//! * `typhoon_fmt_inspect_path`: `"F:<dev>:<ino>"` / `"D:<dev>:<ino>"` /
 //!   `"L:"` / `"O:"` / `"E:<errno>:<reason>"`.
-//! * `ty_fmt_list_dir_nofollow`: `"OK\n"` followed by one
+//! * `typhoon_fmt_list_dir_nofollow`: `"OK\n"` followed by one
 //!   `"<kind> <dev> <ino> <byte_len>:<name>\n"` per entry, sorted by name.
-//! * `ty_fmt_read_nofollow`: `"OK\n<contents>"` or `"E:<reason>"`.
-//! * `ty_fmt_replace_file`: `""` on success or `"E:<reason>"`.
+//!   The payload is strictly UTF-8; a `d_name` that is not UTF-8 fails
+//!   the whole call with `"E:invalid UTF-8 in directory entry"`.
+//! * `typhoon_fmt_read_nofollow`: `"OK:<dev>:<ino>:<mode>\n<contents>"` or
+//!   `"E:<reason>"`. The header carries the identity triple the caller
+//!   must hand back to `replace_file` so the final rename refuses to
+//!   publish on top of a mid-flight swap.
+//! * `typhoon_fmt_replace_file`: `""` on success or `"E:<reason>"`. Uses
+//!   a private `0o700` staging directory next to the source, propagates
+//!   the original `(uid, gid, mode)`, refuses a file carrying an
+//!   extended ACL, and verifies `(dev, ino, mode, bytes, nlink)` through
+//!   both the pinned write fd and a fresh `fstatat` on the directory
+//!   entry before calling `renameat`.
 
 // `libc::stat::st_dev`/`st_ino` already are `u64` on Linux glibc but `i32`/`u64`
 // (and various other widths) on macOS and other Unixes. One `as u64` cast
@@ -69,7 +79,18 @@ fn err_with_cleanup(reason: &str, cleanup_errno: libc::c_int) -> *const u8 {
 /// intermediate link therefore surfaces as `ELOOP`, never gets followed.
 fn walk_dir_nofollow(path: &[u8]) -> Result<RawFdGuard, libc::c_int> {
     use libc::{O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, O_RDONLY};
-    let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    // Linux's `O_PATH` lets us traverse `+--x` (search-only) ancestor
+    // directories we could not open with `O_RDONLY`. The final directory
+    // (the one we may `fdopendir` or re-stat through) still needs
+    // `O_RDONLY`, so the per-component flag below applies only to the
+    // intermediate hops.
+    #[cfg(target_os = "linux")]
+    let intermediate_flags = libc::O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    // macOS has no `O_PATH`; `O_RDONLY` is what we have. (`O_SEARCH` is a
+    // POSIX.1-2008 extension not exported by Darwin's libc crate.)
+    #[cfg(not(target_os = "linux"))]
+    let intermediate_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    let final_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
     let abs = !path.is_empty() && path[0] == b'/';
     let start_name = if abs { c"/" } else { c"." };
     // SAFETY: `start_name` is a static NUL-terminated byte string.
@@ -96,7 +117,7 @@ fn walk_dir_nofollow(path: &[u8]) -> Result<RawFdGuard, libc::c_int> {
         }
         let cname = to_c_path(comp);
         // SAFETY: `cname` is NUL-terminated and `cur.0` is an open directory fd.
-        let nfd = unsafe { libc::openat(cur.0, cname.as_ptr().cast(), flags) };
+        let nfd = unsafe { libc::openat(cur.0, cname.as_ptr().cast(), intermediate_flags) };
         if nfd < 0 {
             let errno = crate::errno::get();
             // Linux's `openat(O_DIRECTORY | O_NOFOLLOW)` on a symbolic link
@@ -111,7 +132,33 @@ fn walk_dir_nofollow(path: &[u8]) -> Result<RawFdGuard, libc::c_int> {
         }
         cur = RawFdGuard(nfd);
     }
+    let _ = final_flags; // kept for documentation; callers promote if needed
     Ok(cur)
+}
+
+/// Promotes an `O_PATH` directory fd (Linux) to a fully readable one, by
+/// reopening via `openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)`. On
+/// macOS the walk already uses `O_RDONLY`, so this is a no-op (we still
+/// return the same fd).
+#[cfg(target_os = "linux")]
+fn promote_to_rdonly(fd: RawFdGuard) -> Result<RawFdGuard, libc::c_int> {
+    // SAFETY: `fd.0` is an open directory fd; `c"."` is static.
+    let nfd = unsafe {
+        libc::openat(
+            fd.0,
+            c".".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if nfd < 0 {
+        return Err(crate::errno::get());
+    }
+    Ok(RawFdGuard(nfd))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn promote_to_rdonly(fd: RawFdGuard) -> Result<RawFdGuard, libc::c_int> {
+    Ok(fd)
 }
 
 /// Whether the entry named `cname` under `dirfd` is itself a symbolic link
@@ -171,6 +218,24 @@ pub unsafe extern "C" fn typhoon_fmt_inspect_path(path: *const u8) -> *const u8 
     if bytes.is_empty() {
         return err_reason("empty path");
     }
+    // A pure-slash path names the filesystem root. Classify it directly as
+    // a directory; the `open_parent_and_base` path walker would otherwise
+    // reject it with `EISDIR`.
+    let only_slashes = bytes.iter().all(|&b| b == b'/');
+    if only_slashes {
+        let dir = match walk_dir_nofollow(bytes) {
+            Ok(g) => g,
+            Err(errno) => return err_tag(errno),
+        };
+        // SAFETY: zero-init stat buffer is valid.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `dir.0` is an open fd; `st` is writable.
+        if unsafe { libc::fstat(dir.0, &mut st) } != 0 {
+            return err_tag(crate::errno::get());
+        }
+        return alloc_c_str(format!("D:{}:{}", st.st_dev as u64, st.st_ino as u64).as_bytes());
+    }
+    let must_be_dir = bytes.last() == Some(&b'/');
     let (parent_fd, base) = match open_parent_and_base(bytes) {
         Ok(p) => p,
         Err(libc::ELOOP) => return alloc_c_str(b"L:"),
@@ -182,7 +247,14 @@ pub unsafe extern "C" fn typhoon_fmt_inspect_path(path: *const u8) -> *const u8 
     };
     let dev = st.st_dev as u64;
     let ino = st.st_ino as u64;
-    let tag = match st.st_mode & libc::S_IFMT {
+    let kind = st.st_mode & libc::S_IFMT;
+    // `fmt a.ty/` — trailing slash — is only legal on a directory; a path
+    // ending in `/` that names a regular file or anything else is
+    // `ENOTDIR`, never silently written.
+    if must_be_dir && kind != libc::S_IFDIR && kind != libc::S_IFLNK {
+        return err_tag(libc::ENOTDIR);
+    }
+    let tag = match kind {
         libc::S_IFLNK => return alloc_c_str(b"L:"),
         libc::S_IFREG => "F",
         libc::S_IFDIR => "D",
@@ -207,9 +279,13 @@ pub unsafe extern "C" fn typhoon_fmt_list_dir_nofollow(path: *const u8) -> *cons
     if bytes.is_empty() {
         return err_reason("empty path");
     }
-    let dir = match walk_dir_nofollow(bytes) {
+    let walk_fd = match walk_dir_nofollow(bytes) {
         Ok(g) => g,
         Err(libc::ELOOP) => return alloc_c_str(b"L:"),
+        Err(errno) => return err_tag(errno),
+    };
+    let dir = match promote_to_rdonly(walk_fd) {
+        Ok(g) => g,
         Err(errno) => return err_tag(errno),
     };
     let dir_fd_num = dir.0;
@@ -236,16 +312,24 @@ pub unsafe extern "C" fn typhoon_fmt_list_dir_nofollow(path: *const u8) -> *cons
             break;
         }
         // SAFETY: `ent` is non-null; `d_name` is NUL-terminated until the next
-        // `readdir`/`closedir`.
-        let raw = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
+        // `readdir`/`closedir`. `&raw const` avoids an unaligned reference to
+        // the packed `dirent` field — the array itself is byte-aligned, which
+        // is all `CStr::from_ptr` needs.
+        let raw =
+            unsafe { CStr::from_ptr((&raw const (*ent).d_name).cast::<libc::c_char>()) }.to_bytes();
         if raw == b"." || raw == b".." {
             continue;
+        }
+        // Strict UTF-8 here, so the Typhoon side's lossy decoder never sees a
+        // byte sequence to replace with `U+FFFD` (which would silently collapse
+        // two distinct filenames onto the same display).
+        if std::str::from_utf8(raw).is_err() {
+            return err_reason("invalid UTF-8 in directory entry");
         }
         let name_bytes = raw.to_vec();
         let cname = to_c_path(raw);
         let st = match fstatat_nofollow(dirfd, &cname) {
             Ok(s) => s,
-            Err(libc::ENOENT) => continue,
             Err(e) => return err_tag(e),
         };
         let tag = match st.st_mode & libc::S_IFMT {
@@ -292,7 +376,9 @@ fn read_all(fd: libc::c_int) -> Result<Vec<u8>, libc::c_int> {
     }
 }
 
-/// `ty_fmt_read_nofollow(path: c_str) -> c_str`
+/// `ty_fmt_read_nofollow(path: c_str) -> c_str` — returns the file identity
+/// (so `replace_file` can require it match on the final verification) and
+/// then the file content: `"OK:<dev>:<ino>:<mode>\n<contents>"`.
 ///
 /// # Safety
 ///
@@ -313,12 +399,13 @@ pub unsafe extern "C" fn typhoon_fmt_read_nofollow(path: *const u8) -> *const u8
         Err(libc::ELOOP) => return err_reason("symlink"),
         Err(errno) => return err_tag(errno),
     };
-    // SAFETY: both arguments to `openat` are valid.
+    // SAFETY: both arguments to `openat` are valid. `O_NONBLOCK` prevents
+    // a FIFO/socket/device named via a regular path from blocking on open.
     let fd = unsafe {
         libc::openat(
             parent_fd.0,
             base.as_ptr().cast(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
         )
     };
     if fd < 0 {
@@ -338,6 +425,14 @@ pub unsafe extern "C" fn typhoon_fmt_read_nofollow(path: *const u8) -> *const u8
     if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
         return err_reason("not a regular file");
     }
+    // `O_NONBLOCK` is only needed for the `open` race; clear it now so
+    // short reads from an ordinary file don't surface as `EAGAIN`.
+    // SAFETY: `fd_guard.0` is an open fd we own.
+    let fl = unsafe { libc::fcntl(fd_guard.0, libc::F_GETFL) };
+    if fl >= 0 {
+        // SAFETY: as above.
+        let _ = unsafe { libc::fcntl(fd_guard.0, libc::F_SETFL, fl & !libc::O_NONBLOCK) };
+    }
     let buf = match read_all(fd_guard.0) {
         Ok(b) => b,
         Err(e) => return err_tag(e),
@@ -348,81 +443,195 @@ pub unsafe extern "C" fn typhoon_fmt_read_nofollow(path: *const u8) -> *const u8
     if std::str::from_utf8(&buf).is_err() {
         return err_reason("invalid UTF-8");
     }
-    let mut out = Vec::with_capacity(buf.len() + 3);
-    out.extend_from_slice(b"OK\n");
+    let dev = st.st_dev as u64;
+    let ino = st.st_ino as u64;
+    let mode = st.st_mode & 0o7777;
+    let header = format!("OK:{dev}:{ino}:{mode}\n");
+    let mut out = Vec::with_capacity(header.len() + buf.len());
+    out.extend_from_slice(header.as_bytes());
     out.extend_from_slice(&buf);
     alloc_c_str(&out)
 }
 
-/// Builds a fresh staging-file name `.ty-fmt-<16 hex nibbles>\0` and tries to
-/// `openat(O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0o600)` it in
-/// `parent`. Retries forever on `EEXIST` since every retry mixes in a fresh
-/// `CLOCK_REALTIME` timestamp.
-fn create_tmp_file(parent: libc::c_int) -> Result<(libc::c_int, Vec<u8>), libc::c_int> {
-    let mut tmp_name: Vec<u8> = Vec::new();
-    loop {
-        tmp_name.clear();
-        tmp_name.extend_from_slice(b".ty-fmt-");
-        // SAFETY: `ts` is a zero-initialised writable timespec.
-        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
-        // SAFETY: both arguments are valid for `clock_gettime`.
-        unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
-        // SAFETY: `libc::getpid` is always safe.
-        let pid = unsafe { libc::getpid() } as u64;
-        let seed: u64 =
-            (ts.tv_sec as u64).wrapping_mul(1_000_000_007) ^ (ts.tv_nsec as u64) ^ (pid << 17);
-        for i in 0..16 {
-            let nib = ((seed >> (i * 4)) & 0xF) as u8;
-            tmp_name.push(if nib < 10 {
-                b'0' + nib
-            } else {
-                b'a' + (nib - 10)
-            });
+/// Writes `data` to `fd` under the standard write policy — retry on `EINTR`,
+/// split long writes at `MAX_WRITE_CHUNK` (macOS caps `write` at `INT_MAX`
+/// bytes), surface every other error.
+fn write_all_chunked(fd: libc::c_int, data: &[u8]) -> Result<(), libc::c_int> {
+    use crate::blocking::MAX_WRITE_CHUNK;
+    let mut rest = data;
+    while !rest.is_empty() {
+        let step = rest.len().min(MAX_WRITE_CHUNK);
+        // SAFETY: `fd` is open; `rest` is a readable slice.
+        let n = unsafe { libc::write(fd, rest.as_ptr().cast(), step) };
+        if n < 0 {
+            let e = crate::errno::get();
+            if e == libc::EINTR {
+                continue;
+            }
+            return Err(e);
         }
-        tmp_name.push(0);
-        // SAFETY: `parent` is a valid dir fd; `tmp_name` is NUL-terminated.
+        if n == 0 {
+            return Err(libc::EIO);
+        }
+        rest = &rest[n as usize..];
+    }
+    Ok(())
+}
+
+/// Generates the next random 16-hex suffix for a staging-directory name,
+/// mixing `CLOCK_REALTIME`, the pid and a per-call counter so repeated
+/// `EEXIST` retries diverge quickly.
+fn next_stage_suffix(counter: &mut u64) -> Vec<u8> {
+    let mut name = Vec::with_capacity(24);
+    name.extend_from_slice(b".ty-fmt-");
+    // SAFETY: `ts` is a zero-initialised writable timespec.
+    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: both arguments are valid.
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
+    // SAFETY: `getpid` is always safe.
+    let pid = unsafe { libc::getpid() } as u64;
+    *counter = counter.wrapping_add(1);
+    let seed: u64 = (ts.tv_sec as u64).wrapping_mul(1_000_000_007)
+        ^ (ts.tv_nsec as u64)
+        ^ (pid << 17)
+        ^ (*counter).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for i in 0..16 {
+        let nib = ((seed >> (i * 4)) & 0xF) as u8;
+        name.push(if nib < 10 {
+            b'0' + nib
+        } else {
+            b'a' + (nib - 10)
+        });
+    }
+    name.push(0);
+    name
+}
+
+/// Creates a private `0o700` staging directory under `parent`, opens it with
+/// `O_NOFOLLOW` and verifies that `fstat` says it is a directory, owned by
+/// the effective uid, mode `0o700`. Returns `(stage_dir_fd, stage_dir_name)`.
+fn create_stage_dir(parent: libc::c_int) -> Result<(RawFdGuard, Vec<u8>), libc::c_int> {
+    let mut counter: u64 = 0;
+    for _ in 0..64 {
+        let stage_name = next_stage_suffix(&mut counter);
+        // SAFETY: `parent` is a valid dir fd; `stage_name` is NUL-terminated.
+        if unsafe { libc::mkdirat(parent, stage_name.as_ptr().cast(), 0o700) } != 0 {
+            let e = crate::errno::get();
+            if e == libc::EEXIST {
+                continue;
+            }
+            return Err(e);
+        }
+        // SAFETY: `parent` is valid; `stage_name` is NUL-terminated.
         let fd = unsafe {
             libc::openat(
                 parent,
-                tmp_name.as_ptr().cast(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600 as libc::c_uint,
+                stage_name.as_ptr().cast(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
         };
-        if fd >= 0 {
-            return Ok((fd, tmp_name));
-        }
-        let e = crate::errno::get();
-        if e != libc::EEXIST {
+        if fd < 0 {
+            let e = crate::errno::get();
+            // SAFETY: parent + stage_name remain valid.
+            unsafe {
+                libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
+            }
             return Err(e);
         }
+        let guard = RawFdGuard(fd);
+        // SAFETY: zero-init stat buffer is valid.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `guard.0` is open; `st` is writable.
+        if unsafe { libc::fstat(guard.0, &mut st) } != 0 {
+            let e = crate::errno::get();
+            unsafe {
+                libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
+            }
+            return Err(e);
+        }
+        // SAFETY: `geteuid` is always safe.
+        let me = unsafe { libc::geteuid() };
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR
+            || (st.st_mode & 0o7777) != 0o700
+            || st.st_uid != me
+        {
+            unsafe {
+                libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
+            }
+            return Err(libc::EPERM);
+        }
+        return Ok((guard, stage_name));
     }
+    Err(libc::EEXIST)
 }
 
-/// Unlinks `tmp_name` from `parent`; returns the cleanup `errno` on failure
-/// so the caller can report both the original error and the cleanup failure.
-fn cleanup_tmp(parent: libc::c_int, tmp_name: &[u8]) -> Option<libc::c_int> {
-    // SAFETY: `parent` is a valid dir fd; `tmp_name` is NUL-terminated.
-    if unsafe { libc::unlinkat(parent, tmp_name.as_ptr().cast(), 0) } == 0 {
-        None
-    } else {
-        Some(crate::errno::get())
-    }
+/// Returns whether the file described by `fd` carries any extended ACL
+/// entries beyond the basic owner/group/other triple — we refuse to
+/// replace such files so the rewrite never silently drops an ACL.
+///
+/// Linux: `flistxattr` will list `system.posix_acl_access` when a
+/// non-default ACL is set. macOS: the same attribute namespace is called
+/// `com.apple.acl.text`. Any xattr at all is enough to warrant a refusal.
+fn has_extended_acl(fd: libc::c_int) -> bool {
+    // SAFETY: `fd` is open.
+    let n = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
+    n > 0
 }
 
-/// Builds an error result and unlinks the staging file, reporting any
-/// cleanup failure too.
-fn abort_replace(parent: libc::c_int, tmp_name: &[u8], reason: &str) -> *const u8 {
-    match cleanup_tmp(parent, tmp_name) {
-        None => err_reason(reason),
-        Some(c) => err_with_cleanup(reason, c),
-    }
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    // Darwin's `flistxattr` takes an extra `options` argument.
+    fn flistxattr(
+        fd: libc::c_int,
+        namebuf: *mut libc::c_char,
+        size: libc::size_t,
+        options: libc::c_int,
+    ) -> libc::ssize_t;
 }
 
-/// Like [`abort_replace`] but for an `errno`-shaped reason.
-fn abort_replace_errno(parent: libc::c_int, tmp_name: &[u8], errno: libc::c_int) -> *const u8 {
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+fn has_extended_acl_macos(fd: libc::c_int) -> bool {
+    // SAFETY: `fd` is open.
+    unsafe { flistxattr(fd, std::ptr::null_mut(), 0, 0) > 0 }
+}
+
+/// Unlinks the staging artefact(s) from the parent directory, bubbling up
+/// the first cleanup `errno` so the caller can report it.
+fn cleanup_stage(
+    parent: libc::c_int,
+    stage_dir_fd: libc::c_int,
+    stage_dir_name: &[u8],
+    tmp_name: &[u8],
+) -> Option<libc::c_int> {
+    let mut first: Option<libc::c_int> = None;
+    // SAFETY: args valid.
+    if unsafe { libc::unlinkat(stage_dir_fd, tmp_name.as_ptr().cast(), 0) } != 0 {
+        let e = crate::errno::get();
+        if e != libc::ENOENT && first.is_none() {
+            first = Some(e);
+        }
+    }
+    if unsafe { libc::unlinkat(parent, stage_dir_name.as_ptr().cast(), libc::AT_REMOVEDIR) } != 0 {
+        let e = crate::errno::get();
+        if first.is_none() {
+            first = Some(e);
+        }
+    }
+    first
+}
+
+/// Emits `"E:<errno>:<reason>"` (with a trailing `"; cleanup failed: ..."`
+/// suffix when a staging-directory unlink itself failed).
+fn abort_with(
+    parent: libc::c_int,
+    stage_dir_fd: libc::c_int,
+    stage_dir_name: &[u8],
+    tmp_name: &[u8],
+    errno: libc::c_int,
+) -> *const u8 {
     let reason = IoErrKind::from_errno(errno).reason();
-    match cleanup_tmp(parent, tmp_name) {
+    match cleanup_stage(parent, stage_dir_fd, stage_dir_name, tmp_name) {
         None => alloc_c_str(format!("E:{errno}:{reason}").as_bytes()),
         Some(c) => {
             let cr = IoErrKind::from_errno(c).reason();
@@ -431,28 +640,64 @@ fn abort_replace_errno(parent: libc::c_int, tmp_name: &[u8], errno: libc::c_int)
     }
 }
 
-/// `ty_fmt_replace_file(path, expected_old, new_text) -> c_str`
+fn abort_with_reason(
+    parent: libc::c_int,
+    stage_dir_fd: libc::c_int,
+    stage_dir_name: &[u8],
+    tmp_name: &[u8],
+    reason: &str,
+) -> *const u8 {
+    match cleanup_stage(parent, stage_dir_fd, stage_dir_name, tmp_name) {
+        None => err_reason(reason),
+        Some(c) => err_with_cleanup(reason, c),
+    }
+}
+
+/// Parses `expected_identity` of the shape `"<dev>:<ino>:<mode>"` from
+/// Typhoon (where the snapshot stored those exact three decimal tokens).
+fn parse_identity(s: &[u8]) -> Option<(u64, u64, u32)> {
+    let text = std::str::from_utf8(s).ok()?;
+    let mut parts = text.splitn(3, ':');
+    let dev: u64 = parts.next()?.parse().ok()?;
+    let ino: u64 = parts.next()?.parse().ok()?;
+    let mode: u32 = parts.next()?.parse().ok()?;
+    Some((dev, ino, mode))
+}
+
+/// `ty_fmt_replace_file(path, expected_identity, expected_old, new_text) -> c_str`
+///
+/// `expected_identity` is `"<dev>:<ino>:<mode>"` as produced by the matching
+/// `read_nofollow` snapshot. The call succeeds only when, at the pre-rename
+/// verification, `base` still names the same regular file with that
+/// identity, `st_nlink == 1`, no extended ACL beyond the basic triple, and
+/// the on-disk bytes equal `expected_old`.
 ///
 /// # Safety
 ///
-/// `path`, `expected_old` and `new_text` must be NUL-terminated or null.
+/// All pointers must be NUL-terminated or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn typhoon_fmt_replace_file(
     path: *const u8,
+    expected_identity: *const u8,
     expected_old: *const u8,
     new_text: *const u8,
 ) -> *const u8 {
     ty_rt_flush_stdout();
-    if path.is_null() || expected_old.is_null() || new_text.is_null() {
+    if path.is_null() || expected_identity.is_null() || expected_old.is_null() || new_text.is_null()
+    {
         return err_reason("null argument");
     }
-    // SAFETY: Caller guarantees all three pointers are NUL-terminated.
+    // SAFETY: Caller guarantees all pointers are NUL-terminated.
     let path_b = unsafe { CStr::from_ptr(path.cast()) }.to_bytes();
+    let identity_b = unsafe { CStr::from_ptr(expected_identity.cast()) }.to_bytes();
     let expected_b = unsafe { CStr::from_ptr(expected_old.cast()) }.to_bytes();
     let new_b = unsafe { CStr::from_ptr(new_text.cast()) }.to_bytes();
     if path_b.is_empty() {
         return err_reason("empty path");
     }
+    let Some((exp_dev, exp_ino, exp_mode)) = parse_identity(identity_b) else {
+        return err_reason("malformed identity token");
+    };
 
     let (parent_fd, base) = match open_parent_and_base(path_b) {
         Ok(p) => p,
@@ -470,121 +715,225 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     if st.st_nlink != 1 {
         return err_reason("multiple hard links");
     }
+    let orig_mode = st.st_mode & 0o7777;
+    if orig_mode & 0o222 == 0 {
+        return err_reason("read-only file");
+    }
+    if (st.st_mode & 0o7000) != 0 {
+        return err_reason("refusing to replace setuid/setgid/sticky file");
+    }
     let orig_dev = st.st_dev;
     let orig_ino = st.st_ino;
-    let orig_mode = st.st_mode & 0o7777;
+    let orig_uid = st.st_uid;
+    let orig_gid = st.st_gid;
 
-    // Writability probe. `O_RDWR | O_NOFOLLOW` refuses `0o444` for non-root.
-    // `root` always passes the DAC check, so also check the mode bits.
+    // Writability probe. `O_RDWR | O_NOFOLLOW` rejects `0o444` for non-root;
+    // `geteuid() == 0` plus the earlier mode check covers root. The fd
+    // doubles as the handle we re-use for the pre-rename verification, so
+    // nothing can swap `base` out from under us after this point.
     // SAFETY: both arguments valid.
-    let probe = unsafe {
+    let verify_fd = unsafe {
         libc::openat(
             parent,
             base.as_ptr().cast(),
-            libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDWR | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
         )
     };
-    if probe < 0 {
+    if verify_fd < 0 {
         let e = crate::errno::get();
         if e == libc::EACCES || e == libc::EROFS || e == libc::EPERM {
             return err_reason("read-only file");
         }
         return err_tag(e);
     }
-    // SAFETY: `probe` is a valid open fd.
-    unsafe { libc::close(probe) };
-    // SAFETY: `getuid` is always safe.
-    if unsafe { libc::getuid() } == 0 && (orig_mode & 0o222) == 0 {
-        return err_reason("read-only file");
+    let vg = RawFdGuard(verify_fd);
+    // Refuse any file with an ACL beyond the basic owner/group/other
+    // triple: `fchmod` would silently drop entries, leaving the rewritten
+    // file more permissive or less restricted than the original.
+    if has_extended_acl(vg.0) {
+        return err_reason("refusing to replace file with extended ACL");
     }
 
-    let (tmp_fd, tmp_name) = match create_tmp_file(parent) {
+    // Create a 0o700 private staging directory next to the source so the
+    // replacement content is never readable by other users on the system,
+    // even transiently.
+    let (stage_dir, stage_dir_name) = match create_stage_dir(parent) {
         Ok(v) => v,
         Err(e) => return err_tag(e),
     };
-    let tmp_guard = RawFdGuard(tmp_fd);
+    let stage_dir_fd = stage_dir.0;
 
-    // Write everything into the temp file.
-    let mut to_write: &[u8] = new_b;
-    while !to_write.is_empty() {
-        // SAFETY: `tmp_guard.0` is a valid open fd.
-        let n = unsafe { libc::write(tmp_guard.0, to_write.as_ptr().cast(), to_write.len()) };
-        if n < 0 {
-            let e = crate::errno::get();
-            if e == libc::EINTR {
-                continue;
-            }
-            drop(tmp_guard);
-            return abort_replace_errno(parent, &tmp_name, e);
-        }
-        if n == 0 {
-            drop(tmp_guard);
-            return abort_replace(parent, &tmp_name, "short write");
-        }
-        to_write = &to_write[n as usize..];
-    }
-    // SAFETY: `tmp_guard.0` is open; `fchmod` is safe on an owned fd.
-    if unsafe { libc::fchmod(tmp_guard.0, orig_mode) } != 0 {
-        let e = crate::errno::get();
-        drop(tmp_guard);
-        return abort_replace_errno(parent, &tmp_name, e);
-    }
-    // SAFETY: `into_raw` transfers ownership; `close` consumes it.
-    let close_rc = unsafe { libc::close(tmp_guard.into_raw()) };
-    if close_rc != 0 {
-        let e = crate::errno::get();
-        return abort_replace_errno(parent, &tmp_name, e);
-    }
-
-    // Final verification: re-open `base` and compare identity + bytes.
-    // SAFETY: both arguments valid.
-    let verify_fd = unsafe {
+    // Create the output file inside the staging directory as `out`.
+    let out_name: &[u8] = b"out\0";
+    // SAFETY: `stage_dir_fd` is a valid dir fd; `out_name` is NUL-terminated.
+    let tmp_fd = unsafe {
         libc::openat(
-            parent,
-            base.as_ptr().cast(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            stage_dir_fd,
+            out_name.as_ptr().cast(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
         )
     };
-    if verify_fd < 0 {
+    if tmp_fd < 0 {
         let e = crate::errno::get();
-        return abort_replace_errno(parent, &tmp_name, e);
+        return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
     }
-    let vg = RawFdGuard(verify_fd);
+    let tmp_guard = RawFdGuard(tmp_fd);
+
+    if let Err(e) = write_all_chunked(tmp_guard.0, new_b) {
+        drop(tmp_guard);
+        return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
+    }
+    // Propagate the original ownership — the staging file is created as
+    // the effective uid/gid; if the source belongs to someone else we
+    // `fchown` here (root only; unprivileged users would get `EPERM`).
+    // SAFETY: zero-init stat buffer is valid.
+    let mut tmp_st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `tmp_guard.0` is open and `tmp_st` is writable.
+    if unsafe { libc::fstat(tmp_guard.0, &mut tmp_st) } != 0 {
+        let e = crate::errno::get();
+        drop(tmp_guard);
+        return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
+    }
+    if tmp_st.st_uid != orig_uid || tmp_st.st_gid != orig_gid {
+        // SAFETY: `tmp_guard.0` is open.
+        if unsafe { libc::fchown(tmp_guard.0, orig_uid, orig_gid) } != 0 {
+            let e = crate::errno::get();
+            drop(tmp_guard);
+            return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
+        }
+        // Re-stat to confirm `fchown` stuck.
+        // SAFETY: as above.
+        if unsafe { libc::fstat(tmp_guard.0, &mut tmp_st) } != 0 {
+            let e = crate::errno::get();
+            drop(tmp_guard);
+            return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
+        }
+        if tmp_st.st_uid != orig_uid || tmp_st.st_gid != orig_gid {
+            drop(tmp_guard);
+            return abort_with_reason(
+                parent,
+                stage_dir_fd,
+                &stage_dir_name,
+                out_name,
+                "could not restore owner/group",
+            );
+        }
+    }
+    // SAFETY: `tmp_guard.0` is open.
+    if unsafe { libc::fchmod(tmp_guard.0, orig_mode & 0o777) } != 0 {
+        let e = crate::errno::get();
+        drop(tmp_guard);
+        return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
+    }
+    // SAFETY: as above.
+    if unsafe { libc::fstat(tmp_guard.0, &mut tmp_st) } != 0 {
+        let e = crate::errno::get();
+        drop(tmp_guard);
+        return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
+    }
+    if (tmp_st.st_mode & 0o777) != (orig_mode & 0o777)
+        || (tmp_st.st_mode & libc::S_IFMT) != libc::S_IFREG
+        || tmp_st.st_nlink != 1
+    {
+        drop(tmp_guard);
+        return abort_with_reason(
+            parent,
+            stage_dir_fd,
+            &stage_dir_name,
+            out_name,
+            "staging file lost its mode",
+        );
+    }
+    // SAFETY: `into_raw` transfers ownership.
+    if unsafe { libc::close(tmp_guard.into_raw()) } != 0 {
+        let e = crate::errno::get();
+        return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
+    }
+
+    // Pre-rename verification: through the fd we held across the probe,
+    // confirm `(dev, ino, mode)` match the identity we snapshotted and the
+    // bytes still equal `expected_old`. `fstatat(parent, base,
+    // AT_SYMLINK_NOFOLLOW)` on top confirms the directory entry currently
+    // resolves to the same inode — catching a concurrent unlink/relink.
     // SAFETY: zero-init stat buffer is valid.
     let mut vst: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `vg.0` is open; `vst` is writable.
+    // SAFETY: `vg.0` is open and `vst` is writable.
     if unsafe { libc::fstat(vg.0, &mut vst) } != 0 {
         let e = crate::errno::get();
-        return abort_replace_errno(parent, &tmp_name, e);
+        return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
     }
-    if vst.st_dev != orig_dev
-        || vst.st_ino != orig_ino
-        || (vst.st_mode & 0o7777) != orig_mode
+    if (vst.st_dev as u64) != exp_dev
+        || (vst.st_ino as u64) != exp_ino
+        || (vst.st_mode & 0o7777) != exp_mode
         || (vst.st_mode & libc::S_IFMT) != libc::S_IFREG
+        || vst.st_nlink != 1
+        || vst.st_dev != orig_dev
+        || vst.st_ino != orig_ino
     {
-        return abort_replace(parent, &tmp_name, "file changed on disk during formatting");
+        return abort_with_reason(
+            parent,
+            stage_dir_fd,
+            &stage_dir_name,
+            out_name,
+            "file changed on disk during formatting",
+        );
     }
     let cur_bytes = match read_all(vg.0) {
         Ok(b) => b,
-        Err(e) => return abort_replace_errno(parent, &tmp_name, e),
+        Err(e) => return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e),
     };
-    drop(vg);
     if cur_bytes != expected_b {
-        return abort_replace(parent, &tmp_name, "file changed on disk during formatting");
+        return abort_with_reason(
+            parent,
+            stage_dir_fd,
+            &stage_dir_name,
+            out_name,
+            "file changed on disk during formatting",
+        );
     }
-    // SAFETY: `parent` is a valid dir fd; `tmp_name` and `base` are both
-    // NUL-terminated and reference entries in that directory.
+    // Directory-entry re-check: the fd pins the inode, but the entry
+    // itself could have been unlinked or pointed at a different inode.
+    let dir_st = match fstatat_nofollow(parent, &base) {
+        Ok(s) => s,
+        Err(e) => return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e),
+    };
+    if dir_st.st_dev != orig_dev
+        || dir_st.st_ino != orig_ino
+        || (dir_st.st_mode & 0o7777) != orig_mode
+        || dir_st.st_nlink != 1
+    {
+        return abort_with_reason(
+            parent,
+            stage_dir_fd,
+            &stage_dir_name,
+            out_name,
+            "file changed on disk during formatting",
+        );
+    }
+
+    // Publish by renaming `<stage_dir>/out -> <parent>/<base>`.
+    // SAFETY: all four arguments are valid.
     if unsafe {
         libc::renameat(
-            parent,
-            tmp_name.as_ptr().cast(),
+            stage_dir_fd,
+            out_name.as_ptr().cast(),
             parent,
             base.as_ptr().cast(),
         )
     } != 0
     {
         let e = crate::errno::get();
-        return abort_replace_errno(parent, &tmp_name, e);
+        return abort_with(parent, stage_dir_fd, &stage_dir_name, out_name, e);
     }
+    // The `out` entry no longer exists; take down the staging directory.
+    // SAFETY: parent + stage_dir_name valid.
+    if unsafe { libc::unlinkat(parent, stage_dir_name.as_ptr().cast(), libc::AT_REMOVEDIR) } != 0 {
+        let e = crate::errno::get();
+        let cr = IoErrKind::from_errno(e).reason();
+        return alloc_c_str(format!("E:{e}:{cr}").as_bytes());
+    }
+    drop(vg);
+    drop(stage_dir);
     alloc_c_str(b"")
 }

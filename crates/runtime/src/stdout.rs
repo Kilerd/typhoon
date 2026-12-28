@@ -336,7 +336,7 @@ pub unsafe extern "C" fn typhoon_fmt_write_stdout(text: *const u8) -> libc::c_in
             unsafe { libc::write(1, ptr, len) }
         });
         match res {
-            Ok(0) => return 0,
+            Ok(0) => return -libc::EIO,
             Ok(n) => {
                 let step = n.min(data.len());
                 data = &data[step..];

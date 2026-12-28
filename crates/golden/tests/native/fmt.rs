@@ -55,7 +55,21 @@ pub(super) fn tests() -> Vec<Test> {
         fmt_stdout_append_preserves_prefix,
         fmt_rejects_unsearchable_directory,
         fmt_crlf_file_round_trips,
+        fmt_unicode_filename_formats_in_place,
+        fmt_non_utf8_filename_in_directory_rejected,
+        fmt_stdin_nul_is_rejected,
+        fmt_trailing_slash_on_regular_file_rejected,
+        fmt_stdout_root_directory_rejected,
+        fmt_refuses_file_with_setuid_bit,
     ]
+}
+
+/// The canonical form of `scratch.path()`, with every intermediate symlink
+/// resolved (`/var` → `/private/var` on macOS). The test's own symbolic-link
+/// fixtures must sit under this real root so they don't get flagged as
+/// "intermediate symlink" by the walker.
+fn canon_root(scratch: &Scratch) -> PathBuf {
+    std::fs::canonicalize(scratch.path()).unwrap_or_else(|_| scratch.path().to_path_buf())
 }
 
 fn command(cc: &Compiler, args: &[&str]) -> Command {
@@ -335,11 +349,12 @@ fn fmt_deduplicates_dot_dot_aliases(cc: &Compiler) {
     // `a.ty` and `sub/../a.ty` name the same inode via different displays:
     // only the first display should appear once in the --check output.
     let dir = Scratch::new("fmt-dedup-dotdot");
-    let sub = dir.join("sub");
+    let root = canon_root(&dir);
+    let sub = root.join("sub");
     std::fs::create_dir_all(&sub).expect("mkdir sub");
-    let a = dir.join("a.ty");
+    let a = root.join("a.ty");
     write(&a, NEEDS_FORMAT);
-    let alias_display = dir.join("sub/../a.ty");
+    let alias_display = root.join("sub/../a.ty");
     let out = ended(&mut command(
         cc,
         &["fmt", "--check", utf8(&a), utf8(&alias_display)],
@@ -402,13 +417,14 @@ fn fmt_refuses_intermediate_symlink(cc: &Compiler) {
     // intermediate link. The real file stays byte-for-byte.
     use std::os::unix::fs::symlink;
     let dir = Scratch::new("fmt-sym-middle");
-    let real_dir = dir.join("real");
+    let root = canon_root(&dir);
+    let real_dir = root.join("real");
     std::fs::create_dir_all(&real_dir).expect("mkdir real");
     let real_file = real_dir.join("x.ty");
     write(&real_file, NEEDS_FORMAT);
-    let alias = dir.join("alias");
+    let alias = root.join("alias");
     symlink(&real_dir, &alias).expect("create an alias");
-    let via_alias = dir.join("alias/x.ty");
+    let via_alias = root.join("alias/x.ty");
     let out = ended(&mut command(cc, &["fmt", utf8(&via_alias)]));
     assert_eq!(out.code, 1, "stderr: {}", out.stderr);
     assert!(
@@ -426,10 +442,11 @@ fn fmt_refuses_intermediate_symlink(cc: &Compiler) {
 fn fmt_refuses_trailing_slash_symlink(cc: &Compiler) {
     use std::os::unix::fs::symlink;
     let dir = Scratch::new("fmt-sym-trail");
-    let real_dir = dir.join("real");
+    let root = canon_root(&dir);
+    let real_dir = root.join("real");
     std::fs::create_dir_all(&real_dir).expect("mkdir real");
     write(&real_dir.join("x.ty"), NEEDS_FORMAT);
-    let alias = dir.join("alias");
+    let alias = root.join("alias");
     symlink(&real_dir, &alias).expect("alias");
     // The trailing-slash form `alias/` would normally resolve the link;
     // the formatter must refuse it just as it refuses `alias`.
@@ -447,12 +464,13 @@ fn fmt_refuses_trailing_slash_symlink(cc: &Compiler) {
 fn fmt_refuses_dot_suffix_symlink(cc: &Compiler) {
     use std::os::unix::fs::symlink;
     let dir = Scratch::new("fmt-sym-dot");
-    let real_dir = dir.join("real");
+    let root = canon_root(&dir);
+    let real_dir = root.join("real");
     std::fs::create_dir_all(&real_dir).expect("mkdir real");
     write(&real_dir.join("x.ty"), NEEDS_FORMAT);
-    let alias = dir.join("alias");
+    let alias = root.join("alias");
     symlink(&real_dir, &alias).expect("alias");
-    let via_dot = dir.join("alias").join(".");
+    let via_dot = root.join("alias").join(".");
     let out = ended(&mut command(cc, &["fmt", utf8(&via_dot)]));
     assert_eq!(out.code, 1, "stderr: {}", out.stderr);
     assert!(
@@ -716,11 +734,131 @@ fn fmt_crlf_file_round_trips(cc: &Compiler) {
     assert_eq!(read(&a), CANONICAL);
 }
 
-// Silence unused-import warnings for helpers only used in root-only paths.
+fn fmt_unicode_filename_formats_in_place(cc: &Compiler) {
+    // A non-ASCII UTF-8 filename and an emoji both survive the directory
+    // walker's byte-level list parser: the `--check` report names each
+    // once and an in-place format rewrites each to canonical.
+    let dir = Scratch::new("fmt-unicode");
+    let root = canon_root(&dir);
+    let a = root.join("中.ty");
+    let b = root.join("🍉.ty");
+    write(&a, NEEDS_FORMAT);
+    write(&b, NEEDS_FORMAT);
+    let out = ended(&mut command(cc, &["fmt", "--check", utf8(&root)]));
+    assert_eq!(out.code, 1, "stderr: {}", out.stderr);
+    assert!(
+        out.stdout.contains("中.ty") && out.stdout.contains("🍉.ty"),
+        "report must name both unicode files:\n{}",
+        out.stdout,
+    );
+    let out2 = ended(&mut command(cc, &["fmt", utf8(&root)]));
+    assert_eq!(out2.code, 0, "stderr: {}", out2.stderr);
+    assert_eq!(read(&a), CANONICAL, "中.ty must be formatted");
+    assert_eq!(read(&b), CANONICAL, "🍉.ty must be formatted");
+}
+
+fn fmt_non_utf8_filename_in_directory_rejected(cc: &Compiler) {
+    // A file whose name is not valid UTF-8 must stop the walker with a
+    // clear error instead of a lossy-decode replacement that merges two
+    // distinct names onto one display.
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let dir = Scratch::new("fmt-bad-utf8");
+    let root = canon_root(&dir);
+    let a = root.join("a.ty");
+    write(&a, NEEDS_FORMAT);
+    let mut raw_name = OsString::from_vec(vec![b'b', 0xFF, b'.', b't', b'y']);
+    let mut bad = root.clone();
+    bad.push(&raw_name);
+    raw_name.clear();
+    let _ = std::fs::write(&bad, NEEDS_FORMAT);
+    // Only assert if we were actually able to create the non-UTF-8 name
+    // (some filesystems forbid raw bytes outright); if creation failed,
+    // the test is a no-op rather than a false red.
+    if !bad.exists() {
+        return;
+    }
+    let out = ended(&mut command(cc, &["fmt", "--check", utf8(&root)]));
+    assert_eq!(
+        out.code, 1,
+        "non-UTF-8 dir entry must be rejected; stderr={}",
+        out.stderr,
+    );
+}
+
+fn fmt_stdin_nul_is_rejected(cc: &Compiler) {
+    // An interior NUL would blow up at the `ffi.rs` c_str boundary with
+    // a panic:101 under the old code; the subcommand must refuse it at
+    // the source-level with exit 1.
+    let out = ended_stdin(&mut command(cc, &["fmt", "-"]), b"fn main() {}\n\0\n");
+    assert_eq!(out.code, 1, "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("NUL"),
+        "stderr must name the NUL byte: {}",
+        out.stderr,
+    );
+}
+
+fn fmt_trailing_slash_on_regular_file_rejected(cc: &Compiler) {
+    // `fmt a.ty/` asks for the file as a directory; inspect_path must
+    // refuse rather than silently write the regular file.
+    let dir = Scratch::new("fmt-trailing-slash");
+    let root = canon_root(&dir);
+    let a = root.join("a.ty");
+    write(&a, NEEDS_FORMAT);
+    let mut as_dir = PathBuf::from(utf8(&a));
+    as_dir.push("");
+    let out = ended(&mut command(cc, &["fmt", utf8(&as_dir)]));
+    assert_eq!(out.code, 1, "stderr: {}", out.stderr);
+    assert_eq!(read(&a), NEEDS_FORMAT, "the file must stay byte-for-byte");
+}
+
+fn fmt_stdout_root_directory_rejected(cc: &Compiler) {
+    // `fmt --stdout /` asks the subcommand to print a directory;
+    // inspect_path classifies `/` as a directory and the subcommand
+    // refuses with a usage error (exit 2).
+    let out = ended(&mut command(cc, &["fmt", "--stdout", "/"]));
+    assert_eq!(out.code, 2, "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("directory"),
+        "stderr must explain: {}",
+        out.stderr,
+    );
+}
+
+fn fmt_refuses_file_with_setuid_bit(cc: &Compiler) {
+    // A file with `setuid`/`setgid`/`sticky` bits must never be rewritten
+    // through the atomic replace: the new file would not carry the bit
+    // and the rewrite would silently change program-level security.
+    // Non-root only (setting the bit requires root on most kernels).
+    if is_root() {
+        return;
+    }
+    let dir = Scratch::new("fmt-sgid");
+    let root = canon_root(&dir);
+    let a = root.join("a.ty");
+    write(&a, NEEDS_FORMAT);
+    // Try to set the sticky or setgid bit; if the system refuses, skip
+    // rather than falsely pass.
+    if std::fs::set_permissions(&a, PermissionsExt::from_mode(0o2644)).is_err() {
+        return;
+    }
+    let st = std::fs::metadata(&a).unwrap().mode() & 0o7777;
+    if st & 0o7000 == 0 {
+        return;
+    }
+    let out = ended(&mut command(cc, &["fmt", utf8(&a)]));
+    assert_eq!(out.code, 1, "stderr: {}", out.stderr);
+    assert_eq!(read(&a), NEEDS_FORMAT, "setgid file must stay");
+    let after = std::fs::metadata(&a).unwrap().mode() & 0o7777;
+    assert_eq!(after, st, "mode bits must survive");
+}
+
+// Keep `unprivileged` referenced so clippy does not complain about an
+// otherwise-unused import; the existing tests use `is_root()` directly.
 #[allow(dead_code)]
-fn _unused(cc: &Compiler) {
-    let _ = unprivileged;
-    let _ = cc;
+fn _unprivileged_ref(cmd: &mut Command) {
+    let _ = unprivileged(cmd);
 }
 
 use std::os::unix::fs::MetadataExt;

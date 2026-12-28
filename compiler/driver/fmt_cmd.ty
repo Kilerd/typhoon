@@ -11,11 +11,12 @@
 #         options, `-` mixed with other paths, …).
 #
 # The filesystem primitives are exposed by the runtime in `extern rt { ... }`:
-# every one of them walks the path a component at a time with
-# `O_NOFOLLOW` so no intermediate symlink can be resolved, reads and writes
-# relative to a `parent_fd` so the bytes we snapshot can never be swapped for
-# another file between the snapshot and the `renameat`, and reports failures
-# as a tagged `c_str` that the subcommand turns back into a `fmt_error`.
+# every one of them walks the path a component at a time with `O_NOFOLLOW`
+# so no intermediate symlink can be resolved, reads and writes relative to
+# a `parent_fd`, snapshots the file identity `(dev, ino, mode)` on read so
+# the final `renameat` can refuse to publish on top of a mid-flight
+# unlink/relink, and reports failures as a tagged `c_str` that the
+# subcommand turns back into a `fmt_error`.
 
 import std.io;
 
@@ -31,7 +32,12 @@ extern rt {
     fn typhoon_fmt_inspect_path(path: c_str) -> c_str;
     fn typhoon_fmt_list_dir_nofollow(path: c_str) -> c_str;
     fn typhoon_fmt_read_nofollow(path: c_str) -> c_str;
-    fn typhoon_fmt_replace_file(path: c_str, expected_old: c_str, new_text: c_str) -> c_str;
+    fn typhoon_fmt_replace_file(
+        path: c_str,
+        expected_identity: c_str,
+        expected_old: c_str,
+        new_text: c_str,
+    ) -> c_str;
 }
 
 # What the caller asked for on the command line.
@@ -184,6 +190,49 @@ struct ListEntry {
     ino: str
 }
 
+# Reads one ASCII byte token from `bs[i..]`, stopping at `stop` (space or
+# colon). Returns `(end, text)` where `end` is the position of `stop`;
+# the caller advances past it. Any non-ASCII byte in the token makes the
+# parse fail with `None`.
+fn read_ascii_token(bs: bytes, start: int, stop: int) -> tuple<int, str> | None {
+    let n = len(bs);
+    let mut j = start;
+    while j < n and bs[j] != stop {
+        let b = bs[j];
+        if b < 0x20 or b >= 0x80 {
+            return None;
+        }
+        j += 1;
+    }
+    if j >= n {
+        return None;
+    }
+    let slice: bytes = bs[start:j];
+    let text_r = slice.decode();
+    if text_r is Err {
+        return None;
+    }
+    let text: str = text_r;
+    return (j, text);
+}
+
+# Parses `<digits>` as a non-negative decimal int, rejecting empty and any
+# non-digit byte.
+fn parse_decimal(text: str) -> int | None {
+    let bs = text.encode();
+    if len(bs) == 0 {
+        return None;
+    }
+    let mut n = 0;
+    for b in bs {
+        if b < 0x30 or b > 0x39 {
+            return None;
+        }
+        n = n * 10 + (b - 0x30);
+    }
+    return n;
+}
+
 fn parse_list(text: str) -> ListResult {
     if text == "L:" {
         return ListResult.Symlink;
@@ -194,36 +243,64 @@ fn parse_list(text: str) -> ListResult {
     if not text.startswith("OK\n") {
         return ListResult.Error(message=f"unknown list result `{text}`");
     }
-    let body = text[3:];
+    # Parse strictly on bytes so a filename that happens to contain `\n`
+    # inside its declared `byte_len` payload still ends up in the right
+    # entry, and so a non-UTF-8 byte sequence (which the Rust side
+    # already refused) is rejected a second time if it somehow slipped
+    # through.
+    let full = text.encode();
+    let total = len(full);
+    let mut i = 3;
     let entries: list<ListEntry> = [];
-    let mut i = 0;
-    let bs = body.encode();
-    let n = len(bs);
-    while i < n {
-        # parse "<kind> <dev> <ino> <len>:<name>\n"
-        let mut line_end = i;
-        while line_end < n and bs[line_end] != 0x0A {
-            line_end += 1;
-        }
-        let raw_line = body[i:line_end];
-        i = line_end + 1;
-        if raw_line == "" {
+    while i < total {
+        if full[i] == 0x0A {
+            i += 1;
             continue;
         }
-        let parts = raw_line.split(" ");
-        if len(parts) < 4 {
-            return ListResult.Error(message=f"malformed list entry `{raw_line}`");
+        # kind (ASCII letter, followed by space)
+        let kind_r = read_ascii_token(full, i, 0x20);
+        if kind_r is None {
+            return ListResult.Error(message="malformed list entry: expected kind");
         }
-        let kind = parts[0];
-        let dev = parts[1];
-        let ino = parts[2];
-        let last = parts[3];
-        let colon = last.find(":");
-        if colon < 0 {
-            return ListResult.Error(message=f"malformed list entry `{raw_line}`");
+        let (k_end, kind) = kind_r;
+        i = k_end + 1;
+        let dev_r = read_ascii_token(full, i, 0x20);
+        if dev_r is None {
+            return ListResult.Error(message="malformed list entry: expected dev");
         }
-        let rest_prefix = f"{parts[0]} {parts[1]} {parts[2]} {last[:colon]}:";
-        let name = raw_line[len(rest_prefix):];
+        let (d_end, dev) = dev_r;
+        i = d_end + 1;
+        let ino_r = read_ascii_token(full, i, 0x20);
+        if ino_r is None {
+            return ListResult.Error(message="malformed list entry: expected ino");
+        }
+        let (in_end, ino) = ino_r;
+        i = in_end + 1;
+        let blen_r = read_ascii_token(full, i, 0x3A);
+        if blen_r is None {
+            return ListResult.Error(message="malformed list entry: expected byte_len");
+        }
+        let (bl_end, blen_text) = blen_r;
+        i = bl_end + 1;
+        let blen_opt = parse_decimal(blen_text);
+        if blen_opt is None {
+            return ListResult.Error(message=f"malformed byte_len `{blen_text}`");
+        }
+        let blen: int = blen_opt;
+        if i + blen > total {
+            return ListResult.Error(message="truncated list entry");
+        }
+        let name_bytes: bytes = full[i:i + blen];
+        i = i + blen;
+        if i >= total or full[i] != 0x0A {
+            return ListResult.Error(message="list entry not newline-terminated");
+        }
+        i += 1;
+        let name_r = name_bytes.decode();
+        if name_r is Err {
+            return ListResult.Error(message="list entry has non-UTF-8 name");
+        }
+        let name: str = name_r;
         entries.append(ListEntry(name=name, kind=kind, dev=dev, ino=ino));
     }
     return ListResult.Entries(entries=entries);
@@ -245,9 +322,21 @@ fn write_to_stdout(text: str) -> Result<None, Failure> {
     return Ok(None);
 }
 
-# Reads `path` without following any symlink on the way. Returns the file
-# content on `Ok`, otherwise a `fmt_error` with the `read_nofollow` reason.
-fn snapshot_path(path: str) -> Result<str, Failure> {
+# A snapshot of a source file: its content and the `(dev, ino, mode)`
+# identity token the runtime uses to refuse to publish on top of a
+# mid-flight unlink / relink.
+struct Snapshot {
+    identity: str
+    content: str
+}
+
+# Reads `path` without following any symlink on the way. On `Ok` returns a
+# `Snapshot`; on `Err` a `fmt_error` with the `read_nofollow` reason.
+#
+# The runtime reply is `"OK:<dev>:<ino>:<mode>\n<contents>"`. The header
+# lets `commit_write` later ask the runtime to require the same identity
+# at `renameat` time.
+fn snapshot_path(path: str) -> Result<Snapshot, Failure> {
     let text = rt.typhoon_fmt_read_nofollow(path);
     if text.startswith("E:") {
         let (_, reason) = parse_error(text[2:]);
@@ -256,8 +345,20 @@ fn snapshot_path(path: str) -> Result<str, Failure> {
         }
         return Err(io_failure(path, "read", reason));
     }
-    if text.startswith("OK\n") {
-        return Ok(text[3:]);
+    if text.startswith("OK:") {
+        let bs = text.encode();
+        let n = len(bs);
+        # Find the first `\n`.
+        let mut nl = 3;
+        while nl < n and bs[nl] != 0x0A {
+            nl += 1;
+        }
+        if nl >= n {
+            return Err(io_failure(path, "read", "runtime reply missing header newline"));
+        }
+        let identity = text[3:nl];
+        let content = text[nl + 1:];
+        return Ok(Snapshot(identity=identity, content=content));
     }
     return Err(io_failure(path, "read", "unexpected runtime reply"));
 }
@@ -285,11 +386,11 @@ fn format_one(path: str, text: str) -> Result<str, Failure> {
 # refuses to follow any symbolic link on the way, refuses a multi-hardlinked
 # file, refuses a read-only file, preserves the original permission bits
 # and verifies `(dev, ino, mode, bytes)` just before `renameat`.
-fn commit_write(path: str, snapshot: str, formatted: str) -> Result<bool, Failure> {
-    if formatted == snapshot {
+fn commit_write(path: str, snap: Snapshot, formatted: str) -> Result<bool, Failure> {
+    if formatted == snap.content {
         return Ok(False);
     }
-    let out = rt.typhoon_fmt_replace_file(path, snapshot, formatted);
+    let out = rt.typhoon_fmt_replace_file(path, snap.identity, snap.content, formatted);
     if out == "" {
         return Ok(True);
     }
@@ -444,8 +545,8 @@ fn process_one(
 ) -> Result<None, Failure> {
     tally.seen += 1;
     let path = cand.display;
-    let snapshot = snapshot_path(path)?;
-    let formatted_r = format_one(path, snapshot);
+    let snap = snapshot_path(path)?;
+    let formatted_r = format_one(path, snap.content);
     if formatted_r is Err {
         tally.rejected += 1;
         return Err(formatted_r);
@@ -455,13 +556,13 @@ fn process_one(
         return write_to_stdout(formatted);
     }
     if req.check {
-        if formatted != snapshot {
+        if formatted != snap.content {
             tally.would_change += 1;
             tally.out_paths.append(path);
         }
         return Ok(None);
     }
-    let changed = commit_write(path, snapshot, formatted)?;
+    let changed = commit_write(path, snap, formatted)?;
     if changed {
         tally.changed += 1;
     }
@@ -479,6 +580,14 @@ fn run_stdin(req: FmtRequest) -> Result<int, Failure> {
         return Err(io_failure("<stdin>", "read from", text_result.message()));
     }
     let text: str = text_result;
+    # An interior NUL byte is a hard error, like it is for regular files:
+    # we never want `ffi.rs` to see a c_str with a NUL and panic 101.
+    let bs = text.encode();
+    for b in bs {
+        if b == 0 {
+            return Err(fmt_error("error: stdin content contains a NUL byte"));
+        }
+    }
     let sources = source_map.SourceMap.new();
     let file_id = sources.add("-", text);
     let diags = diag_types.DiagnosticBag.new();

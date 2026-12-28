@@ -392,29 +392,40 @@ loaded from that file's directory (`import geo.shapes` reads
 `geo/shapes.ty`), and its `fn main()` is the entry point. Any module can be
 compiled as an entry file on its own; its own `main` then runs.
 
-`fmt` accepts one or more files or directories. Directories are walked
+`fmt` accepts one or more files or directories, or the single argument
+`-` to read Typhoon source from stdin. Directories are walked
 recursively; hidden entries, `target/` and any entry that is a symbolic
 link are skipped, and the walker resolves every path one component at a
 time with `O_NOFOLLOW` so an intermediate link (`alias/x.ty`, a trailing
 slash on a directory link, `alias/.`) is refused along with the file or
 directory it names. Explicit paths may use any name — the `.ty` filter
 applies only to directory discovery; when a user names a file directly,
-its extension is not checked. Rewrites are atomic — a staging file in the
-same directory is written in full, its mode is `fchmod`-ed back to the
-source's original permission bits (`0o600` and `0o755` survive without
-`umask` widening or `S_IX*` loss), the parent fd re-opens the source and
-verifies `(dev, ino, mode, bytes)` match, then `renameat` publishes it —
-and a file whose output matches its current bytes is left untouched (its
-mtime is preserved). The formatter refuses to replace a read-only source
-file, a file with more than one hard link (replacement would silently sever
-the link relationship), and any path whose contents changed between the
-snapshot and the final verification.
-`--check` and `--stdout` are mutually exclusive; `--check` cannot read
-from stdin (`-`); `--stdout` takes exactly one input file and defaults to
-pure stdout output (no on-disk write). `-` must be the only argument when
-used, and always reads from stdin. A file that fails to parse is reported
-and left untouched; a `--check` run bails on the first I/O failure it hits
-rather than silently mislabelling later files.
+its extension is not checked. Rewrites are atomic — a private `0o700`
+staging directory is created next to the source, the formatted text is
+written into `out` inside it, `fchown` and `fchmod` restore the
+original `(uid, gid, mode)`, a pinned fd through the pre-rename
+verification confirms `(dev, ino, mode, bytes, nlink==1)` and that the
+source directory entry still resolves to the same inode, then
+`renameat` publishes `<stage>/out` on top of the source — a file whose
+output matches its current bytes is left untouched (its mtime is
+preserved). The formatter refuses to replace a read-only source file, a
+file with more than one hard link (replacement would silently sever the
+link relationship), a file carrying an extended ACL (replacement would
+silently drop the ACL entries), a file with `setuid`/`setgid`/sticky
+bits set, and any path whose contents or identity changed between the
+snapshot and the final verification. Stdout writes to a broken pipe
+follow the standard-stream policy: the process is ended by `SIGPIPE`
+(exit `141`), matching every other Typhoon subcommand.
+
+`--check` and `--stdout` are mutually exclusive except with `-`:
+`fmt --stdout -` is the same as `fmt -`. `--check` cannot read from
+stdin. `--stdout` takes exactly one input file (or `-`) and writes to
+stdout only. `-` is always the sole argument when used: mixing it with
+another path is a usage error. A file that fails to parse is reported
+and left untouched; a `--check` run bails on the first I/O failure it
+hits rather than silently mislabelling later files — any such failure
+discards the paths already printed so the final report is either empty
+or complete.
 
 Exit codes depend on the subcommand:
 
