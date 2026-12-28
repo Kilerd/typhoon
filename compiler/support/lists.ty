@@ -30,6 +30,17 @@ pub fn slice_str(xs: list<str>, start: int, end: int) -> list<str> {
     return out;
 }
 
+pub fn slice_bytes(xs: list<bytes>, start: int, end: int) -> list<bytes> {
+    let (lo, hi) = clamp_bounds(len(xs), start, end);
+    let out: list<bytes> = [];
+    let mut i = lo;
+    while i < hi {
+        out.append(xs[i]);
+        i += 1;
+    }
+    return out;
+}
+
 pub fn extend_int(dst: list<int>, src: list<int>) {
     let n = len(src);
     let mut i = 0;

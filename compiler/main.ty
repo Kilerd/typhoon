@@ -509,12 +509,16 @@ fn run_self_test() {
 }
 
 fn main() {
-    let args = env.args();
-    if len(args) == 1 and args[0] == "--self-test" {
+    let raw = env.args_bytes();
+    if len(raw) == 1 and raw[0] == b"--self-test" {
         run_self_test();
         return;
     }
-    let code = cli.run(args);
+    # `cli.run` reads the raw bytes directly: it strict-decodes each argument
+    # it needs as UTF-8 at the moment it needs it, so that `--help` and the
+    # first mistake short-circuit past arguments that come later, and the bytes
+    # after `--` for `run` reach the started program as they are.
+    let code = cli.run(raw);
     if code != 0 {
         process.exit(code);
     }

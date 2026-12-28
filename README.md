@@ -134,9 +134,9 @@ docker build --build-arg GIT_SHA="$(git rev-parse HEAD)" -t typhoon-site .
 docker run --rm -p 8080:8080 typhoon-site
 ```
 
-On a machine that is not x86-64, such as a Mac with Apple silicon, add
-`--platform linux/amd64` to both commands: the released compiler for Linux is for
-x86-64 only.
+The Dockerfile builds natively on `linux/amd64` and `linux/arm64`; the seed in
+[`.github/bootstrap-seed.json`](.github/bootstrap-seed.json) is pinned for both.
+Docker's Buildx picks the archive that matches `--platform`.
 
 ## WebAssembly
 
@@ -349,9 +349,9 @@ sudo apt-get install -y clang llvm libgc-dev golang-go
 ```
 
 A [release](https://github.com/Kilerd/typhoon/releases) has the compiler as one
-executable, for Linux on x86-64 and arm64 and macOS on Apple silicon; `v0.1.0`
-has none for Linux on arm64. The compiler needs the runtime library, built from
-the source of the same release with
+executable, for Linux on x86-64 and arm64 and macOS on Apple silicon; `v0.2.0`
+is the first release with all three. The compiler needs the runtime library,
+built from the source of the same release with
 `cargo build --release --locked -p typhoon-runtime`; `TYPHOON_RUNTIME_LIB` tells
 where that is.
 
@@ -488,12 +488,14 @@ none at present ([WebAssembly](#webassembly)), so only its form is checked.
 ## Self-hosting (bootstrap)
 
 [`compiler/`](compiler/) is the compiler, written in Typhoon itself
-(`docs/DESIGN.md` §6.5). A compiler written in Rust, since removed, built its
-first release, `v0.1.0`. From then on it is built with the compiler of an earlier
-release, the seed, and `v0.1.0` is the first one: the seed (stage0) builds the
-sources into stage1, stage1 builds the same sources into stage2, and stage2
-builds stage3. To reproduce the whole chain, with Python 3.9 or later besides
-what [Building](#building) asks for:
+(`docs/DESIGN.md` §6.5). A compiler written in Rust, since removed, built the
+first release, `v0.1.0`. From then on it is built with the compiler of an
+earlier release, the seed: the seed (stage0) builds the sources into stage1,
+stage1 builds the same sources into stage2, and stage2 builds stage3. `v0.2.0`
+is the first release built end-to-end by the self-hosted compiler — on Linux
+x86-64 and arm64 and macOS arm64 — and is the current seed. To reproduce the
+whole chain, with Python 3.9 or later besides what [Building](#building) asks
+for:
 
 ```sh
 cargo build --release --locked -p typhoon-runtime
@@ -501,15 +503,15 @@ python3 .github/scripts/bootstrap.py --seed
 ```
 
 [`.github/bootstrap-seed.json`](.github/bootstrap-seed.json) names the release
-and pins the SHA-256 of its archives, for Linux on x86-64 and macOS on Apple
-silicon. The script downloads the archive over HTTPS once, and checks it in
-every run.
+and pins the SHA-256 of its archives, for Linux on x86-64 and arm64 and macOS
+on Apple silicon. The script downloads the archive over HTTPS once, and checks
+it in every run.
 
-The seed has no compiler for Linux on arm64 yet. The compiler emits the same LLVM
-IR for its own source on every platform, so there the chain starts from the
-`stage2.ll` that a run on another machine left in its work directory, from the
-same sources: `--stage0-ir` links stage0 from it with `clang` and then requires
-all stages to emit that IR again. The release workflow does this too.
+For a platform that no release has a seed for, `--stage0-ir` starts the chain
+from the `stage2.ll` that a run on another machine left in its work directory,
+from the same sources: it links stage0 from that IR with `clang` and then
+requires all stages to emit the same IR again. This is how `v0.2.0`'s Linux
+arm64 archive was first built, from the `stage2.ll` emitted on x86-64.
 
 ```sh
 python3 .github/scripts/bootstrap.py --stage0-ir stage2.ll

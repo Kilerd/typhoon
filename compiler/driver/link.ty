@@ -582,9 +582,11 @@ pub fn run_binary_with_stdin(
     ));
 }
 
-# Runs a compiled native executable inheriting stdio and returning its exit code.
-pub fn run_binary_inherit(bin_path: str, args: list<str>) -> Result<int, str> {
-    let st = process.command(bin_path).args(args).status();
+# Runs a compiled native executable inheriting stdio and returning its exit
+# code. `args` are the raw bytes of the program's command line, forwarded
+# unchanged so that a byte that is not UTF-8 reaches the program as it is.
+pub fn run_binary_inherit(bin_path: str, args: list<bytes>) -> Result<int, str> {
+    let st = process.command(bin_path).args_bytes(args).status();
     if st is Err {
         return Err(st.message());
     }
