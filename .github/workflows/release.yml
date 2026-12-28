@@ -48,10 +48,8 @@ jobs:
       commit: ${{ steps.tag.outputs.commit }}
     env:
       TARGET: ${{ matrix.target }}
-      TYPHOON_REQUIRE_WASM: "0"
-      TYPHOON_SKIP_WASM_RUNTIME: "1"
       # As in the `bootstrap` job of pr.yml: every stage links the runtime of
-      # the release build, and crates/driver is rebuilt whenever this changes.
+      # the release build.
       TYPHOON_RUNTIME_LIB: ${{ github.workspace }}/target/release/libtyphoon_runtime.a
 
     steps:

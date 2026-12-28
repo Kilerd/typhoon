@@ -7,21 +7,21 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # The Node.js smoke test (RFC-0006 §4.12 #6) fails instead of skipping when
-  # `node` is missing; both runner images ship Node.js.
-  TYPHOON_REQUIRE_NODE: "1"
-  # A wasm runtime that fails to build fails the build instead of skipping
-  # every wasm test (crates/driver/build.rs).
-  TYPHOON_REQUIRE_WASM: "1"
 
 # Read-only unless a job asks for more; site-image adds the package write.
 permissions:
   contents: read
 
 jobs:
+  # Two parts: the Rust workspace, as in the `check` job of pr.yml, and the whole
+  # bootstrap with every native test suite, as in its `bootstrap` job. Pull
+  # requests run neither on macOS, so this is where macOS is tested.
+  #
+  # retry-macos-queue.yml knows this workflow and the macOS job by their names.
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -30,14 +30,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # `targets:` is needed for the wasm backend: crates/driver's build.rs
-      # compiles crates/runtime for wasm32-unknown-unknown and embeds the
-      # resulting module, and `cargo test --workspace` now also runs the wasm
-      # differential pass under wasmtime.
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
 
@@ -57,15 +52,48 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Build
-        run: cargo build --workspace
+        run: cargo build --locked --workspace
 
-      # Includes the golden test harness over tests/run, tests/fail and
-      # examples/ (DESIGN 7.1).
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
+
+      - name: Self-test the scripts and check the embedded stdsrc table
+        run: |
+          python3 .github/scripts/gen_stdsrc.py --self-test
+          python3 .github/scripts/gen_stdsrc.py --check
+          python3 .github/scripts/bootstrap.py --self-test
+
+      # bootstrap.py checks the SHA-256 of what is in the cache in every run.
+      - name: Cache the stage0 seed
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .typhoon-seed-cache
+          key: bootstrap-seed-${{ runner.os }}-${{ hashFiles('.github/bootstrap-seed.json') }}
+
+      - name: Build runtime (release)
+        run: cargo build --release --locked -p typhoon-runtime
+
+      - name: Build the native test suites
+        run: |
+          cargo test --locked -p typhoon-golden \
+            --test golden --test native_integration --test std_http_flood --no-run
+
+      # stage1 and stage2 each pass the native golden cases, and the programs of
+      # stage2 do so again under the GC pressure mode of DESIGN 5.1.1. The PID
+      # namespace is for the tests that only exist on Linux.
+      - name: Run full stage0 → stage3 bootstrap and the native test suites
+        env:
+          TYPHOON_REQUIRE_PID_NS: "1"
+        run: |
+          python3 .github/scripts/bootstrap.py \
+            --seed \
+            --seed-cache-dir .typhoon-seed-cache \
+            --runtime-lib target/release/libtyphoon_runtime.a \
+            --work-dir /tmp/typhoon-bootstrap \
+            --summary-file "$GITHUB_STEP_SUMMARY"
 
   # The website image, published for deployment: built and smoke-tested as on
   # pull requests (pr.yml), then pushed to ghcr.io/kilerd/typhoon tagged
@@ -107,4 +135,5 @@ jobs:
             exit 1
           fi
           echo "pushed $IMAGE:sha-$GIT_SHA as $digest"
+          # shellcheck disable=SC2016 # The backticks are Markdown.
           printf '### Website image\n\n`%s` (tag `sha-%s`)\n' "$digest" "$GIT_SHA" >> "$GITHUB_STEP_SUMMARY"
