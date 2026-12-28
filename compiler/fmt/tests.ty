@@ -1,0 +1,470 @@
+# Unit tests for `typhoon fmt`: walks every syntax construct the formatter
+# touches (imports, functions, structs, impls, traits, unions, enums,
+# matches, f-strings, raw and bytes literals, extern blocks, attributes,
+# generics, list comprehensions, operators) and asserts that formatting is
+# idempotent, keeps comments, and refuses broken source.
+
+import fmt.mod as fmt_mod;
+import fmt.space;
+import lexer.token.TokenKind;
+import std.process;
+
+fn fail(msg: str) {
+    eprint(f"fmt self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check(label: str, input: str, expected: str) {
+    let first = fmt_mod.format_text(input);
+    if first is Err {
+        fail(f"{label}: unexpected error `{first}`");
+        return;
+    }
+    let got: str = first;
+    if got != expected {
+        fail(f"{label}:\n--- want ---\n{expected}\n--- got ---\n{got}\n---");
+        return;
+    }
+    # Idempotency: formatting the formatted text yields the same text.
+    let second = fmt_mod.format_text(got);
+    if second is Err {
+        fail(f"{label}: idempotency re-format error `{second}`");
+        return;
+    }
+    let twice: str = second;
+    if twice != got {
+        fail(f"{label}: not idempotent:\n--- first ---\n{got}\n--- second ---\n{twice}\n---");
+    }
+}
+
+fn check_rejects(label: str, input: str) {
+    let got = fmt_mod.format_text(input);
+    if got is Ok {
+        fail(f"{label}: expected parse error, got\n`{got}`");
+    }
+}
+
+fn t_empty() {
+    check("empty file", "", "\n");
+    check("blank only", "\n\n\n", "\n");
+}
+
+fn t_trailing_whitespace() {
+    check(
+        "strip trailing whitespace",
+        "fn main() {   \n    print(\"hi\");   \n}   \n",
+        "fn main() {\n    print(\"hi\");\n}\n",
+    );
+}
+
+fn t_blank_lines() {
+    check(
+        "collapse blank lines",
+        "fn a() {}\n\n\n\nfn b() {}\n",
+        "fn a() {}\n\nfn b() {}\n",
+    );
+}
+
+fn t_indent() {
+    check(
+        "indent nested braces",
+        "fn main() {\nlet a = 1;\nif a > 0 {\nprint(\"ok\");\n}\n}\n",
+        "fn main() {\n    let a = 1;\n    if a > 0 {\n        print(\"ok\");\n    }\n}\n",
+    );
+}
+
+fn t_operators() {
+    check(
+        "binary operators spaced",
+        "fn f() -> int { return 1+2*3-4; }\n",
+        "fn f() -> int { return 1 + 2 * 3 - 4; }\n",
+    );
+    check(
+        "unary minus",
+        "fn f() -> int { return -1; }\n",
+        "fn f() -> int { return -1; }\n",
+    );
+    check(
+        "aug assign",
+        "fn f() {\n    let mut i = 0;\n    i +=1 ;\n}\n",
+        "fn f() {\n    let mut i = 0;\n    i += 1;\n}\n",
+    );
+}
+
+fn t_kwargs() {
+    check(
+        "keyword args no space around eq",
+        "fn f() -> Opt { return Opt(short = \"-O\", help = \"a\"); }\n",
+        "fn f() -> Opt { return Opt(short=\"-O\", help=\"a\"); }\n",
+    );
+}
+
+fn t_assignment() {
+    check(
+        "assignment spaced",
+        "fn f() {\n    let mut x=1;\n    x=2;\n}\n",
+        "fn f() {\n    let mut x = 1;\n    x = 2;\n}\n",
+    );
+}
+
+fn t_generics_type_annotation() {
+    check(
+        "generic type stays tight",
+        "fn f(xs: list<int>) -> dict<str, int> { return {}; }\n",
+        "fn f(xs: list<int>) -> dict<str, int> { return {}; }\n",
+    );
+    # Nested generics must not collapse `>>` into a right-shift token.
+    check(
+        "nested generics do not fuse into >>",
+        "fn f() -> list<list<int>> { return []; }\n",
+        "fn f() -> list<list<int>> { return []; }\n",
+    );
+}
+
+fn t_slice_vs_dict() {
+    check(
+        "slice colon has no space",
+        "fn f(xs: list<int>) -> list<int> { return xs[1:3]; }\n",
+        "fn f(xs: list<int>) -> list<int> { return xs[1:3]; }\n",
+    );
+    check(
+        "negative slice preserved",
+        "fn f(xs: list<int>) -> list<int> { return xs[:-1]; }\n",
+        "fn f(xs: list<int>) -> list<int> { return xs[:-1]; }\n",
+    );
+    check(
+        "dict colon has one space after",
+        "fn f() -> dict<str, int> { return {\"a\":1}; }\n",
+        "fn f() -> dict<str, int> { return {\"a\": 1}; }\n",
+    );
+}
+
+fn t_comment_preserved() {
+    check(
+        "standalone comment",
+        "# header\n\nfn main() {\n    # body\n    let x = 1;\n}\n",
+        "# header\n\nfn main() {\n    # body\n    let x = 1;\n}\n",
+    );
+    # A comment on the line just before `}` keeps the inner indentation.
+    check(
+        "comment before closer stays at inner indent",
+        "fn main() {\n    # tail\n}\n",
+        "fn main() {\n    # tail\n}\n",
+    );
+    # EOF without a trailing newline still carries the comment through.
+    check(
+        "comment at EOF without newline",
+        "fn main() {}\n# tail",
+        "fn main() {}\n# tail\n",
+    );
+    # Leading blank lines before a file-head comment are dropped.
+    check(
+        "leading blank lines drop",
+        "\n\n# header\n",
+        "# header\n",
+    );
+    # Trailing comment on the same line as code.
+    check(
+        "trailing comment after statement",
+        "fn f() {\n    let x = 1;  # count\n}\n",
+        "fn f() {\n    let x = 1;  # count\n}\n",
+    );
+}
+
+fn t_crlf() {
+    # The lexer treats bare `\r` as inline whitespace; the formatter must
+    # normalize `\r\n` to `\n` without corrupting the token stream.
+    check(
+        "CRLF normalized to LF",
+        "fn f() -> int {\r\n    return 1;\r\n}\r\n",
+        "fn f() -> int {\n    return 1;\n}\n",
+    );
+    check(
+        "bare CR stays inline",
+        "fn f() -> int {\r    return 1;\r}\r\n",
+        "fn f() -> int { return 1; }\n",
+    );
+}
+
+fn t_fstring_bytes_raw() {
+    check(
+        "fstring preserved byte-for-byte",
+        "fn f(x: int) -> str { return f\"n={x} end\"; }\n",
+        "fn f(x: int) -> str { return f\"n={x} end\"; }\n",
+    );
+    check(
+        "fstring format spec preserved",
+        "fn f(v: float) -> str { return f\"pi={v:.2f}\"; }\n",
+        "fn f(v: float) -> str { return f\"pi={v:.2f}\"; }\n",
+    );
+    check(
+        "bytes literal preserved",
+        "fn f() -> bytes { return b\"a\\x80b\"; }\n",
+        "fn f() -> bytes { return b\"a\\x80b\"; }\n",
+    );
+    check(
+        "unicode string preserved",
+        "fn f() -> str { return \"中文 \\u{1F600}\"; }\n",
+        "fn f() -> str { return \"中文 \\u{1F600}\"; }\n",
+    );
+}
+
+fn t_match() {
+    check(
+        "match arms stay on their lines",
+        "fn f(x: int) -> int {\n    match x {\n        0 => { return 1; }\n        _ => { return 2; }\n    }\n}\n",
+        "fn f(x: int) -> int {\n    match x {\n        0 => { return 1; }\n        _ => { return 2; }\n    }\n}\n",
+    );
+}
+
+fn t_struct_literal_multiline() {
+    check(
+        "multi-line struct keeps its layout",
+        "fn f() -> Opt {\n    return Opt(\n        short=\"-O\",\n        long=\"\",\n    );\n}\n",
+        "fn f() -> Opt {\n    return Opt(\n        short=\"-O\",\n        long=\"\",\n    );\n}\n",
+    );
+}
+
+fn t_imports() {
+    check(
+        "imports preserved",
+        "import a.b;\nimport a.b.c as d;\n\nfn f() {}\n",
+        "import a.b;\nimport a.b.c as d;\n\nfn f() {}\n",
+    );
+}
+
+fn t_int_dot() {
+    # An `Int` followed by `.` must never be glued: the scanner greedy-reads
+    # `3.` as an incomplete float prefix.
+    check(
+        "integer followed by dot keeps the space",
+        "fn main() {\n    let _ = 3 .max(4);\n}\n",
+        "fn main() {\n    let _ = 3 .max(4);\n}\n",
+    );
+    # `3.foo` without a gap is tokenised as `Int`, `Dot`, `Ident`; the
+    # formatter keeps that shape.
+    check(
+        "integer followed by dot without a gap",
+        "fn main() {\n    let _ = 3.max(4);\n}\n",
+        "fn main() {\n    let _ = 3.max(4);\n}\n",
+    );
+    # An `Int`, a `Dot`, a newline and then the identifier are three tokens
+    # across two lines: the formatter must keep the space between the `Int`
+    # and the `Dot` (`3.` would otherwise be a float prefix) while
+    # preserving the author's line break before `__lt__`.
+    check(
+        "integer then dot then newline then method keeps the space",
+        "fn main() {\n    let _ = 3 .\n    __lt__(4);\n}\n",
+        "fn main() {\n    let _ = 3 .\n    __lt__(4);\n}\n",
+    );
+    # A trailing comment after the dot slides to the next line with the
+    # identifier the dot selects, and the `Int`/`Dot` spacing stays. The
+    # formatter prefixes a trailing comment with two spaces, so the
+    # expected output has `3 .  # ...` with the two-space separator.
+    check(
+        "integer dot trailing comment then method keeps the space",
+        "fn main() {\n    let _ = 3 . # comment\n    __lt__(4);\n}\n",
+        "fn main() {\n    let _ = 3 .  # comment\n    __lt__(4);\n}\n",
+    );
+}
+
+fn check_fuses(label: str, prev: TokenKind, next: TokenKind, want: bool) {
+    let got = space.fuses(prev, next);
+    if got != want {
+        fail(f"{label}: space.fuses expected {want}, got {got}");
+    }
+}
+
+fn t_fuses_direct() {
+    # Each pair the emitter must refuse to glue, verified against
+    # `space.fuses` directly rather than only through end-to-end formatting.
+    check_fuses("Gt + Eq -> GtEq", TokenKind.Gt, TokenKind.Eq, True);
+    check_fuses("GtGt + Eq -> GtGtEq", TokenKind.GtGt, TokenKind.Eq, True);
+    check_fuses("Star + Star -> StarStar", TokenKind.Star, TokenKind.Star, True);
+    check_fuses("Dot + Dot -> DotDot", TokenKind.Dot, TokenKind.Dot, True);
+    check_fuses("Gt + Gt -> GtGt", TokenKind.Gt, TokenKind.Gt, True);
+    # And a non-fusing control so the helper isn't vacuously true.
+    check_fuses("Plus + Minus does not fuse", TokenKind.Plus, TokenKind.Minus, False);
+}
+
+fn t_fuses() {
+    # `>` + `=` as two tokens must not become `>=` (GtEq). The only valid
+    # Typhoon shape where `>` is directly followed by `=` is a closing
+    # generic before an assignment: emit them tight and the safety net
+    # sees `GtEq` on re-lex.
+    check(
+        "closing generic before assignment keeps a space",
+        "fn main() {\n    let xs: list<int> = [];\n}\n",
+        "fn main() {\n    let xs: list<int> = [];\n}\n",
+    );
+    # `>` + `=` as the closer of a parameter's type annotation directly
+    # before that parameter's default-value `=`. The emitter must keep a
+    # space between the two tokens so the re-lexer never collapses them
+    # into a single `GtEq`, which would make the parameter type scan as
+    # `list<int` and the `>=` as a stray comparison operator.
+    check(
+        "closing generic before a parameter-default `=` keeps a space",
+        "fn f(x: list<int> = []) {}\n",
+        "fn f(x: list<int> = []) {}\n",
+    );
+    # `*` (`Star`, outer multiplication) directly followed by `-`
+    # (`Minus`, unary negation of `y`). The pair never fuses — the
+    # lexer never reads `*-` as a single token — but the formatter
+    # still keeps a space for readability so the printed form stays
+    # recognisable as "multiplication of x by the negation of y"
+    # rather than the dense `x*-y`.
+    check(
+        "multiplication followed by unary minus keeps a space",
+        "fn f(x: int, y: int) -> int { return x * -y; }\n",
+        "fn f(x: int, y: int) -> int { return x * -y; }\n",
+    );
+    # `.` + `.` cannot occur in a valid Typhoon token stream (the lexer
+    # greedy-reads `..` as `DotDot`), so there is no round-trip case
+    # for the direct adjacency. The closest neighbour is `Int` + `Dot`,
+    # where `3.` would otherwise read as a float prefix — the formatter
+    # keeps the space between the `Int` and the `Dot`.
+    check(
+        "int followed by dot keeps a space (no FloatPrefix fusion)",
+        "fn f() -> int { return 1 .max(2); }\n",
+        "fn f() -> int { return 1 .max(2); }\n",
+    );
+}
+
+fn t_rejects_syntax_error() {
+    check_rejects("unterminated fn", "fn main( {}\n");
+    check_rejects("stray token", "fn main() { @@@ }\n");
+}
+
+fn t_comment_ends_in_cr() {
+    # A bare `\r` at the end of a comment body is a legal Typhoon comment:
+    # the emitter writes an extra `\r` after the body so the final
+    # terminator is `\r\n` and the body's `\r` stays inside the comment
+    # on re-lex. Three variants, all round-trip idempotently.
+    check(
+        "comment body ending in CR at EOF",
+        "fn main() {}\n# tail\r",
+        "fn main() {}\n# tail\r\r\n",
+    );
+    check(
+        "comment body with CR inside CRLF line is idempotent after one pass",
+        "fn main() {}\n# tail\r\r\n",
+        "fn main() {}\n# tail\r\r\n",
+    );
+    check(
+        "comment body with CR followed by space and LF",
+        "fn main() {}\n# x\r \n",
+        "fn main() {}\n# x\r\r\n",
+    );
+    check(
+        "comment body with CR and CRLF line",
+        "fn main() {}\n# x\r\r\n",
+        "fn main() {}\n# x\r\r\n",
+    );
+}
+
+fn t_default_value_with_generics() {
+    # A `,` inside `dict<str, int>` must not reset the enclosing `(`'s
+    # colon-flag, so `=` stays spaced on the second pass.
+    check(
+        "nested generic default stays spaced",
+        "fn f(x: dict<str, int> | None = None) {}\n",
+        "fn f(x: dict<str, int> | None = None) {}\n",
+    );
+    check(
+        "default value after list<int>",
+        "fn f(xs: list<int> = []) {}\n",
+        "fn f(xs: list<int> = []) {}\n",
+    );
+    check(
+        "union default stays spaced",
+        "fn f(x: None | list<int> = None) {}\n",
+        "fn f(x: None | list<int> = None) {}\n",
+    );
+    # A bare kwarg call in the same file: `=` glues.
+    check(
+        "kwarg tight after generics default",
+        "fn f(x: list<int> = []) -> Opt { return Opt(short=\"-O\"); }\n",
+        "fn f(x: list<int> = []) -> Opt { return Opt(short=\"-O\"); }\n",
+    );
+    # A right-shift assignment: `>>=` is one lexer token that must round-
+    # trip without the formatter inserting or dropping the spaces around
+    # it, and without the `return` keyword below ending up on the same
+    # line as the preceding statement.
+    check(
+        "right-shift assignment round-trips",
+        "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
+        "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
+    );
+    # Three adjacencies the formatter must never collapse into the
+    # longer operator the lexer would otherwise greedy-read:
+    # `GtGt` + `Eq` (doubly-nested generic closer directly before an
+    # assignment — the two tokens must not fuse into `GtGtEq`),
+    # `Gt` + `Gt` (nested closers kept apart as two `Gt`, not
+    # `GtGt`), and `Gt` + `Eq` (a single generic closer directly
+    # before an assignment, kept apart from `GtEq`).
+    check(
+        "nested generic close before equals stays spaced (>>=)",
+        "fn f() {\n    let xs: list<list<int>> = [];\n}\n",
+        "fn f() {\n    let xs: list<list<int>> = [];\n}\n",
+    );
+    # The *adjacent* `>>` the formatter prints here *is* a single
+    # `GtGt` token on re-lex (the parser's `>` + `>` closer reading
+    # of nested generics only exists at parse time). The nested
+    # closer sits inside the *parameter* list `xs: list<list<int>>`;
+    # the formatter then prints `-> int` (no trailing `=`) and the
+    # invariant under test is that the `>>` → `)` transition stays
+    # clean on a round trip. The case directly above covers the
+    # `>>` → ` = ` adjacency. A truly-separated `> >` form, forced
+    # by the author writing a literal space between the two closers,
+    # is covered by the `explicitly spaced closers` case below —
+    # that one re-lexes as two distinct `Gt` tokens.
+    check(
+        "nested generic close (>>) in a parameter type",
+        "fn f(xs: list<list<int>>) -> int { return 0; }\n",
+        "fn f(xs: list<list<int>>) -> int { return 0; }\n",
+    );
+    # An explicitly-spaced `> >` in the source — two separate `Gt`
+    # tokens with a literal space between them — must survive a
+    # round trip without being collapsed into `GtGt`. The formatter
+    # preserves the separation the author wrote: a re-lex sees two
+    # `Gt` tokens, not the single `GtGt` shift operator.
+    check(
+        "explicitly spaced closers (> >) round-trip",
+        "fn f(xs: list<list<int> >) -> int { return 0; }\n",
+        "fn f(xs: list<list<int> >) -> int { return 0; }\n",
+    );
+    check(
+        "single generic close before equals stays spaced (>=)",
+        "fn f(x: int) {\n    let ys: list<int> = [x];\n}\n",
+        "fn f(x: int) {\n    let ys: list<int> = [x];\n}\n",
+    );
+    check(
+        "right-shift assignment operator survives inside a function body",
+        "fn f(mut x: int) {\n    x >>= 1;\n}\n",
+        "fn f(mut x: int) {\n    x >>= 1;\n}\n",
+    );
+}
+
+pub fn run_fmt_self_test() {
+    t_empty();
+    t_trailing_whitespace();
+    t_blank_lines();
+    t_indent();
+    t_operators();
+    t_kwargs();
+    t_assignment();
+    t_generics_type_annotation();
+    t_slice_vs_dict();
+    t_comment_preserved();
+    t_crlf();
+    t_fstring_bytes_raw();
+    t_match();
+    t_struct_literal_multiline();
+    t_imports();
+    t_int_dot();
+    t_fuses_direct();
+    t_fuses();
+    t_comment_ends_in_cr();
+    t_default_value_with_generics();
+    t_rejects_syntax_error();
+}

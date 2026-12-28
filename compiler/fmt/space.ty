@@ -1,0 +1,280 @@
+# Canonical spacing rules between adjacent tokens on the same physical line.
+#
+# `space_between` returns the number of spaces to emit between two tokens that
+# sit on the same source line: 0, 1, or -1 when the right answer depends on
+# how the source wrote it (generic `<` versus comparison `<`, slice `..` in a
+# range, `=` inside `(` for default values versus keyword arguments). The
+# emitter then falls back to the raw source gap, collapsing it to 0 or 1
+# space.
+#
+# When glueing two adjacent operator tokens would let the output re-lex into
+# a different single operator (`> =` becoming `>=`, `* *` becoming `**`),
+# `fuses` says so and the emitter inserts at least one space regardless of
+# what the source wrote.
+
+import lexer.token.TokenKind;
+
+# The `cursor.ends_an_operand` set plus the postfix `?`: tokens whose text
+# completes a value expression on their own, so a following `(` or `[`
+# begins a call or subscript rather than a grouping.
+pub fn ends_operand(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Ident(_)
+            | TokenKind.Int(_)
+            | TokenKind.IntMinMagnitude
+            | TokenKind.Float(_)
+            | TokenKind.Str(_)
+            | TokenKind.Bytes(_)
+            | TokenKind.FString(_)
+            | TokenKind.KwTrue
+            | TokenKind.KwFalse
+            | TokenKind.KwNone
+            | TokenKind.RParen
+            | TokenKind.RBracket
+            | TokenKind.RBrace
+            | TokenKind.Question => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_prefix_operator(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Minus | TokenKind.Plus | TokenKind.Tilde => { return True; }
+        _ => { return False; }
+    }
+}
+
+# A number literal that would greedy-fuse with a following `.` into a bad
+# float prefix (`3.\n__lt__` parses as a dotless-fraction float, not Int Dot
+# Ident). The emitter keeps the source gap verbatim for these pairs.
+fn is_int_literal(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Int(_) | TokenKind.IntMinMagnitude => { return True; }
+        _ => { return False; }
+    }
+}
+
+# True when glueing `prev` and `next` would let the scanner re-read them as a
+# different, longer single operator — e.g. `>` + `=` → `>=`, `*` + `*` →
+# `**`, `=` + `>` → `=>`. The emitter forces at least one space in these
+# cases so the output's token stream matches the input's.
+pub fn fuses(prev: TokenKind, next: TokenKind) -> bool {
+    match prev {
+        TokenKind.Lt => {
+            match next {
+                TokenKind.Eq | TokenKind.Lt | TokenKind.LtEq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.Gt => {
+            match next {
+                TokenKind.Eq | TokenKind.Gt | TokenKind.GtEq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.LtLt | TokenKind.GtGt => {
+            match next {
+                TokenKind.Eq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.Eq => {
+            match next {
+                TokenKind.Eq | TokenKind.Gt | TokenKind.EqEq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.Minus => {
+            match next {
+                TokenKind.Eq | TokenKind.Gt | TokenKind.GtEq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.Plus => {
+            match next {
+                TokenKind.Eq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.Star => {
+            match next {
+                TokenKind.Eq | TokenKind.Star | TokenKind.StarEq | TokenKind.StarStar => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.StarStar => {
+            match next {
+                TokenKind.Eq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.Slash => {
+            match next {
+                TokenKind.Eq | TokenKind.Slash | TokenKind.SlashEq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.SlashSlash => {
+            match next {
+                TokenKind.Eq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.Percent | TokenKind.Amp | TokenKind.Pipe | TokenKind.Caret => {
+            match next {
+                TokenKind.Eq => { return True; }
+                _ => {}
+            }
+        }
+        TokenKind.Dot => {
+            match next {
+                TokenKind.Dot | TokenKind.DotDot => { return True; }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return False;
+}
+
+# Returns the canonical space count between `prev` and `next` on the same
+# source line. `paren_top` is the innermost unclosed opener among `(`, `[`,
+# `{` encoded as the matching `TokenKind` (LParen/LBracket/LBrace), or the
+# sentinel `TokenKind.Eof` when there is none. `prev_is_unary_prefix` tells
+# the caller `prev` sits in a non-operand slot, so `-x` / `+x` / `~x` glues
+# to its operand.
+pub fn space_between(
+    prev: TokenKind,
+    next: TokenKind,
+    paren_top: TokenKind,
+    paren_top_has_colon: bool,
+    prev_is_unary_prefix: bool,
+) -> int {
+    # Operator fusion always wins: without a gap, `> =` re-lexes as `>=`.
+    if fuses(prev, next) {
+        return 1;
+    }
+    # Empty brace pair stays glued; non-empty braces defer to the source for
+    # both sides so blocks (`{ let x = 1; }`) and dict literals (`{"a": 1}`)
+    # both round-trip.
+    match prev {
+        TokenKind.LBrace => {
+            match next {
+                TokenKind.RBrace => { return 0; }
+                _ => { return -1; }
+            }
+        }
+        _ => {}
+    }
+    match next {
+        TokenKind.RBrace => {
+            match prev {
+                TokenKind.LBrace => { return 0; }
+                _ => { return -1; }
+            }
+        }
+        _ => {}
+    }
+    # Int literal followed by `.`: lexer greedy-fuses `3` and `.` into a
+    # float prefix when nothing else separates them. Defer to the source so
+    # a space (or a line break handled by the caller) survives verbatim.
+    if is_int_literal(prev) {
+        match next {
+            TokenKind.Dot | TokenKind.DotDot => { return -1; }
+            _ => {}
+        }
+    }
+    # Glue to the right of these.
+    match prev {
+        TokenKind.LParen
+            | TokenKind.LBracket
+            | TokenKind.Dot
+            | TokenKind.At => { return 0; }
+        _ => {}
+    }
+    # Glue to the left of these.
+    match next {
+        TokenKind.RParen
+            | TokenKind.RBracket
+            | TokenKind.Comma
+            | TokenKind.Semi
+            | TokenKind.Dot
+            | TokenKind.Question => { return 0; }
+        _ => {}
+    }
+    # A colon never has a space before it; the space after depends on
+    # context: no space in a slice (inside `[`), one space elsewhere.
+    match next {
+        TokenKind.Colon => { return 0; }
+        _ => {}
+    }
+    match prev {
+        TokenKind.Colon => {
+            match paren_top {
+                TokenKind.LBracket => { return 0; }
+                _ => { return 1; }
+            }
+        }
+        _ => {}
+    }
+    # `=` outside any `(` is an assignment, always spaced.
+    # `=` inside `(...)` without a prior `:` in the same argument slot is
+    # a keyword argument (`f(a=1)`, no space); after a `:` type annotation
+    # it is a default value (`fn f(x: T = None)`, spaced).
+    match next {
+        TokenKind.Eq => {
+            match paren_top {
+                TokenKind.LParen => {
+                    return if paren_top_has_colon { 1 } else { 0 };
+                }
+                _ => { return 1; }
+            }
+        }
+        _ => {}
+    }
+    match prev {
+        TokenKind.Eq => {
+            match paren_top {
+                TokenKind.LParen => {
+                    return if paren_top_has_colon { 1 } else { 0 };
+                }
+                _ => { return 1; }
+            }
+        }
+        _ => {}
+    }
+    # A function call or a subscript: operand followed by `(` or `[`.
+    if ends_operand(prev) {
+        match next {
+            TokenKind.LParen | TokenKind.LBracket => { return 0; }
+            _ => {}
+        }
+    }
+    # Angle brackets double as generics and comparison; `..` is a range
+    # operator in some patterns; `>>` and `<<` double as shift operators
+    # and the tail of nested generic brackets (`list<list<int>>`). Defer
+    # to the source for all of these so the raw gap carries the right
+    # answer.
+    match prev {
+        TokenKind.Lt
+            | TokenKind.Gt
+            | TokenKind.LtLt
+            | TokenKind.GtGt
+            | TokenKind.DotDot => { return -1; }
+        _ => {}
+    }
+    match next {
+        TokenKind.Lt
+            | TokenKind.Gt
+            | TokenKind.LtLt
+            | TokenKind.GtGt
+            | TokenKind.DotDot => { return -1; }
+        _ => {}
+    }
+    # A prefix unary operator (`-x`, `+x`, `~x`) sticks to its operand.
+    if prev_is_unary_prefix and is_prefix_operator(prev) {
+        return 0;
+    }
+    # Default: one space keeps keywords and binary operators readable.
+    return 1;
+}

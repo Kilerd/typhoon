@@ -1,0 +1,267 @@
+# Public facade for the Typhoon source formatter.
+#
+# `format_source` lexes and parses the input first to refuse to rewrite source
+# that would not compile; on success it re-emits the token stream with
+# brace-driven indentation, canonical same-line spacing, preserved blank
+# lines and preserved `#` comments. Parse-first means the formatter never
+# touches a broken file.
+#
+# The public API runs a strict safety net before returning any output: the
+# formatted text is re-lexed and re-parsed, each non-EOF token's lexeme is
+# compared to the input's, and every `#` comment line from the gap stream is
+# checked against the input's — a bug in the emitter or the spacing rules
+# makes `format_source` return an error instead of writing modified source.
+
+import diag.types as diag_types;
+import fmt.emitter;
+import fmt.emitter.Output;
+import fmt.trivia;
+import fmt.trivia.Event;
+import lexer.mod as lexer_mod;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import parser.mod as parser_mod;
+
+# Largest byte length the formatter accepts. A single source file must fit
+# in a 32-bit offset so every span stays representable.
+const MAX_INPUT_BYTES: int = 4294967295;
+
+fn is_eof_kind(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Eof => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Checks the token stream is well-formed before the emitter walks it:
+# every non-EOF span lies strictly inside the source, spans are monotone
+# in start and the trailing Eof points at the end of the input.
+fn spans_are_sound(tokens: list<Token>, byte_len: int) -> bool {
+    let n = len(tokens);
+    let mut prev_end = 0;
+    let mut i = 0;
+    while i < n {
+        let tok = tokens[i];
+        let start = diag_types.span_start(tok.span);
+        let end = diag_types.span_end(tok.span);
+        if start < 0 or end < start or end > byte_len {
+            return False;
+        }
+        if start < prev_end {
+            return False;
+        }
+        if is_eof_kind(tok.kind) {
+            if i != n - 1 {
+                return False;
+            }
+            if start != byte_len or end != byte_len {
+                return False;
+            }
+        }
+        prev_end = end;
+        i += 1;
+    }
+    return True;
+}
+
+# A single comment event tied to its gap index (position in the token
+# stream between tokens i and i+1) and whether it was a trailing comment
+# on the same line as the preceding content. The safety net compares the
+# input's and the output's lists of these tuples byte-for-byte: a comment
+# that silently migrated into a different gap, or that flipped between
+# standalone and trailing, is treated as a mismatch.
+struct GapComment {
+    gap_index: int
+    trailing: bool
+    body: str
+}
+
+# Collects every `#` comment body out of the gaps between tokens of
+# `text`, in source order, together with its gap index and whether it is
+# a trailing comment (seen on the same line as the previous content —
+# i.e. no newline event preceded it within its gap).
+fn collect_gap_comments(text: str, tokens: list<Token>) -> list<GapComment> {
+    let raw = text.encode();
+    let out: list<GapComment> = [];
+    let mut prev_end = 0;
+    let mut idx = 0;
+    for tok in tokens {
+        let start = diag_types.span_start(tok.span);
+        let gap = trivia.scan_gap(raw, prev_end, start);
+        let mut seen_newline = False;
+        # A gap's first token may still be on the content line of the
+        # previous token (e.g. `x; # tail\n`): the first comment is
+        # "trailing" only when we have not yet seen a newline inside the
+        # gap.
+        for ev in gap.events {
+            match ev {
+                Event.Newline => { seen_newline = True; }
+                Event.Comment(text=body) => {
+                    out.append(GapComment(
+                        gap_index=idx,
+                        trailing=(idx > 0 and not seen_newline),
+                        body=body,
+                    ));
+                }
+            }
+        }
+        prev_end = diag_types.span_end(tok.span);
+        idx += 1;
+    }
+    return out;
+}
+
+# True when every non-EOF token in `left` has the same lexeme text AND the
+# same `line_start` flag as the corresponding token in `right`. Matching
+# `line_start` prevents a formatter bug from silently moving a token onto
+# or off a new line (`a<b>(c)` versus `a<b>\n(c)` in a dedent trap).
+fn token_lexemes_match(
+    left_src: str, left: list<Token>,
+    right_src: str, right: list<Token>,
+) -> bool {
+    let left_raw = left_src.encode();
+    let right_raw = right_src.encode();
+    let a: list<Token> = [t for t in left if not is_eof_kind(t.kind)];
+    let b: list<Token> = [t for t in right if not is_eof_kind(t.kind)];
+    if len(a) != len(b) {
+        return False;
+    }
+    let mut i = 0;
+    while i < len(a) {
+        if a[i].line_start != b[i].line_start {
+            return False;
+        }
+        let la = diag_types.span_end(a[i].span) - diag_types.span_start(a[i].span);
+        let lb = diag_types.span_end(b[i].span) - diag_types.span_start(b[i].span);
+        if la != lb {
+            return False;
+        }
+        let as_slice = left_raw[diag_types.span_start(a[i].span):diag_types.span_end(a[i].span)];
+        let bs_slice = right_raw[diag_types.span_start(b[i].span):diag_types.span_end(b[i].span)];
+        if as_slice != bs_slice {
+            return False;
+        }
+        i += 1;
+    }
+    return True;
+}
+
+fn gap_comments_equal(a: list<GapComment>, b: list<GapComment>) -> bool {
+    if len(a) != len(b) {
+        return False;
+    }
+    let mut i = 0;
+    while i < len(a) {
+        if a[i].gap_index != b[i].gap_index {
+            return False;
+        }
+        if a[i].trailing != b[i].trailing {
+            return False;
+        }
+        if a[i].body != b[i].body {
+            return False;
+        }
+        i += 1;
+    }
+    return True;
+}
+
+# Pre-walks every gap of `text` looking for a byte that is not whitespace,
+# `\r`, `\n` or `#`. Both the input and the formatted output pass through
+# this check so a non-trivia byte in a gap — in either — short-circuits
+# the format and leaves the file untouched.
+fn gaps_are_clean(text: str, tokens: list<Token>) -> bool {
+    let raw = text.encode();
+    let mut prev_end = 0;
+    for tok in tokens {
+        let start = diag_types.span_start(tok.span);
+        let gap = trivia.scan_gap(raw, prev_end, start);
+        if gap.corrupt {
+            return False;
+        }
+        prev_end = diag_types.span_end(tok.span);
+    }
+    return True;
+}
+
+# Formats `text` as Typhoon source. On success, returns the formatted text
+# as `Ok(..)`. On a lex or parse error, on a non-whitespace / non-comment
+# byte in a gap, on a safety-net mismatch, or on an input that would not
+# fit a 32-bit span, returns `Err(..)` with a short human message; the
+# caller may re-run the lexer / parser against its own `DiagnosticBag` to
+# produce the rich diagnostic for stderr.
+pub fn format_text(text: str) -> Result<str, str> {
+    let diags = diag_types.DiagnosticBag.new();
+    let formatted = format_with_diags(0, text, diags);
+    if formatted is None {
+        if diags.has_errors() {
+            return Err("the source has lex or parse errors");
+        }
+        return Err("the source does not round-trip through the formatter");
+    }
+    return Ok(formatted);
+}
+
+# Formats `text` and reports any lex, parse, or safety-net error into
+# `diags`. Returns the formatted text on success and `None` on error. Lex
+# and parse errors arrive through `diags`; safety-net and span errors are
+# surfaced only through the `None` return (the diagnostic bag stays empty
+# for those cases — the formatter refuses to rewrite the file but has
+# nothing richer to say than its message).
+pub fn format_with_diags(
+    file_id: int,
+    text: str,
+    diags: diag_types.DiagnosticBag,
+) -> str | None {
+    let raw_len = len(text.encode());
+    if raw_len > MAX_INPUT_BYTES {
+        return None;
+    }
+    let tokens = lexer_mod.tokenize(file_id, text, diags);
+    if diags.has_errors() {
+        return None;
+    }
+    if not spans_are_sound(tokens, raw_len) {
+        return None;
+    }
+    if not gaps_are_clean(text, tokens) {
+        return None;
+    }
+    let _ = parser_mod.parse_module(file_id, text, diags);
+    if diags.has_errors() {
+        return None;
+    }
+    let out = emitter.emit(text, tokens);
+    if out.corrupt {
+        return None;
+    }
+    # Safety net: re-lex and re-parse the formatted text; compare token
+    # lexemes, their `line_start` flags, and their gap-indexed comments to
+    # the input, and refuse the output on any mismatch or on a corrupt
+    # gap in either side.
+    let out_diags = diag_types.DiagnosticBag.new();
+    let out_tokens = lexer_mod.tokenize(file_id, out.text, out_diags);
+    if out_diags.has_errors() {
+        return None;
+    }
+    let out_len = len(out.text.encode());
+    if not spans_are_sound(out_tokens, out_len) {
+        return None;
+    }
+    if not gaps_are_clean(out.text, out_tokens) {
+        return None;
+    }
+    let _ = parser_mod.parse_module(file_id, out.text, out_diags);
+    if out_diags.has_errors() {
+        return None;
+    }
+    if not token_lexemes_match(text, tokens, out.text, out_tokens) {
+        return None;
+    }
+    let in_comments = collect_gap_comments(text, tokens);
+    let out_comments = collect_gap_comments(out.text, out_tokens);
+    if not gap_comments_equal(in_comments, out_comments) {
+        return None;
+    }
+    return out.text;
+}

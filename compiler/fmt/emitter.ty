@@ -1,0 +1,495 @@
+# Token-stream emitter for `typhoon fmt`.
+#
+# The emitter walks the token stream in source order, copies each token's
+# raw text byte-for-byte, and rebuilds the whitespace between them with
+# brace-driven indentation and canonical same-line spacing. The parser has
+# already accepted the source, so the bracket stream balances; the lexer
+# drops `#` comments, so `fmt.trivia.scan_gap` recovers them from the raw
+# bytes.
+
+import diag.types as diag_types;
+import fmt.space;
+import fmt.trivia;
+import fmt.trivia.Event;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+
+const INDENT_WIDTH: int = 4;
+
+fn is_opener(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_closer(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_eof(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Eof => { return True; }
+        _ => { return False; }
+    }
+}
+
+# One entry of the bracket stack: the opener's kind plus, for a `(`,
+# whether a `:` has been seen since the last top-level `,` or the opener,
+# and the current nesting depth of `<...>` inside the frame. The
+# `has-colon` flag distinguishes a function-parameter default value
+# (`fn f(x: T = v)`, spaced `=`) from a keyword argument (`f(a=1)`,
+# tight `=`). The angle depth is needed so a `,` inside `dict<str, int>`
+# does not reset the colon flag of its enclosing `(`.
+struct Frame {
+    kind: TokenKind
+    has_colon_since_comma: bool
+    angle_depth: int
+}
+
+# The emitter walks tokens in order with a stack of open brackets; the
+# stack's depth drives indent, its top drives the keyword-`=` and
+# slice-`:` rules, and `prev_prev_ends_operand` carries the operand-ending
+# status of the token two steps back, so the spacing rules can tell
+# `a - b` (binary) from `-b` (unary).
+struct Emitter {
+    src: bytes
+    out: bytes
+    stack: list<Frame>
+    prev_prev_ends_operand: bool
+    corrupt: bool
+}
+
+impl Emitter {
+    fn new(src: str) -> Self {
+        let stack: list<Frame> = [];
+        return Emitter(
+            src=src.encode(),
+            out=bytes(),
+            stack=stack,
+            prev_prev_ends_operand=False,
+            corrupt=False,
+        );
+    }
+
+    fn depth(self) -> int {
+        return len(self.stack);
+    }
+
+    fn paren_top(self) -> TokenKind {
+        let n = len(self.stack);
+        if n == 0 {
+            return TokenKind.Eof;
+        }
+        return self.stack[n - 1].kind;
+    }
+
+    fn paren_top_has_colon(self) -> bool {
+        let n = len(self.stack);
+        if n == 0 {
+            return False;
+        }
+        return self.stack[n - 1].has_colon_since_comma;
+    }
+
+    fn mark_colon(self) {
+        let n = len(self.stack);
+        if n == 0 {
+            return;
+        }
+        let top = self.stack[n - 1];
+        # A `:` only tags the enclosing `(` when it is at that `(`'s own
+        # top level — never inside a nested `<...>`. In practice a `:`
+        # inside generics (e.g. `f(x: T<a: b>)`) does not currently
+        # happen in Typhoon; this guard is here so that if it does it
+        # cannot mis-tag the outer frame.
+        match top.kind {
+            TokenKind.LParen => {
+                if top.angle_depth == 0 {
+                    top.has_colon_since_comma = True;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mark_comma(self) {
+        let n = len(self.stack);
+        if n == 0 {
+            return;
+        }
+        let top = self.stack[n - 1];
+        match top.kind {
+            TokenKind.LParen => {
+                # Only reset the colon flag on a comma that ends the
+                # current `(`'s own argument slot — a comma inside a
+                # nested generic type (`dict<str, int>`) must not clear
+                # it, otherwise `fn f(xs: dict<str, int> | None = None)`
+                # becomes `fn f(xs: dict<str, int>|None=None)` on the
+                # second pass.
+                if top.angle_depth == 0 {
+                    top.has_colon_since_comma = False;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    # Tracks `<` / `<<` / `>` / `>>` as if they were type-argument brackets
+    # on the enclosing frame. Comparison uses of the same tokens are not
+    # distinguishable here without the parse tree, but the only effect of
+    # over-nesting is that a `,` inside `(... < ... , ... > ...)` stops
+    # resetting `has_colon_since_comma`; the safety net in `mod.ty` will
+    # catch any case where this changes behaviour the lexer can observe.
+    fn angle_push(self, amount: int) {
+        let n = len(self.stack);
+        if n == 0 {
+            return;
+        }
+        let top = self.stack[n - 1];
+        top.angle_depth += amount;
+    }
+
+    fn angle_pop(self, amount: int) {
+        let n = len(self.stack);
+        if n == 0 {
+            return;
+        }
+        let top = self.stack[n - 1];
+        if top.angle_depth >= amount {
+            top.angle_depth -= amount;
+        } else {
+            top.angle_depth = 0;
+        }
+    }
+
+    fn apply_before(self, kind: TokenKind) {
+        if is_closer(kind) {
+            if len(self.stack) > 0 {
+                let _ = self.stack.pop();
+            }
+        }
+    }
+
+    fn apply_after(self, kind: TokenKind) {
+        if is_opener(kind) {
+            self.stack.append(Frame(
+                kind=kind,
+                has_colon_since_comma=False,
+                angle_depth=0,
+            ));
+        }
+    }
+
+    fn push_byte(self, b: int) {
+        self.out.append(b);
+    }
+
+    fn push_str(self, s: str) {
+        self.out.extend(s);
+    }
+
+    fn push_slice(self, start: int, end: int) {
+        self.out.extend(self.src[start:end]);
+    }
+
+    # Drops trailing spaces and tabs from the current line of `out`.
+    fn trim_trailing_hspace(self) {
+        let mut n = len(self.out);
+        while n > 0 {
+            let b = self.out[n - 1];
+            if b == 0x20 or b == 0x09 {
+                n -= 1;
+            } else {
+                break;
+            }
+        }
+        if n != len(self.out) {
+            self.out = self.out[0:n];
+        }
+    }
+
+    fn trim_trailing_newlines(self) {
+        let mut n = len(self.out);
+        while n > 0 and self.out[n - 1] == 0x0A {
+            n -= 1;
+        }
+        if n != len(self.out) {
+            self.out = self.out[0:n];
+        }
+    }
+
+    fn write_indent(self, level: int) {
+        let mut i = 0;
+        while i < level {
+            self.push_byte(0x20);
+            i += 1;
+        }
+    }
+
+    fn newline(self) {
+        self.trim_trailing_hspace();
+        self.push_byte(0x0A);
+    }
+
+    fn indent_level_for(self, next: TokenKind) -> int {
+        return if is_closer(next) {
+            (self.depth() - 1) * INDENT_WIDTH
+        } else {
+            self.depth() * INDENT_WIDTH
+        };
+    }
+
+    fn indent_for(self, next: TokenKind) {
+        let level = self.indent_level_for(next);
+        if level > 0 {
+            self.write_indent(level);
+        }
+    }
+
+    # Indent a standalone comment at the enclosing block's inner level,
+    # even when the next token is a closer: a comment sitting on the line
+    # before `}` stays aligned with the block's body (`    # tail` inside
+    # `fn f() {\n    # tail\n}`).
+    fn indent_for_comment(self) {
+        let level = self.depth() * INDENT_WIDTH;
+        if level > 0 {
+            self.write_indent(level);
+        }
+    }
+
+    fn same_line_spacing(
+        self,
+        prev: TokenKind,
+        next: TokenKind,
+        gap_start: int,
+        gap_end: int,
+    ) {
+        let prev_is_unary = not self.prev_prev_ends_operand;
+        let decision = space.space_between(
+            prev,
+            next,
+            self.paren_top(),
+            self.paren_top_has_colon(),
+            prev_is_unary,
+        );
+        if decision == 0 {
+            return;
+        }
+        if decision == 1 {
+            self.push_byte(0x20);
+            return;
+        }
+        # Ambiguous: use the source's own 0-or-1 presence of whitespace.
+        let mut i = gap_start;
+        let mut any_ws = False;
+        while i < gap_end {
+            let b = self.src[i];
+            if b == 0x20 or b == 0x09 or b == 0x0D {
+                any_ws = True;
+                break;
+            }
+            i += 1;
+        }
+        if any_ws {
+            self.push_byte(0x20);
+        }
+    }
+
+    # Emits the gap between the previous emitted token and the next one.
+    # `at_file_start` is True on the very first gap (before any token has
+    # been written). The emitter never emits leading blank lines at file
+    # start; later blank lines cap at one.
+    fn emit_gap(
+        self,
+        prev: TokenKind,
+        next: TokenKind,
+        gap_start: int,
+        gap_end: int,
+        at_file_start: bool,
+    ) {
+        let gap = trivia.scan_gap(self.src, gap_start, gap_end);
+        if gap.corrupt {
+            self.corrupt = True;
+        }
+        let nl = gap.newline_count();
+        let has_comment = gap.has_any_comment();
+
+        if not has_comment and nl == 0 {
+            if not at_file_start {
+                self.same_line_spacing(prev, next, gap_start, gap_end);
+            }
+            return;
+        }
+
+        if not has_comment {
+            if at_file_start {
+                # A file never begins with a blank line.
+                return;
+            }
+            self.newline();
+            if nl >= 2 {
+                # Keep at most one blank line between paragraphs.
+                self.newline();
+            }
+            self.indent_for(next);
+            return;
+        }
+
+        self.emit_comment_run(next, gap.events, at_file_start);
+    }
+
+    # Walks the comment events of one gap. `on_line_start` tracks whether
+    # the output cursor sits at column 0 ready for a standalone comment;
+    # `newlines_pending` accumulates the newlines that followed the last
+    # content so that at most one blank line survives between comments or
+    # between a comment and the next token. Nothing is emitted before the
+    # first content (comment or token) at file start, so a file never
+    # begins with a blank line.
+    fn emit_comment_run(
+        self,
+        next: TokenKind,
+        events: list<Event>,
+        at_file_start: bool,
+    ) {
+        let mut on_line_start = at_file_start;
+        let mut first_content = False;
+        let mut newlines_pending = 0;
+        for ev in events {
+            match ev {
+                Event.Newline => {
+                    if not first_content and at_file_start {
+                        # Suppress leading blank lines at the start of a file.
+                    } else {
+                        newlines_pending += 1;
+                    }
+                }
+                Event.Comment(text=text) => {
+                    self.place_comment_at(next, text, on_line_start, first_content, newlines_pending);
+                    on_line_start = False;
+                    first_content = True;
+                    newlines_pending = 0;
+                }
+            }
+        }
+        # Position the output for the next token: finish the current line,
+        # keep one blank line if the author left one after the last comment,
+        # then indent for the token.
+        if not on_line_start {
+            self.newline();
+            on_line_start = True;
+            if newlines_pending > 0 {
+                newlines_pending -= 1;
+            }
+        }
+        if first_content and newlines_pending >= 1 {
+            self.newline();
+        }
+        self.indent_for(next);
+    }
+
+    # Emits one comment event. A comment on the current content line is a
+    # trailing comment (two spaces + text); a comment after one or more
+    # newlines is a standalone comment on a fresh line at the indent its
+    # neighbouring token would use. At most one blank line separates the
+    # comment from the previous content.
+    fn place_comment_at(
+        self,
+        next: TokenKind,
+        text: str,
+        on_line_start: bool,
+        first_content: bool,
+        newlines_pending: int,
+    ) {
+        if newlines_pending == 0 and not on_line_start {
+            self.push_byte(0x20);
+            self.push_byte(0x20);
+            self.push_comment_text(text);
+            return;
+        }
+        let mut pending = newlines_pending;
+        if not on_line_start {
+            self.newline();
+            if pending > 0 {
+                pending -= 1;
+            }
+        }
+        if pending >= 1 {
+            self.newline();
+        }
+        self.indent_for_comment();
+        self.push_comment_text(text);
+    }
+
+    # Writes a comment body verbatim. If the trimmed body ends with a bare
+    # `\r`, an extra `\r` follows so the next `\n` (which `emit_comment_run`
+    # emits to close the line) forms a `\r\n` terminator and the body's
+    # `\r` stays inside the comment on re-lex. Round-trips every `\r`
+    # variant exactly once.
+    fn push_comment_text(self, text: str) {
+        self.push_str(text);
+        let bs = text.encode();
+        let n = len(bs);
+        if n > 0 and bs[n - 1] == 0x0D {
+            self.push_byte(0x0D);
+        }
+    }
+
+    fn emit_token(self, tok: Token) {
+        self.apply_before(tok.kind);
+        let start = diag_types.span_start(tok.span);
+        let end = diag_types.span_end(tok.span);
+        self.push_slice(start, end);
+        self.apply_after(tok.kind);
+    }
+}
+
+# What `emit` returns: the formatted text and whether any gap contained a
+# byte that was not whitespace, `\r`, `\n` or `#` — a sign that the input
+# does not round-trip, in which case `format_source` refuses it.
+pub struct Output {
+    text: str
+    corrupt: bool
+}
+
+# Emits a validated token stream as canonical Typhoon source. The last
+# token is expected to be `Eof`; the emitter copies any gap before `Eof`
+# (so trailing `#` comments survive) and stops without writing `Eof` text.
+pub fn emit(src: str, tokens: list<Token>) -> Output {
+    let emitter = Emitter.new(src);
+    let n = len(tokens);
+    if n == 0 {
+        return Output(text="", corrupt=False);
+    }
+    let mut i = 0;
+    while i < n {
+        let tok = tokens[i];
+        let gap_start = if i == 0 { 0 } else { diag_types.span_end(tokens[i - 1].span) };
+        let prev_kind: TokenKind = if i == 0 { TokenKind.Eof } else { tokens[i - 1].kind };
+        let gap_end = diag_types.span_start(tok.span);
+        emitter.emit_gap(prev_kind, tok.kind, gap_start, gap_end, i == 0);
+        if is_eof(tok.kind) {
+            break;
+        }
+        emitter.emit_token(tok);
+        match tok.kind {
+            TokenKind.Colon => { emitter.mark_colon(); }
+            TokenKind.Comma => { emitter.mark_comma(); }
+            TokenKind.Lt => { emitter.angle_push(1); }
+            TokenKind.LtLt => { emitter.angle_push(2); }
+            TokenKind.Gt => { emitter.angle_pop(1); }
+            TokenKind.GtGt => { emitter.angle_pop(2); }
+            _ => {}
+        }
+        emitter.prev_prev_ends_operand = space.ends_operand(prev_kind);
+        i += 1;
+    }
+    emitter.trim_trailing_hspace();
+    emitter.trim_trailing_newlines();
+    emitter.push_byte(0x0A);
+    let text = emitter.out.decode().expect("fmt: produced non-UTF-8 output");
+    return Output(text=text, corrupt=emitter.corrupt);
+}

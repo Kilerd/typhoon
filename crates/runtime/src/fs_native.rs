@@ -627,6 +627,14 @@ pub unsafe extern "C" fn ty_fs_canonicalize(path: *const u8, out: *mut *mut u8) 
     }
 }
 
+// ---------------------------------------------------------------------------
+// `typhoon fmt` drivers (same per-component `O_NOFOLLOW` policy; their own
+// file keeps this one under its ratchet).
+// ---------------------------------------------------------------------------
+
+#[path = "fs_native_fmt.rs"]
+mod fmt_prims;
+
 #[cfg(test)]
 #[path = "fs_native_tests.rs"]
 mod tests;

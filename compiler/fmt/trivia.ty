@@ -1,0 +1,116 @@
+# Pulling the whitespace, line breaks and `#` comments out of the raw bytes
+# between two tokens. The lexer discards all of this, so the formatter has to
+# scan the source itself to keep comments and blank-line layout.
+#
+# The scanner follows the lexer's line-break rules exactly: only `\n` and
+# `\r\n` end a line, a bare `\r` is inline whitespace outside a comment and
+# literal text inside one.
+
+# One event parsed from the gap between two tokens.
+pub union Event {
+    Newline
+    Comment(text: str)
+}
+
+# The outcome of scanning one gap: the sequence of events and whether there
+# was any non-whitespace, non-comment byte (which the formatter surfaces as
+# an error — `format_source` refuses the input rather than silently losing
+# something).
+pub struct Gap {
+    events: list<Event>
+    corrupt: bool
+}
+
+impl Gap {
+    pub fn new() -> Self {
+        let events: list<Event> = [];
+        return Gap(events=events, corrupt=False);
+    }
+
+    pub fn newline_count(self) -> int {
+        let mut n = 0;
+        for ev in self.events {
+            match ev {
+                Event.Newline => { n += 1; }
+                _ => {}
+            }
+        }
+        return n;
+    }
+
+    pub fn has_any_comment(self) -> bool {
+        for ev in self.events {
+            match ev {
+                Event.Comment(text=_) => { return True; }
+                _ => {}
+            }
+        }
+        return False;
+    }
+}
+
+# Reads a `#` comment body starting at `raw[start]` (which is the `#` byte).
+# Stops at the first LF or at the `\r` of a CRLF pair, so a bare `\r`
+# inside the comment body stays as literal text — matching the lexer's
+# `skip_comment`. Trailing spaces and tabs are trimmed from the returned
+# text so the emitter can print the comment without trailing whitespace on
+# the line.
+fn read_comment(raw: bytes, start: int) -> tuple<int, str> {
+    let n = len(raw);
+    let mut j = start;
+    while j < n {
+        let b = raw[j];
+        if b == 0x0A {
+            break;
+        }
+        if b == 0x0D and j + 1 < n and raw[j + 1] == 0x0A {
+            break;
+        }
+        j += 1;
+    }
+    let mut end = j;
+    while end > start and (raw[end - 1] == 0x20 or raw[end - 1] == 0x09) {
+        end -= 1;
+    }
+    let text = raw[start:end].decode().expect("fmt: comments are UTF-8 when the source is");
+    return (j, text);
+}
+
+# Parses `raw[gap_start:gap_end]` into a `Gap`. The slice should contain
+# only ASCII spaces, tabs, carriage returns, newlines and `#...` comments;
+# anything else sets `corrupt=True` so the caller can refuse the input.
+pub fn scan_gap(raw: bytes, gap_start: int, gap_end: int) -> Gap {
+    let out = Gap.new();
+    let mut i = gap_start;
+    while i < gap_end {
+        let b = raw[i];
+        if b == 0x20 or b == 0x09 {
+            i += 1;
+        } else if b == 0x0A {
+            out.events.append(Event.Newline);
+            i += 1;
+        } else if b == 0x0D {
+            # Only CRLF is a line break; a bare `\r` is inline whitespace
+            # (what the lexer's `skip_inline_whitespace` does).
+            if i + 1 < gap_end and raw[i + 1] == 0x0A {
+                out.events.append(Event.Newline);
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if b == 0x23 {
+            let (end, body) = read_comment(raw, i);
+            # `# tail\r` (EOF), `# x\r\r\n` and `# x\r \n` all leave a bare
+            # `\r` as the last byte of `body` after the space/tab trim: a
+            # valid Typhoon comment. The emitter preserves it by writing an
+            # extra `\r` before the next `\n`, so the output ends with the
+            # same body followed by a `\r\n` terminator.
+            out.events.append(Event.Comment(text=body));
+            i = end;
+        } else {
+            out.corrupt = True;
+            i += 1;
+        }
+    }
+    return out;
+}

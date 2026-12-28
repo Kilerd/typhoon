@@ -376,6 +376,7 @@ typhoon build   main.ty [-o OUT] [-O 0..3] [--emit-ir] [--keep-temps]
 typhoon run     main.ty [-O 0..3] [-- ARGS...]
 typhoon emit-ir main.ty [-o OUT]
 typhoon check   main.ty
+typhoon fmt     [--check | --stdout] PATH... (or `-` to format stdin)
 ```
 
 | Command | Does |
@@ -384,14 +385,83 @@ typhoon check   main.ty
 | `run` | Compiles to a temporary directory, runs it, and propagates its exit code |
 | `emit-ir` | Stops after codegen and prints the textual LLVM IR (`docs/DESIGN.md` §6.3) |
 | `check` | Runs the frontend only; prints diagnostics and produces no binary |
+| `fmt` | Formats Typhoon source in place; `--check` reports files that would change; `--stdout` prints the formatted text to stdout; `-` reads stdin |
 
 The file given is the program's entry file: every module it imports is
 loaded from that file's directory (`import geo.shapes` reads
 `geo/shapes.ty`), and its `fn main()` is the entry point. Any module can be
 compiled as an entry file on its own; its own `main` then runs.
 
-Exit codes: `0` success, `1` compile or link error (diagnostics on stderr),
-`2` usage error — including an input file that cannot be read.
+`fmt` accepts one or more files or directories, or the single argument
+`-` to read Typhoon source from stdin. Directories are walked
+recursively; hidden entries, `target/` and any entry that is a symbolic
+link are skipped, and the walker resolves every path one component at a
+time with `O_NOFOLLOW` so an intermediate link (`alias/x.ty`, a trailing
+slash on a directory link, `alias/.`) is refused along with the file or
+directory it names. Explicit paths may use any name — the `.ty` filter
+applies only to directory discovery; when a user names a file directly,
+its extension is not checked. Rewrites happen through a same-directory
+`0o600` staging regular file created by one `openat(O_RDWR | O_CREAT |
+O_EXCL | O_NOFOLLOW | O_CLOEXEC)` call; a second read-only `pin_fd`
+is opened immediately and kept across the whole write/verify/publish
+pipeline so the kernel holds the staging inode's reference count
+≥ 1 — a racer cannot free or reuse that `(dev, ino)` under us even
+after the explicit `close` of the write fd. The formatter writes the
+new bytes, reads them back at `0o600`, reverifies the source against
+its locked baseline tuple (`dev, ino, uid, gid, mode, nlink, size,
+mtime_ns, ctime_ns`), restores the original `(uid, gid, mode)`,
+re-stats both staging file and source, then publishes with `renameat`
+— a successful rename consumes the staging entry atomically. A file
+whose output matches its current bytes is left untouched (its mtime
+is preserved). Once creation captures a staging identity, every
+error path runs a single cleanup pass that compares the staging
+entry's `(dev, ino)` against the captured identity and refuses to
+unlink anything that no longer matches (a racer-substituted entry
+stays in place and is surfaced as a chained `cleanup skipped:`
+reason in the returned error). If the initial post-create `fstat`
+fails before any `(dev, ino)` is captured, the staging entry is
+left on disk under its visible name and surfaced as
+`staging file retained: identity could not be verified (<name>)`.
+The formatter
+refuses to replace a read-only source file, a file with more than one
+hard link, a file carrying an extended ACL, a file with
+`setuid`/`setgid`/sticky bits set, and any path whose contents or
+identity changed between the snapshot and the final verification.
+Concurrent-mutation detection is best-effort — POSIX offers no atomic
+read-verify-and-rename primitive, so a racer that slips between the
+final `fstatat` and the `renameat` is still possible; the pre-rename
+verification narrows the window to a few syscalls but cannot make it
+zero. Stdout writes to a broken pipe follow the standard-stream
+policy: the process is ended by `SIGPIPE` (exit `141`), matching every
+other Typhoon subcommand.
+
+`--check` and `--stdout` are **always** mutually exclusive, including
+when the sole argument is `-`: `fmt --check --stdout` is a usage error
+on every input. `fmt --stdout -` is a legal alias for `fmt -` (both
+format the stdin payload and print to stdout); `fmt --check -` is a
+usage error because `--check` has no path to report. `-` is always
+the **sole** `PATH` argument when used: mixing it with any other path
+is a usage error (use `./-` to name a file literally called `-`).
+`--stdout` takes exactly one input file (or `-`) and writes the
+formatted bytes to stdout; passing a directory or more than one path
+to `--stdout` is a usage error. A file that fails to parse is reported
+on stderr and left untouched. A `--check` run aborts on the first I/O
+or parse failure during the walk and prints its report only once
+**every** input has been processed successfully: any failure discards
+the in-progress list so the final report is either empty or complete.
+
+A mid-write stdout failure cannot be undone; the already-written bytes
+are left for the next writer in the pipeline. `run` passes the child
+program's exit code through verbatim; a child killed by signal `N`
+leaves `typhoon run` with exit `128 + N`, matching the shell
+convention.
+
+Exit codes depend on the subcommand:
+
+| Subcommand | 0 | 1 | 2 |
+|---|---|---|---|
+| `build` / `run` / `check` / `emit-ir` | compile / run succeeded | compile or link error (diagnostics on stderr) | usage error — including an entry file that cannot be read |
+| `fmt` | every file was already canonical (or `--check` found none to rewrite); for a write it succeeded | a parse / I/O / permission / symbolic-link error, or `--check` found a file that would change (the list is printed to stdout) | usage error — unknown flag, `--check` and `--stdout` used together, `-` mixed with other paths, a non-UTF-8 path argument |
 
 The compiler does not limit its memory, and some short programs take much of it:
 a chain of 23 generic functions that each pass on a pair of their argument takes

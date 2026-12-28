@@ -53,6 +53,9 @@ fn describe(args: list<str>) -> str {
         }
         Command.EmitIr(file=file, output=output) => { return f"emit-ir {file} {output}"; }
         Command.Check(file) => { return f"check {file}"; }
+        Command.Fmt(req) => {
+            return f"fmt check={req.check} stdout={req.to_stdout} {req.paths}";
+        }
         Command.DumpTokens(file) => { return f"dump-tokens {file}"; }
         Command.DumpAst(file) => { return f"dump-ast {file}"; }
         Command.DumpHir(file) => { return f"dump-hir {file}"; }
@@ -87,6 +90,9 @@ fn describe_raw(raw_args: list<bytes>) -> str {
         }
         Command.EmitIr(file=file, output=output) => { return f"emit-ir {file} {output}"; }
         Command.Check(file) => { return f"check {file}"; }
+        Command.Fmt(req) => {
+            return f"fmt check={req.check} stdout={req.to_stdout} paths={len(req.paths)}";
+        }
         Command.DumpTokens(file) => { return f"dump-tokens {file}"; }
         Command.DumpAst(file) => { return f"dump-ast {file}"; }
         Command.DumpHir(file) => { return f"dump-hir {file}"; }
