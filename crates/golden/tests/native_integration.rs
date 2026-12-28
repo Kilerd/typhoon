@@ -49,6 +49,8 @@ mod alloc_elision;
 mod cli;
 #[path = "native/ffi.rs"]
 mod ffi;
+#[path = "native/fmt.rs"]
+mod fmt;
 #[path = "native/fs_native.rs"]
 mod fs_native;
 #[path = "native/match_scale.rs"]
@@ -89,6 +91,7 @@ fn suites() -> Vec<Suite> {
         ("std_services", std_services::tests()),
         ("std_services_fs_signal", std_services_fs_signal::tests()),
         ("cli", cli::tests()),
+        ("fmt", fmt::tests()),
         ("std_io", std_io::tests()),
         ("fs_native", fs_native::tests()),
         ("ffi", ffi::tests()),

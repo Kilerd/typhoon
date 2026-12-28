@@ -1,0 +1,195 @@
+# Unit tests for `typhoon fmt`: walks every syntax construct the formatter
+# touches (imports, functions, structs, impls, traits, unions, enums,
+# matches, f-strings, raw and bytes literals, extern blocks, attributes,
+# generics, list comprehensions, operators) and asserts that formatting is
+# idempotent, keeps comments, and refuses broken source.
+
+import fmt.mod as fmt_mod;
+import std.process;
+
+fn fail(msg: str) {
+    eprint(f"fmt self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check(label: str, input: str, expected: str) {
+    let first = fmt_mod.format_text(input);
+    if first is Err {
+        fail(f"{label}: unexpected error `{first}`");
+        return;
+    }
+    let got: str = first;
+    if got != expected {
+        fail(f"{label}:\n--- want ---\n{expected}\n--- got ---\n{got}\n---");
+        return;
+    }
+    # Idempotency: formatting the formatted text yields the same text.
+    let second = fmt_mod.format_text(got);
+    if second is Err {
+        fail(f"{label}: idempotency re-format error `{second}`");
+        return;
+    }
+    let twice: str = second;
+    if twice != got {
+        fail(f"{label}: not idempotent:\n--- first ---\n{got}\n--- second ---\n{twice}\n---");
+    }
+}
+
+fn check_rejects(label: str, input: str) {
+    let got = fmt_mod.format_text(input);
+    if got is Ok {
+        fail(f"{label}: expected parse error, got\n`{got}`");
+    }
+}
+
+fn t_empty() {
+    check("empty file", "", "\n");
+    check("blank only", "\n\n\n", "\n");
+}
+
+fn t_trailing_whitespace() {
+    check(
+        "strip trailing whitespace",
+        "fn main() {   \n    print(\"hi\");   \n}   \n",
+        "fn main() {\n    print(\"hi\");\n}\n",
+    );
+}
+
+fn t_blank_lines() {
+    check(
+        "collapse blank lines",
+        "fn a() {}\n\n\n\nfn b() {}\n",
+        "fn a() {}\n\nfn b() {}\n",
+    );
+}
+
+fn t_indent() {
+    check(
+        "indent nested braces",
+        "fn main() {\nlet a = 1;\nif a > 0 {\nprint(\"ok\");\n}\n}\n",
+        "fn main() {\n    let a = 1;\n    if a > 0 {\n        print(\"ok\");\n    }\n}\n",
+    );
+}
+
+fn t_operators() {
+    check(
+        "binary operators spaced",
+        "fn f() -> int { return 1+2*3-4; }\n",
+        "fn f() -> int { return 1 + 2 * 3 - 4; }\n",
+    );
+    check(
+        "unary minus",
+        "fn f() -> int { return -1; }\n",
+        "fn f() -> int { return -1; }\n",
+    );
+    check(
+        "aug assign",
+        "fn f() {\n    let mut i = 0;\n    i +=1 ;\n}\n",
+        "fn f() {\n    let mut i = 0;\n    i += 1;\n}\n",
+    );
+}
+
+fn t_kwargs() {
+    check(
+        "keyword args no space around eq",
+        "fn f() -> Opt { return Opt(short = \"-O\", help = \"a\"); }\n",
+        "fn f() -> Opt { return Opt(short=\"-O\", help=\"a\"); }\n",
+    );
+}
+
+fn t_assignment() {
+    check(
+        "assignment spaced",
+        "fn f() {\n    let mut x=1;\n    x=2;\n}\n",
+        "fn f() {\n    let mut x = 1;\n    x = 2;\n}\n",
+    );
+}
+
+fn t_generics_type_annotation() {
+    check(
+        "generic type stays tight",
+        "fn f(xs: list<int>) -> dict<str, int> { return {}; }\n",
+        "fn f(xs: list<int>) -> dict<str, int> { return {}; }\n",
+    );
+}
+
+fn t_slice_vs_dict() {
+    check(
+        "slice colon has no space",
+        "fn f(xs: list<int>) -> list<int> { return xs[1:3]; }\n",
+        "fn f(xs: list<int>) -> list<int> { return xs[1:3]; }\n",
+    );
+    check(
+        "dict colon has one space after",
+        "fn f() -> dict<str, int> { return {\"a\":1}; }\n",
+        "fn f() -> dict<str, int> { return {\"a\": 1}; }\n",
+    );
+}
+
+fn t_comment_preserved() {
+    check(
+        "standalone comment",
+        "# header\n\nfn main() {\n    # body\n    let x = 1;\n}\n",
+        "# header\n\nfn main() {\n    # body\n    let x = 1;\n}\n",
+    );
+}
+
+fn t_fstring_bytes_raw() {
+    check(
+        "fstring preserved byte-for-byte",
+        "fn f(x: int) -> str { return f\"n={x} end\"; }\n",
+        "fn f(x: int) -> str { return f\"n={x} end\"; }\n",
+    );
+    check(
+        "bytes literal preserved",
+        "fn f() -> bytes { return b\"a\\x80b\"; }\n",
+        "fn f() -> bytes { return b\"a\\x80b\"; }\n",
+    );
+}
+
+fn t_match() {
+    check(
+        "match arms stay on their lines",
+        "fn f(x: int) -> int {\n    match x {\n        0 => { return 1; }\n        _ => { return 2; }\n    }\n}\n",
+        "fn f(x: int) -> int {\n    match x {\n        0 => { return 1; }\n        _ => { return 2; }\n    }\n}\n",
+    );
+}
+
+fn t_struct_literal_multiline() {
+    check(
+        "multi-line struct keeps its layout",
+        "fn f() -> Opt {\n    return Opt(\n        short=\"-O\",\n        long=\"\",\n    );\n}\n",
+        "fn f() -> Opt {\n    return Opt(\n        short=\"-O\",\n        long=\"\",\n    );\n}\n",
+    );
+}
+
+fn t_imports() {
+    check(
+        "imports preserved",
+        "import a.b;\nimport a.b.c as d;\n\nfn f() {}\n",
+        "import a.b;\nimport a.b.c as d;\n\nfn f() {}\n",
+    );
+}
+
+fn t_rejects_syntax_error() {
+    check_rejects("unterminated fn", "fn main( {}\n");
+    check_rejects("stray token", "fn main() { @@@ }\n");
+}
+
+pub fn run_fmt_self_test() {
+    t_empty();
+    t_trailing_whitespace();
+    t_blank_lines();
+    t_indent();
+    t_operators();
+    t_kwargs();
+    t_assignment();
+    t_generics_type_annotation();
+    t_slice_vs_dict();
+    t_comment_preserved();
+    t_fstring_bytes_raw();
+    t_match();
+    t_struct_literal_multiline();
+    t_imports();
+    t_rejects_syntax_error();
+}

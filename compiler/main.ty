@@ -11,6 +11,7 @@ import diag.render;
 import diag.types;
 import driver.cli;
 import driver.tests as driver_tests;
+import fmt.tests as fmt_tests;
 import lexer.tests as lexer_tests;
 import loader.tests as loader_tests;
 import parser.p1_tests;
@@ -505,6 +506,7 @@ fn run_self_test() {
     s1b_tests.run_s1b_self_test();
     driver_tests.run_driver_self_test();
     m1_tests.run_codegen_m1_self_test();
+    fmt_tests.run_fmt_self_test();
     print("bootstrap self-test ok");
 }
 

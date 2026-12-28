@@ -376,6 +376,7 @@ typhoon build   main.ty [-o OUT] [-O 0..3] [--emit-ir] [--keep-temps]
 typhoon run     main.ty [-O 0..3] [-- ARGS...]
 typhoon emit-ir main.ty [-o OUT]
 typhoon check   main.ty
+typhoon fmt     [--check | --stdout] PATH... (or `-` to format stdin)
 ```
 
 | Command | Does |

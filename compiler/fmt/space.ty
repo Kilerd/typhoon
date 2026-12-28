@@ -1,0 +1,158 @@
+# Canonical spacing rules between adjacent tokens on the same physical line.
+#
+# `space_between` returns the number of spaces to emit between two tokens that
+# sit on the same source line: 0, 1, or -1 when the right answer depends on
+# how the source wrote it (generic `<` versus comparison `<`, `..` in a range).
+# The emitter then falls back to the source gap's own 0-or-1 presence of
+# whitespace.
+
+import lexer.token.TokenKind;
+
+# The `cursor.ends_an_operand` set plus the postfix `?`: tokens whose text
+# completes a value expression on their own, so a following `(` or `[`
+# begins a call or subscript rather than a grouping.
+pub fn ends_operand(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Ident(_)
+            | TokenKind.Int(_)
+            | TokenKind.IntMinMagnitude
+            | TokenKind.Float(_)
+            | TokenKind.Str(_)
+            | TokenKind.Bytes(_)
+            | TokenKind.FString(_)
+            | TokenKind.KwTrue
+            | TokenKind.KwFalse
+            | TokenKind.KwNone
+            | TokenKind.RParen
+            | TokenKind.RBracket
+            | TokenKind.RBrace
+            | TokenKind.Question => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_prefix_operator(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Minus | TokenKind.Plus | TokenKind.Tilde => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Returns the canonical space count between `prev` and `next` on the same
+# source line. `paren_top` is the innermost unclosed opener among `(`, `[`, `{`,
+# encoded as the matching `TokenKind` (LParen/LBracket/LBrace), or the sentinel
+# `TokenKind.Eof` when there is none. `prev_is_unary_prefix` tells the caller
+# treats `prev` as a unary prefix operator (`-x`, `+x`, `~x`): the formatter
+# glues `prev` to its operand on the right. The emitter consults this to split
+# keyword `=` (no spaces) from assignment `=` (spaced), and slice `:` inside
+# `[` (no space either side) from annotation / dict `:` (one space after).
+pub fn space_between(
+    prev: TokenKind,
+    next: TokenKind,
+    paren_top: TokenKind,
+    prev_is_unary_prefix: bool,
+) -> int {
+    # An empty brace pair stays glued even though a non-empty body gets a
+    # space on each side of its content. The space inside a non-empty brace
+    # pair depends on whether it is a block (`{ let x = 1; }`) or a dict
+    # literal (`{"a": 1}`); the emitter falls back to the source for both
+    # the opening and closing sides to preserve the author's choice.
+    match prev {
+        TokenKind.LBrace => {
+            match next {
+                TokenKind.RBrace => { return 0; }
+                _ => { return -1; }
+            }
+        }
+        _ => {}
+    }
+    match next {
+        TokenKind.RBrace => {
+            match prev {
+                TokenKind.LBrace => { return 0; }
+                _ => { return -1; }
+            }
+        }
+        _ => {}
+    }
+    # Glue to the right of these.
+    match prev {
+        TokenKind.LParen
+            | TokenKind.LBracket
+            | TokenKind.Dot
+            | TokenKind.At => { return 0; }
+        _ => {}
+    }
+    # Glue to the left of these.
+    match next {
+        TokenKind.RParen
+            | TokenKind.RBracket
+            | TokenKind.Comma
+            | TokenKind.Semi
+            | TokenKind.Dot
+            | TokenKind.Question => { return 0; }
+        _ => {}
+    }
+    # A colon almost never has a space before it; the space after depends on
+    # context: no space in a slice (inside `[`), one space elsewhere.
+    match next {
+        TokenKind.Colon => { return 0; }
+        _ => {}
+    }
+    match prev {
+        TokenKind.Colon => {
+            match paren_top {
+                TokenKind.LBracket => { return 0; }
+                _ => { return 1; }
+            }
+        }
+        _ => {}
+    }
+    # `=` is a keyword argument or named struct field when it lives directly
+    # inside `(...)`; otherwise it is an assignment.
+    match next {
+        TokenKind.Eq => {
+            match paren_top {
+                TokenKind.LParen => { return 0; }
+                _ => { return 1; }
+            }
+        }
+        _ => {}
+    }
+    match prev {
+        TokenKind.Eq => {
+            match paren_top {
+                TokenKind.LParen => { return 0; }
+                _ => { return 1; }
+            }
+        }
+        _ => {}
+    }
+    # A function call or a subscript: operand followed by `(` or `[`.
+    if ends_operand(prev) {
+        match next {
+            TokenKind.LParen | TokenKind.LBracket => { return 0; }
+            _ => {}
+        }
+    }
+    # Angle brackets double as generics and comparison; `..` is a range
+    # operator in some patterns and a stand-alone pair elsewhere: defer to
+    # the source for both.
+    match prev {
+        TokenKind.Lt | TokenKind.Gt | TokenKind.DotDot => { return -1; }
+        _ => {}
+    }
+    match next {
+        TokenKind.Lt | TokenKind.Gt | TokenKind.DotDot => { return -1; }
+        _ => {}
+    }
+    # A prefix unary operator (`-x`, `+x`, `~x`) sticks to its operand. The
+    # caller classifies `prev` ahead of time by looking at the token that
+    # preceded `prev`: we only know here whether `prev` is itself one of the
+    # three operators.
+    if prev_is_unary_prefix and is_prefix_operator(prev) {
+        return 0;
+    }
+    # Default: one space keeps keywords and binary operators readable.
+    return 1;
+}

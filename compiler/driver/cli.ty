@@ -11,6 +11,8 @@
 
 import std.io;
 
+import driver.fmt_cmd;
+import driver.fmt_cmd.FmtRequest;
 import driver.mod as driver_mod;
 import driver.mod.BuildOptions;
 import driver.program;
@@ -34,6 +36,7 @@ pub union Command {
     # Without `output` the IR goes to stdout.
     EmitIr(file: str, output: str | None)
     Check(str)
+    Fmt(FmtRequest)
     DumpTokens(str)
     DumpAst(str)
     DumpHir(str)
@@ -70,7 +73,8 @@ impl Opt {
 }
 
 # What a command accepts. `forwards` tells that the arguments after `--` belong to the
-# program it runs.
+# program it runs. `many_positional` lets a command take any number of file or
+# directory paths (one for `build`/`run`/..., many for `fmt`).
 struct Spec {
     name: str
     about: str
@@ -79,6 +83,9 @@ struct Spec {
     forwards: bool
     # Works, but the help does not list it.
     hidden: bool
+    many_positional: bool
+    positional_label: str
+    positional_help: str
 }
 
 fn output_opt(help: str) -> Opt {
@@ -99,7 +106,17 @@ fn long_opt(long: str, value: str, help: str) -> Opt {
 }
 
 fn dump_command(name: str, about: str) -> Spec {
-    return Spec(name=name, about=about, usage=f"{name} <FILE>", options=[], forwards=False, hidden=True);
+    return Spec(
+        name=name,
+        about=about,
+        usage=f"{name} <FILE>",
+        options=[],
+        forwards=False,
+        hidden=True,
+        many_positional=False,
+        positional_label="<FILE>",
+        positional_help="The entry `.ty` file",
+    );
 }
 
 # The commands, in the order the help lists them.
@@ -118,6 +135,9 @@ fn commands() -> list<Spec> {
             ],
             forwards=False,
             hidden=False,
+            many_positional=False,
+            positional_label="<FILE>",
+            positional_help="The entry `.ty` file",
         ),
         Spec(
             name="run",
@@ -126,6 +146,9 @@ fn commands() -> list<Spec> {
             options=[level_opt()],
             forwards=True,
             hidden=False,
+            many_positional=False,
+            positional_label="<FILE>",
+            positional_help="The entry `.ty` file",
         ),
         Spec(
             name="emit-ir",
@@ -134,6 +157,9 @@ fn commands() -> list<Spec> {
             options=[output_opt("Where to write the IR [default: stdout]")],
             forwards=False,
             hidden=False,
+            many_positional=False,
+            positional_label="<FILE>",
+            positional_help="The entry `.ty` file",
         ),
         Spec(
             name="check",
@@ -142,6 +168,23 @@ fn commands() -> list<Spec> {
             options=[],
             forwards=False,
             hidden=False,
+            many_positional=False,
+            positional_label="<FILE>",
+            positional_help="The entry `.ty` file",
+        ),
+        Spec(
+            name="fmt",
+            about="Format one or more source files in place",
+            usage="fmt [OPTIONS] <PATH>...",
+            options=[
+                long_opt("--check", "", "Report unformatted files and leave the disk untouched"),
+                long_opt("--stdout", "", "Write the formatted result of one file to stdout"),
+            ],
+            forwards=False,
+            hidden=False,
+            many_positional=True,
+            positional_label="<PATH>...",
+            positional_help="A `.ty` file or directory to format (use `-` to format stdin)",
         ),
         dump_command("dump-tokens", "Print the tokens of a source file"),
         dump_command("dump-ast", "Print the syntax tree of a source file"),
@@ -171,7 +214,7 @@ fn help_row(left: str, text: str) -> str {
 
 fn command_help(spec: Spec) -> str {
     let lines = [spec.about, "", f"Usage: {NAME} {spec.usage}", "", "Arguments:"];
-    lines.append(help_row("<FILE>", "The entry `.ty` file"));
+    lines.append(help_row(spec.positional_label, spec.positional_help));
     if spec.forwards {
         lines.append(help_row("<ARGS>...", "Arguments passed to the program, after `--`"));
     }
@@ -220,9 +263,11 @@ fn mistake(usage: str, message: str) -> Failure {
 
 # What the arguments of one command hold. A flag has an empty value. `forwarded`
 # keeps the raw bytes of the command line, so that a byte that is not UTF-8 is
-# not replaced on its way to the program `run` starts.
+# not replaced on its way to the program `run` starts. `positionals` gathers
+# every positional argument, in order, for commands that accept more than one.
 struct Parsed {
     file: str | None
+    positionals: list<str>
     values: dict<str, str>
     forwarded: list<bytes>
     wants_help: bool
@@ -244,7 +289,8 @@ struct ArgParser {
 
 impl ArgParser {
     fn new(spec: Spec, raw_args: list<bytes>) -> Self {
-        let out = Parsed(file=None, values={}, forwarded=[], wants_help=False);
+        let pos: list<str> = [];
+        let out = Parsed(file=None, positionals=pos, values={}, forwarded=[], wants_help=False);
         return ArgParser(spec=spec, raw_args=raw_args, next=0, out=out);
     }
 
@@ -301,13 +347,21 @@ impl ArgParser {
     }
 
     fn positional(self, arg: str) -> Result<None, Failure> {
+        if arg == "" {
+            return Err(self.error(f"a value is required for '{self.spec.positional_label}' but none was supplied"));
+        }
+        if self.spec.many_positional {
+            self.out.positionals.append(arg);
+            if self.out.file is None {
+                self.out.file = arg;
+            }
+            return Ok(None);
+        }
         if self.out.file is not None {
             return Err(self.unexpected(arg));
         }
-        if arg == "" {
-            return Err(self.error("a value is required for '<FILE>' but none was supplied"));
-        }
         self.out.file = arg;
+        self.out.positionals.append(arg);
         return Ok(None);
     }
 
@@ -425,7 +479,7 @@ fn parse_command(spec: Spec, raw_args: list<bytes>) -> Result<Command, Failure> 
         return Ok(Command.Show(command_help(spec)));
     }
     if file is None {
-        return Err(parser.error("the following required arguments were not provided:\n  <FILE>"));
+        return Err(parser.error(f"the following required arguments were not provided:\n  {spec.positional_label}"));
     }
     let output: str | None = if "--output" in parsed.values { parsed.values["--output"] } else { None };
     match spec.name {
@@ -443,6 +497,15 @@ fn parse_command(spec: Spec, raw_args: list<bytes>) -> Result<Command, Failure> 
         }
         "emit-ir" => { return Ok(Command.EmitIr(file=file, output=output)); }
         "check" => { return Ok(Command.Check(file)); }
+        "fmt" => {
+            let check_mode = "--check" in parsed.values;
+            let stdout_mode = "--stdout" in parsed.values;
+            if check_mode and stdout_mode {
+                return Err(parser.error("`--check` and `--stdout` cannot be used together"));
+            }
+            let req = FmtRequest(paths=parsed.positionals, check=check_mode, to_stdout=stdout_mode);
+            return Ok(Command.Fmt(req));
+        }
         "dump-tokens" => { return Ok(Command.DumpTokens(file)); }
         "dump-ast" => { return Ok(Command.DumpAst(file)); }
         _ => { return Ok(Command.DumpHir(file)); }
@@ -556,6 +619,7 @@ fn perform(command: Command) -> Result<int, Failure> {
             }
         }
         Command.Check(file) => { let _ = program.load_program(file)?; }
+        Command.Fmt(req) => { return fmt_cmd.run(req); }
         Command.DumpTokens(file) => { write_text(program.dump_tokens(file)?); }
         Command.DumpAst(file) => { write_text(program.dump_ast(file)?); }
         Command.DumpHir(file) => { write_text(program.dump_hir(file)?); }

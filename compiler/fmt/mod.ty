@@ -1,0 +1,50 @@
+# Public facade for the Typhoon source formatter.
+#
+# `format_source` lexes and parses the input first to refuse to rewrite source
+# that would not compile; on success it re-emits the token stream with
+# brace-driven indentation, canonical same-line spacing, preserved blank
+# lines, and preserved `#` comments. Parse-first means the formatter never
+# touches a broken file.
+
+import diag.types as diag_types;
+import fmt.emitter;
+import lexer.mod as lexer_mod;
+import parser.mod as parser_mod;
+
+# Formats `text` as Typhoon source. On success, returns the formatted text as
+# `Ok(..)`. On a lex or parse error, returns `Err(..)` with a short human
+# message; the caller may re-run the lexer/parser against its own
+# `DiagnosticBag` to produce the rich diagnostic for stderr.
+pub fn format_text(text: str) -> Result<str, str> {
+    let diags = diag_types.DiagnosticBag.new();
+    let tokens = lexer_mod.tokenize(0, text, diags);
+    if diags.has_errors() {
+        return Err("the source has lexing errors");
+    }
+    # Parse validates that the token stream is well-formed; the formatter
+    # does not need the resulting AST for its structural decisions, only the
+    # confirmation that one exists.
+    let _ = parser_mod.parse_module(0, text, diags);
+    if diags.has_errors() {
+        return Err("the source has parse errors");
+    }
+    return Ok(emitter.emit(text, tokens));
+}
+
+# Formats `text` and reports any lex or parse error into `diags`. Returns the
+# formatted text on success and `None` on error.
+pub fn format_with_diags(
+    file_id: int,
+    text: str,
+    diags: diag_types.DiagnosticBag,
+) -> str | None {
+    let tokens = lexer_mod.tokenize(file_id, text, diags);
+    if diags.has_errors() {
+        return None;
+    }
+    let _ = parser_mod.parse_module(file_id, text, diags);
+    if diags.has_errors() {
+        return None;
+    }
+    return emitter.emit(text, tokens);
+}

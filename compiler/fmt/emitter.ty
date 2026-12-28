@@ -1,0 +1,304 @@
+# Token-stream emitter for `typhoon fmt`.
+#
+# The emitter walks the token stream in source order, copies each token's raw
+# text byte-for-byte, and rebuilds the whitespace between them with
+# brace-driven indentation and canonical same-line spacing. The parser has
+# already accepted the source, so the bracket stream balances; the lexer
+# drops `#` comments, so `fmt.trivia.scan_gap` recovers them from the raw
+# bytes.
+
+import diag.types as diag_types;
+import fmt.space;
+import fmt.trivia;
+import fmt.trivia.Event;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+
+const INDENT_WIDTH: int = 4;
+
+fn is_opener(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_closer(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_eof(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Eof => { return True; }
+        _ => { return False; }
+    }
+}
+
+# The emitter walks tokens in order with a stack of open brackets; the stack's
+# depth drives indent, and its top drives the keyword-`=` and slice-`:` rules.
+# `prev_prev_ends_operand` carries the operand-ending status of the token two
+# steps back, so the spacing rules can tell `a - b` (binary) from `-b` (unary).
+struct Emitter {
+    src: bytes
+    out: bytes
+    stack: list<TokenKind>
+    prev_prev_ends_operand: bool
+}
+
+impl Emitter {
+    fn new(src: str) -> Self {
+        let stack: list<TokenKind> = [];
+        return Emitter(
+            src=src.encode(),
+            out=bytes(),
+            stack=stack,
+            prev_prev_ends_operand=False,
+        );
+    }
+
+    fn depth(self) -> int {
+        return len(self.stack);
+    }
+
+    fn paren_top(self) -> TokenKind {
+        let n = len(self.stack);
+        if n == 0 {
+            return TokenKind.Eof;
+        }
+        return self.stack[n - 1];
+    }
+
+    fn apply_before(self, kind: TokenKind) {
+        if is_closer(kind) {
+            if len(self.stack) > 0 {
+                let _ = self.stack.pop();
+            }
+        }
+    }
+
+    fn apply_after(self, kind: TokenKind) {
+        if is_opener(kind) {
+            self.stack.append(kind);
+        }
+    }
+
+    fn push_byte(self, b: int) {
+        self.out.append(b);
+    }
+
+    fn push_str(self, s: str) {
+        self.out.extend(s);
+    }
+
+    fn push_slice(self, start: int, end: int) {
+        self.out.extend(self.src[start:end]);
+    }
+
+    # Drops trailing spaces and tabs from the current line of `out`.
+    fn trim_trailing_hspace(self) {
+        let mut n = len(self.out);
+        while n > 0 {
+            let b = self.out[n - 1];
+            if b == 0x20 or b == 0x09 {
+                n -= 1;
+            } else {
+                break;
+            }
+        }
+        if n != len(self.out) {
+            self.out = self.out[0:n];
+        }
+    }
+
+    fn trim_trailing_newlines(self) {
+        let mut n = len(self.out);
+        while n > 0 and self.out[n - 1] == 0x0A {
+            n -= 1;
+        }
+        if n != len(self.out) {
+            self.out = self.out[0:n];
+        }
+    }
+
+    fn write_indent(self, level: int) {
+        let mut i = 0;
+        while i < level {
+            self.push_byte(0x20);
+            i += 1;
+        }
+    }
+
+    fn newline(self) {
+        self.trim_trailing_hspace();
+        self.push_byte(0x0A);
+    }
+
+    # Writes the indentation for a line whose first token has kind `next`:
+    # a closing bracket outdents by one level because the caller has not yet
+    # popped it off the stack.
+    fn indent_for(self, next: TokenKind) {
+        let level = if is_closer(next) {
+            (self.depth() - 1) * INDENT_WIDTH
+        } else {
+            self.depth() * INDENT_WIDTH
+        };
+        if level > 0 {
+            self.write_indent(level);
+        }
+    }
+
+    fn same_line_spacing(
+        self,
+        prev: TokenKind,
+        next: TokenKind,
+        gap_start: int,
+        gap_end: int,
+    ) {
+        let prev_is_unary = not self.prev_prev_ends_operand;
+        let decision = space.space_between(prev, next, self.paren_top(), prev_is_unary);
+        if decision == 0 {
+            return;
+        }
+        if decision == 1 {
+            self.push_byte(0x20);
+            return;
+        }
+        # Ambiguous: use the source's own 0-or-1 presence of whitespace.
+        let mut i = gap_start;
+        let mut any_ws = False;
+        while i < gap_end {
+            let b = self.src[i];
+            if b == 0x20 or b == 0x09 {
+                any_ws = True;
+                break;
+            }
+            i += 1;
+        }
+        if any_ws {
+            self.push_byte(0x20);
+        }
+    }
+
+    # Emits the gap between the previous emitted token and the next one. The
+    # `at_file_start` flag signals that nothing has been written yet.
+    fn emit_gap(
+        self,
+        prev: TokenKind,
+        next: TokenKind,
+        gap_start: int,
+        gap_end: int,
+        at_file_start: bool,
+    ) {
+        let gap = trivia.scan_gap(self.src, gap_start, gap_end);
+        let nl = gap.newline_count();
+        let has_comment = gap.has_any_comment();
+
+        if not has_comment and nl == 0 {
+            if not at_file_start {
+                self.same_line_spacing(prev, next, gap_start, gap_end);
+            }
+            return;
+        }
+
+        if not has_comment {
+            if at_file_start {
+                # A file never begins with a blank line.
+                return;
+            }
+            self.newline();
+            if nl >= 2 {
+                # Keep at most one blank line between paragraphs.
+                self.newline();
+            }
+            self.indent_for(next);
+            return;
+        }
+
+        # Comments present: walk the events in order so comments stay where
+        # the author placed them.
+        #
+        # `on_new_line` tracks whether the output ends with a line break (so
+        # the next event starts a fresh line); `pending_nl_after_comment`
+        # records how many newlines followed the most recent comment, so a
+        # blank line between two comments is preserved as one blank line.
+        let mut on_new_line = at_file_start;
+        let mut nl_since_comment = 0;
+        for ev in gap.events {
+            match ev {
+                Event.Newline => {
+                    if on_new_line {
+                        # One extra newline between two line-starting events
+                        # keeps a blank line; more than one collapses to a
+                        # single blank.
+                        if nl_since_comment == 1 {
+                            self.newline();
+                        }
+                    } else {
+                        self.newline();
+                        on_new_line = True;
+                    }
+                    nl_since_comment += 1;
+                }
+                Event.Comment(text=text) => {
+                    if on_new_line {
+                        self.indent_for(next);
+                    } else {
+                        # Trailing comment sits two spaces after the token
+                        # that preceded it, so a cluster stays readable.
+                        self.push_byte(0x20);
+                        self.push_byte(0x20);
+                    }
+                    self.push_str(text);
+                    on_new_line = False;
+                    nl_since_comment = 0;
+                }
+            }
+        }
+        if not on_new_line {
+            self.newline();
+        }
+        self.indent_for(next);
+    }
+
+    fn emit_token(self, tok: Token) {
+        self.apply_before(tok.kind);
+        let start = diag_types.span_start(tok.span);
+        let end = diag_types.span_end(tok.span);
+        self.push_slice(start, end);
+        self.apply_after(tok.kind);
+    }
+}
+
+# Emits a validated token stream as canonical Typhoon source. The last token
+# is expected to be `Eof`; the emitter stops at it.
+pub fn emit(src: str, tokens: list<Token>) -> str {
+    let emitter = Emitter.new(src);
+    let n = len(tokens);
+    if n == 0 {
+        return "";
+    }
+    let mut i = 0;
+    while i < n {
+        let tok = tokens[i];
+        let gap_start = if i == 0 { 0 } else { diag_types.span_end(tokens[i - 1].span) };
+        let prev_kind: TokenKind = if i == 0 { TokenKind.Eof } else { tokens[i - 1].kind };
+        let gap_end = diag_types.span_start(tok.span);
+        emitter.emit_gap(prev_kind, tok.kind, gap_start, gap_end, i == 0);
+        if is_eof(tok.kind) {
+            break;
+        }
+        emitter.emit_token(tok);
+        # The token two steps before the next gap is the one we just promoted
+        # from prev to prev_prev: its operand-ending status is what
+        # `same_line_spacing` reads on the next iteration.
+        emitter.prev_prev_ends_operand = space.ends_operand(prev_kind);
+        i += 1;
+    }
+    emitter.trim_trailing_hspace();
+    emitter.trim_trailing_newlines();
+    emitter.push_byte(0x0A);
+    return emitter.out.decode().expect("fmt: produced non-UTF-8 output");
+}
