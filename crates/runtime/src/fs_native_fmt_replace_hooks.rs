@@ -11,6 +11,7 @@ pub(crate) type Hook = Box<dyn FnMut()>;
 pub(crate) enum HookPoint {
     BeforeCreateTemp,
     AfterCreateTemp,
+    BeforeOpenPin,
     AfterWriteOut,
     DuringReread,
     AfterFirstReadChunk,
@@ -32,6 +33,7 @@ pub(crate) enum FirstFstatInjection {
 pub(crate) struct Hooks {
     pub before_create_temp: Option<Hook>,
     pub after_create_temp: Option<Hook>,
+    pub before_open_pin: Option<Hook>,
     pub after_write_out: Option<Hook>,
     pub during_reread: Option<Hook>,
     pub after_first_read_chunk: Option<Hook>,
@@ -40,6 +42,7 @@ pub(crate) struct Hooks {
     pub inject_close_error: Option<libc::c_int>,
     pub first_fstat: Option<FirstFstatInjection>,
     pub first_fstat_calls: u32,
+    pub first_fstat_armed: bool,
     pub cleanup_stat_errno: Option<libc::c_int>,
 }
 
@@ -53,6 +56,7 @@ pub(crate) fn set_hook(point: HookPoint, hook: Hook) {
         match point {
             HookPoint::BeforeCreateTemp => h.before_create_temp = Some(hook),
             HookPoint::AfterCreateTemp => h.after_create_temp = Some(hook),
+            HookPoint::BeforeOpenPin => h.before_open_pin = Some(hook),
             HookPoint::AfterWriteOut => h.after_write_out = Some(hook),
             HookPoint::DuringReread => h.during_reread = Some(hook),
             HookPoint::AfterFirstReadChunk => h.after_first_read_chunk = Some(hook),
@@ -92,12 +96,26 @@ pub(crate) fn set_inject_first_fstat(m: FirstFstatInjection) {
     });
 }
 
-/// Returns an injected errno for the *post-create* first `fstat`, or
-/// `None` when no hook is programmed. `EintrThenOk` falls through to
-/// the real syscall after a single `EINTR`.
-pub(crate) fn injected_first_fstat() -> Option<libc::c_int> {
+/// Arm the first-fstat hook so the next `fstat_fd_once` fires the
+/// injection. `create_temp_file` calls this right before its
+/// post-openat retry loop; no other spot does.
+pub(crate) fn arm_first_fstat_hook() {
+    HOOKS.with(|cell| cell.borrow_mut().first_fstat_armed = true);
+}
+
+/// Consume the next injected errno for the *post-create* first
+/// `fstat`, or `None` when no hook is programmed or armed.
+/// `EintrThenOk` returns `EINTR` on the first call and `None`
+/// thereafter so the real syscall takes over; the real-syscall
+/// fall-through also disarms the hook. `PermanentEio` fires once
+/// and disarms (the caller surfaces `AfterCreateNoIdent` and no
+/// further `fstat_fd_once` is reached within that attempt).
+pub(crate) fn take_injected_first_fstat_errno() -> Option<libc::c_int> {
     HOOKS.with(|cell| {
         let mut h = cell.borrow_mut();
+        if !h.first_fstat_armed {
+            return None;
+        }
         let mode = h.first_fstat?;
         h.first_fstat_calls = h.first_fstat_calls.saturating_add(1);
         match mode {
@@ -105,12 +123,22 @@ pub(crate) fn injected_first_fstat() -> Option<libc::c_int> {
                 if h.first_fstat_calls == 1 {
                     Some(libc::EINTR)
                 } else {
+                    h.first_fstat_armed = false;
                     None
                 }
             }
-            FirstFstatInjection::PermanentEio => Some(libc::EIO),
+            FirstFstatInjection::PermanentEio => {
+                h.first_fstat_armed = false;
+                Some(libc::EIO)
+            }
         }
     })
+}
+
+/// Reads the attempt counter without touching it. Tests assert the
+/// production retry loop actually ran as many times as expected.
+pub(crate) fn first_fstat_attempts() -> u32 {
+    HOOKS.with(|cell| cell.borrow().first_fstat_calls)
 }
 
 /// Force `cleanup_temp_file`'s initial `fstatat` to return this
@@ -134,6 +162,7 @@ pub(crate) fn fire(which: &'static str) {
         let slot = match which {
             "before_create_temp" => &mut h.before_create_temp,
             "after_create_temp" => &mut h.after_create_temp,
+            "before_open_pin" => &mut h.before_open_pin,
             "after_write_out" => &mut h.after_write_out,
             "during_reread" => &mut h.during_reread,
             "after_first_read_chunk" => &mut h.after_first_read_chunk,

@@ -6,17 +6,25 @@
 //!
 //! The staging file is created by a *single* `openat` with `O_RDWR |
 //! O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC` under the source's
-//! parent directory. The kernel atomically allocates a fresh inode
-//! and returns an fd that pins exactly that inode: there is no
-//! `mkdirat`/`openat` race window. A second read-only `pin_fd` is
-//! opened immediately on the staging name and kept alive across the
-//! whole write/verify/publish pipeline; the kernel refuses to free
-//! or reuse the inode while *any* fd on it is open, so a racer
-//! cannot slip a different object under the same `(dev, ino)` even
-//! after we close the write fd. `renameat` consumes the entry on
-//! publish, and on every error path a single `cleanup_temp_file`
-//! compares the entry's `(dev, ino)` against the one we captured at
-//! creation before unlinking.
+//! parent directory, immediately `fchmod`-tightened to `0o600` on
+//! the write fd (so a restrictive caller umask that would have
+//! handed us `0o400`/`0o200`/`0o000` never leaks past the create
+//! step), and only *then* does a second read-only `pin_fd` open on
+//! the staging name. The kernel refuses to free or reuse the inode
+//! while *any* fd on it is open, so a racer cannot slip a different
+//! object under the same `(dev, ino)` even after we close the write
+//! fd. `renameat` consumes the entry on publish; on every error
+//! path a single `cleanup_temp_file` goes through one match on the
+//! staging entry's current `fstatat`: it unlinks only when the
+//! `(dev, ino)` still matches the fingerprint captured when the
+//! identity was first confirmed; a mismatched entry stays in place
+//! and is surfaced as a chained `cleanup skipped: staging entry
+//! replaced` suffix; and a `fstatat` that itself fails chains
+//! `cleanup stat failed: <reason>`. The post-create `fstat` that
+//! never built a `(dev, ino)` fingerprint is a different case: the
+//! entry on disk has an unknown identity, so the primitive leaves
+//! it untouched and reports `staging file retained: identity could
+//! not be verified (<name>)` with the visible staging name.
 
 // `libc::stat::st_mode`/`st_dev`/`st_ino`/`st_nlink` widen inconsistently
 // across platforms; a single `as u64` / `as u32` covers both, at the cost
@@ -39,9 +47,10 @@ use crate::ty_rt_flush_stdout;
 pub(super) use test_hooks::fire;
 #[cfg(test)]
 pub(super) use test_hooks::{
-    FirstFstatInjection, HookPoint, clear_hooks, injected_cleanup_stat, injected_close_error,
-    injected_first_fstat, set_candidate_name, set_hook, set_inject_cleanup_stat_errno,
+    FirstFstatInjection, HookPoint, clear_hooks, first_fstat_attempts, injected_cleanup_stat,
+    injected_close_error, set_candidate_name, set_hook, set_inject_cleanup_stat_errno,
     set_inject_close_error, set_inject_first_fstat, take_candidate_name,
+    take_injected_first_fstat_errno,
 };
 #[cfg(not(test))]
 pub(super) fn fire(_which: &'static str) {}
@@ -133,16 +142,16 @@ fn ctime_nsec(_st: &libc::stat) -> i64 {
 
 /// A live staging file. The write fd (`fd`) carries the contents and
 /// is explicitly closed just before `renameat` so a delayed-write
-/// error can refuse to publish. The read-only `pin_fd` anchors the
-/// staging inode's reference count for the whole life of `TempFile`
-/// so the kernel cannot free or reuse the inode out from under us —
-/// including across the close of the write fd. `settled` holds the
-/// latest fingerprint of the inode so cleanup can tell our own
-/// staging entry apart from an impostor that slipped into the same
-/// directory slot.
+/// error can refuse to publish. The read-only `pin_fd` — present as
+/// soon as the pre-pin hook has fired and the fd has been opened —
+/// anchors the staging inode's reference count for the rest of the
+/// pipeline so the kernel cannot free or reuse the inode out from
+/// under us. `settled` holds the latest known-good fingerprint of
+/// the inode so `cleanup_temp_file` can tell our own staging entry
+/// apart from an impostor that slipped into the same directory slot.
 struct TempFile {
     fd: RawFdGuard,
-    pin_fd: RawFdGuard,
+    pin_fd: Option<RawFdGuard>,
     name: Vec<u8>,
     settled: BaselineMeta,
 }
@@ -174,22 +183,33 @@ fn next_temp_suffix(counter: &mut u64) -> Vec<u8> {
     name
 }
 
-/// Outcome of `create_temp_file`: either the live `TempFile`, or a
-/// classified error. `AfterCreateNoIdent` fires when the `openat`
-/// succeeded but the very first `fstat` on the fresh fd failed hard
-/// enough that we never built a `(dev, ino)` fingerprint — the caller
-/// must surface the staging name verbatim and the reason, and must
-/// NEVER blindly `unlinkat` an entry whose identity it could not
-/// confirm.
+/// Outcome of `create_temp_file`: either the live `TempFile`
+/// (identity confirmed, pre-pin), or a classified error.
+/// `AfterCreateNoIdent` fires when the `openat` succeeded but the
+/// post-create `fstat` could not build a `(dev, ino)` fingerprint
+/// — the caller surfaces the staging name verbatim and must NEVER
+/// blindly `unlinkat` an entry whose identity it could not confirm.
 enum CreateFailure {
     BeforeCreate(libc::c_int),
     AfterCreateNoIdent { errno: libc::c_int, name: Vec<u8> },
 }
 
-/// Atomically creates a fresh staging file next to the source. A
-/// single `openat(O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-/// 0o600)` is the whole creation path.
-fn create_temp_file(parent: libc::c_int) -> Result<TempFile, CreateFailure> {
+/// Atomically creates a fresh staging file next to the source. One
+/// `openat(O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+/// 0o600)`, then one `fstat` through the write fd to lock the
+/// identity. A fresh file carrying a permission bit other than
+/// `0o600` (e.g. because the caller's umask masked the owner
+/// read/write bits off) is tightened to `0o600` via the write fd
+/// before we return — the read-only `pin_fd` has not been opened
+/// yet, so the tighten always sees the kernel-authoritative inode
+/// the caller just created. The returned `TempFile` has
+/// `pin_fd = None`; the caller fires `BeforeOpenPin` and opens the
+/// pin itself, so any failure past this point runs through the
+/// normal `abort_with*` / `cleanup_temp_file` identity flow.
+fn create_temp_file(
+    parent: libc::c_int,
+    me: libc::uid_t,
+) -> Result<TempFile, CreateFailure> {
     let mut counter: u64 = 0;
     let mut forced: Option<Vec<u8>> = take_candidate_name();
     for _ in 0..64 {
@@ -214,98 +234,94 @@ fn create_temp_file(parent: libc::c_int) -> Result<TempFile, CreateFailure> {
             return Err(CreateFailure::BeforeCreate(e));
         }
         let guard = RawFdGuard(fd);
-        let st = match fstat_fd_first(guard.0) {
+        #[cfg(test)]
+        test_hooks::arm_first_fstat_hook();
+        let st = match fstat_fd_retry_eintr(guard.0) {
             Ok(s) => s,
             Err(e) => {
-                // We created an entry but could not confirm its
-                // identity: drop the fd via the guard and surface the
-                // name so the caller does not blind-unlink it.
                 return Err(CreateFailure::AfterCreateNoIdent { errno: e, name });
             }
         };
-        // Pin the inode with a second read-only fd. The staging
-        // inode's reference count is now ≥ 1 for as long as `pin_fd`
-        // lives — a close of the write fd (or a racer that unlinked
-        // our name and relinked a different inode) cannot free the
-        // kernel inode we captured.
-        let pin_raw = unsafe {
-            libc::openat(
-                parent,
-                name.as_ptr().cast(),
-                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if pin_raw < 0 {
-            let e = crate::errno::get();
-            // The entry is ours; roll back by unlinking before
-            // returning — otherwise a stale `.ty-fmt-*` is left on
-            // disk under our name.
-            unsafe { libc::unlinkat(parent, name.as_ptr().cast(), 0) };
-            return Err(CreateFailure::BeforeCreate(e));
-        }
-        let pin_guard = RawFdGuard(pin_raw);
-        let pin_st = match fstat_fd(pin_guard.0) {
-            Ok(s) => s,
-            Err(e) => {
-                unsafe { libc::unlinkat(parent, name.as_ptr().cast(), 0) };
-                return Err(CreateFailure::BeforeCreate(e));
-            }
-        };
-        if (pin_st.st_mode & libc::S_IFMT) != libc::S_IFREG
-            || pin_st.st_dev as u64 != st.st_dev as u64
-            || pin_st.st_ino as u64 != st.st_ino as u64
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG
+            || st.st_uid != me
+            || (st.st_mode & 0o077) != 0
+            || has_extended_acl(guard.0)
         {
-            unsafe { libc::unlinkat(parent, name.as_ptr().cast(), 0) };
-            return Err(CreateFailure::BeforeCreate(libc::EIO));
+            return Err(CreateFailure::AfterCreateNoIdent {
+                errno: libc::EPERM,
+                name,
+            });
         }
+        // Umask-restrictive creates land at e.g. 0o400 / 0o200 / 0o000;
+        // tighten through the write fd *before* any pin opens so there
+        // is no window where the file carries anything other than 0o600.
+        let locked_st = if (st.st_mode & 0o7777) != 0o600 {
+            // SAFETY: `guard.0` is open.
+            if unsafe { libc::fchmod(guard.0, 0o600 as libc::mode_t) } != 0 {
+                let e = crate::errno::get();
+                return Err(CreateFailure::AfterCreateNoIdent { errno: e, name });
+            }
+            match fstat_fd_retry_eintr(guard.0) {
+                Ok(s) => {
+                    if (s.st_mode & 0o7777) != 0o600 {
+                        return Err(CreateFailure::AfterCreateNoIdent {
+                            errno: libc::EPERM,
+                            name,
+                        });
+                    }
+                    s
+                }
+                Err(e) => return Err(CreateFailure::AfterCreateNoIdent { errno: e, name }),
+            }
+        } else {
+            st
+        };
         fire("after_create_temp");
         return Ok(TempFile {
             fd: guard,
-            pin_fd: pin_guard,
+            pin_fd: None,
             name,
-            settled: BaselineMeta::from_stat(&st),
+            settled: BaselineMeta::from_stat(&locked_st),
         });
     }
     Err(CreateFailure::BeforeCreate(libc::EEXIST))
 }
 
-/// `fstat` that returns a fresh stat buffer or the raw errno,
-/// retrying on `EINTR`.
-fn fstat_fd(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
+/// Single `fstat` attempt. Under `#[cfg(test)]` honours the
+/// `InjectFirstFstat` hook so tests can observe the production retry
+/// loop; always calls the real syscall when no hook fires or when
+/// the hook falls through.
+fn fstat_fd_once(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
+    #[cfg(test)]
+    if let Some(e) = take_injected_first_fstat_errno() {
+        return Err(e);
+    }
+    // SAFETY: zero-init stat buffer is valid.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is an open fd; `st` is writable.
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return Err(crate::errno::get());
+    }
+    Ok(st)
+}
+
+/// The only `fstat` retry loop in the module. Production and tests
+/// share this function; the injection hook lives one level down in
+/// `fstat_fd_once` so a dropped retry loop makes the retry test fail
+/// immediately.
+fn fstat_fd_retry_eintr(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
     loop {
-        // SAFETY: zero-init stat buffer is valid.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: `fd` is an open fd; `st` is writable.
-        if unsafe { libc::fstat(fd, &mut st) } != 0 {
-            let e = crate::errno::get();
-            if e == libc::EINTR {
-                continue;
-            }
-            return Err(e);
+        match fstat_fd_once(fd) {
+            Ok(st) => return Ok(st),
+            Err(e) if e == libc::EINTR => continue,
+            Err(e) => return Err(e),
         }
-        return Ok(st);
     }
 }
 
-/// `fstat_fd` wrapper for the *first* post-create stat, honouring the
-/// `InjectFirstFstat` test hook so the first-fstat unit tests can drive both the
-/// `EINTR` retry path and the permanent `EIO` failure path.
-#[cfg(test)]
-fn fstat_fd_first(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
-    loop {
-        if let Some(e) = injected_first_fstat() {
-            if e == libc::EINTR {
-                continue;
-            }
-            return Err(e);
-        }
-        break;
-    }
-    fstat_fd(fd)
-}
-#[cfg(not(test))]
-fn fstat_fd_first(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
-    fstat_fd(fd)
+/// Short alias used everywhere outside the first-post-create spot.
+fn fstat_fd(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
+    fstat_fd_retry_eintr(fd)
 }
 
 /// Explicit close of the write fd. The real `close(2)` always runs
@@ -389,11 +405,8 @@ pub(super) fn has_extended_acl(_fd: libc::c_int) -> bool {
 /// `(dev, ino)` as long as `TempFile` is alive, so an inode-reuse
 /// attack cannot pass itself off as our staging file here.
 fn cleanup_temp_file(parent: libc::c_int, temp: &TempFile) -> Option<CleanupFailure> {
-    #[cfg(test)]
-    if let Some(e) = injected_cleanup_stat() {
-        return Some(CleanupFailure::StatFailed(e));
-    }
-    match fstatat_nofollow(parent, &temp.name) {
+    let stat_res = cleanup_stat(parent, &temp.name);
+    match stat_res {
         Ok(st) => {
             if (st.st_dev as u64) == temp.settled.dev && (st.st_ino as u64) == temp.settled.ino {
                 // SAFETY: both args valid.
@@ -411,6 +424,18 @@ fn cleanup_temp_file(parent: libc::c_int, temp: &TempFile) -> Option<CleanupFail
         Err(libc::ENOENT) => None,
         Err(e) => Some(CleanupFailure::StatFailed(e)),
     }
+}
+
+/// `fstatat_nofollow` for cleanup. Under `#[cfg(test)]` a programmed
+/// errno overrides the real syscall so both `Ok(_)`/`Err(ENOENT)`/
+/// `Err(other)` branches of the same `match` above are reachable on
+/// any filesystem.
+fn cleanup_stat(parent: libc::c_int, name: &[u8]) -> Result<libc::stat, libc::c_int> {
+    #[cfg(test)]
+    if let Some(e) = injected_cleanup_stat() {
+        return Err(e);
+    }
+    fstatat_nofollow(parent, name)
 }
 
 #[derive(Clone, Copy)]
@@ -575,39 +600,48 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         return err_reason("refusing to replace file with extended ACL");
     }
 
-    // Step 1: atomically create the staging file + its pin fd next to
-    // the source.
-    let mut temp = match create_temp_file(parent) {
+    // Step 1: atomically create the staging file next to the source.
+    // `create_temp_file` has already tightened the fresh file to
+    // 0o600 via the write fd (so a restrictive umask that would have
+    // handed us 0o400 or 0o000 cannot slip past), verified the
+    // kernel-authoritative identity, and returned a `TempFile` whose
+    // `pin_fd` is still `None` — we open the pin here, after firing
+    // `BeforeOpenPin`, and unify any failure through the normal
+    // `abort_with*` / `cleanup_temp_file` identity flow.
+    // SAFETY: `geteuid` is always safe.
+    let me = unsafe { libc::geteuid() };
+    let mut temp = match create_temp_file(parent, me) {
         Ok(t) => t,
         Err(CreateFailure::BeforeCreate(e)) => return err_tag(e),
         Err(CreateFailure::AfterCreateNoIdent { errno, name }) => {
             return abort_create_no_ident(&name, errno);
         }
     };
-    // A mode-widening umask would have handed us a fresher-than-0o600
-    // staging file; defensively tighten and recheck.
-    let created_mode = (temp.settled.mode) & 0o7777;
-    if created_mode != 0o600 {
-        // SAFETY: `temp.fd.0` is open.
-        if unsafe { libc::fchmod(temp.fd.0, 0o600 as libc::mode_t) } != 0 {
-            let e = crate::errno::get();
-            return abort_with(parent, &temp, e);
-        }
-        let tight = match fstat_fd(temp.fd.0) {
-            Ok(s) => s,
-            Err(e) => return abort_with(parent, &temp, e),
-        };
-        if (tight.st_mode & 0o7777) as u32 != 0o600 {
-            return abort_with_reason(parent, &temp, "staging file lost its metadata");
-        }
-        temp.settled = BaselineMeta::from_stat(&tight);
-    }
-    if has_extended_acl(temp.fd.0) {
-        return abort_with_reason(
+    fire("before_open_pin");
+    // SAFETY: both arguments valid.
+    let pin_raw = unsafe {
+        libc::openat(
             parent,
-            &temp,
-            "staging file inherited extended ACL from parent",
-        );
+            temp.name.as_ptr().cast(),
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if pin_raw < 0 {
+        let e = crate::errno::get();
+        return abort_with(parent, &temp, e);
+    }
+    temp.pin_fd = Some(RawFdGuard(pin_raw));
+    // SAFETY: we just moved an open fd into `temp.pin_fd`.
+    let pin_fd0 = temp.pin_fd.as_ref().unwrap().0;
+    let pin_st = match fstat_fd(pin_fd0) {
+        Ok(s) => s,
+        Err(e) => return abort_with(parent, &temp, e),
+    };
+    if (pin_st.st_mode & libc::S_IFMT) != libc::S_IFREG
+        || (pin_st.st_dev as u64) != temp.settled.dev
+        || (pin_st.st_ino as u64) != temp.settled.ino
+    {
+        return abort_with_reason(parent, &temp, "staging file replaced before pinning");
     }
 
     // Step 2: write + readback while the staging file is still 0o600.
@@ -795,7 +829,12 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     // Also check the pinned fd: an equal-length overwrite on the
     // staging file still hits the pinned inode, so its `mtime_nsec`
     // moves and the `out_meta` match fails.
-    let out_pin = match fstat_fd(temp.pin_fd.0) {
+    let pin_fd = temp
+        .pin_fd
+        .as_ref()
+        .expect("pin_fd must be open by step 5")
+        .0;
+    let out_pin = match fstat_fd(pin_fd) {
         Ok(s) => s,
         Err(e) => return abort_with(parent, &temp, e),
     };

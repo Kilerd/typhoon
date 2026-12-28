@@ -1,15 +1,17 @@
 //! Extended deterministic tests for the identity-locked atomic rewrite:
 //! fault-injection coverage for the first post-create `fstat`, the
-//! cleanup `fstatat`, and a `DuringReread` equal-length overwrite of the
-//! still-private staging file.
+//! cleanup `fstatat`, pre-pin substitution and failure, plus a
+//! `DuringReread` equal-length overwrite of the still-private staging
+//! file.
 
 use std::ffi::CString;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use super::super::{
-    FirstFstatInjection, HookPoint, set_hook, set_inject_cleanup_stat_errno, set_inject_first_fstat,
+    FirstFstatInjection, HookPoint, first_fstat_attempts, set_hook, set_inject_cleanup_stat_errno,
+    set_inject_first_fstat,
 };
 use super::{Scratch, call_replace, locate_temp_file, read_snapshot, write_file};
 
@@ -24,11 +26,27 @@ fn assert_no_staging_leftovers(dir: &Path) {
     }
 }
 
+fn find_staging_leaf(dir: &Path) -> Option<String> {
+    let rd = std::fs::read_dir(dir).expect("read_dir");
+    for e in rd {
+        let name = e
+            .expect("dir entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if name.starts_with(".ty-fmt-") {
+            return Some(name);
+        }
+    }
+    None
+}
+
 #[test]
 fn first_fstat_eintr_retries_and_succeeds() {
-    // The very first post-create `fstat` returns `EINTR` once; the
-    // second call falls through to the real syscall and succeeds, so
-    // the whole rewrite publishes normally.
+    // The first post-create `fstat` returns `EINTR` once; the only
+    // production retry loop calls `fstat_fd_once` again, which falls
+    // through to the real syscall and succeeds. `attempts == 2` so
+    // the test fails if the retry loop is dropped.
     let dir = Scratch::new("first-fstat-eintr");
     let p = dir.join("a.ty");
     write_file(&p, b"old\n");
@@ -36,20 +54,30 @@ fn first_fstat_eintr_retries_and_succeeds() {
     set_inject_first_fstat(FirstFstatInjection::EintrThenOk);
     let r = call_replace(&p, &ident, &content, "new\n");
     assert_eq!(r, "", "EINTR must retry transparently: got {r:?}");
+    assert_eq!(
+        first_fstat_attempts(),
+        2,
+        "want 1 EINTR + 1 real-syscall attempt",
+    );
     assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
     assert_no_staging_leftovers(dir.path());
 }
 
 #[test]
 fn first_fstat_permanent_eio_retains_file_and_discloses_name() {
-    // The first post-create `fstat` keeps returning `EIO`. The
-    // primitive must surface the specific "identity could not be
-    // verified" reason and leave the staging entry on disk under its
-    // visible name (we refuse to blind-unlink an entry whose identity
-    // we never confirmed).
+    // The first post-create `fstat` returns `EIO`. The primitive
+    // surfaces `staging file retained: identity could not be verified`
+    // with the staging name, leaves the source bytes and identity
+    // alone, and keeps exactly one `.ty-fmt-*` entry on disk (we
+    // refuse to blind-unlink an entry whose identity we never
+    // confirmed).
     let dir = Scratch::new("first-fstat-eio");
     let p = dir.join("a.ty");
     write_file(&p, b"old\n");
+    let (orig_dev, orig_ino) = {
+        let md = std::fs::metadata(&p).expect("stat source");
+        (md.dev(), md.ino())
+    };
     let (ident, content) = read_snapshot(&p);
     set_inject_first_fstat(FirstFstatInjection::PermanentEio);
     let r = call_replace(&p, &ident, &content, "new\n");
@@ -58,49 +86,224 @@ fn first_fstat_permanent_eio_retains_file_and_discloses_name() {
         r.contains("staging file retained: identity could not be verified"),
         "want identity-retained reason, got {r:?}",
     );
-    assert_eq!(std::fs::read(&p).unwrap(), b"old\n");
-    let mut leftover: Option<String> = None;
-    for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
-        let n = entry.file_name().to_string_lossy().into_owned();
-        if n.starts_with(".ty-fmt-") {
-            leftover = Some(n);
+    assert_eq!(std::fs::read(&p).unwrap(), b"old\n", "source bytes intact");
+    let md_after = std::fs::metadata(&p).expect("stat source after");
+    assert_eq!(md_after.dev(), orig_dev, "source dev unchanged");
+    assert_eq!(md_after.ino(), orig_ino, "source ino unchanged");
+    let name = find_staging_leaf(dir.path()).expect("exactly one staging file retained");
+    // Only the retained .ty-fmt-* leaf (next to a.ty) must exist in
+    // the directory — no other staging entries slipped in.
+    let mut count = 0;
+    for e in std::fs::read_dir(dir.path()).expect("read_dir") {
+        let e = e.expect("dir entry");
+        if e.file_name().to_string_lossy().starts_with(".ty-fmt-") {
+            count += 1;
         }
     }
-    let name = leftover.expect("staging file must be retained");
+    assert_eq!(count, 1, "exactly one retained staging entry");
     assert!(
         r.contains(&name),
         "error must disclose the retained name {name:?}, got {r:?}",
     );
-    // Clean up manually so Scratch::drop can remove the dir.
-    let _ = std::fs::remove_file(dir.path().join(&name));
+    // Hand-remove the retained entry so the Scratch cleanup succeeds.
+    std::fs::remove_file(dir.path().join(&name)).expect("manual rm");
 }
 
 #[test]
-fn cleanup_stat_injection_chains_on_any_platform() {
-    // Deterministic cover for the `cleanup stat failed:` branch that
-    // the DAC-based tests can only reach as non-root on Linux. A
-    // mid-flight source mutation refuses, and the injected `EACCES`
-    // from the cleanup `fstatat` chains into the primary reason.
-    let dir = Scratch::new("cleanup-stat-inject");
+fn cleanup_stat_injection_eacces_chains_failure_suffix() {
+    // Deterministic cover for the `cleanup stat failed: ...` branch
+    // that the DAC-based tests only reach as non-root on Linux. In
+    // `DuringReread`, `chmod` the source to 0o600 to mint a baseline
+    // mismatch (no clock dependency!). The injected `EACCES` on the
+    // cleanup `fstatat` chains `cleanup stat failed: permission
+    // denied` after the primary reason.
+    let dir = Scratch::new("cleanup-stat-eacces");
+    let p = dir.join("a.ty");
+    write_file(&p, b"before\n");
+    std::fs::set_permissions(&p, PermissionsExt::from_mode(0o644)).expect("chmod 0o644");
+    let (ident, content) = read_snapshot(&p);
+    let src_for_hook = p.clone();
+    set_hook(
+        HookPoint::DuringReread,
+        Box::new(move || {
+            std::fs::set_permissions(&src_for_hook, PermissionsExt::from_mode(0o600))
+                .expect("chmod source 0o600");
+        }),
+    );
+    set_inject_cleanup_stat_errno(libc::EACCES);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(
+        r.starts_with("E:") && r.contains("file changed on disk"),
+        "want primary file-changed reason, got {r:?}",
+    );
+    assert!(
+        r.contains("cleanup stat failed: permission denied"),
+        "want 'cleanup stat failed: permission denied', got {r:?}",
+    );
+    let after = std::fs::metadata(&p).expect("stat source after");
+    assert_eq!(after.mode() & 0o7777, 0o600, "source now 0o600");
+    assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "bytes intact");
+    // The real staging file is still on disk (cleanup fstat was
+    // swapped for EACCES) — remove it manually so the dir drop works.
+    if let Some(name) = find_staging_leaf(dir.path()) {
+        let _ = std::fs::remove_file(dir.path().join(&name));
+    }
+}
+
+#[test]
+fn cleanup_stat_injection_enoent_has_no_cleanup_suffix() {
+    // Same deterministic primary trigger, but inject `ENOENT` on the
+    // cleanup `fstatat`: the `ENOENT` arm of the match must not emit
+    // `cleanup stat failed:` since there is nothing left to clean up.
+    let dir = Scratch::new("cleanup-stat-enoent");
+    let p = dir.join("a.ty");
+    write_file(&p, b"before\n");
+    std::fs::set_permissions(&p, PermissionsExt::from_mode(0o644)).expect("chmod 0o644");
+    let (ident, content) = read_snapshot(&p);
+    let src_for_hook = p.clone();
+    set_hook(
+        HookPoint::DuringReread,
+        Box::new(move || {
+            std::fs::set_permissions(&src_for_hook, PermissionsExt::from_mode(0o600))
+                .expect("chmod source 0o600");
+        }),
+    );
+    set_inject_cleanup_stat_errno(libc::ENOENT);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(
+        r.starts_with("E:") && r.contains("file changed on disk"),
+        "want primary file-changed reason, got {r:?}",
+    );
+    assert!(
+        !r.contains("cleanup stat failed"),
+        "ENOENT must NOT chain 'cleanup stat failed:', got {r:?}",
+    );
+    assert!(
+        !r.contains("cleanup skipped"),
+        "ENOENT must NOT chain 'cleanup skipped:', got {r:?}",
+    );
+    if let Some(name) = find_staging_leaf(dir.path()) {
+        let _ = std::fs::remove_file(dir.path().join(&name));
+    }
+}
+
+#[test]
+fn replaced_before_pin_preserves_impostor() {
+    // Before `pin_fd` opens, a racer unlinks the staging file and
+    // drops an impostor at the same name with a different inode. The
+    // pre-pin identity check catches this, surfaces
+    // "staging file replaced before pinning" with the substituted
+    // cleanup-skipped suffix, and leaves the impostor byte-for-byte
+    // at its `(dev, ino)` under the staging name.
+    let dir = Scratch::new("replaced-before-pin");
     let p = dir.join("a.ty");
     write_file(&p, b"before\n");
     let (ident, content) = read_snapshot(&p);
-    let source = p.clone();
+    let parent = dir.path().to_path_buf();
+    use std::sync::{Arc, Mutex};
+    let impostor_id: Arc<Mutex<Option<(std::path::PathBuf, u64, u64)>>> =
+        Arc::new(Mutex::new(None));
+    let imp_hook = Arc::clone(&impostor_id);
     set_hook(
-        HookPoint::AfterFirstReadChunk,
+        HookPoint::BeforeOpenPin,
         Box::new(move || {
-            let _ = std::fs::write(&source, b"RACED!\n");
+            if let Some((path, _, _, _)) = locate_temp_file(&parent) {
+                let elsewhere = parent.join(".tyfmt-pin-impostor-src");
+                std::fs::write(&elsewhere, b"PIN_IMPOSTOR\n").expect("write impostor");
+                std::fs::set_permissions(&elsewhere, PermissionsExt::from_mode(0o600))
+                    .expect("chmod impostor");
+                std::fs::remove_file(&path).expect("remove staging");
+                std::fs::rename(&elsewhere, &path).expect("rename impostor");
+                let md = std::fs::metadata(&path).expect("stat impostor");
+                *imp_hook.lock().unwrap() = Some((path, md.dev(), md.ino()));
+            }
         }),
     );
-    // Program the cleanup_stat errno outside the hook so no re-entrant
-    // `HOOKS.borrow_mut()` fires while `fire()` holds the cell.
-    set_inject_cleanup_stat_errno(libc::EACCES);
     let r = call_replace(&p, &ident, &content, "new\n");
     assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
     assert!(
-        r.contains("cleanup stat failed:"),
-        "want cleanup stat failed suffix, got {r:?}",
+        r.contains("staging file replaced before pinning"),
+        "want pre-pin refusal reason, got {r:?}",
     );
+    assert!(
+        r.contains("cleanup skipped: staging entry replaced"),
+        "want substitution cleanup-skipped suffix, got {r:?}",
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "source intact");
+    let (path, dev, ino) = impostor_id.lock().unwrap().clone().expect("hook ran");
+    let md = std::fs::metadata(&path).expect("impostor survives");
+    assert_eq!(md.dev(), dev, "impostor dev stable");
+    assert_eq!(md.ino(), ino, "impostor ino stable");
+    assert_eq!(std::fs::read(&path).unwrap(), b"PIN_IMPOSTOR\n");
+}
+
+#[test]
+fn pin_open_failure_chains_cleanup_error() {
+    // Delete the staging file and drop a symlink at the same name
+    // before `pin_fd` opens: the `openat(O_NOFOLLOW)` returns `ELOOP`,
+    // and with an injected `EACCES` on the cleanup `fstatat` the
+    // primary errno and the cleanup suffix both show up in the
+    // chained error.
+    let dir = Scratch::new("pin-open-fail");
+    let p = dir.join("a.ty");
+    write_file(&p, b"before\n");
+    let (ident, content) = read_snapshot(&p);
+    let parent = dir.path().to_path_buf();
+    set_hook(
+        HookPoint::BeforeOpenPin,
+        Box::new(move || {
+            if let Some((path, _, _, _)) = locate_temp_file(&parent) {
+                let decoy = parent.join(".tyfmt-decoy-target");
+                std::fs::write(&decoy, b"DECOY\n").expect("write decoy");
+                std::fs::remove_file(&path).expect("remove staging");
+                std::os::unix::fs::symlink(&decoy, &path).expect("symlink");
+            }
+        }),
+    );
+    set_inject_cleanup_stat_errno(libc::EACCES);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
+    // ELOOP from openat(O_NOFOLLOW): the primary errno carries the
+    // real system message; the cleanup injection appends its suffix.
+    assert!(
+        r.contains("cleanup stat failed: permission denied"),
+        "want cleanup-stat-failed suffix, got {r:?}",
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "source intact");
+    // Remove the symlink + decoy so Scratch::drop can tear down.
+    if let Some(name) = find_staging_leaf(dir.path()) {
+        let _ = std::fs::remove_file(dir.path().join(&name));
+    }
+    let _ = std::fs::remove_file(dir.path().join(".tyfmt-decoy-target"));
+}
+
+#[test]
+fn close_error_before_rename_aborts_and_cleans_strictly() {
+    // The `EIO` injection into the explicit `close(write_fd)` makes
+    // the abort chain report `E:EIO:i/o error`, the source bytes and
+    // `(dev, ino)` stay unchanged, and cleanup leaves zero leftovers.
+    use super::super::set_inject_close_error;
+    let dir = Scratch::new("close-err-strict");
+    let p = dir.join("a.ty");
+    write_file(&p, b"before\n");
+    let (orig_dev, orig_ino) = {
+        let md = std::fs::metadata(&p).expect("stat source");
+        (md.dev(), md.ino())
+    };
+    let (ident, content) = read_snapshot(&p);
+    set_inject_close_error(libc::EIO);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
+    assert!(
+        r.contains(&format!("E:{}:", libc::EIO)),
+        "want E:{}: prefix, got {r:?}",
+        libc::EIO,
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"before\n");
+    let md_after = std::fs::metadata(&p).expect("stat source after");
+    assert_eq!(md_after.dev(), orig_dev);
+    assert_eq!(md_after.ino(), orig_ino);
+    assert_no_staging_leftovers(dir.path());
 }
 
 #[test]
@@ -135,9 +338,6 @@ fn staging_file_equal_length_overwrite_during_source_reread_is_refused() {
                 // SAFETY: `cp` is NUL-terminated; `times` is a 2-elem array.
                 let rc = unsafe { libc::utimensat(libc::AT_FDCWD, cp.as_ptr(), times.as_ptr(), 0) };
                 assert_eq!(rc, 0, "utimensat on staging must succeed");
-                // Also make sure the staging file was still 0o600 at
-                // this exact point — the fchmod to baseline's mode
-                // only runs *after* the source reverification.
                 let md = std::fs::metadata(&path).unwrap();
                 assert_eq!(
                     md.permissions().mode() & 0o7777,

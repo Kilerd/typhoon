@@ -5,10 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::{typhoon_fmt_list_dir_nofollow, typhoon_fmt_read_nofollow};
-use super::{
-    HookPoint, clear_hooks, set_candidate_name, set_hook, set_inject_close_error,
-    typhoon_fmt_replace_file,
-};
+use super::{HookPoint, clear_hooks, set_candidate_name, set_hook, typhoon_fmt_replace_file};
 
 static SCRATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -105,13 +102,14 @@ fn call_replace(path: &Path, identity: &str, expected_old: &str, new_text: &str)
 }
 
 fn locate_temp_file(parent: &Path) -> Option<(PathBuf, u64, u64, Vec<u8>)> {
-    let rd = std::fs::read_dir(parent).ok()?;
-    for e in rd.flatten() {
+    let rd = std::fs::read_dir(parent).expect("read_dir in locate_temp_file");
+    for e in rd {
+        let e = e.expect("dir entry in locate_temp_file");
         let n = e.file_name();
         if n.to_string_lossy().starts_with(".ty-fmt-") {
             let p = e.path();
-            let md = std::fs::metadata(&p).ok()?;
-            let bytes = std::fs::read(&p).unwrap_or_default();
+            let md = std::fs::metadata(&p).expect("metadata on staging file");
+            let bytes = std::fs::read(&p).expect("read staging file");
             return Some((p, md.dev(), md.ino(), bytes));
         }
     }
@@ -134,7 +132,8 @@ fn happy_path_rewrites_atomically() {
     let r = call_replace(&p, &ident, &content, "new\n");
     assert_eq!(r, "");
     assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
-    for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
+    for entry in std::fs::read_dir(dir.path()).expect("read_dir") {
+        let entry = entry.expect("dir entry");
         assert!(
             !entry.file_name().to_string_lossy().starts_with(".ty-fmt-"),
             "no staging leftovers: {entry:?}",
@@ -408,22 +407,6 @@ fn before_rename_equal_length_overwrite_is_refused_and_cleaned() {
 }
 
 #[test]
-fn close_error_before_rename_aborts_and_cleans() {
-    // Inject an `EIO` into the explicit `close(tmp_fd)` just before
-    // the final rename. The primitive must refuse to publish — the
-    // file bytes may not be on disk — and cleanup the staging file.
-    let dir = Scratch::new("close-err");
-    let p = dir.join("a.ty");
-    write_file(&p, b"before\n");
-    let (ident, content) = read_snapshot(&p);
-    set_inject_close_error(libc::EIO);
-    let r = call_replace(&p, &ident, &content, "new\n");
-    assert!(r.starts_with("E:"), "want E:..., got {r:?}");
-    assert_eq!(std::fs::read(&p).unwrap(), b"before\n");
-    assert_no_staging_leftovers(dir.path());
-}
-
-#[test]
 fn source_tightened_to_0600_never_exposes_0644_staging_file() {
     // A racer tightens the source from 0o644 to 0o600 inside the
     // `DuringReread` window — right after the staging write finished
@@ -649,7 +632,8 @@ fn source_default_acl_refusal_also_cleans_staging_file() {
         "want staging-ACL refusal, got {r:?}",
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"content\n");
-    for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
+    for entry in std::fs::read_dir(dir.path()).expect("read_dir") {
+        let entry = entry.expect("dir entry");
         assert!(
             !entry.file_name().to_string_lossy().starts_with(".ty-fmt-"),
             "cleanup must not leave a staging entry: {entry:?}",

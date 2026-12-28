@@ -307,24 +307,24 @@ pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc:
     }
     let dir = Scratch::new("fmt-setgid-nosupp");
     let root = canon_root(&dir);
-    // Root's `umask 0077` would otherwise make `root` unreachable by
-    // the `65534:65534` unprivileged process we spawn below: force
-    // world-executable so the walker can descend into `root/gated/`.
-    let cr = std::ffi::CString::new(root.to_str().unwrap()).unwrap();
-    assert_eq!(
-        unsafe { libc::chmod(cr.as_ptr(), 0o755) },
-        0,
-        "chmod root 0o755",
-    );
-    let root_mode = std::fs::metadata(&root).unwrap().mode() & 0o7777;
-    assert_ne!(
-        root_mode & 0o001,
-        0,
-        "root must be world-executable so an unprivileged caller can descend: got {root_mode:o}",
-    );
+    // Keep `root` as root's private `0o700` while we lay out
+    // `root/gated/a.ty` — no path along the way is yet reachable by
+    // any unprivileged caller, and we finish all `chown`/`chmod` on
+    // the file first (owned by root) before handing `gated` over to
+    // nobody and opening the search bits on `root`.
     let subdir = root.join("gated");
     std::fs::create_dir(&subdir).expect("mkdir gated");
-    // SAFETY: `path` is NUL-terminated; mode fits.
+    let a = subdir.join("a.ty");
+    write(&a, NEEDS_FORMAT);
+    let ca = std::ffi::CString::new(a.to_str().unwrap()).unwrap();
+    assert_eq!(
+        unsafe { libc::chown(ca.as_ptr(), 65534, 0) },
+        0,
+        "chown a.ty"
+    );
+    assert_eq!(unsafe { libc::chmod(ca.as_ptr(), 0o644) }, 0, "chmod a.ty");
+    // Now hand `gated` over to `65534:0` and switch it to `0o2775`
+    // (setgid). The leaf file is already set up with its final mode.
     let cp = std::ffi::CString::new(subdir.to_str().unwrap()).unwrap();
     assert_eq!(
         unsafe { libc::chown(cp.as_ptr(), 65534, 0) },
@@ -341,15 +341,20 @@ pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc:
         // Some tmpfs mounts strip setgid; skip gracefully.
         return;
     }
-    let a = subdir.join("a.ty");
-    write(&a, NEEDS_FORMAT);
-    let ca = std::ffi::CString::new(a.to_str().unwrap()).unwrap();
+    // Finally open the world-execute bit on `root` so the
+    // unprivileged subprocess can traverse into `root/gated/`.
+    let cr = std::ffi::CString::new(root.to_str().unwrap()).unwrap();
     assert_eq!(
-        unsafe { libc::chown(ca.as_ptr(), 65534, 0) },
+        unsafe { libc::chmod(cr.as_ptr(), 0o755) },
         0,
-        "chown a.ty"
+        "chmod root 0o755",
     );
-    assert_eq!(unsafe { libc::chmod(ca.as_ptr(), 0o644) }, 0, "chmod a.ty");
+    let root_mode = std::fs::metadata(&root).unwrap().mode() & 0o7777;
+    assert_ne!(
+        root_mode & 0o001,
+        0,
+        "root must be world-executable so an unprivileged caller can descend: got {root_mode:o}",
+    );
     // Confirm an unprivileged `--check` can even reach `a.ty` before
     // running the real rewrite: this catches a hostile root `umask`
     // that would otherwise mask the setgid refusal as `permission denied`.
@@ -847,42 +852,76 @@ pub(super) fn fmt_refuses_file_with_setuid_bit(cc: &Compiler) {
 }
 
 pub(super) fn fmt_succeeds_under_restrictive_umask(cc: &Compiler) {
-    // A `umask 0o200` strips every write bit at creation time, so a
-    // careless rewrite would land its staging file at `0o400` and
-    // then fail its own `0o600`-expected private-period checks. The
-    // real primitive tightens with an explicit `fchmod(tmp_fd,
-    // 0o600)` first and only restores the source's mode after the
-    // reverification, so this subprocess sees the file formatted
-    // normally with its original `0o644` preserved.
+    // `umask 0o200` masks off the owner write bit at creation time,
+    // `0o400` masks off the owner read bit, and `0o600` masks off
+    // both owner read and write bits. A careless rewrite would land
+    // its staging file at `0o400`/`0o200`/`0o000` and then fail its
+    // own `0o600`-expected private-period checks. The real primitive
+    // tightens the fresh staging file to `0o600` through the write
+    // fd *before* any pin or read happens, so under any of these
+    // three masks the rewrite still publishes the canonical bytes
+    // with the source's original `0o644` preserved.
     use std::os::unix::process::CommandExt;
-    let dir = Scratch::new("fmt-umask");
-    let root = canon_root(&dir);
-    let a = root.join("a.ty");
-    write(&a, NEEDS_FORMAT);
-    chmod(&a, 0o644);
-    let mut c = command(cc, &["fmt", utf8(&a)]);
-    // SAFETY: `umask` is async-signal-safe and only touches the
-    // newly-forked child process.
-    unsafe {
-        c.pre_exec(|| {
-            libc::umask(0o200);
-            Ok(())
-        });
+    for &mask in &[0o200u32, 0o400u32, 0o600u32] {
+        let dir = Scratch::new("fmt-umask");
+        let root = canon_root(&dir);
+        if is_root_here() {
+            // Under root: run the subprocess as an unprivileged user
+            // so the umask really takes effect across the tightened
+            // directory boundary.
+            let cr = std::ffi::CString::new(root.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::chmod(cr.as_ptr(), 0o755) }, 0, "chmod root");
+            give_away(&root);
+        }
+        let a = root.join("a.ty");
+        write(&a, NEEDS_FORMAT);
+        chmod(&a, 0o644);
+        if is_root_here() {
+            give_away(&a);
+        }
+        let mut c = command(cc, &["fmt", utf8(&a)]);
+        if is_root_here() {
+            unprivileged(&mut c);
+        }
+        let umask_mode: libc::mode_t = mask as libc::mode_t;
+        // SAFETY: `umask` is async-signal-safe and only touches the
+        // newly-forked child process.
+        unsafe {
+            c.pre_exec(move || {
+                libc::umask(umask_mode);
+                Ok(())
+            });
+        }
+        let out = ended(&mut c);
+        assert_eq!(
+            out.code, 0,
+            "umask 0o{mask:o}: restrictive umask must not defeat the rewrite: stderr {}",
+            out.stderr,
+        );
+        assert_eq!(
+            out.stdout, "",
+            "umask 0o{mask:o}: stdout empty: {}",
+            out.stdout
+        );
+        assert_eq!(
+            out.stderr, "",
+            "umask 0o{mask:o}: stderr empty: {}",
+            out.stderr
+        );
+        assert_eq!(read(&a), CANONICAL, "umask 0o{mask:o}: file canonical");
+        let got = std::fs::metadata(&a).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(
+            got, 0o644,
+            "umask 0o{mask:o}: source mode must still be 0o644",
+        );
+        for entry in std::fs::read_dir(&root).expect("read_dir root") {
+            let entry = entry.expect("dir entry");
+            assert!(
+                !entry.file_name().to_string_lossy().starts_with(".ty-fmt-"),
+                "umask 0o{mask:o}: no staging leftovers",
+            );
+        }
     }
-    let out = ended(&mut c);
-    assert_eq!(
-        out.code, 0,
-        "restrictive umask must not defeat the rewrite: stderr {}",
-        out.stderr,
-    );
-    assert_eq!(out.stdout, "", "stdout must be empty: {}", out.stdout);
-    assert_eq!(out.stderr, "", "stderr must be empty: {}", out.stderr);
-    assert_eq!(read(&a), CANONICAL, "file must be formatted canonically");
-    let got = std::fs::metadata(&a).unwrap().permissions().mode() & 0o7777;
-    assert_eq!(
-        got, 0o644,
-        "source mode must still be 0o644 after a restrictive-umask rewrite",
-    );
 }
 
 use std::os::unix::fs::MetadataExt;

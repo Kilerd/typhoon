@@ -95,8 +95,10 @@ fn is_skipped_dir_name(name: str) -> bool {
     return False;
 }
 
-# Joins `dir` and `name` as a path, without loading `support.path` (it carries
-# behavior we no longer need).
+# Joins `dir` and `name` as a path with the slash rules this driver needs:
+# an empty `dir` falls through to `name`, `"/"` yields `"/<name>"`, and a
+# trailing slash on `dir` is preserved. We keep this local because
+# `support.path.join` normalises away cases this driver actually depends on.
 fn join_path(dir: str, name: str) -> str {
     if dir == "" {
         return name;
@@ -724,92 +726,151 @@ pub fn run(req: FmtRequest) -> Result<int, Failure> {
     return Ok(0);
 }
 
-# Self-test for the driver-level identity threading: writes a real,
-# non-canonical file, calls `process_one` with a Candidate whose
-# `(dev, ino)` tokens do not match the file on disk in both plain
-# and `--check` modes, then calls `walk_dir` with wrong expected
-# `(dev, ino)` tuples. Both must refuse with the exact reasons
-# `commit_write`/the walker rely on. If any of these identity checks
-# were silently removed, the self-test fails the stage1/stage2/
-# stage3 run, which the bootstrap gate blocks on.
+# Returns the "flip" for a decimal token: differs by one everywhere
+# except on `"0"`, which flips to `"1"`. Used to build single-field
+# `(dev, ino)` mismatches whose other field matches the real file.
+fn flip_token(t: str) -> str {
+    if t == "0" {
+        return "1";
+    }
+    return "0";
+}
+
+# Builds the two `Candidate` variants whose only lie is `dev` or `ino`.
+fn single_field_cands(display: str, real_dev: str, real_ino: str) -> list<Candidate> {
+    let cands: list<Candidate> = [];
+    cands.append(Candidate(display=display, dev=flip_token(real_dev), ino=real_ino));
+    cands.append(Candidate(display=display, dev=real_dev, ino=flip_token(real_ino)));
+    return cands;
+}
+
+# The identity-threading body. Returns `Err` with a specific reason on
+# any contract violation; the outer entry point reports `Err` on
+# stderr and runs `dir.cleanup()` before exiting.
+fn identity_self_test_body(root: str) -> Result<None, str> {
+    let p = path_util.join(root, "a.ty");
+    # Non-canonical source so `--check` surfaces the file in the
+    # `would_change` tally rather than reporting a no-op.
+    fs.write_text(p, "fn main(){let x=1;}\n").expect("write a.ty");
+    let orig_bytes = fs.read_bytes(p).expect("read a.ty");
+    # Real `(dev, ino)` for both the file and its parent, straight
+    # from the inspect primitive — single-field mismatches only lie
+    # about one of the two.
+    let file_info = inspect_path(p);
+    let mut real_file_dev: str = "";
+    let mut real_file_ino: str = "";
+    match file_info {
+        InspectResult.File(dev=d, ino=i) => {
+            real_file_dev = d;
+            real_file_ino = i;
+        }
+        _ => {
+            return Err("inspect_path on a.ty did not return File");
+        }
+    }
+    let dir_info = inspect_path(root);
+    let mut real_dir_dev: str = "";
+    let mut real_dir_ino: str = "";
+    match dir_info {
+        InspectResult.Dir(dev=d, ino=i) => {
+            real_dir_dev = d;
+            real_dir_ino = i;
+        }
+        _ => {
+            return Err("inspect_path on root did not return Dir");
+        }
+    }
+    let req_plain = FmtRequest(paths=[], check=False, to_stdout=False);
+    let req_check = FmtRequest(paths=[], check=True, to_stdout=False);
+    # Each single-field-wrong Candidate in each mode must refuse with
+    # `code == 1` + the exact reason, leave the source bytes alone,
+    # and never populate the `--check` tally.
+    for cand in single_field_cands(p, real_file_dev, real_file_ino) {
+        let plain_tally = tally_new();
+        let plain_r = process_one(cand, req_plain, plain_tally);
+        if plain_r is Ok {
+            return Err("single-field Candidate must refuse process_one plain");
+        }
+        let plain_f: Failure = plain_r;
+        if plain_f.code != 1 {
+            return Err(f"process_one plain wrong code: {plain_f.code}");
+        }
+        if plain_f.text.find("entry changed during directory walk") < 0 {
+            return Err(f"process_one plain wrong reason: {plain_f.text}");
+        }
+        if fs.read_bytes(p).expect("read after plain") != orig_bytes {
+            return Err("process_one must leave source bytes alone");
+        }
+        let check_tally = tally_new();
+        let check_r = process_one(cand, req_check, check_tally);
+        if check_r is Ok {
+            return Err("single-field Candidate must refuse process_one --check");
+        }
+        let check_f: Failure = check_r;
+        if check_f.code != 1 {
+            return Err(f"process_one --check wrong code: {check_f.code}");
+        }
+        if check_f.text.find("entry changed during directory walk") < 0 {
+            return Err(f"process_one --check wrong reason: {check_f.text}");
+        }
+        if len(check_tally.out_paths) != 0 {
+            return Err("refused Candidate must not populate --check tally");
+        }
+    }
+    # Deleted-file case: unlink the file and retry with the real
+    # tokens. `snapshot_path` now hits the read-error path — the Ok
+    # branch would mean the pre-snapshot identity check was dropped.
+    let real_cand = Candidate(display=p, dev=real_file_dev, ino=real_file_ino);
+    fs.remove_file(p).expect("rm a.ty");
+    let del_tally = tally_new();
+    let del_r = process_one(real_cand, req_plain, del_tally);
+    if del_r is Ok {
+        return Err("deleted file must refuse process_one");
+    }
+    let del_f: Failure = del_r;
+    if del_f.code != 1 {
+        return Err(f"deleted-file process_one wrong code: {del_f.code}");
+    }
+    # Walker: each single-field-wrong `(expected_dev, expected_ino)`
+    # must refuse with the exact directory-identity reason.
+    let wrong_dir_devs: list<str> = [flip_token(real_dir_dev), real_dir_dev];
+    let wrong_dir_inos: list<str> = [real_dir_ino, flip_token(real_dir_ino)];
+    let mut k: int = 0;
+    while k < len(wrong_dir_devs) {
+        let acc: list<Candidate> = [];
+        let seen: set<str> = set();
+        let visited: set<str> = set();
+        let walk_r = walk_dir(root, wrong_dir_devs[k], wrong_dir_inos[k], acc, seen, visited);
+        if walk_r is Ok {
+            return Err("wrong walk identity must refuse walk_dir");
+        }
+        let walk_f: Failure = walk_r;
+        if walk_f.code != 1 {
+            return Err(f"walk_dir wrong code: {walk_f.code}");
+        }
+        if walk_f.text.find("directory identity changed during walk") < 0 {
+            return Err(f"walk_dir wrong reason: {walk_f.text}");
+        }
+        k += 1;
+    }
+    return Ok(None);
+}
+
+# Self-test for the driver-level identity threading: makes a temp
+# dir, runs a battery of single-field `(dev, ino)` mismatches against
+# `process_one` (both `--check` and plain) and `walk_dir`, and
+# cleans up the temp dir before exiting — regardless of outcome.
 pub fn run_identity_self_tests() {
     let dir = driver_temp.make_temp_dir("typhoon-fmt-ident").expect("make temp dir");
     # `make_temp_dir` may land under a symlink (macOS has `/var` and
     # `/tmp` as symlinks to the real paths) — the walker refuses
     # symlinks, so always resolve to a canonical path first.
     let root = fs.canonicalize(dir.path()).expect("canonicalize temp dir");
-    let p = path_util.join(root, "a.ty");
-    # Non-canonical source so `--check` surfaces the file in the
-    # `would_change` tally rather than reporting a no-op.
-    fs.write_text(p, "fn main(){let x=1;}\n").expect("write a.ty");
-    let orig_bytes = fs.read_bytes(p).expect("read a.ty");
-    let stale = Candidate(display=p, dev="999999999", ino="999999999");
-    # Plain mode: stale Candidate `(dev, ino)` → `process_one` must
-    # return the exact `Failure` the walker would have surfaced on
-    # inode flip, with `code == 1` and the source bytes untouched.
-    let req_plain = FmtRequest(paths=[], check=False, to_stdout=False);
-    let tally_plain = tally_new();
-    let plain_result = process_one(stale, req_plain, tally_plain);
-    if plain_result is Ok {
-        eprint("fmt self-test: stale Candidate must refuse process_one");
-        process.exit(1);
-    }
-    let plain_f: Failure = plain_result;
-    if plain_f.code != 1 {
-        eprint(f"fmt self-test: process_one wrong code: {plain_f.code}");
-        process.exit(1);
-    }
-    if plain_f.text.find("entry changed during directory walk") < 0 {
-        eprint(f"fmt self-test: process_one wrong reason: {plain_f.text}");
-        process.exit(1);
-    }
-    let after_plain = fs.read_bytes(p).expect("read a.ty after");
-    if after_plain != orig_bytes {
-        eprint("fmt self-test: process_one must leave source bytes alone on refusal");
-        process.exit(1);
-    }
-    # `--check` mode: stale Candidate must refuse the same way and
-    # never populate the `would_change` list for the swapped path.
-    let req_check = FmtRequest(paths=[], check=True, to_stdout=False);
-    let tally_check = tally_new();
-    let check_result = process_one(stale, req_check, tally_check);
-    if check_result is Ok {
-        eprint("fmt self-test: stale Candidate must refuse under --check");
-        process.exit(1);
-    }
-    let check_f: Failure = check_result;
-    if check_f.code != 1 {
-        eprint(f"fmt self-test: process_one --check wrong code: {check_f.code}");
-        process.exit(1);
-    }
-    if len(tally_check.out_paths) != 0 {
-        eprint("fmt self-test: refused Candidate must not populate --check tally");
-        process.exit(1);
-    }
-    # Deleted-file case: unlink the file and retry the stale Candidate.
-    # The snapshot now fails on read, so `process_one` surfaces the
-    # read error — any `Ok` here would mean the pre-snapshot identity
-    # check was silently dropped.
-    fs.remove_file(p).expect("rm a.ty");
-    let deleted_result = process_one(stale, req_plain, tally_plain);
-    if deleted_result is Ok {
-        eprint("fmt self-test: deleted file must refuse process_one");
-        process.exit(1);
-    }
-    # Walker case: `walk_dir` with wrong expected `(dev, ino)` → the
-    # directory-identity gate must fire with the documented reason.
-    let acc: list<Candidate> = [];
-    let seen: set<str> = set();
-    let visited: set<str> = set();
-    let walk_result = walk_dir(root, "999999999", "999999999", acc, seen, visited);
-    if walk_result is Ok {
-        eprint("fmt self-test: wrong walk identity must refuse walk_dir");
-        process.exit(1);
-    }
-    let walk_f: Failure = walk_result;
-    if walk_f.text.find("directory identity changed during walk") < 0 {
-        eprint(f"fmt self-test: walk_dir wrong reason: {walk_f.text}");
-        process.exit(1);
-    }
+    let result = identity_self_test_body(root);
     dir.cleanup().expect("cleanup temp dir");
+    if result is Err {
+        let msg: str = result;
+        eprint(f"fmt self-test: {msg}");
+        process.exit(1);
+    }
 }
