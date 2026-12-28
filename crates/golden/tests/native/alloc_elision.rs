@@ -425,8 +425,7 @@ fn main() {
         "no @ty_alloc_atomic for Status.Big in the frontend IR:\n{frontend}"
     );
     assert!(
-        !frontend.contains("Status.Idle = ")
-            && frontend.contains("private unnamed_addr constant"),
+        !frontend.contains("Status.Idle = ") && frontend.contains("private unnamed_addr constant"),
         "Status.Idle should be a private constant (singleton):\n{frontend}"
     );
 
