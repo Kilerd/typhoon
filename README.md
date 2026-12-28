@@ -400,22 +400,31 @@ time with `O_NOFOLLOW` so an intermediate link (`alias/x.ty`, a trailing
 slash on a directory link, `alias/.`) is refused along with the file or
 directory it names. Explicit paths may use any name — the `.ty` filter
 applies only to directory discovery; when a user names a file directly,
-its extension is not checked. Rewrites are atomic — a private `0o700`
-staging directory is created next to the source, the formatted text is
-written into `out` inside it, `fchown` and `fchmod` restore the
-original `(uid, gid, mode)`, a pinned fd through the pre-rename
-verification confirms `(dev, ino, mode, bytes, nlink==1)` and that the
-source directory entry still resolves to the same inode, then
-`renameat` publishes `<stage>/out` on top of the source — a file whose
-output matches its current bytes is left untouched (its mtime is
-preserved). The formatter refuses to replace a read-only source file, a
-file with more than one hard link (replacement would silently sever the
-link relationship), a file carrying an extended ACL (replacement would
-silently drop the ACL entries), a file with `setuid`/`setgid`/sticky
-bits set, and any path whose contents or identity changed between the
-snapshot and the final verification. Stdout writes to a broken pipe
-follow the standard-stream policy: the process is ended by `SIGPIPE`
-(exit `141`), matching every other Typhoon subcommand.
+its extension is not checked. Rewrites happen through a same-directory
+`0o600` staging regular file created by one `openat(O_RDWR | O_CREAT |
+O_EXCL | O_NOFOLLOW | O_CLOEXEC)` call; the formatter writes the new
+bytes, reads them back through the write fd, reverifies the source
+against its locked baseline tuple (`dev, ino, uid, gid, mode, nlink,
+size, mtime_ns, ctime_ns`), restores the original `(uid, gid, mode)`,
+re-stats both staging file and source, then publishes with `renameat`
+— a successful rename consumes the staging entry atomically. A file
+whose output matches its current bytes is left untouched (its mtime is
+preserved). Every error path runs a single cleanup pass that compares
+the staging entry's `(dev, ino)` against the identity we captured at
+creation and refuses to unlink anything that no longer matches (a
+racer-substituted entry stays in place and is surfaced as a chained
+`cleanup skipped:` reason in the returned error). The formatter
+refuses to replace a read-only source file, a file with more than one
+hard link, a file carrying an extended ACL, a file with
+`setuid`/`setgid`/sticky bits set, and any path whose contents or
+identity changed between the snapshot and the final verification.
+Concurrent-mutation detection is best-effort — POSIX offers no atomic
+read-verify-and-rename primitive, so a racer that slips between the
+final `fstatat` and the `renameat` is still possible; the pre-rename
+verification narrows the window to a few syscalls but cannot make it
+zero. Stdout writes to a broken pipe follow the standard-stream
+policy: the process is ended by `SIGPIPE` (exit `141`), matching every
+other Typhoon subcommand.
 
 `--check` and `--stdout` are **always** mutually exclusive, including
 when the sole argument is `-`: `fmt --check --stdout` is a usage error
@@ -427,27 +436,11 @@ is a usage error (use `./-` to name a file literally called `-`).
 `--stdout` takes exactly one input file (or `-`) and writes the
 formatted bytes to stdout; passing a directory or more than one path
 to `--stdout` is a usage error. A file that fails to parse is reported
-on stderr and left untouched. A `--check` run aborts on the first
-I/O or parse failure during the walk and prints its report only once
+on stderr and left untouched. A `--check` run aborts on the first I/O
+or parse failure during the walk and prints its report only once
 **every** input has been processed successfully: any failure discards
 the in-progress list so the final report is either empty or complete.
-The identity-locked rewrite detects concurrent mutation on a
-best-effort basis — POSIX offers no atomic read-verify-and-rename
-primitive, so a racer that slips between the final `fstatat` and the
-`renameat` is still possible; the pre-rename verification narrows the
-window to a few syscalls but cannot make it zero.
 
-The staging file is a single regular file next to the source, created
-by one `openat(O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-0o600)` call. A successful `renameat` consumes that entry atomically;
-every error path runs one cleanup pass that compares the entry's
-`(dev, ino)` against the identity captured at creation and refuses to
-unlink anything that no longer matches (a racer-replaced entry is left
-in place and surfaced as a chained reason in the returned error). A
-`--check` run reports files that would change *only after* every input
-has been processed successfully; an I/O or parse failure during the
-walk aborts the run and discards the in-progress list so the report
-is either empty or complete.
 A mid-write stdout failure cannot be undone; the already-written bytes
 are left for the next writer in the pipeline. `run` passes the child
 program's exit code through verbatim; a child killed by signal `N`

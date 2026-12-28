@@ -24,8 +24,8 @@
 use std::ffi::CStr;
 
 use super::{
-    RawFdGuard, alloc_c_str, err_reason, err_tag, err_with_cleanup, fstatat_nofollow,
-    open_parent_and_base, read_all_with_hook, write_all_chunked,
+    RawFdGuard, alloc_c_str, err_reason, err_tag, fstatat_nofollow, open_parent_and_base,
+    read_all_with_hook, write_all_chunked,
 };
 use crate::io::IoErrKind;
 use crate::ty_rt_flush_stdout;
@@ -36,9 +36,20 @@ use crate::ty_rt_flush_stdout;
 #[cfg(test)]
 pub(super) use test_hooks::fire;
 #[cfg(test)]
-pub(super) use test_hooks::{HookPoint, clear_hooks, set_hook};
+pub(super) use test_hooks::{
+    HookPoint, clear_hooks, injected_close_error, set_candidate_name, set_hook,
+    set_inject_close_error, take_candidate_name,
+};
 #[cfg(not(test))]
 pub(super) fn fire(_which: &'static str) {}
+#[cfg(not(test))]
+fn take_candidate_name() -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(test))]
+fn injected_close_error() -> Option<libc::c_int> {
+    None
+}
 
 #[cfg(test)]
 mod test_hooks {
@@ -65,6 +76,8 @@ mod test_hooks {
         pub during_reread: Option<Hook>,
         pub after_first_read_chunk: Option<Hook>,
         pub before_rename: Option<Hook>,
+        pub candidate_name: Option<Vec<u8>>,
+        pub inject_close_error: Option<libc::c_int>,
     }
 
     thread_local! {
@@ -83,6 +96,31 @@ mod test_hooks {
                 HookPoint::BeforeRename => h.before_rename = Some(hook),
             }
         });
+    }
+
+    /// Force the next `create_temp_file` to try this exact staging
+    /// name once before falling back to random suffixes. Consumed on
+    /// first lookup so successive opens use fresh random names.
+    pub(crate) fn set_candidate_name(name: &[u8]) {
+        let mut v = Vec::with_capacity(name.len() + 1);
+        v.extend_from_slice(name);
+        v.push(0);
+        HOOKS.with(|cell| cell.borrow_mut().candidate_name = Some(v));
+    }
+
+    pub(crate) fn take_candidate_name() -> Option<Vec<u8>> {
+        HOOKS.with(|cell| cell.borrow_mut().candidate_name.take())
+    }
+
+    /// Make the final explicit `close(tmp_fd)` return this errno
+    /// without actually running the syscall. The RAII guard still
+    /// closes the fd afterwards so no leak.
+    pub(crate) fn set_inject_close_error(e: libc::c_int) {
+        HOOKS.with(|cell| cell.borrow_mut().inject_close_error = Some(e));
+    }
+
+    pub(crate) fn injected_close_error() -> Option<libc::c_int> {
+        HOOKS.with(|cell| cell.borrow().inject_close_error)
     }
 
     pub(crate) fn clear_hooks() {
@@ -188,13 +226,15 @@ fn ctime_nsec(_st: &libc::stat) -> i64 {
 }
 
 /// A live staging file: its fd, its NUL-terminated name under the
-/// source's parent, and the `(dev, ino)` the kernel allocated at
-/// `openat(O_CREAT | O_EXCL)` time.
+/// source's parent, and the full metadata tuple the kernel latest
+/// recorded for the inode. `settled` is updated after every
+/// metadata-mutating step (`fchown`, `fchmod`) so cleanup can
+/// compare the pre-cleanup `fstatat` against the exact fingerprint
+/// an inode-reuse racer would fail to reproduce.
 struct TempFile {
     fd: RawFdGuard,
     name: Vec<u8>,
-    dev: u64,
-    ino: u64,
+    settled: BaselineMeta,
 }
 
 /// Generates the next random 16-hex suffix for a staging-file name,
@@ -234,8 +274,15 @@ fn next_temp_suffix(counter: &mut u64) -> Vec<u8> {
 /// a fresh random suffix and never touches the existing entry.
 fn create_temp_file(parent: libc::c_int) -> Result<TempFile, libc::c_int> {
     let mut counter: u64 = 0;
+    // On the very first attempt, honour a `#[cfg(test)]`-injected
+    // candidate name (used by the `preexisting_name_collision...`
+    // suite to force a predictable `EEXIST` retry path); any later
+    // attempt falls back to fresh random suffixes.
+    let mut forced: Option<Vec<u8>> = take_candidate_name();
     for _ in 0..64 {
-        let name = next_temp_suffix(&mut counter);
+        let name = forced
+            .take()
+            .unwrap_or_else(|| next_temp_suffix(&mut counter));
         fire("before_create_temp");
         // SAFETY: `parent` is an open dir fd; `name` is NUL-terminated.
         let fd = unsafe {
@@ -259,22 +306,28 @@ fn create_temp_file(parent: libc::c_int) -> Result<TempFile, libc::c_int> {
         return Ok(TempFile {
             fd: guard,
             name,
-            dev: st.st_dev as u64,
-            ino: st.st_ino as u64,
+            settled: BaselineMeta::from_stat(&st),
         });
     }
     Err(libc::EEXIST)
 }
 
-/// `fstat` that returns a fresh stat buffer or the raw errno.
+/// `fstat` that returns a fresh stat buffer or the raw errno,
+/// retrying on `EINTR`.
 fn fstat_fd(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
-    // SAFETY: zero-init stat buffer is valid.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `fd` is an open fd; `st` is writable.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
-        return Err(crate::errno::get());
+    loop {
+        // SAFETY: zero-init stat buffer is valid.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is an open fd; `st` is writable.
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            let e = crate::errno::get();
+            if e == libc::EINTR {
+                continue;
+            }
+            return Err(e);
+        }
+        return Ok(st);
     }
-    Ok(st)
 }
 
 // -------- ACL probe ---------------------------------------------------------
@@ -348,7 +401,16 @@ pub(super) fn has_extended_acl(_fd: libc::c_int) -> bool {
 fn cleanup_temp_file(parent: libc::c_int, temp: &TempFile) -> Option<CleanupFailure> {
     match fstatat_nofollow(parent, &temp.name) {
         Ok(st) => {
-            if (st.st_dev as u64) == temp.dev && (st.st_ino as u64) == temp.ino {
+            // A truncate or equal-length overwrite leaves the file
+            // at the same inode; cleanup must still unlink it. A
+            // racer that unlinked the entry and relinked a
+            // different inode will fail this check. (An inode-
+            // reuse attack where the racer manages to allocate the
+            // just-freed inode number is theoretically possible on
+            // some filesystems; we accept that risk, since the
+            // practical alternative — leaking staging files on
+            // self-truncate — is worse.)
+            if (st.st_dev as u64) == temp.settled.dev && (st.st_ino as u64) == temp.settled.ino {
                 // SAFETY: both args valid.
                 if unsafe { libc::unlinkat(parent, temp.name.as_ptr().cast(), 0) } != 0 {
                     let e = crate::errno::get();
@@ -405,13 +467,6 @@ fn abort_with_reason(parent: libc::c_int, temp: &TempFile, reason: &str) -> *con
         None => err_reason(reason),
         Some(c) => alloc_c_str(format!("E:{reason}: {}", c.reason()).as_bytes()),
     }
-}
-
-// Kept to satisfy the `use super::err_with_cleanup` import: all local
-// error sites now compose chained reasons themselves.
-#[allow(dead_code)]
-fn _keep_err_with_cleanup_in_scope(e: libc::c_int) -> *const u8 {
-    err_with_cleanup("", e)
 }
 
 /// Parses `expected_identity` of the shape `"<dev>:<ino>:<mode>"`
@@ -539,7 +594,7 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     // O_CLOEXEC` allocates a fresh inode and hands back an fd bound
     // to that inode — there is no window between creation and the
     // `(dev, ino)` we record for cleanup.
-    let temp = match create_temp_file(parent) {
+    let mut temp = match create_temp_file(parent) {
         Ok(t) => t,
         Err(e) => return err_tag(e),
     };
@@ -554,68 +609,33 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         );
     }
 
+    // Step 2: write the formatted bytes to the still-private 0o600
+    // staging file and read them back through the write fd. The
+    // staging file stays at 0o600 (its creation mode) *until* step 4
+    // below — so even if the source is mid-flight tightened from
+    // 0o644 to 0o600, we never expose a 0o644 staging file to the
+    // world between write and rename.
     if let Err(e) = write_all_chunked(temp.fd.0, new_b) {
         return abort_with(parent, &temp, e);
     }
     fire("after_write_out");
-
-    // Propagate the original ownership — the staging file was created
-    // under the parent directory, so a `02775` setgid parent already
-    // auto-inherited its gid onto the new file. If anything still
-    // differs (e.g. no setgid bit), `fchown` here.
-    let mut tmp_st = match fstat_fd(temp.fd.0) {
-        Ok(s) => s,
-        Err(e) => return abort_with(parent, &temp, e),
-    };
-    if tmp_st.st_uid != baseline.uid || tmp_st.st_gid != baseline.gid {
-        // SAFETY: `temp.fd.0` is open.
-        if unsafe { libc::fchown(temp.fd.0, baseline.uid, baseline.gid) } != 0 {
-            let e = crate::errno::get();
-            return abort_with(parent, &temp, e);
-        }
-        tmp_st = match fstat_fd(temp.fd.0) {
-            Ok(s) => s,
-            Err(e) => return abort_with(parent, &temp, e),
-        };
-        if tmp_st.st_uid != baseline.uid || tmp_st.st_gid != baseline.gid {
-            return abort_with_reason(parent, &temp, "could not restore owner/group");
-        }
-        if has_extended_acl(temp.fd.0) {
-            return abort_with_reason(
-                parent,
-                &temp,
-                "staging file inherited extended ACL after fchown",
-            );
-        }
-    }
-    // SAFETY: `temp.fd.0` is open.
-    if unsafe { libc::fchmod(temp.fd.0, (baseline.mode & 0o777) as libc::mode_t) } != 0 {
-        let e = crate::errno::get();
-        return abort_with(parent, &temp, e);
-    }
-
-    // Full post-write verification of the staging file: strict
-    // `(dev, ino, uid, gid, mode, nlink, size)` match and a full
-    // read-back equal to the bytes we just wrote. A racer that
-    // truncated or equal-length overwrote the staging file after our
-    // `fchmod` would otherwise slip through. We stat before and after
-    // the read-back so an in-place mid-read flip is caught by
-    // `BaselineMeta::matches`.
     let pre_out = match fstat_fd(temp.fd.0) {
         Ok(s) => s,
         Err(e) => return abort_with(parent, &temp, e),
     };
     if (pre_out.st_mode & libc::S_IFMT) != libc::S_IFREG
-        || pre_out.st_dev as u64 != temp.dev
-        || pre_out.st_ino as u64 != temp.ino
+        || pre_out.st_dev as u64 != temp.settled.dev
+        || pre_out.st_ino as u64 != temp.settled.ino
         || pre_out.st_nlink != 1
-        || pre_out.st_uid != baseline.uid
-        || pre_out.st_gid != baseline.gid
-        || (pre_out.st_mode & 0o7777) as u32 != (baseline.mode & 0o777)
+        || (pre_out.st_mode & 0o7777) as u32 != 0o600
         || pre_out.st_size as i64 != new_b.len() as i64
+        || has_extended_acl(temp.fd.0)
     {
         return abort_with_reason(parent, &temp, "staging file lost its metadata");
     }
+    // Lock the post-write state so cleanup can tell our own inode
+    // apart from a same-`(dev, ino)` impostor created via inode reuse.
+    temp.settled = BaselineMeta::from_stat(&pre_out);
     // SAFETY: `temp.fd.0` is open.
     if unsafe { libc::lseek(temp.fd.0, 0, libc::SEEK_SET) } < 0 {
         let e = crate::errno::get();
@@ -628,21 +648,19 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     if staged_bytes != new_b {
         return abort_with_reason(parent, &temp, "staging file bytes changed before rename");
     }
-    let post_out = match fstat_fd(temp.fd.0) {
+    let post_out_private = match fstat_fd(temp.fd.0) {
         Ok(s) => s,
         Err(e) => return abort_with(parent, &temp, e),
     };
-    let out_meta = BaselineMeta::from_stat(&pre_out);
-    if !out_meta.matches(&post_out) || has_extended_acl(temp.fd.0) {
+    let private_meta = BaselineMeta::from_stat(&pre_out);
+    if !private_meta.matches(&post_out_private) || has_extended_acl(temp.fd.0) {
         return abort_with_reason(parent, &temp, "staging file lost its metadata");
     }
 
-    // Pre-rename verification against the pinned write fd. An in-
-    // place rewrite that preserves the file size would otherwise
-    // sneak past a single final check — the `BaselineMeta.matches`
-    // tuple catches it. The `AfterFirstReadChunk` instrumentation
-    // means a racer that overwrites an already-read prefix with
-    // equal-length bytes is still caught via the post-read `fstat`.
+    // Step 3: source re-read and baseline reverification against the
+    // pinned verify fd. If the source has been tightened or otherwise
+    // mutated between snapshot and here, the full baseline tuple
+    // catches it and we abort while the staging file is still 0o600.
     let pre_vst = match fstat_fd(vg.0) {
         Ok(s) => s,
         Err(e) => return abort_with(parent, &temp, e),
@@ -676,26 +694,102 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         return abort_with_reason(parent, &temp, "file changed on disk during formatting");
     }
 
-    // Final gate on the staging file — one last `fstatat(parent,
-    // temp.name)` right before `renameat`. A racer that replaced our
-    // entry must be refused **without** deleting the impostor.
+    // Step 4: only now do we restore the source's `(uid, gid, mode)`
+    // onto the staging file — we have confirmed the source is still
+    // what we snapshotted. A setgid parent already auto-inherits its
+    // gid onto the fresh file at creation time, so an unprivileged
+    // caller in a non-supplementary group skips the `fchown` round-
+    // trip entirely.
+    let mut tmp_st = match fstat_fd(temp.fd.0) {
+        Ok(s) => s,
+        Err(e) => return abort_with(parent, &temp, e),
+    };
+    if tmp_st.st_uid != baseline.uid || tmp_st.st_gid != baseline.gid {
+        // SAFETY: `temp.fd.0` is open.
+        if unsafe { libc::fchown(temp.fd.0, baseline.uid, baseline.gid) } != 0 {
+            let e = crate::errno::get();
+            return abort_with(parent, &temp, e);
+        }
+        tmp_st = match fstat_fd(temp.fd.0) {
+            Ok(s) => s,
+            Err(e) => return abort_with(parent, &temp, e),
+        };
+        if tmp_st.st_uid != baseline.uid || tmp_st.st_gid != baseline.gid {
+            return abort_with_reason(parent, &temp, "could not restore owner/group");
+        }
+        if has_extended_acl(temp.fd.0) {
+            return abort_with_reason(
+                parent,
+                &temp,
+                "staging file inherited extended ACL after fchown",
+            );
+        }
+    }
+    // SAFETY: `temp.fd.0` is open.
+    if unsafe { libc::fchmod(temp.fd.0, (baseline.mode & 0o777) as libc::mode_t) } != 0 {
+        let e = crate::errno::get();
+        return abort_with(parent, &temp, e);
+    }
+    let final_tmp_st = match fstat_fd(temp.fd.0) {
+        Ok(s) => s,
+        Err(e) => return abort_with(parent, &temp, e),
+    };
+    if (final_tmp_st.st_mode & libc::S_IFMT) != libc::S_IFREG
+        || final_tmp_st.st_dev as u64 != temp.settled.dev
+        || final_tmp_st.st_ino as u64 != temp.settled.ino
+        || final_tmp_st.st_nlink != 1
+        || final_tmp_st.st_uid != baseline.uid
+        || final_tmp_st.st_gid != baseline.gid
+        || (final_tmp_st.st_mode & 0o7777) as u32 != (baseline.mode & 0o777)
+        || final_tmp_st.st_size as i64 != new_b.len() as i64
+        || has_extended_acl(temp.fd.0)
+    {
+        return abort_with_reason(parent, &temp, "staging file lost its metadata");
+    }
+    let out_meta = BaselineMeta::from_stat(&final_tmp_st);
+    temp.settled = out_meta;
+    // Explicit close of the write fd: a delayed write error can
+    // surface here (e.g. on NFS) and we must refuse to publish a file
+    // whose bytes may not be on disk. The RAII guard still closes the
+    // raw fd afterwards so there is no leak on an injected error.
+    if let Some(e) = injected_close_error() {
+        return abort_with(parent, &temp, e);
+    }
+    let fd_guard = std::mem::replace(&mut temp.fd, RawFdGuard(-1));
+    let raw_fd = fd_guard.into_raw();
+    // SAFETY: `raw_fd` was the live fd we just transferred out of
+    // the guard; the guard is now holding `-1` so no double-close.
+    if unsafe { libc::close(raw_fd) } != 0 {
+        let e = crate::errno::get();
+        return abort_with(parent, &temp, e);
+    }
+
+    // Step 5: final gates on *both* source and staging file —
+    // everything must still match its locked baseline / out_meta.
     fire("before_rename");
+    let final_vst = match fstat_fd(vg.0) {
+        Ok(s) => s,
+        Err(e) => return abort_with(parent, &temp, e),
+    };
+    if !baseline.matches(&final_vst) {
+        return abort_with_reason(parent, &temp, "file changed on disk during formatting");
+    }
+    let final_dir = match fstatat_nofollow(parent, &base) {
+        Ok(s) => s,
+        Err(e) => return abort_with(parent, &temp, e),
+    };
+    if !baseline.matches(&final_dir) {
+        return abort_with_reason(parent, &temp, "file changed on disk during formatting");
+    }
     let out_check = match fstatat_nofollow(parent, &temp.name) {
         Ok(s) => s,
         Err(e) => return abort_with(parent, &temp, e),
     };
-    if (out_check.st_dev as u64) != temp.dev
-        || (out_check.st_ino as u64) != temp.ino
-        || (out_check.st_mode & libc::S_IFMT) != libc::S_IFREG
-        || out_check.st_nlink != 1
-        || out_check.st_uid != baseline.uid
-        || out_check.st_gid != baseline.gid
-        || (out_check.st_mode & 0o7777) as u32 != (baseline.mode & 0o777)
-    {
-        return err_reason("staging file replaced before rename");
+    if !out_meta.matches(&out_check) {
+        return abort_with_reason(parent, &temp, "staging file changed before rename");
     }
 
-    // Publish by renaming `<parent>/<temp.name> -> <parent>/<base>`.
+    // Step 6: publish.
     // SAFETY: all four arguments are valid.
     if unsafe {
         libc::renameat(
@@ -710,7 +804,6 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         return abort_with(parent, &temp, e);
     }
     drop(vg);
-    drop(temp.fd);
     alloc_c_str(b"")
 }
 

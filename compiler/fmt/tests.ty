@@ -308,11 +308,11 @@ fn t_fuses() {
         "fn f(x: list<int> = []) {}\n",
     );
     # `*` (`Star`, outer multiplication) directly followed by `-`
-    # (`Minus`, unary negation of `y`). The emitter must keep a space
-    # between the `Star` and the `Minus`; collapsing them would
-    # re-lex as the `StarMinus` glyph (not a real Typhoon token) but
-    # more importantly turn `x * -y` into something the parser no
-    # longer recognises as a multiplication by a negated operand.
+    # (`Minus`, unary negation of `y`). The pair never fuses — the
+    # lexer never reads `*-` as a single token — but the formatter
+    # still keeps a space for readability so the printed form stays
+    # recognisable as "multiplication of x by the negation of y"
+    # rather than the dense `x*-y`.
     check(
         "multiplication followed by unary minus keeps a space",
         "fn f(x: int, y: int) -> int { return x * -y; }\n",
@@ -407,16 +407,25 @@ fn t_default_value_with_generics() {
         "fn f() {\n    let xs: list<list<int>> = [];\n}\n",
         "fn f() {\n    let xs: list<list<int>> = [];\n}\n",
     );
+    # The *adjacent* `>>` the formatter prints here *is* a single
+    # `GtGt` token on re-lex (the parser's `>` + `>` closer reading
+    # of nested generics only exists at parse time). The invariant
+    # under test is that the surrounding `-> int` stays clean and
+    # that the subsequent `=` outside the generic body does not glue
+    # into `GtGtEq`. A truly-separated `> >` form — forced by the
+    # author writing a literal space between the two closers — is
+    # covered by the `explicitly spaced closers` case below, which
+    # re-lexes as two distinct `Gt` tokens.
     check(
-        "nested generic closers stay apart (>>)",
+        "nested generic close (>>) in a return type",
         "fn f(xs: list<list<int>>) -> int { return 0; }\n",
         "fn f(xs: list<list<int>>) -> int { return 0; }\n",
     );
-    # An explicitly-spaced `> >` in the source — two separate Gt tokens
-    # with a literal space between them — must survive a round trip
-    # without being collapsed into `GtGt`. The formatter preserves the
-    # separation the author wrote: a re-lex sees two Gt tokens, not the
-    # single `GtGt` shift operator.
+    # An explicitly-spaced `> >` in the source — two separate `Gt`
+    # tokens with a literal space between them — must survive a
+    # round trip without being collapsed into `GtGt`. The formatter
+    # preserves the separation the author wrote: a re-lex sees two
+    # `Gt` tokens, not the single `GtGt` shift operator.
     check(
         "explicitly spaced closers (> >) round-trip",
         "fn f(xs: list<list<int> >) -> int { return 0; }\n",

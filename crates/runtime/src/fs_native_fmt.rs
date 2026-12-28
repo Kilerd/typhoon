@@ -79,12 +79,6 @@ fn err_reason(reason: &str) -> *const u8 {
     alloc_c_str(format!("E:{reason}").as_bytes())
 }
 
-/// `"E:<reason>: <cleanup>"` after a staging-file unlink that itself failed.
-fn err_with_cleanup(reason: &str, cleanup_errno: libc::c_int) -> *const u8 {
-    let cr = IoErrKind::from_errno(cleanup_errno).reason();
-    alloc_c_str(format!("E:{reason}: cleanup failed: {cr}").as_bytes())
-}
-
 /// Opens every `/`-separated component of `path` with a search-only flag
 /// set so a `+--x` ancestor (search but no read) still lets the walker
 /// descend: Linux's `O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,

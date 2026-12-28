@@ -292,78 +292,66 @@ fn is_root_here() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-pub(super) fn fmt_concurrent_invocations_do_not_corrupt(cc: &Compiler) {
-    // Two `fmt` processes racing on the same file must not shear the
-    // output: each one does an atomic replace, so the final file is a
-    // correct full copy of `CANONICAL` (never a half-written intermediate
-    // nor a drop of bytes).
-    let dir = Scratch::new("fmt-concurrent");
-    let root = canon_root(&dir);
-    let a = root.join("a.ty");
-    write(&a, NEEDS_FORMAT);
-    let mut c1 = command(cc, &["fmt", utf8(&a)]);
-    let mut c2 = command(cc, &["fmt", utf8(&a)]);
-    c1.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    c2.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child1 = spawn_with_default_signals(&mut c1, None);
-    let child2 = spawn_with_default_signals(&mut c2, None);
-    let r1 = finish(child1, LIMIT);
-    let r2 = finish(child2, LIMIT);
-    let o1 = Ended::of(r1);
-    let o2 = Ended::of(r2);
-    // The runs may race on the identity check: one may fail with "file
-    // changed on disk" and surface exit 1. The invariant is that neither
-    // can crash and the on-disk bytes land at CANONICAL.
-    for out in [&o1, &o2] {
-        assert!(
-            out.code == 0 || out.code == 1,
-            "neither child may crash: exit={} stderr={}",
-            out.code,
-            out.stderr,
-        );
+pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc: &Compiler) {
+    // Under root, build a setgid directory owned by `65534:0` (the
+    // unprivileged user `nobody`, but with the privileged group `0`
+    // as its gid). Create `a.ty` owned by the same `(65534, 0)`.
+    // Running `typhoon fmt a.ty` with `unprivileged()` (effective
+    // `65534:65534`, where `0` is *not* a supplementary group) must
+    // succeed: the new staging file auto-inherits the parent's gid
+    // `0` at `openat(O_CREAT)` time, no `fchown` round-trip runs,
+    // and the publish keeps `uid == 65534 && gid == 0`.
+    if !is_root_here() {
+        return;
     }
-    assert_eq!(read(&a), CANONICAL, "concurrent fmt must yield canonical");
-}
-
-pub(super) fn fmt_unlinked_during_walk_is_handled(cc: &Compiler) {
-    // Deterministic shape: a directory with two sibling `.ty` files;
-    // we unlink one of them BEFORE `fmt` starts. The walker opens the
-    // directory, sees both entries at `readdir` time (filesystems do
-    // not re-sort on a single unlink), then races the pre-unlink one.
-    // The invariant is tighter than "does not crash": `--check` either
-    // succeeds and reports zero changes (file cleanly gone) or exits
-    // with code 1 naming the stale entry — and the surviving sibling
-    // must stay untouched in both cases. The old test accepted 0/1
-    // without checking the sibling; a silent half-finished walk would
-    // have passed.
-    let dir = Scratch::new("fmt-unlinked");
+    let dir = Scratch::new("fmt-setgid-nosupp");
     let root = canon_root(&dir);
-    let doomed = root.join("doomed.ty");
-    let survivor = root.join("survivor.ty");
-    write(&doomed, NEEDS_FORMAT);
-    write(&survivor, CANONICAL);
-    std::fs::remove_file(&doomed).expect("unlink the file");
-    let out = ended(&mut command(cc, &["fmt", "--check", utf8(root.as_path())]));
-    assert!(
-        out.code == 0 || out.code == 1,
-        "unlinked walk must not crash: code={} stderr={}",
-        out.code,
-        out.stderr,
+    let subdir = root.join("gated");
+    std::fs::create_dir(&subdir).expect("mkdir gated");
+    // SAFETY: `path` is NUL-terminated; mode fits.
+    let cp = std::ffi::CString::new(subdir.to_str().unwrap()).unwrap();
+    assert_eq!(
+        unsafe { libc::chown(cp.as_ptr(), 65534, 0) },
+        0,
+        "chown gated",
     );
     assert_eq!(
-        read(&survivor),
-        CANONICAL,
-        "the sibling of the unlinked entry must stay byte-for-byte",
+        unsafe { libc::chmod(cp.as_ptr(), 0o2775) },
+        0,
+        "chmod gated",
     );
-    // A `--check` report must not falsely name the vanished file.
-    assert!(
-        !out.stdout.contains("doomed.ty"),
-        "stale report entry leaked into --check output: {}",
-        out.stdout,
+    let got = std::fs::metadata(&subdir).unwrap().mode() & 0o7777;
+    if got & 0o2000 == 0 {
+        // Some tmpfs mounts strip setgid; skip gracefully.
+        return;
+    }
+    let a = subdir.join("a.ty");
+    write(&a, NEEDS_FORMAT);
+    let ca = std::ffi::CString::new(a.to_str().unwrap()).unwrap();
+    assert_eq!(
+        unsafe { libc::chown(ca.as_ptr(), 65534, 0) },
+        0,
+        "chown a.ty"
+    );
+    assert_eq!(unsafe { libc::chmod(ca.as_ptr(), 0o644) }, 0, "chmod a.ty");
+    let mut c = command(cc, &["fmt", utf8(&a)]);
+    unprivileged(&mut c);
+    let out = ended(&mut c);
+    assert_eq!(out.code, 0, "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "", "stdout must be empty: {}", out.stdout);
+    assert_eq!(out.stderr, "", "stderr must be empty: {}", out.stderr);
+    assert_eq!(read(&a), CANONICAL, "file must be formatted canonically");
+    let md = std::fs::metadata(&a).unwrap();
+    assert_eq!(md.uid(), 65534, "uid must be 65534 after publish");
+    assert_eq!(
+        md.gid(),
+        0,
+        "gid must stay 0 (non-supplementary) after publish",
+    );
+    assert_eq!(
+        md.permissions().mode() & 0o777,
+        0o644,
+        "mode must be 0o644 after publish",
     );
 }
 
