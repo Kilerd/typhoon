@@ -367,7 +367,7 @@ fn run_forwards_arguments_and_standard_input_to_the_program(cc: &Compiler) {
 /// arguments to stdout as raw bytes, with `|` between them, so that this test
 /// can compare the whole output byte for byte. Mixes an empty argument, a
 /// non-UTF-8 byte, a second `--` (which is forwarded, not another separator)
-/// and a normal trailing word — as from `v0.2.0` on.
+/// and a normal trailing word.
 fn run_forwards_arguments_that_are_not_utf8(cc: &Compiler) {
     let source = "import std.env;\nimport std.io;\n\n\
                   fn main() {\n    \
@@ -393,8 +393,9 @@ fn run_forwards_arguments_that_are_not_utf8(cc: &Compiler) {
 }
 
 /// A byte that is not UTF-8 in an argument the compiler reads for itself is a
-/// clean usage error with exit code 2: `v0.1.0` and earlier silently replaced
-/// it with U+FFFD, which could turn a nonexistent path into a different one.
+/// clean usage error with exit code 2: through `v0.2.0` the compiler silently
+/// replaced it with U+FFFD, which could turn a nonexistent path into a
+/// different one.
 fn a_non_utf8_compiler_argument_is_a_usage_error(cc: &Compiler) {
     let mut run = command(cc, &["run"]);
     let out = Ended::of(run_raw(run.arg(OsStr::from_bytes(b"caf\xe9")), b"", LIMIT));
@@ -429,7 +430,11 @@ fn a_non_utf8_attached_output_value_is_a_usage_error(cc: &Compiler) {
 /// for `check`, which this rejects.)
 fn a_non_utf8_positional_after_dash_dash_is_a_usage_error_for_check(cc: &Compiler) {
     let mut check = command(cc, &["check", "--"]);
-    let out = Ended::of(run_raw(check.arg(OsStr::from_bytes(b"caf\xe9")), b"", LIMIT));
+    let out = Ended::of(run_raw(
+        check.arg(OsStr::from_bytes(b"caf\xe9")),
+        b"",
+        LIMIT,
+    ));
     out.assert_failed(2, "not valid UTF-8");
     assert_eq!(&*out.stdout, "", "stdout: {}", out.stdout);
 }

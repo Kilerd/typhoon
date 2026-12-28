@@ -525,13 +525,16 @@ typhoon emit-ir main.ty</pre>
 
 <span class="t-pr">$</span> typhoon run examples/traits.ty
 
-<span class="t-dim"># Linux on arm64: replace both file names with</span>
+<span class="t-dim"># On another platform: replace linux-x86_64 in the URL, the checksum line,</span>
+<span class="t-dim"># the tar command and the PATH, and use the matching SHA-256:</span>
+
+<span class="t-dim"># Linux on arm64:</span>
 <span class="t-dim">#   typhoon-v0.2.0-linux-aarch64.tar.gz</span>
 <span class="t-dim">#   sha256 cd0c4739a0db86d3d9c43e44a9ac5ba9ae3d64033d6d3a67511f13c58b1b219a</span>
 
 <span class="t-dim"># macOS on Apple silicon:</span>
-<span class="t-dim">#   brew install llvm bdw-gc  (instead of apt-get),</span>
-<span class="t-dim">#   shasum -a 256 (instead of sha256sum),</span>
+<span class="t-dim">#   brew install llvm bdw-gc  (instead of apt-get)</span>
+<span class="t-dim">#   shasum -a 256             (instead of sha256sum)</span>
 <span class="t-dim">#   typhoon-v0.2.0-darwin-arm64.tar.gz</span>
 <span class="t-dim">#   sha256 9171c416f23b7a8a24947ead4f21a3ca43f29fc501c42b92a93bdef4f1f5312d</span></pre>
           </div>
