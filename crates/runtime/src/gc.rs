@@ -109,8 +109,8 @@ unsafe extern "C" {
     #[cfg(not(test))]
     fn GC_get_start_callback() -> Option<unsafe extern "C" fn()>;
     // Collection count; monotonically increases with every full mark. Used
-    // by the atomic-kind guard to tell whether a cached chain has survived
-    // a collection (which would have reclaimed every link past the head).
+    // by the per-kind guard (scanned and atomic) to tell whether a cached
+    // chain has survived a collection since its last refill.
     #[cfg(not(test))]
     fn GC_get_gc_no() -> usize;
 }

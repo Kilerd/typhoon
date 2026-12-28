@@ -181,9 +181,12 @@ int64_t probe_scanned_chain_survival(int64_t n) {
 }
 
 /// Continuous sweep 0..=129, both entry points, 4 live blocks per
-/// (size, kind). Pattern readback and pairwise-distinct addresses
-/// always; `strict_bucket_size != 0` asserts exact bucket, otherwise
-/// (stress) relaxes to `>= max(sz, 1)`. 1 on success, negative on fail.
+/// (size, kind). Writes a per-(sz, slot, byte) XOR byte and reads it
+/// back on every block, plus a pairwise-distinct check over all `2 *
+/// 130 * 4` addresses. `strict_bucket_size != 0` asserts exact bucket
+/// `GC_size`; under `TYPHOON_GC_STRESS` the alloc goes through
+/// `GC_malloc_kind` which may pad, so the pass drops to `>= max(sz,
+/// 1)`. 1 on success, negative on fail.
 int64_t probe_dual_entry_continuous_hold(int64_t strict_bucket_size) {
     enum { N = 130, K = 4 };
     void *scan[N][K];
@@ -258,12 +261,17 @@ int64_t probe_dual_entry_continuous_hold(int64_t strict_bucket_size) {
 static volatile int probe_dummy_ticks = 0;
 static void probe_dummy_start_cb(void) { probe_dummy_ticks++; }
 
-/// Callback-swap safety. Prime both buckets (warm `GC_size == 16`),
-/// swap to a counting dummy, GC (gc_no advances, `dummy_ticks >= 1`),
-/// restore `orig != NULL`, re-alloc. First post-swap request on each
-/// kind lands via single-block `GC_malloc_kind` (padded, `>= 16`).
-/// Warm bytes survive, all 32 addresses pairwise distinct.
-int64_t probe_swap_callback_sequence(void) {
+/// Callback-swap safety; one run per `first_kind` (0 = scanned,
+/// 1 = atomic). Prime both buckets (warm `GC_size == 16`, one byte
+/// each), snapshot non-NULL `orig`, swap to the counting dummy, GC,
+/// SAVE `after` + `ticks` and restore `orig` FIRST, then assert
+/// `after > before && ticks >= 1`. The first post-swap 16 B request
+/// on `first_kind` must land via single-block `GC_malloc_kind`:
+/// strictly `GC_get_all_interior_pointers() != 0 && GC_size == 32`.
+/// Each `fresh` block is written as it is allocated; a final sweep
+/// re-reads every warm/fresh byte and checks pairwise-distinct
+/// addresses across all 32 blocks.
+int64_t probe_swap_callback_sequence(int64_t first_kind) {
     enum { WARM = 8, FRESH = 8 };
     void *scan_warm[WARM];
     void *atom_warm[WARM];
@@ -281,49 +289,39 @@ int64_t probe_swap_callback_sequence(void) {
     GC_set_start_callback(probe_dummy_start_cb);
     unsigned long gc_no_before = GC_get_gc_no();
     GC_gcollect();
-    if (GC_get_gc_no() <= gc_no_before) { return -2; }
-    if (probe_dummy_ticks < 1) { return -3; }
+    unsigned long gc_no_after = GC_get_gc_no();
+    int ticks = probe_dummy_ticks;
     GC_set_start_callback(orig);
+    if (gc_no_after <= gc_no_before) { return -2; }
+    if (ticks < 1) { return -3; }
+    if (GC_get_all_interior_pointers() == 0) { return -4; }
     void *scan_fresh[FRESH];
     void *atom_fresh[FRESH];
-    scan_fresh[0] = ty_alloc_fixed(16);
-    atom_fresh[0] = ty_alloc_fixed_atomic(16);
-    if (GC_size(scan_fresh[0]) < 16) { return -4; }
-    if (GC_size(atom_fresh[0]) < 16) { return -5; }
+    void **first_slot = first_kind == 0 ? &scan_fresh[0] : &atom_fresh[0];
+    *first_slot = first_kind == 0 ? ty_alloc_fixed(16) : ty_alloc_fixed_atomic(16);
+    if (GC_size(*first_slot) != 32) { return -5; }
+    ((unsigned char *)*first_slot)[7] = (unsigned char)(first_kind == 0 ? 0x10 : 0x20);
+    void **second_slot = first_kind == 0 ? &atom_fresh[0] : &scan_fresh[0];
+    *second_slot = first_kind == 0 ? ty_alloc_fixed_atomic(16) : ty_alloc_fixed(16);
+    ((unsigned char *)*second_slot)[7] = (unsigned char)(first_kind == 0 ? 0x20 : 0x10);
     for (int i = 1; i < FRESH; i++) {
         scan_fresh[i] = ty_alloc_fixed(16);
-        atom_fresh[i] = ty_alloc_fixed_atomic(16);
-    }
-    for (int i = 0; i < FRESH; i++) {
         ((unsigned char *)scan_fresh[i])[7] = (unsigned char)(0x10 | i);
+        atom_fresh[i] = ty_alloc_fixed_atomic(16);
         ((unsigned char *)atom_fresh[i])[7] = (unsigned char)(0x20 | i);
     }
     for (int i = 0; i < FRESH; i++) {
-        if (((unsigned char *)scan_fresh[i])[7] != (unsigned char)(0x10 | i)) {
-            return -30 - i;
-        }
-        if (((unsigned char *)atom_fresh[i])[7] != (unsigned char)(0x20 | i)) {
-            return -40 - i;
-        }
+        if (((unsigned char *)scan_fresh[i])[7] != (unsigned char)(0x10 | i)) { return -30 - i; }
+        if (((unsigned char *)atom_fresh[i])[7] != (unsigned char)(0x20 | i)) { return -40 - i; }
     }
     for (int i = 0; i < WARM; i++) {
-        if (((unsigned char *)scan_warm[i])[0] != (unsigned char)(0x80 | i)) {
-            return -50 - i;
-        }
-        if (((unsigned char *)atom_warm[i])[0] != (unsigned char)(0xC0 | i)) {
-            return -60 - i;
-        }
+        if (((unsigned char *)scan_warm[i])[0] != (unsigned char)(0x80 | i)) { return -50 - i; }
+        if (((unsigned char *)atom_warm[i])[0] != (unsigned char)(0xC0 | i)) { return -60 - i; }
     }
     void *all[2 * WARM + 2 * FRESH];
     int m = 0;
-    for (int i = 0; i < WARM; i++) {
-        all[m++] = scan_warm[i];
-        all[m++] = atom_warm[i];
-    }
-    for (int i = 0; i < FRESH; i++) {
-        all[m++] = scan_fresh[i];
-        all[m++] = atom_fresh[i];
-    }
+    for (int i = 0; i < WARM; i++) { all[m++] = scan_warm[i]; all[m++] = atom_warm[i]; }
+    for (int i = 0; i < FRESH; i++) { all[m++] = scan_fresh[i]; all[m++] = atom_fresh[i]; }
     for (int a = 0; a < m; a++) {
         for (int b = a + 1; b < m; b++) {
             if (all[a] == all[b]) { return -200 - a; }
@@ -734,13 +732,13 @@ fn main() {
     }
 }
 
-/// Continuous 0..=129 sweep on both entry points, 4 live blocks
-/// per (size, kind). The C probe writes a unique pattern per
-/// (size, slot, kind, byte), reads it back and asserts pairwise
-/// distinct addresses across all `2 * 130 * 4`. `strict_bucket_size`
-/// = 1 asserts exact bucket `GC_size`; under `TYPHOON_GC_STRESS`
-/// the alloc goes through `GC_malloc_kind` which may pad, so the
-/// pass drops to `>= max(sz, 1)`.
+/// Continuous 0..=129 sweep on both entry points, 4 live blocks per
+/// (size, kind). The C probe writes a per-(sz, slot, byte) XOR byte
+/// and reads it back on every block, plus a pairwise-distinct check
+/// across all `2 * 130 * 4` addresses. `strict_bucket_size = 1`
+/// asserts exact bucket `GC_size`; under `TYPHOON_GC_STRESS` the
+/// alloc goes through `GC_malloc_kind` which may pad, so the pass
+/// drops to `>= max(sz, 1)`.
 fn continuous_sweep_holds_both_kinds_live(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -837,8 +835,11 @@ fn main() {
 }
 
 /// Scanned bucket survives one `GC_gcollect` between two 16 B
-/// allocations: first `GC_size == 16`, second's address differs.
-/// No stress, no preinstalled callback.
+/// allocations. The normal start callback drains every head on the
+/// collection, so the second 16 B lands in an empty bucket and goes
+/// through the usual batched refill (not a mismatch fallback): first
+/// `GC_size == 16`, second's address differs. No stress, no
+/// preinstalled callback.
 fn scanned_bucket_chain_survives_cross_gc(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -878,18 +879,28 @@ fn main() { print(gc_probe.probe_scanned_chain_survival(1024)); }
     run_args(&binary, &[]).assert_is(0, b"523776\n", b"");
 }
 
-/// Swap-callback safety: prime scanned + atomic chains, swap the
-/// start callback to a dummy, force a collection, restore, re-pop.
-/// The per-kind `gc_no` guard must keep the pop under the dummy
-/// callback safe — else the atomic chain past the head dangles.
+/// Swap-callback safety. Runs twice in independent subprocesses,
+/// one per `first_kind`. The C probe restores the original callback
+/// FIRST (right after the dummy-callback collection), THEN does the
+/// first `fresh` 16 B request on `first_kind`: the chain still holds
+/// a stale head whose `gc_no_slot` is behind the just-bumped counter,
+/// so the mismatch guard discards it and the request must land via
+/// single-block `GC_malloc_kind` (strictly `GC_size == 32` under
+/// `GC_all_interior_pointers = 1`).
 fn callback_swap_sequence_safe_under_cache_fallback(cc: &Compiler) {
     let source = r#"
+import std.env;
 @link("probe.o")
-extern gc_probe { fn probe_swap_callback_sequence() -> int; }
-fn main() { print(gc_probe.probe_swap_callback_sequence()); }
+extern gc_probe { fn probe_swap_callback_sequence(first_kind: int) -> int; }
+fn main() {
+    let args = env.args();
+    let first = int.parse(args[0]).expect("first_kind");
+    print(gc_probe.probe_swap_callback_sequence(first));
+}
 "#;
     let (_scratch, binary) = build_with_probe(cc, "swap_cb", source);
-    run_args(&binary, &[]).assert_is(0, b"1\n", b"");
+    run_args(&binary, &["0"]).assert_is(0, b"1\n", b"");
+    run_args(&binary, &["1"]).assert_is(0, b"1\n", b"");
 }
 
 /// Stress loop must cross `GC_get_gc_no` at least `1024 / 16 = 64`
