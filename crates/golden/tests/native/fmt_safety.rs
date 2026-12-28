@@ -25,7 +25,7 @@ use super::{
 #[path = "fmt_priv_fixture.rs"]
 mod priv_fixture;
 use priv_fixture::{
-    PrivateRoot, verify_private_root_impostor_survives_drop,
+    PrivateRoot, verify_init_guard_behaviour, verify_private_root_impostor_survives_drop,
     verify_private_root_normalises_setgid_parent,
 };
 
@@ -397,6 +397,7 @@ pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc:
         0o644,
         "mode must be 0o644 after publish",
     );
+    private.cleanup().expect("cleanup setgid private root");
 }
 
 pub(super) fn fmt_reads_through_search_only_ancestor(cc: &Compiler) {
@@ -859,10 +860,12 @@ pub(super) fn fmt_succeeds_under_restrictive_umask(cc: &Compiler) {
     // three masks the rewrite still publishes the canonical bytes
     // with the source's original `0o644` preserved.
     use std::os::unix::process::CommandExt;
-    // Prove the impostor-identity branch of PrivateRoot::Drop once,
-    // before the umask loop pulls on the fixture for real.
+    // Prove both PrivateRoot teardown branches once (positive +
+    // impostor-identity) and the two InitGuard branches before the
+    // umask loop runs the fixture against the real formatter.
     if is_root_here() {
         verify_private_root_impostor_survives_drop();
+        verify_init_guard_behaviour();
     }
     for &mask in &[0o200u32, 0o400u32, 0o600u32] {
         // Private-until-ready ordering: `private` stays root-only
@@ -932,6 +935,7 @@ pub(super) fn fmt_succeeds_under_restrictive_umask(cc: &Compiler) {
                 "umask 0o{mask:o}: no staging leftovers",
             );
         }
+        private.cleanup().expect("cleanup umask private root");
     }
 }
 
