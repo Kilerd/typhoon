@@ -1,4 +1,4 @@
-# Scratch directory and temporary file helpers (port of crates/driver/src/temp.rs).
+# Scratch directory and temporary file helpers.
 
 import std.fs;
 

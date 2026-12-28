@@ -1,5 +1,5 @@
 # The files that `@link` names in a program: where they are and whether they can be
-# linked (port of crates/driver/src/link.rs). The checker has told their kinds apart by
+# linked. The checker has told their kinds apart by
 # their names alone; here the files are looked at.
 
 import std.fs;

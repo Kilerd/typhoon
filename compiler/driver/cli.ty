@@ -1,8 +1,6 @@
-# The command line of the compiler (port of crates/cli/src/main.rs): what the arguments
-# ask for, and carrying it out.
+# The command line of the compiler: what the arguments ask for, and carrying it out.
 #
-# The parser follows the rules of the Rust compiler, which are those of `clap`:
-# arguments are read from left to right and the first mistake is reported; `-o OUT`,
+# The parser follows the rules of `clap`, a library of Rust: arguments are read from left to right and the first mistake is reported; `-o OUT`,
 # `-oOUT`, `-o=OUT`, `--output OUT` and `--output=OUT` are the same; an option is given
 # at most once; a value written on its own does not start with `-`, except for `-`
 # itself; and after `--` nothing is an option.

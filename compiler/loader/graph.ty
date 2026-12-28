@@ -1,6 +1,6 @@
 # The import graph: depth-first post-order walk from the entry module,
 # cycle detection, `<std>/...` internal diagnostic annotation, and the
-# one-meaning-per-path check (1:1 port of crates/loader/src/graph.rs).
+# one-meaning-per-path check.
 
 import ast.items.ImportDecl;
 import ast.items.ImportKind;

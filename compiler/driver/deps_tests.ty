@@ -1,5 +1,4 @@
-# Self-tests of `driver.deps` with files made up byte by byte (port of the same tests in
-# crates/driver/src/deps_tests.rs). `driver.native_tests` looks at real executables.
+# Self-tests of `driver.deps` with files made up byte by byte. `driver.native_tests` looks at real executables.
 
 import driver.deps;
 import driver.deps_bytes;

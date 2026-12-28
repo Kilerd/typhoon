@@ -1,5 +1,4 @@
-# The shared libraries a little-endian Mach-O file asks for (part of the port of
-# crates/driver/src/deps.rs). A universal file, which holds one Mach-O file for each of
+# The shared libraries a little-endian Mach-O file asks for. A universal file, which holds one Mach-O file for each of
 # several architectures, is refused: `clang` writes one only when it is asked to.
 
 import driver.deps_bytes.fits;

@@ -1,5 +1,4 @@
-# Import path resolution and cached exact-case directory lookups
-# (1:1 port of crates/loader/src/resolve.rs and listing helpers in graph.rs).
+# Import path resolution and cached exact-case directory lookups.
 
 import ast.items.Item;
 import ast.types.Ident;

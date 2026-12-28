@@ -1,5 +1,4 @@
-# Where the loader reads files and lists directories from
-# (1:1 port of crates/loader/src/provider.rs).
+# Where the loader reads files and lists directories from.
 
 import std.fs;
 

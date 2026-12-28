@@ -6,7 +6,7 @@
 //! | test | what it tests |
 //! |---|---|
 //! | `golden` | every file of `tests/run/`, `examples/` and `tests/fail/` |
-//! | `native_integration` | what a golden file cannot: servers, signals, pipes, C code, huge programs |
+//! | `native_integration` | what a golden file cannot: the command line, servers, signals, pipes, C code, huge programs |
 //! | `std_http_flood` | that a flood of requests to `std.http` takes linear time |
 //!
 //! ```sh

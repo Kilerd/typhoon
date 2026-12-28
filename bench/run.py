@@ -371,7 +371,7 @@ def main():
             print("typhoon  : skipped (--no-typhoon), building and timing the Go baselines only.")
         else:
             print("typhoon  : NOT FOUND -- building and timing the Go baselines only.")
-            print("           Build the compiler (cargo build --release -p typhoon -p typhoon-runtime)")
+            print("           Build one with .github/scripts/bootstrap.py --seed (see bench/README.md)")
             print("           or pass --typhoon PATH to get the comparison table.")
         print("runs     : %d (+1 warm-up, median reported)" % args.runs)
     else:

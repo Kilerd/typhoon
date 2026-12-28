@@ -43,7 +43,7 @@ pub fn parse_target(text: str) -> Result<Target, str> {
     return Err(f"unknown target `{text}`: expected `native` or `wasm`");
 }
 
-# High-level native build options (port of `BuildOptions` in crates/driver/src/lib.rs).
+# High-level native build options.
 pub struct BuildOptions {
     opt_level: int
     emit_ir: bool
@@ -71,9 +71,10 @@ impl BuildOptions {
     }
 }
 
-# Parsed `TYPHOON_MEMORY_LIMIT` setting (aligned with `crates/cli/src/memory.rs`).
+# Parsed `TYPHOON_MEMORY_LIMIT` setting.
 #
-# In the self-hosted compiler, `TYPHOON_MEMORY_LIMIT` is validated for syntax
+# The Rust compiler that this one replaced limited its memory. Here
+# `TYPHOON_MEMORY_LIMIT` is validated for syntax
 # compliance (usage error on invalid values) without enforcing a compile-time
 # heap allocator cap.
 pub union MemoryLimit {
@@ -94,8 +95,7 @@ fn is_ascii_off(raw: bytes) -> bool {
         and (b2 == 0x66 or b2 == 0x46);
 }
 
-# Validates a `TYPHOON_MEMORY_LIMIT` value with exact parity to
-# `crates/cli/src/memory.rs`:
+# Validates a `TYPHOON_MEMORY_LIMIT` value:
 # - `None` or `""` -> `MemoryLimit.Grows` (default);
 # - `"off"` (ASCII case-insensitive) -> `MemoryLimit.Off`;
 # - Positive whole number of MiB in ASCII digits alone (`1..=17592186044415`)

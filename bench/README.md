@@ -54,9 +54,16 @@ binaries are git-ignored. The runner exits non-zero if any ratio exceeds its tar
 if the two implementations disagree on stdout — but only when typhoon actually ran;
 with Go baselines alone there is nothing to pass or fail.
 
-Build the compiler and runtime first (`cargo build --release -p typhoon -p typhoon-runtime`)
-so `run.sh` finds `target/release/typhoon` and `target/release/libtyphoon_runtime.a`; use
-`--no-typhoon` to just refresh the Go baselines.
+Build the runtime and the compiler first, from the root of the repository. `run.sh` then
+finds `target/release/typhoon`, and the compiler finds the runtime next to itself:
+
+```sh
+cargo build --release --locked -p typhoon-runtime
+python3 .github/scripts/bootstrap.py --seed --skip-golden
+cp /tmp/typhoon-bootstrap/stage2 target/release/typhoon
+```
+
+Use `--no-typhoon` to just refresh the Go baselines.
 
 `bench/go.mod` exists only so `go vet ./...` works inside a benchmark directory; the Go
 programs import nothing outside the standard library (`fmt` and `math`, plus `sort` and
@@ -140,7 +147,7 @@ anywhere in 0.98x-1.02x, which is what `--tolerance` is for in CI.
 ## M2 results
 
 Measured with `./run.sh --runs 7 --typhoon target/release/typhoon` on the same
-machine, after `cargo build --release -p typhoon`:
+machine, with the Rust compiler of the time:
 
 | benchmark | go (s) | typhoon (s) | ratio ty/go | target | result |
 |---|---|---|---|---|---|
@@ -162,8 +169,8 @@ nodes are two words allocated with `GC_malloc` while Go's are two words plus a h
 allocated from an mcache; the M5 escape-analysis work is what has to hold the line
 when the target tightens to `<= 1.0x`.
 
-`fannkuch` needed two codegen changes to reach parity, both in
-`crates/codegen/src/emit/data.rs`: the emitter attaches TBAA metadata that separates a
+`fannkuch` needed two codegen changes to reach parity, both now in
+`compiler/codegen/data_list.ty`: the emitter attaches TBAA metadata that separates a
 list's `{len, cap, data}` header from its element buffer (without it LLVM must assume
 `xs[i] = v` might overwrite the header, and re-loads `len` and `data` on every
 iteration), and the bounds check puts the negative-index `+ len` fix-up in a cold
@@ -221,8 +228,8 @@ block so the fast path is the single unsigned compare Go also emits.
     `0x7ff8000000000000` identically across native, `wasmtime`, and Node.js/V8.
   - Node.js binary `read_bytes`: a fixture containing `0x00`, `0xFF`, and incomplete UTF-8
     passes unchanged from `fs.readFileSync` through `host_read`, matching native output byte
-    for byte (`crates/driver/tests/std_io.rs`).
-  - Binary size impact (`--release` / `web/build.sh` `wasm-release`): `libtyphoon_runtime.a`
+    for byte.
+  - Binary size impact (release build, and a `.wasm` optimised for size): `libtyphoon_runtime.a`
     `+96,976 B` (`+0.37%`), `typhoon_rt.wasm` `+4,776 B` (`+3.80%`), native `hello` binary
     unchanged (`-4,592 B`), with byte-identical LLVM IR and user `.wasm` for programs that do
     not use `bytes`.

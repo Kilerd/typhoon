@@ -1,5 +1,4 @@
-# Native LLVM IR linker (`clang -x ir -`) and binary execution helpers
-# (port of native linking in crates/driver/src/lib.rs).
+# Native LLVM IR linker (`clang -x ir -`) and binary execution helpers.
 
 import std.fs;
 import std.process;

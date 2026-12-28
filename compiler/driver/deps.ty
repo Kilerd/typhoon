@@ -1,5 +1,5 @@
 # What an executable needs from the system when it starts, and what the inputs of a link
-# are (port of crates/driver/src/deps.rs). The file is read directly, without `ldd` or
+# are. The file is read directly, without `ldd` or
 # `otool`: `ldd` may run the program it is asked about.
 
 import driver.deps_elf;

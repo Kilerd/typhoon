@@ -60,8 +60,8 @@
 //!
 //! Files above [`CURRENT_MILESTONE`] are reported as *ignored* rather than
 //! failed, so the suite can carry the test cases for future milestones from
-//! day one. Set `TYPHOON_MILESTONE=M1` to raise the bar without editing this
-//! file.
+//! day one. Set `TYPHOON_MILESTONE=M1` to raise the bar without editing the
+//! constant.
 
 #[path = "golden/case.rs"]
 mod case;
@@ -112,11 +112,7 @@ use std::sync::Arc;
 use libtest_mimic::{Arguments, Failed, Trial};
 
 use compiler::{Compiler, repo_root};
-
-/// The milestone whose test cases are currently enforced (DESIGN section 8).
-///
-/// Raise this as milestones land; anything above it is reported as ignored.
-const CURRENT_MILESTONE: &str = "M4";
+use milestones::CURRENT_MILESTONE;
 
 /// Resolves the enforced milestone rank from an optional `TYPHOON_MILESTONE`
 /// override value, falling back to [`CURRENT_MILESTONE`] when unset or empty.

@@ -6,14 +6,12 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # The Node.js smoke test (RFC-0006 §4.12 #6) fails instead of skipping when
-  # `node` is missing; both runner images ship Node.js.
-  TYPHOON_REQUIRE_NODE: "1"
-  # A wasm runtime that fails to build fails the build instead of skipping
-  # every wasm test (crates/driver/build.rs).
-  TYPHOON_REQUIRE_WASM: "1"
 
 jobs:
+  # The Rust workspace: the runtime, the manifest of the standard library and the
+  # checks that the native test suites make of themselves. No Typhoon program is
+  # compiled here; `bootstrap` does that.
+  #
   # On Linux only: macOS runners are too often not to be had, and a job that
   # waits 15 minutes for one is cancelled. The macOS check runs on master
   # (build-latest.yml); clippy-macos-cross is what checks macOS code here.
@@ -28,23 +26,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # `targets:` is needed for the wasm backend: crates/driver's build.rs
-      # compiles crates/runtime for wasm32-unknown-unknown and embeds the
-      # resulting module, and `cargo test --workspace` now also runs the wasm
-      # differential pass under wasmtime.
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
 
       # Without a `key`, so that a new pull request starts from the cache of the
       # same job on master (build-latest.yml). The architecture is in there anyway.
       - uses: Swatinem/rust-cache@v2
 
-      # The compiler shells out to clang to optimise and link the LLVM IR it
-      # emits (DESIGN 6.2), and links Boehm GC into every binary (DESIGN 5.1).
-      - name: Install clang and Boehm GC
-        run: sudo apt-get update && sudo apt-get install -y clang llvm libgc-dev
+      # The tests of crates/runtime link the static Boehm GC, as programs do
+      # (DESIGN 5.1).
+      - name: Install Boehm GC
+        run: sudo apt-get update && sudo apt-get install -y libgc-dev
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -55,17 +48,11 @@ jobs:
       - name: Build
         run: cargo build --locked --workspace
 
-      - name: Build playground (wasm32)
-        run: cargo build --locked -p typhoon-playground --target wasm32-unknown-unknown
-
-      # Includes the golden test harness over tests/run, tests/fail and
-      # examples/ (DESIGN 7.1). Also enforces RFC-0010 §4.15 #9 (zero ignored
-      # golden tests, in crates/driver and in crates/golden) and §4.20 #2 (PID 1
-      # closed-pipe test runs on Linux CI).
+      # The golden suite checks its own harness and the golden files here
+      # (DESIGN 7.1), and must report no ignored test (RFC-0010 §4.15 #9). So must
+      # the golden cases themselves, which bootstrap.py requires.
       - name: Test
         shell: bash
-        env:
-          TYPHOON_REQUIRE_PID_NS: "1"
         run: |
           set -o pipefail
           log_file="$(mktemp)"
@@ -75,31 +62,17 @@ jobs:
           import re, sys
           raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
           clean = re.sub(r"\x1b\[[0-9;]*m", "", raw)
-          # Up to the next test binary, so that none can pass with the summary of another.
+          # Up to the next test binary, so that it cannot pass with the summary of another.
           suites = re.findall(r"Running tests/golden\.rs(?:(?!\n *(?:Running|Doc-tests) ).)*", clean, re.S)
-          if len(suites) < 2:
-              sys.exit(f"expected the golden tests of two crates in cargo test output, found {len(suites)}")
-          for suite in suites:
-              m = re.search(r"\ntest result: ok\. \d+ passed; 0 failed; (\d+) ignored;", suite)
-              if not m:
-                  sys.exit("golden test summary not found in cargo test output")
-              if int(m.group(1)) != 0:
-                  sys.exit(f"expected 0 ignored golden tests, found {m.group(1)}")
-          print(f"Golden summaries verified: {len(suites)}, each with 0 ignored.")
+          if len(suites) != 1:
+              sys.exit(f"expected the golden tests once in cargo test output, found them {len(suites)} times")
+          m = re.search(r"\ntest result: ok\. (\d+) passed; 0 failed; (\d+) ignored;", suites[0])
+          if not m:
+              sys.exit("golden test summary not found in cargo test output")
+          if int(m.group(2)) != 0:
+              sys.exit(f"expected 0 ignored golden tests, found {m.group(2)}")
+          print(f"Golden summary verified: {m.group(1)} passed, 0 ignored.")
           ' "$log_file"
-
-      # The native golden cases again under the GC pressure mode of DESIGN
-      # 5.1.1: a full collection before every 16th allocation, and every block
-      # poisoned once found unreachable, so a live block the conservative
-      # collector cannot see is likely to fail the case rather than pass by
-      # chance (the harness passes TYPHOON_GC_STRESS on to every native case
-      # that does not set it). `--workspace` keeps the dependency features of
-      # the Test step, so its build is reused; with `-p typhoon-driver`, macOS
-      # rebuilt some 40 dependencies first.
-      - name: Golden under GC pressure
-        env:
-          TYPHOON_GC_STRESS: "16,poison"
-        run: cargo test --locked --workspace --test golden -- --skip wasm/
 
   # Clippy for the macOS target, on Linux: every target `check` lints, with the
   # code behind `cfg(target_os = "macos")`. Nothing is linked or run, so this
@@ -110,10 +83,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    env:
-      # `check` builds the wasm runtime; it is the same for every host.
-      TYPHOON_REQUIRE_WASM: "0"
-      TYPHOON_SKIP_WASM_RUNTIME: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -127,52 +96,7 @@ jobs:
         with:
           key: clippy-macos-cross
 
-      # The build scripts of wasmtime, which the tests of two crates use, compile
-      # C for the target, and that takes the headers of the macOS SDK. Clippy has
-      # no use for the objects, so this compiler makes an empty one. It does so
-      # only for `-c` with one source and an output `*.o`; whatever else the cc
-      # crate runs, such as its checks of flags and of the kind of compiler, goes
-      # to the clang of the runner image as it is.
-      - name: Write a C compiler that makes empty objects
-        run: |
-          script="$(mktemp "$RUNNER_TEMP/empty-cc.XXXXXX")"
-          cat > "$script" <<'EOF'
-          #!/bin/sh
-          compile='' other='' out='' source='' sources=0 value_of='' options=1
-          for arg; do
-            if [ -n "$value_of" ]; then
-              [ "$value_of" = -o ] && out=$arg
-              value_of=''
-              continue
-            fi
-            if [ -n "$options" ]; then
-              case $arg in
-                --) options='' && continue ;;
-                -c) compile=1 && continue ;;
-                -o | -x | -arch | -target | -isysroot | -isystem | -iquote | -include | -[DFILU] | -M[FQT] | -X* | -mllvm)
-                  value_of=$arg && continue ;;
-                -o*) out=${arg#-o} && continue ;;
-                -[ES] | -M | -MM | -emit-* | -fsyntax-only | -help | --help | -version | --version | -print-* | --print-* | -dump* | -cc1* | '-###')
-                  other=1 && continue ;;
-                -*) continue ;;
-              esac
-            fi
-            source=$arg sources=$((sources + 1))
-          done
-          if [ -n "$compile" ] && [ -z "$other" ] && [ -z "$value_of" ] && [ "$sources" = 1 ] && [ -f "$source" ]; then
-            case $out in
-              *.o) exec clang --target=arm64-apple-macosx -c -x c /dev/null -o "$out" ;;
-            esac
-          fi
-          exec clang "$@"
-          EOF
-          chmod 0700 "$script"
-          # Always the same path: the build scripts run again when it changes.
-          mv "$script" "$RUNNER_TEMP/empty-cc"
-
       - name: Clippy (aarch64-apple-darwin)
-        env:
-          CC_aarch64_apple_darwin: ${{ runner.temp }}/empty-cc
         run: cargo clippy --locked --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
 
   # The website as Pages publishes it (web/build.sh): one page with its two
@@ -301,50 +225,6 @@ jobs:
       - name: Smoke-test the image
         run: python3 .github/scripts/check_site_image.py typhoon-site:ci --git-sha "$GIT_SHA"
 
-  # Informational diff report for `typhoon_rt.wasm` against the base branch:
-  # writes size, export table, and function-body diffs to $GITHUB_STEP_SUMMARY
-  # for review reference without blocking PRs. `--self-test` still fails the
-  # job if the checker script itself is broken.
-  wasm-runtime:
-    name: wasm-runtime
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      BASE_REF: ${{ github.base_ref }}
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Self-test wasm runtime checker
-        run: python3 .github/scripts/check_wasm_rt.py --self-test
-
-      - name: Build head typhoon_rt.wasm
-        run: |
-          cargo rustc --locked -p typhoon-runtime \
-            --target wasm32-unknown-unknown --profile wasm-release --crate-type cdylib
-
-      - name: Fetch base and report typhoon_rt.wasm diff
-        run: |
-          git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-          base_dir="$(mktemp -d)"
-          trap 'git worktree remove --force "$base_dir" 2>/dev/null || rm -rf "$base_dir"' EXIT
-          git worktree add --detach "$base_dir" "origin/${BASE_REF}"
-          (cd "$base_dir" && CARGO_TARGET_DIR="$base_dir/target" cargo rustc --locked -p typhoon-runtime \
-            --target wasm32-unknown-unknown --profile wasm-release --crate-type cdylib)
-          python3 .github/scripts/check_wasm_rt.py \
-            --report-only \
-            --summary-file "$GITHUB_STEP_SUMMARY" \
-            --base "$base_dir/target/wasm32-unknown-unknown/wasm-release/typhoon_runtime.wasm" \
-            --head "target/wasm32-unknown-unknown/wasm-release/typhoon_runtime.wasm"
-
   # Bootstraps the self-hosted compiler (rules in .github/scripts/bootstrap.py):
   # stage0, the compiler of the release that .github/bootstrap-seed.json pins by
   # its SHA-256, builds stage1, which builds stage2, which builds stage3. These
@@ -359,8 +239,6 @@ jobs:
     permissions:
       contents: read
     env:
-      TYPHOON_REQUIRE_WASM: "0"
-      TYPHOON_SKIP_WASM_RUNTIME: "1"
       # Every stage links the runtime of the release build.
       TYPHOON_RUNTIME_LIB: ${{ github.workspace }}/target/release/libtyphoon_runtime.a
 
