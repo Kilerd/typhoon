@@ -293,8 +293,12 @@ jobs:
         run: python3 bench/host_test.py
 
       # Guards against a regression in compile times or in the dynamic libraries
-      # a built binary pulls in. Budgets live in bench/compile_time.py.
+      # a built binary pulls in. Budgets live in bench/compile_time.py; the
+      # dynamic-dependency check has no tolerance. --tolerance 1.0 gives shared
+      # GitHub runners (~1.6x the slowest baseline machine in practice, more on
+      # macos-latest) enough headroom that a timing spike on the runner, not a
+      # real regression, never fails the gate.
       - name: Check compile-time budgets and dynamic dependencies
         run: |
-          python3 bench/compile_time.py --check --no-go \
+          python3 bench/compile_time.py --check --no-go --tolerance 1.0 \
             --typhoon /tmp/typhoon-bootstrap/stage2

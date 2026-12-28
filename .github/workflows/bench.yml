@@ -38,12 +38,23 @@ jobs:
           - os: ubuntu-latest
             target: linux-x86_64
             go_arch: amd64
+            # SHA-256 of go1.27.1.linux-amd64.tar.gz from https://go.dev/dl/?mode=json.
+            # Bump together with bench/GO_VERSION; the download step refuses a
+            # mismatch between this hash and the version in that file.
+            go_sha256: 63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445
           - os: ubuntu-24.04-arm
             target: linux-aarch64
             go_arch: arm64
+            # SHA-256 of go1.27.1.linux-arm64.tar.gz from https://go.dev/dl/?mode=json.
+            go_sha256: 3450b45a3f9ee8568792736a5c5e70a1f2e9b36c35a8f74958c03e51d7d92bec
     env:
       TARGET: ${{ matrix.target }}
       GO_ARCH: ${{ matrix.go_arch }}
+      GO_SHA256: ${{ matrix.go_sha256 }}
+      # The version this matrix entry pins its SHA-256 to; checked against
+      # bench/GO_VERSION in the Install Go step so one cannot drift from the
+      # other.
+      GO_VERSION_PINNED: go1.27.1
       # Keep any `${{ }}` out of `run:` bodies: validated in Python before use.
       INPUT_RUNS: ${{ inputs.runs }}
       TYPHOON_RUNTIME_LIB: ${{ github.workspace }}/target/release/libtyphoon_runtime.a
@@ -80,25 +91,31 @@ jobs:
           print(f"runs = {value}")
           EOF
 
-      # The version bench/GO_VERSION pins; the archive goes under $HOME, no sudo.
+      # Hash-pinned: a planted archive on a MITM or compromised mirror would not
+      # match GO_SHA256 and the job stops before anything is extracted. The pin
+      # is keyed on GO_VERSION_PINNED above; bench/GO_VERSION must agree.
       - name: Install Go
         run: |
           set -euo pipefail
           version="$(cat bench/GO_VERSION)"
-          case "$version" in
-            go[0-9]*) : ;;
-            *) echo "::error::bench/GO_VERSION holds '$version', not a go version"; exit 1 ;;
-          esac
+          if [ "$version" != "$GO_VERSION_PINNED" ]; then
+            echo "::error::bench/GO_VERSION pins '$version' but bench.yml has a SHA-256 for '$GO_VERSION_PINNED'; update bench.yml's go_sha256 matrix entries."
+            exit 1
+          fi
           case "$GO_ARCH" in
             amd64|arm64) : ;;
             *) echo "::error::unsupported GO_ARCH '$GO_ARCH'"; exit 1 ;;
           esac
           archive="$version.linux-$GO_ARCH.tar.gz"
           url="https://go.dev/dl/$archive"
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          curl --fail --silent --show-error --location --retry 5 --retry-connrefused \
+            --output "$tmp" "$url"
+          printf '%s  %s\n' "$GO_SHA256" "$tmp" | sha256sum --check -
           dest="$HOME/go-toolchain"
           mkdir -p "$dest"
-          curl --fail --silent --show-error --location --retry 5 --retry-connrefused \
-            "$url" | tar -xz -C "$dest"
+          tar -xzf "$tmp" -C "$dest"
           echo "$dest/go/bin" >> "$GITHUB_PATH"
           "$dest/go/bin/go" version
 
@@ -111,8 +128,10 @@ jobs:
       - name: Build runtime (release)
         run: cargo build --release --locked -p typhoon-runtime
 
-      # The golden suite is not the point here; `--skip-golden` cuts the run
-      # to only what is needed for a stage2 binary.
+      # --skip-golden still builds stage1, stage2 and stage3, still requires
+      # stage1.ll == stage2.ll == stage3.ll and stage2 == stage3 byte for byte;
+      # it only skips the golden suite, the native integration tests and the
+      # std_http_flood test, which are not what this workflow is measuring.
       - name: Bootstrap stage2
         run: |
           python3 .github/scripts/bootstrap.py \
@@ -126,7 +145,15 @@ jobs:
       - name: Self-test the bench host helper
         run: python3 bench/host_test.py
 
+      # The two measurement steps use `continue-on-error: true` so that a
+      # transient over-budget run (shared runners have ~2-3% jitter even for a
+      # noise-free binary, and bench/run.py's thresholds are strict by design)
+      # does not block the summary writer or the artifact upload. The final
+      # judgment step below reads their outcomes and fails the job if either
+      # failed or dropped a report.
       - name: Run the benchmark suite
+        id: runtime_bench
+        continue-on-error: true
         run: |
           mkdir -p bench-reports
           python3 bench/run.py \
@@ -134,29 +161,46 @@ jobs:
             --runs "$BENCH_RUNS" \
             --json "bench-reports/bench-$TARGET.json" \
             | tee "bench-reports/bench-$TARGET.md"
-          {
-            printf '### Benchmarks (`%s`)\n\n```\n' "$TARGET"
-            cat "bench-reports/bench-$TARGET.md"
-            printf '```\n'
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check compile-time budgets and dynamic dependencies
+        id: compile_time
+        continue-on-error: true
         run: |
+          mkdir -p bench-reports
           python3 bench/compile_time.py \
             --check \
             --typhoon /tmp/typhoon-bootstrap/stage2 \
             --runs "$BENCH_RUNS" \
             --json "bench-reports/compile-time-$TARGET.json" \
             | tee "bench-reports/compile-time-$TARGET.md"
+
+      - name: Write the summary
+        if: ${{ !cancelled() }}
+        run: |
+          bench_md="bench-reports/bench-$TARGET.md"
+          ct_md="bench-reports/compile-time-$TARGET.md"
           {
-            printf '### Compile time (`%s`)\n\n```\n' "$TARGET"
-            cat "bench-reports/compile-time-$TARGET.md"
-            printf '```\n'
+            printf '### Benchmarks (`%s`)\n\n' "$TARGET"
+            if [ -s "$bench_md" ]; then
+              printf '```\n'
+              cat "$bench_md"
+              printf '```\n'
+            else
+              printf '_No benchmark report produced; see the step log._\n'
+            fi
+            printf '\n### Compile time (`%s`)\n\n' "$TARGET"
+            if [ -s "$ct_md" ]; then
+              printf '```\n'
+              cat "$ct_md"
+              printf '```\n'
+            else
+              printf '_No compile-time report produced; see the step log._\n'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ always() }}
         with:
           name: bench-${{ matrix.target }}
           path: bench-reports/
@@ -164,3 +208,33 @@ jobs:
           retention-days: 14
           compression-level: 0
           overwrite: true
+
+      # Original strict signal: a measurement step that exited non-zero, or that
+      # failed to leave its JSON report behind, still fails the job here. The
+      # outcomes come through env so a `${{ }}` cannot land inside the script.
+      - name: Judge the measurement steps
+        if: ${{ !cancelled() }}
+        env:
+          RUNTIME_OUTCOME: ${{ steps.runtime_bench.outcome }}
+          COMPILE_OUTCOME: ${{ steps.compile_time.outcome }}
+        run: |
+          bench_json="bench-reports/bench-$TARGET.json"
+          ct_json="bench-reports/compile-time-$TARGET.json"
+          failed=0
+          if [ "$RUNTIME_OUTCOME" != "success" ]; then
+            echo "::error::bench/run.py step ended with outcome '$RUNTIME_OUTCOME'"
+            failed=1
+          fi
+          if [ ! -s "$bench_json" ]; then
+            echo "::error::$bench_json missing or empty"
+            failed=1
+          fi
+          if [ "$COMPILE_OUTCOME" != "success" ]; then
+            echo "::error::bench/compile_time.py step ended with outcome '$COMPILE_OUTCOME'"
+            failed=1
+          fi
+          if [ ! -s "$ct_json" ]; then
+            echo "::error::$ct_json missing or empty"
+            failed=1
+          fi
+          exit "$failed"
