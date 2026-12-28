@@ -437,14 +437,17 @@ primitive, so a racer that slips between the final `fstatat` and the
 `renameat` is still possible; the pre-rename verification narrows the
 window to a few syscalls but cannot make it zero.
 
-If the `renameat` publishes the formatted file but the post-publish
-cleanup of the empty staging directory fails (for example, another
-process removed or replaced the staging entry between the publish and
-the unlink), `fmt` emits a single `warning: ...: ...` line on stderr
-naming the file and the cleanup reason, leaves the file on disk in its
-newly-canonical form, and exits with code `1` so scripts notice the
-janitorial problem. No message is printed twice; a non-zero exit with
-an empty stderr never happens.
+The staging file is a single regular file next to the source, created
+by one `openat(O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+0o600)` call. A successful `renameat` consumes that entry atomically;
+every error path runs one cleanup pass that compares the entry's
+`(dev, ino)` against the identity captured at creation and refuses to
+unlink anything that no longer matches (a racer-replaced entry is left
+in place and surfaced as a chained reason in the returned error). A
+`--check` run reports files that would change *only after* every input
+has been processed successfully; an I/O or parse failure during the
+walk aborts the run and discards the in-progress list so the report
+is either empty or complete.
 A mid-write stdout failure cannot be undone; the already-written bytes
 are left for the next writer in the pipeline. `run` passes the child
 program's exit code through verbatim; a child killed by signal `N`

@@ -47,29 +47,18 @@ pub struct FmtRequest {
     to_stdout: bool
 }
 
-# Counts for the `--check` summary at the end. `warnings` is non-zero
-# when the rewrite published successfully but the post-publish staging
-# cleanup failed — we surface the warning once on stderr and still exit
-# non-zero so scripts notice the janitorial problem.
+# Counts for the `--check` summary at the end.
 struct FmtTally {
     seen: int
     changed: int
     would_change: int
     rejected: int
-    warnings: int
     out_paths: list<str>
 }
 
 fn tally_new() -> FmtTally {
     let paths: list<str> = [];
-    return FmtTally(
-        seen=0,
-        changed=0,
-        would_change=0,
-        rejected=0,
-        warnings=0,
-        out_paths=paths,
-    );
+    return FmtTally(seen=0, changed=0, would_change=0, rejected=0, out_paths=paths);
 }
 
 fn fmt_usage(message: str) -> Failure {
@@ -410,32 +399,20 @@ fn format_one(path: str, text: str) -> Result<str, Failure> {
     return Ok(formatted);
 }
 
-# Atomically writes `formatted` to `path` through the runtime. The runtime
-# refuses to follow any symbolic link on the way, refuses a multi-hardlinked
-# file, refuses a read-only file, preserves the original permission bits
-# and verifies `(dev, ino, mode, bytes)` just before `renameat`. A reply
-# that starts with `"W:"` means the rename published successfully but the
-# post-publish cleanup of the empty staging directory failed: the file on
-# disk is correctly formatted, so we return the `(changed=true, warning)`
-# pair so the caller can surface the janitorial problem without reverting.
-fn commit_write(path: str, snap: Snapshot, formatted: str, tally: FmtTally) -> Result<bool, Failure> {
+# Atomically writes `formatted` to `path` through the runtime. The
+# runtime refuses to follow any symbolic link on the way, refuses a
+# multi-hardlinked file, refuses a read-only file, preserves the
+# original `(uid, gid, mode)`, and verifies the full baseline tuple
+# (incl. nanosecond timestamps and extended ACLs) just before
+# `renameat`. A successful publish consumes the staging entry
+# atomically — there is no post-publish cleanup step that could fail
+# on its own.
+fn commit_write(path: str, snap: Snapshot, formatted: str) -> Result<bool, Failure> {
     if formatted == snap.content {
         return Ok(False);
     }
     let out = rt.typhoon_fmt_replace_file(path, snap.identity, snap.content, formatted);
     if out == "" {
-        return Ok(True);
-    }
-    if out.startswith("W:") {
-        # Published, but the staging directory stuck around. The file on
-        # disk is already in canonical form; the leftover dir is purely
-        # janitorial. We emit a single stderr line here and let `run`
-        # convert the recorded `tally.warnings` into a non-zero exit at
-        # the end — routing the warning through `Err` would cause
-        # `cli.ty`'s top-level `eprint(code.text)` to repeat it.
-        let warning = out[2:];
-        eprint(f"warning: `{path}`: {warning}");
-        tally.warnings += 1;
         return Ok(True);
     }
     if out.startswith("E:") {
@@ -619,7 +596,7 @@ fn process_one(
         }
         return Ok(None);
     }
-    let changed = commit_write(path, snap, formatted, tally)?;
+    let changed = commit_write(path, snap, formatted)?;
     if changed {
         tally.changed += 1;
     }
@@ -739,12 +716,6 @@ pub fn run(req: FmtRequest) -> Result<int, Failure> {
         if tally.would_change > 0 {
             return Ok(program.EXIT_ERROR);
         }
-    }
-    # A post-publish cleanup warning has already been printed on
-    # stderr. Return exit 1 so scripts notice, but with an empty
-    # failure text so `cli.ty` does not print anything on top.
-    if tally.warnings > 0 {
-        return Err(Failure(code=program.EXIT_ERROR, text=""));
     }
     return Ok(0);
 }

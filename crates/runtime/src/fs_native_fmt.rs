@@ -29,26 +29,18 @@
 //!   must hand back to `replace_file` so the final rename refuses to
 //!   publish on top of a mid-flight swap.
 //! * `typhoon_fmt_replace_file`: `""` on success, `"E:<reason>"` on a
-//!   failure that leaves the source bytes intact, or
-//!   `"W:published, but failed to clean staging dir: <reason>"` when the
-//!   rename succeeded but the empty staging directory could not be
-//!   unlinked. The primitive uses a private `0o700` staging directory
-//!   next to the source (an `02775`/setgid parent makes `mkdirat` store
-//!   the entry as `0o2700`; the setgid bit is kept until `openat("out",
-//!   O_CREAT)` so the fresh `out` auto-inherits the parent's gid — a
-//!   `fchmod` strips the bit afterwards so cleanup rules out any group
-//!   access to the empty dir), propagates the original
-//!   `(uid, gid, mode)`, refuses either the source *or* the fresh
-//!   staging entry when either carries a non-trivial extended ACL (so
-//!   neither the original nor an ACL inherited through the parent's
-//!   default ACE can be silently dropped) and re-reads full
+//!   failure that leaves the source bytes intact. The primitive
+//!   creates a single staging regular file next to the source via one
+//!   `openat(O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+//!   0o600)` call, propagates the original `(uid, gid, mode)`,
+//!   refuses either the source *or* the fresh staging entry when
+//!   either carries a non-trivial extended ACL, and re-reads full
 //!   `(dev, ino, mode, size, uid, gid, mtime-ns, ctime-ns, nlink==1)`
-//!   metadata both *before* and *after* `read_all` against the pinned
-//!   write fd, backed by a fresh `fstatat` on the directory entry, so
-//!   an in-place same-length rewrite between the two reads surfaces as
-//!   an error. `fstatat`+`renameat` is a best-effort detection, not a
-//!   CAS: a concurrent racer may still slip between the final
-//!   verification and the rename, which this guard cannot prevent.
+//!   metadata before and after the read-back against the pinned
+//!   write fd, backed by a fresh `fstatat` on the directory entry.
+//!   `fstatat`+`renameat` is a best-effort detection, not a CAS: a
+//!   concurrent racer may still slip between the final verification
+//!   and the rename, which this guard cannot prevent.
 
 // `libc::stat::st_dev`/`st_ino` already are `u64` on Linux glibc but `i32`/`u64`
 // (and various other widths) on macOS and other Unixes. One `as u64` cast
@@ -390,10 +382,18 @@ fn fstat_dir(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
     Ok(st)
 }
 
-/// Reads an entire open fd until EOF, retrying on `EINTR`.
-fn read_all(fd: libc::c_int) -> Result<Vec<u8>, libc::c_int> {
+/// Reads an entire open fd until EOF, retrying on `EINTR`. When
+/// `after_first_chunk` is non-empty, it fires `fmt_prims::replace::fire`
+/// exactly once — after the first non-empty `read(2)` has returned —
+/// so tests can race a mutation into the exact window between the
+/// pre-read `fstat` and the subsequent chunks.
+pub(super) fn read_all_with_hook(
+    fd: libc::c_int,
+    after_first_chunk: &'static str,
+) -> Result<Vec<u8>, libc::c_int> {
     let mut buf = Vec::new();
-    let mut tmp = [0u8; 8192];
+    let mut tmp = [0u8; 4096];
+    let mut fired = false;
     loop {
         // SAFETY: `fd` is open and `tmp` is writable.
         let n = unsafe { libc::read(fd, tmp.as_mut_ptr().cast(), tmp.len()) };
@@ -408,7 +408,16 @@ fn read_all(fd: libc::c_int) -> Result<Vec<u8>, libc::c_int> {
             return Ok(buf);
         }
         buf.extend_from_slice(&tmp[..n as usize]);
+        if !fired && !after_first_chunk.is_empty() {
+            fired = true;
+            replace::fire(after_first_chunk);
+        }
     }
+}
+
+/// Alias for the public-use path (`read_nofollow` doesn't need hooks).
+fn read_all(fd: libc::c_int) -> Result<Vec<u8>, libc::c_int> {
+    read_all_with_hook(fd, "")
 }
 
 /// `typhoon_fmt_read_nofollow(path: c_str) -> c_str` — returns the file identity

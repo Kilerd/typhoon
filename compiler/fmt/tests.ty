@@ -307,12 +307,14 @@ fn t_fuses() {
         "fn f(x: list<int> = []) {}\n",
         "fn f(x: list<int> = []) {}\n",
     );
-    # `*` + `*` as two separate tokens (an outer multiplication whose
-    # right-hand side is a unary minus) sits directly next to each
-    # other on the token stream. The emitter must stop them fusing into
-    # the `StarStar` (`**`) exponent operator on re-lex.
+    # `*` (`Star`, outer multiplication) directly followed by `-`
+    # (`Minus`, unary negation of `y`). The emitter must keep a space
+    # between the `Star` and the `Minus`; collapsing them would
+    # re-lex as the `StarMinus` glyph (not a real Typhoon token) but
+    # more importantly turn `x * -y` into something the parser no
+    # longer recognises as a multiplication by a negated operand.
     check(
-        "star followed by unary star keeps a space",
+        "multiplication followed by unary minus keeps a space",
         "fn f(x: int, y: int) -> int { return x * -y; }\n",
         "fn f(x: int, y: int) -> int { return x * -y; }\n",
     );
@@ -393,12 +395,13 @@ fn t_default_value_with_generics() {
         "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
         "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
     );
-    # Three adjacencies the formatter must never collapse into the longer
-    # operator the lexer would otherwise greedy-read: `>` + `>` + `=` (a
-    # doubly-nested generic closer directly before an assignment — the
-    # three tokens must not fuse into `>>=`), `>` + `>` (nested closers
-    # kept apart as two `Gt` tokens, not `GtGt`), and `>` + `=` (a single
-    # generic closer directly before an assignment, kept apart from `GtEq`).
+    # Three adjacencies the formatter must never collapse into the
+    # longer operator the lexer would otherwise greedy-read:
+    # `GtGt` + `Eq` (doubly-nested generic closer directly before an
+    # assignment — the two tokens must not fuse into `GtGtEq`),
+    # `Gt` + `Gt` (nested closers kept apart as two `Gt`, not
+    # `GtGt`), and `Gt` + `Eq` (a single generic closer directly
+    # before an assignment, kept apart from `GtEq`).
     check(
         "nested generic close before equals stays spaced (>>=)",
         "fn f() {\n    let xs: list<list<int>> = [];\n}\n",

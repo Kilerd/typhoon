@@ -155,16 +155,41 @@ pub(super) fn fmt_skips_symlink_inside_directory(cc: &Compiler) {
 }
 
 pub(super) fn fmt_atomic_write_never_truncates_on_failure(cc: &Compiler) {
-    // Running as root bypasses 0o555 on the parent directory, so the
-    // atomic rewrite would succeed under root. Hand the fixture over to
-    // the unprivileged user and run the child under it: the directory's
-    // 0o555 then genuinely blocks the staging `openat`.
+    // Two runs with the *same* unprivileged identity:
+    //   1. With the parent writable, `fmt --check a.ty` must return
+    //      exit 1, list `a.ty` on stdout and leave stderr empty — a
+    //      baseline proving the user can resolve and read the file
+    //      through the DAC path.
+    //   2. After `chmod(parent, 0o555)`, `fmt a.ty` must return
+    //      exit 1, empty stdout, and stderr naming the target and
+    //      `permission denied` / `cannot format`.
     let dir = Scratch::new("fmt-readonly");
     let root = canon_root(&dir);
     let a = root.join("a.ty");
     write(&a, NEEDS_FORMAT);
     give_away(root.as_path());
     give_away(&a);
+    // Baseline run: parent still writable, --check surfaces the file.
+    let mut b = command(cc, &["fmt", "--check", utf8(&a)]);
+    unprivileged(&mut b);
+    let baseline = ended(&mut b);
+    assert_eq!(
+        baseline.code, 1,
+        "baseline --check must flag the non-canonical file: stderr={}",
+        baseline.stderr,
+    );
+    let path_token = utf8(&a).to_string();
+    assert!(
+        baseline.stdout.contains(&path_token),
+        "baseline --check stdout must name the file: {}",
+        baseline.stdout,
+    );
+    assert_eq!(
+        baseline.stderr, "",
+        "baseline --check must have an empty stderr: {}",
+        baseline.stderr,
+    );
+    // Now lock the parent down and try to rewrite in place.
     let perms_before = std::fs::metadata(root.as_path()).unwrap().permissions();
     chmod(root.as_path(), 0o555);
     let mut c = command(cc, &["fmt", utf8(&a)]);
@@ -177,14 +202,13 @@ pub(super) fn fmt_atomic_write_never_truncates_on_failure(cc: &Compiler) {
         "a refused rewrite must not publish stdout output: {}",
         out.stdout,
     );
-    let path_token = utf8(&a).to_string();
     assert!(
-        out.stderr.contains(&path_token),
-        "stderr must name the target file: {}",
+        out.stderr.contains(&path_token) && out.stderr.contains("cannot format"),
+        "stderr must name the target file and `cannot format`: {}",
         out.stderr,
     );
     assert!(
-        out.stderr.contains("permission") || out.stderr.contains("not writable"),
+        out.stderr.contains("permission denied") || out.stderr.contains("not writable"),
         "stderr must name the write-permission problem: {}",
         out.stderr,
     );
@@ -365,10 +389,9 @@ pub(super) fn fmt_reads_through_search_only_ancestor(cc: &Compiler) {
     give_away(&inner);
     give_away(&a);
     let perms_before = std::fs::metadata(&outer).unwrap().permissions();
-    // 0o711 keeps the owner read bit (we need to be able to resolve
-    // the path even in setuid contexts), but the group/other mask is
-    // `0o11` — search-only. The runtime opens it with `O_PATH` on
-    // Linux and `O_SEARCH` on macOS, neither of which needs `r`.
+    // 0o111 is pure search-only: no read bit anywhere. The runtime
+    // opens the ancestor with `O_PATH` on Linux and `O_SEARCH` on
+    // macOS, neither of which needs `r`.
     chmod(&outer, 0o111);
     let mut c = command(cc, &["fmt", utf8(&a)]);
     unprivileged(&mut c);
@@ -778,6 +801,16 @@ pub(super) fn fmt_refuses_file_with_setuid_bit(cc: &Compiler) {
     unprivileged(&mut c);
     let out = ended(&mut c);
     assert_eq!(out.code, 1, "stderr: {}", out.stderr);
+    assert_eq!(
+        out.stdout, "",
+        "a refused setuid/setgid rewrite must not publish stdout output: {}",
+        out.stdout,
+    );
+    assert!(
+        out.stderr.contains("setuid/setgid/sticky"),
+        "stderr must name the special permission bits: {}",
+        out.stderr,
+    );
     assert_eq!(read(&a), NEEDS_FORMAT, "setuid/setgid file must stay");
     let after = std::fs::metadata(&a).unwrap().mode() & 0o7777;
     assert_eq!(after, target_mode, "privileged mode bits must survive");
