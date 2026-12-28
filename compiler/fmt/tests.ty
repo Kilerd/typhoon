@@ -272,6 +272,44 @@ fn t_fuses() {
 fn t_rejects_syntax_error() {
     check_rejects("unterminated fn", "fn main( {}\n");
     check_rejects("stray token", "fn main() { @@@ }\n");
+    # A bare `\r` at the end of a comment body (EOF directly after `\r`,
+    # no `\n`) would merge with any `\n` the emitter appends into CRLF
+    # on re-lex and the `\r` would be lost; the formatter must refuse
+    # the source rather than silently drop the byte.
+    check_rejects("comment body ends in CR", "fn main() {}\n# tail\r");
+}
+
+fn t_default_value_with_generics() {
+    # A `,` inside `dict<str, int>` must not reset the enclosing `(`'s
+    # colon-flag, so `=` stays spaced on the second pass.
+    check(
+        "nested generic default stays spaced",
+        "fn f(x: dict<str, int> | None = None) {}\n",
+        "fn f(x: dict<str, int> | None = None) {}\n",
+    );
+    check(
+        "default value after list<int>",
+        "fn f(xs: list<int> = []) {}\n",
+        "fn f(xs: list<int> = []) {}\n",
+    );
+    check(
+        "union default stays spaced",
+        "fn f(x: None | list<int> = None) {}\n",
+        "fn f(x: None | list<int> = None) {}\n",
+    );
+    # A bare kwarg call in the same file: `=` glues.
+    check(
+        "kwarg tight after generics default",
+        "fn f(x: list<int> = []) -> Opt { return Opt(short=\"-O\"); }\n",
+        "fn f(x: list<int> = []) -> Opt { return Opt(short=\"-O\"); }\n",
+    );
+    # A right-shift assignment: `>>=` must not fuse into something else
+    # and `>>` kept a token.
+    check(
+        "right-shift assignment stays spaced",
+        "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
+        "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
+    );
 }
 
 pub fn run_fmt_self_test() {
@@ -292,5 +330,6 @@ pub fn run_fmt_self_test() {
     t_imports();
     t_int_dot();
     t_fuses();
+    t_default_value_with_generics();
     t_rejects_syntax_error();
 }

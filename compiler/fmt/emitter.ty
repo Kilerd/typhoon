@@ -38,13 +38,16 @@ fn is_eof(kind: TokenKind) -> bool {
 }
 
 # One entry of the bracket stack: the opener's kind plus, for a `(`,
-# whether a `:` has been seen since the last `,` or the opener. The
-# has-colon flag distinguishes a function-parameter default value
+# whether a `:` has been seen since the last top-level `,` or the opener,
+# and the current nesting depth of `<...>` inside the frame. The
+# `has-colon` flag distinguishes a function-parameter default value
 # (`fn f(x: T = v)`, spaced `=`) from a keyword argument (`f(a=1)`,
-# tight `=`).
+# tight `=`). The angle depth is needed so a `,` inside `dict<str, int>`
+# does not reset the colon flag of its enclosing `(`.
 struct Frame {
     kind: TokenKind
     has_colon_since_comma: bool
+    angle_depth: int
 }
 
 # The emitter walks tokens in order with a stack of open brackets; the
@@ -98,8 +101,17 @@ impl Emitter {
             return;
         }
         let top = self.stack[n - 1];
+        # A `:` only tags the enclosing `(` when it is at that `(`'s own
+        # top level — never inside a nested `<...>`. In practice a `:`
+        # inside generics (e.g. `f(x: T<a: b>)`) does not currently
+        # happen in Typhoon; this guard is here so that if it does it
+        # cannot mis-tag the outer frame.
         match top.kind {
-            TokenKind.LParen => { top.has_colon_since_comma = True; }
+            TokenKind.LParen => {
+                if top.angle_depth == 0 {
+                    top.has_colon_since_comma = True;
+                }
+            }
             _ => {}
         }
     }
@@ -111,8 +123,46 @@ impl Emitter {
         }
         let top = self.stack[n - 1];
         match top.kind {
-            TokenKind.LParen => { top.has_colon_since_comma = False; }
+            TokenKind.LParen => {
+                # Only reset the colon flag on a comma that ends the
+                # current `(`'s own argument slot — a comma inside a
+                # nested generic type (`dict<str, int>`) must not clear
+                # it, otherwise `fn f(xs: dict<str, int> | None = None)`
+                # becomes `fn f(xs: dict<str, int>|None=None)` on the
+                # second pass.
+                if top.angle_depth == 0 {
+                    top.has_colon_since_comma = False;
+                }
+            }
             _ => {}
+        }
+    }
+
+    # Tracks `<` / `<<` / `>` / `>>` as if they were type-argument brackets
+    # on the enclosing frame. Comparison uses of the same tokens are not
+    # distinguishable here without the parse tree, but the only effect of
+    # over-nesting is that a `,` inside `(... < ... , ... > ...)` stops
+    # resetting `has_colon_since_comma`; the safety net in `mod.ty` will
+    # catch any case where this changes behaviour the lexer can observe.
+    fn angle_push(self, amount: int) {
+        let n = len(self.stack);
+        if n == 0 {
+            return;
+        }
+        let top = self.stack[n - 1];
+        top.angle_depth += amount;
+    }
+
+    fn angle_pop(self, amount: int) {
+        let n = len(self.stack);
+        if n == 0 {
+            return;
+        }
+        let top = self.stack[n - 1];
+        if top.angle_depth >= amount {
+            top.angle_depth -= amount;
+        } else {
+            top.angle_depth = 0;
         }
     }
 
@@ -126,7 +176,11 @@ impl Emitter {
 
     fn apply_after(self, kind: TokenKind) {
         if is_opener(kind) {
-            self.stack.append(Frame(kind=kind, has_colon_since_comma=False));
+            self.stack.append(Frame(
+                kind=kind,
+                has_colon_since_comma=False,
+                angle_depth=0,
+            ));
         }
     }
 
@@ -410,6 +464,10 @@ pub fn emit(src: str, tokens: list<Token>) -> Output {
         match tok.kind {
             TokenKind.Colon => { emitter.mark_colon(); }
             TokenKind.Comma => { emitter.mark_comma(); }
+            TokenKind.Lt => { emitter.angle_push(1); }
+            TokenKind.LtLt => { emitter.angle_push(2); }
+            TokenKind.Gt => { emitter.angle_pop(1); }
+            TokenKind.GtGt => { emitter.angle_pop(2); }
             _ => {}
         }
         emitter.prev_prev_ends_operand = space.ends_operand(prev_kind);

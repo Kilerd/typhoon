@@ -400,10 +400,12 @@ matches its current bytes is left untouched (its mtime is preserved).
 `--check` and `--stdout` are mutually exclusive; `-` must be the only path.
 A file that fails to parse is reported and left untouched.
 
-Exit codes: `0` success, `1` compile, link, format or I/O error
-(diagnostics on stderr, or — for `fmt --check` — the list of files that
-would change on stdout), `2` usage error — including an input file that
-cannot be read.
+Exit codes depend on the subcommand:
+
+| Subcommand | 0 | 1 | 2 |
+|---|---|---|---|
+| `build` / `run` / `check` / `emit-ir` | compile / run succeeded | compile or link error (diagnostics on stderr) | usage error — including an entry file that cannot be read |
+| `fmt` | every file was already canonical (or `--check` found none to rewrite); for a write it succeeded | a parse / I/O / permission / symbolic-link error, or `--check` found a file that would change (the list is printed to stdout) | usage error — unknown flag, `--check` and `--stdout` used together, `-` mixed with other paths, a non-UTF-8 path argument |
 
 The compiler does not limit its memory, and some short programs take much of it:
 a chain of 23 generic functions that each pass on a pair of their argument takes

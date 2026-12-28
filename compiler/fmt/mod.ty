@@ -64,31 +64,57 @@ fn spans_are_sound(tokens: list<Token>, byte_len: int) -> bool {
     return True;
 }
 
-# Collects every `#` comment body (after trimming trailing spaces and tabs)
-# out of the gaps between tokens of `text`, in source order. Both the input
-# and the formatted output run through this so the safety net can compare
-# the two lists for byte-for-byte equality.
-fn collect_comments(text: str, tokens: list<Token>) -> list<str> {
+# A single comment event tied to its gap index (position in the token
+# stream between tokens i and i+1) and whether it was a trailing comment
+# on the same line as the preceding content. The safety net compares the
+# input's and the output's lists of these tuples byte-for-byte: a comment
+# that silently migrated into a different gap, or that flipped between
+# standalone and trailing, is treated as a mismatch.
+struct GapComment {
+    gap_index: int
+    trailing: bool
+    body: str
+}
+
+# Collects every `#` comment body out of the gaps between tokens of
+# `text`, in source order, together with its gap index and whether it is
+# a trailing comment (seen on the same line as the previous content —
+# i.e. no newline event preceded it within its gap).
+fn collect_gap_comments(text: str, tokens: list<Token>) -> list<GapComment> {
     let raw = text.encode();
-    let out: list<str> = [];
+    let out: list<GapComment> = [];
     let mut prev_end = 0;
+    let mut idx = 0;
     for tok in tokens {
         let start = diag_types.span_start(tok.span);
         let gap = trivia.scan_gap(raw, prev_end, start);
+        let mut seen_newline = False;
+        # A gap's first token may still be on the content line of the
+        # previous token (e.g. `x; # tail\n`): the first comment is
+        # "trailing" only when we have not yet seen a newline inside the
+        # gap.
         for ev in gap.events {
             match ev {
-                Event.Comment(text=body) => { out.append(body); }
-                _ => {}
+                Event.Newline => { seen_newline = True; }
+                Event.Comment(text=body) => {
+                    out.append(GapComment(
+                        gap_index=idx,
+                        trailing=(idx > 0 and not seen_newline),
+                        body=body,
+                    ));
+                }
             }
         }
         prev_end = diag_types.span_end(tok.span);
+        idx += 1;
     }
     return out;
 }
 
-# True when every non-EOF token in `left` has the same lexeme text as the
-# corresponding token in `right`. The emitter can change layout but never
-# the sequence of lexemes.
+# True when every non-EOF token in `left` has the same lexeme text AND the
+# same `line_start` flag as the corresponding token in `right`. Matching
+# `line_start` prevents a formatter bug from silently moving a token onto
+# or off a new line (`a<b>(c)` versus `a<b>\n(c)` in a dedent trap).
 fn token_lexemes_match(
     left_src: str, left: list<Token>,
     right_src: str, right: list<Token>,
@@ -102,6 +128,9 @@ fn token_lexemes_match(
     }
     let mut i = 0;
     while i < len(a) {
+        if a[i].line_start != b[i].line_start {
+            return False;
+        }
         let la = diag_types.span_end(a[i].span) - diag_types.span_start(a[i].span);
         let lb = diag_types.span_end(b[i].span) - diag_types.span_start(b[i].span);
         if la != lb {
@@ -117,16 +146,40 @@ fn token_lexemes_match(
     return True;
 }
 
-fn str_lists_equal(a: list<str>, b: list<str>) -> bool {
+fn gap_comments_equal(a: list<GapComment>, b: list<GapComment>) -> bool {
     if len(a) != len(b) {
         return False;
     }
     let mut i = 0;
     while i < len(a) {
-        if a[i] != b[i] {
+        if a[i].gap_index != b[i].gap_index {
+            return False;
+        }
+        if a[i].trailing != b[i].trailing {
+            return False;
+        }
+        if a[i].body != b[i].body {
             return False;
         }
         i += 1;
+    }
+    return True;
+}
+
+# Pre-walks every gap of `text` looking for a byte that is not whitespace,
+# `\r`, `\n` or `#`. Both the input and the formatted output pass through
+# this check so a non-trivia byte in a gap — in either — short-circuits
+# the format and leaves the file untouched.
+fn gaps_are_clean(text: str, tokens: list<Token>) -> bool {
+    let raw = text.encode();
+    let mut prev_end = 0;
+    for tok in tokens {
+        let start = diag_types.span_start(tok.span);
+        let gap = trivia.scan_gap(raw, prev_end, start);
+        if gap.corrupt {
+            return False;
+        }
+        prev_end = diag_types.span_end(tok.span);
     }
     return True;
 }
@@ -171,6 +224,9 @@ pub fn format_with_diags(
     if not spans_are_sound(tokens, raw_len) {
         return None;
     }
+    if not gaps_are_clean(text, tokens) {
+        return None;
+    }
     let _ = parser_mod.parse_module(file_id, text, diags);
     if diags.has_errors() {
         return None;
@@ -180,7 +236,9 @@ pub fn format_with_diags(
         return None;
     }
     # Safety net: re-lex and re-parse the formatted text; compare token
-    # lexemes and comments to the input, reject the output on any mismatch.
+    # lexemes, their `line_start` flags, and their gap-indexed comments to
+    # the input, and refuse the output on any mismatch or on a corrupt
+    # gap in either side.
     let out_diags = diag_types.DiagnosticBag.new();
     let out_tokens = lexer_mod.tokenize(file_id, out.text, out_diags);
     if out_diags.has_errors() {
@@ -190,6 +248,9 @@ pub fn format_with_diags(
     if not spans_are_sound(out_tokens, out_len) {
         return None;
     }
+    if not gaps_are_clean(out.text, out_tokens) {
+        return None;
+    }
     let _ = parser_mod.parse_module(file_id, out.text, out_diags);
     if out_diags.has_errors() {
         return None;
@@ -197,9 +258,9 @@ pub fn format_with_diags(
     if not token_lexemes_match(text, tokens, out.text, out_tokens) {
         return None;
     }
-    let in_comments = collect_comments(text, tokens);
-    let out_comments = collect_comments(out.text, out_tokens);
-    if not str_lists_equal(in_comments, out_comments) {
+    let in_comments = collect_gap_comments(text, tokens);
+    let out_comments = collect_gap_comments(out.text, out_tokens);
+    if not gap_comments_equal(in_comments, out_comments) {
         return None;
     }
     return out.text;
