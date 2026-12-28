@@ -442,17 +442,21 @@ fn main() {
     }
 }
 
-/// Whether a `call ptr @ty_alloc(i64 16)` in `ir` has its SSA result stored
-/// back into memory as a pointer value: `store ptr <ssa>, ptr <slot>,`.
-/// This is what the backend emits when a freshly allocated struct is
-/// appended to a `list`: field-initialising `getelementptr`s that live
-/// near the allocation only use the pointer as a base, so matching those
-/// would not prove that the object escapes into the list. A `store ptr`
-/// of the pointer itself does.
+/// Within `@...build_rows`, whether a `call ptr @ty_alloc(i64 16)`'s SSA
+/// result is stored into a `list` element slot: the pointer is the value
+/// of a `store ptr <row>, ptr <slot>` where `<slot>` is the result of
+/// `getelementptr inbounds ptr, ptr <data>, i64 <idx>`, and the same
+/// function body walks a `%TyList`'s `i32 0, i32 2` data field. Matching
+/// is scoped to `build_rows` so an allocation in another function cannot
+/// be mistaken for this one, and it requires an actual `store ptr` of
+/// the fresh pointer so that field-initialising `getelementptr`s near
+/// the allocation (which only use it as a base) do not satisfy it.
 fn allocates_row(ir: &str) -> bool {
+    let Some(body) = function_body_lines(ir, "build_rows") else {
+        return false;
+    };
     let needle = "call ptr @ty_alloc(i64 16)";
-    let lines: Vec<&str> = ir.lines().collect();
-    for (i, line) in lines.iter().enumerate() {
+    for line in &body {
         let Some(hit) = line.find(needle) else {
             continue;
         };
@@ -460,17 +464,124 @@ fn allocates_row(ir: &str) -> bool {
         let Some(eq) = before.rfind('=') else {
             continue;
         };
-        let ssa = before[..eq].trim();
-        let store_prefix = format!("store ptr {ssa}, ptr");
-        if lines
-            .iter()
-            .skip(i + 1)
-            .any(|next| next.trim_start().starts_with(&store_prefix))
-        {
+        let row = before[..eq].trim();
+        if stores_into_list_slot(&body, row) {
             return true;
         }
     }
     false
+}
+
+/// The lines of the first function in `ir` whose `define` line names a
+/// function ending in `name_suffix`, spanning from the `define` line to
+/// the first line that starts with `}`. Returns `None` if there is no
+/// such function.
+fn function_body_lines<'a>(ir: &'a str, name_suffix: &str) -> Option<Vec<&'a str>> {
+    let needle = format!("{name_suffix}(");
+    let lines: Vec<&str> = ir.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| line.starts_with("define ") && line.contains(&needle))?;
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, line)| line.starts_with('}'))
+        .map(|(j, _)| j)?;
+    Some(lines[start..=end].to_vec())
+}
+
+/// Pull the `%tN` out of a line shaped like `  %tN = <rhs>`, if any.
+fn ssa_assignment(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('%') {
+        return None;
+    }
+    let (lhs, _) = trimmed.split_once(" = ")?;
+    Some(lhs.trim())
+}
+
+/// Whether `body` writes `value_ssa` into a `list` element slot: there is
+/// a `store ptr <value_ssa>, ptr <slot>` whose `<slot>` is produced by a
+/// `getelementptr inbounds ptr, ptr <data>, i64 <idx>` elsewhere in the
+/// body, and the body walks the `%TyList` layout's `i32 0, i32 2` data
+/// field (so the slot is a list data slot, not any other `ptr` array).
+fn stores_into_list_slot(body: &[&str], value_ssa: &str) -> bool {
+    let has_tylist_data_gep = body.iter().any(|line| {
+        let t = line.trim();
+        t.contains("getelementptr inbounds %TyList") && t.contains("i32 0, i32 2")
+    });
+    if !has_tylist_data_gep {
+        return false;
+    }
+    let slot_ssas: Vec<&str> = body
+        .iter()
+        .filter_map(|line| {
+            let t = line.trim();
+            let name = ssa_assignment(line)?;
+            if t.contains("getelementptr inbounds ptr, ptr ") && t.contains(", i64 ") {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    for slot in slot_ssas {
+        let store = format!("store ptr {value_ssa}, ptr {slot},");
+        if body.iter().any(|l| l.trim().contains(&store)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Within `body`, whether `singleton` (a global like `@E.<id>.0`) is
+/// stored into index `0` of the data array of a `ty_list_new(..., i64
+/// <capacity>)` call. The chain of IR the backend emits is:
+///
+/// - `%list = call ptr @ty_list_new(i64 _, i8 _, i64 <capacity>)`
+/// - `%data_slot = getelementptr inbounds %TyList, ptr %list, i32 0, i32 2`
+/// - `%data = load ptr, ptr %data_slot, align _`
+/// - `%slot0 = getelementptr inbounds ptr, ptr %data, i64 0`
+/// - `store ptr <singleton>, ptr %slot0, align _`
+///
+/// Every link must be present with its SSA threaded through, so finding a
+/// match proves the singleton really is `xs[0]`, not any other list write.
+fn singleton_is_stored_into_slot_zero(body: &[&str], singleton: &str, capacity: u32) -> bool {
+    let list_suffix = format!(", i64 {capacity})");
+    let Some(list) = body.iter().find_map(|line| {
+        let t = line.trim();
+        let name = ssa_assignment(line)?;
+        (t.contains("call ptr @ty_list_new(") && t.ends_with(&list_suffix)).then_some(name)
+    }) else {
+        return false;
+    };
+    let data_slot_needle = format!("getelementptr inbounds %TyList, ptr {list}, i32 0, i32 2");
+    let Some(data_slot) = body.iter().find_map(|line| {
+        let t = line.trim();
+        let name = ssa_assignment(line)?;
+        t.contains(&data_slot_needle).then_some(name)
+    }) else {
+        return false;
+    };
+    let load_needle = format!("load ptr, ptr {data_slot},");
+    let Some(data_ptr) = body.iter().find_map(|line| {
+        let t = line.trim();
+        let name = ssa_assignment(line)?;
+        t.contains(&load_needle).then_some(name)
+    }) else {
+        return false;
+    };
+    let slot0_needle = format!("getelementptr inbounds ptr, ptr {data_ptr}, i64 0");
+    let Some(slot0) = body.iter().find_map(|line| {
+        let t = line.trim();
+        let name = ssa_assignment(line)?;
+        t.contains(&slot0_needle).then_some(name)
+    }) else {
+        return false;
+    };
+    let store = format!("store ptr {singleton}, ptr {slot0},");
+    body.iter().any(|l| l.trim().contains(&store))
 }
 
 /// A union that spans every shape the heap layout can emit — an empty
@@ -554,9 +665,12 @@ fn main() {
     );
     // Idle is variant 0 of this enum: the backend emits one private
     // singleton constant of the matching variant type and then writes its
-    // address into the `xs` list. The constant's content must be
-    // `{ i32 0 }` (the tag of variant 0), and its backing type must be
-    // the variant 0 type of the same enum id.
+    // address into `xs[0]` of the capacity-4 initial list. The constant's
+    // content must be `{ i32 0 }` (the tag of variant 0), its backing
+    // type must be the variant 0 type of the same enum id, and the
+    // pointer must flow through the `ty_list_new` → `%TyList` data ptr →
+    // `i64 0` slot chain so that no unrelated `store ptr @E.<id>.0`
+    // somewhere in the module can pass for `xs[0]`.
     let singleton = regex_find_one(&frontend, |line| {
         line.starts_with("@E.") && line.contains(".0 = private unnamed_addr constant")
     });
@@ -575,11 +689,11 @@ fn main() {
         )),
         "Idle singleton {name} must be `constant %E.{id}.0 {{ i32 0 }}`:\n{global}"
     );
+    let user_main = function_body_lines(&frontend, "@ty_user_main")
+        .unwrap_or_else(|| panic!("no `@ty_user_main` definition in frontend IR:\n{frontend}"));
     assert!(
-        frontend.lines().any(|line| line
-            .trim_start()
-            .starts_with(&format!("store ptr {name}, ptr"))),
-        "Idle singleton {name} was defined but never stored into the list:\n{frontend}"
+        singleton_is_stored_into_slot_zero(&user_main, name, 4),
+        "Idle singleton {name} is not stored into xs[0] of the capacity-4 list in ty_user_main:\n{frontend}"
     );
 
     let expected = &b"idle,running:7,svc-3:3,big:15 1024\n"[..];
@@ -622,17 +736,26 @@ fn main() {
 }
 
 /// A struct with a single `bool` field allocates one byte (its one field
-/// fills it) and goes through the atomic entry point. Every element is
-/// written with `False`, then one element is flipped to `True`, the
-/// program allocates many strings, and finally reads each `on` back.
+/// fills it) and goes through the atomic entry point. The test runs in
+/// two phases on the same list so GC stress has a chance to hit both
+/// shapes:
+///
+/// 1. Fill `n` `Flag`s with `False`, allocate `n` strings as filler to
+///    put the collector to work, then count `True`/`False` across the
+///    whole list. The assertion is strict: `0 True` and `n False` — if
+///    `xs[n // 2]` were poisoned, a `True` reading would show up.
+/// 2. Write `xs[n // 2].on = True`, iterate again and compare each
+///    element's `on` to `i == n // 2`. The assertion is `0 mismatches`:
+///    every other index must still read `False`, and the midpoint must
+///    read `True` (both because writes went to the right cell and
+///    because nothing leaked into it from somewhere else).
 ///
 /// Writing `False` on purpose: `TYPHOON_GC_STRESS=16,poison` fills a
 /// reclaimed block with `POISON_BYTE = 0xDB`, which reads back through
-/// `trunc i8 to i1` as `1` (`True`). A test that wrote `True` would be
-/// indistinguishable from a poisoned one (`0xDB & 1 == 1`). A test
-/// that writes `False` sees any poisoning as extra `True` readings and
-/// as a changed neighbour of the flipped element (sharing a block or
-/// aliasing would also be caught here).
+/// `trunc i8 to i1` as `1` (`True`); phase 1 writing `True` would be
+/// indistinguishable from a poisoned read, so the sentinel writes
+/// `False` and treats any `True` reading as evidence of poisoning or
+/// an aliased block.
 fn one_byte_sentinel_struct_survives_gc_stress(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -650,26 +773,35 @@ fn make_flags(n: int) -> list<Flag> {
 fn main() {
     let n = int.parse(env.args()[0]).expect("an int");
     let xs = make_flags(n);
-    let flipped = n // 2;
-    xs[flipped].on = True;
-    # Churn memory so a missed root would get reclaimed or poisoned.
+    # Churn memory so any missed root would get reclaimed or poisoned.
     let mut filler: list<str> = [];
     for i in range(n) {
         filler.append(f"f{i}");
     }
-    let mut true_count: int = 0;
-    let mut false_count: int = 0;
+    # Phase 1: every element must still read False. A poisoned xs[n/2]
+    # would read True and raise phase1_true above zero.
+    let mut phase1_true: int = 0;
+    let mut phase1_false: int = 0;
     for x in xs {
-        if x.on {
-            true_count = true_count + 1;
-        } else {
-            false_count = false_count + 1;
-        }
+        if x.on { phase1_true = phase1_true + 1; }
+        else    { phase1_false = phase1_false + 1; }
     }
-    # The neighbours of the flipped element must stay False: shared
-    # blocks or a poisoned run would push one of them to True.
-    let neighbours_ok = (not xs[flipped - 1].on) and (not xs[flipped + 1].on);
-    print(len(xs), true_count, false_count, neighbours_ok, len(filler));
+    # Phase 2: flip exactly xs[n/2] to True, then every other index must
+    # still read False. Any mismatch (a flipped bit elsewhere, or the
+    # midpoint read as False) counts in phase2_mismatches.
+    let flipped = n // 2;
+    xs[flipped].on = True;
+    let mut phase2_mismatches: int = 0;
+    let mut i: int = 0;
+    while i < n {
+        if xs[i].on {
+            if i == flipped { } else { phase2_mismatches = phase2_mismatches + 1; }
+        } else {
+            if i == flipped { phase2_mismatches = phase2_mismatches + 1; }
+        }
+        i = i + 1;
+    }
+    print(len(xs), phase1_true, phase1_false, phase2_mismatches, len(filler));
 }
 "#;
     let scratch = Scratch::new("alloc-elision-sentinel");
@@ -680,7 +812,7 @@ fn main() {
         "frontend IR did not allocate Flag with size 1:\n{frontend}"
     );
     for stress in ["", "16,poison"] {
-        run_with_stress(&binary, stress, &["2048"]).assert_is(0, b"2048 1 2047 True 2048\n", b"");
+        run_with_stress(&binary, stress, &["2048"]).assert_is(0, b"2048 0 2048 0 2048\n", b"");
     }
 }
 
