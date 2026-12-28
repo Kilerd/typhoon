@@ -851,10 +851,8 @@ fn main() { print(gc_probe.probe_scanned_cross_gc()); }
     run_args(&binary, &[]).assert_is(0, b"161\n", b"");
 }
 
-/// Atomic bucket chain survives one `GC_gcollect` — the drain
-/// callback together with the per-kind `gc_no` guard rejects any
-/// chain whose collection count has changed, so the pop falls back
-/// to `GC_malloc_kind` without dereferencing `*p`.
+/// The normal start callback clears the atomic bucket before marking.
+/// The next request refills the empty bucket through GC_generic_malloc_many.
 fn atomic_bucket_chain_survives_cross_gc(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
