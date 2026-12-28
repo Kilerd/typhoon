@@ -17,13 +17,13 @@ use crate::compiler::Compiler;
 #[cfg(target_os = "linux")]
 use crate::pid_ns::{self, find_ns_pid_1_outer_pid, send_sigterm_to_ns_pid_1};
 use crate::proc::{
-    KillOnDrop, RawRun, effective_status, finish, give_away, recv_line as recv_line_within,
-    run_raw, send_signal, spawn_line_reader, unprivileged,
+    KillOnDrop, RawRun, effective_status, finish, give_away, run_raw, send_signal, unprivileged,
 };
 #[cfg(target_os = "linux")]
 use crate::proc::{assert_stdin_and_stdout_on_dev_null, close_stdin_and_stdout};
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
+use crate::streams::{Lines, recv_line as recv_line_within, spawn_line_reader};
 
 /// How long a program may take to its next step.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -52,7 +52,7 @@ pub(super) fn tests() -> Vec<Test> {
     found
 }
 
-fn recv_line(rx: &mpsc::Receiver<String>, label: &str) -> String {
+fn recv_line(rx: &Lines, label: &str) -> String {
     recv_line_within(rx, LIMIT, label)
 }
 
@@ -121,6 +121,7 @@ fn run_single_shutdown_case(bin: &Path, sig: libc::c_int, block_before_exec: boo
     assert_eq!(recv_line(&rx, "stopping"), "stopping\n");
     let status = child.wait_within(LIMIT);
     assert_eq!(status.code(), Some(0));
+    rx.assert_end(LIMIT);
 }
 
 fn run_second_shutdown_case(bin: &Path, sig: libc::c_int, block_before_exec: bool) {
@@ -194,6 +195,7 @@ fn main() -> Result<None, io.IoError> {
     assert_eq!(recv_line(&rx, "stopping"), "stopping\n");
     let status = child.wait_within(LIMIT);
     assert_eq!(status.code(), Some(0));
+    rx.assert_end(LIMIT);
 }
 
 // -- PID 1 shutdown on Linux (RFC-0010 §4.4 #7, §4.5 #3, §4.20 #2) ---------
@@ -228,6 +230,7 @@ fn pid_1_shutdown_single_and_second_signal_on_linux(cc: &Compiler) {
         assert_eq!(recv_line(&rx, "stopping"), "stopping\n");
         let status = child.wait_within(LIMIT);
         assert_eq!(effective_status(status), 0);
+        rx.assert_end(LIMIT);
     }
 
     // 2. Second SIGTERM to PID 1 -> exits 143 via `_exit(128 + SIGTERM)` fallback.
@@ -242,6 +245,7 @@ fn pid_1_shutdown_single_and_second_signal_on_linux(cc: &Compiler) {
         send_sigterm_to_ns_pid_1(ns_pid, unshare.use_sudo);
         let status = child.wait_within(LIMIT);
         assert_eq!(effective_status(status), 128 + libc::SIGTERM);
+        rx.assert_end(LIMIT);
     }
 }
 
@@ -273,6 +277,7 @@ fn main() {
     send_signal(&child, libc::SIGTERM);
     let status = child.wait_within(LIMIT);
     assert_eq!(status.code(), Some(0));
+    rx.assert_end(LIMIT);
 }
 
 fn flush_before_catch_shutdown_wait_delivers_prompt(cc: &Compiler) {
@@ -370,6 +375,7 @@ fn main() {
         send_signal(&child, libc::SIGTERM);
         let status = child.wait_within(LIMIT);
         assert_eq!(status.code(), Some(0));
+        rx.assert_end(LIMIT);
     }
 }
 

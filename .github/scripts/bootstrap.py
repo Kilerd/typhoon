@@ -944,12 +944,9 @@ class Bootstrap:
         argv = [self.config.cargo, *GOLDEN_TEST, "--no-run"]
         seconds, _ = self.command(GOLDEN_BUILD, argv, timeouts.golden_build)
         self.passed(GOLDEN_BUILD, "ok", seconds)
-        counts = set()
+        cases = None
         for name, stage, extra in GOLDEN_RUNS:
-            passed = self.cargo_test(name, "golden", stage, extra, timeouts.golden)
-            counts.add(passed)
-            if len(counts) != 1:
-                raise BootstrapError(f"{name}: {passed} cases, but {min(counts - {passed})} in the run before")
+            cases = self.cargo_test(name, "golden", stage, extra, timeouts.golden, cases)
 
     def native(self) -> None:
         timeouts = self.config.timeouts
@@ -960,9 +957,11 @@ class Bootstrap:
         for test in NATIVE_TESTS:
             self.cargo_test(native_run(test), test, "stage2", {}, timeouts.native)
 
-    def cargo_test(self, name: str, test: str, stage: str, extra: dict[str, str], timeout: float) -> int:
+    def cargo_test(
+        self, name: str, test: str, stage: str, extra: dict[str, str], timeout: float, cases: int | None = None
+    ) -> int:
         """Runs `test` with the compiler `stage`; how many cases it has, all of
-        which have passed."""
+        which have passed. In the run before it had `cases`."""
         argv = [self.config.cargo, *CARGO_TEST, "--test", test]
         env = {**GOLDEN_ENV, "TYPHOON_COMPILER": str(self.compiler(stage)), **extra}
         seconds, log = self.command(name, argv, timeout, env)
@@ -970,6 +969,8 @@ class Bootstrap:
             passed = cases_passed(test, log)
         except BootstrapError as err:
             raise BootstrapError(f"{name}: {err}", failure_excerpt(log)) from None
+        if cases not in (None, passed):
+            raise BootstrapError(f"{name}: {passed} cases, but {cases} in the run before")
         self.passed(name, f"{passed} passed, 0 failed, 0 ignored", seconds)
         return passed
 
@@ -1768,7 +1769,9 @@ def test_golden_runs(fixture: Fixture) -> None:
     fixture.fails(on_golden("stage2", "", "filtered=409"), f"{second}: expected 0 golden cases filtered out")
     fixture.fails(on_golden("stage2", "", "status=FAILED failed=2 code=101"), f"{second} exited with status 101")
     fixture.fails(on_golden("stage2", "16,poison", "failed=1"), f"{third}: golden suite reported `ok` with 1 failed")
-    fixture.fails(on_golden("stage2", "16,poison", "passed=6"), f"{third}: 6 cases, but 7 in the run before")
+    unequal = on_golden("stage2", "16,poison", "passed=6")
+    report, _ = fixture.fails(unequal, f"{third}: 6 cases, but 7 in the run before")
+    expect([name for name, result, _ in report.steps if "0 failed" in result] == [first, second], report.steps)
 
 
 def test_native_runs(fixture: Fixture) -> None:

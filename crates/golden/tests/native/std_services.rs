@@ -22,14 +22,15 @@ use crate::compiler::Compiler;
 #[cfg(target_os = "linux")]
 use crate::pid_ns;
 use crate::proc::{
-    KillOnDrop, RawRun, effective_status, fill_pipe, finish, read_to_end, run_raw, set_nonblocking,
+    KillOnDrop, RawRun, effective_status, fill_pipe, finish, run_raw, set_nonblocking,
 };
 #[cfg(target_os = "linux")]
-use crate::proc::{
-    assert_stdin_and_stdout_on_dev_null, close_stdin_and_stdout, recv_line, spawn_line_reader,
-};
+use crate::proc::{assert_stdin_and_stdout_on_dev_null, close_stdin_and_stdout};
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
+use crate::streams::read_to_end;
+#[cfg(target_os = "linux")]
+use crate::streams::{recv_line, spawn_line_reader};
 
 /// How long a program may take to its next step.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -341,6 +342,7 @@ fn run_full_nonblocking_case(program: &Path, test_stderr: bool, close_while_wait
     let drained = read_to_end(pipe.reader);
     let out = finish(pipe.child, LIMIT);
     let bytes = drained.recv_timeout(LIMIT).expect("drain the full pipe");
+    let bytes = bytes.expect("read the full pipe");
     assert_eq!(effective_status(out.status), 0, "{label}: {out:?}");
     let written = bytes.get(pipe.filled..);
     assert_eq!(written, Some(&b"x"[..]), "{label}: lost bytes");

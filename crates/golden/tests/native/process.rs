@@ -15,9 +15,10 @@ use std::time::Duration;
 use crate::build::clang;
 use crate::compiler::Compiler;
 use crate::deps;
-use crate::proc::{KillOnDrop, recv_line, run_text, spawn_line_reader, unprivileged};
+use crate::proc::{KillOnDrop, run_text, unprivileged};
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
+use crate::streams::{recv_line, spawn_line_reader};
 
 /// The tests of this file.
 pub(super) fn tests() -> Vec<Test> {
@@ -335,6 +336,7 @@ fn main() -> Result<None, io.IoError> {
     let done = recv_line(&out_rx, HARD_TIMEOUT, "DONE");
     let st = child.wait_within(HARD_TIMEOUT);
     assert!(st.success(), "parent must survive SIGINT and exit 0");
+    out_rx.assert_end(HARD_TIMEOUT);
     assert_eq!(
         done,
         format!("DONE None {} {}\n", libc::SIGINT, 128 + libc::SIGINT)
@@ -372,8 +374,8 @@ fn main() -> Result<None, io.IoError> {
     let ign_rx = spawn_line_reader(ign_child.child.stdout.take().expect("stdout"));
     let ign_st = ign_child.wait_within(HARD_TIMEOUT);
     assert!(ign_st.success());
-    let ign_out: String = ign_rx.into_iter().collect();
-    assert_eq!(ign_out, "SURVIVED\nIGN 0\n");
+    let ign_out = ign_rx.rest(HARD_TIMEOUT);
+    assert_eq!(ign_out, b"SURVIVED\nIGN 0\n", "{}", ign_out.escape_ascii());
 }
 
 fn status_sigint_guard_catch_shutdown(cc: &Compiler) {
@@ -402,6 +404,7 @@ fn main() -> Result<None, io.IoError> {
     let line = recv_line(&catch_rx, HARD_TIMEOUT, "CATCH");
     let catch_st = catch_child.wait_within(HARD_TIMEOUT);
     assert!(catch_st.success());
+    catch_rx.assert_end(HARD_TIMEOUT);
     assert_eq!(
         line,
         format!("CATCH True {} {}\n", libc::SIGINT, 128 + libc::SIGINT)

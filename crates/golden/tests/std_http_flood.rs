@@ -19,6 +19,9 @@ mod run;
 mod runtime_lib;
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
+#[allow(dead_code)]
+#[path = "support/streams.rs"]
+mod streams;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -26,9 +29,10 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use compiler::Compiler;
-use proc::{recv_line, send_signal, spawn_line_reader, spawn_with_default_signals};
+use proc::{send_signal, spawn_with_default_signals};
 use run::{Suite, tests};
 use scratch::Scratch;
+use streams::{recv_line, spawn_line_reader};
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const HANG_TIMEOUT: Duration = Duration::from_secs(60);
@@ -146,6 +150,7 @@ fn pipelining_flood_scales_linearly(cc: &Compiler) {
 
     send_signal(&child, libc::SIGTERM);
     assert_eq!(child.wait_within(Duration::from_secs(2)).code(), Some(0));
+    out_rx.assert_end(START_TIMEOUT);
 }
 
 fn suites() -> Vec<Suite> {

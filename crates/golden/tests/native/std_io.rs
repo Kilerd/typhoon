@@ -23,11 +23,11 @@ use std::time::Duration;
 
 use crate::compiler::Compiler;
 use crate::proc::{
-    KillOnDrop, RawRun, fill_pipe, give_away, recv_line, run_raw, set_nonblocking,
-    spawn_line_reader, unprivileged,
+    KillOnDrop, RawRun, fill_pipe, give_away, run_raw, set_nonblocking, unprivileged,
 };
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
+use crate::streams::{read_to_end, recv_line, spawn_line_reader};
 
 /// How long a program may take to its next step.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -169,10 +169,10 @@ fn main() -> Result<None, io.IoError> {
 
     stdin.write_all(b"answer42\n").expect("write the reply");
     drop(stdin);
-    assert_eq!(recv_line(&lines, LIMIT, "the answer"), "got: answer42\n");
+    let rest = lines.rest(LIMIT);
     let status = child.wait_within(LIMIT);
     assert!(status.success(), "child exited with {status}");
-    assert_eq!(lines.iter().count(), 0, "more output than expected");
+    assert_eq!(rest, b"got: answer42\n", "{}", rest.escape_ascii());
 }
 
 /// Runs `program` with standard input on a pipe in non-blocking mode that
@@ -189,24 +189,9 @@ fn run_on_nonblocking_pipe(program: &Path) -> RawRun {
             .spawn()
             .unwrap_or_else(|e| panic!("spawn {}: {e}", program.display())),
     );
-    let stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
-
-    let (started_tx, started_rx) = mpsc::channel();
-    let (done_tx, done_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut out = Vec::new();
-        let _ = reader.read_until(b'\n', &mut out);
-        let _ = started_tx.send(());
-        let _ = reader.read_to_end(&mut out);
-        let mut err = Vec::new();
-        let _ = stderr.read_to_end(&mut err);
-        let _ = done_tx.send((out, err));
-    });
-    started_rx
-        .recv_timeout(LIMIT)
-        .expect("timed out waiting for the first line");
+    let lines = spawn_line_reader(child.stdout.take().expect("piped stdout"));
+    let stderr = read_to_end(child.stderr.take().expect("piped stderr"));
+    let mut stdout = recv_line(&lines, LIMIT, "the first line").into_bytes();
     // The program now reads from the empty pipe; a write error means it has
     // already given up, which the output assertions report.
     std::thread::sleep(Duration::from_millis(200));
@@ -214,13 +199,12 @@ fn run_on_nonblocking_pipe(program: &Path) -> RawRun {
     std::thread::sleep(Duration::from_millis(100));
     let _ = writer.write_all(b"second\nthird");
     drop(writer);
-    let (stdout, stderr) = done_rx
-        .recv_timeout(LIMIT)
-        .expect("timed out waiting for the program to finish");
+    stdout.extend(lines.rest(LIMIT));
+    let stderr = stderr.recv_timeout(LIMIT).expect("read all of stderr");
     RawRun {
         status: child.wait_within(LIMIT),
         stdout,
-        stderr,
+        stderr: stderr.expect("read stderr"),
     }
 }
 
@@ -272,21 +256,25 @@ fn prompt_on_full_nonblocking_stdout(program: &Path) -> RawRun {
     let (drain_tx, drain_rx) = mpsc::channel::<usize>();
     let (prompt_tx, prompt_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
+    // When it cannot read, it panics, and the test fails for want of what it
+    // sends.
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut out = Vec::new();
-        let _ = reader.read_until(b'\n', &mut out);
+        reader.read_until(b'\n', &mut out).expect("read `ready`");
         let _ = ready_tx.send(out.clone());
         let Ok(filled) = drain_rx.recv() else {
             return;
         };
-        let _ = reader.read_exact(&mut vec![0; filled]);
-        let _ = reader.read_until(b'\n', &mut out);
-        let _ = reader.read_until(b'\n', &mut out);
+        let mut filler = vec![0; filled];
+        reader.read_exact(&mut filler).expect("read the filler");
+        let long_line = reader.read_until(b'\n', &mut out);
+        long_line.expect("read the long line");
+        reader.read_until(b'\n', &mut out).expect("read the prompt");
         let _ = prompt_tx.send(out.ends_with(b"prompt?\n"));
-        let _ = reader.read_to_end(&mut out);
+        reader.read_to_end(&mut out).expect("read the rest");
         let mut err = Vec::new();
-        let _ = stderr.read_to_end(&mut err);
+        stderr.read_to_end(&mut err).expect("read stderr");
         let _ = done_tx.send((out, err));
     });
     let ready = ready_rx

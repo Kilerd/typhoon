@@ -9,17 +9,14 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStr
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::compiler::Compiler;
 use crate::deps;
-use crate::proc::{
-    KillOnDrop, recv_line as recv_line_within, run_text, spawn_line_reader,
-    spawn_with_default_signals,
-};
+use crate::proc::{KillOnDrop, run_text, spawn_with_default_signals};
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
+use crate::streams::{Lines, recv_line as recv_line_within, spawn_line_reader};
 
 /// The tests of this file.
 pub(super) fn tests() -> Vec<Test> {
@@ -42,7 +39,7 @@ pub(super) fn tests() -> Vec<Test> {
 
 const HARD_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn recv_line(rx: &mpsc::Receiver<String>, label: &str) -> String {
+fn recv_line(rx: &Lines, label: &str) -> String {
     recv_line_within(rx, HARD_TIMEOUT, label)
 }
 
@@ -114,8 +111,7 @@ fn new_socket() -> OwnedFd {
 }
 
 /// A socket at a free port of the loopback that does not listen yet, and its
-/// address. The port is taken for as long as the socket is open, so no server
-/// of another test can get it.
+/// address.
 fn bound_socket() -> (SocketAddrV4, OwnedFd) {
     let socket = new_socket();
     let sa = sockaddr_v4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
@@ -128,6 +124,18 @@ fn bound_socket() -> (SocketAddrV4, OwnedFd) {
         SocketAddr::V4(addr) => (addr, bound.into()),
         other => panic!("bound to {other} instead of an IPv4 address"),
     }
+}
+
+/// An address of the loopback that refuses connections, and the two ends of a
+/// connection whose listener is closed: as long as they are open, no server of
+/// another test gets the port. A socket that is only bound would keep it, too,
+/// but macOS does not answer there at all.
+fn refusing_address() -> (SocketAddr, [TcpStream; 2]) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let addr = listener.local_addr().expect("local addr");
+    let client = TcpStream::connect(addr).expect("connect");
+    let (server, _) = listener.accept().expect("accept");
+    (addr, [client, server])
 }
 
 fn poll_writable(fd: libc::c_int, timeout_ms: libc::c_int) -> libc::c_int {
@@ -210,7 +218,7 @@ fn main() {
         assert_eq!(stdout, format!("False\nconnect {bad}: invalid address\n"));
     }
 
-    let (closed_addr, _not_listening) = bound_socket();
+    let (closed_addr, _connection) = refusing_address();
     let closed_addr = closed_addr.to_string();
     let (code, stdout, stderr) = run_child_stdout(&bin, &[&closed_addr, "2000"]);
     assert_eq!(code, 0, "stderr: {stderr}");
@@ -324,6 +332,7 @@ fn accept_absorbs_queued_peer_rst_and_accepts_next_client(cc: &Compiler) {
     assert_eq!(reply, b"ok");
     assert_eq!(recv_line(&out_rx, "done"), "done\n");
     assert_eq!(child.wait_within(HARD_TIMEOUT).code(), Some(0));
+    out_rx.assert_end(HARD_TIMEOUT);
 }
 
 // -- M2: shutdown_write() half-close with unread peer bytes (no RST) --------
@@ -517,6 +526,7 @@ fn so_linger_rst_reports_io_error_without_sigpipe(cc: &Compiler) {
     );
     let status = child.wait_within(HARD_TIMEOUT);
     assert_eq!(status.code(), Some(0), "must exit 0 without SIGPIPE");
+    out_rx.assert_end(HARD_TIMEOUT);
 }
 
 // -- IPv6 loopback (when host supports ::1) ---------------------------------

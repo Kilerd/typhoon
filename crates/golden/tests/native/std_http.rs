@@ -11,15 +11,13 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::compiler::Compiler;
-use crate::proc::{
-    KillOnDrop, recv_line, set_rcvbuf, spawn_line_reader, spawn_with_default_signals,
-};
+use crate::proc::{KillOnDrop, set_rcvbuf, spawn_with_default_signals};
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
+use crate::streams::{Lines, recv_line, spawn_line_reader};
 
 /// The tests of this file.
 pub(super) fn tests() -> Vec<Test> {
@@ -156,7 +154,7 @@ fn main() -> Result<None, io.IoError> {
 struct RunningServer {
     child: KillOnDrop,
     addr: String,
-    err_rx: mpsc::Receiver<String>,
+    err_rx: Lines,
 }
 
 impl RunningServer {
@@ -307,16 +305,11 @@ fn concurrent_keep_alive_head_date_close_static_and_access_logs(cc: &Compiler) {
     check_routes_and_static_files(&srv.addr, &wasm_bytes);
 
     // Access logs appear on stderr within 1 s.
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let saw_wasm_log = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match srv.err_rx.recv_timeout(left) {
-            Ok(line) if line.contains("GET /pkg/app.wasm 200 ") => break true,
-            Ok(_) => {}
-            Err(_) => break false,
-        }
-    };
-    assert!(saw_wasm_log, "expected stderr access log within 1 s");
+    assert!(
+        srv.err_rx
+            .find("GET /pkg/app.wasm 200 ", Duration::from_secs(1)),
+        "expected stderr access log within 1 s"
+    );
     assert_eq!(srv.stop_and_wait().code(), Some(0));
 }
 
@@ -686,7 +679,9 @@ fn large_writes_and_inflight_body_mutation_guard(cc: &Compiler) {
     assert_eq!(mut_resp.body, b"mutated");
 
     let mut raw = Vec::new();
-    let _ = victim.read_to_end(&mut raw);
+    if let Err(err) = victim.read_to_end(&mut raw) {
+        assert_eq!(err.kind(), ErrorKind::ConnectionReset, "{err}");
+    }
     let head_end = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -720,7 +715,7 @@ fn emfile_backoff_pauses_accept_and_recovers(cc: &Compiler) {
         {
             fillers.push(s);
         }
-        while let Ok(line) = srv.err_rx.try_recv() {
+        while let Some(line) = srv.err_rx.try_next() {
             if line.contains("http accept paused:") {
                 pause_logs += 1;
             }
@@ -733,7 +728,7 @@ fn emfile_backoff_pauses_accept_and_recovers(cc: &Compiler) {
 
     let window_start = Instant::now();
     std::thread::sleep(Duration::from_millis(320));
-    while let Ok(line) = srv.err_rx.try_recv() {
+    while let Some(line) = srv.err_rx.try_next() {
         if line.contains("http accept paused:") {
             pause_logs += 1;
         }

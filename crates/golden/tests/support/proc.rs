@@ -1,7 +1,7 @@
 //! Child processes of the tests, and the pipes and sockets they are tested
 //! with: every wait has a limit, and a child never outlives its test.
 
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -9,6 +9,8 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use super::streams::{read_to_end, text};
 
 /// Maps `ExitStatus` to a shell-style status (`128 + signal` on Unix signal death).
 pub(super) fn effective_status(status: ExitStatus) -> i32 {
@@ -105,32 +107,6 @@ impl KillOnDrop {
     }
 }
 
-/// Spawns a background thread forwarding lines from `stream` over an mpsc channel.
-pub(super) fn spawn_line_reader<R: Read + Send + 'static>(stream: R) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stream);
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if tx.send(line).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    rx
-}
-
-/// Receives one line from `rx` within `timeout`, panicking with `label` on timeout.
-pub(super) fn recv_line(rx: &mpsc::Receiver<String>, timeout: Duration, label: &str) -> String {
-    rx.recv_timeout(timeout)
-        .unwrap_or_else(|e| panic!("timed out waiting for `{label}`: {e}"))
-}
-
 /// Spawns `cmd` after resetting `SIGINT`/`SIGTERM` to `SIG_DFL` and optionally
 /// lowering `RLIMIT_NOFILE`, returning a [`KillOnDrop`] guard.
 pub(super) fn spawn_with_default_signals(
@@ -205,9 +181,10 @@ pub(super) fn finish(mut child: KillOnDrop, timeout: Duration) -> RawRun {
     let stdout = child.stdout.take().map(read_to_end);
     let stderr = child.stderr.take().map(read_to_end);
     let status = child.wait_within(timeout);
-    let read = |stream: Option<mpsc::Receiver<Vec<u8>>>| {
+    let read = |stream: Option<mpsc::Receiver<io::Result<Vec<u8>>>>| {
         stream.map_or_else(Vec::new, |rx| {
-            rx.recv_timeout(timeout).expect("read all output")
+            let bytes = rx.recv_timeout(timeout).expect("read all output");
+            bytes.expect("read the output")
         })
     };
     RawRun {
@@ -217,21 +194,9 @@ pub(super) fn finish(mut child: KillOnDrop, timeout: Duration) -> RawRun {
     }
 }
 
-/// Reads `stream` to its end on a thread of its own.
-pub(super) fn read_to_end(mut stream: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stream.read_to_end(&mut bytes);
-        let _ = tx.send(bytes);
-    });
-    rx
-}
-
 /// [`run_raw`] without input; the status, stdout and stderr as text.
 pub(super) fn run_text(cmd: &mut Command, timeout: Duration) -> (i32, String, String) {
     let out = run_raw(cmd, b"", timeout);
-    let text = |bytes| String::from_utf8(bytes).expect("UTF-8 output");
     (
         effective_status(out.status),
         text(out.stdout),

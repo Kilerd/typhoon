@@ -8,16 +8,13 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::compiler::Compiler;
-use crate::proc::{
-    KillOnDrop, recv_line as recv_line_within, set_rcvbuf, spawn_line_reader,
-    spawn_with_default_signals,
-};
+use crate::proc::{KillOnDrop, set_rcvbuf, spawn_with_default_signals};
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
+use crate::streams::{Lines, recv_line as recv_line_within, spawn_line_reader};
 
 /// The tests of this file.
 pub(super) fn tests() -> Vec<Test> {
@@ -32,7 +29,7 @@ pub(super) fn tests() -> Vec<Test> {
 
 const HARD_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn recv_line(rx: &mpsc::Receiver<String>, label: &str) -> String {
+fn recv_line(rx: &Lines, label: &str) -> String {
     recv_line_within(rx, HARD_TIMEOUT, label)
 }
 
@@ -165,6 +162,7 @@ fn slow_client_does_not_block_active_client_and_times_out(cc: &Compiler) {
     assert_eq!(n, 0, "expected EOF after idle close");
     assert_eq!(recv_line(&out_rx, "done"), "done: 1 1\n");
     assert_eq!(child.wait_within(HARD_TIMEOUT).code(), Some(0));
+    out_rx.assert_end(HARD_TIMEOUT);
 }
 
 // -- 2. Chunked partial reads & multi-MB partial writes ---------------------
@@ -305,6 +303,7 @@ fn chunked_reads_and_multi_mb_partial_writes_roundtrip(cc: &Compiler) {
         "expected would_block + POLLOUT resume: {summary}"
     );
     assert_eq!(child.wait_within(HARD_TIMEOUT).code(), Some(0));
+    out_rx.assert_end(HARD_TIMEOUT);
 }
 
 // -- 3. EMFILE backoff under lowered RLIMIT_NOFILE --------------------------
@@ -404,7 +403,7 @@ fn emfile_backoff_pauses_accept_without_spinning_and_recovers(cc: &Compiler) {
         {
             fillers.push(s);
         }
-        while let Ok(line) = err_rx.try_recv() {
+        while let Some(line) = err_rx.try_next() {
             if line.contains("accept paused:") {
                 pause_logs += 1;
             }
@@ -418,7 +417,7 @@ fn emfile_backoff_pauses_accept_without_spinning_and_recovers(cc: &Compiler) {
 
     // Hold fillers across ~2 backoff windows (320 ms) and confirm <= 1 pause log per 100 ms.
     std::thread::sleep(Duration::from_millis(320));
-    while let Ok(line) = err_rx.try_recv() {
+    while let Some(line) = err_rx.try_next() {
         if line.contains("accept paused:") {
             pause_logs += 1;
         }
@@ -451,6 +450,7 @@ fn emfile_backoff_pauses_accept_without_spinning_and_recovers(cc: &Compiler) {
         "server spun during EMFILE backoff: pause_waits={pause_waits}"
     );
     assert_eq!(child.wait_within(HARD_TIMEOUT).code(), Some(0));
+    out_rx.assert_end(HARD_TIMEOUT);
 }
 
 // -- 4. SIGTERM wakes blocked wait(-1), drains in-flight, exits 0 <= 2 s ----
@@ -589,6 +589,7 @@ fn sigterm_wakes_blocked_wait_drains_inflight_and_exits_zero(cc: &Compiler) {
 
     let status = child.wait_within(Duration::from_secs(2));
     assert_eq!(status.code(), Some(0));
+    out_rx.assert_end(HARD_TIMEOUT);
     assert!(
         t0.elapsed() <= Duration::from_secs(2),
         "graceful shutdown took too long: {:?}",
@@ -640,4 +641,5 @@ fn sigterm_before_wait_wakes_via_self_pipe_without_lost_wakeup(cc: &Compiler) {
 
     assert_eq!(recv_line(&out_rx, "woke"), "woke: 0 True\n");
     assert_eq!(child.wait_within(Duration::from_secs(2)).code(), Some(0));
+    out_rx.assert_end(HARD_TIMEOUT);
 }

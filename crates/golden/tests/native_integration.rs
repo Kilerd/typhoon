@@ -9,6 +9,10 @@
 //! namespace of their own fail on a host that allows none, instead of being
 //! left out.
 //!
+//! `TYPHOON_GC_STRESS` reaches the programs with the rest of the environment.
+//! Only the tests of `runtime_contract` that are about the collector choose the
+//! mode for their programs themselves, whatever it is set to.
+//!
 //! Without a compiler only the `harness/` checks run. No test is then reported
 //! at all, not even as ignored; `TYPHOON_GOLDEN_REQUIRE_COMPILER=1` makes that
 //! an error.
@@ -33,6 +37,8 @@ mod run;
 mod runtime_lib;
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
+#[path = "support/streams.rs"]
+mod streams;
 
 #[path = "native/ffi.rs"]
 mod ffi;
@@ -50,6 +56,8 @@ mod process;
 mod runtime_contract;
 #[path = "native/semantics.rs"]
 mod semantics;
+#[path = "native/source_std.rs"]
+mod source_std;
 #[path = "native/std_http.rs"]
 mod std_http;
 #[path = "native/std_io.rs"]
@@ -77,11 +85,14 @@ fn suites() -> Vec<Suite> {
         ("fs_native", fs_native::tests()),
         ("ffi", ffi::tests()),
         ("runtime_contract", runtime_contract::tests()),
+        ("source_std", source_std::tests()),
         ("semantics", semantics::tests()),
         ("match_scale", match_scale::tests()),
     ]
 }
 
 fn main() -> ExitCode {
-    run::run(deps::trials(), suites)
+    let mut checks = deps::trials();
+    checks.extend(streams::trials());
+    run::run(checks, suites)
 }

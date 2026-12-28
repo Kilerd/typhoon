@@ -68,7 +68,8 @@ fn main() {
 }
 
 /// 200 times 1 MiB without pointers, and as much with, written to at both ends
-/// and not kept. A heap of 64 MiB is enough only when they are collected.
+/// and not kept. A heap of 64 MiB is enough only when they are collected: by the
+/// collector on its own account, and when the pressure mode makes it.
 fn gc_allocation_links_and_runs(cc: &Compiler) {
     let source = "\
 fn main() {
@@ -89,12 +90,15 @@ fn main() {
 ";
     let scratch = Scratch::new("alloc");
     let program = cc.build_source("alloc", source, scratch.path());
-    let mut command = Command::new(&program);
-    // Checked with or without the pressure mode, which would take minutes here.
-    command
-        .env_remove(GC_STRESS)
-        .env("GC_MAXIMUM_HEAP_SIZE", (64 << 20).to_string());
-    run_raw(&mut command, b"", LIMIT).assert_is(0, b"200\n", b"");
+    // Whatever mode the environment of the tests asks for: under pressure alone
+    // it would not show that the collector starts by itself.
+    for stress in ["", "16,poison"] {
+        let mut command = Command::new(&program);
+        command
+            .env(GC_STRESS, stress)
+            .env("GC_MAXIMUM_HEAP_SIZE", (64 << 20).to_string());
+        run_raw(&mut command, b"", LIMIT).assert_is(0, b"200\n", b"");
+    }
 }
 
 /// A program that allocates 2000 strings, built into `scratch`, and a way to
