@@ -23,6 +23,8 @@ import sys
 import tempfile
 import time
 
+import host
+
 BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BENCH_DIR)
 
@@ -48,10 +50,7 @@ BENCHMARKS = [
 ]
 
 GO_FALLBACKS = ["/opt/homebrew/opt/go/bin/go", "/usr/local/go/bin/go"]
-TYPHOON_FALLBACKS = [
-    os.path.join(REPO_ROOT, "target", "release", "typhoon"),
-    os.path.join(REPO_ROOT, "target", "debug", "typhoon"),
-]
+TYPHOON_FALLBACK = os.path.join(REPO_ROOT, "target", "release", "typhoon")
 
 
 def find_go(explicit):
@@ -76,9 +75,8 @@ def find_typhoon(explicit):
         # The benchmarks are built from inside their own directory, so a
         # relative path would not resolve there.
         return os.path.abspath(explicit)
-    for candidate in TYPHOON_FALLBACKS:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+    if os.path.isfile(TYPHOON_FALLBACK) and os.access(TYPHOON_FALLBACK, os.X_OK):
+        return TYPHOON_FALLBACK
     return None
 
 
@@ -320,8 +318,7 @@ def main():
     parser.add_argument("--runs", type=int, default=5,
                         help="timed runs per binary, median is reported (default: 5)")
     parser.add_argument("--typhoon", metavar="PATH",
-                        help="typhoon compiler to use (default: target/release/typhoon, "
-                             "then target/debug/typhoon)")
+                        help="typhoon compiler to use (default: target/release/typhoon)")
     parser.add_argument("--go", metavar="PATH", help="go toolchain to use (default: $PATH)")
     parser.add_argument("--no-typhoon", action="store_true",
                         help="only build and time the Go baselines, even if a typhoon "
@@ -362,7 +359,8 @@ def main():
     else:
         typhoon = find_typhoon(args.typhoon)
 
-    print("machine  : %s %s" % (platform.machine(), platform.platform()))
+    identity = host.typhoon_identity(typhoon) if typhoon is not None else (None, None)
+    print("machine  : %s" % host.describe_machine())
     print("go       : %s (%s)" % (go_version, go))
     if pinned and pinned not in go_version.split():
         print("           NOTE: bench/GO_VERSION pins %s, this is a different toolchain" % pinned)
@@ -375,7 +373,7 @@ def main():
             print("           or pass --typhoon PATH to get the comparison table.")
         print("runs     : %d (+1 warm-up, median reported)" % args.runs)
     else:
-        print("typhoon  : %s" % typhoon)
+        print("typhoon  : %s" % host.describe_typhoon(typhoon, identity))
         print("runs     : %d (+1 warm-up, interleaved, alternating order, median reported)" % args.runs)
     print("")
 
@@ -488,7 +486,7 @@ def main():
           "belongs to%s."
           % (", plus a %.0f%% tolerance" % (args.tolerance * 100) if args.tolerance else ""))
     print("M1 rows and fannkuch are <= 1.0x Go; binary_trees is <= 2.0x while the Boehm")
-    print("collector is in place (M2), tightening to <= 1.0x after escape analysis (M5).")
+    print("collector is in place (M2), tightening to <= 1.0x in M5.")
     print("k_nucleotide and fasta are <= 1.0x (M4).")
     if typhoon is None:
         print("typhoon was not run, so nothing here can pass or fail yet.")
@@ -497,9 +495,13 @@ def main():
         payload = {
             "machine": platform.machine(),
             "platform": platform.platform(),
+            "cpu_model": host.cpu_model(),
+            "usable_cpus": host.usable_cpus(),
             "go_version": go_version,
             "go_version_pinned": pinned,
             "typhoon": typhoon,
+            "typhoon_version": identity[0],
+            "typhoon_sha256": identity[1],
             "runs": args.runs,
             "interleaved": typhoon is not None,
             "tolerance": args.tolerance,

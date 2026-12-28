@@ -1,3 +1,4 @@
 */go_bin
 */ty_bin
 *.json
+__pycache__/

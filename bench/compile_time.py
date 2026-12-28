@@ -25,6 +25,8 @@ import sys
 import tempfile
 import time
 
+import host
+
 BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BENCH_DIR)
 
@@ -60,10 +62,7 @@ CASES = [
 ]
 
 GO_FALLBACKS = ["/opt/homebrew/opt/go/bin/go", "/usr/local/go/bin/go"]
-TYPHOON_FALLBACKS = [
-    os.path.join(REPO_ROOT, "target", "release", "typhoon"),
-    os.path.join(REPO_ROOT, "target", "debug", "typhoon"),
-]
+TYPHOON_FALLBACK = os.path.join(REPO_ROOT, "target", "release", "typhoon")
 
 
 def die(message):
@@ -91,9 +90,8 @@ def find_typhoon(explicit):
         if not (os.path.isfile(explicit) and os.access(explicit, os.X_OK)):
             die("--typhoon %s is not an executable file" % explicit)
         return os.path.abspath(explicit)
-    for candidate in TYPHOON_FALLBACKS:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+    if os.path.isfile(TYPHOON_FALLBACK) and os.access(TYPHOON_FALLBACK, os.X_OK):
+        return TYPHOON_FALLBACK
     return None
 
 
@@ -334,7 +332,7 @@ def main():
     parser.add_argument(
         "--typhoon",
         metavar="PATH",
-        help="typhoon compiler to use (default: target/release/typhoon, then target/debug/typhoon)",
+        help="typhoon compiler to use (default: target/release/typhoon)",
     )
     parser.add_argument("--go", metavar="PATH", help="go toolchain to use (default: $PATH)")
     parser.add_argument("--no-go", action="store_true", help="skip Go compile-time comparison")
@@ -411,8 +409,9 @@ def main():
     quiet_stdout = args.json == "-"
     out = sys.stderr if quiet_stdout else sys.stdout
 
-    out.write("machine    : %s %s\n" % (platform.machine(), platform.platform()))
-    out.write("typhoon    : %s\n" % typhoon)
+    identity = host.typhoon_identity(typhoon)
+    out.write("machine    : %s\n" % host.describe_machine())
+    out.write("typhoon    : %s\n" % host.describe_typhoon(typhoon, identity))
     if go is not None:
         out.write("go         : %s (%s)\n" % (go_version, go))
     else:
@@ -525,7 +524,11 @@ def main():
     payload = {
         "machine": platform.machine(),
         "platform": platform.platform(),
+        "cpu_model": host.cpu_model(),
+        "usable_cpus": host.usable_cpus(),
         "typhoon": typhoon,
+        "typhoon_version": identity[0],
+        "typhoon_sha256": identity[1],
         "go": go,
         "go_version": go_version,
         "runs": args.runs,
