@@ -1,0 +1,166 @@
+name: Benchmarks
+
+# Manual, on-demand: bootstraps stage2 on the chosen runner, then runs the
+# benchmark suite (bench/run.py) and the compile-time check (bench/compile_time.py)
+# and uploads their JSON reports as artifacts.
+#
+# Never a required check: builds and runs programs under timing, so numbers need
+# to be read by hand on top of the summary each job writes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "Timed runs per binary (1..15, 1 warm-up added, median reported)."
+        required: false
+        default: "7"
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bench:
+    name: bench (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            go_arch: amd64
+          - os: ubuntu-24.04-arm
+            target: linux-aarch64
+            go_arch: arm64
+    env:
+      TARGET: ${{ matrix.target }}
+      GO_ARCH: ${{ matrix.go_arch }}
+      # Keep any `${{ }}` out of `run:` bodies: validated in Python before use.
+      INPUT_RUNS: ${{ inputs.runs }}
+      TYPHOON_RUNTIME_LIB: ${{ github.workspace }}/target/release/libtyphoon_runtime.a
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: bench-${{ matrix.target }}
+
+      - name: Install clang and Boehm GC
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libgc-dev
+
+      # 1..15 only, validated in Python so the value never reaches a shell as text.
+      - name: Validate runs input
+        run: |
+          python3 - <<'EOF'
+          import os, sys
+          raw = os.environ.get("INPUT_RUNS", "").strip()
+          if not raw.isdigit():
+              sys.exit(f"runs must be a positive integer, got {raw!r}")
+          value = int(raw)
+          if value < 1 or value > 15:
+              sys.exit(f"runs must be between 1 and 15, got {value}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
+              handle.write(f"BENCH_RUNS={value}\n")
+          print(f"runs = {value}")
+          EOF
+
+      # The version bench/GO_VERSION pins; the archive goes under $HOME, no sudo.
+      - name: Install Go
+        run: |
+          set -euo pipefail
+          version="$(cat bench/GO_VERSION)"
+          case "$version" in
+            go[0-9]*) : ;;
+            *) echo "::error::bench/GO_VERSION holds '$version', not a go version"; exit 1 ;;
+          esac
+          case "$GO_ARCH" in
+            amd64|arm64) : ;;
+            *) echo "::error::unsupported GO_ARCH '$GO_ARCH'"; exit 1 ;;
+          esac
+          archive="$version.linux-$GO_ARCH.tar.gz"
+          url="https://go.dev/dl/$archive"
+          dest="$HOME/go-toolchain"
+          mkdir -p "$dest"
+          curl --fail --silent --show-error --location --retry 5 --retry-connrefused \
+            "$url" | tar -xz -C "$dest"
+          echo "$dest/go/bin" >> "$GITHUB_PATH"
+          "$dest/go/bin/go" version
+
+      - name: Cache the stage0 seed
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .typhoon-seed-cache
+          key: bootstrap-seed-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('.github/bootstrap-seed.json') }}
+
+      - name: Build runtime (release)
+        run: cargo build --release --locked -p typhoon-runtime
+
+      # The golden suite is not the point here; `--skip-golden` cuts the run
+      # to only what is needed for a stage2 binary.
+      - name: Bootstrap stage2
+        run: |
+          python3 .github/scripts/bootstrap.py \
+            --seed \
+            --skip-golden \
+            --seed-cache-dir .typhoon-seed-cache \
+            --runtime-lib target/release/libtyphoon_runtime.a \
+            --work-dir /tmp/typhoon-bootstrap \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Self-test the bench host helper
+        run: python3 bench/host_test.py
+
+      - name: Run the benchmark suite
+        run: |
+          mkdir -p bench-reports
+          python3 bench/run.py \
+            --typhoon /tmp/typhoon-bootstrap/stage2 \
+            --runs "$BENCH_RUNS" \
+            --json "bench-reports/bench-$TARGET.json" \
+            | tee "bench-reports/bench-$TARGET.md"
+          {
+            printf '### Benchmarks (`%s`)\n\n```\n' "$TARGET"
+            cat "bench-reports/bench-$TARGET.md"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check compile-time budgets and dynamic dependencies
+        run: |
+          python3 bench/compile_time.py \
+            --check \
+            --typhoon /tmp/typhoon-bootstrap/stage2 \
+            --runs "$BENCH_RUNS" \
+            --json "bench-reports/compile-time-$TARGET.json" \
+            | tee "bench-reports/compile-time-$TARGET.md"
+          {
+            printf '### Compile time (`%s`)\n\n```\n' "$TARGET"
+            cat "bench-reports/compile-time-$TARGET.md"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench-${{ matrix.target }}
+          path: bench-reports/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true

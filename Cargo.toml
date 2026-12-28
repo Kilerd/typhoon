@@ -10,4 +10,6 @@ edition = "2024"
 libm = "0.2.16"
 
 [profile.release]
-debug = 1
+# Every Typhoon binary links the whole static runtime, so DWARF info in it would
+# bloat every program produced by the compiler.
+debug = false
