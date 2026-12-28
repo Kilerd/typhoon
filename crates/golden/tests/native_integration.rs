@@ -10,8 +10,9 @@
 //! left out.
 //!
 //! `TYPHOON_GC_STRESS` reaches the programs with the rest of the environment.
-//! Only the tests of `runtime_contract` that are about the collector choose the
-//! mode for their programs themselves, whatever it is set to.
+//! The tests of `runtime_contract` and of `alloc_elision` that are about the
+//! collector choose the mode for their programs themselves, whatever it is set
+//! to.
 //!
 //! Without a compiler only the `harness/` checks run. No test is then reported
 //! at all, not even as ignored; `TYPHOON_GOLDEN_REQUIRE_COMPILER=1` makes that

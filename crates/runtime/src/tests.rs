@@ -286,6 +286,10 @@ fn print_lowering_of_mixed_arguments() {
 fn gc_init_sets_divisor_and_interior_pointers_before_init_and_verifies_after() {
     let events = std::cell::RefCell::new(Vec::new());
     let ok = gc::init_gc_with(
+        || {
+            events.borrow_mut().push(("is_init_called", 0));
+            0
+        },
         |value| {
             events
                 .borrow_mut()
@@ -302,6 +306,7 @@ fn gc_init_sets_divisor_and_interior_pointers_before_init_and_verifies_after() {
     assert_eq!(
         *events.borrow(),
         vec![
+            ("is_init_called", 0),
             (
                 "set_divisor",
                 i32::try_from(gc::DEFAULT_FREE_SPACE_DIVISOR).unwrap()
@@ -312,7 +317,7 @@ fn gc_init_sets_divisor_and_interior_pointers_before_init_and_verifies_after() {
         ],
     );
 
-    let failed = gc::init_gc_with(|_| {}, |_| {}, || {}, || 0);
+    let failed = gc::init_gc_with(|| 0, |_| {}, |_| {}, || {}, || 0);
     assert!(!failed);
 
     ty_rt_init();
@@ -320,9 +325,33 @@ fn gc_init_sets_divisor_and_interior_pointers_before_init_and_verifies_after() {
 }
 
 #[test]
+fn gc_init_skips_divisor_when_collector_is_already_initialised() {
+    let events = std::cell::RefCell::new(Vec::new());
+    let ok = gc::init_gc_with(
+        || {
+            events.borrow_mut().push("is_init_called");
+            1
+        },
+        |_| events.borrow_mut().push("set_divisor"),
+        |_| events.borrow_mut().push("set_interior"),
+        || events.borrow_mut().push("init"),
+        || {
+            events.borrow_mut().push("get_interior");
+            1
+        },
+    );
+    assert!(ok);
+    assert_eq!(
+        *events.borrow(),
+        vec!["is_init_called", "set_interior", "init", "get_interior"],
+        "set_divisor must not run when the collector is already initialised",
+    );
+}
+
+#[test]
 fn gc_init_default_divisor_is_one() {
-    // Boehm's own default is 3; our low default (1) lets allocations run
-    // further between full collections.
+    // Boehm's own default is 3; our low default (1) reduces how often full
+    // collections run on a large heap.
     assert_eq!(gc::DEFAULT_FREE_SPACE_DIVISOR, 1);
 }
 
