@@ -782,7 +782,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 ### 5.2 演进路线
 
 1. **分配器属性（M5，已做）**：给 `ty_alloc` 与 `ty_alloc_atomic` 的 LLVM 声明加上 `allockind` / `allocsize` / `alloc-family`，让 `clang -O2` 自己把不逃逸的短命对象整体删掉。这是最便宜的一步，对真实程序里的短命中间对象立竿见影；对所有字段都串进长期数据结构的基准（如 binary-trees）没有变化。
-2. **回收参数（M5，已做）**：把 `GC_free_space_divisor` 的默认值从 Boehm 自带的 3 降到 1，降低大堆上全量回收的频率；用户可用 `GC_FREE_SPACE_DIVISOR` 覆盖。代价是峰值 RSS 上升，在分配密集负载上增幅显著：x86_64 Linux 上，编译器自编译 `emit-ir compiler/main.ty` 峰值 RSS 约 +11–14 %，`bench/binary_trees` 约 +77 %，长驻的官网服务（`site/server.ty`）20,000 次 `/healthz` 请求后稳态 RSS 从 5.0 MB 到 6.6 MB，远低于 64 MB 预算。
+2. **回收参数（M5，已做）**：把 `GC_free_space_divisor` 的默认值从 Boehm 自带的 3 降到 1，降低大堆上全量回收的频率；用户可用 `GC_FREE_SPACE_DIVISOR` 覆盖。代价是峰值 RSS 上升，在分配密集负载上增幅显著：x86_64 Linux 上，编译器自编译 `emit-ir compiler/main.ty` 峰值 RSS 252 → 280 MB（+11.1 %），`bench/binary_trees` 67 → 118 MB（+76.1 %），长驻的官网服务（`site/server.ty`）20,000 次 `/healthz` 请求后稳态 RSS 从 5.0 MB 到 6.6 MB，远低于 64 MB 预算。
 3. **分配快路径（M5，待评估）**：按大小类的空闲链表内联到 IR，并用 Boehm 公开 API 建自己的 kind 去掉 16 字节粒度填充。binary-trees 这类固定大小节点能明显受益；对编译器自编译的时间增益较小，且会放大 `clang` 自身的编译时间，需要先看第 1、2 步落地之后还剩多少余量再做。
 4. **是否替换 Boehm（M5 不做，与 M6 一起决定）**，二选一：
    - **RC + move 语义（Nim ORC 模型）**：编译期插入引用计数增减，配合 move 分析消除大部分计数操作，循环引用由 cycle collector 兜底。优点是延迟可预测、内存及时回收、对 FFI 友好；缺点是编译器复杂度高。
