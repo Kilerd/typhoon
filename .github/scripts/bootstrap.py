@@ -21,7 +21,8 @@ The script requires that
   3. stage1, stage2 and stage3 pass their own `--self-test`, stage1 also under
      the GC pressure mode of the runtime;
   4. stage1 and stage2 pass the whole native golden suite, and so do the
-     programs stage2 builds when they run under the GC pressure mode.
+     programs stage2 builds when they run under the GC pressure mode;
+  5. stage2 passes the native integration tests: servers, signals, pipes, C code.
 
 Usage:
     cargo build --release --locked -p typhoon-runtime
@@ -126,10 +127,12 @@ CLEARED_ENV = {
     "TYPHOON_TIMINGS",
 }
 
-GOLDEN_TEST = ["test", "--locked", "-p", "typhoon-golden", "--test", "golden"]
+# The tests of this package run whatever compiler the environment names.
+CARGO_TEST = ["test", "--locked", "-p", "typhoon-golden"]
+GOLDEN_TEST = [*CARGO_TEST, "--test", "golden"]
 GOLDEN_BUILD = "build the golden suite"
 
-# Without a compiler the suite passes with the checks of the suite itself.
+# Without a compiler a suite passes with the checks of the suite itself.
 GOLDEN_ENV = {"TYPHOON_GOLDEN_REQUIRE_COMPILER": "1"}
 
 # The compiler under test in each golden run, and what the run adds to the
@@ -146,6 +149,17 @@ GOLDEN_RUNS = (
     ),
 )
 
+# The other tests, one after the other: the last one measures time. Each runs
+# with stage2, which has built itself. `TYPHOON_REQUIRE_PID_NS` is up to the
+# caller, as not every machine allows a PID namespace.
+NATIVE_TESTS = ("native_integration", "std_http_flood")
+NATIVE_BUILD = "build the native integration tests"
+
+
+def native_run(test: str) -> str:
+    return f"{test} with stage2"
+
+
 # Every step that runs a command; each has a log named after it.
 STEPS = (
     *(f"{stage} emit-ir" for stage in STAGES),
@@ -154,6 +168,8 @@ STEPS = (
     "stage1 --self-test under GC stress",
     GOLDEN_BUILD,
     *(name for name, _, _ in GOLDEN_RUNS),
+    NATIVE_BUILD,
+    *map(native_run, NATIVE_TESTS),
 )
 
 
@@ -175,8 +191,7 @@ CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 # The title of the tests of each binary, and of each crate's documentation, in
 # the output of `cargo test`.
 HEADING_RE = re.compile(r"^ *(Running|Doc-tests) (.+)$", re.M)
-GOLDEN_TITLE_RE = re.compile(r"tests/golden\.rs \(.+\)")
-GOLDEN_RESULT_RE = re.compile(
+RESULT_RE = re.compile(
     r"test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; "
     r"(\d+) measured; (\d+) filtered out(?:; finished in \d+(?:\.\d+)?s)?"
 )
@@ -213,6 +228,8 @@ class Timeouts:
     self_test_stress: float = 300
     golden_build: float = 900
     golden: float = 900
+    native_build: float = 900
+    native: float = 600
 
 
 @dataclasses.dataclass(frozen=True)
@@ -246,6 +263,7 @@ class Config:
     work_dir: Path
     # Whether a difference between stage2 and stage3 fails the run.
     require_binary: bool
+    # Whether to run the golden suite, and the native integration tests.
     golden: bool
     env: dict[str, str]
     root: Path = REPO_ROOT
@@ -382,33 +400,34 @@ def plain_text(log: str) -> str:
     return CSI_RE.sub("", log).replace("\r\n", "\n").replace("\r", "\n")
 
 
-def golden_passed(log: str) -> int:
-    """The number of golden cases that passed, from the output of `cargo test`.
+def cases_passed(test: str, log: str) -> int:
+    """The number of cases of `test` that passed, from the output of `cargo test`.
 
-    Requires the one summary of `tests/golden.rs`, and no other, to report no
+    Requires the one summary of `tests/<test>.rs`, and no other, to report no
     failed, ignored or filtered case.
     """
+    heading = re.compile(rf"tests/{re.escape(test)}\.rs \(.+\)")
     parts = HEADING_RE.split(plain_text(log))
     blocks = [
         text
         for kind, title, text in zip(parts[1::3], parts[2::3], parts[3::3])
-        if kind == "Running" and GOLDEN_TITLE_RE.fullmatch(title)
+        if kind == "Running" and heading.fullmatch(title)
     ]
     results = [line for text in blocks for line in text.split("\n") if line.startswith("test result:")]
     if len(blocks) != 1 or len(results) != 1:
-        raise BootstrapError("golden test summary not found in the output of cargo test")
-    result = GOLDEN_RESULT_RE.fullmatch(results[0])
+        raise BootstrapError(f"{test} test summary not found in the output of cargo test")
+    result = RESULT_RE.fullmatch(results[0])
     if result is None:
-        raise BootstrapError(f"cannot read the golden test summary {results[0]!r}")
+        raise BootstrapError(f"cannot read the {test} test summary {results[0]!r}")
     status = result[1]
     passed, failed, ignored, measured, filtered = map(int, result.groups()[1:])
     if status != "ok" or failed != 0:
-        raise BootstrapError(f"golden suite reported `{status}` with {failed} failed cases")
+        raise BootstrapError(f"{test} suite reported `{status}` with {failed} failed cases")
     for count, what in ((ignored, "ignored"), (measured, "measured"), (filtered, "filtered out")):
         if count != 0:
-            raise BootstrapError(f"expected 0 golden cases {what}, found {count}")
+            raise BootstrapError(f"expected 0 {test} cases {what}, found {count}")
     if passed == 0:
-        raise BootstrapError("the golden suite ran no case")
+        raise BootstrapError(f"the {test} suite ran no case")
     return passed
 
 
@@ -822,6 +841,7 @@ class Bootstrap:
             self.compare_binaries("stage2", "stage3", required=self.config.require_binary)
             if self.config.golden:
                 self.golden()
+                self.native()
             self.report.finished = True
         finally:
             self.report.seconds = time.monotonic() - start
@@ -919,23 +939,40 @@ class Bootstrap:
             )
 
     def golden(self) -> None:
-        cargo = [self.config.cargo, *GOLDEN_TEST]
         timeouts = self.config.timeouts
         # On its own, so that the first run is not timed with the compilation.
-        seconds, _ = self.command(GOLDEN_BUILD, [*cargo, "--no-run"], timeouts.golden_build)
+        argv = [self.config.cargo, *GOLDEN_TEST, "--no-run"]
+        seconds, _ = self.command(GOLDEN_BUILD, argv, timeouts.golden_build)
         self.passed(GOLDEN_BUILD, "ok", seconds)
-        counts = set()
+        cases = None
         for name, stage, extra in GOLDEN_RUNS:
-            env = {**GOLDEN_ENV, "TYPHOON_COMPILER": str(self.compiler(stage)), **extra}
-            seconds, log = self.command(name, cargo, timeouts.golden, env)
-            try:
-                passed = golden_passed(log)
-            except BootstrapError as err:
-                raise BootstrapError(f"{name}: {err}", failure_excerpt(log)) from None
-            counts.add(passed)
-            if len(counts) != 1:
-                raise BootstrapError(f"{name}: {passed} cases, but {min(counts - {passed})} in the run before")
-            self.passed(name, f"{passed} passed, 0 failed, 0 ignored", seconds)
+            cases = self.cargo_test(name, "golden", stage, extra, timeouts.golden, cases)
+
+    def native(self) -> None:
+        timeouts = self.config.timeouts
+        tests = [argument for test in NATIVE_TESTS for argument in ("--test", test)]
+        argv = [self.config.cargo, *CARGO_TEST, *tests, "--no-run"]
+        seconds, _ = self.command(NATIVE_BUILD, argv, timeouts.native_build)
+        self.passed(NATIVE_BUILD, "ok", seconds)
+        for test in NATIVE_TESTS:
+            self.cargo_test(native_run(test), test, "stage2", {}, timeouts.native)
+
+    def cargo_test(
+        self, name: str, test: str, stage: str, extra: dict[str, str], timeout: float, cases: int | None = None
+    ) -> int:
+        """Runs `test` with the compiler `stage`; how many cases it has, all of
+        which have passed. In the run before it had `cases`."""
+        argv = [self.config.cargo, *CARGO_TEST, "--test", test]
+        env = {**GOLDEN_ENV, "TYPHOON_COMPILER": str(self.compiler(stage)), **extra}
+        seconds, log = self.command(name, argv, timeout, env)
+        try:
+            passed = cases_passed(test, log)
+        except BootstrapError as err:
+            raise BootstrapError(f"{name}: {err}", failure_excerpt(log)) from None
+        if cases not in (None, passed):
+            raise BootstrapError(f"{name}: {passed} cases, but {cases} in the run before")
+        self.passed(name, f"{passed} passed, 0 failed, 0 ignored", seconds)
+        return passed
 
     def command(
         self, name: str, argv: list[str], timeout: float, extra: dict[str, str] | None = None
@@ -1156,17 +1193,19 @@ exit $code
 FAKE_CARGO = r"""#!/bin/sh
 stage=${TYPHOON_COMPILER##*/}
 required=${TYPHOON_GOLDEN_REQUIRE_COMPILER-}
-echo "cargo $* required=$required stage=$stage stress=${TYPHOON_GC_STRESS-} compiler_stress=${TYPHOON_COMPILER_GC_STRESS-}" >> "$FAKE_DIR/calls"
-case "$*" in *--no-run) exit 0 ;; esac
-status=ok passed=7 failed=0 ignored=0 filtered=0 code=0
+echo "cargo $* required=$required stage=$stage stress=${TYPHOON_GC_STRESS-} compiler_stress=${TYPHOON_COMPILER_GC_STRESS-} pid_ns=${TYPHOON_REQUIRE_PID_NS-}" >> "$FAKE_DIR/calls"
+arguments=$* test=
+case $arguments in *--no-run) ;; *) test=${arguments##*--test } ;; esac
+status=ok passed=7 failed=0 ignored=0 filtered=0 code=0 title=$test
 . "$FAKE_DIR/plan"
-printf '\033[1m\033[92m     Running\033[0m tests/golden.rs (target/debug/golden)\n\nrunning 7 tests\n'
+test -n "$test" || exit $code
+printf '\033[1m\033[92m     Running\033[0m tests/%s.rs (target/debug/%s)\n\nrunning 7 tests\n' "$title" "$title"
 printf 'test result: \033[32m%s\033[0m. %s passed; %s failed; %s ignored; 0 measured; %s filtered out; finished in 0.01s\n' \
     "$status" "$passed" "$failed" "$ignored" "$filtered"
 exit $code
 """
 
-GOLDEN_CALL = "cargo test --locked -p typhoon-golden --test golden"
+CARGO_CALL = "cargo test --locked -p typhoon-golden --test"
 
 # Every command of a passing run, in order, as the stand-ins log them.
 EXPECTED_CALLS = f"""\
@@ -1181,10 +1220,13 @@ stage2 emit-ir stress= heap= dont_gc=
 stage2 build stress= heap= dont_gc=
 stage3 --self-test stress= heap=2G dont_gc=
 stage3 emit-ir stress= heap= dont_gc=
-{GOLDEN_CALL} --no-run required= stage= stress= compiler_stress=
-{GOLDEN_CALL} required=1 stage=stage1 stress= compiler_stress=
-{GOLDEN_CALL} required=1 stage=stage2 stress= compiler_stress=
-{GOLDEN_CALL} required=1 stage=stage2 stress=16,poison compiler_stress=0
+{CARGO_CALL} golden --no-run required= stage= stress= compiler_stress= pid_ns=1
+{CARGO_CALL} golden required=1 stage=stage1 stress= compiler_stress= pid_ns=1
+{CARGO_CALL} golden required=1 stage=stage2 stress= compiler_stress= pid_ns=1
+{CARGO_CALL} golden required=1 stage=stage2 stress=16,poison compiler_stress=0 pid_ns=1
+{CARGO_CALL} native_integration --test std_http_flood --no-run required= stage= stress= compiler_stress= pid_ns=1
+{CARGO_CALL} native_integration required=1 stage=stage2 stress= compiler_stress= pid_ns=1
+{CARGO_CALL} std_http_flood required=1 stage=stage2 stress= compiler_stress= pid_ns=1
 """
 
 # With a seed the first of them is left out.
@@ -1302,7 +1344,7 @@ class Fixture:
             work_dir=self.work,
             require_binary=True,
             golden=True,
-            env={**os.environ, **DIRTY_ENV, "FAKE_DIR": str(root)},
+            env={**os.environ, **DIRTY_ENV, "TYPHOON_REQUIRE_PID_NS": "1", "FAKE_DIR": str(root)},
             root=root,
             cargo=str(root / "cargo"),
             opener=https_opener(self.server),
@@ -1407,7 +1449,11 @@ def on(step: str, setting: str) -> str:
 
 
 def on_golden(stage: str, stress: str, setting: str) -> str:
-    return f'case "$stage ${{TYPHOON_GC_STRESS-}}" in "{stage} {stress}") {setting} ;; esac\n'
+    return f'case "$test $stage ${{TYPHOON_GC_STRESS-}}" in "golden {stage} {stress}") {setting} ;; esac\n'
+
+
+def on_native(test: str, setting: str) -> str:
+    return f'case "$test" in {test}) {setting} ;; esac\n'
 
 
 def shown_difference(left: bytes, right: bytes) -> tuple[str, list[str]]:
@@ -1472,7 +1518,7 @@ def test_shown_differences() -> None:
     expect(shown[7] == "1 + ..." + "x" * 80 + "R" * 80 + "..." and shown[8] == "2 + next", shown)
 
 
-def test_golden_summary() -> None:
+def test_summary_of_cases() -> None:
     title = "     Running tests/golden.rs (target/debug/deps/golden-0)\n"
     result = "test result: {}. {} passed; {} failed; {} ignored; {} measured; {} filtered out; finished in 1.25s\n"
     good = result.format("ok", 9, 0, 0, 0, 0)
@@ -1490,7 +1536,7 @@ def test_golden_summary() -> None:
         (other + good + title + "running 9 tests\n" + good).replace("\n", "\r\n"),
         "    Building [=====>  ] 9/10\r" + title + good,
     ):
-        expect(golden_passed(log) == 9, log)
+        expect(cases_passed("golden", log) == 9, log)
     missing = "golden test summary not found"
     unreadable = "cannot read the golden test summary"
     for log, message in (
@@ -1525,11 +1571,18 @@ def test_golden_summary() -> None:
         (title + result.format("ok", 0, 0, 0, 0, 0), "ran no case"),
     ):
         try:
-            golden_passed(log)
+            cases_passed("golden", log)
         except BootstrapError as err:
             expect(message in str(err), f"expected {message!r} in {str(err)!r}")
         else:
             raise AssertionError(f"accepted: {log!r}")
+
+    # Every test has a summary of its own.
+    log = "".join(
+        title.replace("golden", test) + result.format("ok", count, 0, 0, 0, 0)
+        for count, test in enumerate(("golden", *NATIVE_TESTS), 1)
+    )
+    expect([cases_passed(test, log) for test in ("golden", *NATIVE_TESTS)] == [1, 2, 3], log)
 
 
 def test_failure_excerpt() -> None:
@@ -1578,7 +1631,7 @@ def test_passing_run(fixture: Fixture) -> None:
         "| `stage2 == stage3 (executables)` | identical |",
     ):
         expect(line in summary.splitlines(), f"{line}\nnot in\n{summary}")
-    for name, _, _ in GOLDEN_RUNS:
+    for name in (*(name for name, _, _ in GOLDEN_RUNS), *map(native_run, NATIVE_TESTS)):
         expect(f"| {name} | 7 passed, 0 failed, 0 ignored | " in summary, summary)
     widths = {line.count("|") for line in summary.splitlines() if line.startswith("|")}
     expect(widths == {3, 4, 6}, widths)
@@ -1716,7 +1769,34 @@ def test_golden_runs(fixture: Fixture) -> None:
     fixture.fails(on_golden("stage2", "", "filtered=409"), f"{second}: expected 0 golden cases filtered out")
     fixture.fails(on_golden("stage2", "", "status=FAILED failed=2 code=101"), f"{second} exited with status 101")
     fixture.fails(on_golden("stage2", "16,poison", "failed=1"), f"{third}: golden suite reported `ok` with 1 failed")
-    fixture.fails(on_golden("stage2", "16,poison", "passed=6"), f"{third}: 6 cases, but 7 in the run before")
+    unequal = on_golden("stage2", "16,poison", "passed=6")
+    report, _ = fixture.fails(unequal, f"{third}: 6 cases, but 7 in the run before")
+    expect([name for name, result, _ in report.steps if "0 failed" in result] == [first, second], report.steps)
+
+
+def test_native_runs(fixture: Fixture) -> None:
+    fixture.fails('case "$arguments" in *std_http_flood*) code=101 ;; esac', f"{NATIVE_BUILD} exited with status 101")
+    for test in NATIVE_TESTS:
+        name = native_run(test)
+        for setting, message in (
+            ("exit 0", f"{test} test summary not found"),
+            # The summary of another test does not count.
+            ("title=golden", f"{test} test summary not found"),
+            ("status=FAILED failed=2 code=101", "exited with status 101"),
+            ("status=FAILED failed=2", f"{test} suite reported `FAILED` with 2 failed"),
+            ("failed=1", f"{test} suite reported `ok` with 1 failed"),
+            ("ignored=1", f"expected 0 {test} cases ignored, found 1"),
+            ("filtered=132", f"expected 0 {test} cases filtered out, found 132"),
+            ("passed=0", f"the {test} suite ran no case"),
+        ):
+            separator = " " if message.startswith("exited") else ": "
+            report, _ = fixture.fails(on_native(test, setting), f"{name}{separator}{message}")
+            expect(name not in [step for step, result, _ in report.steps if "passed" in result], report.steps)
+    # Its number of cases is its own.
+    report = fixture.passes(on_native("std_http_flood", "passed=1"))
+    expect([result for _, result, _ in report.steps[-2:]] == [
+        "7 passed, 0 failed, 0 ignored", "1 passed, 0 failed, 0 ignored",
+    ], report.steps)  # fmt: skip
 
 
 def test_inputs(fixture: Fixture) -> None:
@@ -2559,7 +2639,7 @@ def self_test() -> int:
     for test in (
         test_first_difference,
         test_shown_differences,
-        test_golden_summary,
+        test_summary_of_cases,
         test_failure_excerpt,
         test_settings,
         test_interrupted_wait,
@@ -2575,6 +2655,7 @@ def self_test() -> int:
         test_failing_commands,
         test_timeout,
         test_golden_runs,
+        test_native_runs,
         test_inputs,
         test_work_dir,
         test_marker,
@@ -2658,9 +2739,14 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--golden",
         action="store_true",
         default=True,
-        help="Run the native golden suite with stage1 and stage2 (the default)",
+        help="Run the native golden suite with stage1 and stage2, and the integration tests with stage2 (the default)",
     )
-    golden.add_argument("--skip-golden", action="store_false", dest="golden", help="Leave the golden suite out")
+    golden.add_argument(
+        "--skip-golden",
+        action="store_false",
+        dest="golden",
+        help="Leave the golden suite and the integration tests out",
+    )
     parser.add_argument(
         "--summary-file",
         type=Path,

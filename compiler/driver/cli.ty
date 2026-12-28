@@ -21,7 +21,7 @@ import driver.timings.TIMINGS_ENV;
 import support.buf.ByteBuf;
 import support.lists;
 
-const NAME: str = "typhoon-stage1";
+const NAME: str = "typhoon";
 const VERSION: str = "0.1.0";
 
 # What a command line asks for.

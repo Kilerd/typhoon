@@ -9,9 +9,7 @@ use std::ffi::OsString;
 use libtest_mimic::{Failed, Trial};
 
 use super::check;
-
-/// The switch.
-pub(super) const GC_STRESS: &str = "TYPHOON_GC_STRESS";
+use super::compiler::GC_STRESS;
 
 /// The environment the program of a case runs in: its `# env:` variables `vars`,
 /// plus the harness's [`GC_STRESS`] when the case does not set it. A harness

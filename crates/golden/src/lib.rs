@@ -1,8 +1,13 @@
-//! The native golden test suite of Typhoon (DESIGN section 7.1).
+//! The native test suites of Typhoon (DESIGN section 7.1).
 //!
-//! The suite is the `golden` test of this package, `tests/golden.rs`. It runs
-//! the compiler that `TYPHOON_COMPILER` names over `tests/run/`, `examples/`
-//! and `tests/fail/`, and links with none itself:
+//! They are the tests of this package. Each runs the compiler that
+//! `TYPHOON_COMPILER` names, and links with none itself:
+//!
+//! | test | what it tests |
+//! |---|---|
+//! | `golden` | every file of `tests/run/`, `examples/` and `tests/fail/` |
+//! | `native_integration` | what a golden file cannot: servers, signals, pipes, C code, huge programs |
+//! | `std_http_flood` | that a flood of requests to `std.http` takes linear time |
 //!
 //! ```sh
 //! TYPHOON_COMPILER=/path/to/typhoon cargo test -p typhoon-golden --test golden

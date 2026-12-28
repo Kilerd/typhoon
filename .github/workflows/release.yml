@@ -115,10 +115,15 @@ jobs:
       - name: Build runtime (release)
         run: cargo build --release --locked -p typhoon-runtime
 
-      - name: Build the golden suite
-        run: cargo test --locked -p typhoon-golden --test golden --no-run
+      - name: Build the native test suites
+        run: |
+          cargo test --locked -p typhoon-golden \
+            --test golden --test native_integration --test std_http_flood --no-run
 
-      - name: Run full stage0 → stage3 bootstrap and golden verification
+      # The PID namespace is for the tests that only exist on Linux.
+      - name: Run full stage0 → stage3 bootstrap and the native test suites
+        env:
+          TYPHOON_REQUIRE_PID_NS: "1"
         run: |
           python3 .github/scripts/bootstrap.py \
             --seed \
