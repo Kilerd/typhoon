@@ -385,7 +385,11 @@ fn format_one(path: str, text: str) -> Result<str, Failure> {
 # Atomically writes `formatted` to `path` through the runtime. The runtime
 # refuses to follow any symbolic link on the way, refuses a multi-hardlinked
 # file, refuses a read-only file, preserves the original permission bits
-# and verifies `(dev, ino, mode, bytes)` just before `renameat`.
+# and verifies `(dev, ino, mode, bytes)` just before `renameat`. A reply
+# that starts with `"W:"` means the rename published successfully but the
+# post-publish cleanup of the empty staging directory failed: the file on
+# disk is correctly formatted, so we return the `(changed=true, warning)`
+# pair so the caller can surface the janitorial problem without reverting.
 fn commit_write(path: str, snap: Snapshot, formatted: str) -> Result<bool, Failure> {
     if formatted == snap.content {
         return Ok(False);
@@ -393,6 +397,12 @@ fn commit_write(path: str, snap: Snapshot, formatted: str) -> Result<bool, Failu
     let out = rt.typhoon_fmt_replace_file(path, snap.identity, snap.content, formatted);
     if out == "" {
         return Ok(True);
+    }
+    if out.startswith("W:") {
+        # Published, but the staging directory stuck around.
+        let warning = out[2:];
+        eprint(f"warning: `{path}`: {warning}");
+        return Err(io_failure(path, "format", warning));
     }
     if out.startswith("E:") {
         let (_, reason) = parse_error(out[2:]);
@@ -515,18 +525,42 @@ fn expand_paths(paths: list<str>) -> Result<list<Candidate>, Failure> {
                 let pending: list<str> = [];
                 walk_dir(p, pending, visited_dirs)?;
                 for found in pending {
+                    # `pending` was populated by `walk_dir` with entries
+                    # whose `list_dir_nofollow` tag was `F` — any type
+                    # change we see here means the directory entry was
+                    # swapped (unlinked and recreated, or symlinked)
+                    # between the `readdir` and this `inspect_path`.
+                    # We must *not* silently skip that: the user asked
+                    # for the walker to format the file listed moments
+                    # ago, and finishing with success would under-report.
                     let child = inspect_path(found);
                     match child {
                         InspectResult.File(dev=d, ino=i) => {
                             add_candidate(out, seen_files, found, d, i);
                         }
-                        InspectResult.Symlink => { continue; }
+                        InspectResult.Symlink => {
+                            return Err(fmt_error(
+                                f"error: `{found}` changed to a symbolic link during directory walk",
+                            ));
+                        }
                         InspectResult.Error(message=cm) => {
                             let (_, cr) = parse_error(cm);
                             return Err(io_failure(found, "read", cr));
                         }
-                        InspectResult.Dir(dev=_, ino=_) => { continue; }
-                        InspectResult.Other => { continue; }
+                        InspectResult.Dir(dev=_, ino=_) => {
+                            return Err(io_failure(
+                                found,
+                                "format",
+                                "entry changed to a directory during walk",
+                            ));
+                        }
+                        InspectResult.Other => {
+                            return Err(io_failure(
+                                found,
+                                "format",
+                                "entry changed to a non-regular file during walk",
+                            ));
+                        }
                     }
                 }
             }
@@ -546,6 +580,15 @@ fn process_one(
     tally.seen += 1;
     let path = cand.display;
     let snap = snapshot_path(path)?;
+    # `snap.identity` is `"<dev>:<ino>:<mode>"`; the Candidate carries
+    # `(dev, ino)` as the walker saw them. A mismatch means something
+    # swapped the file on disk between the directory walk and this
+    # snapshot — error out explicitly rather than format whatever now
+    # sits at `path`.
+    let want_prefix = cand.dev + ":" + cand.ino + ":";
+    if not snap.identity.startswith(want_prefix) {
+        return Err(io_failure(path, "read", "entry changed during directory walk"));
+    }
     let formatted_r = format_one(path, snap.content);
     if formatted_r is Err {
         tally.rejected += 1;

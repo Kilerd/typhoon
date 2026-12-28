@@ -417,15 +417,23 @@ snapshot and the final verification. Stdout writes to a broken pipe
 follow the standard-stream policy: the process is ended by `SIGPIPE`
 (exit `141`), matching every other Typhoon subcommand.
 
-`--check` and `--stdout` are mutually exclusive except with `-`:
-`fmt --stdout -` is the same as `fmt -`. `--check` cannot read from
-stdin. `--stdout` takes exactly one input file (or `-`) and writes to
-stdout only. `-` is always the sole argument when used: mixing it with
-another path is a usage error. A file that fails to parse is reported
-and left untouched; a `--check` run bails on the first I/O failure it
-hits rather than silently mislabelling later files — any such failure
-discards the paths already printed so the final report is either empty
-or complete.
+`--check` and `--stdout` are **always** mutually exclusive, including
+when the sole argument is `-`: `fmt --check --stdout` is a usage error
+on every input. `fmt --stdout -` is a legal alias for `fmt -` (both
+format the stdin payload and print to stdout); `fmt --check -` is a
+usage error because `--check` has no path to report. `-` is always
+the sole argument when used: mixing it with another path is a usage
+error. `--stdout` takes exactly one input file (or `-`) and writes
+the formatted bytes to stdout. A file that fails to parse is reported
+on stderr and left untouched. A `--check` run processes every input
+and only prints its report *after* every file has been processed
+successfully: any I/O or parse failure during the walk discards the
+in-progress list so the final report is either empty or complete.
+A mid-write stdout failure cannot be undone; the already-written bytes
+are left for the next writer in the pipeline. `run` passes the child
+program's exit code through verbatim; a child killed by signal `N`
+leaves `typhoon run` with exit `128 + N`, matching the shell
+convention.
 
 Exit codes depend on the subcommand:
 

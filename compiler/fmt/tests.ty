@@ -297,30 +297,32 @@ fn t_fuses() {
         "fn main() {\n    let xs: list<int> = [];\n}\n",
         "fn main() {\n    let xs: list<int> = [];\n}\n",
     );
-    # `>` + `=` as a return-type annotation closing `>` directly before a
-    # same-statement `=`-prefixed call (the only other place this adjacency
-    # lives): `fn f() -> list<int> { return []; }` and then a call site
-    # that writes `f() == []` where `>` and `==` come close — the space
-    # stays so `GtEq` never surfaces.
+    # `>` + `=` as a return-type annotation closing `>` directly before
+    # a same-statement assignment's `=`: in `fn f(x: list<int>=[]) {}`
+    # the type-annotation `>` sits next to the parameter's default `=`.
+    # The emitter must keep a space so the re-lexer never collapses the
+    # two tokens into `GtEq`.
     check(
-        "closing generic before eqeq keeps a space",
-        "fn f() -> list<int> { return []; }\nfn main() { if f() == [] {} }\n",
-        "fn f() -> list<int> { return []; }\nfn main() { if f() == [] {} }\n",
+        "closing generic before an assignment-eq keeps a space",
+        "fn f(x: list<int> = []) {}\n",
+        "fn f(x: list<int> = []) {}\n",
     );
-    # `*` + `*` must not fuse into `StarStar`. Multiplying by a unary
-    # negative puts `Star` directly before `Minus`, and even without a
-    # surrounding `(...)` the formatter has to stop the `*` from gluing.
+    # `*` + `*` as two separate tokens (an outer multiplication whose
+    # right-hand side is a unary minus) sits directly next to each
+    # other on the token stream. The emitter must stop them fusing into
+    # the `StarStar` (`**`) exponent operator on re-lex.
     check(
         "star followed by unary star keeps a space",
         "fn f(x: int, y: int) -> int { return x * -y; }\n",
         "fn f(x: int, y: int) -> int { return x * -y; }\n",
     );
-    # `.` + `.` cannot occur in a valid Typhoon token stream — the lexer
-    # greedy-reads `..` as `DotDot` — but `Int` + `Dot` is the next-door
-    # case the fusion rules worry about: `3.` would read as a float
-    # prefix, so the formatter keeps the space between `Int` and `Dot`.
+    # `.` + `.` cannot occur in a valid Typhoon token stream (the lexer
+    # greedy-reads `..` as `DotDot`), so there is no round-trip case
+    # for the direct adjacency. The closest neighbour is `Int` + `Dot`,
+    # where `3.` would otherwise read as a float prefix — the formatter
+    # keeps the space between the `Int` and the `Dot`.
     check(
-        "int followed by dot keeps a space (no DotDot fusion)",
+        "int followed by dot keeps a space (no FloatPrefix fusion)",
         "fn f() -> int { return 1 .max(2); }\n",
         "fn f() -> int { return 1 .max(2); }\n",
     );
@@ -404,6 +406,16 @@ fn t_default_value_with_generics() {
         "nested generic closers stay apart (>>)",
         "fn f(xs: list<list<int>>) -> int { return 0; }\n",
         "fn f(xs: list<list<int>>) -> int { return 0; }\n",
+    );
+    # An explicitly-spaced `> >` in the source — two separate Gt tokens
+    # with a literal space between them — must survive a round trip
+    # without being collapsed into `GtGt`. The formatter preserves the
+    # separation the author wrote: a re-lex sees two Gt tokens, not the
+    # single `GtGt` shift operator.
+    check(
+        "explicitly spaced closers (> >) round-trip",
+        "fn f(xs: list<list<int> >) -> int { return 0; }\n",
+        "fn f(xs: list<list<int> >) -> int { return 0; }\n",
     );
     check(
         "single generic close before equals stays spaced (>=)",
