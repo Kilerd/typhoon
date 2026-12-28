@@ -504,6 +504,16 @@ and pins the SHA-256 of its archives, for Linux on x86-64 and macOS on Apple
 silicon. The script downloads the archive over HTTPS once, and checks it in
 every run.
 
+The seed has no compiler for Linux on arm64 yet. The compiler emits the same LLVM
+IR for its own source on every platform, so there the chain starts from the
+`stage2.ll` that a run on another machine left in its work directory, from the
+same sources: `--stage0-ir` links stage0 from it with `clang` and then requires
+all stages to emit that IR again. The release workflow does this too.
+
+```sh
+python3 .github/scripts/bootstrap.py --stage0-ir stage2.ll
+```
+
 The script fails unless stage1, stage2 and stage3 emit the same LLVM IR for
 `compiler/main.ty`, byte for byte; stage2 and stage3 are the same executable
 (on Linux); stage1, stage2 and stage3 pass their own `--self-test`; stage1 and
@@ -516,8 +526,9 @@ Linux for every pull request, and on Linux and macOS for every commit on `master
 |---|---|
 | `--seed` | Starts from the release in `.github/bootstrap-seed.json` |
 | `--seed-cache-dir DIR` | Where `--seed` keeps the archive; `$TYPHOON_SEED_CACHE_DIR`, or else `~/.cache/typhoon/seed`, by default. An archive in it with another SHA-256 is an error, and is not replaced |
-| `--stage0 PATH` | Starts from this compiler instead; `target/release/typhoon` without `--seed` and `--stage0` |
-| `--stage0-ir`, `--no-stage0-ir` | Whether the IR that stage0 emits must be that of stage1 as well. By default it must with `--stage0`, and with `--seed` stage0 is not asked for it: `compiler/` goes on after a release, and a change to its code generator changes the IR |
+| `--stage0 PATH` | Starts from this compiler instead; `target/release/typhoon` without any of these three options |
+| `--stage0-ir PATH` | Starts from the LLVM IR of the compiler, linked with `$TYPHOON_CLANG`, or else `clang`, the runtime library and the static Boehm GC |
+| `--compare-stage0-ir`, `--no-compare-stage0-ir` | Whether the IR that stage0 emits must be that of stage1 as well. By default it must with `--stage0` and `--stage0-ir`, and with `--seed` stage0 is not asked for it: `compiler/` goes on after a release, and a change to its code generator changes the IR |
 | `--skip-golden` | Leaves out the native test suites, all three: only the stages, their IR and executables, and `--self-test` |
 | `--observe-binary` | Reports whether stage2 and stage3 are the same executable without requiring it. Always in effect on systems other than Linux, such as macOS |
 | `--work-dir DIR` | Where the stages, their IR and the logs go; `/tmp/typhoon-bootstrap` by default |
