@@ -356,6 +356,29 @@ fn gc_init_default_divisor_is_one() {
 }
 
 #[test]
+fn ty_alloc_fixed_returns_zeroed_blocks_under_test_cfg() {
+    // The scanned custom kind is created with `GC_new_kind(.., clear = 1)` in
+    // `gc::init_fixed` so a freshly-popped block is all zero, which the LLVM
+    // `allockind("alloc,zeroed")` attribute advertises to the optimizer. Under
+    // `cfg(test)` the custom kinds are unavailable; `fixed_alloc` falls back
+    // to `std::alloc::alloc_zeroed`, so every byte of a scanned block must
+    // read as zero before any store. The atomic path keeps the `uninitialized`
+    // contract and is not checked here.
+    ty_rt_init();
+    for size in [1usize, 8, 16, 24, 32, 48, 64, 128, 160, 1024] {
+        let p = ty_alloc_fixed(size);
+        assert!(!p.is_null(), "ty_alloc_fixed({size}) returned null");
+        for i in 0..size {
+            let byte = unsafe { *p.add(i) };
+            assert_eq!(
+                byte, 0,
+                "ty_alloc_fixed({size}) must return zero at byte {i}, got {byte:#x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn allocation_returns_distinct_writable_blocks() {
     ty_rt_init();
     let mut blocks = Vec::new();

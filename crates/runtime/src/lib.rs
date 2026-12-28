@@ -240,6 +240,70 @@ pub extern "C" fn ty_alloc_atomic(size: usize) -> *mut u8 {
     p
 }
 
+/// Allocates a fixed-size, GC-scanned block through the custom-kind fast
+/// path (DESIGN §5.2): no interior-pointer padding byte (so a 16-byte struct
+/// takes 16 bytes, not 32) and a per-size free list keeps the common path
+/// off `GC_malloc_kind`. `size` must be the exact stored size of the object
+/// the caller is about to write into; the backend emits this call only for
+/// a fixed-size `struct` or heap union variant
+/// (`compiler/codegen/data.ty` and `compiler/codegen/enums.ty`).
+///
+/// Aborts the process with `panic: out of memory` when the GC cannot satisfy
+/// the request. Never returns null.
+#[unsafe(no_mangle)]
+pub extern "C" fn ty_alloc_fixed(size: usize) -> *mut u8 {
+    let p = fixed_alloc(size, false);
+    if p.is_null() {
+        out_of_memory();
+    }
+    p
+}
+
+/// [`ty_alloc_fixed`] for blocks that hold no pointers (an atomic struct or
+/// heap variant: every field is an `int`, `float`, `bool` or other
+/// pointer-free scalar). The block is *not* scanned.
+#[unsafe(no_mangle)]
+pub extern "C" fn ty_alloc_fixed_atomic(size: usize) -> *mut u8 {
+    let p = fixed_alloc(size, true);
+    if p.is_null() {
+        out_of_memory();
+    }
+    p
+}
+
+/// The raw block allocator behind [`ty_alloc_fixed`] and
+/// [`ty_alloc_fixed_atomic`]. In a real Typhoon binary this goes through the
+/// custom-kind fast path (`gc::alloc_fixed`); under `cargo test` and on
+/// wasm it reuses [`raw_alloc`], as the custom kinds are a Boehm-only
+/// mechanism (DESIGN §5.2 and §6.2.1).
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+fn fixed_alloc(size: usize, atomic: bool) -> *mut u8 {
+    // SAFETY: `ty_rt_init` ran `gc::init` first (calling contract) on the
+    // program's only thread, which ran `gc::init_fixed`; the custom kinds
+    // and bucket free lists are therefore ready.
+    unsafe { gc::alloc_fixed(size, atomic) }
+}
+
+/// On a target without the Boehm custom kinds (the test harness and the wasm
+/// build), fall back to Rust's allocator. The scanned entry point's LLVM
+/// attributes declare `allockind("alloc,zeroed")`, so this fallback must
+/// clear the block before returning: `alloc_zeroed` matches that contract so
+/// the compiler is free to assume a fresh field is zero. The atomic entry
+/// point's `allockind("alloc,uninitialized")` does not require clearing and
+/// stays on `raw_alloc`, which keeps `cargo test` performance in line with
+/// `ty_alloc`.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn fixed_alloc(size: usize, atomic: bool) -> *mut u8 {
+    if atomic {
+        return raw_alloc(size, true);
+    }
+    let Ok(layout) = std::alloc::Layout::from_size_align(size.max(1), 8) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: `layout` has a non-zero size.
+    unsafe { std::alloc::alloc_zeroed(layout) }
+}
+
 fn out_of_memory() -> ! {
     let msg = b"out of memory";
     // SAFETY: `msg` is a static literal: `msg.len()` readable bytes at `msg.as_ptr()`.

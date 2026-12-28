@@ -13,7 +13,11 @@
 //! is what it always was: one indirect call into Boehm, with nothing to test
 //! first.
 
+#[cfg(not(test))]
+use std::ffi::c_uint;
 use std::ffi::{c_int, c_void};
+#[cfg(not(test))]
+use std::sync::OnceLock;
 #[cfg(not(test))]
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -71,6 +75,44 @@ unsafe extern "C" {
         old_finalizer: *mut Option<Finalizer>,
         old_client_data: *mut *mut c_void,
     );
+    // The custom-kind entry points behind [`alloc_fixed`] (DESIGN §5.2): a
+    // scanned and an atomic kind, each with its own free list, so that a
+    // fixed-size struct or heap union variant block fits its request exactly
+    // (no `GC_all_interior_pointers` padding byte) and the common sizes can
+    // be served from a per-size free list without going back into
+    // `GC_malloc_kind` on every call.
+    #[cfg(not(test))]
+    fn GC_new_kind(
+        free_list: *mut *mut c_void,
+        mark_descr: usize,
+        add_size_to_descr: c_int,
+        clear_new_objects: c_int,
+    ) -> c_uint;
+    #[cfg(not(test))]
+    fn GC_new_free_list() -> *mut *mut c_void;
+    #[cfg(not(test))]
+    fn GC_generic_malloc_many(lb: usize, kind: c_int, result: *mut *mut c_void);
+    #[cfg(not(test))]
+    fn GC_malloc_kind(lb: usize, kind: c_int) -> *mut c_void;
+    #[cfg(not(test))]
+    fn GC_set_start_callback(cb: Option<unsafe extern "C" fn()>);
+    // Guards against incremental mode and against a start callback another
+    // library has already installed. The fast path uses
+    // `GC_set_start_callback(drain_fixed_heads)` to tell the collector to drop
+    // every bucket chain before each mark; it must not displace a callback a
+    // third party registered first, and must not run under incremental GC
+    // (where a collection could happen between the fast-path pop and the
+    // user's first write, letting the collector see a block that is already
+    // off the free list but not yet fully initialised).
+    #[cfg(not(test))]
+    fn GC_is_incremental_mode() -> c_int;
+    #[cfg(not(test))]
+    fn GC_get_start_callback() -> Option<unsafe extern "C" fn()>;
+    // Collection count; monotonically increases with every full mark. Used
+    // by the per-kind guard (scanned and atomic) to tell whether a cached
+    // chain has survived a collection since its last refill.
+    #[cfg(not(test))]
+    fn GC_get_gc_no() -> usize;
 }
 
 /// The default `GC_free_space_divisor` for programs that have not set
@@ -134,6 +176,11 @@ pub(crate) unsafe fn init() -> bool {
             || GC_get_all_interior_pointers(),
         )
     };
+    // SAFETY: `GC_init` has run.
+    #[cfg(not(test))]
+    unsafe {
+        init_fixed();
+    }
     #[cfg(not(test))]
     configure_stress();
     interior
@@ -491,6 +538,436 @@ unsafe fn stressed(size: usize, atomic: bool) -> *mut c_void {
         Ok(block) => block,
         Err(Unregistered) => fail(b"TYPHOON_GC_STRESS could not register a poison finalizer"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Fixed-size fast path (DESIGN §5.2)
+// ---------------------------------------------------------------------------
+//
+// Two custom Boehm kinds — one scanned, one atomic — paired with an eight-
+// entry per-size free list (`BUCKET_SIZES = [16, 32, 48, 64, 80, 96, 112,
+// 128]`, `idx = (size.max(1) - 1) >> 4`). The custom kinds skip the one
+// trailing byte Boehm appends under `GC_all_interior_pointers = 1`, so a
+// 16-byte struct occupies 16 and not 32 bytes (DESIGN §5.2;
+// `bench/binary_trees` goes from ~2.4 s / 65 MB to ~1.3 s / 37 MB). A
+// request above 128 bytes goes through `GC_malloc_kind`, which keeps
+// Boehm's trailing byte there.
+//
+// Chain safety: the collector does not scan an atomic block (the chain's
+// next-pointers would otherwise be invisible to it), and an incremental
+// collection could race the fast-path pop on either kind.
+// `drain_fixed_heads` is the collector's pre-mark callback and zeroes
+// every head so no chain survives a mark. As a belt-and-braces measure
+// `pop_or_refill` also requires `GC_is_incremental_mode() == 0` and
+// `GC_get_gc_no() == <kind>_gc_no[idx]` on every pop, for both kinds,
+// with a per-kind `scanned_gc_no` / `atomic_gc_no` so refills on one
+// kind do not reset freshness on the other. A bumped collection count
+// or a flipped mode means the chain may already be reclaimed; the head
+// is dropped without dereferencing `*p` and the request falls back to
+// `GC_malloc_kind`.
+
+/// Fixed-size bucket table; `idx = (size.max(1) - 1) >> 4`.
+#[cfg(not(test))]
+const BUCKET_SIZES: [usize; 8] = [16, 32, 48, 64, 80, 96, 112, 128];
+#[cfg(not(test))]
+const BUCKET_COUNT: usize = 8;
+
+/// Boehm's `GC_DS_LENGTH` tag (descriptor is a byte length). With
+/// `add_size_to_descr = 1` in `GC_new_kind` the block's size becomes
+/// the descriptor, so the full block is scanned.
+#[cfg(not(test))]
+const GC_DS_LENGTH: usize = 0;
+
+/// The kinds and free-list heads [`init_fixed`] creates after `GC_init`.
+/// `batch_enabled = false` routes every allocation through
+/// `GC_malloc_kind`; `scanned_gc_no[i]` / `atomic_gc_no[i]` hold
+/// `GC_get_gc_no()` at the moment bucket `i` of each kind was last
+/// refilled, so a later collection (`GC_get_gc_no()` has grown)
+/// invalidates the chain whether or not `drain_fixed_heads` has run
+/// yet. The counters are per-kind so the two kinds refill
+/// independently and do not reset each other's freshness.
+#[cfg(not(test))]
+struct FixedState {
+    kind_scan: c_int,
+    kind_atom: c_int,
+    heads_scan: [*mut *mut c_void; BUCKET_COUNT],
+    heads_atom: [*mut *mut c_void; BUCKET_COUNT],
+    scanned_gc_no: [AtomicUsize; BUCKET_COUNT],
+    atomic_gc_no: [AtomicUsize; BUCKET_COUNT],
+    batch_enabled: AtomicBool,
+}
+
+// SAFETY: A Typhoon program is single-threaded (see `raw_alloc` in `lib.rs`),
+// and the head pointers are allocated inside Boehm's own static storage and
+// never reassigned after `init_fixed`; the `OnceLock` only publishes a value
+// that is safe to read after [`init_fixed`] has returned. `Send` holds for
+// the same reason — the values are not thread-owned to begin with.
+#[cfg(not(test))]
+unsafe impl Sync for FixedState {}
+#[cfg(not(test))]
+unsafe impl Send for FixedState {}
+
+#[cfg(not(test))]
+static FIXED: OnceLock<FixedState> = OnceLock::new();
+
+/// Creates the two custom kinds and one free list per bucket per kind. Must
+/// run after `GC_init` and before any call to [`alloc_fixed`]: [`init`]
+/// does both.
+///
+/// # Safety
+///
+/// `GC_init` has run.
+#[cfg(not(test))]
+unsafe fn init_fixed() {
+    // Allocate the two shared `kind` free lists first and only register the
+    // kinds if both calls succeeded — `GC_new_kind` requires a non-null
+    // free list and we must not leave an unused kind id behind otherwise.
+    // SAFETY: `GC_init` has run (caller).
+    let fl_scan_shared = unsafe { GC_new_free_list() };
+    let fl_atom_shared = unsafe { GC_new_free_list() };
+    if fl_scan_shared.is_null() || fl_atom_shared.is_null() {
+        // Nothing published: `FIXED.get()` returns `None` and
+        // `alloc_fixed` falls through to the null-return → OOM panic.
+        return;
+    }
+    // SAFETY: the free lists are live for the whole process.
+    // `GC_new_kind(fl, GC_DS_LENGTH, 1, 1)` makes the scanned kind scan
+    // every byte (full-length descriptor, `add_size`) and pre-clear
+    // blocks (so the `alloc,zeroed` contract holds); the atomic kind
+    // uses a zero descriptor and `clear = 0` (`alloc,uninitialized`).
+    let kind_scan = unsafe { GC_new_kind(fl_scan_shared, GC_DS_LENGTH, 1, 1) } as c_int;
+    let kind_atom = unsafe { GC_new_kind(fl_atom_shared, 0, 0, 0) } as c_int;
+    let mut heads_scan = [std::ptr::null_mut(); BUCKET_COUNT];
+    let mut heads_atom = [std::ptr::null_mut(); BUCKET_COUNT];
+    let mut all_free_lists_ok = true;
+    for i in 0..BUCKET_COUNT {
+        // SAFETY: `GC_init` has run (caller).
+        heads_scan[i] = unsafe { GC_new_free_list() };
+        heads_atom[i] = unsafe { GC_new_free_list() };
+        all_free_lists_ok &= !heads_scan[i].is_null() && !heads_atom[i].is_null();
+    }
+    // Per-size cache is only safe when: every free list is live, Boehm is
+    // not in incremental mode (a collection could otherwise race with the
+    // fast-path pop and see a block that is already off the free list but
+    // not yet written to), and no library has pre-installed a start
+    // callback (displacing one would break that library).
+    // SAFETY: plain Boehm getters on single-thread state.
+    let incremental = unsafe { GC_is_incremental_mode() } != 0;
+    let preinstalled = unsafe { GC_get_start_callback() }.is_some();
+    let batch_enabled = all_free_lists_ok && !incremental && !preinstalled;
+    let scanned_gc_no = std::array::from_fn(|_| AtomicUsize::new(0));
+    let atomic_gc_no = std::array::from_fn(|_| AtomicUsize::new(0));
+    let _ = FIXED.set(FixedState {
+        kind_scan,
+        kind_atom,
+        heads_scan,
+        heads_atom,
+        scanned_gc_no,
+        atomic_gc_no,
+        batch_enabled: AtomicBool::new(batch_enabled),
+    });
+    if batch_enabled {
+        // SAFETY: `drain_fixed_heads` is `extern "C"` and does not allocate
+        // or call back into Boehm.
+        unsafe { GC_set_start_callback(Some(drain_fixed_heads)) };
+    }
+}
+
+/// Zeroes every bucket head on both kinds, relinquishing the cached
+/// chains to the collector. Shared body of [`drain_fixed_heads`] (the
+/// pre-mark callback) and [`verify_batch_guards`] (the guard that
+/// disables the cache when an init-time invariant has regressed).
+///
+/// # Safety
+///
+/// `state` has been published by [`init_fixed`], the caller runs on
+/// the single program thread, and no fast-path pop is in flight on it:
+/// `drain_fixed_heads` holds Boehm's collector lock during its call
+/// (nothing else can run on this thread between mark events); the
+/// `verify_batch_guards` call site is the slow path that already saw
+/// an empty head and has not yet touched any other head's chain.
+#[cfg(not(test))]
+unsafe fn clear_all_fixed_heads(state: &FixedState) {
+    for i in 0..BUCKET_COUNT {
+        // SAFETY: the heads point into Boehm-owned free-list storage.
+        unsafe {
+            *state.heads_scan[i] = std::ptr::null_mut();
+            *state.heads_atom[i] = std::ptr::null_mut();
+        }
+    }
+}
+
+/// Re-checks the init-time batch guards from the empty-head slow path:
+/// if incremental mode has been turned on, or another library has
+/// displaced our start callback, flips `batch_enabled` to false and
+/// drains every chain so no later call tries to pop from one.
+///
+/// # Safety
+///
+/// [`init_fixed`] has run on the program's thread; called only from
+/// the slow path where no fast-path pop is in flight.
+#[cfg(not(test))]
+#[inline(never)]
+unsafe fn verify_batch_guards(state: &FixedState) {
+    if !state.batch_enabled.load(Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: plain Boehm getters on single-thread state. Function
+    // addresses are not guaranteed to be unique across codegen units,
+    // so use `fn_addr_eq`.
+    let safe = unsafe { GC_is_incremental_mode() } == 0 && {
+        let current = unsafe { GC_get_start_callback() };
+        current
+            .is_some_and(|cb| std::ptr::fn_addr_eq(cb, drain_fixed_heads as unsafe extern "C" fn()))
+    };
+    if safe {
+        return;
+    }
+    state.batch_enabled.store(false, Ordering::Relaxed);
+    // SAFETY: slow-path call site, no pop in flight; `init_fixed` has run.
+    unsafe { clear_all_fixed_heads(state) };
+}
+
+/// Pre-collection callback: zeroes every bucket's free-list head so no
+/// chain survives a mark.
+///
+/// # Safety
+///
+/// Only Boehm calls it, with the collector lock held and no allocation
+/// on this thread, so the head writes race with nothing.
+#[cfg(not(test))]
+unsafe extern "C" fn drain_fixed_heads() {
+    let Some(state) = FIXED.get() else { return };
+    // SAFETY: collector lock held, no pop in flight; `init_fixed` has run.
+    unsafe { clear_all_fixed_heads(state) };
+}
+
+/// The bucket index of `size`, or `None` if above the top bucket.
+/// `.max(1) - 1` keeps the shift defined for `size = 0` (which the
+/// backend rejects at the `struct_new` site, but the guard is cheap).
+#[cfg(not(test))]
+#[inline]
+fn bucket_index(size: usize) -> Option<usize> {
+    let i = (size.max(1) - 1) >> 4;
+    if i < BUCKET_COUNT { Some(i) } else { None }
+}
+
+/// Pops one block from bucket `idx` of `kind`'s free list; refills with
+/// `GC_generic_malloc_many(lb, kind, head)` when empty and then pops.
+///
+/// Every pop checks `GC_is_incremental_mode() == 0` and
+/// `GC_get_gc_no() == <kind>_gc_no[idx]` (per-kind, so refills on one
+/// kind do not reset the other) before dereferencing the head: a
+/// bumped collection count means the chain may already be reclaimed
+/// (atomic) or re-laid (scanned), and an incremental mode flip could
+/// see an uninitialised block between pop and first-write. On
+/// mismatch the head is discarded without touching `*p` and the
+/// request goes to single-block `GC_malloc_kind(size, kind)`.
+///
+/// # Safety
+///
+/// `state` is the one [`init_fixed`] published; `head` is its `idx`-th
+/// free-list slot of `kind`; `lb` is a multiple of 16; `size <= lb` is
+/// the caller's original request; single program thread.
+#[cfg(not(test))]
+#[inline]
+unsafe fn pop_or_refill(
+    state: &FixedState,
+    head: *mut *mut c_void,
+    idx: usize,
+    lb: usize,
+    size: usize,
+    kind: c_int,
+    atomic: bool,
+) -> *mut c_void {
+    debug_assert_eq!(lb & 0xf, 0, "lb must be a GC_GRANULE_BYTES=16 multiple");
+    let gc_no_slot = if atomic {
+        &state.atomic_gc_no[idx]
+    } else {
+        &state.scanned_gc_no[idx]
+    };
+    // SAFETY: `head` is a Boehm-owned free-list slot (caller).
+    let p = unsafe { *head };
+    if !p.is_null() {
+        // SAFETY: plain Boehm getters.
+        let incremental = unsafe { GC_is_incremental_mode() } != 0;
+        // Both kinds track their own gc_no in `gc_no_slot`; a bump
+        // means a collection crossed the chain and the tail may be
+        // reclaimed (atomic) or the chain re-laid (scanned). Either
+        // way, the stored head is no longer safe to follow.
+        let guard_ok =
+            !incremental && unsafe { GC_get_gc_no() } == gc_no_slot.load(Ordering::Relaxed);
+        if !guard_ok {
+            // Drop the head without touching `*p`; the chain's blocks
+            // go back to the collector on the next sweep.
+            // SAFETY: `head` is Boehm-owned; `kind` is a live custom kind.
+            unsafe { *head = std::ptr::null_mut() };
+            return unsafe { GC_malloc_kind(size, kind) };
+        }
+        // SAFETY: `p` is a fresh block Boehm gave back for `kind`; its
+        // first word is the next-pointer. Clearing word 0 after reading
+        // keeps the `alloc,zeroed` contract (`clear = 1` on the scanned
+        // kind leaves the rest zero).
+        unsafe {
+            let next = *(p as *mut *mut c_void);
+            *head = next;
+            *(p as *mut *mut c_void) = std::ptr::null_mut();
+        }
+        return p;
+    }
+    if PRESSURE.every.load(Ordering::Relaxed) > 0 {
+        // SAFETY: `BOEHM_FIXED` routes through the custom kinds; `init`
+        // has run (caller).
+        return unsafe { fixed_stressed(size, atomic) };
+    }
+    // SAFETY: `state` is the one `init_fixed` published.
+    unsafe { verify_batch_guards(state) };
+    if !state.batch_enabled.load(Ordering::Relaxed) {
+        // SAFETY: `kind` is a published custom kind id.
+        return unsafe { GC_malloc_kind(size, kind) };
+    }
+    // SAFETY: fills `*head` with a chain of `lb`-byte blocks, or leaves
+    // it null on failure; `lb` is 16-byte aligned (asserted above).
+    unsafe { GC_generic_malloc_many(lb, kind, head) };
+    let p = unsafe { *head };
+    if p.is_null() {
+        return std::ptr::null_mut();
+    }
+    // Record the collection count for this refill so the next pop can
+    // tell whether this chain has survived no collection.
+    // SAFETY: plain Boehm getter.
+    let gc_no = unsafe { GC_get_gc_no() };
+    gc_no_slot.store(gc_no, Ordering::Relaxed);
+    // SAFETY: as in the fast-path arm above.
+    unsafe {
+        let next = *(p as *mut *mut c_void);
+        *head = next;
+        *(p as *mut *mut c_void) = std::ptr::null_mut();
+    }
+    p
+}
+
+/// Pressure-mode entry for [`alloc_fixed`]: clears the stack above its
+/// own frame, then enters the `#[inline(never)]` inner so Boehm's
+/// collection frame lands on the cleared area (same split as
+/// [`stressed_malloc`] / [`stressed`]).
+///
+/// # Safety: [`init`] has run first.
+#[cfg(not(test))]
+unsafe fn fixed_stressed(size: usize, atomic: bool) -> *mut c_void {
+    clear_stack();
+    // SAFETY: `BOEHM_FIXED` keeps Boehm's contracts; `init` has run.
+    unsafe { fixed_stressed_inner(size, atomic) }
+}
+
+#[cfg(not(test))]
+#[inline(never)]
+unsafe fn fixed_stressed_inner(size: usize, atomic: bool) -> *mut c_void {
+    match unsafe { PRESSURE.alloc(&BOEHM_FIXED, size, atomic) } {
+        Ok(block) => block,
+        Err(Unregistered) => fail(b"TYPHOON_GC_STRESS could not register a poison finalizer"),
+    }
+}
+
+/// Allocates a `size`-byte block through the fixed-size fast path. The
+/// scanned custom kind serves `atomic == false`, the atomic one serves
+/// `atomic == true`. Bucketed requests (`size <= 128`) come back with
+/// `GC_size == BUCKET_SIZES[idx]` when the per-size cache is on; above
+/// the top bucket, and whenever the cache is off or a run-time guard
+/// has failed, `GC_malloc_kind` serves the request directly (still on
+/// the custom kind, so still no padding for sizes `0..bucket - 1`).
+///
+/// Returns null on OOM, which [`crate::ty_alloc_fixed`] turns into a
+/// panic. Under the pressure mode (DESIGN §5.1.1) every call goes
+/// through [`fixed_stressed`] so the forced collection and poison
+/// finalizer apply.
+///
+/// # Safety
+///
+/// [`init`] (and therefore [`init_fixed`]) has run on the single
+/// program thread.
+#[cfg(not(test))]
+#[inline]
+pub(crate) unsafe fn alloc_fixed(size: usize, atomic: bool) -> *mut u8 {
+    let state = match FIXED.get() {
+        Some(state) => state,
+        None => return std::ptr::null_mut(),
+    };
+    let kind = if atomic {
+        state.kind_atom
+    } else {
+        state.kind_scan
+    };
+    if PRESSURE.every.load(Ordering::Relaxed) > 0 {
+        // SAFETY: `BOEHM_FIXED` routes through the custom kinds; `init`
+        // has run (caller).
+        return unsafe { fixed_stressed(size, atomic) as *mut u8 };
+    }
+    if let Some(i) = bucket_index(size)
+        && state.batch_enabled.load(Ordering::Relaxed)
+    {
+        let head = if atomic {
+            state.heads_atom[i]
+        } else {
+            state.heads_scan[i]
+        };
+        let bucket_lb = BUCKET_SIZES[i];
+        // SAFETY: `head` is a free-list slot `init_fixed` got from Boehm;
+        // `bucket_lb` is 16-byte aligned; `size <= bucket_lb`.
+        return unsafe { pop_or_refill(state, head, i, bucket_lb, size, kind, atomic) as *mut u8 };
+    }
+    // Cache off or above the top bucket: `GC_malloc_kind` keeps the
+    // custom kind but may add Boehm's one trailing interior-pointer
+    // byte. Acceptable both for a rare oversized struct and for the
+    // guard-disabled slow path.
+    // SAFETY: `init_fixed` has published a live kind id.
+    unsafe { GC_malloc_kind(size, kind) as *mut u8 }
+}
+
+/// A [`Collector`] that routes allocation through the custom kinds. Used by
+/// the pressure mode so that every forced collection and every poison
+/// finalizer applies to blocks of the custom kinds.
+#[cfg(not(test))]
+static BOEHM_FIXED: Collector = Collector {
+    malloc: fixed_malloc_scan,
+    malloc_atomic: fixed_malloc_atom,
+    gcollect: GC_gcollect,
+    should_invoke_finalizers: GC_should_invoke_finalizers,
+    invoke_finalizers: GC_invoke_finalizers,
+    register_finalizer: GC_register_finalizer_no_order,
+    size: GC_size,
+};
+
+/// `GC_malloc_kind` with the scanned custom kind; the pressure mode's
+/// `malloc` for `BOEHM_FIXED`.
+///
+/// # Safety
+///
+/// [`init_fixed`] has run on the program's thread.
+#[cfg(not(test))]
+unsafe extern "C" fn fixed_malloc_scan(size: usize) -> *mut c_void {
+    let state = match FIXED.get() {
+        Some(state) => state,
+        None => return std::ptr::null_mut(),
+    };
+    // SAFETY: `init_fixed` has published a live kind id (caller).
+    unsafe { GC_malloc_kind(size, state.kind_scan) }
+}
+
+/// `GC_malloc_kind` with the atomic custom kind; the pressure mode's
+/// `malloc_atomic` for `BOEHM_FIXED`.
+///
+/// # Safety
+///
+/// [`init_fixed`] has run on the program's thread.
+#[cfg(not(test))]
+unsafe extern "C" fn fixed_malloc_atom(size: usize) -> *mut c_void {
+    let state = match FIXED.get() {
+        Some(state) => state,
+        None => return std::ptr::null_mut(),
+    };
+    // SAFETY: as above.
+    unsafe { GC_malloc_kind(size, state.kind_atom) }
 }
 
 /// Reads Boehm's current `all_interior_pointers` flag (for unit tests).

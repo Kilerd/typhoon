@@ -68,12 +68,14 @@ impl EmitData for Emitter {
     }
 
     # A new heap block of `size` bytes, which the collector does not scan when it
-    # is `atomic`.
+    # is `atomic`. Goes through the custom-kind fast path
+    # (`ty_alloc_fixed[_atomic]`): no interior-pointer padding byte and the
+    # common sizes come off a per-bucket free list (DESIGN §5.2).
     fn alloc_object(self, size: int, atomic: bool) -> str {
         if atomic {
-            return self.call_runtime(runtime.ALLOC_ATOMIC, "ptr", f"@ty_alloc_atomic(i64 {size})");
+            return self.call_runtime(runtime.ALLOC_FIXED_ATOMIC, "ptr", f"@ty_alloc_fixed_atomic(i64 {size})");
         }
-        return self.call_runtime(runtime.ALLOC, "ptr", f"@ty_alloc(i64 {size})");
+        return self.call_runtime(runtime.ALLOC_FIXED, "ptr", f"@ty_alloc_fixed(i64 {size})");
     }
 }
 
