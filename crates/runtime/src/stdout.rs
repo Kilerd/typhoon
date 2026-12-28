@@ -304,6 +304,58 @@ pub extern "C" fn ty_repr_resume() {
     out().captures.pop();
 }
 
+/// Writes a NUL-terminated C string directly to file descriptor 1, bypassing
+/// the buffered sink and the capture stack, so `typhoon fmt` can report write
+/// errors (full pipes, `/dev/full`, closed readers) without the buffering layer
+/// swallowing them (RFC-0010 §4.2 #9).
+///
+/// Flushes the buffered stdout first so this output arrives after anything
+/// `print` emitted. Short writes, `EINTR` and `EAGAIN`/`EWOULDBLOCK` are
+/// retried (the last via `poll(POLLOUT)`); a broken pipe ends the process with
+/// `SIGPIPE`; every other error returns `-errno` so the caller can report it.
+/// Returns `0` on success.
+///
+/// # Safety
+///
+/// `text` must point at a NUL-terminated C string.
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn typhoon_fmt_write_stdout(text: *const u8) -> libc::c_int {
+    use crate::blocking::{MAX_WRITE_CHUNK, POLLOUT, StreamWriteError, raw_write_with, wait_for};
+    use std::ffi::{CStr, c_char};
+
+    flush_out();
+    if text.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `text` is a NUL-terminated C string.
+    let mut data: &[u8] = unsafe { CStr::from_ptr(text.cast::<c_char>()) }.to_bytes();
+    while !data.is_empty() {
+        let res = raw_write_with(data, MAX_WRITE_CHUNK, |ptr, len| {
+            // SAFETY: `ptr` points to `len` readable bytes from `data`.
+            unsafe { libc::write(1, ptr, len) }
+        });
+        match res {
+            Ok(0) => return 0,
+            Ok(n) => {
+                let step = n.min(data.len());
+                data = &data[step..];
+            }
+            Err(StreamWriteError::Interrupted) => {}
+            Err(StreamWriteError::WouldBlock) => {
+                if wait_for(1, POLLOUT).is_err() {
+                    return -crate::errno::get();
+                }
+            }
+            Err(StreamWriteError::BrokenPipe) => {
+                crate::process::end_by_signal(libc::SIGPIPE);
+            }
+            Err(StreamWriteError::Other) => return -crate::errno::get(),
+        }
+    }
+    0
+}
+
 #[cfg(test)]
 #[path = "stdout_tests.rs"]
 mod tests;
