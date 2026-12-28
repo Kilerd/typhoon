@@ -25,9 +25,21 @@ pub const PANIC: str = "declare void @ty_panic(ptr, i64) noreturn nounwind";
 pub const PROCESS_EXIT: str = "declare void @ty_process_exit(i64) noreturn nounwind";
 
 # ---- Memory ----
+#
+# `ty_alloc` / `ty_alloc_atomic` keep the default Boehm kinds (with the one
+# trailing `GC_all_interior_pointers` padding byte) and are used for variable
+# sized blocks the runtime itself hands out: `str`, `list`, `bytes`, `dict`.
+#
+# `ty_alloc_fixed` / `ty_alloc_fixed_atomic` go through the custom-kind fast
+# path in the runtime (DESIGN §5.2): no padding (so a 16-byte struct takes
+# 16 bytes and not 32) and a per-size free list keeps common allocations off
+# `GC_malloc_kind`. The backend uses them for every fixed-size `struct` and
+# heap union variant.
 
 pub const ALLOC: str = "declare noalias ptr @ty_alloc(i64) allockind(\"alloc,zeroed\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind";
 pub const ALLOC_ATOMIC: str = "declare noalias ptr @ty_alloc_atomic(i64) allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind";
+pub const ALLOC_FIXED: str = "declare noalias ptr @ty_alloc_fixed(i64) allockind(\"alloc,zeroed\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind";
+pub const ALLOC_FIXED_ATOMIC: str = "declare noalias ptr @ty_alloc_fixed_atomic(i64) allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind";
 
 # ---- Arithmetic ----
 

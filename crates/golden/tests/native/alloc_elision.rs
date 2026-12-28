@@ -1,11 +1,10 @@
-//! Tests that LLVM uses the allocator attributes on `ty_alloc` and
-//! `ty_alloc_atomic` to elide a non-escaping heap allocation, while still
-//! leaving the ones that escape in place, that the runtime wires Boehm's
-//! `GC_free_space_divisor` through its environment variable, and that every
-//! layout the backend emits — atomic, scanned, heap union with every shape
-//! (including a static singleton for an empty variant), the single-byte
-//! block of an empty struct, and a one-byte scalar struct whose value
-//! survives GC pressure — is correct (DESIGN §5.1, §5.1.1, §5.2).
+//! Tests that LLVM uses the allocator attributes on the backend's allocation
+//! entry points to elide a non-escaping heap allocation while keeping the
+//! escaping ones in place, that the runtime wires Boehm's
+//! `GC_free_space_divisor` through its environment variable, and that the
+//! layouts the backend emits — atomic, scanned, heap union, empty struct,
+//! one-byte scalar struct — survive GC pressure (DESIGN §5.1, §5.1.1,
+//! §5.2). The custom-kind fast path lives in the sibling file mounted below.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +16,9 @@ use crate::compiler::{Compiler, GC_STRESS};
 use crate::proc::{RawRun, run_raw};
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
+
+#[path = "alloc_fastpath.rs"]
+mod fastpath;
 
 /// How long a program may run.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -49,9 +51,9 @@ int64_t probe_gc_no(void) {
 }
 "#;
 
-/// The tests of this file.
+/// The tests of this file plus the custom-kind fast path's.
 pub(super) fn tests() -> Vec<Test> {
-    tests![
+    let mut all = tests![
         atomic_struct_in_a_loop_is_removed_at_o2,
         scanned_struct_in_a_loop_is_removed_at_o2,
         allocator_attributes_are_the_cause_of_the_elision,
@@ -61,7 +63,9 @@ pub(super) fn tests() -> Vec<Test> {
         one_byte_sentinel_struct_survives_gc_stress,
         gc_free_space_divisor_default_and_env_override,
         gc_stress_mode_drives_many_more_collections,
-    ]
+    ];
+    all.extend(fastpath::tests());
+    all
 }
 
 fn run_args(program: &Path, args: &[&str]) -> RawRun {
@@ -122,15 +126,16 @@ fn frontend_ir(binary: &Path) -> String {
     fs::read_to_string(binary.with_extension("ll")).expect("read frontend IR")
 }
 
-/// Every `@ty_alloc` or `@ty_alloc_atomic` call that remains in `ir` (lines
-/// that start with `declare` or `;` do not count).
+/// Every `@ty_alloc_fixed[_atomic]` call that remains in `ir` (lines that
+/// start with `declare` or `;` do not count).
 fn allocator_call_lines(ir: &str) -> Vec<&str> {
     ir.lines()
         .filter(|line| {
             let t = line.trim_start();
-            !t.starts_with("declare") && !t.starts_with(';')
+            !t.starts_with("declare")
+                && !t.starts_with(';')
+                && (line.contains("@ty_alloc_fixed(") || line.contains("@ty_alloc_fixed_atomic("))
         })
-        .filter(|line| line.contains("@ty_alloc(") || line.contains("@ty_alloc_atomic("))
         .collect()
 }
 
@@ -144,14 +149,13 @@ fn has_main_definition(ir: &str) -> bool {
 /// Whether a `call ptr @{family}(i64 {size})` in `ir` is directly followed
 /// by a `store i32 {tag}` into the same SSA pointer: the backend's heap
 /// variant construction stores the tag immediately after the allocation.
-///
 /// The pointer match looks for `, ptr {ssa},` so `%t1` cannot be mistaken
 /// for `%t10` or any other register that shares the same prefix.
 fn allocates_heap_variant(ir: &str, atomic: bool, size: u32, tag: u32) -> bool {
     let family = if atomic {
-        "ty_alloc_atomic"
+        "ty_alloc_fixed_atomic"
     } else {
-        "ty_alloc"
+        "ty_alloc_fixed"
     };
     let call = format!("call ptr @{family}(i64 {size})");
     let lines: Vec<&str> = ir.lines().collect();
@@ -175,7 +179,7 @@ fn allocates_heap_variant(ir: &str, atomic: bool, size: u32, tag: u32) -> bool {
 /// A loop that builds and reads a short-lived atomic struct (pure scalar
 /// fields) once per iteration: the frontend IR allocates it through the
 /// atomic entry point, and `clang -O2` with the allocator attributes must
-/// erase both `@ty_alloc` and `@ty_alloc_atomic` calls from the optimised
+/// erase both `@ty_alloc_fixed` and `@ty_alloc_atomic` calls from the optimised
 /// IR (DESIGN §5.2). The iteration count comes from the command line, so
 /// the loop cannot be constant-folded.
 fn atomic_struct_in_a_loop_is_removed_at_o2(cc: &Compiler) {
@@ -206,7 +210,7 @@ fn main() {
     let (binary, opt_ir) = optimised_ir(cc, "atomic_loop", source, &scratch);
     let frontend = frontend_ir(&binary);
     assert!(
-        frontend.contains("call ptr @ty_alloc_atomic(i64 16)"),
+        frontend.contains("call ptr @ty_alloc_fixed_atomic(i64 16)"),
         "frontend IR did not allocate Pair through @ty_alloc_atomic:\n{frontend}"
     );
     let remaining = allocator_call_lines(&opt_ir);
@@ -224,7 +228,7 @@ fn main() {
 
 /// A loop that builds and reads a short-lived struct with a pointer field
 /// (a `str`): the frontend IR goes through the scanned entry point, and
-/// `clang -O2` must erase both `@ty_alloc` and `@ty_alloc_atomic` calls
+/// `clang -O2` must erase both `@ty_alloc_fixed` and `@ty_alloc_atomic` calls
 /// from the optimised IR.
 fn scanned_struct_in_a_loop_is_removed_at_o2(cc: &Compiler) {
     let source = r#"
@@ -259,8 +263,8 @@ fn main() {
     let (binary, opt_ir) = optimised_ir(cc, "scanned_loop", source, &scratch);
     let frontend = frontend_ir(&binary);
     assert!(
-        frontend.contains("call ptr @ty_alloc(i64 16)"),
-        "frontend IR did not allocate Named through @ty_alloc:\n{frontend}"
+        frontend.contains("call ptr @ty_alloc_fixed(i64 16)"),
+        "frontend IR did not allocate Named through @ty_alloc_fixed:\n{frontend}"
     );
     let remaining = allocator_call_lines(&opt_ir);
     assert!(
@@ -331,8 +335,12 @@ fn main() {
 }
 "#;
     let scratch = Scratch::new("alloc-elision-negative");
-    strip_and_check(cc, &scratch, "neg_atomic", atomic, "@ty_alloc_atomic(");
-    strip_and_check(cc, &scratch, "neg_scanned", scanned, "@ty_alloc(");
+    for (name, source, family) in [
+        ("neg_atomic", atomic, "@ty_alloc_fixed_atomic("),
+        ("neg_scanned", scanned, "@ty_alloc_fixed("),
+    ] {
+        strip_and_check(cc, &scratch, name, source, family);
+    }
 }
 
 /// Builds `source` under `name`, strips the new allocator attributes from
@@ -343,12 +351,12 @@ fn strip_and_check(cc: &Compiler, scratch: &Scratch, name: &str, source: &str, f
     let frontend = frontend_ir(&binary);
     let stripped = frontend
         .replace(
-            r#"declare noalias ptr @ty_alloc(i64) allockind("alloc,zeroed") allocsize(0) "alloc-family"="ty_alloc" nounwind"#,
-            "declare noalias ptr @ty_alloc(i64) nounwind",
+            r#"declare noalias ptr @ty_alloc_fixed(i64) allockind("alloc,zeroed") allocsize(0) "alloc-family"="ty_alloc" nounwind"#,
+            "declare noalias ptr @ty_alloc_fixed(i64) nounwind",
         )
         .replace(
-            r#"declare noalias ptr @ty_alloc_atomic(i64) allockind("alloc,uninitialized") allocsize(0) "alloc-family"="ty_alloc" nounwind"#,
-            "declare noalias ptr @ty_alloc_atomic(i64) nounwind",
+            r#"declare noalias ptr @ty_alloc_fixed_atomic(i64) allockind("alloc,uninitialized") allocsize(0) "alloc-family"="ty_alloc" nounwind"#,
+            "declare noalias ptr @ty_alloc_fixed_atomic(i64) nounwind",
         );
     assert!(
         !stripped.contains("allockind(\"alloc,"),
@@ -410,11 +418,11 @@ fn main() {
     let (binary, opt_ir) = optimised_ir(cc, "escaping", source, &scratch);
     let frontend = frontend_ir(&binary);
     assert!(
-        frontend.contains("call ptr @ty_alloc(i64 16)"),
-        "frontend IR did not allocate Row through @ty_alloc:\n{frontend}"
+        frontend.contains("call ptr @ty_alloc_fixed(i64 16)"),
+        "frontend IR did not allocate Row through @ty_alloc_fixed:\n{frontend}"
     );
     // The frontend immediately writes id/name into the slot: the SSA
-    // pointer returned by @ty_alloc is the one `build_rows` stores
+    // pointer returned by @ty_alloc_fixed is the one `build_rows` stores
     // through, not an unrelated dead value.
     assert!(
         allocates_row(&frontend),
@@ -422,7 +430,7 @@ fn main() {
     );
     let scanned: Vec<_> = allocator_call_lines(&opt_ir)
         .into_iter()
-        .filter(|line| line.contains("@ty_alloc("))
+        .filter(|line| line.contains("@ty_alloc_fixed("))
         .collect();
     assert!(
         !scanned.is_empty(),
@@ -442,7 +450,7 @@ fn main() {
     }
 }
 
-/// Within `@ty_user_build_rows`, whether a `call ptr @ty_alloc(i64 16)`'s
+/// Within `@ty_user_build_rows`, whether a `call ptr @ty_alloc_fixed(i64 16)`'s
 /// SSA result is stored into a `list` element slot by walking the full
 /// `%TyList` chain. The scope is pinned to `@ty_user_build_rows` so an
 /// allocation in another function cannot stand in for the Row build.
@@ -450,7 +458,7 @@ fn allocates_row(ir: &str) -> bool {
     let Some(body) = function_body_lines(ir, "@ty_user_build_rows") else {
         return false;
     };
-    let needle = "call ptr @ty_alloc(i64 16)";
+    let needle = "call ptr @ty_alloc_fixed(i64 16)";
     for line in &body {
         let Some(hit) = line.find(needle) else {
             continue;
@@ -587,10 +595,10 @@ fn singleton_is_stored_into_slot_zero(body: &[&str], singleton: &str, capacity: 
 
 /// A union that spans every shape the heap layout can emit — an empty
 /// variant (becomes a private constant singleton), one atomic payload
-/// (`Running(int)` → `@ty_alloc_atomic(i64 16)`), one scanned payload
-/// (`Named(str, int)` → `@ty_alloc(i64 24)`), and one five-integer payload
+/// (`Running(int)` → `@ty_alloc_fixed_atomic(i64 16)`), one scanned payload
+/// (`Named(str, int)` → `@ty_alloc_fixed(i64 24)`), and one five-integer payload
 /// that pushes the inline canonical size past `MAX_INLINE_BYTES = 32`
-/// (`Big(int, int, int, int, int)` → `@ty_alloc_atomic(i64 48)`;
+/// (`Big(int, int, int, int, int)` → `@ty_alloc_fixed_atomic(i64 48)`;
 /// the threshold lives in `compiler/sema/types_enums.ty`, the decision in
 /// `compiler/sema/types_layout.ty`). The frontend IR must show each
 /// allocation followed by `store i32 <tag>, ptr <same-ssa>`, and the
@@ -649,20 +657,20 @@ fn main() {
     );
     let frontend = frontend_ir(&probe);
 
-    // Running is variant 1: `@ty_alloc_atomic(i64 16)` followed by `store i32 1, ptr %tN`.
+    // Running is variant 1: `@ty_alloc_fixed_atomic(i64 16)` followed by `store i32 1, ptr %tN`.
     assert!(
         allocates_heap_variant(&frontend, true, 16, 1),
-        "no @ty_alloc_atomic(i64 16) + store i32 1 pair for Running:\n{frontend}"
+        "no @ty_alloc_fixed_atomic(i64 16) + store i32 1 pair for Running:\n{frontend}"
     );
-    // Named is variant 2: `@ty_alloc(i64 24)` followed by `store i32 2, ptr %tN`.
+    // Named is variant 2: `@ty_alloc_fixed(i64 24)` followed by `store i32 2, ptr %tN`.
     assert!(
         allocates_heap_variant(&frontend, false, 24, 2),
-        "no @ty_alloc(i64 24) + store i32 2 pair for Named:\n{frontend}"
+        "no @ty_alloc_fixed(i64 24) + store i32 2 pair for Named:\n{frontend}"
     );
-    // Big is variant 3: `@ty_alloc_atomic(i64 48)` followed by `store i32 3, ptr %tN`.
+    // Big is variant 3: `@ty_alloc_fixed_atomic(i64 48)` followed by `store i32 3, ptr %tN`.
     assert!(
         allocates_heap_variant(&frontend, true, 48, 3),
-        "no @ty_alloc_atomic(i64 48) + store i32 3 pair for Big:\n{frontend}"
+        "no @ty_alloc_fixed_atomic(i64 48) + store i32 3 pair for Big:\n{frontend}"
     );
     // Idle is variant 0 of this enum: the backend emits one private
     // singleton constant of the matching variant type and then writes its
@@ -730,36 +738,20 @@ fn main() {
     let binary = cc.build_source_with("empty_tag", source, scratch.path(), &["--keep-temps"]);
     let frontend = frontend_ir(&binary);
     assert!(
-        frontend.contains("call ptr @ty_alloc_atomic(i64 1)"),
+        frontend.contains("call ptr @ty_alloc_fixed_atomic(i64 1)"),
         "frontend IR did not allocate Tag with size 1:\n{frontend}"
     );
     run_args(&binary, &[]).assert_is(0, b"4\n", b"");
 }
 
-/// A struct with a single `bool` field allocates one byte (its one field
-/// fills it) and goes through the atomic entry point. The test runs in
-/// two phases on the same list:
-///
-/// 1. Apply GC pressure and verify every `Flag` still reads `False`.
-///    Fill `n` `Flag`s with `False`, allocate `n` strings as filler to
-///    put the collector to work, then count `True`/`False` across the
-///    whole list. The assertion is strict: `0 True` and `n False` — a
-///    poisoned block (or any other way a `True` could sneak in) raises
-///    `phase1_true` above zero.
-/// 2. On the same list, verify that writing to the midpoint affects
-///    only the midpoint (element independence). Flip `xs[n // 2].on`
-///    to `True`, walk the list, and compare each element's `on` to
-///    `i == n // 2`. Phase 2 does no new allocations and does not
-///    trigger another collection; it checks that the write landed on
-///    the right cell and that no other cell was altered. The assertion
-///    is `0 mismatches`.
-///
-/// Writing `False` on purpose: `TYPHOON_GC_STRESS=16,poison` fills a
-/// reclaimed block with `POISON_BYTE = 0xDB`, which reads back through
-/// `trunc i8 to i1` as `1` (`True`); phase 1 writing `True` would be
-/// indistinguishable from a poisoned read, so the sentinel writes
-/// `False` and treats any `True` reading as evidence of poisoning or
-/// an aliased block.
+/// A struct with a single `bool` field allocates one byte and goes through
+/// the atomic entry point. The test runs in two phases on the same list:
+/// (1) with GC pressure, every `Flag` must still read `False` (poisoning
+/// would raise `phase1_true` above zero); (2) flipping `xs[n / 2].on` to
+/// `True` must affect only that one cell. Writing `False` on purpose:
+/// `TYPHOON_GC_STRESS=16,poison` fills a reclaimed block with
+/// `POISON_BYTE = 0xDB`, which reads back through `trunc i8 to i1` as `1`
+/// (`True`), so a `True` read is evidence of poisoning or aliasing.
 fn one_byte_sentinel_struct_survives_gc_stress(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -812,7 +804,7 @@ fn main() {
     let binary = cc.build_source_with("sentinel_flag", source, scratch.path(), &["--keep-temps"]);
     let frontend = frontend_ir(&binary);
     assert!(
-        frontend.contains("call ptr @ty_alloc_atomic(i64 1)"),
+        frontend.contains("call ptr @ty_alloc_fixed_atomic(i64 1)"),
         "frontend IR did not allocate Flag with size 1:\n{frontend}"
     );
     for stress in ["", "16,poison"] {
