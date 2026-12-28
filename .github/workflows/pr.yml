@@ -349,8 +349,9 @@ jobs:
   # stage0, the compiler of the release that .github/bootstrap-seed.json pins by
   # its SHA-256, builds stage1, which builds stage2, which builds stage3. These
   # three must emit the same IR for compiler/main.ty and stage2 must equal stage3
-  # byte for byte; stage1 and stage2 must pass the native golden suite. The run
-  # writes its timings and hashes to $GITHUB_STEP_SUMMARY.
+  # byte for byte; stage1 and stage2 must pass the native golden suite, and
+  # stage2 the native integration tests, those that need a PID namespace
+  # included. The run writes its timings and hashes to $GITHUB_STEP_SUMMARY.
   bootstrap:
     name: bootstrap
     runs-on: ubuntu-latest
@@ -393,10 +394,14 @@ jobs:
       - name: Build runtime (release)
         run: cargo build --release --locked -p typhoon-runtime
 
-      - name: Build the golden suite
-        run: cargo test --locked -p typhoon-golden --test golden --no-run
+      - name: Build the native test suites
+        run: |
+          cargo test --locked -p typhoon-golden \
+            --test golden --test native_integration --test std_http_flood --no-run
 
-      - name: Run full stage0 → stage3 bootstrap and golden verification
+      - name: Run full stage0 → stage3 bootstrap and the native test suites
+        env:
+          TYPHOON_REQUIRE_PID_NS: "1"
         run: |
           python3 .github/scripts/bootstrap.py \
             --seed \
