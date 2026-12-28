@@ -63,9 +63,11 @@ their builtin string-keyed table, and both sort the small tables by a
 `(-count, key)` order. The differences are in the data structures, not the program:
 
 - **Slicing.** A Go substring shares the sequence's bytes; a Typhoon `str` carries its
-  `{byte_len, char_len}` header in front of its bytes, so `seq[i:i + k]` allocates a
-  `16 + k` byte block (Boehm `GC_malloc_atomic`). A one-letter ASCII slice comes from
-  the runtime's static table instead, so the `k = 1` pass allocates nothing.
+  `{byte_len, char_len}` header in front of its bytes, so a slice is a new `16 + k` byte
+  block. `key` is only ever a key of the table here, so the compiler keeps the slice
+  unevaluated and the runtime probes with the bytes of `seq`
+  (`ty_dict_find_str_slice` / `ty_dict_insert_str_slice`): only a key that is new to
+  the table is allocated.
 - **The table.** Typhoon's `dict` is an insertion-ordered compact table
   (`crates/runtime/src/dict.rs`): an append-only entry array `{hash, key, value}` plus
   a linear-probing index whose slots carry 32 bits of the hash, so a probe touches an
@@ -76,7 +78,8 @@ their builtin string-keyed table, and both sort the small tables by a
 
 ## Results
 
-Three separate runs of `./run.sh` (3 or 5 timed runs each) gave **0.91x, 0.99x and
+These are from before the slice-key lookup above; [`../README.md`](../README.md) has the
+current numbers. Three separate runs of `./run.sh` (3 or 5 timed runs each) gave **0.91x, 0.99x and
 1.07x** (go 1.956 s / typhoon 1.771 s, go 1.182 s / typhoon 1.167 s, go 1.076 s /
 typhoon 1.148 s):
 comfortably inside the `<= 1.5x` M3 target, and around parity. Every other benchmark

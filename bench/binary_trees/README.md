@@ -34,8 +34,8 @@ the allocator and the GC: the arithmetic is one `is None` test and one add per n
 
 - Go baseline: **1.499 s** (median of 5, Apple M4, go1.27.1).
 - The target is `<= 2.0x`, not `<= 1.0x`: DESIGN section 2.2 concedes the point for the
-  Boehm phase (M2) and asks for `<= 1.0x` only after escape analysis lands (M5). Every
-  node here escapes into a tree, so Go cannot stack-allocate them either; what Go has
+  Boehm phase (M2) and asks for `<= 1.0x` only in M5. Every node here escapes into a
+  tree, so escape analysis has nothing to put on the stack, in either language; what Go has
   and typhoon does not is a per-P bump allocator and a precise concurrent collector,
   against Boehm's general-purpose allocator and conservative stop-the-world mark-sweep.
 - `Node.left` / `Node.right` are `Node | None` — a nullable struct reference narrowed by
