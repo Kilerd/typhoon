@@ -392,13 +392,29 @@ loaded from that file's directory (`import geo.shapes` reads
 `geo/shapes.ty`), and its `fn main()` is the entry point. Any module can be
 compiled as an entry file on its own; its own `main` then runs.
 
-`fmt` accepts one or more files or directories (directories are walked
-recursively; hidden entries and `target` are skipped; symbolic links are
-not followed). Rewrites are atomic — a stage file in the same directory is
-written in full, then renamed over the target — and a file whose output
-matches its current bytes is left untouched (its mtime is preserved).
-`--check` and `--stdout` are mutually exclusive; `-` must be the only path.
-A file that fails to parse is reported and left untouched.
+`fmt` accepts one or more files or directories. Directories are walked
+recursively; hidden entries, `target/` and any entry that is a symbolic
+link are skipped, and the walker resolves every path one component at a
+time with `O_NOFOLLOW` so an intermediate link (`alias/x.ty`, a trailing
+slash on a directory link, `alias/.`) is refused along with the file or
+directory it names. Explicit paths may use any name — the `.ty` filter
+applies only to directory discovery; when a user names a file directly,
+its extension is not checked. Rewrites are atomic — a staging file in the
+same directory is written in full, its mode is `fchmod`-ed back to the
+source's original permission bits (`0o600` and `0o755` survive without
+`umask` widening or `S_IX*` loss), the parent fd re-opens the source and
+verifies `(dev, ino, mode, bytes)` match, then `renameat` publishes it —
+and a file whose output matches its current bytes is left untouched (its
+mtime is preserved). The formatter refuses to replace a read-only source
+file, a file with more than one hard link (replacement would silently sever
+the link relationship), and any path whose contents changed between the
+snapshot and the final verification.
+`--check` and `--stdout` are mutually exclusive; `--check` cannot read
+from stdin (`-`); `--stdout` takes exactly one input file and defaults to
+pure stdout output (no on-disk write). `-` must be the only argument when
+used, and always reads from stdin. A file that fails to parse is reported
+and left untouched; a `--check` run bails on the first I/O failure it hits
+rather than silently mislabelling later files.
 
 Exit codes depend on the subcommand:
 
