@@ -188,10 +188,10 @@ fn allocates_heap_variant(ir: &str, atomic: bool, size: u32, tag: u32) -> bool {
 
 /// A loop that builds and reads a short-lived atomic struct (pure scalar
 /// fields) once per iteration: the frontend IR allocates it through the
-/// atomic entry point, and `clang -O2` with the allocator attributes must
-/// erase both `@ty_alloc_fixed` and `@ty_alloc_atomic` calls from the optimised
-/// IR (DESIGN §5.2). The iteration count comes from the command line, so
-/// the loop cannot be constant-folded.
+/// atomic fixed entry point, and `clang -O2` with the allocator attributes
+/// must erase every allocator call from the optimised IR (DESIGN §5.2).
+/// The iteration count comes from the command line, so the loop cannot be
+/// constant-folded.
 fn atomic_struct_in_a_loop_is_removed_at_o2(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -221,7 +221,7 @@ fn main() {
     let frontend = frontend_ir(&binary);
     assert!(
         frontend.contains("call ptr @ty_alloc_fixed_atomic(i64 16)"),
-        "frontend IR did not allocate Pair through @ty_alloc_atomic:\n{frontend}"
+        "frontend IR did not allocate Pair through @ty_alloc_fixed_atomic:\n{frontend}"
     );
     let remaining = allocator_call_lines(&opt_ir);
     assert!(
@@ -237,9 +237,8 @@ fn main() {
 }
 
 /// A loop that builds and reads a short-lived struct with a pointer field
-/// (a `str`): the frontend IR goes through the scanned entry point, and
-/// `clang -O2` must erase both `@ty_alloc_fixed` and `@ty_alloc_atomic` calls
-/// from the optimised IR.
+/// (a `str`): the frontend IR goes through the scanned fixed entry point,
+/// and `clang -O2` must erase every allocator call from the optimised IR.
 fn scanned_struct_in_a_loop_is_removed_at_o2(cc: &Compiler) {
     let source = r#"
 import std.env;

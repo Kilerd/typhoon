@@ -1,7 +1,6 @@
 //! Tests for the custom-kind fast path behind `ty_alloc_fixed[_atomic]`
-//! (DESIGN §5.2): no interior-pointer padding, correct chain-safety
-//! guards for both kinds, exact bucket rounding, and survival under
-//! `TYPHOON_GC_STRESS`. Mounted from `alloc_elision.rs` via `#[path]`.
+//! (DESIGN §5.2): no padding, chain-safety guards for both kinds,
+//! exact bucket rounding, survival under `TYPHOON_GC_STRESS`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,20 +16,22 @@ use crate::scratch::Scratch;
 const LIMIT: Duration = Duration::from_secs(60);
 const CLANG_LIMIT: Duration = Duration::from_secs(60);
 
-/// Base probe fixture: measurement helpers without any
-/// `__attribute__((constructor))` so these probes do not disturb the
-/// start-callback or the per-size cache. Every probe takes integers
-/// only.
+/// Base probe fixture: measurement helpers with no `constructor`,
+/// so these probes do not disturb the start-callback or per-size
+/// cache. Every probe takes integers only.
 const BASE_PROBE_C: &str = r#"
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 
+typedef void (*gc_start_cb)(void);
+
 extern size_t GC_size(const void *obj);
 extern int GC_get_all_interior_pointers(void);
 extern unsigned long GC_get_gc_no(void);
 extern void GC_gcollect(void);
-extern void *(*GC_get_start_callback(void))(void);
+extern gc_start_cb GC_get_start_callback(void);
+extern void GC_set_start_callback(gc_start_cb cb);
 extern void *ty_alloc_fixed(size_t);
 extern void *ty_alloc_fixed_atomic(size_t);
 extern void *ty_alloc(size_t);
@@ -72,25 +73,47 @@ int64_t probe_edge_atom(int64_t size) {
     return (int64_t)GC_size(ty_alloc_fixed_atomic((size_t)size));
 }
 
-/// Allocate `n` scanned blocks of `size`, writing `0xAA` to every byte
-/// of each, and discard all references. After an explicit
-/// `GC_gcollect`, allocate `m` more at the same size and read every
-/// byte through `volatile` — any non-zero byte raises `dirty`.
-int64_t probe_scanned_zero_after_reuse(int64_t size, int64_t n, int64_t m) {
+/// Write-dirty + reuse. A `noinline` helper writes `0xAA` and
+/// returns `~(uintptr_t)p` so the conservative scan sees no pointer.
+/// Stack scrub + forced GC (asserts gc_no advanced), then search for
+/// a reused tag that reads back zero. 1 success, 0 no reuse, -1
+/// dirty, -2 gc_no did not advance.
+__attribute__((noinline))
+static uintptr_t probe_alloc_write_tag(int64_t size) {
     size_t sz = (size_t)size;
-    for (int64_t i = 0; i < n; i++) {
-        unsigned char *p = (unsigned char *)ty_alloc_fixed(sz);
-        memset(p, 0xAA, sz);
-    }
+    unsigned char *p = (unsigned char *)ty_alloc_fixed(sz);
+    for (size_t j = 0; j < sz; j++) { p[j] = 0xAA; }
+    return ~(uintptr_t)p;
+}
+
+__attribute__((noinline))
+static void probe_scrub_stack(void) {
+    volatile uintptr_t buf[512];
+    for (int i = 0; i < 512; i++) { buf[i] = 0; }
+    __asm__ __volatile__("" :: "r"(buf) : "memory");
+}
+int64_t probe_scanned_dirty_reuse(int64_t size, int64_t max_attempts) {
+    size_t sz = (size_t)size;
+    unsigned long gc_no_before = GC_get_gc_no();
+    enum { CAND = 256 };
+    uintptr_t tags[CAND];
+    for (int i = 0; i < CAND; i++) { tags[i] = probe_alloc_write_tag(size); }
+    probe_scrub_stack();
     GC_gcollect();
-    int64_t dirty = 0;
-    for (int64_t i = 0; i < m; i++) {
-        volatile unsigned char *p = (volatile unsigned char *)ty_alloc_fixed(sz);
-        for (size_t j = 0; j < sz; j++) {
-            if (p[j] != 0) { dirty++; break; }
+    if (GC_get_gc_no() <= gc_no_before) { return -2; }
+    for (int64_t attempt = 0; attempt < max_attempts; attempt++) {
+        volatile unsigned char *q = (volatile unsigned char *)ty_alloc_fixed(sz);
+        uintptr_t qt = ~(uintptr_t)q;
+        for (int i = 0; i < CAND; i++) {
+            if (tags[i] == qt) {
+                for (size_t j = 0; j < sz; j++) {
+                    if (q[j] != 0) { return -1; }
+                }
+                return 1;
+            }
         }
     }
-    return dirty;
+    return 0;
 }
 
 /// Allocate `n` scanned blocks of `size` and check every byte reads 0
@@ -109,54 +132,25 @@ int64_t probe_scanned_zero_before_write(int64_t size, int64_t n) {
     return nonzero;
 }
 
-/// Allocate a stack-local array of `N <= 32` live scanned blocks at
-/// `size`, write a unique interleaved pattern, verify it reads back,
-/// and count distinct addresses. Returns `n` on success; a negative
-/// value if any byte did not match.
-int64_t probe_alive_distinct_self(int64_t size, int64_t n) {
-    void *kept[32];
-    size_t sz = (size_t)size;
-    if (n > 32) { return -999; }
-    for (int64_t i = 0; i < n; i++) {
-        unsigned char *p = (unsigned char *)ty_alloc_fixed(sz);
-        for (size_t j = 0; j < sz; j++) {
-            p[j] = (unsigned char)(((i & 0xf) << 4) | (j & 0xf));
-        }
-        kept[i] = p;
-    }
-    for (int64_t i = 0; i < n; i++) {
-        unsigned char *p = (unsigned char *)kept[i];
-        for (size_t j = 0; j < sz; j++) {
-            if (p[j] != (unsigned char)(((i & 0xf) << 4) | (j & 0xf))) { return -1; }
-        }
-    }
-    int64_t distinct = 0;
-    for (int64_t i = 0; i < n; i++) {
-        int uniq = 1;
-        for (int64_t k = 0; k < i; k++) {
-            if (kept[i] == kept[k]) { uniq = 0; break; }
-        }
-        distinct += uniq;
-    }
-    return distinct;
-}
-
-/// Allocate one `size`-byte block (scanned when `atomic == 0`, else
-/// atomic), then register a no-op finalizer and ask Boehm for the one
-/// that was already there. Returns 1 if the previous finalizer was
-/// non-null (poison mode), 0 otherwise.
+/// Classify the prior-finalizer report with presetted sentinel
+/// outputs. Returns 1 with poison (prior fn+cd), 0 without (both
+/// nulled); -1 sentinel preserved, -2/-3 inconsistent half-sets.
+static void probe_sentinel_fn(void *obj, void *data) { (void)obj; (void)data; }
 static void probe_noop_finalizer(void *obj, void *data) { (void)obj; (void)data; }
 int64_t probe_had_prior_finalizer(int64_t size, int64_t atomic) {
     void *p = atomic ? ty_alloc_fixed_atomic((size_t)size)
                      : ty_alloc_fixed((size_t)size);
-    void (*old_fn)(void *, void *) = probe_noop_finalizer;
-    void *old_cd = NULL;
+    void (*old_fn)(void *, void *) = probe_sentinel_fn;
+    void *old_cd = (void *)(uintptr_t)0x1;
     GC_register_finalizer_no_order(p, probe_noop_finalizer, NULL, &old_fn, &old_cd);
-    return old_fn != NULL ? 1 : 0;
+    if (old_fn == probe_sentinel_fn) { return -1; }
+    if (old_fn == NULL) {
+        return old_cd == NULL ? 0 : -2;
+    }
+    return old_cd != NULL ? 1 : -3;
 }
 
-/// Stress-count: snap `GC_get_gc_no` before and after `n` scanned
-/// (or atomic) allocations and return the delta.
+/// Stress-count: gc_no delta across `n` scanned/atomic allocations.
 int64_t probe_stress_count_scan(int64_t n) {
     unsigned long before = GC_get_gc_no();
     for (int64_t i = 0; i < n; i++) { (void)ty_alloc_fixed(16); }
@@ -168,24 +162,174 @@ int64_t probe_stress_count_atom(int64_t n) {
     return (int64_t)(GC_get_gc_no() - before);
 }
 
-/// Build a scanned 16-byte chain where only word 1 links to the next
-/// node, walk it across a forced `GC_gcollect`, return the sum of
-/// markers. Any miscollected node inflates the sum.
+struct FixedChainNode { int64_t marker; struct FixedChainNode *tail; };
+
+/// Build a scanned 16-byte tail-pointer chain, walk it across a
+/// forced `GC_gcollect`. Asserts `sizeof(Node) == 16`,
+/// `offsetof(Node, tail) == 8`, `GC_size == 16` at head/middle/tail,
+/// `GC_get_gc_no` strictly advanced, exact node count. Returns the
+/// marker sum on success, a negative sentinel per failing assert.
 int64_t probe_scanned_chain_survival(int64_t n) {
-    struct Node { int64_t marker; struct Node *tail; };
-    struct Node *head = (struct Node *)ty_alloc_fixed(sizeof(struct Node));
+    if (sizeof(struct FixedChainNode) != 16) { return -1; }
+    if (offsetof(struct FixedChainNode, tail) != 8) { return -2; }
+    struct FixedChainNode *head =
+        (struct FixedChainNode *)ty_alloc_fixed(sizeof(struct FixedChainNode));
     head->marker = 0; head->tail = NULL;
-    struct Node *cur = head;
+    struct FixedChainNode *cur = head;
+    struct FixedChainNode *mid = NULL;
     for (int64_t i = 1; i < n; i++) {
-        struct Node *next = (struct Node *)ty_alloc_fixed(sizeof(struct Node));
+        struct FixedChainNode *next =
+            (struct FixedChainNode *)ty_alloc_fixed(sizeof(struct FixedChainNode));
         next->marker = i; next->tail = NULL;
         cur->tail = next;
         cur = next;
+        if (i == n / 2) { mid = next; }
     }
+    if (GC_size(head) != 16) { return -3; }
+    if (mid != NULL && GC_size(mid) != 16) { return -4; }
+    if (GC_size(cur) != 16) { return -5; }
+    unsigned long gc_no_before = GC_get_gc_no();
     GC_gcollect();
+    if (GC_get_gc_no() <= gc_no_before) { return -6; }
     int64_t sum = 0;
-    for (struct Node *p = head; p != NULL; p = p->tail) { sum += p->marker; }
+    int64_t count = 0;
+    for (struct FixedChainNode *p = head; p != NULL; p = p->tail) {
+        sum += p->marker;
+        count++;
+    }
+    if (count != n) { return -7; }
     return sum;
+}
+
+/// Continuous sweep 0..=129 on both entry points, 4 live blocks per
+/// (size, kind). Unique byte pattern per slot, exact bucket `GC_size`
+/// for `sz <= 128` (`>= 129` for `sz == 129`), pairwise distinct
+/// addresses across all `2 * 130 * 4`. 1 on success, negative on fail.
+int64_t probe_dual_entry_continuous_hold(void) {
+    enum { N = 130, K = 4 };
+    void *scan[N][K];
+    void *atom[N][K];
+    for (int sz = 0; sz < N; sz++) {
+        for (int i = 0; i < K; i++) {
+            scan[sz][i] = ty_alloc_fixed((size_t)sz);
+            atom[sz][i] = ty_alloc_fixed_atomic((size_t)sz);
+            if (sz > 0) {
+                unsigned char *s = (unsigned char *)scan[sz][i];
+                unsigned char *a = (unsigned char *)atom[sz][i];
+                for (int j = 0; j < sz; j++) {
+                    unsigned char pat =
+                        (unsigned char)((sz & 0xff) ^ (i & 0xff) ^ (j & 0xff));
+                    s[j] = pat;
+                    a[j] = (unsigned char)(pat ^ 0xA5);
+                }
+            }
+        }
+    }
+    // Pattern readback.
+    for (int sz = 1; sz < N; sz++) {
+        for (int i = 0; i < K; i++) {
+            unsigned char *s = (unsigned char *)scan[sz][i];
+            unsigned char *a = (unsigned char *)atom[sz][i];
+            for (int j = 0; j < sz; j++) {
+                unsigned char pat =
+                    (unsigned char)((sz & 0xff) ^ (i & 0xff) ^ (j & 0xff));
+                if (s[j] != pat) { return -(sz * 100 + i); }
+                if (a[j] != (unsigned char)(pat ^ 0xA5)) {
+                    return -(1000 + sz * 10 + i);
+                }
+            }
+        }
+    }
+    // Exact GC_size for `sz <= 128`, `>= 129` for `sz == 129`.
+    static const size_t BUCKETS[8] = {16, 32, 48, 64, 80, 96, 112, 128};
+    for (int sz = 0; sz < N; sz++) {
+        for (int i = 0; i < K; i++) {
+            size_t ss = GC_size(scan[sz][i]);
+            size_t aa = GC_size(atom[sz][i]);
+            if (sz <= 128) {
+                int idx = sz == 0 ? 0 : (int)(((size_t)sz - 1) >> 4);
+                if (ss != BUCKETS[idx]) { return -2000 - sz; }
+                if (aa != BUCKETS[idx]) { return -3000 - sz; }
+            } else {
+                if (ss < 129) { return -4000 - sz; }
+                if (aa < 129) { return -5000 - sz; }
+            }
+        }
+    }
+    // Pairwise distinct addresses across the full 2 * N * K set.
+    void *all[2 * N * K];
+    int m = 0;
+    for (int sz = 0; sz < N; sz++) {
+        for (int i = 0; i < K; i++) {
+            all[m++] = scan[sz][i];
+            all[m++] = atom[sz][i];
+        }
+    }
+    for (int a = 0; a < m; a++) {
+        for (int b = a + 1; b < m; b++) {
+            if (all[a] == all[b]) { return -6000 - a; }
+        }
+    }
+    return 1;
+}
+
+static void probe_dummy_start_cb(void) {}
+
+/// Callback-swap safety: prime scanned + atomic bucket chains, swap
+/// the start callback to a dummy, force a `GC_gcollect` (asserting
+/// `GC_get_gc_no()` advanced), restore the original callback, then
+/// re-allocate from both buckets. Holds all blocks live, verifies
+/// distinct addresses pairwise, and that the content of each block
+/// survives. Returns 1 on success, negative sentinel otherwise.
+int64_t probe_swap_callback_sequence(void) {
+    enum { WARM = 8, FRESH = 8 };
+    void *scan_warm[WARM];
+    void *atom_warm[WARM];
+    // Prime caches with blocks we will not keep alive past the swap.
+    for (int i = 0; i < WARM; i++) {
+        scan_warm[i] = ty_alloc_fixed(16);
+        atom_warm[i] = ty_alloc_fixed_atomic(16);
+        ((unsigned char *)scan_warm[i])[0] = (unsigned char)(0x80 | i);
+        ((unsigned char *)atom_warm[i])[0] = (unsigned char)(0xC0 | i);
+    }
+    // Swap in dummy callback, force a collection, restore.
+    gc_start_cb orig = GC_get_start_callback();
+    GC_set_start_callback(probe_dummy_start_cb);
+    unsigned long gc_no_before = GC_get_gc_no();
+    GC_gcollect();
+    if (GC_get_gc_no() <= gc_no_before) { return -1; }
+    GC_set_start_callback(orig);
+    // Re-pop from the same buckets, hold all live.
+    void *scan_fresh[FRESH];
+    void *atom_fresh[FRESH];
+    for (int i = 0; i < FRESH; i++) {
+        scan_fresh[i] = ty_alloc_fixed(16);
+        atom_fresh[i] = ty_alloc_fixed_atomic(16);
+        ((unsigned char *)scan_fresh[i])[7] = (unsigned char)(0x10 | i);
+        ((unsigned char *)atom_fresh[i])[7] = (unsigned char)(0x20 | i);
+    }
+    // Pattern readback on fresh blocks.
+    for (int i = 0; i < FRESH; i++) {
+        if (((unsigned char *)scan_fresh[i])[7] != (unsigned char)(0x10 | i)) {
+            return -2;
+        }
+        if (((unsigned char *)atom_fresh[i])[7] != (unsigned char)(0x20 | i)) {
+            return -3;
+        }
+    }
+    // Pairwise distinct across fresh ∪ fresh.
+    void *all[2 * FRESH];
+    int m = 0;
+    for (int i = 0; i < FRESH; i++) {
+        all[m++] = scan_fresh[i];
+        all[m++] = atom_fresh[i];
+    }
+    for (int a = 0; a < m; a++) {
+        for (int b = a + 1; b < m; b++) {
+            if (all[a] == all[b]) { return -4; }
+        }
+    }
+    return 1;
 }
 
 /// Allocate one 16 B scanned (or atomic) block, record its `GC_size`
@@ -209,18 +353,19 @@ int64_t probe_atomic_cross_gc(void) {
 
 /// Preinstall fixture: a C constructor pre-registers its own start
 /// callback before `ty_rt_init`. Only the preinstalled-callback test
-/// uses this source; every other probe binary links `BASE_PROBE_C` so
-/// the per-size cache is on.
+/// links this; every other binary uses `BASE_PROBE_C`.
 const PREINSTALL_PROBE_C: &str = r#"
 #include <stdint.h>
 #include <stddef.h>
 
+typedef void (*gc_start_cb)(void);
+
 extern void GC_init(void);
-extern void GC_set_start_callback(void (*cb)(void));
+extern void GC_set_start_callback(gc_start_cb cb);
 extern void GC_gcollect(void);
 extern size_t GC_size(const void *obj);
 extern void *ty_alloc_fixed(size_t);
-extern void *(*GC_get_start_callback(void))(void);
+extern gc_start_cb GC_get_start_callback(void);
 
 static volatile int64_t PREINSTALLED_TICKS = 0;
 static void (*PREINSTALLED_CALLBACK)(void) = 0;
@@ -253,13 +398,14 @@ pub(super) fn tests() -> Vec<Test> {
         tail_word_pointer_in_16byte_struct_survives_gc_stress,
         atomic_fixed_struct_contents_survive_gc_stress,
         edge_sizes_0_to_129_round_to_expected_buckets,
-        every_bucket_size_blocks_are_live_distinct_and_patterned,
+        continuous_sweep_holds_both_kinds_live,
         scanned_blocks_are_zero_before_write_across_refills,
-        scanned_blocks_are_zero_after_reuse,
+        scanned_block_is_reused_after_collection_and_reads_as_zero,
         impossibly_large_request_exits_with_code_101,
         scanned_bucket_chain_survives_cross_gc,
         atomic_bucket_chain_survives_cross_gc,
         scanned_chain_walk_survives_internal_collection,
+        callback_swap_sequence_safe_under_cache_fallback,
         scanned_stress_counts_collections,
         atomic_stress_counts_collections,
         poison_finalizer_is_registered_only_with_poison_mode,
@@ -333,9 +479,8 @@ fn build_with_probe(cc: &Compiler, name: &str, source: &str) -> (Scratch, PathBu
     build_with_probe_fixture(cc, name, source, Fixture::Base)
 }
 
-/// Baseline sanity: the base probe fixture observes the runtime's own
-/// start callback installed. Every later base-fixture test relies on
-/// this invariant for the per-size cache to be on.
+/// Baseline sanity: the base fixture sees the runtime's start
+/// callback installed, so the per-size cache is on everywhere.
 fn base_probe_sees_drain_callback_installed(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -383,9 +528,8 @@ fn main() {
     run_args(&binary, &[]).assert_is(0, b"16 32 32 64 112\n", b"");
 }
 
-/// The default kinds keep the one trailing byte of padding
-/// `GC_all_interior_pointers = 1` requires. Covers both entry points
-/// so the probe functions are not dead code.
+/// Default kinds keep the one trailing byte of padding that
+/// `GC_all_interior_pointers = 1` requires. Covers both entry points.
 fn default_kind_keeps_padding(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -454,10 +598,10 @@ fn main() {
     }
 }
 
-/// A chain of 16-byte scanned structs with the tail pointer in word 1
-/// survives repeated collections. The scanned kind's full-length
-/// descriptor keeps the tail word visible to the collector; the test
-/// runs under `TYPHOON_GC_STRESS=16,poison` as well.
+/// 16-byte scanned chain with the tail pointer in word 1 survives
+/// repeated collections. The scanned kind's full-length descriptor
+/// keeps the tail word visible to the collector. Also runs under
+/// `TYPHOON_GC_STRESS=16,poison`.
 fn tail_word_pointer_in_16byte_struct_survives_gc_stress(cc: &Compiler) {
     let source = r#"
 struct Node { marker: int, tail: Node | None }
@@ -586,33 +730,27 @@ fn main() {
     }
 }
 
-/// Hold 16 scanned blocks live per bucket size, write an interleaved
-/// pattern and read it back, confirm the pointers are pairwise
-/// distinct. The whole handshake is C-side, so `-O2` cannot elide the
-/// allocation. Runs under plain and both `=16` / `=16,poison` modes.
-fn every_bucket_size_blocks_are_live_distinct_and_patterned(cc: &Compiler) {
+/// Continuous 0..=129 sweep on both entry points, 4 live blocks
+/// per (size, kind). The C probe writes a unique pattern per
+/// (size, slot, kind, byte), reads it back, asserts exact bucket
+/// `GC_size` (`>= 129` for size 129), and pairwise distinct
+/// addresses across all `2 * 130 * 4` pointers.
+fn continuous_sweep_holds_both_kinds_live(cc: &Compiler) {
     let source = r#"
-import std.env;
 @link("probe.o")
-extern gc_probe { fn probe_alive_distinct_self(size: int, n: int) -> int; }
-fn main() {
-    let args = env.args();
-    let size = int.parse(args[0]).expect("size");
-    print(gc_probe.probe_alive_distinct_self(size, 16));
-}
+extern gc_probe { fn probe_dual_entry_continuous_hold() -> int; }
+fn main() { print(gc_probe.probe_dual_entry_continuous_hold()); }
 "#;
-    let (_scratch, binary) = build_with_probe(cc, "alive_distinct", source);
-    for &size in &[16i64, 32, 48, 64, 80, 96, 112, 128] {
-        let size_s = size.to_string();
-        for stress in ["", "16", "16,poison"] {
-            run_with_stress(&binary, stress, &[&size_s]).assert_is(0, b"16\n", b"");
-        }
-    }
+    let (_scratch, binary) = build_with_probe(cc, "continuous_sweep", source);
+    // Plain mode only: exact-bucket `GC_size` only holds on the
+    // bucket path. `TYPHOON_GC_STRESS` routes every allocation
+    // through `GC_malloc_kind`, which pads non-bucket sizes.
+    run_args(&binary, &[]).assert_is(0, b"1\n", b"");
 }
 
-/// Scanned blocks read as all-zero before the first write across
-/// in-bucket and above-bucket sizes, with the per-block count large
-/// enough to force multiple chain refills.
+/// Scanned blocks read as all-zero before any write, across both
+/// in-bucket and above-bucket sizes, with counts large enough to
+/// force multiple chain refills.
 fn scanned_blocks_are_zero_before_write_across_refills(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -642,27 +780,28 @@ fn main() {
     }
 }
 
-/// Write `0xAA` into N scanned blocks, drop all references, force a
-/// GC, allocate M more at the same size — every byte must still read
-/// as 0. Covers the "block comes back to the cache" case.
-fn scanned_blocks_are_zero_after_reuse(cc: &Compiler) {
+/// Reuse evidence: a `noinline` helper writes `0xAA` to a scanned
+/// block and returns `~(uintptr_t)p` (an obfuscated pattern the
+/// collector cannot mistake for a root). The caller forces a GC,
+/// asserts `GC_get_gc_no()` advanced, then re-allocates until one
+/// request lands at the original address and reads every byte as
+/// zero. Runs under plain / `=16` / `=16,poison`.
+fn scanned_block_is_reused_after_collection_and_reads_as_zero(cc: &Compiler) {
     let source = r#"
 import std.env;
 @link("probe.o")
 extern gc_probe {
-    fn probe_scanned_zero_after_reuse(size: int, n: int, m: int) -> int;
+    fn probe_scanned_dirty_reuse(size: int, max_attempts: int) -> int;
 }
 fn main() {
     let args = env.args();
     let size = int.parse(args[0]).expect("size");
-    let n = int.parse(args[1]).expect("n");
-    let m = int.parse(args[2]).expect("m");
-    print(gc_probe.probe_scanned_zero_after_reuse(size, n, m));
+    print(gc_probe.probe_scanned_dirty_reuse(size, 65536));
 }
 "#;
-    let (_scratch, binary) = build_with_probe(cc, "zero_after_reuse", source);
-    for stress in ["", "16"] {
-        run_with_stress(&binary, stress, &["16", "256", "128"]).assert_is(0, b"0\n", b"");
+    let (_scratch, binary) = build_with_probe(cc, "dirty_reuse", source);
+    for stress in ["", "16", "16,poison"] {
+        run_with_stress(&binary, stress, &["16"]).assert_is(0, b"1\n", b"");
     }
 }
 
@@ -686,10 +825,9 @@ fn main() {
     );
 }
 
-/// Scanned bucket survives one explicit `GC_gcollect` between two
-/// 16 B allocations: the first's `GC_size` is exactly 16 and the
-/// second allocation's address differs. No stress, no preinstalled
-/// callback — the straight path through the per-size cache.
+/// Scanned bucket survives one `GC_gcollect` between two 16 B
+/// allocations: first `GC_size == 16`, second's address differs.
+/// No stress, no preinstalled callback.
 fn scanned_bucket_chain_survives_cross_gc(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -701,10 +839,10 @@ fn main() { print(gc_probe.probe_scanned_cross_gc()); }
     run_args(&binary, &[]).assert_is(0, b"161\n", b"");
 }
 
-/// Atomic bucket chain survives one explicit `GC_gcollect` — the
-/// `drain_fixed_heads` callback combined with the `atomic_gc_no`
-/// guard rejects any chain whose collection count has changed, so
-/// the pop falls back to `GC_malloc_kind` without dereferencing `*p`.
+/// Atomic bucket chain survives one `GC_gcollect` — the drain
+/// callback together with the per-kind `gc_no` guard rejects any
+/// chain whose collection count has changed, so the pop falls back
+/// to `GC_malloc_kind` without dereferencing `*p`.
 fn atomic_bucket_chain_survives_cross_gc(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -715,9 +853,10 @@ fn main() { print(gc_probe.probe_atomic_cross_gc()); }
     run_args(&binary, &[]).assert_is(0, b"161\n", b"");
 }
 
-/// A 1024-node scanned chain walked across a forced `GC_gcollect`:
-/// every node must survive through its tail-word pointer, so the
-/// sum is `0 + 1 + ... + 1023 = 523776`.
+/// 1024-node scanned chain across a forced GC. The C probe asserts
+/// `sizeof(Node) == 16`, `offsetof(Node, tail) == 8`, `GC_size ==
+/// 16` at head/middle/tail, `GC_get_gc_no` advanced, exact node
+/// count 1024 and sum `523776`.
 fn scanned_chain_walk_survives_internal_collection(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -728,8 +867,23 @@ fn main() { print(gc_probe.probe_scanned_chain_survival(1024)); }
     run_args(&binary, &[]).assert_is(0, b"523776\n", b"");
 }
 
-/// A stress run over a pure `ty_alloc_fixed` loop must cross
-/// `GC_get_gc_no()` many more times than a plain run.
+/// Swap-callback safety: prime scanned + atomic chains, swap the
+/// start callback to a dummy, force a collection, restore, re-pop.
+/// The per-kind `gc_no` guard must keep the pop under the dummy
+/// callback safe — else the atomic chain past the head dangles.
+fn callback_swap_sequence_safe_under_cache_fallback(cc: &Compiler) {
+    let source = r#"
+@link("probe.o")
+extern gc_probe { fn probe_swap_callback_sequence() -> int; }
+fn main() { print(gc_probe.probe_swap_callback_sequence()); }
+"#;
+    let (_scratch, binary) = build_with_probe(cc, "swap_cb", source);
+    run_args(&binary, &[]).assert_is(0, b"1\n", b"");
+}
+
+/// A stress run over a pure `ty_alloc_fixed` loop crosses
+/// `GC_get_gc_no` at least `1024 / 16 = 64` times; plain still
+/// exits 0.
 fn scanned_stress_counts_collections(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -744,8 +898,9 @@ fn main() { print(gc_probe.probe_stress_count_scan(1024)); }
         .trim()
         .parse()
         .expect("int");
-    assert!(delta >= 50, "stress scan: {delta} < 50");
+    assert!(delta >= 64, "stress scan: {delta} < 64");
     let plain = run_args(&binary, &[]);
+    assert_eq!(plain.status.code(), Some(0), "plain scan: {plain:?}");
     let base: i64 = std::str::from_utf8(&plain.stdout)
         .unwrap()
         .trim()
@@ -768,8 +923,9 @@ fn main() { print(gc_probe.probe_stress_count_atom(1024)); }
         .trim()
         .parse()
         .expect("int");
-    assert!(delta >= 50, "stress atom: {delta} < 50");
+    assert!(delta >= 64, "stress atom: {delta} < 64");
     let plain = run_args(&binary, &[]);
+    assert_eq!(plain.status.code(), Some(0), "plain atom: {plain:?}");
     let base: i64 = std::str::from_utf8(&plain.stdout)
         .unwrap()
         .trim()
@@ -778,10 +934,12 @@ fn main() { print(gc_probe.probe_stress_count_atom(1024)); }
     assert!(delta > base, "stress ({delta}) must beat plain ({base})");
 }
 
-/// With `=16,poison` the fixed allocator must register a poison
-/// finalizer on every block: a second `GC_register_finalizer_no_order`
-/// then sees a non-null previous finalizer. Without `,poison` it sees
-/// null.
+/// The probe presets `(old_fn, old_cd)` to sentinel values before
+/// `GC_register_finalizer_no_order`, so a registration that quietly
+/// failed (still sentinel) is distinguished from one that cleared
+/// them (plain mode). Returns `1` under `=16,poison` (prior
+/// finalizer and non-null client data) and `0` under `=16`
+/// (both outputs nulled). Any other value is a bug.
 fn poison_finalizer_is_registered_only_with_poison_mode(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -800,9 +958,7 @@ fn main() {
     }
 }
 
-/// Isolated preinstall test: its own binary with the preinstall
-/// fixture, so no other probe binary sees the C constructor and the
-/// per-size cache is on everywhere else.
+/// Isolated preinstall test: its own binary with the preinstall fixture.
 fn preinstalled_start_callback_is_kept_and_fires(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -825,6 +981,7 @@ fn main() {
         build_with_probe_fixture(cc, "preinstalled", source, Fixture::Preinstall);
     let out = run_args(&binary, &[]);
     assert_eq!(out.status.code(), Some(0), "preinstalled: {out:?}");
+    assert_eq!(out.stderr, b"", "preinstalled stderr: {out:?}");
     let text = std::str::from_utf8(&out.stdout).unwrap();
     let fields: Vec<&str> = text.split_whitespace().collect();
     assert_eq!(fields.len(), 3, "preinstalled stdout: {text:?}");

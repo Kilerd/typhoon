@@ -553,15 +553,17 @@ unsafe fn stressed(size: usize, atomic: bool) -> *mut c_void {
 // request above 128 bytes goes through `GC_malloc_kind`, which keeps
 // Boehm's trailing byte there.
 //
-// Atomic-kind safety: the collector does not scan an atomic block, so the
-// next-pointers inside a cached chain are invisible to it and the chain
-// past the head would be reclaimed on the first collection.
+// Chain safety: the collector does not scan an atomic block (the chain's
+// next-pointers would otherwise be invisible to it), and an incremental
+// collection could race the fast-path pop on either kind.
 // `drain_fixed_heads` is the collector's pre-mark callback and zeroes
-// every head so no chain survives a mark. As a belt-and-braces measure,
-// `pop_or_refill` also checks `GC_get_gc_no() == atomic_gc_no[idx]` on
-// the atomic path: a bumped collection count means the chain may have
-// been reclaimed even when the head itself is non-null, and the pop then
-// falls back to a single `GC_malloc_kind` without dereferencing `*p`.
+// every head so no chain survives a mark. As a belt-and-braces measure
+// `pop_or_refill` also requires `GC_is_incremental_mode() == 0` and
+// `GC_get_gc_no() == <kind>_gc_no[idx]` on every pop, with a per-kind
+// `scanned_gc_no` / `atomic_gc_no` so refills on one kind do not reset
+// freshness on the other. A bumped collection count or a flipped mode
+// means the chain may already be reclaimed; the head is dropped without
+// dereferencing `*p` and the request falls back to `GC_malloc_kind`.
 
 /// Fixed-size bucket table; `idx = (size.max(1) - 1) >> 4`.
 #[cfg(not(test))]
@@ -577,16 +579,19 @@ const GC_DS_LENGTH: usize = 0;
 
 /// The kinds and free-list heads [`init_fixed`] creates after `GC_init`.
 /// `batch_enabled = false` routes every allocation through
-/// `GC_malloc_kind`; `atomic_gc_no[i]` holds `GC_get_gc_no()` at the
-/// moment the atomic bucket `i` was last refilled, so a later collection
-/// (`GC_get_gc_no()` has grown) invalidates the chain whether or not
-/// `drain_fixed_heads` has run yet.
+/// `GC_malloc_kind`; `scanned_gc_no[i]` / `atomic_gc_no[i]` hold
+/// `GC_get_gc_no()` at the moment bucket `i` of each kind was last
+/// refilled, so a later collection (`GC_get_gc_no()` has grown)
+/// invalidates the chain whether or not `drain_fixed_heads` has run
+/// yet. The counters are per-kind so the two kinds refill
+/// independently and do not reset each other's freshness.
 #[cfg(not(test))]
 struct FixedState {
     kind_scan: c_int,
     kind_atom: c_int,
     heads_scan: [*mut *mut c_void; BUCKET_COUNT],
     heads_atom: [*mut *mut c_void; BUCKET_COUNT],
+    scanned_gc_no: [AtomicUsize; BUCKET_COUNT],
     atomic_gc_no: [AtomicUsize; BUCKET_COUNT],
     batch_enabled: AtomicBool,
 }
@@ -614,9 +619,8 @@ static FIXED: OnceLock<FixedState> = OnceLock::new();
 #[cfg(not(test))]
 unsafe fn init_fixed() {
     // Allocate the two shared `kind` free lists first and only register the
-    // kinds if both calls succeeded — `GC_new_kind` takes a non-null free
-    // list and we must not leave an unused kind id behind otherwise
-    // (I1 in the review response).
+    // kinds if both calls succeeded — `GC_new_kind` requires a non-null
+    // free list and we must not leave an unused kind id behind otherwise.
     // SAFETY: `GC_init` has run (caller).
     let fl_scan_shared = unsafe { GC_new_free_list() };
     let fl_atom_shared = unsafe { GC_new_free_list() };
@@ -650,12 +654,14 @@ unsafe fn init_fixed() {
     let incremental = unsafe { GC_is_incremental_mode() } != 0;
     let preinstalled = unsafe { GC_get_start_callback() }.is_some();
     let batch_enabled = all_free_lists_ok && !incremental && !preinstalled;
+    let scanned_gc_no = std::array::from_fn(|_| AtomicUsize::new(0));
     let atomic_gc_no = std::array::from_fn(|_| AtomicUsize::new(0));
     let _ = FIXED.set(FixedState {
         kind_scan,
         kind_atom,
         heads_scan,
         heads_atom,
+        scanned_gc_no,
         atomic_gc_no,
         batch_enabled: AtomicBool::new(batch_enabled),
     });
@@ -666,15 +672,39 @@ unsafe fn init_fixed() {
     }
 }
 
-/// Re-checks the init-time batch guards from the empty-head slow path:
-/// if incremental mode has been turned on, or another library has
-/// displaced our start callback, flips `batch_enabled` to false and
-/// drains every chain so no later call tries to pop from one. Safe to
-/// call from the slow path only.
+/// Zeroes every bucket head on both kinds, relinquishing the cached
+/// chains to the collector. Shared body of [`drain_fixed_heads`] (the
+/// pre-mark callback) and [`verify_batch_guards`] (the guard that
+/// disables the cache when an init-time invariant has regressed).
 ///
 /// # Safety
 ///
-/// [`init_fixed`] has run on the program's thread.
+/// `state` has been published by [`init_fixed`], the caller runs on
+/// the single program thread, and no fast-path pop is in flight on it:
+/// `drain_fixed_heads` holds Boehm's collector lock during its call
+/// (nothing else can run on this thread between mark events); the
+/// `verify_batch_guards` call site is the slow path that already saw
+/// an empty head and has not yet touched any other head's chain.
+#[cfg(not(test))]
+unsafe fn clear_all_fixed_heads(state: &FixedState) {
+    for i in 0..BUCKET_COUNT {
+        // SAFETY: the heads point into Boehm-owned free-list storage.
+        unsafe {
+            *state.heads_scan[i] = std::ptr::null_mut();
+            *state.heads_atom[i] = std::ptr::null_mut();
+        }
+    }
+}
+
+/// Re-checks the init-time batch guards from the empty-head slow path:
+/// if incremental mode has been turned on, or another library has
+/// displaced our start callback, flips `batch_enabled` to false and
+/// drains every chain so no later call tries to pop from one.
+///
+/// # Safety
+///
+/// [`init_fixed`] has run on the program's thread; called only from
+/// the slow path where no fast-path pop is in flight.
 #[cfg(not(test))]
 #[inline(never)]
 unsafe fn verify_batch_guards(state: &FixedState) {
@@ -693,9 +723,8 @@ unsafe fn verify_batch_guards(state: &FixedState) {
         return;
     }
     state.batch_enabled.store(false, Ordering::Relaxed);
-    // SAFETY: the heads point into Boehm-owned free-list storage, and
-    // nulling them relinquishes the chain's blocks to the collector.
-    unsafe { drain_fixed_heads() };
+    // SAFETY: slow-path call site, no pop in flight; `init_fixed` has run.
+    unsafe { clear_all_fixed_heads(state) };
 }
 
 /// Pre-collection callback: zeroes every bucket's free-list head so no
@@ -708,13 +737,8 @@ unsafe fn verify_batch_guards(state: &FixedState) {
 #[cfg(not(test))]
 unsafe extern "C" fn drain_fixed_heads() {
     let Some(state) = FIXED.get() else { return };
-    for i in 0..BUCKET_COUNT {
-        // SAFETY: the heads point into Boehm-owned free-list storage.
-        unsafe {
-            *state.heads_scan[i] = std::ptr::null_mut();
-            *state.heads_atom[i] = std::ptr::null_mut();
-        }
-    }
+    // SAFETY: collector lock held, no pop in flight; `init_fixed` has run.
+    unsafe { clear_all_fixed_heads(state) };
 }
 
 /// The bucket index of `size`, or `None` if above the top bucket.
@@ -730,13 +754,14 @@ fn bucket_index(size: usize) -> Option<usize> {
 /// Pops one block from bucket `idx` of `kind`'s free list; refills with
 /// `GC_generic_malloc_many(lb, kind, head)` when empty and then pops.
 ///
-/// The atomic path checks `GC_get_gc_no() == atomic_gc_no[idx]` before
-/// dereferencing the head — a bumped counter means the chain past `p`
-/// may already be reclaimed, so the head is discarded without touching
-/// `*p` and the request goes to single-block `GC_malloc_kind(size, kind)`.
-/// Both paths also require `GC_is_incremental_mode() == 0` on pop, since
-/// an incremental collection could see an uninitialised block between
-/// pop and first-write.
+/// Every pop checks `GC_is_incremental_mode() == 0` and
+/// `GC_get_gc_no() == <kind>_gc_no[idx]` before dereferencing the head
+/// — for the atomic kind because the collector cannot see the chain's
+/// next-pointers and would reclaim the tail; for the scanned kind
+/// because an incremental collection could see an uninitialised block
+/// between pop and first-write. On mismatch the head is discarded
+/// without touching `*p` and the request goes to single-block
+/// `GC_malloc_kind(size, kind)`.
 ///
 /// # Safety
 ///
@@ -755,14 +780,25 @@ unsafe fn pop_or_refill(
     atomic: bool,
 ) -> *mut c_void {
     debug_assert_eq!(lb & 0xf, 0, "lb must be a GC_GRANULE_BYTES=16 multiple");
+    let gc_no_slot = if atomic {
+        &state.atomic_gc_no[idx]
+    } else {
+        &state.scanned_gc_no[idx]
+    };
     // SAFETY: `head` is a Boehm-owned free-list slot (caller).
     let p = unsafe { *head };
     if !p.is_null() {
         // SAFETY: plain Boehm getters.
         let incremental = unsafe { GC_is_incremental_mode() } != 0;
-        let gc_no_ok =
-            !atomic || unsafe { GC_get_gc_no() } == state.atomic_gc_no[idx].load(Ordering::Relaxed);
-        if incremental || !gc_no_ok {
+        // The atomic kind's chain next-pointers are invisible to the
+        // collector, so a bumped `GC_get_gc_no()` means the tail may
+        // already be reclaimed. The scanned kind's full-length
+        // descriptor keeps the tail live, so only incremental mode
+        // (a mid-pop collection between the load and the write)
+        // disqualifies the pop there.
+        let guard_ok = !incremental
+            && (!atomic || unsafe { GC_get_gc_no() } == gc_no_slot.load(Ordering::Relaxed));
+        if !guard_ok {
             // Drop the head without touching `*p`; the chain's blocks
             // go back to the collector on the next sweep.
             // SAFETY: `head` is Boehm-owned; `kind` is a live custom kind.
@@ -798,12 +834,11 @@ unsafe fn pop_or_refill(
     if p.is_null() {
         return std::ptr::null_mut();
     }
-    if atomic {
-        // SAFETY: plain Boehm getter. Record the collection count so
-        // the next pop can tell this chain has survived no collection.
-        let gc_no = unsafe { GC_get_gc_no() };
-        state.atomic_gc_no[idx].store(gc_no, Ordering::Relaxed);
-    }
+    // Record the collection count for this refill so the next pop can
+    // tell whether this chain has survived no collection.
+    // SAFETY: plain Boehm getter.
+    let gc_no = unsafe { GC_get_gc_no() };
+    gc_no_slot.store(gc_no, Ordering::Relaxed);
     // SAFETY: as in the fast-path arm above.
     unsafe {
         let next = *(p as *mut *mut c_void);
