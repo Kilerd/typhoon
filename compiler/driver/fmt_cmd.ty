@@ -5,26 +5,34 @@
 #   `0` — success;
 #   `1` — a `.ty` file is rejected by the parser, `--check` found a file
 #         that would change, or a filesystem error (missing / unreadable /
-#         unwritable / non-UTF-8 content) got in the way;
+#         unwritable / non-UTF-8 content, a symbolic link on the path, a
+#         hard-linked file, a change under our feet) got in the way;
 #   `2` — a command-line usage error (unknown flags, mutually exclusive
 #         options, `-` mixed with other paths, …).
 #
-# Writes are atomic: the formatted text first lands in a staging file in
-# the target's own directory, is then published with `mv -f`, and the
-# original bytes stay whenever any step before the rename fails.
+# The filesystem primitives are exposed by the runtime in `extern rt { ... }`:
+# every one of them walks the path a component at a time with
+# `O_NOFOLLOW` so no intermediate symlink can be resolved, reads and writes
+# relative to a `parent_fd` so the bytes we snapshot can never be swapped for
+# another file between the snapshot and the `renameat`, and reports failures
+# as a tagged `c_str` that the subcommand turns back into a `fmt_error`.
 
-import std.fs;
 import std.io;
 
 import diag.render;
 import diag.source_map;
 import diag.types as diag_types;
-import driver.files;
-import driver.link;
 import driver.program;
 import driver.program.Failure;
 import fmt.mod as fmt_mod;
-import support.path as path_util;
+
+extern rt {
+    fn typhoon_fmt_write_stdout(text: c_str) -> c_int;
+    fn typhoon_fmt_inspect_path(path: c_str) -> c_str;
+    fn typhoon_fmt_list_dir_nofollow(path: c_str) -> c_str;
+    fn typhoon_fmt_read_nofollow(path: c_str) -> c_str;
+    fn typhoon_fmt_replace_file(path: c_str, expected_old: c_str, new_text: c_str) -> c_str;
+}
 
 # What the caller asked for on the command line.
 pub struct FmtRequest {
@@ -55,13 +63,8 @@ fn fmt_error(text: str) -> Failure {
     return Failure(code=program.EXIT_ERROR, text=text);
 }
 
-fn io_message(message: str) -> str {
-    let parts = message.split(": ");
-    return parts[len(parts) - 1];
-}
-
-fn io_failure(path: str, verb: str, message: str) -> Failure {
-    return fmt_error(f"error: cannot {verb} `{path}`: {io_message(message)}");
+fn io_failure(path: str, verb: str, detail: str) -> Failure {
+    return fmt_error(f"error: cannot {verb} `{path}`: {detail}");
 }
 
 fn ends_with_ty(name: str) -> bool {
@@ -82,116 +85,181 @@ fn is_skipped_dir_name(name: str) -> bool {
     return False;
 }
 
-# Sorts a list of names by their UTF-8 byte order so the walk is stable
-# across platforms (mirrors `fs.list_dir`'s sort rule).
-fn sort_names(xs: list<str>) -> list<str> {
-    let out: list<str> = [];
-    for x in xs {
-        out.append(x);
+# Joins `dir` and `name` as a path, without loading `support.path` (it carries
+# behavior we no longer need).
+fn join_path(dir: str, name: str) -> str {
+    if dir == "" {
+        return name;
     }
-    let n = len(out);
-    let mut i = 1;
-    while i < n {
-        let mut j = i;
-        while j > 0 and out[j] < out[j - 1] {
-            let tmp = out[j];
-            out[j] = out[j - 1];
-            out[j - 1] = tmp;
-            j -= 1;
-        }
-        i += 1;
+    if dir == "/" {
+        return f"/{name}";
     }
-    return out;
+    if dir.endswith("/") {
+        return f"{dir}{name}";
+    }
+    return f"{dir}/{name}";
 }
 
-# Walks `root` looking for `.ty` files in stable alphabetical order; skips
-# hidden entries, `target/`, and anything that is a symbolic link so the
-# recursion cannot escape the tree or loop through an ancestor link.
-fn walk_dir(root: str, acc: list<str>) -> Result<None, Failure> {
-    let names = fs.list_dir(root);
-    if names is Err {
-        return Err(io_failure(root, "read", names.message()));
+# Pulls apart the `"T:<dev>:<ino>"` body of an inspect/list entry into its
+# three fields. The list of ":"-separated tokens avoids a `str.split` call
+# site here.
+fn split_three(body: str) -> tuple<str, str, str> {
+    let a = body.find(":");
+    if a < 0 {
+        return (body, "", "");
     }
-    for name in sort_names(names) {
-        if is_hidden_entry(name) {
+    let rest = body[a + 1:];
+    let b = rest.find(":");
+    if b < 0 {
+        return (body[:a], rest, "");
+    }
+    return (body[:a], rest[:b], rest[b + 1:]);
+}
+
+# The tagged outcome of an `inspect_path` query.
+union InspectResult {
+    File(dev: str, ino: str)
+    Dir(dev: str, ino: str)
+    Symlink
+    Other
+    Error(message: str)
+}
+
+fn inspect_path(path: str) -> InspectResult {
+    let text = rt.typhoon_fmt_inspect_path(path);
+    if text == "L:" {
+        return InspectResult.Symlink;
+    }
+    if text.startswith("E:") {
+        return InspectResult.Error(message=text[2:]);
+    }
+    if text == "O:" or text.startswith("O:") {
+        return InspectResult.Other;
+    }
+    if text.startswith("F:") {
+        let (_, dev, ino) = split_three(text);
+        return InspectResult.File(dev=dev, ino=ino);
+    }
+    if text.startswith("D:") {
+        let (_, dev, ino) = split_three(text);
+        return InspectResult.Dir(dev=dev, ino=ino);
+    }
+    return InspectResult.Error(message=f"unknown inspect result `{text}`");
+}
+
+# Splits an `"E:<errno>:<reason>"` body into `(errno, reason)`; messages that
+# are not errno-shaped (`"symlink"`, `"not a regular file"`, …) use `errno=-1`.
+fn parse_error(body: str) -> tuple<int, str> {
+    let colon = body.find(":");
+    if colon < 0 {
+        return (-1, body);
+    }
+    let head = body[:colon];
+    if head == "" {
+        return (-1, body);
+    }
+    let mut n = 0;
+    let bs = head.encode();
+    for b in bs {
+        if b < 0x30 or b > 0x39 {
+            return (-1, body);
+        }
+        n = n * 10 + (b - 0x30);
+    }
+    return (n, body[colon + 1:]);
+}
+
+
+# The outcome of listing a directory.
+union ListResult {
+    Entries(entries: list<ListEntry>)
+    Symlink
+    Error(message: str)
+}
+
+struct ListEntry {
+    name: str
+    kind: str
+    dev: str
+    ino: str
+}
+
+fn parse_list(text: str) -> ListResult {
+    if text == "L:" {
+        return ListResult.Symlink;
+    }
+    if text.startswith("E:") {
+        return ListResult.Error(message=text[2:]);
+    }
+    if not text.startswith("OK\n") {
+        return ListResult.Error(message=f"unknown list result `{text}`");
+    }
+    let body = text[3:];
+    let entries: list<ListEntry> = [];
+    let mut i = 0;
+    let bs = body.encode();
+    let n = len(bs);
+    while i < n {
+        # parse "<kind> <dev> <ino> <len>:<name>\n"
+        let mut line_end = i;
+        while line_end < n and bs[line_end] != 0x0A {
+            line_end += 1;
+        }
+        let raw_line = body[i:line_end];
+        i = line_end + 1;
+        if raw_line == "" {
             continue;
         }
-        let full = path_util.join(root, name);
-        let linked = files.is_symlink(full);
-        if linked is Err {
-            return Err(io_failure(full, "examine", linked));
+        let parts = raw_line.split(" ");
+        if len(parts) < 4 {
+            return ListResult.Error(message=f"malformed list entry `{raw_line}`");
         }
-        if linked {
-            # Never descend through a symbolic link and never format the
-            # file it points at: a link outside the tree would let a
-            # directory format escape, and an ancestor loop would run
-            # forever.
-            continue;
+        let kind = parts[0];
+        let dev = parts[1];
+        let ino = parts[2];
+        let last = parts[3];
+        let colon = last.find(":");
+        if colon < 0 {
+            return ListResult.Error(message=f"malformed list entry `{raw_line}`");
         }
-        if fs.is_dir(full) {
-            if is_skipped_dir_name(name) {
-                continue;
-            }
-            walk_dir(full, acc)?;
-        } else if fs.is_file(full) and ends_with_ty(name) {
-            acc.append(full);
-        }
+        let rest_prefix = f"{parts[0]} {parts[1]} {parts[2]} {last[:colon]}:";
+        let name = raw_line[len(rest_prefix):];
+        entries.append(ListEntry(name=name, kind=kind, dev=dev, ino=ino));
+    }
+    return ListResult.Entries(entries=entries);
+}
+
+# A `(dev, ino)` pair encoded as a flat string so a `set<str>` deduplicates it.
+fn dev_ino_key(dev: str, ino: str) -> str {
+    return f"{dev}:{ino}";
+}
+
+# Writes `text` to standard output directly through the runtime so write
+# errors (full pipes, `/dev/full`, closed readers) surface here. The runtime
+# flushes buffered stdout first so this output arrives after any `print`.
+fn write_to_stdout(text: str) -> Result<None, Failure> {
+    let rc = rt.typhoon_fmt_write_stdout(text);
+    if rc != 0 {
+        return Err(fmt_error("error: cannot write to stdout"));
     }
     return Ok(None);
 }
 
-# Resolves every path on the command line into a list of files to format,
-# in the order they should be processed, de-duplicated by canonical path
-# so `fmt a.ty a.ty` or `fmt dir/ dir/sub/a.ty` only touches a file once.
-fn add_unique(out: list<str>, seen: set<str>, path: str) {
-    let key = files.absolute_path(path);
-    if key in seen {
-        return;
+# Reads `path` without following any symlink on the way. Returns the file
+# content on `Ok`, otherwise a `fmt_error` with the `read_nofollow` reason.
+fn snapshot_path(path: str) -> Result<str, Failure> {
+    let text = rt.typhoon_fmt_read_nofollow(path);
+    if text.startswith("E:") {
+        let (_, reason) = parse_error(text[2:]);
+        if reason == "symlink" {
+            return Err(fmt_error(f"error: refusing to follow symbolic link `{path}`"));
+        }
+        return Err(io_failure(path, "read", reason));
     }
-    seen.add(key);
-    out.append(path);
-}
-
-fn expand_paths(paths: list<str>) -> Result<list<str>, Failure> {
-    let out: list<str> = [];
-    let seen: set<str> = set();
-    for p in paths {
-        if p == "-" {
-            # The caller gates `-` (stdin) separately: it is only valid
-            # as the sole argument, and mixing it with other paths has
-            # already returned a usage error.
-            continue;
-        }
-        let linked = files.is_symlink(p);
-        if linked is Err {
-            return Err(io_failure(p, "examine", linked));
-        }
-        if linked {
-            return Err(fmt_error(f"error: refusing to follow symbolic link `{p}`"));
-        }
-        if fs.is_dir(p) {
-            let pending: list<str> = [];
-            walk_dir(p, pending)?;
-            for found in pending {
-                add_unique(out, seen, found);
-            }
-        } else if fs.is_file(p) {
-            add_unique(out, seen, p);
-        } else if fs.exists(p) {
-            return Err(io_failure(p, "format", "not a regular file or directory"));
-        } else {
-            return Err(io_failure(p, "read", "no such file or directory"));
-        }
+    if text.startswith("OK\n") {
+        return Ok(text[3:]);
     }
-    return Ok(out);
-}
-
-fn read_snapshot(path: str) -> Result<str, Failure> {
-    let text = fs.read_text(path);
-    if text is Err {
-        return Err(io_failure(path, "read", text.message()));
-    }
-    return Ok(text);
+    return Err(io_failure(path, "read", "unexpected runtime reply"));
 }
 
 # Formats `text` against a fresh source map / diagnostic bag; when the
@@ -213,70 +281,170 @@ fn format_one(path: str, text: str) -> Result<str, Failure> {
     return Ok(formatted);
 }
 
-# Writes `formatted` to `path` atomically, taking care that nothing has
-# touched `path` since we snapshotted its contents. Returns `Ok(True)`
-# when the file was rewritten, `Ok(False)` when the on-disk bytes already
-# matched the formatted text.
-fn write_atomic(path: str, snapshot: str, formatted: str) -> Result<bool, Failure> {
-    let linked = files.is_symlink(path);
-    if linked is Err {
-        return Err(io_failure(path, "examine", linked));
-    }
-    if linked {
-        return Err(fmt_error(f"error: refusing to follow symbolic link `{path}`"));
-    }
-    if not fs.is_file(path) {
-        return Err(io_failure(path, "format", "no longer a regular file"));
-    }
-    let on_disk = fs.read_text(path);
-    if on_disk is Err {
-        return Err(io_failure(path, "read", on_disk.message()));
-    }
-    let current: str = on_disk;
-    if current != snapshot {
-        return Err(fmt_error(
-            f"error: `{path}` changed on disk during formatting; refusing to overwrite",
-        ));
-    }
+# Atomically writes `formatted` to `path` through the runtime. The runtime
+# refuses to follow any symbolic link on the way, refuses a multi-hardlinked
+# file, refuses a read-only file, preserves the original permission bits
+# and verifies `(dev, ino, mode, bytes)` just before `renameat`.
+fn commit_write(path: str, snapshot: str, formatted: str) -> Result<bool, Failure> {
     if formatted == snapshot {
         return Ok(False);
     }
-    let stage_dir = link.create_stage_dir_for_output(path);
-    if stage_dir is Err {
-        return Err(fmt_error(f"error: cannot stage `{path}`: {stage_dir}"));
+    let out = rt.typhoon_fmt_replace_file(path, snapshot, formatted);
+    if out == "" {
+        return Ok(True);
     }
-    let stage_path = path_util.join(stage_dir, "out");
-    let wrote = fs.write_text(stage_path, formatted);
-    if wrote is Err {
-        let _ = fs.remove_dir_all(stage_dir);
-        return Err(io_failure(path, "write", wrote.message()));
+    if out.startswith("E:") {
+        let (_, reason) = parse_error(out[2:]);
+        if reason == "symlink" {
+            return Err(fmt_error(f"error: refusing to follow symbolic link `{path}`"));
+        }
+        if reason == "multiple hard links" {
+            return Err(io_failure(path, "format", "refusing to break hard links"));
+        }
+        if reason == "read-only file" {
+            return Err(io_failure(path, "format", "file is not writable"));
+        }
+        return Err(io_failure(path, "format", reason));
     }
-    let published = link.publish_staged_output(stage_path, path);
-    let _ = fs.remove_dir_all(stage_dir);
-    if published is Err {
-        return Err(fmt_error(f"error: cannot publish `{path}`: {published}"));
-    }
-    return Ok(True);
+    return Err(io_failure(path, "format", "unexpected runtime reply"));
 }
 
-# Writes `text` to standard output, checking for write errors (e.g. a full
-# pipe) by going through `fs.write_text` on `/dev/stdout`: the fd 1 symlink
-# surfaces `write(2)` errors as an `IoError`, unlike buffered `io.write`.
-fn write_to_stdout(text: str) -> Result<None, Failure> {
-    let r = fs.write_text("/dev/stdout", text);
-    if r is Err {
-        return Err(io_failure("<stdout>", "write to", r.message()));
+# Walks a directory discovered on the command line, collecting all `.ty`
+# files under it, in stable alphabetical order, skipping hidden entries,
+# `target/`, and any symbolic link (an intermediate link already surfaced
+# as `L:` before we got here, so this also covers ancestor loops).
+fn walk_dir(
+    root: str,
+    acc: list<str>,
+    visited: set<str>,
+) -> Result<None, Failure> {
+    let reply = rt.typhoon_fmt_list_dir_nofollow(root);
+    let parsed = parse_list(reply);
+    let entries: list<ListEntry> = [];
+    match parsed {
+        ListResult.Symlink => {
+            return Err(fmt_error(f"error: refusing to follow symbolic link `{root}`"));
+        }
+        ListResult.Error(message=msg) => {
+            let (_, reason) = parse_error(msg);
+            return Err(io_failure(root, "read", reason));
+        }
+        ListResult.Entries(entries=es) => {
+            for e in es {
+                entries.append(e);
+            }
+        }
+    }
+    for entry in entries {
+        let name = entry.name;
+        if is_hidden_entry(name) {
+            continue;
+        }
+        let full = join_path(root, name);
+        if entry.kind == "D" {
+            if is_skipped_dir_name(name) {
+                continue;
+            }
+            let key = dev_ino_key(entry.dev, entry.ino);
+            if key in visited {
+                continue;
+            }
+            visited.add(key);
+            walk_dir(full, acc, visited)?;
+        } else if entry.kind == "F" and ends_with_ty(name) {
+            acc.append(full);
+        }
     }
     return Ok(None);
 }
 
+# One file collected from the command line, together with its identity.
+struct Candidate {
+    display: str
+    dev: str
+    ino: str
+}
+
+# Resolves every path on the command line into candidates to format, in
+# order, deduplicated by `(dev, ino)` so `fmt a.ty a.ty` or
+# `fmt a.ty sub/../a.ty` or `fmt dir/ dir/sub/a.ty` only touches one file.
+fn add_candidate(
+    out: list<Candidate>,
+    seen: set<str>,
+    display: str,
+    dev: str,
+    ino: str,
+) {
+    let key = dev_ino_key(dev, ino);
+    if key in seen {
+        return;
+    }
+    seen.add(key);
+    out.append(Candidate(display=display, dev=dev, ino=ino));
+}
+
+fn expand_paths(paths: list<str>) -> Result<list<Candidate>, Failure> {
+    let out: list<Candidate> = [];
+    let seen_files: set<str> = set();
+    let visited_dirs: set<str> = set();
+    for p in paths {
+        if p == "-" {
+            continue;
+        }
+        let info = inspect_path(p);
+        match info {
+            InspectResult.Symlink => {
+                return Err(fmt_error(
+                    f"error: refusing to follow symbolic link `{p}`",
+                ));
+            }
+            InspectResult.Error(message=msg) => {
+                let (_, reason) = parse_error(msg);
+                return Err(io_failure(p, "read", reason));
+            }
+            InspectResult.Other => {
+                return Err(io_failure(p, "format", "not a regular file or directory"));
+            }
+            InspectResult.Dir(dev=dev, ino=ino) => {
+                let key = dev_ino_key(dev, ino);
+                if key in visited_dirs {
+                    continue;
+                }
+                visited_dirs.add(key);
+                let pending: list<str> = [];
+                walk_dir(p, pending, visited_dirs)?;
+                for found in pending {
+                    let child = inspect_path(found);
+                    match child {
+                        InspectResult.File(dev=d, ino=i) => {
+                            add_candidate(out, seen_files, found, d, i);
+                        }
+                        InspectResult.Symlink => { continue; }
+                        InspectResult.Error(message=cm) => {
+                            let (_, cr) = parse_error(cm);
+                            return Err(io_failure(found, "read", cr));
+                        }
+                        InspectResult.Dir(dev=_, ino=_) => { continue; }
+                        InspectResult.Other => { continue; }
+                    }
+                }
+            }
+            InspectResult.File(dev=dev, ino=ino) => {
+                add_candidate(out, seen_files, p, dev, ino);
+            }
+        }
+    }
+    return Ok(out);
+}
+
 fn process_one(
-    path: str,
+    cand: Candidate,
     req: FmtRequest,
     tally: FmtTally,
 ) -> Result<None, Failure> {
     tally.seen += 1;
-    let snapshot = read_snapshot(path)?;
+    let path = cand.display;
+    let snapshot = snapshot_path(path)?;
     let formatted_r = format_one(path, snapshot);
     if formatted_r is Err {
         tally.rejected += 1;
@@ -293,7 +461,7 @@ fn process_one(
         }
         return Ok(None);
     }
-    let changed = write_atomic(path, snapshot, formatted)?;
+    let changed = commit_write(path, snapshot, formatted)?;
     if changed {
         tally.changed += 1;
     }
@@ -358,14 +526,20 @@ pub fn run(req: FmtRequest) -> Result<int, Failure> {
             return Err(fmt_usage("`--stdout` takes exactly one input file"));
         }
         let only = req.paths[0];
-        if fs.is_dir(only) {
-            return Err(fmt_usage("`--stdout` cannot format a directory"));
+        if only != "-" {
+            let info = inspect_path(only);
+            match info {
+                InspectResult.Dir(dev=_, ino=_) => {
+                    return Err(fmt_usage("`--stdout` cannot format a directory"));
+                }
+                _ => {}
+            }
         }
     }
-    let files_list = expand_paths(req.paths)?;
+    let candidates = expand_paths(req.paths)?;
     let tally = tally_new();
-    for f in files_list {
-        process_one(f, req, tally)?;
+    for c in candidates {
+        process_one(c, req, tally)?;
     }
     if req.check {
         for p in tally.out_paths {

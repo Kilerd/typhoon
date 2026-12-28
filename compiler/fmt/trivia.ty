@@ -100,14 +100,11 @@ pub fn scan_gap(raw: bytes, gap_start: int, gap_end: int) -> Gap {
             }
         } else if b == 0x23 {
             let (end, body) = read_comment(raw, i);
-            # A bare `\r` at the end of the comment body would merge with
-            # the next `\n` into CRLF when the output is re-lexed, losing
-            # the `\r`. Mark corrupt so the formatter refuses the input
-            # rather than silently dropping a byte.
-            let body_bytes = body.encode();
-            if len(body_bytes) > 0 and body_bytes[len(body_bytes) - 1] == 0x0D {
-                out.corrupt = True;
-            }
+            # `# tail\r` (EOF), `# x\r\r\n` and `# x\r \n` all leave a bare
+            # `\r` as the last byte of `body` after the space/tab trim: a
+            # valid Typhoon comment. The emitter preserves it by writing an
+            # extra `\r` before the next `\n`, so the output ends with the
+            # same body followed by a `\r\n` terminator.
             out.events.append(Event.Comment(text=body));
             i = end;
         } else {

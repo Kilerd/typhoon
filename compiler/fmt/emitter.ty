@@ -407,7 +407,7 @@ impl Emitter {
         if newlines_pending == 0 and not on_line_start {
             self.push_byte(0x20);
             self.push_byte(0x20);
-            self.push_str(text);
+            self.push_comment_text(text);
             return;
         }
         let mut pending = newlines_pending;
@@ -421,7 +421,21 @@ impl Emitter {
             self.newline();
         }
         self.indent_for_comment();
+        self.push_comment_text(text);
+    }
+
+    # Writes a comment body verbatim. If the trimmed body ends with a bare
+    # `\r`, an extra `\r` follows so the next `\n` (which `emit_comment_run`
+    # emits to close the line) forms a `\r\n` terminator and the body's
+    # `\r` stays inside the comment on re-lex. Round-trips every `\r`
+    # variant exactly once.
+    fn push_comment_text(self, text: str) {
         self.push_str(text);
+        let bs = text.encode();
+        let n = len(bs);
+        if n > 0 and bs[n - 1] == 0x0D {
+            self.push_byte(0x0D);
+        }
     }
 
     fn emit_token(self, tok: Token) {

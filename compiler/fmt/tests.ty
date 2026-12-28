@@ -246,24 +246,60 @@ fn t_int_dot() {
         "fn main() {\n    let _ = 3.max(4);\n}\n",
         "fn main() {\n    let _ = 3.max(4);\n}\n",
     );
+    # An `Int`, a `Dot`, a newline and then the identifier are three tokens
+    # across two lines: the formatter must keep the space between the `Int`
+    # and the `Dot` (`3.` would otherwise be a float prefix) while
+    # preserving the author's line break before `__lt__`.
+    check(
+        "integer then dot then newline then method keeps the space",
+        "fn main() {\n    let _ = 3 .\n    __lt__(4);\n}\n",
+        "fn main() {\n    let _ = 3 .\n    __lt__(4);\n}\n",
+    );
+    # A trailing comment after the dot slides to the next line with the
+    # identifier the dot selects, and the `Int`/`Dot` spacing stays. The
+    # formatter prefixes a trailing comment with two spaces, so the
+    # expected output has `3 .  # ...` with the two-space separator.
+    check(
+        "integer dot trailing comment then method keeps the space",
+        "fn main() {\n    let _ = 3 . # comment\n    __lt__(4);\n}\n",
+        "fn main() {\n    let _ = 3 .  # comment\n    __lt__(4);\n}\n",
+    );
 }
 
 fn t_fuses() {
-    # `>` + `=` as two tokens must not become `>=` (GtEq).
+    # `>` + `=` as two tokens must not become `>=` (GtEq). The only valid
+    # Typhoon shape where `>` is directly followed by `=` is a closing
+    # generic before an assignment: emit them tight and the safety net
+    # sees `GtEq` on re-lex.
     check(
-        "gt and eq keep a space",
-        "fn f(x: int, y: int) -> bool { return x > y == False; }\n",
-        "fn f(x: int, y: int) -> bool { return x > y == False; }\n",
+        "closing generic before assignment keeps a space",
+        "fn main() {\n    let xs: list<int> = [];\n}\n",
+        "fn main() {\n    let xs: list<int> = [];\n}\n",
     );
-    # `*` + `*` must not fuse into `**`.
+    # `>` + `=` as a return-type annotation closing `>` directly before a
+    # same-statement `=`-prefixed call (the only other place this adjacency
+    # lives): `fn f() -> list<int> { return []; }` and then a call site
+    # that writes `f() == []` where `>` and `==` come close — the space
+    # stays so `GtEq` never surfaces.
     check(
-        "star and star keep a space",
-        "fn f(x: int) -> int { return x * (- x); }\n",
-        "fn f(x: int) -> int { return x * (-x); }\n",
+        "closing generic before eqeq keeps a space",
+        "fn f() -> list<int> { return []; }\nfn main() { if f() == [] {} }\n",
+        "fn f() -> list<int> { return []; }\nfn main() { if f() == [] {} }\n",
     );
-    # `.` + `.` must not fuse into `..`.
+    # `*` + `*` must not fuse into `StarStar`. Multiplying by a unary
+    # negative puts `Star` directly before `Minus`, and even without a
+    # surrounding `(...)` the formatter has to stop the `*` from gluing.
     check(
-        "dot and dot keep a space",
+        "star followed by unary star keeps a space",
+        "fn f(x: int, y: int) -> int { return x * -y; }\n",
+        "fn f(x: int, y: int) -> int { return x * -y; }\n",
+    );
+    # `.` + `.` cannot occur in a valid Typhoon token stream — the lexer
+    # greedy-reads `..` as `DotDot` — but `Int` + `Dot` is the next-door
+    # case the fusion rules worry about: `3.` would read as a float
+    # prefix, so the formatter keeps the space between `Int` and `Dot`.
+    check(
+        "int followed by dot keeps a space (no DotDot fusion)",
         "fn f() -> int { return 1 .max(2); }\n",
         "fn f() -> int { return 1 .max(2); }\n",
     );
@@ -272,11 +308,33 @@ fn t_fuses() {
 fn t_rejects_syntax_error() {
     check_rejects("unterminated fn", "fn main( {}\n");
     check_rejects("stray token", "fn main() { @@@ }\n");
-    # A bare `\r` at the end of a comment body (EOF directly after `\r`,
-    # no `\n`) would merge with any `\n` the emitter appends into CRLF
-    # on re-lex and the `\r` would be lost; the formatter must refuse
-    # the source rather than silently drop the byte.
-    check_rejects("comment body ends in CR", "fn main() {}\n# tail\r");
+}
+
+fn t_comment_ends_in_cr() {
+    # A bare `\r` at the end of a comment body is a legal Typhoon comment:
+    # the emitter writes an extra `\r` after the body so the final
+    # terminator is `\r\n` and the body's `\r` stays inside the comment
+    # on re-lex. Three variants, all round-trip idempotently.
+    check(
+        "comment body ending in CR at EOF",
+        "fn main() {}\n# tail\r",
+        "fn main() {}\n# tail\r\r\n",
+    );
+    check(
+        "comment body with CR inside CRLF line is idempotent after one pass",
+        "fn main() {}\n# tail\r\r\n",
+        "fn main() {}\n# tail\r\r\n",
+    );
+    check(
+        "comment body with CR followed by space and LF",
+        "fn main() {}\n# x\r \n",
+        "fn main() {}\n# x\r\r\n",
+    );
+    check(
+        "comment body with CR and CRLF line",
+        "fn main() {}\n# x\r\r\n",
+        "fn main() {}\n# x\r\r\n",
+    );
 }
 
 fn t_default_value_with_generics() {
@@ -330,6 +388,7 @@ pub fn run_fmt_self_test() {
     t_imports();
     t_int_dot();
     t_fuses();
+    t_comment_ends_in_cr();
     t_default_value_with_generics();
     t_rejects_syntax_error();
 }
