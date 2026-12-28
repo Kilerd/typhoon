@@ -1,9 +1,17 @@
 # The `typhoon fmt` subcommand: resolves paths, walks directories for `.ty`
 # files, formats each one, and reports the outcome.
 #
-# Exit codes match the rest of the driver: `0` for success, `1` for a file
-# that would change under `--check` or that the formatter could not
-# understand, `2` for a bad command line.
+# Exit codes match the rest of the driver's documented contract:
+#   `0` — success;
+#   `1` — a `.ty` file is rejected by the parser, `--check` found a file
+#         that would change, or a filesystem error (missing / unreadable /
+#         unwritable / non-UTF-8 content) got in the way;
+#   `2` — a command-line usage error (unknown flags, mutually exclusive
+#         options, `-` mixed with other paths, …).
+#
+# Writes are atomic: the formatted text first lands in a staging file in
+# the target's own directory, is then published with `mv -f`, and the
+# original bytes stay whenever any step before the rename fails.
 
 import std.fs;
 import std.io;
@@ -11,21 +19,21 @@ import std.io;
 import diag.render;
 import diag.source_map;
 import diag.types as diag_types;
+import driver.files;
+import driver.link;
 import driver.program;
 import driver.program.Failure;
 import fmt.mod as fmt_mod;
 import support.path as path_util;
 
-# How a single path is supposed to be formatted, carried from the command
-# line to the worker loop.
+# What the caller asked for on the command line.
 pub struct FmtRequest {
     paths: list<str>
     check: bool
     to_stdout: bool
 }
 
-# The sum of a run: how many files were formatted (and changed), how many
-# would change under `--check`, how many were rejected by the parser.
+# Counts for the `--check` summary at the end.
 struct FmtTally {
     seen: int
     changed: int
@@ -52,6 +60,10 @@ fn io_message(message: str) -> str {
     return parts[len(parts) - 1];
 }
 
+fn io_failure(path: str, verb: str, message: str) -> Failure {
+    return fmt_error(f"error: cannot {verb} `{path}`: {io_message(message)}");
+}
+
 fn ends_with_ty(name: str) -> bool {
     return name.endswith(".ty");
 }
@@ -60,9 +72,7 @@ fn is_hidden_entry(name: str) -> bool {
     return name.startswith(".");
 }
 
-# Directories the walker skips without descending: build outputs, version
-# control bookkeeping, and anything the user hid with a leading dot.
-fn should_skip_dir(name: str) -> bool {
+fn is_skipped_dir_name(name: str) -> bool {
     if is_hidden_entry(name) {
         return True;
     }
@@ -72,8 +82,10 @@ fn should_skip_dir(name: str) -> bool {
     return False;
 }
 
-fn walk_sort_strs(xs: list<str>) -> list<str> {
-    let mut out: list<str> = [];
+# Sorts a list of names by their UTF-8 byte order so the walk is stable
+# across platforms (mirrors `fs.list_dir`'s sort rule).
+fn sort_names(xs: list<str>) -> list<str> {
+    let out: list<str> = [];
     for x in xs {
         out.append(x);
     }
@@ -93,20 +105,31 @@ fn walk_sort_strs(xs: list<str>) -> list<str> {
 }
 
 # Walks `root` looking for `.ty` files in stable alphabetical order; skips
-# hidden entries and `target/`. Each entry is appended to `acc`.
+# hidden entries, `target/`, and anything that is a symbolic link so the
+# recursion cannot escape the tree or loop through an ancestor link.
 fn walk_dir(root: str, acc: list<str>) -> Result<None, Failure> {
     let names = fs.list_dir(root);
     if names is Err {
-        return Err(fmt_error(f"error: cannot read `{root}`: {io_message(names.message())}"));
+        return Err(io_failure(root, "read", names.message()));
     }
-    let sorted = walk_sort_strs(names);
-    for name in sorted {
+    for name in sort_names(names) {
         if is_hidden_entry(name) {
             continue;
         }
         let full = path_util.join(root, name);
+        let linked = files.is_symlink(full);
+        if linked is Err {
+            return Err(io_failure(full, "examine", linked));
+        }
+        if linked {
+            # Never descend through a symbolic link and never format the
+            # file it points at: a link outside the tree would let a
+            # directory format escape, and an ancestor loop would run
+            # forever.
+            continue;
+        }
         if fs.is_dir(full) {
-            if should_skip_dir(name) {
+            if is_skipped_dir_name(name) {
                 continue;
             }
             walk_dir(full, acc)?;
@@ -117,148 +140,236 @@ fn walk_dir(root: str, acc: list<str>) -> Result<None, Failure> {
     return Ok(None);
 }
 
+# Resolves every path on the command line into a list of files to format,
+# in the order they should be processed, de-duplicated by canonical path
+# so `fmt a.ty a.ty` or `fmt dir/ dir/sub/a.ty` only touches a file once.
+fn add_unique(out: list<str>, seen: set<str>, path: str) {
+    let key = files.absolute_path(path);
+    if key in seen {
+        return;
+    }
+    seen.add(key);
+    out.append(path);
+}
+
 fn expand_paths(paths: list<str>) -> Result<list<str>, Failure> {
     let out: list<str> = [];
+    let seen: set<str> = set();
     for p in paths {
+        if p == "-" {
+            # The caller gates `-` (stdin) separately: it is only valid
+            # as the sole argument, and mixing it with other paths has
+            # already returned a usage error.
+            continue;
+        }
+        let linked = files.is_symlink(p);
+        if linked is Err {
+            return Err(io_failure(p, "examine", linked));
+        }
+        if linked {
+            return Err(fmt_error(f"error: refusing to follow symbolic link `{p}`"));
+        }
         if fs.is_dir(p) {
-            walk_dir(p, out)?;
+            let pending: list<str> = [];
+            walk_dir(p, pending)?;
+            for found in pending {
+                add_unique(out, seen, found);
+            }
         } else if fs.is_file(p) {
-            out.append(p);
+            add_unique(out, seen, p);
+        } else if fs.exists(p) {
+            return Err(io_failure(p, "format", "not a regular file or directory"));
         } else {
-            return Err(fmt_usage(f"cannot read `{p}`: not a file or directory"));
+            return Err(io_failure(p, "read", "no such file or directory"));
         }
     }
     return Ok(out);
 }
 
-fn read_text(path: str) -> Result<str, Failure> {
+fn read_snapshot(path: str) -> Result<str, Failure> {
     let text = fs.read_text(path);
     if text is Err {
-        return Err(fmt_error(f"error: cannot read `{path}`: {io_message(text.message())}"));
+        return Err(io_failure(path, "read", text.message()));
     }
     return Ok(text);
 }
 
-# Formats `text` against a fresh source map / diagnostic bag; when the source
-# is rejected, the rendered diagnostic is returned on `Err` so the caller can
-# print it verbatim.
+# Formats `text` against a fresh source map / diagnostic bag; when the
+# source is rejected, the rendered diagnostic is returned on `Err` so the
+# caller can print it verbatim.
 fn format_one(path: str, text: str) -> Result<str, Failure> {
     let sources = source_map.SourceMap.new();
     let file_id = sources.add(path, text);
     let diags = diag_types.DiagnosticBag.new();
     let formatted = fmt_mod.format_with_diags(file_id, text, diags);
     if formatted is None {
-        return Err(fmt_error(render.render_all_cli(diags.items, sources)));
+        if diags.has_errors() {
+            return Err(fmt_error(render.render_all_cli(diags.items, sources)));
+        }
+        return Err(fmt_error(
+            f"error: `{path}` does not round-trip through the formatter",
+        ));
     }
     return Ok(formatted);
 }
 
-# Writes `formatted` back to `path` only when its on-disk contents differ, so
-# mtimes are preserved for files that are already canonical.
-fn write_if_changed(path: str, formatted: str, tally: FmtTally) -> Result<None, Failure> {
+# Writes `formatted` to `path` atomically, taking care that nothing has
+# touched `path` since we snapshotted its contents. Returns `Ok(True)`
+# when the file was rewritten, `Ok(False)` when the on-disk bytes already
+# matched the formatted text.
+fn write_atomic(path: str, snapshot: str, formatted: str) -> Result<bool, Failure> {
+    let linked = files.is_symlink(path);
+    if linked is Err {
+        return Err(io_failure(path, "examine", linked));
+    }
+    if linked {
+        return Err(fmt_error(f"error: refusing to follow symbolic link `{path}`"));
+    }
+    if not fs.is_file(path) {
+        return Err(io_failure(path, "format", "no longer a regular file"));
+    }
     let on_disk = fs.read_text(path);
-    if on_disk is Ok {
-        let prior = on_disk;
-        if prior == formatted {
-            return Ok(None);
-        }
+    if on_disk is Err {
+        return Err(io_failure(path, "read", on_disk.message()));
     }
-    let written = fs.write_text(path, formatted);
-    if written is Err {
-        return Err(fmt_error(f"error: cannot write `{path}`: {io_message(written.message())}"));
+    let current: str = on_disk;
+    if current != snapshot {
+        return Err(fmt_error(
+            f"error: `{path}` changed on disk during formatting; refusing to overwrite",
+        ));
     }
-    tally.changed += 1;
+    if formatted == snapshot {
+        return Ok(False);
+    }
+    let stage_dir = link.create_stage_dir_for_output(path);
+    if stage_dir is Err {
+        return Err(fmt_error(f"error: cannot stage `{path}`: {stage_dir}"));
+    }
+    let stage_path = path_util.join(stage_dir, "out");
+    let wrote = fs.write_text(stage_path, formatted);
+    if wrote is Err {
+        let _ = fs.remove_dir_all(stage_dir);
+        return Err(io_failure(path, "write", wrote.message()));
+    }
+    let published = link.publish_staged_output(stage_path, path);
+    let _ = fs.remove_dir_all(stage_dir);
+    if published is Err {
+        return Err(fmt_error(f"error: cannot publish `{path}`: {published}"));
+    }
+    return Ok(True);
+}
+
+# Writes `text` to standard output, checking for write errors (e.g. a full
+# pipe) by going through `fs.write_text` on `/dev/stdout`: the fd 1 symlink
+# surfaces `write(2)` errors as an `IoError`, unlike buffered `io.write`.
+fn write_to_stdout(text: str) -> Result<None, Failure> {
+    let r = fs.write_text("/dev/stdout", text);
+    if r is Err {
+        return Err(io_failure("<stdout>", "write to", r.message()));
+    }
     return Ok(None);
 }
 
-fn handle_check(path: str, text: str, formatted: str, tally: FmtTally) {
-    if text == formatted {
-        return;
-    }
-    tally.would_change += 1;
-    tally.out_paths.append(path);
-}
-
-fn handle_stdout(formatted: str) {
-    io.write(formatted);
-}
-
-# Processes one already-read file. The worker loop reads paths up-front so
-# that reading the whole corpus failure-first is a `--check` guarantee.
 fn process_one(
     path: str,
-    text: str,
     req: FmtRequest,
     tally: FmtTally,
 ) -> Result<None, Failure> {
     tally.seen += 1;
-    let formatted = format_one(path, text);
-    if formatted is Err {
+    let snapshot = read_snapshot(path)?;
+    let formatted_r = format_one(path, snapshot);
+    if formatted_r is Err {
         tally.rejected += 1;
-        return Err(formatted);
+        return Err(formatted_r);
     }
+    let formatted: str = formatted_r;
     if req.to_stdout {
-        handle_stdout(formatted);
-        return Ok(None);
+        return write_to_stdout(formatted);
     }
     if req.check {
-        handle_check(path, text, formatted, tally);
+        if formatted != snapshot {
+            tally.would_change += 1;
+            tally.out_paths.append(path);
+        }
         return Ok(None);
     }
-    return write_if_changed(path, formatted, tally);
+    let changed = write_atomic(path, snapshot, formatted)?;
+    if changed {
+        tally.changed += 1;
+    }
+    return Ok(None);
 }
 
-# Reads from stdin, formats, and writes to stdout. `--check` is forbidden on
-# stdin because there is no path to report.
+# Reads from stdin, formats, and writes to stdout. `--check` is forbidden
+# on stdin because there is no path to report.
 fn run_stdin(req: FmtRequest) -> Result<int, Failure> {
     if req.check {
         return Err(fmt_usage("`--check` does not apply when reading from `-` on stdin"));
     }
     let text_result = io.read_stdin();
     if text_result is Err {
-        return Err(fmt_error(f"error: cannot read standard input: {io_message(text_result.message())}"));
+        return Err(io_failure("<stdin>", "read from", text_result.message()));
     }
-    let text = text_result;
+    let text: str = text_result;
     let sources = source_map.SourceMap.new();
     let file_id = sources.add("-", text);
     let diags = diag_types.DiagnosticBag.new();
     let formatted = fmt_mod.format_with_diags(file_id, text, diags);
     if formatted is None {
-        return Err(fmt_error(render.render_all_cli(diags.items, sources)));
+        if diags.has_errors() {
+            return Err(fmt_error(render.render_all_cli(diags.items, sources)));
+        }
+        return Err(fmt_error(
+            "error: stdin does not round-trip through the formatter",
+        ));
     }
-    io.write(formatted);
+    write_to_stdout(formatted)?;
     return Ok(0);
+}
+
+# Early validation of the path list before any filesystem work: `-` is
+# only valid on its own, and there must be at least one path.
+fn validate_paths(req: FmtRequest) -> Result<None, Failure> {
+    if len(req.paths) == 0 {
+        return Err(fmt_usage("one or more paths are required"));
+    }
+    let mut has_dash = False;
+    for p in req.paths {
+        if p == "-" {
+            has_dash = True;
+        }
+    }
+    if has_dash and len(req.paths) > 1 {
+        return Err(fmt_usage(
+            "`-` reads from stdin and cannot be mixed with other paths (use `./-` to format a file literally named `-`)",
+        ));
+    }
+    return Ok(None);
 }
 
 # Entry point from the driver dispatch table.
 pub fn run(req: FmtRequest) -> Result<int, Failure> {
-    # Stdin special case: a single `-` as the sole path.
+    validate_paths(req)?;
     if len(req.paths) == 1 and req.paths[0] == "-" {
         return run_stdin(req);
     }
-    # `--stdout` writes the formatted text of one file to stdout; a directory
-    # or multiple files do not fit that mode.
     if req.to_stdout {
         if len(req.paths) != 1 {
             return Err(fmt_usage("`--stdout` takes exactly one input file"));
         }
-        if fs.is_dir(req.paths[0]) {
+        let only = req.paths[0];
+        if fs.is_dir(only) {
             return Err(fmt_usage("`--stdout` cannot format a directory"));
         }
     }
-    let files = expand_paths(req.paths)?;
-    if len(files) == 0 and len(req.paths) > 0 {
-        # Nothing to do (an empty directory, say): succeed quietly.
-        return Ok(0);
-    }
+    let files_list = expand_paths(req.paths)?;
     let tally = tally_new();
-    for f in files {
-        let text = read_text(f)?;
-        process_one(f, text, req, tally)?;
+    for f in files_list {
+        process_one(f, req, tally)?;
     }
     if req.check {
         for p in tally.out_paths {
-            io.write(f"{p}\n");
+            write_to_stdout(f"{p}\n")?;
         }
         if tally.would_change > 0 {
             return Ok(program.EXIT_ERROR);

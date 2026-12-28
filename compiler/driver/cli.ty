@@ -347,18 +347,24 @@ impl ArgParser {
     }
 
     fn positional(self, arg: str) -> Result<None, Failure> {
-        if arg == "" {
-            return Err(self.error(f"a value is required for '{self.spec.positional_label}' but none was supplied"));
-        }
         if self.spec.many_positional {
+            if arg == "" {
+                return Err(self.error(f"a value is required for '{self.spec.positional_label}' but none was supplied"));
+            }
             self.out.positionals.append(arg);
             if self.out.file is None {
                 self.out.file = arg;
             }
             return Ok(None);
         }
+        # Single-positional commands report an extra argument as unexpected
+        # before anything else, so `check a.ty ''` says "unexpected argument"
+        # rather than "a value is required".
         if self.out.file is not None {
             return Err(self.unexpected(arg));
+        }
+        if arg == "" {
+            return Err(self.error(f"a value is required for '{self.spec.positional_label}' but none was supplied"));
         }
         self.out.file = arg;
         self.out.positionals.append(arg);

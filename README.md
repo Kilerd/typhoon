@@ -385,14 +385,25 @@ typhoon fmt     [--check | --stdout] PATH... (or `-` to format stdin)
 | `run` | Compiles to a temporary directory, runs it, and propagates its exit code |
 | `emit-ir` | Stops after codegen and prints the textual LLVM IR (`docs/DESIGN.md` §6.3) |
 | `check` | Runs the frontend only; prints diagnostics and produces no binary |
+| `fmt` | Formats Typhoon source in place; `--check` reports files that would change; `--stdout` prints the formatted text to stdout; `-` reads stdin |
 
 The file given is the program's entry file: every module it imports is
 loaded from that file's directory (`import geo.shapes` reads
 `geo/shapes.ty`), and its `fn main()` is the entry point. Any module can be
 compiled as an entry file on its own; its own `main` then runs.
 
-Exit codes: `0` success, `1` compile or link error (diagnostics on stderr),
-`2` usage error — including an input file that cannot be read.
+`fmt` accepts one or more files or directories (directories are walked
+recursively; hidden entries and `target` are skipped; symbolic links are
+not followed). Rewrites are atomic — a stage file in the same directory is
+written in full, then renamed over the target — and a file whose output
+matches its current bytes is left untouched (its mtime is preserved).
+`--check` and `--stdout` are mutually exclusive; `-` must be the only path.
+A file that fails to parse is reported and left untouched.
+
+Exit codes: `0` success, `1` compile, link, format or I/O error
+(diagnostics on stderr, or — for `fmt --check` — the list of files that
+would change on stdout), `2` usage error — including an input file that
+cannot be read.
 
 The compiler does not limit its memory, and some short programs take much of it:
 a chain of 23 generic functions that each pass on a pair of their argument takes
