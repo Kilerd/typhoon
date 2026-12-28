@@ -850,16 +850,22 @@ def seed_compiler(seed: Seed, data: bytes) -> bytes:
 
 
 def is_archive(path: Path) -> bool:
+    """Whether `path` is a static library, or a link to one."""
     try:
-        with path.open("rb") as file:
-            return file.read(8) == b"!<arch>\n"
+        # Without O_NONBLOCK this would wait for somebody to write to a pipe.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
         return False
+    try:
+        return stat.S_ISREG(os.fstat(descriptor).st_mode) and os.read(descriptor, 8) == b"!<arch>\n"
+    finally:
+        os.close(descriptor)
 
 
 def find_gc_library(env: dict[str, str]) -> Path:
     """The static Boehm GC that the compiler would link, except that this does not
-    ask `brew`. A setting that names no such file is an error, not left out."""
+    ask `brew`, as an absolute path. A setting that names no such file is an error,
+    not left out."""
     for name in ("TYPHOON_GC_LIB", "TYPHOON_GC_LIB_DIR"):
         if value := env.get(name):
             path = Path(value)
@@ -922,6 +928,11 @@ class Bootstrap:
         self.report = report
         self.env = clean_env(config.env)
         self.env["TYPHOON_RUNTIME_LIB"] = str(config.runtime_lib)
+        if isinstance(config.stage0, CompilerIr):
+            # What stage0 is linked with, for all stages. They run in the root of
+            # the repository, where a relative setting would name something else.
+            self.env.pop("TYPHOON_GC_LIB_DIR", None)
+            self.env["TYPHOON_GC_LIB"] = str(config.stage0.gc_lib)
 
     def run(self) -> None:
         start = time.monotonic()
@@ -1304,6 +1315,12 @@ FAKE_COMPILER = r"""#!/bin/sh
 me=${0##*/}
 echo "$me $1 stress=${TYPHOON_GC_STRESS-} heap=${GC_MAXIMUM_HEAP_SIZE-} dont_gc=${GC_DONT_GC-}" >> "$FAKE_DIR/calls"
 test -f "$TYPHOON_RUNTIME_LIB" || exit 90
+gc=${TYPHOON_GC_LIB:-${TYPHOON_GC_LIB_DIR:+$TYPHOON_GC_LIB_DIR/libgc.a}}
+test ! -d "$gc" || gc=$gc/libgc.a
+if test -n "$gc"; then
+    test -f "$gc" || { echo "no $gc in $PWD"; exit 91; }
+    echo "$me $1: $gc" >> "$FAKE_DIR/collectors"
+fi
 value=0 drift= message='bootstrap self-test ok' code=0
 . "$FAKE_DIR/plan"
 case $1 in
@@ -1572,16 +1589,22 @@ class Fixture:
         return found
 
     def command_line(
-        self, *arguments: object, plan: str = "", stage0: tuple[object, ...] | None = None, **env: str
+        self,
+        *arguments: object,
+        plan: str = "",
+        stage0: tuple[object, ...] | None = None,
+        cwd: Path | None = None,
+        **env: str,
     ) -> subprocess.CompletedProcess[str]:
         """Runs this script as CI does, on the stand-ins."""
         self.set_plan(plan)
         unset = ("GITHUB_ACTIONS", "TYPHOON_SEED_CACHE_DIR", "TYPHOON_CLANG", "TYPHOON_GC_LIB", "TYPHOON_GC_LIB_DIR")
         base = {k: v for k, v in self.config.env.items() if k not in unset}
         start = ("--stage0", self.config.stage0) if stage0 is None else stage0
-        argv = [sys.executable, __file__, *start, "--runtime-lib", self.config.runtime_lib]
+        argv = [sys.executable, os.path.abspath(__file__), *start, "--runtime-lib", self.config.runtime_lib]
         return subprocess.run(
             [*map(str, argv), "--work-dir", str(self.work), *map(str, arguments)],
+            cwd=cwd,
             env={**base, "CARGO": self.config.cargo, **env},
             capture_output=True,
             encoding="utf-8",
@@ -2466,6 +2489,66 @@ def test_gc_library(fixture: Fixture) -> None:
         refused(f"no {GC_LIBRARY} in {empty}, {text}; install it", find_gc_library, {})
 
 
+def test_gc_library_is_a_file(fixture: Fixture) -> None:
+    """Only a regular file counts, or a link to one. Nobody writes to the pipe, so
+    to open it like a file would never return."""
+    from unittest import mock
+
+    root = fixture.root
+    pipe, link, broken = root / "pipe", root / "link", root / "broken"
+    for directory in (pipe, link, broken):
+        directory.mkdir()
+    os.mkfifo(pipe / GC_LIBRARY)
+    (link / GC_LIBRARY).symlink_to(root / GC_LIBRARY)
+    (broken / GC_LIBRARY).symlink_to(root / "none")
+    expect(is_archive(root / GC_LIBRARY) and is_archive(link / GC_LIBRARY))
+    for path in (pipe / GC_LIBRARY, broken / GC_LIBRARY, root, Path(os.devnull), root / "none"):
+        expect(not is_archive(path), path)
+    for name, value in (("TYPHOON_GC_LIB", pipe / GC_LIBRARY), ("TYPHOON_GC_LIB", pipe), ("TYPHOON_GC_LIB_DIR", pipe)):
+        message = f"{name} is {str(value)!r}, but {pipe / GC_LIBRARY} is not a static library"
+        refused(message, find_gc_library, {name: str(value)})
+    with mock.patch.dict(globals(), GC_DIRS=(str(pipe), str(link))):
+        expect(find_gc_library({}) == link / GC_LIBRARY)
+
+
+def test_ir_gc_library(fixture: Fixture) -> None:
+    """Every stage links the library that stage0 was linked with, wherever the
+    script was started and however the library was given."""
+    root, collectors = fixture.root, fixture.root / "collectors"
+    elsewhere, decoy = root / "elsewhere", root / "decoy"
+    for directory in (elsewhere, decoy):
+        directory.mkdir()
+    (decoy / GC_LIBRARY).write_text("!<arch>\nanother collector")
+    given = ("--stage0-ir", os.path.join("..", fixture.ir().path.name))
+    steps = [f"{stage} {step}" for stage in STAGES for step in ("--self-test", "emit-ir", "build")]
+    steps = [step for step in steps if step not in ("stage0 --self-test", "stage3 build")]
+    for settings in (
+        {"TYPHOON_GC_LIB": f"../{GC_LIBRARY}"},
+        {"TYPHOON_GC_LIB": ".."},
+        {"TYPHOON_GC_LIB_DIR": ".."},
+        {"TYPHOON_GC_LIB": "", "TYPHOON_GC_LIB_DIR": "../"},
+        {"TYPHOON_GC_LIB": f"../{GC_LIBRARY}", "TYPHOON_GC_LIB_DIR": str(decoy)},
+        {"TYPHOON_GC_LIB": f"../{GC_LIBRARY}", "TYPHOON_GC_LIB_DIR": "none"},
+    ):
+        settings["TYPHOON_CLANG"] = str(root / "clang")
+        collectors.unlink(missing_ok=True)
+        done = fixture.command_line("--skip-golden", stage0=given, cwd=elsewhere, **settings)
+        expect(done.returncode == 0 and done.stderr == "", (settings, done))
+        _, _, link = fixture.calls().splitlines()[0].partition(f" {root}/runtime.a ")
+        linked = Path(link.partition(f" {SYSTEM_LIBRARIES[sys.platform][0]} ")[0])
+        expect(linked.is_absolute() and linked.samefile(root / GC_LIBRARY), (settings, link))
+        found = set(collectors.read_text(encoding="utf-8").splitlines())
+        expect(found == {f"{step}: {linked}" for step in steps}, (settings, found))
+
+    # What the tests run with too. The other ways to start leave the settings alone.
+    env = {**fixture.config.env, "TYPHOON_GC_LIB": "", "TYPHOON_GC_LIB_DIR": "gc"}
+    config = dataclasses.replace(fixture.config, env=env)
+    kept = Bootstrap(config, Report()).env
+    expect((kept["TYPHOON_GC_LIB"], kept["TYPHOON_GC_LIB_DIR"]) == ("", "gc"), kept)
+    changed = Bootstrap(dataclasses.replace(config, stage0=fixture.ir()), Report()).env
+    expect(changed["TYPHOON_GC_LIB"] == str(root / GC_LIBRARY) and "TYPHOON_GC_LIB_DIR" not in changed, changed)
+
+
 def test_ir_run(fixture: Fixture) -> None:
     root, work = fixture.root, fixture.work
     report = fixture.passes(stage0=fixture.ir())
@@ -3038,6 +3121,8 @@ def self_test() -> int:
         test_file_errors,
         test_command_line,
         test_gc_library,
+        test_gc_library_is_a_file,
+        test_ir_gc_library,
         test_ir_run,
         test_ir_differs,
         test_ir_failures,

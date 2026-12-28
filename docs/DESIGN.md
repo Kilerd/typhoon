@@ -978,7 +978,7 @@ trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导�
 
   种子的归档只从 HTTPS 下载，并缓存在本地；每次运行都重新核对 SHA-256，不符就报错，既不使用也不覆盖。PR 工作流的 `bootstrap` 作业在 Linux 上运行它；合入 `master` 后，`build-latest.yml` 在 Linux 与 macOS 上再各运行一遍；发布工作流在 Linux（x86-64 与 arm64）和 macOS 上运行它。`--skip-golden` 跳过第 4、5 项。不带 `--seed` 时，以 `--stage0` 指定的编译器（默认是 `target/release/typhoon`）作 stage0，此时默认要求四个阶段的 IR 都相同，`--no-compare-stage0-ir` 不要求 stage0 的。
 
-  `--stage0-ir <路径>` 用编译器的 LLVM IR 作起点：以编译器自己的链接参数（`clang -O2`、runtime、静态 Boehm GC 与系统库）把它链接成 stage0，默认要求给定的 IR 与四个阶段的 IR 全都逐字节相同。发布工作流的 `linux-aarch64` 作业由 `linux-x86_64` 的 `stage2.ll` 这样起步。
+  `--stage0-ir <路径>` 用编译器的 LLVM IR 作起点：以编译器自己的链接参数（`clang -O2`、runtime、静态 Boehm GC 与系统库）把它链接成 stage0，默认要求给定的 IR 与四个阶段的 IR 全都逐字节相同。发布工作流的 `linux-aarch64` 作业由 `linux-x86_64` 的 `stage2.ll` 这样起步，用它之前先核对那个作业给出的 SHA-256。
 - `examples/` 下的示例同样带 `# expect:` 注释，纳入同一套驱动，保证文档里的例子永远是可运行且正确的。
 
 ```typhoon

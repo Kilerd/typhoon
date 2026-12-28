@@ -18,7 +18,8 @@ The release workflow runs these commands on the stage2 executable that
   - `check-deps`: the executable is one for the platform, and the only shared
     libraries it needs are the ones the compiler lets a program depend on
     (`compiler/driver/deps.ty`). Boehm GC is not one of them: a compiler that
-    needs `libgc.so` only runs where somebody installed it.
+    needs `libgc.so` only runs where somebody installed it. On Linux it also asks
+    for the dynamic linker of the system, at the path that every system has it.
   - `package`: writes `typhoon-<tag>-<target>.tar.gz` and its `.sha256`, then
     unpacks the archive and compares it with the inputs. The same inputs always
     give the same archive (with the same zlib), as all times in it are 0.
@@ -69,6 +70,7 @@ TOML_VERSION_RE = re.compile(r"""\s*version\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?
 TY_VERSION_RE = re.compile(r'const VERSION: str = "([^"\\]*)";\s*(?:#.*)?')
 
 NEEDED_RE = re.compile(r"\s*0x[0-9a-f]+\s+\(NEEDED\)\s+Shared library: \[([^\[\]]+)\]\s*")
+INTERPRETER_RE = re.compile(r"\s*\[Requesting program interpreter: (.+)\]")
 DYLIB_RE = re.compile(r"\t(.+) \(compatibility version [^()]+, current version [^()]+\)")
 
 # `allowed_dynamic_deps` of compiler/driver/deps.ty. That one allows the dynamic
@@ -185,6 +187,22 @@ def parse_otool(text: str) -> list[str]:
     return found
 
 
+def parse_program_headers(text: str) -> list[str]:
+    """The paths of all `PT_INTERP` headers in the output of `readelf -l`, which
+    has each of them on the line after its header."""
+    lines = text.splitlines()
+    found = []
+    for line, after in zip(lines, [*lines[1:], ""]):
+        if line.split()[:1] == ["INTERP"]:
+            match = INTERPRETER_RE.fullmatch(after)
+            if match is None:
+                raise ReleaseError(f"cannot read {after.strip()!r} in the output of readelf, after an INTERP header")
+            found.append(match[1])
+    if len(found) != text.count("[Requesting program interpreter"):
+        raise ReleaseError("cannot read the output of readelf: a program interpreter without an INTERP header")
+    return found
+
+
 @dataclasses.dataclass(frozen=True)
 class Platform:
     # What an executable starts with, as pairs of an offset and the bytes there.
@@ -192,18 +210,21 @@ class Platform:
     tool: tuple[str, ...]
     parse: Callable[[str], list[str]]
     libraries: frozenset[str]
+    # The dynamic linker that the kernel starts for it, where the executable says so.
+    interpreter: str | None = None
 
 
-def linux(machine: bytes, dynamic_linker: str) -> Platform:
+def linux(machine: bytes, interpreter: str) -> Platform:
     """64-bit little-endian ELF for `machine`, the two bytes of `e_machine`."""
     header = ((0, b"\x7fELF\x02\x01"), (18, machine))
-    return Platform(header, ("readelf", "-d", "-W"), parse_readelf, LINUX_LIBRARIES | {dynamic_linker})
+    libraries = LINUX_LIBRARIES | {os.path.basename(interpreter)}
+    return Platform(header, ("readelf", "-d", "-W"), parse_readelf, libraries, interpreter)
 
 
 PLATFORMS = {
     # EM_X86_64 and EM_AARCH64.
-    "linux-x86_64": linux(b"\x3e\x00", "ld-linux-x86-64.so.2"),
-    "linux-aarch64": linux(b"\xb7\x00", "ld-linux-aarch64.so.1"),
+    "linux-x86_64": linux(b"\x3e\x00", "/lib64/ld-linux-x86-64.so.2"),
+    "linux-aarch64": linux(b"\xb7\x00", "/lib/ld-linux-aarch64.so.1"),
     # 64-bit Mach-O for CPU_TYPE_ARM64 of type MH_EXECUTE, not a universal binary.
     "darwin-arm64": Platform(
         ((0, b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"), (12, b"\x02\x00\x00\x00")),
@@ -227,11 +248,23 @@ def check_libraries(names: list[str], platform: str) -> None:
         raise ReleaseError(f"the binary needs {', '.join(refused)}, which a release for {platform} may not")
 
 
+def check_interpreter(paths: list[str], platform: str) -> None:
+    """There is one, the one of the system. `NEEDED` does not tell: the kernel
+    starts whatever program the path names, and that one loads the libraries."""
+    expected = PLATFORMS[platform].interpreter
+    if paths != [expected]:
+        found = ", ".join(paths) or "none"
+        raise ReleaseError(f"the dynamic linker of the binary is {found}, but a release for {platform} has {expected}")
+
+
 def check_deps(binary: Path, platform: str) -> list[str]:
     """The shared libraries `binary` needs, all of them allowed."""
     check_header(read_file(binary), platform)
-    names = PLATFORMS[platform].parse(run_tool([*PLATFORMS[platform].tool, str(binary.absolute())]))
+    rules, path = PLATFORMS[platform], str(binary.absolute())
+    names = rules.parse(run_tool([*rules.tool, path]))
     check_libraries(names, platform)
+    if rules.interpreter is not None:
+        check_interpreter(parse_program_headers(run_tool(["readelf", "-l", "-W", path])), platform)
     return names
 
 
@@ -482,6 +515,19 @@ Dynamic section at offset 0xb8dd70 contains 29 entries:
  0x000000000000000c (INIT)               0x5000
  0x0000000000000000 (NULL)               0x0
 """
+PROGRAM_HEADERS = """
+Elf file type is DYN (Position-Independent Executable file)
+Entry point 0x1040
+There are 14 program headers, starting at offset 64
+
+Program Headers:
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  PHDR           0x000040 0x0000000000000040 0x0000000000000040 0x000310 0x000310 R   0x8
+  INTERP         0x000394 0x0000000000000394 0x0000000000000394 0x00001c 0x00001c R   0x1
+      [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]
+  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x0005f0 0x0005f0 R   0x1000
+"""
+INTERPRETERS = {"linux-x86_64": "/lib64/ld-linux-x86-64.so.2", "linux-aarch64": "/lib/ld-linux-aarch64.so.1"}
 OTOOL = """\
 /tmp/typhoon-bootstrap/stage2:
 \t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)
@@ -607,6 +653,53 @@ def test_readelf() -> None:
     refused("cannot read", parse_readelf, " 0x0000000000000001 (NEEDED)   Shared library: libgc.so.1\n")
 
 
+def program_headers(*interpreters: str) -> str:
+    """The output of `readelf -l` for an executable with these."""
+    before, header, rest = PROGRAM_HEADERS.partition("  INTERP ")
+    first, path, rest = rest.partition(INTERPRETERS["linux-x86_64"])
+    path_end, rest = rest.split("\n", 1)
+    return before + "".join(f"{header}{first}{path}{path_end}\n" for path in interpreters) + rest
+
+
+def test_program_headers() -> None:
+    expect_equal(program_headers(INTERPRETERS["linux-x86_64"]), PROGRAM_HEADERS)
+    expect_equal({name: PLATFORMS[name].interpreter for name in INTERPRETERS}, INTERPRETERS)
+    for platform, path in INTERPRETERS.items():
+        name = os.path.basename(path)
+        expect_equal(parse_program_headers(program_headers(path)), [path])
+        check_interpreter([path], platform)
+        others = [other for other in INTERPRETERS.values() if other != path]
+        for wrong in (
+            others,
+            [],
+            [path, path],
+            [path, *others],
+            [*others, path],
+            [f"/opt/typhoon/lib/{name}"],
+            [f"/tmp/../{path}"],
+            [f"{path}.1"],
+            [f"{path} "],
+            [f" {path}"],
+            [name],
+            ["/lib64/" + name if path.startswith("/lib/") else "/lib/" + name],
+            ["/usr" + path],
+            [path + "]"],
+            ["/opt/INTERP/ld.so"],
+        ):
+            found = parse_program_headers(program_headers(*wrong))
+            expect_equal(found, wrong)
+            message = f"is {', '.join(wrong) or 'none'}, but a release for {platform} has {path}"
+            refused(message, check_interpreter, found, platform)
+    # A header without its path, and a path without its header.
+    lines = PROGRAM_HEADERS.splitlines(keepends=True)
+    at = next(index for index, line in enumerate(lines) if "INTERP" in line)
+    refused("cannot read 'LOAD ", parse_program_headers, "".join(lines[: at + 1] + lines[at + 2 :]))
+    refused("cannot read ''", parse_program_headers, "".join(lines[: at + 1]))
+    refused("so.2] x' in the output", parse_program_headers, PROGRAM_HEADERS.replace("so.2]", "so.2] x"))
+    refused("without an INTERP header", parse_program_headers, "".join(lines[:at] + lines[at + 1 :]))
+    refused("without an INTERP header", parse_program_headers, "".join(lines[: at + 2] + lines[at + 1 :]))
+
+
 def test_otool() -> None:
     system = "/usr/lib/libSystem.B.dylib"
     expect_equal(parse_otool(OTOOL), [system])
@@ -635,42 +728,76 @@ def test_otool() -> None:
     refused("cannot read '/tmp/b:'", parse_otool, OTOOL + "/tmp/b:\n")
 
 
+def deps_cases() -> dict[str, tuple[dict[str, str], tuple[tuple[str, str, str], ...], str]]:
+    """What the tool of each platform prints for each option, answers that are wrong
+    with what is said of them, and what is said when all is well."""
+    x86, arm = INTERPRETERS["linux-x86_64"], INTERPRETERS["linux-aarch64"]
+    cases = {
+        platform: (
+            {"-d": READELF, "-l": program_headers(own)},
+            (
+                ("-d", READELF.replace("libm.so.6", os.path.basename(other)), f"needs {os.path.basename(other)}, which"),
+                ("-d", "", "no shared library found"),
+                ("-l", program_headers(other), f"is {other}, but a release for {platform} has {own}"),
+                ("-l", program_headers("/opt/ld.so"), "is /opt/ld.so, but"),
+                ("-l", program_headers(), "is none, but"),
+                ("-l", program_headers(own, own), f"is {own}, {own}, but"),
+                ("-l", "", "is none, but"),
+            ),
+            f"needs only libgcc_s.so.1, libm.so.6, libc.so.6, and is started by {own}\n",
+        )
+        for platform, own, other in (("linux-x86_64", x86, arm), ("linux-aarch64", arm, x86))
+    }
+    library = "/opt/homebrew/libSystem.B.dylib"
+    cases["darwin-arm64"] = (
+        {"-L": OTOOL},
+        (
+            ("-L", OTOOL.replace("/usr/lib/", "/opt/homebrew/"), f"needs {library}, which a release for darwin-arm64 may"),
+            ("-L", "", "does not start with"),
+        ),
+        "needs only /usr/lib/libSystem.B.dylib\n",
+    )
+    return cases
+
+
 def test_check_deps(root: Path) -> None:
-    """The command with stand-ins for the tools, which print `output`."""
+    """The command with stand-ins for the tools, which print what the test has for
+    their first option, and fail if that is `FAILS`."""
     tools = root / "tools"
     tools.mkdir()
     for name in ("readelf", "otool"):
-        (tools / name).write_text(f'#!/bin/sh\necho "{name} $LC_ALL $*" > "$0.call"\ncat "$0.out"\nexit "$CODE"\n')
+        script = f'echo "{name} $LC_ALL $*" >> "$0.calls"\ncat "$0$1.out"\ntest "$1" != "$FAILS" || exit 3\n'
+        (tools / name).write_text(f"#!/bin/sh\n{script}")
         (tools / name).chmod(0o755)
     path = f"{tools}{os.pathsep}{os.environ['PATH']}"
-    arm_linker, x86_linker = "ld-linux-aarch64.so.1", "ld-linux-x86-64.so.2"
-    bad = {
-        "linux-x86_64": ("readelf", "-d -W", READELF, READELF.replace("libm.so.6", arm_linker), arm_linker),
-        "linux-aarch64": ("readelf", "-d -W", READELF, READELF.replace("libm.so.6", x86_linker), x86_linker),
-        "darwin-arm64": ("otool", "-L", OTOOL, OTOOL.replace("/usr/lib/", "/opt/homebrew/"), "/opt/homebrew/libSystem.B.dylib"),
-    }
-    expect_equal(sorted(bad), sorted(PLATFORMS))
-    for platform, (tool, options, good, wrong, name) in bad.items():
+    cases = deps_cases()
+    expect_equal(sorted(cases), sorted(PLATFORMS))
+    for platform, (good, wrong, message) in cases.items():
+        tool = "otool" if platform == "darwin-arm64" else "readelf"
         binary = root / platform
         binary.write_bytes(fake_binary(platform))
 
-        def check(output: str, code: str = "0", file: Path = binary, of: str = platform) -> tuple[int, str, str]:
-            (tools / f"{tool}.out").write_text(output)
-            return cli("check-deps", "--binary", file, "--platform", of, PATH=path, CODE=code)
+        def check(
+            changes: dict[str, str], fails: str = "", file: Path = binary, of: str = platform
+        ) -> tuple[int, str, str]:
+            for option, output in {**good, **changes}.items():
+                (tools / f"{tool}{option}.out").write_text(output)
+            (tools / f"{tool}.calls").write_text("")
+            return cli("check-deps", "--binary", file, "--platform", of, PATH=path, FAILS=fails)
 
-        code, out, err = check(good)
-        expect(code == 0 and "needs only" in out and not err, (code, out, err))
-        expect_equal((tools / f"{tool}.call").read_text(), f"{tool} C {options} {binary}\n")
-        for output, status, message in (
-            (wrong, "0", f"needs {name}, which a release for {platform} may not"),
-            ("", "0", "no shared library found" if tool == "readelf" else "does not start with"),
-            (good, "3", f"{tool} exited with status 3"),
-        ):
-            code, out, err = check(output, status)
-            expect(code == 1 and not out and message in err, (code, out, err))
+        code, out, err = check({})
+        expect(code == 0 and out == f"{binary} {message}" and not err, (code, out, err))
+        asked = "".join(f"{tool} C {option}{' -W' if tool == 'readelf' else ''} {binary}\n" for option in good)
+        expect_equal((tools / f"{tool}.calls").read_text(), asked)
+        for option, output, refusal in wrong:
+            code, out, err = check({option: output})
+            expect(code == 1 and not out and refusal in err, (option, code, out, err))
+        for option in good:
+            code, out, err = check({}, fails=option)
+            expect(code == 1 and not out and f"{tool} exited with status 3" in err, (option, code, out, err))
         # An executable for another platform, or none at all.
         for other in set(PLATFORMS) - {platform}:
-            code, _, err = check(good, of=other)
+            code, _, err = check({}, of=other)
             expect(code == 1 and f"not an executable for {other}" in err, err)
         text = root / "text"
         text.write_text("#!/bin/sh\n")
@@ -684,7 +811,7 @@ def test_check_deps(root: Path) -> None:
             (pipe, "is not a regular file"),
             (link, f"{link} is a symbolic link"),
         ):
-            code, _, err = check(good, file=file)
+            code, _, err = check({}, file=file)
             expect(code == 1 and message in err, err)
         code, _, err = cli("check-deps", "--binary", binary, "--platform", platform, PATH=str(root))
         expect(code == 1 and f"cannot run {tool}" in err, err)
@@ -944,7 +1071,7 @@ def test_check_version_command(root: Path) -> None:
 
 
 def self_test() -> int:
-    for test in (test_versions, test_version_files, test_headers, test_readelf, test_otool):
+    for test in (test_versions, test_version_files, test_headers, test_readelf, test_program_headers, test_otool):
         test()
     for test in (
         test_check_deps,
@@ -1006,7 +1133,9 @@ def run_command(args: argparse.Namespace) -> str:
         return f"version {version} in {args.cargo_toml} and {args.cli_ty}, tag {args.tag}"
     if args.command == "check-deps":
         names = check_deps(args.binary, args.platform)
-        return f"{args.binary} needs only {', '.join(names)}"
+        interpreter = PLATFORMS[args.platform].interpreter
+        started = f", and is started by {interpreter}" if interpreter else ""
+        return f"{args.binary} needs only {', '.join(names)}{started}"
     if args.command == "package":
         archive = package(args.binary, args.license, args.tag, args.target, args.out_dir)
         return f"{archive}: {archive.stat().st_size} bytes\n{sidecar(archive).read_text()}".rstrip()
