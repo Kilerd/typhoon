@@ -1,5 +1,4 @@
-# Numbers and names at given places of an executable file (part of the port of
-# crates/driver/src/deps.rs). A place outside the file gives `None`, so a damaged file
+# Numbers and names at given places of an executable file. A place outside the file gives `None`, so a damaged file
 # is reported and never read past its end.
 #
 # An offset or a size is a `u64` held in an `int`: from 2^63 on it is negative.

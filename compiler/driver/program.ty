@@ -1,6 +1,5 @@
 # What each command does with the program it is given: read and check it, print it in
-# one of its forms, link it, run it (port of crates/driver/src/program.rs and of the
-# commands of crates/cli/src/main.rs).
+# one of its forms, link it, run it.
 #
 # What goes wrong comes back as a `Failure`. The LLVM IR of a program is complete before
 # anything is written and before a scratch directory exists.

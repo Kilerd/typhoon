@@ -1,6 +1,5 @@
 # External toolchain discovery: `clang`, `libtyphoon_runtime.a`, static Boehm
-# GC (`libgc.a`), and platform static link libraries
-# (port of crates/driver/src/toolchain.rs).
+# GC (`libgc.a`), and platform static link libraries.
 
 import std.env;
 import std.fs;
@@ -280,7 +279,7 @@ pub fn resolve_runtime_lib_with_dirs(
     );
 }
 
-# Pure core of `runtime_lib`, matching `crates/driver/src/toolchain.rs`.
+# Pure core of `runtime_lib`.
 pub fn resolve_runtime_lib(
     explicit: str | None,
     current_exe: str | None,

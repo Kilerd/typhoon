@@ -1,5 +1,4 @@
-# How long the two halves of a build took, on stderr when `TYPHOON_TIMINGS` asks for it
-# (port of the timings of crates/driver/src/lib.rs).
+# How long the two halves of a build took, on stderr when `TYPHOON_TIMINGS` asks for it.
 
 import std.env;
 
@@ -45,8 +44,7 @@ pub fn parse_timings_format(raw: str | None) -> TimingsFormat | None {
     return if value == "json" { TimingsFormat.Json } else { TimingsFormat.Text };
 }
 
-# The seconds and the rest are divided apart, as in Rust, so that both compilers round to
-# the same digits.
+# The seconds and the rest are divided apart, as `Duration::as_secs_f64` of Rust does.
 fn milliseconds(ns: int) -> float {
     return (float(ns // 1000000000) + float(ns % 1000000000) / 1e9) * 1000.0;
 }

@@ -1,5 +1,4 @@
-//! A per-test scratch directory, shared by the tests of the `driver` and
-//! `cli` crates.
+//! A per-test scratch directory, shared by the test suites of `crates/golden`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

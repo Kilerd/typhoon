@@ -9,7 +9,7 @@ one that exists already (stage0):
 
 With `--seed`, stage0 is the compiler of an earlier release, the seed, which
 `.github/bootstrap-seed.json` pins by its SHA-256. With `--stage0` it is any
-compiler on this machine, by default the Rust one from `target/release`.
+compiler on this machine, by default `target/release/typhoon`.
 
 The script requires that
   1. every stage emits the same LLVM IR for `compiler/main.ty`, byte for byte.
@@ -30,9 +30,7 @@ Usage:
     python3 .github/scripts/bootstrap.py --seed                # the whole run
     python3 .github/scripts/bootstrap.py --seed --skip-golden  # the stages only
     python3 .github/scripts/bootstrap.py --self-test           # test this script
-
-    cargo build --release --locked -p typhoon -p typhoon-runtime
-    python3 .github/scripts/bootstrap.py                # from the Rust compiler
+    python3 .github/scripts/bootstrap.py --stage0 PATH         # from another compiler
 
 Everything is built in `--work-dir`, always under the same names, so no path
 that finds its way into an executable changes from run to run. The executables,
@@ -2696,7 +2694,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--stage0",
         type=Path,
         default=release / "typhoon",
-        help="The compiler to start from (default: the release build of the Rust compiler)",
+        help="The compiler to start from (default: target/release/typhoon)",
     )
     stage0.add_argument(
         "--seed",

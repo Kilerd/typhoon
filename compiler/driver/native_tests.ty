@@ -1,5 +1,4 @@
-# Self-tests with executables that the C compiler makes, as the tests of
-# crates/driver/src/deps_tests.rs do. The programs use neither the runtime nor the
+# Self-tests with executables that the C compiler makes. The programs use neither the runtime nor the
 # garbage collector, so only the C compiler is needed.
 
 import std.process;

@@ -1,7 +1,6 @@
 # Operator enumerations shared by expressions, statements, and AST dumps.
 #
-# Pure `enum` definitions aligned 1:1 with `crates/ast/src/ops.rs`, plus
-# precedence and associativity helpers matching the expression grammar.
+# Pure `enum` definitions, plus precedence and associativity helpers matching the expression grammar.
 
 pub enum UnaryOp {
     Neg

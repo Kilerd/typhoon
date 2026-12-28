@@ -3,13 +3,13 @@
 # already, as they are default ignorable: U+2065, U+FFF0 to U+FFF8, and those from
 # U+E0000 to U+E0FFF.
 #
-# Both tables have to agree with the `{:?}` of the Rust compiler, whose version of
-# Unicode is `char::UNICODE_VERSION`: 18.0.0 for rustc 1.100. Each version assigns some of
-# these code points. When rustc moves to another one, take the ranges from `Cn` in
-# `extracted/DerivedGeneralCategory.txt` of the Unicode Character Database, move the new
-# characters that do not print to `lexer.unicode_table`, and update the number of ranges
-# and the digest that `lexer.tests` checks. The two compilers must then print the same for
-# `dump-tokens` on a string literal of every code point from U+0080 to U+10FFFF.
+# Both tables agree with the `{:?}` of Rust for Unicode 18.0.0, the version of rustc 1.100
+# (`char::UNICODE_VERSION`). Each version assigns some of these code points. To move to
+# another one, take the ranges from `Cn` in `extracted/DerivedGeneralCategory.txt` of the
+# Unicode Character Database, move the new characters that do not print to
+# `lexer.unicode_table`, and update the number of ranges and the digest that `lexer.tests`
+# checks. `dump-tokens` must then print a string literal of every code point from U+0080 to
+# U+10FFFF as the `{:?}` of a rustc with that version does.
 
 fn in_bucket_0(cp: int) -> bool {
     if cp <= 0x0379 { return cp >= 0x0378; }

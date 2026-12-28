@@ -4,7 +4,7 @@
 # Default_Ignorable_Code_Point, and Format (Cf).
 #
 # Unassigned (Cn) code points, which every version of Unicode has fewer of, are in
-# `lexer.unicode_cn`; how to follow rustc to another version is described there.
+# `lexer.unicode_cn`; how to move to another version is described there.
 # Dispatched via a 4-level binary search over 16 sorted buckets (zero heap
 # allocation per lookup).
 

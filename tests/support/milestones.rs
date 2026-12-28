@@ -1,5 +1,5 @@
-//! Ordered milestone table and directive helper shared by the workspace test
-//! suites (`driver`, `codegen`, `codegen-wasm`, and `cli`; `docs/DESIGN.md` §8).
+//! Ordered milestone table and directive helper shared by two test suites of
+//! `crates/golden`, `golden` and `native_integration` (`docs/DESIGN.md` §8).
 
 use std::path::Path;
 
@@ -14,7 +14,6 @@ pub(crate) const MILESTONES: &[&str] = &[
 /// The milestone whose test cases are currently enforced (DESIGN section 8).
 ///
 /// Raise this as milestones land; anything above it is reported as ignored.
-#[allow(dead_code)] // Not used by every test suite.
 pub(crate) const CURRENT_MILESTONE: &str = "M4";
 
 /// Returns the rank of `text` in [`MILESTONES`].
@@ -63,7 +62,7 @@ pub(crate) fn parse_source_milestone(source: &str) -> Result<Option<usize>, Stri
 /// Returns the milestone rank a golden file declares, or `0` (`M0`) when absent.
 ///
 /// Panics with `path` in the message if `# milestone:` names an unknown milestone.
-#[allow(dead_code)] // Shared across four test suites; `cli` requires an explicit directive.
+#[allow(dead_code)] // `native_integration` requires an explicit directive instead.
 pub(crate) fn source_rank(path: &Path, source: &str) -> usize {
     parse_source_milestone(source)
         .unwrap_or_else(|err| panic!("{}: {err}", path.display()))

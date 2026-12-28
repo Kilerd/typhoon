@@ -1,9 +1,0 @@
----
-source: crates/diag/tests/render.rs
-expression: "render(&d, &sm, false)"
----
-error: unexpected end of file
- --> main.ty:7:3
-  |
-7 | }
-  |  ^ expected a statement

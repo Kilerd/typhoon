@@ -145,7 +145,7 @@ def parse_timing_json(stderr_text):
     return None
 
 
-# Allowed dynamic dependencies per target, matching `crates/driver/src/deps.rs`
+# Allowed dynamic dependencies per target, matching `compiler/driver/deps.ty`
 # (RFC-0007 section 4.5 #2, #4).
 ALLOWED_DYNAMIC_DEPS = {
     "Darwin": frozenset(["/usr/lib/libSystem.B.dylib"]),
@@ -393,8 +393,8 @@ def main():
     typhoon = find_typhoon(args.typhoon)
     if typhoon is None:
         die(
-            "no typhoon compiler found; build with `cargo build --release -p typhoon -p typhoon-runtime` "
-            "or pass --typhoon PATH"
+            "no typhoon compiler found; build one with .github/scripts/bootstrap.py --seed "
+            "(see bench/README.md) or pass --typhoon PATH"
         )
 
     go = None

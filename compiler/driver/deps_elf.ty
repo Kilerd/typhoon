@@ -1,5 +1,4 @@
-# The shared libraries a 64-bit ELF file asks for (part of the port of
-# crates/driver/src/deps.rs). Other ELF files are refused: no supported target has them.
+# The shared libraries a 64-bit ELF file asks for. Other ELF files are refused: no supported target has them.
 
 import driver.deps_bytes.fits;
 import driver.deps_bytes.less_u64;
