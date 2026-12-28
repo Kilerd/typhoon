@@ -903,7 +903,7 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     }
     if (vst.st_dev as u64) != exp_dev
         || (vst.st_ino as u64) != exp_ino
-        || (vst.st_mode & 0o7777) != exp_mode
+        || ((vst.st_mode & 0o7777) as u32) != exp_mode
         || (vst.st_mode & libc::S_IFMT) != libc::S_IFREG
         || vst.st_nlink != 1
         || vst.st_dev != orig_dev
