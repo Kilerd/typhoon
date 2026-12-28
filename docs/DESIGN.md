@@ -87,10 +87,10 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 | 分配路径 | 每 P 私有的 mcache，指针碰撞式快速路径，无锁 | Boehm 的通用分配器 |
 | GC | 精确、并发标记、写屏障，STW 只有亚毫秒 | Boehm 保守式、stop-the-world 标记清扫 |
 
-要在这类基准上追平 Go，收益由大到小、风险由小到大按下面的顺序评估并落地，具体与里程碑的对应关系见第 8 节：
+要在这类基准上追平 Go，按优化优先级（收益由大到小、风险由小到大）列出下面几步；各里程碑的对应关系见第 8 节。
 
 1. **给 `ty_alloc` 与 `ty_alloc_atomic` 的 LLVM 声明加分配器属性**（`allockind` / `allocsize` / `alloc-family`）。LLVM 已经把不逃逸的字段降为标量，加上这组属性后 `clang -O2` 能把短命、非逃逸临时对象的 `ty_alloc*` 调用整体删掉；循环内每轮新建一次临时对象的微基准由此从秒级降到毫秒级。binary-trees 里的节点全部要被串进树里，并不是「不逃逸」的那种对象，这一步不会改变它的分配次数，但对真实程序里充斥的短命中间对象立竿见影。
-2. **调低回收频率**：`GC_free_space_divisor` 默认从 Boehm 自带的 3 降到 1，让分配量在两次全量回收之间约翻倍，减少大堆上的昂贵标记（用户仍可用 `GC_FREE_SPACE_DIVISOR` 覆盖）。代价是峰值 RSS 上升，在分配密集负载上增幅显著：x86_64 Linux 上编译器自编译约 +11–14 %、`bench/binary_trees` 约 +77 %，长驻的官网服务稳态 RSS 从 5.0 MB 到 6.6 MB。
+2. **调低回收频率**：`GC_free_space_divisor` 默认从 Boehm 自带的 3 降到 1，降低大堆上全量回收的频率（用户可用 `GC_FREE_SPACE_DIVISOR` 覆盖）。代价是峰值 RSS 上升，在分配密集负载上增幅显著：x86_64 Linux 上编译器自编译 252 → 280 MB（+11.1 %）、`bench/binary_trees` 67 → 118 MB（+76.1 %），长驻的官网服务 `site/server.ty` 稳态 RSS 从 5.0 MB 到 6.6 MB。
 3. **调优分配快路径**：按大小类的空闲链表内联到生成的 IR，再用 Boehm 公开 API 建自己的 kind 去掉 16 字节粒度填充（默认 kind 的描述符不扫描块尾一个字，不能简单「少要 1 字节」）。binary-trees 这类固定大小节点能明显受益，真实程序的收益小、而且会放大 `clang` 自身的编译时间，需要先看第 1、2 步落地之后的余量再做。
 4. **调优 runtime 数据结构**：dict 采用插入有序的紧凑哈希表（含单槽最近探测缓存）与切片键无分配探测路径；`str` 保持不可变原子分配的 `{byte_len, char_len, bytes}` 头部布局，并将 I/O、有损解码、拼接与 `join` 收口到单趟校验、单次分配直写的统一构造入口，避免中间缓冲与多余分配。
 5. **如有必要再评估替换 Boehm**：RC + move 语义（Nim ORC 模型，编译期插入引用计数、循环用 cycle collector 兜底）或精确分代 GC。两者都与并发模型（第 9 节第 3 条）耦合，必须与 M6 的并发决定一起做。
@@ -99,7 +99,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 
 ### 2.3 并发
 
-并发是独立子系统，模型尚未选定（见第 9 节），**M6 之前不在范围内**，也不设性能目标。需要注意的是：并发模型的选择会反向约束 GC 与栈的设计（例如 goroutine 风格的可增长栈与保守 GC 基本冲突），所以 §5.2 第 5 步「替换 Boehm」的决定被绑定到 M6 的并发决策上，不在 M5 独立下结论。
+并发是独立子系统，模型尚未选定（见第 9 节），**M6 之前不在范围内**，也不设性能目标。需要注意的是：并发模型的选择会反向约束 GC 与栈的设计（例如 goroutine 风格的可增长栈与保守 GC 基本冲突），所以 §5.2 第 4 步「替换 Boehm」的决定被绑定到 M6 的并发决策上，不在 M5 独立下结论。
 
 ### 2.4 测量方法
 
@@ -1014,7 +1014,7 @@ fn main() {
 | B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`（已实现）；规范化 HIR dump 与诊断差分（已通过：以当时 `tests/` 与 `examples/` 下全部 960 个 `.ty` 文件逐个作入口，`dump-hir` 的退出码、stdout 与 stderr 与 Rust 版逐字节一致，含报错的文件） | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
 | B4 后端与驱动 | 用 Typhoon 重写原生 `codegen`、`diag`、`driver`、`cli`（runtime 保留 Rust，不含 wasm 后端与 playground）（已实现）；golden harness 支持外部编译器模式（已实现，见 7.1）；stage1 通过全部原生 golden 测试（自举闭环时共 898 项：884 个程序与 14 项 harness 自检） | stage1 通过全部原生 golden 测试 |
 | B5 自举闭环 | stage0 → stage1 → stage2 → stage3 全链路验证（共用 Rust 构建的 runtime）、CI 接入与文档（均已实现，见 6.5 与 7.1）；CI 强制 stage1、stage2、stage3 的 `emit-ir` 输出逐字节一致（自举闭环时 stage0 是 Rust 版编译器，四个阶段都一致）、Linux 上 stage2 与 stage3 的二进制逐字节一致、stage1 与 stage2 各自通过全部原生 golden 测试（自举闭环时共 898 项），并报告 stage1 与 stage2 的二进制是否相同 | stage2 与 stage3 的 `emit-ir` 输出逐字节一致、Linux CI 上二进制逐字节一致；stage2 通过全部原生 golden 测试；CI 运行完整的 stage0 → stage3 |
-| M5 性能与体验 | 分配器属性让 LLVM 删除不逃逸的短命对象、`GC_free_space_divisor` 回收参数调优（5.2 第 1、2 步，已做）；分配快路径（5.2 第 3 步，待评估）、JIT `run`、诊断（ariadne / miette 风格）、formatter。是否替换 Boehm（5.2 第 5 步）绑定到 M6，不在本里程碑独立下结论 | binary-trees ≤ 1.0x（x86_64 Linux 上以纯自举编译器达标，arm64 仍待实测） |
+| M5 性能与体验 | 分配器属性让 LLVM 删除不逃逸的短命对象、`GC_free_space_divisor` 回收参数调优（5.2 第 1、2 步，已做）；分配快路径（5.2 第 3 步，待评估）、JIT `run`、诊断（ariadne / miette 风格）、formatter。是否替换 Boehm（5.2 第 4 步）绑定到 M6，不在本里程碑独立下结论 | binary-trees ≤ 1.0x（x86_64 Linux 上以纯自举编译器达标，arm64 仍待实测） |
 | M6 并发 | 模型待定（见开放问题） | 待定 |
 
 每个里程碑的退出标准都是**可测量的**：要么是 CI 上跑通的用例，要么是基准比值。没达到就不进下一阶段。
@@ -1027,7 +1027,7 @@ fn main() {
 
 1. ~~**继承 vs traits/protocols**~~ **已决定（2026-10-12）**：名义 trait，不做继承，只有静态分派，见 3.11。仍然开放的子问题：带虚表的 trait 对象、条件 impl、supertrait。retroactive impl 由 RFC-0005 的孤儿规则解决（3.10）。
 2. ~~**异常 vs Result**~~ **已决定（2026-12-11，RFC-0004）**：`Result<T, E>` + 后缀 `?`，用 `is Ok` / `is Err` 收窄，panic 保持不可捕获；没有展开机制。不做 `raise` / `except` 语法皮肤，`try` / `except` / `finally` / `raise` 继续保留为关键字，留给将来可能的皮肤 RFC。
-3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**和 §5.2 第 5 步「替换 Boehm」一起在 M6 决定**；凡是引入多线程的选择都会让 5.1.1 的第 4 条前提失效，代码生成的 GC 安全约束要一起重新设计。在此之前，web 后端先用单线程事件循环库配合多进程扩容，语言级并发仍留待 M6 决定。
+3. **并发模型**：goroutine + channel（需要可增长栈、调度器，与保守 GC 冲突）？async/await（需要状态机变换与运行时）？还是只提供 OS 线程 + 通道？该选择直接约束 GC 与栈设计，**和 §5.2 第 4 步「替换 Boehm」一起在 M6 决定**；凡是引入多线程的选择都会让 5.1.1 的第 4 条前提失效，代码生成的 GC 安全约束要一起重新设计。在此之前，web 后端先用单线程事件循环库配合多进程扩容，语言级并发仍留待 M6 决定。
 4. ~~**运算符重载**~~ **已决定（2026-10-12）**：允许，dunder 方法、静态分派，见 3.11。反射运算符（`__radd__`）尚未决定。
 5. **`str` 的索引语义**（**部分决定，M3 + RFC-0009**）：**切片 `s[a:b]`**：偏移以**码点**为单位，与 `len(s)`、`s.find(sub)` 的单位一致（`s[s.find(x):]` 即字面意思）；沿用 Python 语义：负偏移从末尾数，越界偏移截断到 `[0, len]` 而不是报错，省略的界即开头 / 结尾，空区间得到空串；不支持步长（`s[a:b:c]` 报错）；`bytes[a:b]` 采用同样规则但按字节偏移，list 切片暂不支持。码点偏移天然落在 UTF-8 边界上，不会切开字符。代价：纯 ASCII 串（`byte_len == char_len`）是 O(b − a) 的拷贝，非 ASCII 串需要一次 O(n) 扫描；单个 ASCII 字符的切片取自 runtime 的静态表，整串切片返回原串，两者都不分配。**字节访问（RFC-0009 §4.5）**：`s.byte_len()` 返回 O(1) UTF-8 字节长度，`s.encode()` 返回拷贝的 `bytes`。**仍未决定**：`s[i]` 本身依旧报错并提示改用迭代、切片、`find` / `split` 或 `s.encode()[i]`。
 6. **debug 模式整数溢出 trap**：release 回绕已定；debug 下是否插入溢出检查并 panic（Rust 模型）？

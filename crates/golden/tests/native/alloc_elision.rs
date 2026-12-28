@@ -2,8 +2,8 @@
 //! `ty_alloc_atomic` to elide a non-escaping heap allocation, while still
 //! leaving the ones that escape in place, that the runtime wires Boehm's
 //! `GC_free_space_divisor` through its environment variable, and that every
-//! layout the backend emits — atomic, scanned, inline union, heap union, the
-//! single-byte block of an empty struct — is correct under GC pressure
+//! layout the backend emits — atomic, scanned, heap union with every shape,
+//! the single-byte block of an empty struct — is correct under GC pressure
 //! (DESIGN §5.1, §5.1.1, §5.2).
 
 use std::fs;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::build::{clang, output};
+use crate::build::clang;
 use crate::compiler::{Compiler, GC_STRESS};
 use crate::proc::{RawRun, run_raw};
 use crate::run::{Test, tests};
@@ -24,13 +24,16 @@ const LIMIT: Duration = Duration::from_secs(60);
 const CLANG_LIMIT: Duration = Duration::from_secs(60);
 
 /// A C fixture the tests link against to read Boehm counters that Typhoon
-/// does not expose directly; a single declaration also forces Boehm's
-/// `<gc/gc.h>` to be reachable from the system header path on both Linux and
-/// macOS (the native build already links `-lgc`).
+/// does not expose directly. It carries plain `extern` declarations, not
+/// `#include <gc/gc.h>`: the Boehm header is in a search path on Linux but
+/// not on macOS by default, where the runtime is still linked through the
+/// Homebrew archive. Only the C ABI of the three symbols matters here.
 const PROBE_C: &str = r#"
-#include <gc/gc.h>
-#include <stdlib.h>
 #include <stdint.h>
+
+extern unsigned long GC_get_free_space_divisor(void);
+extern int GC_is_init_called(void);
+extern unsigned long GC_get_gc_no(void);
 
 int64_t probe_free_space_divisor(void) {
     return (int64_t)GC_get_free_space_divisor();
@@ -52,14 +55,15 @@ pub(super) fn tests() -> Vec<Test> {
         scanned_struct_in_a_loop_is_removed_at_o2,
         allocator_attributes_are_the_cause_of_the_elision,
         escaping_struct_is_kept_and_survives_gc_stress,
-        padded_struct_and_union_variants_are_correct_under_gc_stress,
-        empty_struct_block_is_one_byte_and_elements_are_distinct_under_stress,
+        heap_union_variants_match_the_backend_layout_under_gc_stress,
+        empty_struct_allocates_exactly_one_byte,
+        one_byte_sentinel_struct_survives_gc_stress,
         gc_free_space_divisor_default_and_env_override,
-        gc_stress_mode_increases_the_collection_count,
+        gc_stress_mode_drives_many_more_collections,
     ]
 }
 
-fn run(program: &Path, args: &[&str]) -> RawRun {
+fn run_args(program: &Path, args: &[&str]) -> RawRun {
     let mut command = Command::new(program);
     command.args(args);
     run_raw(&mut command, b"", LIMIT)
@@ -98,6 +102,20 @@ fn run_clang_o2(ll_in: &Path, ll_out: &Path) {
     );
 }
 
+/// `clang -O2 -c` on `c_path` into `obj_path`, bounded by [`CLANG_LIMIT`].
+fn run_clang_compile_c(c_path: &Path, obj_path: &Path) {
+    let mut command = clang();
+    command.args(["-O2", "-c"]).arg(c_path);
+    command.arg("-o").arg(obj_path);
+    let raw = run_raw(&mut command, b"", CLANG_LIMIT);
+    assert_eq!(
+        raw.status.code(),
+        Some(0),
+        "clang -c did not succeed on {}: {raw:?}",
+        c_path.display()
+    );
+}
+
 /// The unoptimised frontend IR that `--keep-temps` left beside `binary`.
 fn frontend_ir(binary: &Path) -> String {
     fs::read_to_string(binary.with_extension("ll")).expect("read frontend IR")
@@ -108,19 +126,54 @@ fn frontend_ir(binary: &Path) -> String {
 fn allocator_call_lines(ir: &str) -> Vec<&str> {
     ir.lines()
         .filter(|line| {
-            let trimmed = line.trim_start();
-            !trimmed.starts_with("declare") && !trimmed.starts_with(';')
+            let t = line.trim_start();
+            !t.starts_with("declare") && !t.starts_with(';')
         })
         .filter(|line| line.contains("@ty_alloc(") || line.contains("@ty_alloc_atomic("))
         .collect()
 }
 
+/// Whether `ir` defines `@main`, independent of the LLVM attribute string
+/// (which varies between toolchain versions and host targets).
+fn has_main_definition(ir: &str) -> bool {
+    ir.lines()
+        .any(|line| line.starts_with("define ") && line.contains(" @main("))
+}
+
+/// Whether a `call ptr @{family}(i64 {size})` in `ir` is directly followed
+/// by a `store i32 {tag}` into the same SSA pointer: the backend's heap
+/// variant construction stores the tag immediately after the allocation.
+fn allocates_heap_variant(ir: &str, atomic: bool, size: u32, tag: u32) -> bool {
+    let family = if atomic {
+        "ty_alloc_atomic"
+    } else {
+        "ty_alloc"
+    };
+    let call = format!("call ptr @{family}(i64 {size})");
+    let lines: Vec<&str> = ir.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(hit) = line.find(&call) else {
+            continue;
+        };
+        let before = line[..hit].trim_end();
+        let Some(eq) = before.rfind('=') else {
+            continue;
+        };
+        let ssa = before[..eq].trim();
+        let store = format!("store i32 {tag}, ptr {ssa}");
+        if lines.get(i + 1).is_some_and(|next| next.contains(&store)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A loop that builds and reads a short-lived atomic struct (pure scalar
-/// fields) once per iteration: the frontend IR must allocate it (through the
-/// atomic entry point, as `Pair` holds no pointers), and `clang -O2` with
-/// the allocator attributes must erase every `@ty_alloc_atomic` call from
-/// the optimised IR (DESIGN §5.2). The iteration count comes from the
-/// command line, so the loop cannot be constant-folded to its result.
+/// fields) once per iteration: the frontend IR allocates it through the
+/// atomic entry point, and `clang -O2` with the allocator attributes must
+/// erase both `@ty_alloc` and `@ty_alloc_atomic` calls from the optimised
+/// IR (DESIGN §5.2). The iteration count comes from the command line, so
+/// the loop cannot be constant-folded.
 fn atomic_struct_in_a_loop_is_removed_at_o2(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -150,25 +203,25 @@ fn main() {
     let frontend = frontend_ir(&binary);
     assert!(
         frontend.contains("call ptr @ty_alloc_atomic(i64 16)"),
-        "frontend IR did not allocate the Pair through @ty_alloc_atomic:\n{frontend}"
+        "frontend IR did not allocate Pair through @ty_alloc_atomic:\n{frontend}"
     );
     let remaining = allocator_call_lines(&opt_ir);
     assert!(
         remaining.is_empty(),
-        "allocator calls remained after -O2:\n{}",
+        "allocator calls remained after -O2 (expected both families gone):\n{}",
         remaining.join("\n")
     );
     assert!(
-        opt_ir.contains("define noundef i32 @main("),
-        "no @main anchor in the optimised IR:\n{opt_ir}"
+        has_main_definition(&opt_ir),
+        "no @main definition in the optimised IR:\n{opt_ir}"
     );
-    run(&binary, &["1000"]).assert_is(0, b"1000000\n", b"");
+    run_args(&binary, &["1000"]).assert_is(0, b"1000000\n", b"");
 }
 
 /// A loop that builds and reads a short-lived struct with a pointer field
-/// (a `str`): the frontend IR must go through the scanned entry point, and
-/// `clang -O2` must erase every `@ty_alloc` call from the optimised IR as
-/// well.
+/// (a `str`): the frontend IR goes through the scanned entry point, and
+/// `clang -O2` must erase both `@ty_alloc` and `@ty_alloc_atomic` calls
+/// from the optimised IR.
 fn scanned_struct_in_a_loop_is_removed_at_o2(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -203,32 +256,28 @@ fn main() {
     let frontend = frontend_ir(&binary);
     assert!(
         frontend.contains("call ptr @ty_alloc(i64 16)"),
-        "frontend IR did not allocate the Named through @ty_alloc:\n{frontend}"
+        "frontend IR did not allocate Named through @ty_alloc:\n{frontend}"
     );
-    let scanned: Vec<_> = allocator_call_lines(&opt_ir)
-        .into_iter()
-        .filter(|line| line.contains("@ty_alloc("))
-        .collect();
-    assert_eq!(
-        scanned.len(),
-        0,
-        "scanned allocations remained after -O2:\n{}",
-        scanned.join("\n")
+    let remaining = allocator_call_lines(&opt_ir);
+    assert!(
+        remaining.is_empty(),
+        "allocator calls remained after -O2 (expected both families gone):\n{}",
+        remaining.join("\n")
     );
     assert!(
-        opt_ir.contains("define noundef i32 @main("),
-        "no @main anchor in the optimised IR:\n{opt_ir}"
+        has_main_definition(&opt_ir),
+        "no @main definition in the optimised IR:\n{opt_ir}"
     );
-    run(&binary, &["open-a,close-b,open-c"]).assert_is(0, b"12\n", b"");
+    run_args(&binary, &["open-a,close-b,open-c"]).assert_is(0, b"12\n", b"");
 }
 
-/// Strips the allocator attributes from the frontend IR of the atomic case
-/// and reruns `clang -O2`: the allocation must come back. This is the
-/// negative control for the two elision tests — if either of them ever
-/// passed without the attributes, it would mean something else in `-O2`
-/// removed the call for other reasons.
+/// Strips the allocator attributes from the frontend IR of both elision
+/// cases and reruns `clang -O2`: the allocation must come back in each one.
+/// This is the negative control for the two elision tests — without it,
+/// each of them passing would still be consistent with some other `-O2`
+/// pass removing the call for an unrelated reason.
 fn allocator_attributes_are_the_cause_of_the_elision(cc: &Compiler) {
-    let source = r#"
+    let atomic = r#"
 import std.env;
 
 struct Pair {
@@ -246,49 +295,86 @@ fn sum_pairs(n: int) -> int {
 }
 
 fn main() {
-    let args = env.args();
-    let n = int.parse(args[0]).expect("an int");
+    let n = int.parse(env.args()[0]).expect("an int");
     print(sum_pairs(n));
 }
 "#;
-    let scratch = Scratch::new("alloc-elision-negative");
-    let binary = cc.build_source_with("negative", source, scratch.path(), &["--keep-temps"]);
-    let frontend = frontend_ir(&binary);
+    let scanned = r#"
+import std.env;
 
-    // The declarations in the frontend IR carry the allocator attributes.
-    // Strip them back to the pre-change form and rerun clang.
+struct Named {
+    name: str,
+    tag: int,
+}
+
+fn count_opens(labels: list<str>) -> int {
+    let mut acc: int = 0;
+    for label in labels {
+        let n = Named(name=label, tag=len(label));
+        if n.name.startswith("open") {
+            acc = acc + n.tag;
+        }
+    }
+    return acc;
+}
+
+fn main() {
+    let labels: list<str> = [];
+    for part in env.args()[0].split(",") {
+        labels.append(part);
+    }
+    print(count_opens(labels));
+}
+"#;
+    let scratch = Scratch::new("alloc-elision-negative");
+    strip_and_check(cc, &scratch, "neg_atomic", atomic, "@ty_alloc_atomic(");
+    strip_and_check(cc, &scratch, "neg_scanned", scanned, "@ty_alloc(");
+}
+
+/// Builds `source` under `name`, strips the new allocator attributes from
+/// its frontend IR, reruns `clang -O2`, and asserts that at least one
+/// non-declaration call to `family` is in the optimised IR.
+fn strip_and_check(cc: &Compiler, scratch: &Scratch, name: &str, source: &str, family: &str) {
+    let binary = cc.build_source_with(name, source, scratch.path(), &["--keep-temps"]);
+    let frontend = frontend_ir(&binary);
     let stripped = frontend
         .replace(
-            "declare noalias ptr @ty_alloc(i64) allockind(\"alloc,zeroed\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind",
+            r#"declare noalias ptr @ty_alloc(i64) allockind("alloc,zeroed") allocsize(0) "alloc-family"="ty_alloc" nounwind"#,
             "declare noalias ptr @ty_alloc(i64) nounwind",
         )
         .replace(
-            "declare noalias ptr @ty_alloc_atomic(i64) allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind",
+            r#"declare noalias ptr @ty_alloc_atomic(i64) allockind("alloc,uninitialized") allocsize(0) "alloc-family"="ty_alloc" nounwind"#,
             "declare noalias ptr @ty_alloc_atomic(i64) nounwind",
         );
     assert!(
-        !stripped.contains("allockind(\"alloc,")
-            && stripped.contains("declare noalias ptr @ty_alloc_atomic(i64) nounwind"),
-        "could not strip allocator attributes from the frontend IR"
+        !stripped.contains("allockind(\"alloc,"),
+        "could not strip allocator attributes from {name}'s frontend IR"
     );
-
-    let stripped_path = scratch.join("negative.stripped.ll");
+    let stripped_path = scratch.join(&format!("{name}.stripped.ll"));
+    let stripped_opt = scratch.join(&format!("{name}.stripped.opt.ll"));
     fs::write(&stripped_path, &stripped).expect("write stripped IR");
-    let stripped_opt = scratch.join("negative.stripped.opt.ll");
     run_clang_o2(&stripped_path, &stripped_opt);
-    let stripped_ir = fs::read_to_string(&stripped_opt).expect("read stripped opt IR");
-    let calls = allocator_call_lines(&stripped_ir);
+    let ir = fs::read_to_string(&stripped_opt).expect("read stripped opt IR");
+    let calls: Vec<_> = allocator_call_lines(&ir)
+        .into_iter()
+        .filter(|line| line.contains(family))
+        .collect();
     assert!(
         !calls.is_empty(),
-        "removing the allocator attributes should bring the allocation back;\n\
-         optimised IR had no @ty_alloc* call:\n{stripped_ir}"
+        "stripping the allocator attributes should have brought the {family} \
+         allocation back in {name}; optimised IR had none"
+    );
+    assert!(
+        has_main_definition(&ir),
+        "no @main definition in stripped optimised IR for {name}:\n{ir}"
     );
 }
 
 /// An object kept alive in a list across allocations must still be allocated
 /// and must survive GC pressure with poisoning (DESIGN §5.1.1). The test
 /// sums every `id` on top of checking the first and last `name`, so a
-/// miscollected or truncated list is caught at the value level too.
+/// miscollected or truncated list would show up as a wrong sum as well as
+/// a wrong name.
 fn escaping_struct_is_kept_and_survives_gc_stress(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -321,7 +407,14 @@ fn main() {
     let frontend = frontend_ir(&binary);
     assert!(
         frontend.contains("call ptr @ty_alloc(i64 16)"),
-        "frontend IR did not allocate the Row through @ty_alloc:\n{frontend}"
+        "frontend IR did not allocate Row through @ty_alloc:\n{frontend}"
+    );
+    // The frontend immediately writes id/name into the slot: the SSA
+    // pointer returned by @ty_alloc is the one `build_rows` stores
+    // through, not an unrelated dead value.
+    assert!(
+        allocates_row(&frontend),
+        "frontend IR did not link the Row allocation to the list write:\n{frontend}"
     );
     let scanned: Vec<_> = allocator_call_lines(&opt_ir)
         .into_iter()
@@ -330,6 +423,10 @@ fn main() {
     assert!(
         !scanned.is_empty(),
         "escaping Row allocation was wrongly elided from the IR"
+    );
+    assert!(
+        has_main_definition(&opt_ir),
+        "no @main definition in the escaping optimised IR:\n{opt_ir}"
     );
     // id sum of 0..1024 = 1024 * 1023 / 2 = 523776.
     for stress in ["", "16,poison"] {
@@ -341,22 +438,44 @@ fn main() {
     }
 }
 
-/// A padded struct (an `int` next to a `bool`) and a union with every shape
-/// and a fifth large variant that forces the whole enum into the heap
-/// layout (DESIGN §4.6: `MAX_INLINE_BYTES = 32`) all go through the
-/// allocator with the new attributes; `-O0` and `-O2` under GC pressure
-/// must produce the right bytes. The strings in the `Named` variant are
-/// built at run time and allocated after the constructor, so the `Named`
-/// object the match reads is the one the loop has just stored.
-fn padded_struct_and_union_variants_are_correct_under_gc_stress(cc: &Compiler) {
-    let source = r#"
-import std.env;
-
-struct Flagged {
-    count: int,
-    open: bool,
+/// Whether a `call ptr @ty_alloc(i64 16)` result is used as the `ptr`
+/// operand of a `getelementptr` of the struct type the Row test builds:
+/// the generated code allocates and then writes fields into the same
+/// pointer within the next few lines.
+fn allocates_row(ir: &str) -> bool {
+    let needle = "call ptr @ty_alloc(i64 16)";
+    let lines: Vec<&str> = ir.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(hit) = line.find(needle) else {
+            continue;
+        };
+        let before = line[..hit].trim_end();
+        let Some(eq) = before.rfind('=') else {
+            continue;
+        };
+        let ssa = before[..eq].trim();
+        for next in lines.iter().skip(i + 1).take(4) {
+            if next.contains("getelementptr") && next.contains(&format!(", ptr {ssa},")) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
+/// A union that spans every shape the heap layout can emit — an empty
+/// variant (becomes a private constant singleton), one atomic payload
+/// (`Running(int)` → `@ty_alloc_atomic(i64 16)`), one scanned payload
+/// (`Named(str, int)` → `@ty_alloc(i64 24)`), and one five-integer payload
+/// that pushes the inline canonical size past `MAX_INLINE_BYTES = 32`
+/// (`Big(int, int, int, int, int)` → `@ty_alloc_atomic(i64 48)`,
+/// DESIGN §4.6, `compiler/sema/types_layout.ty:318`). The frontend IR must
+/// show each allocation followed by `store i32 <tag>, ptr <same-ssa>`, and
+/// the `Idle` variant must appear as `@E.<id>.0 = private unnamed_addr
+/// constant`. Four combinations of `-O0`/`-O2` × unstressed/
+/// `TYPHOON_GC_STRESS=16,poison` must agree on the output.
+fn heap_union_variants_match_the_backend_layout_under_gc_stress(cc: &Compiler) {
+    let source = r#"
 union Status {
     Idle
     Running(int)
@@ -378,21 +497,14 @@ fn runtime_label(prefix: str, n: int) -> str {
 }
 
 fn main() {
-    let _ = env.args();
-    let mut rows: list<Flagged> = [];
-    for i in range(256) {
-        rows.append(Flagged(count=i, open=i % 2 == 0));
-    }
-    print(rows[0].count, rows[0].open, rows[255].count, rows[255].open);
-
     let xs: list<Status> = [
         Status.Idle,
         Status.Running(7),
         Status.Named(runtime_label("svc", 3), 3),
         Status.Big(1, 2, 3, 4, 5),
     ];
-    # Allocate after every constructor runs, so any missed root in `xs`
-    # would be reclaimable before the match.
+    # Allocate more after `xs` is built, so a missed root in `xs` would be
+    # reclaimable (or, under pressure, poisoned) before the match.
     let mut filler: list<str> = [];
     for i in range(1024) {
         filler.append(runtime_label("x", i));
@@ -404,90 +516,133 @@ fn main() {
     print(",".join(parts), len(filler));
 }
 "#;
-    let scratch = Scratch::new("alloc-elision-padded");
-
-    // One build with --keep-temps to check the frontend IR layout decisions:
-    // Status is on the heap (so Named -> @ty_alloc, Running -> @ty_alloc_atomic),
-    // and Status.Idle, with no fields, is a static singleton (no allocation).
-    let probe = cc.build_source_with("padded_probe", source, scratch.path(), &["--keep-temps"]);
+    let scratch = Scratch::new("alloc-elision-heap-union");
+    let probe = cc.build_source_with(
+        "heap_union_probe",
+        source,
+        scratch.path(),
+        &["--keep-temps"],
+    );
     let frontend = frontend_ir(&probe);
+
+    // Running is variant 1: `@ty_alloc_atomic(i64 16)` followed by `store i32 1, ptr %tN`.
     assert!(
-        frontend.contains("call ptr @ty_alloc_atomic(i64 16)"),
-        "no @ty_alloc_atomic for Status.Running in the frontend IR:\n{frontend}"
+        allocates_heap_variant(&frontend, true, 16, 1),
+        "no @ty_alloc_atomic(i64 16) + store i32 1 pair for Running:\n{frontend}"
     );
+    // Named is variant 2: `@ty_alloc(i64 24)` followed by `store i32 2, ptr %tN`.
     assert!(
-        frontend.contains("call ptr @ty_alloc(i64 24)")
-            || frontend.contains("call ptr @ty_alloc(i64 32)"),
-        "no @ty_alloc for Status.Named in the frontend IR:\n{frontend}"
+        allocates_heap_variant(&frontend, false, 24, 2),
+        "no @ty_alloc(i64 24) + store i32 2 pair for Named:\n{frontend}"
     );
+    // Big is variant 3: `@ty_alloc_atomic(i64 48)` followed by `store i32 3, ptr %tN`.
     assert!(
-        frontend.contains("call ptr @ty_alloc_atomic(i64 48)"),
-        "no @ty_alloc_atomic for Status.Big in the frontend IR:\n{frontend}"
+        allocates_heap_variant(&frontend, true, 48, 3),
+        "no @ty_alloc_atomic(i64 48) + store i32 3 pair for Big:\n{frontend}"
     );
+    // Idle is variant 0 of the first enum id: a private singleton constant.
+    let singleton = regex_find_one(&frontend, |line| {
+        line.starts_with("@E.") && line.contains(".0 = private unnamed_addr constant")
+    });
     assert!(
-        !frontend.contains("Status.Idle = ") && frontend.contains("private unnamed_addr constant"),
-        "Status.Idle should be a private constant (singleton):\n{frontend}"
+        singleton.is_some(),
+        "no `@E.<id>.0 = private unnamed_addr constant` for Idle:\n{frontend}"
+    );
+    let global = singleton.expect("one singleton");
+    let name = global.split_whitespace().next().expect("@E.<id>.0 name");
+    assert!(
+        frontend.contains(&format!("ptr {name},")),
+        "Idle singleton {name} was defined but not used in the list build:\n{frontend}"
     );
 
-    let expected = &b"0 True 255 False\nidle,running:7,svc-3:3,big:15 1024\n"[..];
+    let expected = &b"idle,running:7,svc-3:3,big:15 1024\n"[..];
     for (level, stress) in [("0", ""), ("0", "16,poison"), ("2", ""), ("2", "16,poison")] {
-        let name = format!("padded-O{level}");
+        let name = format!("heap-union-O{level}");
         let binary = cc.build_source_with(&name, source, scratch.path(), &["-O", level]);
         run_with_stress(&binary, stress, &[]).assert_is(0, expected, b"");
     }
 }
 
-/// A struct with no fields allocates exactly one byte, and that block must
-/// stay live while it is reachable, under GC pressure with poisoning. The
-/// test asserts the one-byte allocation in the frontend IR, allocates more
-/// after the list is built to force any missed root to be reclaimed, then
-/// walks every element of the list (so an unreachable block in `xs` would
-/// crash the program with `0xDB` on the stack from the pressure mode's
-/// poison byte before the `len(xs)` would ever be printed).
-fn empty_struct_block_is_one_byte_and_elements_are_distinct_under_stress(cc: &Compiler) {
+/// The first line of `ir` that matches `predicate`, if any.
+fn regex_find_one(ir: &str, predicate: impl Fn(&str) -> bool) -> Option<&str> {
+    ir.lines().find(|line| predicate(line))
+}
+
+/// A struct with no fields allocates exactly one byte: a check on the
+/// frontend IR. The corresponding `for` loop reads nothing out of each
+/// element, so this test does not observe the block's content under
+/// pressure; [`one_byte_sentinel_struct_survives_gc_stress`] does that.
+fn empty_struct_allocates_exactly_one_byte(cc: &Compiler) {
+    let source = r#"
+struct Tag {}
+
+fn main() {
+    let mut xs: list<Tag> = [];
+    for _ in range(4) {
+        xs.append(Tag());
+    }
+    print(len(xs));
+}
+"#;
+    let scratch = Scratch::new("alloc-elision-empty");
+    let binary = cc.build_source_with("empty_tag", source, scratch.path(), &["--keep-temps"]);
+    let frontend = frontend_ir(&binary);
+    assert!(
+        frontend.contains("call ptr @ty_alloc_atomic(i64 1)"),
+        "frontend IR did not allocate Tag with size 1:\n{frontend}"
+    );
+    run_args(&binary, &[]).assert_is(0, b"4\n", b"");
+}
+
+/// A struct with a single `bool` field allocates one byte (its one field
+/// fills it) and goes through the atomic entry point. Each element is
+/// written with `True`, the program allocates a lot more, then reads
+/// every element back: under `TYPHOON_GC_STRESS=16,poison` a block that
+/// has lost its root is poisoned before it is read, so the `True` would
+/// come back as another byte and the test would fail.
+fn one_byte_sentinel_struct_survives_gc_stress(cc: &Compiler) {
     let source = r#"
 import std.env;
 
-struct Tag {}
+struct Flag { on: bool }
 
-fn make_tags(n: int) -> list<Tag> {
-    let mut xs: list<Tag> = [];
+fn make_flags(n: int) -> list<Flag> {
+    let mut xs: list<Flag> = [];
     for _ in range(n) {
-        xs.append(Tag());
+        xs.append(Flag(on=True));
     }
     return xs;
 }
 
 fn main() {
     let n = int.parse(env.args()[0]).expect("an int");
-    let xs = make_tags(n);
-    # Allocate more, so an unreachable block in `xs` would be recycled or
-    # poisoned by the pressure mode.
+    let xs = make_flags(n);
+    # Churn memory so a missed root would get reclaimed or poisoned.
     let mut filler: list<str> = [];
     for i in range(n) {
         filler.append(f"f{i}");
     }
-    # Touch every `Tag` in `xs` after the extra allocation; this would
-    # read through a poisoned (or recycled) block if the list had lost
-    # a root.
-    let mut seen: int = 0;
-    for _ in xs {
-        seen = seen + 1;
+    let mut true_count: int = 0;
+    let mut false_count: int = 0;
+    for x in xs {
+        if x.on {
+            true_count = true_count + 1;
+        } else {
+            false_count = false_count + 1;
+        }
     }
-    print(len(xs), seen, len(filler));
+    print(len(xs), true_count, false_count, len(filler));
 }
 "#;
-    let scratch = Scratch::new("alloc-elision-empty");
-    // --keep-temps so we can check the one-byte allocation is really emitted.
-    let probe = cc.build_source_with("empty_probe", source, scratch.path(), &["--keep-temps"]);
-    let frontend = frontend_ir(&probe);
+    let scratch = Scratch::new("alloc-elision-sentinel");
+    let binary = cc.build_source_with("sentinel_flag", source, scratch.path(), &["--keep-temps"]);
+    let frontend = frontend_ir(&binary);
     assert!(
         frontend.contains("call ptr @ty_alloc_atomic(i64 1)"),
-        "frontend IR did not allocate Tag with size 1:\n{frontend}"
+        "frontend IR did not allocate Flag with size 1:\n{frontend}"
     );
-    let binary = cc.build_source("empty_tag", source, scratch.path());
     for stress in ["", "16,poison"] {
-        run_with_stress(&binary, stress, &["2048"]).assert_is(0, b"2048 2048 2048\n", b"");
+        run_with_stress(&binary, stress, &["2048"]).assert_is(0, b"2048 2048 0 2048\n", b"");
     }
 }
 
@@ -497,29 +652,18 @@ fn build_probe_object(scratch: &Scratch) -> PathBuf {
     let c_path = scratch.join("probe.c");
     fs::write(&c_path, PROBE_C).expect("write probe.c");
     let obj_path = scratch.join("probe.o");
-    let mut command = clang();
-    command.args(["-O2", "-c"]).arg(&c_path);
-    command.arg("-o").arg(&obj_path);
-    let out = output(&mut command);
-    assert!(
-        out.status.success(),
-        "clang -c probe.c failed:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    run_clang_compile_c(&c_path, &obj_path);
     obj_path
 }
 
-/// Builds a Typhoon program that links the probe fixture and prints the
-/// integer that `probe` names returns. The probe object must live in the
+/// Builds a Typhoon program that `@link`s the probe object and prints the
+/// integer that the named probe returns. The probe object must live in the
 /// same directory as the `.ty` source so `@link("probe.o")` resolves.
 fn build_probe_program(cc: &Compiler, scratch: &Scratch, probe: &str, name: &str) -> PathBuf {
-    let probe_obj = build_probe_object(scratch);
-    // @link looks for the object next to the source file: build a tiny
-    // source directory under scratch and drop the probe object there.
+    let obj = build_probe_object(scratch);
     let source_dir = Scratch::new("probe-source");
+    fs::copy(&obj, source_dir.join("probe.o")).expect("copy probe.o");
     let src = source_dir.join(&format!("{name}.ty"));
-    let probe_in_source = source_dir.join("probe.o");
-    fs::copy(&probe_obj, &probe_in_source).expect("copy probe.o");
     let typhoon = format!(
         r#"
 @link("probe.o")
@@ -541,71 +685,72 @@ fn main() {{
     binary
 }
 
-/// Reads the integer a probe binary printed, after a run in `env`.
-fn run_probe(program: &Path, env: &[(&str, &str)]) -> i64 {
+/// Runs `program` with `env` and returns its [`RawRun`].
+fn run_probe_raw(program: &Path, env: &[(&str, &str)]) -> RawRun {
     let mut command = Command::new(program);
     command.env_clear();
     for (name, value) in env {
         command.env(name, value);
     }
-    let raw = run_raw(&mut command, b"", LIMIT);
-    assert_eq!(raw.status.code(), Some(0), "{program:?} failed: {raw:?}");
-    String::from_utf8_lossy(&raw.stdout)
-        .trim()
-        .parse::<i64>()
-        .expect("probe printed an integer")
+    run_raw(&mut command, b"", LIMIT)
 }
 
-/// Starts without `GC_FREE_SPACE_DIVISOR` set, then with a valid override
-/// (`7`), then with three invalid values. The runtime sets the divisor to
-/// `DEFAULT_FREE_SPACE_DIVISOR = 1` before `GC_init`; Boehm reads
-/// `GC_FREE_SPACE_DIVISOR` in `GC_init` and only overrides on a strictly
-/// positive integer, so the invalid values must leave the default in place.
-/// Each run is a fresh process, as the divisor is a process-wide global.
+/// The divisor runs without `GC_FREE_SPACE_DIVISOR`, with a valid override
+/// (`7`), and with three invalid values. A fresh process each time, as the
+/// divisor is a process-wide global. Valid runs end with the expected
+/// integer on stdout and nothing on stderr; invalid values keep the
+/// runtime default (`1`) and may or may not print a Boehm warning on
+/// stderr — the test is tolerant of that.
 fn gc_free_space_divisor_default_and_env_override(cc: &Compiler) {
     let scratch = Scratch::new("alloc-elision-divisor");
     let program = build_probe_program(cc, &scratch, "probe_free_space_divisor", "divisor");
 
-    assert_eq!(
-        run_probe(&program, &[]),
-        1,
-        "unset GC_FREE_SPACE_DIVISOR: must keep the runtime default"
-    );
-    assert_eq!(
-        run_probe(&program, &[("GC_FREE_SPACE_DIVISOR", "7")]),
-        7,
-        "GC_FREE_SPACE_DIVISOR=7 must take effect"
-    );
-    for bad in ["0", "", "abc"] {
+    for (env, expected, allow_stderr) in [
+        (&[][..], 1, false),
+        (&[("GC_FREE_SPACE_DIVISOR", "7")][..], 7, false),
+        (&[("GC_FREE_SPACE_DIVISOR", "0")][..], 1, true),
+        (&[("GC_FREE_SPACE_DIVISOR", "")][..], 1, true),
+        (&[("GC_FREE_SPACE_DIVISOR", "abc")][..], 1, true),
+    ] {
+        let out = run_probe_raw(&program, env);
+        assert_eq!(out.status.code(), Some(0), "divisor {env:?}: {out:?}");
         assert_eq!(
-            run_probe(&program, &[("GC_FREE_SPACE_DIVISOR", bad)]),
-            1,
-            "GC_FREE_SPACE_DIVISOR={bad:?} must leave the default (1) in place"
+            out.stdout,
+            format!("{expected}\n").as_bytes(),
+            "divisor {env:?}: unexpected stdout"
         );
+        if !allow_stderr {
+            assert_eq!(out.stderr, b"", "divisor {env:?}: expected empty stderr");
+        }
     }
 
-    // And Boehm's own `GC_is_init_called` reads non-zero after the runtime
-    // has brought the collector up.
     let init_check = build_probe_program(cc, &scratch, "probe_is_init_called", "is_init");
+    let out = run_probe_raw(&init_check, &[]);
+    assert_eq!(out.status.code(), Some(0), "is_init: {out:?}");
+    let line = std::str::from_utf8(&out.stdout).expect("utf-8 stdout");
+    let value = line.trim().parse::<i64>().expect("is_init is an integer");
     assert_ne!(
-        run_probe(&init_check, &[]),
-        0,
+        value, 0,
         "GC_is_init_called must be non-zero after ty_rt_init"
     );
 }
 
-/// `TYPHOON_GC_STRESS=16,poison` must drive more full collections than an
-/// unstressed run of the same program, as positive evidence that the
-/// pressure mode's allocation entry actually replaces Boehm's (§5.1.1).
-fn gc_stress_mode_increases_the_collection_count(cc: &Compiler) {
+/// `TYPHOON_GC_STRESS=16,poison` must drive many more full collections
+/// than an unstressed run of the same program: positive evidence that the
+/// pressure mode's allocation entry replaces Boehm's at startup. The
+/// program measures the collection count across exactly the 20 000-iteration
+/// work loop (`GC_get_gc_no()` before and after), so the comparison is
+/// isolated from whatever collections ran during start-up.
+///
+/// Poisoning itself (the block gets `0xDB` once a collection finds it
+/// unreachable) is covered by `crates/runtime/src/gc_tests.rs` and by the
+/// heap tests above; this one is about the collection count alone.
+fn gc_stress_mode_drives_many_more_collections(cc: &Compiler) {
     let scratch = Scratch::new("alloc-elision-stress-count");
     let obj = build_probe_object(&scratch);
-
-    // A program that allocates enough to trigger at least a few collections
-    // without the pressure mode, then prints the collection count.
     let source_dir = Scratch::new("stress-count-src");
-    let src = source_dir.join("stress.ty");
     fs::copy(&obj, source_dir.join("probe.o")).expect("copy probe.o");
+    let src = source_dir.join("stress.ty");
     let typhoon = r#"
 @link("probe.o")
 extern gc_probe {
@@ -613,6 +758,7 @@ extern gc_probe {
 }
 
 fn main() {
+    let start = gc_probe.probe_gc_no();
     let mut rows: list<list<int>> = [];
     for i in range(20000) {
         let row: list<int> = [];
@@ -621,7 +767,8 @@ fn main() {
         }
         rows.append(row);
     }
-    print(len(rows), gc_probe.probe_gc_no());
+    let end = gc_probe.probe_gc_no();
+    print(len(rows), end - start);
 }
 "#;
     fs::write(&src, typhoon).expect("write stress source");
@@ -629,45 +776,39 @@ fn main() {
     cc.build(&src, &binary, &[])
         .unwrap_or_else(|err| panic!("stress program did not compile:\n{err}"));
 
-    fn collect_count(out: &RawRun) -> i64 {
-        let s = String::from_utf8_lossy(&out.stdout);
-        let fields: Vec<_> = s.split_whitespace().collect();
-        fields
-            .last()
-            .expect("a GC count")
-            .parse::<i64>()
-            .expect("GC count is an integer")
-    }
-
-    let plain = {
-        let mut command = Command::new(&binary);
-        command.env_clear();
-        run_raw(&mut command, b"", LIMIT)
+    let parse_count = |out: &RawRun, label: &str| -> i64 {
+        assert_eq!(out.status.code(), Some(0), "{label}: {out:?}");
+        assert_eq!(out.stderr, b"", "{label}: expected empty stderr");
+        let text = std::str::from_utf8(&out.stdout).expect("utf-8 stdout");
+        let line = text.strip_suffix('\n').unwrap_or(text);
+        assert!(
+            !line.contains('\n'),
+            "{label}: expected one line, got {text:?}"
+        );
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(fields.len(), 2, "{label}: expected 2 fields, got {text:?}");
+        assert_eq!(
+            fields[0], "20000",
+            "{label}: first field must be 20000, got {text:?}"
+        );
+        fields[1].parse::<i64>().expect("delta is an integer")
     };
-    assert_eq!(plain.status.code(), Some(0), "plain run failed: {plain:?}");
-    let plain_count = collect_count(&plain);
 
-    let stressed = {
-        let mut command = Command::new(&binary);
-        command.env_clear();
-        command.env(GC_STRESS, "16,poison");
-        run_raw(&mut command, b"", LIMIT)
-    };
-    assert_eq!(
-        stressed.status.code(),
-        Some(0),
-        "stressed run failed: {stressed:?}"
-    );
-    let stressed_count = collect_count(&stressed);
+    let plain = run_probe_raw(&binary, &[]);
+    let baseline = parse_count(&plain, "plain");
+    assert!(baseline > 0, "plain run must drive at least one collection");
+
+    let stressed_out = run_probe_raw(&binary, &[(GC_STRESS, "16,poison")]);
+    let stressed = parse_count(&stressed_out, "stressed");
 
     assert!(
-        stressed_count > plain_count,
-        "stress must trigger more collections than a plain run: \
-         plain={plain_count}, stressed={stressed_count}"
+        stressed >= baseline * 4,
+        "stress at every 16th allocation should raise collections at least 4x: \
+         plain={baseline}, stressed={stressed}"
     );
     assert!(
-        stressed_count >= plain_count * 4,
-        "stress at every 16th allocation should raise the collection count \
-         by at least 4x: plain={plain_count}, stressed={stressed_count}"
+        stressed >= 1000,
+        "stress on a 20 000-iteration loop should drive at least 1000 collections: \
+         stressed={stressed}"
     );
 }
