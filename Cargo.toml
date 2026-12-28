@@ -10,4 +10,11 @@ edition = "2024"
 libm = "0.2.16"
 
 [profile.release]
-debug = 1
+# `debug = false` drops DWARF info from every release object this workspace
+# builds; the prebuilt `libstd` objects pulled in from the toolchain keep their
+# own DWARF, so the runtime archive only shrinks by about 10% in practice, not
+# to the size of a stripped library. `codegen-units = 1` then reduces the
+# number of object files inside the archive, which cuts ld.bfd's scan cost when
+# clang links the runtime into every compiled program.
+debug = false
+codegen-units = 1
