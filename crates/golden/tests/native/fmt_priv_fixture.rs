@@ -14,10 +14,12 @@
 //!   directory entry the kernel cannot reuse the pinned inode
 //!   under us.
 //! * Every path lookup inside the fixture (`openat`, `fstatat`,
-//!   `unlinkat`) is anchored on the pinned parent fd and goes
-//!   through `O_NOFOLLOW` where applicable, so an intermediate
-//!   symlink surfaces as `ELOOP` rather than redirecting the
-//!   operation.
+//!   `unlinkat`) resolves a single entry name relative to an
+//!   already-opened directory fd and refuses to descend through a
+//!   symlink at that final component. This rules out redirection by
+//!   a planted symlink without committing to a particular errno —
+//!   different kernels and libc wrappers surface the refusal
+//!   differently.
 //! * The top-level teardown is still two separate syscalls
 //!   (`fstatat` then `unlinkat`) under the pinned parent fd; a
 //!   racer that swaps the entry between those two calls could in
@@ -552,10 +554,15 @@ pub(super) fn verify_private_root_normalises_setgid_parent(parent: &Path) {
 ///   1. **Positive control** — a normal `PrivateRoot.cleanup()`
 ///      removes the directory when the identity still matches.
 ///   2. **Negative control** — a byte-equivalent empty impostor
-///      swapped under the same name survives `Drop` untouched. The
-///      impostor is an empty directory (no marker file) so the
-///      inode-mismatch branch is the only reason `unlinkat` would
-///      refuse.
+///      swapped under the same name is observed through an explicit
+///      `victim.cleanup()` call, which must surface the identity
+///      mismatch. The impostor is an empty directory (no marker
+///      file) so the inode-mismatch branch is the only reason
+///      `unlinkat` would refuse.
+///   3. **Drop-fallback positive control** — an independent fixture
+///      that is only `drop(dropped)`-ed (never `cleanup()`-ed)
+///      follows right after and verifies the `Drop` path removes
+///      the directory the same way `cleanup()` would.
 pub(super) fn verify_private_root_impostor_survives_drop() {
     let outer = PrivateRoot::new("priv-impostor-host");
 
@@ -682,9 +689,11 @@ fn verify_init_guard_with_identity_removes_dir() {
     guard.record_ident(child_fd, st.st_dev as u64, st.st_ino as u64);
     let child_path = outer_path.join("finished");
     drop(guard);
-    assert!(
-        !child_path.exists(),
-        "InitGuard with recorded identity must remove the directory",
+    let err = std::fs::symlink_metadata(&child_path).unwrap_err();
+    assert_eq!(
+        err.kind(),
+        std::io::ErrorKind::NotFound,
+        "InitGuard cleanup: {err:?}",
     );
     outer.cleanup().expect("clean outer");
 }
