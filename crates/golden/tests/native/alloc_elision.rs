@@ -442,17 +442,12 @@ fn main() {
     }
 }
 
-/// Within `@...build_rows`, whether a `call ptr @ty_alloc(i64 16)`'s SSA
-/// result is stored into a `list` element slot: the pointer is the value
-/// of a `store ptr <row>, ptr <slot>` where `<slot>` is the result of
-/// `getelementptr inbounds ptr, ptr <data>, i64 <idx>`, and the same
-/// function body walks a `%TyList`'s `i32 0, i32 2` data field. Matching
-/// is scoped to `build_rows` so an allocation in another function cannot
-/// be mistaken for this one, and it requires an actual `store ptr` of
-/// the fresh pointer so that field-initialising `getelementptr`s near
-/// the allocation (which only use it as a base) do not satisfy it.
+/// Within `@ty_user_build_rows`, whether a `call ptr @ty_alloc(i64 16)`'s
+/// SSA result is stored into a `list` element slot by walking the full
+/// `%TyList` chain. The scope is pinned to `@ty_user_build_rows` so an
+/// allocation in another function cannot stand in for the Row build.
 fn allocates_row(ir: &str) -> bool {
-    let Some(body) = function_body_lines(ir, "build_rows") else {
+    let Some(body) = function_body_lines(ir, "@ty_user_build_rows") else {
         return false;
     };
     let needle = "call ptr @ty_alloc(i64 16)";
@@ -465,8 +460,10 @@ fn allocates_row(ir: &str) -> bool {
             continue;
         };
         let row = before[..eq].trim();
-        if stores_into_list_slot(&body, row) {
-            return true;
+        for list_base in tylist_data_bases(&body) {
+            if stores_through_list_chain(&body, list_base, row, None) {
+                return true;
+            }
         }
     }
     false
@@ -501,32 +498,69 @@ fn ssa_assignment(line: &str) -> Option<&str> {
     Some(lhs.trim())
 }
 
-/// Whether `body` writes `value_ssa` into a `list` element slot: there is
-/// a `store ptr <value_ssa>, ptr <slot>` whose `<slot>` is produced by a
-/// `getelementptr inbounds ptr, ptr <data>, i64 <idx>` elsewhere in the
-/// body, and the body walks the `%TyList` layout's `i32 0, i32 2` data
-/// field (so the slot is a list data slot, not any other `ptr` array).
-fn stores_into_list_slot(body: &[&str], value_ssa: &str) -> bool {
-    let has_tylist_data_gep = body.iter().any(|line| {
-        let t = line.trim();
-        t.contains("getelementptr inbounds %TyList") && t.contains("i32 0, i32 2")
-    });
-    if !has_tylist_data_gep {
-        return false;
-    }
-    let slot_ssas: Vec<&str> = body
-        .iter()
+/// Every `%TyList` pointer SSA that `body` indexes into through the data
+/// field (`i32 0, i32 2`). Duplicates are kept so each load-site is tried.
+fn tylist_data_bases<'a>(body: &[&'a str]) -> Vec<&'a str> {
+    let anchor = "getelementptr inbounds %TyList, ptr ";
+    body.iter()
         .filter_map(|line| {
             let t = line.trim();
-            let name = ssa_assignment(line)?;
-            if t.contains("getelementptr inbounds ptr, ptr ") && t.contains(", i64 ") {
-                Some(name)
+            let after = t.find(anchor).map(|i| &t[i + anchor.len()..])?;
+            let (name, rest) = after.split_once(',')?;
+            if rest.contains("i32 0, i32 2") {
+                Some(name.trim())
             } else {
                 None
             }
         })
-        .collect();
-    for slot in slot_ssas {
+        .collect()
+}
+
+/// Walk the `list` element-slot chain from a `%TyList` base to a
+/// `store ptr <value_ssa>, ptr <slot>`. Every link must be present with
+/// the SSA threaded through so no unrelated pointer write can satisfy it:
+///
+/// - `%field = getelementptr inbounds %TyList, ptr <list_base>, i32 0, i32 2`
+/// - `%data = load ptr, ptr %field, align _`
+/// - `%slot = getelementptr inbounds ptr, ptr %data, i64 <idx>`
+/// - `store ptr <value_ssa>, ptr %slot, align _`
+///
+/// `slot_index` matches literally when `Some("<idx>")` (e.g. `"0"` pins
+/// the chain to `xs[0]`); `None` accepts any index.
+fn stores_through_list_chain(
+    body: &[&str],
+    list_base: &str,
+    value_ssa: &str,
+    slot_index: Option<&str>,
+) -> bool {
+    let field_needle = format!("getelementptr inbounds %TyList, ptr {list_base}, i32 0, i32 2");
+    let Some(field) = body.iter().find_map(|line| {
+        let name = ssa_assignment(line)?;
+        line.trim().contains(&field_needle).then_some(name)
+    }) else {
+        return false;
+    };
+    let load_needle = format!("load ptr, ptr {field},");
+    let Some(data) = body.iter().find_map(|line| {
+        let name = ssa_assignment(line)?;
+        line.trim().contains(&load_needle).then_some(name)
+    }) else {
+        return false;
+    };
+    let gep_prefix = format!("getelementptr inbounds ptr, ptr {data}, i64 ");
+    for line in body {
+        let t = line.trim();
+        let Some(slot) = ssa_assignment(line) else {
+            continue;
+        };
+        if !t.contains(&gep_prefix) {
+            continue;
+        }
+        if let Some(idx) = slot_index
+            && !t.contains(&format!("{gep_prefix}{idx}"))
+        {
+            continue;
+        }
         let store = format!("store ptr {value_ssa}, ptr {slot},");
         if body.iter().any(|l| l.trim().contains(&store)) {
             return true;
@@ -537,16 +571,8 @@ fn stores_into_list_slot(body: &[&str], value_ssa: &str) -> bool {
 
 /// Within `body`, whether `singleton` (a global like `@E.<id>.0`) is
 /// stored into index `0` of the data array of a `ty_list_new(..., i64
-/// <capacity>)` call. The chain of IR the backend emits is:
-///
-/// - `%list = call ptr @ty_list_new(i64 _, i8 _, i64 <capacity>)`
-/// - `%data_slot = getelementptr inbounds %TyList, ptr %list, i32 0, i32 2`
-/// - `%data = load ptr, ptr %data_slot, align _`
-/// - `%slot0 = getelementptr inbounds ptr, ptr %data, i64 0`
-/// - `store ptr <singleton>, ptr %slot0, align _`
-///
-/// Every link must be present with its SSA threaded through, so finding a
-/// match proves the singleton really is `xs[0]`, not any other list write.
+/// <capacity>)` call. Finds the `ty_list_new` result SSA, then delegates
+/// to [`stores_through_list_chain`] with `slot_index = Some("0")`.
 fn singleton_is_stored_into_slot_zero(body: &[&str], singleton: &str, capacity: u32) -> bool {
     let list_suffix = format!(", i64 {capacity})");
     let Some(list) = body.iter().find_map(|line| {
@@ -556,32 +582,7 @@ fn singleton_is_stored_into_slot_zero(body: &[&str], singleton: &str, capacity: 
     }) else {
         return false;
     };
-    let data_slot_needle = format!("getelementptr inbounds %TyList, ptr {list}, i32 0, i32 2");
-    let Some(data_slot) = body.iter().find_map(|line| {
-        let t = line.trim();
-        let name = ssa_assignment(line)?;
-        t.contains(&data_slot_needle).then_some(name)
-    }) else {
-        return false;
-    };
-    let load_needle = format!("load ptr, ptr {data_slot},");
-    let Some(data_ptr) = body.iter().find_map(|line| {
-        let t = line.trim();
-        let name = ssa_assignment(line)?;
-        t.contains(&load_needle).then_some(name)
-    }) else {
-        return false;
-    };
-    let slot0_needle = format!("getelementptr inbounds ptr, ptr {data_ptr}, i64 0");
-    let Some(slot0) = body.iter().find_map(|line| {
-        let t = line.trim();
-        let name = ssa_assignment(line)?;
-        t.contains(&slot0_needle).then_some(name)
-    }) else {
-        return false;
-    };
-    let store = format!("store ptr {singleton}, ptr {slot0},");
-    body.iter().any(|l| l.trim().contains(&store))
+    stores_through_list_chain(body, list, singleton, Some("0"))
 }
 
 /// A union that spans every shape the heap layout can emit — an empty
@@ -737,18 +738,21 @@ fn main() {
 
 /// A struct with a single `bool` field allocates one byte (its one field
 /// fills it) and goes through the atomic entry point. The test runs in
-/// two phases on the same list so GC stress has a chance to hit both
-/// shapes:
+/// two phases on the same list:
 ///
-/// 1. Fill `n` `Flag`s with `False`, allocate `n` strings as filler to
+/// 1. Apply GC pressure and verify every `Flag` still reads `False`.
+///    Fill `n` `Flag`s with `False`, allocate `n` strings as filler to
 ///    put the collector to work, then count `True`/`False` across the
-///    whole list. The assertion is strict: `0 True` and `n False` — if
-///    `xs[n // 2]` were poisoned, a `True` reading would show up.
-/// 2. Write `xs[n // 2].on = True`, iterate again and compare each
-///    element's `on` to `i == n // 2`. The assertion is `0 mismatches`:
-///    every other index must still read `False`, and the midpoint must
-///    read `True` (both because writes went to the right cell and
-///    because nothing leaked into it from somewhere else).
+///    whole list. The assertion is strict: `0 True` and `n False` — a
+///    poisoned block (or any other way a `True` could sneak in) raises
+///    `phase1_true` above zero.
+/// 2. On the same list, verify that writing to the midpoint affects
+///    only the midpoint (element independence). Flip `xs[n // 2].on`
+///    to `True`, walk the list, and compare each element's `on` to
+///    `i == n // 2`. Phase 2 does no new allocations and does not
+///    trigger another collection; it checks that the write landed on
+///    the right cell and that no other cell was altered. The assertion
+///    is `0 mismatches`.
 ///
 /// Writing `False` on purpose: `TYPHOON_GC_STRESS=16,poison` fills a
 /// reclaimed block with `POISON_BYTE = 0xDB`, which reads back through
