@@ -744,71 +744,71 @@ pub fn run_identity_self_tests() {
     fs.write_text(p, "fn main(){let x=1;}\n").expect("write a.ty");
     let orig_bytes = fs.read_bytes(p).expect("read a.ty");
     let stale = Candidate(display=p, dev="999999999", ino="999999999");
-    # Case 1: stale Candidate `(dev, ino)` in plain mode → `process_one`
-    # must return the exact `Failure` the walker would have surfaced
-    # on inode flip, with `code == 1` and the source bytes untouched.
+    # Plain mode: stale Candidate `(dev, ino)` → `process_one` must
+    # return the exact `Failure` the walker would have surfaced on
+    # inode flip, with `code == 1` and the source bytes untouched.
     let req_plain = FmtRequest(paths=[], check=False, to_stdout=False);
     let tally_plain = tally_new();
-    let r1 = process_one(stale, req_plain, tally_plain);
-    if r1 is Ok {
+    let plain_result = process_one(stale, req_plain, tally_plain);
+    if plain_result is Ok {
         eprint("fmt self-test: stale Candidate must refuse process_one");
         process.exit(1);
     }
-    let f1: Failure = r1;
-    if f1.code != 1 {
-        eprint(f"fmt self-test: process_one wrong code: {f1.code}");
+    let plain_f: Failure = plain_result;
+    if plain_f.code != 1 {
+        eprint(f"fmt self-test: process_one wrong code: {plain_f.code}");
         process.exit(1);
     }
-    if f1.text.find("entry changed during directory walk") < 0 {
-        eprint(f"fmt self-test: process_one wrong reason: {f1.text}");
+    if plain_f.text.find("entry changed during directory walk") < 0 {
+        eprint(f"fmt self-test: process_one wrong reason: {plain_f.text}");
         process.exit(1);
     }
-    let after1 = fs.read_bytes(p).expect("read a.ty after");
-    if after1 != orig_bytes {
+    let after_plain = fs.read_bytes(p).expect("read a.ty after");
+    if after_plain != orig_bytes {
         eprint("fmt self-test: process_one must leave source bytes alone on refusal");
         process.exit(1);
     }
-    # Case 2: stale Candidate under `--check` must refuse the same way
-    # and never populate the `would_change` list for the swapped path.
+    # `--check` mode: stale Candidate must refuse the same way and
+    # never populate the `would_change` list for the swapped path.
     let req_check = FmtRequest(paths=[], check=True, to_stdout=False);
     let tally_check = tally_new();
-    let r2 = process_one(stale, req_check, tally_check);
-    if r2 is Ok {
+    let check_result = process_one(stale, req_check, tally_check);
+    if check_result is Ok {
         eprint("fmt self-test: stale Candidate must refuse under --check");
         process.exit(1);
     }
-    let f2: Failure = r2;
-    if f2.code != 1 {
-        eprint(f"fmt self-test: process_one --check wrong code: {f2.code}");
+    let check_f: Failure = check_result;
+    if check_f.code != 1 {
+        eprint(f"fmt self-test: process_one --check wrong code: {check_f.code}");
         process.exit(1);
     }
     if len(tally_check.out_paths) != 0 {
         eprint("fmt self-test: refused Candidate must not populate --check tally");
         process.exit(1);
     }
-    # Case 3: unlink the file and retry the stale Candidate. The
-    # snapshot now fails on read, so `process_one` surfaces the read
-    # error — any `Ok` here would mean the pre-snapshot identity
+    # Deleted-file case: unlink the file and retry the stale Candidate.
+    # The snapshot now fails on read, so `process_one` surfaces the
+    # read error — any `Ok` here would mean the pre-snapshot identity
     # check was silently dropped.
     fs.remove_file(p).expect("rm a.ty");
-    let r3 = process_one(stale, req_plain, tally_plain);
-    if r3 is Ok {
+    let deleted_result = process_one(stale, req_plain, tally_plain);
+    if deleted_result is Ok {
         eprint("fmt self-test: deleted file must refuse process_one");
         process.exit(1);
     }
-    # Case 4: `walk_dir` with wrong expected `(dev, ino)` → the
+    # Walker case: `walk_dir` with wrong expected `(dev, ino)` → the
     # directory-identity gate must fire with the documented reason.
     let acc: list<Candidate> = [];
     let seen: set<str> = set();
     let visited: set<str> = set();
-    let r4 = walk_dir(root, "999999999", "999999999", acc, seen, visited);
-    if r4 is Ok {
+    let walk_result = walk_dir(root, "999999999", "999999999", acc, seen, visited);
+    if walk_result is Ok {
         eprint("fmt self-test: wrong walk identity must refuse walk_dir");
         process.exit(1);
     }
-    let f4: Failure = r4;
-    if f4.text.find("directory identity changed during walk") < 0 {
-        eprint(f"fmt self-test: walk_dir wrong reason: {f4.text}");
+    let walk_f: Failure = walk_result;
+    if walk_f.text.find("directory identity changed during walk") < 0 {
+        eprint(f"fmt self-test: walk_dir wrong reason: {walk_f.text}");
         process.exit(1);
     }
     dir.cleanup().expect("cleanup temp dir");
