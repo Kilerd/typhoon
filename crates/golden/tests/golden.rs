@@ -67,7 +67,7 @@
 mod case;
 #[path = "golden/case_tests.rs"]
 mod case_tests;
-#[path = "golden/compiler.rs"]
+#[path = "support/compiler.rs"]
 mod compiler;
 #[path = "golden/compiler_tests.rs"]
 mod compiler_tests;
@@ -95,33 +95,28 @@ mod milestones;
 mod output;
 #[path = "golden/process.rs"]
 mod process;
-#[path = "golden/runtime_lib.rs"]
+#[path = "golden/run_case.rs"]
+mod run_case;
+#[path = "support/runtime_lib.rs"]
 mod runtime_lib;
+#[path = "golden/runtime_lib_tests.rs"]
+mod runtime_lib_tests;
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
 #[path = "golden/tokens.rs"]
 mod tokens;
 
-use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 
-use compiler::Compiler;
+use compiler::{Compiler, repo_root};
 
 /// The milestone whose test cases are currently enforced (DESIGN section 8).
 ///
 /// Raise this as milestones land; anything above it is reported as ignored.
 const CURRENT_MILESTONE: &str = "M4";
-
-/// The workspace root (`crates/golden/../..`).
-fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("crates/golden always has two ancestors")
-}
 
 /// Resolves the enforced milestone rank from an optional `TYPHOON_MILESTONE`
 /// override value, falling back to [`CURRENT_MILESTONE`] when unset or empty.
@@ -148,7 +143,7 @@ fn harness_trials() -> Vec<Trial> {
     trials.extend(imports_tests::trials());
     trials.extend(process::trials());
     trials.extend(gc_stress::trials());
-    trials.extend(runtime_lib::trials());
+    trials.extend(runtime_lib_tests::trials());
     trials.extend(compiler_tests::trials());
     trials
 }

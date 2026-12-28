@@ -10,10 +10,9 @@ use libtest_mimic::{Failed, Trial};
 use super::case_tests::write_files;
 use super::check;
 use super::compiler::{
-    COMPILER, COMPILER_GC_STRESS, Compiler, REQUIRE_COMPILER, RUNTIME_LIB, count_errors,
-    resolve_path,
+    COMPILER, COMPILER_GC_STRESS, Compiler, GC_STRESS, REQUIRE_COMPILER, RUNTIME_LIB, resolve_path,
 };
-use super::gc_stress::GC_STRESS;
+use super::run_case::count_errors;
 use super::scratch::Scratch;
 
 /// Registers the checks of the compiler under test.
