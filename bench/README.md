@@ -71,7 +71,8 @@ Use `--no-typhoon` to just refresh the Go baselines.
 
 Both scripts print the version of the compiler and the start of its SHA-256, and put
 them in the JSON: a checkout from before the Rust compiler was removed may still hold
-one at `target/release/typhoon`, and its version is `0.1.0` as well.
+one at `target/release/typhoon`, and its version is `0.1.0` as well. The code for this
+is in `host.py`, and `python3 host_test.py` tests it.
 
 `bench/go.mod` exists only so `go vet ./...` works inside a benchmark directory; the Go
 programs import nothing outside the standard library (`fmt` and `math`, plus `sort` and
@@ -132,8 +133,9 @@ The compiler of this repository, compiled by itself: `stage2` of
 | `fasta` | 1.322 | 1.150 | 1.276-1.577 / 1.136-1.221 | 0.87x | <= 1.0x | PASS |
 | `bytes_scan` | 0.424 | 0.392 | 0.404-0.641 / 0.374-0.436 | 0.92x | <= 1.0x | PASS |
 
-Every benchmark meets its target in every run, and every output is byte for byte that
-of Go. What to keep in mind when reading the table:
+In each of the four runs of the suite, the ratio of the medians is within the target for
+every benchmark, and every output is byte for byte that of Go. What to keep in mind when
+reading the table:
 
 - `mandelbrot`, `fannkuch` and `spectral_norm` pass by 2-3% only, which the noise of a
   busier machine can turn into a failure.
@@ -189,9 +191,11 @@ On the machine of the [self-hosted results](#self-hosted-results), `--runs 9`:
 | `prototype` | `-O0` | 3.8 | 102.1 | 107.5 | - | <= 500 | PASS |
 | `prototype` | `-O2` | 4.0 | 247.1 | 253.7 | - | <= 1500 | PASS |
 
-Every budget is met. `frontend+IR` is the compiler itself, which is Typhoon code. Most
-of the rest is not optimisation but linking: about 70 ms of each build, at either
-level. So `-O0` saves little on a small program.
+Every budget is met. `frontend+IR` is the compiler itself, which is Typhoon code;
+`clang+link` is what `clang` takes to compile the IR and to link. Measured apart from
+these builds, linking alone took 74 ms, for `traits` as for `prototype`. For the small
+programs that is most of `clang+link`, so `-O0` saves them little. For `prototype` at
+`-O2` it is not: compiling its IR took 162 ms.
 
 ## Go baseline
 
@@ -218,8 +222,9 @@ anywhere in 0.98x-1.02x, which is what `--tolerance` is for in CI.
 
 ## M2 results
 
-Historical, Apple M4. Measured with `./run.sh --runs 7 --typhoon target/release/typhoon` on the same
-machine, with the Rust compiler of the time:
+Historical, Apple M4. Measured in `bench/` with
+`./run.sh --runs 7 --typhoon ../target/release/typhoon` on the same machine, with the Rust
+compiler of the time:
 
 | benchmark | go (s) | typhoon (s) | ratio ty/go | target | result |
 |---|---|---|---|---|---|
@@ -236,12 +241,12 @@ emitted IR is what `clang -O2` produces for the identical C loop, which is itsel
 faster than Go's, so this is an LLVM-versus-`gc` codegen difference rather than a
 lowering defect. It is tracked, not fixed.
 
-`binary_trees` lands well inside its `<= 2.0x` Boehm-phase target because typhoon's
-nodes are two words allocated with `GC_malloc` while Go's are two words plus a header
-allocated from an mcache; the M5 escape-analysis work is what has to hold the line
-when the target tightens to `<= 1.0x`. (Escape analysis cannot do that: every node
-escapes into its tree. Nor does a node take two words in the heap: Boehm GC pads a block
-by one byte when interior pointers count, which turns 16 bytes into 32.)
+`binary_trees` lands well inside its `<= 2.0x` Boehm-phase target. The explanation at the
+time assumed that a node of typhoon takes two words in the heap, against two words and a
+header in Go, and that escape analysis would hold the line in M5, when the target
+tightens to `<= 1.0x`. Neither holds for typhoon: Boehm GC pads a block by one byte when
+interior pointers count, which turns the 16 bytes of a node into 32, and every node
+escapes into its tree, which leaves escape analysis nothing to put on the stack.
 
 `fannkuch` needed two codegen changes to reach parity, both now in
 `compiler/codegen/data_list.ty`: the emitter attaches TBAA metadata that separates a

@@ -410,7 +410,8 @@ def main():
     out = sys.stderr if quiet_stdout else sys.stdout
 
     identity = host.typhoon_identity(typhoon)
-    out.write("machine    : %s\n" % host.describe_machine())
+    machine = host.machine_info()
+    out.write("machine    : %s\n" % host.describe_machine(machine))
     out.write("typhoon    : %s\n" % host.describe_typhoon(typhoon, identity))
     if go is not None:
         out.write("go         : %s (%s)\n" % (go_version, go))
@@ -522,10 +523,7 @@ def main():
         )
 
     payload = {
-        "machine": platform.machine(),
-        "platform": platform.platform(),
-        "cpu_model": host.cpu_model(),
-        "usable_cpus": host.usable_cpus(),
+        **machine,
         "typhoon": typhoon,
         "typhoon_version": identity[0],
         "typhoon_sha256": identity[1],

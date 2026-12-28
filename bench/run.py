@@ -15,7 +15,6 @@ import argparse
 import hashlib
 import json
 import os
-import platform
 import shutil
 import statistics
 import subprocess
@@ -360,7 +359,8 @@ def main():
         typhoon = find_typhoon(args.typhoon)
 
     identity = host.typhoon_identity(typhoon) if typhoon is not None else (None, None)
-    print("machine  : %s" % host.describe_machine())
+    machine = host.machine_info()
+    print("machine  : %s" % host.describe_machine(machine))
     print("go       : %s (%s)" % (go_version, go))
     if pinned and pinned not in go_version.split():
         print("           NOTE: bench/GO_VERSION pins %s, this is a different toolchain" % pinned)
@@ -493,10 +493,7 @@ def main():
 
     if args.json:
         payload = {
-            "machine": platform.machine(),
-            "platform": platform.platform(),
-            "cpu_model": host.cpu_model(),
-            "usable_cpus": host.usable_cpus(),
+            **machine,
             "go_version": go_version,
             "go_version_pinned": pinned,
             "typhoon": typhoon,
