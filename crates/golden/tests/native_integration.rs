@@ -1,6 +1,6 @@
 //! The native integration tests (DESIGN section 7.1): what a case of the golden
-//! corpus cannot express — servers and their clients, signals, pipes, C code to
-//! link, programs of thousands of lines.
+//! corpus cannot express — the command line of the compiler, servers and their
+//! clients, signals, pipes, C code to link, programs of thousands of lines.
 //!
 //! Like the `golden` test, this one links with no compiler: it builds programs
 //! with the executable that `TYPHOON_COMPILER` names, and then runs them. The
@@ -26,6 +26,8 @@ mod build;
 mod compiler;
 #[path = "support/deps.rs"]
 mod deps;
+#[path = "../../../tests/support/milestones.rs"]
+mod milestones;
 #[cfg(target_os = "linux")]
 #[path = "support/pid_ns.rs"]
 mod pid_ns;
@@ -40,6 +42,8 @@ mod scratch;
 #[path = "support/streams.rs"]
 mod streams;
 
+#[path = "native/cli.rs"]
+mod cli;
 #[path = "native/ffi.rs"]
 mod ffi;
 #[path = "native/fs_native.rs"]
@@ -81,6 +85,7 @@ fn suites() -> Vec<Suite> {
         ("process", process::tests()),
         ("std_services", std_services::tests()),
         ("std_services_fs_signal", std_services_fs_signal::tests()),
+        ("cli", cli::tests()),
         ("std_io", std_io::tests()),
         ("fs_native", fs_native::tests()),
         ("ffi", ffi::tests()),

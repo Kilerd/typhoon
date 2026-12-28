@@ -11,6 +11,12 @@ pub(crate) const MILESTONES: &[&str] = &[
     "M0", "M1", "M2", "W1", "M3", "M4", "H1", "H2", "H3", "B1", "B2", "B3", "B4", "B5", "M5", "M6",
 ];
 
+/// The milestone whose test cases are currently enforced (DESIGN section 8).
+///
+/// Raise this as milestones land; anything above it is reported as ignored.
+#[allow(dead_code)] // Not used by every test suite.
+pub(crate) const CURRENT_MILESTONE: &str = "M4";
+
 /// Returns the rank of `text` in [`MILESTONES`].
 ///
 /// Unknown names return an error listing every valid milestone rather than

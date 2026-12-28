@@ -22,7 +22,8 @@ The script requires that
      the GC pressure mode of the runtime;
   4. stage1 and stage2 pass the whole native golden suite, and so do the
      programs stage2 builds when they run under the GC pressure mode;
-  5. stage2 passes the native integration tests: servers, signals, pipes, C code.
+  5. stage2 passes the native integration tests: the command line, servers,
+     signals, pipes, C code.
 
 Usage:
     cargo build --release --locked -p typhoon-runtime
