@@ -41,6 +41,58 @@ fn find_staging_leaf(dir: &Path) -> Option<String> {
     None
 }
 
+#[derive(Debug)]
+struct StagingLeaf {
+    path: std::path::PathBuf,
+    dev: u64,
+    ino: u64,
+    bytes: Vec<u8>,
+}
+
+fn list_staging_leftovers(dir: &Path) -> Vec<StagingLeaf> {
+    let mut out = Vec::new();
+    let rd = std::fs::read_dir(dir).expect("read_dir");
+    for e in rd {
+        let e = e.expect("dir entry");
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(".ty-fmt-") {
+            continue;
+        }
+        let path = e.path();
+        let md = std::fs::metadata(&path).expect("stat staging leaf");
+        assert!(
+            md.file_type().is_file(),
+            "retained staging entry must be a regular file: {path:?}",
+        );
+        let bytes = std::fs::read(&path).expect("read staging leaf");
+        out.push(StagingLeaf {
+            path,
+            dev: md.dev(),
+            ino: md.ino(),
+            bytes,
+        });
+    }
+    out
+}
+
+fn assert_single_leftover(dir: &Path, expected_bytes: &[u8]) -> StagingLeaf {
+    let mut leftovers = list_staging_leftovers(dir);
+    assert_eq!(
+        leftovers.len(),
+        1,
+        "expected exactly one staging leftover, got {leftovers:?}",
+    );
+    let leaf = leftovers.remove(0);
+    assert_ne!(leaf.dev, 0, "staging leaf dev must be non-zero");
+    assert_ne!(leaf.ino, 0, "staging leaf ino must be non-zero");
+    assert_eq!(
+        leaf.bytes, expected_bytes,
+        "staging leftover bytes mismatch at {:?}",
+        leaf.path,
+    );
+    leaf
+}
+
 #[test]
 fn first_fstat_eintr_retries_and_succeeds() {
     // The first post-create `fstat` returns `EINTR` once; the only
@@ -152,11 +204,12 @@ fn cleanup_stat_injection_eacces_chains_failure_suffix() {
     let after = std::fs::metadata(&p).expect("stat source after");
     assert_eq!(after.mode() & 0o7777, 0o600, "source now 0o600");
     assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "bytes intact");
-    // The real staging file is still on disk (cleanup fstat was
-    // swapped for EACCES) — remove it manually so the dir drop works.
-    if let Some(name) = find_staging_leaf(dir.path()) {
-        let _ = std::fs::remove_file(dir.path().join(&name));
-    }
+    // The abort fires *after* staging write+readback, so the staging
+    // file on disk carries the formatted "new\n" bytes. With cleanup
+    // fstat swapped for EACCES, exactly one `.ty-fmt-*` must survive
+    // with the written bytes — then remove it so the dir drop works.
+    let leaf = assert_single_leftover(dir.path(), b"new\n");
+    std::fs::remove_file(&leaf.path).expect("clean injected leftover");
 }
 
 #[test]
@@ -186,9 +239,11 @@ fn cleanup_stat_injection_enoent_has_no_cleanup_suffix() {
         r, "E:file changed on disk during formatting",
         "ENOENT cleanup must emit the primary reason alone, got {r:?}",
     );
-    if let Some(name) = find_staging_leaf(dir.path()) {
-        let _ = std::fs::remove_file(dir.path().join(&name));
-    }
+    // Same window as the EACCES sibling: staging write+readback has
+    // already landed "new\n", and the injected ENOENT means cleanup
+    // never unlinks it. Exactly one leftover with those bytes.
+    let leaf = assert_single_leftover(dir.path(), b"new\n");
+    std::fs::remove_file(&leaf.path).expect("clean injected leftover");
 }
 
 #[test]
@@ -324,11 +379,14 @@ fn close_error_before_rename_aborts_and_cleans_strictly() {
     let (ident, content) = read_snapshot(&p);
     set_inject_close_error(libc::EIO);
     let r = call_replace(&p, &ident, &content, "new\n");
-    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
-    assert!(
-        r.contains(&format!("E:{}:", libc::EIO)),
-        "want E:{}: prefix, got {r:?}",
-        libc::EIO,
+    // Full-string equality: cleanup is identity-matched and unlinks
+    // the staging entry, so the abort chain is exactly the `abort_with`
+    // output with no cleanup suffix. `IoErrKind::from_errno(EIO)` maps
+    // to `IoErrKind::Other`, which reports `other error`.
+    assert_eq!(
+        r,
+        format!("E:{}:other error", libc::EIO),
+        "close-EIO abort must be exact, got {r:?}",
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"before\n");
     let md_after = std::fs::metadata(&p).expect("stat source after");
@@ -439,11 +497,11 @@ fn inject_staging_acl_chains_cleanup_stat_failed_suffix() {
         "want cleanup-stat-failed suffix after ACL abort, got {r:?}",
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "source intact");
-    // Cleanup fstat was swapped for EACCES — sweep the real staging
-    // entry by hand so Scratch::drop can tear the directory down.
-    if let Some(name) = find_staging_leaf(dir.path()) {
-        let _ = std::fs::remove_file(dir.path().join(&name));
-    }
+    // ACL abort fires *before* `write_all_chunked`, so the single
+    // retained `.ty-fmt-*` staging entry carries zero bytes. Clean
+    // up manually since the injected EACCES skipped the unlink.
+    let leaf = assert_single_leftover(dir.path(), b"");
+    std::fs::remove_file(&leaf.path).expect("clean injected leftover");
 }
 
 #[test]

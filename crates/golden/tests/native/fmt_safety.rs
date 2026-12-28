@@ -22,6 +22,10 @@ use super::{
     utf8, write,
 };
 
+#[path = "fmt_priv_fixture.rs"]
+mod priv_fixture;
+use priv_fixture::{PrivateRoot, verify_private_root_normalises_setgid_parent};
+
 pub(super) fn fmt_refuses_explicit_symbolic_link(cc: &Compiler) {
     use std::os::unix::fs::symlink;
     let dir = Scratch::new("fmt-sym-file");
@@ -293,34 +297,6 @@ fn is_root_here() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-/// Creates `root/priv` at an explicit `0o700` (no umask drift). The
-/// caller lays out its fixture inside this still-private directory so
-/// no unprivileged user can reach any half-written path before the
-/// final `chown`/`chmod` on the leaf has landed; pair with
-/// `open_private_ancestors` to loosen the tree at the end.
-fn init_private_root(root: &Path) -> PathBuf {
-    use std::os::unix::fs::DirBuilderExt;
-    let private = root.join("priv");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&private)
-        .expect("create 0o700 private dir");
-    let got = std::fs::metadata(&private).unwrap().mode() & 0o7777;
-    assert_eq!(got, 0o700, "fresh private dir must be 0o700, got {got:o}");
-    private
-}
-
-/// Opens the private dir and `root` to `0o755` so an unprivileged
-/// caller can traverse them. Only called after the leaf file is fully
-/// set up.
-fn open_private_ancestors(root: &Path, private: &Path) {
-    for p in [private, root] {
-        let cp = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
-        let rc = unsafe { libc::chmod(cp.as_ptr(), 0o755) };
-        assert_eq!(rc, 0, "chmod {} 0o755", p.display());
-    }
-}
-
 pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc: &Compiler) {
     // Under root, build a setgid directory owned by `65534:0` (the
     // unprivileged user `nobody`, but with the privileged group `0`
@@ -333,14 +309,12 @@ pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc:
     if !is_root_here() {
         return;
     }
-    let dir = Scratch::new("fmt-setgid-nosupp");
-    let root = canon_root(&dir);
-    // `init_private_root` builds `root/priv` at an explicit 0o700 so
-    // the full layout happens inside a path no unprivileged caller
-    // can reach — only the final `open_private_ancestors` below
-    // loosens both `priv` and `root` to 0o755.
-    let private = init_private_root(root.as_path());
-    let subdir = private.join("gated");
+    // `PrivateRoot` holds a pinned `root_fd` and keeps the directory
+    // at an explicit 0o700 (clearing a tmp dir's setgid bits and any
+    // umask drift) until the final `open_search()` fchmods the fd to
+    // 0o755 — no path lookup, no in-between mode.
+    let private = PrivateRoot::new("fmt-setgid-nosupp");
+    let subdir = private.path().join("gated");
     std::fs::create_dir(&subdir).expect("mkdir gated");
     let a = subdir.join("a.ty");
     write(&a, NEEDS_FORMAT);
@@ -369,9 +343,12 @@ pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc:
         // Some tmpfs mounts strip setgid; skip gracefully.
         return;
     }
-    // Open the world-execute bit on both `priv` and `root` so the
-    // unprivileged subprocess can traverse into `priv/gated/`.
-    open_private_ancestors(root.as_path(), &private);
+    // While the setgid parent is live, prove PrivateRoot still
+    // normalises a nested child to 0o700 with no setgid drift.
+    verify_private_root_normalises_setgid_parent(&subdir);
+    // Loosen the pinned root fd to 0o755 so the unprivileged
+    // subprocess can descend into `priv/gated/`.
+    private.open_search();
     // Confirm an unprivileged `--check` can even reach `a.ty` before
     // running the real rewrite: this catches a hostile root `umask`
     // that would otherwise mask the setgid refusal as `permission denied`.
@@ -880,22 +857,19 @@ pub(super) fn fmt_succeeds_under_restrictive_umask(cc: &Compiler) {
     // with the source's original `0o644` preserved.
     use std::os::unix::process::CommandExt;
     for &mask in &[0o200u32, 0o400u32, 0o600u32] {
-        let dir = Scratch::new("fmt-umask");
-        let root = canon_root(&dir);
         // Same private-until-ready ordering as the setgid sibling:
         // lay out `priv/a.ty`, chown/chmod the leaf under 0o700, and
-        // only then open `priv` + `root` to 0o755 for the child.
-        let private = init_private_root(root.as_path());
-        let a = private.join("a.ty");
+        // only then `open_search()` the pinned root fd to 0o755 for
+        // the child.
+        let private = PrivateRoot::new("fmt-umask");
+        let a = private.path().join("a.ty");
         write(&a, NEEDS_FORMAT);
         chmod(&a, 0o644);
         if is_root_here() {
             give_away(&a);
-            give_away(&private);
-            open_private_ancestors(root.as_path(), &private);
-        } else {
-            open_private_ancestors(root.as_path(), &private);
+            give_away(private.path());
         }
+        private.open_search();
         let mut c = command(cc, &["fmt", utf8(&a)]);
         if is_root_here() {
             unprivileged(&mut c);
@@ -931,7 +905,7 @@ pub(super) fn fmt_succeeds_under_restrictive_umask(cc: &Compiler) {
             got, 0o644,
             "umask 0o{mask:o}: source mode must still be 0o644",
         );
-        for entry in std::fs::read_dir(&private).expect("read_dir private") {
+        for entry in std::fs::read_dir(private.path()).expect("read_dir private") {
             let entry = entry.expect("dir entry");
             assert!(
                 !entry.file_name().to_string_lossy().starts_with(".ty-fmt-"),

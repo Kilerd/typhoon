@@ -868,10 +868,10 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     // Also check the pinned fd: an equal-length overwrite on the
     // staging file still hits the pinned inode, and `out_meta.matches`
     // compares the full post-fchmod metadata snapshot (uid, gid, mode,
-    // nlink, size, both sec and nsec timestamps). Any observable
-    // metadata or timestamp drift fails the match — coarse-grained
-    // filesystems that leave `mtime_nsec` at zero still move at least
-    // `mtime_sec` or `ctime_sec` when the racer writes new bytes.
+    // nlink, size, both sec and nsec timestamps). The match fails when
+    // any of those observable fields drift — detection is best-effort
+    // and relies on the filesystem reporting a change somewhere in
+    // that tuple, not on any single field being guaranteed to move.
     let pin_fd = temp
         .pin_fd
         .as_ref()

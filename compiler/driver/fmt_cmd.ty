@@ -95,10 +95,13 @@ fn is_skipped_dir_name(name: str) -> bool {
     return False;
 }
 
-# Joins `dir` and `name` as a path with the exact slash rules this driver
-# needs: an empty `dir` falls through to `name`, `"/"` yields `"/<name>"`,
-# and a trailing slash on `dir` is preserved verbatim so the walker's
-# refusal of trailing-slash symlinks still fires at the composed path.
+# Joins `dir` and `name` with a single `/` separator when both are
+# non-empty. An empty `dir` falls through to `name` verbatim; a bare
+# `"/"` yields `"/<name>"`; a trailing slash on `dir` is preserved as
+# written. Symlink refusal does *not* live here — the runtime walker
+# opens every path component with `O_NOFOLLOW`, so an intermediate
+# link surfaces as `ELOOP` regardless of how this helper composed the
+# bytes that reached it.
 fn join_path(dir: str, name: str) -> str {
     if dir == "" {
         return name;
@@ -837,6 +840,9 @@ fn identity_self_test_body(raw_root: str) -> Result<None, str> {
         if len(check_tally.out_paths) != 0 {
             return Err("refused Candidate must not populate --check tally");
         }
+        if check_tally.would_change != 0 {
+            return Err(f"refused Candidate must not bump would_change: {check_tally.would_change}");
+        }
         # A refused `--check` must also leave the source bytes alone —
         # the identity gate protects the plain and the dry-run path
         # equally.
@@ -850,10 +856,12 @@ fn identity_self_test_body(raw_root: str) -> Result<None, str> {
         }
     }
     # Deleted-file case: unlink the file and retry with the real
-    # tokens. The identity check runs immediately after the
-    # `read_nofollow` snapshot, so an unlinked file surfaces as a
-    # read-error on that snapshot; a successful Ok would mean the
-    # identity check had been dropped.
+    # tokens. `process_one` reads the source snapshot via
+    # `read_nofollow` before it ever reaches the identity comparison
+    # downstream, so the primitive's `ENOENT` turns into a `not found`
+    # read error at that snapshot step — a successful `Ok` or any
+    # other failure text would mean the pre-snapshot read-error path
+    # had been dropped.
     let real_cand = Candidate(display=p, dev=real_file_dev, ino=real_file_ino);
     let rm_r = fs.remove_file(p);
     if rm_r is Err {
@@ -868,8 +876,9 @@ fn identity_self_test_body(raw_root: str) -> Result<None, str> {
     if del_f.code != 1 {
         return Err(f"deleted-file process_one wrong code: {del_f.code}");
     }
-    if del_f.text.find("cannot read") < 0 {
-        return Err(f"deleted-file process_one must name the read failure: {del_f.text}");
+    let expected = io_failure(p, "read", "not found");
+    if del_f.text != expected.text {
+        return Err(f"deleted-file process_one text mismatch: want {expected.text}, got {del_f.text}");
     }
     # Walker: each single-field-wrong `(expected_dev, expected_ino)`
     # must refuse with the exact directory-identity reason.
@@ -902,11 +911,24 @@ fn identity_self_test_body(raw_root: str) -> Result<None, str> {
 # cleans up the temp dir before exiting — regardless of outcome.
 pub fn run_identity_self_tests() {
     let dir = driver_temp.make_temp_dir("typhoon-fmt-ident").expect("make temp dir");
-    let result = identity_self_test_body(dir.path());
-    dir.cleanup().expect("cleanup temp dir");
-    if result is Err {
-        let msg: str = result;
-        eprint(f"fmt self-test: {msg}");
+    let body = identity_self_test_body(dir.path());
+    # Always attempt cleanup; if both the body and the cleanup failed,
+    # combine their diagnostics so the cleanup error cannot shadow the
+    # primary one.
+    let clean = dir.cleanup();
+    if body is Err {
+        let body_msg: str = body;
+        if clean is Err {
+            let clean_msg: str = clean;
+            eprint(f"fmt self-test: {body_msg}; cleanup temp dir: {clean_msg}");
+        } else {
+            eprint(f"fmt self-test: {body_msg}");
+        }
+        process.exit(1);
+    }
+    if clean is Err {
+        let clean_msg: str = clean;
+        eprint(f"fmt self-test cleanup: {clean_msg}");
         process.exit(1);
     }
 }
