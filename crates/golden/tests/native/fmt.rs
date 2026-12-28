@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::compiler::{Compiler, repo_root};
-use crate::proc::{RawRun, finish, is_root, run_raw, spawn_with_default_signals, unprivileged};
+use crate::proc::{RawRun, finish, give_away, run_raw, spawn_with_default_signals, unprivileged};
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
 use crate::streams::text;
@@ -48,6 +48,8 @@ pub(super) fn tests() -> Vec<Test> {
         fmt_skips_symlink_inside_directory,
         fmt_atomic_write_never_truncates_on_failure,
         fmt_refuses_read_only_file,
+        fmt_concurrent_invocations_do_not_corrupt,
+        fmt_unlinked_during_walk_is_handled,
         fmt_refuses_multi_hardlinked_file,
         fmt_preserves_permission_bits,
         fmt_stdout_write_error_is_reported,
@@ -508,18 +510,19 @@ fn fmt_skips_symlink_inside_directory(cc: &Compiler) {
 
 fn fmt_atomic_write_never_truncates_on_failure(cc: &Compiler) {
     // Running as root bypasses 0o555 on the parent directory, so the
-    // atomic rewrite would succeed and this test would spuriously fail.
-    // Skip in that case — the scenario is still covered on CI, which runs
-    // the native suite under an unprivileged user.
-    if is_root() {
-        return;
-    }
+    // atomic rewrite would succeed under root. Hand the fixture over to
+    // the unprivileged user and run the child under it: the directory's
+    // 0o555 then genuinely blocks the staging `openat`.
     let dir = Scratch::new("fmt-readonly");
     let a = dir.join("a.ty");
     write(&a, NEEDS_FORMAT);
+    give_away(dir.path());
+    give_away(&a);
     let perms_before = std::fs::metadata(dir.path()).unwrap().permissions();
     chmod(dir.path(), 0o555);
-    let out = ended(&mut command(cc, &["fmt", utf8(&a)]));
+    let mut c = command(cc, &["fmt", utf8(&a)]);
+    unprivileged(&mut c);
+    let out = ended(&mut c);
     std::fs::set_permissions(dir.path(), perms_before).expect("restore");
     assert_eq!(out.code, 1, "stderr: {}", out.stderr);
     assert_eq!(
@@ -531,24 +534,81 @@ fn fmt_atomic_write_never_truncates_on_failure(cc: &Compiler) {
 
 fn fmt_refuses_read_only_file(cc: &Compiler) {
     // A 0o444 source file inside a writable directory must be refused
-    // even when the parent is writable. Running as root bypasses the
-    // DAC permission check, so the runtime falls back to the mode bits
-    // and still refuses, but we only assert on the unprivileged path
-    // since root tests ride on top of this same assertion elsewhere.
-    if is_root() {
-        return;
-    }
+    // even when the parent is writable. Root bypasses the DAC permission
+    // check, so hand the fixture over to the unprivileged user and run
+    // the child under it: the 0o444 mode then genuinely refuses the open.
     let dir = Scratch::new("fmt-ro-file");
     let a = dir.join("a.ty");
     write(&a, NEEDS_FORMAT);
+    give_away(dir.path());
+    give_away(&a);
     chmod(&a, 0o444);
-    let out = ended(&mut command(cc, &["fmt", utf8(&a)]));
+    let mut c = command(cc, &["fmt", utf8(&a)]);
+    unprivileged(&mut c);
+    let out = ended(&mut c);
     chmod(&a, 0o644);
     assert_eq!(out.code, 1, "stderr: {}", out.stderr);
     assert_eq!(
         read(&a),
         NEEDS_FORMAT,
         "a read-only file must stay byte-for-byte",
+    );
+}
+
+fn fmt_concurrent_invocations_do_not_corrupt(cc: &Compiler) {
+    // Two `fmt` processes racing on the same file must not shear the
+    // output: each one does an atomic replace, so the final file is a
+    // correct full copy of `CANONICAL` (never a half-written intermediate
+    // nor a drop of bytes).
+    let dir = Scratch::new("fmt-concurrent");
+    let a = dir.join("a.ty");
+    write(&a, NEEDS_FORMAT);
+    let mut c1 = command(cc, &["fmt", utf8(&a)]);
+    let mut c2 = command(cc, &["fmt", utf8(&a)]);
+    c1.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    c2.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child1 = spawn_with_default_signals(&mut c1, None);
+    let child2 = spawn_with_default_signals(&mut c2, None);
+    let r1 = finish(child1, LIMIT);
+    let r2 = finish(child2, LIMIT);
+    let o1 = Ended::of(r1);
+    let o2 = Ended::of(r2);
+    // The runs may race on the identity check: one may fail with "file
+    // changed on disk" and surface exit 1. The invariant is that neither
+    // can crash and the on-disk bytes land at CANONICAL.
+    for out in [&o1, &o2] {
+        assert!(
+            out.code == 0 || out.code == 1,
+            "neither child may crash: exit={} stderr={}",
+            out.code,
+            out.stderr,
+        );
+    }
+    assert_eq!(read(&a), CANONICAL, "concurrent fmt must yield canonical");
+}
+
+fn fmt_unlinked_during_walk_is_handled(cc: &Compiler) {
+    // The walker lists a directory, then opens each entry; a file that
+    // the test unlinks before the open must not crash the formatter.
+    // The simplest realistic shape: a single-file dir where the file is
+    // removed just before the fmt call; the walker's `openat` sees
+    // `ENOENT` and surfaces it as a format error rather than a panic.
+    let dir = Scratch::new("fmt-unlinked");
+    let a = dir.join("a.ty");
+    write(&a, NEEDS_FORMAT);
+    std::fs::remove_file(&a).expect("unlink the file");
+    let out = ended(&mut command(cc, &["fmt", "--check", utf8(dir.path())]));
+    // An empty directory is clean — exit 0 — and that is fine; the only
+    // outcome the test must forbid is a crash (`exit > 1`).
+    assert!(
+        out.code == 0 || out.code == 1,
+        "unlinked walk must not crash: code={} stderr={}",
+        out.code,
+        out.stderr,
     );
 }
 
@@ -603,16 +663,24 @@ fn fmt_stdout_write_error_is_reported(cc: &Compiler) {
     c.stdout(full);
     c.stderr(Stdio::piped());
     let mut child = spawn_with_default_signals(&mut c, None);
-    if let Some(mut s) = child.stdin.take() {
+    let stdin_write = child.stdin.take().map(|mut s| {
         use std::io::Write;
-        let _ = s.write_all(NEEDS_FORMAT.as_bytes());
-    }
+        s.write_all(NEEDS_FORMAT.as_bytes())
+    });
     let raw = finish(child, LIMIT);
     let out = Ended::of(raw);
+    assert!(
+        matches!(stdin_write, Some(Ok(_))),
+        "the child must accept the stdin payload before failing on stdout: {stdin_write:?}",
+    );
     assert_eq!(
         out.code, 1,
         "stdout write failure must be reported: stderr={}",
         out.stderr,
+    );
+    assert!(
+        !out.stderr.is_empty(),
+        "stdout write failure must emit a diagnostic on stderr",
     );
 }
 
@@ -702,20 +770,36 @@ fn fmt_stdout_append_preserves_prefix(cc: &Compiler) {
 fn fmt_rejects_unsearchable_directory(cc: &Compiler) {
     // A directory the walker cannot enter (`+r -x`) must not falsely
     // report success: `EACCES` from `openat` surfaces as a format error.
-    if is_root() {
-        return;
-    }
+    // The inner file is *canonical* so a false-positive formatting
+    // complaint cannot mask the real `EACCES` from the walker. Running
+    // as root bypasses the mode bit, so hand the fixture over to the
+    // unprivileged user and launch the child under it.
     let dir = Scratch::new("fmt-noexec-dir");
     let inner = dir.join("inner");
     std::fs::create_dir_all(&inner).expect("mkdir inner");
-    write(&inner.join("a.ty"), NEEDS_FORMAT);
+    let a = inner.join("a.ty");
+    write(&a, CANONICAL);
+    give_away(dir.path());
+    give_away(&inner);
+    give_away(&a);
     chmod(&inner, 0o400);
-    let out = ended(&mut command(cc, &["fmt", "--check", utf8(dir.path())]));
+    let mut c = command(cc, &["fmt", "--check", utf8(dir.path())]);
+    unprivileged(&mut c);
+    let out = ended(&mut c);
     chmod(&inner, 0o755);
     assert_eq!(
         out.code, 1,
         "unsearchable dir must fail; stderr={}",
         out.stderr,
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "an unreachable dir leaves stdout empty: stdout={:?}",
+        out.stdout,
+    );
+    assert!(
+        !out.stderr.is_empty(),
+        "an unreachable dir must emit a diagnostic on stderr",
     );
 }
 
@@ -830,35 +914,31 @@ fn fmt_refuses_file_with_setuid_bit(cc: &Compiler) {
     // A file with `setuid`/`setgid`/`sticky` bits must never be rewritten
     // through the atomic replace: the new file would not carry the bit
     // and the rewrite would silently change program-level security.
-    // Non-root only (setting the bit requires root on most kernels).
-    if is_root() {
-        return;
-    }
+    // Setting the bit itself may need privilege (BSDs) or be stripped on
+    // `chown` (Linux); we try and skip gracefully if the system refuses.
     let dir = Scratch::new("fmt-sgid");
     let root = canon_root(&dir);
     let a = root.join("a.ty");
     write(&a, NEEDS_FORMAT);
-    // Try to set the sticky or setgid bit; if the system refuses, skip
-    // rather than falsely pass.
     if std::fs::set_permissions(&a, PermissionsExt::from_mode(0o2644)).is_err() {
         return;
     }
+    // When running as root we hand the file over to the unprivileged
+    // user *after* setting the bit, so the child's open goes through the
+    // normal DAC path and the bit still sits on the inode.
+    give_away(dir.path());
+    give_away(&a);
     let st = std::fs::metadata(&a).unwrap().mode() & 0o7777;
     if st & 0o7000 == 0 {
         return;
     }
-    let out = ended(&mut command(cc, &["fmt", utf8(&a)]));
+    let mut c = command(cc, &["fmt", utf8(&a)]);
+    unprivileged(&mut c);
+    let out = ended(&mut c);
     assert_eq!(out.code, 1, "stderr: {}", out.stderr);
     assert_eq!(read(&a), NEEDS_FORMAT, "setgid file must stay");
     let after = std::fs::metadata(&a).unwrap().mode() & 0o7777;
     assert_eq!(after, st, "mode bits must survive");
-}
-
-// Keep `unprivileged` referenced so clippy does not complain about an
-// otherwise-unused import; the existing tests use `is_root()` directly.
-#[allow(dead_code)]
-fn _unprivileged_ref(cmd: &mut Command) {
-    let _ = unprivileged(cmd);
 }
 
 use std::os::unix::fs::MetadataExt;

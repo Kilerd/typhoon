@@ -5,6 +5,8 @@
 # idempotent, keeps comments, and refuses broken source.
 
 import fmt.mod as fmt_mod;
+import fmt.space;
+import lexer.token.TokenKind;
 import std.process;
 
 fn fail(msg: str) {
@@ -266,6 +268,25 @@ fn t_int_dot() {
     );
 }
 
+fn check_fuses(label: str, prev: TokenKind, next: TokenKind, want: bool) {
+    let got = space.fuses(prev, next);
+    if got != want {
+        fail(f"{label}: space.fuses expected {want}, got {got}");
+    }
+}
+
+fn t_fuses_direct() {
+    # Each pair the emitter must refuse to glue, verified against
+    # `space.fuses` directly rather than only through end-to-end formatting.
+    check_fuses("Gt + Eq -> GtEq", TokenKind.Gt, TokenKind.Eq, True);
+    check_fuses("GtGt + Eq -> GtGtEq", TokenKind.GtGt, TokenKind.Eq, True);
+    check_fuses("Star + Star -> StarStar", TokenKind.Star, TokenKind.Star, True);
+    check_fuses("Dot + Dot -> DotDot", TokenKind.Dot, TokenKind.Dot, True);
+    check_fuses("Gt + Gt -> GtGt", TokenKind.Gt, TokenKind.Gt, True);
+    # And a non-fusing control so the helper isn't vacuously true.
+    check_fuses("Plus + Minus does not fuse", TokenKind.Plus, TokenKind.Minus, False);
+}
+
 fn t_fuses() {
     # `>` + `=` as two tokens must not become `>=` (GtEq). The only valid
     # Typhoon shape where `>` is directly followed by `=` is a closing
@@ -368,6 +389,32 @@ fn t_default_value_with_generics() {
         "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
         "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
     );
+    # Four adjacencies the formatter must never collapse into the longer
+    # operator the lexer would otherwise greedy-read: `>>` + `=` (the type
+    # closes a nested generic, so the three tokens must not fuse into
+    # `>>=`), `>` + `>` (nested closers kept apart), `>` + `=` (closer
+    # before an assignment), and `>>` + `=` on its own (the operator is a
+    # single token and the `=` must not glue into `>>=`).
+    check(
+        "nested generic close before equals stays spaced (>>=)",
+        "fn f() {\n    let xs: list<list<int>> = [];\n}\n",
+        "fn f() {\n    let xs: list<list<int>> = [];\n}\n",
+    );
+    check(
+        "nested generic closers stay apart (>>)",
+        "fn f(xs: list<list<int>>) -> int { return 0; }\n",
+        "fn f(xs: list<list<int>>) -> int { return 0; }\n",
+    );
+    check(
+        "single generic close before equals stays spaced (>=)",
+        "fn f(x: int) {\n    let ys: list<int> = [x];\n}\n",
+        "fn f(x: int) {\n    let ys: list<int> = [x];\n}\n",
+    );
+    check(
+        "right-shift followed by equals stays spaced (>>=)",
+        "fn f(mut x: int) {\n    x >>= 1;\n}\n",
+        "fn f(mut x: int) {\n    x >>= 1;\n}\n",
+    );
 }
 
 pub fn run_fmt_self_test() {
@@ -387,6 +434,7 @@ pub fn run_fmt_self_test() {
     t_struct_literal_multiline();
     t_imports();
     t_int_dot();
+    t_fuses_direct();
     t_fuses();
     t_comment_ends_in_cr();
     t_default_value_with_generics();

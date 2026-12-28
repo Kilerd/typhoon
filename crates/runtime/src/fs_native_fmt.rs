@@ -565,35 +565,73 @@ fn create_stage_dir(parent: libc::c_int) -> Result<(RawFdGuard, Vec<u8>), libc::
     Err(libc::EEXIST)
 }
 
-/// Returns whether the file described by `fd` carries any extended ACL
-/// entries beyond the basic owner/group/other triple — we refuse to
-/// replace such files so the rewrite never silently drops an ACL.
-///
-/// Linux: `flistxattr` will list `system.posix_acl_access` when a
-/// non-default ACL is set. macOS: the same attribute namespace is called
-/// `com.apple.acl.text`. Any xattr at all is enough to warrant a refusal.
+/// Whether the file described by `fd` carries a non-trivial extended ACL
+/// — a POSIX `system.posix_acl_access` on Linux or an `ACL_TYPE_EXTENDED`
+/// list on Darwin — so the rewrite never silently drops the ACL. The
+/// probe is deliberately narrow: generic user xattrs (`user.*`), SELinux
+/// labels (`security.selinux`), and macOS metadata attributes
+/// (`com.apple.quarantine`, `com.apple.provenance`) are *not* ACLs and
+/// must not refuse an otherwise-ordinary file.
+#[cfg(target_os = "linux")]
 fn has_extended_acl(fd: libc::c_int) -> bool {
-    // SAFETY: `fd` is open.
-    let n = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
-    n > 0
+    // SAFETY: `fd` is an open fd; the probe passes a null buffer / zero
+    // size, which is the documented way to ask for the attribute size
+    // alone. A successful call means `system.posix_acl_access` exists.
+    let rc = unsafe {
+        libc::fgetxattr(
+            fd,
+            c"system.posix_acl_access".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc >= 0 {
+        return true;
+    }
+    let e = crate::errno::get();
+    // `ENODATA` — no ACL attribute. `ENOTSUP` — filesystem has no xattr
+    // support. (`EOPNOTSUPP == ENOTSUP` on Linux, so one arm is enough.)
+    // Anything else (`EACCES`, `ERANGE`, …) is an unexpected result:
+    // treat conservatively as "has ACL" so we refuse rather than silently
+    // publish over something we cannot verify.
+    !matches!(e, libc::ENODATA | libc::ENOTSUP)
 }
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
-    // Darwin's `flistxattr` takes an extra `options` argument.
-    fn flistxattr(
-        fd: libc::c_int,
-        namebuf: *mut libc::c_char,
-        size: libc::size_t,
-        options: libc::c_int,
-    ) -> libc::ssize_t;
+    // libSystem C-ABI entries; declared here because `libc` doesn't carry
+    // them on this crate's minimum-supported version.
+    fn acl_get_fd_np(fd: libc::c_int, ty: libc::c_int) -> *mut libc::c_void;
+    fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
 }
 
 #[cfg(target_os = "macos")]
-#[allow(dead_code)]
-fn has_extended_acl_macos(fd: libc::c_int) -> bool {
-    // SAFETY: `fd` is open.
-    unsafe { flistxattr(fd, std::ptr::null_mut(), 0, 0) > 0 }
+const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+
+#[cfg(target_os = "macos")]
+fn has_extended_acl(fd: libc::c_int) -> bool {
+    // SAFETY: `fd` is an open fd; a NULL return is the documented "no
+    // ACL" result, so we must check it before dereferencing.
+    let acl = unsafe { acl_get_fd_np(fd, ACL_TYPE_EXTENDED) };
+    if !acl.is_null() {
+        // SAFETY: `acl` was returned non-null by `acl_get_fd_np`; we
+        // never dereference it, only hand it back for freeing.
+        unsafe { acl_free(acl) };
+        return true;
+    }
+    let e = crate::errno::get();
+    // `ENOENT` / `EINVAL` — no extended ACL on this file. `ENOTSUP` —
+    // filesystem has no ACL support. Anything else is unexpected;
+    // refuse conservatively as above.
+    !matches!(e, libc::ENOENT | libc::EINVAL | libc::ENOTSUP)
+}
+
+// No `wasm32` build path — `fs_native` is already `#[cfg(not(wasm32))]`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn has_extended_acl(_fd: libc::c_int) -> bool {
+    // On BSDs / unknown hosts, be strict: without a verified probe we
+    // cannot promise the rewrite preserves ACLs, so refuse.
+    true
 }
 
 /// Unlinks the staging artefact(s) from the parent directory, bubbling up
