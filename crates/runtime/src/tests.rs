@@ -283,24 +283,47 @@ fn print_lowering_of_mixed_arguments() {
 // -- allocation ----------------------------------------------------
 
 #[test]
-fn gc_init_sets_interior_pointers_before_init_and_verifies_after() {
+fn gc_init_sets_divisor_and_interior_pointers_before_init_and_verifies_after() {
     let events = std::cell::RefCell::new(Vec::new());
     let ok = gc::init_gc_with(
-        |enable| events.borrow_mut().push(("set", enable)),
+        |value| {
+            events
+                .borrow_mut()
+                .push(("set_divisor", i32::try_from(value).unwrap()));
+        },
+        |enable| events.borrow_mut().push(("set_interior", enable)),
         || events.borrow_mut().push(("init", 0)),
         || {
-            events.borrow_mut().push(("get", 0));
+            events.borrow_mut().push(("get_interior", 0));
             1
         },
     );
     assert!(ok);
-    assert_eq!(*events.borrow(), vec![("set", 1), ("init", 0), ("get", 0)]);
+    assert_eq!(
+        *events.borrow(),
+        vec![
+            (
+                "set_divisor",
+                i32::try_from(gc::DEFAULT_FREE_SPACE_DIVISOR).unwrap()
+            ),
+            ("set_interior", 1),
+            ("init", 0),
+            ("get_interior", 0),
+        ],
+    );
 
-    let failed = gc::init_gc_with(|_| {}, || {}, || 0);
+    let failed = gc::init_gc_with(|_| {}, |_| {}, || {}, || 0);
     assert!(!failed);
 
     ty_rt_init();
     assert_ne!(gc::all_interior_pointers(), 0);
+}
+
+#[test]
+fn gc_init_default_divisor_is_one() {
+    // Boehm's own default is 3; our low default (1) lets allocations run
+    // further between full collections.
+    assert_eq!(gc::DEFAULT_FREE_SPACE_DIVISOR, 1);
 }
 
 #[test]

@@ -61,7 +61,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 | fib(35)、循环求和 | 纯 CPU、递归 | ≤ 1.0x | M1 |
 | nbody、mandelbrot、spectral-norm | 浮点数值 | ≤ 1.0x | M1 |
 | fannkuch-redux | 整数数组 | ≤ 1.0x | M2 |
-| binary-trees | 分配密集 | ≤ 2.0x（Boehm 阶段）→ ≤ 1.0x（逃逸分析 + 新 GC 后） | M2 → M5 |
+| binary-trees | 分配密集 | ≤ 2.0x（Boehm 阶段）→ ≤ 1.0x（分配器属性 + 回收参数调优后） | M2 → M5 |
 | 字符串拼接/fasta | 字符串 | ≤ 1.5x → ≤ 1.0x | M2 → M4 |
 | k-nucleotide | dict 密集 | ≤ 1.5x → ≤ 1.0x | M3 → M4 |
 | 并发基准 | goroutine 风格 | 未定义，见开放问题 | M6+ |
@@ -87,11 +87,12 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 | 分配路径 | 每 P 私有的 mcache，指针碰撞式快速路径，无锁 | Boehm 的通用分配器 |
 | GC | 精确、并发标记、写屏障，STW 只有亚毫秒 | Boehm 保守式、stop-the-world 标记清扫 |
 
-要在这类基准上追平 Go，需要按顺序做三件事：
+要在这类基准上追平 Go，按顺序做以下几件事：
 
-1. **在 IR 上做逃逸分析**，把不逃逸的对象改为栈分配（M5）。这是收益最大的一步——binary-trees 里绝大多数节点其实是短命的。
-2. **替换 Boehm**：评估 RC + move 语义（Nim ORC 模型，编译期插入引用计数、循环用 cycle collector 兜底）或精确分代 GC。Boehm 的保守扫描既拖慢标记，也会造成不确定的内存滞留。
+1. **给 `ty_alloc` 与 `ty_alloc_atomic` 的 LLVM 声明加分配器属性**（`allockind` / `allocsize` / `alloc-family`，M5 第一步）。LLVM 本身已经把不逃逸的字段降为标量，加上这组属性后 `clang -O2` 能把短命、非逃逸的临时对象的 `ty_alloc*` 调用整体删掉；循环内每轮新建一次临时对象的微基准由此从秒级降到毫秒级。binary-trees 里的节点全部要被串进树里，并不是「不逃逸」的那种对象，这一步不会改变它的分配次数，但对真实程序里充斥的短命中间对象立竿见影。
+2. **调优分配快路径与回收参数**：`GC_free_space_divisor` 默认降到 1，允许在两次全量回收之间多分配一倍左右的内存（用户仍可用 `GC_FREE_SPACE_DIVISOR` 覆盖）；再按需评估按大小类的空闲链表内联、去掉 Boehm 的 16 字节粒度填充（后者需要用公开 API 建自己的 kind，否则默认 kind 的描述符不扫描块尾一个字）。binary-trees 与编译器自编译都是大堆上的回收密集场景，收益主要来自减少回收次数，而不是对象个数。
 3. **调优 runtime 数据结构**：dict 采用插入有序的紧凑哈希表（含单槽最近探测缓存）与切片键无分配探测路径；`str` 保持不可变原子分配的 `{byte_len, char_len, bytes}` 头部布局，并将 I/O、有损解码、拼接与 `join` 收口到单趟校验、单次分配直写的统一构造入口，避免中间缓冲与多余分配。
+4. **如有必要再评估替换 Boehm**：RC + move 语义（Nim ORC 模型，编译期插入引用计数、循环用 cycle collector 兜底）或精确分代 GC。两者都与并发模型（第 9 节第 3 条）耦合，先把第 1、2 步做足再决定。
 
 字符串与 dict 基准的目标之所以分两阶段（M2/M3 先 ≤1.5x，M4 再 ≤1.0x），正是因为第 3 步排在 M4。
 
@@ -779,11 +780,13 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 
 ### 5.2 演进路线
 
-1. **逃逸分析（M5）**：在 IR 层判定对象是否逃出当前函数（被返回、被存入堆对象、被传给可能存储它的调用），不逃逸的直接栈分配。这是分配密集基准上收益最大的一步。
-2. **替换 Boehm（M5 之后评估）**，二选一：
+1. **分配器属性（M5，已做）**：给 `ty_alloc` 与 `ty_alloc_atomic` 的 LLVM 声明加上 `allockind` / `allocsize` / `alloc-family`，让 `clang -O2` 自己把不逃逸的短命对象整体删掉。这是最便宜的一步，对真实程序里的短命中间对象立竿见影；对所有字段都串进长期数据结构的基准（如 binary-trees）没有变化。
+2. **回收参数（M5，已做）**：把 `GC_free_space_divisor` 的默认值从 Boehm 自带的 3 降到 1，让两次全量回收之间分配量约翻倍；用户可用 `GC_FREE_SPACE_DIVISOR` 环境变量覆盖。真实程序的大头常在大堆上的标记，减少回收次数的收益比压缩分配快路径更稳。代价是峰值 RSS 增加一成到二成，PR 里逐项披露。
+3. **分配快路径（M5，待评估）**：按大小类的空闲链表内联到 IR，并用 Boehm 公开 API 建自己的 kind 去掉 16 字节粒度填充。binary-trees 这类固定大小节点能明显受益；对编译器自编译的时间增益较小，且会放大 `clang` 自身的编译时间，需要先看第 1、2 步落地之后还剩多少余量再做。
+4. **是否替换 Boehm（M5 之后再评估）**，二选一：
    - **RC + move 语义（Nim ORC 模型）**：编译期插入引用计数增减，配合 move 分析消除大部分计数操作，循环引用由 cycle collector 兜底。优点是延迟可预测、内存及时回收、对 FFI 友好；缺点是编译器复杂度高。
    - **精确分代 GC**：需要精确的栈图（stack map）与写屏障，吞吐更好，但与未来并发模型耦合更深。
-3. 决策点放在 M5，前置条件是并发模型（第 9 节）已经明朗——可增长栈、并发标记与保守扫描互相冲突，必须一起定。
+   决策前置条件是并发模型（第 9 节第 3 条）已经明朗——可增长栈、并发标记与保守扫描互相冲突，必须一起定。先做了第 1、2 步，再看第 3 步和并发方案落地之后是否还有必须换 GC 的理由。
 
 ### 5.3 明确不做
 
@@ -1010,7 +1013,7 @@ fn main() {
 | B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`（已实现）；规范化 HIR dump 与诊断差分（已通过：以当时 `tests/` 与 `examples/` 下全部 960 个 `.ty` 文件逐个作入口，`dump-hir` 的退出码、stdout 与 stderr 与 Rust 版逐字节一致，含报错的文件） | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
 | B4 后端与驱动 | 用 Typhoon 重写原生 `codegen`、`diag`、`driver`、`cli`（runtime 保留 Rust，不含 wasm 后端与 playground）（已实现）；golden harness 支持外部编译器模式（已实现，见 7.1）；stage1 通过全部原生 golden 测试（自举闭环时共 898 项：884 个程序与 14 项 harness 自检） | stage1 通过全部原生 golden 测试 |
 | B5 自举闭环 | stage0 → stage1 → stage2 → stage3 全链路验证（共用 Rust 构建的 runtime）、CI 接入与文档（均已实现，见 6.5 与 7.1）；CI 强制 stage1、stage2、stage3 的 `emit-ir` 输出逐字节一致（自举闭环时 stage0 是 Rust 版编译器，四个阶段都一致）、Linux 上 stage2 与 stage3 的二进制逐字节一致、stage1 与 stage2 各自通过全部原生 golden 测试（自举闭环时共 898 项），并报告 stage1 与 stage2 的二进制是否相同 | stage2 与 stage3 的 `emit-ir` 输出逐字节一致、Linux CI 上二进制逐字节一致；stage2 通过全部原生 golden 测试；CI 运行完整的 stage0 → stage3 |
-| M5 性能与体验 | 逃逸分析、GC 替换评估、JIT `run`、诊断（ariadne / miette 风格）、formatter | binary-trees ≤ 1.0x |
+| M5 性能与体验 | 分配器属性让 LLVM 删除不逃逸的短命对象、`GC_free_space_divisor` 回收参数调优（5.2，已做）；分配快路径、是否替换 Boehm、JIT `run`、诊断（ariadne / miette 风格）、formatter | binary-trees ≤ 1.0x（x86_64 Linux 上以纯自举编译器达标，arm64 仍待实测） |
 | M6 并发 | 模型待定（见开放问题） | 待定 |
 
 每个里程碑的退出标准都是**可测量的**：要么是 CI 上跑通的用例，要么是基准比值。没达到就不进下一阶段。

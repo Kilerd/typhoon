@@ -702,7 +702,7 @@ pub fn nested() -> str {
         ],
         nested_body1() + nested_body2() + nested_body3() + nested_body4() + nested_body5() + nested_body6() + nested_body7() + nested_body8() + nested_body9() + nested_body10() + nested_body11(),
         [
-            "declare noalias ptr @ty_alloc_atomic(i64) nounwind",
+            "declare noalias ptr @ty_alloc_atomic(i64) allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind",
             "declare noalias ptr @ty_dict_new(i64, i64, i64, i8) nounwind",
             "declare noalias ptr @ty_repr_end() nounwind",
             "declare noalias ptr @ty_str_concat(ptr nocapture readonly, ptr nocapture readonly) nounwind",

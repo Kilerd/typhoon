@@ -367,7 +367,7 @@ pub fn equality() -> str {
         [
             "declare i8 @ty_bytes_eq(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn",
             "declare i8 @ty_str_eq(ptr nocapture readonly, ptr nocapture readonly) nounwind willreturn",
-            "declare noalias ptr @ty_alloc_atomic(i64) nounwind",
+            "declare noalias ptr @ty_alloc_atomic(i64) allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"ty_alloc\" nounwind",
             "declare ptr @ty_bytes_from(ptr nocapture readonly, i64) nounwind",
             "declare ptr @ty_list_new(i64, i8, i64) nounwind",
             "declare void @ty_print_bool(i8) nounwind",

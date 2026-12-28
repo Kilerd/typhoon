@@ -42,6 +42,8 @@ mod scratch;
 #[path = "support/streams.rs"]
 mod streams;
 
+#[path = "native/alloc_elision.rs"]
+mod alloc_elision;
 #[path = "native/cli.rs"]
 mod cli;
 #[path = "native/ffi.rs"]
@@ -90,6 +92,7 @@ fn suites() -> Vec<Suite> {
         ("fs_native", fs_native::tests()),
         ("ffi", ffi::tests()),
         ("runtime_contract", runtime_contract::tests()),
+        ("alloc_elision", alloc_elision::tests()),
         ("source_std", source_std::tests()),
         ("semantics", semantics::tests()),
         ("match_scale", match_scale::tests()),
