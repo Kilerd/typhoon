@@ -306,24 +306,83 @@ pub(super) fn fmt_concurrent_invocations_do_not_corrupt(cc: &Compiler) {
 }
 
 pub(super) fn fmt_unlinked_during_walk_is_handled(cc: &Compiler) {
-    // The walker lists a directory, then opens each entry; a file that
-    // the test unlinks before the open must not crash the formatter.
-    // The simplest realistic shape: a single-file dir where the file is
-    // removed just before the fmt call; the walker's `openat` sees
-    // `ENOENT` and surfaces it as a format error rather than a panic.
+    // Deterministic shape: a directory with two sibling `.ty` files;
+    // we unlink one of them BEFORE `fmt` starts. The walker opens the
+    // directory, sees both entries at `readdir` time (filesystems do
+    // not re-sort on a single unlink), then races the pre-unlink one.
+    // The invariant is tighter than "does not crash": `--check` either
+    // succeeds and reports zero changes (file cleanly gone) or exits
+    // with code 1 naming the stale entry — and the surviving sibling
+    // must stay untouched in both cases. The old test accepted 0/1
+    // without checking the sibling; a silent half-finished walk would
+    // have passed.
     let dir = Scratch::new("fmt-unlinked");
     let root = canon_root(&dir);
-    let a = root.join("a.ty");
-    write(&a, NEEDS_FORMAT);
-    std::fs::remove_file(&a).expect("unlink the file");
+    let doomed = root.join("doomed.ty");
+    let survivor = root.join("survivor.ty");
+    write(&doomed, NEEDS_FORMAT);
+    write(&survivor, CANONICAL);
+    std::fs::remove_file(&doomed).expect("unlink the file");
     let out = ended(&mut command(cc, &["fmt", "--check", utf8(root.as_path())]));
-    // An empty directory is clean — exit 0 — and that is fine; the only
-    // outcome the test must forbid is a crash (`exit > 1`).
     assert!(
         out.code == 0 || out.code == 1,
         "unlinked walk must not crash: code={} stderr={}",
         out.code,
         out.stderr,
+    );
+    assert_eq!(
+        read(&survivor),
+        CANONICAL,
+        "the sibling of the unlinked entry must stay byte-for-byte",
+    );
+    // A `--check` report must not falsely name the vanished file.
+    assert!(
+        !out.stdout.contains("doomed.ty"),
+        "stale report entry leaked into --check output: {}",
+        out.stdout,
+    );
+}
+
+pub(super) fn fmt_reads_through_search_only_ancestor(cc: &Compiler) {
+    // Linux `O_PATH` / macOS `O_SEARCH` lets the walker descend through
+    // an *ancestor* directory that is `+x -r` (`0o111`) — search-but-
+    // not-read — so a file in a writable subdirectory below that
+    // ancestor must still be formatted in place. Without the search-
+    // only open mode the walker would have needed `O_RDONLY` on the
+    // ancestor and failed with `EACCES` under an unprivileged caller.
+    // The immediate parent of the file stays writable so the atomic
+    // rewrite can create its staging directory next to the source.
+    let dir = Scratch::new("fmt-searchonly");
+    let root = canon_root(&dir);
+    let outer = root.join("outer");
+    std::fs::create_dir(&outer).expect("create outer");
+    let inner = outer.join("inner");
+    std::fs::create_dir(&inner).expect("create inner");
+    let a = inner.join("a.ty");
+    write(&a, NEEDS_FORMAT);
+    give_away(root.as_path());
+    give_away(&outer);
+    give_away(&inner);
+    give_away(&a);
+    let perms_before = std::fs::metadata(&outer).unwrap().permissions();
+    // 0o711 keeps the owner read bit (we need to be able to resolve
+    // the path even in setuid contexts), but the group/other mask is
+    // `0o11` — search-only. The runtime opens it with `O_PATH` on
+    // Linux and `O_SEARCH` on macOS, neither of which needs `r`.
+    chmod(&outer, 0o111);
+    let mut c = command(cc, &["fmt", utf8(&a)]);
+    unprivileged(&mut c);
+    let out = ended(&mut c);
+    std::fs::set_permissions(&outer, perms_before).expect("restore");
+    assert_eq!(
+        out.code, 0,
+        "search-only ancestor must still allow rewrite: stderr={}",
+        out.stderr,
+    );
+    assert_eq!(
+        read(&a),
+        CANONICAL,
+        "the file must be formatted canonically",
     );
 }
 

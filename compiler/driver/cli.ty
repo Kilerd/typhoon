@@ -647,7 +647,13 @@ fn parse_and_perform(raw_args: list<bytes>) -> Result<int, Failure> {
 pub fn run(raw_args: list<bytes>) -> int {
     let code = parse_and_perform(raw_args);
     if code is Err {
-        eprint(code.text);
+        # An empty failure text means the subcommand already printed the
+        # user-facing diagnostic (e.g. the `fmt` post-publish cleanup
+        # warning that must land on stderr exactly once). We still
+        # honour the non-zero exit code.
+        if code.text != "" {
+            eprint(code.text);
+        }
         return code.code;
     }
     return code;

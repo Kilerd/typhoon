@@ -26,14 +26,8 @@ use super::{
 use crate::io::IoErrKind;
 use crate::ty_rt_flush_stdout;
 
-// -------- Test hooks ---------------------------------------------------------
-//
-// A tiny deterministic fault-injection interface so the unit suite can
-// race the replace path against pre-programmed mutations without the
-// usual timing fragility. Every hook point is a no-op in release
-// builds; in test builds the thread-local `HOOKS` runs the callback
-// configured for the matching `HookPoint`. Tests wire callbacks via
-// `set_hook(point, Box::new(|| ...))`.
+// Deterministic fault-injection: tests program a callback per
+// `HookPoint`; release builds are no-ops.
 
 #[cfg(test)]
 use test_hooks::fire;
@@ -246,8 +240,8 @@ fn next_stage_suffix(counter: &mut u64) -> Vec<u8> {
 /// just mkdir'd — a `0o755` neighbour, a symlink substitution, an
 /// unrelated owner. On such a mismatch the fd is **closed without
 /// `unlinkat`**: the entry is not ours to delete, and `rmdir`-by-name
-/// on a replaced directory is exactly the H1 footgun this code
-/// guards against. The caller receives the raw errno and no side
+/// on a replaced directory is exactly the directory-replacement
+/// footgun this code guards against. The caller receives the raw errno and no side
 /// effects on the parent's entries.
 ///
 /// A `02775` (setgid) parent makes `mkdirat` store the fresh entry
@@ -301,11 +295,31 @@ fn create_stage_dir(parent: libc::c_int) -> Result<Stage, libc::c_int> {
             || st.st_uid != me
             || (mode & 0o077) != 0
             || !accepted_mode
-            || has_extended_acl(guard.0)
         {
             // The entry under `stage_name` is somebody else's directory
-            // or an inherited ACL we would then silently drop. Close
-            // the fd (`guard` on drop) and leave the entry in place.
+            // or carries a mode we cannot normalise safely. Close the fd
+            // (`guard` on drop) and leave the entry in place.
+            return Err(libc::EPERM);
+        }
+        // From here on the directory is unambiguously ours (we just
+        // `mkdirat`'d it, `st_uid == me`, mode is on the accept list).
+        // A `has_extended_acl` miss comes from the parent's default
+        // ACL stamping an entry onto our fresh dir — we must refuse
+        // but it IS safe to `unlinkat` by name after confirming
+        // `(dev, ino)` still matches.
+        if has_extended_acl(guard.0) {
+            let empty_stage = Stage {
+                dir_fd: guard,
+                name: stage_name,
+                ident: Ident {
+                    dev: st.st_dev as u64,
+                    ino: st.st_ino as u64,
+                },
+                created_out: false,
+                out_meta: None,
+                has_setgid: false,
+            };
+            let _ = cleanup_stage(parent, &empty_stage);
             return Err(libc::EPERM);
         }
         let ident = Ident {
@@ -860,6 +874,11 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     // entry (via `renameat2` from another process or a FUSE mount
     // that swapped the inode) must be refused with the staging dir
     // left alone (do not delete the substitute).
+    //
+    // The hook fires *before* this check so a test can swap `out` out
+    // from under the primitive and observe that the check refuses the
+    // rewrite and leaves the impostor in place.
+    fire("before_rename");
     let out_meta = stage.out_meta.expect("out_meta was recorded after fchmod");
     let out_check = match fstatat_nofollow(stage.dir_fd.0, out_name) {
         Ok(s) => s,
@@ -872,7 +891,6 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         // random hex).
         return err_reason("staging file replaced before rename");
     }
-    fire("before_rename");
 
     // Publish by renaming `<stage_dir>/out -> <parent>/<base>`.
     // SAFETY: all four arguments are valid.

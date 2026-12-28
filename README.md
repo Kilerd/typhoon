@@ -436,6 +436,15 @@ best-effort basis — POSIX offers no atomic read-verify-and-rename
 primitive, so a racer that slips between the final `fstatat` and the
 `renameat` is still possible; the pre-rename verification narrows the
 window to a few syscalls but cannot make it zero.
+
+If the `renameat` publishes the formatted file but the post-publish
+cleanup of the empty staging directory fails (for example, another
+process removed or replaced the staging entry between the publish and
+the unlink), `fmt` emits a single `warning: ...: ...` line on stderr
+naming the file and the cleanup reason, leaves the file on disk in its
+newly-canonical form, and exits with code `1` so scripts notice the
+janitorial problem. No message is printed twice; a non-zero exit with
+an empty stderr never happens.
 A mid-write stdout failure cannot be undone; the already-written bytes
 are left for the next writer in the pipeline. `run` passes the child
 program's exit code through verbatim; a child killed by signal `N`

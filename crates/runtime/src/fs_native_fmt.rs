@@ -17,7 +17,10 @@
 //!
 //! * `typhoon_fmt_inspect_path`: `"F:<dev>:<ino>"` / `"D:<dev>:<ino>"` /
 //!   `"L:"` / `"O:"` / `"E:<errno>:<reason>"`.
-//! * `typhoon_fmt_list_dir_nofollow`: `"OK\n"` followed by one
+//! * `typhoon_fmt_list_dir_nofollow`: `"OK D <dev> <ino>\n"` (the identity
+//!   of the directory we actually opened, so the caller can refuse a
+//!   mid-flight parent-symlink flip even when the `O_NOFOLLOW` walk
+//!   succeeded on every component) followed by one
 //!   `"<kind> <dev> <ino> <byte_len>:<name>\n"` per entry, sorted by name.
 //!   The payload is strictly UTF-8; a `d_name` that is not UTF-8 fails
 //!   the whole call with `"E:invalid UTF-8 in directory entry"`.
@@ -353,7 +356,17 @@ pub unsafe extern "C" fn typhoon_fmt_list_dir_nofollow(path: *const u8) -> *cons
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut out: Vec<u8> = Vec::from(&b"OK\n"[..]);
+    // Capture the identity of the directory we actually opened, so the
+    // caller can confirm the `(dev, ino)` it recorded at inspect time is
+    // still the same inode we are listing — a parent symlink flip would
+    // have resolved differently here even though the `O_NOFOLLOW` walk
+    // succeeded on every component.
+    let dir_st = match fstat_dir(dirfd) {
+        Ok(s) => s,
+        Err(e) => return err_tag(e),
+    };
+    let head = format!("OK D {} {}\n", dir_st.st_dev as u64, dir_st.st_ino as u64,);
+    let mut out: Vec<u8> = head.into_bytes();
     for (name, tag, dev, ino) in entries {
         if name.contains(&0) {
             continue;
@@ -364,6 +377,17 @@ pub unsafe extern "C" fn typhoon_fmt_list_dir_nofollow(path: *const u8) -> *cons
         out.push(b'\n');
     }
     alloc_c_str(&out)
+}
+
+/// `fstat` against an open fd.
+fn fstat_dir(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
+    // SAFETY: zero-init stat buffer is valid.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is an open fd; `st` is writable.
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return Err(crate::errno::get());
+    }
+    Ok(st)
 }
 
 /// Reads an entire open fd until EOF, retrying on `EINTR`.

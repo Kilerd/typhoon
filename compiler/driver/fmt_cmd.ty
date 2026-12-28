@@ -47,18 +47,29 @@ pub struct FmtRequest {
     to_stdout: bool
 }
 
-# Counts for the `--check` summary at the end.
+# Counts for the `--check` summary at the end. `warnings` is non-zero
+# when the rewrite published successfully but the post-publish staging
+# cleanup failed — we surface the warning once on stderr and still exit
+# non-zero so scripts notice the janitorial problem.
 struct FmtTally {
     seen: int
     changed: int
     would_change: int
     rejected: int
+    warnings: int
     out_paths: list<str>
 }
 
 fn tally_new() -> FmtTally {
     let paths: list<str> = [];
-    return FmtTally(seen=0, changed=0, would_change=0, rejected=0, out_paths=paths);
+    return FmtTally(
+        seen=0,
+        changed=0,
+        would_change=0,
+        rejected=0,
+        warnings=0,
+        out_paths=paths,
+    );
 }
 
 fn fmt_usage(message: str) -> Failure {
@@ -176,9 +187,12 @@ fn parse_error(body: str) -> tuple<int, str> {
 }
 
 
-# The outcome of listing a directory.
+# The outcome of listing a directory. On `Entries` we also carry the
+# `(dev, ino)` of the directory the runtime actually opened, so the
+# caller can refuse a mid-flight parent-symlink flip whose intermediate
+# components still resolved under `O_NOFOLLOW`.
 union ListResult {
-    Entries(entries: list<ListEntry>)
+    Entries(dev: str, ino: str, entries: list<ListEntry>)
     Symlink
     Error(message: str)
 }
@@ -240,7 +254,8 @@ fn parse_list(text: str) -> ListResult {
     if text.startswith("E:") {
         return ListResult.Error(message=text[2:]);
     }
-    if not text.startswith("OK\n") {
+    # The identity header prefixes the entry stream: `OK D <dev> <ino>\n`.
+    if not text.startswith("OK D ") {
         return ListResult.Error(message=f"unknown list result `{text}`");
     }
     # Parse strictly on bytes so a filename that happens to contain `\n`
@@ -250,7 +265,20 @@ fn parse_list(text: str) -> ListResult {
     # through.
     let full = text.encode();
     let total = len(full);
-    let mut i = 3;
+    # Read the identity header: `OK D <dev> <ino>\n`.
+    let mut i = 5;
+    let hdr_dev_r = read_ascii_token(full, i, 0x20);
+    if hdr_dev_r is None {
+        return ListResult.Error(message="malformed list header: expected dev");
+    }
+    let (hd_end, hdr_dev) = hdr_dev_r;
+    i = hd_end + 1;
+    let hdr_ino_r = read_ascii_token(full, i, 0x0A);
+    if hdr_ino_r is None {
+        return ListResult.Error(message="malformed list header: expected ino");
+    }
+    let (hi_end, hdr_ino) = hdr_ino_r;
+    i = hi_end + 1;
     let entries: list<ListEntry> = [];
     while i < total {
         if full[i] == 0x0A {
@@ -303,7 +331,7 @@ fn parse_list(text: str) -> ListResult {
         let name: str = name_r;
         entries.append(ListEntry(name=name, kind=kind, dev=dev, ino=ino));
     }
-    return ListResult.Entries(entries=entries);
+    return ListResult.Entries(dev=hdr_dev, ino=hdr_ino, entries=entries);
 }
 
 # A `(dev, ino)` pair encoded as a flat string so a `set<str>` deduplicates it.
@@ -390,7 +418,7 @@ fn format_one(path: str, text: str) -> Result<str, Failure> {
 # post-publish cleanup of the empty staging directory failed: the file on
 # disk is correctly formatted, so we return the `(changed=true, warning)`
 # pair so the caller can surface the janitorial problem without reverting.
-fn commit_write(path: str, snap: Snapshot, formatted: str) -> Result<bool, Failure> {
+fn commit_write(path: str, snap: Snapshot, formatted: str, tally: FmtTally) -> Result<bool, Failure> {
     if formatted == snap.content {
         return Ok(False);
     }
@@ -401,12 +429,13 @@ fn commit_write(path: str, snap: Snapshot, formatted: str) -> Result<bool, Failu
     if out.startswith("W:") {
         # Published, but the staging directory stuck around. The file on
         # disk is already in canonical form; the leftover dir is purely
-        # janitorial, so we surface it through a single stderr line and
-        # still report the rewrite as successful. Routing it through
-        # `Err` would cause cli.ty's top-level `eprint(code.text)` to
-        # repeat the same message.
+        # janitorial. We emit a single stderr line here and let `run`
+        # convert the recorded `tally.warnings` into a non-zero exit at
+        # the end — routing the warning through `Err` would cause
+        # `cli.ty`'s top-level `eprint(code.text)` to repeat it.
         let warning = out[2:];
         eprint(f"warning: `{path}`: {warning}");
+        tally.warnings += 1;
         return Ok(True);
     }
     if out.startswith("E:") {
@@ -431,7 +460,10 @@ fn commit_write(path: str, snap: Snapshot, formatted: str) -> Result<bool, Failu
 # as `L:` before we got here, so this also covers ancestor loops).
 fn walk_dir(
     root: str,
-    acc: list<str>,
+    expected_dev: str,
+    expected_ino: str,
+    acc: list<Candidate>,
+    seen_files: set<str>,
     visited: set<str>,
 ) -> Result<None, Failure> {
     let reply = rt.typhoon_fmt_list_dir_nofollow(root);
@@ -445,7 +477,19 @@ fn walk_dir(
             let (_, reason) = parse_error(msg);
             return Err(io_failure(root, "read", reason));
         }
-        ListResult.Entries(entries=es) => {
+        ListResult.Entries(dev=actual_dev, ino=actual_ino, entries=es) => {
+            # The directory the runtime actually opened must match the
+            # identity we recorded at inspect time: a parent symlink
+            # flip or a mid-flight unlink/relink would otherwise land
+            # us on a different inode even though every component
+            # resolved under `O_NOFOLLOW`.
+            if actual_dev != expected_dev or actual_ino != expected_ino {
+                return Err(io_failure(
+                    root,
+                    "read",
+                    "directory identity changed during walk",
+                ));
+            }
             for e in es {
                 entries.append(e);
             }
@@ -466,9 +510,14 @@ fn walk_dir(
                 continue;
             }
             visited.add(key);
-            walk_dir(full, acc, visited)?;
+            walk_dir(full, entry.dev, entry.ino, acc, seen_files, visited)?;
         } else if entry.kind == "F" and ends_with_ty(name) {
-            acc.append(full);
+            # We take the `(dev, ino)` as the directory listing reported
+            # them and carry them all the way to `process_one` without
+            # another `inspect_path` round trip: that extra lookup would
+            # race the walk and let a mid-flight swap replace the file
+            # under us.
+            add_candidate(acc, seen_files, full, entry.dev, entry.ino);
         }
     }
     return Ok(None);
@@ -527,47 +576,7 @@ fn expand_paths(paths: list<str>) -> Result<list<Candidate>, Failure> {
                     continue;
                 }
                 visited_dirs.add(key);
-                let pending: list<str> = [];
-                walk_dir(p, pending, visited_dirs)?;
-                for found in pending {
-                    # `pending` was populated by `walk_dir` with entries
-                    # whose `list_dir_nofollow` tag was `F` — any type
-                    # change we see here means the directory entry was
-                    # swapped (unlinked and recreated, or symlinked)
-                    # between the `readdir` and this `inspect_path`.
-                    # We must *not* silently skip that: the user asked
-                    # for the walker to format the file listed moments
-                    # ago, and finishing with success would under-report.
-                    let child = inspect_path(found);
-                    match child {
-                        InspectResult.File(dev=d, ino=i) => {
-                            add_candidate(out, seen_files, found, d, i);
-                        }
-                        InspectResult.Symlink => {
-                            return Err(fmt_error(
-                                f"error: `{found}` changed to a symbolic link during directory walk",
-                            ));
-                        }
-                        InspectResult.Error(message=cm) => {
-                            let (_, cr) = parse_error(cm);
-                            return Err(io_failure(found, "read", cr));
-                        }
-                        InspectResult.Dir(dev=_, ino=_) => {
-                            return Err(io_failure(
-                                found,
-                                "format",
-                                "entry changed to a directory during walk",
-                            ));
-                        }
-                        InspectResult.Other => {
-                            return Err(io_failure(
-                                found,
-                                "format",
-                                "entry changed to a non-regular file during walk",
-                            ));
-                        }
-                    }
-                }
+                walk_dir(p, dev, ino, out, seen_files, visited_dirs)?;
             }
             InspectResult.File(dev=dev, ino=ino) => {
                 add_candidate(out, seen_files, p, dev, ino);
@@ -610,7 +619,7 @@ fn process_one(
         }
         return Ok(None);
     }
-    let changed = commit_write(path, snap, formatted)?;
+    let changed = commit_write(path, snap, formatted, tally)?;
     if changed {
         tally.changed += 1;
     }
@@ -679,19 +688,44 @@ pub fn run(req: FmtRequest) -> Result<int, Failure> {
         return run_stdin(req);
     }
     if req.to_stdout {
+        # `--stdout` takes **one** regular file (never a directory) and
+        # bypasses the directory walk entirely: we inspect the single
+        # path, build a `Candidate` directly, and hand it to
+        # `process_one`. Doing it this way avoids a second filesystem
+        # round-trip between inspect and expand that a racer could slip
+        # a directory substitution into.
         if len(req.paths) != 1 {
             return Err(fmt_usage("`--stdout` takes exactly one input file"));
         }
         let only = req.paths[0];
-        if only != "-" {
-            let info = inspect_path(only);
-            match info {
-                InspectResult.Dir(dev=_, ino=_) => {
-                    return Err(fmt_usage("`--stdout` cannot format a directory"));
-                }
-                _ => {}
+        let info = inspect_path(only);
+        let mut cand_dev: str = "";
+        let mut cand_ino: str = "";
+        match info {
+            InspectResult.Symlink => {
+                return Err(fmt_error(
+                    f"error: refusing to follow symbolic link `{only}`",
+                ));
+            }
+            InspectResult.Error(message=msg) => {
+                let (_, reason) = parse_error(msg);
+                return Err(io_failure(only, "read", reason));
+            }
+            InspectResult.Dir(dev=_, ino=_) => {
+                return Err(fmt_usage("`--stdout` cannot format a directory"));
+            }
+            InspectResult.Other => {
+                return Err(io_failure(only, "format", "not a regular file"));
+            }
+            InspectResult.File(dev=d, ino=i) => {
+                cand_dev = d;
+                cand_ino = i;
             }
         }
+        let cand = Candidate(display=only, dev=cand_dev, ino=cand_ino);
+        let tally = tally_new();
+        process_one(cand, req, tally)?;
+        return Ok(0);
     }
     let candidates = expand_paths(req.paths)?;
     let tally = tally_new();
@@ -705,6 +739,12 @@ pub fn run(req: FmtRequest) -> Result<int, Failure> {
         if tally.would_change > 0 {
             return Ok(program.EXIT_ERROR);
         }
+    }
+    # A post-publish cleanup warning has already been printed on
+    # stderr. Return exit 1 so scripts notice, but with an empty
+    # failure text so `cli.ty` does not print anything on top.
+    if tally.warnings > 0 {
+        return Err(Failure(code=program.EXIT_ERROR, text=""));
     }
     return Ok(0);
 }

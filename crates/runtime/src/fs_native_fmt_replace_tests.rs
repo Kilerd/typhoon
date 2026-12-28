@@ -365,6 +365,172 @@ fn stage_dir_replaced_before_rename_preserves_the_impostor() {
 }
 
 #[test]
+fn substituted_out_before_rename_is_refused_and_preserved() {
+    // The hook fires BEFORE the primitive's final `fstatat(stage_dir_fd,
+    // "out")` gate. We unlink our own `out` and drop a stranger in its
+    // place. The primitive must refuse with the specific reason, must
+    // not rename anything, and must NOT delete the impostor.
+    let dir = Scratch::new("out-swap");
+    let p = dir.join("a.ty");
+    write_file(&p, b"before\n");
+    let (ident, content) = read_snapshot(&p);
+    let parent = dir.path().to_path_buf();
+    set_hook(
+        HookPoint::BeforeRename,
+        Box::new(move || {
+            if let Some(staging) = locate_stage_dir(&parent) {
+                let out = staging.join("out");
+                let _ = std::fs::remove_file(&out);
+                // Drop a size-different stranger with distinct content.
+                let _ = std::fs::write(&out, b"IMPOSTOR\n");
+            }
+        }),
+    );
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(
+        r.starts_with("E:") && r.contains("staging file replaced before rename"),
+        "want the pre-rename gate reason, got {r:?}",
+    );
+    // The source stayed at its original bytes — no rename happened.
+    assert_eq!(std::fs::read(&p).unwrap(), b"before\n");
+    // And the impostor must still be sitting in the staging dir.
+    let staging = locate_stage_dir(dir.path()).expect("stage dir");
+    let impostor = staging.join("out");
+    assert!(impostor.exists(), "impostor must be preserved");
+    assert_eq!(std::fs::read(&impostor).unwrap(), b"IMPOSTOR\n");
+}
+
+#[test]
+fn during_reread_equal_length_overwrite_is_refused() {
+    // An attacker that rewrites the source with equal-length but
+    // different bytes between the pre-read fstat and the post-read
+    // fstat would otherwise slip past a size check. The full
+    // `baseline_meta` comparison catches it via `mtime_nsec`/`ctime_nsec`.
+    let dir = Scratch::new("reread");
+    let p = dir.join("a.ty");
+    write_file(&p, b"content\n");
+    let (ident, content) = read_snapshot(&p);
+    let source = p.clone();
+    set_hook(
+        HookPoint::DuringReread,
+        Box::new(move || {
+            // Equal-length overwrite: 8 bytes in, 8 bytes out.
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&source)
+                .expect("reopen");
+            let _ = f.write_all(b"RACED!!\n");
+        }),
+    );
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(
+        is_change_detected(&r),
+        "equal-length mid-reread overwrite must abort: got {r:?}",
+    );
+}
+
+#[test]
+fn pre_publish_cleanup_failure_chains_in_error() {
+    // The pre-rename baseline check fails (source's mode flipped
+    // between snapshot and publish) AND the staging directory's
+    // entry was replaced by an unrelated inode in the meantime.
+    // `abort_with_reason` must report both the primary reason and
+    // the composed cleanup-failed suffix.
+    let dir = Scratch::new("chain");
+    let p = dir.join("a.ty");
+    write_file(&p, b"content\n");
+    std::fs::set_permissions(&p, PermissionsExt::from_mode(0o644)).expect("chmod");
+    let (ident, content) = read_snapshot(&p);
+    let parent = dir.path().to_path_buf();
+    // `DuringReread` fires *after* the pre-read fstat and *before*
+    // the post-read fstat / dir_st check. Any field we mutate here
+    // is caught at the post-read checks — `abort_with_reason`
+    // enters cleanup. In the same hook we substitute the staging
+    // directory for an unrelated inode so cleanup sees a mismatched
+    // `(dev, ino)` and surfaces the composed "cleanup failed:
+    // staging entry replaced mid-flight" suffix.
+    set_hook(
+        HookPoint::DuringReread,
+        Box::new(move || {
+            let source = parent.join("a.ty");
+            // A mtime flip would already fail the full baseline: we
+            // use a mode flip which is easier to assert.
+            let _ = std::fs::set_permissions(&source, PermissionsExt::from_mode(0o600));
+            if let Some(staging) = locate_stage_dir(&parent) {
+                let alt = parent.join(".tyfmt-chain-alt");
+                let _ = std::fs::create_dir(&alt);
+                let _ = std::fs::set_permissions(&alt, PermissionsExt::from_mode(0o700));
+                let moved = parent.join(".tyfmt-chain-moved");
+                let _ = std::fs::rename(&staging, &moved);
+                let _ = std::fs::rename(&alt, &staging);
+                let _ = std::fs::remove_dir_all(&moved);
+            }
+        }),
+    );
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
+    assert!(
+        r.contains("file changed on disk"),
+        "want primary-reason text, got {r:?}",
+    );
+    assert!(
+        r.contains("cleanup failed:"),
+        "want chained cleanup suffix, got {r:?}",
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"content\n");
+}
+
+#[test]
+fn stage_dir_inheriting_default_acl_is_refused_and_cleaned_up() {
+    // A parent default ACL would stamp an extended ACL onto any
+    // directory we `mkdirat` under it. `create_stage_dir` must refuse
+    // the inherited ACL *and* clean up the fresh stage dir it just
+    // created (it is unambiguously ours).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    // SAFETY: `geteuid` has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let dir = Scratch::new("default-acl");
+    // Install a default ACL on the parent directory so any fresh
+    // sub-directory inherits it.
+    let out = std::process::Command::new("setfacl")
+        .args(["-d", "-m", "u:nobody:rwx", dir.path().to_str().unwrap()])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {}
+        _ => return,
+    }
+    let p = dir.join("a.ty");
+    write_file(&p, b"content\n");
+    let (ident, content) = read_snapshot(&p);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(
+        r.starts_with("E:"),
+        "default-ACL inherited stage dir must refuse, got {r:?}",
+    );
+    // The source bytes are untouched.
+    assert_eq!(std::fs::read(&p).unwrap(), b"content\n");
+    // Walk the parent: no `.ty-fmt-*` entry must be left over — our
+    // cleanup fired because the stage dir was ours (we just mkdir'd it).
+    let mut leaked = false;
+    if let Ok(rd) = std::fs::read_dir(dir.path()) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(".ty-fmt-") {
+                leaked = true;
+            }
+        }
+    }
+    assert!(
+        !leaked,
+        "fresh stage dir inheriting an ACL must be cleaned up"
+    );
+}
+
+#[test]
 fn posix_acl_on_source_is_refused() {
     // Linux-only: apply a POSIX ACL to the source and confirm the
     // replace refuses. On macOS and BSDs the ACL path differs; skip.

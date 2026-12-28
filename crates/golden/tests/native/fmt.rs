@@ -51,6 +51,7 @@ pub(super) fn tests() -> Vec<Test> {
         fmt_root_refuses_read_only_file,
         fmt_concurrent_invocations_do_not_corrupt,
         fmt_unlinked_during_walk_is_handled,
+        fmt_reads_through_search_only_ancestor,
         fmt_refuses_multi_hardlinked_file,
         fmt_preserves_permission_bits,
         fmt_stdout_write_error_is_reported,
