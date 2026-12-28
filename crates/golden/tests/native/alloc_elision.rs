@@ -2,9 +2,10 @@
 //! `ty_alloc_atomic` to elide a non-escaping heap allocation, while still
 //! leaving the ones that escape in place, that the runtime wires Boehm's
 //! `GC_free_space_divisor` through its environment variable, and that every
-//! layout the backend emits — atomic, scanned, heap union with every shape,
-//! the single-byte block of an empty struct — is correct under GC pressure
-//! (DESIGN §5.1, §5.1.1, §5.2).
+//! layout the backend emits — atomic, scanned, heap union with every shape
+//! (including a static singleton for an empty variant), the single-byte
+//! block of an empty struct, and a one-byte scalar struct whose value
+//! survives GC pressure — is correct (DESIGN §5.1, §5.1.1, §5.2).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -143,6 +144,9 @@ fn has_main_definition(ir: &str) -> bool {
 /// Whether a `call ptr @{family}(i64 {size})` in `ir` is directly followed
 /// by a `store i32 {tag}` into the same SSA pointer: the backend's heap
 /// variant construction stores the tag immediately after the allocation.
+///
+/// The pointer match looks for `, ptr {ssa},` so `%t1` cannot be mistaken
+/// for `%t10` or any other register that shares the same prefix.
 fn allocates_heap_variant(ir: &str, atomic: bool, size: u32, tag: u32) -> bool {
     let family = if atomic {
         "ty_alloc_atomic"
@@ -160,7 +164,7 @@ fn allocates_heap_variant(ir: &str, atomic: bool, size: u32, tag: u32) -> bool {
             continue;
         };
         let ssa = before[..eq].trim();
-        let store = format!("store i32 {tag}, ptr {ssa}");
+        let store = format!("store i32 {tag}, ptr {ssa},");
         if lines.get(i + 1).is_some_and(|next| next.contains(&store)) {
             return true;
         }
@@ -438,10 +442,13 @@ fn main() {
     }
 }
 
-/// Whether a `call ptr @ty_alloc(i64 16)` result is used as the `ptr`
-/// operand of a `getelementptr` of the struct type the Row test builds:
-/// the generated code allocates and then writes fields into the same
-/// pointer within the next few lines.
+/// Whether a `call ptr @ty_alloc(i64 16)` in `ir` has its SSA result stored
+/// back into memory as a pointer value: `store ptr <ssa>, ptr <slot>,`.
+/// This is what the backend emits when a freshly allocated struct is
+/// appended to a `list`: field-initialising `getelementptr`s that live
+/// near the allocation only use the pointer as a base, so matching those
+/// would not prove that the object escapes into the list. A `store ptr`
+/// of the pointer itself does.
 fn allocates_row(ir: &str) -> bool {
     let needle = "call ptr @ty_alloc(i64 16)";
     let lines: Vec<&str> = ir.lines().collect();
@@ -454,10 +461,13 @@ fn allocates_row(ir: &str) -> bool {
             continue;
         };
         let ssa = before[..eq].trim();
-        for next in lines.iter().skip(i + 1).take(4) {
-            if next.contains("getelementptr") && next.contains(&format!(", ptr {ssa},")) {
-                return true;
-            }
+        let store_prefix = format!("store ptr {ssa}, ptr");
+        if lines
+            .iter()
+            .skip(i + 1)
+            .any(|next| next.trim_start().starts_with(&store_prefix))
+        {
+            return true;
         }
     }
     false
@@ -468,12 +478,14 @@ fn allocates_row(ir: &str) -> bool {
 /// (`Running(int)` → `@ty_alloc_atomic(i64 16)`), one scanned payload
 /// (`Named(str, int)` → `@ty_alloc(i64 24)`), and one five-integer payload
 /// that pushes the inline canonical size past `MAX_INLINE_BYTES = 32`
-/// (`Big(int, int, int, int, int)` → `@ty_alloc_atomic(i64 48)`,
-/// DESIGN §4.6, `compiler/sema/types_layout.ty:318`). The frontend IR must
-/// show each allocation followed by `store i32 <tag>, ptr <same-ssa>`, and
-/// the `Idle` variant must appear as `@E.<id>.0 = private unnamed_addr
-/// constant`. Four combinations of `-O0`/`-O2` × unstressed/
-/// `TYPHOON_GC_STRESS=16,poison` must agree on the output.
+/// (`Big(int, int, int, int, int)` → `@ty_alloc_atomic(i64 48)`;
+/// the threshold lives in `compiler/sema/types_enums.ty`, the decision in
+/// `compiler/sema/types_layout.ty`). The frontend IR must show each
+/// allocation followed by `store i32 <tag>, ptr <same-ssa>`, and the
+/// `Idle` variant must appear as `@E.<id>.0 = private unnamed_addr
+/// constant %E.<id>.0 { i32 0 }` and then be written into the `xs` list.
+/// Four combinations of `-O0`/`-O2` × unstressed/`TYPHOON_GC_STRESS=16,poison`
+/// must agree on the output.
 fn heap_union_variants_match_the_backend_layout_under_gc_stress(cc: &Compiler) {
     let source = r#"
 union Status {
@@ -540,19 +552,34 @@ fn main() {
         allocates_heap_variant(&frontend, true, 48, 3),
         "no @ty_alloc_atomic(i64 48) + store i32 3 pair for Big:\n{frontend}"
     );
-    // Idle is variant 0 of the first enum id: a private singleton constant.
+    // Idle is variant 0 of this enum: the backend emits one private
+    // singleton constant of the matching variant type and then writes its
+    // address into the `xs` list. The constant's content must be
+    // `{ i32 0 }` (the tag of variant 0), and its backing type must be
+    // the variant 0 type of the same enum id.
     let singleton = regex_find_one(&frontend, |line| {
         line.starts_with("@E.") && line.contains(".0 = private unnamed_addr constant")
     });
-    assert!(
-        singleton.is_some(),
-        "no `@E.<id>.0 = private unnamed_addr constant` for Idle:\n{frontend}"
-    );
-    let global = singleton.expect("one singleton");
+    let global = singleton.unwrap_or_else(|| {
+        panic!("no `@E.<id>.0 = private unnamed_addr constant` for Idle:\n{frontend}")
+    });
     let name = global.split_whitespace().next().expect("@E.<id>.0 name");
+    let id = name
+        .strip_prefix("@E.")
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(id, _)| id)
+        .expect("name is @E.<id>.0");
     assert!(
-        frontend.contains(&format!("ptr {name},")),
-        "Idle singleton {name} was defined but not used in the list build:\n{frontend}"
+        global.contains(&format!(
+            "= private unnamed_addr constant %E.{id}.0 {{ i32 0 }}"
+        )),
+        "Idle singleton {name} must be `constant %E.{id}.0 {{ i32 0 }}`:\n{global}"
+    );
+    assert!(
+        frontend.lines().any(|line| line
+            .trim_start()
+            .starts_with(&format!("store ptr {name}, ptr"))),
+        "Idle singleton {name} was defined but never stored into the list:\n{frontend}"
     );
 
     let expected = &b"idle,running:7,svc-3:3,big:15 1024\n"[..];
@@ -595,11 +622,17 @@ fn main() {
 }
 
 /// A struct with a single `bool` field allocates one byte (its one field
-/// fills it) and goes through the atomic entry point. Each element is
-/// written with `True`, the program allocates a lot more, then reads
-/// every element back: under `TYPHOON_GC_STRESS=16,poison` a block that
-/// has lost its root is poisoned before it is read, so the `True` would
-/// come back as another byte and the test would fail.
+/// fills it) and goes through the atomic entry point. Every element is
+/// written with `False`, then one element is flipped to `True`, the
+/// program allocates many strings, and finally reads each `on` back.
+///
+/// Writing `False` on purpose: `TYPHOON_GC_STRESS=16,poison` fills a
+/// reclaimed block with `POISON_BYTE = 0xDB`, which reads back through
+/// `trunc i8 to i1` as `1` (`True`). A test that wrote `True` would be
+/// indistinguishable from a poisoned one (`0xDB & 1 == 1`). A test
+/// that writes `False` sees any poisoning as extra `True` readings and
+/// as a changed neighbour of the flipped element (sharing a block or
+/// aliasing would also be caught here).
 fn one_byte_sentinel_struct_survives_gc_stress(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -609,7 +642,7 @@ struct Flag { on: bool }
 fn make_flags(n: int) -> list<Flag> {
     let mut xs: list<Flag> = [];
     for _ in range(n) {
-        xs.append(Flag(on=True));
+        xs.append(Flag(on=False));
     }
     return xs;
 }
@@ -617,6 +650,8 @@ fn make_flags(n: int) -> list<Flag> {
 fn main() {
     let n = int.parse(env.args()[0]).expect("an int");
     let xs = make_flags(n);
+    let flipped = n // 2;
+    xs[flipped].on = True;
     # Churn memory so a missed root would get reclaimed or poisoned.
     let mut filler: list<str> = [];
     for i in range(n) {
@@ -631,7 +666,10 @@ fn main() {
             false_count = false_count + 1;
         }
     }
-    print(len(xs), true_count, false_count, len(filler));
+    # The neighbours of the flipped element must stay False: shared
+    # blocks or a poisoned run would push one of them to True.
+    let neighbours_ok = (not xs[flipped - 1].on) and (not xs[flipped + 1].on);
+    print(len(xs), true_count, false_count, neighbours_ok, len(filler));
 }
 "#;
     let scratch = Scratch::new("alloc-elision-sentinel");
@@ -642,7 +680,7 @@ fn main() {
         "frontend IR did not allocate Flag with size 1:\n{frontend}"
     );
     for stress in ["", "16,poison"] {
-        run_with_stress(&binary, stress, &["2048"]).assert_is(0, b"2048 2048 0 2048\n", b"");
+        run_with_stress(&binary, stress, &["2048"]).assert_is(0, b"2048 1 2047 True 2048\n", b"");
     }
 }
 
@@ -727,6 +765,7 @@ fn gc_free_space_divisor_default_and_env_override(cc: &Compiler) {
     let init_check = build_probe_program(cc, &scratch, "probe_is_init_called", "is_init");
     let out = run_probe_raw(&init_check, &[]);
     assert_eq!(out.status.code(), Some(0), "is_init: {out:?}");
+    assert_eq!(out.stderr, b"", "is_init: expected empty stderr");
     let line = std::str::from_utf8(&out.stdout).expect("utf-8 stdout");
     let value = line.trim().parse::<i64>().expect("is_init is an integer");
     assert_ne!(
@@ -796,14 +835,17 @@ fn main() {
 
     let plain = run_probe_raw(&binary, &[]);
     let baseline = parse_count(&plain, "plain");
-    assert!(baseline > 0, "plain run must drive at least one collection");
+    // On a host with a large initial heap the plain run can genuinely
+    // drive no collections at all; the absolute floor below catches the
+    // "pressure mode never ran" case anyway.
+    assert!(baseline >= 0, "plain collection count must be non-negative");
 
     let stressed_out = run_probe_raw(&binary, &[(GC_STRESS, "16,poison")]);
     let stressed = parse_count(&stressed_out, "stressed");
 
     assert!(
-        stressed >= baseline * 4,
-        "stress at every 16th allocation should raise collections at least 4x: \
+        stressed > baseline,
+        "stress must drive more collections than a plain run: \
          plain={baseline}, stressed={stressed}"
     );
     assert!(
@@ -811,4 +853,11 @@ fn main() {
         "stress on a 20 000-iteration loop should drive at least 1000 collections: \
          stressed={stressed}"
     );
+    if baseline > 0 {
+        assert!(
+            stressed >= baseline.saturating_mul(4),
+            "stress at every 16th allocation should raise collections at least 4x: \
+             plain={baseline}, stressed={stressed}"
+        );
+    }
 }
