@@ -30,8 +30,11 @@
 //!   `"W:published, but failed to clean staging dir: <reason>"` when the
 //!   rename succeeded but the empty staging directory could not be
 //!   unlinked. The primitive uses a private `0o700` staging directory
-//!   next to the source (normalising mode when an `02775`/setgid parent
-//!   inherits group-execute to the new entry), propagates the original
+//!   next to the source (an `02775`/setgid parent makes `mkdirat` store
+//!   the entry as `0o2700`; the setgid bit is kept until `openat("out",
+//!   O_CREAT)` so the fresh `out` auto-inherits the parent's gid — a
+//!   `fchmod` strips the bit afterwards so cleanup rules out any group
+//!   access to the empty dir), propagates the original
 //!   `(uid, gid, mode)`, refuses either the source *or* the fresh
 //!   staging entry when either carries a non-trivial extended ACL (so
 //!   neither the original nor an ACL inherited through the parent's

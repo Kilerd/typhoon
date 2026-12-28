@@ -173,6 +173,22 @@ pub(super) fn fmt_atomic_write_never_truncates_on_failure(cc: &Compiler) {
     std::fs::set_permissions(root.as_path(), perms_before).expect("restore");
     assert_eq!(out.code, 1, "stderr: {}", out.stderr);
     assert_eq!(
+        out.stdout, "",
+        "a refused rewrite must not publish stdout output: {}",
+        out.stdout,
+    );
+    let path_token = utf8(&a).to_string();
+    assert!(
+        out.stderr.contains(&path_token),
+        "stderr must name the target file: {}",
+        out.stderr,
+    );
+    assert!(
+        out.stderr.contains("permission") || out.stderr.contains("not writable"),
+        "stderr must name the write-permission problem: {}",
+        out.stderr,
+    );
+    assert_eq!(
         read(&a),
         NEEDS_FORMAT,
         "a failed atomic write must not touch the original bytes",
@@ -201,8 +217,8 @@ pub(super) fn fmt_refuses_read_only_file(cc: &Compiler) {
         out.stderr,
     );
     assert!(
-        out.stderr.contains("permission") || out.stderr.contains("not writable"),
-        "stderr must name the permission problem: {}",
+        out.stderr.contains("file is not writable"),
+        "stderr must name the read-only refusal: {}",
         out.stderr,
     );
     assert_eq!(
@@ -563,7 +579,7 @@ pub(super) fn fmt_non_utf8_filename_in_directory_rejected(cc: &Compiler) {
     use std::ffi::OsString;
     use std::io::ErrorKind;
     use std::os::unix::ffi::OsStringExt;
-    let dir = Scratch::new("fmt-bad-utf8");
+    let dir = Scratch::new("fmt-bad-name");
     let root = canon_root(&dir);
     let a = root.join("a.ty");
     write(&a, CANONICAL);
@@ -596,7 +612,7 @@ pub(super) fn fmt_non_utf8_filename_in_directory_rejected(cc: &Compiler) {
         out.stdout,
     );
     assert!(
-        out.stderr.contains("UTF-8") || out.stderr.contains("utf"),
+        out.stderr.contains("invalid UTF-8 in directory entry"),
         "stderr must name the UTF-8 problem: {}",
         out.stderr,
     );
@@ -671,31 +687,41 @@ pub(super) fn fmt_refuses_file_with_setuid_bit(cc: &Compiler) {
     // A file with `setuid`/`setgid`/`sticky` bits must never be rewritten
     // through the atomic replace: the new file would not carry the bit
     // and the rewrite would silently change program-level security.
-    // Setting the bit itself may need privilege (BSDs) or be stripped on
-    // `chown` (Linux); we try and skip gracefully if the system refuses.
+    // Linux strips `setuid`/`setgid` on `chown` unless the caller is
+    // CAP_FSETID, so we `chown` to the unprivileged user *first* and
+    // only then stamp the bit. We stat-assert the bit actually survived
+    // before running the child; if it did not we skip rather than issue
+    // a false red.
     let dir = Scratch::new("fmt-sgid");
     let root = canon_root(&dir);
     let a = root.join("a.ty");
     write(&a, NEEDS_FORMAT);
-    if std::fs::set_permissions(&a, PermissionsExt::from_mode(0o2644)).is_err() {
-        return;
-    }
-    // When running as root we hand the file over to the unprivileged
-    // user *after* setting the bit, so the child's open goes through the
-    // normal DAC path and the bit still sits on the inode.
     give_away(root.as_path());
     give_away(&a);
-    let st = std::fs::metadata(&a).unwrap().mode() & 0o7777;
-    if st & 0o7000 == 0 {
+    // We stamp 0o4644 (setuid) first, then fall back to 0o2644 (setgid).
+    // Under some mount options one shape goes through while the other is
+    // stripped — accept either as proof of "the privileged bit is live".
+    let mut target_mode: u32 = 0;
+    for &mode in &[0o4644u32, 0o2644u32] {
+        if std::fs::set_permissions(&a, PermissionsExt::from_mode(mode)).is_err() {
+            continue;
+        }
+        let got = std::fs::metadata(&a).unwrap().mode() & 0o7777;
+        if got == mode {
+            target_mode = mode;
+            break;
+        }
+    }
+    if target_mode == 0 {
         return;
     }
     let mut c = command(cc, &["fmt", utf8(&a)]);
     unprivileged(&mut c);
     let out = ended(&mut c);
     assert_eq!(out.code, 1, "stderr: {}", out.stderr);
-    assert_eq!(read(&a), NEEDS_FORMAT, "setgid file must stay");
+    assert_eq!(read(&a), NEEDS_FORMAT, "setuid/setgid file must stay");
     let after = std::fs::metadata(&a).unwrap().mode() & 0o7777;
-    assert_eq!(after, st, "mode bits must survive");
+    assert_eq!(after, target_mode, "privileged mode bits must survive");
 }
 
 use std::os::unix::fs::MetadataExt;

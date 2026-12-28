@@ -399,10 +399,15 @@ fn commit_write(path: str, snap: Snapshot, formatted: str) -> Result<bool, Failu
         return Ok(True);
     }
     if out.startswith("W:") {
-        # Published, but the staging directory stuck around.
+        # Published, but the staging directory stuck around. The file on
+        # disk is already in canonical form; the leftover dir is purely
+        # janitorial, so we surface it through a single stderr line and
+        # still report the rewrite as successful. Routing it through
+        # `Err` would cause cli.ty's top-level `eprint(code.text)` to
+        # repeat the same message.
         let warning = out[2:];
         eprint(f"warning: `{path}`: {warning}");
-        return Err(io_failure(path, "format", warning));
+        return Ok(True);
     }
     if out.startswith("E:") {
         let (_, reason) = parse_error(out[2:]);

@@ -422,13 +422,20 @@ when the sole argument is `-`: `fmt --check --stdout` is a usage error
 on every input. `fmt --stdout -` is a legal alias for `fmt -` (both
 format the stdin payload and print to stdout); `fmt --check -` is a
 usage error because `--check` has no path to report. `-` is always
-the sole argument when used: mixing it with another path is a usage
-error. `--stdout` takes exactly one input file (or `-`) and writes
-the formatted bytes to stdout. A file that fails to parse is reported
-on stderr and left untouched. A `--check` run processes every input
-and only prints its report *after* every file has been processed
-successfully: any I/O or parse failure during the walk discards the
-in-progress list so the final report is either empty or complete.
+the **sole** `PATH` argument when used: mixing it with any other path
+is a usage error (use `./-` to name a file literally called `-`).
+`--stdout` takes exactly one input file (or `-`) and writes the
+formatted bytes to stdout; passing a directory or more than one path
+to `--stdout` is a usage error. A file that fails to parse is reported
+on stderr and left untouched. A `--check` run aborts on the first
+I/O or parse failure during the walk and prints its report only once
+**every** input has been processed successfully: any failure discards
+the in-progress list so the final report is either empty or complete.
+The identity-locked rewrite detects concurrent mutation on a
+best-effort basis — POSIX offers no atomic read-verify-and-rename
+primitive, so a racer that slips between the final `fstatat` and the
+`renameat` is still possible; the pre-rename verification narrows the
+window to a few syscalls but cannot make it zero.
 A mid-write stdout failure cannot be undone; the already-written bytes
 are left for the next writer in the pipeline. `run` passes the child
 program's exit code through verbatim; a child killed by signal `N`

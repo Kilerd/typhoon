@@ -297,13 +297,13 @@ fn t_fuses() {
         "fn main() {\n    let xs: list<int> = [];\n}\n",
         "fn main() {\n    let xs: list<int> = [];\n}\n",
     );
-    # `>` + `=` as a return-type annotation closing `>` directly before
-    # a same-statement assignment's `=`: in `fn f(x: list<int>=[]) {}`
-    # the type-annotation `>` sits next to the parameter's default `=`.
-    # The emitter must keep a space so the re-lexer never collapses the
-    # two tokens into `GtEq`.
+    # `>` + `=` as the closer of a parameter's type annotation directly
+    # before that parameter's default-value `=`. The emitter must keep a
+    # space between the two tokens so the re-lexer never collapses them
+    # into a single `GtEq`, which would make the parameter type scan as
+    # `list<int` and the `>=` as a stray comparison operator.
     check(
-        "closing generic before an assignment-eq keeps a space",
+        "closing generic before a parameter-default `=` keeps a space",
         "fn f(x: list<int> = []) {}\n",
         "fn f(x: list<int> = []) {}\n",
     );
@@ -384,19 +384,21 @@ fn t_default_value_with_generics() {
         "fn f(x: list<int> = []) -> Opt { return Opt(short=\"-O\"); }\n",
         "fn f(x: list<int> = []) -> Opt { return Opt(short=\"-O\"); }\n",
     );
-    # A right-shift assignment: `>>=` must not fuse into something else
-    # and `>>` kept a token.
+    # A right-shift assignment: `>>=` is one lexer token that must round-
+    # trip without the formatter inserting or dropping the spaces around
+    # it, and without the `return` keyword below ending up on the same
+    # line as the preceding statement.
     check(
-        "right-shift assignment stays spaced",
+        "right-shift assignment round-trips",
         "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
         "fn f(mut x: int) -> int {\n    x >>= 2;\n    return x;\n}\n",
     );
-    # Four adjacencies the formatter must never collapse into the longer
-    # operator the lexer would otherwise greedy-read: `>>` + `=` (the type
-    # closes a nested generic, so the three tokens must not fuse into
-    # `>>=`), `>` + `>` (nested closers kept apart), `>` + `=` (closer
-    # before an assignment), and `>>` + `=` on its own (the operator is a
-    # single token and the `=` must not glue into `>>=`).
+    # Three adjacencies the formatter must never collapse into the longer
+    # operator the lexer would otherwise greedy-read: `>` + `>` + `=` (a
+    # doubly-nested generic closer directly before an assignment — the
+    # three tokens must not fuse into `>>=`), `>` + `>` (nested closers
+    # kept apart as two `Gt` tokens, not `GtGt`), and `>` + `=` (a single
+    # generic closer directly before an assignment, kept apart from `GtEq`).
     check(
         "nested generic close before equals stays spaced (>>=)",
         "fn f() {\n    let xs: list<list<int>> = [];\n}\n",
@@ -423,7 +425,7 @@ fn t_default_value_with_generics() {
         "fn f(x: int) {\n    let ys: list<int> = [x];\n}\n",
     );
     check(
-        "right-shift followed by equals stays spaced (>>=)",
+        "right-shift assignment operator survives inside a function body",
         "fn f(mut x: int) {\n    x >>= 1;\n}\n",
         "fn f(mut x: int) {\n    x >>= 1;\n}\n",
     );

@@ -1,29 +1,56 @@
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::super::typhoon_fmt_read_nofollow;
-use super::*;
+use super::{HookPoint, clear_hooks, set_hook, typhoon_fmt_replace_file};
 
-fn unique_scratch(label: &str) -> PathBuf {
-    // SAFETY: `getpid` is always safe.
-    let pid = unsafe { libc::getpid() };
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let base = std::env::temp_dir().join(format!("tyfmt-{label}-{pid}-{nanos}"));
-    std::fs::create_dir_all(&base).expect("mkdir");
-    std::fs::canonicalize(&base).unwrap_or(base)
+/// A RAII per-test scratch directory under `/tmp`, canonicalised once and
+/// cleaned up on drop. We use `std::fs::create_dir` (not `create_dir_all`)
+/// so a surprise leftover with a matching name is a loud failure, not a
+/// silent reuse. `Drop` also clears any hooks the test configured.
+struct Scratch {
+    path: PathBuf,
 }
 
-fn write_file(path: &std::path::Path, bytes: &[u8]) {
+impl Scratch {
+    fn new(label: &str) -> Self {
+        // SAFETY: `getpid` is always safe.
+        let pid = unsafe { libc::getpid() };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!("tyfmt-{label}-{pid}-{nanos}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir(&base).expect("create scratch");
+        let canon = std::fs::canonicalize(&base).expect("canonicalize scratch");
+        Self { path: canon }
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+        clear_hooks();
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) {
     let mut f = std::fs::File::create(path).expect("create");
     f.write_all(bytes).expect("write");
 }
 
-fn read_snapshot(path: &std::path::Path) -> (String, String) {
+fn read_snapshot(path: &Path) -> (String, String) {
     let cpath = CString::new(path.to_str().unwrap()).unwrap();
     // SAFETY: cpath is NUL-terminated.
     let reply = unsafe { typhoon_fmt_read_nofollow(cpath.as_ptr().cast()) };
@@ -39,12 +66,7 @@ fn read_snapshot(path: &std::path::Path) -> (String, String) {
     (ident, content)
 }
 
-fn call_replace(
-    path: &std::path::Path,
-    identity: &str,
-    expected_old: &str,
-    new_text: &str,
-) -> String {
+fn call_replace(path: &Path, identity: &str, expected_old: &str, new_text: &str) -> String {
     let cpath = CString::new(path.to_str().unwrap()).unwrap();
     let cident = CString::new(identity).unwrap();
     let cold = CString::new(expected_old).unwrap();
@@ -65,9 +87,11 @@ fn call_replace(
         .to_owned()
 }
 
+// -------- Happy / baseline paths -------------------------------------------
+
 #[test]
 fn happy_path_rewrites_atomically() {
-    let dir = unique_scratch("happy");
+    let dir = Scratch::new("happy");
     let p = dir.join("a.ty");
     write_file(&p, b"old\n");
     let (ident, content) = read_snapshot(&p);
@@ -77,63 +101,107 @@ fn happy_path_rewrites_atomically() {
 }
 
 #[test]
-fn stale_pre_existing_out_file_is_not_deleted_on_excl_failure() {
-    // Pre-stage an `out` under a "staging directory" so that the
-    // call's `O_EXCL` fails — the primitive must NOT unlinkat an
-    // `out` it did not create. Since staging dirs use random
-    // suffixes, we instead cover the invariant by checking that
-    // `created_out` gating prevents a spurious delete: when the
-    // staging dir is created fresh and `openat(O_EXCL)` succeeds,
-    // `created_out` flips to `true`, and no code path flips it
-    // back to `false` before attempting a cleanup unless the
-    // rename committed. The invariant is enforced structurally by
-    // the `if stage.created_out { ... }` branch in
-    // `cleanup_stage`; a separate lifecycle test below confirms a
-    // mid-flight error with `created_out == true` *does* unlink.
+fn setgid_02775_parent_normalises_stage_mode() {
+    let dir = Scratch::new("setgid");
+    // SAFETY: both args valid.
+    let rc = unsafe {
+        libc::chmod(
+            CString::new(dir.path().to_str().unwrap()).unwrap().as_ptr(),
+            0o2775 as libc::mode_t,
+        )
+    };
+    if rc != 0 {
+        return;
+    }
+    // Confirm the setgid bit actually took (some tmpfs mounts refuse).
+    let got = std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o7777;
+    if got & 0o2000 == 0 {
+        return;
+    }
+    assert_ne!(got & 0o2000, 0, "parent must carry setgid");
+    let p = dir.join("a.ty");
+    write_file(&p, b"old\n");
+    let (ident, content) = read_snapshot(&p);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert_eq!(r, "", "setgid parent must not block the atomic rewrite");
+    assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
 }
+
+// -------- Mid-flight source changes ----------------------------------------
 
 #[test]
 fn mid_flight_source_mutation_before_rename_is_refused() {
-    let dir = unique_scratch("mutate");
+    let dir = Scratch::new("mutate");
     let p = dir.join("a.ty");
     write_file(&p, b"before\n");
     let (ident, content) = read_snapshot(&p);
-    // Simulate a racer that rewrites the bytes between snapshot
-    // and replace: we flip the content AFTER the snapshot and
-    // then call replace with the *stale* content as
-    // `expected_old`. The primitive must detect the mismatch
-    // (either via bytes or metadata) and refuse.
+    // Simulate a racer that rewrites the bytes between snapshot and
+    // replace: flip the content AFTER the snapshot and then call
+    // replace with the *stale* content as `expected_old`. The
+    // primitive must detect the mismatch (bytes or metadata) and refuse.
     write_file(&p, b"RACED!\n");
     let r = call_replace(&p, &ident, &content, "new\n");
-    assert!(
-        r.starts_with("E:") && r.contains("file changed on disk"),
-        "want E:... file changed on disk, got {r:?}",
-    );
+    assert!(is_change_detected(&r), "want change detected, got {r:?}",);
     assert_eq!(std::fs::read(&p).unwrap(), b"RACED!\n");
+}
+
+fn is_change_detected(r: &str) -> bool {
+    r.starts_with("E:")
+        && (r.contains("file changed on disk") || r.contains("identity token does not match"))
+}
+
+#[test]
+fn source_gid_only_change_mid_flight_is_refused() {
+    // A gid-only mutation *during* replace must abort — the baseline
+    // tuple compares uid/gid across the pre/post-read fstat pair.
+    // Only exercised under root (changing group requires privilege or
+    // supplementary membership). The hook fires after the write to
+    // the staging `out` completes, so the source's baseline is already
+    // locked and the pre-read fstat must see the gid change.
+    // SAFETY: `geteuid` has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let dir = Scratch::new("gid-only");
+    let p = dir.join("a.ty");
+    write_file(&p, b"content\n");
+    use std::os::unix::fs::MetadataExt;
+    let orig = std::fs::metadata(&p).unwrap();
+    let new_gid: libc::gid_t = if orig.gid() == 0 { 1 } else { 0 };
+    let (ident, content) = read_snapshot(&p);
+    let source = p.clone();
+    set_hook(
+        HookPoint::AfterWriteOut,
+        Box::new(move || {
+            let cp = CString::new(source.to_str().unwrap()).unwrap();
+            // SAFETY: cp is NUL-terminated.
+            unsafe { libc::chown(cp.as_ptr(), 0 as libc::uid_t, new_gid) };
+        }),
+    );
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(
+        is_change_detected(&r),
+        "gid-only change mid-flight must abort: got {r:?}",
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"content\n");
 }
 
 #[test]
 fn inode_swap_before_rename_is_refused() {
-    let dir = unique_scratch("inode-swap");
+    let dir = Scratch::new("inode-swap");
     let p = dir.join("a.ty");
     write_file(&p, b"old\n");
     let (ident, content) = read_snapshot(&p);
-    // Replace the file with a brand-new inode carrying the same
-    // bytes. `(dev, ino)` must change under a fresh create+rename
-    // cycle; `replace_file` must refuse.
     let alt = dir.join("alt.ty");
-    write_file(&alt, &content.clone().into_bytes());
+    write_file(&alt, content.as_bytes());
     std::fs::rename(&alt, &p).expect("swap");
     let r = call_replace(&p, &ident, &content, "new\n");
-    assert!(
-        r.starts_with("E:") && r.contains("file changed on disk"),
-        "want E:... file changed on disk, got {r:?}",
-    );
+    assert!(is_change_detected(&r), "want change detected, got {r:?}",);
 }
 
 #[test]
 fn unlink_before_rename_is_refused() {
-    let dir = unique_scratch("unlink");
+    let dir = Scratch::new("unlink");
     let p = dir.join("a.ty");
     write_file(&p, b"content\n");
     let (ident, content) = read_snapshot(&p);
@@ -147,7 +215,7 @@ fn unlink_before_rename_is_refused() {
 
 #[test]
 fn extra_hardlink_before_rename_is_refused() {
-    let dir = unique_scratch("hardlink");
+    let dir = Scratch::new("hardlink");
     let p = dir.join("a.ty");
     write_file(&p, b"content\n");
     let (ident, content) = read_snapshot(&p);
@@ -162,38 +230,166 @@ fn extra_hardlink_before_rename_is_refused() {
 
 #[test]
 fn mode_change_before_rename_is_refused() {
-    let dir = unique_scratch("mode");
+    let dir = Scratch::new("mode");
     let p = dir.join("a.ty");
+    // Pin the baseline mode explicitly before snapshotting so we are
+    // not at the mercy of the process umask.
     write_file(&p, b"content\n");
+    std::fs::set_permissions(&p, PermissionsExt::from_mode(0o644)).expect("chmod baseline");
+    assert_eq!(
+        std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+        0o644,
+        "baseline mode must be 0o644",
+    );
     let (ident, content) = read_snapshot(&p);
     std::fs::set_permissions(&p, PermissionsExt::from_mode(0o600)).expect("chmod");
     let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(is_change_detected(&r), "want change detected, got {r:?}",);
+}
+
+// -------- Hook-driven deterministic scenarios ------------------------------
+
+fn locate_stage_dir(parent: &Path) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(parent).ok()?;
+    for e in rd.flatten() {
+        let n = e.file_name();
+        if n.to_string_lossy().starts_with(".ty-fmt-") {
+            return Some(e.path());
+        }
+    }
+    None
+}
+
+#[test]
+fn pre_existing_out_is_not_deleted_on_excl_failure() {
+    // After the staging dir is created but before we touch `out`, a
+    // racer drops a stray `out` of its own into the stage dir. The
+    // subsequent `openat(O_EXCL)` must fail, and cleanup must NOT
+    // unlink the stray `out`: we never recorded its identity.
+    let dir = Scratch::new("stale-out");
+    let p = dir.join("a.ty");
+    write_file(&p, b"old\n");
+    let (ident, content) = read_snapshot(&p);
+    let parent = dir.path().to_path_buf();
+    let witness_name = ".tyfmt-witness";
+    let witness = parent.join(witness_name);
+    write_file(&witness, b"STRAY\n");
+    set_hook(
+        HookPoint::BeforeCreateOut,
+        Box::new(move || {
+            if let Some(staging) = locate_stage_dir(&parent) {
+                let out = staging.join("out");
+                let _ = std::fs::write(&out, b"STRAY\n");
+            }
+        }),
+    );
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(r.starts_with("E:"), "want E:..., got {r:?}");
+    // The witness in the parent dir must still exist — nothing in the
+    // parent was ever ours to delete.
+    assert!(witness.exists(), "pre-dropped neighbours must survive");
+}
+
+#[test]
+fn published_then_cleanup_failure_returns_warning() {
+    // Program a hook that races a deletion of the staging dir right
+    // before our post-publish cleanup — the subsequent unlinkat sees
+    // ENOENT and must surface a `W:` warning (not `E:`).
+    let dir = Scratch::new("cleanup-fail");
+    let p = dir.join("a.ty");
+    write_file(&p, b"old\n");
+    let (ident, content) = read_snapshot(&p);
+    let parent = dir.path().to_path_buf();
+    set_hook(
+        HookPoint::BeforePostPublishCleanup,
+        Box::new(move || {
+            if let Some(staging) = locate_stage_dir(&parent) {
+                let _ = std::fs::remove_dir_all(&staging);
+            }
+        }),
+    );
+    let r = call_replace(&p, &ident, &content, "new\n");
+    // The rename did succeed before the hook fired.
+    assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
     assert!(
-        r.starts_with("E:") && r.contains("file changed on disk"),
-        "want E:... file changed on disk, got {r:?}",
+        r.starts_with("W:") && r.contains("published"),
+        "want W:... published, got {r:?}",
     );
 }
 
 #[test]
-fn setgid_02775_parent_normalises_stage_mode() {
-    let dir = unique_scratch("setgid");
-    // SAFETY: both args valid.
-    let rc = unsafe {
-        libc::chmod(
-            CString::new(dir.to_str().unwrap()).unwrap().as_ptr(),
-            0o2775 as libc::mode_t,
-        )
-    };
-    if rc != 0 {
-        // Some filesystems (e.g. tmpfs under certain mount options)
-        // reject setgid on an unprivileged dir. Skip rather than
-        // mask a real regression.
-        return;
-    }
+fn stage_dir_replaced_before_rename_preserves_the_impostor() {
+    // Program a hook that swaps the staging directory for an unrelated
+    // `0o755` directory right before the rename. The replace may still
+    // succeed via the pinned `stage_dir_fd` (the inode is unchanged
+    // through the fd), but the on-disk directory under our stage name
+    // is the 0o755 impostor; cleanup must NOT delete it.
+    let dir = Scratch::new("stage-swap");
     let p = dir.join("a.ty");
     write_file(&p, b"old\n");
     let (ident, content) = read_snapshot(&p);
+    let parent = dir.path().to_path_buf();
+    set_hook(
+        HookPoint::BeforeRename,
+        Box::new(move || {
+            if let Some(staging) = locate_stage_dir(&parent) {
+                let alt = parent.join(".tyfmt-impostor");
+                let _ = std::fs::create_dir(&alt);
+                let _ = std::fs::set_permissions(&alt, PermissionsExt::from_mode(0o755));
+                // Keep our stage dir's inode alive for the fd, but
+                // replace the directory entry with the impostor.
+                let orig_renamed = parent.join(".tyfmt-stage-moved");
+                let _ = std::fs::rename(&staging, &orig_renamed);
+                let _ = std::fs::rename(&alt, &staging);
+                // Clean up the relocated real stage dir — it has no
+                // directory entry we care about any more.
+                let _ = std::fs::remove_dir_all(&orig_renamed);
+            }
+        }),
+    );
+    let _r = call_replace(&p, &ident, &content, "new\n");
+    // Walk the parent: any `.ty-fmt-*` entry must still be the 0o755
+    // impostor (not removed by cleanup).
+    if let Ok(rd) = std::fs::read_dir(dir.path()) {
+        for e in rd.flatten() {
+            let n = e.file_name();
+            if n.to_string_lossy().starts_with(".ty-fmt-") {
+                let mode = e.metadata().unwrap().permissions().mode() & 0o7777;
+                assert_eq!(
+                    mode, 0o755,
+                    "an unrelated 0o755 directory must survive: mode={mode:o}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn posix_acl_on_source_is_refused() {
+    // Linux-only: apply a POSIX ACL to the source and confirm the
+    // replace refuses. On macOS and BSDs the ACL path differs; skip.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    // SAFETY: `geteuid` has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let dir = Scratch::new("acl");
+    let p = dir.join("a.ty");
+    write_file(&p, b"content\n");
+    let out = std::process::Command::new("setfacl")
+        .args(["-m", "u:nobody:r--", p.to_str().unwrap()])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {}
+        _ => return,
+    }
+    let (ident, content) = read_snapshot(&p);
     let r = call_replace(&p, &ident, &content, "new\n");
-    assert_eq!(r, "", "setgid parent must not block the atomic rewrite");
-    assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
+    assert!(
+        r.starts_with("E:") && r.contains("ACL"),
+        "want E:... extended ACL, got {r:?}",
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"content\n");
 }

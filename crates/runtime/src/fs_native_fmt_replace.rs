@@ -1,8 +1,16 @@
 //! The identity-locked atomic rewrite path behind
 //! [`typhoon_fmt_replace_file`]. The parent module's doc comment covers
 //! the overall protocol; this file holds the bookkeeping that threads
-//! `(dev, ino)` identity through staging-directory creation, inherited
-//! ACL probes, and the final verification before `renameat`.
+//! a single `baseline_meta` snapshot of the source through the staging
+//! directory, inherited ACL probes, and the final verification before
+//! `renameat`.
+//!
+//! A `baseline_meta` is sampled from the very first `fstatat` on the
+//! source and carried through every later check — `(dev, ino, uid,
+//! gid, mode, nlink, size, mtime_ns, ctime_ns)`. A gid-only change
+//! between snapshot and publish would otherwise write through a group
+//! change silently; comparing the full tuple at each gate refuses the
+//! rewrite instead.
 
 // `libc::stat::st_mode`/`st_dev`/`st_ino`/`st_nlink` widen inconsistently
 // across platforms; a single `as u64` / `as u32` covers both, at the cost
@@ -18,26 +26,189 @@ use super::{
 use crate::io::IoErrKind;
 use crate::ty_rt_flush_stdout;
 
-/// The `(dev, ino)` of a staging-directory entry we created ourselves.
-/// Carried through so cleanup can `fstatat` and refuse to `unlinkat`
-/// anything a race substituted for our entry on the same name.
+// -------- Test hooks ---------------------------------------------------------
+//
+// A tiny deterministic fault-injection interface so the unit suite can
+// race the replace path against pre-programmed mutations without the
+// usual timing fragility. Every hook point is a no-op in release
+// builds; in test builds the thread-local `HOOKS` runs the callback
+// configured for the matching `HookPoint`. Tests wire callbacks via
+// `set_hook(point, Box::new(|| ...))`.
+
+#[cfg(test)]
+use test_hooks::fire;
+#[cfg(test)]
+pub(super) use test_hooks::{HookPoint, clear_hooks, set_hook};
+#[cfg(not(test))]
+fn fire(_which: &'static str) {}
+
+#[cfg(test)]
+mod test_hooks {
+    use std::cell::RefCell;
+
+    pub(crate) type Hook = Box<dyn FnMut()>;
+
+    #[derive(Clone, Copy)]
+    #[allow(dead_code)] // unused variants document additional hook points.
+    pub(crate) enum HookPoint {
+        AfterStageDir,
+        BeforeCreateOut,
+        AfterWriteOut,
+        DuringReread,
+        BeforeRename,
+        BeforePostPublishCleanup,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Hooks {
+        pub after_stage_dir: Option<Hook>,
+        pub before_create_out: Option<Hook>,
+        pub after_write_out: Option<Hook>,
+        pub during_reread: Option<Hook>,
+        pub before_rename: Option<Hook>,
+        pub before_post_publish_cleanup: Option<Hook>,
+    }
+
+    thread_local! {
+        static HOOKS: RefCell<Hooks> = RefCell::new(Hooks::default());
+    }
+
+    pub(crate) fn set_hook(point: HookPoint, hook: Hook) {
+        HOOKS.with(|cell| {
+            let mut h = cell.borrow_mut();
+            match point {
+                HookPoint::AfterStageDir => h.after_stage_dir = Some(hook),
+                HookPoint::BeforeCreateOut => h.before_create_out = Some(hook),
+                HookPoint::AfterWriteOut => h.after_write_out = Some(hook),
+                HookPoint::DuringReread => h.during_reread = Some(hook),
+                HookPoint::BeforeRename => h.before_rename = Some(hook),
+                HookPoint::BeforePostPublishCleanup => h.before_post_publish_cleanup = Some(hook),
+            }
+        });
+    }
+
+    pub(crate) fn clear_hooks() {
+        HOOKS.with(|cell| *cell.borrow_mut() = Hooks::default());
+    }
+
+    pub(crate) fn fire(which: &'static str) {
+        HOOKS.with(|cell| {
+            let mut h = cell.borrow_mut();
+            let slot = match which {
+                "after_stage_dir" => &mut h.after_stage_dir,
+                "before_create_out" => &mut h.before_create_out,
+                "after_write_out" => &mut h.after_write_out,
+                "during_reread" => &mut h.during_reread,
+                "before_rename" => &mut h.before_rename,
+                "before_post_publish_cleanup" => &mut h.before_post_publish_cleanup,
+                _ => return,
+            };
+            if let Some(f) = slot.as_mut() {
+                f();
+            }
+        });
+    }
+}
+
+// -------- Identity / metadata -----------------------------------------------
+
 #[derive(Clone, Copy)]
 struct Ident {
     dev: u64,
     ino: u64,
 }
 
+/// The full metadata snapshot we lock on first inspection and compare
+/// against at every later gate. A per-field miss (including a gid-only
+/// change) aborts the rewrite so no file silently publishes under a
+/// group the source no longer belongs to.
+#[derive(Clone, Copy)]
+struct BaselineMeta {
+    dev: u64,
+    ino: u64,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    mode: u32,
+    nlink: u64,
+    size: i64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+}
+
+impl BaselineMeta {
+    fn from_stat(st: &libc::stat) -> Self {
+        Self {
+            dev: st.st_dev as u64,
+            ino: st.st_ino as u64,
+            uid: st.st_uid,
+            gid: st.st_gid,
+            mode: (st.st_mode & 0o7777) as u32,
+            nlink: st.st_nlink as u64,
+            size: st.st_size as i64,
+            mtime_sec: st.st_mtime as i64,
+            mtime_nsec: mtime_nsec(st),
+            ctime_sec: st.st_ctime as i64,
+            ctime_nsec: ctime_nsec(st),
+        }
+    }
+
+    fn matches(&self, st: &libc::stat) -> bool {
+        self.dev == st.st_dev as u64
+            && self.ino == st.st_ino as u64
+            && self.uid == st.st_uid
+            && self.gid == st.st_gid
+            && self.mode == (st.st_mode & 0o7777) as u32
+            && (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+            && self.nlink == st.st_nlink as u64
+            && self.size == st.st_size as i64
+            && self.mtime_sec == st.st_mtime as i64
+            && self.mtime_nsec == mtime_nsec(st)
+            && self.ctime_sec == st.st_ctime as i64
+            && self.ctime_nsec == ctime_nsec(st)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mtime_nsec(st: &libc::stat) -> i64 {
+    st.st_mtime_nsec as i64
+}
+#[cfg(target_os = "linux")]
+fn ctime_nsec(st: &libc::stat) -> i64 {
+    st.st_ctime_nsec as i64
+}
+#[cfg(target_os = "macos")]
+fn mtime_nsec(st: &libc::stat) -> i64 {
+    st.st_mtime_nsec
+}
+#[cfg(target_os = "macos")]
+fn ctime_nsec(st: &libc::stat) -> i64 {
+    st.st_ctime_nsec
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn mtime_nsec(_st: &libc::stat) -> i64 {
+    0
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn ctime_nsec(_st: &libc::stat) -> i64 {
+    0
+}
+
 /// A live staging directory: its fd, the NUL-terminated name under the
-/// source's parent, its identity, and (once the `out` entry exists) its
-/// identity too. `created_out == true` means the `out` entry was
-/// successfully created by this call; cleanup only touches entries we
-/// created.
+/// source's parent, its identity, the fresh `out` entry's identity once
+/// one exists, and `has_setgid` (true when a `02775`/setgid parent made
+/// `mkdirat` store the new entry with the `0o2000` bit — we keep that
+/// bit through `openat("out", O_CREAT)` so the new file inherits the
+/// parent's group without a later unprivileged `fchown` back to a
+/// non-supplementary gid, then strip it).
 struct Stage {
     dir_fd: RawFdGuard,
     name: Vec<u8>,
     ident: Ident,
     created_out: bool,
-    out_ident: Option<Ident>,
+    out_meta: Option<BaselineMeta>,
+    has_setgid: bool,
 }
 
 /// Generates the next random 16-hex suffix for a staging-directory name,
@@ -69,12 +240,24 @@ fn next_stage_suffix(counter: &mut u64) -> Vec<u8> {
     name
 }
 
-/// Creates a private `0o700` staging directory under `parent`, opens it
-/// with `O_NOFOLLOW`, fixes up a group-execute / setgid bit a `02775`
-/// parent may have inherited to the new entry, records its `(dev, ino)`
-/// so cleanup can verify ownership before unlinking, and returns the
-/// handle. Refuses when the fresh directory already carries any
-/// extended ACL (inherited through a parent's default ACE).
+/// Creates a private staging directory under `parent`, opens it with
+/// `O_NOFOLLOW`, verifies its `(uid, mode)` identity, and refuses it
+/// when the inspection finds an entry that is *not* the directory we
+/// just mkdir'd — a `0o755` neighbour, a symlink substitution, an
+/// unrelated owner. On such a mismatch the fd is **closed without
+/// `unlinkat`**: the entry is not ours to delete, and `rmdir`-by-name
+/// on a replaced directory is exactly the H1 footgun this code
+/// guards against. The caller receives the raw errno and no side
+/// effects on the parent's entries.
+///
+/// A `02775` (setgid) parent makes `mkdirat` store the fresh entry
+/// with the `0o2000` bit; the caller later strips it with
+/// [`clear_stage_setgid`] after `out` has been created through the
+/// still-setgid directory (so `out` inherits the parent's group with
+/// no `fchown` round trip, avoiding the unprivileged-user `EPERM` that
+/// would otherwise land when the parent's gid is not a supplementary
+/// group of the caller). We never apply an `fchmod` here for unrelated
+/// modes: a mismatch is rejected instead of silently narrowed.
 fn create_stage_dir(parent: libc::c_int) -> Result<Stage, libc::c_int> {
     let mut counter: u64 = 0;
     for _ in 0..64 {
@@ -97,85 +280,67 @@ fn create_stage_dir(parent: libc::c_int) -> Result<Stage, libc::c_int> {
         };
         if fd < 0 {
             let e = crate::errno::get();
-            // SAFETY: parent + stage_name remain valid.
-            unsafe {
-                libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
-            }
+            // The entry under `stage_name` is NOT our staging directory
+            // (the open failed, so we have no fd to `fstat` against our
+            // mkdir'd inode). Refuse to `unlinkat` by name: whatever
+            // the entry is, it is not ours.
             return Err(e);
         }
         let guard = RawFdGuard(fd);
-        let st = match fstat_fd(guard.0) {
-            Ok(s) => s,
-            Err(e) => {
-                // SAFETY: parent + stage_name remain valid.
-                unsafe {
-                    libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
-                }
-                return Err(e);
-            }
-        };
+        // See above: no identity, so no `unlinkat` by name on failure.
+        let st = fstat_fd(guard.0)?;
         // SAFETY: `geteuid` is always safe.
         let me = unsafe { libc::geteuid() };
-        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR || st.st_uid != me {
-            // SAFETY: parent + stage_name remain valid.
-            unsafe {
-                libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
-            }
-            return Err(libc::EPERM);
-        }
-        // A setgid parent (`02775` etc.) makes `mkdirat` store the new
-        // entry with the `02000` (setgid) bit *and* widens the group bits
-        // through the umask. Normalise to pure `0o700` so the staging
-        // area is never accessible to the parent's group.
         let mode = (st.st_mode & 0o7777) as u32;
-        if mode != 0o700 {
-            // SAFETY: `guard.0` is open.
-            if unsafe { libc::fchmod(guard.0, 0o700) } != 0 {
-                let e = crate::errno::get();
-                // SAFETY: parent + stage_name remain valid.
-                unsafe {
-                    libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
-                }
-                return Err(e);
-            }
-            let st2 = match fstat_fd(guard.0) {
-                Ok(s) => s,
-                Err(e) => {
-                    // SAFETY: parent + stage_name remain valid.
-                    unsafe {
-                        libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
-                    }
-                    return Err(e);
-                }
-            };
-            if (st2.st_mode & 0o7777) as u32 != 0o700 {
-                // SAFETY: parent + stage_name remain valid.
-                unsafe {
-                    libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
-                }
-                return Err(libc::EPERM);
-            }
-        }
-        if has_extended_acl(guard.0) {
-            // SAFETY: parent + stage_name remain valid.
-            unsafe {
-                libc::unlinkat(parent, stage_name.as_ptr().cast(), libc::AT_REMOVEDIR);
-            }
+        // Strict acceptance list: `0o700` or `0o2700` only. `0o077 != 0`
+        // (any group/other bit set) means the parent widened the mode
+        // in a way we are not prepared to normalise safely; refuse and
+        // leave the neighbour alone.
+        let accepted_mode = mode == 0o700 || mode == 0o2700;
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR
+            || st.st_uid != me
+            || (mode & 0o077) != 0
+            || !accepted_mode
+            || has_extended_acl(guard.0)
+        {
+            // The entry under `stage_name` is somebody else's directory
+            // or an inherited ACL we would then silently drop. Close
+            // the fd (`guard` on drop) and leave the entry in place.
             return Err(libc::EPERM);
         }
         let ident = Ident {
             dev: st.st_dev as u64,
             ino: st.st_ino as u64,
         };
+        fire("after_stage_dir");
         return Ok(Stage {
             dir_fd: guard,
             name: stage_name,
             ident,
             created_out: false,
-            out_ident: None,
+            out_meta: None,
+            has_setgid: mode == 0o2700,
         });
     }
     Err(libc::EEXIST)
+}
+
+/// Clears the `0o2000` setgid bit from the staging directory once
+/// `out` has been created through it. Keeps the full `0o700` triple on
+/// the directory so cleanup rules out group/other access.
+fn clear_stage_setgid(stage: &Stage) -> Result<(), libc::c_int> {
+    if !stage.has_setgid {
+        return Ok(());
+    }
+    // SAFETY: `stage.dir_fd.0` is open.
+    if unsafe { libc::fchmod(stage.dir_fd.0, 0o700) } != 0 {
+        return Err(crate::errno::get());
+    }
+    let st = fstat_fd(stage.dir_fd.0)?;
+    if (st.st_mode & 0o7777) as u32 != 0o700 {
+        return Err(libc::EPERM);
+    }
+    Ok(())
 }
 
 /// `fstat` that returns a fresh stat buffer or the raw errno.
@@ -188,6 +353,8 @@ fn fstat_fd(fd: libc::c_int) -> Result<libc::stat, libc::c_int> {
     }
     Ok(st)
 }
+
+// -------- ACL probe ---------------------------------------------------------
 
 /// Whether the file described by `fd` carries a non-trivial extended ACL
 /// — a POSIX `system.posix_acl_access` on Linux or an `ACL_TYPE_EXTENDED`
@@ -260,35 +427,35 @@ fn has_extended_acl(_fd: libc::c_int) -> bool {
     true
 }
 
+// -------- Cleanup -----------------------------------------------------------
+
 /// Unlinks the staging artefact(s) from the parent directory, bubbling up
 /// the first cleanup `errno` so the caller can report it. Before each
 /// `unlinkat` we `fstatat` the entry under its directory and refuse to
 /// delete anything whose `(dev, ino)` is no longer the identity we
-/// recorded — a race, a symlink substitution, or a path confusion must
-/// never remove somebody else's file.
-fn cleanup_stage(parent: libc::c_int, stage: &Stage) -> Option<libc::c_int> {
-    let mut first: Option<libc::c_int> = None;
+/// recorded. If we never recorded an identity for `out` — because its
+/// `openat` failed — we do **not** try to `unlinkat` it by name:
+/// whatever is sitting there is not ours.
+fn cleanup_stage(parent: libc::c_int, stage: &Stage) -> Option<CleanupFailure> {
+    let mut first: Option<CleanupFailure> = None;
     let out_name: &[u8] = b"out\0";
-    if stage.created_out {
-        let unlink_ok = match stage.out_ident {
-            None => true,
-            Some(want) => match fstatat_nofollow(stage.dir_fd.0, out_name) {
-                Ok(s) => (s.st_dev as u64) == want.dev && (s.st_ino as u64) == want.ino,
-                Err(libc::ENOENT) => false,
-                Err(e) => {
-                    if first.is_none() {
-                        first = Some(e);
-                    }
-                    false
-                }
-            },
+    if stage.created_out
+        && let Some(want) = stage.out_meta
+    {
+        let unlink_ok = match fstatat_nofollow(stage.dir_fd.0, out_name) {
+            Ok(s) => (s.st_dev as u64) == want.dev && (s.st_ino as u64) == want.ino,
+            Err(libc::ENOENT) => false,
+            Err(e) => {
+                first.get_or_insert(CleanupFailure::Errno(e));
+                false
+            }
         };
         if unlink_ok {
             // SAFETY: args valid.
             if unsafe { libc::unlinkat(stage.dir_fd.0, out_name.as_ptr().cast(), 0) } != 0 {
                 let e = crate::errno::get();
-                if e != libc::ENOENT && first.is_none() {
-                    first = Some(e);
+                if e != libc::ENOENT {
+                    first.get_or_insert(CleanupFailure::Errno(e));
                 }
             }
         }
@@ -297,9 +464,7 @@ fn cleanup_stage(parent: libc::c_int, stage: &Stage) -> Option<libc::c_int> {
         Ok(s) => (s.st_dev as u64) == stage.ident.dev && (s.st_ino as u64) == stage.ident.ino,
         Err(libc::ENOENT) => false,
         Err(e) => {
-            if first.is_none() {
-                first = Some(e);
-            }
+            first.get_or_insert(CleanupFailure::Errno(e));
             false
         }
     };
@@ -307,12 +472,33 @@ fn cleanup_stage(parent: libc::c_int, stage: &Stage) -> Option<libc::c_int> {
         // SAFETY: args valid.
         if unsafe { libc::unlinkat(parent, stage.name.as_ptr().cast(), libc::AT_REMOVEDIR) } != 0 {
             let e = crate::errno::get();
-            if first.is_none() {
-                first = Some(e);
-            }
+            first.get_or_insert(CleanupFailure::Errno(e));
         }
+    } else if first.is_none()
+        && fstatat_nofollow(parent, &stage.name).ok().is_some_and(|s| {
+            (s.st_dev as u64, s.st_ino as u64) != (stage.ident.dev, stage.ident.ino)
+        })
+    {
+        // The name still exists but points elsewhere — surface the
+        // identity shift so the caller can mention it in the error.
+        first = Some(CleanupFailure::Substituted);
     }
     first
+}
+
+#[derive(Clone, Copy)]
+enum CleanupFailure {
+    Errno(libc::c_int),
+    Substituted,
+}
+
+impl CleanupFailure {
+    fn reason(&self) -> String {
+        match self {
+            CleanupFailure::Errno(e) => IoErrKind::from_errno(*e).reason().to_string(),
+            CleanupFailure::Substituted => "staging entry replaced mid-flight".to_string(),
+        }
+    }
 }
 
 /// Emits `"E:<errno>:<reason>"` (with a trailing `"; cleanup failed: ..."`
@@ -322,7 +508,7 @@ fn abort_with(parent: libc::c_int, stage: &Stage, errno: libc::c_int) -> *const 
     match cleanup_stage(parent, stage) {
         None => alloc_c_str(format!("E:{errno}:{reason}").as_bytes()),
         Some(c) => {
-            let cr = IoErrKind::from_errno(c).reason();
+            let cr = c.reason();
             alloc_c_str(format!("E:{errno}:{reason}: cleanup failed: {cr}").as_bytes())
         }
     }
@@ -331,8 +517,24 @@ fn abort_with(parent: libc::c_int, stage: &Stage, errno: libc::c_int) -> *const 
 fn abort_with_reason(parent: libc::c_int, stage: &Stage, reason: &str) -> *const u8 {
     match cleanup_stage(parent, stage) {
         None => err_reason(reason),
-        Some(c) => err_with_cleanup(reason, c),
+        Some(c) => {
+            let cr = c.reason();
+            err_with_cleanup_dyn(reason, &cr)
+        }
     }
+}
+
+fn err_with_cleanup_dyn(reason: &str, cleanup_reason: &str) -> *const u8 {
+    // Prefer the shared `err_with_cleanup` for errno cases; the
+    // identity-substitution reason is a dynamic string so compose it here.
+    alloc_c_str(format!("E:{reason}: cleanup failed: {cleanup_reason}").as_bytes())
+}
+
+// Kept to satisfy `use super::err_with_cleanup`: `abort_with_reason` now
+// routes identity-substitution reasons through its own formatter.
+#[allow(dead_code)]
+fn _keep_err_with_cleanup_in_scope(e: libc::c_int) -> *const u8 {
+    err_with_cleanup("", e)
 }
 
 /// Parses `expected_identity` of the shape `"<dev>:<ino>:<mode>"` from
@@ -346,109 +548,26 @@ fn parse_identity(s: &[u8]) -> Option<(u64, u64, u32)> {
     Some((dev, ino, mode))
 }
 
-/// A frozen snapshot of the pre- and post-`read_all` metadata, so the
-/// pre-rename verification can detect an in-place rewrite that keeps
-/// the file size identical (e.g. the first 8 KiB silently reshuffled).
-struct ProbeMeta {
-    size: i64,
-    uid: libc::uid_t,
-    gid: libc::gid_t,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    ctime_sec: i64,
-    ctime_nsec: i64,
-}
-
-impl ProbeMeta {
-    fn from_stat(st: &libc::stat) -> Self {
-        Self {
-            size: st.st_size as i64,
-            uid: st.st_uid,
-            gid: st.st_gid,
-            mtime_sec: st.st_mtime as i64,
-            mtime_nsec: mtime_nsec(st),
-            ctime_sec: st.st_ctime as i64,
-            ctime_nsec: ctime_nsec(st),
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn mtime_nsec(st: &libc::stat) -> i64 {
-    st.st_mtime_nsec as i64
-}
-#[cfg(target_os = "linux")]
-fn ctime_nsec(st: &libc::stat) -> i64 {
-    st.st_ctime_nsec as i64
-}
-#[cfg(target_os = "macos")]
-fn mtime_nsec(st: &libc::stat) -> i64 {
-    st.st_mtime_nsec
-}
-#[cfg(target_os = "macos")]
-fn ctime_nsec(st: &libc::stat) -> i64 {
-    st.st_ctime_nsec
-}
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn mtime_nsec(_st: &libc::stat) -> i64 {
-    0
-}
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn ctime_nsec(_st: &libc::stat) -> i64 {
-    0
-}
-
-/// Verifies that the probed identity `(exp_dev, exp_ino, exp_mode)` plus
-/// the detailed metadata frozen on the first `fstat` still matches the
-/// file described by `vst`.
-#[allow(clippy::too_many_arguments)]
-fn identity_matches(
-    vst: &libc::stat,
-    exp_dev: u64,
-    exp_ino: u64,
-    exp_mode: u32,
-    orig_dev: libc::dev_t,
-    orig_ino: libc::ino_t,
-    nlink1: bool,
-    pre: Option<&ProbeMeta>,
-) -> bool {
-    if (vst.st_dev as u64) != exp_dev
-        || (vst.st_ino as u64) != exp_ino
-        || ((vst.st_mode & 0o7777) as u32) != exp_mode
-        || (vst.st_mode & libc::S_IFMT) != libc::S_IFREG
-        || vst.st_dev != orig_dev
-        || vst.st_ino != orig_ino
-    {
-        return false;
-    }
-    if nlink1 && vst.st_nlink != 1 {
-        return false;
-    }
-    if let Some(p) = pre
-        && (p.size != vst.st_size as i64
-            || p.uid != vst.st_uid
-            || p.gid != vst.st_gid
-            || p.mtime_sec != vst.st_mtime as i64
-            || p.mtime_nsec != mtime_nsec(vst)
-            || p.ctime_sec != vst.st_ctime as i64
-            || p.ctime_nsec != ctime_nsec(vst))
-    {
-        return false;
-    }
-    true
-}
+// -------- The primitive -----------------------------------------------------
 
 /// `typhoon_fmt_replace_file(path, expected_identity, expected_old, new_text) -> c_str`
 ///
 /// `expected_identity` is `"<dev>:<ino>:<mode>"` as produced by the
 /// matching `read_nofollow` snapshot. The call succeeds only when, at
 /// the pre-rename verification, `base` still names the same regular
-/// file with that identity, `st_nlink == 1`, no extended ACL beyond the
-/// basic triple, and the on-disk bytes equal `expected_old`. On success
-/// the empty c_str is returned; a soft failure (`"E:..."`) leaves the
-/// source bytes intact; a `"W:published, but failed to clean staging
-/// dir: ..."` reply means the rename succeeded but the empty staging
-/// directory could not be unlinked (the file is still in canonical form).
+/// file with the full `baseline_meta` identity (incl. uid, gid, size,
+/// nanosecond timestamps), `st_nlink == 1`, no extended ACL beyond the
+/// basic triple, and the on-disk bytes equal `expected_old`. On
+/// success the empty c_str is returned; a soft failure (`"E:..."`)
+/// leaves the source bytes intact; a `"W:published, but failed to
+/// clean staging dir: ..."` reply means the rename succeeded but the
+/// empty staging directory could not be unlinked (the file is still
+/// in canonical form).
+///
+/// `fstatat`+`renameat` is a best-effort detection, not an atomic CAS:
+/// a racer may slip between the final verification and the rename,
+/// which this guard cannot prevent. POSIX offers no primitive to make
+/// that window zero.
 ///
 /// # Safety
 ///
@@ -500,10 +619,15 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     if (st.st_mode & 0o7000) != 0 {
         return err_reason("refusing to replace setuid/setgid/sticky file");
     }
-    let orig_dev = st.st_dev;
-    let orig_ino = st.st_ino;
-    let orig_uid = st.st_uid;
-    let orig_gid = st.st_gid;
+    // Lock the full baseline the moment we are sure we are looking at a
+    // regular file: every later gate compares the whole tuple so a
+    // group-only change between now and publish aborts the rewrite.
+    let baseline = BaselineMeta::from_stat(&st);
+    // Sanity-check the caller's compact identity against the baseline;
+    // a mismatch here is a protocol error on the Typhoon side.
+    if baseline.dev != exp_dev || baseline.ino != exp_ino || baseline.mode != exp_mode {
+        return err_reason("identity token does not match the file on disk");
+    }
 
     // Writability probe. `O_RDWR | O_NOFOLLOW` rejects `0o444` for
     // non-root; `geteuid() == 0` plus the earlier mode check covers
@@ -526,19 +650,15 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         return err_tag(e);
     }
     let vg = RawFdGuard(verify_fd);
-    // Immediately confirm the open resolved to the same inode as our
-    // `fstatat`: a swap between the two syscalls would leave us writing
-    // to someone else's file through a legal-looking fd.
+    // Immediately confirm the open resolved to the same inode — AND
+    // the same full baseline — as our `fstatat`: a swap between the
+    // two syscalls would otherwise leave us writing to someone else's
+    // file through a legal-looking fd.
     let probe_st = match fstat_fd(vg.0) {
         Ok(s) => s,
         Err(e) => return err_tag(e),
     };
-    if (probe_st.st_mode & libc::S_IFMT) != libc::S_IFREG
-        || (probe_st.st_dev as u64) != exp_dev
-        || (probe_st.st_ino as u64) != exp_ino
-        || ((probe_st.st_mode & 0o7777) as u32) != exp_mode
-        || probe_st.st_nlink != 1
-    {
+    if !baseline.matches(&probe_st) {
         return err_reason("file changed on disk during formatting");
     }
     // Refuse any file with an ACL beyond the basic owner/group/other
@@ -549,20 +669,21 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         return err_reason("refusing to replace file with extended ACL");
     }
 
-    // Create a 0o700 private staging directory next to the source so the
-    // replacement content is never readable by other users on the
-    // system, even transiently. `create_stage_dir` normalises a
-    // setgid-inherited `02700` mode and refuses a directory that
-    // carries an inherited extended ACL.
+    // Create a 0o700 (or 0o2700 under a setgid parent) private staging
+    // directory next to the source so the replacement content is
+    // never readable by other users on the system, even transiently.
     let mut stage = match create_stage_dir(parent) {
         Ok(v) => v,
         Err(e) => return err_tag(e),
     };
 
-    // Create the output file inside the staging directory as `out`. If
-    // this fails nothing new has been added to the staging directory —
-    // `created_out` stays `false` so cleanup never unlinks an `out`
-    // entry we did not make (e.g. one a racer dropped there).
+    fire("before_create_out");
+
+    // Create the output file inside the staging directory as `out`.
+    // If this fails, nothing new has been added to the staging
+    // directory — `created_out` stays `false` so cleanup never tries
+    // to `unlinkat` an `out` entry we did not make (a racer may have
+    // dropped one there).
     let out_name: &[u8] = b"out\0";
     // SAFETY: `stage.dir_fd.0` is a valid dir fd; `out_name` is NUL-terminated.
     let tmp_fd = unsafe {
@@ -580,22 +701,28 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     let tmp_guard = RawFdGuard(tmp_fd);
     stage.created_out = true;
 
-    // Record the fresh `out`'s identity so cleanup can later refuse to
-    // unlink a different inode that may have replaced it.
-    let out_st = match fstat_fd(tmp_guard.0) {
+    // Now that `out` exists, strip the setgid bit from the staging
+    // directory (if a setgid parent made us inherit it) so cleanup
+    // rules out group access to the empty dir.
+    if let Err(e) = clear_stage_setgid(&stage) {
+        drop(tmp_guard);
+        return abort_with(parent, &stage, e);
+    }
+    stage.has_setgid = false;
+
+    // Record the fresh `out`'s identity (not yet the full baseline —
+    // we are about to `fchown`/`fchmod`, which updates times).
+    let out_st_initial = match fstat_fd(tmp_guard.0) {
         Ok(s) => s,
         Err(e) => {
             drop(tmp_guard);
             return abort_with(parent, &stage, e);
         }
     };
-    stage.out_ident = Some(Ident {
-        dev: out_st.st_dev as u64,
-        ino: out_st.st_ino as u64,
-    });
+    stage.out_meta = Some(BaselineMeta::from_stat(&out_st_initial));
     // An inherited default ACE on a POSIX filesystem would be stamped
-    // onto this new file at creation time; refuse before any content is
-    // written so no bytes ever land under an ACL we would then drop.
+    // onto this new file at creation time; refuse before any content
+    // is written so no bytes ever land under an ACL we would then drop.
     if has_extended_acl(tmp_guard.0) {
         drop(tmp_guard);
         return abort_with_reason(
@@ -609,9 +736,11 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         drop(tmp_guard);
         return abort_with(parent, &stage, e);
     }
-    // Propagate the original ownership — the staging file is created as
-    // the effective uid/gid; if the source belongs to someone else we
-    // `fchown` here (root only; unprivileged users would get `EPERM`).
+    fire("after_write_out");
+
+    // Propagate the original ownership — the staging file was created
+    // under the staging directory (possibly setgid → auto-inheriting
+    // the parent's gid). If anything differs, `fchown` now.
     let mut tmp_st = match fstat_fd(tmp_guard.0) {
         Ok(s) => s,
         Err(e) => {
@@ -619,9 +748,9 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
             return abort_with(parent, &stage, e);
         }
     };
-    if tmp_st.st_uid != orig_uid || tmp_st.st_gid != orig_gid {
+    if tmp_st.st_uid != baseline.uid || tmp_st.st_gid != baseline.gid {
         // SAFETY: `tmp_guard.0` is open.
-        if unsafe { libc::fchown(tmp_guard.0, orig_uid, orig_gid) } != 0 {
+        if unsafe { libc::fchown(tmp_guard.0, baseline.uid, baseline.gid) } != 0 {
             let e = crate::errno::get();
             drop(tmp_guard);
             return abort_with(parent, &stage, e);
@@ -633,7 +762,7 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
                 return abort_with(parent, &stage, e);
             }
         };
-        if tmp_st.st_uid != orig_uid || tmp_st.st_gid != orig_gid {
+        if tmp_st.st_uid != baseline.uid || tmp_st.st_gid != baseline.gid {
             drop(tmp_guard);
             return abort_with_reason(parent, &stage, "could not restore owner/group");
         }
@@ -647,7 +776,7 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         }
     }
     // SAFETY: `tmp_guard.0` is open.
-    if unsafe { libc::fchmod(tmp_guard.0, (orig_mode & 0o777) as libc::mode_t) } != 0 {
+    if unsafe { libc::fchmod(tmp_guard.0, (baseline.mode & 0o777) as libc::mode_t) } != 0 {
         let e = crate::errno::get();
         drop(tmp_guard);
         return abort_with(parent, &stage, e);
@@ -659,7 +788,7 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
             return abort_with(parent, &stage, e);
         }
     };
-    if (tmp_st.st_mode & 0o777) as u32 != (orig_mode & 0o777)
+    if (tmp_st.st_mode & 0o777) as u32 != (baseline.mode & 0o777)
         || (tmp_st.st_mode & libc::S_IFMT) != libc::S_IFREG
         || tmp_st.st_nlink != 1
     {
@@ -674,6 +803,9 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
             "staging file inherited extended ACL after fchmod",
         );
     }
+    // Lock in the full baseline for the final-rename `fstatat`: the
+    // file is now in its exact publish shape.
+    stage.out_meta = Some(BaselineMeta::from_stat(&tmp_st));
     // SAFETY: `into_raw` transfers ownership.
     if unsafe { libc::close(tmp_guard.into_raw()) } != 0 {
         let e = crate::errno::get();
@@ -684,24 +816,19 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
     // halves: one `fstat` *before* `read_all`, then `read_all` against
     // the same fd, then a second `fstat` after. An in-place rewrite
     // that preserves the file size would otherwise sneak past a single
-    // final check — the (mtime, ctime, size) triple bracketing the read
-    // catches it. `fstatat(parent, base)` on top confirms the directory
-    // entry currently resolves to the same inode — catching a
-    // concurrent unlink/relink.
-    //
-    // This is still best-effort, not an atomic CAS: a racer may slip
-    // between the second `fstat` and the `renameat` below. POSIX
-    // offers no primitive to make that window zero.
+    // final check — the `BaselineMeta.matches` tuple catches it. The
+    // final `fstatat(parent, base)` on the directory entry confirms
+    // the entry currently resolves to the same inode — catching a
+    // concurrent unlink/relink. `baseline.matches` compares *every*
+    // field including uid/gid, so a gid-only change aborts.
     let pre_vst = match fstat_fd(vg.0) {
         Ok(s) => s,
         Err(e) => return abort_with(parent, &stage, e),
     };
-    if !identity_matches(
-        &pre_vst, exp_dev, exp_ino, exp_mode, orig_dev, orig_ino, true, None,
-    ) {
+    if !baseline.matches(&pre_vst) {
         return abort_with_reason(parent, &stage, "file changed on disk during formatting");
     }
-    let pre_meta = ProbeMeta::from_stat(&pre_vst);
+    fire("during_reread");
     let cur_bytes = match read_all(vg.0) {
         Ok(b) => b,
         Err(e) => return abort_with(parent, &stage, e),
@@ -713,16 +840,7 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         Ok(s) => s,
         Err(e) => return abort_with(parent, &stage, e),
     };
-    if !identity_matches(
-        &post_vst,
-        exp_dev,
-        exp_ino,
-        exp_mode,
-        orig_dev,
-        orig_ino,
-        true,
-        Some(&pre_meta),
-    ) {
+    if !baseline.matches(&post_vst) {
         return abort_with_reason(parent, &stage, "file changed on disk during formatting");
     }
     if has_extended_acl(vg.0) {
@@ -734,13 +852,27 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         Ok(s) => s,
         Err(e) => return abort_with(parent, &stage, e),
     };
-    if dir_st.st_dev != orig_dev
-        || dir_st.st_ino != orig_ino
-        || (dir_st.st_mode & 0o7777) as u32 != orig_mode
-        || dir_st.st_nlink != 1
-    {
+    if !baseline.matches(&dir_st) {
         return abort_with_reason(parent, &stage, "file changed on disk during formatting");
     }
+    // Final gate on `out` itself — `fstatat(stage_dir_fd, "out", ...)`
+    // immediately before `renameat`. A racer that replaced our `out`
+    // entry (via `renameat2` from another process or a FUSE mount
+    // that swapped the inode) must be refused with the staging dir
+    // left alone (do not delete the substitute).
+    let out_meta = stage.out_meta.expect("out_meta was recorded after fchmod");
+    let out_check = match fstatat_nofollow(stage.dir_fd.0, out_name) {
+        Ok(s) => s,
+        Err(e) => return abort_with(parent, &stage, e),
+    };
+    if !out_meta.matches(&out_check) {
+        // Substituted `out` — refuse to publish AND do not delete
+        // whatever the racer dropped there. The staging dir leaks on
+        // purpose; a fresh run will not touch it either (its name is
+        // random hex).
+        return err_reason("staging file replaced before rename");
+    }
+    fire("before_rename");
 
     // Publish by renaming `<stage_dir>/out -> <parent>/<base>`.
     // SAFETY: all four arguments are valid.
@@ -756,13 +888,30 @@ pub unsafe extern "C" fn typhoon_fmt_replace_file(
         let e = crate::errno::get();
         return abort_with(parent, &stage, e);
     }
-    // The `out` entry no longer exists; take down the staging directory.
-    // After a successful `renameat` the file is already in canonical
-    // form on disk, so a failed `unlinkat` of the empty staging dir is
-    // *not* a rewrite error — it's a janitorial warning that we surface
-    // with a distinct `"W:"` tag so the Typhoon side can reach the
-    // user without reverting the file.
+    // The `out` entry no longer exists; take down the staging
+    // directory. After a successful `renameat` the file is already in
+    // canonical form on disk, so a failed `unlinkat` of the empty
+    // staging dir is *not* a rewrite error — it is a janitorial
+    // warning that we surface with a distinct `"W:"` tag so the
+    // Typhoon side can reach the user without reverting the file.
     stage.created_out = false;
+    stage.out_meta = None;
+    fire("before_post_publish_cleanup");
+    // Verify (dev, ino) against our recorded identity before deleting.
+    let name_ident = fstatat_nofollow(parent, &stage.name).ok();
+    let stage_still_ours = match name_ident {
+        Some(s) => (s.st_dev as u64) == stage.ident.dev && (s.st_ino as u64) == stage.ident.ino,
+        None => false,
+    };
+    if !stage_still_ours {
+        // The staging directory name has been replaced by something
+        // else (or has been removed). We refuse to `unlinkat` by
+        // name — the entry is no longer ours — and surface a `W:`
+        // warning so the Typhoon side can disclose it.
+        return alloc_c_str(
+            b"W:published, but failed to clean staging dir: staging entry replaced mid-flight",
+        );
+    }
     // SAFETY: parent + stage_name valid.
     if unsafe { libc::unlinkat(parent, stage.name.as_ptr().cast(), libc::AT_REMOVEDIR) } != 0 {
         let e = crate::errno::get();
