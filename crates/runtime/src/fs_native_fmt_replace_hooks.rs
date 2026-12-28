@@ -44,6 +44,7 @@ pub(crate) struct Hooks {
     pub first_fstat_calls: u32,
     pub first_fstat_armed: bool,
     pub cleanup_stat_errno: Option<libc::c_int>,
+    pub inject_staging_acl: bool,
 }
 
 thread_local! {
@@ -150,6 +151,24 @@ pub(crate) fn set_inject_cleanup_stat_errno(e: libc::c_int) {
 
 pub(crate) fn injected_cleanup_stat() -> Option<libc::c_int> {
     HOOKS.with(|cell| cell.borrow().cleanup_stat_errno)
+}
+
+/// Make the post-create staging-ACL probe report "extended ACL
+/// present" once without running the real xattr/`acl_get_fd_np`
+/// syscall. Flipped back to `false` once consumed so only the
+/// post-create probe sees it — later probes (pin reverify, pre-rename)
+/// stay real.
+pub(crate) fn set_inject_staging_acl() {
+    HOOKS.with(|cell| cell.borrow_mut().inject_staging_acl = true);
+}
+
+pub(crate) fn take_injected_staging_acl() -> bool {
+    HOOKS.with(|cell| {
+        let mut h = cell.borrow_mut();
+        let v = h.inject_staging_acl;
+        h.inject_staging_acl = false;
+        v
+    })
 }
 
 pub(crate) fn clear_hooks() {

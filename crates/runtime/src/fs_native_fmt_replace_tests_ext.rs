@@ -11,7 +11,7 @@ use std::path::Path;
 
 use super::super::{
     FirstFstatInjection, HookPoint, first_fstat_attempts, set_hook, set_inject_cleanup_stat_errno,
-    set_inject_first_fstat,
+    set_inject_first_fstat, set_inject_staging_acl,
 };
 use super::{Scratch, call_replace, locate_temp_file, read_snapshot, write_file};
 
@@ -81,7 +81,16 @@ fn first_fstat_permanent_eio_retains_file_and_discloses_name() {
     let (ident, content) = read_snapshot(&p);
     set_inject_first_fstat(FirstFstatInjection::PermanentEio);
     let r = call_replace(&p, &ident, &content, "new\n");
-    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
+    let eio_prefix = format!("E:{}:", libc::EIO);
+    assert!(
+        r.starts_with(&eio_prefix),
+        "want exact E:{}: prefix, got {r:?}",
+        libc::EIO,
+    );
+    assert!(
+        r.contains("other error"),
+        "EIO maps to IoErrKind::Other → 'other error', got {r:?}",
+    );
     assert!(
         r.contains("staging file retained: identity could not be verified"),
         "want identity-retained reason, got {r:?}",
@@ -170,17 +179,12 @@ fn cleanup_stat_injection_enoent_has_no_cleanup_suffix() {
     );
     set_inject_cleanup_stat_errno(libc::ENOENT);
     let r = call_replace(&p, &ident, &content, "new\n");
-    assert!(
-        r.starts_with("E:") && r.contains("file changed on disk"),
-        "want primary file-changed reason, got {r:?}",
-    );
-    assert!(
-        !r.contains("cleanup stat failed"),
-        "ENOENT must NOT chain 'cleanup stat failed:', got {r:?}",
-    );
-    assert!(
-        !r.contains("cleanup skipped"),
-        "ENOENT must NOT chain 'cleanup skipped:', got {r:?}",
+    // ENOENT on the cleanup `fstatat` means the staging entry is
+    // already gone: `abort_with_reason` returns `err_reason(reason)`
+    // verbatim, with no numeric errno field and no cleanup suffix.
+    assert_eq!(
+        r, "E:file changed on disk during formatting",
+        "ENOENT cleanup must emit the primary reason alone, got {r:?}",
     );
     if let Some(name) = find_staging_leaf(dir.path()) {
         let _ = std::fs::remove_file(dir.path().join(&name));
@@ -261,27 +265,54 @@ fn pin_open_failure_chains_cleanup_error() {
         }),
     );
     set_inject_cleanup_stat_errno(libc::EACCES);
+    let decoy_path = dir.path().join(".tyfmt-decoy-target");
     let r = call_replace(&p, &ident, &content, "new\n");
-    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
-    // ELOOP from openat(O_NOFOLLOW): the primary errno carries the
-    // real system message; the cleanup injection appends its suffix.
+    let eloop_prefix = format!("E:{}:", libc::ELOOP);
+    assert!(
+        r.starts_with(&eloop_prefix),
+        "want exact E:{}: prefix for ELOOP, got {r:?}",
+        libc::ELOOP,
+    );
     assert!(
         r.contains("cleanup stat failed: permission denied"),
         "want cleanup-stat-failed suffix, got {r:?}",
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "source intact");
-    // Remove the symlink + decoy so Scratch::drop can tear down.
-    if let Some(name) = find_staging_leaf(dir.path()) {
-        let _ = std::fs::remove_file(dir.path().join(&name));
-    }
-    let _ = std::fs::remove_file(dir.path().join(".tyfmt-decoy-target"));
+    // The injected EACCES stopped cleanup before any unlink, so the
+    // symlink the hook planted at the staging name must still be a
+    // symlink pointing at the decoy — and the decoy's bytes must be
+    // the ones the hook wrote.
+    let name = find_staging_leaf(dir.path()).expect("staging symlink retained");
+    let staging_path = dir.path().join(&name);
+    let ft = std::fs::symlink_metadata(&staging_path)
+        .expect("symlink_metadata on retained staging entry")
+        .file_type();
+    assert!(
+        ft.is_symlink(),
+        "retained staging entry must still be a symlink, got {ft:?}",
+    );
+    let target = std::fs::read_link(&staging_path).expect("read_link on retained staging entry");
+    assert_eq!(
+        target, decoy_path,
+        "retained symlink must still point at the decoy",
+    );
+    assert_eq!(
+        std::fs::read(&decoy_path).unwrap(),
+        b"DECOY\n",
+        "decoy bytes must survive the aborted rewrite",
+    );
+    let _ = std::fs::remove_file(&staging_path);
+    let _ = std::fs::remove_file(&decoy_path);
 }
 
 #[test]
 fn close_error_before_rename_aborts_and_cleans_strictly() {
     // The `EIO` injection into the explicit `close(write_fd)` makes
-    // the abort chain report `E:EIO:i/o error`, the source bytes and
-    // `(dev, ino)` stay unchanged, and cleanup leaves zero leftovers.
+    // the abort chain report `E:<EIO>:other error` — the numeric
+    // errno (whatever `libc::EIO` is on this platform) followed by
+    // the `IoErrKind::Other` reason, since EIO maps to `Other` rather
+    // than a named kind. The source bytes and `(dev, ino)` stay
+    // unchanged, and cleanup leaves zero leftovers.
     use super::super::set_inject_close_error;
     let dir = Scratch::new("close-err-strict");
     let p = dir.join("a.ty");
@@ -356,5 +387,111 @@ fn staging_file_equal_length_overwrite_during_source_reread_is_refused() {
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"before\n");
     let _ = std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o700));
+    assert_no_staging_leftovers(dir.path());
+}
+
+#[test]
+fn inject_staging_acl_cleans_through_identity_path() {
+    // Simulate "fresh staging file inherited an extended ACL" via the
+    // test injection so the post-create ACL check surfaces its own
+    // reason and the identity-matched `cleanup_temp_file` unlinks the
+    // staging entry (we no longer route this through
+    // `AfterCreateNoIdent` — the first fstat already captured
+    // `(dev, ino)`).
+    let dir = Scratch::new("acl-clean");
+    let p = dir.join("a.ty");
+    write_file(&p, b"before\n");
+    let (ident, content) = read_snapshot(&p);
+    set_inject_staging_acl();
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
+    assert!(
+        r.contains("staging file inherited extended ACL"),
+        "want the ACL-specific reason, got {r:?}",
+    );
+    assert!(
+        !r.contains("cleanup"),
+        "identity-matched cleanup must leave no suffix, got {r:?}",
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "source intact");
+    assert_no_staging_leftovers(dir.path());
+}
+
+#[test]
+fn inject_staging_acl_chains_cleanup_stat_failed_suffix() {
+    // Same primary reason as above, plus an injected `EACCES` on the
+    // cleanup `fstatat`: the unified abort path surfaces the ACL
+    // reason followed by the chained `cleanup stat failed:` suffix.
+    let dir = Scratch::new("acl-clean-eacces");
+    let p = dir.join("a.ty");
+    write_file(&p, b"before\n");
+    let (ident, content) = read_snapshot(&p);
+    set_inject_staging_acl();
+    set_inject_cleanup_stat_errno(libc::EACCES);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
+    assert!(
+        r.contains("staging file inherited extended ACL"),
+        "want the ACL-specific reason, got {r:?}",
+    );
+    assert!(
+        r.contains("cleanup stat failed: permission denied"),
+        "want cleanup-stat-failed suffix after ACL abort, got {r:?}",
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "source intact");
+    // Cleanup fstat was swapped for EACCES — sweep the real staging
+    // entry by hand so Scratch::drop can tear the directory down.
+    if let Some(name) = find_staging_leaf(dir.path()) {
+        let _ = std::fs::remove_file(dir.path().join(&name));
+    }
+}
+
+#[test]
+fn mode_widened_before_pin_writes_zero_bytes() {
+    // In `BeforeOpenPin`, a racer `chmod`s the staging file from the
+    // kernel-authoritative 0o600 up to 0o644 and holds a read-only
+    // handle on it. `pin_fd` opens on the same inode, so the dev/ino
+    // identity still matches — but the full private-period recheck
+    // through the pin sees the 0o644 widening and refuses with
+    // "staging file changed before write" before any `write_all`
+    // runs. The read-only handle must then read zero bytes.
+    let dir = Scratch::new("pre-pin-widen");
+    let p = dir.join("a.ty");
+    write_file(&p, b"before\n");
+    let (ident, content) = read_snapshot(&p);
+    let parent = dir.path().to_path_buf();
+    use std::sync::{Arc, Mutex};
+    let reader_fd: Arc<Mutex<Option<std::fs::File>>> = Arc::new(Mutex::new(None));
+    let reader_slot = Arc::clone(&reader_fd);
+    set_hook(
+        HookPoint::BeforeOpenPin,
+        Box::new(move || {
+            if let Some((path, _, _, _)) = locate_temp_file(&parent) {
+                std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644))
+                    .expect("widen staging to 0o644");
+                let f = std::fs::File::open(&path).expect("open read-only handle on staging");
+                *reader_slot.lock().unwrap() = Some(f);
+            }
+        }),
+    );
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
+    assert!(
+        r.contains("staging file changed before write"),
+        "want pre-write refusal reason, got {r:?}",
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "source intact");
+    // The handle the hook held open must report zero bytes — a
+    // `write_all` would have landed before the pre-write gate caught
+    // the widening.
+    let mut f = reader_fd.lock().unwrap().take().expect("hook ran");
+    let mut buf: Vec<u8> = Vec::new();
+    use std::io::Read;
+    f.read_to_end(&mut buf).expect("read staging handle");
+    assert_eq!(
+        buf.len(),
+        0,
+        "pre-write refusal must leave the staging bytes empty, got {buf:?}",
+    );
     assert_no_staging_leftovers(dir.path());
 }

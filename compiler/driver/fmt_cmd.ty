@@ -95,10 +95,10 @@ fn is_skipped_dir_name(name: str) -> bool {
     return False;
 }
 
-# Joins `dir` and `name` as a path with the slash rules this driver needs:
-# an empty `dir` falls through to `name`, `"/"` yields `"/<name>"`, and a
-# trailing slash on `dir` is preserved. We keep this local because
-# `support.path.join` normalises away cases this driver actually depends on.
+# Joins `dir` and `name` as a path with the exact slash rules this driver
+# needs: an empty `dir` falls through to `name`, `"/"` yields `"/<name>"`,
+# and a trailing slash on `dir` is preserved verbatim so the walker's
+# refusal of trailing-slash symlinks still fires at the composed path.
 fn join_path(dir: str, name: str) -> str {
     if dir == "" {
         return name;
@@ -726,8 +726,8 @@ pub fn run(req: FmtRequest) -> Result<int, Failure> {
     return Ok(0);
 }
 
-# Returns the "flip" for a decimal token: differs by one everywhere
-# except on `"0"`, which flips to `"1"`. Used to build single-field
+# Returns a decimal token that cannot equal the input: `"0"` flips to
+# `"1"`, every other input flips to `"0"`. Used to build single-field
 # `(dev, ino)` mismatches whose other field matches the real file.
 fn flip_token(t: str) -> str {
     if t == "0" {
@@ -747,12 +747,28 @@ fn single_field_cands(display: str, real_dev: str, real_ino: str) -> list<Candid
 # The identity-threading body. Returns `Err` with a specific reason on
 # any contract violation; the outer entry point reports `Err` on
 # stderr and runs `dir.cleanup()` before exiting.
-fn identity_self_test_body(root: str) -> Result<None, str> {
+fn identity_self_test_body(raw_root: str) -> Result<None, str> {
+    # `make_temp_dir` may land under a symlink (macOS has `/var` and
+    # `/tmp` as symlinks to the real paths) — the walker refuses
+    # symlinks, so canonicalize *inside* the body so the outer caller
+    # always reaches `dir.cleanup()` even when this step fails.
+    let canon_r = fs.canonicalize(raw_root);
+    if canon_r is Err {
+        return Err(f"canonicalize temp dir: {canon_r.message()}");
+    }
+    let root: str = canon_r;
     let p = path_util.join(root, "a.ty");
     # Non-canonical source so `--check` surfaces the file in the
     # `would_change` tally rather than reporting a no-op.
-    fs.write_text(p, "fn main(){let x=1;}\n").expect("write a.ty");
-    let orig_bytes = fs.read_bytes(p).expect("read a.ty");
+    let w_r = fs.write_text(p, "fn main(){let x=1;}\n");
+    if w_r is Err {
+        return Err(f"write a.ty: {w_r.message()}");
+    }
+    let orig_r = fs.read_bytes(p);
+    if orig_r is Err {
+        return Err(f"read a.ty: {orig_r.message()}");
+    }
+    let orig_bytes: bytes = orig_r;
     # Real `(dev, ino)` for both the file and its parent, straight
     # from the inspect primitive — single-field mismatches only lie
     # about one of the two.
@@ -798,7 +814,12 @@ fn identity_self_test_body(root: str) -> Result<None, str> {
         if plain_f.text.find("entry changed during directory walk") < 0 {
             return Err(f"process_one plain wrong reason: {plain_f.text}");
         }
-        if fs.read_bytes(p).expect("read after plain") != orig_bytes {
+        let post_plain_r = fs.read_bytes(p);
+        if post_plain_r is Err {
+            return Err(f"read after plain: {post_plain_r.message()}");
+        }
+        let post_plain: bytes = post_plain_r;
+        if post_plain != orig_bytes {
             return Err("process_one must leave source bytes alone");
         }
         let check_tally = tally_new();
@@ -816,12 +837,28 @@ fn identity_self_test_body(root: str) -> Result<None, str> {
         if len(check_tally.out_paths) != 0 {
             return Err("refused Candidate must not populate --check tally");
         }
+        # A refused `--check` must also leave the source bytes alone —
+        # the identity gate protects the plain and the dry-run path
+        # equally.
+        let post_check_r = fs.read_bytes(p);
+        if post_check_r is Err {
+            return Err(f"read after --check: {post_check_r.message()}");
+        }
+        let post_check: bytes = post_check_r;
+        if post_check != orig_bytes {
+            return Err("process_one --check must leave source bytes alone");
+        }
     }
     # Deleted-file case: unlink the file and retry with the real
-    # tokens. `snapshot_path` now hits the read-error path — the Ok
-    # branch would mean the pre-snapshot identity check was dropped.
+    # tokens. The identity check runs immediately after the
+    # `read_nofollow` snapshot, so an unlinked file surfaces as a
+    # read-error on that snapshot; a successful Ok would mean the
+    # identity check had been dropped.
     let real_cand = Candidate(display=p, dev=real_file_dev, ino=real_file_ino);
-    fs.remove_file(p).expect("rm a.ty");
+    let rm_r = fs.remove_file(p);
+    if rm_r is Err {
+        return Err(f"rm a.ty: {rm_r.message()}");
+    }
     let del_tally = tally_new();
     let del_r = process_one(real_cand, req_plain, del_tally);
     if del_r is Ok {
@@ -830,6 +867,9 @@ fn identity_self_test_body(root: str) -> Result<None, str> {
     let del_f: Failure = del_r;
     if del_f.code != 1 {
         return Err(f"deleted-file process_one wrong code: {del_f.code}");
+    }
+    if del_f.text.find("cannot read") < 0 {
+        return Err(f"deleted-file process_one must name the read failure: {del_f.text}");
     }
     # Walker: each single-field-wrong `(expected_dev, expected_ino)`
     # must refuse with the exact directory-identity reason.
@@ -862,11 +902,7 @@ fn identity_self_test_body(root: str) -> Result<None, str> {
 # cleans up the temp dir before exiting — regardless of outcome.
 pub fn run_identity_self_tests() {
     let dir = driver_temp.make_temp_dir("typhoon-fmt-ident").expect("make temp dir");
-    # `make_temp_dir` may land under a symlink (macOS has `/var` and
-    # `/tmp` as symlinks to the real paths) — the walker refuses
-    # symlinks, so always resolve to a canonical path first.
-    let root = fs.canonicalize(dir.path()).expect("canonicalize temp dir");
-    let result = identity_self_test_body(root);
+    let result = identity_self_test_body(dir.path());
     dir.cleanup().expect("cleanup temp dir");
     if result is Err {
         let msg: str = result;
