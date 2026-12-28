@@ -854,12 +854,12 @@ def is_archive(path: Path) -> bool:
     try:
         # Without O_NONBLOCK this would wait for somebody to write to a pipe.
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            return stat.S_ISREG(os.fstat(descriptor).st_mode) and os.read(descriptor, 8) == b"!<arch>\n"
+        finally:
+            os.close(descriptor)
     except OSError:
         return False
-    try:
-        return stat.S_ISREG(os.fstat(descriptor).st_mode) and os.read(descriptor, 8) == b"!<arch>\n"
-    finally:
-        os.close(descriptor)
 
 
 def find_gc_library(env: dict[str, str]) -> Path:
@@ -1493,6 +1493,9 @@ class Fixture:
         self.summary = root / "summary.md"
         self.stderr = ""
         self.server = FakeServer()
+        # The stand-in for the compiler looks for the library that these name, which
+        # is no business of the tests that do not set them.
+        env = {k: v for k, v in os.environ.items() if k not in ("TYPHOON_GC_LIB", "TYPHOON_GC_LIB_DIR")}
         self.config = Config(
             stage0=root / "stage0",
             compare_stage0_ir=True,
@@ -1500,7 +1503,7 @@ class Fixture:
             work_dir=self.work,
             require_binary=True,
             golden=True,
-            env={**os.environ, **DIRTY_ENV, "TYPHOON_REQUIRE_PID_NS": "1", "FAKE_DIR": str(root)},
+            env={**env, **DIRTY_ENV, "TYPHOON_REQUIRE_PID_NS": "1", "FAKE_DIR": str(root)},
             root=root,
             cargo=str(root / "cargo"),
             opener=https_opener(self.server),
@@ -1598,7 +1601,7 @@ class Fixture:
     ) -> subprocess.CompletedProcess[str]:
         """Runs this script as CI does, on the stand-ins."""
         self.set_plan(plan)
-        unset = ("GITHUB_ACTIONS", "TYPHOON_SEED_CACHE_DIR", "TYPHOON_CLANG", "TYPHOON_GC_LIB", "TYPHOON_GC_LIB_DIR")
+        unset = ("GITHUB_ACTIONS", "TYPHOON_SEED_CACHE_DIR", "TYPHOON_CLANG")
         base = {k: v for k, v in self.config.env.items() if k not in unset}
         start = ("--stage0", self.config.stage0) if stage0 is None else stage0
         argv = [sys.executable, os.path.abspath(__file__), *start, "--runtime-lib", self.config.runtime_lib]
@@ -2511,6 +2514,68 @@ def test_gc_library_is_a_file(fixture: Fixture) -> None:
         expect(find_gc_library({}) == link / GC_LIBRARY)
 
 
+def test_gc_library_errors(fixture: Fixture) -> None:
+    """A library that cannot be read is none, at whatever step that shows."""
+    from unittest import mock
+
+    root = fixture.root
+    bad = root / "bad"
+    bad.mkdir()
+    path = bad / GC_LIBRARY
+    path.write_text("!<arch>\n")
+    inode, fstat = path.stat().st_ino, os.fstat
+    for name in ("fstat", "read", "close"):
+        real = getattr(os, name)
+        failures = []
+
+        def failing(descriptor: int, *rest: int) -> object:
+            failed = fstat(descriptor).st_ino == inode
+            result = real(descriptor, *rest)
+            if failed:
+                failures.append(descriptor)
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return result
+
+        with mock.patch.object(os, name, failing), mock.patch.dict(globals(), GC_DIRS=(str(bad), str(root))):
+            expect(not is_archive(path), name)
+            expect(find_gc_library({}) == root / GC_LIBRARY, name)
+            message = f"TYPHOON_GC_LIB is {str(path)!r}, but {path} is not a static library"
+            refused(message, find_gc_library, {"TYPHOON_GC_LIB": str(path)})
+        expect(len(failures) == 3, (name, failures))
+        for descriptor in failures:
+            expect(not is_open(descriptor), f"{name}: the file was left open")
+    expect(is_archive(path))
+
+
+def is_open(descriptor: int) -> bool:
+    try:
+        os.fstat(descriptor)
+    except OSError:
+        return False
+    return True
+
+
+def test_gc_settings_of_the_caller(fixture: Fixture) -> None:
+    """What the environment of the self-test names is not looked for by the tests."""
+    from unittest import mock
+
+    root = fixture.root / "inner"
+    root.mkdir()
+    settings = {"TYPHOON_GC_LIB": "./deps/gc/libgc.a", "TYPHOON_GC_LIB_DIR": "./deps/gc"}
+    for name, value in settings.items():
+        with mock.patch.dict(os.environ, {**dict.fromkeys(settings, ""), name: value}):
+            with tempfile.TemporaryDirectory(dir=root) as directory:
+                inner = Fixture(Path(directory))
+                inner.passes()
+                expect(not (inner.root / "collectors").exists(), name)
+                inner.passes(golden=False, stage0=inner.ir())
+                done = inner.command_line("--skip-golden")
+                expect(done.returncode == 0, done)
+                # A test that wants one sets it.
+                changed = {**inner.config.env, name: value}
+                inner.fails("", "stage0 emit-ir exited with status 91", env=changed)
+
+
 def test_ir_gc_library(fixture: Fixture) -> None:
     """Every stage links the library that stage0 was linked with, wherever the
     script was started and however the library was given."""
@@ -3122,6 +3187,8 @@ def self_test() -> int:
         test_command_line,
         test_gc_library,
         test_gc_library_is_a_file,
+        test_gc_library_errors,
+        test_gc_settings_of_the_caller,
         test_ir_gc_library,
         test_ir_run,
         test_ir_differs,
