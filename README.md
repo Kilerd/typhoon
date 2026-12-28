@@ -413,15 +413,16 @@ mtime_ns, ctime_ns`), restores the original `(uid, gid, mode)`,
 re-stats both staging file and source, then publishes with `renameat`
 — a successful rename consumes the staging entry atomically. A file
 whose output matches its current bytes is left untouched (its mtime
-is preserved). Every error path runs a single cleanup pass that
-compares the staging entry's `(dev, ino)` against the identity we
-captured at creation and refuses to unlink anything that no longer
-matches (a racer-substituted entry stays in place and is surfaced as
-a chained `cleanup skipped:` reason in the returned error; a
-post-create `fstat` failure that never yielded a `(dev, ino)` leaves
-the staging entry on disk under its visible name and surfaces a
-`staging file retained: identity could not be verified (<name>)`
-reason). The formatter
+is preserved). Once creation captures a staging identity, every
+error path runs a single cleanup pass that compares the staging
+entry's `(dev, ino)` against the captured identity and refuses to
+unlink anything that no longer matches (a racer-substituted entry
+stays in place and is surfaced as a chained `cleanup skipped:`
+reason in the returned error). If the initial post-create `fstat`
+fails before any `(dev, ino)` is captured, the staging entry is
+left on disk under its visible name and surfaced as
+`staging file retained: identity could not be verified (<name>)`.
+The formatter
 refuses to replace a read-only source file, a file with more than one
 hard link, a file carrying an extended ACL, a file with
 `setuid`/`setgid`/sticky bits set, and any path whose contents or

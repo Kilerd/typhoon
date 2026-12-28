@@ -410,7 +410,7 @@ pub(super) fn fmt_reads_through_search_only_ancestor(cc: &Compiler) {
     // only open mode the walker would have needed `O_RDONLY` on the
     // ancestor and failed with `EACCES` under an unprivileged caller.
     // The immediate parent of the file stays writable so the atomic
-    // rewrite can create its staging directory next to the source.
+    // rewrite can create its staging file next to the source.
     let dir = Scratch::new("fmt-searchonly");
     let root = canon_root(&dir);
     let outer = root.join("outer");

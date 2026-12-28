@@ -419,7 +419,7 @@ fn t_default_value_with_generics() {
     # is covered by the `explicitly spaced closers` case below —
     # that one re-lexes as two distinct `Gt` tokens.
     check(
-        "nested generic close (>>) in a return type",
+        "nested generic close (>>) in a parameter type",
         "fn f(xs: list<list<int>>) -> int { return 0; }\n",
         "fn f(xs: list<list<int>>) -> int { return 0; }\n",
     );
