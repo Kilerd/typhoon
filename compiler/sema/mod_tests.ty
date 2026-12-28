@@ -161,7 +161,7 @@ fn test_repeated_uses() {
 
 fn test_std_items() {
     let table = StdTable.new();
-    t.check_true(len(table.items) == 41, "the number of virtual items");
+    t.check_true(len(table.items) == 42, "the number of virtual items");
     t.check_true(table.has_module("std.fs") and not table.has_module("std.json"), "virtual modules");
     t.check_true(table.is_native_only_module("std.net"), "std.net is native-only");
     t.check_true(not table.is_native_only_module("std.fs"), "std.fs is not");

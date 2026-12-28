@@ -7,8 +7,13 @@ use super::posix::{
     EnvStorage, PollIoError, build_envp, checked_append, create_process_pipe, decode_code,
     decode_exit_code, decode_signal, decode_success, env_key, poll_io,
 };
-use super::validate_and_prepare;
-use crate::io::IoErrKind;
+use super::{
+    TyCommand, TyOutput, prepare_command, ptr_list_slice, ty_process_cmd_arg,
+    ty_process_cmd_args_bytes, ty_process_cmd_output, ty_process_command, validate_and_prepare,
+};
+use crate::bytes::{bytes_from_slice, bytes_slice};
+use crate::io::{IoErrKind, build_args_bytes_list, ty_io_error_message};
+use crate::{TyList, str_bytes, str_new};
 
 #[test]
 fn decode_wait_status_exit_and_signal() {
@@ -177,4 +182,101 @@ fn checked_append_appends_bytes() {
     assert_eq!(dst, b"hello world");
     // Confirm Oom variant is constructible for error-path coverage.
     let _: PollIoError = PollIoError::Oom;
+}
+
+/// A `Command` that runs `program`.
+fn command(program: &str) -> *mut TyCommand {
+    // SAFETY: `str_new` returns a well-formed `str`.
+    unsafe { ty_process_command(str_new(program.as_bytes())) }
+}
+
+/// The arguments `cmd` would start its program with, the name left out.
+fn arguments(cmd: *const TyCommand) -> Vec<Vec<u8>> {
+    // SAFETY: Every caller passes a command made by `command`.
+    let Ok(prepared) = (unsafe { prepare_command(cmd) }) else {
+        panic!("the command is refused");
+    };
+    let args = prepared.argv_storage.iter().skip(1);
+    args.map(|arg| arg.as_bytes().to_vec()).collect()
+}
+
+/// `Command.arg_bytes(arg)`, which the compiler lowers to `ty_process_cmd_arg`.
+fn arg_bytes(cmd: *mut TyCommand, arg: &[u8]) {
+    // SAFETY: `cmd` is a valid command, and `arg` readable for its length.
+    let same = unsafe { ty_process_cmd_arg(cmd, arg.as_ptr(), arg.len() as i64) };
+    assert_eq!(same, cmd);
+}
+
+/// `Command.args_bytes(items)`.
+fn args_bytes(cmd: *mut TyCommand, items: *const TyList) {
+    // SAFETY: `cmd` is a valid command, and `items` a valid `list<bytes>`.
+    let same = unsafe { ty_process_cmd_args_bytes(cmd, items) };
+    assert_eq!(same, cmd);
+}
+
+#[test]
+fn raw_arguments_keep_every_byte_and_their_order() {
+    let every_byte: Vec<u8> = (1..=255).collect();
+    let cmd = command("/bin/echo");
+    arg_bytes(cmd, b"caf\xE9");
+    args_bytes(cmd, build_args_bytes_list(&[b"", b"\xFF\xFE", b""]));
+    args_bytes(cmd, build_args_bytes_list(&[]));
+    arg_bytes(cmd, b"");
+    arg_bytes(cmd, &every_byte);
+    let expected: [&[u8]; 6] = [b"caf\xE9", b"", b"\xFF\xFE", b"", b"", &every_byte];
+    assert_eq!(arguments(cmd), expected);
+}
+
+#[test]
+fn raw_arguments_are_copied_when_they_are_added() {
+    let items = build_args_bytes_list(&[b"one", b"two"]);
+    let cmd = command("/bin/echo");
+    args_bytes(cmd, items);
+    // SAFETY: `items` is a list of two `bytes` of three bytes each.
+    unsafe {
+        let first = ptr_list_slice(items)[0] as *mut TyList;
+        (*first).data.write(b'X');
+        assert_eq!(bytes_slice(first), b"Xne");
+        (*items).len = 0;
+    }
+    assert_eq!(arguments(cmd), [b"one", b"two"]);
+    // The same list may be added again, as it is by then.
+    args_bytes(cmd, items);
+    assert_eq!(arguments(cmd), [b"one", b"two"]);
+}
+
+/// Not cut off at the NUL, and no panic: `output` returns the error that a NUL
+/// in the argument of `Command.arg` has always given.
+#[test]
+fn raw_arguments_with_a_nul_are_refused_before_anything_runs() {
+    let marker = std::env::temp_dir().join(format!("ty-nul-args-{}", std::process::id()));
+    let script = format!("touch '{}'", marker.display());
+    let last: [&[u8]; 4] = [b"\0", b"a\0b", b"\0a", b"caf\xE9\0"];
+    for with_nul in last {
+        for one_by_one in [true, false] {
+            let cmd = command("/bin/sh");
+            for arg in [b"-c", script.as_bytes(), b"sh"] {
+                arg_bytes(cmd, arg);
+            }
+            if one_by_one {
+                arg_bytes(cmd, b"fine");
+                arg_bytes(cmd, with_nul);
+            } else {
+                args_bytes(cmd, build_args_bytes_list(&[b"fine", with_nul]));
+            }
+            let mut out: *mut TyOutput = std::ptr::null_mut();
+            // SAFETY: `cmd` is a valid command and `out` a writable slot; the
+            // error is a valid record with a `str` in it.
+            let message = unsafe {
+                let error = ty_process_cmd_output(cmd, &mut out);
+                assert!(!error.is_null(), "{with_nul:?} was accepted");
+                str_bytes(ty_io_error_message(error))
+            };
+            assert_eq!(message, b"run /bin/sh: other error");
+            assert!(out.is_null() && !marker.exists(), "the program was started");
+        }
+    }
+    // The list itself holds the bytes: only a process cannot.
+    // SAFETY: `bytes_from_slice` returns a valid `bytes`.
+    assert_eq!(unsafe { bytes_slice(bytes_from_slice(b"a\0b")) }, b"a\0b");
 }

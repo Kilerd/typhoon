@@ -26,6 +26,7 @@ pub fn signature(types: TypeArena, func: StdFn) -> tuple<list<int>, int> {
     let (text, data) = (types_defs.TYPE_STR, types_defs.TYPE_BYTES);
     match func {
         StdFn.EnvArgs => { return ([], types.list_of(text)); }
+        StdFn.EnvArgsBytes => { return ([], types.list_of(data)); }
         StdFn.EnvGet => { return ([text], types.optional_of(text)); }
         StdFn.EnvCurrentExe | StdFn.IoReadStdin => { return ([], io_result(types, text)); }
         StdFn.IoReadStdinBytes => { return ([], io_result(types, data)); }
@@ -129,10 +130,11 @@ fn process_signature(types: TypeArena, func: ProcessFn) -> tuple<list<int>, int>
     let (int_ty, text, data) = (types_defs.TYPE_INT, types_defs.TYPE_STR, types_defs.TYPE_BYTES);
     match func {
         ProcessFn.Command => { return ([text], command(types)); }
-        ProcessFn.CmdArg | ProcessFn.CmdStdin => {
+        ProcessFn.CmdArg | ProcessFn.CmdArgBytes | ProcessFn.CmdStdin => {
             return ([command(types), data], command(types));
         }
         ProcessFn.CmdArgs => { return ([command(types), types.list_of(text)], command(types)); }
+        ProcessFn.CmdArgsBytes => { return ([command(types), types.list_of(data)], command(types)); }
         ProcessFn.CmdEnv => { return ([command(types), text, text], command(types)); }
         ProcessFn.CmdEnvClear => { return ([command(types)], command(types)); }
         ProcessFn.CmdOutput => { return ([command(types)], io_result(types, output(types))); }

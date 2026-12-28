@@ -9,13 +9,17 @@ one that exists already (stage0):
 
 With `--seed`, stage0 is the compiler of an earlier release, the seed, which
 `.github/bootstrap-seed.json` pins by its SHA-256. With `--stage0` it is any
-compiler on this machine, by default `target/release/typhoon`.
+compiler on this machine, by default `target/release/typhoon`. With `--stage0-ir`
+it is linked here from the IR of the compiler, such as the `stage2.ll` that a run
+on another machine left: the IR is the same on every platform, so this is how to
+start on one that no release has a compiler for.
 
 The script requires that
-  1. every stage emits the same LLVM IR for `compiler/main.ty`, byte for byte.
-     A seed is left out of this, unless `--stage0-ir` is given: `compiler/` goes
-     on after the release, and a change to its code generator changes the IR.
-     `--no-stage0-ir` leaves out another stage0 as well;
+  1. every stage emits the same LLVM IR for `compiler/main.ty`, byte for byte,
+     which is also the IR given with `--stage0-ir`. A seed is left out of this,
+     unless `--compare-stage0-ir` is given: `compiler/` goes on after the release,
+     and a change to its code generator changes the IR. `--no-compare-stage0-ir`
+     leaves out another stage0 as well;
   2. stage2 and stage3 are the same executable (Linux only; elsewhere, or with
      `--observe-binary`, the hashes are reported without being required);
   3. stage1, stage2 and stage3 pass their own `--self-test`, stage1 also under
@@ -31,6 +35,7 @@ Usage:
     python3 .github/scripts/bootstrap.py --seed --skip-golden  # the stages only
     python3 .github/scripts/bootstrap.py --self-test           # test this script
     python3 .github/scripts/bootstrap.py --stage0 PATH         # from another compiler
+    python3 .github/scripts/bootstrap.py --stage0-ir PATH.ll   # from the IR of one
 
 Everything is built in `--work-dir`, always under the same names, so no path
 that finds its way into an executable changes from run to run. The executables,
@@ -77,12 +82,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ENTRY = "compiler/main.ty"
 DEFAULT_WORK_DIR = Path("/tmp/typhoon-bootstrap")
 STAGES = ("stage0", "stage1", "stage2", "stage3")
+# The IR that `--stage0-ir` gives, copied to `input.ll`.
+INPUT = "input"
 
 SEED_MANIFEST = REPO_ROOT / ".github" / "bootstrap-seed.json"
 # The platform of a release for each system and machine, as `uname` has them.
 SEED_TARGETS = {
     ("Linux", "x86_64"): "linux-x86_64",
     ("Linux", "amd64"): "linux-x86_64",
+    ("Linux", "aarch64"): "linux-aarch64",
+    ("Linux", "arm64"): "linux-aarch64",
     ("Darwin", "arm64"): "darwin-arm64",
     ("Darwin", "aarch64"): "darwin-arm64",
 }
@@ -90,6 +99,27 @@ SEED_TARGETS = {
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_ARCHIVE_BYTES = 64 << 20
 MAX_UNPACKED_BYTES = 128 << 20
+# And of the IR of the compiler, 32 MB.
+MAX_IR_BYTES = 256 << 20
+
+# What the compiler links every executable with, besides the runtime, as
+# compiler/driver/toolchain.ty has it: the libraries of each system, and where the
+# static Boehm GC is looked for.
+SYSTEM_LIBRARIES = {
+    "linux": ("-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"),
+    "darwin": ("-lSystem", "-lc", "-lm"),
+}
+GC_LIBRARY = "libgc.a"
+GC_DIRS = (
+    "/opt/homebrew/opt/bdw-gc/lib",
+    "/opt/homebrew/lib",
+    "/usr/local/opt/bdw-gc/lib",
+    "/usr/local/lib",
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/aarch64-linux-gnu",
+    "/usr/lib64",
+    "/usr/lib",
+)
 
 # GitHub answers with one redirect, to where it stores the files.
 REDIRECTS = frozenset((301, 302, 303, 307, 308))
@@ -159,8 +189,12 @@ def native_run(test: str) -> str:
     return f"{test} with stage2"
 
 
+# Only with `--stage0-ir`.
+LINK_STAGE0 = "link stage0 from its IR"
+
 # Every step that runs a command; each has a log named after it.
 STEPS = (
+    LINK_STAGE0,
     *(f"{stage} emit-ir" for stage in STAGES),
     *(f"{stage} build {target}" for stage, target in zip(STAGES, STAGES[1:])),
     *(f"{stage} --self-test" for stage in STAGES[1:]),
@@ -179,7 +213,7 @@ def log_name(step: str) -> str:
 # All that a run may leave in its work directory: these files, and directories
 # that hold only the files next to them. A stage that is killed leaves the
 # directory it links in, and in that the file it was about to move into place.
-WORK_FILES = frozenset((MARKER, *STAGES, *(f"{stage}.ll" for stage in STAGES)))
+WORK_FILES = frozenset((MARKER, *STAGES, *(f"{stage}.ll" for stage in (INPUT, *STAGES))))
 WORK_DIRS = (
     (re.compile("logs"), re.compile("|".join(re.escape(log_name(step)) for step in STEPS))),
     (re.compile(r"\.typhoon-link-[A-Za-z0-9]{6}"), re.compile(r"out(\.tmp[A-Za-z0-9]+)?")),
@@ -253,11 +287,25 @@ class Seed:
 
 
 @dataclasses.dataclass(frozen=True)
+class CompilerIr:
+    """The IR of the compiler, and what it is linked with besides the runtime."""
+
+    path: Path
+    clang: str
+    gc_lib: Path
+    system_libraries: tuple[str, ...]
+
+    def __str__(self) -> str:
+        return f"linked from the IR in `{self.path}`"
+
+
+@dataclasses.dataclass(frozen=True)
 class Config:
-    # An executable, or the seed to unpack into the work directory.
-    stage0: Path | Seed
+    # An executable, the seed to unpack into the work directory, or the IR to
+    # link there.
+    stage0: Path | Seed | CompilerIr
     # Whether stage0 must emit the same IR as stage1.
-    stage0_ir: bool
+    compare_stage0_ir: bool
     runtime_lib: Path
     work_dir: Path
     # Whether a difference between stage2 and stage3 fails the run.
@@ -560,13 +608,15 @@ def prepare_work_dir(work_dir: Path) -> None:
 
 # --- seed ------------------------------------------------------------------
 
+NO_SEED_ADVICE = "choose a compiler with --stage0, or its IR with --stage0-ir"
+
 
 def host_target(system: str, machine: str) -> str:
     """The platform whose seed runs on this machine."""
     target = SEED_TARGETS.get((system, machine))
     if target is None:
         known = ", ".join(sorted(set(SEED_TARGETS.values())))
-        raise BootstrapError(f"no seed runs on {system} {machine}, only on {known}; choose a compiler with --stage0")
+        raise BootstrapError(f"no seed runs on {system} {machine}, only on {known}; {NO_SEED_ADVICE}")
     return target
 
 
@@ -639,7 +689,7 @@ def load_seed(manifest: Path, cache_dir: Path, target: str) -> Seed:
     except BootstrapError as err:
         raise BootstrapError(f"seed manifest {manifest}: {err}") from None
     if target not in seeds:
-        raise BootstrapError(f"seed manifest {manifest} has no seed for {target}; choose a compiler with --stage0")
+        raise BootstrapError(f"seed manifest {manifest} has no seed for {target}; {NO_SEED_ADVICE}")
     return seeds[target]
 
 
@@ -796,6 +846,60 @@ def seed_compiler(seed: Seed, data: bytes) -> bytes:
         raise BootstrapError(f"cannot unpack {seed.cached.name}: {err}") from None
 
 
+# --- IR --------------------------------------------------------------------
+
+
+def is_archive(path: Path) -> bool:
+    """Whether `path` is a static library, or a link to one."""
+    try:
+        # Without O_NONBLOCK this would wait for somebody to write to a pipe.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            return stat.S_ISREG(os.fstat(descriptor).st_mode) and os.read(descriptor, 8) == b"!<arch>\n"
+        finally:
+            os.close(descriptor)
+    except OSError:
+        return False
+
+
+def find_gc_library(env: dict[str, str]) -> Path:
+    """The static Boehm GC that the compiler would link, except that this does not
+    ask `brew`, as an absolute path. A setting that names no such file is an error,
+    not left out."""
+    for name in ("TYPHOON_GC_LIB", "TYPHOON_GC_LIB_DIR"):
+        if value := env.get(name):
+            path = Path(value)
+            if name == "TYPHOON_GC_LIB_DIR" or path.is_dir():
+                path /= GC_LIBRARY
+            if not is_archive(path):
+                raise BootstrapError(f"{name} is {value!r}, but {path} is not a static library")
+            return path.absolute()
+    for directory in GC_DIRS:
+        path = Path(directory, GC_LIBRARY)
+        if is_archive(path):
+            return path
+    raise BootstrapError(
+        f"no {GC_LIBRARY} in {', '.join(GC_DIRS)}; install it (`apt-get install libgc-dev`, or "
+        "`brew install bdw-gc`) or set TYPHOON_GC_LIB_DIR to its directory"
+    )
+
+
+def compiler_ir(path: Path, platform: str, env: dict[str, str]) -> CompilerIr:
+    """How to link the IR in `path` on this machine: as the compiler would."""
+    if platform not in SYSTEM_LIBRARIES:
+        raise BootstrapError(f"cannot link stage0 on {platform}, only on {' and '.join(SYSTEM_LIBRARIES)}")
+    clang = env.get("TYPHOON_CLANG") or "clang"
+    return CompilerIr(path, clang, find_gc_library(env), SYSTEM_LIBRARIES[platform])
+
+
+def read_ir(path: Path) -> bytes:
+    with reporting(f"cannot read stage0 IR {path}"):
+        data = read_regular(path, MAX_IR_BYTES)
+    if not data:
+        raise BootstrapError(f"stage0 IR {path} is empty")
+    return data
+
+
 # --- run -------------------------------------------------------------------
 
 
@@ -824,16 +928,27 @@ class Bootstrap:
         self.report = report
         self.env = clean_env(config.env)
         self.env["TYPHOON_RUNTIME_LIB"] = str(config.runtime_lib)
+        if isinstance(config.stage0, CompilerIr):
+            # What stage0 is linked with, for all stages. They run in the root of
+            # the repository, where a relative setting would name something else.
+            self.env.pop("TYPHOON_GC_LIB_DIR", None)
+            self.env["TYPHOON_GC_LIB"] = str(config.stage0.gc_lib)
 
     def run(self) -> None:
         start = time.monotonic()
         try:
             stage0 = self.config.stage0
-            self.report.stage0 = str(stage0) if isinstance(stage0, Seed) else f"`{stage0}`"
-            seed = self.fetch(stage0) if isinstance(stage0, Seed) else None
+            self.report.stage0 = f"`{stage0}`" if isinstance(stage0, Path) else str(stage0)
+            # What stage0 is made of, before anything in the work directory is deleted.
+            if isinstance(stage0, Seed):
+                data = self.fetch(stage0)
+            elif isinstance(stage0, CompilerIr):
+                data = read_ir(stage0.path)
             prepare_work_dir(self.config.work_dir)
-            if seed is not None:
-                self.write_stage0(seed)
+            if isinstance(stage0, Seed):
+                self.write_stage0(data)
+            elif isinstance(stage0, CompilerIr):
+                self.link_stage0(stage0, data)
             for index in range(len(STAGES)):
                 self.stage(index)
             self.compare_binaries("stage1", "stage2", required=False)
@@ -847,7 +962,7 @@ class Bootstrap:
 
     def compiler(self, stage: str) -> Path:
         stage0 = self.config.stage0
-        if stage == "stage0" and not isinstance(stage0, Seed):
+        if stage == "stage0" and isinstance(stage0, Path):
             return stage0
         return self.config.work_dir / stage
 
@@ -868,18 +983,35 @@ class Bootstrap:
             os.fchmod(out.fileno(), 0o755)
         self.report.binaries["stage0"] = self.artifact("unpack stage0", path, time.monotonic() - start)
 
+    def link_stage0(self, ir: CompilerIr, data: bytes) -> None:
+        """Links `data`, the IR in `ir.path`, with the command line that the compiler
+        uses. It reads the IR from stdin, so no path of it is in the executable."""
+        start = time.monotonic()
+        source, out = self.config.work_dir / f"{INPUT}.ll", self.compiler("stage0")
+        with reporting(f"cannot write {source}"), source.open("xb") as copy:
+            copy.write(data)
+        self.report.ir[INPUT] = self.artifact("copy the IR of stage0", source, time.monotonic() - start)
+        argv = [ir.clang, "-O2", "-Wno-override-module", "-x", "ir", "-", "-x", "none"]
+        argv += [str(self.config.runtime_lib), str(ir.gc_lib), *ir.system_libraries, "-o", str(out)]
+        seconds, _ = self.command(LINK_STAGE0, argv, self.config.timeouts.build, stdin=source)
+        self.report.binaries["stage0"] = self.artifact(LINK_STAGE0, out, seconds)
+
     def stage(self, index: int) -> None:
         """Self-tests one stage (not stage0, which was tested when it was built),
         compares the IR it emits with that of the stage before, and builds the
-        next stage with it. The IR counts from stage1 on without `stage0_ir`."""
+        next stage with it. The IR counts from stage1 on without
+        `compare_stage0_ir`. IR that stage0 was linked from is compared with the
+        first that a stage emits."""
         stage = STAGES[index]
-        first = 0 if self.config.stage0_ir else 1
+        first = 0 if self.config.compare_stage0_ir else 1
         if index > 0:
             self.compiler_self_test(stage)
         if index >= first:
             self.emit_ir(stage)
         if index > first:
             self.compare_ir(STAGES[index - 1], stage)
+        elif index == first and INPUT in self.report.ir:
+            self.compare_ir(INPUT, stage, required=self.config.compare_stage0_ir)
         if index + 1 < len(STAGES):
             self.build(stage, STAGES[index + 1])
 
@@ -913,13 +1045,13 @@ class Bootstrap:
                 raise BootstrapError(f"{name} did not print `{SELF_TEST_OK}`", failure_excerpt(log))
             self.passed(name, "ok", seconds)
 
-    def compare_ir(self, left: str, right: str) -> None:
+    def compare_ir(self, left: str, right: str, required: bool = True) -> None:
         names = (f"{left}.ll", f"{right}.ll")
         step = f"compare {names[0]} with {names[1]}"
         data = [read_output(step, self.config.work_dir / name) for name in names]
         difference = describe_difference(names[0], data[0], names[1], data[1])
-        self.checked(f"{names[0]} == {names[1]}", difference is None, required=True)
-        if difference is not None:
+        self.checked(f"{names[0]} == {names[1]}", difference is None, required)
+        if difference is not None and required:
             raise difference
 
     def compare_binaries(self, left: str, right: str, required: bool) -> None:
@@ -974,15 +1106,17 @@ class Bootstrap:
         return passed
 
     def command(
-        self, name: str, argv: list[str], timeout: float, extra: dict[str, str] | None = None
+        self, name: str, argv: list[str], timeout: float, extra: dict[str, str] | None = None, stdin: Path | None = None
     ) -> tuple[float, str]:
         """Runs `argv` in the repository with its output in a log of its own;
-        returns the seconds it took and that output."""
+        returns the seconds it took and that output. It reads the file `stdin`, or
+        nothing."""
         path = self.config.work_dir / "logs" / log_name(name)
         say(f"{name} ...")
         start = time.monotonic()
         with reporting(f"{name}: cannot write {path}"), path.open("wb") as out:
-            code = run_process(argv, self.config.root, {**self.env, **(extra or {})}, out, timeout)
+            with open(stdin or os.devnull, "rb") as source:
+                code = run_process(argv, self.config.root, {**self.env, **(extra or {})}, out, timeout, source)
         seconds = time.monotonic() - start
         log = read_output(name, path).decode("utf-8", errors="replace")
         if code == 0:
@@ -1001,7 +1135,9 @@ class Bootstrap:
         say(f"{name}: {result}")
 
 
-def run_process(argv: list[str], cwd: Path, env: dict[str, str], out: io.BufferedWriter, timeout: float) -> int | None:
+def run_process(
+    argv: list[str], cwd: Path, env: dict[str, str], out: IO[bytes], timeout: float, stdin: IO[bytes] | None = None
+) -> int | None:
     """The exit code of `argv`, or None after `timeout` seconds. The command
     gets a process group of its own, which is killed as a whole when it does not
     end by itself, so that no clang or test program outlives it."""
@@ -1010,7 +1146,7 @@ def run_process(argv: list[str], cwd: Path, env: dict[str, str], out: io.Buffere
             argv,
             cwd=cwd,
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=stdin or subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -1053,7 +1189,7 @@ def format_summary(report: Report) -> str:
 
     stages = [
         (stage, *cells(report.ir.get(stage)), *cells(report.binaries.get(stage)))
-        for stage in STAGES
+        for stage in (INPUT, *STAGES)
         if stage in report.ir or stage in report.binaries
     ]
     header = ("Stage", "IR bytes", "IR SHA-256", "Executable bytes", "Executable SHA-256")
@@ -1116,11 +1252,11 @@ def check_paths(config: Config, summary_file: Path | None) -> None:
     of the files the run reads, writes or deletes. Writes nothing itself."""
     stage0 = config.stage0
     seed = stage0 if isinstance(stage0, Seed) else None
-    inputs = {
-        **({"seed manifest": seed.manifest} if seed else {"stage0 compiler": stage0}),
-        "runtime library": config.runtime_lib,
-        "compiler source": config.root / ENTRY,
-    }
+    if isinstance(stage0, CompilerIr):
+        inputs = {"stage0 IR": stage0.path, "garbage collector": stage0.gc_lib}
+    else:
+        inputs = {"seed manifest": seed.manifest} if seed else {"stage0 compiler": stage0}
+    inputs |= {"runtime library": config.runtime_lib, "compiler source": config.root / ENTRY}
     for what, path in inputs.items():
         if not path.is_file():
             raise BootstrapError(f"{what} {path} does not exist")
@@ -1179,6 +1315,12 @@ FAKE_COMPILER = r"""#!/bin/sh
 me=${0##*/}
 echo "$me $1 stress=${TYPHOON_GC_STRESS-} heap=${GC_MAXIMUM_HEAP_SIZE-} dont_gc=${GC_DONT_GC-}" >> "$FAKE_DIR/calls"
 test -f "$TYPHOON_RUNTIME_LIB" || exit 90
+gc=${TYPHOON_GC_LIB:-${TYPHOON_GC_LIB_DIR:+$TYPHOON_GC_LIB_DIR/libgc.a}}
+test ! -d "$gc" || gc=$gc/libgc.a
+if test -n "$gc"; then
+    test -f "$gc" || { echo "no $gc in $PWD"; exit 91; }
+    echo "$me $1: $gc" >> "$FAKE_DIR/collectors"
+fi
 value=0 drift= message='bootstrap self-test ok' code=0
 . "$FAKE_DIR/plan"
 case $1 in
@@ -1186,6 +1328,17 @@ emit-ir) printf 'define i64 @main() {\nentry:\n  ret i64 %s\n}\n' "$value" > "$4
 build) cp "$0" "$4" && printf '%s' "$drift" >> "$4" ;;
 --self-test) echo "running"; echo "$message" ;;
 esac
+exit $code
+"""
+
+# "Links" the fake compiler, whatever the IR on stdin says, which it keeps.
+FAKE_CLANG = r"""#!/bin/sh
+echo "clang $* stress=${TYPHOON_GC_STRESS-} dont_gc=${GC_DONT_GC-}" >> "$FAKE_DIR/calls"
+cat > "$FAKE_DIR/linked.ll"
+code=0
+for out; do :; done
+. "$FAKE_DIR/plan"
+test $code -ne 0 || cp "$FAKE_DIR/stage0" "$out"
 exit $code
 """
 
@@ -1230,6 +1383,9 @@ stage3 emit-ir stress= heap= dont_gc=
 
 # With a seed the first of them is left out.
 SEED_CALLS = EXPECTED_CALLS.split("\n", 1)[1]
+
+# What every stage emits, unless `plan` says otherwise.
+FAKE_IR = b"define i64 @main() {\nentry:\n  ret i64 0\n}\n"
 
 # What seeds are downloaded from, under a name that no DNS server knows.
 SEED_BASE_URL = "https://seeds.invalid/download/v1"
@@ -1326,24 +1482,28 @@ class Fixture:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        for name, text in (("stage0", FAKE_COMPILER), ("cargo", FAKE_CARGO)):
+        for name, text in (("stage0", FAKE_COMPILER), ("clang", FAKE_CLANG), ("cargo", FAKE_CARGO)):
             (root / name).write_text(text)
             (root / name).chmod(0o755)
         (root / "runtime.a").write_text("runtime")
+        (root / GC_LIBRARY).write_text("!<arch>\nthe collector")
         (root / ENTRY).parent.mkdir()
         (root / ENTRY).write_text("fn main() {}\n")
         self.work = root / "work"
         self.summary = root / "summary.md"
         self.stderr = ""
         self.server = FakeServer()
+        # The stand-in for the compiler looks for the library that these name, which
+        # is no business of the tests that do not set them.
+        env = {k: v for k, v in os.environ.items() if k not in ("TYPHOON_GC_LIB", "TYPHOON_GC_LIB_DIR")}
         self.config = Config(
             stage0=root / "stage0",
-            stage0_ir=True,
+            compare_stage0_ir=True,
             runtime_lib=root / "runtime.a",
             work_dir=self.work,
             require_binary=True,
             golden=True,
-            env={**os.environ, **DIRTY_ENV, "TYPHOON_REQUIRE_PID_NS": "1", "FAKE_DIR": str(root)},
+            env={**env, **DIRTY_ENV, "TYPHOON_REQUIRE_PID_NS": "1", "FAKE_DIR": str(root)},
             root=root,
             cargo=str(root / "cargo"),
             opener=https_opener(self.server),
@@ -1368,6 +1528,12 @@ class Fixture:
             SEED_STORAGE_URL: (200, {}, archive if served is None else served),
         }
         return seed
+
+    def ir(self, data: bytes = FAKE_IR) -> CompilerIr:
+        """`data` as the IR to link stage0 from."""
+        path = self.root / "given.ll"
+        path.write_bytes(data)
+        return CompilerIr(path, str(self.root / "clang"), self.root / GC_LIBRARY, ("-lone", "-ltwo"))
 
     def set_plan(self, plan: str) -> None:
         (self.root / "plan").write_bytes(os.fsencode(plan))
@@ -1426,15 +1592,22 @@ class Fixture:
         return found
 
     def command_line(
-        self, *arguments: object, plan: str = "", stage0: tuple[object, ...] | None = None, **env: str
+        self,
+        *arguments: object,
+        plan: str = "",
+        stage0: tuple[object, ...] | None = None,
+        cwd: Path | None = None,
+        **env: str,
     ) -> subprocess.CompletedProcess[str]:
         """Runs this script as CI does, on the stand-ins."""
         self.set_plan(plan)
-        base = {k: v for k, v in self.config.env.items() if k not in ("GITHUB_ACTIONS", "TYPHOON_SEED_CACHE_DIR")}
+        unset = ("GITHUB_ACTIONS", "TYPHOON_SEED_CACHE_DIR", "TYPHOON_CLANG")
+        base = {k: v for k, v in self.config.env.items() if k not in unset}
         start = ("--stage0", self.config.stage0) if stage0 is None else stage0
-        argv = [sys.executable, __file__, *start, "--runtime-lib", self.config.runtime_lib]
+        argv = [sys.executable, os.path.abspath(__file__), *start, "--runtime-lib", self.config.runtime_lib]
         return subprocess.run(
             [*map(str, argv), "--work-dir", str(self.work), *map(str, arguments)],
+            cwd=cwd,
             env={**base, "CARGO": self.config.cargo, **env},
             capture_output=True,
             encoding="utf-8",
@@ -1620,7 +1793,7 @@ def test_passing_run(fixture: Fixture) -> None:
         ("stage2 == stage3 (executables)", "identical"),
     ], report.checks)  # fmt: skip
     summary = format_summary(report)
-    ir = hashlib.sha256(b"define i64 @main() {\nentry:\n  ret i64 0\n}\n").hexdigest()
+    ir = hashlib.sha256(FAKE_IR).hexdigest()
     exe = hashlib.sha256(FAKE_COMPILER.encode()).hexdigest()
     for line in (
         "### Bootstrap `stage0 → stage1 → stage2 → stage3`: passed",
@@ -1637,11 +1810,13 @@ def test_passing_run(fixture: Fixture) -> None:
 
     expect(f"\n\nstage0: `{fixture.root}/stage0`\n\n| Stage |" in summary, summary)
 
-    # The names that the next run may delete are the ones this one used.
+    # The names that the next run may delete are the ones this one used, and those
+    # of the other ways to start.
     names = {path.name for path in fixture.work.iterdir()}
-    expect(names == {*WORK_FILES, "logs"} - {"stage0"}, names)
+    expect(names == {*WORK_FILES, "logs"} - {"stage0", "input.ll"}, names)
     logs = {path.name for path in (fixture.work / "logs").iterdir()}
-    expect(logs == set(map(log_name, STEPS)) and len(logs) == len(STEPS), logs)
+    steps = set(STEPS) - {LINK_STAGE0}
+    expect(logs == set(map(log_name, steps)) and len(logs) == len(STEPS) - 1, logs)
 
     fixture.passes(golden=False)
     expect("cargo" not in fixture.calls(), fixture.calls())
@@ -2106,23 +2281,30 @@ def test_host_target() -> None:
     for system, machine, target in (
         ("Linux", "x86_64", "linux-x86_64"),
         ("Linux", "amd64", "linux-x86_64"),
+        ("Linux", "aarch64", "linux-aarch64"),
+        ("Linux", "arm64", "linux-aarch64"),
         ("Darwin", "arm64", "darwin-arm64"),
         ("Darwin", "aarch64", "darwin-arm64"),
     ):
         expect(host_target(system, machine) == target, (system, machine))
-    for system, machine in (("Linux", "aarch64"), ("Linux", "arm64"), ("Darwin", "x86_64"), ("FreeBSD", "amd64")):
-        only = "only on darwin-arm64, linux-x86_64; choose a compiler with --stage0"
+    for system, machine in (("Linux", "armv7l"), ("Linux", "AARCH64"), ("Darwin", "x86_64"), ("FreeBSD", "arm64")):
+        only = "only on darwin-arm64, linux-aarch64, linux-x86_64; choose a compiler with --stage0, or its IR with"
         refused(f"no seed runs on {system} {machine}, {only}", host_target, system, machine)
 
 
 def test_seed_manifest() -> None:
-    # The one in the repository, as every platform reads it.
-    seeds = [load_seed(SEED_MANIFEST, Path("/cache"), target) for target in sorted(set(SEED_TARGETS.values()))]
+    # The one in the repository, as the platforms in it read it. It has all but
+    # those that the release was not yet built for.
+    targets = set(json.loads(SEED_MANIFEST.read_bytes())["targets"])
+    expect({"linux-x86_64", "darwin-arm64"} <= targets <= set(SEED_TARGETS.values()), targets)
+    seeds = [load_seed(SEED_MANIFEST, Path("/cache"), target) for target in sorted(targets)]
     for seed in seeds:
         name = f"{seed.directory}.tar.gz"
         expect(seed.url == f"https://github.com/Kilerd/typhoon/releases/download/{seed.tag}/{name}", seed)
         expect(seed.cached == Path("/cache", seed.tag, name), seed)
-    expect(len({seed.sha256 for seed in seeds}) == 2, seeds)
+    expect(len({seed.sha256 for seed in seeds}) == len(targets), seeds)
+    message = f"seed manifest {SEED_MANIFEST} has no seed for plan9-mips; choose a compiler with --stage0, or its IR"
+    refused(message, load_seed, SEED_MANIFEST, Path("/cache"), "plan9-mips")
 
     def parse(data: bytes) -> Seed:
         return parse_manifest(data, Path("/m"), Path("/c"))["t"]
@@ -2252,13 +2434,353 @@ def test_seed_archive() -> None:
         refused(f"it unpacks to more than {size - 1} bytes", unpack, good)
 
 
+def test_link_settings() -> None:
+    """The libraries and directories are those of the compiler, in its order."""
+    text = (REPO_ROOT / "compiler/driver/toolchain.ty").read_text(encoding="utf-8")
+    for libraries in SYSTEM_LIBRARIES.values():
+        expect(text.count(f"return Ok({json.dumps(libraries)});") == 1, libraries)
+    directories = "".join(f'        "{directory}",\n' for directory in GC_DIRS)
+    expect(text.count(f"return [\n{directories}    ];") == 1, directories)
+    expect(f'GC_STATIC_LIB_NAME: str = "{GC_LIBRARY}"' in text)
+    flags = (REPO_ROOT / "compiler/driver/link.ty").read_text(encoding="utf-8")
+    expect('return Ok([validated, "-Wno-override-module"]);' in flags)
+    expect("return LinkOptions.with_opt_level(OptLevel.O2);" in flags)
+
+
+def test_gc_library(fixture: Fixture) -> None:
+    from unittest import mock
+
+    root, library = fixture.root, fixture.root / GC_LIBRARY
+    empty, text, later = root / "empty", root / "text", root / "later"
+    for directory in (empty, text, later):
+        directory.mkdir()
+    (text / GC_LIBRARY).write_text("!<arch>")
+    (later / GC_LIBRARY).write_text("!<arch>\n")
+    for env in (
+        {"TYPHOON_GC_LIB": str(library)},
+        {"TYPHOON_GC_LIB": str(root)},
+        {"TYPHOON_GC_LIB_DIR": str(root)},
+        {"TYPHOON_GC_LIB": "", "TYPHOON_GC_LIB_DIR": str(root)},
+        {"TYPHOON_GC_LIB": str(library), "TYPHOON_GC_LIB_DIR": str(empty)},
+    ):
+        expect(find_gc_library(env) == library, env)
+    # The linker runs in the root of the repository, not here.
+    found = find_gc_library({"TYPHOON_GC_LIB": os.path.relpath(library)})
+    expect(found.is_absolute() and found.samefile(library), found)
+    # What is set is not made up for by what is not.
+    with mock.patch.dict(globals(), GC_DIRS=(str(root),)):
+        for name, value, tried in (
+            ("TYPHOON_GC_LIB", root / "none", root / "none"),
+            ("TYPHOON_GC_LIB", root / "runtime.a", root / "runtime.a"),
+            ("TYPHOON_GC_LIB", empty, empty / GC_LIBRARY),
+            ("TYPHOON_GC_LIB_DIR", text, text / GC_LIBRARY),
+            ("TYPHOON_GC_LIB_DIR", library, library / GC_LIBRARY),
+        ):
+            message = f"{name} is {str(value)!r}, but {tried} is not a static library"
+            refused(message, find_gc_library, {name: str(value)})
+    # The first directory with a static library in it, and not one that only has the name.
+    with mock.patch.dict(globals(), GC_DIRS=(str(empty), str(text), str(root), str(later), "/none")):
+        for env in ({}, {"TYPHOON_GC_LIB": "", "TYPHOON_GC_LIB_DIR": ""}):
+            expect(find_gc_library(env) == library, env)
+        given = compiler_ir(root / "x.ll", "linux", {})
+        expect(given == CompilerIr(root / "x.ll", "clang", library, SYSTEM_LIBRARIES["linux"]), given)
+        expect(compiler_ir(root / "x.ll", "darwin", {"TYPHOON_CLANG": ""}).clang == "clang")
+        given = compiler_ir(root / "x.ll", "darwin", {"TYPHOON_CLANG": "clang-21"})
+        expect(given.clang == "clang-21" and given.system_libraries == SYSTEM_LIBRARIES["darwin"], given)
+        refused("cannot link stage0 on plan9, only on linux and darwin", compiler_ir, root / "x.ll", "plan9", {})
+    with mock.patch.dict(globals(), GC_DIRS=(str(empty), str(text))):
+        refused(f"no {GC_LIBRARY} in {empty}, {text}; install it", find_gc_library, {})
+
+
+def test_gc_library_is_a_file(fixture: Fixture) -> None:
+    """Only a regular file counts, or a link to one. Nobody writes to the pipe, so
+    to open it like a file would never return."""
+    from unittest import mock
+
+    root = fixture.root
+    pipe, link, broken = root / "pipe", root / "link", root / "broken"
+    for directory in (pipe, link, broken):
+        directory.mkdir()
+    os.mkfifo(pipe / GC_LIBRARY)
+    (link / GC_LIBRARY).symlink_to(root / GC_LIBRARY)
+    (broken / GC_LIBRARY).symlink_to(root / "none")
+    expect(is_archive(root / GC_LIBRARY) and is_archive(link / GC_LIBRARY))
+    for path in (pipe / GC_LIBRARY, broken / GC_LIBRARY, root, Path(os.devnull), root / "none"):
+        expect(not is_archive(path), path)
+    for name, value in (("TYPHOON_GC_LIB", pipe / GC_LIBRARY), ("TYPHOON_GC_LIB", pipe), ("TYPHOON_GC_LIB_DIR", pipe)):
+        message = f"{name} is {str(value)!r}, but {pipe / GC_LIBRARY} is not a static library"
+        refused(message, find_gc_library, {name: str(value)})
+    with mock.patch.dict(globals(), GC_DIRS=(str(pipe), str(link))):
+        expect(find_gc_library({}) == link / GC_LIBRARY)
+
+
+def test_gc_library_errors(fixture: Fixture) -> None:
+    """A library that cannot be read is none, at whatever step that shows."""
+    from unittest import mock
+
+    root = fixture.root
+    bad = root / "bad"
+    bad.mkdir()
+    path = bad / GC_LIBRARY
+    path.write_text("!<arch>\n")
+    inode, fstat = path.stat().st_ino, os.fstat
+    for name in ("fstat", "read", "close"):
+        real = getattr(os, name)
+        failures = []
+
+        def failing(descriptor: int, *rest: int) -> object:
+            failed = fstat(descriptor).st_ino == inode
+            result = real(descriptor, *rest)
+            if failed:
+                failures.append(descriptor)
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return result
+
+        with mock.patch.object(os, name, failing), mock.patch.dict(globals(), GC_DIRS=(str(bad), str(root))):
+            expect(not is_archive(path), name)
+            expect(find_gc_library({}) == root / GC_LIBRARY, name)
+            message = f"TYPHOON_GC_LIB is {str(path)!r}, but {path} is not a static library"
+            refused(message, find_gc_library, {"TYPHOON_GC_LIB": str(path)})
+        expect(len(failures) == 3, (name, failures))
+        for descriptor in failures:
+            expect(not is_open(descriptor), f"{name}: the file was left open")
+    expect(is_archive(path))
+
+
+def is_open(descriptor: int) -> bool:
+    try:
+        os.fstat(descriptor)
+    except OSError:
+        return False
+    return True
+
+
+def test_gc_settings_of_the_caller(fixture: Fixture) -> None:
+    """What the environment of the self-test names is not looked for by the tests."""
+    from unittest import mock
+
+    root = fixture.root / "inner"
+    root.mkdir()
+    settings = {"TYPHOON_GC_LIB": "./deps/gc/libgc.a", "TYPHOON_GC_LIB_DIR": "./deps/gc"}
+    for name, value in settings.items():
+        with mock.patch.dict(os.environ, {**dict.fromkeys(settings, ""), name: value}):
+            with tempfile.TemporaryDirectory(dir=root) as directory:
+                inner = Fixture(Path(directory))
+                inner.passes()
+                expect(not (inner.root / "collectors").exists(), name)
+                inner.passes(golden=False, stage0=inner.ir())
+                done = inner.command_line("--skip-golden")
+                expect(done.returncode == 0, done)
+                # A test that wants one sets it.
+                changed = {**inner.config.env, name: value}
+                inner.fails("", "stage0 emit-ir exited with status 91", env=changed)
+
+
+def test_ir_gc_library(fixture: Fixture) -> None:
+    """Every stage links the library that stage0 was linked with, wherever the
+    script was started and however the library was given."""
+    root, collectors = fixture.root, fixture.root / "collectors"
+    elsewhere, decoy = root / "elsewhere", root / "decoy"
+    for directory in (elsewhere, decoy):
+        directory.mkdir()
+    (decoy / GC_LIBRARY).write_text("!<arch>\nanother collector")
+    given = ("--stage0-ir", os.path.join("..", fixture.ir().path.name))
+    steps = [f"{stage} {step}" for stage in STAGES for step in ("--self-test", "emit-ir", "build")]
+    steps = [step for step in steps if step not in ("stage0 --self-test", "stage3 build")]
+    for settings in (
+        {"TYPHOON_GC_LIB": f"../{GC_LIBRARY}"},
+        {"TYPHOON_GC_LIB": ".."},
+        {"TYPHOON_GC_LIB_DIR": ".."},
+        {"TYPHOON_GC_LIB": "", "TYPHOON_GC_LIB_DIR": "../"},
+        {"TYPHOON_GC_LIB": f"../{GC_LIBRARY}", "TYPHOON_GC_LIB_DIR": str(decoy)},
+        {"TYPHOON_GC_LIB": f"../{GC_LIBRARY}", "TYPHOON_GC_LIB_DIR": "none"},
+    ):
+        settings["TYPHOON_CLANG"] = str(root / "clang")
+        collectors.unlink(missing_ok=True)
+        done = fixture.command_line("--skip-golden", stage0=given, cwd=elsewhere, **settings)
+        expect(done.returncode == 0 and done.stderr == "", (settings, done))
+        _, _, link = fixture.calls().splitlines()[0].partition(f" {root}/runtime.a ")
+        linked = Path(link.partition(f" {SYSTEM_LIBRARIES[sys.platform][0]} ")[0])
+        expect(linked.is_absolute() and linked.samefile(root / GC_LIBRARY), (settings, link))
+        found = set(collectors.read_text(encoding="utf-8").splitlines())
+        expect(found == {f"{step}: {linked}" for step in steps}, (settings, found))
+
+    # What the tests run with too. The other ways to start leave the settings alone.
+    env = {**fixture.config.env, "TYPHOON_GC_LIB": "", "TYPHOON_GC_LIB_DIR": "gc"}
+    config = dataclasses.replace(fixture.config, env=env)
+    kept = Bootstrap(config, Report()).env
+    expect((kept["TYPHOON_GC_LIB"], kept["TYPHOON_GC_LIB_DIR"]) == ("", "gc"), kept)
+    changed = Bootstrap(dataclasses.replace(config, stage0=fixture.ir()), Report()).env
+    expect(changed["TYPHOON_GC_LIB"] == str(root / GC_LIBRARY) and "TYPHOON_GC_LIB_DIR" not in changed, changed)
+
+
+def test_ir_run(fixture: Fixture) -> None:
+    root, work = fixture.root, fixture.work
+    report = fixture.passes(stage0=fixture.ir())
+    arguments = f"-O2 -Wno-override-module -x ir - -x none {root}/runtime.a {root}/{GC_LIBRARY} -lone -ltwo"
+    link = f"clang {arguments} -o {work}/stage0 stress= dont_gc=\n"
+    expect(fixture.calls() == link + EXPECTED_CALLS, fixture.calls())
+    expect((root / "linked.ll").read_bytes() == FAKE_IR, "clang was given something else")
+    expect(report.checks == [
+        ("input.ll == stage0.ll", "identical"),
+        ("stage0.ll == stage1.ll", "identical"),
+        ("stage1.ll == stage2.ll", "identical"),
+        ("stage2.ll == stage3.ll", "identical"),
+        ("stage1 == stage2 (executables)", "identical (not required)"),
+        ("stage2 == stage3 (executables)", "identical"),
+    ], report.checks)  # fmt: skip
+    expect(set(report.ir) == {INPUT, *STAGES} and set(report.binaries) == set(STAGES), report)
+    summary = format_summary(report)
+    ir, exe = hashlib.sha256(FAKE_IR).hexdigest(), hashlib.sha256(FAKE_COMPILER.encode()).hexdigest()
+    for line in (
+        f"stage0: linked from the IR in `{root}/given.ll`",
+        f"| input | {len(FAKE_IR)} | `{ir}` | — | — |",
+        f"| stage0 | {len(FAKE_IR)} | `{ir}` | {len(FAKE_COMPILER)} | `{exe}` |",
+        "| `input.ll == stage0.ll` | identical |",
+    ):
+        expect(line in summary.splitlines(), f"{line}\nnot in\n{summary}")
+    names = {path.name for path in work.iterdir()}
+    expect(names == {*WORK_FILES, "logs"}, names)
+    logs = {path.name for path in (work / "logs").iterdir()}
+    expect(logs == set(map(log_name, STEPS)) and len(logs) == len(STEPS), logs)
+
+    # In place of what is there, and what it leaves the other ways clear.
+    for name in ("stage0", "input.ll"):
+        (work / name).write_text("stale")
+    fixture.passes(golden=False, stage0=fixture.ir())
+    expect((work / "input.ll").read_bytes() == FAKE_IR and (work / "stage0").read_text() == FAKE_COMPILER)
+    fixture.passes(golden=False)
+    expect(not (work / "stage0").exists() and not (work / "input.ll").exists())
+    seed = fixture.seed(seed_tar())
+    fixture.passes(golden=False, stage0=fixture.ir())
+    fixture.passes(golden=False, stage0=seed, compare_stage0_ir=False)
+    expect(not (work / "input.ll").exists())
+
+
+def test_ir_differs(fixture: Fixture) -> None:
+    """IR that is not that of `compiler/` as it is here."""
+    other = FAKE_IR.replace(b"i64 0", b"i64 1")
+    offset = other.index(b"1\n}")
+    # `--observe-binary` does not change this.
+    for required in (True, False):
+        message = f"input.ll and stage0.ll differ from byte offset {offset} on (line 3, column 11)"
+        report, err = fixture.fails("", message, stage0=fixture.ir(other), require_binary=required)
+        expect("--- input.ll" in err.details and "+++ stage0.ll" in err.details, err.details)
+        expect(report.checks == [("input.ll == stage0.ll", "DIFFERENT")], report.checks)
+        expect("stage0 build" not in fixture.calls(), fixture.calls())
+    # Of an older compiler, which may emit what it was built from.
+    older = on("stage0 emit-ir", "value=1")
+    fixture.fails(older, "stage0.ll and stage1.ll differ", stage0=fixture.ir(other))
+    changes = {"golden": False, "compare_stage0_ir": False}
+    report = fixture.passes(older, stage0=fixture.ir(other), **changes)
+    expect(report.checks[:2] == [
+        ("input.ll == stage1.ll", "DIFFERENT (not required)"), ("stage1.ll == stage2.ll", "identical"),
+    ], report.checks)  # fmt: skip
+    expect("stage0 emit-ir" not in fixture.calls() and "stage0" not in report.ir, fixture.calls())
+    report = fixture.passes(stage0=fixture.ir(), **changes)
+    expect(report.checks[0] == ("input.ll == stage1.ll", "identical (not required)"), report.checks)
+    # From stage1 on nothing is let through.
+    for left, right in zip(STAGES[1:], STAGES[2:]):
+        plan = on(f"{right} emit-ir", "value=2")
+        for compare in (True, False):
+            changes = {"stage0": fixture.ir(), "compare_stage0_ir": compare}
+            fixture.fails(plan, f"{left}.ll and {right}.ll differ from byte offset", **changes)
+    fixture.fails(on("stage2 build", "drift=x"), "executables stage2 and stage3 differ", stage0=fixture.ir())
+
+
+def test_ir_failures(fixture: Fixture) -> None:
+    from unittest import mock
+
+    root, work = fixture.root, fixture.work
+    ir = fixture.ir()
+    fixture.passes(golden=False)
+
+    # Before anything is deleted, or the linker started.
+    def refuses(message: str, **changes: object) -> None:
+        fixture.refuses(message, stage0=dataclasses.replace(ir, **changes))
+
+    refuses(f"stage0 IR {root}/none does not exist", path=root / "none")
+    refuses(f"stage0 IR {root} does not exist", path=root)
+    refuses(f"garbage collector {root}/none does not exist", gc_lib=root / "none")
+    refuses(f"stage0 IR {work}/stage2.ll is inside the work directory", path=work / "stage2.ll")
+    refuses(f"garbage collector {work}/stage2 is inside the work directory", gc_lib=work / "stage2")
+    (root / "empty.ll").touch()
+    refuses(f"stage0 IR {root}/empty.ll is empty", path=root / "empty.ll")
+    (root / "link.ll").symlink_to(ir.path)
+    refuses(f"{root}/link.ll is a symbolic link", path=root / "link.ll")
+    (root / "to-stage2.ll").symlink_to(work / "stage2.ll")
+    refuses("is inside the work directory", path=root / "to-stage2.ll")
+    with mock.patch.dict(globals(), MAX_IR_BYTES=len(FAKE_IR) - 1):
+        refuses(f"{ir.path} has more than {len(FAKE_IR) - 1} bytes")
+    for path in (ir.path, ir.gc_lib):
+        fixture.refuses(f"is the same file as {path}", summary=path, stage0=ir)
+    with mock.patch.dict(globals(), MAX_IR_BYTES=len(FAKE_IR)):
+        fixture.passes(golden=False, stage0=ir)
+
+    linked = fixture.config.root / "linked.ll"
+    linked.unlink()
+    fixture.fails("", f"cannot run {root}/none", stage0=dataclasses.replace(ir, clang=str(root / "none")))
+    expect(fixture.calls() == "" and not linked.exists(), fixture.calls())
+    plan = 'case "$out" in */stage0) echo "undefined symbol: ty_new" >&2; code=1 ;; esac'
+    report, err = fixture.fails(plan, f"{LINK_STAGE0} exited with status 1", stage0=ir)
+    expect("undefined symbol: ty_new" in err.details, err.details)
+    expect((LINK_STAGE0, "**failed**") in [step[:2] for step in report.steps], report.steps)
+    expect("stage0 " not in fixture.calls().replace("/stage0 ", ""), fixture.calls())
+    fixture.fails('case "$out" in */stage0) exit 0 ;; esac', "stage0 was not written", stage0=ir)
+    slow = 'case "$out" in */stage0) sleep 20 ;; esac'
+    message = f"{LINK_STAGE0} took longer than 0.3 s"
+    fixture.fails(slow, message, stage0=ir, timeouts=Timeouts(build=0.3))
+    fixture.passes(golden=False, stage0=ir)
+
+
+def test_ir_command_line(fixture: Fixture) -> None:
+    root = fixture.root
+    given = ("--stage0-ir", fixture.ir().path)
+    tools = {"TYPHOON_CLANG": str(root / "clang"), "TYPHOON_GC_LIB_DIR": str(root)}
+    done = fixture.command_line("--summary-file", fixture.summary, stage0=given, **tools)
+    expect(done.returncode == 0 and "bootstrap OK in" in done.stdout and done.stderr == "", done)
+    link, rest = fixture.calls().split("\n", 1)
+    libraries = " ".join(SYSTEM_LIBRARIES[sys.platform])
+    expect(f" {root}/runtime.a {root}/{GC_LIBRARY} {libraries} -o " in link and rest == EXPECTED_CALLS, link)
+    expect("| `input.ll == stage0.ll` | identical |" in fixture.summary.read_text(encoding="utf-8"))
+
+    # `clang` from the PATH, and a file that is given relative to where one is.
+    path = f"{root}{os.pathsep}{os.environ['PATH']}"
+    relative = ("--stage0-ir", os.path.relpath(given[1]))
+    done = fixture.command_line("--skip-golden", stage0=relative, PATH=path, TYPHOON_GC_LIB=str(root))
+    expect(done.returncode == 0 and fixture.calls().startswith("clang -O2 "), done)
+
+    older = on("stage0 emit-ir", "value=1")
+    done = fixture.command_line("--skip-golden", stage0=given, plan=older, **tools)
+    expect(done.returncode == 1 and "error: input.ll and stage0.ll differ" in done.stderr, done)
+    done = fixture.command_line("--skip-golden", "--no-compare-stage0-ir", stage0=given, plan=older, **tools)
+    expect(done.returncode == 0 and "stage0 emit-ir" not in fixture.calls(), done)
+    done = fixture.command_line(stage0=given, **{**tools, "TYPHOON_GC_LIB_DIR": "/none"})
+    message = f"error: TYPHOON_GC_LIB_DIR is '/none', but /none/{GC_LIBRARY} is not a static library"
+    expect(done.returncode == 1 and done.stderr.splitlines() == [message], done)
+
+    stage0 = ("--stage0", fixture.config.stage0)
+    for arguments, message in (
+        ((*given, *stage0), "argument --stage0: not allowed with argument --stage0-ir"),
+        ((*stage0, *given), "argument --stage0-ir: not allowed with argument --stage0"),
+        ((*given, "--seed"), "argument --seed: not allowed with argument --stage0-ir"),
+        (("--seed", *given), "argument --stage0-ir: not allowed with argument --seed"),
+        ((*given, "--seed-cache-dir", root), "--seed-manifest and --seed-cache-dir need --seed"),
+        # What these were before the option took a file.
+        (("--seed", "--stage0-ir"), "argument --stage0-ir: expected one argument"),
+        ((*stage0, "--no-stage0-ir"), "unrecognized arguments: --no-stage0-ir"),
+    ):
+        done = fixture.command_line(stage0=arguments, **tools)
+        expect(done.returncode == 2 and message in done.stderr and fixture.calls() == "", (arguments, done))
+
+
 def test_seed_run(fixture: Fixture) -> None:
     root, server = fixture.root, fixture.server
     archive = seed_tar()
     seed = fixture.seed(archive)
     # Asked for its IR, stage0 would fail: it is not.
     old = on("stage0 emit-ir", "code=9")
-    changes = {"stage0": seed, "stage0_ir": False}
+    changes = {"stage0": seed, "compare_stage0_ir": False}
     report = fixture.passes(old, **changes)
     expect(fixture.calls() == SEED_CALLS, fixture.calls())
     expect(server.requests == [seed.url, SEED_STORAGE_URL], server.requests)
@@ -2281,7 +2803,7 @@ def test_seed_run(fixture: Fixture) -> None:
         expect(line in summary.splitlines(), f"{line}\nnot in\n{summary}")
     expect(f"| fetch seed v1 | {len(archive)} bytes, downloaded | " in summary, summary)
     names = {path.name for path in fixture.work.iterdir()}
-    expect(names == {*WORK_FILES, "logs"} - {"stage0.ll"}, names)
+    expect(names == {*WORK_FILES, "logs"} - {"stage0.ll", "input.ll"}, names)
 
     # From the cache the second time, and into a clean directory.
     server.requests.clear()
@@ -2301,7 +2823,7 @@ def test_seed_run(fixture: Fixture) -> None:
 def test_seed_is_older(fixture: Fixture) -> None:
     """A seed whose code generator is not that of `compiler/`."""
     seed = fixture.seed(seed_tar())
-    changes = {"stage0": seed, "stage0_ir": False, "golden": False}
+    changes = {"stage0": seed, "compare_stage0_ir": False, "golden": False}
     # It builds the compiler of today, which emits other IR and links differently.
     older = on("stage0 emit-ir", "value=1") + on("stage0 build", 'exec cp "$FAKE_DIR/stage0" "$4"')
     report = fixture.passes(older, **changes)
@@ -2310,9 +2832,9 @@ def test_seed_is_older(fixture: Fixture) -> None:
     expect(("stage1 == stage2 (executables)", "DIFFERENT (not required)") in report.checks, report.checks)
     # Asked for, or with a compiler that is not a seed, its IR counts.
     message = "stage0.ll and stage1.ll differ from byte offset"
-    fixture.fails(older, message, **{**changes, "stage0_ir": True})
+    fixture.fails(older, message, **{**changes, "compare_stage0_ir": True})
     fixture.fails(on("stage0 emit-ir", "value=1"), message, golden=False)
-    fixture.passes(on("stage0 emit-ir", "value=1"), golden=False, stage0_ir=False)
+    fixture.passes(on("stage0 emit-ir", "value=1"), golden=False, compare_stage0_ir=False)
     # From stage1 on nothing is let through.
     for left, right in zip(STAGES[1:], STAGES[2:]):
         plan = older + on(f"{right} emit-ir", "value=2")
@@ -2337,7 +2859,7 @@ def test_seed_download(fixture: Fixture) -> None:
     def fails(message: str, seed: Seed, **changes: object) -> None:
         """Nothing is left of a download that failed, and the work directory is
         still that of the run before."""
-        fixture.refuses(message, stage0=seed, stage0_ir=False, **changes)
+        fixture.refuses(message, stage0=seed, compare_stage0_ir=False, **changes)
         expect(not seed.cached.exists() and fixture.server.requests != [], fixture.server.requests)
 
     (root / "cache" / "v1").mkdir(parents=True)
@@ -2400,13 +2922,13 @@ def test_seed_download(fixture: Fixture) -> None:
     link = tar_member("typhoon-v1-linux-x86_64/typhoon", type=tarfile.SYMTYPE, linkname="/bin/sh")
     seed = fixture.seed(tar_archive(link))
     before = {name: item for name, item in fixture.snapshot().items() if name.startswith("work")}
-    fixture.fails("", "cannot unpack seed.tar.gz: ", stage0=seed, stage0_ir=False)
+    fixture.fails("", "cannot unpack seed.tar.gz: ", stage0=seed, compare_stage0_ir=False)
     after = {name: item for name, item in fixture.snapshot().items() if name.startswith("work")}
     expect(before == after and fixture.calls() == "", after)
     seed.cached.unlink()
 
     with mock.patch.dict(globals(), MAX_ARCHIVE_BYTES=size):
-        fixture.passes(golden=False, stage0=fixture.seed(archive), stage0_ir=False)
+        fixture.passes(golden=False, stage0=fixture.seed(archive), compare_stage0_ir=False)
 
 
 def test_seed_redirects(fixture: Fixture) -> None:
@@ -2476,7 +2998,7 @@ def test_seed_cache(fixture: Fixture) -> None:
 
     def fails(message: str) -> None:
         """Whatever is wrong with the cache, nothing takes its place."""
-        fixture.refuses(message, stage0=seed, stage0_ir=False)
+        fixture.refuses(message, stage0=seed, compare_stage0_ir=False)
         expect(fixture.server.requests == [], fixture.server.requests)
 
     advice = "; delete it to have it downloaded again"
@@ -2510,16 +3032,16 @@ def test_seed_cache(fixture: Fixture) -> None:
     seed.cached.parent.unlink()
     seed.cached.parent.mkdir()
     with mock.patch.object(os, "replace", mock.Mock(side_effect=OSError("no space"))):
-        fixture.fails("", f"cannot use seed cache {seed.cached}: no space", stage0=seed, stage0_ir=False)
+        fixture.fails("", f"cannot use seed cache {seed.cached}: no space", stage0=seed, compare_stage0_ir=False)
     expect(list(seed.cached.parent.iterdir()) == [] and fixture.calls() == "", "a file was left in the cache")
     inside = dataclasses.replace(seed, cached=fixture.work / "cache" / "seed.tar.gz")
-    fixture.refuses("is inside the work directory", stage0=inside, stage0_ir=False)
+    fixture.refuses("is inside the work directory", stage0=inside, compare_stage0_ir=False)
     manifest = dataclasses.replace(seed, manifest=fixture.work / "stage1")
-    fixture.refuses("is inside the work directory", stage0=manifest, stage0_ir=False)
+    fixture.refuses("is inside the work directory", stage0=manifest, compare_stage0_ir=False)
     seed.cached.write_bytes(archive)
     for path in (seed.cached, seed.manifest):
-        fixture.refuses(f"is the same file as {path}", summary=path, stage0=seed, stage0_ir=False)
-    fixture.passes(golden=False, stage0=seed, stage0_ir=False)
+        fixture.refuses(f"is the same file as {path}", summary=path, stage0=seed, compare_stage0_ir=False)
+    fixture.passes(golden=False, stage0=seed, compare_stage0_ir=False)
 
 
 def test_seed_command_line(fixture: Fixture) -> None:
@@ -2537,8 +3059,7 @@ def test_seed_command_line(fixture: Fixture) -> None:
     seed = ("--seed", "--seed-manifest", manifest)
     older = on("stage0 emit-ir", "value=1")
     done = fixture.command_line("--seed-cache-dir", cache, "--summary-file", fixture.summary, stage0=seed, plan=older)
-    if target == "linux-x86_64" or sys.platform != "linux":
-        expect(done.returncode == 0 and "bootstrap OK in" in done.stdout and done.stderr == "", done)
+    expect(done.returncode == 0 and "bootstrap OK in" in done.stdout and done.stderr == "", done)
     expect(fixture.calls() == SEED_CALLS, fixture.calls())
     expect(f"\nstage0: seed v1 ({target}, sha256 " in fixture.summary.read_text(encoding="utf-8"))
 
@@ -2551,9 +3072,9 @@ def test_seed_command_line(fixture: Fixture) -> None:
     for unset in ({}, {"TYPHOON_SEED_CACHE_DIR": ""}):
         done = fixture.command_line("--skip-golden", stage0=seed, plan=older, HOME=str(home), **unset)
         expect(done.returncode == 0 and ", cached in " in done.stdout, done)
-    done = fixture.command_line("--skip-golden", "--stage0-ir", stage0=seed, plan=older, HOME=str(home))
+    done = fixture.command_line("--skip-golden", "--compare-stage0-ir", stage0=seed, plan=older, HOME=str(home))
     expect(done.returncode == 1 and "stage0.ll and stage1.ll differ" in done.stderr, done)
-    done = fixture.command_line("--skip-golden", "--no-stage0-ir", plan=older)
+    done = fixture.command_line("--skip-golden", "--no-compare-stage0-ir", plan=older)
     expect(done.returncode == 0 and "stage0 emit-ir" not in fixture.calls(), done)
     manifest.write_text("[]")
     done = fixture.command_line(stage0=seed)
@@ -2645,6 +3166,7 @@ def self_test() -> int:
         test_host_target,
         test_seed_manifest,
         test_seed_archive,
+        test_link_settings,
     ):
         test()
     for test in (
@@ -2663,6 +3185,15 @@ def self_test() -> int:
         test_lock_alias,
         test_file_errors,
         test_command_line,
+        test_gc_library,
+        test_gc_library_is_a_file,
+        test_gc_library_errors,
+        test_gc_settings_of_the_caller,
+        test_ir_gc_library,
+        test_ir_run,
+        test_ir_differs,
+        test_ir_failures,
+        test_ir_command_line,
         test_seed_run,
         test_seed_is_older,
         test_seed_download,
@@ -2682,24 +3213,26 @@ def self_test() -> int:
 # --- command line ----------------------------------------------------------
 
 
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    release = REPO_ROOT / "target" / "release"
+def add_stage0_arguments(parser: argparse.ArgumentParser) -> None:
+    """The three ways to start, and the settings of a seed."""
     manifest = SEED_MANIFEST.relative_to(REPO_ROOT)
-    runtime_lib = os.environ.get("TYPHOON_RUNTIME_LIB") or release / "libtyphoon_runtime.a"
-    parser = argparse.ArgumentParser(
-        description="Bootstrap the self-hosted compiler and check that it reproduces itself."
-    )
     stage0 = parser.add_mutually_exclusive_group()
     stage0.add_argument(
         "--stage0",
         type=Path,
-        default=release / "typhoon",
+        default=REPO_ROOT / "target" / "release" / "typhoon",
         help="The compiler to start from (default: target/release/typhoon)",
     )
     stage0.add_argument(
         "--seed",
         action="store_true",
         help="Start from the compiler of the release in the seed manifest, downloaded and checked by its SHA-256",
+    )
+    stage0.add_argument(
+        "--stage0-ir",
+        type=Path,
+        metavar="PATH",
+        help="Start from the LLVM IR of the compiler, linked with $TYPHOON_CLANG, or clang, and the static Boehm GC",
     )
     parser.add_argument(
         "--seed-manifest",
@@ -2711,8 +3244,16 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         type=Path,
         help="Where --seed keeps the archives (default: $TYPHOON_SEED_CACHE_DIR, or ~/.cache/typhoon/seed)",
     )
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    runtime_lib = os.environ.get("TYPHOON_RUNTIME_LIB") or REPO_ROOT / "target/release/libtyphoon_runtime.a"
+    parser = argparse.ArgumentParser(
+        description="Bootstrap the self-hosted compiler and check that it reproduces itself."
+    )
+    add_stage0_arguments(parser)
     parser.add_argument(
-        "--stage0-ir",
+        "--compare-stage0-ir",
         action=argparse.BooleanOptionalAction,
         help="Whether stage0 must emit the same IR as stage1, the default for all but a seed",
     )
@@ -2755,9 +3296,17 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if not args.seed and (args.seed_manifest or args.seed_cache_dir):
         parser.error("--seed-manifest and --seed-cache-dir need --seed")
-    if args.stage0_ir is None:
-        args.stage0_ir = not args.seed
+    if args.compare_stage0_ir is None:
+        args.compare_stage0_ir = not args.seed
     return args
+
+
+def chosen_stage0(args: argparse.Namespace) -> Path | Seed | CompilerIr:
+    if args.seed:
+        return chosen_seed(args)
+    if args.stage0_ir is not None:
+        return compiler_ir(args.stage0_ir.absolute(), sys.platform, dict(os.environ))
+    return args.stage0.absolute()
 
 
 def chosen_seed(args: argparse.Namespace) -> Seed:
@@ -2784,8 +3333,8 @@ def main(argv: list[str] | None = None) -> int:
     report = Report()
     try:
         config = Config(
-            stage0=chosen_seed(args) if args.seed else args.stage0.absolute(),
-            stage0_ir=args.stage0_ir,
+            stage0=chosen_stage0(args),
+            compare_stage0_ir=args.compare_stage0_ir,
             runtime_lib=args.runtime_lib.absolute(),
             work_dir=args.work_dir,
             require_binary=binary_required(sys.platform, args.observe_binary),

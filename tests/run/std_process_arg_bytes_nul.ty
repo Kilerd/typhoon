@@ -1,0 +1,41 @@
+# No argument of a process can hold a NUL byte. `Command.arg_bytes` and
+# `Command.args_bytes` with one make `output()` and `status()` fail, as
+# `Command.arg` does, instead of cutting the argument off or running anything.
+# milestone: M4
+# wasm: error only available on the native target
+# expect: "run /bin/sh: other error" False
+# expect: "run /bin/sh: other error" False
+# expect: "run /bin/sh: other error" False
+# expect: "run /bin/sh: other error" False
+# expect: "run /bin/sh: other error" False
+# expect: "run /bin/sh: other error"
+# expect: False
+
+import std.fs;
+import std.process;
+
+fn touch() -> process.Command {
+    return process.command("/bin/sh").args(["-c", "touch started", "sh"]);
+}
+
+fn show_err(cmd: process.Command) {
+    let r = cmd.output();
+    if r is Err {
+        print(repr(r.message()), r.not_found());
+    } else {
+        print("UNEXPECTED_OK");
+    }
+}
+
+fn main() {
+    show_err(touch().arg(b"a\x00b"));
+    show_err(touch().arg_bytes(b"a\x00b"));
+    show_err(touch().arg_bytes(b"caf\xe9\x00"));
+    show_err(touch().args_bytes([b"\x00"]));
+    show_err(touch().args_bytes([b"fine", b"\x00a", b"fine"]));
+    let r = touch().arg_bytes(b"\x00").status();
+    if r is Err {
+        print(repr(r.message()));
+    }
+    print(fs.exists("started"));
+}

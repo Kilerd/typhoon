@@ -61,6 +61,76 @@ fn test_a_command_and_its_result() {
     );
 }
 
+fn test_arguments_as_bytes() {
+    tests.accepts(
+        "arguments as bytes",
+        [
+            "import std.env;",
+            "import std.env.args_bytes;",
+            "import std.process;",
+            "fn main() {",
+            "    let raw = env.args_bytes() + args_bytes();",
+            "    let cmd = process.command(\"a\").arg_bytes(b\"b\").args_bytes(raw).args_bytes([]);",
+            "    cmd.arg_bytes(raw[0]);",
+            "}",
+        ],
+        [
+            "fn main() -> None [id=0, sym=ty_user_main, mod=<entry>]",
+            "  local raw: list<bytes>",
+            "  local cmd: std.process.Command",
+            "  raw = (std.env.args_bytes():list<bytes> + std.env.args_bytes():list<bytes>):list<bytes>",
+            "  cmd = std.process.Command.args_bytes(std.process.Command.args_bytes(std.process.Command.arg_bytes(std.process.command(\"a\":str):std.process.Command, bytes([98]):bytes):std.process.Command, raw:list<bytes>):std.process.Command, []:list<bytes>):std.process.Command",
+            "  std.process.Command.arg_bytes(cmd:std.process.Command, raw:list<bytes>[0:int]:bytes):std.process.Command",
+            "native std.env.args_bytes from std.env: StdVirtual ItemImport [std.env.args_bytes] entry",
+            "native env.args_bytes from std.env: StdVirtual Call [env.args_bytes()] entry",
+            "native env.args_bytes from std.env: StdVirtual Call [args_bytes()] entry",
+            "native process.command from std.process: StdVirtual Call [process.command(\"a\")] entry",
+            "native process.Command.arg_bytes from std.process: StdVirtual Call [process.command(\"a\").arg_bytes(b\"b\")] entry",
+            "native process.Command.args_bytes from std.process: StdVirtual Call [process.command(\"a\").arg_bytes(b\"b\").args_bytes(raw)] entry",
+            "native process.Command.args_bytes from std.process: StdVirtual Call [process.command(\"a\").arg_bytes(b\"b\").args_bytes(raw).args_bytes([])] entry",
+            "native process.Command.arg_bytes from std.process: StdVirtual Call [cmd.arg_bytes(raw[0])] entry",
+        ],
+    );
+}
+
+# Unlike `arg`, these take no text.
+fn test_wrong_arguments_as_bytes() {
+    tests.rejects(
+        "wrong arguments as bytes",
+        [
+            "import std.env;",
+            "import std.process;",
+            "fn f(c: process.Command) {",
+            "    let a = env.args_bytes(1);",
+            "    let b: list<str> = env.args_bytes();",
+            "    let d = c.arg_bytes(\"a\");",
+            "    let e = c.arg_bytes(1);",
+            "    let g = c.arg_bytes();",
+            "    let h = c.arg_bytes(b\"a\", b\"b\");",
+            "    let i = c.arg_bytes(arg=b\"a\");",
+            "    let j = c.args_bytes(b\"a\");",
+            "    let k = c.args_bytes(env.args());",
+            "    let l = c.args_bytes([\"a\"]);",
+            "    let m = c.args(env.args_bytes());",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`std.env.args_bytes` takes 0 arguments but 1 was supplied / ^[env.args_bytes(1)] wrong number of arguments",
+            "mismatched types: expected `list<str>`, found `list<bytes>` / ^[env.args_bytes()] expected `list<str>`, found `list<bytes>`",
+            "mismatched types: expected `bytes`, found `str` / ^[\"a\"] expected `bytes`, found `str` / help: convert with `s.encode()`",
+            "mismatched types: expected `bytes`, found `int` / ^[1] expected `bytes`, found `int`",
+            "`std.process.Command.arg_bytes` takes 1 argument but 0 were supplied / ^[c.arg_bytes()] wrong number of arguments",
+            "`std.process.Command.arg_bytes` takes 1 argument but 2 were supplied / ^[c.arg_bytes(b\"a\", b\"b\")] wrong number of arguments",
+            "`std.process.Command.arg_bytes` does not take keyword arguments / ^[arg=b\"a\"] unexpected keyword argument",
+            "mismatched types: expected `list<bytes>`, found `bytes` / ^[b\"a\"] expected `list<bytes>`, found `bytes`",
+            "mismatched types: expected `list<bytes>`, found `list<str>` / ^[env.args()] expected `list<bytes>`, found `list<str>`",
+            "mismatched types: expected `bytes`, found `str` / ^[\"a\"] expected `bytes`, found `str` / note: every element of a list literal must have the same type",
+            "mismatched types: expected `list<str>`, found `list<bytes>` / ^[env.args_bytes()] expected `list<str>`, found `list<bytes>`",
+        ],
+    );
+}
+
 fn test_the_end_of_a_program() {
     tests.accepts(
         "the end of a program",
@@ -221,6 +291,8 @@ fn test_the_same_mistake_twice_in_a_default_method() {
 
 pub fn run() {
     test_a_command_and_its_result();
+    test_arguments_as_bytes();
+    test_wrong_arguments_as_bytes();
     test_the_end_of_a_program();
     test_the_end_of_a_program_is_no_value();
     test_wrong_calls_of_commands();

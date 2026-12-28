@@ -19,13 +19,17 @@ impl EmitProcess for Emitter {
     fn process_call(self, func: HirFunction, callee: ProcessFn, args: list<HirExpr>, ty: int) -> str {
         match callee {
             ProcessFn.Command => { return self.direct_call(func, runtime.COMMAND_NEW, args, "ptr"); }
-            ProcessFn.CmdArg => {
+            # What `arg` takes besides a `str` is all that `arg_bytes` takes.
+            ProcessFn.CmdArg | ProcessFn.CmdArgBytes => {
                 let command = self.expr(func, args[0]);
                 let (data, count) = self.data_parts(args[1].ty, self.expr(func, args[1]));
                 let call = f"@ty_process_cmd_arg(ptr {command}, ptr {data}, i64 {count})";
                 return self.call_runtime(runtime.COMMAND_ARG, "ptr", call);
             }
             ProcessFn.CmdArgs => { return self.direct_call(func, runtime.COMMAND_ARGS, args, "ptr"); }
+            ProcessFn.CmdArgsBytes => {
+                return self.direct_call(func, runtime.COMMAND_ARGS_BYTES, args, "ptr");
+            }
             ProcessFn.CmdStdin => {
                 let command = self.expr(func, args[0]);
                 let data = self.expr(func, args[1]);

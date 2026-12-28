@@ -385,7 +385,11 @@ pub unsafe extern "C" fn ty_process_command(program: *mut u8) -> *mut TyCommand 
     ptr
 }
 
-/// `Command.arg(self, value: bytes | str) -> Command`.
+/// `Command.arg(self, value: bytes | str) -> Command`, and
+/// `Command.arg_bytes(self, arg: bytes) -> Command`.
+///
+/// Any byte is taken as it is. A NUL, which no argument of a process can hold,
+/// is an error of `output()` and `status()`, before anything is started.
 ///
 /// # Safety
 ///
@@ -420,6 +424,28 @@ pub unsafe extern "C" fn ty_process_cmd_args(
     unsafe {
         for &s in ptr_list_slice(items) {
             let snap = bytes_from_slice(str_bytes(s));
+            ptr_list_push((*cmd).args, snap.cast());
+        }
+    }
+    cmd
+}
+
+/// `Command.args_bytes(self, args: list<bytes>) -> Command`: as if each item
+/// were passed to [`ty_process_cmd_arg`] in turn.
+///
+/// # Safety
+///
+/// `cmd` must point at a valid [`TyCommand`] and `items` at a valid
+/// `list<bytes>`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ty_process_cmd_args_bytes(
+    cmd: *mut TyCommand,
+    items: *const TyList,
+) -> *mut TyCommand {
+    // SAFETY: Caller guarantees `cmd` and `items` (a `list<bytes>`) are valid.
+    unsafe {
+        for &item in ptr_list_slice(items) {
+            let snap = bytes_from_slice(bytes_slice(item as *const TyList));
             ptr_list_push((*cmd).args, snap.cast());
         }
     }

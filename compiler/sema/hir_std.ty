@@ -60,6 +60,8 @@ pub enum ProcessFn {
     Command
     CmdArg
     CmdArgs
+    CmdArgBytes
+    CmdArgsBytes
     CmdStdin
     CmdEnv
     CmdEnvClear
@@ -81,6 +83,8 @@ impl ProcessFn {
             Self.Command => { return "std.process.command"; }
             Self.CmdArg => { return "std.process.Command.arg"; }
             Self.CmdArgs => { return "std.process.Command.args"; }
+            Self.CmdArgBytes => { return "std.process.Command.arg_bytes"; }
+            Self.CmdArgsBytes => { return "std.process.Command.args_bytes"; }
             Self.CmdStdin => { return "std.process.Command.stdin"; }
             Self.CmdEnv => { return "std.process.Command.env"; }
             Self.CmdEnvClear => { return "std.process.Command.env_clear"; }
@@ -102,6 +106,7 @@ impl ProcessFn {
 @derive(Eq)
 pub union StdFn {
     EnvArgs
+    EnvArgsBytes
     EnvGet
     EnvCurrentExe
     IoReadStdin
@@ -142,6 +147,7 @@ impl StdFn {
     pub fn qualified_name(self) -> str {
         match self {
             StdFn.EnvArgs => { return "std.env.args"; }
+            StdFn.EnvArgsBytes => { return "std.env.args_bytes"; }
             StdFn.EnvGet => { return "std.env.get"; }
             StdFn.EnvCurrentExe => { return "std.env.current_exe"; }
             StdFn.IoReadStdin => { return "std.io.read_stdin"; }

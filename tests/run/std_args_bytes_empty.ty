@@ -1,0 +1,16 @@
+# `std.env.args_bytes()` without arguments is an empty list, a new one each time.
+# milestone: M4
+# wasm: error this `std.env` function is only available on the native target
+# expect: 0 []
+# expect: [b"\xff"]
+# expect: 0 []
+
+import std.env;
+
+fn main() {
+    let raw = env.args_bytes();
+    print(len(raw), raw);
+    raw.append(b"\xff");
+    print(raw);
+    print(len(env.args_bytes()), env.args_bytes());
+}

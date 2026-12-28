@@ -147,6 +147,7 @@ pub const FFI_KEEP_ALIVE: str = "declare void @ty_ffi_keep_alive(ptr) nounwind";
 # ---- std.env, std.io, std.fs, std.time, std.signal ----
 
 pub const ENV_ARGS: str = "declare ptr @ty_env_args() nounwind";
+pub const ENV_ARGS_BYTES: str = "declare ptr @ty_env_args_bytes() nounwind";
 pub const ENV_GET: str = "declare ptr @ty_env_get(ptr nocapture readonly) nounwind";
 pub const ENV_CURRENT_EXE: str = "declare ptr @ty_env_current_exe(ptr) nounwind";
 pub const IO_READ_STDIN: str = "declare ptr @ty_io_read_stdin(ptr) nounwind";
@@ -198,6 +199,7 @@ pub const EVENT_IS_WRITABLE: str = "declare i8 @ty_net_event_is_writable(ptr) no
 pub const COMMAND_NEW: str = "declare ptr @ty_process_command(ptr) nounwind";
 pub const COMMAND_ARG: str = "declare ptr @ty_process_cmd_arg(ptr, ptr nocapture readonly, i64) nounwind";
 pub const COMMAND_ARGS: str = "declare ptr @ty_process_cmd_args(ptr, ptr) nounwind";
+pub const COMMAND_ARGS_BYTES: str = "declare ptr @ty_process_cmd_args_bytes(ptr, ptr) nounwind";
 pub const COMMAND_STDIN: str = "declare ptr @ty_process_cmd_stdin(ptr, ptr, i8) nounwind";
 pub const COMMAND_ENV: str = "declare ptr @ty_process_cmd_env(ptr, ptr, ptr) nounwind";
 pub const COMMAND_ENV_CLEAR: str = "declare ptr @ty_process_cmd_env_clear(ptr) nounwind";

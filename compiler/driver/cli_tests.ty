@@ -141,8 +141,8 @@ fn test_help_lines() {
     for line in ["-h", "--help", "help", "help help", "-hV"] {
         check_line(line, f"show {title}");
     }
-    check_line("--version", "show typhoon 0.1.0");
-    check_line("-V", "show typhoon 0.1.0");
+    check_line("--version", "show typhoon 0.2.0");
+    check_line("-V", "show typhoon 0.2.0");
     for line in ["build -h", "build --help", "help build", "build a.ty --help --nope"] {
         check_line(line, "show Compile a program to a native executable");
     }

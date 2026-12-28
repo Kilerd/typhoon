@@ -1,0 +1,31 @@
+# `std.env.args_bytes()` has the arguments of `std.env.args()` as the bytes they
+# are. Every call returns a list and elements of its own.
+# milestone: M4
+# wasm: error this `std.env` function is only available on the native target
+# arg: plain
+# arg:
+# arg:  padded 
+# arg: 台风 café
+# expect: 4 b"plain" b"" b" padded " 12
+# expect: True True True True
+# expect: b"PlainX" 3 4
+# expect: b"plain" 4
+
+import std.env;
+import std.env.args_bytes;
+
+fn main() {
+    let raw = env.args_bytes();
+    print(len(raw), raw[0], raw[1], raw[2], len(raw[3]));
+
+    let text = env.args();
+    print(raw[0].decode_lossy() == text[0], raw[1] == b"", raw[2] == text[2].encode(), raw[3] == text[3].encode());
+
+    # Changes stay in the list that was changed.
+    raw[0][0] = 80;
+    raw[0].append(88);
+    raw.pop();
+    print(raw[0], len(raw), len(env.args()));
+    let again = args_bytes();
+    print(again[0], len(again));
+}

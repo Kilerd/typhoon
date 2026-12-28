@@ -65,6 +65,7 @@ fn test_signatures() {
         [
             "std.env.args() -> list<str> | list<str>",
             "std.env.get(str) -> str | None | str | None",
+            "std.env.args_bytes() -> list<bytes> | list<bytes>",
             "std.env.current_exe() -> Result<str, IoError> | IoError, Result<str, IoError>",
             "std.io.read_stdin() -> Result<str, IoError> | IoError, Result<str, IoError>",
             "std.io.read_stdin_bytes() -> Result<bytes, IoError> | IoError, Result<bytes, IoError>",
@@ -119,6 +120,8 @@ fn test_signatures() {
             "std.net.PollEvent.is_writable(PollEvent) -> bool | PollEvent",
             "std.process.Command.arg(Command, bytes) -> Command | Command",
             "std.process.Command.args(Command, list<str>) -> Command | Command, list<str>",
+            "std.process.Command.arg_bytes(Command, bytes) -> Command | Command",
+            "std.process.Command.args_bytes(Command, list<bytes>) -> Command | Command, list<bytes>",
             "std.process.Command.stdin(Command, bytes) -> Command | Command",
             "std.process.Command.env(Command, str, str) -> Command | Command",
             "std.process.Command.env_clear(Command) -> Command | Command",
