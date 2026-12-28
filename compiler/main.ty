@@ -10,6 +10,7 @@ import codegen.m1_tests;
 import diag.render;
 import diag.types;
 import driver.cli;
+import driver.fmt_cmd;
 import driver.tests as driver_tests;
 import fmt.tests as fmt_tests;
 import lexer.tests as lexer_tests;
@@ -507,6 +508,7 @@ fn run_self_test() {
     driver_tests.run_driver_self_test();
     m1_tests.run_codegen_m1_self_test();
     fmt_tests.run_fmt_self_test();
+    fmt_cmd.run_identity_self_tests();
     print("bootstrap self-test ok");
 }
 

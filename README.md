@@ -402,18 +402,26 @@ directory it names. Explicit paths may use any name — the `.ty` filter
 applies only to directory discovery; when a user names a file directly,
 its extension is not checked. Rewrites happen through a same-directory
 `0o600` staging regular file created by one `openat(O_RDWR | O_CREAT |
-O_EXCL | O_NOFOLLOW | O_CLOEXEC)` call; the formatter writes the new
-bytes, reads them back through the write fd, reverifies the source
-against its locked baseline tuple (`dev, ino, uid, gid, mode, nlink,
-size, mtime_ns, ctime_ns`), restores the original `(uid, gid, mode)`,
+O_EXCL | O_NOFOLLOW | O_CLOEXEC)` call; a second read-only `pin_fd`
+is opened immediately and kept across the whole write/verify/publish
+pipeline so the kernel holds the staging inode's reference count
+≥ 1 — a racer cannot free or reuse that `(dev, ino)` under us even
+after the explicit `close` of the write fd. The formatter writes the
+new bytes, reads them back at `0o600`, reverifies the source against
+its locked baseline tuple (`dev, ino, uid, gid, mode, nlink, size,
+mtime_ns, ctime_ns`), restores the original `(uid, gid, mode)`,
 re-stats both staging file and source, then publishes with `renameat`
 — a successful rename consumes the staging entry atomically. A file
-whose output matches its current bytes is left untouched (its mtime is
-preserved). Every error path runs a single cleanup pass that compares
-the staging entry's `(dev, ino)` against the identity we captured at
-creation and refuses to unlink anything that no longer matches (a
-racer-substituted entry stays in place and is surfaced as a chained
-`cleanup skipped:` reason in the returned error). The formatter
+whose output matches its current bytes is left untouched (its mtime
+is preserved). Every error path runs a single cleanup pass that
+compares the staging entry's `(dev, ino)` against the identity we
+captured at creation and refuses to unlink anything that no longer
+matches (a racer-substituted entry stays in place and is surfaced as
+a chained `cleanup skipped:` reason in the returned error; a
+post-create `fstat` failure that never yielded a `(dev, ino)` leaves
+the staging entry on disk under its visible name and surfaces a
+`staging file retained: identity could not be verified (<name>)`
+reason). The formatter
 refuses to replace a read-only source file, a file with more than one
 hard link, a file carrying an extended ACL, a file with
 `setuid`/`setgid`/sticky bits set, and any path whose contents or

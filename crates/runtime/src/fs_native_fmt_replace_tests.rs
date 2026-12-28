@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::{typhoon_fmt_list_dir_nofollow, typhoon_fmt_read_nofollow};
 use super::{
-    HookPoint, clear_hooks, set_candidate_name, set_hook, set_inject_close_error,
+    FirstFstatInjection, HookPoint, clear_hooks, set_candidate_name, set_hook,
+    set_inject_cleanup_stat_errno, set_inject_close_error, set_inject_first_fstat,
     typhoon_fmt_replace_file,
 };
 
@@ -269,13 +270,13 @@ fn preexisting_name_collision_preserves_the_stranger() {
 }
 
 fn assert_no_staging_leftovers(dir: &Path) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            assert!(
-                !e.file_name().to_string_lossy().starts_with(".ty-fmt-"),
-                "unexpected staging leftover: {e:?}",
-            );
-        }
+    let rd = std::fs::read_dir(dir).expect("read_dir");
+    for e in rd {
+        let e = e.expect("dir entry");
+        assert!(
+            !e.file_name().to_string_lossy().starts_with(".ty-fmt-"),
+            "unexpected staging leftover: {e:?}",
+        );
     }
 }
 
@@ -378,9 +379,22 @@ fn before_rename_equal_length_overwrite_is_refused_and_cleaned() {
         HookPoint::BeforeRename,
         Box::new(move || {
             if let Some((path, _, _, _)) = locate_temp_file(&parent) {
-                std::thread::sleep(std::time::Duration::from_millis(10));
                 let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-                let _ = f.write_all(b"RACED!\n");
+                f.write_all(b"RACED!\n").expect("overwrite staging");
+                // Push the staging file's mtime forward by 1s so the
+                // `out_meta.matches` comparison catches the equal-
+                // length overwrite on coarse-grained filesystems too.
+                let cp = CString::new(path.to_str().unwrap()).unwrap();
+                let now = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
+                let dur = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+                let ts = libc::timespec {
+                    tv_sec: dur.as_secs() as libc::time_t,
+                    tv_nsec: dur.subsec_nanos() as _,
+                };
+                let times: [libc::timespec; 2] = [ts, ts];
+                // SAFETY: `cp` is NUL-terminated; `times` is a 2-elem array.
+                let rc = unsafe { libc::utimensat(libc::AT_FDCWD, cp.as_ptr(), times.as_ptr(), 0) };
+                assert_eq!(rc, 0, "utimensat must succeed");
             }
         }),
     );
@@ -412,13 +426,13 @@ fn close_error_before_rename_aborts_and_cleans() {
 
 #[test]
 fn source_tightened_to_0600_never_exposes_0644_staging_file() {
-    // A racer tightens the source from 0o644 to 0o600 in the
-    // `AfterWriteOut` hook. At that moment the staging file is
-    // *still* 0o600 (its creation mode) — the mode-restore fchmod
-    // does not run until after source reverification. Assert the
-    // staging file is still 0o600 at that instant, then confirm
-    // the primitive refuses (baseline sees the source's mode flip)
-    // and cleans up.
+    // A racer tightens the source from 0o644 to 0o600 inside the
+    // `DuringReread` window — right after the staging write finished
+    // and the source is being re-read, but *before* the mode-restore
+    // `fchmod` could widen the staging file. The hook observes the
+    // staging mode is still 0o600 at that instant, then chmods the
+    // source and asserts the chmod took. The primitive must refuse
+    // (the source baseline moved) and leave no staging leftovers.
     let dir = Scratch::new("no-widen");
     let p = dir.join("a.ty");
     write_file(&p, b"content\n");
@@ -430,14 +444,17 @@ fn source_tightened_to_0600_never_exposes_0644_staging_file() {
     let staging_mode: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
     let staging_mode_hook = Arc::clone(&staging_mode);
     set_hook(
-        HookPoint::AfterWriteOut,
+        HookPoint::DuringReread,
         Box::new(move || {
             if let Some((path, _, _, _)) = locate_temp_file(&parent) {
                 let md = std::fs::metadata(&path).unwrap();
                 *staging_mode_hook.lock().unwrap() =
                     Some((md.permissions().mode() & 0o7777) as u32);
             }
-            let _ = std::fs::set_permissions(&source, PermissionsExt::from_mode(0o600));
+            std::fs::set_permissions(&source, PermissionsExt::from_mode(0o600))
+                .expect("chmod source to 0o600");
+            let got = std::fs::metadata(&source).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(got, 0o600, "source chmod to 0o600 must take");
         }),
     );
     let r = call_replace(&p, &ident, &content, "new\n");
@@ -445,10 +462,20 @@ fn source_tightened_to_0600_never_exposes_0644_staging_file() {
     assert_eq!(
         *got,
         Some(0o600),
-        "staging file must still be 0o600 at AfterWriteOut, got {got:?}",
+        "staging file must still be 0o600 at DuringReread, got {got:?}",
     );
     assert!(r.starts_with("E:"), "want E:... refusal, got {r:?}");
+    assert!(
+        r.contains("file changed on disk"),
+        "want source-change reason, got {r:?}",
+    );
     assert_eq!(std::fs::read(&p).unwrap(), b"content\n");
+    let md = std::fs::metadata(&p).unwrap();
+    assert_eq!(
+        md.permissions().mode() & 0o7777,
+        0o600,
+        "source must be left at the tightened 0o600 — not reverted or widened",
+    );
     assert_no_staging_leftovers(dir.path());
 }
 
@@ -788,4 +815,85 @@ fn posix_acl_on_source_is_refused() {
         "want ACL refusal, got {r:?}",
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"content\n");
+}
+
+// -------- First-fstat and cleanup fault injection ---------------------------
+
+#[test]
+fn first_fstat_eintr_retries_and_succeeds() {
+    // The very first post-create `fstat` returns `EINTR` once; the
+    // second call falls through to the real syscall and succeeds, so
+    // the whole rewrite publishes normally.
+    let dir = Scratch::new("first-fstat-eintr");
+    let p = dir.join("a.ty");
+    write_file(&p, b"old\n");
+    let (ident, content) = read_snapshot(&p);
+    set_inject_first_fstat(FirstFstatInjection::EintrThenOk);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert_eq!(r, "", "EINTR must retry transparently: got {r:?}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
+    assert_no_staging_leftovers(dir.path());
+}
+
+#[test]
+fn first_fstat_permanent_eio_retains_file_and_discloses_name() {
+    // The first post-create `fstat` keeps returning `EIO`. The
+    // primitive must surface the specific "identity could not be
+    // verified" reason and leave the staging entry on disk under its
+    // visible name (we refuse to blind-unlink an entry whose identity
+    // we never confirmed).
+    let dir = Scratch::new("first-fstat-eio");
+    let p = dir.join("a.ty");
+    write_file(&p, b"old\n");
+    let (ident, content) = read_snapshot(&p);
+    set_inject_first_fstat(FirstFstatInjection::PermanentEio);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
+    assert!(
+        r.contains("staging file retained: identity could not be verified"),
+        "want identity-retained reason, got {r:?}",
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), b"old\n");
+    let mut leftover: Option<String> = None;
+    for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
+        let n = entry.file_name().to_string_lossy().into_owned();
+        if n.starts_with(".ty-fmt-") {
+            leftover = Some(n);
+        }
+    }
+    let name = leftover.expect("staging file must be retained");
+    assert!(
+        r.contains(&name),
+        "error must disclose the retained name {name:?}, got {r:?}",
+    );
+    // Clean up manually so Scratch::drop can remove the dir.
+    let _ = std::fs::remove_file(dir.path().join(&name));
+}
+
+#[test]
+fn cleanup_stat_injection_chains_on_any_platform() {
+    // Deterministic cover for the `cleanup stat failed:` branch that
+    // the DAC-based tests can only reach as non-root on Linux. A
+    // mid-flight source mutation refuses, and the injected `EACCES`
+    // from the cleanup `fstatat` chains into the primary reason.
+    let dir = Scratch::new("cleanup-stat-inject");
+    let p = dir.join("a.ty");
+    write_file(&p, b"before\n");
+    let (ident, content) = read_snapshot(&p);
+    let source = p.clone();
+    set_hook(
+        HookPoint::AfterFirstReadChunk,
+        Box::new(move || {
+            let _ = std::fs::write(&source, b"RACED!\n");
+        }),
+    );
+    // Program the cleanup_stat errno outside the hook so no re-entrant
+    // `HOOKS.borrow_mut()` fires while `fire()` holds the cell.
+    set_inject_cleanup_stat_errno(libc::EACCES);
+    let r = call_replace(&p, &ident, &content, "new\n");
+    assert!(r.starts_with("E:"), "want E:... prefix, got {r:?}");
+    assert!(
+        r.contains("cleanup stat failed:"),
+        "want cleanup stat failed suffix, got {r:?}",
+    );
 }

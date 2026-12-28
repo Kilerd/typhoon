@@ -306,6 +306,21 @@ pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc:
     }
     let dir = Scratch::new("fmt-setgid-nosupp");
     let root = canon_root(&dir);
+    // Root's `umask 0077` would otherwise make `root` unreachable by
+    // the `65534:65534` unprivileged process we spawn below: force
+    // world-executable so the walker can descend into `root/gated/`.
+    let cr = std::ffi::CString::new(root.to_str().unwrap()).unwrap();
+    assert_eq!(
+        unsafe { libc::chmod(cr.as_ptr(), 0o755) },
+        0,
+        "chmod root 0o755",
+    );
+    let root_mode = std::fs::metadata(&root).unwrap().mode() & 0o7777;
+    assert_ne!(
+        root_mode & 0o001,
+        0,
+        "root must be world-executable so an unprivileged caller can descend: got {root_mode:o}",
+    );
     let subdir = root.join("gated");
     std::fs::create_dir(&subdir).expect("mkdir gated");
     // SAFETY: `path` is NUL-terminated; mode fits.
@@ -334,6 +349,25 @@ pub(super) fn fmt_unprivileged_preserves_non_supplementary_gid_in_setgid_dir(cc:
         "chown a.ty"
     );
     assert_eq!(unsafe { libc::chmod(ca.as_ptr(), 0o644) }, 0, "chmod a.ty");
+    // Confirm an unprivileged `--check` can even reach `a.ty` before
+    // running the real rewrite: this catches a hostile root `umask`
+    // that would otherwise mask the setgid refusal as `permission denied`.
+    let mut pre = command(cc, &["fmt", "--check", utf8(&a)]);
+    unprivileged(&mut pre);
+    let pre_out = ended(&mut pre);
+    // `--check` exits 1 when a file would reformat and 0 otherwise,
+    // both of which prove the walker reached the file.
+    assert!(
+        pre_out.code == 0 || pre_out.code == 1,
+        "`fmt --check` must reach the file: code {}, stderr {:?}",
+        pre_out.code,
+        pre_out.stderr,
+    );
+    assert_eq!(
+        pre_out.stderr, "",
+        "`fmt --check` must have no error output: stderr {:?}",
+        pre_out.stderr,
+    );
     let mut c = command(cc, &["fmt", utf8(&a)]);
     unprivileged(&mut c);
     let out = ended(&mut c);

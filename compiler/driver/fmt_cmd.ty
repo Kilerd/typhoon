@@ -18,13 +18,16 @@
 # unlink/relink, and reports failures as a tagged `c_str` that the
 # subcommand turns back into a `fmt_error`.
 
+import std.fs;
 import std.io;
+import std.process;
 
 import diag.render;
 import diag.source_map;
 import diag.types as diag_types;
 import driver.program;
 import driver.program.Failure;
+import driver.temp as driver_temp;
 import fmt.mod as fmt_mod;
 
 extern rt {
@@ -718,4 +721,58 @@ pub fn run(req: FmtRequest) -> Result<int, Failure> {
         }
     }
     return Ok(0);
+}
+
+# Self-test for the driver-level identity threading: writes a real
+# file, calls `process_one` with a Candidate whose `(dev, ino)` tokens
+# do not match the file on disk, then calls `walk_dir` with wrong
+# expected `(dev, ino)` tuples. Both must refuse with the exact
+# reasons `commit_write`/the walker rely on. If any of these identity
+# checks were silently removed, the self-test fails the stage1/
+# stage2/stage3 run, which the bootstrap gate blocks on.
+pub fn run_identity_self_tests() {
+    let dir = driver_temp.make_temp_dir("typhoon-fmt-ident").expect("make temp dir");
+    let p = dir.join("a.ty");
+    fs.write_text(p, "pass\n").expect("write a.ty");
+    let req = FmtRequest(paths=[], check=False, to_stdout=False);
+    let tally = tally_new();
+    # Case 1: stale Candidate `(dev, ino)` → `process_one` must refuse
+    # with the exact reason the walker surfaces when an inode flips.
+    let stale = Candidate(display=p, dev="999999999", ino="999999999");
+    let r1 = process_one(stale, req, tally);
+    if r1 is Ok {
+        eprint("fmt self-test: stale Candidate must refuse process_one");
+        process.exit(1);
+    }
+    let f1: Failure = r1;
+    if f1.text.find("entry changed during directory walk") < 0 {
+        eprint(f"fmt self-test: process_one wrong reason: {f1.text}");
+        process.exit(1);
+    }
+    # Case 2: unlink the file and reuse the stale Candidate. The
+    # snapshot now fails on read, so `process_one` surfaces the read
+    # error — any `Ok` here would mean the pre-snapshot identity
+    # check was silently dropped.
+    fs.remove_file(p).expect("rm a.ty");
+    let r2 = process_one(stale, req, tally);
+    if r2 is Ok {
+        eprint("fmt self-test: deleted file must refuse process_one");
+        process.exit(1);
+    }
+    # Case 3: `walk_dir` with wrong expected `(dev, ino)` → the
+    # directory-identity gate must fire with the documented reason.
+    let acc: list<Candidate> = [];
+    let seen: set<str> = set();
+    let visited: set<str> = set();
+    let r3 = walk_dir(dir.path(), "999999999", "999999999", acc, seen, visited);
+    if r3 is Ok {
+        eprint("fmt self-test: wrong walk identity must refuse walk_dir");
+        process.exit(1);
+    }
+    let f3: Failure = r3;
+    if f3.text.find("directory identity changed during walk") < 0 {
+        eprint(f"fmt self-test: walk_dir wrong reason: {f3.text}");
+        process.exit(1);
+    }
+    dir.cleanup().expect("cleanup temp dir");
 }
