@@ -13,7 +13,8 @@
 //!   `std.io.read_stdin` and `std.io.read_line`, flushing pending stdout before
 //!   every host read.
 //! * `std.env.args` decodes arguments once into a GC-traced cached list and
-//!   returns a fresh copy on every call.
+//!   returns a fresh copy on every call; `std.env.args_bytes` copies the raw
+//!   bytes of the same arguments each time (native only).
 //! * `std.fs.read_text` and `read_stdin` read a whole input into a
 //!   [`Staging`] area of fixed-size chunks, validate it as UTF-8 across the
 //!   chunks, and copy it once into the `str`; `read_text` rejects NUL bytes in
@@ -30,6 +31,8 @@ use std::io::{self, Read};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicI32;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::bytes::bytes_from_slice;
 use crate::str_build::{str_from_utf8, str_from_utf8_lossy, str_from_utf8_pieces};
 use crate::{TyList, str_bytes, ty_alloc, ty_list_new, ty_rt_flush_stdout};
 
@@ -260,16 +263,16 @@ fn clone_str_list(src: *const TyList) -> *mut TyList {
     dst
 }
 
-/// The arguments after the program name, from the `argc` and `argv` that
-/// [`ty_rt_set_args`] recorded.
+/// The bytes of the arguments after the program name, from the `argc` and
+/// `argv` that [`ty_rt_set_args`] recorded.
 #[cfg(not(target_arch = "wasm32"))]
-fn host_args() -> *mut TyList {
+fn raw_args() -> Vec<&'static [u8]> {
     let argc = usize::try_from(ARGS_ARGC.load(Ordering::Acquire)).unwrap_or(0);
     let argv = ARGS_ARGV.load(Ordering::Acquire) as *const *const c_char;
     if argv.is_null() {
-        return build_args_list(&[]);
+        return Vec::new();
     }
-    let args: Vec<&[u8]> = (1..argc)
+    (1..argc)
         .map(|i| {
             // SAFETY: C's `main` received `argc` pointers in `argv`, each null or
             // a NUL-terminated string that lives as long as the process.
@@ -282,8 +285,13 @@ fn host_args() -> *mut TyList {
                 }
             }
         })
-        .collect();
-    build_args_list(&args)
+        .collect()
+}
+
+/// The arguments after the program name, decoded.
+#[cfg(not(target_arch = "wasm32"))]
+fn host_args() -> *mut TyList {
+    build_args_list(&raw_args())
 }
 
 /// The arguments after the program name, copied from the host (RFC-0006 §4.9 #1).
@@ -316,6 +324,36 @@ pub extern "C" fn ty_env_args() -> *mut TyList {
         ARGS_CACHE.store(cached, Ordering::Release);
     }
     clone_str_list(cached)
+}
+
+/// Builds a `list<bytes>` with a copy of each of `raw_args`, whatever bytes
+/// they hold.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn build_args_bytes_list(raw_args: &[&[u8]]) -> *mut TyList {
+    let count = raw_args.len() as i64;
+    let list = ty_list_new(size_of::<*mut u8>() as i64, 0, count);
+    if count > 0 {
+        // SAFETY: `ty_list_new` allocated room for `count` pointer elements at
+        // `(*list).data`, and `list` stays reachable from this frame while the
+        // elements are allocated.
+        unsafe {
+            let slots = (*list).data as *mut *mut TyList;
+            for (i, arg) in raw_args.iter().enumerate() {
+                slots.add(i).write(bytes_from_slice(arg));
+            }
+            (*list).len = count;
+        }
+    }
+    list
+}
+
+/// `std.env.args_bytes() -> list<bytes>`: the arguments of `std.env.args`
+/// before they are decoded. Nothing is cached, as a program may change a
+/// `bytes`: every call returns a list and elements of its own.
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn ty_env_args_bytes() -> *mut TyList {
+    build_args_bytes_list(&raw_args())
 }
 
 // ---------------------------------------------------------------------------

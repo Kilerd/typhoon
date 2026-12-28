@@ -1,16 +1,19 @@
 //! Unit tests for the standard library I/O runtime (UTF-8 validation, lossy args, stdin buffering, and error formatting).
 
 use std::cell::Cell;
+use std::ffi::c_char;
 use std::io;
 
 use super::{
-    IO_CHUNK_SIZE, IoErrKind, Staging, StdinReader, build_args_list, io_error_new,
-    is_own_allocation_failure, ty_fs_read_text, ty_io_error_message, ty_print_io_error,
+    IO_CHUNK_SIZE, IoErrKind, Staging, StdinReader, build_args_bytes_list, build_args_list,
+    io_error_new, is_own_allocation_failure, ty_env_args, ty_env_args_bytes, ty_fs_read_text,
+    ty_io_error_message, ty_print_io_error, ty_rt_set_args,
 };
+use crate::bytes::bytes_slice;
 use crate::str_build::{
     str_from_utf8, str_from_utf8_lossy, validate_pieces, validate_utf8_and_count,
 };
-use crate::{str_bytes, str_char_len, str_new, ty_repr_begin, ty_repr_end};
+use crate::{TyList, str_bytes, str_char_len, str_new, ty_repr_begin, ty_repr_end};
 
 /// The payload of `s`, a `str` that a runtime function has just returned.
 fn payload(s: *const u8) -> &'static [u8] {
@@ -109,6 +112,82 @@ fn lossy_decoding_matches_std_and_preserves_valid_utf8() {
     };
     let args: Vec<&[u8]> = args.iter().map(|&arg| payload(arg)).collect();
     assert_eq!(args, [b"ok" as &[u8], "bad\u{FFFD}arg".as_bytes(), b""]);
+}
+
+/// The pointers in `list`, a list of `str` or `bytes` that a runtime function
+/// has just returned.
+fn elements(list: *const TyList) -> &'static [*mut u8] {
+    // SAFETY: `list` holds `len` pointers at `data`, never freed by the test
+    // allocator.
+    unsafe {
+        match (*list).len as usize {
+            0 => &[],
+            len => std::slice::from_raw_parts((*list).data as *const *mut u8, len),
+        }
+    }
+}
+
+/// The items of `list`, a `list<bytes>` that a runtime function has just
+/// returned.
+fn byte_items(list: *const TyList) -> Vec<&'static [u8]> {
+    let items = elements(list).iter();
+    // SAFETY: Every element is a `bytes`, never freed by the test allocator.
+    items
+        .map(|&item| unsafe { bytes_slice(item as *const TyList) })
+        .collect()
+}
+
+#[test]
+fn raw_argument_lists_keep_every_byte() {
+    let every_byte: Vec<u8> = (1..=255).collect();
+    let cases: &[&[&[u8]]] = &[
+        &[],
+        &[b""],
+        &[b"plain", b"", "台风".as_bytes(), b""],
+        &[b"caf\xE9", b"\xFF\xFE", b"\xE0\x80", b"\xED\xA0\x80"],
+        &[&every_byte],
+    ];
+    for case in cases {
+        assert_eq!(byte_items(build_args_bytes_list(case)), *case);
+    }
+}
+
+/// The only test that sets the arguments, which are those of the process.
+#[test]
+fn env_args_and_env_args_bytes_read_the_same_arguments() {
+    assert_eq!(byte_items(ty_env_args_bytes()), [b""; 0]);
+
+    // The program name is no argument, and a null counts as an empty one.
+    let argv: &'static [*const c_char; 5] = Box::leak(Box::new([
+        c"program".as_ptr(),
+        c"caf\xE9".as_ptr(),
+        c"".as_ptr(),
+        std::ptr::null(),
+        c"\xE5\x8F\xB0".as_ptr(),
+    ]));
+    // SAFETY: `argv` holds 5 pointers, each null or to a C string, and all of
+    // them live as long as the process.
+    unsafe { ty_rt_set_args(5, argv.as_ptr()) };
+
+    let expected: [&[u8]; 4] = [b"caf\xE9", b"", b"", b"\xE5\x8F\xB0"];
+    let first = ty_env_args_bytes();
+    assert_eq!(byte_items(first), expected);
+
+    // Neither the list nor its items are shared with another call.
+    // SAFETY: `first` and its first item are lists with a length above 0.
+    unsafe {
+        let item = elements(first)[0] as *mut TyList;
+        (*item).data.write(b'X');
+        assert_eq!(byte_items(first)[0], b"Xaf\xE9");
+        (*first).len = 1;
+    }
+    assert_eq!(byte_items(ty_env_args_bytes()), expected);
+
+    let text: Vec<&[u8]> = elements(ty_env_args())
+        .iter()
+        .map(|&arg| payload(arg))
+        .collect();
+    assert_eq!(text, ["caf\u{FFFD}".as_bytes(), b"", b"", "台".as_bytes()]);
 }
 
 #[test]

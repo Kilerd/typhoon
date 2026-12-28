@@ -1,0 +1,27 @@
+# `std.env.args_bytes`, `Command.arg_bytes` and `Command.args_bytes` take and
+# return bytes only: unlike `Command.arg`, no `str` is accepted.
+# milestone: M4
+# error: `std.env.args_bytes` takes 0 arguments but 1 was supplied
+# error: expected `list<str>`, found `list<bytes>`
+# error: expected `bytes`, found `str`
+# error: expected `bytes`, found `int`
+# error: `std.process.Command.arg_bytes` takes 1 argument but 2 were supplied
+# error: expected `list<bytes>`, found `bytes`
+# error: expected `list<bytes>`, found `list<str>`
+# errors: 8
+
+import std.env;
+import std.process;
+
+fn check(cmd: process.Command) {
+    let _ = env.args_bytes(1);
+    let _ = cmd.args(env.args_bytes());
+    let _ = cmd.arg_bytes("text");
+    let _ = cmd.arg_bytes(1);
+    let _ = cmd.arg_bytes(b"a", b"b");
+    let _ = cmd.args_bytes(b"a");
+    let _ = cmd.args_bytes(env.args());
+    let _ = cmd.args_bytes(["text"]);
+}
+
+fn main() {}

@@ -36,6 +36,10 @@ impl EmitStd for Emitter {
                 self.uses_env_args = True;
                 return self.direct_call(func, runtime.ENV_ARGS, args, "ptr");
             }
+            StdFn.EnvArgsBytes => {
+                self.uses_env_args = True;
+                return self.direct_call(func, runtime.ENV_ARGS_BYTES, args, "ptr");
+            }
             StdFn.EnvGet => { return self.direct_call(func, runtime.ENV_GET, args, "ptr"); }
             StdFn.IoErrorMessage => { return self.direct_call(func, runtime.IO_ERROR_MESSAGE, args, "ptr"); }
             StdFn.IoErrorWouldBlock => { return is_error_kind(self, func, args[0], WOULD_BLOCK); }

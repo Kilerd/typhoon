@@ -403,7 +403,7 @@ fn test_std_functions() {
         names.add(f.qualified_name());
         t.check_str(StdFn.Process(f).module(), "std.process", f.name);
     }
-    t.check_int(len(names), 36, "distinct net and process names");
+    t.check_int(len(names), 38, "distinct net and process names");
     t.check_true(StdFn.Net(NetFn.Poller) != StdFn.Process(ProcessFn.Command), "std equality");
 }
 

@@ -9,12 +9,17 @@ import codegen.mod as codegen_mod;
 import codegen.state.Emitter;
 import codegen.stmts.alloc_locals;
 import sema.hir_kinds.IntOp;
+import sema.hir_nodes.HirBytesExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_nodes.HirStmt;
+import sema.hir_std.ProcessFn;
+import sema.hir_std.StdFn;
 import sema.types_core.TypeArena;
+import sema.types_defs.TYPE_BYTES;
 import sema.types_defs.TYPE_INT;
 import sema.types_defs.TYPE_UNIT;
 import sema.types_layout;
+import sema.types_opaque.OpaqueKind;
 
 fn check_raw(e: Emitter, data: bytes, name: str) {
     let (got, count) = e.raw_data(data);
@@ -169,8 +174,76 @@ fn test_switch_on_values() {
     ]), "a `match` on a number that is worked out");
 }
 
+# fn main() {
+#     let cmd = process.command("a").args_bytes(env.args_bytes()).arg_bytes(b"\xe9");
+# }
+#
+# `args_bytes` alone makes the entry point pass on the arguments of the process.
+fn test_raw_arguments() {
+    let types = TypeArena.new();
+    let command = types.opaque_ty(OpaqueKind.Command);
+    let made = hir.std_call(StdFn.Process(ProcessFn.Command), [hir.str_("a")], command);
+    let given = hir.std_call(StdFn.EnvArgsBytes, [], types.list_of(TYPE_BYTES));
+    let filled = hir.std_call(StdFn.Process(ProcessFn.CmdArgsBytes), [made, given], command);
+    let byte = hir.on_bytes(HirBytesExpr.Literal(b"\xe9"), TYPE_BYTES);
+    let last = hir.std_call(StdFn.Process(ProcessFn.CmdArgBytes), [filled, byte], command);
+    let body = [hir.set_(0, last)];
+    let prog = hir.program(types, [hir.function("main", TYPE_UNIT, [hir.local("cmd", command)], body)]);
+    check_module(prog, hir.golden_entry(
+        [
+            "%TyList = type { i64, i64, ptr }",
+            "",
+            "@str.0 = private unnamed_addr constant { i64, i64, [1 x i8] } { i64 1, i64 1, [1 x i8] c\"a\" }, align 8",
+            "@bytes.1 = private unnamed_addr constant [1 x i8] c\"\\E9\", align 1",
+            "",
+        ],
+        [
+            "",
+            "; fn main() -> None",
+            "define internal void @ty_user_main() nounwind {",
+            "entry:",
+            "  %cmd.addr = alloca ptr, align 8",
+            "  %t1 = call ptr @ty_process_command(ptr @str.0)",
+            "  %t2 = call ptr @ty_env_args_bytes()",
+            "  %t3 = call ptr @ty_process_cmd_args_bytes(ptr %t1, ptr %t2)",
+            "  %t4 = call ptr @ty_bytes_from(ptr @bytes.1, i64 1)",
+            "  %t5 = getelementptr inbounds %TyList, ptr %t4, i32 0, i32 2",
+            "  %t6 = load ptr, ptr %t5, align 8, !tbaa !5",
+            "  %t7 = load i64, ptr %t4, align 8, !tbaa !5",
+            "  %t8 = call ptr @ty_process_cmd_arg(ptr %t3, ptr %t6, i64 %t7)",
+            "  store ptr %t8, ptr %cmd.addr, align 8",
+            "  ret void",
+            "}",
+        ],
+        [
+            "",
+            "; the process entry point",
+            "define i32 @main(i32 %argc, ptr %argv) nounwind {",
+            "entry:",
+            "  call void @ty_rt_init()",
+            "  call void @ty_rt_set_args(i32 %argc, ptr %argv)",
+            "  call void @ty_user_main()",
+            "  call void @ty_rt_exit(i32 0)",
+            "  unreachable",
+            "}",
+        ],
+        [
+            "declare ptr @ty_bytes_from(ptr nocapture readonly, i64) nounwind",
+            "declare ptr @ty_env_args_bytes() nounwind",
+            "declare ptr @ty_process_cmd_arg(ptr, ptr nocapture readonly, i64) nounwind",
+            "declare ptr @ty_process_cmd_args_bytes(ptr, ptr) nounwind",
+            "declare ptr @ty_process_command(ptr) nounwind",
+            "declare void @ty_rt_exit(i32) noreturn nounwind",
+            "declare void @ty_rt_init()",
+            "declare void @ty_rt_set_args(i32, ptr) nounwind",
+        ],
+        True,
+    ), "arguments as bytes");
+}
+
 pub fn run_result_unit_tests() {
     test_raw_data();
+    test_raw_arguments();
     test_unit_error();
     test_list_error();
     test_switch_on_values();

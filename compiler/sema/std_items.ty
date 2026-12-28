@@ -58,7 +58,7 @@ fn add_types(table: StdTable, kinds: list<OpaqueKind>, targets: Targets) {
 
 fn add_file_items(table: StdTable) {
     add_fns(table, [StdFn.EnvArgs, StdFn.EnvGet], Targets.Both);
-    add_fns(table, [StdFn.EnvCurrentExe], Targets.NativeOnly);
+    add_fns(table, [StdFn.EnvArgsBytes, StdFn.EnvCurrentExe], Targets.NativeOnly);
     add_fns(table, [
         StdFn.IoReadStdin,
         StdFn.IoReadStdinBytes,

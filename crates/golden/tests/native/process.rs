@@ -3,9 +3,12 @@
 //! 1 MiB stdin/stdout/stderr deadlock stress, `SIGPIPE` restoration, known-fd
 //! `FD_CLOEXEC` hygiene, pre-spawn stdout flush, `EPIPE` on `stdin`, `status()`
 //! `SIGINT` guard (`SIG_DFL`, `SIG_IGN`, `signal.catch_shutdown()`), `PATH`
-//! isolation / unset `PATH` / `ENOEXEC` / `000`-mode `PATH` dir, and the shared
-//! libraries of a program.
+//! isolation / unset `PATH` / `ENOEXEC` / `000`-mode `PATH` dir, arguments that
+//! are not UTF-8 through several processes, and the shared libraries of a
+//! program.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -15,7 +18,7 @@ use std::time::Duration;
 use crate::build::clang;
 use crate::compiler::Compiler;
 use crate::deps;
-use crate::proc::{KillOnDrop, run_text, unprivileged};
+use crate::proc::{KillOnDrop, run_raw, run_text, unprivileged};
 use crate::run::{Test, tests};
 use crate::scratch::Scratch;
 use crate::streams::{recv_line, spawn_line_reader};
@@ -34,6 +37,8 @@ pub(super) fn tests() -> Vec<Test> {
         path_isolation_and_unset_path,
         path_enoexec_direct_and_bare_name,
         path_unsearchable_dir_errno_parity,
+        raw_arguments_pass_through_every_process_unchanged,
+        raw_arguments_with_a_nul_start_nothing,
         std_process_binary_has_no_extra_dynamic_dependencies,
     ]
 }
@@ -537,6 +542,116 @@ fn path_unsearchable_dir_errno_parity(cc: &Compiler) {
     assert_eq!(stdout, "err run nonexistent_probe_xyz: permission denied\n");
     #[cfg(target_os = "macos")]
     assert_eq!(stdout, "err run nonexistent_probe_xyz: not found\n");
+}
+
+// -- Arguments as bytes: `env.args_bytes`, `Command.arg_bytes` / `args_bytes` --
+
+/// Prints every argument on a line of its own: its length and its bytes in hex.
+const SHOW_ARGS_C: &str = r#"
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        printf("%zu:", strlen(argv[i]));
+        for (const char *p = argv[i]; *p; p++) printf("%02x", (unsigned char)*p);
+        printf("\n");
+    }
+    return 0;
+}
+"#;
+
+/// Started with a program and its arguments, it runs itself with all of them,
+/// and that process runs the program: once through `args_bytes`, and once
+/// through `arg_bytes`.
+const RELAY_SRC: &str = r#"
+import std.env;
+import std.io;
+import std.process;
+
+fn main() -> Result<None, io.IoError> {
+    let raw = env.args_bytes();
+    print(len(raw), [byte for byte in raw[1]], len(env.args()[1]));
+    if env.get("RELAYED") is None {
+        let again = process.command(env.current_exe()?).env("RELAYED", "1");
+        process.exit(again.args_bytes(raw).status()?.exit_code());
+    }
+    let cmd = process.command(env.args()[0]);
+    for i in range(1, len(raw)) {
+        cmd.arg_bytes(raw[i]);
+    }
+    process.exit(cmd.status()?.exit_code());
+}
+"#;
+
+fn raw_arguments_pass_through_every_process_unchanged(cc: &Compiler) {
+    let scratch = Scratch::new("proc-raw-args");
+    let show_args = build_c("show_args", SHOW_ARGS_C, scratch.path());
+    let relay = cc.build_source("relay", RELAY_SRC, scratch.path());
+
+    let every_byte: Vec<u8> = (1..=255).collect();
+    let args: [&[u8]; 8] = [
+        b"caf\xe9",
+        b"",
+        b"\xff\xfe\x80",
+        b"\xed\xa0\x80\xf4\x90\x80\x80",
+        "台风 café".as_bytes(),
+        b"--",
+        &every_byte,
+        b"",
+    ];
+    let mut command = Command::new(&relay);
+    command.arg(&show_args).args(args.map(OsStr::from_bytes));
+    command.env_remove("RELAYED");
+    let out = run_raw(&mut command, b"", HARD_TIMEOUT);
+
+    // What both processes of the program read, of which `env.args` has U+FFFD
+    // in place of the last byte, and then the arguments as C has them.
+    let mut expected = "9 [99, 97, 102, 233] 4\n".repeat(2);
+    for arg in args {
+        let hex: String = arg.iter().map(|byte| format!("{byte:02x}")).collect();
+        expected += &format!("{}:{hex}\n", arg.len());
+    }
+    out.assert_is(0, expected.as_bytes(), b"");
+}
+
+fn raw_arguments_with_a_nul_start_nothing(cc: &Compiler) {
+    let src = r#"
+import std.env;
+import std.process;
+
+fn show(what: str, cmd: process.Command) {
+    let output = cmd.output();
+    let first = if output is Ok { "ran" } else { output.message() };
+    print(what, first);
+    let status = cmd.status();
+    let second = if status is Ok { "ran" } else { status.message() };
+    print(what, second);
+}
+
+fn main() {
+    let raw = env.args_bytes()[0];
+    show("without", process.command("show_args").arg_bytes(raw));
+    raw.append(0);
+    show("arg_bytes", process.command("show_args").arg_bytes(raw));
+    raw.extend(b"tail");
+    show("args_bytes", process.command("show_args").args_bytes([b"first", raw]));
+}
+"#;
+    let scratch = Scratch::new("proc-raw-args-nul");
+    build_c("show_args", SHOW_ARGS_C, scratch.path());
+    let bin = cc.build_source("nul_args", src, scratch.path());
+    let mut command = Command::new(&bin);
+    command.arg(OsStr::from_bytes(b"caf\xe9"));
+    command.env("PATH", scratch.path());
+    let refused = "other error\n";
+    let out = run_raw(&mut command, b"", HARD_TIMEOUT);
+    // `status` leaves the output of the program where it is; `output` takes it.
+    let expected = format!(
+        "without ran\n4:636166e9\nwithout ran\n\
+         arg_bytes run show_args: {refused}arg_bytes run show_args: {refused}\
+         args_bytes run show_args: {refused}args_bytes run show_args: {refused}"
+    );
+    out.assert_is(0, expected.as_bytes(), b"");
 }
 
 // -- 8. Shared libraries of a program ---------------------------------------

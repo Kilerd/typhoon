@@ -1,0 +1,28 @@
+# `Command.arg_bytes(bytes)` and `Command.args_bytes(list<bytes>)` pass on every
+# byte, also what is not UTF-8, and copy it when they are called.
+# milestone: M4
+# wasm: error only available on the native target
+# expect: b"<one><caf\xe9><><\xff\xfe><\xe0\x80><two><caf\xe9>"
+# expect: b"<one><caf\xe9><><\xff\xfe><\xe0\x80><two><caf\xe9><!>"
+
+import std.io;
+import std.process;
+
+fn main() -> Result<None, io.IoError> {
+    let cmd = process.command("/bin/sh").args(["-c", "printf '<%s>' \"$@\"", "sh", "one"]);
+    let raw = b"caf\xe9";
+    let more = [b"", b"\xff\xfe", b"\xe0\x80"];
+    # Each returns the command itself, so that calls can be chained or not.
+    cmd.arg_bytes(raw).args_bytes(more).args_bytes([]).arg("two");
+    # As `arg` does with the same bytes.
+    cmd.arg(raw);
+
+    raw.append(33);
+    more[1].clear();
+    more.append(b"ignored");
+    print(cmd.output()?.stdout());
+
+    cmd.arg_bytes(b"!");
+    print(cmd.output()?.stdout());
+    return Ok(None);
+}

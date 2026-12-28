@@ -49,12 +49,12 @@ pub use ffi::{
     ty_ffi_c_to_str, ty_ffi_c_to_str_opt, ty_ffi_keep_alive, ty_ffi_str_opt_to_c, ty_ffi_str_to_c,
 };
 pub use fs::{ty_fs_kind, ty_fs_list_dir, ty_fs_write};
-#[cfg(not(target_arch = "wasm32"))]
-pub use io::ty_rt_set_args;
 pub use io::{
     TyIoError, ty_env_args, ty_fs_read_bytes, ty_fs_read_text, ty_io_error_message,
     ty_io_read_line, ty_io_read_stdin, ty_io_read_stdin_bytes, ty_print_io_error,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use io::{ty_env_args_bytes, ty_rt_set_args};
 pub use list::{
     LIST_CAP_OFFSET, LIST_DATA_OFFSET, LIST_LEN_OFFSET, TyList, ty_list_concat, ty_list_grow,
     ty_list_insert_slot, ty_list_new,
