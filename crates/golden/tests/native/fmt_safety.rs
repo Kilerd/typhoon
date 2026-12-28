@@ -24,7 +24,10 @@ use super::{
 
 #[path = "fmt_priv_fixture.rs"]
 mod priv_fixture;
-use priv_fixture::{PrivateRoot, verify_private_root_normalises_setgid_parent};
+use priv_fixture::{
+    PrivateRoot, verify_private_root_impostor_survives_drop,
+    verify_private_root_normalises_setgid_parent,
+};
 
 pub(super) fn fmt_refuses_explicit_symbolic_link(cc: &Compiler) {
     use std::os::unix::fs::symlink;
@@ -856,18 +859,35 @@ pub(super) fn fmt_succeeds_under_restrictive_umask(cc: &Compiler) {
     // three masks the rewrite still publishes the canonical bytes
     // with the source's original `0o644` preserved.
     use std::os::unix::process::CommandExt;
+    // Prove the impostor-identity branch of PrivateRoot::Drop once,
+    // before the umask loop pulls on the fixture for real.
+    if is_root_here() {
+        verify_private_root_impostor_survives_drop();
+    }
     for &mask in &[0o200u32, 0o400u32, 0o600u32] {
-        // Same private-until-ready ordering as the setgid sibling:
-        // lay out `priv/a.ty`, chown/chmod the leaf under 0o700, and
-        // only then `open_search()` the pinned root fd to 0o755 for
-        // the child.
+        // Private-until-ready ordering: `private` stays root-only
+        // 0o700 for the whole setup. Build `work/` inside it, lay out
+        // the leaf under that, and only hand over `work/` — `private`
+        // itself keeps its original ownership so an impostor at that
+        // path still has a root-owned ancestor it cannot touch.
         let private = PrivateRoot::new("fmt-umask");
-        let a = private.path().join("a.ty");
+        let work = private.path().join("work");
+        std::fs::create_dir(&work).expect("mkdir work");
+        let a = work.join("a.ty");
         write(&a, NEEDS_FORMAT);
         chmod(&a, 0o644);
         if is_root_here() {
             give_away(&a);
-            give_away(private.path());
+            give_away(&work);
+            chmod(&work, 0o755);
+            let priv_md = std::fs::metadata(private.path()).expect("stat private");
+            // SAFETY: `geteuid` is always safe.
+            let euid = unsafe { libc::geteuid() };
+            assert_eq!(
+                priv_md.uid(),
+                euid,
+                "umask 0o{mask:o}: private root must retain its owner",
+            );
         }
         private.open_search();
         let mut c = command(cc, &["fmt", utf8(&a)]);
@@ -905,7 +925,7 @@ pub(super) fn fmt_succeeds_under_restrictive_umask(cc: &Compiler) {
             got, 0o644,
             "umask 0o{mask:o}: source mode must still be 0o644",
         );
-        for entry in std::fs::read_dir(private.path()).expect("read_dir private") {
+        for entry in std::fs::read_dir(&work).expect("read_dir work") {
             let entry = entry.expect("dir entry");
             assert!(
                 !entry.file_name().to_string_lossy().starts_with(".ty-fmt-"),

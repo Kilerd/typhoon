@@ -41,56 +41,107 @@ fn find_staging_leaf(dir: &Path) -> Option<String> {
     None
 }
 
-#[derive(Debug)]
-struct StagingLeaf {
+/// Snapshot of the original staging entry at the point the
+/// `AfterCreateTemp` hook ran — captured by path, (dev, ino) so the
+/// leftover assertion can refuse to accept a lookalike that slipped
+/// into the same directory slot.
+#[derive(Clone, Debug)]
+struct StagingOrigIdent {
     path: std::path::PathBuf,
     dev: u64,
     ino: u64,
-    bytes: Vec<u8>,
 }
 
-fn list_staging_leftovers(dir: &Path) -> Vec<StagingLeaf> {
-    let mut out = Vec::new();
+/// Programs the `AfterCreateTemp` hook so the first fresh staging
+/// file's `(path, dev, ino)` land in the returned shared cell as
+/// soon as the runtime captures the identity. A single hook write;
+/// repeated firings overwrite the slot so a test can see the latest
+/// snapshot without affecting the production retry loop.
+fn capture_orig_staging_ident(
+    parent: &Path,
+) -> std::sync::Arc<std::sync::Mutex<Option<StagingOrigIdent>>> {
+    let slot: std::sync::Arc<std::sync::Mutex<Option<StagingOrigIdent>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let slot_hook = std::sync::Arc::clone(&slot);
+    let parent = parent.to_path_buf();
+    set_hook(
+        HookPoint::AfterCreateTemp,
+        Box::new(move || {
+            if let Some((path, dev, ino, _)) = locate_temp_file(&parent) {
+                *slot_hook.lock().unwrap() = Some(StagingOrigIdent { path, dev, ino });
+            }
+        }),
+    );
+    slot
+}
+
+/// Asserts that exactly one `.ty-fmt-*` entry survives at `dir`, that
+/// it matches the captured `(path, dev, ino)` byte-for-byte (via
+/// `symlink_metadata` — `metadata` would silently follow a symlink
+/// an attacker planted in its place), and that its contents equal
+/// `expected_bytes` when read back through a `O_NOFOLLOW` open. Also
+/// unlinks the entry so the test's own scratch teardown can proceed.
+fn assert_single_leftover(dir: &Path, orig: &StagingOrigIdent, expected_bytes: &[u8]) {
+    let mut matches: Vec<std::path::PathBuf> = Vec::new();
     let rd = std::fs::read_dir(dir).expect("read_dir");
     for e in rd {
         let e = e.expect("dir entry");
         let name = e.file_name().to_string_lossy().into_owned();
-        if !name.starts_with(".ty-fmt-") {
-            continue;
+        if name.starts_with(".ty-fmt-") {
+            matches.push(e.path());
         }
-        let path = e.path();
-        let md = std::fs::metadata(&path).expect("stat staging leaf");
-        assert!(
-            md.file_type().is_file(),
-            "retained staging entry must be a regular file: {path:?}",
-        );
-        let bytes = std::fs::read(&path).expect("read staging leaf");
-        out.push(StagingLeaf {
-            path,
-            dev: md.dev(),
-            ino: md.ino(),
-            bytes,
-        });
     }
-    out
-}
-
-fn assert_single_leftover(dir: &Path, expected_bytes: &[u8]) -> StagingLeaf {
-    let mut leftovers = list_staging_leftovers(dir);
     assert_eq!(
-        leftovers.len(),
+        matches.len(),
         1,
-        "expected exactly one staging leftover, got {leftovers:?}",
+        "expected exactly one staging leftover, got {matches:?}",
     );
-    let leaf = leftovers.remove(0);
-    assert_ne!(leaf.dev, 0, "staging leaf dev must be non-zero");
-    assert_ne!(leaf.ino, 0, "staging leaf ino must be non-zero");
+    let path = &matches[0];
     assert_eq!(
-        leaf.bytes, expected_bytes,
-        "staging leftover bytes mismatch at {:?}",
-        leaf.path,
+        path, &orig.path,
+        "retained staging path must match the one the runtime captured",
     );
-    leaf
+    let sym_md = std::fs::symlink_metadata(path).expect("symlink_metadata on leftover");
+    assert!(
+        sym_md.file_type().is_file(),
+        "retained staging entry must still be a regular file: {path:?}",
+    );
+    assert_eq!(
+        sym_md.dev(),
+        orig.dev,
+        "retained staging dev drifted at {path:?}",
+    );
+    assert_eq!(
+        sym_md.ino(),
+        orig.ino,
+        "retained staging ino drifted at {path:?}",
+    );
+    // Open with O_NOFOLLOW + O_CLOEXEC so a planted symlink would
+    // return ELOOP instead of silently redirecting the read.
+    let cstr = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    // SAFETY: `cstr` is NUL-terminated.
+    let fd = unsafe {
+        libc::open(
+            cstr.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    assert!(
+        fd >= 0,
+        "open({path:?}, O_NOFOLLOW) failed: {}",
+        std::io::Error::last_os_error(),
+    );
+    // SAFETY: `fd` is an open file we just adopted into `File`.
+    let mut file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+    use std::io::Read;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)
+        .expect("read leftover through the O_NOFOLLOW fd");
+    assert_eq!(
+        buf, expected_bytes,
+        "staging leftover bytes mismatch at {path:?}",
+    );
+    std::fs::remove_file(path).expect("clean injected leftover");
 }
 
 #[test]
@@ -183,6 +234,7 @@ fn cleanup_stat_injection_eacces_chains_failure_suffix() {
     write_file(&p, b"before\n");
     std::fs::set_permissions(&p, PermissionsExt::from_mode(0o644)).expect("chmod 0o644");
     let (ident, content) = read_snapshot(&p);
+    let orig_slot = capture_orig_staging_ident(dir.path());
     let src_for_hook = p.clone();
     set_hook(
         HookPoint::DuringReread,
@@ -207,9 +259,14 @@ fn cleanup_stat_injection_eacces_chains_failure_suffix() {
     // The abort fires *after* staging write+readback, so the staging
     // file on disk carries the formatted "new\n" bytes. With cleanup
     // fstat swapped for EACCES, exactly one `.ty-fmt-*` must survive
-    // with the written bytes — then remove it so the dir drop works.
-    let leaf = assert_single_leftover(dir.path(), b"new\n");
-    std::fs::remove_file(&leaf.path).expect("clean injected leftover");
+    // and its (path, dev, ino) must still match the identity the
+    // runtime captured in AfterCreateTemp.
+    let orig = orig_slot
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("AfterCreateTemp hook must have captured the original identity");
+    assert_single_leftover(dir.path(), &orig, b"new\n");
 }
 
 #[test]
@@ -222,6 +279,7 @@ fn cleanup_stat_injection_enoent_has_no_cleanup_suffix() {
     write_file(&p, b"before\n");
     std::fs::set_permissions(&p, PermissionsExt::from_mode(0o644)).expect("chmod 0o644");
     let (ident, content) = read_snapshot(&p);
+    let orig_slot = capture_orig_staging_ident(dir.path());
     let src_for_hook = p.clone();
     set_hook(
         HookPoint::DuringReread,
@@ -241,9 +299,14 @@ fn cleanup_stat_injection_enoent_has_no_cleanup_suffix() {
     );
     // Same window as the EACCES sibling: staging write+readback has
     // already landed "new\n", and the injected ENOENT means cleanup
-    // never unlinks it. Exactly one leftover with those bytes.
-    let leaf = assert_single_leftover(dir.path(), b"new\n");
-    std::fs::remove_file(&leaf.path).expect("clean injected leftover");
+    // never unlinks it. Exactly one leftover with the captured
+    // identity and those bytes.
+    let orig = orig_slot
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("AfterCreateTemp hook must have captured the original identity");
+    assert_single_leftover(dir.path(), &orig, b"new\n");
 }
 
 #[test]
@@ -484,6 +547,7 @@ fn inject_staging_acl_chains_cleanup_stat_failed_suffix() {
     let p = dir.join("a.ty");
     write_file(&p, b"before\n");
     let (ident, content) = read_snapshot(&p);
+    let orig_slot = capture_orig_staging_ident(dir.path());
     set_inject_staging_acl();
     set_inject_cleanup_stat_errno(libc::EACCES);
     let r = call_replace(&p, &ident, &content, "new\n");
@@ -498,10 +562,14 @@ fn inject_staging_acl_chains_cleanup_stat_failed_suffix() {
     );
     assert_eq!(std::fs::read(&p).unwrap(), b"before\n", "source intact");
     // ACL abort fires *before* `write_all_chunked`, so the single
-    // retained `.ty-fmt-*` staging entry carries zero bytes. Clean
-    // up manually since the injected EACCES skipped the unlink.
-    let leaf = assert_single_leftover(dir.path(), b"");
-    std::fs::remove_file(&leaf.path).expect("clean injected leftover");
+    // retained `.ty-fmt-*` staging entry carries zero bytes but its
+    // (path, dev, ino) still match the captured identity.
+    let orig = orig_slot
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("AfterCreateTemp hook must have captured the original identity");
+    assert_single_leftover(dir.path(), &orig, b"");
 }
 
 #[test]
