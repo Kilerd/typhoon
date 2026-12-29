@@ -61,7 +61,7 @@ DOCUMENTS = 400
 PROGRAMS = 400
 
 # And so many for `questions`, with twenty functions for each in the module that they share.
-ASKED = 200
+ASKED = 100
 
 # The server waits so long for the next change before it checks anything, in seconds. That
 # is not work, and would make the ratios look better than they are.
@@ -774,7 +774,11 @@ def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int
             "questions",
             "server",
             [
-                (f"{n:,}, {20 * n:,} each", lambda n=n: questions(deadline, typhoon, directory / f"asked{n}", n, 20 * n))
+                (
+                    f"{n:,}, {20 * n:,} each",
+                    # One server is up to half slower than the next one, however often it is asked.
+                    lambda n=n: quickest(lambda: questions(deadline, typhoon, directory / f"asked{n}", n, 20 * n)),
+                )
                 for n in (ASKED // 2, ASKED)
             ],
         ),
