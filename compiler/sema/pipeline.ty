@@ -157,7 +157,7 @@ pub fn check_modules(
         if decl.name.span in c.traits.defaults_by_span {
             # The copy of a default method for one type. The method itself was checked
             # where the trait defines it.
-            recording = Recording.Instance(c.sigs[id].name);
+            recording = Recording.Instance(name=c.sigs[id].name, func=id);
         }
         let before = c.record_as(recording);
         functions.append(c.check_function(decl, id));

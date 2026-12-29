@@ -162,8 +162,8 @@ fn check_name(
         return None;
     }
     let declared = c.fn_state.locals[id].ty;
-    c.note_local(id, name.span, declared);
     if declared == types_defs.TYPE_ERROR {
+        c.note_local(id, name.span, declared);
         let _ = c.check_expr(aug.value);
         return None;
     }
@@ -173,6 +173,7 @@ fn check_name(
     }
     let old = c.narrowed_read(id, read_of(id, declared, target_span));
     let old_ty = old.ty;
+    c.note_local(id, name.span, old_ty);
     # Concrete container targets are rejected before the rebinding check, so that an
     # immutable parameter or local never gets a misleading `mut` suggestion.
     if is_deferred_container(c, old_ty) {

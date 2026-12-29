@@ -2,7 +2,7 @@
 # receiver of a method is its first parameter.
 #
 # A function that takes `bytes | str`, such as `std.io.write`, is listed with `bytes`;
-# the caller checks that argument itself.
+# the caller checks that argument itself. `takes_either` tells which one it is.
 #
 # The types of one signature are interned from left to right, the parameters first and
 # the inner type of a composite one before it: ids depend on the order.
@@ -54,6 +54,17 @@ pub fn signature(types: TypeArena, func: StdFn) -> tuple<list<int>, int> {
         StdFn.SignalShutdownRequested => { return ([], bool_ty); }
         StdFn.TimeTime | StdFn.TimeMonotonic => { return ([], types_defs.TYPE_FLOAT); }
         StdFn.TimeTimeNs | StdFn.TimeMonotonicNs => { return ([], int_ty); }
+    }
+}
+
+# The parameter of `func`, if there is one, that is either `bytes` or `str`. No other type
+# is written like that.
+pub fn takes_either(func: StdFn) -> int | None {
+    match func {
+        StdFn.IoWrite | StdFn.IoWriteErr => { return 0; }
+        StdFn.Net(NetFn.StreamWrite | NetFn.StreamWriteFrom) => { return 1; }
+        StdFn.Process(ProcessFn.CmdArg | ProcessFn.CmdStdin) => { return 1; }
+        _ => { return None; }
     }
 }
 

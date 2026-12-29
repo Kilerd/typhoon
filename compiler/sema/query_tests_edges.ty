@@ -1,0 +1,371 @@
+# Self-tests of the query index: types with endless names, code that is checked more than
+# once, and what the checker makes up when there is a mistake.
+
+import sema.mod_tests_support as tests;
+import sema.query_tests_support as support;
+import sema.query_types;
+import sema.types_core.TypeArena;
+import sema.types_defs.Nominal;
+import sema.types_defs.StructInfo;
+import sema.types_defs.StructPath;
+import sema.types_defs.TYPE_INT;
+import sema.types_names;
+
+# `let x1 = (x0, x0); let x2 = (x1, x1); ...`: the name of each type is twice as long as the
+# one before.
+fn doubled(count: int) -> list<str> {
+    let lines = ["fn main() {", "    let x0 = 1;"];
+    for i in range(1, count + 1) {
+        lines.append(f"    let x{i} = (x{i - 1}, x{i - 1});");
+    }
+    return lines;
+}
+
+fn check_short(name: str, label: str) {
+    let limit = query_types.MAX_NAME + "…".byte_len();
+    tests.check_true(name.byte_len() <= limit, f"{label}: {name.byte_len()} bytes");
+}
+
+# The names of types that would never end, of variables and of what is read.
+fn test_endless_types() {
+    let some = ["fn some<T>(v: T) -> T | None { return v; }"];
+    let use = ["    let found = some(x9);", "    if found is not None { print(found); }", "}"];
+    let lines = some + doubled(9) + use;
+    let found = support.index_files("doubled types", [("main.ty", tests.text(lines))], tests.std_table([]));
+    let cut: list<str> = [];
+    for symbol in found.index.symbols {
+        let ty = symbol.ty;
+        if ty is not None {
+            check_short(ty, symbol.detail);
+            if ty.endswith("…") {
+                cut.append(symbol.detail);
+            }
+        }
+    }
+    let expected = "let found let x6 let x7 let x8 let x9 v";
+    tests.check_str(" ".join(sorted(cut)), expected, "the names that are not whole");
+    for name in found.index.uses[0] {
+        let ty = name.ty;
+        if ty is not None {
+            check_short(ty, "what is read");
+            tests.check_true(ty.startswith("tuple<tuple<"), f"`found` is read as {ty}");
+        }
+    }
+
+    # Nobody could ever write this one down.
+    let deep = [("main.ty", tests.text(doubled(200) + ["}"]))];
+    let most = support.check(deep, tests.std_table([]), True, False);
+    support.check_uses(most, "the last of 200");
+    let names = support.names_in(most, "main.ty");
+    let inside = text("tuple<", 41);
+    tests.check_str(names[len(names) - 1], f"202:23 x199 -> 201:9 Local let x199: {inside}…", "a type 200 deep");
+}
+
+fn text(part: str, count: int) -> str {
+    return "".join([part for _ in range(count)]);
+}
+
+# Adds a struct that is called `base` in `module`.
+fn struct_named(types: TypeArena, module: str, base: str) -> int {
+    let path = StructPath(module=module, base=base, args=[]);
+    types.structs.append(StructInfo(name=base, path=path, fields=[], has_pointers=False));
+    return types.nominal_ty(Nominal.Struct(len(types.structs) - 1));
+}
+
+# A name that is short enough is what it always is. A longer one ends after so many bytes,
+# but not inside of a character.
+fn test_short_names() {
+    let types = TypeArena.new();
+    let list = types.list_of(types.optional_of(TYPE_INT));
+    let pair = types.tuple_of([list, types.set_of(TYPE_INT)]);
+    let whole = types.result_of(types.dict_of(TYPE_INT, pair), struct_named(types, "geo", "Point"));
+    let name = "Result<dict<int, tuple<list<int | None>, set<int>>>, geo.Point>";
+    tests.check_str(types.name(whole), name, "how it is written");
+    tests.check_str(query_types.short_name(types, whole), name, "all of it");
+
+    let limit = query_types.MAX_NAME;
+    for sample in [
+        (struct_named(types, "", text("S", limit)), text("S", limit)),
+        (struct_named(types, "", text("S", limit + 1)), text("S", limit) + "…"),
+        (struct_named(types, text("é", limit), "S"), text("é", limit // 2) + "…"),
+        (struct_named(types, "m" + text("é", limit), "S"), "m" + text("é", limit // 2 - 1) + "…"),
+        (types.list_of(struct_named(types, "m", text("S", limit))), "list<m." + text("S", limit - 7) + "…"),
+        (types.list_of(struct_named(types, "", text("S", limit - 6))), "list<" + text("S", limit - 6) + ">"),
+        (types.set_of(struct_named(types, "", text("S", limit - 4))), "set<" + text("S", limit - 4) + "…"),
+    ] {
+        let (ty, expected) = sample;
+        tests.check_str(query_types.short_name(types, ty), expected, "a long name");
+    }
+    let mut nested = TYPE_INT;
+    for _ in range(30) {
+        nested = types.optional_of(types.list_of(nested));
+    }
+    tests.check_str(query_types.short_name(types, nested), text("list<", 20) + "…", "too many inside of each other");
+}
+
+# A signature of the standard library has types that the program itself may have as well,
+# and gets later. Their numbers are the same without an index.
+fn test_numbers_of_types() {
+    support.check_name(
+        "the types of a signature",
+        ["import std.env.args;", "fn main() { let xs = [1]; print(len(xs), len(args())); }"],
+        "args",
+        [
+            "1:16 args -> nowhere Builtin fn std.env.args() -> list<str>",
+            "2:46 args -> nowhere Builtin fn std.env.args() -> list<str>",
+        ],
+    );
+}
+
+# What is `bytes` in the table of signatures and takes a `str` just as well.
+fn test_either() {
+    let lines = [
+        "import std.io;",
+        "import std.net.connect;",
+        "import std.process.command;",
+        "fn main() {",
+        "    io.write(\"a\"); io.write_err(\"a\");",
+        "    let c = command(\"a\").arg(\"b\").arg_bytes(b\"c\").stdin(\"d\");",
+        "    let s = connect(\"h\", 1).expect(\"it\");",
+        "    let _ = s.write(\"a\"); let _ = s.write_from(b\"a\", 0); let _ = s.read_into(b\"a\", 0);",
+        "}",
+    ];
+    let command = "nowhere Builtin fn std.process.Command";
+    let stream = "nowhere Builtin fn std.net.TcpStream";
+    for sample in [
+        ("write", [
+                "5:8 write -> nowhere Builtin fn std.io.write(bytes | str)",
+                f"8:15 write -> {stream}.write(std.net.TcpStream, bytes | str) -> Result<int, std.io.IoError>",
+            ]),
+        ("write_err", ["5:23 write_err -> nowhere Builtin fn std.io.write_err(bytes | str)"]),
+        ("arg", [f"6:26 arg -> {command}.arg(std.process.Command, bytes | str) -> std.process.Command"]),
+        ("arg_bytes", [f"6:35 arg_bytes -> {command}.arg_bytes(std.process.Command, bytes) -> std.process.Command"]),
+        ("stdin", [f"6:51 stdin -> {command}.stdin(std.process.Command, bytes | str) -> std.process.Command"]),
+        ("write_from", [
+                f"8:37 write_from -> {stream}.write_from(std.net.TcpStream, bytes | str, int) -> Result<int, std.io.IoError>",
+            ]),
+        ("read_into", [
+                f"8:68 read_into -> {stream}.read_into(std.net.TcpStream, bytes, int) -> Result<int, std.io.IoError>",
+            ]),
+    ] {
+        let (name, expected) = sample;
+        support.check_name("either of two types", lines, name, expected);
+    }
+}
+
+# Each step of a `const for` has variables of its own, with types of their own.
+fn test_steps() {
+    support.check_name(
+        "the variables of a step",
+        [
+            "struct Pair { a: int, b: str }",
+            "fn f(p: Pair) {",
+            "    const for k in @fields(Pair) {",
+            "        let v = @field(p, k);",
+            "        const if k.Type == str { print(v); }",
+            "    }",
+            "}",
+            "fn main() { f(Pair(a=1, b=\"\")); }",
+        ],
+        "v",
+        ["4:13 v -> 4:13 Local let v: int", "5:40 v -> 4:13 Local let v: str"],
+    );
+}
+
+# After a mistake the checker binds a name so that it is not reported again. Nobody has
+# declared that.
+fn test_recovered_names() {
+    support.check_name(
+        "an assignment to nothing",
+        ["fn f() { missing = 1; print(missing); missing = 2; missing += 3; }"],
+        "missing",
+        [],
+    );
+    support.check_name(
+        "targets of an unpacking",
+        ["fn f() { let a = 1; (a, gone) = (1, 2); print(gone); }"],
+        "gone",
+        [],
+    );
+    # The variable of a comprehension is there, whatever it goes over.
+    support.check_name(
+        "a comprehension over a mistake",
+        ["fn f() { let a = [e for e in nobody()]; }"],
+        "e",
+        ["1:19 e -> 1:25 Local e", "1:25 e -> 1:25 Local e"],
+    );
+}
+
+# Whichever arm there will be, it is not known where the function is defined.
+fn test_put_off() {
+    let mark = "struct Mark { n: int }";
+    support.check_name(
+        "a pattern in a branch that was put off",
+        [
+            mark,
+            "fn f<T: Eq>(x: T) {",
+            "    const if T == int { const match T {",
+            "        Mark => {}",
+            "        _ => {}",
+            "    } }",
+            "}",
+        ],
+        "Mark",
+        ["1:8 Mark -> 1:8 Struct"],
+    );
+    support.check_name(
+        "a pattern that is looked at",
+        [mark, "fn f<T: Eq>(x: T) {", "    const match T {", "        Mark => {}", "        _ => {}", "    }", "}"],
+        "Mark",
+        ["1:8 Mark -> 1:8 Struct", "4:9 Mark -> 1:8 Struct"],
+    );
+    # What comes after that is part of the definition again.
+    support.check_name(
+        "after a branch that was put off",
+        ["fn f<T: Eq>(x: T) -> int { const if T == int { print(1); } let after = 2; after }"],
+        "after",
+        ["1:64 after -> 1:64 Local let after: int", "1:75 after -> 1:64 Local let after: int"],
+    );
+    # The two parts of a name are known in any case.
+    let geo = ("geo.ty", "pub struct Point { x: int }\n");
+    let main = tests.text([
+            "import geo;",
+            "fn f<T: Eq>(x: T) {",
+            "    const if T == int { const match T {",
+            "        geo.Point => {}",
+            "        _ => {}",
+            "    } }",
+            "}",
+        ]);
+    let found = support.index_files("a qualified one", [("main.ty", main), geo], tests.std_table([]));
+    let names = support.names_in(found, "main.ty");
+    tests.check_lines(
+        [line for line in names if line.startswith("4:")],
+        ["4:9 geo -> geo.ty:1:1 Module module geo", "4:13 Point -> geo.ty:1:12 Struct"],
+        "a qualified name in a branch that was put off",
+    );
+}
+
+# A pattern gives a type a name for its own arm.
+fn test_bound_types() {
+    support.check_name(
+        "types that a pattern binds",
+        [
+            "fn f<T>(x: T) {",
+            "    const match T {",
+            "        list<E> => { let e: E | None = None; print(@type_name(E), e is None); }",
+            "        set<E> => { const if E == int { print(1); } let e: list<E> = []; print(len(e)); }",
+            "        dict<K, E> => { const match E {",
+            "            list<V> => { let v: V | None = None; print(v is None); }",
+            "            _ => {}",
+            "        } }",
+            "        _ => {}",
+            "    }",
+            "}",
+            "fn main() { f([1]); f({2}); f({1: [\"a\"]}); f(3); }",
+        ],
+        "E",
+        [
+            "3:14 E -> 3:14 TypeParam",
+            "3:29 E -> 3:14 TypeParam",
+            "3:63 E -> 3:14 TypeParam",
+            "4:13 E -> 4:13 TypeParam",
+            "4:30 E -> 4:13 TypeParam",
+            "4:65 E -> 4:13 TypeParam",
+            "5:17 E -> 5:17 TypeParam",
+            "5:37 E -> 5:17 TypeParam",
+        ],
+    );
+    # Another function has its own type of that name.
+    support.check_name(
+        "after the arm",
+        [
+            "fn f<T>(x: T) {",
+            "    const match T {",
+            "        list<E> => { let e: E | None = None; }",
+            "        _ => {}",
+            "    }",
+            "}",
+            "fn g<E>(x: E) { let e: E = x; }",
+            "fn main() { f([1]); g(1); }",
+        ],
+        "E",
+        [
+            "3:14 E -> 3:14 TypeParam",
+            "3:29 E -> 3:14 TypeParam",
+            "7:6 E -> 7:6 TypeParam",
+            "7:12 E -> 7:6 TypeParam",
+            "7:24 E -> 7:6 TypeParam",
+        ],
+    );
+    # An arm that nothing takes has no names, and a type is no name that is bound.
+    support.check_name(
+        "an arm that is not taken",
+        [
+            "struct Mark { n: int }",
+            "fn f<T>(x: T) {",
+            "    const match T {",
+            "        list<Other> => { let m: Other | None = None; }",
+            "        Mark => { let m: Mark = x; }",
+            "        _ => {}",
+            "    }",
+            "}",
+            "fn main() { f(Mark(n=1)); }",
+        ],
+        "Mark",
+        [
+            "1:8 Mark -> 1:8 Struct",
+            "5:9 Mark -> 1:8 Struct",
+            "5:26 Mark -> 1:8 Struct",
+            "9:15 Mark -> 1:8 Struct",
+        ],
+    );
+}
+
+# `x += 1` reads `x` as what it is there, which may be less than its declared type.
+fn test_compound_reads() {
+    support.check_name(
+        "a compound assignment",
+        [
+            "fn f(n: int | None) {",
+            "    let mut total: int | None = n;",
+            "    if total is None { return; }",
+            "    total += 2;",
+            "    total = None;",
+            "    let mut late: int;",
+            "    late += 1;",
+            "}",
+        ],
+        "total",
+        [
+            "2:13 total -> 2:13 Local let mut total: int | None",
+            "3:8 total -> 2:13 Local let mut total: int | None",
+            "4:5 total -> 2:13 Local let mut total: int | None as int",
+            "5:5 total -> 2:13 Local let mut total: int | None",
+        ],
+    );
+    support.check_name(
+        "one that comes too early",
+        ["fn f() { let mut late: int; late += 1; let mut wrong = nobody(); wrong += 1; }"],
+        "late",
+        ["1:18 late -> 1:18 Local let mut late: int", "1:29 late -> 1:18 Local let mut late: int"],
+    );
+    support.check_name(
+        "one of a type with a mistake",
+        ["fn f() { let mut wrong = nobody(); wrong += 1; }"],
+        "wrong",
+        ["1:18 wrong -> 1:18 Local let mut wrong", "1:36 wrong -> 1:18 Local let mut wrong"],
+    );
+}
+
+pub fn run() {
+    test_short_names();
+    test_endless_types();
+    test_numbers_of_types();
+    test_either();
+    test_steps();
+    test_recovered_names();
+    test_put_off();
+    test_bound_types();
+    test_compound_reads();
+}

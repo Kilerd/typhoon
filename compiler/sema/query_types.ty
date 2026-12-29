@@ -1,0 +1,98 @@
+# The names of types, as the index of an editor keeps them.
+#
+# A name can be longer than any memory, though it takes only a few lines to write such a
+# program: in `let b = (a, a); let c = (b, b); ...` each type is twice as long as the one
+# before. The checker only spells a type out in a diagnostic, but the index needs a name for
+# every variable. So nothing is written here once there is enough.
+
+import sema.types_core.TypeArena;
+import sema.types_defs.StructPath;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+import support.buf.ByteBuf;
+
+# The most bytes of a name, and the most types that are inside of each other in it. A name
+# that has more ends with `…` there.
+pub const MAX_NAME: int = 500;
+const MAX_DEPTH: int = 40;
+
+# The name of the type `id` as `TypeNames.name` gives it, or how it begins.
+pub fn short_name(types: TypeArena, id: int) -> str {
+    let out = ByteBuf.new();
+    if push_type(types, out, id, 0) {
+        return out.to_str();
+    }
+    return out.to_str() + "…";
+}
+
+# Each of these returns whether all of it was written. If not, nothing may follow.
+
+fn push_type(types: TypeArena, out: ByteBuf, id: int, depth: int) -> bool {
+    if depth > MAX_DEPTH {
+        return False;
+    }
+    match types.get(id) {
+        TypeKind.List(elem) => { return push_word(out, "list") and push_args(types, out, [elem], depth); }
+        TypeKind.Set(elem) => { return push_word(out, "set") and push_args(types, out, [elem], depth); }
+        TypeKind.Tuple(members) => {
+            return push_word(out, "tuple") and push_args(types, out, types.tuple_members(members), depth);
+        }
+        TypeKind.Dict(key, value) => {
+            return push_word(out, "dict") and push_args(types, out, [key, value], depth);
+        }
+        TypeKind.Result(ok, err) => {
+            return push_word(out, "Result") and push_args(types, out, [ok, err], depth);
+        }
+        TypeKind.Optional(inner) => {
+            return push_type(types, out, inner, depth + 1) and push_word(out, " | None");
+        }
+        TypeKind.Struct(id) => { return push_path(types, out, types.structs[id].path, depth); }
+        TypeKind.Enum(id) => { return push_path(types, out, types.enums[id].path, depth); }
+        # Nothing is inside of the others.
+        _ => { return push_word(out, types.name(id)); }
+    }
+}
+
+fn push_path(types: TypeArena, out: ByteBuf, path: StructPath, depth: int) -> bool {
+    if path.module != "" and path.module != types.display {
+        if not (push_word(out, path.module) and push_word(out, ".")) {
+            return False;
+        }
+    }
+    return push_word(out, path.base) and push_args(types, out, path.args, depth);
+}
+
+# Writes `<A, B>`, or nothing when there are no arguments.
+fn push_args(types: TypeArena, out: ByteBuf, args: list<int>, depth: int) -> bool {
+    if len(args) == 0 {
+        return True;
+    }
+    for i in range(len(args)) {
+        let before = if i == 0 { "<" } else { ", " };
+        if not (push_word(out, before) and push_type(types, out, args[i], depth + 1)) {
+            return False;
+        }
+    }
+    return push_word(out, ">");
+}
+
+# Writes `word`, or as much of it as there is room for.
+fn push_word(out: ByteBuf, word: str) -> bool {
+    let room = MAX_NAME - out.len();
+    if word.byte_len() <= room {
+        out.push_str(word);
+        return True;
+    }
+    # Not all of `word`, which is as long as the source file has it.
+    let raw = word[:room].encode();
+    if len(raw) <= room {
+        out.push_str(word[:room]);
+        return False;
+    }
+    let mut end = room;
+    while end > 0 and (raw[end] & 0xC0) == 0x80 {
+        end -= 1;
+    }
+    out.push_str(raw[:end].decode_lossy());
+    return False;
+}

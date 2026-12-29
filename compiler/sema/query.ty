@@ -81,8 +81,8 @@ pub union Recording {
     # What the source says: a declaration, the body of a plain function, or the check of a
     # generic item where it is defined.
     Definition
-    # An instance that the program uses.
-    Instance(str)
+    # An instance that the program uses: how it is called, and its number among the functions.
+    Instance(name: str, func: int)
     # Code that is only checked to find mistakes in it, and then forgotten.
     Off
 }
@@ -104,24 +104,50 @@ impl TypeScope {
     }
 }
 
+# A name for a type that a pattern of `const match` gives it, while the arm is checked.
+pub struct TypeBinder {
+    name: str
+    symbol: int
+}
+
 # Which symbols there are, while the program is checked. `by_key` has the items by their
-# keys, and their members below them: `geo.Point#x`, `geo.Shape#Circle` and
-# `geo.Shape#Circle#radius`. What is built in goes by `builtin len`. `modules` are by their
-# numbers, and `by_name` has everything with a declaration, by the place of its name.
+# keys, and `members` what they have, by the item or variant and the name. What is built in
+# goes by `builtin len`. `modules` are by their numbers, and `by_name` has everything with a
+# declaration, by the place of its name.
 #
-# `locals` are by the place of the name and the instance, which is empty in a definition.
-# `seen` tells which entry of `uses` a name has, and whether a definition made it.
+# `locals` are by the place of the name, the number of the function and that of the local in
+# it: each step of a `const for` has locals of its own at the same place. `descriptors` are by
+# the place and the function. That is -1 in a definition.
+#
+# `type_names` has every name of a type once. `seen` tells which entry of `uses` a name has,
+# and whether a definition made it.
 pub struct Tables {
     by_key: dict<str, int>
+    members: dict<tuple<int, str>, int>
     modules: dict<int, int>
     by_name: dict<int, int>
-    locals: dict<tuple<int, str>, int>
+    locals: dict<tuple<int, int, int>, int>
+    descriptors: dict<tuple<int, int>, int>
+    type_names: dict<str, str>
     seen: dict<int, tuple<int, bool>>
     scopes: dict<int, list<TypeScope>>
+    # Those of the arms around the code that is being checked, from the outside in.
+    binders: list<TypeBinder>
 }
 
 fn no_tables() -> Tables {
-    return Tables(by_key={}, modules={}, by_name={}, locals={}, seen={}, scopes={});
+    return Tables(
+        by_key={},
+        members={},
+        modules={},
+        by_name={},
+        locals={},
+        descriptors={},
+        type_names={},
+        seen={},
+        scopes={},
+        binders=[],
+    );
 }
 
 # Where `span` begins, as one number. Two names never begin at the same place.
@@ -163,6 +189,12 @@ impl QueryIndex {
         return if files is None { True } else { file in files };
     }
 
+    # The files whose names were recorded, if they were chosen.
+    pub fn recorded(self) -> list<int> {
+        let files = self.files;
+        return if files is None { [] } else { [file for file in files] };
+    }
+
     # The name at the byte `offset` of `file`, or that ends there.
     pub fn use_at(self, file: int, offset: int) -> Use | None {
         let uses = self.uses.get(file);
@@ -190,8 +222,16 @@ impl QueryIndex {
     # The instance that is being checked, if it is one.
     fn instance(self) -> str | None {
         match self.recording {
-            Recording.Instance(name) => { return name; }
+            Recording.Instance(name=name, ..) => { return name; }
             _ => { return None; }
+        }
+    }
+
+    # The number of that function, or -1.
+    fn func(self) -> int {
+        match self.recording {
+            Recording.Instance(func=func, ..) => { return func; }
+            _ => { return -1; }
         }
     }
 
@@ -228,7 +268,9 @@ impl QueryIndex {
                 return False;
             }
         }
-        return True;
+        # Nor may it be a part of one.
+        let goes_on = end < len(raw) and cursor.is_ident_continue(raw[end]);
+        return not goes_on and (start == 0 or not cursor.is_ident_continue(raw[start - 1]));
     }
 
     # Records that the name at `span`, which `wants` has said yes to, means `symbol`. It is
@@ -272,7 +314,7 @@ impl QueryIndex {
         return id;
     }
 
-    # The item or member `key`.
+    # The item `key`.
     pub fn with_key(self, key: str) -> int | None {
         return self.tables.by_key.get(key);
     }
@@ -281,6 +323,18 @@ impl QueryIndex {
     pub fn set_key(self, key: str, symbol: int) {
         if key not in self.tables.by_key {
             self.tables.by_key[key] = symbol;
+        }
+    }
+
+    # The field, variant or function `name` of the item or variant `owner`.
+    pub fn member(self, owner: int, name: str) -> int | None {
+        return self.tables.members.get((owner, name));
+    }
+
+    # The first of a repeated name wins here as well.
+    pub fn set_member(self, owner: int, name: str, symbol: int) {
+        if (owner, name) not in self.tables.members {
+            self.tables.members[(owner, name)] = symbol;
         }
     }
 
@@ -308,25 +362,54 @@ impl QueryIndex {
         return self.tables.by_name.get(place(at));
     }
 
-    # The variable or parameter with the name at `at`, as the code that is being checked
-    # knows it.
-    pub fn local_at(self, at: tuple<int, int, int>) -> int | None {
-        return self.tables.locals.get(self.local_key(at));
+    # The variable or parameter with the name at `at` that is the local `local` of the
+    # function that is being checked.
+    pub fn local_at(self, at: tuple<int, int, int>, local: int) -> int | None {
+        return self.tables.locals.get((place(at), self.func(), local));
     }
 
-    pub fn add_local(self, at: tuple<int, int, int>, symbol: Symbol) -> int {
+    pub fn add_local(self, at: tuple<int, int, int>, local: int, symbol: Symbol) -> int {
         let id = self.add_symbol(symbol);
-        self.tables.locals[self.local_key(at)] = id;
+        self.tables.locals[(place(at), self.func(), local)] = id;
         return id;
     }
 
-    fn local_key(self, at: tuple<int, int, int>) -> tuple<int, str> {
-        let found = self.instance();
-        let instance = if found is None { "" } else { found };
-        return (place(at), instance);
+    # The compile-time descriptor with the name at `at`.
+    pub fn descriptor_at(self, at: tuple<int, int, int>) -> int | None {
+        return self.tables.descriptors.get((place(at), self.func()));
+    }
+
+    pub fn add_descriptor(self, at: tuple<int, int, int>, symbol: Symbol) -> int {
+        let id = self.add_symbol(symbol);
+        self.tables.descriptors[(place(at), self.func())] = id;
+        return id;
+    }
+
+    # `name`, which is that of a type. It is kept only once.
+    pub fn type_name(self, name: str) -> str {
+        let known = self.tables.type_names.get(name);
+        if known is not None {
+            return known;
+        }
+        self.tables.type_names[name] = name;
+        return name;
     }
 
     # ---- Type parameters ----
+
+    # What `name` stands for if a pattern around this code binds a type to it. The innermost
+    # one counts.
+    pub fn bound_type(self, name: str) -> int | None {
+        let binders = self.tables.binders;
+        let mut i = len(binders) - 1;
+        while i >= 0 {
+            if binders[i].name == name {
+                return binders[i].symbol;
+            }
+            i -= 1;
+        }
+        return None;
+    }
 
     # Adds a scope of `file`, which must come after those that begin before it.
     pub fn add_scope(self, file: int, scope: TypeScope) -> int {
@@ -367,6 +450,25 @@ impl QueryIndex {
     # Forgets what is only there to record more, and what no name means. An index may stay
     # for long, and it is not to be larger than the files whose names it has.
     pub fn finish(self) {
+        self.sources = SourceMap.new();
+        self.tables = no_tables();
+        self.drop_symbols();
+    }
+
+    # Forgets the names of these files, which nobody will ask this index about any more.
+    pub fn forget(self, files: set<int>) {
+        let known = self.files;
+        if known is None {
+            return;
+        }
+        # New tables: a place in the old ones would go on holding what was in it.
+        self.files = {file for file in known if file not in files};
+        self.uses = {file: self.uses[file] for file in self.uses if file not in files};
+        self.drop_symbols();
+    }
+
+    # Drops the symbols that no name means, and gives the others new numbers.
+    fn drop_symbols(self) {
         let kept: list<Symbol> = [];
         let numbers: dict<int, int> = {};
         for file in self.uses {
@@ -379,7 +481,5 @@ impl QueryIndex {
             }
         }
         self.symbols = kept;
-        self.sources = SourceMap.new();
-        self.tables = no_tables();
     }
 }

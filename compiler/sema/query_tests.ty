@@ -7,8 +7,6 @@ import ast.types.Ident;
 import ast.types.Path;
 import diag.source_map.SourceMap;
 import diag.types as diag_types;
-import lexer.mod as lexer;
-import lexer.token.TokenKind;
 import loader.mod as loader_mod;
 import loader.provider.SourceProvider;
 import sema.mod_imports.ImportMode;
@@ -20,6 +18,7 @@ import sema.query.Recording;
 import sema.query.Symbol;
 import sema.query.SymbolKind;
 import sema.query.TypeScope;
+import sema.query_tests_edges;
 import sema.query_tests_items;
 import sema.query_tests_names;
 import sema.query_tests_reflect;
@@ -55,7 +54,8 @@ fn test_places() {
     tests.check_str(text_at(index, 3), "3..5 s3 -", "the next one");
     tests.check_str(text_at(index, 5), "3..5 s3 -", "a space is no name");
     tests.check_str(text_at(index, 6), "-", "a name that nobody has recorded");
-    for span in [(0, 0, 5), (0, 4, 5), (0, 6, 8), (0, 2, 2), (1, 0, 1), (-1, 0, 1)] {
+    let fragments = [(0, 1, 2), (0, 0, 1), (0, 3, 4)];
+    for span in fragments + [(0, 0, 5), (0, 4, 5), (0, 6, 8), (0, 2, 2), (1, 0, 1), (-1, 0, 1)] {
         tests.check_true(not index.wants(span), f"{span} is not one identifier");
     }
 }
@@ -65,10 +65,10 @@ fn test_recording() {
     let index = QueryIndex.new(one_file("ab c"), {0});
     let (first, second) = (index.add_symbol(Symbol.builtin("first")), index.add_symbol(Symbol.builtin("second")));
     let ab = (0, 0, 2);
-    index.recording = Recording.Instance("f<int>");
+    index.recording = Recording.Instance(name="f<int>", func=1);
     tests.check_true(index.wants(ab), "nobody was there before");
     index.add_use(ab, first, "int");
-    index.recording = Recording.Instance("f<str>");
+    index.recording = Recording.Instance(name="f<str>", func=2);
     tests.check_true(not index.wants(ab), "the first instance stays");
     index.recording = Recording.Definition;
     tests.check_true(index.wants(ab), "a definition is better");
@@ -86,17 +86,23 @@ fn test_recording() {
     tests.check_true(not other.wants(ab), "this file is not asked for");
 }
 
-# The variables of two instances are not the same, though they are at the same place.
+# The variables of two instances are not the same, though they are at the same place, and
+# neither are two of the same function. An instance goes by its number: another one may have
+# the same name.
 fn test_locals() {
     let index = QueryIndex.new(one_file("ab"), None);
     let at = (0, 0, 2);
-    let plain = index.add_local(at, Symbol.builtin("plain"));
-    index.recording = Recording.Instance("f<int>");
-    tests.check_true(index.local_at(at) is None, "not that of an instance");
-    let own = index.add_local(at, Symbol.builtin("own"));
-    tests.check_true(index.local_at(at) == own, "that of the instance");
+    let plain = index.add_local(at, 3, Symbol.builtin("plain"));
+    tests.check_true(index.local_at(at, 4) is None, "not another one of the function");
+    index.recording = Recording.Instance(name="f<int>", func=1);
+    tests.check_true(index.local_at(at, 3) is None, "not that of an instance");
+    tests.check_true(index.descriptor_at(at) is None, "and no descriptor");
+    let own = index.add_local(at, 3, Symbol.builtin("own"));
+    tests.check_true(index.local_at(at, 3) == own, "that of the instance");
+    index.recording = Recording.Instance(name="f<int>", func=2);
+    tests.check_true(index.local_at(at, 3) is None, "not that of another instance");
     index.recording = Recording.Definition;
-    tests.check_true(index.local_at(at) == plain, "that of the definition");
+    tests.check_true(index.local_at(at, 3) == plain, "that of the definition");
 }
 
 fn scope(start: int, end: int, parent: int, names: dict<str, int>, target: Path | None) -> TypeScope {
@@ -151,18 +157,27 @@ fn test_instances() {
     check_id("a trait and an instance", of_trait + ["fn main() { id(\"s\"); }"], of_str("id<str>"));
 }
 
-# How many identifiers there are in the text of `found`, but for those in f-strings.
-fn count_names(found: Indexed) -> int {
-    let mut count = 0;
+# How many of the identifiers in all files have to be known, in percent.
+const MIN_KNOWN: int = 85;
+
+# Whether enough of the identifiers are known, those of the code or those in f-strings. If
+# not, some of the others are listed.
+fn check_known(found: Indexed, in_strings: bool, label: str) {
+    let (mut all, mut missing) = (0, 0);
+    let shown: list<str> = [];
     for source in found.sources.files {
-        for token in lexer.tokenize(source.id, source.text, diag_types.DiagnosticBag.new()) {
-            match token.kind {
-                TokenKind.Ident(_) => { count += 1; }
-                _ => {}
-            }
+        let both = support.identifiers(source.text);
+        let there = if in_strings { both.in_strings } else { both.plain };
+        let unknown = support.not_recorded(there, found.index.uses.get(source.id, []));
+        all += len(there);
+        missing += len(unknown);
+        if len(unknown) > 0 and len(shown) < 50 {
+            let (line, column) = found.sources.line_col(source.id, unknown[0]);
+            shown.append(f"{source.name}:{line}:{column}");
         }
     }
-    return count;
+    let (known, others) = (f"{all - missing} of {all}", ", ".join(shown));
+    tests.check_true((all - missing) * 100 > all * MIN_KNOWN, f"{label}: only {known} are known, and not {others}");
 }
 
 # Every name in the sources of this compiler: none is in another one, and few are missing.
@@ -187,12 +202,8 @@ fn test_compiler() {
     tests.check_lines(tests.bag_lines(diags, sources, 0), [], entry);
     let found = Indexed(index=index, sources=sources, result="");
     support.check_uses(found, entry);
-    let mut known = 0;
-    for file in index.uses {
-        known += len(index.uses[file]);
-    }
-    let all = count_names(found);
-    tests.check_true(known > all * 85 // 100, f"only {known} names of {all} are known");
+    check_known(found, False, "identifiers");
+    check_known(found, True, "identifiers in f-strings");
 }
 
 pub fn run_query_self_test() {
@@ -204,6 +215,7 @@ pub fn run_query_self_test() {
     query_tests_names.run();
     query_tests_items.run();
     query_tests_reflect.run();
+    query_tests_edges.run();
     # Under GC stress this would take hours.
     if env.get("TYPHOON_GC_STRESS") is None {
         test_compiler();

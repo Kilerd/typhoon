@@ -13,6 +13,8 @@ import sema.query.QueryIndex;
 import sema.query.Recording;
 import sema.query.Symbol;
 import sema.query.SymbolKind;
+import sema.query.TypeBinder;
+import sema.query_types;
 import sema.state.Checker;
 import sema.state_fn.BindingKind;
 import sema.state_modules;
@@ -22,6 +24,7 @@ import sema.state_traits.BuiltinTrait;
 import sema.std_items.StdItemKind;
 import sema.std_sigs;
 import sema.symbols.ExternBlockEntry;
+import sema.types_core.TypeArena;
 import sema.types_defs;
 import sema.types_defs.Nominal;
 import sema.types_names;
@@ -33,6 +36,8 @@ pub trait QueryNotes {
     fn note_type(self, name: Ident);
     fn note_module(self, alias: Ident, module: int);
     fn note_import(self, imp: ImportDecl, binding: ImportBinding);
+    fn note_type_binders(self, names: list<Ident>) -> int;
+    fn drop_type_binders(self, count: int);
     fn note_local(self, id: int, at: tuple<int, int, int>, read: int);
     fn note_descriptor(self, name: Ident);
     fn note_declared(self, at: tuple<int, int, int>, name: tuple<int, int, int>);
@@ -83,8 +88,8 @@ impl QueryNotes for Checker {
         }
     }
 
-    # `name` is a use of a type: a type parameter, `Self`, or an item. `int` is none of
-    # them, and not the function of that name either.
+    # `name` is a use of a type: a type parameter, a type that a pattern has bound, `Self`, or
+    # an item. `int` is none of them, and not the function of that name either.
     fn note_type(self, name: Ident) {
         let index = index_for(self, name.span);
         if index is None {
@@ -95,6 +100,11 @@ impl QueryNotes for Checker {
             if index.with_key(self.key_of(name)) is not None or not exprs_names.is_builtin(text) {
                 self.note_name(name);
             }
+            return;
+        }
+        let bound = index.bound_type(text);
+        if bound is not None {
+            index.add_use(name.span, bound, None);
             return;
         }
         let scope = index.scope_of(name.span, text);
@@ -141,24 +151,61 @@ impl QueryNotes for Checker {
         }
     }
 
+    # Gives each of `names`, which the pattern of a `const match` binds to types, a meaning
+    # in its arm. Returns how many there were before, to which the caller goes back.
+    fn note_type_binders(self, names: list<Ident>) -> int {
+        let index = self.index;
+        if index is None {
+            return 0;
+        }
+        let binders = index.tables.binders;
+        let before = len(binders);
+        for name in names {
+            let mut symbol = index.named_at(name.span);
+            if symbol is None {
+                symbol = index.name(Symbol.declared(SymbolKind.TypeParam, name.span, name.span), name.span);
+            }
+            if symbol is not None {
+                if index.is_on() and index.wants(name.span) {
+                    index.add_use(name.span, symbol, None);
+                }
+                binders.append(TypeBinder(name=name.as_str(), symbol=symbol));
+            }
+        }
+        return before;
+    }
+
+    # Forgets the names of types but for the first `count`.
+    fn drop_type_binders(self, count: int) {
+        let index = self.index;
+        if index is not None {
+            while len(index.tables.binders) > count {
+                let _ = index.tables.binders.pop();
+            }
+        }
+    }
+
     # The local `id` is named at `at`, where it is a `read`.
     fn note_local(self, id: int, at: tuple<int, int, int>, read: int) {
         let index = index_for(self, at);
         if index is None {
             return;
         }
+        if is_recovered(self, id) {
+            return;
+        }
         let local = self.fn_state.locals[id];
         let narrowed = read != local.ty and read != types_defs.TYPE_ERROR;
-        let ty: str | None = if narrowed { self.types.name(read) } else { None };
-        let known = index.local_at(local.span);
+        let ty: str | None = if narrowed { type_name(self, index, read) } else { None };
+        let known = index.local_at(local.span, id);
         if known is not None {
             index.add_use(at, known, ty);
             return;
         }
         let name = index.sources.span_text(local.span);
         if name is not None {
-            let symbol = local_symbol(self, id, name);
-            index.add_use(at, index.add_local(local.span, symbol), ty);
+            let symbol = local_symbol(self, index, id, name);
+            index.add_use(at, index.add_local(local.span, id, symbol), ty);
         }
     }
 
@@ -172,7 +219,7 @@ impl QueryNotes for Checker {
         if active is None {
             return;
         }
-        let known = index.local_at(active.span);
+        let known = index.descriptor_at(active.span);
         if known is not None {
             index.add_use(name.span, known, None);
             return;
@@ -180,7 +227,7 @@ impl QueryNotes for Checker {
         let detail = f"descriptor {name.as_str()}";
         let kind = SymbolKind.Descriptor;
         let symbol = Symbol(kind=kind, detail=detail, ty=None, head=None, at=active.span);
-        index.add_use(name.span, index.add_local(active.span, symbol), None);
+        index.add_use(name.span, index.add_descriptor(active.span, symbol), None);
     }
 
     # The name at `at` means what is declared with the name at `name`.
@@ -214,10 +261,12 @@ impl QueryNotes for Checker {
         if index is None {
             return;
         }
-        let of = if variant == "" { owner } else { f"{owner}#{variant}" };
-        let symbol = index.with_key(f"{of}#{name.as_str()}");
-        if symbol is not None {
-            index.add_use(name.span, symbol, None);
+        let of = owner_of(index, owner, variant);
+        if of is not None {
+            let symbol = index.member(of, name.as_str());
+            if symbol is not None {
+                index.add_use(name.span, symbol, None);
+            }
         }
     }
 
@@ -270,7 +319,7 @@ impl QueryNotes for Checker {
     fn note_std(self, name: Ident, func: StdFn) {
         let index = index_for(self, name.span);
         if index is not None {
-            index.add_use(name.span, std_symbol(self, index, func), None);
+            index.add_use(name.span, std_symbol(index, func), None);
         }
     }
 }
@@ -284,16 +333,36 @@ fn index_for(c: Checker, at: tuple<int, int, int>) -> QueryIndex | None {
     return if index.wants(at) { index } else { None };
 }
 
+# The item `owner`, or its variant `variant` if that is not empty.
+fn owner_of(index: QueryIndex, owner: str, variant: str) -> int | None {
+    let item = index.with_key(owner);
+    if item is None {
+        return None;
+    }
+    return if variant == "" { item } else { index.member(item, variant) };
+}
+
 # The key of the declaration that `nominal` is, or is an instance of.
 fn key_of_type(c: Checker, nominal: Nominal) -> str {
     let path = c.types.nominal_path(nominal);
     return if path.module == "" { path.base } else { f"{path.module}.{path.base}" };
 }
 
+fn type_name(c: Checker, index: QueryIndex, ty: int) -> str {
+    return index.type_name(query_types.short_name(c.types, ty));
+}
+
 # ---- Variables and parameters ----
 
+# Whether the local `id` is only there because of a mistake, as after `x = 1;` for an `x` that
+# nobody has declared: `bind_poisoned` gives it the name in the source. Any other hidden local
+# is a variable of a comprehension, or cannot be named.
+fn is_recovered(c: Checker, id: int) -> bool {
+    return c.fn_state.bindings[id].kind == BindingKind.Hidden and "." not in c.fn_state.locals[id].name;
+}
+
 # The local `id`, called `name` in the source.
-fn local_symbol(c: Checker, id: int, name: str) -> Symbol {
+fn local_symbol(c: Checker, index: QueryIndex, id: int, name: str) -> Symbol {
     let local = c.fn_state.locals[id];
     let binding = c.fn_state.bindings[id];
     let mut kind = SymbolKind.Local;
@@ -308,7 +377,7 @@ fn local_symbol(c: Checker, id: int, name: str) -> Symbol {
         before = "mut ";
     }
     let is_wrong = local.ty == types_defs.TYPE_ERROR;
-    let ty: str | None = if is_wrong { None } else { c.types.name(local.ty) };
+    let ty: str | None = if is_wrong { None } else { type_name(c, index, local.ty) };
     return Symbol(kind=kind, detail=f"{before}{name}", ty=ty, head=None, at=local.span);
 }
 
@@ -326,7 +395,7 @@ fn undeclared(c: Checker, index: QueryIndex, name: str, key: str) -> int | None 
     let item = c.std_table.lookup_key(key);
     if item is not None {
         match item.kind {
-            StdItemKind.Fn(func) => { return std_symbol(c, index, func); }
+            StdItemKind.Fn(func) => { return std_symbol(index, func); }
             StdItemKind.Type(_) => { return built_in(index, key, f"type {key}"); }
         }
     }
@@ -346,15 +415,24 @@ fn undeclared(c: Checker, index: QueryIndex, name: str, key: str) -> int | None 
 }
 
 # `fn std.fs.read_text(str) -> Result<str, IoError>`. A method has its receiver first.
-fn std_symbol(c: Checker, index: QueryIndex, func: StdFn) -> int {
+#
+# The types of the signature are made in an arena of their own: those of the program get
+# their numbers in the order in which the checker makes them.
+fn std_symbol(index: QueryIndex, func: StdFn) -> int {
     let name = func.qualified_name();
     let known = index.with_key(name);
     if known is not None {
         return known;
     }
-    let (params, ret) = std_sigs.signature(c.types, func);
-    let listed = ", ".join([c.types.name(param) for param in params]);
-    let result = if ret == types_defs.TYPE_UNIT { "" } else { f" -> {c.types.name(ret)}" };
+    let types = TypeArena.new();
+    let (params, ret) = std_sigs.signature(types, func);
+    let names = [types.name(param) for param in params];
+    let either = std_sigs.takes_either(func);
+    if either is not None {
+        names[either] = "bytes | str";
+    }
+    let listed = ", ".join(names);
+    let result = if ret == types_defs.TYPE_UNIT { "" } else { f" -> {types.name(ret)}" };
     return built_in(index, name, f"fn {name}({listed}){result}");
 }
 

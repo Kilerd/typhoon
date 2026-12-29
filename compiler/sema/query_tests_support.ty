@@ -1,30 +1,66 @@
 # What the self-tests of the query index share: checking a program that is held in memory,
 # and writing down what the index says about its names.
 
+import codegen.mod as codegen;
 import diag.source_map;
 import diag.source_map.SourceMap;
 import diag.types as diag_types;
-import lexer.cursor;
+import lexer.mod as lexer;
+import lexer.token.RawFStringPart;
+import lexer.token.TokenKind;
 import loader.mod as loader_mod;
 import loader.provider.MemoryProvider;
 import loader.provider.SourceProvider;
 import sema.dump;
+import sema.hir_program.HirProgram;
 import sema.mod_imports.ImportMode;
 import sema.mod_tests_support as tests;
 import sema.pipeline;
 import sema.pipeline.CheckOptions;
 import sema.query.QueryIndex;
 import sema.query.Use;
+import sema.types_core.TypeArena;
+import sema.types_defs.TypeKind;
+import sema.types_names;
 import stdsrc.mod.StdSources;
 
 pub struct Indexed {
     index: QueryIndex
     sources: SourceMap
-    # What was found and lowered.
+    # What was found and lowered, and the types that the checker has made for that, in the
+    # order of their numbers.
     result: str
 }
 
-fn check(files: list<tuple<str, str>>, std: StdSources, with_index: bool) -> Indexed {
+# A type as the table has it, whose parts are numbers in the same table.
+fn type_text(types: TypeArena, id: int) -> str {
+    match types.get(id) {
+        TypeKind.List(elem) => { return f"list {elem}"; }
+        TypeKind.Set(elem) => { return f"set {elem}"; }
+        TypeKind.Tuple(members) => { return f"tuple {types.tuple_members(members)}"; }
+        TypeKind.Dict(key, value) => { return f"dict {key} {value}"; }
+        TypeKind.Result(ok, err) => { return f"Result {ok} {err}"; }
+        TypeKind.Optional(inner) => { return f"optional {inner}"; }
+        TypeKind.Struct(at) => { return f"struct {at} {types.structs[at].path.args}"; }
+        TypeKind.Enum(at) => { return f"enum {at} {types.enums[at].path.args}"; }
+        _ => { return types.name(id); }
+    }
+}
+
+# Everything that was lowered: the types, the locals with their numbers, and the code.
+pub fn lowered(program: HirProgram) -> str {
+    let out = [f"{id} {type_text(program.types, id)}" for id in range(program.types.len())];
+    for func in program.functions {
+        out.append(f"{func.symbol} {func.ret} {[(local.name, local.ty) for local in func.locals]}");
+    }
+    out.append(dump.dump(program));
+    out.append(codegen.emit_program(program));
+    return "\n".join(out);
+}
+
+# Checks the program whose entry file is `main.ty`. What was lowered is only part of the
+# result with `whole`.
+pub fn check(files: list<tuple<str, str>>, std: StdSources, with_index: bool, whole: bool) -> Indexed {
     let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
     let sources = source_map.SourceMap.new();
     let diags = diag_types.DiagnosticBag.new();
@@ -41,7 +77,12 @@ fn check(files: list<tuple<str, str>>, std: StdSources, with_index: bool) -> Ind
     let program = pipeline.check_modules(modules, std, diags, options);
     index.finish();
     let lines = tests.bag_lines(diags, sources, 0);
-    let result = if program is None { "\n".join(lines) } else { "\n".join(lines + [dump.dump(program)]) };
+    if program is not None {
+        if whole {
+            lines.append(lowered(program));
+        }
+    }
+    let result = "\n".join(lines);
     return Indexed(index=index, sources=sources, result=result);
 }
 
@@ -52,8 +93,9 @@ fn if_wanted(wanted: bool, index: QueryIndex) -> QueryIndex | None {
 # Checks the program whose entry file is `main.ty`, which may have mistakes. The index
 # must change nothing, and all that it has must be the names of the source.
 pub fn index_files(label: str, files: list<tuple<str, str>>, std: StdSources) -> Indexed {
-    let found = check(files, std, True);
-    tests.check_str(found.result, check(files, std, False).result, f"{label}: with an index and without");
+    let found = check(files, std, True, True);
+    let without = check(files, std, False, True);
+    tests.check_str(found.result, without.result, f"{label}: with an index and without");
     check_uses(found, label);
     return found;
 }
@@ -62,33 +104,61 @@ fn by_place(uses: list<Use>) -> list<int> {
     return [key[1] for key in sorted([(uses[i].span[1], i) for i in range(len(uses))])];
 }
 
-# Whether `raw` is one identifier.
-fn is_name(raw: bytes) -> bool {
-    if len(raw) == 0 or not cursor.is_ident_start(raw[0]) {
-        return False;
-    }
-    for b in raw {
-        if not cursor.is_ident_continue(b) {
-            return False;
-        }
-    }
-    return True;
+# Where the identifiers of a file begin, and where they end: those of the code, and those in
+# the expressions of its f-strings.
+pub struct Identifiers {
+    plain: dict<int, int>
+    in_strings: dict<int, int>
 }
 
-# Every name is one identifier, and none is in another.
+pub fn identifiers(text: str) -> Identifiers {
+    let all = Identifiers(plain={}, in_strings={});
+    add_identifiers(all.plain, all.in_strings, text, 0);
+    return all;
+}
+
+# Adds the identifiers of `text`, which begins at the byte `shift`, to `plain`, and those in
+# its f-strings to `in_strings`.
+fn add_identifiers(plain: dict<int, int>, in_strings: dict<int, int>, text: str, shift: int) {
+    for token in lexer.tokenize(0, text, diag_types.DiagnosticBag.new()) {
+        match token.kind {
+            TokenKind.Ident(_) => { plain[shift + token.span[1]] = shift + token.span[2]; }
+            TokenKind.FString(parts) => {
+                for part in parts {
+                    match part {
+                        RawFStringPart.Expr(text=inner, span=at, ..) => {
+                            add_identifiers(in_strings, in_strings, inner, shift + at[1]);
+                        }
+                        RawFStringPart.Literal(..) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+# Every name is one identifier of the source, and is there once.
 pub fn check_uses(found: Indexed, label: str) {
     for file in found.index.uses {
         let uses = found.index.uses[file];
-        let raw = found.sources.files[file].raw;
+        let there = identifiers(found.sources.files[file].text);
         let mut last = -1;
         for i in by_place(uses) {
             let (_, start, end) = uses[i].span;
-            let at = f"{label}: {found.sources.name(file)}, bytes {start} to {end}";
+            let at = f"{label}: {found.sources.name(file)}:{place(found, uses[i].span)}";
             tests.check_true(start > last, f"{at}: a name in another one");
-            tests.check_true(is_name(raw[start:end]), f"{at}: not a name");
+            let known = there.plain.get(start, there.in_strings.get(start, -1));
+            tests.check_true(known == end, f"{at}, {end - start} bytes: this is no identifier");
             last = end;
         }
     }
+}
+
+# Which of the identifiers `there` of a file nobody has recorded, by where they begin.
+pub fn not_recorded(there: dict<int, int>, uses: list<Use>) -> list<int> {
+    let known = {name.span[1]: name.span[2] for name in uses};
+    return [start for start in there if known.get(start, -1) != there[start]];
 }
 
 fn place(found: Indexed, span: tuple<int, int, int>) -> str {
