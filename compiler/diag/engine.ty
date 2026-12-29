@@ -385,7 +385,7 @@ fn render_snippet(
                 let row = buf.num_lines();
                 let _ = line_draw.draw_line(
                     buf,
-                    text.normalize_whitespace(snip.smap.get_line(mid_line)),
+                    text.shown_line(snip.smap.get_line(mid_line)),
                     mid_line,
                     row,
                     width_offset,

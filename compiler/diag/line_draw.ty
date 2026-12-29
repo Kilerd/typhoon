@@ -113,7 +113,7 @@ pub fn draw_line(
     if margin.was_cut_left() {
         # One step over what is left out and what is under the `...`. With a step for each,
         # two wide characters at their ends could add up and hide the start of a label.
-        let (after, width) = text.skip_columns(raw, 0, left + ELLIPSIS_WIDTH);
+        let (after, width) = text.skip_columns(raw, left + ELLIPSIS_WIDTH);
         buf.puts(line_offset, col, ELLIPSIS, Style.Gutter);
         start = after;
         col += width - left;
@@ -466,7 +466,7 @@ pub fn render_source_line(
     max_line_num_len: int,
     margin: layout.Margin,
 ) -> list<Bar> {
-    let source_str = text.normalize_whitespace(info.line);
+    let source_str = text.shown_line(info.line);
     let line_offset = buf.num_lines();
     let left = draw_line(
         buf,

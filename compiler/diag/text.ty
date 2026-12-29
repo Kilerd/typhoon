@@ -59,6 +59,14 @@ pub fn char_width(cp: int) -> int {
     return 1;
 }
 
+# The columns of `cp`, the character at the byte `i` of a text. A mark without a width is on
+# the character before it. At the start of a text there is none, so it is on a space of its
+# own: `shown_line` and `StyledBuffer.puts` put that there.
+pub fn width_at(cp: int, i: int) -> int {
+    let width = char_width(cp);
+    return if i == 0 and width == 0 { 1 } else { width };
+}
+
 pub fn str_width(s: str) -> int {
     let raw = s.encode();
     let n = len(raw);
@@ -66,23 +74,23 @@ pub fn str_width(s: str) -> int {
     let mut total = 0;
     while i < n {
         let (cp, next_i) = decode_utf8_at(raw, i);
-        total += char_width(cp);
+        total += width_at(cp, i);
         i = next_i;
     }
     return total;
 }
 
-# Goes over the fewest characters of `raw` from `start` that take at least `width` columns,
+# Goes over the fewest characters at the start of `raw` that take at least `width` columns,
 # with the marks on the last one. Returns where the next one starts and the columns taken,
 # which are more than `width` if a wide character is at the edge.
-pub fn skip_columns(raw: bytes, start: int, width: int) -> tuple<int, int> {
+pub fn skip_columns(raw: bytes, width: int) -> tuple<int, int> {
     let n = len(raw);
-    let mut i = start;
+    let mut i = 0;
     let mut taken = 0;
     while i < n {
         let (cp, next_i) = decode_utf8_at(raw, i);
-        let w = char_width(cp);
-        if taken >= width and (w > 0 or taken == 0) {
+        let w = width_at(cp, i);
+        if taken >= width and w > 0 {
             break;
         }
         taken += w;
@@ -100,7 +108,7 @@ pub fn fit_columns(raw: bytes, start: int, width: int) -> tuple<int, int> {
     let mut taken = 0;
     while i < n {
         let (cp, next_i) = decode_utf8_at(raw, i);
-        let w = char_width(cp);
+        let w = width_at(cp, i);
         if taken + w > width {
             break;
         }
@@ -172,6 +180,17 @@ pub fn normalize_whitespace(s: str) -> str {
         i = next_i;
     }
     return out.to_str();
+}
+
+# A line of the source, or a message, as it is shown. It takes the columns that `str_width`
+# counts for `s`.
+pub fn shown_line(s: str) -> str {
+    let shown = normalize_whitespace(s);
+    if s == "" {
+        return shown;
+    }
+    let (cp, _) = decode_utf8_at(s.encode(), 0);
+    return if char_width(cp) == 0 { " " + shown } else { shown };
 }
 
 pub fn snap_down(raw: bytes, offset: int) -> int {
@@ -306,24 +325,14 @@ impl StyledBuffer {
     }
 
     # Puts `shown`, one character of `width` columns with its marks, at the column `col`.
-    # Marks alone have no width, and go on the character before `col`.
     fn put(self, line: int, col: int, shown: str, width: int, style: Style) {
         if line < 0 or col < 0 {
             return;
         }
         self.ensure_lines(line);
         let row = self.lines[line];
-        while len(row) < max(col + width, 1) {
+        while len(row) < col + width {
             row.append((" ", Style.Plain));
-        }
-        if width == 0 {
-            let mut at = max(col - 1, 0);
-            while is_covered(row, at) {
-                at -= 1;
-            }
-            let (marked, its_style) = row[at];
-            row[at] = (marked + shown, its_style);
-            return;
         }
         for i in range(width) {
             blank_char(row, col + i);
@@ -343,11 +352,14 @@ impl StyledBuffer {
         let mut i = 0;
         while i < n {
             let (cp, after) = decode_utf8_at(raw, i);
-            let width = char_width(cp);
             let (end, _) = fit_columns(raw, after, 0);
-            self.put(line, at, raw[i:end].decode_lossy(), width, style);
-            # Marks with nothing before them are on a space, which takes the first column.
-            at = if at == 0 and width == 0 { 1 } else { at + width };
+            let mut shown = raw[i:end].decode_lossy();
+            if char_width(cp) == 0 {
+                shown = " " + shown;
+            }
+            let width = width_at(cp, i);
+            self.put(line, at, shown, width, style);
+            at += width;
             i = end;
         }
     }

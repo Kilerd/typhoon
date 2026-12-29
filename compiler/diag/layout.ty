@@ -164,14 +164,14 @@ fn measure_prefix_cols(line: str, byte_limit: int) -> tuple<int, int> {
     while i < lim {
         let (cp, next_i) = text.decode_utf8_at(raw, i);
         char_pos += 1;
-        disp_pos += text.char_width(cp);
+        disp_pos += text.width_at(cp, i);
         i = next_i;
     }
     return (char_pos, disp_pos);
 }
 
 # The columns of the character that the text of `line` from `start` to `end` is on, if that
-# is nothing but marks: they have no columns of their own.
+# is nothing but marks without columns of their own.
 fn columns_under_marks(line: str, start: int, end: int) -> tuple<int, int> | None {
     let raw = line.encode();
     let lim = min(end, len(raw));
@@ -180,7 +180,7 @@ fn columns_under_marks(line: str, start: int, end: int) -> tuple<int, int> | Non
     let mut i = 0;
     while i < lim {
         let (cp, next_i) = text.decode_utf8_at(raw, i);
-        let width = text.char_width(cp);
+        let width = text.width_at(cp, i);
         if width > 0 {
             if i >= start {
                 return None;
@@ -443,7 +443,7 @@ impl SnippetMap {
             let is_pri = lbl.style == types.LabelStyle.Primary;
             # Every character of the message takes the columns it is counted with, like the
             # source: a tab, for one, would go to a place that depends on the terminal.
-            let message = text.normalize_whitespace(lbl.message);
+            let message = text.shown_line(lbl.message);
             if lo.line == hi.line {
                 let ann = LineAnn(
                     start=lo,

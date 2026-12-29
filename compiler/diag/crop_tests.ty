@@ -14,6 +14,7 @@ import diag.text.StyledBuffer;
 import diag.text.char_width;
 import diag.text.decode_utf8_at;
 import diag.text.fit_columns;
+import diag.text.shown_line;
 import diag.text.skip_columns;
 import diag.text.str_width;
 import diag.types;
@@ -31,14 +32,8 @@ fn test_cells() {
     check_text(buf.to_str(), "a  | 文", "over the first half, and from the second on");
     buf.puts(0, 1, "e\u{301}\u{301}b", Style.Plain);
     check_text(buf.to_str(), "ae\u{301}\u{301}b| 文", "marks go on the character before them");
-    buf.puts(0, 7, "\u{302}", Style.Plain);
-    check_text(buf.to_str(), "ae\u{301}\u{301}b| 文\u{302}", "a mark for the wide character before it");
-    buf.putc(0, 6, 0x78, Style.Plain);
-    check_text(buf.to_str(), "ae\u{301}\u{301}b|  x", "the mark goes with its character");
-    buf.puts(0, 5, "文", Style.Plain);
-    buf.puts(0, 7, "\u{302}", Style.Plain);
-    buf.puts(1, 0, "\u{301}", Style.Plain);
-    check_text(buf.to_str(), "ae\u{301}\u{301}b| 文\u{302}\n \u{301}", "a mark with nothing before it");
+    buf.putc(0, 1, 0x7A, Style.Plain);
+    check_text(buf.to_str(), "azb| 文", "the marks go with their character");
 
     let wide = StyledBuffer.new();
     wide.puts(0, 0, "a中文字b", Style.Plain);
@@ -47,15 +42,29 @@ fn test_cells() {
     check_text(wide.to_str(), "a中...字b", "what is over the edges stays");
 }
 
-fn test_marks_at_the_start_of_a_line() {
+# Marks at the start of a text are on a space, and what follows is one column further. It
+# does not matter where the text is put, or what was there.
+fn test_marks_at_the_start_of_a_text() {
+    let acute = "\u{301}";
+    for before in ["", "abcd", "中文"] {
+        let col = str_width(before);
+        for under in [("", ""), ("a", ""), ("中", ""), ("\u{17D8}", " "), ("e\u{302}中", " "), (" \u{303}b文", "文")] {
+            let (old, rest) = under;
+            let buf = StyledBuffer.new();
+            buf.puts(0, 0, before + old, Style.Plain);
+            buf.puts(0, col, f"{acute}\u{302}a", Style.Title);
+            check_text(buf.to_str(), f"{before} {acute}\u{302}a{rest}", f"marks at column {col} over {repr(old)}");
+        }
+    }
     let buf = StyledBuffer.new();
-    buf.puts(0, 0, "\u{301}\u{302}a中", Style.Plain);
-    buf.putc(0, 4, 0x7C, Style.Plain);
-    check_text(buf.to_str(), " \u{301}\u{302}a中|", "marks on a space of their own");
-    buf.puts(0, 0, "\u{303}b", Style.Plain);
-    check_text(buf.to_str(), " \u{301}\u{302}\u{303}b中|", "marks on what is there");
-    buf.puts(0, -1, "\u{304}xy", Style.Plain);
-    check_text(buf.to_str(), "yb中|", "nothing before the first column");
+    buf.puts(0, -1, f"{acute}xy", Style.Plain);
+    check_text(buf.to_str(), "xy", "nothing before the first column");
+
+    for text in [(acute, f" {acute}", 1), (f"{acute}中", f" {acute}中", 3), ("\u{200D}x", " x", 2), ("", "", 0), (f"e{acute}", f"e{acute}", 1)] {
+        let (raw, shown, width) = text;
+        check_text(shown_line(raw), shown, f"{repr(raw)} as a line");
+        check_true(str_width(raw) == width and str_width(shown) == width, f"the width of {repr(raw)}");
+    }
 }
 
 # What `replace` makes of the only line `source`, and that it returns the same columns
@@ -99,12 +108,12 @@ fn test_columns_of_text() {
     ];
     for columns in expected {
         let (width, skipped, fitting) = columns;
-        check_true(skip_columns(raw, 0, width) == skipped, f"skip_columns of {width}");
+        check_true(skip_columns(raw, width) == skipped, f"skip_columns of {width}");
         check_true(fit_columns(raw, 0, width) == fitting, f"fit_columns of {width}");
     }
     let mark = "\u{301}a".encode();
-    check_true(skip_columns(mark, 0, 0) == (0, 0), "nothing to skip before a mark");
-    check_true(fit_columns(mark, 0, -1) == (0, 0), "no room for a mark");
+    check_true(skip_columns(mark, 0) == (0, 0) and fit_columns(mark, 0, 0) == (0, 0), "no column of a mark");
+    check_true(skip_columns(mark, 1) == (2, 1) and fit_columns(mark, 0, 1) == (2, 1), "the column of a mark");
 }
 
 # What is above the marks of `marks` on the line `source`, by the columns of a terminal,
@@ -189,6 +198,7 @@ fn test_marks_of_cut_wide_lines() {
                 check_marks(f"{mixed}{bad}{end}{mixed}", bad, f"{label}, cut at both");
                 check_marks(f"({mixed}{end})", f"{mixed}{end}", f"{label}, cut inside");
                 check_marks(f"{mixed}错{mixed}误{end}", f"错{mixed}误", f"{label}, all three");
+                check_marks(f"\u{301}{mixed}{bad}{end}", bad, f"{label}, cut after marks");
             }
         }
     }
@@ -487,10 +497,14 @@ fn test_labels_on_marks() {
         (208, 211, "2:1", f"<b>2</> <b>|</> e{acute}x", "  <b>|</> <r>^</>"),
         (211, 211, "2:3", f"<b>2</> <b>|</> e{acute}x", "  <b>|</>  <r>^</>"),
         (209, 212, "2:2", f"<b>2</> <b>|</> e{acute}x", "  <b>|</>  <r>^</>"),
-        (213, 215, "3:1", f"<b>3</> <b>|</> {acute}x中{acute}{acute}", "  <b>|</> <r>^</>"),
-        (219, 221, "3:4", f"<b>3</> <b>|</> {acute}x中{acute}{acute}", "  <b>|</>  <r>^^</>"),
-        (221, 223, "3:5", f"<b>3</> <b>|</> {acute}x中{acute}{acute}", "  <b>|</>  <r>^^</>"),
-        (223, 223, "3:6", f"<b>3</> <b>|</> {acute}x中{acute}{acute}", "  <b>|</>    <r>^</>"),
+        (213, 215, "3:1", f"<b>3</> <b>|</>  {acute}x中{acute}{acute}", "  <b>|</> <r>^</>"),
+        (213, 213, "3:1", f"<b>3</> <b>|</>  {acute}x中{acute}{acute}", "  <b>|</> <r>^</>"),
+        (213, 216, "3:1", f"<b>3</> <b>|</>  {acute}x中{acute}{acute}", "  <b>|</> <r>^^</>"),
+        (215, 216, "3:2", f"<b>3</> <b>|</>  {acute}x中{acute}{acute}", "  <b>|</>  <r>^</>"),
+        (216, 219, "3:3", f"<b>3</> <b>|</>  {acute}x中{acute}{acute}", "  <b>|</>   <r>^^</>"),
+        (219, 221, "3:4", f"<b>3</> <b>|</>  {acute}x中{acute}{acute}", "  <b>|</>   <r>^^</>"),
+        (221, 223, "3:5", f"<b>3</> <b>|</>  {acute}x中{acute}{acute}", "  <b>|</>   <r>^^</>"),
+        (223, 223, "3:6", f"<b>3</> <b>|</>  {acute}x中{acute}{acute}", "  <b>|</>     <r>^</>"),
     ];
     for one in cases {
         let (start, end, place, source, marks) = one;
@@ -506,11 +520,85 @@ fn test_labels_on_marks() {
             "<r>error</><t>: mark</>",
             " <b>--> </>mark.ty:3:5",
             "  <b>|</>",
-            f"<b>3</> <b>|</>   {acute}x中{acute}{acute}",
-            "  <b>|</>  <r>__^</>",
+            f"<b>3</> <b>|</>    {acute}x中{acute}{acute}",
+            "  <b>|</>  <r>___^</>",
             "<b>4</> <b>|</> <r>|</> y",
             "  <b>|</> <r>|_^</>",
         ], "a label over two lines from a mark on");
+}
+
+# Marks at the start of a line or of a message have a column, which everything after them
+# is moved by: the other labels, and the places where the line is cut.
+fn test_labels_after_marks() {
+    let sm = SourceMap.new();
+    let acute = "\u{301}";
+    let (wide, wider) = (repeat("中", 100), repeat("中", 200));
+    let f = sm.add("mark.ty", f"{acute}中 = 1\n{acute}{wide}丙\n{acute}{wider}\n\u{200D}x\n");
+    let head = ["<r>error</><t>: mark</>"];
+    let line = f"<b>1</> <b>|</>  {acute}中 = 1";
+    for one in [(0, 2, "1:1", "<r>^</>"), (2, 5, "1:2", " <r>^^</>"), (0, 5, "1:1", "<r>^^^</>"), (8, 9, "1:6", "      <r>^</>")] {
+        let (start, end, place, marks) = one;
+        let diag = Diagnostic.error("mark");
+        diag.add_label(types.span_new(f, start, end), "");
+        check_painted(diag, sm, head + [f" <b>--> </>mark.ty:{place}", "  <b>|</>", line, f"  <b>|</> {marks}"], f"from {start} to {end}");
+    }
+
+    let two = Diagnostic.error("mark");
+    two.add_label(types.span_new(f, 0, 2), f"{acute}a");
+    two.add_secondary(types.span_new(f, 8, 9), f"{acute}b");
+    check_painted(two, sm, head + [
+            " <b>--> </>mark.ty:1:1",
+            "  <b>|</>",
+            line,
+            f"  <b>|</> <r>^</> <r> {acute}a</>  <b>-</> <b> {acute}b</>",
+        ], "marks at the start of messages");
+
+    let far = Diagnostic.error("mark");
+    far.add_label(span_at(sm, f, "丙"), "");
+    check_painted(far, sm, head + [
+            " <b>--> </>mark.ty:2:102",
+            "  <b>|</>",
+            f"<b>2</> <b>|</> <b>...</>{repeat('中', 32)}丙",
+            f"  <b>|</> {repeat(' ', 67)}<r>^^</>",
+        ], "marks in what is left out at the start");
+
+    let whole = Diagnostic.error("mark");
+    whole.add_label(span_at(sm, f, f"{acute}{wider}"), "");
+    check_painted(whole, sm, head + [
+            " <b>--> </>mark.ty:3:1",
+            "  <b>|</>",
+            f"<b>3</> <b>|</>  {acute}{repeat('中', 22)}<b>...</>{repeat('中', 23)}",
+            f"  <b>|</> <r>{repeat('^', 45)}</><b>...</><r>{repeat('^', 46)}</>",
+        ], "a cut after marks at the start");
+
+    let joiner = Diagnostic.error("mark");
+    joiner.add_label(span_at(sm, f, "\u{200D}"), "");
+    joiner.add_secondary(span_at(sm, f, "x"), "");
+    check_painted(joiner, sm, head + [
+            " <b>--> </>mark.ty:4:1",
+            "  <b>|</>",
+            "<b>4</> <b>|</>  x",
+            "  <b>|</> <r>^</><b>-</>",
+        ], "a character that is not shown");
+}
+
+# A line without a label is shown between two others, and by the same rules.
+fn test_line_between_labels() {
+    let sm = SourceMap.new();
+    let f = sm.add("gap.ty", "a\n\u{200D}\tb\nc\n");
+    let diag = Diagnostic.error("gap");
+    diag.add_label(span_at(sm, f, "a"), "");
+    diag.add_label(span_at(sm, f, "c"), "");
+    check_painted(diag, sm, [
+            "<r>error</><t>: gap</>",
+            " <b>--> </>gap.ty:1:1",
+            "  <b>|</>",
+            "<b>1</> <b>|</> a",
+            "  <b>|</> <r>^</>",
+            "<b>2</> <b>|</>      b",
+            "<b>3</> <b>|</> c",
+            "  <b>|</> <r>^</>",
+        ], "a character that is not shown on the line between");
 }
 
 # Characters of two and three columns at the end of what is left out, and right of it.
@@ -533,7 +621,7 @@ fn test_end_of_a_block_after_a_cut() {
 
 pub fn run_crop_self_test() {
     test_cells();
-    test_marks_at_the_start_of_a_line();
+    test_marks_at_the_start_of_a_text();
     test_replace_nothing();
     test_columns_of_text();
     test_cut_wide_lines();
@@ -546,5 +634,7 @@ pub fn run_crop_self_test() {
     test_messages_beside_a_cut();
     test_messages_with_tabs_and_line_breaks();
     test_labels_on_marks();
+    test_labels_after_marks();
+    test_line_between_labels();
     test_end_of_a_block_after_a_cut();
 }
