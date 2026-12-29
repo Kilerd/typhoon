@@ -31,6 +31,8 @@ pub struct Snapshot {
 pub struct Known {
     ids: dict<str, list<int>>
     std: set<str>
+    # No numbers, for the entries of `ids` that are gone.
+    nothing: list<int>
 }
 
 impl Known {
@@ -61,7 +63,7 @@ impl Snapshot {
     # What `index` says about the files of `table`.
     pub fn new(index: QueryIndex, table: FileTable) -> Self {
         let files = table.sources.files;
-        let known = Known(ids={}, std=set());
+        let known = Known(ids={}, std=set(), nothing=[]);
         for file in index.recorded() {
             let id = table.ids[file];
             if id is None {
@@ -144,7 +146,8 @@ impl Snapshot {
         for file in self.known.ids[id] {
             self.index.forget(file);
         }
-        # The entry goes on holding the list, which has only these numbers.
+        # The entry of a dict goes on holding what was in it.
+        self.known.ids[id] = self.known.nothing;
         let _ = self.known.ids.pop(id);
     }
 }

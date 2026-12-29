@@ -117,6 +117,30 @@ fn test_forget() {
     tests.check_true(index.recorded() == [] and len(index.uses) == 0, "nothing is left");
 }
 
+# An index of all files has every one of them for as long as it is there.
+fn test_all_files() {
+    let index = QueryIndex.new(one_file("ab"), None);
+    index.add_use((0, 0, 2), index.add_symbol(Symbol.builtin("own")), None);
+    index.finish();
+    tests.check_true(index.has(0) and index.has(1) and index.recorded() == [], "nobody chose one");
+    index.forget(0);
+    tests.check_true(index.has(0), "nothing was forgotten");
+    tests.check_str(text_at(index, 1), "0..2 own -", "and it still says what the name means");
+}
+
+# Where there are names that are built in is only kept for who has asked for it, and nothing
+# is said about them.
+fn test_builtins() {
+    let index = QueryIndex.new(one_file("ab c"), None);
+    index.add_builtin((0, 0, 2));
+    tests.check_true(not index.tracks_builtins() and not index.is_builtin_at(0, 0), "nobody asked");
+    index.track_builtins();
+    index.add_builtin((0, 3, 4));
+    tests.check_true(index.is_builtin_at(0, 3), "this one is built in");
+    tests.check_true(not index.is_builtin_at(0, 0) and not index.is_builtin_at(1, 3), "and no other");
+    tests.check_true(index.use_at(0, 3) is None, "it has no answer");
+}
+
 fn scope(start: int, end: int, parent: int, names: dict<str, int>, target: Path | None) -> TypeScope {
     return TypeScope(start=start, end=end, parent=parent, names=names, target=target);
 }
@@ -174,6 +198,8 @@ pub fn run_query_self_test() {
     test_recording();
     test_locals();
     test_forget();
+    test_all_files();
+    test_builtins();
     test_type_scopes();
     test_instances();
     query_tests_names.run();

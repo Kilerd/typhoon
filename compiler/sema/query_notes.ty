@@ -27,6 +27,7 @@ import sema.symbols.ExternBlockEntry;
 import sema.types_core.TypeArena;
 import sema.types_defs;
 import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
 import sema.types_names;
 
 pub trait QueryNotes {
@@ -49,6 +50,9 @@ pub trait QueryNotes {
     fn note_params(self, args: list<Arg>, params: list<Param>);
     fn note_c_function(self, name: Ident, block: ExternBlockEntry);
     fn note_std(self, name: Ident, func: StdFn);
+    fn note_builtin(self, name: Ident);
+    fn note_builtin_method(self, name: Ident, of: int);
+    fn note_builtin_type(self, name: Ident);
 }
 
 impl QueryNotes for Checker {
@@ -330,6 +334,43 @@ impl QueryNotes for Checker {
             index.add_use(name.span, std_symbol(index, func), None);
         }
     }
+
+    # `name` is something that a type has that is built in, or an `enum` without data. There
+    # is nothing to say about it, but the self-test asks which names these are.
+    fn note_builtin(self, name: Ident) {
+        let index = self.recorder();
+        if index is not None {
+            index.add_builtin(name.span);
+        }
+    }
+
+    # The same for a method of a value of the type `of`, if that is built in.
+    fn note_builtin_method(self, name: Ident, of: int) {
+        if not tracks_builtins(self) {
+            return;
+        }
+        match self.types.get(of) {
+            TypeKind.List(_) | TypeKind.Dict(_, _) | TypeKind.Set(_) => { self.note_builtin(name); }
+            TypeKind.Str | TypeKind.Bytes | TypeKind.Float => { self.note_builtin(name); }
+            TypeKind.Result(_, _) => { self.note_builtin(name); }
+            _ => {}
+        }
+    }
+
+    # The same for the name of a type, if that is built in.
+    fn note_builtin_type(self, name: Ident) {
+        if tracks_builtins(self) {
+            let text = name.as_str();
+            if types_defs.is_builtin_type(text) or text == "Result" {
+                self.note_builtin(name);
+            }
+        }
+    }
+}
+
+fn tracks_builtins(c: Checker) -> bool {
+    let index = c.index;
+    return if index is None { False } else { index.tracks_builtins() };
 }
 
 # The index, if the use of a name at `at` is to be recorded.

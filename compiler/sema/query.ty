@@ -172,6 +172,10 @@ pub struct QueryIndex {
     uses: dict<int, list<Use>>
     recording: Recording
     tables: Tables
+    # Where the checker has found the name of a type that is built in, or of something that
+    # such a type has. They have no answer. Only the self-test asks for this, see
+    # `track_builtins`.
+    builtins: set<int> | None
 }
 
 impl QueryIndex {
@@ -184,6 +188,7 @@ impl QueryIndex {
             uses={},
             recording=Recording.Definition,
             tables=no_tables(),
+            builtins=None,
         );
     }
 
@@ -300,6 +305,28 @@ impl QueryIndex {
             self.tables.seen[place(span)] = (known[0], True);
             uses[known[0]] = found;
         }
+    }
+
+    # Notes from now on where there is a name that is built in.
+    pub fn track_builtins(self) {
+        self.builtins = set();
+    }
+
+    pub fn tracks_builtins(self) -> bool {
+        return self.builtins is not None;
+    }
+
+    pub fn add_builtin(self, at: tuple<int, int, int>) {
+        let builtins = self.builtins;
+        if builtins is not None {
+            builtins.add(place(at));
+        }
+    }
+
+    # Whether the name that begins at the byte `start` of `file` was found to be built in.
+    pub fn is_builtin_at(self, file: int, start: int) -> bool {
+        let builtins = self.builtins;
+        return if builtins is None { False } else { place((file, start, start)) in builtins };
     }
 
     pub fn add_symbol(self, symbol: Symbol) -> int {
@@ -466,12 +493,13 @@ impl QueryIndex {
 
     # Forgets the names of `file`, which nobody will ask this index about any more, and with
     # them what only they mean. The other files are not looked at, however many names they
-    # have.
+    # have. An index of all files forgets nothing, and goes on answering.
     pub fn forget(self, file: int) {
         let files = self.files;
-        if files is not None {
-            files.discard(file);
+        if files is None {
+            return;
         }
+        files.discard(file);
         if file in self.uses {
             # The entry of a dict goes on holding what was in it.
             self.uses[file] = [];

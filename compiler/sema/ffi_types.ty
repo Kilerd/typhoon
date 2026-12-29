@@ -30,6 +30,7 @@ impl BoundaryTypes for Checker {
                 return None;
             }
             TypeExprKind.Named(name=name, args=args) => {
+                self.note_builtin_type(name.last());
                 return resolve_named(self, name.last().as_str(), len(args) > 0, ty);
             }
             TypeExprKind.Union(members) => { return resolve_optional(self, members, ty); }

@@ -586,14 +586,18 @@ def handed(
     texts = {f"p{i}.ty": f"fn main() {{ before{i}; }}\n" for i in everybody}
     entries = [*texts, "last.ty"]
     texts |= {f"u{i}.ty": small for i in everybody} | {"large.ty": large, "last.ty": last}
+    # The server may check the entries before it hears of any document. What it says then must
+    # not be taken for an answer about the documents, so other names are missing on disk.
     for name, text in texts.items():
-        (directory / name).write_text(text)
+        (directory / name).write_text(text.replace("before", "on_disk"))
     uris = {name: (directory / name).as_uri() for name in texts}
     with deadline.process(typhoon, "lsp") as child:
         server = Server(child)
         server.ask("initialize", {"rootUri": directory.as_uri(), "initializationOptions": {"entries": entries}})
         opened = [{"uri": uris[name], "version": 1, "text": text} for name, text in texts.items()]
         server.send(b"".join(message("textDocument/didOpen", {"textDocument": each}) for each in opened))
+        # `last.ty` is opened last. So all of them are open when its new text is checked, and
+        # that program has the names of every module.
         server.wait_for({uris[f"p{i}.ty"]: f"`before{i}`" for i in everybody} | {uris["last.ty"]: "`before`"})
 
         def ask(method: str, name: str, line: int, character: int, before: bytes = b"") -> dict:

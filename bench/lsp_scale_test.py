@@ -154,6 +154,41 @@ class Lying(WithScripts):
             with self.subTest(at=at, wrong=wrong), self.assertRaisesRegex(Failure, "expected .* not|about any"):
                 reopen(*right[:at], wrong, *right[at + 1 :])
 
+    def test_what_was_checked_before_the_documents_were_open_is_no_answer(self):
+        directory = self.directory / "programs"
+        names = [*(f"p{i}.ty" for i in range(lsp_scale.HANDED)), "last.ty"]
+
+        def handed(said):
+            """What comes of it when the server says this and then no more."""
+            (self.directory / "said").write_bytes(b"".join(lsp_scale.frame(text.encode()) for text in said))
+            typhoon = self.script("typhoon", f"cat {shlex.quote(str(self.directory / 'said'))}\nexec > /dev/null\ncat")
+            return lsp_scale.handed(Deadline(10), typhoon, directory, 1, 1)
+
+        def told(name, missing):
+            item = {"message": f"cannot find value `{missing}`"}
+            return self.told((directory / name).as_uri(), [item])
+
+        def place(number, module, name):
+            start, end = ({"line": 0, "character": at} for at in (7, 7 + len(name)))
+            result = {"uri": (directory / module).as_uri(), "range": {"start": start, "end": end}}
+            return json.dumps({"id": number, "result": result})
+
+        with self.assertRaisesRegex(Failure, "closed its output"):
+            handed([])
+        # The files are there now, and each of them says what is missing.
+        on_disk = [told(name, (directory / name).read_text().split()[-2].strip(";")) for name in names]
+        is_open = [*(told(name, f"before{i}") for i, name in enumerate(names[:-1])), told("last.ty", "before")]
+        shown = {"contents": {"kind": "markdown", "value": "```typhoon\nx: str\n```"}}
+        # From here on everything is as it should be.
+        rest = [place(2, "u0.ty", "same"), json.dumps({"id": 3, "result": shown}), place(4, "large.ty", "f0")]
+        rest.append('{"id": 5}')
+        handed(['{"id": 1}', *on_disk, *is_open, *rest])
+        for left_out in [is_open, is_open[:1], is_open[-1:]]:
+            said = on_disk + [text for text in is_open if text not in left_out]
+            # It is still waiting for the others when the first answer comes.
+            with self.subTest(left_out), self.assertRaisesRegex(Failure, "not about any diagnostics: {'id': 2,"):
+                handed(['{"id": 1}', *said, *rest])
+
     def test_what_is_left_out_is_counted(self):
         def sent(said):
             return json.loads(self.told("a", [{"message": message} for message in said]))

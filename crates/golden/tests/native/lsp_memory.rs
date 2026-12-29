@@ -217,7 +217,9 @@ fn main() {
 "#;
 
 /// Documents without a file, whose URIs are long. The id of a root has that of its
-/// document, and says who has the names of what.
+/// document, and says who has the names of what. Each of them has a module of the standard
+/// library as well, which no other one has. Then there is one file that a program has under
+/// very many names, all of which go to another program, while the first one stays.
 const LONG_IDS: &str = r#"
 import diag.source_map.SourceMap;
 import lsp.diagnostics.FileTable;
@@ -231,30 +233,74 @@ import sema.query.QueryIndex;
 extern gc { fn probe_live_bytes() -> int; }
 
 const COUNT: int = 100;
+const NAMES: int = 200000;
 
 fn root_of(number: int) -> Root {
     let uri = f"untitled:{number}" + "".join(["0123456789" for _ in range(2000)]);
     return Root.new(RootKind.Text, uri, "", uri);
 }
 
-fn add(jobs: Work, root: Root) {
+fn std_of(number: int) -> str {
+    return f"<std>/m{number}.ty";
+}
+
+fn add(jobs: Work, number: int) {
+    let root = root_of(number);
     jobs.add(root);
     let sources = SourceMap.new();
     let _ = sources.add("a.ty", "");
-    let _ = sources.add("<std>/json.ty", "");
+    let _ = sources.add(std_of(number), "");
     let index = QueryIndex.new(sources, {0, 1});
     index.finish();
     jobs.keep(root, Snapshot.new(index, FileTable(sources=sources, ids=[root.own, None], names=["", ""])));
 }
 
+# For how many of the roots it is right who has their module, when those before `first`
+# are gone.
+fn right(jobs: Work, first: int) -> int {
+    let mut count = 0;
+    for i in range(COUNT) {
+        let holder = jobs.root_of_std(std_of(i));
+        let is_right = if holder is None { i < first } else { i >= first and holder.id == root_of(i).id };
+        if is_right { count += 1; }
+    }
+    return count;
+}
+
+fn remove(jobs: Work, first: int, end: int) {
+    for i in range(first, end) { jobs.remove(root_of(i).id); }
+}
+
+# How many bytes are free when a snapshot, which stays, has forgotten a file with `NAMES`
+# numbers.
+fn freed_numbers() -> int {
+    let sources = SourceMap.new();
+    let files: set<int> = set();
+    let ids: list<str | None> = [];
+    for _ in range(NAMES) {
+        files.add(sources.add("a.ty", ""));
+        ids.append("a");
+    }
+    let index = QueryIndex.new(sources, files);
+    index.finish();
+    let snapshot = Snapshot.new(index, FileTable(sources=sources, ids=ids, names=[]));
+    let before = gc.probe_live_bytes();
+    snapshot.forget("a");
+    let freed = before - gc.probe_live_bytes();
+    return if len(snapshot.known.ids) == 0 and len(snapshot.ids) == NAMES { freed } else { -1 };
+}
+
 fn main() {
     let jobs = Work.new();
     let empty = gc.probe_live_bytes();
-    for i in range(COUNT) { add(jobs, root_of(i)); }
+    for i in range(COUNT) { add(jobs, i); }
     let full = gc.probe_live_bytes() - empty;
-    let held = len(jobs.ids);
-    for i in range(COUNT) { jobs.remove(root_of(i).id); }
-    print(full, gc.probe_live_bytes() - empty, held, len(jobs.ids) + len(jobs.std));
+    print(len(jobs.ids), len(jobs.std), right(jobs, 0));
+    remove(jobs, 0, COUNT // 2);
+    print(len(jobs.ids), len(jobs.std), right(jobs, COUNT // 2));
+    remove(jobs, COUNT // 2, COUNT);
+    print(len(jobs.ids), len(jobs.std), right(jobs, COUNT));
+    print(full, gc.probe_live_bytes() - empty, freed_numbers());
 }
 "#;
 
@@ -327,13 +373,17 @@ fn names_that_another_program_has_are_freed(compiler: &Compiler) {
 
 fn ids_of_roots_that_are_gone_are_freed(compiler: &Compiler) {
     let numbers = numbers_with_all(compiler, LONG_IDS);
-    let [full, left, held, after] = numbers[..] else {
-        panic!("not four numbers: {numbers:?}");
+    // How many documents and how many modules somebody has, and of how many of the hundred
+    // roots it is right who has their module: at first, without half of them, and at the end.
+    assert_eq!(numbers[..9], [100, 100, 100, 50, 50, 100, 0, 0, 100]);
+    let [full, left, freed] = numbers[9..] else {
+        panic!("not three numbers: {numbers:?}");
     };
-    assert_eq!((held, after), (100, 0), "how many files somebody has");
     // Each URI has 20,000 bytes, and is in the id of its root twice.
     assert!(full > 5_000_000, "only {full} bytes for all of them");
     assert!(left < full / 10, "{left} bytes of {full} when all are gone");
+    // Each number has eight bytes.
+    assert!(freed > 1_500_000, "only {freed} bytes of the numbers");
 }
 
 fn names_that_nobody_can_ask_about_are_freed(compiler: &Compiler) {

@@ -1,5 +1,6 @@
 # Self-tests of the query index: every name in the sources of this compiler. None may be in
-# another one, and a name without an answer needs a reason.
+# another one, and each has either an answer or a reason to have none, never both. So a name
+# that loses its answer is always found.
 
 import std.fs;
 
@@ -20,9 +21,9 @@ import sema.query_tests_support as support;
 import sema.query_tests_support.Indexed;
 import stdsrc.mod.StdSources;
 
-# Why a name has no answer: it is a type that is built in, or something that such a type
-# has, a directory in an import, a name for nothing, or an attribute. There is no other
-# reason, and each of these is there.
+# Why a name has no answer: the checker has found that it is a type that is built in, or
+# something that such a type has; or it is a directory in an import, a pattern for anything,
+# or an attribute. There is no other reason, and each of these is there.
 pub enum Reason {
     BuiltinType
     BuiltinMember
@@ -33,39 +34,17 @@ pub enum Reason {
 
 # What the names of one file are.
 struct Names {
+    # The index, and the number of the file there.
+    index: QueryIndex
+    file: int
     # The modules of the program by their paths.
     modules: set<str>
     # Where the names begin that the index has, and where they end.
     known: dict<int, int>
     # How often there was each reason.
     reasons: dict<Reason, int>
-    # Where there was none.
-    unknown: list<int>
-}
-
-fn is_builtin_type(name: str) -> bool {
-    match name {
-        "int" | "float" | "bool" | "str" | "bytes" => { return True; }
-        "list" | "dict" | "set" | "tuple" | "Result" => { return True; }
-        "c_int" | "c_str" | "c_ptr" => { return True; }
-        _ => { return False; }
-    }
-}
-
-# The methods of the types that are built in and of `enum`s without data, the properties of
-# those, and what the descriptors of compile-time reflection have.
-fn is_builtin_member(name: str) -> bool {
-    match name {
-        "append" | "insert" | "pop" | "clear" | "add" | "discard" | "extend" => { return True; }
-        "get" | "keys" | "values" | "items" => { return True; }
-        "upper" | "lower" | "strip" | "split" | "join" | "replace" => { return True; }
-        "startswith" | "endswith" | "find" => { return True; }
-        "encode" | "byte_len" | "decode" | "decode_lossy" => { return True; }
-        "parse" | "to_bits" | "from_bits" => { return True; }
-        "is_ok" | "is_err" | "unwrap" | "unwrap_or" | "unwrap_err" | "expect" => { return True; }
-        "name" | "ordinal" | "value" | "from_name" | "from_value" => { return True; }
-        _ => { return False; }
-    }
+    # Where there was neither an answer nor a reason, or both.
+    wrong: list<int>
 }
 
 fn ident(token: Token) -> str | None {
@@ -91,11 +70,19 @@ fn is_import(token: Token, ends: bool) -> bool {
     }
 }
 
-fn opens_call(token: Token) -> bool {
-    match token.kind {
-        TokenKind.LParen => { return True; }
-        _ => { return False; }
+# Whether the `_` that is the token number `i` stands where a `let` or a `for` declares a
+# variable. That is one like any other.
+fn is_variable(tokens: list<Token>, i: int) -> bool {
+    let mut before = i - 1;
+    while before >= 0 {
+        match tokens[before].kind {
+            TokenKind.Let | TokenKind.For => { return True; }
+            TokenKind.Ident(_) | TokenKind.Mut | TokenKind.Comma | TokenKind.LParen => {}
+            _ => { return False; }
+        }
+        before -= 1;
     }
+    return False;
 }
 
 fn is_at(token: Token) -> bool {
@@ -106,11 +93,12 @@ fn is_at(token: Token) -> bool {
 }
 
 impl Names {
-    # Why the token number `i` of `tokens`, which is `name`, has no answer. `path` is what an
-    # `import` has before it, or `None` anywhere else.
-    fn reason(self, tokens: list<Token>, i: int, name: str, path: str | None) -> Reason | None {
+    # Why the token number `i` of `tokens`, which is `name` and begins at the byte `start` of
+    # the file, needs no answer. `path` is what an `import` has before it, or `None` anywhere
+    # else.
+    fn reason(self, tokens: list<Token>, i: int, name: str, path: str | None, start: int) -> Reason | None {
         if name == "_" {
-            return Reason.Wildcard;
+            return if is_variable(tokens, i) { None } else { Reason.Wildcard };
         }
         if path is not None {
             # A directory, and not a module of that name.
@@ -118,16 +106,15 @@ impl Names {
             return if is_dot(tokens[i + 1]) and not is_module { Reason.Directory } else { None };
         }
         if i > 0 {
-            if is_dot(tokens[i - 1]) {
-                return if is_builtin_member(name) { Reason.BuiltinMember } else { None };
-            }
             if is_at(tokens[i - 1]) {
                 return Reason.Attribute;
             }
         }
-        # `str(1)` calls a function of that name.
-        let is_type = is_builtin_type(name) and not opens_call(tokens[i + 1]);
-        return if is_type { Reason.BuiltinType } else { None };
+        if not self.index.is_builtin_at(self.file, start) {
+            return None;
+        }
+        let is_member = i > 0 and is_dot(tokens[i - 1]);
+        return if is_member { Reason.BuiltinMember } else { Reason.BuiltinType };
     }
 
     # Looks at the names of `text`, which begins at the byte `shift`, and at those in its
@@ -166,13 +153,12 @@ impl Names {
 
     fn note(self, tokens: list<Token>, i: int, name: str, path: str | None, shift: int) {
         let (_, start, end) = tokens[i].span;
-        if self.known.get(shift + start, -1) == shift + end {
-            return;
+        let has_answer = self.known.get(shift + start, -1) == shift + end;
+        let reason = self.reason(tokens, i, name, path, shift + start);
+        if has_answer == (reason is not None) {
+            self.wrong.append(shift + start);
         }
-        let reason = self.reason(tokens, i, name, path);
-        if reason is None {
-            self.unknown.append(shift + start);
-        } else {
+        if reason is not None {
             self.reasons[reason] = self.reasons.get(reason, 0) + 1;
         }
     }
@@ -191,6 +177,7 @@ pub fn test_compiler() {
     let modules = loader_mod.load_with_std_sources(SourceProvider.fs(), entry, std, sources, diags).expect(entry);
     let paths = {module.path for module in modules};
     let index = QueryIndex.new(sources, None);
+    index.track_builtins();
     pipeline.check_for_tools(modules, std, diags, CheckOptions(
             mode=ImportMode.Program,
             needs_main=True,
@@ -203,15 +190,60 @@ pub fn test_compiler() {
     let reasons: dict<Reason, int> = {};
     let places: list<str> = [];
     for source in sources.files {
-        let known = {name.span[1]: name.span[2] for name in index.uses.get(source.id, [])};
-        let names = Names(modules=paths, known=known, reasons=reasons, unknown=[]);
+        let names = Names(
+            index=index,
+            file=source.id,
+            modules=paths,
+            known=answers(index, source.id),
+            reasons=reasons,
+            wrong=[],
+        );
         names.read(source.text, 0);
-        for at in names.unknown {
-            let (line, column) = sources.line_col(source.id, at);
-            places.append(f"{source.name}:{line}:{column}");
+        for at in names.wrong {
+            places.append(place(sources, source.id, at));
         }
     }
-    tests.check_lines(places, [], "names that nobody has recorded");
+    tests.check_lines(places, [], "names with neither an answer nor a reason, or with both");
     let found = [f"{reason.name} {reasons.get(reason, 0)}" for reason in Reason.values()];
     tests.check_true(len(reasons) == len(found), f"a reason that nothing has: {found}");
+    test_lost_answer(index, sources, paths);
+}
+
+# Where the names of `file` begin that have an answer, and where they end.
+fn answers(index: QueryIndex, file: int) -> dict<int, int> {
+    return {found.span[1]: found.span[2] for found in index.uses.get(file, [])};
+}
+
+fn place(sources: SourceMap, file: int, at: int) -> str {
+    let source = sources.get_file(file);
+    let (line, column) = sources.line_col(file, at);
+    return if source is None { "?" } else { f"{source.name}:{line}:{column}" };
+}
+
+# A field is found that has lost its answer, though `enum`s without data have a property of
+# the same name.
+fn test_lost_answer(index: QueryIndex, sources: SourceMap, modules: set<str>) {
+    let mut tried = 0;
+    for source in sources.files {
+        let at = source.raw.find("sf.name".encode());
+        if at < 0 or not source.name.endswith("diag/source_map.ty") {
+            continue;
+        }
+        tried += 1;
+        let known = answers(index, source.id);
+        tests.check_true(at + 3 in known, "the field has an answer");
+        let _ = known.pop(at + 3);
+        let names = Names(
+            index=index,
+            file=source.id,
+            modules=modules,
+            known=known,
+            reasons={},
+            wrong=[],
+        );
+        names.read(source.text, 0);
+        let lost = [place(sources, source.id, start) for start in names.wrong];
+        tests.check_lines(lost, [place(sources, source.id, at + 3)], "a field that has lost its answer");
+    }
+    tests.check_true(tried == 1, "there is a field to try this with");
 }

@@ -60,12 +60,23 @@ fn call_attribute(
     }
     let number = c.parse_target(base, attr);
     if number is not None {
+        note_number(c, base, attr);
         return c.check_parse(number, args, span);
     }
     if c.is_float_from_bits(base, attr) {
+        note_number(c, base, attr);
         return c.check_float_from_bits(args, span);
     }
     return check_method_call(c, base, attr, args, span);
+}
+
+# `base.attr` is `int.parse` or something like it.
+fn note_number(c: Checker, base: Expr, attr: Ident) {
+    match base.kind {
+        ExprKind.Name(name) => { c.note_builtin(name); }
+        _ => {}
+    }
+    c.note_builtin(attr);
 }
 
 # `name(args)`
@@ -171,6 +182,7 @@ fn check_method_call(
             return c.builtin_dunder_call(builtin, recv, name, args, span);
         }
     }
+    c.note_builtin_method(name, recv.ty);
     match c.types.get(recv.ty) {
         TypeKind.Error => {
             check_args(c, args);
