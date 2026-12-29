@@ -245,6 +245,8 @@ fn start_options(files: Files) -> Result<None, str> {
         ("{\"rootUri\":null,\"capabilities\":null,\"initializationOptions\":null}", "[] [] False False"),
         ("{\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":null}}}", "[] [] False False"),
         ("{\"initializationOptions\":{\"entries\":null,\"other\":1},\"processId\":\"x\"}", "[] [] False False"),
+        ("{\"capabilities\":[],\"initializationOptions\":[]}", "[] [] False False"),
+        (f"{{\"capabilities\":{{\"textDocument\":[]}},\"rootUri\":\"{a}\"}}", "[~/a] [] False False"),
         (
             "{\"rootUri\":\"untitled:x\"}",
             "[] [] False False (the workspace folder untitled: is ignored: it is not a `file:` URI)",
@@ -260,7 +262,7 @@ fn start_options(files: Files) -> Result<None, str> {
         ("{\"workspaceFolders\":[null]}", "`params.workspaceFolders[0].uri` is missing"),
         ("{\"workspaceFolders\":[{\"uri\":[]}]}", "`params.workspaceFolders[0].uri` is not a string"),
         (f"{{\"workspaceFolders\":{both},\"rootUri\":7}}", "`params.rootUri` is not a string"),
-        ("{\"capabilities\":{\"textDocument\":[]}}", "`params.capabilities.textDocument` is not an object"),
+        ("{\"capabilities\":{\"textDocument\":[{}]}}", "`params.capabilities.textDocument` is not an object"),
         (
             "{\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":1}}}",
             "`params.capabilities.textDocument.publishDiagnostics` is not an object",
@@ -273,7 +275,7 @@ fn start_options(files: Files) -> Result<None, str> {
             "{\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":{\"relatedInformation\":1}}}}",
             "`params.capabilities.textDocument.publishDiagnostics.relatedInformation` is not a boolean",
         ),
-        ("{\"initializationOptions\":[]}", "`params.initializationOptions` is not an object"),
+        ("{\"initializationOptions\":[\"main.ty\"]}", "`params.initializationOptions` is not an object"),
         ("{\"initializationOptions\":{\"entries\":\"main.ty\"}}", "`params.initializationOptions.entries` is not a list"),
     ] {
         let (text, expected) = sample;

@@ -2,7 +2,8 @@
 # `initialize`.
 #
 # Every field that is used here has to have the right type if it is there, or none of it
-# counts, and the client can try again. `null` is as good as nothing.
+# counts, and the client can try again. `null` is as good as nothing, and an empty list as
+# an empty object: there is only one empty table in Lua, and Neovim sends it as `[]`.
 
 import lsp.documents;
 import lsp.documents.Folder;
@@ -41,11 +42,14 @@ impl Field {
         if value is None {
             return Ok(self);
         }
+        let mut is_empty = False;
         match value {
             JsonValue.Object(_) => { return Ok(self); }
-            JsonValue.Null => { return Ok(Field(name=self.name, value=None)); }
-            _ => { return Err(f"`{self.name}` is not an object"); }
+            JsonValue.Array(items) => { is_empty = len(items) == 0; }
+            JsonValue.Null => { is_empty = True; }
+            _ => {}
         }
+        return if is_empty { Ok(Field(name=self.name, value=None)) } else { Err(f"`{self.name}` is not an object") };
     }
 
     fn list(self) -> Result<list<JsonValue> | None, str> {
