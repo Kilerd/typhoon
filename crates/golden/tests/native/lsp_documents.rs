@@ -5,7 +5,6 @@
 //! from whom, how places are counted — have self-tests in `compiler/lsp/`. The
 //! tests here are about all of it working together.
 
-use std::collections::BTreeSet;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
@@ -381,7 +380,7 @@ fn offset(text: &str, at: &Json) -> usize {
 
 /// Asks the server to format `uri`, whose text is `text`: the new text, and how
 /// many edits that took.
-fn formatted(client: &mut Client, uri: &str, text: &str) -> (String, usize) {
+pub(super) fn formatted(client: &mut Client, uri: &str, text: &str) -> (String, usize) {
     let params = format!(
         r#"{{"textDocument":{{"uri":{}}},"options":{{"tabSize":8,"insertSpaces":false}}}}"#,
         quote(uri)
@@ -440,21 +439,35 @@ fn what_cannot_be_formatted_is_left_alone(compiler: &Compiler) {
     let half = change(doc, 2, text).replace('X', "\\ud83d");
     client.notify("textDocument/didChange", &half);
     assert_eq!(formatted(&mut client, doc, text), (text.to_owned(), 0));
-    client.wait_for_log("not formatted: untitled:a has half of a surrogate pair");
+    client.wait_for_log("not formatted: untitled:#1: it has half of a surrogate pair");
     client.change(doc, 3, text);
     let right = text.replace("fn  ", "fn ");
     assert_eq!(formatted(&mut client, doc, text), (right, 1));
+
+    // `typhoon fmt` refuses a file with a NUL character. How a program writes one
+    // is something else.
+    let nul = "# a\0b\nfn  main() {}\n";
+    client.change(doc, 4, nul);
+    assert_eq!(formatted(&mut client, doc, nul), (nul.to_owned(), 0));
+    client.wait_for_log("not formatted: untitled:#1: it has a NUL character");
+    let escaped = "fn  main() {\n    print(\"\\0\");\n}\n";
+    client.change(doc, 5, escaped);
+    let right = escaped.replace("fn  ", "fn ");
+    assert_eq!(formatted(&mut client, doc, escaped), (right, 1));
     client.stop();
 }
 
 // --- the command line and the server ---
 
-/// Where `typhoon check` finds something in `file`, and what: a line and a
-/// column from 1, and the first line of the message.
-fn checked(compiler: &Compiler, root: &Path, file: &str) -> BTreeSet<(usize, usize, String)> {
+/// What a check finds: a line and a column from 1, and the first line of the
+/// message.
+pub(super) type Found = Vec<(usize, usize, String)>;
+
+/// What `typhoon check` finds in `file`, everything, in the order of the places.
+pub(super) fn checked(compiler: &Compiler, root: &Path, file: &str) -> Found {
     let mut cmd: Command = compiler.command();
     let (_, _, stderr) = run_text(cmd.current_dir(root).args(["check", file]), LIMIT);
-    let mut found = BTreeSet::new();
+    let mut found = Vec::new();
     let mut lines = stderr.lines().peekable();
     while let Some(line) = lines.next() {
         let Some(text) = line
@@ -469,14 +482,43 @@ fn checked(compiler: &Compiler, root: &Path, file: &str) -> BTreeSet<(usize, usi
             .and_then(|place| place.strip_prefix(file)?.strip_prefix(':')?.split_once(':'));
         let number = |digits: &str| digits.parse().expect("a number");
         let (row, column) = place.map_or((1, 1), |(row, column)| (number(row), number(column)));
-        found.insert((row, column, text.to_owned()));
+        found.push((row, column, text.to_owned()));
     }
+    found.sort_unstable();
     found
+}
+
+/// Every case of `tests/fail` that is one file, with what is [`checked`] in it.
+pub(super) fn single_files(compiler: &Compiler) -> Vec<(String, Found)> {
+    let root = &repo_root().join("tests/fail");
+    let mut names: Vec<String> = std::fs::read_dir(root)
+        .expect("the cases")
+        .map(|entry| entry.expect("a case").file_name())
+        .map(|name| name.into_string().expect("UTF-8"))
+        .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "ty"))
+        .collect();
+    names.sort_unstable();
+    assert!(names.len() > 400, "{} cases", names.len());
+
+    // The command line starts a process for every case.
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = names
+            .chunks(names.len().div_ceil(4))
+            .map(|part| {
+                scope.spawn(move || {
+                    let of = |name: &String| (name.clone(), checked(compiler, root, name));
+                    part.iter().map(of).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let join = parts.into_iter().map(|part| part.join().expect("check"));
+        join.flatten().collect()
+    })
 }
 
 /// Where the command line shows what the server says about line `line`, both
 /// counted from 0 there, and after `units` UTF-16 units.
-fn shown_place(text: &str, line: usize, mut units: usize) -> (usize, usize) {
+pub(super) fn shown_place(text: &str, line: usize, mut units: usize) -> (usize, usize) {
     let lines: Vec<&str> = text.lines().collect();
     if line > 0 && line == lines.len() {
         // The end of the file, which is shown after the last line break.
@@ -494,54 +536,30 @@ fn shown_place(text: &str, line: usize, mut units: usize) -> (usize, usize) {
 }
 
 /// The program of a case in one file is wrong in the same places, for the same
-/// reasons, whoever checks it.
+/// reasons, whoever checks it. The same thing twice is sent once; how often each
+/// is found is compared in `lsp_changes.rs`.
 fn diagnostics_agree_with_the_command_line(compiler: &Compiler) {
     let root = repo_root().join("tests/fail");
-    let mut names: Vec<String> = std::fs::read_dir(&root)
-        .expect("the cases")
-        .map(|entry| entry.expect("a case").file_name())
-        .map(|name| name.into_string().expect("UTF-8"))
-        .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "ty"))
-        .collect();
-    names.sort_unstable();
-    assert!(names.len() > 400, "{} cases", names.len());
-
-    // The command line starts a process for every case.
-    let expected: Vec<_> = std::thread::scope(|scope| {
-        let parts: Vec<_> = names
-            .chunks(names.len().div_ceil(4))
-            .map(|part| {
-                let root = &root;
-                scope.spawn(move || {
-                    let of = |name: &String| (name.clone(), checked(compiler, root, name));
-                    part.iter().map(of).collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        let join = parts.into_iter().map(|part| part.join().expect("check"));
-        join.flatten().collect()
-    });
-
-    let entries: Vec<&str> = names.iter().map(String::as_str).collect();
+    let cases = single_files(compiler);
+    let entries: Vec<&str> = cases.iter().map(|(name, _)| name.as_str()).collect();
     let mut client = Client::start(compiler, &[&root], &entries);
     let deadline = Instant::now() + LIMIT;
-    for (name, expected) in expected {
+    for (name, mut expected) in cases.iter().cloned() {
         let doc = uri(&std::fs::canonicalize(root.join(&name)).expect("canonicalize"));
         let text = std::fs::read_to_string(root.join(&name)).expect("a case");
         while !client.published.contains_key(&doc) {
             assert!(client.next(deadline).is_some(), "nothing about {name}");
         }
-        let found: BTreeSet<_> = client.published[&doc]
-            .items
-            .iter()
-            .map(|item| {
-                let (place, message) = item.split_once(' ').expect("a place");
-                let (line, units) = place.split_once(':').expect("a line and a character");
-                let number = |digits: &str| digits.parse().expect("a number");
-                let (row, column) = shown_place(&text, number(line), number(units));
-                (row, column, message.to_owned())
-            })
-            .collect();
+        let items = client.published[&doc].items.iter().map(|item| {
+            let (place, message) = item.split_once(' ').expect("a place");
+            let (line, units) = place.split_once(':').expect("a line and a character");
+            let number = |digits: &str| digits.parse().expect("a number");
+            let (row, column) = shown_place(&text, number(line), number(units));
+            (row, column, message.to_owned())
+        });
+        let mut found: Found = items.collect();
+        found.sort_unstable();
+        expected.dedup();
         assert_eq!(found, expected, "{name}");
     }
     client.stop();

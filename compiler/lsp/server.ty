@@ -19,6 +19,7 @@ import lsp.protocol.RequestId;
 import lsp.session.Session;
 import lsp.transport;
 import lsp.transport.Frame;
+import lsp.uri as uris;
 import lsp.work;
 import lsp.work.Root;
 
@@ -40,6 +41,9 @@ struct Server {
     # What has been noted already: the same note comes with every check.
     noted: set<str>
 }
+
+# So many different notes are remembered. A client can cause any number of them.
+const MAX_NOTED: int = 1000;
 
 fn no_session() -> Session {
     return Session.new([], project.read_entries(None, []), False, False);
@@ -87,6 +91,9 @@ impl Server {
     fn flush(self) {
         for note in self.session.notes {
             if note not in self.noted {
+                if len(self.noted) >= MAX_NOTED {
+                    self.noted = set();
+                }
                 self.noted.add(note);
                 transport.log(note);
             }
@@ -151,6 +158,14 @@ impl Server {
             self.send(protocol.error_message(id, protocol.INVALID_REQUEST, "the server is shutting down"));
             return;
         }
+        if self.state == State.Running and method == "initialize" {
+            self.send(protocol.error_message(id, protocol.INVALID_REQUEST, "`initialize` comes only once"));
+            return;
+        }
+        if not takes(method, params) {
+            self.send(protocol.error_message(id, protocol.INVALID_PARAMS, f"these are no `params` of `{method}`"));
+            return;
+        }
         match method {
             "initialize" => { self.initialize(id, params); }
             "shutdown" => { self.shutdown(id); }
@@ -172,7 +187,7 @@ impl Server {
         let now = time.monotonic_ns();
         match method {
             "textDocument/didOpen" => {
-                self.put(params.field("textDocument"), params.at(["textDocument", "text"]), now);
+                self.put(params.field("textDocument"), params.at(["textDocument", "text"]), True, now);
             }
             "textDocument/didChange" => { self.changed(params, now); }
             "textDocument/didClose" => { self.closed(params, now); }
@@ -185,10 +200,6 @@ impl Server {
     }
 
     fn initialize(self, id: RequestId, params: JsonValue) {
-        if self.state == State.Running {
-            self.send(protocol.error_message(id, protocol.INVALID_REQUEST, "`initialize` comes only once"));
-            return;
-        }
         self.state = State.Running;
         let publishing = params.at(["capabilities", "textDocument", "publishDiagnostics"]);
         let notes: list<str> = [];
@@ -235,12 +246,12 @@ impl Server {
                 text = change.field("text");
             }
         }
-        self.put(params.field("textDocument"), text, now);
+        self.put(params.field("textDocument"), text, False, now);
     }
 
-    # Gives the document that `named` is about the text `written`. A change of one that
-    # was never opened is as good as opening it.
-    fn put(self, named: JsonValue | None, written: JsonValue | None, now: int) {
+    # Gives the document that `named` is about the text `written`, which opens it or is a
+    # change.
+    fn put(self, named: JsonValue | None, written: JsonValue | None, opens: bool, now: int) {
         if named is None {
             transport.log("ignored: a message has no `textDocument`");
             return;
@@ -255,7 +266,7 @@ impl Server {
             text = written.as_text();
         }
         if text is None {
-            transport.log(f"ignored: {uri}: there is no text");
+            transport.log(f"ignored: {uris.shown(uri)}: there is no text");
             return;
         }
         let version = named.field("version");
@@ -263,7 +274,11 @@ impl Server {
         if version is not None {
             number = version.as_int();
         }
-        self.session.put(uri, number, text[0], text[1], now);
+        if opens {
+            self.session.open(uri, number, text[0], text[1], now);
+        } else {
+            self.session.change(uri, number, text[0], text[1], now);
+        }
     }
 
     fn closed(self, params: JsonValue, now: int) {
@@ -335,6 +350,22 @@ impl Server {
     }
 }
 
+fn needs_params(method: str) -> bool {
+    return method == "initialize" or method == "textDocument/formatting";
+}
+
+# Whether `params` can be those of `method`. It is asked before anything is done, so that a
+# request with an error in it changes nothing.
+fn takes(method: str, params: JsonValue) -> bool {
+    match params {
+        JsonValue.Object(_) => { return True; }
+        # As good as none, which is right for `shutdown` alone. So is an empty list.
+        JsonValue.Null => { return not needs_params(method); }
+        JsonValue.Array(items) => { return not needs_params(method) and (method != "shutdown" or len(items) == 0); }
+        _ => { return not needs_params(method) and method != "shutdown"; }
+    }
+}
+
 # What this server can do, as `initialize` answers.
 fn write_capabilities(w: JsonWriter) {
     w.key("capabilities");
@@ -359,12 +390,12 @@ fn write_capabilities(w: JsonWriter) {
 fn edit_of(document: Document) -> TextEdit | None {
     if document.damaged {
         # An edit would turn what the editor has there into U+FFFD for good.
-        transport.log(f"not formatted: {document.uri} has half of a surrogate pair");
+        transport.log(f"not formatted: {document.label()}: it has half of a surrogate pair");
         return None;
     }
     let edit = formatting.format(document.text);
     if edit is Err {
-        transport.log(f"not formatted: {document.uri}: {edit}");
+        transport.log(f"not formatted: {document.label()}: {edit}");
         return None;
     }
     return edit;
@@ -381,28 +412,28 @@ fn is_set(value: JsonValue | None, name: str) -> bool {
 
 # The folders of the workspace, as `initialize` names them.
 fn read_folders(params: JsonValue, notes: list<str>) -> list<Folder> {
-    let uris: list<str | None> = [];
+    let named: list<str | None> = [];
     let items = json.items_of(params.field("workspaceFolders"));
     if items is not None {
         for item in items {
-            uris.append(json.text_of(item.field("uri")));
+            named.append(json.text_of(item.field("uri")));
         }
     } else {
         # `null` is how a client says that it has none.
         let root = json.text_of(params.field("rootUri"));
         if root is not None {
-            uris.append(root);
+            named.append(root);
         }
     }
     let folders: list<Folder> = [];
-    for uri in uris {
+    for uri in named {
         if uri is None {
             notes.append("a workspace folder has no valid URI");
             continue;
         }
         let folder = documents.folder_at(uri);
         if folder is Err {
-            notes.append(f"the workspace folder {uri} is ignored: {folder}");
+            notes.append(f"the workspace folder {uris.shown(uri)} is ignored: {folder}");
         } else {
             folders.append(folder);
         }

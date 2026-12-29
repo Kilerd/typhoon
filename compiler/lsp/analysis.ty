@@ -105,7 +105,7 @@ impl Run {
     }
 
     # Which file each source is.
-    fn table(self, with_related: bool) -> FileTable {
+    fn table(self) -> FileTable {
         let ids: list<str | None> = [];
         let names: list<str> = [];
         for source in self.sources.files {
@@ -115,7 +115,7 @@ impl Run {
             if self.root.kind == RootKind.Text and source.id == 0 {
                 id = self.root.own;
             } else if not name.startswith(STD) {
-                let key = self.files.disk.key_of(name);
+                let key = self.files.key_of(name);
                 id = if key is Err { name } else { key };
                 if path_util.is_within(self.root.boundary, name) and self.root.boundary != "/" {
                     shown = name[len(self.root.boundary) + 1:];
@@ -124,7 +124,7 @@ impl Run {
             ids.append(id);
             names.append(shown);
         }
-        return FileTable(sources=self.sources, ids=ids, names=names, with_related=with_related);
+        return FileTable(sources=self.sources, ids=ids, names=names);
     }
 }
 
@@ -140,7 +140,7 @@ fn stamp_of(docs: Documents, id: str, text: str) -> Stamp {
 
 # Checks `root`. An entry file that cannot be read has nothing wrong in it that could be
 # shown anywhere, so that only leaves a note.
-pub fn check_root(root: Root, docs: Documents, std_sources: StdSources, with_related: bool) -> Outcome {
+pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outcome {
     let run = Run(
         root=root,
         docs=docs,
@@ -150,14 +150,18 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources, with_rel
         diags=diag_types.DiagnosticBag.new(),
         dir=path_util.parent(root.logical),
     );
+    if root.kind == RootKind.File {
+        # It is the open document that is checked, whatever is at its path by now.
+        run.files.pinned[root.logical] = root.own;
+    }
     let files: dict<str, Contribution> = {};
     let ended = run.check();
     let notes = run.files.disk.notes;
     if ended is Err {
-        notes.append(f"cannot read {root.logical}: {ended}");
+        notes.append(f"cannot read {root.label}: {ended}");
         return Outcome(files=files, found=0, dir=run.dir, notes=notes);
     }
-    let table = run.table(with_related);
+    let table = run.table();
     let mut entry = "";
     for i in range(len(table.ids)) {
         let id = table.ids[i];

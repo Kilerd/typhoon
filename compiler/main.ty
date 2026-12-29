@@ -15,6 +15,7 @@ import driver.tests as driver_tests;
 import fmt.tests as fmt_tests;
 import lexer.tests as lexer_tests;
 import loader.tests as loader_tests;
+import lsp.change_tests;
 import lsp.json_tests;
 import lsp.session_tests;
 import lsp.tests as lsp_tests;
@@ -519,6 +520,7 @@ fn run_self_test() {
     lsp_tests.run_lsp_self_test();
     work_tests.run_lsp_work_self_test();
     session_tests.run_lsp_session_self_test();
+    change_tests.run_lsp_change_self_test();
     print("bootstrap self-test ok");
 }
 

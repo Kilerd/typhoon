@@ -19,6 +19,7 @@ pub(super) fn tests() -> Vec<Test> {
         the_options_that_change_nothing_change_nothing,
         requests_are_answered_according_to_the_state,
         the_exit_code_tells_how_the_session_ended,
+        a_broken_frame_ends_the_server,
         frames_may_come_in_any_pieces,
         a_message_that_is_no_json_is_not_the_end,
         messages_over_the_limits_are_refused,
@@ -31,6 +32,8 @@ pub(super) fn tests() -> Vec<Test> {
         typing_without_a_pause_does_not_hold_back_results,
         input_without_an_end_does_not_hold_back_results,
         the_log_never_has_the_text_of_a_document,
+        the_log_never_has_a_uri_that_can_be_a_text,
+        what_was_logged_is_not_remembered_for_ever,
     ]
 }
 
@@ -126,6 +129,15 @@ fn requests_are_answered_according_to_the_state(compiler: &Compiler) {
     for method in ["textDocument/formatting", "shutdown", "nothing/known"] {
         assert_eq!(outcome(&client.ask(method, "{}")), "-32002", "{method}");
     }
+    // Nothing has started with these either.
+    for params in ["false", "null", "[]", "[{}]"] {
+        assert_eq!(
+            outcome(&client.ask("initialize", params)),
+            "-32602",
+            "{params}"
+        );
+        assert_eq!(outcome(&client.ask("shutdown", params)), "-32002");
+    }
     // Nobody has a document yet, so this is dropped.
     client.open("untitled:early", 1, "fn");
     let answer = client.initialize(&[], &[]);
@@ -155,6 +167,16 @@ fn requests_are_answered_according_to_the_state(compiler: &Compiler) {
         ("-32600", &Json::Null)
     );
 
+    // It goes on after a `shutdown` that is none.
+    for params in ["false", "0", "\"\"", "[0]"] {
+        assert_eq!(
+            outcome(&client.ask("shutdown", params)),
+            "-32602",
+            "{params}"
+        );
+        assert_eq!(outcome(&client.ask("nothing/known", "{}")), "-32601");
+    }
+
     assert_eq!(outcome(&client.ask("shutdown", "null")), "Null");
     for method in ["textDocument/formatting", "shutdown", "initialize"] {
         assert_eq!(outcome(&client.ask(method, "{}")), "-32600", "{method}");
@@ -164,79 +186,68 @@ fn requests_are_answered_according_to_the_state(compiler: &Compiler) {
     assert_eq!(client.published.len(), 0, "of a document from before");
 }
 
+/// The server ends with `code` after `input`, and its log says why with `why`.
+fn ends(compiler: &Compiler, what: &str, input: &[u8], code: i32, why: &str) {
+    let (found, _, said) = serve(compiler, &["lsp"], input);
+    assert_eq!(found, code, "{what}: {said}");
+    assert!(said.contains(why), "{what}: {said}");
+    assert!(
+        said.lines().all(|line| line.starts_with("typhoon lsp: ")),
+        "{what}: {said}"
+    );
+}
+
 fn the_exit_code_tells_how_the_session_ended(compiler: &Compiler) {
     let (init, shutdown, exit) = (initialize(), shutdown(), exit());
-    let running = frames(&[&init]);
-    let stopping = frames(&[&init, &shutdown]);
-    let with = |start: &[u8], rest: &[u8]| [start, rest].concat();
-    let long = [
-        &b"X: "[..],
-        &[b'x'; 8192],
-        b"\r\nContent-Length: 2\r\n\r\n{}",
-    ]
-    .concat();
-    for (what, input, code, log) in [
-        ("nothing", Vec::new(), 0, "closed stdin"),
-        ("no session", frames(&[&exit]), 1, "asked for the end"),
-        (
-            "an end without a shutdown",
-            with(&running, &frames(&[&exit])),
-            1,
-            "asked for the end",
-        ),
-        ("the end of the input", running.clone(), 0, "closed stdin"),
-        (
-            "a shutdown",
-            with(&stopping, &frames(&[&exit])),
-            0,
-            "asked for the end",
-        ),
-        ("a shutdown alone", stopping.clone(), 0, "closed stdin"),
+    let (closed, asked) = ("closed stdin", "asked for the end");
+    for (what, bodies, code, why) in [
+        ("nothing", &[][..], 0, closed),
+        ("no session", &[&exit], 1, asked),
+        ("an end without a shutdown", &[&init, &exit], 1, asked),
+        ("the end of the input", &[&init], 0, closed),
+        ("a shutdown", &[&init, &shutdown, &exit], 0, asked),
+        ("a shutdown alone", &[&init, &shutdown], 0, closed),
+    ] {
+        let bodies: Vec<&str> = bodies.iter().map(|body| body.as_str()).collect();
+        ends(compiler, what, &frames(&bodies), code, why);
+    }
+}
+
+/// Nobody can tell where the next message starts, so that is the end. It is only
+/// an error as long as the client still wants something.
+fn a_broken_frame_ends_the_server(compiler: &Compiler) {
+    let running = frames(&[&initialize()]);
+    let stopping = frames(&[&initialize(), &shutdown()]);
+    let long = format!("X: {}\r\nContent-Length: 2\r\n\r\n{{}}", "x".repeat(8192));
+    for (what, frame, why) in [
         (
             "half a frame",
-            with(&running, b"Content-Length: 9\r\n\r\n{"),
-            1,
+            "Content-Length: 9\r\n\r\n{",
             "inside a message",
         ),
-        (
-            "half a head",
-            with(&running, b"Content-Le"),
-            1,
-            "inside a message",
-        ),
-        (
-            "no length",
-            with(&running, b"Content-Type: x\r\n\r\n{}"),
-            1,
-            "Content-Length",
-        ),
-        ("a long head", with(&running, &long), 1, "head"),
+        ("half a head", "Content-Le", "inside a message"),
+        ("no length", "Content-Type: x\r\n\r\n{}", "Content-Length"),
+        ("no head", "\r\n\r\n", "no `:`"),
+        ("a long head", &long, "head"),
         (
             "a bad length",
-            with(&running, b"Content-Length: -1\r\n\r\n"),
-            1,
+            "Content-Length: -1\r\n\r\n",
             "Content-Length",
         ),
         (
-            "a bad frame after a shutdown",
-            with(&stopping, b"\r\n\r\n"),
-            0,
-            "",
+            "a field without a name",
+            ": x\r\nContent-Length: 2\r\n\r\n{}",
+            "no field name",
         ),
         (
-            "half a frame after a shutdown",
-            with(&stopping, b"Content-Length: 9\r\n\r\n{"),
-            0,
-            "",
+            "half a line break",
+            "X: a\nb\r\nContent-Length: 2\r\n\r\n{}",
+            "control character",
         ),
     ] {
-        let (found, _, said) = serve(compiler, &["lsp"], &input);
-        assert_eq!(found, code, "{what}: {said}");
-        assert!(said.contains(log), "{what}: {said}");
-        assert!(
-            said.lines().all(|line| line.starts_with("typhoon lsp: ")),
-            "{what}: {said}"
-        );
+        let after = |start: &[u8]| [start, frame.as_bytes()].concat();
+        ends(compiler, what, &after(&running), 1, why);
+        ends(compiler, what, &after(&stopping), 0, why);
     }
 }
 
@@ -477,4 +488,56 @@ fn the_log_never_has_the_text_of_a_document(compiler: &Compiler) {
         assert!(log.contains(part), "no {part:?} in {log}");
     }
     assert!(!log.contains("hidden"), "{log}");
+}
+
+/// Nor any part of what is not the address of a file: that may be the document.
+fn the_log_never_has_a_uri_that_can_be_a_text(compiler: &Compiler) {
+    for debug in [false, true] {
+        let options = Options {
+            debug,
+            ..Options::default()
+        };
+        let mut client = Client::spawn(compiler, &options);
+        client.initialize(&[], &[]);
+        for (doc, name) in [
+            ("data:text/plain,SECRET", "data:#1"),
+            ("SECRET", "document #2"),
+        ] {
+            client.open(doc, 1, "SECRET");
+            let published = client.wait_for_version(doc, 1);
+            assert_eq!(published.items.len(), 1, "{published:?}");
+            let params = format!(r#"{{"textDocument":{{"uri":{}}}}}"#, quote(doc));
+            let answer = client.ask("textDocument/formatting", &params);
+            assert_eq!(answer.get("result").items().len(), 0);
+            client.change(doc, 0, "SECRET");
+            client.notify("textDocument/didOpen", &params);
+            client.wait_for_log(&format!("not formatted: {name}: "));
+            client.close(doc);
+        }
+        client.close("data:,SECRET");
+        client.ask("shutdown", "null");
+        client.notify("exit", "null");
+        assert_eq!(client.wait().code(), Some(0));
+        client.wait_for_log("asked for the end");
+        let log = client.log();
+        assert_eq!(log.contains("checked "), debug, "{log}");
+        assert!(!log.contains("SECRET"), "{log}");
+    }
+}
+
+/// The same note is logged once, but a client can cause any number of them.
+fn what_was_logged_is_not_remembered_for_ever(compiler: &Compiler) {
+    let mut client = Client::spawn(compiler, &Options::default());
+    client.initialize(&[], &[]);
+    let host = |number: usize| format!("file://host{number}");
+    for number in [0, 0].into_iter().chain(0..=1000).chain([1000, 0]) {
+        client.open(&host(number), 1, "");
+    }
+    client.ask("shutdown", "null");
+    client.notify("exit", "null");
+    assert_eq!(client.wait().code(), Some(0));
+    client.wait_for_log("asked for the end");
+    let log = client.log();
+    let count = |number| log.matches(&format!("{}: ", host(number))).count();
+    assert_eq!([0, 1, 999, 1000].map(count), [2, 1, 1, 1]);
 }

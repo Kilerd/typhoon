@@ -80,6 +80,12 @@ impl Files {
         return if removed is Err { Err(removed.message()) } else { Ok(None) };
     }
 
+    # Removes a directory, with all that is in it.
+    pub fn remove_dir(self, name: str) -> Result<None, str> {
+        let removed = fs.remove_dir_all(self.path(name));
+        return if removed is Err { Err(removed.message()) } else { Ok(None) };
+    }
+
     pub fn link(self, name: str, target: str) -> Result<None, str> {
         return run_tool("ln", ["-s", target, self.path(name)]);
     }

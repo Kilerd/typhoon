@@ -5,8 +5,6 @@
 # when nothing has changed for a moment, so that fast typing costs one check, or at the
 # latest when it has been dirty for a second. No root waits for ever.
 
-import support.sets;
-
 pub const NS_PER_MS: int = 1000000;
 
 # A root is checked when it has been left alone for so long, in milliseconds.
@@ -25,7 +23,10 @@ pub enum RootKind {
 }
 
 pub struct Root {
+    # Two entries at the same path, but in different folders, may read different files.
     id: str
+    # What the log calls it.
+    label: str
     kind: RootKind
     # The path of the entry file as it was written; for a `Text` its URI.
     logical: str
@@ -35,7 +36,8 @@ pub struct Root {
     own: str
     # Where the imports of a `File` were found when it last had no syntax error.
     import_dir: str | None
-    # The files of the last check, by `Document.id()`.
+    # The files of the last check, by `Document.id()`. Before the first one it is a guess:
+    # its own file.
     loaded: set<str>
     dirty: bool
     # Times in nanoseconds, meaningful while it is dirty: of the first change since the
@@ -45,10 +47,12 @@ pub struct Root {
 }
 
 impl Root {
-    # A root that has not been checked. Its own file is one that it will load.
+    # A root that has not been checked.
     pub fn new(kind: RootKind, logical: str, boundary: str, own: str) -> Self {
         return Root(
-            id=f"{kind.name}:{logical}",
+            # No path has a NUL character.
+            id="\0".join([kind.name, boundary, logical, own]),
+            label=f"{kind.name}:{logical}",
             kind=kind,
             logical=logical,
             boundary=boundary,
@@ -117,6 +121,21 @@ impl Work {
         }
     }
 
+    # The other roots that have loaded the file `id`.
+    pub fn others_with(self, id: str, but: Root) -> list<Root> {
+        return [root for root in self.all() if id in root.loaded and root.id != but.id];
+    }
+
+    # Whether a program has loaded the file `id`.
+    pub fn is_covered(self, id: str) -> bool {
+        for root in self.all() {
+            if root.kind == RootKind.Entry and id in root.loaded {
+                return True;
+            }
+        }
+        return False;
+    }
+
     # Whether a check that is still to come will say something about the file `id`.
     pub fn is_pending(self, id: str) -> bool {
         for root in self.all() {
@@ -173,15 +192,4 @@ impl Work {
         }
         return best;
     }
-}
-
-# The files that the roots of `kind` have loaded.
-pub fn loaded_by(work: Work, kind: RootKind) -> set<str> {
-    let mut out: set<str> = set();
-    for root in work.all() {
-        if root.kind == kind {
-            out = sets.set_str_union(out, root.loaded);
-        }
-    }
-    return out;
 }

@@ -11,6 +11,31 @@ pub fn is_file(uri: str) -> bool {
     return uri[:len(SCHEME)].lower() == SCHEME;
 }
 
+# The longest scheme that the log repeats.
+const MAX_SCHEME: int = 20;
+
+fn is_scheme_byte(b: int) -> bool {
+    let lower = b | 0x20;
+    return (lower >= 0x61 and lower <= 0x7A) or (b >= 0x30 and b <= 0x39) or b == 0x2B or b == 0x2D or b == 0x2E;
+}
+
+# How the log may call `uri`. The path of a file is told, and of anything else only the
+# scheme: the URI of a document can have its whole text in it, as with `data:`.
+pub fn shown(uri: str) -> str {
+    if is_file(uri) {
+        return uri;
+    }
+    let raw = uri.encode();
+    let mut end = 0;
+    while end < len(raw) and end <= MAX_SCHEME and is_scheme_byte(raw[end]) {
+        end += 1;
+    }
+    if end == 0 or end > MAX_SCHEME or end == len(raw) or raw[end] != 0x3A {
+        return "a URI without a scheme";
+    }
+    return raw[:end + 1].decode_lossy();
+}
+
 fn hex_value(b: int) -> int {
     if b >= 0x30 and b <= 0x39 {
         return b - 0x30;

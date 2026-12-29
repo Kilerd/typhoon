@@ -101,10 +101,12 @@ impl LineIndex {
         }
         let line = max(0, at.line);
         let (start, end) = (self.starts[line], self.ends[line]);
-        let wanted = self.units_before(start) + max(0, at.character);
-        if wanted >= self.units_before(end) {
+        let before = self.units_before(start);
+        # Compared before it is added: a client may send any number.
+        if at.character >= self.units_before(end) - before {
             return end;
         }
+        let wanted = before + max(0, at.character);
         let mut i = max(start, last_at_most(self.marks, wanted) * BLOCK);
         let mut units = self.units_before(i);
         while i < end {
@@ -116,6 +118,60 @@ impl LineIndex {
             i += 1;
         }
         return end;
+    }
+}
+
+# Lines and columns as the command line counts them, `diag.types.line_col`: from 1, a line
+# ends at a `\n` alone, and a column is a character. That one goes through a line from its
+# start for every place, which is too much for hundreds of them on a long one.
+pub struct PlaceIndex {
+    raw: bytes
+    starts: list<int>
+    # The characters before every `BLOCK`-th byte.
+    marks: list<int>
+}
+
+impl PlaceIndex {
+    pub fn new(raw: bytes) -> Self {
+        let starts = [0];
+        let marks = [0];
+        let mut count = 0;
+        for i in range(len(raw)) {
+            if i > 0 and i % BLOCK == 0 {
+                marks.append(count);
+            }
+            if (raw[i] & 0xC0) != 0x80 {
+                count += 1;
+            }
+            if raw[i] == 0x0A {
+                starts.append(i + 1);
+            }
+        }
+        return PlaceIndex(raw=raw, starts=starts, marks=marks);
+    }
+
+    # The characters that start before `offset`.
+    fn count_before(self, offset: int) -> int {
+        let block = min(offset // BLOCK, len(self.marks) - 1);
+        let mut count = self.marks[block];
+        for i in range(block * BLOCK, offset) {
+            if (self.raw[i] & 0xC0) != 0x80 {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    # The line and the column of a byte.
+    pub fn place(self, offset: int) -> tuple<int, int> {
+        let n = len(self.raw);
+        let mut at = max(0, min(offset, n));
+        let line = last_at_most(self.starts, at);
+        let start = self.starts[line];
+        while at > start and at < n and (self.raw[at] & 0xC0) == 0x80 {
+            at -= 1;
+        }
+        return (line + 1, self.count_before(at) - self.count_before(start) + 1);
     }
 }
 

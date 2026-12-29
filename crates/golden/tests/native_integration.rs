@@ -31,6 +31,8 @@ mod deps;
 mod json;
 #[path = "support/lsp_client.rs"]
 mod lsp_client;
+#[path = "support/lsp_client_checks.rs"]
+mod lsp_client_checks;
 #[path = "../../../tests/support/milestones.rs"]
 mod milestones;
 #[cfg(target_os = "linux")]
@@ -46,6 +48,8 @@ mod runtime_lib;
 mod scratch;
 #[path = "support/streams.rs"]
 mod streams;
+#[path = "support/terminal.rs"]
+mod terminal;
 
 #[path = "native/alloc_elision.rs"]
 mod alloc_elision;
@@ -61,6 +65,8 @@ mod fmt;
 mod fs_native;
 #[path = "native/lsp.rs"]
 mod lsp;
+#[path = "native/lsp_changes.rs"]
+mod lsp_changes;
 #[path = "native/lsp_documents.rs"]
 mod lsp_documents;
 #[path = "native/match_scale.rs"]
@@ -104,6 +110,7 @@ fn suites() -> Vec<Suite> {
         ("diag_color", diag_color::tests()),
         ("fmt", fmt::tests()),
         ("lsp", lsp::tests()),
+        ("lsp_changes", lsp_changes::tests()),
         ("lsp_documents", lsp_documents::tests()),
         ("std_io", std_io::tests()),
         ("fs_native", fs_native::tests()),
@@ -119,5 +126,6 @@ fn suites() -> Vec<Suite> {
 fn main() -> ExitCode {
     let mut checks = deps::trials();
     checks.extend(streams::trials());
+    checks.extend(lsp_client_checks::trials());
     run::run(checks, suites)
 }

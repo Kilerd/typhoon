@@ -1,0 +1,135 @@
+# Playing a session of the language server in a self-test: what the editor does, and what
+# it is sent.
+
+import lsp.documents;
+import lsp.documents.Folder;
+import lsp.json;
+import lsp.json.JsonValue;
+import lsp.project;
+import lsp.project.Project;
+import lsp.session.Session;
+import lsp.tests_support.Files;
+import lsp.uri;
+import lsp.work;
+
+# Checks everything that there is to check, as time goes by.
+pub fn settle(session: Session) {
+    let mut now = 1000000 * work.NS_PER_MS;
+    while True {
+        let root = session.jobs.next(now);
+        if root is None {
+            return;
+        }
+        let _ = session.check(root, now);
+        now += work.MAX_STALE_MS * work.NS_PER_MS;
+    }
+}
+
+pub fn array_of(value: JsonValue, path: list<str>) -> list<JsonValue> {
+    let found = value.at(path);
+    if found is None {
+        return [];
+    }
+    let items = found.as_array();
+    return if items is None { [] } else { items };
+}
+
+pub fn int_at(value: JsonValue, path: list<str>) -> str {
+    let found = value.at(path);
+    if found is None {
+        return "-";
+    }
+    let number = found.as_int();
+    return if number is None { "?" } else { f"{number}" };
+}
+
+pub fn text_at(value: JsonValue, path: list<str>) -> str {
+    let text = json.text_of(value.at(path));
+    return if text is None { "?" } else { text };
+}
+
+# The place and the first line of a diagnostic as it was sent.
+pub fn show_item(item: JsonValue) -> str {
+    let line = int_at(item, ["range", "start", "line"]);
+    let column = int_at(item, ["range", "start", "character"]);
+    let first = text_at(item, ["message"]).split("\n")[0];
+    return f"{line}:{column} {first}";
+}
+
+# `a.ty@3: 0:4 first | 1:0 second`, with the version if there is one, and the file by its
+# name below `folder`.
+pub fn show(message: str, folder: str) -> str {
+    let value = json.parse(message).expect("a message that this server wrote");
+    let name = text_at(value, ["params", "uri"]).replace(folder, "");
+    let version = int_at(value, ["params", "version"]);
+    let items = " | ".join([show_item(item) for item in array_of(value, ["params", "diagnostics"])]);
+    let at = if version == "-" { "" } else { f"@{version}" };
+    return f"{name}{at}: {items}";
+}
+
+# What was sent since the last time that this was asked.
+pub fn sent(session: Session, files: Files) -> str {
+    let folder = f"{uri.from_path(files.root)}/";
+    let out = [show(message, folder) for message in session.outbox];
+    session.outbox.clear();
+    return "\n".join(out);
+}
+
+pub struct Play {
+    files: Files
+    session: Session
+}
+
+impl Play {
+    pub fn uri(self, name: str) -> str {
+        return uri.from_path(self.files.path(name));
+    }
+
+    # Changes a document, or opens it.
+    pub fn put(self, name: str, version: int, text: str) {
+        self.session.change(self.uri(name), version, text, False, 0);
+    }
+
+    # What is sent at once, and then once everything is checked.
+    pub fn told(self) -> str {
+        let at_once = sent(self.session, self.files);
+        settle(self.session);
+        let later = sent(self.session, self.files);
+        return f"{at_once} => {later}";
+    }
+}
+
+pub fn folders(files: Files, names: list<str>) -> list<Folder> {
+    return [documents.folder_at(uri.from_path(files.path(name))).expect("a folder") for name in names];
+}
+
+# A client that has the folders `names` open, `""` for all of `files`, and names `entries`.
+pub fn start_in(files: Files, names: list<str>, entries: list<str>, with_related: bool) -> Play {
+    let wanted = Project(entries=[project.Entry(path=path, found=False) for path in entries]);
+    let session = Session.new(folders(files, names), wanted, with_related, True);
+    session.files_changed(0);
+    return Play(files=files, session=session);
+}
+
+pub fn start(files: Files, entries: list<str>) -> Play {
+    return start_in(files, [""], entries, True);
+}
+
+pub fn body(name: str) -> str {
+    return f"pub fn f() {{\n    {name};\n}}\n";
+}
+
+pub fn wrong(name: str) -> str {
+    return f"1:4 cannot find value `{name}` in this scope";
+}
+
+# Every root with the files it has loaded, below the directory of the test.
+pub fn roots(session: Session, files: Files) -> str {
+    let out: list<str> = [];
+    let below = f"{files.root}/";
+    for root in session.jobs.all() {
+        let loaded = " ".join(sorted([id.replace(below, "") for id in root.loaded]));
+        out.append(f"{root.label}[{loaded}]".replace(below, ""));
+    }
+    return " | ".join(out);
+}

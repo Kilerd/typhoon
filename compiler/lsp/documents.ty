@@ -32,9 +32,20 @@ pub struct Document {
     text: str
     # The text had half of a surrogate pair, see `lsp.json`.
     damaged: bool
+    # Which one of the session it is, for the log.
+    number: int
 }
 
 impl Document {
+    # What the log calls it, see `lsp.uri.shown`.
+    pub fn label(self) -> str {
+        let shown = uri.shown(self.uri);
+        if uri.is_file(self.uri) {
+            return shown;
+        }
+        return if shown.endswith(":") { f"{shown}#{self.number}" } else { f"document #{self.number}" };
+    }
+
     # What stands for the content: the key, or something that is no path.
     pub fn id(self) -> str {
         let key = self.key;
@@ -51,9 +62,13 @@ struct Place {
 pub struct Documents {
     folders: list<Folder>
     by_uri: dict<str, Document>
+    # The URIs of every open file, by `Document.id()`.
+    by_id: dict<str, list<str>>
     revision: int
-    # The content of every open file, by key: that of the document changed last, when
-    # several URIs are the same file.
+    # How many documents have been opened so far.
+    count: int
+    # The content of every open file, by `Document.id()`: that of the document changed
+    # last, when several URIs are the same file.
     texts: dict<str, str>
 }
 
@@ -61,6 +76,10 @@ pub struct Documents {
 pub fn folder_at(text: str) -> Result<Folder, str> {
     let path = uri.to_path(text)?;
     return Ok(Folder(path=path, key=path_util.path_key(path)?));
+}
+
+fn if_reopened(old: Document | None, number: int) -> int {
+    return if old is None { number } else { old.number };
 }
 
 # `path`, which is `from` or below it, with `to` in place of that.
@@ -72,8 +91,9 @@ fn moved(path: str, from_dir: str, to: str) -> str {
 impl Documents {
     pub fn new(folders: list<Folder>) -> Self {
         let by_uri: dict<str, Document> = {};
+        let by_id: dict<str, list<str>> = {};
         let texts: dict<str, str> = {};
-        return Documents(folders=folders, by_uri=by_uri, revision=0, texts=texts);
+        return Documents(folders=folders, by_uri=by_uri, by_id=by_id, revision=0, count=0, texts=texts);
     }
 
     # The deepest folder with the file `key` in it.
@@ -121,17 +141,13 @@ impl Documents {
         return Ok(Place(key=key, logical=key, boundary=boundary));
     }
 
-    # Puts a document in, or changes the one with this URI. The error tells why there
-    # cannot be one.
-    pub fn put(self, text_uri: str, version: int | None, text: str, damaged: bool) -> Result<Document, str> {
-        let old = self.by_uri.get(text_uri);
-        let mut place = Place(key=None, logical="", boundary="");
-        if old is None {
-            place = self.place(text_uri)?;
-        } else {
-            place = Place(key=old.key, logical=old.logical, boundary=old.boundary);
-        }
+    # Puts a document in. When there is one with this URI already, it is opened anew. The
+    # error tells why there cannot be one.
+    pub fn open(self, text_uri: str, version: int | None, text: str, damaged: bool) -> Result<Document, str> {
+        let place = self.place(text_uri)?;
+        let old = self.close(text_uri);
         self.revision += 1;
+        self.count += 1;
         let document = Document(
             uri=text_uri,
             key=place.key,
@@ -141,10 +157,21 @@ impl Documents {
             revision=self.revision,
             text=text,
             damaged=damaged,
+            number=if_reopened(old, self.count),
         );
         self.by_uri[text_uri] = document;
-        self.refresh(document.id());
+        self.index();
         return Ok(document);
+    }
+
+    # Gives an open document another text.
+    pub fn change(self, document: Document, version: int | None, text: str, damaged: bool) {
+        self.revision += 1;
+        document.version = version;
+        document.revision = self.revision;
+        document.text = text;
+        document.damaged = damaged;
+        self.texts[document.id()] = text;
     }
 
     # Takes a document out, and returns it.
@@ -152,28 +179,60 @@ impl Documents {
         let document = self.by_uri.get(text_uri);
         if document is not None {
             let _ = self.by_uri.pop(text_uri);
-            self.revision += 1;
-            self.refresh(document.id());
+            self.index();
         }
         return document;
     }
 
-    fn refresh(self, id: str) {
-        let document = self.effective(id);
-        if document is not None {
-            self.texts[id] = document.text;
-        } else if id in self.texts {
-            let _ = self.texts.pop(id);
+    # Finds out anew which file each document is: a link on the way to it may lead to
+    # another one by now. A document for which this cannot be told stays what it was.
+    pub fn locate(self) {
+        for text_uri in self.by_uri {
+            let document = self.by_uri[text_uri];
+            let found = self.place(text_uri);
+            if found is Ok {
+                if found.key is not None {
+                    document.key = found.key;
+                    document.logical = found.logical;
+                    document.boundary = found.boundary;
+                }
+            }
         }
+        self.index();
+    }
+
+    # Brings `by_id` and `texts` up to date.
+    fn index(self) {
+        self.by_id = {};
+        self.texts = {};
+        let latest: dict<str, int> = {};
+        for text_uri in self.by_uri {
+            let document = self.by_uri[text_uri];
+            let id = document.id();
+            if id not in self.by_id {
+                self.by_id[id] = [];
+                latest[id] = 0;
+            }
+            self.by_id[id].append(text_uri);
+            if document.revision > latest[id] {
+                latest[id] = document.revision;
+                self.texts[id] = document.text;
+            }
+        }
+    }
+
+    # The open documents that are the file `id`.
+    fn names_of(self, id: str) -> list<Document> {
+        let uris = self.by_id.get(id);
+        return if uris is None { [] } else { [self.by_uri[text_uri] for text_uri in uris] };
     }
 
     # The open document whose text counts for `id`, or `None` when the disk does.
     pub fn effective(self, id: str) -> Document | None {
         let mut best: Document | None = None;
         let mut latest = 0;
-        for text_uri in self.by_uri {
-            let document = self.by_uri[text_uri];
-            if document.id() == id and document.revision > latest {
+        for document in self.names_of(id) {
+            if document.revision > latest {
                 best = document;
                 latest = document.revision;
             }
@@ -182,14 +241,19 @@ impl Documents {
     }
 
     # Who is told about the content of `id`: every open document with that very text, as
-    # places in it would be wrong in another. For a file that is not open it is the file.
+    # places in it would be wrong in another. For a file that is not open it is the file,
+    # unless its URI is open and was another file at that time: its text is not that of
+    # the disk either.
     pub fn uris_of(self, id: str) -> list<str> {
         let counts = self.effective(id);
         if counts is not None {
-            let open = [self.by_uri[text_uri] for text_uri in self.by_uri];
-            return [d.uri for d in open if d.id() == id and d.text == counts.text];
+            return [d.uri for d in self.names_of(id) if d.text == counts.text];
         }
-        return if id.startswith("/") { [uri.from_path(id)] } else { [] };
+        if not id.startswith("/") {
+            return [];
+        }
+        let own = uri.from_path(id);
+        return if own in self.by_uri { [] } else { [own] };
     }
 
     # The files a check may read: those inside `boundary`, open ones as they are in the

@@ -8,11 +8,23 @@ import lsp.documents.Documents;
 import lsp.documents.Folder;
 import lsp.ledger.Ledger;
 import lsp.project.Project;
+import lsp.uri as uris;
 import lsp.work.Root;
 import lsp.work.RootKind;
 import lsp.work.Work;
 import stdsrc.mod.StdSources;
+import support.nofollow;
+import support.nofollow.ReadResult;
 import support.sets;
+
+# Whether a change to `version` comes after another one that was newer. A client that
+# does not number its versions sends them in order.
+fn is_late(known: int | None, version: int | None) -> bool {
+    if known is None {
+        return False;
+    }
+    return if version is None { False } else { version <= known };
+}
 
 pub struct Session {
     docs: Documents
@@ -20,8 +32,6 @@ pub struct Session {
     project: Project
     ledger: Ledger
     std_sources: StdSources
-    # Whether the client shows places in other files next to a diagnostic.
-    with_related: bool
     # Messages for the client, in order.
     outbox: list<str>
     # For the log.
@@ -29,43 +39,52 @@ pub struct Session {
 }
 
 impl Session {
-    # `with_version`: the client wants to know which version a diagnostic is about.
+    # `with_related` and `with_version` as in `Ledger`.
     pub fn new(folders: list<Folder>, project: Project, with_related: bool, with_version: bool) -> Self {
         return Session(
             docs=Documents.new(folders),
             jobs=Work.new(),
             project=project,
-            ledger=Ledger.new(with_version),
+            ledger=Ledger.new(with_related, with_version),
             std_sources=StdSources.production(),
-            with_related=with_related,
             outbox=[],
             notes=[],
         );
     }
 
     # What exists has changed, on disk or in the editor, so any `import` may lead to
-    # another file from now on.
+    # another file from now on, and any path as well.
     pub fn files_changed(self, now: int) {
+        self.docs.locate();
         self.project.find_entries(self.docs, self.jobs, self.notes);
         let removed = self.project.match_documents(self.docs, self.jobs, now);
         self.jobs.mark_all(now);
         self.publish(self.drop_roots(removed));
     }
 
-    # Gives the document `uri` the text `text`, whether it was open or not. `damaged` as
-    # in `Document`.
-    pub fn put(self, uri: str, version: int | None, text: str, damaged: bool, now: int) {
-        let is_new = uri not in self.docs.by_uri;
-        let document = self.docs.put(uri, version, text, damaged);
+    # The editor has opened the document `uri`. `damaged` as in `Document`.
+    pub fn open(self, uri: str, version: int | None, text: str, damaged: bool, now: int) {
+        let document = self.docs.open(uri, version, text, damaged);
         if document is Err {
-            self.notes.append(f"ignored: {uri}: {document}");
+            self.notes.append(f"ignored: {uris.shown(uri)}: {document}");
             return;
         }
-        if is_new {
-            self.files_changed(now);
-        } else {
-            self.jobs.mark_loading(document.id(), now);
+        self.files_changed(now);
+    }
+
+    # The document `uri` has another text. If it was never opened, it is now.
+    pub fn change(self, uri: str, version: int | None, text: str, damaged: bool, now: int) {
+        let document = self.docs.by_uri.get(uri);
+        if document is None {
+            self.open(uri, version, text, damaged, now);
+            return;
         }
+        if is_late(document.version, version) {
+            self.notes.append(f"ignored: {document.label()}: a change to a version that is not newer");
+            return;
+        }
+        self.docs.change(document, version, text, damaged);
+        self.jobs.mark_loading(document.id(), now);
     }
 
     pub fn close(self, uri: str, now: int) {
@@ -79,7 +98,7 @@ impl Session {
     # Checks `root`, and says what was done.
     pub fn check(self, root: Root, now: int) -> str {
         root.dirty = False;
-        let outcome = analysis.check_root(root, self.docs, self.std_sources, self.with_related);
+        let outcome = analysis.check_root(root, self.docs, self.std_sources);
         for note in outcome.notes {
             self.notes.append(note);
         }
@@ -87,18 +106,19 @@ impl Session {
         for id in self.ledger.files_of(root.id) {
             files.add(id);
         }
-        root.loaded = {root.own};
+        # An entry that cannot be read has loaded nothing, so it does not cover any document
+        # either. Of any other root the own file is there: it is open.
+        root.loaded = set();
         for id in outcome.files {
             files.add(id);
             root.loaded.add(id);
         }
-        # Nobody has said that these files are different now, so the other roots that have
-        # them do not know.
-        for id in self.ledger.record(root.id, outcome.files) {
-            for other in self.jobs.all() {
-                if other.id != root.id and id in other.loaded {
-                    other.mark(now);
-                }
+        # Nobody has said that these files are different now, or gone, so the other roots
+        # that have them do not know.
+        let gone = [id for id in self.ledger.lost(root.id, outcome.files) if self.is_gone(id, root)];
+        for id in self.ledger.record(root.id, outcome.files) + gone {
+            for other in self.jobs.others_with(id, root) {
+                other.mark(now);
             }
         }
         let mut dropped: set<str> = set();
@@ -107,7 +127,19 @@ impl Session {
         }
         self.publish(sets.set_str_union(files, dropped));
         let from_dir = if root.kind == RootKind.Text { "" } else { f" from {outcome.dir}" };
-        return f"{root.id}{from_dir}: {len(outcome.files)} files, {outcome.found} diagnostics";
+        return f"{root.label}{from_dir}: {len(outcome.files)} files, {outcome.found} diagnostics";
+    }
+
+    # Whether the file `id`, which `root` does not load any more, cannot be read as before.
+    # That only matters while another root has it.
+    fn is_gone(self, id: str, root: Root) -> bool {
+        if len(self.jobs.others_with(id, root)) == 0 {
+            return False;
+        }
+        match nofollow.read(id) {
+            ReadResult.Text(identity=_, content=content) => { return self.ledger.disk.get(id) != content; }
+            _ => { return True; }
+        }
     }
 
     # Forgets what these roots found. Returns the files that this is about.

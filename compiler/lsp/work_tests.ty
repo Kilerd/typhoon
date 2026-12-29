@@ -6,12 +6,13 @@ import loader.provider.MemoryProvider;
 import loader.provider.SourceProvider;
 import diag.source_map;
 import diag.types as diag_types;
-import lsp.documents;
-import lsp.documents.Folder;
 import lsp.json;
 import lsp.project;
 import lsp.project.Project;
 import lsp.session.Session;
+import lsp.tests_play.folders;
+import lsp.tests_play.roots;
+import lsp.tests_play.settle;
 import lsp.tests_support.Files;
 import lsp.tests_support.check_int;
 import lsp.tests_support.check_text;
@@ -51,7 +52,7 @@ fn some_roots(names: list<str>) -> Work {
 
 fn test_schedule() {
     let jobs = some_roots(["a", "b", "c"]);
-    let (a, b, c) = (jobs.roots["File:a"], jobs.roots["File:b"], jobs.roots["File:c"]);
+    let (a, b, c) = (jobs.all()[0], jobs.all()[1], jobs.all()[2]);
     check_int(jobs.wait_ms(0), -1, "without work there is nothing to wait for");
     check_text(due(jobs, [0, 5000]), "- -", "nothing is due without a change");
 
@@ -99,8 +100,8 @@ fn test_schedule() {
 
     # A change of a file concerns the roots that have it.
     let shared = some_roots(["x", "y", "z"]);
-    shared.roots["File:x"].loaded.add("u");
-    shared.roots["File:z"].loaded.add("u");
+    shared.all()[0].loaded.add("u");
+    shared.all()[2].loaded.add("u");
     shared.mark_loading("u", 0);
     let dirty = " ".join([root.logical for root in shared.all() if root.dirty]);
     check_text(dirty, "x z", "the roots with a changed file");
@@ -186,10 +187,6 @@ fn test_entry_paths() {
     check_text(" ".join(none), "`entries` is not a list", "which is said");
 }
 
-fn folders(files: Files, names: list<str>) -> list<Folder> {
-    return [documents.folder_at(uri.from_path(files.path(name))).expect("a folder") for name in names];
-}
-
 fn entries(paths: list<str>) -> Project {
     return Project(entries=[project.Entry(path=path, found=False) for path in paths]);
 }
@@ -200,32 +197,8 @@ fn start(files: Files, folder_names: list<str>, entry_paths: list<str>) -> Sessi
     return session;
 }
 
-# Checks everything that there is to check, as time goes by.
-pub fn settle(session: Session) {
-    let mut now = ms(1000000);
-    while True {
-        let root = session.jobs.next(now);
-        if root is None {
-            return;
-        }
-        let _ = session.check(root, now);
-        now += ms(work.MAX_STALE_MS);
-    }
-}
-
 fn open(session: Session, files: Files, name: str, text: str) {
-    session.put(uri.from_path(files.path(name)), 1, text, False, 0);
-}
-
-# Every root with the files it has loaded, below the directory of the test.
-fn roots(session: Session, files: Files) -> str {
-    let out: list<str> = [];
-    let below = f"{files.root}/";
-    for root in session.jobs.all() {
-        let loaded = " ".join(sorted([id.replace(below, "") for id in root.loaded]));
-        out.append(f"{root.id}[{loaded}]".replace(below, ""));
-    }
-    return " | ".join(out);
+    session.open(uri.from_path(files.path(name)), 1, text, False, 0);
 }
 
 # The messages of the diagnostics in `name`, whatever root they are from.
@@ -430,7 +403,7 @@ fn matching(files: Files) -> Result<None, str> {
     settle(session);
     want_text(roots(session, files), covered, "imported again")?;
     want_text(said(session, files, "p/util.ty"), wrong, "checked once")?;
-    want_text(" ".join(session.ledger.by_root.keys()), "Entry:" + files.path("p/main.ty"), "nothing left behind")?;
+    want(session.ledger.by_root.keys() == [session.jobs.all()[0].id], "nothing left behind")?;
 
     # Without `main` a program is wrong, and a file is not.
     open(session, files, "p/main.ty", "fn other() {}\n");

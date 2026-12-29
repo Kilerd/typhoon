@@ -1,0 +1,383 @@
+//! What `typhoon lsp` says while files and documents change under it: in the
+//! editor, on disk, or in one of them alone. And that what it says about a file
+//! is all that a check finds, neither more nor less.
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+use crate::compiler::{Compiler, repo_root};
+use crate::json::Json;
+use crate::lsp_client::{Client, Files, LIMIT, Options, uri};
+use crate::lsp_documents::{checked, formatted, shown_place, single_files};
+use crate::proc::run_text;
+use crate::run::{Test, tests};
+use crate::scratch::Scratch;
+use crate::terminal::open_terminal;
+
+pub(super) fn tests() -> Vec<Test> {
+    tests![
+        a_name_that_becomes_another_file_keeps_its_document,
+        an_entry_that_becomes_another_file_lets_go_of_the_old_one,
+        a_late_change_changes_nothing,
+        a_module_that_is_gone_is_gone_for_all,
+        places_in_other_files_are_never_old_ones,
+        names_in_another_case_are_as_the_volume_has_them,
+        a_session_works_on_a_terminal,
+        only_so_many_diagnostics_are_sent,
+        a_check_finds_what_the_command_line_shows,
+    ]
+}
+
+const WATCHED: &str = "workspace/didChangeWatchedFiles";
+
+/// What was ever sent about the document `uri`.
+fn ever_told<'a>(client: &'a Client, uri: &str) -> Vec<&'a [Json]> {
+    let about = |message: &&Json| message.at("params.uri").str() == uri;
+    let told = client.history.iter().filter(about);
+    told.map(|message| message.at("params.diagnostics").items())
+        .collect()
+}
+
+/// A module that uses `name`, which nothing has declared.
+fn wrong(name: &str) -> String {
+    format!("pub fn f() {{\n    {name};\n}}\n")
+}
+
+/// What is found in [`wrong`].
+fn undeclared(name: &str) -> String {
+    format!("1:4 cannot find value `{name}` in this scope")
+}
+
+// --- names and files ---
+
+/// The document stays what is checked, although its name was a link when it was
+/// opened and is a file with something else in it now.
+fn a_name_that_becomes_another_file_keeps_its_document(compiler: &Compiler) {
+    for told in [true, false] {
+        let files = Files::new(&[("a.ty", "fn main() {}\n")]);
+        symlink("a.ty", files.root.join("z.ty")).expect("a link");
+        let mut client = files.start(compiler, &[]);
+        let doc = files.uri("z.ty");
+        client.open(&doc, 1, "fn main() {}\n");
+        client.wait_for_log("checked ");
+
+        fs::remove_file(files.root.join("z.ty")).expect("remove the link");
+        files.write("z.ty", "fn main() { wrong; }\n");
+        if told {
+            client.notify(WATCHED, r#"{"changes":[]}"#);
+        }
+        client.expect(&files.base(), &[]);
+        client.change(&doc, 2, "fn main() {}\n\n");
+        client.expect(&files.base(), &[]);
+        client.change(&doc, 3, "fn main() { mine; }\n");
+        let mine = "z.ty@3: 0:12 cannot find value `mine` in this scope";
+        client.expect(&files.base(), &[mine]);
+        client.change(&doc, 4, "fn main() {}\n");
+        client.expect(&files.base(), &[]);
+
+        let sent = ever_told(&client, &doc);
+        assert_eq!(sent.iter().map(|items| items.len()).max(), Some(1));
+        assert!(
+            !format!("{sent:?}").contains("`wrong`"),
+            "what is on disk was sent for the document: {sent:?}"
+        );
+        client.stop();
+    }
+}
+
+fn an_entry_that_becomes_another_file_lets_go_of_the_old_one(compiler: &Compiler) {
+    let bad = |name: &str| format!("fn main() {{\n    {name};\n}}\n");
+    let files = Files::new(&[("a.ty", ""), ("b.ty", &bad("in_b"))]);
+    let main = files.root.join("main.ty");
+    symlink("a.ty", &main).expect("a link");
+    let mut client = files.start(compiler, &["main.ty"]);
+    let doc = files.uri("a.ty");
+    client.open(&doc, 1, &bad("one"));
+    let in_a = |version: i64, name: &str| format!("a.ty@{version}: {}", undeclared(name));
+    client.expect(&files.base(), &[&in_a(1, "one")]);
+
+    fs::remove_file(&main).expect("remove the link");
+    symlink("b.ty", &main).expect("a link");
+    client.notify(WATCHED, r#"{"changes":[]}"#);
+    let in_b = format!("b.ty: {}", undeclared("in_b"));
+    client.expect(&files.base(), &[&in_a(1, "one"), &in_b]);
+    client.change(&doc, 2, &bad("two"));
+    client.expect(&files.base(), &[&in_a(2, "two"), &in_b]);
+    client.stop();
+}
+
+/// On a volume that does not tell `U.ty` from `u.ty`, both are one file, and the
+/// text in the editor is that of the module, whatever name it was opened with.
+/// Anywhere else they are two.
+fn names_in_another_case_are_as_the_volume_has_them(compiler: &Compiler) {
+    let main = "import dir.u;\n\nfn main() {\n    u.f();\n}\n";
+    let files = Files::new(&[("dir/u.ty", &wrong("on_disk")), ("main.ty", main)]);
+    let same = files.root.join("DIR/U.ty").exists();
+    println!("names in another case are the same: {same}");
+    let base = files.base();
+    let on_disk = format!("dir/u.ty: {}", undeclared("on_disk"));
+    let mut client = files.start(compiler, &["main.ty"]);
+    client.expect(&base, &[&on_disk]);
+
+    let doc = files.uri("DIR/U.ty");
+    let edited = |version: i64| {
+        let name = format!("v{version}");
+        (
+            wrong(&name),
+            format!("DIR/U.ty@{version}: {}", undeclared(&name)),
+        )
+    };
+    for version in [1, 2] {
+        let (text, found) = edited(version);
+        if version == 1 {
+            client.open(&doc, version, &text);
+        } else {
+            client.change(&doc, version, &text);
+        }
+        if same {
+            client.expect(&base, &[&found]);
+        } else {
+            client.expect(&base, &[&found, &on_disk]);
+        }
+    }
+    client.close(&doc);
+    client.expect(&base, &[&on_disk]);
+    client.stop();
+}
+
+// --- old texts ---
+
+fn a_late_change_changes_nothing(compiler: &Compiler) {
+    let mut client = Client::start(compiler, &[], &[]);
+    let doc = "untitled:a";
+    let last = "fn  main() {}\n";
+    client.open(doc, 1, "fn main() { one; }\n");
+    client.expect(
+        "",
+        &["untitled:a@1: 0:12 cannot find value `one` in this scope"],
+    );
+    client.change(doc, 3, last);
+    client.expect("", &[]);
+    for version in [2, 3] {
+        client.change(doc, version, "fn main() { two; }\n");
+    }
+    client.expect("", &[]);
+    assert_eq!(client.published[doc].version, Some(3));
+    assert_eq!(
+        formatted(&mut client, doc, last),
+        ("fn main() {}\n".to_owned(), 1)
+    );
+    client.wait_for_log("ignored: untitled:#1: a change to a version that is not newer");
+
+    // Another document by the same name starts over.
+    client.close(doc);
+    client.open(doc, 1, "fn main() { again; }\n");
+    client.expect(
+        "",
+        &["untitled:a@1: 0:12 cannot find value `again` in this scope"],
+    );
+    client.stop();
+}
+
+/// Only one of the two programs is changed, and nobody tells the server about the
+/// files on disk.
+fn a_module_that_is_gone_is_gone_for_all(compiler: &Compiler) {
+    let main = "import u;\n\nfn main() {\n    u.f();\n}\n";
+    let files = Files::new(&[("a.ty", main), ("b.ty", main), ("u.ty", &wrong("x"))]);
+    let mut client = files.start(compiler, &["a.ty", "b.ty"]);
+    let a = files.uri("a.ty");
+    client.open(&a, 1, main);
+    client.expect(&files.base(), &[&format!("u.ty: {}", undeclared("x"))]);
+    fs::remove_file(files.root.join("u.ty")).expect("remove a file");
+    client.change(&a, 2, &format!("{main}\n"));
+    client.expect(
+        &files.base(),
+        &[
+            "a.ty@2: 0:7 cannot find module `u`",
+            "b.ty: 0:7 cannot find module `u`",
+        ],
+    );
+    client.stop();
+}
+
+/// For a client that does not show places in other files next to a diagnostic,
+/// they are a part of its text. Two programs find the same thing, one of them
+/// after a line was put before the place in the other file.
+fn places_in_other_files_are_never_old_ones(compiler: &Compiler) {
+    let main = "import u;\n\nfn main() {}\n";
+    let files = Files::new(&[
+        ("a.ty", main),
+        ("b.ty", main),
+        ("u.ty", "import v.f;\n"),
+        ("v.ty", "fn f() {}\n"),
+    ]);
+    let options = Options {
+        debug: true,
+        ..Options::default()
+    };
+    let mut client = Client::spawn(compiler, &options);
+    let params = format!(
+        r#"{{"capabilities":{{}},"rootUri":"{}","initializationOptions":{{"entries":["a.ty","b.ty"]}}}}"#,
+        uri(&files.root)
+    );
+    client.ask("initialize", &params);
+    client.notify("initialized", "{}");
+    let private = "u.ty: 0:7 function `f` is private to module `v`";
+    client.expect(&files.base(), &[private]);
+
+    let v = files.uri("v.ty");
+    client.open(&v, 1, "fn f() {}\n");
+    for version in 2..6 {
+        let lines = "\n".repeat(usize::try_from(version).expect("a small number"));
+        client.change(&v, version, &format!("{lines}fn f() {{}}\n"));
+        client.expect(&files.base(), &[private]);
+    }
+    let sent = ever_told(&client, &files.uri("u.ty"));
+    for items in &sent {
+        assert_eq!(items.len(), 1, "one thing, twice: {sent:?}");
+    }
+    let last = sent.last().expect("a message")[0].get("message").str();
+    assert!(last.contains("v.ty:6:"), "{last}");
+    assert!(sent[0][0].get("message").str().contains("v.ty:1:"));
+    client.stop();
+}
+
+// --- another kind of pipe ---
+
+fn a_session_works_on_a_terminal(compiler: &Compiler) {
+    let (outer, inner) = open_terminal();
+    let mut client = Client::spawn_on_terminal(compiler, outer, inner);
+    let answer = client.initialize(&[], &[]);
+    assert_eq!(answer.at("result.serverInfo.name").str(), "typhoon");
+    // More than a terminal keeps for its reader, in both directions.
+    let long = "# 中\n".repeat(4096);
+    let text = format!("{long}fn  main() {{\n    wrong;\n}}\n");
+    client.open("untitled:a", 1, &text);
+    client.expect(
+        "",
+        &["untitled:a@1: 4097:4 cannot find value `wrong` in this scope"],
+    );
+    let right = text.replace("fn  ", "fn ");
+    assert_eq!(formatted(&mut client, "untitled:a", &text), (right, 1));
+    client.change("untitled:a", 2, "fn main() {}\n");
+    client.expect("", &[]);
+    client.stop();
+}
+
+// --- all that there is ---
+
+fn only_so_many_diagnostics_are_sent(compiler: &Compiler) {
+    let files = Files::new(&[]);
+    let mut client = files.start(compiler, &[]);
+    let doc = files.uri("a.ty");
+    for (version, count) in [(1, 200), (2, 201), (3, 250)] {
+        let lines: String = (0..count).map(|i| format!("    x{i};\n")).collect();
+        let text = format!("fn main() {{\n{lines}}}\n");
+        files.write("a.ty", &text);
+        let found = checked(compiler, &files.root, "a.ty");
+        assert_eq!(found.len(), count);
+        client.change(&doc, version, &text);
+        let sent = &client.wait_for_version(&doc, version).items;
+        assert_eq!(sent.len(), 200, "of {count}");
+        let kept = if count == 200 { 200 } else { 199 };
+        for (item, (row, column, message)) in sent.iter().zip(&found).take(kept) {
+            assert_eq!(*item, format!("{}:{} {message}", row - 1, column - 1));
+        }
+        if count > kept {
+            let rest = format!(
+                "200:4 {} more diagnostics in this file are not shown",
+                count - kept
+            );
+            assert_eq!(sent[kept], rest);
+        }
+    }
+    client.stop();
+}
+
+/// Prints everything that a check of each file finds, before any of it is put
+/// together or left out: the file, the line, the column, and the first line of
+/// the message.
+const ITEMS: &str = r#"import std.env;
+import std.fs;
+
+import lsp.analysis;
+import lsp.documents.Documents;
+import lsp.positions.PlaceIndex;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import stdsrc.mod.StdSources;
+
+fn main() {
+    let docs = Documents.new([]);
+    let std_sources = StdSources.production();
+    for path in env.args() {
+        let root = Root.new(RootKind.Entry, path, "/", path);
+        let outcome = analysis.check_root(root, docs, std_sources);
+        for id in outcome.files {
+            let index = PlaceIndex.new(fs.read_text(id).expect("the file").encode());
+            for item in outcome.files[id].items {
+                let (line, column) = index.place(item.start);
+                let first = item.message.split("\n")[0];
+                print(f"{id}\t{line}\t{column}\t{first}");
+            }
+        }
+    }
+}
+"#;
+
+/// For every case in one file, the items of a check are those of the command
+/// line, one for one. The server is not asked here: it leaves out what is there
+/// twice.
+fn a_check_finds_what_the_command_line_shows(compiler: &Compiler) {
+    let dir = Scratch::new("lsp-items");
+    for entry in fs::read_dir(repo_root().join("compiler")).expect("the compiler") {
+        let entry = entry.expect("a directory");
+        if entry.file_type().expect("its kind").is_dir() {
+            symlink(entry.path(), dir.join(&entry.file_name().to_string_lossy())).expect("a link");
+        }
+    }
+    let (source, program) = (dir.join("items.ty"), dir.join("items"));
+    fs::write(&source, ITEMS).expect("write the program");
+    compiler
+        .build(&source, &program, &["-O0"])
+        .unwrap_or_else(|err| panic!("it did not compile:\n{err}"));
+
+    let cases = single_files(compiler);
+    let root = fs::canonicalize(repo_root().join("tests/fail")).expect("canonicalize");
+    let mut cmd = std::process::Command::new(&program);
+    cmd.args(cases.iter().map(|(name, _)| root.join(name)));
+    let (code, out, err) = run_text(&mut cmd, 4 * LIMIT);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let mut found: Vec<(&Path, usize, usize, &str)> = Vec::new();
+    for line in out.lines() {
+        let mut parts = line.splitn(4, '\t');
+        let mut part = || parts.next().expect("four parts");
+        let (path, row, column) = (Path::new(part()), part(), part());
+        let number = |digits: &str| digits.parse().expect("a number");
+        found.push((path, number(row), number(column), part()));
+    }
+    let mut total = 0;
+    for (name, expected) in &cases {
+        let path = root.join(name);
+        let text = fs::read_to_string(&path).expect("a case");
+        let lines = text.lines().count();
+        let mut items: Vec<_> = found
+            .iter()
+            .filter(|item| item.0 == path)
+            .map(|&(_, row, column, message)| {
+                let at_end = row > 1 && row > lines;
+                let (row, column) = if at_end {
+                    shown_place(&text, row - 1, 0)
+                } else {
+                    (row, column)
+                };
+                (row, column, message.to_owned())
+            })
+            .collect();
+        items.sort_unstable();
+        assert_eq!(&items, expected, "{name}");
+        total += items.len();
+    }
+    assert_eq!(total, found.len(), "something is wrong in another file");
+}

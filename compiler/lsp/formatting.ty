@@ -69,7 +69,11 @@ pub fn difference(old: str, new: str) -> TextEdit | None {
 }
 
 # The edit that formats `text`, or `None` when it is formatted already. The error tells
-# why it cannot be; a syntax error is one.
+# why it cannot be, without any of the text; a syntax error is one.
 pub fn format(text: str) -> Result<TextEdit | None, str> {
+    if "\0" in text {
+        # `typhoon fmt` refuses it as well. The escape `\0` in a literal is no such character.
+        return Err("it has a NUL character");
+    }
     return Ok(difference(text, fmt_mod.format_text(text)?));
 }

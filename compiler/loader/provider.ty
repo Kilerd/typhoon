@@ -295,16 +295,25 @@ pub struct OverlayProvider {
     disk: ProjectDisk
     # By the path without links, see `support.path.path_key`.
     files: dict<str, str>
+    # Paths of open files that are not looked up: which of `files` they are is known from
+    # when they were opened, whatever is at the path by now.
+    pinned: dict<str, str>
 }
 
 impl OverlayProvider {
     pub fn new(disk: ProjectDisk, files: dict<str, str>) -> Self {
-        return OverlayProvider(disk=disk, files=files);
+        let pinned: dict<str, str> = {};
+        return OverlayProvider(disk=disk, files=files, pinned=pinned);
+    }
+
+    # The path without links, or why nothing may be read there.
+    pub fn key_of(self, path: str) -> Result<str, str> {
+        return if path in self.pinned { Ok(self.pinned[path]) } else { self.disk.key_of(path) };
     }
 
     # Whether a file may be read does not depend on whether it happens to be open.
     pub fn read_file(self, file_path: str) -> Result<str, str> {
-        let key = self.disk.key_of(file_path)?;
+        let key = self.key_of(file_path)?;
         if key in self.files {
             return Ok(self.files[key]);
         }

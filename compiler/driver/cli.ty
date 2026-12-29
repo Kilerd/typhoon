@@ -139,6 +139,27 @@ fn dump_command(name: str, about: str) -> Spec {
     );
 }
 
+# The only command that is about no file.
+fn lsp_command() -> Spec {
+    return Spec(
+        name="lsp",
+        about="Serve an editor with the language server protocol, on stdin and stdout",
+        usage="lsp [OPTIONS]",
+        options=[
+            long_opt("--stdio", "", "Changes nothing: there is no other way to connect"),
+            long_opt("--version", "", "Print version"),
+        ],
+        forwards=False,
+        hidden=False,
+        many_positional=False,
+        positional_label="",
+        positional_help="",
+        needs_file=False,
+        note="Messages use stdout, logs use stderr; diagnostics are never coloured.\n"
+            + "The two must stay apart: with `2>&1`, the log ends up among the messages.",
+    );
+}
+
 # The commands, in the order the help lists them.
 fn commands() -> list<Spec> {
     return [
@@ -208,23 +229,7 @@ fn commands() -> list<Spec> {
             positional_label="<PATH>...",
             positional_help="A `.ty` file or directory to format (use `-` to format stdin)",
         ),
-        Spec(
-            name="lsp",
-            about="Serve an editor with the language server protocol, on stdin and stdout",
-            usage="lsp [OPTIONS]",
-            options=[
-                long_opt("--stdio", "", "Changes nothing: there is no other way to connect"),
-                long_opt("--version", "", "Print version"),
-            ],
-            forwards=False,
-            hidden=False,
-            many_positional=False,
-            positional_label="",
-            positional_help="",
-            needs_file=False,
-            note="Messages use stdout, logs use stderr; diagnostics are never coloured.\n"
-                + "The two must stay apart: with `2>&1`, the log ends up among the messages.",
-        ),
+        lsp_command(),
         dump_command("dump-tokens", "Print the tokens of a source file"),
         dump_command("dump-ast", "Print the syntax tree of a source file"),
         dump_command("dump-hir", "Print the typed form of a program"),

@@ -6,10 +6,13 @@
 import diag.source_map;
 import diag.types as diag_types;
 
-# A place in another file, or in the same one, that a diagnostic also points at.
+# A place in another file, or in the same one, that a diagnostic also points at. How it
+# is shown depends on the client, and whether it is, on the text that the file has by then.
 pub struct Related {
     # The file, by `Document.id()`.
     file: str
+    # How a message calls it.
+    name: str
     start: int
     end: int
     message: str
@@ -31,8 +34,6 @@ pub struct FileTable {
     ids: list<str | None>
     # How a message calls them.
     names: list<str>
-    # Whether the client shows `relatedInformation`.
-    with_related: bool
 }
 
 impl FileTable {
@@ -42,24 +43,22 @@ impl FileTable {
         return if file < 0 or file >= len(self.ids) { None } else { self.ids[file] };
     }
 
-    # `a/b.ty:3:7`, counted as the command line does.
+    # `<std>/a.ty:3:7`, counted as the command line does.
     fn place(self, label: diag_types.Label) -> str {
         let file = diag_types.span_file(label.span);
         let (line, column) = self.sources.line_col(file, diag_types.span_start(label.span));
         return f"{self.names[file]}:{line}:{column}";
     }
 
-    # The place of `label` for the client to show, if it can.
+    # The place of `label`, if it is in a file that the editor can show.
     fn related(self, label: diag_types.Label) -> Related | None {
-        if not self.with_related {
-            return None;
-        }
         let file = self.id_of(label);
         if file is None {
             return None;
         }
         let (_, start, end) = label.span;
-        return Related(file=file, start=start, end=end, message=label.message);
+        let name = self.names[diag_types.span_file(label.span)];
+        return Related(file=file, name=name, start=start, end=end, message=label.message);
     }
 
     fn is_known(self, label: diag_types.Label) -> bool {

@@ -4,8 +4,6 @@
 # file of a program, so the directory has to be worked out: it is the one, from that of
 # the file upwards, that has the most of what the file imports.
 
-import std.fs;
-
 import ast.items.Module;
 import diag.types as diag_types;
 import loader.provider.EntryKind;
@@ -13,12 +11,13 @@ import loader.provider.SourceProvider;
 import lsp.documents.Document;
 import lsp.documents.Documents;
 import lsp.json.JsonValue;
-import lsp.work;
 import lsp.work.Root;
 import lsp.work.RootKind;
 import lsp.work.Work;
 import parser.mod as parser_mod;
 import stdsrc.mod as stdsrc_mod;
+import support.nofollow;
+import support.nofollow.InspectResult;
 import support.path as path_util;
 
 const SUFFIX: str = ".ty";
@@ -84,23 +83,37 @@ impl Project {
         }
     }
 
+    # The first folder that has the file is the one that is meant. Whether it has is not
+    # asked of anything outside: a link that leads there is refused, whatever is there.
     fn find_entry(self, entry: Entry, docs: Documents, jobs: Work, notes: list<str>) {
         for folder in docs.folders {
             let logical = path_util.join(folder.key, entry.path);
             let key = path_util.path_key(logical);
-            if not is_open(docs, key) and not fs.is_file(logical) {
-                continue;
-            }
-            # The first folder that has the file is the one that is meant.
             if key is Err {
                 notes.append(f"the entry `{entry.path}` is ignored: {key}");
-            } else if not path_util.is_within(folder.key, key) {
-                notes.append(f"the entry `{entry.path}` is ignored: it is outside the workspace folder {folder.key}");
-            } else {
-                entry.found = True;
-                jobs.add(Root.new(RootKind.Entry, logical, folder.key, key));
+                return;
             }
-            return;
+            if not path_util.is_within(folder.key, key) {
+                notes.append(f"the entry `{entry.path}` is ignored: it is outside the workspace folder {folder.key}");
+                return;
+            }
+            let mut found = docs.effective(key) is not None;
+            if not found {
+                match nofollow.inspect_path(key) {
+                    InspectResult.File(dev=_, ino=_) => { found = True; }
+                    InspectResult.Symlink => {
+                        notes.append(f"the entry `{entry.path}` is ignored: it is a broken symbolic link");
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if found {
+                entry.found = True;
+                # An entry that is named twice is one root.
+                jobs.add(Root.new(RootKind.Entry, logical, folder.key, key));
+                return;
+            }
         }
         notes.append(f"the entry `{entry.path}` is in none of the workspace folders yet");
     }
@@ -111,11 +124,10 @@ impl Project {
     # Which files an entry loads changes with every `import`, so this is done after each
     # check of one, and when documents come and go.
     pub fn match_documents(self, docs: Documents, jobs: Work, now: int) -> list<str> {
-        let covered = work.loaded_by(jobs, RootKind.Entry);
         let wanted: dict<str, Root> = {};
         for text_uri in docs.by_uri {
             let document = docs.by_uri[text_uri];
-            if document.id() not in covered {
+            if not jobs.is_covered(document.id()) {
                 let root = root_of(document);
                 wanted[root.id] = root;
             }
@@ -138,16 +150,13 @@ impl Project {
     }
 }
 
-fn is_open(docs: Documents, key: Result<str, str>) -> bool {
-    if key is Err {
-        return False;
-    }
-    return docs.effective(key) is not None;
-}
-
 fn root_of(document: Document) -> Root {
     let kind = if document.key is None { RootKind.Text } else { RootKind.File };
-    return Root.new(kind, document.logical, document.boundary, document.id());
+    let root = Root.new(kind, document.logical, document.boundary, document.id());
+    if kind == RootKind.Text {
+        root.label = f"{kind.name}:{document.label()}";
+    }
+    return root;
 }
 
 # How a file is loaded: as the module `module_path` of the tree below `dir`, or, without

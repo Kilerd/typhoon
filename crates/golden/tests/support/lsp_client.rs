@@ -7,9 +7,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStderr, ChildStdin, ChildStdout, ExitStatus, Stdio};
+use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -46,9 +47,54 @@ pub(super) struct Published {
     pub(super) items: Vec<String>,
 }
 
+/// What the thread that writes to the server has to do.
+enum Job {
+    /// Writes this once.
+    Once(Vec<u8>),
+    /// Writes this again and again, until the flag is set.
+    Until(Vec<u8>, Arc<AtomicBool>),
+}
+
+/// The stdin of the server, which a thread of its own writes to: a server that
+/// does not read keeps that thread waiting, but not the test.
+struct Input {
+    todo: mpsc::Sender<Job>,
+    done: mpsc::Receiver<io::Result<()>>,
+}
+
+impl Input {
+    fn new(mut stdin: impl Write + Send + 'static) -> Input {
+        let (todo, jobs) = mpsc::channel();
+        let (tx, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            for job in jobs {
+                let written = match job {
+                    Job::Once(bytes) => stdin.write_all(&bytes),
+                    Job::Until(bytes, stop) => {
+                        let mut written = Ok(());
+                        while written.is_ok() && !stop.load(Ordering::Relaxed) {
+                            written = stdin.write_all(&bytes);
+                        }
+                        written
+                    }
+                };
+                if tx.send(written).is_err() {
+                    break;
+                }
+            }
+            // Whoever waits for the thread to end finds stdin closed.
+            drop(stdin);
+            drop(tx);
+        });
+        Input { todo, done }
+    }
+}
+
 pub(super) struct Client {
     child: KillOnDrop,
-    stdin: Option<ChildStdin>,
+    /// How long it waits for anything that has to come.
+    pub(super) limit: Duration,
+    stdin: Option<Input>,
     stderr: Option<ChildStderr>,
     frames: mpsc::Receiver<Result<Json, String>>,
     log: Arc<Mutex<Vec<u8>>>,
@@ -57,6 +103,28 @@ pub(super) struct Client {
     pub(super) published: BTreeMap<String, Published>,
     /// Every message with diagnostics, in order.
     pub(super) history: Vec<Json>,
+}
+
+/// What comes next from the server.
+enum Ending {
+    Message(Json),
+    /// Nothing in time.
+    Late,
+    /// The end of stdout.
+    Closed,
+}
+
+/// The outer side of a terminal. Once nobody has the inner side open any more,
+/// Linux reports an error there, and macOS the end.
+struct Terminal(File);
+
+impl Read for Terminal {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.read(buf) {
+            Err(err) if err.raw_os_error() == Some(libc::EIO) => Ok(0),
+            read => read,
+        }
+    }
 }
 
 /// `body` as a frame.
@@ -129,7 +197,10 @@ fn read_frame(stream: &mut impl BufRead) -> Result<Option<Json>, String> {
 }
 
 /// Reads at most `limit` frames of `stdout` on a thread of its own.
-fn spawn_frame_reader(stdout: ChildStdout, limit: usize) -> mpsc::Receiver<Result<Json, String>> {
+fn spawn_frame_reader(
+    stdout: impl Read + Send + 'static,
+    limit: usize,
+) -> mpsc::Receiver<Result<Json, String>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut stream = BufReader::new(stdout);
@@ -152,19 +223,47 @@ fn spawn_frame_reader(stdout: ChildStdout, limit: usize) -> mpsc::Receiver<Resul
 }
 
 impl Client {
-    pub(super) fn spawn(compiler: &Compiler, options: &Options) -> Client {
+    /// The command that starts a server, with everything but its stdin and stdout.
+    fn command(compiler: &Compiler, debug: bool) -> Command {
         let mut cmd = compiler.command();
         cmd.arg("lsp")
             .env_remove("TYPHOON_LSP_LOG")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if options.debug {
+        if debug {
             cmd.env("TYPHOON_LSP_LOG", "debug");
         }
+        cmd
+    }
+
+    pub(super) fn spawn(compiler: &Compiler, options: &Options) -> Client {
+        let mut cmd = Client::command(compiler, options.debug);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = spawn_with_default_signals(&mut cmd, None);
-        let stdin = child.stdin.take();
+        let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
+        Client::with(child, stdin, stdout, options)
+    }
+
+    /// A server whose stdin and stdout are both the terminal `inner`, of which
+    /// `outer` is the other side.
+    pub(super) fn spawn_on_terminal(compiler: &Compiler, outer: File, inner: File) -> Client {
+        let mut cmd = Client::command(compiler, true);
+        cmd.stdin(inner.try_clone().expect("another handle"))
+            .stdout(inner);
+        let child = spawn_with_default_signals(&mut cmd, None);
+        // `cmd` still has the inner side open, and that would never end.
+        drop(cmd);
+        let input = outer.try_clone().expect("another handle");
+        Client::with(child, input, Terminal(outer), &Options::default())
+    }
+
+    /// The client of a server that runs already, on these two ends of its pipes.
+    pub(super) fn with(
+        mut child: KillOnDrop,
+        stdin: impl Write + Send + 'static,
+        stdout: impl Read + Send + 'static,
+        options: &Options,
+    ) -> Client {
         let mut stderr = child.stderr.take();
         let log = Arc::new(Mutex::new(Vec::new()));
         if !options.hold_stderr {
@@ -179,7 +278,8 @@ impl Client {
         }
         Client {
             child,
-            stdin,
+            limit: LIMIT,
+            stdin: Some(Input::new(stdin)),
             stderr,
             frames: spawn_frame_reader(stdout, options.frames.unwrap_or(usize::MAX)),
             log,
@@ -206,11 +306,37 @@ impl Client {
         answer
     }
 
+    /// Gives the writing thread something to do, and waits until it is done. It
+    /// has `limit`; after that the server is killed, which also ends a write that
+    /// is still waiting, and then the test fails.
+    fn write_within(&mut self, job: Job) -> io::Result<()> {
+        let input = self.stdin.as_ref().expect("stdin is open");
+        input.todo.send(job).expect("the writing thread");
+        self.written()
+    }
+
+    fn written(&mut self) -> io::Result<()> {
+        let input = self.stdin.as_ref().expect("stdin is open");
+        match input.done.recv_timeout(self.limit) {
+            Ok(written) => written,
+            Err(why) => {
+                self.kill();
+                panic!("the server does not read: {why}; the log is {}", self.log());
+            }
+        }
+    }
+
+    fn kill(&mut self) {
+        // It may have ended by itself.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     /// Writes `bytes` as they are.
+    #[track_caller]
     pub(super) fn write(&mut self, bytes: &[u8]) {
-        let stdin = self.stdin.as_mut().expect("stdin is open");
-        stdin.write_all(bytes).expect("write to the server");
-        stdin.flush().expect("write to the server");
+        let written = self.write_within(Job::Once(bytes.to_vec()));
+        written.expect("write to the server");
     }
 
     pub(super) fn send(&mut self, body: &str) {
@@ -233,12 +359,12 @@ impl Client {
 
     /// The next message that is no notification.
     pub(super) fn answer(&mut self) -> Json {
-        let deadline = Instant::now() + LIMIT;
+        let deadline = Instant::now() + self.limit;
         loop {
             let message = self.next(deadline).unwrap_or_else(|| {
                 panic!("no answer; the log is {}", self.log());
             });
-            if *message.get("method") == Json::Null {
+            if message.find("method").is_none() {
                 return message;
             }
         }
@@ -246,24 +372,38 @@ impl Client {
 
     /// The next message, or `None` once `deadline` has passed. Diagnostics are
     /// kept as well.
+    #[track_caller]
     pub(super) fn next(&mut self, deadline: Instant) -> Option<Json> {
+        match self.next_or_end(deadline) {
+            Ending::Message(message) => Some(message),
+            Ending::Late => None,
+            Ending::Closed => panic!("the server has closed stdout; the log is {}", self.log()),
+        }
+    }
+
+    #[track_caller]
+    fn next_or_end(&mut self, deadline: Instant) -> Ending {
         let left = deadline.saturating_duration_since(Instant::now());
         let message = match self.frames.recv_timeout(left) {
             Ok(Ok(message)) => message,
             Ok(Err(why)) => panic!("{why}; the log is {}", self.log()),
-            Err(RecvTimeoutError::Timeout) => return None,
-            Err(RecvTimeoutError::Disconnected) => {
-                panic!("the server has closed stdout; the log is {}", self.log())
-            }
+            Err(RecvTimeoutError::Timeout) => return Ending::Late,
+            Err(RecvTimeoutError::Disconnected) => return Ending::Closed,
         };
-        if *message.get("method") != Json::Null {
-            assert_eq!(
-                message.get("method").str(),
-                "textDocument/publishDiagnostics"
-            );
-            self.keep(&message);
+        assert_eq!(message.get("jsonrpc").str(), "2.0", "{message:?}");
+        match message.find("method") {
+            Some(method) => {
+                assert_eq!(method.str(), "textDocument/publishDiagnostics");
+                assert_eq!(message.find("id"), None, "{message:?}");
+                self.keep(&message);
+            }
+            None => {
+                let has = |name| message.find(name).is_some();
+                assert!(has("id"), "an answer to nothing: {message:?}");
+                assert!(has("result") != has("error"), "no answer: {message:?}");
+            }
         }
-        Some(message)
+        Ending::Message(message)
     }
 
     fn keep(&mut self, message: &Json) {
@@ -289,15 +429,14 @@ impl Client {
     }
 
     /// The end of stdout has come, or comes in time.
+    #[track_caller]
     pub(super) fn wait_for_end(&mut self) {
-        let deadline = Instant::now() + LIMIT;
+        let deadline = Instant::now() + self.limit;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.frames.recv_timeout(left) {
-                Ok(Ok(_)) => {}
-                Ok(Err(why)) => panic!("{why}"),
-                Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => panic!("stdout is still open"),
+            match self.next_or_end(deadline) {
+                Ending::Message(_) => {}
+                Ending::Closed => return,
+                Ending::Late => panic!("stdout is still open"),
             }
         }
     }
@@ -330,21 +469,15 @@ impl Client {
     /// to write one.
     #[track_caller]
     pub(super) fn flood_until_published(&mut self, body: &str, limit: Duration) {
-        let mut stdin = self.stdin.take().expect("stdin is open");
-        let bytes = frame(body.as_bytes());
         let done = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&done);
-        let writer = std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                stdin.write_all(&bytes).expect("write to the server");
-            }
-            stdin
-        });
+        let input = self.stdin.as_ref().expect("stdin is open");
+        let job = Job::Until(frame(body.as_bytes()), Arc::clone(&done));
+        input.todo.send(job).expect("the writing thread");
         let before = self.history.len();
         let deadline = Instant::now() + limit;
         while self.history.len() == before && self.next(deadline).is_some() {}
         done.store(true, Ordering::Relaxed);
-        self.stdin = Some(writer.join().expect("the writer"));
+        self.written().expect("write to the server");
         assert!(self.history.len() > before, "no result, but more input");
     }
 
@@ -354,7 +487,7 @@ impl Client {
     /// comes for a while.
     #[track_caller]
     pub(super) fn expect(&mut self, base: &str, expected: &[&str]) {
-        let deadline = Instant::now() + LIMIT;
+        let deadline = Instant::now() + self.limit;
         while self.told(base) != expected {
             assert!(
                 self.next(deadline).is_some(),
@@ -365,6 +498,21 @@ impl Client {
         }
         while self.next(Instant::now() + QUIET).is_some() {}
         assert_eq!(self.told(base), expected, "after a while");
+    }
+
+    /// Waits until the document `uri` has been told about `version` of it.
+    #[track_caller]
+    pub(super) fn wait_for_version(&mut self, uri: &str, version: i64) -> &Published {
+        let deadline = Instant::now() + self.limit;
+        let is_told = |last: &Published| last.version == Some(version);
+        while !self.published.get(uri).is_some_and(is_told) {
+            assert!(
+                self.next(deadline).is_some(),
+                "nothing about version {version} of {uri}; the log is {}",
+                self.log()
+            );
+        }
+        &self.published[uri]
     }
 
     fn told(&self, base: &str) -> Vec<String> {
@@ -387,7 +535,7 @@ impl Client {
     /// Waits for a line of the log with `part`.
     #[track_caller]
     pub(super) fn wait_for_log(&self, part: &str) {
-        let deadline = Instant::now() + LIMIT;
+        let deadline = Instant::now() + self.limit;
         while !self.log().contains(part) {
             assert!(
                 Instant::now() < deadline,
@@ -399,15 +547,30 @@ impl Client {
     }
 
     pub(super) fn close_stdin(&mut self) {
-        self.stdin = None;
+        let Input { todo, done } = self.stdin.take().expect("stdin is open");
+        drop(todo);
+        // Nothing is being written, so this only waits for the thread to end.
+        assert!(
+            done.recv_timeout(self.limit).is_err(),
+            "nothing was to be written"
+        );
     }
 
     pub(super) fn close_stderr(&mut self) {
         self.stderr.take().expect("stderr is held");
     }
 
+    /// Waits for the server to end by itself, which it does without another word:
+    /// stdout ends as well, right after the last message that was read.
+    #[track_caller]
     pub(super) fn wait(&mut self) -> ExitStatus {
-        self.child.wait_within(LIMIT)
+        let status = self.child.wait_within(self.limit);
+        let deadline = Instant::now() + self.limit;
+        match self.next_or_end(deadline) {
+            Ending::Closed => status,
+            Ending::Message(message) => panic!("one more message: {message:?}"),
+            Ending::Late => panic!("stdout is open, but the server has ended"),
+        }
     }
 
     /// Sends `body` until the server has ended because nobody reads its answers.
@@ -416,14 +579,13 @@ impl Client {
     /// pipes of this one as well until it runs its program, and as long as it
     /// does, they are not closed.
     pub(super) fn wait_with(&mut self, body: &str) -> ExitStatus {
-        let deadline = Instant::now() + LIMIT;
+        let deadline = Instant::now() + self.limit;
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait().expect("try_wait") {
                 return status;
             }
-            let stdin = self.stdin.as_mut().expect("stdin is open");
             // The server may be gone by now.
-            let _ = stdin.write_all(&frame(body.as_bytes()));
+            let _ = self.write_within(Job::Once(frame(body.as_bytes())));
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("the server goes on although nobody reads its answers");
@@ -431,9 +593,7 @@ impl Client {
 
     /// Ends the server as an editor does.
     pub(super) fn stop(mut self) {
-        let answer = self.ask("shutdown", "null");
-        assert_eq!(answer.get("result"), &Json::Null);
-        assert_eq!(answer.get("error"), &Json::Null);
+        assert_eq!(outcome(&self.ask("shutdown", "null")), "Null");
         self.notify("exit", "null");
         assert_eq!(self.wait().code(), Some(0), "the log is {}", self.log());
     }
@@ -448,11 +608,16 @@ pub(super) fn change(uri: &str, version: i64, text: &str) -> String {
     )
 }
 
-/// `result`, or the code of the error.
+/// `result`, or the code of the error. An answer has either.
+#[track_caller]
 pub(super) fn outcome(answer: &Json) -> String {
-    match answer.at("error.code").int() {
-        Some(code) => code.to_string(),
-        None => format!("{:?}", answer.get("result")),
+    match (answer.find("result"), answer.find("error")) {
+        (Some(result), None) => format!("{result:?}"),
+        (None, Some(error)) => {
+            assert!(!error.get("message").str().is_empty(), "{answer:?}");
+            error.get("code").int().expect("a code").to_string()
+        }
+        _ => panic!("no answer: {answer:?}"),
     }
 }
 

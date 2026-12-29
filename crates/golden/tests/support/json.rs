@@ -28,15 +28,20 @@ impl Json {
         }
     }
 
-    /// The field `name`, or `Null` when there is none.
-    pub(super) fn get(&self, name: &str) -> &Json {
+    /// The field `name`, if there is one.
+    pub(super) fn find(&self, name: &str) -> Option<&Json> {
         match self {
             Json::Object(fields) => fields
                 .iter()
                 .find(|(key, _)| key == name)
-                .map_or(&Json::Null, |(_, value)| value),
-            _ => &Json::Null,
+                .map(|(_, value)| value),
+            _ => None,
         }
+    }
+
+    /// The field `name`, or `Null` when there is none.
+    pub(super) fn get(&self, name: &str) -> &Json {
+        self.find(name).unwrap_or(&Json::Null)
     }
 
     /// The field at the end of `path`, whose names have dots between them.

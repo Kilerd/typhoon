@@ -1,0 +1,442 @@
+# Self-tests of the language server: links and files that change while they are in use,
+# messages that come late, and what is left behind after a document is closed.
+
+import diag.types as diag_types;
+import lsp.formatting;
+import lsp.positions.LineIndex;
+import lsp.positions.PlaceIndex;
+import lsp.positions.Position;
+import lsp.project.Project;
+import lsp.session.Session;
+import lsp.tests_play.Play;
+import lsp.tests_play.body;
+import lsp.tests_play.roots;
+import lsp.tests_play.show;
+import lsp.tests_play.start;
+import lsp.tests_play.start_in;
+import lsp.tests_play.wrong;
+import lsp.tests_support.Files;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.uri;
+
+fn main_with(name: str, call: str) -> str {
+    return f"import {name};\nfn main() {{\n    {call};\n}}\n";
+}
+
+# `name` leads somewhere else from now on.
+fn relink(files: Files, name: str, target: str) -> Result<None, str> {
+    files.remove(name)?;
+    return files.link(name, target);
+}
+
+# A link that was opened becomes a file of its own. What the editor has counts, and not
+# what is on disk there, whether anybody has told the server or not.
+fn opened_link(files: Files) -> Result<None, str> {
+    for told in [True, False] {
+        for with_main in [True, False] {
+            let dir = f"{told}{with_main}";
+            files.make([f"{dir}/"])?;
+            let z = f"{dir}/z.ty";
+            files.write(f"{dir}/a.ty", "")?;
+            files.link(z, "a.ty")?;
+            files.write(f"{dir}/main.ty", main_with("z", "z.f()"))?;
+            let entries: list<str> = if with_main { ["main.ty"] } else { [] };
+            let play = start_in(files, [dir], entries, True);
+            play.put(z, 1, body("return"));
+            want_text(play.told(), f" => {z}@1: ", "the link is open, and right")?;
+            files.remove(z)?;
+            files.write(z, body("on_disk"))?;
+            if told {
+                play.session.files_changed(0);
+            }
+            play.put(z, 2, body("return"));
+            let still = play.told();
+            want("on_disk" not in still and "cannot" not in still, f"nothing is wrong in the editor: {still}")?;
+            play.put(z, 3, body("in_editor"));
+            want_text(play.told(), f" => {z}@3: {wrong('in_editor')}", "this is")?;
+            play.session.close(play.uri(z), 0);
+            let closed = play.told();
+            let left = if with_main { f"{z}: {wrong('on_disk')}" } else { "" };
+            want_text(closed, f"{z}:  => {left}", "the disk counts once it is closed")?;
+        }
+    }
+    return Ok(None);
+}
+
+# The file that a link led to is another one after that, so its text is that of the disk.
+fn former_target(files: Files) -> Result<None, str> {
+    # Whichever of the two is checked first.
+    for first in [0, 1] {
+        files.write("a.ty", body("on_disk"))?;
+        files.link("z.ty", "a.ty")?;
+        files.write("main.ty", main_with("a", "a.f()"))?;
+        let play = start(files, ["main.ty"]);
+        play.put("z.ty", 1, body("in_editor"));
+        want_text(play.told(), f" => z.ty@1: {wrong('in_editor')}", "both are one file")?;
+        files.remove("z.ty")?;
+        files.write("z.ty", "")?;
+        play.session.files_changed(0);
+        let _ = play.session.check(play.session.jobs.all()[first], 0);
+        let _ = play.told();
+        let folder = f"{uri.from_path(files.root)}/";
+        let now = [show(play.session.ledger.sent[play.uri(name)], folder) for name in ["a.ty", "z.ty"]];
+        let expected = f"a.ty: {wrong('on_disk')} => z.ty@1: {wrong('in_editor')}";
+        want_text(" => ".join(now), expected, f"each has what is wrong in it, {first} first")?;
+        play.put("z.ty", 2, "");
+        want_text(play.told(), " => z.ty@2: ", "and is told more")?;
+        files.remove("z.ty")?;
+    }
+    return Ok(None);
+}
+
+# Where the directory of an open file leads is found out for every check, and must be in
+# the folder then.
+fn moved_directory(files: Files) -> Result<None, str> {
+    files.make(["ws/real/", "out/", "ws/dir -> real"])?;
+    files.write("ws/real/u.ty", body("inside"))?;
+    files.write("out/u.ty", body("outside"))?;
+    let play = start_in(files, ["ws"], [], True);
+    play.put("ws/dir/z.ty", 1, main_with("u", "u.f()"));
+    want_text(play.told(), f" => ws/real/u.ty: {wrong('inside')}\nws/dir/z.ty@1: ", "a directory in the folder")?;
+    relink(files, "ws/dir", "../out")?;
+    play.put("ws/dir/z.ty", 2, main_with("u", "u.f()") + "\n");
+    let told = play.told();
+    want("outside" not in told, f"nothing is read outside: {told}")?;
+    return want("ws/dir/z.ty@2: 0:7 cannot find module" in told, f"so the module is not there: {told}");
+}
+
+# A change that arrives after a later one is of no use to anybody.
+fn late_change(files: Files) -> Result<None, str> {
+    files.make(["real/", "alias -> real"])?;
+    let play = start(files, []);
+    let (a, b) = ("real/u.ty", "alias/u.ty");
+    play.put(a, 1, body("one"));
+    play.put(a, 3, "fn  f() {}\n");
+    for version in [2, 3, 1, -1] {
+        play.put(a, version, body("late"));
+    }
+    want_text(play.told(), f" => {a}@3: ", "version 3 counts")?;
+    want_text(play.session.docs.by_uri[play.uri(a)].text, "fn  f() {}\n", "for the formatter as well")?;
+    # Each document counts for itself, and from the start when it is opened again.
+    play.put(b, 1, body("two"));
+    play.put(b, 2, body("two"));
+    let withdrawn = f"{b}@2: {wrong('two')}";
+    want_text(play.told(), f" => {withdrawn}", "another name of the file")?;
+    play.session.close(play.uri(a), 0);
+    play.put(a, 1, body("three"));
+    want_text(play.told(), f"{a}:  => {a}@1: {wrong('three')}\n{b}@2: ", "opened again")?;
+    play.session.open(play.uri(a), 1, body("four"), False, 0);
+    want_text(play.told(), f" => {a}@1: {wrong('four')}", "opened without being closed")?;
+    # Without numbers they come in order.
+    play.session.change(play.uri(a), None, body("five"), False, 0);
+    return want_text(play.told(), f" => {a}: {wrong('five')}", "no version");
+}
+
+# What an entry was does not matter once it is something else.
+fn moved_entry(files: Files) -> Result<None, str> {
+    files.write("a.ty", "fn main() {\n    in_a;\n}\n")?;
+    files.write("b.ty", "fn main() {}\n")?;
+    files.link("main.ty", "a.ty")?;
+    let play = start(files, ["main.ty"]);
+    play.put("a.ty", 1, "fn main() {\n    one;\n}\n");
+    want_text(play.told(), f" => a.ty@1: {wrong('one')}", "the entry is this file")?;
+    want_text(roots(play.session, files), "Entry:main.ty[a.ty]", "and nothing else checks it")?;
+    relink(files, "main.ty", "b.ty")?;
+    play.session.files_changed(0);
+    want_text(play.told(), " => ", "it is still wrong")?;
+    want_text(roots(play.session, files), "Entry:main.ty[b.ty] | File:a.ty[a.ty]", "it has a root of its own now")?;
+    play.put("a.ty", 2, "fn main() {\n    two;\n}\n");
+    want_text(play.told(), f" => a.ty@2: {wrong('two')}", "and is still checked")?;
+    # An entry that is nowhere covers nothing.
+    relink(files, "main.ty", "a.ty")?;
+    play.session.files_changed(0);
+    let _ = play.told();
+    want_text(roots(play.session, files), "Entry:main.ty[a.ty]", "back again")?;
+    files.remove("main.ty")?;
+    play.session.files_changed(0);
+    let _ = play.told();
+    want_text(roots(play.session, files), "Entry:main.ty[] | File:a.ty[a.ty]", "an entry without a file")?;
+    play.put("a.ty", 3, "fn main() {\n    three;\n}\n");
+    return want_text(play.told(), f" => a.ty@3: {wrong('three')}", "checked for itself");
+}
+
+# Two folders can have the same file as an entry, and allow it to read different files.
+fn shared_entry(files: Files) -> Result<None, str> {
+    files.make(["ws/sub/"])?;
+    files.write("ws/sub/main.ty", main_with("u", "u.f()"))?;
+    files.write("ws/u.ty", body("in_u"))?;
+    files.link("ws/sub/u.ty", "../u.ty")?;
+    let refused = "0:7 cannot read module `u`: it is a symbolic link that leaves the project";
+    for entries in [["sub/main.ty", "main.ty"], ["main.ty", "sub/main.ty"], ["main.ty", "sub/main.ty", "main.ty"]] {
+        let play = start_in(files, ["ws", "ws/sub"], entries, True);
+        # Which root is checked first makes no difference to what is found.
+        let told = sorted(play.told().replace(" => ", "").split("\n"));
+        let expected = f"ws/sub/main.ty: {refused}\nws/u.ty: {wrong('in_u')}";
+        want_text("\n".join(told), expected, f"both for {entries}")?;
+        check_int(len(play.session.jobs.all()), 2, "a root for each folder, and only one");
+    }
+    return Ok(None);
+}
+
+# A module that another root misses is gone for all of them, though nobody has said so.
+fn removed_module(files: Files) -> Result<None, str> {
+    files.write("u.ty", body("in_u"))?;
+    files.write("a.ty", main_with("u", "u.f()"))?;
+    files.write("b.ty", main_with("u", "u.f()"))?;
+    let play = start(files, ["a.ty", "b.ty"]);
+    want_text(play.told(), f" => u.ty: {wrong('in_u')}", "both have it")?;
+    play.put("a.ty", 1, main_with("u", "u.f()"));
+    want_text(play.told(), " => a.ty@1: ", "nothing new")?;
+    # One that only stops to import it says nothing about the file.
+    play.put("a.ty", 2, "fn main() {}\n");
+    want_text(play.told(), " => a.ty@2: ", "it is still there for the other one")?;
+    let of_b = play.session.jobs.all()[1];
+    want_text(f"{of_b.dirty} {of_b.last_change}", "False 0", "which is not checked again")?;
+    # Unless it is another one by then.
+    play.put("a.ty", 3, main_with("u", "u.f()"));
+    let _ = play.told();
+    files.write("u.ty", body("other"))?;
+    play.put("a.ty", 4, "fn main() {}\n");
+    want_text(play.told(), f" => a.ty@4: \nu.ty: {wrong('other')}", "the other one looks at it again")?;
+    play.put("a.ty", 5, main_with("u", "u.f()"));
+    let _ = play.told();
+
+    files.remove("u.ty")?;
+    play.put("a.ty", 6, main_with("u", "u.f()") + "\n");
+    let missing = "0:7 cannot find module `u`";
+    want_text(play.told(), f" => a.ty@6: {missing}\nb.ty: {missing}\nu.ty: ", "gone for both")?;
+    return want(files.path("u.ty") not in play.session.ledger.disk, "and forgotten");
+}
+
+const PRIVATE: str = "fn f() {}\n";
+
+# Two roots that point at another place in the same file, one before and one after it was
+# changed. A client that shows no such places gets them as text.
+fn places_as_text(files: Files) -> Result<None, str> {
+    files.write("v.ty", PRIVATE)?;
+    files.write("u.ty", "import v.f;\n")?;
+    files.write("a.ty", "import u;\nfn main() {}\n")?;
+    files.write("b.ty", "import u;\nfn main() {}\n")?;
+    for setup in [(False, "a.ty", 0), (False, "b.ty", 1), (True, "a.ty", 0), (True, "b.ty", 1)] {
+        let (with_related, name, first) = setup;
+        files.write("v.ty", PRIVATE)?;
+        let play = start_in(files, [""], ["a.ty", "b.ty"], with_related);
+        let _ = play.told();
+        want_text(places(play, "u.ty"), "v.ty:1:4", f"both agree, {name} first, with_related={with_related}")?;
+        play.put(name, 1, "import u;\nfn main() {}\n");
+        let _ = play.told();
+        files.write("v.ty", f"\n{PRIVATE}")?;
+        play.put(name, 2, "import u;\nfn main() {}\n\n");
+        let _ = play.session.check(play.session.jobs.all()[first], 0);
+        want_text(places(play, "u.ty"), "v.ty:2:4", f"that of {name} alone, with_related={with_related}")?;
+        let _ = play.told();
+        want_text(places(play, "u.ty"), "v.ty:2:4", f"both agree again, {name} first, with_related={with_related}")?;
+    }
+    return Ok(None);
+}
+
+# A place in a file on disk whose URI is that of a document, which is still another file as
+# far as anybody knows. The editor would look for the place in the wrong text.
+fn place_under_a_taken_name(files: Files) -> Result<None, str> {
+    files.make(["v.ty -> a.ty"])?;
+    for with_related in [False, True] {
+        files.write("a.ty", "")?;
+        files.write("main.ty", main_with("u", "u"))?;
+        let play = start_in(files, [""], ["main.ty"], with_related);
+        play.put("v.ty", 1, "");
+        play.put("u.ty", 1, "");
+        let _ = play.told();
+        files.remove("v.ty")?;
+        files.write("v.ty", PRIVATE)?;
+        play.put("u.ty", 2, "import v.f;\n");
+        want_text(play.told(), " => u.ty@2: 0:7 function `f` is private to module `v`", "v.ty is not told anything")?;
+        let expected = if with_related { "" } else { "v.ty:1:4" };
+        want_text(places(play, "u.ty"), expected, f"with_related={with_related}")?;
+        files.remove("v.ty")?;
+        files.link("v.ty", "a.ty")?;
+    }
+    return Ok(None);
+}
+
+# The places in `v.ty` that the last message about `name` points at.
+fn places(play: Play, name: str) -> str {
+    let message = play.session.ledger.sent.get(play.uri(name), "");
+    let out: list<str> = [];
+    let as_text = message.split("v.ty:");
+    for i in range(1, len(as_text)) {
+        let numbers = as_text[i].split(":");
+        out.append(f"v.ty:{numbers[0]}:{numbers[1]}");
+    }
+    # As a place for the client it is a position, which counts from 0.
+    let as_place = message.split("/v.ty\",\"range\":{\"start\":{\"line\":");
+    for i in range(1, len(as_place)) {
+        let line = int.parse(as_place[i].split(",")[0]).expect("a line");
+        let character = int.parse(as_place[i].split("\"character\":")[1].split("}")[0]).expect("a character");
+        out.append(f"v.ty:{line + 1}:{character + 1}");
+    }
+    return " ".join(out);
+}
+
+# Documents that are closed before anybody has looked at them, and every other kind.
+fn nothing_left(files: Files) -> Result<None, str> {
+    files.write("a.ty", body("on_disk"))?;
+    let play = start(files, []);
+    for i in range(50) {
+        for name in [f"untitled:{i}", play.uri("a.ty"), play.uri(f"new{i}.ty"), "data:,x"] {
+            play.session.open(name, 1, body("wrong"), False, 0);
+            if i % 10 == 0 {
+                let _ = play.told();
+            }
+            play.session.close(name, 0);
+        }
+    }
+    let _ = play.told();
+    let l = play.session.ledger;
+    let docs = play.session.docs;
+    let sizes = [len(l.by_root), len(l.disk), len(l.recipients), len(l.subject), len(l.sent), len(docs.by_uri)];
+    want_text(f"{sizes}", "[0, 0, 0, 0, 0, 0]", "what is left of them")?;
+    let more = f"{len(docs.by_id)} {len(docs.texts)} {len(play.session.jobs.all())}";
+    return want_text(more, "0 0 0", "and of the texts");
+}
+
+# A link out of the folder is refused without a look at what is there, so the next folder
+# is not tried either.
+fn refused_entry(files: Files) -> Result<None, str> {
+    files.make(["one/", "two/", "out/dir.ty/"])?;
+    files.write("out/file.ty", "fn main() {}\n")?;
+    files.write("two/main.ty", "fn main() {}\n")?;
+    let outside = "it is outside the workspace folder " + files.path("one");
+    let broken = "it is a broken symbolic link";
+    for refused in [("../out/file.ty", outside), ("../out/dir.ty", outside), ("../out/nothing.ty", broken)] {
+        let (target, why) = refused;
+        files.link("one/main.ty", target)?;
+        let play = start_in(files, ["one", "two"], ["main.ty"], True);
+        want_text(roots(play.session, files), "", f"a link to {target}")?;
+        want_text("\n".join(play.session.notes), f"the entry `main.ty` is ignored: {why}", f"a link to {target}")?;
+        files.remove("one/main.ty")?;
+    }
+    # A directory or a pipe of that name is no entry, but nothing is in the way of the
+    # other folder.
+    for line in ["one/main.ty/", "one/main.ty |"] {
+        files.make([line])?;
+        let play = start_in(files, ["one", "two"], ["main.ty"], True);
+        want_text(roots(play.session, files), "Entry:two/main.ty[two/main.ty]", line)?;
+        if line.endswith("|") {
+            files.remove("one/main.ty")?;
+        } else {
+            files.remove_dir("one/main.ty")?;
+        }
+    }
+    files.link("one/main.ty", "main.ty")?;
+    let play = start_in(files, ["one", "two"], ["main.ty"], True);
+    want_text(roots(play.session, files), "", "a link to itself")?;
+    return want("the entry `main.ty` is ignored: " in play.session.notes[0], "which is said");
+}
+
+fn test_names_in_the_log() {
+    check_text(uri.shown("file:///a%20b.ty"), "file:///a%20b.ty", "a file");
+    check_text(uri.shown("data:text/plain,SECRET"), "data:", "a URI with its text in it");
+    check_text(uri.shown("untitled:Untitled-1"), "untitled:", "a new document");
+    for text in ["SECRET", "", ":SECRET", "SECRET TEXT:x", "a-scheme-of-more-than-20:x", "é:SECRET"] {
+        check_text(uri.shown(text), "a URI without a scheme", text);
+    }
+    let session = Session.new([], Project(entries=[]), True, True);
+    session.open("data:text/plain,SECRET", 1, "SECRET", False, 0);
+    session.open("untitled:SECRET", 1, "SECRET", False, 0);
+    session.change("untitled:SECRET", 1, "SECRET", False, 0);
+    session.open("file://SECRET", 1, "x", False, 0);
+    session.open("SECRET", 1, "SECRET", False, 0);
+    let out = session.notes;
+    for root in session.jobs.all() {
+        out.append(session.check(root, 0));
+    }
+    check_text(
+        "\n".join(out),
+        "ignored: untitled:#2: a change to a version that is not newer\n"
+            + "ignored: file://SECRET: it has no path\n"
+            + "Text:data:#1: 1 files, 1 diagnostics\n"
+            + "Text:untitled:#2: 1 files, 1 diagnostics\n"
+            + "Text:document #3: 1 files, 1 diagnostics",
+        "documents by their scheme and number",
+    );
+}
+
+fn test_places() {
+    let most = 9223372036854775807;
+    let index = LineIndex.new(b"a\nb");
+    check_int(index.offset(Position(line=1, character=most)), 3, "far beyond the end of a line");
+    check_int(index.offset(Position(line=0, character=most)), 1, "beyond the end of another one");
+    check_int(index.offset(Position(line=most, character=0)), 3, "beyond the last line");
+    check_int(index.offset(Position(line=1, character=-most)), 2, "before the start");
+
+    # As the command line counts, at every byte, also far into a long line.
+    let part = "aé中\u{1F600}\r";
+    let long = "".join([part for _ in range(700)]);
+    for text in ["", "\n", "a", "é\n\r\nb中\n", f"{long}\n{long}\n\n{long}", long] {
+        let file = diag_types.SourceFile.new(0, "x", text);
+        let places = PlaceIndex.new(file.raw);
+        let n = len(file.raw);
+        for offset in range(-1, n + 2) {
+            if offset > 40 and offset < n - 40 and offset % 211 != 0 {
+                continue;
+            }
+            let (line, column) = places.place(offset);
+            let expected = diag_types.line_col(file, offset);
+            if line != expected[0] or column != expected[1] {
+                check_text(f"{line}:{column}", f"{expected[0]}:{expected[1]}", f"offset {offset} of {n}");
+            }
+        }
+    }
+}
+
+fn test_nul() {
+    let refused = formatting.format("# a\0b\nfn  main() {}\n");
+    check_true(refused is Err, "a text with a NUL character is not formatted");
+    let escaped = formatting.format("fn  main() {\n    print(\"a\\0b\");\n}\n");
+    check_true(escaped is Ok, "one in a literal is only an escape");
+}
+
+pub fn run_lsp_change_self_test() {
+    test_names_in_the_log();
+    test_places();
+    test_nul();
+    let labels = [
+        "an opened link",
+        "what a link led to",
+        "a directory that is another one",
+        "a late change",
+        "an entry that is another file",
+        "an entry of two folders",
+        "a removed module",
+        "places as text",
+        "a place under a taken name",
+        "closed documents",
+        "an entry outside",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return opened_link(files); }
+        1 => { return former_target(files); }
+        2 => { return moved_directory(files); }
+        3 => { return late_change(files); }
+        4 => { return moved_entry(files); }
+        5 => { return shared_entry(files); }
+        6 => { return removed_module(files); }
+        7 => { return places_as_text(files); }
+        8 => { return place_under_a_taken_name(files); }
+        9 => { return nothing_left(files); }
+        _ => { return refused_entry(files); }
+    }
+}
