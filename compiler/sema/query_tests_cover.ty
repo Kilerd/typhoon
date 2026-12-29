@@ -1,0 +1,217 @@
+# Self-tests of the query index: every name in the sources of this compiler. None may be in
+# another one, and a name without an answer needs a reason.
+
+import std.fs;
+
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.RawFStringPart;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import loader.mod as loader_mod;
+import loader.provider.SourceProvider;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as tests;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.query.QueryIndex;
+import sema.query_tests_support as support;
+import sema.query_tests_support.Indexed;
+import stdsrc.mod.StdSources;
+
+# Why a name has no answer: it is a type that is built in, or something that such a type
+# has, a directory in an import, a name for nothing, or an attribute. There is no other
+# reason, and each of these is there.
+pub enum Reason {
+    BuiltinType
+    BuiltinMember
+    Directory
+    Wildcard
+    Attribute
+}
+
+# What the names of one file are.
+struct Names {
+    # The modules of the program by their paths.
+    modules: set<str>
+    # Where the names begin that the index has, and where they end.
+    known: dict<int, int>
+    # How often there was each reason.
+    reasons: dict<Reason, int>
+    # Where there was none.
+    unknown: list<int>
+}
+
+fn is_builtin_type(name: str) -> bool {
+    match name {
+        "int" | "float" | "bool" | "str" | "bytes" => { return True; }
+        "list" | "dict" | "set" | "tuple" | "Result" => { return True; }
+        "c_int" | "c_str" | "c_ptr" => { return True; }
+        _ => { return False; }
+    }
+}
+
+# The methods of the types that are built in and of `enum`s without data, the properties of
+# those, and what the descriptors of compile-time reflection have.
+fn is_builtin_member(name: str) -> bool {
+    match name {
+        "append" | "insert" | "pop" | "clear" | "add" | "discard" | "extend" => { return True; }
+        "get" | "keys" | "values" | "items" => { return True; }
+        "upper" | "lower" | "strip" | "split" | "join" | "replace" => { return True; }
+        "startswith" | "endswith" | "find" => { return True; }
+        "encode" | "byte_len" | "decode" | "decode_lossy" => { return True; }
+        "parse" | "to_bits" | "from_bits" => { return True; }
+        "is_ok" | "is_err" | "unwrap" | "unwrap_or" | "unwrap_err" | "expect" => { return True; }
+        "name" | "ordinal" | "value" | "from_name" | "from_value" => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn ident(token: Token) -> str | None {
+    match token.kind {
+        TokenKind.Ident(name) => { return name; }
+        _ => { return None; }
+    }
+}
+
+fn is_dot(token: Token) -> bool {
+    match token.kind {
+        TokenKind.Dot => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Whether `token` is the word `import`, or a `;` with `ends`.
+fn is_import(token: Token, ends: bool) -> bool {
+    match token.kind {
+        TokenKind.Import => { return not ends; }
+        TokenKind.Semi => { return ends; }
+        _ => { return False; }
+    }
+}
+
+fn opens_call(token: Token) -> bool {
+    match token.kind {
+        TokenKind.LParen => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_at(token: Token) -> bool {
+    match token.kind {
+        TokenKind.At => { return True; }
+        _ => { return False; }
+    }
+}
+
+impl Names {
+    # Why the token number `i` of `tokens`, which is `name`, has no answer. `path` is what an
+    # `import` has before it, or `None` anywhere else.
+    fn reason(self, tokens: list<Token>, i: int, name: str, path: str | None) -> Reason | None {
+        if name == "_" {
+            return Reason.Wildcard;
+        }
+        if path is not None {
+            # A directory, and not a module of that name.
+            let is_module = f"{path}{name}" in self.modules;
+            return if is_dot(tokens[i + 1]) and not is_module { Reason.Directory } else { None };
+        }
+        if i > 0 {
+            if is_dot(tokens[i - 1]) {
+                return if is_builtin_member(name) { Reason.BuiltinMember } else { None };
+            }
+            if is_at(tokens[i - 1]) {
+                return Reason.Attribute;
+            }
+        }
+        # `str(1)` calls a function of that name.
+        let is_type = is_builtin_type(name) and not opens_call(tokens[i + 1]);
+        return if is_type { Reason.BuiltinType } else { None };
+    }
+
+    # Looks at the names of `text`, which begins at the byte `shift`, and at those in its
+    # f-strings.
+    fn read(self, text: str, shift: int) {
+        let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+        let mut path: str | None = None;
+        for i in range(len(tokens)) {
+            let token = tokens[i];
+            if is_import(token, path is not None) {
+                path = if path is None { "" } else { None };
+            }
+            match token.kind {
+                TokenKind.FString(parts) => { self.read_parts(parts, shift); }
+                _ => {}
+            }
+            let name = ident(token);
+            if name is None {
+                continue;
+            }
+            self.note(tokens, i, name, path, shift);
+            if path is not None {
+                path = f"{path}{name}.";
+            }
+        }
+    }
+
+    fn read_parts(self, parts: list<RawFStringPart>, shift: int) {
+        for part in parts {
+            match part {
+                RawFStringPart.Expr(text=text, span=span, ..) => { self.read(text, shift + span[1]); }
+                RawFStringPart.Literal(..) => {}
+            }
+        }
+    }
+
+    fn note(self, tokens: list<Token>, i: int, name: str, path: str | None, shift: int) {
+        let (_, start, end) = tokens[i].span;
+        if self.known.get(shift + start, -1) == shift + end {
+            return;
+        }
+        let reason = self.reason(tokens, i, name, path);
+        if reason is None {
+            self.unknown.append(shift + start);
+        } else {
+            self.reasons[reason] = self.reasons.get(reason, 0) + 1;
+        }
+    }
+}
+
+# Every name in the sources of this compiler has an answer, or a reason to have none.
+pub fn test_compiler() {
+    let entry = "compiler/main.ty";
+    if not fs.exists(entry) {
+        print(f"the query index was not tested with the compiler: there is no {entry} here");
+        return;
+    }
+    let sources = SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let std = StdSources.production();
+    let modules = loader_mod.load_with_std_sources(SourceProvider.fs(), entry, std, sources, diags).expect(entry);
+    let paths = {module.path for module in modules};
+    let index = QueryIndex.new(sources, None);
+    pipeline.check_for_tools(modules, std, diags, CheckOptions(
+            mode=ImportMode.Program,
+            needs_main=True,
+            index=index,
+        ));
+    index.finish();
+    tests.check_lines(tests.bag_lines(diags, sources, 0), [], entry);
+    support.check_uses(Indexed(index=index, sources=sources, result=""), entry);
+
+    let reasons: dict<Reason, int> = {};
+    let places: list<str> = [];
+    for source in sources.files {
+        let known = {name.span[1]: name.span[2] for name in index.uses.get(source.id, [])};
+        let names = Names(modules=paths, known=known, reasons=reasons, unknown=[]);
+        names.read(source.text, 0);
+        for at in names.unknown {
+            let (line, column) = sources.line_col(source.id, at);
+            places.append(f"{source.name}:{line}:{column}");
+        }
+    }
+    tests.check_lines(places, [], "names that nobody has recorded");
+    let found = [f"{reason.name} {reasons.get(reason, 0)}" for reason in Reason.values()];
+    tests.check_true(len(reasons) == len(found), f"a reason that nothing has: {found}");
+}

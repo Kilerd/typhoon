@@ -107,20 +107,11 @@ pub fn ms_until(time: int, now: int) -> int {
 }
 
 # Removes `names` from `holders`, which has all of them.
-fn drop_all(holders: dict<str, str>, names: set<str>) {
+fn drop_all(holders: dict<str, str>, names: list<str>) {
     for name in names {
+        # The entry of a dict goes on holding what was in it, and an id is as long as a URI.
+        holders[name] = "";
         let _ = holders.pop(name);
-    }
-}
-
-# Gives `names` to the root `id`, and adds those that had them to `others`.
-fn take_all(holders: dict<str, str>, names: set<str>, id: str, others: set<str>) {
-    for name in names {
-        let before = holders.get(name);
-        if before is not None {
-            others.add(before);
-        }
-        holders[name] = id;
     }
 }
 
@@ -172,8 +163,9 @@ impl Work {
         if id in self.roots {
             let root = self.roots[id];
             self.count(root, -1);
-            # The entry of a dict goes on holding what was in it.
             self.keep(root, None);
+            # The entry of a dict goes on holding what was in it.
+            self.roots[id] = Root.new(RootKind.Text, "", "", "");
             let _ = self.roots.pop(id);
         }
     }
@@ -218,23 +210,26 @@ impl Work {
     pub fn keep(self, root: Root, snapshot: Snapshot | None) {
         let old = root.snapshot;
         if old is not None {
-            let known = old.known();
-            drop_all(self.ids, known.ids);
-            drop_all(self.std, known.std);
+            drop_all(self.ids, old.known.ids.keys());
+            drop_all(self.std, [name for name in old.known.std]);
         }
         root.snapshot = snapshot;
         if snapshot is None {
             return;
         }
-        let known = snapshot.known();
-        let others: set<str> = set();
-        take_all(self.ids, known.ids, root.id, others);
-        take_all(self.std, known.std, root.id, others);
-        for id in others {
-            let other = self.roots[id].snapshot;
-            if other is not None {
-                other.forget(known);
+        for id in snapshot.known.ids {
+            let holder = self.ids.get(id);
+            if holder is not None {
+                let other = self.roots[holder].snapshot;
+                if other is not None {
+                    other.forget(id);
+                }
             }
+            self.ids[id] = root.id;
+        }
+        # A root notes these only if no other one has them, see `Analysis.is_std_asked`.
+        for name in snapshot.known.std {
+            self.std[name] = root.id;
         }
     }
 

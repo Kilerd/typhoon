@@ -21,13 +21,26 @@ pub struct Snapshot {
     paths: list<str>
     ids: list<str | None>
     texts: list<str>
+    # Those whose names it has.
+    known: Known
 }
 
-# Files whose names are known: those that may be open in the editor by `Document.id()`, and
-# those of the standard library by their names.
+# Some files. Those that may be open in the editor are there by `Document.id()`, with their
+# numbers: a file can be there twice, under two paths. Those of the standard library are by
+# their names.
 pub struct Known {
-    ids: set<str>
+    ids: dict<str, list<int>>
     std: set<str>
+}
+
+impl Known {
+    fn add(self, id: str, file: int) {
+        if id in self.ids {
+            self.ids[id].append(file);
+        } else {
+            self.ids[id] = [file];
+        }
+    }
 }
 
 # A name in a document, and what is known about it.
@@ -40,7 +53,7 @@ pub struct Found {
 
 impl Found {
     pub fn symbol(self) -> Symbol {
-        return self.snapshot.index.symbols[self.name.symbol];
+        return self.name.symbol;
     }
 }
 
@@ -48,11 +61,21 @@ impl Snapshot {
     # What `index` says about the files of `table`.
     pub fn new(index: QueryIndex, table: FileTable) -> Self {
         let files = table.sources.files;
+        let known = Known(ids={}, std=set());
+        for file in index.recorded() {
+            let id = table.ids[file];
+            if id is None {
+                known.std.add(files[file].name);
+            } else {
+                known.add(id, file);
+            }
+        }
         return Snapshot(
             index=index,
             paths=[source.name for source in files],
             ids=table.ids,
             texts=[source.text for source in files],
+            known=known,
         );
     }
 
@@ -116,30 +139,12 @@ impl Snapshot {
         return False;
     }
 
-    # The files that it has the names of.
-    pub fn known(self) -> Known {
-        let out = Known(ids=set(), std=set());
-        for file in self.index.recorded() {
-            let id = self.ids[file];
-            if id is None {
-                out.std.add(self.paths[file]);
-            } else {
-                out.ids.add(id);
-            }
+    # Forgets the names of the file `id`, which it has.
+    pub fn forget(self, id: str) {
+        for file in self.known.ids[id] {
+            self.index.forget(file);
         }
-        return out;
-    }
-
-    # Forgets the names of `files`.
-    pub fn forget(self, files: Known) {
-        let gone: set<int> = set();
-        for file in self.index.recorded() {
-            let id = self.ids[file];
-            let is_one = if id is None { self.paths[file] in files.std } else { id in files.ids };
-            if is_one {
-                gone.add(file);
-            }
-        }
-        self.index.forget(gone);
+        # The entry goes on holding the list, which has only these numbers.
+        let _ = self.known.ids.pop(id);
     }
 }

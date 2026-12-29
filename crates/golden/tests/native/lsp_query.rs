@@ -28,6 +28,7 @@ pub(super) fn tests() -> Vec<Test> {
         the_new_syntax_of_patterns_has_names,
         the_compiler_itself_can_be_read,
         a_type_without_end_has_a_short_name,
+        an_instance_without_end_has_a_short_name,
     ]
 }
 
@@ -642,17 +643,21 @@ fn the_compiler_itself_can_be_read(compiler: &Compiler) {
     client.stop();
 }
 
-/// Each line makes the name of a type twice as long. Written down, those of all the
-/// types here would take one and a half gigabytes.
+/// The start of a function in which each line makes the name of a type twice as long.
+fn doubled(count: usize) -> String {
+    let mut text = "fn main() {\n    let x0 = 1;\n".to_owned();
+    for i in 1..=count {
+        text += &format!("    let x{i} = (x{0}, x{0});\n", i - 1);
+    }
+    text
+}
+
+/// Written down, the names of all the types here would take one and a half gigabytes.
 fn a_type_without_end_has_a_short_name(compiler: &Compiler) {
     let files = Files::new(&[]);
     let mut client = files.start(compiler, &[]);
     let doc = files.uri("a.ty");
-    let mut text = "fn main() {\n    let x0 = 1;\n".to_owned();
-    for i in 1..=26 {
-        text += &format!("    let x{i} = (x{0}, x{0});\n", i - 1);
-    }
-    text += "}\n";
+    let text = doubled(26) + "}\n";
     client.open(&doc, 1, &text);
     for (mark, begins) in [
         ("x1 =", "let x1: tuple<int, int>\n"),
@@ -668,5 +673,33 @@ fn a_type_without_end_has_a_short_name(compiler: &Compiler) {
     if let Some(peak) = client.peak_memory() {
         assert!(peak < 200 << 20, "{peak} bytes");
     }
+    client.stop();
+}
+
+/// The checker itself makes the name of an instance, here one of 12 MiB. Whoever asks
+/// again and again must not get a copy of it each time.
+fn an_instance_without_end_has_a_short_name(compiler: &Compiler) {
+    let files = Files::new(&[]);
+    let mut client = files.start(compiler, &[]);
+    let doc = files.uri("a.ty");
+    let text =
+        "fn sink<T>(x: T) { let y = x; }\n".to_owned() + &doubled(20) + "    sink(x20);\n}\n";
+    client.open(&doc, 1, &text);
+    let ask = |client: &mut Client| {
+        let (shown, _) = hover(client, &doc, &text, "x; }").expect("a name");
+        let begins = "```typhoon\nx: tuple<tuple<";
+        assert!(shown.starts_with(begins), "{shown}");
+        assert!(shown.contains("\nin `sink<tuple<tuple<"), "{shown}");
+        assert!(shown.len() < 1_200, "{} bytes", shown.len());
+    };
+    ask(&mut client);
+    let before = client.peak_memory();
+    for _ in 0..50 {
+        ask(&mut client);
+    }
+    if let (Some(before), Some(after)) = (before, client.peak_memory()) {
+        assert!(after < before + (8 << 20), "{before}, and {after} bytes");
+    }
+    client.expect(&files.base(), &[]);
     client.stop();
 }

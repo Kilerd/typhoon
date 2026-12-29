@@ -1,4 +1,4 @@
-# The names of types, as the index of an editor keeps them.
+# The names of types and instances, as the index of an editor keeps them.
 #
 # A name can be longer than any memory, though it takes only a few lines to write such a
 # program: in `let b = (a, a); let c = (b, b); ...` each type is twice as long as the one
@@ -22,6 +22,16 @@ pub fn short_name(types: TypeArena, id: int) -> str {
     if push_type(types, out, id, 0) {
         return out.to_str();
     }
+    return out.to_str() + "…";
+}
+
+# `name`, or how it begins. Nothing is made of the rest.
+pub fn cut(name: str) -> str {
+    if name.byte_len() <= MAX_NAME {
+        return name;
+    }
+    let out = ByteBuf.new();
+    let _ = push_word(out, name);
     return out.to_str() + "…";
 }
 
@@ -83,7 +93,7 @@ fn push_word(out: ByteBuf, word: str) -> bool {
         out.push_str(word);
         return True;
     }
-    # Not all of `word`, which is as long as the source file has it.
+    # Not all of `word`, which may be very long.
     let raw = word[:room].encode();
     if len(raw) <= room {
         out.push_str(word[:room]);

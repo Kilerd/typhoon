@@ -201,14 +201,7 @@ fn who_is_asked(files: Files) -> Result<None, str> {
     let _ = play.told();
     want_text(hover_at(play, "shared.ty", "x; "), "x: int | / in `shared.id<int>`", "the first program")?;
     want_text(checks(play), "0", "it was asked before the second one")?;
-    let kept = [root.snapshot for root in play.session.jobs.all()];
     want_text(names_kept(play), "one.ty=1 two.ty=0", "the second one does not keep what nobody asks")?;
-    want(len(kept) == 2, "the document has no root of its own")?;
-    let of_second = kept[1];
-    want(of_second is not None, "the second one has been checked")?;
-    if of_second is not None {
-        want_text(f"{len(of_second.index.symbols)}", "0", "nor what is declared in its files")?;
-    }
 
     play.put("one.ty", 1, "fn main() {}\n");
     want_text(hover_at(play, "shared.ty", "x; "), "x: str | / in `shared.id<str>`", "the second program")?;
@@ -237,11 +230,11 @@ fn handed_over(files: Files) -> Result<None, str> {
     play.put("three.ty", 1, with);
     let _ = play.told();
     want_text(names_kept(play), "one.ty=1 two.ty=1 three.ty=2", "one program imports it")?;
-    let large = symbols_kept(play, 2);
+    want(uses_kept(play, 2) > 100, "all of its names")?;
     play.put("two.ty", 2, with);
     let _ = play.told();
     want_text(names_kept(play), "one.ty=1 two.ty=2 three.ty=1", "another one that is asked first")?;
-    want(symbols_kept(play, 2) < 4 and large > 20, "what the names meant is gone as well")?;
+    want(uses_kept(play, 2) < 6, "the third one has its own names only")?;
     want_text(target(play, "three.ty", "f1(1"), "shared.ty 1:7-9", "it still knows its own names")?;
     play.put("one.ty", 2, with);
     let _ = play.told();
@@ -263,10 +256,60 @@ fn handed_over(files: Files) -> Result<None, str> {
     return want_text(names_kept(play), "one.ty=2 two.ty=1 three.ty=1", "until the first one is back");
 }
 
-# How many symbols the root number `number` has.
-fn symbols_kept(play: Play, number: int) -> int {
+# A program with a large module and some small ones, which other programs take over one by
+# one. What stays with it is as it was.
+fn handed_over_in_parts(files: Files) -> Result<None, str> {
+    let (count, without) = (4, "fn main() {}\n");
+    let names = [f"p{i}.ty" for i in range(count)];
+    let small = "pub struct Item { at: int }\npub fn same<T>(x: T) -> T { return x; }\n";
+    let large = "import u1;\n" + "\n".join([f"pub fn f{i}(a: u1.Item) -> int {{ let b = a.at; return b; }}" for i in range(50)]);
+    let calls = " ".join([f"u{i}.same(1);" for i in range(count)]);
+    files.write("z.ty", "".join([f"import u{i};\n" for i in range(count)]) + f"import big;\nfn main() {{ {calls} }}\n")?;
+    files.write("big.ty", large)?;
+    for i in range(count) {
+        files.write(names[i], without)?;
+        files.write(f"u{i}.ty", small)?;
+    }
+    let play = start(files, names + ["z.ty"]);
+    play.put("big.ty", 1, large);
+    for i in range(count) {
+        play.put(names[i], 1, without);
+        play.put(f"u{i}.ty", 1, small);
+    }
+    let _ = play.told();
+    want_text(names_kept(play), "p0.ty=1 p1.ty=1 p2.ty=1 p3.ty=1 z.ty=5", "one program has all of them")?;
+    let expected = [1 for _ in range(count)];
+    for i in [2, 0, 3, 1] {
+        want_text(hover_at(play, f"u{i}.ty", "x; "), f"x: int | / in `u{i}.same<int>`", "from the large program")?;
+        play.put(names[i], 2, f"import u{i};\nfn main() {{ u{i}.same(\"s\"); }}\n");
+        let _ = play.told();
+        let _ = checks(play);
+        expected[i] = 2;
+        let left = 5 - len([number for number in expected if number == 2]);
+        let kept = " ".join([f"p{k}.ty={expected[k]}" for k in range(count)]);
+        want_text(names_kept(play), f"{kept} z.ty={left}", "one file less")?;
+        want_text(hover_at(play, f"u{i}.ty", "x; "), f"x: str | / in `u{i}.same<str>`", "the program that has it now")?;
+        for k in [0, 7, 49] {
+            let end = if k < 10 { 9 } else { 10 };
+            want_text(target(play, "big.ty", f"f{k}(a"), f"big.ty {k + 1}:7-{end}", "a name in the large file")?;
+            want_text(hover_at(play, "big.ty", "b; }"), "let b: int |", "and a variable")?;
+        }
+        want_text(target(play, "big.ty", "at; "), "u1.ty 0:18-20", "what is declared in a file that may be gone")?;
+        want_text(checks(play), "0", "nobody had to check anything for that")?;
+    }
+    return Ok(None);
+}
+
+# How many names the root number `number` has.
+fn uses_kept(play: Play, number: int) -> int {
+    let mut count = 0;
     let snapshot = play.session.jobs.all()[number].snapshot;
-    return if snapshot is None { -1 } else { len(snapshot.index.symbols) };
+    if snapshot is not None {
+        for file in snapshot.index.uses {
+            count += len(snapshot.index.uses[file]);
+        }
+    }
+    return count;
 }
 
 # How many files each root has names of.
@@ -467,6 +510,8 @@ pub fn run_lsp_definition_self_test() {
     finish(changed, changed_library(changed), "the standard library in the editor");
     let handed = new_files("who has the names of a file");
     finish(handed, handed_over(handed), "who has the names of a file");
+    let parts = new_files("one file after another");
+    finish(parts, handed_over_in_parts(parts), "one file after another");
     let uris = new_files("URIs of the standard library");
     finish(uris, std_uris(uris), "URIs of the standard library");
     let abilities = new_files("what a client can show");

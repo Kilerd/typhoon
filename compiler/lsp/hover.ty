@@ -96,6 +96,13 @@ fn on_one_line(text: str, at: int) -> str {
     return shorten(out);
 }
 
+# The name from `start` to `end` in `raw`, which is a `ty` there.
+fn read_as(raw: bytes, start: int, end: int, ty: str) -> str {
+    # One byte too many is enough to see that this is not all of it.
+    let name = raw[start:min(end, start + MAX_SHOWN + 1)].decode_lossy();
+    return shorten(with_type(name, ty).encode());
+}
+
 # How `symbol` is declared.
 fn declaration(symbol: Symbol, snapshot: Snapshot) -> str {
     let (head, at) = (symbol.head, symbol.at);
@@ -204,7 +211,7 @@ pub fn text_of(found: Found, markdown: bool) -> str {
     let below: list<str> = [];
     if ty is not None {
         # `n: int`, where `n` is an `int | None`.
-        first = with_type(found.lines.raw[span[1]:span[2]].decode_lossy(), ty);
+        first = read_as(found.lines.raw, span[1], span[2], ty);
         let whole = if_none(symbol.ty, declared);
         let shown = if markdown { f"`{whole}`" } else { whole };
         below.append(f"declared as {shown}");
@@ -212,8 +219,7 @@ pub fn text_of(found: Found, markdown: bool) -> str {
     let instance = found.name.instance;
     if instance is not None {
         if symbol.is_of_instance() {
-            let name = shorten(instance.encode());
-            let shown = if markdown { f"`{name}`" } else { name };
+            let shown = if markdown { f"`{instance}`" } else { instance };
             below.append(f"in {shown}");
         }
     }

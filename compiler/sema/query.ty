@@ -64,14 +64,16 @@ impl Symbol {
     }
 }
 
-# A name that means something.
+# A name that means something. All names that mean the same share the symbol, which is gone
+# with the last of them.
 pub struct Use {
     # One identifier in the source.
     span: tuple<int, int, int>
-    symbol: int
+    symbol: Symbol
     # The type of the value that is read here, when it is not the declared one.
     ty: str | None
-    # The instance of a generic item that this was found in, such as `id<str>`.
+    # The instance of a generic item that this was found in, such as `id<str>`, or how the
+    # name of that begins if it is a long one.
     instance: str | None
 }
 
@@ -81,8 +83,8 @@ pub union Recording {
     # What the source says: a declaration, the body of a plain function, or the check of a
     # generic item where it is defined.
     Definition
-    # An instance that the program uses: how it is called, and its number among the functions.
-    Instance(name: str, func: int)
+    # An instance that the program uses, by its number among the functions.
+    Instance(int)
     # Code that is only checked to find mistakes in it, and then forgotten.
     Off
 }
@@ -119,8 +121,9 @@ pub struct TypeBinder {
 # it: each step of a `const for` has locals of its own at the same place. `descriptors` are by
 # the place and the function. That is -1 in a definition.
 #
-# `type_names` has every name of a type once. `seen` tells which entry of `uses` a name has,
-# and whether a definition made it.
+# `type_names` has every name of a type once, and `instances` that of each instance, by the
+# number of the function. `seen` tells which entry of `uses` a name has, and whether a
+# definition made it.
 pub struct Tables {
     by_key: dict<str, int>
     members: dict<tuple<int, str>, int>
@@ -129,6 +132,7 @@ pub struct Tables {
     locals: dict<tuple<int, int, int>, int>
     descriptors: dict<tuple<int, int>, int>
     type_names: dict<str, str>
+    instances: dict<int, str>
     seen: dict<int, tuple<int, bool>>
     scopes: dict<int, list<TypeScope>>
     # Those of the arms around the code that is being checked, from the outside in.
@@ -144,6 +148,7 @@ fn no_tables() -> Tables {
         locals={},
         descriptors={},
         type_names={},
+        instances={},
         seen={},
         scopes={},
         binders=[],
@@ -158,6 +163,7 @@ fn place(span: tuple<int, int, int>) -> int {
 pub struct QueryIndex {
     # What is being checked.
     sources: SourceMap
+    # What has been found until now, by the numbers that `tables` have.
     symbols: list<Symbol>
     # The files whose names are recorded, or `None` for all of them. What they mean may be
     # in any other.
@@ -219,20 +225,21 @@ impl QueryIndex {
         }
     }
 
-    # The instance that is being checked, if it is one.
-    fn instance(self) -> str | None {
+    # The number of the instance that is being checked, or -1 if it is none.
+    fn func(self) -> int {
         match self.recording {
-            Recording.Instance(name=name, ..) => { return name; }
-            _ => { return None; }
+            Recording.Instance(func) => { return func; }
+            _ => { return -1; }
         }
     }
 
-    # The number of that function, or -1.
-    fn func(self) -> int {
-        match self.recording {
-            Recording.Instance(func=func, ..) => { return func; }
-            _ => { return -1; }
-        }
+    # Whether nobody has said yet what the instance `func` is called.
+    pub fn is_nameless(self, func: int) -> bool {
+        return func not in self.tables.instances;
+    }
+
+    pub fn name_instance(self, func: int, name: str) {
+        self.tables.instances[func] = name;
     }
 
     # Whether a use at `span` would be kept. A definition says more than an instance does,
@@ -248,7 +255,8 @@ impl QueryIndex {
         }
         let known = self.tables.seen.get(place(span));
         if known is not None {
-            return not known[1] and self.instance() is None;
+            # What takes its place is the same name, and not a part of it.
+            return not known[1] and self.func() < 0 and self.uses[span[0]][known[0]].span == span;
         }
         return self.is_name(span);
     }
@@ -281,11 +289,12 @@ impl QueryIndex {
             self.uses[file] = [];
         }
         let uses = self.uses[file];
-        let instance = self.instance();
-        let found = Use(span=span, symbol=symbol, ty=ty, instance=instance);
+        let func = self.func();
+        let instance = self.tables.instances.get(func);
+        let found = Use(span=span, symbol=self.symbols[symbol], ty=ty, instance=instance);
         let known = self.tables.seen.get(place(span));
         if known is None {
-            self.tables.seen[place(span)] = (len(uses), instance is None);
+            self.tables.seen[place(span)] = (len(uses), func < 0);
             uses.append(found);
         } else {
             self.tables.seen[place(span)] = (known[0], True);
@@ -452,34 +461,21 @@ impl QueryIndex {
     pub fn finish(self) {
         self.sources = SourceMap.new();
         self.tables = no_tables();
-        self.drop_symbols();
+        self.symbols = [];
     }
 
-    # Forgets the names of these files, which nobody will ask this index about any more.
-    pub fn forget(self, files: set<int>) {
-        let known = self.files;
-        if known is None {
-            return;
+    # Forgets the names of `file`, which nobody will ask this index about any more, and with
+    # them what only they mean. The other files are not looked at, however many names they
+    # have.
+    pub fn forget(self, file: int) {
+        let files = self.files;
+        if files is not None {
+            files.discard(file);
         }
-        # New tables: a place in the old ones would go on holding what was in it.
-        self.files = {file for file in known if file not in files};
-        self.uses = {file: self.uses[file] for file in self.uses if file not in files};
-        self.drop_symbols();
-    }
-
-    # Drops the symbols that no name means, and gives the others new numbers.
-    fn drop_symbols(self) {
-        let kept: list<Symbol> = [];
-        let numbers: dict<int, int> = {};
-        for file in self.uses {
-            for found in self.uses[file] {
-                if found.symbol not in numbers {
-                    numbers[found.symbol] = len(kept);
-                    kept.append(self.symbols[found.symbol]);
-                }
-                found.symbol = numbers[found.symbol];
-            }
+        if file in self.uses {
+            # The entry of a dict goes on holding what was in it.
+            self.uses[file] = [];
+            let _ = self.uses.pop(file);
         }
-        self.symbols = kept;
     }
 }

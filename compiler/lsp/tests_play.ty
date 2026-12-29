@@ -215,13 +215,30 @@ fn check_known(session: Session) {
     for root in session.jobs.all() {
         let snapshot = root.snapshot;
         if snapshot is not None {
-            let known = snapshot.known();
-            for id in known.ids { ids.append(f"{id}={root.id}"); }
-            for name in known.std { std.append(f"{name}={root.id}"); }
+            let known = snapshot.known;
+            let files: list<int> = [];
+            for id in known.ids {
+                ids.append(f"{id}={root.id}");
+                for file in known.ids[id] { files.append(file); }
+            }
+            for name in known.std {
+                std.append(f"{name}={root.id}");
+                for file in range(len(snapshot.ids)) {
+                    if snapshot.ids[file] is None and snapshot.paths[file] == name { files.append(file); }
+                }
+            }
+            check_text(numbers(files), numbers(snapshot.index.recorded()), "the files with names");
+            for file in snapshot.index.uses {
+                check_true(snapshot.index.has(file), f"{root.label} has names of {snapshot.paths[file]}");
+            }
         }
     }
     check_text(holders(session.jobs.ids), " ".join(sorted(ids)), "who has the names of each file");
     check_text(holders(session.jobs.std), " ".join(sorted(std)), "and of the standard library");
+}
+
+fn numbers(files: list<int>) -> str {
+    return " ".join([f"{file}" for file in sorted(files)]);
 }
 
 fn holders(names: dict<str, str>) -> str {

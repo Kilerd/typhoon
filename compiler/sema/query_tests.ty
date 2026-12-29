@@ -1,30 +1,22 @@
 # Self-tests of the query index.
 
 import std.env;
-import std.fs;
 
 import ast.types.Ident;
 import ast.types.Path;
 import diag.source_map.SourceMap;
-import diag.types as diag_types;
-import loader.mod as loader_mod;
-import loader.provider.SourceProvider;
-import sema.mod_imports.ImportMode;
 import sema.mod_tests_support as tests;
-import sema.pipeline;
-import sema.pipeline.CheckOptions;
 import sema.query.QueryIndex;
 import sema.query.Recording;
 import sema.query.Symbol;
 import sema.query.SymbolKind;
 import sema.query.TypeScope;
+import sema.query_tests_cover;
 import sema.query_tests_edges;
 import sema.query_tests_items;
 import sema.query_tests_names;
 import sema.query_tests_reflect;
 import sema.query_tests_support as support;
-import sema.query_tests_support.Indexed;
-import stdsrc.mod.StdSources;
 
 fn one_file(text: str) -> SourceMap {
     let sources = SourceMap.new();
@@ -38,7 +30,7 @@ fn text_at(index: QueryIndex, offset: int) -> str {
         return "-";
     }
     let ty = if found.ty is None { "-" } else { "+" };
-    return f"{found.span[1]}..{found.span[2]} {index.symbols[found.symbol].detail} {ty}";
+    return f"{found.span[1]}..{found.span[2]} {found.symbol.detail} {ty}";
 }
 
 # Which name is at a place: its end belongs to it as well.
@@ -65,13 +57,14 @@ fn test_recording() {
     let index = QueryIndex.new(one_file("ab c"), {0});
     let (first, second) = (index.add_symbol(Symbol.builtin("first")), index.add_symbol(Symbol.builtin("second")));
     let ab = (0, 0, 2);
-    index.recording = Recording.Instance(name="f<int>", func=1);
+    index.recording = Recording.Instance(1);
     tests.check_true(index.wants(ab), "nobody was there before");
     index.add_use(ab, first, "int");
-    index.recording = Recording.Instance(name="f<str>", func=2);
+    index.recording = Recording.Instance(2);
     tests.check_true(not index.wants(ab), "the first instance stays");
     index.recording = Recording.Definition;
     tests.check_true(index.wants(ab), "a definition is better");
+    tests.check_true(not index.wants((0, 0, 1)), "but not with a part of the name");
     index.add_use(ab, second, None);
     tests.check_true(not index.wants(ab), "the first definition stays");
     index.recording = Recording.Off;
@@ -80,7 +73,7 @@ fn test_recording() {
 
     index.finish();
     tests.check_str(text_at(index, 1), "0..2 second -", "that stays");
-    tests.check_str(f"{len(index.symbols)}", "1", "what no name means is forgotten");
+    tests.check_true(len(index.symbols) == 0, "nobody holds what no name means");
 
     let other = QueryIndex.new(one_file("ab c"), {1});
     tests.check_true(not other.wants(ab), "this file is not asked for");
@@ -94,15 +87,34 @@ fn test_locals() {
     let at = (0, 0, 2);
     let plain = index.add_local(at, 3, Symbol.builtin("plain"));
     tests.check_true(index.local_at(at, 4) is None, "not another one of the function");
-    index.recording = Recording.Instance(name="f<int>", func=1);
+    index.recording = Recording.Instance(1);
     tests.check_true(index.local_at(at, 3) is None, "not that of an instance");
     tests.check_true(index.descriptor_at(at) is None, "and no descriptor");
     let own = index.add_local(at, 3, Symbol.builtin("own"));
     tests.check_true(index.local_at(at, 3) == own, "that of the instance");
-    index.recording = Recording.Instance(name="f<int>", func=2);
+    index.recording = Recording.Instance(2);
     tests.check_true(index.local_at(at, 3) is None, "not that of another instance");
     index.recording = Recording.Definition;
     tests.check_true(index.local_at(at, 3) == plain, "that of the definition");
+}
+
+# Two files with the same names, one of which is forgotten. What both mean stays.
+fn test_forget() {
+    let sources = one_file("ab c");
+    let _ = sources.add("b.ty", "ab");
+    let index = QueryIndex.new(sources, {0, 1});
+    let (both, own) = (index.add_symbol(Symbol.builtin("both")), index.add_symbol(Symbol.builtin("own")));
+    for entry in [((0, 0, 2), both), ((0, 3, 4), own), ((1, 0, 2), both)] {
+        index.add_use(entry[0], entry[1], None);
+    }
+    index.finish();
+    index.forget(1);
+    tests.check_true(index.use_at(1, 0) is None and not index.has(1), "a file that was forgotten");
+    tests.check_str(text_at(index, 0), "0..2 both -", "what the other one had as well");
+    tests.check_str(text_at(index, 3), "3..4 own -", "and what is only there");
+    index.forget(1);
+    index.forget(0);
+    tests.check_true(index.recorded() == [] and len(index.uses) == 0, "nothing is left");
 }
 
 fn scope(start: int, end: int, parent: int, names: dict<str, int>, target: Path | None) -> TypeScope {
@@ -157,59 +169,11 @@ fn test_instances() {
     check_id("a trait and an instance", of_trait + ["fn main() { id(\"s\"); }"], of_str("id<str>"));
 }
 
-# How many of the identifiers in all files have to be known, in percent.
-const MIN_KNOWN: int = 85;
-
-# Whether enough of the identifiers are known, those of the code or those in f-strings. If
-# not, some of the others are listed.
-fn check_known(found: Indexed, in_strings: bool, label: str) {
-    let (mut all, mut missing) = (0, 0);
-    let shown: list<str> = [];
-    for source in found.sources.files {
-        let both = support.identifiers(source.text);
-        let there = if in_strings { both.in_strings } else { both.plain };
-        let unknown = support.not_recorded(there, found.index.uses.get(source.id, []));
-        all += len(there);
-        missing += len(unknown);
-        if len(unknown) > 0 and len(shown) < 50 {
-            let (line, column) = found.sources.line_col(source.id, unknown[0]);
-            shown.append(f"{source.name}:{line}:{column}");
-        }
-    }
-    let (known, others) = (f"{all - missing} of {all}", ", ".join(shown));
-    tests.check_true((all - missing) * 100 > all * MIN_KNOWN, f"{label}: only {known} are known, and not {others}");
-}
-
-# Every name in the sources of this compiler: none is in another one, and few are missing.
-# Those that are not known are the types and methods that are built in, for the most part.
-fn test_compiler() {
-    let entry = "compiler/main.ty";
-    if not fs.exists(entry) {
-        print(f"the query index was not tested with the compiler: there is no {entry} here");
-        return;
-    }
-    let sources = SourceMap.new();
-    let diags = diag_types.DiagnosticBag.new();
-    let std = StdSources.production();
-    let modules = loader_mod.load_with_std_sources(SourceProvider.fs(), entry, std, sources, diags).expect(entry);
-    let index = QueryIndex.new(sources, None);
-    pipeline.check_for_tools(modules, std, diags, CheckOptions(
-            mode=ImportMode.Program,
-            needs_main=True,
-            index=index,
-        ));
-    index.finish();
-    tests.check_lines(tests.bag_lines(diags, sources, 0), [], entry);
-    let found = Indexed(index=index, sources=sources, result="");
-    support.check_uses(found, entry);
-    check_known(found, False, "identifiers");
-    check_known(found, True, "identifiers in f-strings");
-}
-
 pub fn run_query_self_test() {
     test_places();
     test_recording();
     test_locals();
+    test_forget();
     test_type_scopes();
     test_instances();
     query_tests_names.run();
@@ -218,6 +182,6 @@ pub fn run_query_self_test() {
     query_tests_edges.run();
     # Under GC stress this would take hours.
     if env.get("TYPHOON_GC_STRESS") is None {
-        test_compiler();
+        query_tests_cover.test_compiler();
     }
 }

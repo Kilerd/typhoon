@@ -20,6 +20,7 @@ pub(super) fn tests() -> Vec<Test> {
         answers_that_nobody_has_are_freed,
         names_that_nobody_can_ask_about_are_freed,
         names_that_another_program_has_are_freed,
+        ids_of_roots_that_are_gone_are_freed,
     ]
 }
 
@@ -94,8 +95,14 @@ extern gc { fn probe_live_bytes() -> int; }
 
 const LARGE: int = 40;
 
+# Neither the names nor the types are those of the round before.
+fn type_of(round: int) -> str {
+    return ["int", "str", "float"][round % 3];
+}
+
 fn text(round: int) -> str {
-    return "\n".join([f"fn f{round}_{i}(a: int) -> int {{ let b = a; return b + a; }}" for i in range(1000)]);
+    let ty = type_of(round);
+    return "\n".join([f"fn f{round}_{i}(a: {ty}) -> {ty} {{ let b = a; return b + a; }}" for i in range(1000)]);
 }
 
 fn settle(session: Session) {
@@ -109,9 +116,13 @@ fn settle(session: Session) {
 
 # What is said about a function and a variable is that of the text of this round.
 fn is_known(session: Session, uri: str, round: int) -> bool {
-    let head = f"fn f{round}_999(a: int) -> int";
-    let read = len(head) + len(" { let b = ");
-    return shown(session, uri, 3) == head and shown(session, uri, read) == "a: int";
+    let ty = type_of(round);
+    let head = f"fn f{round}_999(a: {ty}) -> {ty}";
+    let made = len(head) + len(" { let ");
+    let read = made + len("b = ");
+    return shown(session, uri, 3) == head
+        and shown(session, uri, made) == f"let b: {ty}"
+        and shown(session, uri, read) == f"a: {ty}";
 }
 
 fn shown(session: Session, uri: str, character: int) -> str {
@@ -147,6 +158,8 @@ fn main() {
 /// Ten programs, of which one after another imports a large module that is open,
 /// always one that is asked about it before those that did so already.
 const HANDED: &str = r#"
+import lsp.hover;
+import lsp.positions.Position;
 import lsp.tests_play;
 import lsp.tests_play.Play;
 import lsp.tests_support;
@@ -156,15 +169,26 @@ extern gc { fn probe_live_bytes() -> int; }
 
 const PROGRAMS: int = 10;
 
-fn kept(play: Play) -> int {
-    let mut count = 0;
+# The programs that have the names of the module.
+fn holders(play: Play) -> str {
+    let out: list<str> = [];
     for root in play.session.jobs.all() {
         let snapshot = root.snapshot;
         if snapshot is not None {
-            if len(snapshot.index.symbols) > 1000 { count += 1; }
+            for file in snapshot.index.uses {
+                if len(snapshot.index.uses[file]) > 1000 { out.append(f"{root.logical} {snapshot.paths[file]}"); }
+            }
         }
     }
-    return count;
+    return ", ".join(out).replace(f"{play.files.root}/", "");
+}
+
+# What is said about the variable of the last function in the module.
+fn shown(play: Play) -> str {
+    let session = play.session;
+    let at = Position(line=1999, character=len("pub fn f1999(a: int) -> int { let "));
+    let found = session.find(session.docs.by_uri[play.uri("u.ty")], at, 0);
+    return if found is None { "" } else { hover.text_of(found, False) };
 }
 
 fn main() {
@@ -179,15 +203,58 @@ fn main() {
     let _ = play.told();
     let empty = gc.probe_live_bytes();
     let mut first = 0;
-    let mut most = 0;
+    let mut right = 0;
     for i in range(PROGRAMS) {
-        play.put(names[PROGRAMS - 1 - i], 2, "import u;\nfn main() { u.f1(1); }\n");
+        let name = names[PROGRAMS - 1 - i];
+        play.put(name, 2, "import u;\nfn main() { u.f1(1); }\n");
         let _ = play.told();
         if i == 0 { first = gc.probe_live_bytes() - empty; }
-        most = max(most, kept(play));
+        if holders(play) == f"{name} u.ty" and shown(play) == "let b: int" { right += 1; }
     }
-    print(first, gc.probe_live_bytes() - empty, most);
+    print(first, gc.probe_live_bytes() - empty, right);
     tests_support.finish(files, Ok(None), "lsp-memory");
+}
+"#;
+
+/// Documents without a file, whose URIs are long. The id of a root has that of its
+/// document, and says who has the names of what.
+const LONG_IDS: &str = r#"
+import diag.source_map.SourceMap;
+import lsp.diagnostics.FileTable;
+import lsp.snapshot.Snapshot;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import lsp.work.Work;
+import sema.query.QueryIndex;
+
+@link("probe.o")
+extern gc { fn probe_live_bytes() -> int; }
+
+const COUNT: int = 100;
+
+fn root_of(number: int) -> Root {
+    let uri = f"untitled:{number}" + "".join(["0123456789" for _ in range(2000)]);
+    return Root.new(RootKind.Text, uri, "", uri);
+}
+
+fn add(jobs: Work, root: Root) {
+    jobs.add(root);
+    let sources = SourceMap.new();
+    let _ = sources.add("a.ty", "");
+    let _ = sources.add("<std>/json.ty", "");
+    let index = QueryIndex.new(sources, {0, 1});
+    index.finish();
+    jobs.keep(root, Snapshot.new(index, FileTable(sources=sources, ids=[root.own, None], names=["", ""])));
+}
+
+fn main() {
+    let jobs = Work.new();
+    let empty = gc.probe_live_bytes();
+    for i in range(COUNT) { add(jobs, root_of(i)); }
+    let full = gc.probe_live_bytes() - empty;
+    let held = len(jobs.ids);
+    for i in range(COUNT) { jobs.remove(root_of(i).id); }
+    print(full, gc.probe_live_bytes() - empty, held, len(jobs.ids) + len(jobs.std));
 }
 "#;
 
@@ -245,10 +312,10 @@ fn numbers_with_all(compiler: &Compiler, program: &str) -> Vec<i64> {
 
 fn names_that_another_program_has_are_freed(compiler: &Compiler) {
     let numbers = numbers_with_all(compiler, HANDED);
-    let [first, all, most] = numbers[..] else {
+    let [first, all, right] = numbers[..] else {
         panic!("not three numbers: {numbers:?}");
     };
-    assert_eq!(most, 1, "how many programs have the names at the same time");
+    assert_eq!(right, 10, "how often just the last program had the names");
     // The names of the module take more than a megabyte, and were there before the first
     // program had them. What grows with the programs is small.
     assert!(
@@ -256,6 +323,17 @@ fn names_that_another_program_has_are_freed(compiler: &Compiler) {
         "{first} bytes more for the first program"
     );
     assert!(all < 4_000_000, "{all} bytes more for all of them");
+}
+
+fn ids_of_roots_that_are_gone_are_freed(compiler: &Compiler) {
+    let numbers = numbers_with_all(compiler, LONG_IDS);
+    let [full, left, held, after] = numbers[..] else {
+        panic!("not four numbers: {numbers:?}");
+    };
+    assert_eq!((held, after), (100, 0), "how many files somebody has");
+    // Each URI has 20,000 bytes, and is in the id of its root twice.
+    assert!(full > 5_000_000, "only {full} bytes for all of them");
+    assert!(left < full / 10, "{left} bytes of {full} when all are gone");
 }
 
 fn names_that_nobody_can_ask_about_are_freed(compiler: &Compiler) {

@@ -79,7 +79,7 @@ impl InstanceQueues for Checker {
 fn recording_of(c: Checker, body: PendingBody) -> Recording {
     let sig = c.sigs[body.id];
     if not c.generics.validating {
-        return Recording.Instance(name=sig.name, func=body.id);
+        return Recording.Instance(body.id);
     }
     let self_ty = sig.self_ty;
     # A function has no type, and neither has the check of one, which makes them no pair.

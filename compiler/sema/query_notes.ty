@@ -59,6 +59,14 @@ impl QueryNotes for Checker {
         if index is None {
             return Recording.Off;
         }
+        match what {
+            Recording.Instance(func) => {
+                if index.is_nameless(func) {
+                    index.name_instance(func, query_types.cut(self.sigs[func].name));
+                }
+            }
+            _ => {}
+        }
         let before = index.recording;
         index.recording = what;
         return before;
@@ -154,7 +162,7 @@ impl QueryNotes for Checker {
     # Gives each of `names`, which the pattern of a `const match` binds to types, a meaning
     # in its arm. Returns how many there were before, to which the caller goes back.
     fn note_type_binders(self, names: list<Ident>) -> int {
-        let index = self.index;
+        let index = self.recorder();
         if index is None {
             return 0;
         }
@@ -166,7 +174,7 @@ impl QueryNotes for Checker {
                 symbol = index.name(Symbol.declared(SymbolKind.TypeParam, name.span, name.span), name.span);
             }
             if symbol is not None {
-                if index.is_on() and index.wants(name.span) {
+                if index.wants(name.span) {
                     index.add_use(name.span, symbol, None);
                 }
                 binders.append(TypeBinder(name=name.as_str(), symbol=symbol));
@@ -177,7 +185,7 @@ impl QueryNotes for Checker {
 
     # Forgets the names of types but for the first `count`.
     fn drop_type_binders(self, count: int) {
-        let index = self.index;
+        let index = self.recorder();
         if index is not None {
             while len(index.tables.binders) > count {
                 let _ = index.tables.binders.pop();

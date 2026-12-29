@@ -2,6 +2,7 @@
 # once, and what the checker makes up when there is a mistake.
 
 import sema.mod_tests_support as tests;
+import sema.query.QueryIndex;
 import sema.query_tests_support as support;
 import sema.query_types;
 import sema.types_core.TypeArena;
@@ -26,31 +27,35 @@ fn check_short(name: str, label: str) {
     tests.check_true(name.byte_len() <= limit, f"{label}: {name.byte_len()} bytes");
 }
 
-# The names of types that would never end, of variables and of what is read.
+# The names of types that would never end, of variables, of what is read and of instances.
 fn test_endless_types() {
-    let some = ["fn some<T>(v: T) -> T | None { return v; }"];
-    let use = ["    let found = some(x9);", "    if found is not None { print(found); }", "}"];
+    let some = ["fn some<T>(v: T) -> T | None { return v; }", "fn sink<T>(w: T) { let y = w; }"];
+    let use = ["    let found = some(x9);", "    if found is not None { sink(found); }", "    sink(1);", "}"];
     let lines = some + doubled(9) + use;
     let found = support.index_files("doubled types", [("main.ty", tests.text(lines))], tests.std_table([]));
-    let cut: list<str> = [];
-    for symbol in found.index.symbols {
-        let ty = symbol.ty;
-        if ty is not None {
-            check_short(ty, symbol.detail);
-            if ty.endswith("…") {
-                cut.append(symbol.detail);
+    let cut: set<str> = set();
+    let instances: set<str> = set();
+    for name in found.index.uses[0] {
+        let (declared, ty, instance) = (name.symbol.ty, name.ty, name.instance);
+        if declared is not None {
+            check_short(declared, name.symbol.detail);
+            if declared.endswith("…") {
+                cut.add(name.symbol.detail);
             }
         }
-    }
-    let expected = "let found let x6 let x7 let x8 let x9 v";
-    tests.check_str(" ".join(sorted(cut)), expected, "the names that are not whole");
-    for name in found.index.uses[0] {
-        let ty = name.ty;
         if ty is not None {
             check_short(ty, "what is read");
             tests.check_true(ty.startswith("tuple<tuple<"), f"`found` is read as {ty}");
         }
+        if instance is not None {
+            check_short(instance, "an instance");
+            tests.check_true(instance.endswith("…"), f"{instance} is not whole");
+            instances.add(instance[:12]);
+        }
     }
+    let expected = "let found let x6 let x7 let x8 let x9 let y v w";
+    tests.check_str(" ".join(sorted([name for name in cut])), expected, "the names that are not whole");
+    tests.check_str(" ".join(sorted([name for name in instances])), "sink<tuple<t some<tuple<t", "the instances");
 
     # Nobody could ever write this one down.
     let deep = [("main.ty", tests.text(doubled(200) + ["}"]))];
@@ -96,6 +101,10 @@ fn test_short_names() {
         let (ty, expected) = sample;
         tests.check_str(query_types.short_name(types, ty), expected, "a long name");
     }
+    for sample in [("S", "S"), (text("S", limit), text("S", limit)), (text("S", limit + 1), text("S", limit) + "…")] {
+        tests.check_str(query_types.cut(sample[0]), sample[1], "a name that is there already");
+    }
+    tests.check_str(query_types.cut("m" + text("é", limit)), "m" + text("é", limit // 2 - 1) + "…", "a character");
     let mut nested = TYPE_INT;
     for _ in range(30) {
         nested = types.optional_of(types.list_of(nested));
@@ -186,6 +195,29 @@ fn test_recovered_names() {
         ["fn f() { let a = 1; (a, gone) = (1, 2); print(gone); }"],
         "gone",
         [],
+    );
+    support.check_name(
+        "a variable that can hold nothing",
+        ["fn f() { let gone: None = None; print(gone); }"],
+        "gone",
+        [],
+    );
+    # One that is declared is there, whatever else is wrong.
+    support.check_name(
+        "a type that is wrong or unknown",
+        ["fn f() { let a: Missing = 1; print(a); let mut b: str = 1; b = b; }"],
+        "a",
+        ["1:14 a -> 1:14 Local let a", "1:36 a -> 1:14 Local let a"],
+    );
+    support.check_name(
+        "a value of another type",
+        ["fn f() { let a: Missing = 1; print(a); let mut b: str = 1; b = b; }"],
+        "b",
+        [
+            "1:48 b -> 1:48 Local let mut b: str",
+            "1:60 b -> 1:48 Local let mut b: str",
+            "1:64 b -> 1:48 Local let mut b: str",
+        ],
     );
     # The variable of a comprehension is there, whatever it goes over.
     support.check_name(
@@ -322,6 +354,52 @@ fn test_bound_types() {
     );
 }
 
+# How much is there to record more.
+fn size(index: QueryIndex) -> str {
+    let tables = index.tables;
+    let items = f"{len(tables.by_key)} {len(tables.members)} {len(tables.modules)} {len(tables.by_name)}";
+    let bodies = f"{len(tables.locals)} {len(tables.descriptors)} {len(tables.type_names)} {len(tables.binders)}";
+    return f"{len(index.symbols)} symbols, {items} {bodies} {len(tables.seen)} {len(tables.instances)}";
+}
+
+# In code that is only checked for mistakes an arm is taken like any other, but it leaves
+# nothing behind: neither names nor what they would mean.
+fn test_unused_arms() {
+    let inner = "fn inner<U>(x: U) { const match U {\n list<E> => { print(@type_name(E)); }\n _ => {}\n } }";
+    let probe = "fn probe<T: Eq>(v: T)";
+    let sizes: list<str> = [];
+    for lines in [
+        [inner, f"{probe} {{ inner([1]); }}"],
+        [inner, f"{probe} {{ inner(2.5); }}"],
+        [inner, f"{probe} {{ inner([1]); }}", "fn main() { inner([1]); }"],
+        [inner, f"{probe} {{ inner([1]); }}", "fn main() { inner(2.5); }"],
+    ] {
+        let found = support.unfinished([("main.ty", tests.text(lines))], tests.std_table([]), True, False);
+        tests.check_str(found.result, "", "a program without mistakes");
+        sizes.append(size(found.index));
+    }
+    tests.check_str(sizes[0], sizes[1], "an arm that is only checked, and none");
+    tests.check_true(sizes[2] != sizes[3], f"an arm that the program has, and none: {sizes[2]}");
+
+    # The arm around one that is only checked goes on.
+    let nested = [
+        "fn f<T: Eq>(x: T) {",
+        "    const match list<int> {",
+        "        list<E> => {",
+        "            const if T == int { const match list<str> {",
+        "                list<V> => { let v: V | None = None; }",
+        "                _ => {}",
+        "            } }",
+        "            let e: E | None = None;",
+        "        }",
+        "        _ => {}",
+        "    }",
+        "}",
+    ];
+    support.check_name("a type of the arm around it", nested, "E", ["3:14 E -> 3:14 TypeParam", "8:20 E -> 3:14 TypeParam"]);
+    support.check_name("a type of an arm that is only checked", nested, "V", []);
+}
+
 # `x += 1` reads `x` as what it is there, which may be less than its declared type.
 fn test_compound_reads() {
     support.check_name(
@@ -367,5 +445,6 @@ pub fn run() {
     test_recovered_names();
     test_put_off();
     test_bound_types();
+    test_unused_arms();
     test_compound_reads();
 }

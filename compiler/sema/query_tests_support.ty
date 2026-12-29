@@ -61,6 +61,18 @@ pub fn lowered(program: HirProgram) -> str {
 # Checks the program whose entry file is `main.ty`. What was lowered is only part of the
 # result with `whole`.
 pub fn check(files: list<tuple<str, str>>, std: StdSources, with_index: bool, whole: bool) -> Indexed {
+    let found = unfinished(files, std, with_index, whole);
+    found.index.finish();
+    return found;
+}
+
+# The same, but the index still has what is only there to record more.
+pub fn unfinished(
+    files: list<tuple<str, str>>,
+    std: StdSources,
+    with_index: bool,
+    whole: bool,
+) -> Indexed {
     let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
     let sources = source_map.SourceMap.new();
     let diags = diag_types.DiagnosticBag.new();
@@ -75,7 +87,6 @@ pub fn check(files: list<tuple<str, str>>, std: StdSources, with_index: bool, wh
         index=if_wanted(with_index, index),
     );
     let program = pipeline.check_modules(modules, std, diags, options);
-    index.finish();
     let lines = tests.bag_lines(diags, sources, 0);
     if program is not None {
         if whole {
@@ -104,30 +115,17 @@ fn by_place(uses: list<Use>) -> list<int> {
     return [key[1] for key in sorted([(uses[i].span[1], i) for i in range(len(uses))])];
 }
 
-# Where the identifiers of a file begin, and where they end: those of the code, and those in
-# the expressions of its f-strings.
-pub struct Identifiers {
-    plain: dict<int, int>
-    in_strings: dict<int, int>
-}
-
-pub fn identifiers(text: str) -> Identifiers {
-    let all = Identifiers(plain={}, in_strings={});
-    add_identifiers(all.plain, all.in_strings, text, 0);
-    return all;
-}
-
-# Adds the identifiers of `text`, which begins at the byte `shift`, to `plain`, and those in
-# its f-strings to `in_strings`.
-fn add_identifiers(plain: dict<int, int>, in_strings: dict<int, int>, text: str, shift: int) {
+# Adds where the identifiers of `text` begin, which itself begins at the byte `shift`, and
+# where they end. Those in the expressions of f-strings are identifiers as well.
+fn add_identifiers(all: dict<int, int>, text: str, shift: int) {
     for token in lexer.tokenize(0, text, diag_types.DiagnosticBag.new()) {
         match token.kind {
-            TokenKind.Ident(_) => { plain[shift + token.span[1]] = shift + token.span[2]; }
+            TokenKind.Ident(_) => { all[shift + token.span[1]] = shift + token.span[2]; }
             TokenKind.FString(parts) => {
                 for part in parts {
                     match part {
                         RawFStringPart.Expr(text=inner, span=at, ..) => {
-                            add_identifiers(in_strings, in_strings, inner, shift + at[1]);
+                            add_identifiers(all, inner, shift + at[1]);
                         }
                         RawFStringPart.Literal(..) => {}
                     }
@@ -142,23 +140,17 @@ fn add_identifiers(plain: dict<int, int>, in_strings: dict<int, int>, text: str,
 pub fn check_uses(found: Indexed, label: str) {
     for file in found.index.uses {
         let uses = found.index.uses[file];
-        let there = identifiers(found.sources.files[file].text);
+        let there: dict<int, int> = {};
+        add_identifiers(there, found.sources.files[file].text, 0);
         let mut last = -1;
         for i in by_place(uses) {
             let (_, start, end) = uses[i].span;
             let at = f"{label}: {found.sources.name(file)}:{place(found, uses[i].span)}";
             tests.check_true(start > last, f"{at}: a name in another one");
-            let known = there.plain.get(start, there.in_strings.get(start, -1));
-            tests.check_true(known == end, f"{at}, {end - start} bytes: this is no identifier");
+            tests.check_true(there.get(start, -1) == end, f"{at}, {end - start} bytes: this is no identifier");
             last = end;
         }
     }
-}
-
-# Which of the identifiers `there` of a file nobody has recorded, by where they begin.
-pub fn not_recorded(there: dict<int, int>, uses: list<Use>) -> list<int> {
-    let known = {name.span[1]: name.span[2] for name in uses};
-    return [start for start in there if known.get(start, -1) != there[start]];
 }
 
 fn place(found: Indexed, span: tuple<int, int, int>) -> str {
@@ -169,7 +161,7 @@ fn place(found: Indexed, span: tuple<int, int, int>) -> str {
 # `5:9 x -> 3:4 let x: int | None as int in f<int>`: a name, where it is declared, what
 # that is, and what is special here. Declarations of another file have its name.
 fn show(found: Indexed, name: Use) -> str {
-    let symbol = found.index.symbols[name.symbol];
+    let symbol = name.symbol;
     let mut target = "nowhere";
     let at = symbol.at;
     if at is not None {

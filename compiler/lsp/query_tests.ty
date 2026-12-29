@@ -152,6 +152,26 @@ fn hover_formats(files: Files) -> Result<None, str> {
     return want_text(text, f"const LONG: str = \"{cut}…", "a declaration that is too long");
 }
 
+# A name can be longer than what is shown of a declaration, wherever it is and whatever is
+# known about it there.
+fn hover_long_names(files: Files) -> Result<None, str> {
+    let play = start(files, []);
+    for sample in [(3000, f"{letters(2000)}…"), (1995, f"{letters(1995)}: int"), (1996, f"{letters(1996)}: in…")] {
+        let (length, narrowed) = sample;
+        let name = letters(length);
+        play.put(f"{length}.ty", 1, f"fn f({name}: int | None) {{ if {name} is not None {{ print({name}); }} }}\n");
+        let declared = hover_text(play, f"{length}.ty", f"{name} is", 0, False);
+        want_text(declared, f"{name}: int | None"[:2000] + "…", "as it is declared")?;
+        let read = hover_text(play, f"{length}.ty", f"{name});", 0, False);
+        want_text(read, f"{narrowed}\ndeclared as int | None", "as it is read")?;
+    }
+    return Ok(None);
+}
+
+fn letters(count: int) -> str {
+    return "".join(["n" for _ in range(count)]);
+}
+
 # The cursor may be anywhere in a name, or right after it. The client counts in UTF-16.
 fn hover_places(files: Files) -> Result<None, str> {
     let play = start(files, []);
@@ -226,6 +246,8 @@ pub fn run_lsp_query_self_test() {
     finish(texts, hover_texts(texts), "what is shown about a name");
     let formats = new_files("the formats of that");
     finish(formats, hover_formats(formats), "the formats of that");
+    let long = new_files("long names");
+    finish(long, hover_long_names(long), "long names");
     let places = new_files("where a name is");
     finish(places, hover_places(places), "where a name is");
     let patterns = new_files("names in patterns");

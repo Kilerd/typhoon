@@ -63,7 +63,9 @@ fn check_type_match(
         let types = reflect_pats.match_type_pat(c, patterns[i], ty);
         if types is not None {
             let (kind, body) = ("`const match` arm", arms[i].body);
-            let before = c.note_type_binders(bound_names(arms[i].pattern, types));
+            # Without an index, or in code that is not part of the program, this does nothing.
+            let is_noted = c.recorder() is not None;
+            let before = if is_noted { c.note_type_binders(bound_names(arms[i].pattern, types)) } else { 0 };
             let checked = reflect_taken.check_taken(
                 c,
                 Construct.ConstMatch,
@@ -73,7 +75,9 @@ fn check_type_match(
                 types,
                 ctx,
             );
-            c.drop_type_binders(before);
+            if is_noted {
+                c.drop_type_binders(before);
+            }
             return checked;
         }
     }
