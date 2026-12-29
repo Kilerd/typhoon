@@ -443,12 +443,16 @@ fn typing_without_a_pause_does_not_hold_back_results(compiler: &Compiler) {
 }
 
 fn input_without_an_end_does_not_hold_back_results(compiler: &Compiler) {
-    let mut client = Client::start(compiler, &[], &[]);
-    let noise = format!(r#"{{"text":"{}"}}"#, "\\n".repeat(64 * 1024));
+    let options = Options {
+        wide_stdin: true,
+        ..Options::default()
+    };
+    let mut client = Client::spawn(compiler, &options);
+    client.initialize(&[], &[]);
     client.open("untitled:a", 1, "fn main() { wrong; }\n");
     // A second is what the server allows itself. If it only checked when there is
     // nothing to read, it would take many times that until there is such a moment.
-    client.flood_until_published(&notification("$/nothing", &noise), Duration::from_secs(8));
+    client.flood_until_published(&notification("$/nothing", "{}"), Duration::from_secs(8));
     client.expect(
         "",
         &["untitled:a@1: 0:12 cannot find value `wrong` in this scope"],

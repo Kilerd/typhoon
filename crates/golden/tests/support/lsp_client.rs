@@ -9,8 +9,10 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStderr, Command, ExitStatus, Stdio};
+use std::process::{ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -36,6 +38,9 @@ pub(super) struct Options {
     pub(super) frames: Option<usize>,
     /// Leaves stderr alone, for the test to close it.
     pub(super) hold_stderr: bool,
+    /// Has room for much more input than the server reads at once, where the
+    /// system allows that.
+    pub(super) wide_stdin: bool,
 }
 
 /// The diagnostics of one document, as they were sent last.
@@ -171,6 +176,19 @@ pub(super) fn initialize_params(folders: &[&Path], entries: &[&str]) -> String {
     )
 }
 
+/// Makes `pipe` as large as a process may that has no privileges. It stays as it
+/// is where that is not possible.
+fn widen(pipe: &ChildStdin) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the descriptor is open, and the argument is a `c_int`. An error
+    // changes nothing.
+    unsafe {
+        libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pipe;
+}
+
 /// Reads one frame, or `None` at the end of `stream`.
 fn read_frame(stream: &mut impl BufRead) -> Result<Option<Json>, String> {
     let fail = |err: std::io::Error| err.to_string();
@@ -241,6 +259,9 @@ impl Client {
         let mut child = spawn_with_default_signals(&mut cmd, None);
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
+        if options.wide_stdin {
+            widen(&stdin);
+        }
         Client::with(child, stdin, stdout, options)
     }
 
@@ -464,14 +485,14 @@ impl Client {
     }
 
     /// Sends the frame `body` again and again, without a pause, until there is a
-    /// message with diagnostics, within `limit`. The server nearly always has
-    /// something to read then: it has more to do for each frame than it takes
-    /// to write one.
+    /// message with diagnostics, within `limit`. It is written so many times at
+    /// once that the server always has something to read, if its stdin is wide.
     #[track_caller]
     pub(super) fn flood_until_published(&mut self, body: &str, limit: Duration) {
         let done = Arc::new(AtomicBool::new(false));
         let input = self.stdin.as_ref().expect("stdin is open");
-        let job = Job::Until(frame(body.as_bytes()), Arc::clone(&done));
+        let one = frame(body.as_bytes());
+        let job = Job::Until(one.repeat((4 << 20) / one.len()), Arc::clone(&done));
         input.todo.send(job).expect("the writing thread");
         let before = self.history.len();
         let deadline = Instant::now() + limit;

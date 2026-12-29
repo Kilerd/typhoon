@@ -102,7 +102,7 @@ fn an_answer_has_a_result_or_an_error() {
 
 fn a_server_that_does_not_read_is_killed() {
     // Longer than any pipe can keep.
-    let body = "x".repeat(4 << 20);
+    let body = "x".repeat(2 << 20);
     let limit = Duration::from_millis(200);
     let writes: [fn(&mut Client, &str); 2] = [
         |client, body| client.send(body),
