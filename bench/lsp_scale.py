@@ -9,16 +9,21 @@ at most `--limit` times as long, and as much memory on top of what an idle serve
     escapes      one message, nearly all of it escapes in a string
     elements     one message, nearly all of it elements of one array
     places       places on one long line that become UTF-16 positions
+    labels       a function that is declared again and again, for a client that has the
+                 place of the first one, behind so many spaces, in the text of each message
+    entries      so many programs of one small file, all checked at the start
 
     python3 bench/lsp_scale.py --typhoon target/release/typhoon
 
-`places` measures `compiler/lsp/positions.ty` in a program of its own, as the server never
-sends more than 200 diagnostics for one file. Python 3 standard library only.
+`places` and `labels` measure the modules in `compiler/lsp/` in a program of its own: the
+server never sends more than 200 diagnostics for one file, and spends most of its time on
+checking. Python 3 standard library only.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import pathlib
 import statistics
 import subprocess
@@ -32,6 +37,10 @@ MIB = 1 << 20
 # The largest message that the server reads.
 MAX_BODY = 16 * MIB
 
+# So many programs there are for `entries`.
+ENTRIES = 800
+
+# A program for `places`: how long the line is, and how many places there are.
 PLACES = """\
 import lsp.positions.LineIndex;
 import std.env;
@@ -54,13 +63,47 @@ fn main() {
 }
 """
 
+# A program for `labels`: how many spaces there are, and how many functions after them.
+LABELS = """\
+import lsp.analysis;
+import lsp.documents.Documents;
+import lsp.ledger.Ledger;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import std.env;
+import std.io;
+import std.time;
+import stdsrc.mod.StdSources;
+
+fn main() {
+    let args = env.args();
+    let spaces = int.parse(args[0]).expect("a number of spaces");
+    let count = int.parse(args[1]).expect("a number of functions");
+    let line = "fn a() {}\\n";
+    let text = "".join([" " for _ in range(spaces)]) + "".join([line for _ in range(count + 1)]);
+    let docs = Documents.new([]);
+    let _ = docs.open("untitled:a", 1, text, False).expect("a document");
+    let root = Root.new(RootKind.Text, "untitled:a", "", "?untitled:a");
+    let std_sources = StdSources.production();
+    let ledger = Ledger.new(False, True);
+    let start = time.monotonic_ns();
+    let outcome = analysis.check_root(root, docs, std_sources);
+    let _ = ledger.record(root.id, outcome.files);
+    let sent = ledger.publish(root.own, docs, False);
+    print(f"{time.monotonic_ns() - start} {outcome.found} {len(sent)}");
+    # The memory is read before the end.
+    let _ = io.read_stdin();
+}
+"""
+
 
 def frame(body: bytes) -> bytes:
     return b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
 
 
-def request(number: int, method: str) -> bytes:
-    return frame(b'{"jsonrpc":"2.0","id":%d,"method":"%s","params":{}}' % (number, method.encode()))
+def request(number: int, method: str, params: str = "{}") -> bytes:
+    text = '{"jsonrpc":"2.0","id":%d,"method":"%s","params":%s}'
+    return frame((text % (number, method, params)).encode())
 
 
 def notification(params: bytes) -> bytes:
@@ -99,23 +142,31 @@ def answer(stream: object) -> bytes:
     return stream.read(length + 2)
 
 
-def serve(typhoon: str, load: bytes) -> tuple[float, int]:
-    """How long the server takes for `load`, and its peak memory."""
+def serve(typhoon: str, load: bytes, params: str = "{}", results: int = 0) -> tuple[float, int]:
+    """How long the server takes for `load`, and until it has sent the diagnostics of so
+    many files, and its peak memory."""
     server = subprocess.Popen(
         [typhoon, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
     )
-    server.stdin.write(request(1, "initialize"))
-    server.stdin.flush()
-    answer(server.stdout)
+    if results == 0:
+        # The start of the process is not what is measured.
+        server.stdin.write(request(1, "initialize", params))
+        server.stdin.flush()
+        answer(server.stdout)
     start = time.monotonic()
+    if results > 0:
+        server.stdin.write(request(1, "initialize", params))
     # An array has an answer, which says that it is no message.
     server.stdin.write(load + request(2, "scale/end"))
     server.stdin.flush()
-    while b'"id":2' not in answer(server.stdout):
-        pass
+    is_read = False
+    while not is_read or results > 0:
+        body = answer(server.stdout)
+        is_read |= b'"id":2' in body
+        results -= b"textDocument/publishDiagnostics" in body
     seconds = time.monotonic() - start
     memory = peak(server.pid)
-    server.stdin.write(request(3, "shutdown"))
+    server.stdin.write(request(3, "shutdown", "null"))
     server.stdin.close()
     server.stdout.read()
     if server.wait() != 0:
@@ -123,7 +174,13 @@ def serve(typhoon: str, load: bytes) -> tuple[float, int]:
     return seconds, memory
 
 
-def convert(program: pathlib.Path, size: int, count: int) -> tuple[float, int]:
+def entries(typhoon: str, directory: pathlib.Path, count: int) -> tuple[float, int]:
+    names = [f"p{i}.ty" for i in range(count)]
+    params = {"capabilities": {}, "rootUri": directory.as_uri(), "initializationOptions": {"entries": names}}
+    return serve(typhoon, b"", json.dumps(params), count)
+
+
+def compiled(program: pathlib.Path, size: int, count: int) -> tuple[float, int]:
     child = subprocess.Popen(
         [program, str(size), str(count)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
     )
@@ -131,7 +188,7 @@ def convert(program: pathlib.Path, size: int, count: int) -> tuple[float, int]:
     memory = peak(child.pid)
     child.stdin.close()
     if child.wait() != 0:
-        sys.exit(f"error: the program for `places` ended with exit code {child.returncode}")
+        sys.exit(f"error: `{program.name}` ended with exit code {child.returncode}")
     return nanoseconds / 1e9, memory
 
 
@@ -149,12 +206,20 @@ def main() -> None:
     typhoon = str(pathlib.Path(args.typhoon).resolve())
 
     with tempfile.TemporaryDirectory() as scratch:
-        directory = pathlib.Path(scratch)
-        (directory / "lsp").symlink_to(ROOT / "compiler/lsp")
-        (directory / "places.ty").write_text(PLACES)
-        program = directory / "places"
-        build = [typhoon, "build", "-O2", str(directory / "places.ty"), "-o", str(program)]
-        subprocess.run(build, check=True)
+        directory = pathlib.Path(scratch).resolve()
+        for part in (ROOT / "compiler").iterdir():
+            if part.is_dir():
+                (directory / part.name).symlink_to(part)
+        for name, source in (("places", PLACES), ("labels", LABELS)):
+            (directory / f"{name}.ty").write_text(source)
+            build = [typhoon, "build", "-O2", str(directory / f"{name}.ty"), "-o", str(directory / name)]
+            subprocess.run(build, check=True)
+        files = directory / "files"
+        files.mkdir()
+        # The compiler lists the directory of every program, so that has the same size in
+        # both. The server has something to say about each file.
+        for i in range(ENTRIES):
+            (files / f"p{i}.ty").write_text("fn main() { wrong; }\n")
         cases = [
             ("frames", [(f"{n:,}", lambda n=n: serve(typhoon, frames(n))) for n in (50_000, 100_000)]),
             (
@@ -165,17 +230,25 @@ def main() -> None:
             (
                 "places",
                 [
-                    (f"{size // 1024} KiB, {n}", lambda size=size, n=n: convert(program, size, n))
+                    (f"{size // 1024} KiB, {n}", lambda size=size, n=n: compiled(directory / "places", size, n))
                     for size, n in ((MIB // 2, 250), (MIB, 500))
                 ],
             ),
+            (
+                "labels",
+                [(f"{n:,}", lambda n=n: compiled(directory / "labels", n, n)) for n in (20_000, 40_000)],
+            ),
+            ("entries", [(f"{n:,}", lambda n=n: entries(typhoon, files, n)) for n in (ENTRIES // 2, ENTRIES)]),
         ]
         _, idle = median(lambda: serve(typhoon, b""), args.runs)
-        _, idle_program = median(lambda: convert(program, 8, 1), args.runs)
+        idle_programs = {
+            name: median(lambda name=name: compiled(directory / name, 8, 1), args.runs)[1]
+            for name in ("places", "labels")
+        }
         failed = False
         print("| case | small | large | time | ratio | memory | ratio |\n|---|---|---|---|---|---|---|")
         for name, ((small, run_small), (large, run_large)) in cases:
-            base = idle_program if name == "places" else idle
+            base = idle_programs.get(name, idle)
             (time_small, peak_small), (time_large, peak_large) = (
                 median(run, args.runs) for run in (run_small, run_large)
             )
