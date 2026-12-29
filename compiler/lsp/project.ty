@@ -158,20 +158,20 @@ pub struct Placement {
     module_path: str | None
 }
 
-# The first names of what `module` imports, each once, without `std`.
-fn imported_names(module: Module) -> list<str> {
-    let names: list<str> = [];
+# The first names of what `module` imports, without `std`.
+fn imported_names(module: Module) -> set<str> {
+    let names: set<str> = set();
     for item in module.imports {
         let name = item.path.first().as_str();
-        if name != "std" and name not in names {
-            names.append(name);
+        if name != "std" {
+            names.add(name);
         }
     }
     return names;
 }
 
 # How many of `names` are modules or directories in `dir`.
-fn count_found(provider: SourceProvider, dir: str, names: list<str>) -> int {
+fn count_found(provider: SourceProvider, dir: str, names: set<str>) -> int {
     let entries = provider.list_dir(dir);
     if entries is Err {
         return 0;
