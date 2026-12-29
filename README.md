@@ -169,7 +169,7 @@ tracked by milestone; each one has a measurable exit criterion
 | **B3** Sema port | Port `loader` and `sema` to Typhoon; canonical HIR dump and diagnostic differential testing | Canonical HIR dumps match the Rust compiler and all fail-case diagnostic substrings match | **Done** — `dump-hir` gives the same exit code, stdout and stderr as the Rust compiler, byte for byte, for each of the 960 `.ty` files under `tests/` and `examples/` at the time, rejected ones included |
 | **B4** Backend & driver | Port native `codegen`, `diag`, `driver`, and `cli` to Typhoon (runtime stays in Rust; excludes wasm/playground); external-compiler golden mode | Stage1 passes all native golden tests | **Done** — [`compiler/`](compiler/) is a complete native compiler, and stage1 passes the whole native golden suite: 898 tests when B5 closed, 884 programs and 14 checks of the harness itself |
 | **B5** Self-hosting closure | Stage0 → stage1 → stage2 → stage3 bootstrap pipeline, CI integration, documentation | Stage2 and stage3 `emit-ir` match byte for byte (and Linux CI binaries match byte for byte); stage2 passes all native golden tests; CI runs stage0 → stage3 | **Done** — the `bootstrap` job runs stage0 → stage3 on Linux for every pull request. It requires that stage1, stage2 and stage3 emit byte-identical IR for the compiler itself (as did stage0, then the Rust compiler, when this milestone closed), that stage2 and stage3 are byte-identical executables, and that stage1 and stage2 each pass the whole native golden suite (898 tests when this milestone closed); it also reports whether stage1 and stage2 are the same executable |
-| M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter | binary-trees ≤ 1.0x | Not started |
+| M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter | binary-trees ≤ 1.0x | **In progress** — `binary_trees` is at 0.38x to 0.71x on x86-64, depending on the machine, and 0.57x on arm64 Linux ([`bench/README.md`](bench/README.md#self-hosted-results)); `typhoon fmt` and diagnostics in colour are in. Escape analysis and JIT `run` are not |
 | M6 Concurrency | Model undecided | TBD | Not started |
 
 The whole pipeline is in place for the language up to B1; B2–B5 ported the
@@ -379,6 +379,9 @@ typhoon check   main.ty
 typhoon fmt     [--check | --stdout] PATH... (or `-` to format stdin)
 ```
 
+Each of them also takes `--color auto|always|never`, before or after the name of
+the command ([Colour](#colour)).
+
 | Command | Does |
 |---|---|
 | `build` | Compiles to a native executable (defaults to the source file's stem) |
@@ -463,6 +466,24 @@ Exit codes depend on the subcommand:
 | `build` / `run` / `check` / `emit-ir` | compile / run succeeded | compile or link error (diagnostics on stderr) | usage error — including an entry file that cannot be read |
 | `fmt` | every file was already canonical (or `--check` found none to rewrite); for a write it succeeded | a parse / I/O / permission / symbolic-link error, or `--check` found a file that would change (the list is printed to stdout) | usage error — unknown flag, `--check` and `--stdout` used together, `-` mixed with other paths, a non-UTF-8 path argument |
 
+### Colour
+
+Diagnostics are in colour when stderr is a terminal, and plain text everywhere
+else. What decides, first to last:
+
+1. `--color=always` or `--color=never`, whatever the environment says;
+2. `NO_COLOR`, set and not empty: no colour (<https://no-color.org>);
+3. `CLICOLOR_FORCE`, set and neither empty nor `0`: colour, on a pipe as well;
+4. `TERM=dumb`: no colour;
+5. whether stderr is a terminal.
+
+`--color=auto`, the default, stands for steps 2 to 5. Colour only adds escape
+sequences: without them, the text is the plain one byte for byte. Messages that
+are not about a place in the source, such as a wrong command line or what `clang`
+prints, get no colour from the compiler.
+
+### Memory
+
 The compiler does not limit its memory, and some short programs take much of it:
 a chain of 23 generic functions that each pass on a pair of their argument takes
 almost 1 GB, and every further one doubles that. Set a limit from outside, such
@@ -480,6 +501,7 @@ overridden.
 | `TYPHOON_GC_LIB` | Path of `libgc.a`, the static library of Boehm GC, or of the directory that holds it. It comes before `TYPHOON_GC_LIB_DIR` | Unset or empty |
 | `TYPHOON_GC_LIB_DIR` | Directory that holds `libgc.a` | Searched in the usual library directories of Homebrew and Linux, then in `lib` under `brew --prefix bdw-gc` |
 | `TYPHOON_MEMORY_LIMIT` | Nothing: the value is checked, but this compiler has no memory limit. It is a positive whole number of MiB in plain digits, or `off` in any case; anything else is a usage error (`docs/DESIGN.md` §6.4) | Unset or empty |
+| `NO_COLOR`, `CLICOLOR_FORCE`, `TERM` | Whether diagnostics are in colour ([Colour](#colour)) | Unset: in colour on a terminal |
 | `TYPHOON_GC_STRESS` | GC pressure mode of the programs, for testing: `<N>`, a positive whole number, collects before every `N`th allocation, and `<N>,poison` also overwrites unreachable blocks; anything else ends the program with a panic. The compiler is a Typhoon program too, and reads it (`docs/DESIGN.md` §5.1.1) | Unset or empty: off |
 
 The native test suites ([Tests](#tests)) read these as well:
