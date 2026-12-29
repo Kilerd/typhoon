@@ -1,0 +1,431 @@
+# The language server: one thread that reads a message, answers it, and checks what has
+# changed whenever nothing else comes in.
+
+import std.json.JsonWriter;
+import std.time;
+
+import lsp.documents;
+import lsp.documents.Document;
+import lsp.documents.Folder;
+import lsp.formatting;
+import lsp.formatting.TextEdit;
+import lsp.json;
+import lsp.json.JsonValue;
+import lsp.ledger;
+import lsp.project;
+import lsp.protocol;
+import lsp.protocol.Message;
+import lsp.protocol.RequestId;
+import lsp.session.Session;
+import lsp.transport;
+import lsp.transport.Frame;
+import lsp.work;
+import lsp.work.Root;
+
+enum State {
+    # Before `initialize`.
+    Created
+    Running
+    # After `shutdown`: nothing but `exit` is expected.
+    Stopping
+}
+
+struct Server {
+    version: str
+    state: State
+    # Set once the process is to end.
+    exit_code: int | None
+    debug: bool
+    session: Session
+    # What has been noted already: the same note comes with every check.
+    noted: set<str>
+}
+
+fn no_session() -> Session {
+    return Session.new([], project.read_entries(None, []), False, False);
+}
+
+impl Server {
+    fn new(version: str) -> Self {
+        let noted: set<str> = set();
+        return Server(
+            version=version,
+            state=State.Created,
+            exit_code=None,
+            debug=transport.wants_debug(),
+            session=no_session(),
+            noted=noted,
+        );
+    }
+
+    fn trace(self, text: str) {
+        if self.debug {
+            transport.log(text);
+        }
+    }
+
+    # Ends the process, with `code` unless the client has asked for a shutdown before.
+    fn finish(self, code: int, why: str) {
+        if self.exit_code is None {
+            let ended = if self.state == State.Stopping { 0 } else { code };
+            self.exit_code = ended;
+            transport.log(why);
+        }
+    }
+
+    fn send(self, body: str) {
+        if self.exit_code is not None {
+            return;
+        }
+        let written = transport.write(body);
+        if written is Err {
+            self.finish(1, written);
+        }
+    }
+
+    # Hands over what the session has to say, to the client and to the log.
+    fn flush(self) {
+        for note in self.session.notes {
+            if note not in self.noted {
+                self.noted.add(note);
+                transport.log(note);
+            }
+        }
+        self.session.notes = [];
+        for body in self.session.outbox {
+            self.send(body);
+        }
+        self.session.outbox = [];
+    }
+
+    fn check(self, root: Root) {
+        let start = time.monotonic_ns();
+        let done = self.session.check(root, start);
+        self.trace(f"checked {done}, {(time.monotonic_ns() - start) // work.NS_PER_MS} ms");
+        self.flush();
+    }
+
+    fn receive(self, frame: Frame) {
+        match frame {
+            Frame.Message(text) => { self.read_message(text); }
+            Frame.End => { self.finish(0, "the client closed stdin"); }
+            Frame.Broken(why) => { self.finish(1, why); }
+            Frame.Unreadable(why) => {
+                transport.log(why);
+                self.send(protocol.error_message(None, protocol.PARSE_ERROR, why));
+            }
+        }
+    }
+
+    fn read_message(self, text: str) {
+        let value = json.parse(text);
+        if value is Err {
+            let why = f"not JSON at byte {value.offset}: {value.message}";
+            transport.log(why);
+            self.send(protocol.error_message(None, protocol.PARSE_ERROR, why));
+            return;
+        }
+        match protocol.classify(value) {
+            Message.Request(id=id, method=method, params=params) => {
+                self.trace(f"request {method}, {text.byte_len()} bytes");
+                self.request(id, method, params);
+            }
+            Message.Notification(method=method, params=params) => {
+                self.trace(f"notification {method}, {text.byte_len()} bytes");
+                self.notification(method, params);
+            }
+            Message.Response => {}
+            Message.Invalid(id=id, why=why) => {
+                transport.log(why);
+                self.send(protocol.error_message(id, protocol.INVALID_REQUEST, why));
+            }
+        }
+    }
+
+    fn request(self, id: RequestId, method: str, params: JsonValue) {
+        if self.state == State.Created and method != "initialize" {
+            self.send(protocol.error_message(id, protocol.SERVER_NOT_INITIALIZED, "`initialize` comes first"));
+            return;
+        }
+        if self.state == State.Stopping {
+            self.send(protocol.error_message(id, protocol.INVALID_REQUEST, "the server is shutting down"));
+            return;
+        }
+        match method {
+            "initialize" => { self.initialize(id, params); }
+            "shutdown" => { self.shutdown(id); }
+            "textDocument/formatting" => { self.format(id, params); }
+            _ => {
+                self.send(protocol.error_message(id, protocol.METHOD_NOT_FOUND, "this method is not supported"));
+            }
+        }
+    }
+
+    fn notification(self, method: str, params: JsonValue) {
+        if method == "exit" {
+            self.finish(1, "the client asked for the end");
+            return;
+        }
+        if self.state != State.Running {
+            return;
+        }
+        let now = time.monotonic_ns();
+        match method {
+            "textDocument/didOpen" => {
+                self.put(params.field("textDocument"), params.at(["textDocument", "text"]), now);
+            }
+            "textDocument/didChange" => { self.changed(params, now); }
+            "textDocument/didClose" => { self.closed(params, now); }
+            # The disk may have changed as well, by a tool that runs on saving.
+            "textDocument/didSave" => { self.session.files_changed(now); }
+            "workspace/didChangeWatchedFiles" => { self.session.files_changed(now); }
+            _ => {}
+        }
+        self.flush();
+    }
+
+    fn initialize(self, id: RequestId, params: JsonValue) {
+        if self.state == State.Running {
+            self.send(protocol.error_message(id, protocol.INVALID_REQUEST, "`initialize` comes only once"));
+            return;
+        }
+        self.state = State.Running;
+        let publishing = params.at(["capabilities", "textDocument", "publishDiagnostics"]);
+        let notes: list<str> = [];
+        self.session = Session.new(
+            read_folders(params, notes),
+            project.read_entries(params.at(["initializationOptions", "entries"]), notes),
+            is_set(publishing, "relatedInformation"),
+            is_set(publishing, "versionSupport"),
+        );
+        self.session.notes = notes;
+        self.session.files_changed(time.monotonic_ns());
+        let w = protocol.begin_result(id);
+        w.begin_object();
+        write_capabilities(w);
+        w.key("serverInfo");
+        w.begin_object();
+        w.field_str("name", "typhoon");
+        w.field_str("version", self.version);
+        w.end_object();
+        w.end_object();
+        self.send(protocol.finish(w));
+        self.flush();
+    }
+
+    fn shutdown(self, id: RequestId) {
+        self.state = State.Stopping;
+        self.session = no_session();
+        let w = protocol.begin_result(id);
+        w.null();
+        self.send(protocol.finish(w));
+    }
+
+    # The whole text comes with every change, and the last one counts. One that is about
+    # a part of the document is not what this server has asked for.
+    fn changed(self, params: JsonValue, now: int) {
+        let mut text: JsonValue | None = None;
+        let changes = json.items_of(params.field("contentChanges"));
+        if changes is not None {
+            for change in changes {
+                if change.field("range") is not None {
+                    transport.log("ignored: a change of a part of a document");
+                    return;
+                }
+                text = change.field("text");
+            }
+        }
+        self.put(params.field("textDocument"), text, now);
+    }
+
+    # Gives the document that `named` is about the text `written`. A change of one that
+    # was never opened is as good as opening it.
+    fn put(self, named: JsonValue | None, written: JsonValue | None, now: int) {
+        if named is None {
+            transport.log("ignored: a message has no `textDocument`");
+            return;
+        }
+        let uri = json.text_of(named.field("uri"));
+        if uri is None {
+            transport.log("ignored: a document has no valid URI");
+            return;
+        }
+        let mut text: tuple<str, bool> | None = None;
+        if written is not None {
+            text = written.as_text();
+        }
+        if text is None {
+            transport.log(f"ignored: {uri}: there is no text");
+            return;
+        }
+        let version = named.field("version");
+        let mut number: int | None = None;
+        if version is not None {
+            number = version.as_int();
+        }
+        self.session.put(uri, number, text[0], text[1], now);
+    }
+
+    fn closed(self, params: JsonValue, now: int) {
+        let uri = json.text_of(params.at(["textDocument", "uri"]));
+        if uri is None {
+            transport.log("ignored: a document is closed without its URI");
+            return;
+        }
+        self.session.close(uri, now);
+    }
+
+    fn format(self, id: RequestId, params: JsonValue) {
+        let uri = json.text_of(params.at(["textDocument", "uri"]));
+        let mut document: Document | None = None;
+        if uri is not None {
+            document = self.session.docs.by_uri.get(uri);
+        }
+        if document is None {
+            self.send(protocol.error_message(id, protocol.INVALID_PARAMS, "the document is not open"));
+            return;
+        }
+        let edit = edit_of(document);
+        let w = protocol.begin_result(id);
+        w.begin_array();
+        if edit is not None {
+            w.begin_object();
+            w.key("range");
+            w.begin_object();
+            ledger.write_position(w, "start", edit.start);
+            ledger.write_position(w, "end", edit.end);
+            w.end_object();
+            w.field_str("newText", edit.text);
+            w.end_object();
+        }
+        w.end_array();
+        self.send(protocol.finish(w));
+    }
+
+    # Waits for something to do, and does it. `just_checked` tells that a check was the
+    # last thing done; the same is returned about this one.
+    fn step(self, just_checked: bool) -> bool {
+        let now = time.monotonic_ns();
+        # A root that has waited too long comes before any input, or a client that keeps
+        # typing would never see a result. After a check it is the turn of the input
+        # once, or many such roots would keep the client waiting.
+        if not just_checked {
+            let overdue = self.session.jobs.overdue(now);
+            if overdue is not None {
+                self.check(overdue);
+                return True;
+            }
+        }
+        let timeout = if just_checked { 0 } else { self.session.jobs.wait_ms(now) };
+        let ready = transport.wait(timeout);
+        if ready is Err {
+            self.finish(1, ready);
+            return False;
+        }
+        if ready {
+            self.receive(transport.read());
+            return False;
+        }
+        let next = self.session.jobs.next(time.monotonic_ns());
+        if next is None {
+            return False;
+        }
+        self.check(next);
+        return True;
+    }
+}
+
+# What this server can do, as `initialize` answers.
+fn write_capabilities(w: JsonWriter) {
+    w.key("capabilities");
+    w.begin_object();
+    w.field_str("positionEncoding", "utf-16");
+    w.key("textDocumentSync");
+    w.begin_object();
+    w.field_bool("openClose", True);
+    # The whole text every time: a change can then never be applied in the wrong place.
+    w.field_int("change", 1);
+    w.key("save");
+    w.begin_object();
+    w.field_bool("includeText", False);
+    w.end_object();
+    w.end_object();
+    w.field_bool("documentFormattingProvider", True);
+    w.end_object();
+}
+
+# What formats `document`, or `None` when nothing does. A syntax error is no error here:
+# its diagnostic is on the screen already.
+fn edit_of(document: Document) -> TextEdit | None {
+    if document.damaged {
+        # An edit would turn what the editor has there into U+FFFD for good.
+        transport.log(f"not formatted: {document.uri} has half of a surrogate pair");
+        return None;
+    }
+    let edit = formatting.format(document.text);
+    if edit is Err {
+        transport.log(f"not formatted: {document.uri}: {edit}");
+        return None;
+    }
+    return edit;
+}
+
+# Whether the capability `name` is `true` in `value`.
+fn is_set(value: JsonValue | None, name: str) -> bool {
+    if value is None {
+        return False;
+    }
+    let found = value.field(name);
+    return if found is None { False } else { found.as_bool() == True };
+}
+
+# The folders of the workspace, as `initialize` names them.
+fn read_folders(params: JsonValue, notes: list<str>) -> list<Folder> {
+    let uris: list<str | None> = [];
+    let items = json.items_of(params.field("workspaceFolders"));
+    if items is not None {
+        for item in items {
+            uris.append(json.text_of(item.field("uri")));
+        }
+    } else {
+        # `null` is how a client says that it has none.
+        let root = json.text_of(params.field("rootUri"));
+        if root is not None {
+            uris.append(root);
+        }
+    }
+    let folders: list<Folder> = [];
+    for uri in uris {
+        if uri is None {
+            notes.append("a workspace folder has no valid URI");
+            continue;
+        }
+        let folder = documents.folder_at(uri);
+        if folder is Err {
+            notes.append(f"the workspace folder {uri} is ignored: {folder}");
+        } else {
+            folders.append(folder);
+        }
+    }
+    return folders;
+}
+
+# Serves one client on stdin and stdout until it is done. Returns the exit code.
+pub fn run(version: str) -> int {
+    let opened = transport.open();
+    if opened is Err {
+        transport.log(opened);
+        return 1;
+    }
+    transport.log(f"typhoon {version} started");
+    let server = Server.new(version);
+    let mut just_checked = False;
+    while True {
+        let code = server.exit_code;
+        if code is not None {
+            return code;
+        }
+        just_checked = server.step(just_checked);
+    }
+    return 1;
+}

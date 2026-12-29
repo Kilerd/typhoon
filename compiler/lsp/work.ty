@@ -1,0 +1,187 @@
+# What there is to check, and when.
+#
+# A root is something that is checked as a whole: a program with its entry, or an open
+# file that no program is known to import. A change makes a root dirty. It is checked
+# when nothing has changed for a moment, so that fast typing costs one check, or at the
+# latest when it has been dirty for a second. No root waits for ever.
+
+import support.sets;
+
+pub const NS_PER_MS: int = 1000000;
+
+# A root is checked when it has been left alone for so long, in milliseconds.
+pub const DEBOUNCE_MS: int = 150;
+
+# But not later than this after the first change.
+pub const MAX_STALE_MS: int = 1000;
+
+pub enum RootKind {
+    # A program that the client named; it needs a `main`.
+    Entry
+    # An open file, with whatever it imports.
+    File
+    # A document that is no file.
+    Text
+}
+
+pub struct Root {
+    id: str
+    kind: RootKind
+    # The path of the entry file as it was written; for a `Text` its URI.
+    logical: str
+    # Nothing outside this directory is read, see `loader.disk`.
+    boundary: str
+    # The file at `logical`, by `Document.id()`.
+    own: str
+    # Where the imports of a `File` were found when it last had no syntax error.
+    import_dir: str | None
+    # The files of the last check, by `Document.id()`.
+    loaded: set<str>
+    dirty: bool
+    # Times in nanoseconds, meaningful while it is dirty: of the first change since the
+    # last check, and of the latest one.
+    first_dirty: int
+    last_change: int
+}
+
+impl Root {
+    # A root that has not been checked. Its own file is one that it will load.
+    pub fn new(kind: RootKind, logical: str, boundary: str, own: str) -> Self {
+        return Root(
+            id=f"{kind.name}:{logical}",
+            kind=kind,
+            logical=logical,
+            boundary=boundary,
+            own=own,
+            import_dir=None,
+            loaded={own},
+            dirty=False,
+            first_dirty=0,
+            last_change=0,
+        );
+    }
+
+    pub fn mark(self, now: int) {
+        if not self.dirty {
+            self.dirty = True;
+            self.first_dirty = now;
+        }
+        self.last_change = now;
+    }
+
+    fn quiet_at(self) -> int {
+        return self.last_change + DEBOUNCE_MS * NS_PER_MS;
+    }
+
+    fn overdue_at(self) -> int {
+        return self.first_dirty + MAX_STALE_MS * NS_PER_MS;
+    }
+}
+
+pub struct Work {
+    # In the order in which they were added: of two roots that are due equally, the first
+    # is checked first.
+    roots: dict<str, Root>
+}
+
+impl Work {
+    pub fn new() -> Self {
+        let roots: dict<str, Root> = {};
+        return Work(roots=roots);
+    }
+
+    pub fn all(self) -> list<Root> {
+        return self.roots.values();
+    }
+
+    pub fn add(self, root: Root) {
+        self.roots[root.id] = root;
+    }
+
+    pub fn remove(self, id: str) {
+        let _ = self.roots.pop(id);
+    }
+
+    pub fn mark_all(self, now: int) {
+        for root in self.all() {
+            root.mark(now);
+        }
+    }
+
+    # The content of the file `id` has changed.
+    pub fn mark_loading(self, id: str, now: int) {
+        for root in self.all() {
+            if id in root.loaded {
+                root.mark(now);
+            }
+        }
+    }
+
+    # Whether a check that is still to come will say something about the file `id`.
+    pub fn is_pending(self, id: str) -> bool {
+        for root in self.all() {
+            if root.dirty and id in root.loaded {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # The root that has been dirty the longest, if that is too long.
+    pub fn overdue(self, now: int) -> Root | None {
+        let mut best: Root | None = None;
+        let mut earliest = 0;
+        for root in self.all() {
+            if root.dirty and root.overdue_at() <= now and (best is None or root.first_dirty < earliest) {
+                best = root;
+                earliest = root.first_dirty;
+            }
+        }
+        return best;
+    }
+
+    # Of the roots that have been left alone, the one that changed last: most likely what
+    # its user is looking at.
+    fn quiet(self, now: int) -> Root | None {
+        let mut best: Root | None = None;
+        let mut latest = 0;
+        for root in self.all() {
+            if root.dirty and root.quiet_at() <= now and (best is None or root.last_change > latest) {
+                best = root;
+                latest = root.last_change;
+            }
+        }
+        return best;
+    }
+
+    # What to check now, if anything.
+    pub fn next(self, now: int) -> Root | None {
+        let overdue = self.overdue(now);
+        return if overdue is None { self.quiet(now) } else { overdue };
+    }
+
+    # In how many milliseconds `next` will have something, or -1 for never. Rounded up:
+    # whoever waits less would find nothing, and would ask again and again.
+    pub fn wait_ms(self, now: int) -> int {
+        let mut best = -1;
+        for root in self.all() {
+            if root.dirty {
+                let left = max(0, min(root.quiet_at(), root.overdue_at()) - now);
+                let ms = (left + NS_PER_MS - 1) // NS_PER_MS;
+                best = if best < 0 { ms } else { min(best, ms) };
+            }
+        }
+        return best;
+    }
+}
+
+# The files that the roots of `kind` have loaded.
+pub fn loaded_by(work: Work, kind: RootKind) -> set<str> {
+    let mut out: set<str> = set();
+    for root in work.all() {
+        if root.kind == kind {
+            out = sets.set_str_union(out, root.loaded);
+        }
+    }
+    return out;
+}

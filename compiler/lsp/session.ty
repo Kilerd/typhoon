@@ -1,0 +1,132 @@
+# What one client has open, and what follows from each change of it.
+#
+# Nothing here reads a message or writes one: what is to be sent waits in `outbox`, and
+# the time comes from the caller. So a whole session can be played in a test.
+
+import lsp.analysis;
+import lsp.documents.Documents;
+import lsp.documents.Folder;
+import lsp.ledger.Ledger;
+import lsp.project.Project;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import lsp.work.Work;
+import stdsrc.mod.StdSources;
+import support.sets;
+
+pub struct Session {
+    docs: Documents
+    jobs: Work
+    project: Project
+    ledger: Ledger
+    std_sources: StdSources
+    # Whether the client shows places in other files next to a diagnostic.
+    with_related: bool
+    # Messages for the client, in order.
+    outbox: list<str>
+    # For the log.
+    notes: list<str>
+}
+
+impl Session {
+    # `with_version`: the client wants to know which version a diagnostic is about.
+    pub fn new(folders: list<Folder>, project: Project, with_related: bool, with_version: bool) -> Self {
+        return Session(
+            docs=Documents.new(folders),
+            jobs=Work.new(),
+            project=project,
+            ledger=Ledger.new(with_version),
+            std_sources=StdSources.production(),
+            with_related=with_related,
+            outbox=[],
+            notes=[],
+        );
+    }
+
+    # What exists has changed, on disk or in the editor, so any `import` may lead to
+    # another file from now on.
+    pub fn files_changed(self, now: int) {
+        self.project.find_entries(self.docs, self.jobs, self.notes);
+        let removed = self.project.match_documents(self.docs, self.jobs, now);
+        self.jobs.mark_all(now);
+        self.publish(self.drop_roots(removed));
+    }
+
+    # Gives the document `uri` the text `text`, whether it was open or not. `damaged` as
+    # in `Document`.
+    pub fn put(self, uri: str, version: int | None, text: str, damaged: bool, now: int) {
+        let is_new = uri not in self.docs.by_uri;
+        let document = self.docs.put(uri, version, text, damaged);
+        if document is Err {
+            self.notes.append(f"ignored: {uri}: {document}");
+            return;
+        }
+        if is_new {
+            self.files_changed(now);
+        } else {
+            self.jobs.mark_loading(document.id(), now);
+        }
+    }
+
+    pub fn close(self, uri: str, now: int) {
+        let document = self.docs.close(uri);
+        if document is not None {
+            self.outbox.append(self.ledger.close(document));
+            self.files_changed(now);
+        }
+    }
+
+    # Checks `root`, and says what was done.
+    pub fn check(self, root: Root, now: int) -> str {
+        root.dirty = False;
+        let outcome = analysis.check_root(root, self.docs, self.std_sources, self.with_related);
+        for note in outcome.notes {
+            self.notes.append(note);
+        }
+        let files: set<str> = set();
+        for id in self.ledger.files_of(root.id) {
+            files.add(id);
+        }
+        root.loaded = {root.own};
+        for id in outcome.files {
+            files.add(id);
+            root.loaded.add(id);
+        }
+        # Nobody has said that these files are different now, so the other roots that have
+        # them do not know.
+        for id in self.ledger.record(root.id, outcome.files) {
+            for other in self.jobs.all() {
+                if other.id != root.id and id in other.loaded {
+                    other.mark(now);
+                }
+            }
+        }
+        let mut dropped: set<str> = set();
+        if root.kind == RootKind.Entry {
+            dropped = self.drop_roots(self.project.match_documents(self.docs, self.jobs, now));
+        }
+        self.publish(sets.set_str_union(files, dropped));
+        let from_dir = if root.kind == RootKind.Text { "" } else { f" from {outcome.dir}" };
+        return f"{root.id}{from_dir}: {len(outcome.files)} files, {outcome.found} diagnostics";
+    }
+
+    # Forgets what these roots found. Returns the files that this is about.
+    fn drop_roots(self, ids: list<str>) -> set<str> {
+        let files: set<str> = set();
+        for root in ids {
+            for id in self.ledger.files_of(root) {
+                files.add(id);
+            }
+            self.ledger.drop_root(root);
+        }
+        return files;
+    }
+
+    fn publish(self, files: set<str>) {
+        for id in sorted([id for id in files]) {
+            for message in self.ledger.publish(id, self.docs, self.jobs.is_pending(id)) {
+                self.outbox.append(message);
+            }
+        }
+    }
+}

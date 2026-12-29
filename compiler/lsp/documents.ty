@@ -1,0 +1,200 @@
+# The documents that are open in the editor, and where each belongs.
+#
+# A file has two names. The one its user wrote, the logical path, decides which directory
+# its imports are found in, as on the command line. The key, the same path without
+# symbolic links, decides which file it is: whether it may be read, which open text is
+# its content, and where its diagnostics go. See `support.path.path_key`.
+
+import loader.disk.ProjectDisk;
+import loader.provider.OverlayProvider;
+import lsp.uri;
+import support.path as path_util;
+
+# A folder of the workspace, as the client writes its path and without links.
+pub struct Folder {
+    path: str
+    key: str
+}
+
+pub struct Document {
+    # Exactly as the client gave it. Another spelling would be another document to it.
+    uri: str
+    # `None` for a document that is no file here, such as one that was never saved. It is
+    # checked on its own, and can import nothing but `std`.
+    key: str | None
+    # For a document without a key this is its URI.
+    logical: str
+    # The directory that nothing outside of is read for it.
+    boundary: str
+    version: int | None
+    # Goes up with every change of any document, and never comes back.
+    revision: int
+    text: str
+    # The text had half of a surrogate pair, see `lsp.json`.
+    damaged: bool
+}
+
+impl Document {
+    # What stands for the content: the key, or something that is no path.
+    pub fn id(self) -> str {
+        let key = self.key;
+        return if key is None { f"?{self.uri}" } else { key };
+    }
+}
+
+struct Place {
+    key: str | None
+    logical: str
+    boundary: str
+}
+
+pub struct Documents {
+    folders: list<Folder>
+    by_uri: dict<str, Document>
+    revision: int
+    # The content of every open file, by key: that of the document changed last, when
+    # several URIs are the same file.
+    texts: dict<str, str>
+}
+
+# The folder at the URI `text`, or why there is none.
+pub fn folder_at(text: str) -> Result<Folder, str> {
+    let path = uri.to_path(text)?;
+    return Ok(Folder(path=path, key=path_util.path_key(path)?));
+}
+
+# `path`, which is `from` or below it, with `to` in place of that.
+fn moved(path: str, from_dir: str, to: str) -> str {
+    let rest = if from_dir == "/" { path[1:] } else { path[len(from_dir) + 1:] };
+    return path_util.join(to, rest);
+}
+
+impl Documents {
+    pub fn new(folders: list<Folder>) -> Self {
+        let by_uri: dict<str, Document> = {};
+        let texts: dict<str, str> = {};
+        return Documents(folders=folders, by_uri=by_uri, revision=0, texts=texts);
+    }
+
+    # The deepest folder with the file `key` in it.
+    fn folder_of(self, key: str) -> str | None {
+        let mut best: str | None = None;
+        let mut depth = 0;
+        for folder in self.folders {
+            if path_util.is_within(folder.key, key) and len(folder.key) > depth {
+                best = folder.key;
+                depth = len(folder.key);
+            }
+        }
+        return best;
+    }
+
+    fn place(self, text: str) -> Result<Place, str> {
+        let alone = Place(key=None, logical=text, boundary="");
+        if not uri.is_file(text) {
+            return Ok(alone);
+        }
+        let path = uri.to_path(text)?;
+        if path == "/" {
+            return Err("it is a directory");
+        }
+        let found = path_util.path_key(path);
+        if found is Err {
+            return Ok(alone);
+        }
+        let key = found;
+        let boundary = self.folder_of(key);
+        if boundary is None {
+            return Ok(Place(key=key, logical=key, boundary=path_util.parent(key)));
+        }
+        # A name that leads into the folder keeps its links from there on. Any other, such
+        # as one from another folder, says nothing about where the file belongs.
+        for folder in self.folders {
+            if folder.key == boundary {
+                for dir in [folder.path, folder.key] {
+                    if path_util.is_within(dir, path) {
+                        return Ok(Place(key=key, logical=moved(path, dir, boundary), boundary=boundary));
+                    }
+                }
+            }
+        }
+        return Ok(Place(key=key, logical=key, boundary=boundary));
+    }
+
+    # Puts a document in, or changes the one with this URI. The error tells why there
+    # cannot be one.
+    pub fn put(self, text_uri: str, version: int | None, text: str, damaged: bool) -> Result<Document, str> {
+        let old = self.by_uri.get(text_uri);
+        let mut place = Place(key=None, logical="", boundary="");
+        if old is None {
+            place = self.place(text_uri)?;
+        } else {
+            place = Place(key=old.key, logical=old.logical, boundary=old.boundary);
+        }
+        self.revision += 1;
+        let document = Document(
+            uri=text_uri,
+            key=place.key,
+            logical=place.logical,
+            boundary=place.boundary,
+            version=version,
+            revision=self.revision,
+            text=text,
+            damaged=damaged,
+        );
+        self.by_uri[text_uri] = document;
+        self.refresh(document.id());
+        return Ok(document);
+    }
+
+    # Takes a document out, and returns it.
+    pub fn close(self, text_uri: str) -> Document | None {
+        let document = self.by_uri.get(text_uri);
+        if document is not None {
+            let _ = self.by_uri.pop(text_uri);
+            self.revision += 1;
+            self.refresh(document.id());
+        }
+        return document;
+    }
+
+    fn refresh(self, id: str) {
+        let document = self.effective(id);
+        if document is not None {
+            self.texts[id] = document.text;
+        } else if id in self.texts {
+            let _ = self.texts.pop(id);
+        }
+    }
+
+    # The open document whose text counts for `id`, or `None` when the disk does.
+    pub fn effective(self, id: str) -> Document | None {
+        let mut best: Document | None = None;
+        let mut latest = 0;
+        for text_uri in self.by_uri {
+            let document = self.by_uri[text_uri];
+            if document.id() == id and document.revision > latest {
+                best = document;
+                latest = document.revision;
+            }
+        }
+        return best;
+    }
+
+    # Who is told about the content of `id`: every open document with that very text, as
+    # places in it would be wrong in another. For a file that is not open it is the file.
+    pub fn uris_of(self, id: str) -> list<str> {
+        let counts = self.effective(id);
+        if counts is not None {
+            let open = [self.by_uri[text_uri] for text_uri in self.by_uri];
+            return [d.uri for d in open if d.id() == id and d.text == counts.text];
+        }
+        return if id.startswith("/") { [uri.from_path(id)] } else { [] };
+    }
+
+    # The files a check may read: those inside `boundary`, open ones as they are in the
+    # editor.
+    pub fn files_in(self, boundary: str) -> OverlayProvider {
+        return OverlayProvider.new(ProjectDisk.new(boundary), self.texts);
+    }
+}

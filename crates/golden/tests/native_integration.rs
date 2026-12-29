@@ -27,6 +27,10 @@ mod build;
 mod compiler;
 #[path = "support/deps.rs"]
 mod deps;
+#[path = "support/json.rs"]
+mod json;
+#[path = "support/lsp_client.rs"]
+mod lsp_client;
 #[path = "../../../tests/support/milestones.rs"]
 mod milestones;
 #[cfg(target_os = "linux")]
@@ -55,6 +59,10 @@ mod ffi;
 mod fmt;
 #[path = "native/fs_native.rs"]
 mod fs_native;
+#[path = "native/lsp.rs"]
+mod lsp;
+#[path = "native/lsp_documents.rs"]
+mod lsp_documents;
 #[path = "native/match_scale.rs"]
 mod match_scale;
 #[path = "native/net.rs"]
@@ -95,6 +103,8 @@ fn suites() -> Vec<Suite> {
         ("cli", cli::tests()),
         ("diag_color", diag_color::tests()),
         ("fmt", fmt::tests()),
+        ("lsp", lsp::tests()),
+        ("lsp_documents", lsp_documents::tests()),
         ("std_io", std_io::tests()),
         ("fs_native", fs_native::tests()),
         ("ffi", ffi::tests()),

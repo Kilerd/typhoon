@@ -67,6 +67,7 @@ fn describe_command(command: Command) -> str {
         Command.Fmt(req) => {
             return f"fmt check={req.check} stdout={req.to_stdout} {req.paths}";
         }
+        Command.Lsp => { return "lsp"; }
         Command.DumpTokens(file) => { return f"dump-tokens {file}"; }
         Command.DumpAst(file) => { return f"dump-ast {file}"; }
         Command.DumpHir(file) => { return f"dump-hir {file}"; }
@@ -104,6 +105,7 @@ fn describe_raw(raw_args: list<bytes>) -> str {
         Command.Fmt(req) => {
             return f"fmt check={req.check} stdout={req.to_stdout} paths={len(req.paths)}";
         }
+        Command.Lsp => { return "lsp"; }
         Command.DumpTokens(file) => { return f"dump-tokens {file}"; }
         Command.DumpAst(file) => { return f"dump-ast {file}"; }
         Command.DumpHir(file) => { return f"dump-hir {file}"; }
@@ -257,6 +259,41 @@ fn test_help_lines() {
     check_line("--self-test a.ty", "2 error: unexpected argument '--self-test' found");
 }
 
+# The one command without a file, whose output is not for people.
+fn test_server_lines() {
+    check_line("lsp", "lsp");
+    check_line("lsp --stdio", "lsp");
+    check_line("lsp --version", "show typhoon 0.2.1");
+    check_line("lsp --stdio --version", "show typhoon 0.2.1");
+    let about = "Serve an editor with the language server protocol, on stdin and stdout";
+    for line in ["lsp --help", "lsp -h", "help lsp", "lsp --version --help"] {
+        check_line(line, f"show {about}");
+    }
+    for extra in ["a.ty", "-- a.ty", "-", "''"] {
+        let shown = extra.replace("-- ", "").replace("''", "");
+        check_line(f"lsp {extra}", f"2 error: unexpected argument '{shown}' found");
+    }
+    check_line("lsp --stdio=1", "2 error: unexpected value '1' for '--stdio' found; no more were expected");
+    check_line("lsp --stdio --stdio", "2 error: the argument '--stdio' cannot be used multiple times");
+    # Its messages have no colour, but before the name the option is for any command.
+    check_line("lsp --color always", "2 error: unexpected argument '--color' found");
+    check_line("--color always lsp", "lsp +color");
+    let text = help_text(["lsp", "--help"]);
+    check_text(text, "\n".join([
+        about,
+        "",
+        "Messages use stdout, logs use stderr; diagnostics are never coloured.",
+        "The two must stay apart: with `2>&1`, the log ends up among the messages.",
+        "",
+        "Usage: typhoon lsp [OPTIONS]",
+        "",
+        "Options:",
+        "      --stdio             Changes nothing: there is no other way to connect",
+        "      --version           Print version",
+        "  -h, --help              Print help",
+    ]), "the help of lsp");
+}
+
 fn help_text(args: list<str>) -> str {
     let raw_args: list<bytes> = [a.encode() for a in args];
     let invocation = cli.parse_args(raw_args);
@@ -297,7 +334,7 @@ fn test_help_text() {
     let main = help_text([]);
     check_true(main.find("\nUsage: typhoon [OPTIONS] <COMMAND>\n") >= 0, "the usage of the compiler");
     check_true(main.find("\n  --color <WHEN>          When") >= 0, "the help lists --color");
-    for name in ["build", "run", "emit-ir", "check", "help"] {
+    for name in ["build", "run", "emit-ir", "check", "fmt", "lsp", "help"] {
         check_true(main.find(f"\n  {name}   ") >= 0, f"the help lists {name}");
     }
     check_true(main.find("\n  build                   Compile") >= 0, "the help says what a command does");
@@ -626,6 +663,7 @@ pub fn run_cli_self_test() {
     test_rejected_lines();
     test_help_lines();
     test_help_text();
+    test_server_lines();
     test_color_option();
     test_color_choice();
     test_non_utf8_arguments();

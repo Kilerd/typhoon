@@ -1,0 +1,377 @@
+# Self-tests of the language server: positions, URIs, and the files a server may read.
+
+import loader.disk.ProjectDisk;
+import loader.provider.EntryKind;
+import loader.provider.OverlayProvider;
+import loader.provider.SourceProvider;
+import lsp.positions.LineIndex;
+import lsp.positions.Position;
+import lsp.tests_support.Files;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.uri;
+import support.path as path_util;
+
+fn show_position(at: Position) -> str {
+    return f"{at.line}:{at.character}";
+}
+
+# The position of every byte of `text`, and of one before and one after it.
+fn positions_of(text: str) -> str {
+    let raw = text.encode();
+    let index = LineIndex.new(raw);
+    return " ".join([show_position(index.position(i)) for i in range(-1, len(raw) + 2)]);
+}
+
+fn test_positions() {
+    # The bytes are `a`, three of `中`, four of `😀`, `b`, `\r\n`, `x`, `\r`, `y`, `\n`.
+    check_text(
+        positions_of("a中😀b\r\nx\ry\n"),
+        "0:0 0:0 0:1 0:1 0:1 0:2 0:2 0:2 0:2 0:4 0:5 0:5 1:0 1:1 2:0 2:1 3:0 3:0",
+        "positions of a text with every kind of line break",
+    );
+    check_text(
+        positions_of("a中😀b\r\nx\ry"),
+        "0:0 0:0 0:1 0:1 0:1 0:2 0:2 0:2 0:2 0:4 0:5 0:5 1:0 1:1 2:0 2:1 2:1",
+        "positions of a text that ends without a line break",
+    );
+    check_text(positions_of(""), "0:0 0:0 0:0", "positions of an empty text");
+    check_text(positions_of("\n"), "0:0 0:0 1:0 1:0", "positions of an empty line");
+    check_text(positions_of("\r"), "0:0 0:0 1:0 1:0", "positions of a lone `\\r`");
+    check_text(positions_of("\r\r\n\n"), "0:0 0:0 1:0 1:0 2:0 3:0 3:0", "positions of only line breaks");
+}
+
+# The byte at each position of a grid that is larger than the text.
+fn offsets_of(text: str, lines: int, characters: int) -> str {
+    let index = LineIndex.new(text.encode());
+    let out: list<str> = [];
+    for line in range(-1, lines) {
+        let row = [f"{index.offset(Position(line=line, character=c))}" for c in range(-1, characters)];
+        out.append(" ".join(row));
+    }
+    return " | ".join(out);
+}
+
+fn test_offsets() {
+    # Position 0:3 is between the two units of the emoji.
+    check_text(
+        offsets_of("a中😀b\r\nx\ry\n", 5, 7),
+        "0 0 1 4 4 8 9 9 | 0 0 1 4 4 8 9 9 | 11 11 12 12 12 12 12 12 | "
+            + "13 13 14 14 14 14 14 14 | 15 15 15 15 15 15 15 15 | 15 15 15 15 15 15 15 15",
+        "bytes at positions",
+    );
+    check_text(
+        offsets_of("a中😀b\r\nx\ry", 4, 7),
+        "0 0 1 4 4 8 9 9 | 0 0 1 4 4 8 9 9 | 11 11 12 12 12 12 12 12 | "
+            + "13 13 14 14 14 14 14 14 | 14 14 14 14 14 14 14 14",
+        "bytes at positions without a line break at the end",
+    );
+    check_text(offsets_of("", 2, 2), "0 0 0 | 0 0 0 | 0 0 0", "bytes at positions of an empty text");
+}
+
+# A generator of numbers that are the same in every run.
+struct Random {
+    state: int
+}
+
+impl Random {
+    fn below(self, limit: int) -> int {
+        self.state = (self.state * 1103515245 + 12345) % 2147483648;
+        return (self.state >> 8) % limit;
+    }
+}
+
+# What `LineIndex.position` makes of an offset before it counts: the nearest place where
+# a character or a line break starts.
+fn norm(raw: bytes, offset: int) -> int {
+    let mut at = max(0, min(offset, len(raw)));
+    while at > 0 and at < len(raw) and (raw[at] & 0xC0) == 0x80 {
+        at -= 1;
+    }
+    if at > 0 and at < len(raw) and raw[at] == 0x0A and raw[at - 1] == 0x0D {
+        at -= 1;
+    }
+    return at;
+}
+
+# The position counted from the start of the text, one character after another.
+fn counted(text: str, limit: int) -> Position {
+    let mut at = 0;
+    let mut line = 0;
+    let mut character = 0;
+    let mut previous = "";
+    for c in text {
+        if at >= limit {
+            break;
+        }
+        if c == "\n" and previous == "\r" {
+            previous = "\n";
+            at += 1;
+            continue;
+        }
+        if c == "\n" or c == "\r" {
+            line += 1;
+            character = 0;
+        } else {
+            character += if_wide(c);
+        }
+        previous = c;
+        at += c.byte_len();
+    }
+    return Position(line=line, character=character);
+}
+
+fn if_wide(c: str) -> int {
+    return if ord(c) > 0xFFFF { 2 } else { 1 };
+}
+
+fn test_random_positions() {
+    let random = Random(state=20261229);
+    let alphabet = ["a", "b", " ", "é", "中", "😀", "\n", "\r", "\r\n"];
+    for round in range(60) {
+        # Some of them span several of the blocks that the index counts in.
+        let size = if round % 6 == 0 { 3000 } else { 40 };
+        # A few line breaks, or none at all.
+        let kinds = if round % 4 == 0 { 6 } else { len(alphabet) };
+        let text = "".join([alphabet[random.below(kinds)] for _ in range(size)]);
+        let raw = text.encode();
+        let index = LineIndex.new(raw);
+        for _ in range(60) {
+            let offset = random.below(len(raw) + 5) - 2;
+            let at = index.position(offset);
+            let expected = norm(raw, offset);
+            check_text(show_position(at), show_position(counted(text, expected)), f"round {round}, byte {offset}");
+            check_int(index.offset(at), expected, f"round {round}, byte {offset} and back");
+            # Any position comes back as one that exists, and that one as itself.
+            let anywhere = Position(line=random.below(len(index.starts) + 2), character=random.below(size * 2));
+            let there = index.position(index.offset(anywhere));
+            check_true(there.line <= max(anywhere.line, 0), "a position does not move down");
+            check_true(
+                index.position(index.offset(there)) == there,
+                f"round {round}, position {show_position(anywhere)}",
+            );
+        }
+    }
+}
+
+# 500 diagnostics on one line of a megabyte: more than a server ever sends at once, so
+# this is not to be seen from outside.
+fn test_long_line() {
+    let text = "中😀ab".join(["" for _ in range(100001)]);
+    let raw = text.encode();
+    let index = LineIndex.new(raw);
+    for i in range(500) {
+        let k = i * 199;
+        let at = index.position(k * 9 + 7);
+        check_true(at == Position(line=0, character=k * 5 + 3), f"place {i} on a long line");
+        check_int(index.offset(at), k * 9 + 7, f"place {i} on a long line and back");
+    }
+}
+
+fn path_of(text: str) -> str {
+    let path = uri.to_path(text);
+    return if path is Err { f"error: {path}" } else { path };
+}
+
+fn check_uri(text: str, expected: str) {
+    check_text(path_of(text), expected, f"the path of {repr(text)}");
+}
+
+fn test_uris() {
+    check_uri("file:///a/b.ty", "/a/b.ty");
+    check_uri("file:/a/b.ty", "/a/b.ty");
+    check_uri("FILE://LocalHost/a/b.ty", "/a/b.ty");
+    check_uri("file:///a%20b/c%2525.ty", "/a b/c%25.ty");
+    check_uri("file:///%E4%B8%AD/%f0%9f%98%80.ty", "/中/😀.ty");
+    check_uri("file:///中/a+b:c.ty", "/中/a+b:c.ty");
+    check_uri("file:////a//b.ty/", "/a/b.ty");
+    check_uri("file:///", "/");
+    check_uri("file:///a/...", "/a/...");
+
+    check_uri("untitled:Untitled-1", "error: it is not a `file:` URI");
+    check_uri("/a/b.ty", "error: it is not a `file:` URI");
+    check_uri("file:a/b.ty", "error: its path is relative");
+    check_uri("file:", "error: its path is relative");
+    check_uri("file://host", "error: it has no path");
+    check_uri("file://host/a.ty", "error: it is on another machine");
+    let dots = "error: it has a `.` or `..` segment";
+    check_uri("file:///a/../b.ty", dots);
+    check_uri("file:///a/%2E%2e/b.ty", dots);
+    check_uri("file:///a/.%2E", dots);
+    check_uri("file:///./b.ty", dots);
+    check_uri("file:///a%2Fb.ty", "error: a segment of it has a `/`");
+    check_uri("file:///a%00.ty", "error: it has a NUL character");
+    let digits = "error: `%` is not followed by two hexadecimal digits";
+    check_uri("file:///a%", digits);
+    check_uri("file:///a%2", digits);
+    check_uri("file:///a%2g", digits);
+    check_uri("file:///a%中", digits);
+    check_uri("file:///%ff.ty", "error: it is not UTF-8");
+    check_uri("file:///%ed%a0%80.ty", "error: it is not UTF-8");
+
+    check_true(uri.is_file("File:///a") and not uri.is_file("files:///a"), "the scheme `file`");
+    check_text(uri.from_path("/a/b-c_d.e~0Z.ty"), "file:///a/b-c_d.e~0Z.ty", "a plain path as a URI");
+    let odd = "/a b/%#?+:@[]\"\\中😀\n";
+    check_text(
+        uri.from_path(odd),
+        "file:///a%20b/%25%23%3F%2B%3A%40%5B%5D%22%5C%E4%B8%AD%F0%9F%98%80%0A",
+        "an odd path as a URI",
+    );
+    check_text(path_of(uri.from_path(odd)), odd, "an odd path as a URI and back");
+}
+
+fn test_path_boundary() {
+    check_true(path_util.is_within("/ws/app", "/ws/app"), "a directory is within itself");
+    check_true(path_util.is_within("/ws/app", "/ws/app/a/b.ty"), "a file below a directory");
+    check_true(not path_util.is_within("/ws/app", "/ws/app2/a.ty"), "a name that only starts alike");
+    check_true(not path_util.is_within("/ws/app", "/ws"), "the parent of a directory");
+    check_true(path_util.is_within("/", "/a"), "everything is within the root");
+}
+
+fn key_of(path: str) -> str {
+    let key = path_util.path_key(path);
+    return if key is Err { f"error: {key}" } else { key };
+}
+
+fn path_key_cases(files: Files) -> Result<None, str> {
+    files.make(["real/a.ty = a", "alias -> real", "real/b.ty -> a.ty", "real/gone.ty -> nowhere.ty", "loop -> loop"])?;
+    let real = files.path("real");
+    want_text(key_of(files.path("real/a.ty")), f"{real}/a.ty", "a file")?;
+    want_text(key_of(files.path("alias/a.ty")), f"{real}/a.ty", "through a linked directory")?;
+    want_text(key_of(files.path("alias/b.ty")), f"{real}/a.ty", "a link through a linked directory")?;
+    want_text(key_of(files.path("alias/x/y/z.ty")), f"{real}/x/y/z.ty", "directories that do not exist")?;
+    want_text(key_of(files.path("alias/gone.ty")), f"{real}/gone.ty", "a broken link")?;
+    want(key_of(files.path("loop/a.ty")).startswith("error: canonicalize "), "a link to itself")?;
+    return want_text(key_of("/"), "/", "the root");
+}
+
+fn read_text(provider: SourceProvider, path: str) -> str {
+    let text = provider.read_file(path);
+    return if text is Err { f"error: {text}" } else { text };
+}
+
+# The entries of a directory in one line, sorted: directories end in `/`.
+fn names(provider: SourceProvider, path: str) -> str {
+    let entries = provider.list_dir(path);
+    if entries is Err {
+        return f"error: {entries}";
+    }
+    let out: list<str> = [];
+    for entry in entries {
+        out.append(if_dir(entry.kind, entry.name));
+    }
+    return " ".join(sorted(out));
+}
+
+fn if_dir(kind: EntryKind, name: str) -> str {
+    return if kind == EntryKind.Dir { f"{name}/" } else { name };
+}
+
+const LINK_OUT: str = "error: it is a symbolic link that leaves the project";
+
+# All that a project directory may have in it, below `ws`; `out` is outside.
+fn tree() -> list<str> {
+    return [
+        "ws/a.ty = in a",
+        "ws/dir/b.ty = in b",
+        "ws/link.ty -> dir/b.ty",
+        "ws/linked -> dir",
+        "ws/two -> linked",
+        "ws/out.ty -> ../out/secret.ty",
+        "ws/outdir -> ../out",
+        "ws/broken.ty -> nowhere.ty",
+        "ws/broken -> nowhere",
+        "ws/not-a-module -> ../out",
+        "ws/pipe.ty |",
+        "ws/dir.ty/",
+        "out/secret.ty = secret",
+        "out/sub/deep.ty = deep",
+    ];
+}
+
+fn disk_cases(files: Files) -> Result<None, str> {
+    files.make(tree())?;
+    let none: dict<str, str> = {};
+    let disk = ProjectDisk.new(files.path("ws"));
+    let on_disk = SourceProvider.Overlay(OverlayProvider.new(disk, none));
+    want_text(
+        names(on_disk, files.path("ws")),
+        "a.ty broken.ty dir.ty/ dir/ link.ty linked/ out.ty pipe.ty two/",
+        "the entries of a project",
+    )?;
+    let broken = files.path("ws/broken") + " is left out: it is a broken symbolic link";
+    let outside = files.path("ws/outdir") + " is left out: " + LINK_OUT[7:];
+    want_text(
+        " | ".join(disk.notes),
+        f"{broken} | {outside}",
+        "what is left out, but not a name that no import can have",
+    )?;
+    want_text(names(on_disk, files.path("ws/linked")), "b.ty", "the entries of a linked directory")?;
+    want_text(names(on_disk, files.path("ws/two")), "b.ty", "the entries through two links")?;
+    want_text(names(on_disk, files.path("ws/outdir")), LINK_OUT, "a linked directory outside")?;
+    want_text(names(on_disk, files.path("ws/outdir/sub")), LINK_OUT, "below a linked directory outside")?;
+    want_text(names(on_disk, files.path("out")), "error: it is outside the project", "a directory outside")?;
+    want_text(names(on_disk, files.path("ws/none")), "error: not found", "no directory")?;
+
+    want_text(read_text(on_disk, files.path("ws/a.ty")), "in a", "a file")?;
+    want_text(read_text(on_disk, files.path("ws/link.ty")), "in b", "a linked file")?;
+    want_text(read_text(on_disk, files.path("ws/two/b.ty")), "in b", "a file in a linked directory")?;
+    want_text(read_text(on_disk, files.path("ws/out.ty")), LINK_OUT, "a linked file outside")?;
+    want_text(read_text(on_disk, files.path("ws/outdir/secret.ty")), LINK_OUT, "in a linked directory outside")?;
+    want_text(read_text(on_disk, files.path("out/secret.ty")), "error: it is outside the project", "outside")?;
+    want_text(read_text(on_disk, files.path("ws/broken.ty")), "error: it is a broken symbolic link", "broken")?;
+    # Opened like any other file, the pipe would wait for someone to write to it.
+    want_text(read_text(on_disk, files.path("ws/pipe.ty")), "error: not a regular file", "a pipe")?;
+    want_text(read_text(on_disk, files.path("ws/dir")), "error: not a regular file", "a directory")?;
+    return want_text(read_text(on_disk, files.path("ws/none.ty")), "error: not found", "no file");
+}
+
+fn overlay_cases(files: Files) -> Result<None, str> {
+    files.make(tree())?;
+    let open: dict<str, str> = {};
+    open[files.path("ws/a.ty")] = "open a";
+    open[files.path("ws/dir/b.ty")] = "open b";
+    open[files.path("ws/new/deep/c.ty")] = "open c";
+    open[files.path("ws/dir/d.ty")] = "open d";
+    open[files.path("ws/broken")] = "a file now";
+    open[files.path("out/secret.ty")] = "open secret";
+    let both = SourceProvider.Overlay(OverlayProvider.new(ProjectDisk.new(files.path("ws")), open));
+    want_text(
+        names(both, files.path("ws")),
+        "a.ty broken broken.ty dir.ty/ dir/ link.ty linked/ new/ out.ty pipe.ty two/",
+        "the entries of a project with open files",
+    )?;
+    want_text(names(both, files.path("ws/new")), "deep/", "a directory that is not on disk")?;
+    want_text(names(both, files.path("ws/new/deep")), "c.ty", "one inside it")?;
+    want_text(names(both, files.path("ws/linked")), "b.ty d.ty", "open files in a linked directory")?;
+    want_text(names(both, files.path("ws/other")), "error: not found", "a directory nobody has")?;
+
+    want_text(read_text(both, files.path("ws/a.ty")), "open a", "an open file")?;
+    want_text(read_text(both, files.path("ws/link.ty")), "open b", "an open file by its other name")?;
+    want_text(read_text(both, files.path("ws/two/b.ty")), "open b", "an open file through two links")?;
+    want_text(read_text(both, files.path("ws/linked/d.ty")), "open d", "an open file that is not saved")?;
+    want_text(read_text(both, files.path("ws/new/deep/c.ty")), "open c", "an open file in a new directory")?;
+    # That it is open changes nothing about where it is.
+    want_text(read_text(both, files.path("ws/out.ty")), LINK_OUT, "an open file outside, by a link")?;
+    return want_text(read_text(both, files.path("out/secret.ty")), "error: it is outside the project", "outside");
+}
+
+pub fn run_lsp_self_test() {
+    test_positions();
+    test_offsets();
+    test_random_positions();
+    test_long_line();
+    test_uris();
+    test_path_boundary();
+    let keys = new_files("path keys");
+    finish(keys, path_key_cases(keys), "path keys");
+    let disk = new_files("project files");
+    finish(disk, disk_cases(disk), "project files");
+    let overlay = new_files("open files");
+    finish(overlay, overlay_cases(overlay), "open files");
+}

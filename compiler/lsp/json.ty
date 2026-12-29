@@ -1,0 +1,464 @@
+# A strict parser of JSON (RFC 8259) for the messages of the language server.
+#
+# It takes nothing that the standard does not allow, and it has limits that no message
+# of a real client comes near: how deep values nest, and how many there are. A message
+# within the limit of a frame could otherwise hold millions of small values.
+#
+# `std.json` writes JSON; nothing here does.
+
+# How many arrays and objects may be inside one another.
+pub const MAX_DEPTH: int = 64;
+
+# How many values a text may hold. Arrays, objects and the root count, keys do not.
+pub const MAX_VALUES: int = 200000;
+
+# The character for half of a surrogate pair, which no `str` can hold.
+const REPLACEMENT: int = 0xFFFD;
+
+# Up to this many bytes between two escapes are copied one by one. A slice of `bytes`
+# is a copy of its own, which only pays for more.
+const SHORT_RUN: int = 32;
+
+const MIN_HIGH: int = 0xD800;
+const MIN_LOW: int = 0xDC00;
+const MAX_LOW: int = 0xDFFF;
+
+pub union JsonValue {
+    Null
+    Bool(bool)
+    Int(int)
+    Float(float)
+    # `damaged`: the text had half of a surrogate pair, which is now U+FFFD. One that
+    # had U+FFFD from the start is not damaged.
+    Str(text: str, damaged: bool)
+    Array(list<JsonValue>)
+    Object(dict<str, JsonValue>)
+}
+
+# What is wrong with a text, and at which byte. Nothing of the text is in the message, so
+# that it can go to a log.
+@derive(Repr)
+pub struct JsonError {
+    offset: int
+    message: str
+}
+
+impl JsonValue {
+    # The field `name`, or `None` when there is none or this is no object.
+    pub fn field(self, name: str) -> JsonValue | None {
+        match self {
+            JsonValue.Object(fields) => { return fields.get(name); }
+            _ => { return None; }
+        }
+    }
+
+    # The field of a field, as deep as `path` goes.
+    pub fn at(self, path: list<str>) -> JsonValue | None {
+        let mut value = self;
+        for name in path {
+            let next = value.field(name);
+            if next is None {
+                return None;
+            }
+            value = next;
+        }
+        return value;
+    }
+
+    # The text of a string, or `None` when it is damaged: two names that differ must not
+    # become the same one.
+    pub fn as_str(self) -> str | None {
+        match self {
+            JsonValue.Str(text=text, damaged=damaged) => { return if damaged { None } else { text }; }
+            _ => { return None; }
+        }
+    }
+
+    # The text of a string, and whether it is damaged. Only the content of a document may
+    # be: its positions stay right, as U+FFFD is as long as half of a pair.
+    pub fn as_text(self) -> tuple<str, bool> | None {
+        match self {
+            JsonValue.Str(text=text, damaged=damaged) => { return (text, damaged); }
+            _ => { return None; }
+        }
+    }
+
+    # `1.0` is not an `int`.
+    pub fn as_int(self) -> int | None {
+        match self {
+            JsonValue.Int(value) => { return value; }
+            _ => { return None; }
+        }
+    }
+
+    pub fn as_bool(self) -> bool | None {
+        match self {
+            JsonValue.Bool(value) => { return value; }
+            _ => { return None; }
+        }
+    }
+
+    pub fn as_array(self) -> list<JsonValue> | None {
+        match self {
+            JsonValue.Array(items) => { return items; }
+            _ => { return None; }
+        }
+    }
+}
+
+fn is_finite(value: float) -> bool {
+    return ((value.to_bits() >> 52) & 0x7FF) != 0x7FF;
+}
+
+# The string `value`, or `None` if it is none that can stand for something.
+pub fn text_of(value: JsonValue | None) -> str | None {
+    return if value is None { None } else { value.as_str() };
+}
+
+# The items of the array `value`, or `None` if it is none.
+pub fn items_of(value: JsonValue | None) -> list<JsonValue> | None {
+    return if value is None { None } else { value.as_array() };
+}
+
+# The value of a hexadecimal digit, or -1.
+fn hex_value(b: int) -> int {
+    if b >= 0x30 and b <= 0x39 {
+        return b - 0x30;
+    }
+    let lower = b | 0x20;
+    if lower >= 0x61 and lower <= 0x66 {
+        return lower - 0x61 + 10;
+    }
+    return -1;
+}
+
+# What the escape `\` and `b` stands for, or -1. `\u` is not one of these.
+fn simple_escape(b: int) -> int {
+    if b == 0x22 or b == 0x5C or b == 0x2F {
+        return b;
+    }
+    if b == 0x62 {
+        return 0x08;
+    }
+    if b == 0x66 {
+        return 0x0C;
+    }
+    if b == 0x6E {
+        return 0x0A;
+    }
+    if b == 0x72 {
+        return 0x0D;
+    }
+    if b == 0x74 {
+        return 0x09;
+    }
+    return -1;
+}
+
+struct Parser {
+    raw: bytes
+    at: int
+    # How many more values there may be.
+    left: int
+}
+
+impl Parser {
+    fn error(self, message: str) -> JsonError {
+        return JsonError(offset=self.at, message=message);
+    }
+
+    # The next byte, or -1 at the end.
+    fn peek(self) -> int {
+        return if self.at < len(self.raw) { self.raw[self.at] } else { -1 };
+    }
+
+    fn skip_space(self) {
+        let raw = self.raw;
+        while self.at < len(raw) {
+            let b = raw[self.at];
+            if b != 0x20 and b != 0x0A and b != 0x0D and b != 0x09 {
+                return;
+            }
+            self.at += 1;
+        }
+    }
+
+    # Goes past `b`, if it comes next.
+    fn eat(self, b: int) -> bool {
+        if self.peek() != b {
+            return False;
+        }
+        self.at += 1;
+        return True;
+    }
+
+    # The value that starts here, inside `depth` arrays and objects.
+    fn value(self, depth: int) -> Result<JsonValue, JsonError> {
+        if self.left == 0 {
+            return Err(self.error("too many values"));
+        }
+        self.left -= 1;
+        let b = self.peek();
+        if b == 0x22 {
+            let (text, damaged) = self.string()?;
+            return Ok(JsonValue.Str(text=text, damaged=damaged));
+        }
+        if b == 0x7B or b == 0x5B {
+            if depth >= MAX_DEPTH {
+                return Err(self.error("values are nested too deeply"));
+            }
+            self.at += 1;
+            return if b == 0x7B { self.object(depth + 1) } else { self.array(depth + 1) };
+        }
+        if b == 0x2D or (b >= 0x30 and b <= 0x39) {
+            return self.number();
+        }
+        if b == 0x74 {
+            return self.word("true", JsonValue.Bool(True));
+        }
+        if b == 0x66 {
+            return self.word("false", JsonValue.Bool(False));
+        }
+        if b == 0x6E {
+            return self.word("null", JsonValue.Null);
+        }
+        return Err(self.error("expected a value"));
+    }
+
+    fn word(self, text: str, value: JsonValue) -> Result<JsonValue, JsonError> {
+        for b in text.encode() {
+            if not self.eat(b) {
+                return Err(self.error("expected a value"));
+            }
+        }
+        return Ok(value);
+    }
+
+    # The rest of an array, after its `[`.
+    fn array(self, depth: int) -> Result<JsonValue, JsonError> {
+        let items: list<JsonValue> = [];
+        self.skip_space();
+        if self.eat(0x5D) {
+            return Ok(JsonValue.Array(items));
+        }
+        while True {
+            self.skip_space();
+            items.append(self.value(depth)?);
+            self.skip_space();
+            if self.eat(0x5D) {
+                return Ok(JsonValue.Array(items));
+            }
+            if not self.eat(0x2C) {
+                return Err(self.error("expected `,` or `]`"));
+            }
+        }
+        return Err(self.error("expected `,` or `]`"));
+    }
+
+    # The rest of an object, after its `{`. The last of two equal keys counts.
+    fn object(self, depth: int) -> Result<JsonValue, JsonError> {
+        let fields: dict<str, JsonValue> = {};
+        self.skip_space();
+        if self.eat(0x7D) {
+            return Ok(JsonValue.Object(fields));
+        }
+        while True {
+            self.skip_space();
+            if self.peek() != 0x22 {
+                return Err(self.error("expected a key"));
+            }
+            let (key, damaged) = self.string()?;
+            if damaged {
+                return Err(self.error("a key has half of a surrogate pair"));
+            }
+            self.skip_space();
+            if not self.eat(0x3A) {
+                return Err(self.error("expected `:`"));
+            }
+            self.skip_space();
+            fields[key] = self.value(depth)?;
+            self.skip_space();
+            if self.eat(0x7D) {
+                return Ok(JsonValue.Object(fields));
+            }
+            if not self.eat(0x2C) {
+                return Err(self.error("expected `,` or `}`"));
+            }
+        }
+        return Err(self.error("expected `,` or `}`"));
+    }
+
+    fn skip_digits(self) -> Result<None, JsonError> {
+        let start = self.at;
+        while self.peek() >= 0x30 and self.peek() <= 0x39 {
+            self.at += 1;
+        }
+        return if self.at == start { Err(self.error("expected a digit")) } else { Ok(None) };
+    }
+
+    # `int.parse` and `float.parse` take more than JSON does, so what they get has been
+    # checked here.
+    fn number(self) -> Result<JsonValue, JsonError> {
+        let start = self.at;
+        let _ = self.eat(0x2D);
+        if not self.eat(0x30) {
+            self.skip_digits()?;
+        }
+        let mut whole = True;
+        if self.eat(0x2E) {
+            whole = False;
+            self.skip_digits()?;
+        }
+        if self.eat(0x65) or self.eat(0x45) {
+            whole = False;
+            if not self.eat(0x2B) {
+                let _ = self.eat(0x2D);
+            }
+            self.skip_digits()?;
+        }
+        let text = self.text(start, self.at);
+        if whole {
+            let value = int.parse(text);
+            if value is Ok {
+                return Ok(JsonValue.Int(value));
+            }
+        }
+        let value = float.parse(text);
+        if value is Err {
+            return Err(self.error("not a number"));
+        }
+        if not is_finite(value) {
+            return Err(self.error("a number is too large"));
+        }
+        return Ok(JsonValue.Float(value));
+    }
+
+    # The bytes from `start` to `end`, neither of which is inside a character.
+    fn text(self, start: int, end: int) -> str {
+        return self.raw[start:end].decode().expect("json: valid UTF-8");
+    }
+
+    # The string that starts here, and whether it is damaged.
+    fn string(self) -> Result<tuple<str, bool>, JsonError> {
+        self.at += 1;
+        let raw = self.raw;
+        let n = len(raw);
+        let mut run = self.at;
+        # What comes before `run`, once there is an escape.
+        let mut out: bytes | None = None;
+        let mut damaged = False;
+        while self.at < n {
+            let b = raw[self.at];
+            if b == 0x22 {
+                let end = self.at;
+                self.at += 1;
+                if out is None {
+                    return Ok((self.text(run, end), False));
+                }
+                copy_run(out, raw, run, end);
+                return Ok((out.decode().expect("json: valid UTF-8"), damaged));
+            }
+            if b < 0x20 {
+                return Err(self.error("a string has a control character"));
+            }
+            if b != 0x5C {
+                self.at += 1;
+                continue;
+            }
+            let into = if out is None { bytes() } else { out };
+            out = into;
+            copy_run(into, raw, run, self.at);
+            if self.escape(into)? {
+                damaged = True;
+            }
+            run = self.at;
+        }
+        return Err(self.error("a string does not end"));
+    }
+
+    # Goes past one escape and adds what it stands for to `out`. Returns whether that is
+    # half of a surrogate pair.
+    fn escape(self, out: bytes) -> Result<bool, JsonError> {
+        self.at += 1;
+        let b = self.peek();
+        let plain = simple_escape(b);
+        if plain >= 0 {
+            self.at += 1;
+            out.append(plain);
+            return Ok(False);
+        }
+        if b != 0x75 {
+            return Err(self.error("not an escape"));
+        }
+        let unit = self.code_unit(self.at + 1);
+        if unit < 0 {
+            return Err(self.error("expected four hexadecimal digits"));
+        }
+        self.at += 5;
+        if unit < MIN_HIGH or unit > MAX_LOW {
+            push_char(out, unit);
+            return Ok(False);
+        }
+        if unit < MIN_LOW and self.peek() == 0x5C and self.at + 1 < len(self.raw) and self.raw[self.at + 1] == 0x75 {
+            let low = self.code_unit(self.at + 2);
+            if low >= MIN_LOW and low <= MAX_LOW {
+                self.at += 6;
+                push_char(out, 0x10000 + ((unit - MIN_HIGH) << 10) + (low - MIN_LOW));
+                return Ok(False);
+            }
+        }
+        push_char(out, REPLACEMENT);
+        return Ok(True);
+    }
+
+    # The four hexadecimal digits at `start`, or -1.
+    fn code_unit(self, start: int) -> int {
+        if start + 4 > len(self.raw) {
+            return -1;
+        }
+        let mut unit = 0;
+        for i in range(start, start + 4) {
+            let digit = hex_value(self.raw[i]);
+            if digit < 0 {
+                return -1;
+            }
+            unit = unit * 16 + digit;
+        }
+        return unit;
+    }
+}
+
+fn push_char(out: bytes, cp: int) {
+    if cp < 0x80 {
+        out.append(cp);
+    } else {
+        out.extend(chr(cp));
+    }
+}
+
+fn copy_run(out: bytes, raw: bytes, start: int, end: int) {
+    if end - start > SHORT_RUN {
+        out.extend(raw[start:end]);
+        return;
+    }
+    for i in range(start, end) {
+        out.append(raw[i]);
+    }
+}
+
+# The one value that `text` holds.
+pub fn parse(text: str) -> Result<JsonValue, JsonError> {
+    return parse_within(text, MAX_VALUES);
+}
+
+# `parse` with another limit than `MAX_VALUES`: a test can then reach it with a short text.
+pub fn parse_within(text: str, max_values: int) -> Result<JsonValue, JsonError> {
+    let parser = Parser(raw=text.encode(), at=0, left=max_values);
+    parser.skip_space();
+    let value = parser.value(0)?;
+    parser.skip_space();
+    if parser.at < len(parser.raw) {
+        return Err(parser.error("expected the end"));
+    }
+    return Ok(value);
+}

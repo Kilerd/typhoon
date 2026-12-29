@@ -169,7 +169,7 @@ tracked by milestone; each one has a measurable exit criterion
 | **B3** Sema port | Port `loader` and `sema` to Typhoon; canonical HIR dump and diagnostic differential testing | Canonical HIR dumps match the Rust compiler and all fail-case diagnostic substrings match | **Done** — `dump-hir` gives the same exit code, stdout and stderr as the Rust compiler, byte for byte, for each of the 960 `.ty` files under `tests/` and `examples/` at the time, rejected ones included |
 | **B4** Backend & driver | Port native `codegen`, `diag`, `driver`, and `cli` to Typhoon (runtime stays in Rust; excludes wasm/playground); external-compiler golden mode | Stage1 passes all native golden tests | **Done** — [`compiler/`](compiler/) is a complete native compiler, and stage1 passes the whole native golden suite: 898 tests when B5 closed, 884 programs and 14 checks of the harness itself |
 | **B5** Self-hosting closure | Stage0 → stage1 → stage2 → stage3 bootstrap pipeline, CI integration, documentation | Stage2 and stage3 `emit-ir` match byte for byte (and Linux CI binaries match byte for byte); stage2 passes all native golden tests; CI runs stage0 → stage3 | **Done** — the `bootstrap` job runs stage0 → stage3 on Linux for every pull request. It requires that stage1, stage2 and stage3 emit byte-identical IR for the compiler itself (as did stage0, then the Rust compiler, when this milestone closed), that stage2 and stage3 are byte-identical executables, and that stage1 and stage2 each pass the whole native golden suite (898 tests when this milestone closed); it also reports whether stage1 and stage2 are the same executable |
-| M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter | binary-trees ≤ 1.0x | **In progress** — `binary_trees` is at 0.38x to 0.71x on x86-64, depending on the machine, and 0.57x on arm64 Linux ([`bench/README.md`](bench/README.md#self-hosted-results)); `typhoon fmt` and diagnostics in colour are in. Escape analysis and JIT `run` are not |
+| M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter, language server | binary-trees ≤ 1.0x | **In progress** — `binary_trees` is at 0.38x to 0.71x on x86-64, depending on the machine, and 0.57x on arm64 Linux ([`bench/README.md`](bench/README.md#self-hosted-results)); `typhoon fmt`, diagnostics in colour and a language server (`typhoon lsp`: diagnostics and formatting) are in. Escape analysis and JIT `run` are not |
 | M6 Concurrency | Model undecided | TBD | Not started |
 
 The whole pipeline is in place for the language up to B1; B2–B5 ported the
@@ -377,10 +377,11 @@ typhoon run     main.ty [-O 0..3] [-- ARGS...]
 typhoon emit-ir main.ty [-o OUT]
 typhoon check   main.ty
 typhoon fmt     [--check | --stdout] PATH... (or `-` to format stdin)
+typhoon lsp
 ```
 
-Each of them also takes `--color auto|always|never`, before or after the name of
-the command ([Colour](#colour)).
+Each of them but `lsp` also takes `--color auto|always|never`, before or after the
+name of the command ([Colour](#colour)).
 
 | Command | Does |
 |---|---|
@@ -389,6 +390,7 @@ the command ([Colour](#colour)).
 | `emit-ir` | Stops after codegen and prints the textual LLVM IR (`docs/DESIGN.md` §6.3) |
 | `check` | Runs the frontend only; prints diagnostics and produces no binary |
 | `fmt` | Formats Typhoon source in place; `--check` reports files that would change; `--stdout` prints the formatted text to stdout; `-` reads stdin |
+| `lsp` | Serves an editor over stdin and stdout: diagnostics while you type, and formatting ([Editors](#editors)) |
 
 The file given is the program's entry file: every module it imports is
 loaded from that file's directory (`import geo.shapes` reads
@@ -465,6 +467,71 @@ Exit codes depend on the subcommand:
 |---|---|---|---|
 | `build` / `run` / `check` / `emit-ir` | compile / run succeeded | compile or link error (diagnostics on stderr) | usage error — including an entry file that cannot be read |
 | `fmt` | every file was already canonical (or `--check` found none to rewrite); for a write it succeeded | a parse / I/O / permission / symbolic-link error, or `--check` found a file that would change (the list is printed to stdout) | usage error — unknown flag, `--check` and `--stdout` used together, `-` mixed with other paths, a non-UTF-8 path argument |
+| `lsp` | the client asked for a shutdown, or closed stdin between two messages | `exit` without a shutdown, a broken message, or a pipe that nobody reads | usage error |
+
+### Editors
+
+`typhoon lsp` is a language server for any editor that speaks the Language Server
+Protocol. It checks what is in the editor, saved or not, with the same rules as
+`typhoon check`, and formats like `typhoon fmt`. The editor starts it; there is
+nothing to install besides the compiler.
+
+A file is checked on its own, and needs no `main` then. Its imports are looked for
+in its directory and in those above it, up to the folder that is open. To have a
+whole program checked, list its entry file under `entries`, relative to that folder.
+
+Neovim 0.11 or later, in `init.lua`:
+
+```lua
+vim.filetype.add({ extension = { ty = "typhoon" } })
+vim.lsp.config("typhoon", {
+  cmd = { "typhoon", "lsp" },
+  filetypes = { "typhoon" },
+  root_markers = { ".git" },
+  init_options = { entries = { "main.ty" } },
+})
+vim.lsp.enable("typhoon")
+```
+
+Helix, in `languages.toml`:
+
+```toml
+[language-server.typhoon]
+command = "typhoon"
+args = ["lsp"]
+config = { entries = ["main.ty"] }
+
+[[language]]
+name = "typhoon"
+scope = "source.typhoon"
+file-types = ["ty"]
+comment-token = "#"
+indent = { tab-width = 4, unit = "    " }
+language-servers = ["typhoon"]
+```
+
+VS Code starts language servers from an extension. The least one has a
+`package.json` that contributes the language (`"languages": [{ "id": "typhoon",
+"extensions": [".ty"] }]`), depends on `vscode-languageclient`, and runs this:
+
+```js
+const { LanguageClient } = require("vscode-languageclient/node");
+let client;
+exports.activate = () => {
+  const server = { command: "typhoon", args: ["lsp"] };
+  client = new LanguageClient("typhoon", "Typhoon", server, {
+    documentSelector: [{ language: "typhoon" }],
+    initializationOptions: { entries: ["main.ty"] },
+  });
+  return client.start();
+};
+exports.deactivate = () => client?.stop();
+```
+
+Only messages go to stdout; logs go to stderr, which the editor has to keep apart
+(no `2>&1`). They never contain the text of a document. With
+`TYPHOON_LSP_LOG=debug`, every message and every check is logged, with the directory
+in which the imports of a file are looked for.
 
 ### Colour
 
@@ -504,6 +571,7 @@ overridden.
 | `TYPHOON_GC_LIB_DIR` | Directory that holds `libgc.a` | Searched in the usual library directories of Homebrew and Linux, then in `lib` under `brew --prefix bdw-gc` |
 | `TYPHOON_MEMORY_LIMIT` | Nothing: the value is checked, but this compiler has no memory limit. It is a positive whole number of MiB in plain digits, or `off` in any case; anything else is a usage error (`docs/DESIGN.md` §6.4) | Unset or empty |
 | `NO_COLOR`, `CLICOLOR_FORCE`, `TERM` | Whether diagnostics are in colour ([Colour](#colour)) | Unset: in colour on a terminal |
+| `TYPHOON_LSP_LOG` | `debug`: `typhoon lsp` logs every message and every check ([Editors](#editors)) | Unset: only what is out of the ordinary |
 | `TYPHOON_GC_STRESS` | GC pressure mode of the programs, for testing: `<N>`, a positive whole number, collects before every `N`th allocation, and `<N>,poison` also overwrites unreachable blocks; anything else ends the program with a panic. The compiler is a Typhoon program too, and reads it (`docs/DESIGN.md` §5.1.1) | Unset or empty: off |
 
 The native test suites ([Tests](#tests)) read these as well:

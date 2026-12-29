@@ -1,0 +1,136 @@
+# Positions as the language server protocol counts them: a line from 0, and in it a
+# number of UTF-16 units from 0. Everywhere else in the compiler a place in a file is an
+# offset in bytes.
+#
+# The lines are not those of `diag.types.SourceFile`: the protocol ends one at a lone
+# `\r` as well, which is nothing special to the lexer.
+
+# So many bytes apart, how many units come before is known without counting. A file may
+# be one long line, with hundreds of diagnostics on it.
+const BLOCK: int = 1024;
+
+@derive(Eq)
+pub struct Position {
+    line: int
+    character: int
+}
+
+pub struct LineIndex {
+    raw: bytes
+    # For every line, where it starts, and where it ends without its line break.
+    starts: list<int>
+    ends: list<int>
+    # The units before every `BLOCK`-th byte.
+    marks: list<int>
+}
+
+# How many units a character takes, as its first byte tells. The other bytes take none.
+fn units_of(b: int) -> int {
+    if b >= 0xF0 {
+        return 2;
+    }
+    return if (b & 0xC0) == 0x80 { 0 } else { 1 };
+}
+
+impl LineIndex {
+    pub fn new(raw: bytes) -> Self {
+        let starts = [0];
+        let ends: list<int> = [];
+        let marks: list<int> = [];
+        let n = len(raw);
+        let mut units = 0;
+        for i in range(n) {
+            if i % BLOCK == 0 {
+                marks.append(units);
+            }
+            let b = raw[i];
+            units += units_of(b);
+            if b == 0x0D {
+                ends.append(i);
+                if i + 1 == n or raw[i + 1] != 0x0A {
+                    starts.append(i + 1);
+                }
+            } else if b == 0x0A {
+                if i == 0 or raw[i - 1] != 0x0D {
+                    ends.append(i);
+                }
+                starts.append(i + 1);
+            }
+        }
+        ends.append(n);
+        if len(marks) == 0 {
+            marks.append(0);
+        }
+        return LineIndex(raw=raw, starts=starts, ends=ends, marks=marks);
+    }
+
+    # The last line that starts at `offset` or before.
+    fn line_at(self, offset: int) -> int {
+        return last_at_most(self.starts, offset);
+    }
+
+    # The units of the characters that start before `offset`.
+    fn units_before(self, offset: int) -> int {
+        let block = min(offset // BLOCK, len(self.marks) - 1);
+        let mut units = self.marks[block];
+        for i in range(block * BLOCK, offset) {
+            units += units_of(self.raw[i]);
+        }
+        return units;
+    }
+
+    # The position of a byte. Outside the file it is the nearest end of the file, inside
+    # a character the start of that, and inside a `\r\n` the end of the line.
+    pub fn position(self, offset: int) -> Position {
+        let raw = self.raw;
+        let mut at = max(0, min(offset, len(raw)));
+        let line = self.line_at(at);
+        at = min(at, self.ends[line]);
+        while at < len(raw) and at > 0 and (raw[at] & 0xC0) == 0x80 {
+            at -= 1;
+        }
+        let units = self.units_before(at) - self.units_before(self.starts[line]);
+        return Position(line=line, character=units);
+    }
+
+    # The byte at a position. Beyond the last line it is the end of the file, beyond a
+    # line the end of that, and inside a character of two units its start.
+    pub fn offset(self, at: Position) -> int {
+        if at.line >= len(self.starts) {
+            return len(self.raw);
+        }
+        let line = max(0, at.line);
+        let (start, end) = (self.starts[line], self.ends[line]);
+        let wanted = self.units_before(start) + max(0, at.character);
+        if wanted >= self.units_before(end) {
+            return end;
+        }
+        let mut i = max(start, last_at_most(self.marks, wanted) * BLOCK);
+        let mut units = self.units_before(i);
+        while i < end {
+            let width = units_of(self.raw[i]);
+            if units + width > wanted {
+                return i;
+            }
+            units += width;
+            i += 1;
+        }
+        return end;
+    }
+}
+
+# The index of the last of the `values`, which only go up, that is `limit` or less. The
+# first one is.
+fn last_at_most(values: list<int>, limit: int) -> int {
+    let mut low = 0;
+    let mut high = len(values);
+    while low + 1 < high {
+        let middle = low + (high - low) // 2;
+        if values[middle] <= limit {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
