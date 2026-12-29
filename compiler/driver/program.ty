@@ -58,6 +58,9 @@ pub struct Failure {
 impl Failure {
     # The text for stderr. Only diagnostics are ever in colour.
     pub fn render(self, use_color: bool) -> str {
+        if not use_color {
+            return self.text;
+        }
         let report = self.report;
         if report is None {
             return self.text;

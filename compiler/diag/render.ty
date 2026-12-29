@@ -21,14 +21,6 @@ pub fn render_all_cli(diags: list<types.Diagnostic>, sm: source_map.SourceMap) -
     return engine.render_all_cli_colored(diags, sm, False);
 }
 
-pub fn render_diagnostic_colored(diag: types.Diagnostic, sm: source_map.SourceMap, use_color: bool) -> str {
-    return engine.render_diagnostic_colored(diag, sm, use_color);
-}
-
-pub fn render_all_colored(diags: list<types.Diagnostic>, sm: source_map.SourceMap, use_color: bool) -> str {
-    return engine.render_all_colored(diags, sm, use_color);
-}
-
 pub fn render_all_cli_colored(diags: list<types.Diagnostic>, sm: source_map.SourceMap, use_color: bool) -> str {
     return engine.render_all_cli_colored(diags, sm, use_color);
 }

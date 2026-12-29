@@ -314,9 +314,11 @@ lowering defect. It is tracked, not fixed.
 time assumed that a node of typhoon takes two words in the heap, against two words and a
 header in Go, and that escape analysis would hold the line in M5, when the target
 tightens to `<= 1.0x`. Neither held for typhoon: Boehm GC pads a block by one byte when
-interior pointers count, which turned the 16 bytes of a node into 32 until the fast path
-for fixed sizes did away with the padding, and every node escapes into its tree, which
-leaves escape analysis nothing to put on the stack.
+interior pointers count, which turned the 16 bytes of a node into 32, and every node
+escapes into its tree, which leaves escape analysis nothing to put on the stack. Since
+then a node gets a block of 16 bytes from a free list of the fast path for fixed sizes;
+where that is off, as in the GC pressure mode, the block comes from `GC_malloc_kind` and
+may be padded as before.
 
 `fannkuch` needed two codegen changes to reach parity, both now in
 `compiler/codegen/data_list.ty`: the emitter attaches TBAA metadata that separates a

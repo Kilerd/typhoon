@@ -318,6 +318,76 @@ fn test_cut_lines() {
         ], "a line without its middle");
 }
 
+# An ESC in a file name, a label, a note or the source is shown, with colour and without.
+fn test_escapes_from_outside() {
+    let sm = SourceMap.new();
+    let red = "\x1b[31m";
+    let f = sm.add(f"a{red}.ty", f"let x = \"{red}\";\n");
+    let diag = Diagnostic.error(f"title {red}");
+    diag.add_label(span_at(sm, f, "x"), f"primary {red}");
+    diag.add_secondary(span_at(sm, f, "let"), f"secondary {red}");
+    diag.add_note(f"note {red}\n{red}");
+    diag.add_help(f"help {red}");
+    check_painted(
+        diag,
+        sm,
+        [
+            "<r>error</><t>: title ␛[31m</>",
+            " <b>--> </>a␛[31m.ty:1:5",
+            "  <b>|</>",
+            "<b>1</> <b>|</> let x = \"␛[31m\";",
+            "  <b>|</> <b>---</> <r>^</> <r>primary ␛[31m</>",
+            "  <b>|</> <b>|</>",
+            "  <b>|</> <b>secondary ␛[31m</>",
+            "  <b>|</>",
+            "  <b>= </><c>note</>: note ␛[31m",
+            "          ␛[31m",
+            "  <b>= </><c>help</>: help ␛[31m",
+        ],
+        "escape sequences from outside",
+    );
+    let plain = engine.render_diagnostic_colored(diag, sm, False);
+    check_true(plain.find("\x1b") < 0, "no ESC in plain text");
+}
+
+# A line break in the text of a label ends its colour, which starts again after it.
+fn test_line_breaks_in_labels() {
+    let sm = SourceMap.new();
+    let f = sm.add("main.ty", "let x = 1;\n");
+    let primary = Diagnostic.error("primary");
+    primary.add_label(span_at(sm, f, "x"), "first\nsecond\n");
+    check_painted(
+        primary,
+        sm,
+        [
+            "<r>error</><t>: primary</>",
+            " <b>--> </>main.ty:1:5",
+            "  <b>|</>",
+            "<b>1</> <b>|</> let x = 1;",
+            "  <b>|</>     <r>^</> <r>first</>",
+            "<r>second</>",
+            "",
+        ],
+        "a line break in a primary label",
+    );
+    let secondary = Diagnostic.warning("secondary");
+    secondary.add_secondary(span_at(sm, f, "x"), "first\n\nsecond");
+    check_painted(
+        secondary,
+        sm,
+        [
+            "<y>warning</><t>: secondary</>",
+            " <b>--> </>main.ty:1:5",
+            "  <b>|</>",
+            "<b>1</> <b>|</> let x = 1;",
+            "  <b>|</>     <b>-</> <b>first</>",
+            "",
+            "<b>second</>",
+        ],
+        "line breaks in a secondary label",
+    );
+}
+
 fn test_several_diagnostics() {
     let sm = SourceMap.new();
     let empty: list<Diagnostic> = [];
@@ -341,5 +411,7 @@ pub fn run_color_self_test() {
     test_gaps();
     test_overlapping_labels();
     test_cut_lines();
+    test_escapes_from_outside();
+    test_line_breaks_in_labels();
     test_several_diagnostics();
 }

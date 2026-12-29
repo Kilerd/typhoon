@@ -6,11 +6,10 @@
 //! the rules for every combination of the settings (`compiler/driver/`).
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::compiler::{Compiler, RUNTIME_LIB};
 use crate::proc::{effective_status, finish, run_text, spawn_with_default_signals};
@@ -28,6 +27,8 @@ pub(super) fn tests() -> Vec<Test> {
     tests![
         a_pipe_gets_plain_text,
         always_adds_nothing_but_colours,
+        source_that_does_not_parse_is_coloured_too,
+        escape_characters_of_the_input_are_shown,
         no_color_only_counts_for_auto,
         clicolor_force_only_counts_for_auto,
         empty_and_zero_settings_ask_for_nothing,
@@ -177,13 +178,55 @@ fn always_adds_nothing_but_colours(cc: &Compiler) {
             }
         }
     }
-    // Source that does not even parse, or lex.
-    std::fs::write(dir.join("broken.ty"), "fn main( {\n    let s = \"a;\n}\n").expect("write");
-    for name in ["check", "dump-ast", "dump-tokens"] {
-        let plain = stderr_of(cc, &dir, &[], &[name, "broken.ty"], 1);
-        let colored = stderr_of(cc, &dir, &[], &[name, "broken.ty", "--color=always"], 1);
+}
+
+fn source_that_does_not_parse_is_coloured_too(cc: &Compiler) {
+    let dir = Scratch::new("diag-color-broken");
+    std::fs::write(dir.join("lexical.ty"), "fn main() {\n    print(\"a);\n}\n").expect("write");
+    std::fs::write(dir.join("syntax.ty"), "fn main() {\n    print(1 2);\n}\n").expect("write");
+    let commands = [
+        "check", "build", "run", "emit-ir", "fmt", "dump-hir", "dump-ast",
+    ];
+    let lexical = commands.iter().chain(&["dump-tokens"]);
+    let cases = lexical
+        .map(|name| (name, "lexical.ty"))
+        .chain(commands.iter().map(|name| (name, "syntax.ty")));
+    for (name, file) in cases {
+        let plain = stderr_of(cc, &dir, &[], &[name, file], 1);
+        let colored = stderr_of(cc, &dir, &[], &[name, file, "--color=always"], 1);
         assert_colored(&colored, &plain);
+        let never = stderr_of(
+            cc,
+            &dir,
+            &[("CLICOLOR_FORCE", "1")],
+            &[name, file, "--color=never"],
+            1,
+        );
+        assert_eq!(never, plain, "{name} {file}");
     }
+}
+
+/// An escape sequence in a file name, in the source or in an argument reaches no
+/// terminal: its first character is shown as `␛`, with colour and without.
+fn escape_characters_of_the_input_are_shown(cc: &Compiler) {
+    let dir = Scratch::new("diag-color-escape");
+    let file = "a\x1b[31m.ty";
+    let source = "fn main() {\n    print(\"\x1b[32m\", totl);\n}\n";
+    std::fs::write(dir.join(file), source).expect("write");
+    let plain = stderr_of(cc, &dir, &[], &["check", file], 1);
+    let colored = stderr_of(cc, &dir, &[], &["check", file, "--color=always"], 1);
+    assert_colored(&colored, &plain);
+    for part in ["a␛[31m.ty:2:", "print(\"␛[32m\", totl);"] {
+        assert!(plain.contains(part), "no {part:?} in {plain:?}");
+        assert!(colored.contains(part), "no {part:?} in {colored:?}");
+    }
+    let args = ["check", file, "--color=\x1b[31m"];
+    let stderr = stderr_of(cc, &dir, &[("CLICOLOR_FORCE", "1")], &args, 2);
+    assert!(
+        stderr.starts_with("error: invalid value '␛[31m' for "),
+        "{stderr:?}"
+    );
+    assert!(!stderr.contains(ESC), "{stderr:?}");
 }
 
 fn no_color_only_counts_for_auto(cc: &Compiler) {
@@ -257,14 +300,15 @@ fn only_diagnostics_are_coloured(cc: &Compiler) {
         let forced = stderr_of(cc, &dir, &[("CLICOLOR_FORCE", "1")], args, 2);
         assert_eq!(forced, plain, "{args:?}");
     }
+    // `--help` ends the command line, so the option has to come before it.
     for args in [
-        &["check", "--help"][..],
-        &["emit-ir", "hello.ty"],
-        &["dump-ast", "hello.ty"],
+        &["check", "--color=always", "--help"][..],
+        &["--color=always", "--help"],
+        &["--color=always", "help", "check"],
+        &["emit-ir", "hello.ty", "--color=always"],
+        &["dump-ast", "hello.ty", "--color=always"],
     ] {
-        let mut command = command(cc, &dir, &[], args);
-        let (code, stdout, stderr) = run_text(command.arg("--color=always"), LIMIT);
-        // `--help` ends the command line before the option is read.
+        let (code, stdout, stderr) = run_text(&mut command(cc, &dir, &[], args), LIMIT);
         assert_eq!((code, &*stderr), (0, ""), "{args:?}");
         assert!(!stdout.contains(ESC), "{args:?}: {stdout:?}");
     }
@@ -272,25 +316,51 @@ fn only_diagnostics_are_coloured(cc: &Compiler) {
 
 // -- terminals --------------------------------------------------------------
 
+/// The end of a terminal that a program gets. When it is dropped, also by a test
+/// that fails, it writes the zero byte at which [`read_screen`] stops.
+struct Stream(File);
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // It cannot wait for ever: `read_screen` empties the terminal, and once
+        // that has given up, the other end is closed and this is an error.
+        let _ = self.0.write_all(&[0]);
+    }
+}
+
+/// Makes the programs that this process starts close `fd`, or tells that it
+/// cannot.
+fn close_on_exec(fd: RawFd) -> bool {
+    // SAFETY: `F_GETFD` takes no argument and `F_SETFD` one `c_int`; a bad
+    // descriptor is an error.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) == 0
+    }
+}
+
 /// A new terminal: the end that shows what a program writes, and the end that a
 /// program gets, which leaves line breaks alone.
-fn open_terminal() -> (File, File) {
+fn open_terminal() -> (File, Stream) {
     let (mut screen, mut stream) = (-1, -1);
-    let none = std::ptr::null_mut();
+    let name = std::ptr::null_mut();
     // SAFETY: both descriptors are written to variables of this function, and
     // the name, the settings and the size of the terminal may be null.
     let rc = unsafe {
         libc::openpty(
             &raw mut screen,
             &raw mut stream,
-            none,
+            name,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
     };
-    assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
+    assert_eq!(rc, 0, "openpty: {}", io::Error::last_os_error());
+    // `openpty` cannot set the flag itself, so this comes before anything else.
+    let private = [screen, stream].map(close_on_exec);
     // SAFETY: `openpty` succeeded, so both are open and nobody else owns them.
     let (screen, stream) = unsafe { (File::from_raw_fd(screen), File::from_raw_fd(stream)) };
+    assert_eq!(private, [true, true], "fcntl(FD_CLOEXEC) failed");
     let mut settings = std::mem::MaybeUninit::<libc::termios>::uninit();
     // SAFETY: `stream` is an open terminal, and `tcgetattr` fills in `settings`
     // when it succeeds, which is checked before they are read.
@@ -300,31 +370,64 @@ fn open_terminal() -> (File, File) {
         libc::cfmakeraw(settings.as_mut_ptr());
         assert_eq!(libc::tcsetattr(fd, libc::TCSANOW, settings.as_ptr()), 0);
     }
-    (screen, stream)
+    (screen, Stream(stream))
+}
+
+/// What a terminal shows, up to the zero byte that its [`Stream`] ends with.
+fn read_screen(mut screen: File, deadline: Instant) -> io::Result<Vec<u8>> {
+    let mut shown = Vec::new();
+    let mut chunk = [0; 4096];
+    while !shown.ends_with(&[0]) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut waiting = libc::pollfd {
+            fd: screen.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: `waiting` is the one entry, and lives longer than the call.
+        match unsafe { libc::poll(&raw mut waiting, 1, millis) } {
+            0 => return Err(ErrorKind::TimedOut.into()),
+            1 => match screen.read(&mut chunk)? {
+                0 => return Err(ErrorKind::UnexpectedEof.into()),
+                n => shown.extend_from_slice(&chunk[..n]),
+            },
+            _ => {
+                let err = io::Error::last_os_error();
+                if err.kind() != ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    shown.pop();
+    Ok(shown)
 }
 
 /// Runs `command` with its stderr on a terminal and its stdout on a pipe, and
 /// returns its status and what the terminal shows.
 fn on_terminal(command: &mut Command) -> (i32, String) {
-    let (screen, mut stream) = open_terminal();
-    let (tx, rx) = mpsc::channel();
-    // The end is a zero byte written after the program has ended. The other end
-    // of the terminal may stay open for longer in a process of another test.
-    std::thread::spawn(move || {
-        let mut shown = Vec::new();
-        let read = BufReader::new(screen).read_until(0, &mut shown);
-        let _ = tx.send(read.map(|_| shown));
+    let (screen, stream) = open_terminal();
+    // Whatever fails in here, `stream` is dropped before the scope waits for the
+    // thread, which then ends. Nothing is compared before that.
+    let (out, shown) = std::thread::scope(|scope| {
+        let stream = stream;
+        let deadline = Instant::now() + 2 * LIMIT;
+        let reader = scope.spawn(move || read_screen(screen, deadline));
+        let stderr = stream
+            .0
+            .try_clone()
+            .expect("another handle of the terminal");
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(stderr);
+        let out = finish(spawn_with_default_signals(command, None), LIMIT);
+        drop(stream);
+        (out, reader.join().expect("the reader does not panic"))
     });
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(stream.try_clone().expect("another handle of the terminal"));
-    let out = finish(spawn_with_default_signals(command, None), LIMIT);
+    let shown = shown.expect("read from the terminal");
     assert_eq!(text(out.stdout), "", "a failure is reported on stderr");
-    stream.write_all(&[0]).expect("write to the terminal");
-    let shown = rx.recv_timeout(LIMIT).expect("read in time");
-    let mut shown = shown.expect("read from the terminal");
-    assert_eq!(shown.pop(), Some(0), "the terminal has closed");
     (effective_status(out.status), text(shown))
 }
 
@@ -364,10 +467,16 @@ fn only_the_terminal_of_stderr_counts(cc: &Compiler) {
     let dir = rejected_program();
     let plain = stderr_of(cc, &dir, &[], &["check", "main.ty"], 1);
     let (_screen, stream) = open_terminal();
+    let handle = || {
+        stream
+            .0
+            .try_clone()
+            .expect("another handle of the terminal")
+    };
     let mut command = command(cc, &dir, &[], &["check", "main.ty"]);
     command
-        .stdin(stream.try_clone().expect("another handle of the terminal"))
-        .stdout(stream)
+        .stdin(handle())
+        .stdout(handle())
         .stderr(Stdio::piped());
     let out = finish(spawn_with_default_signals(&mut command, None), LIMIT);
     assert_eq!(effective_status(out.status), 1);

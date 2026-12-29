@@ -356,6 +356,15 @@ fn test_color_option() {
     check_line("check -- --color=always", "check --color=always");
     check_line("check --colour=always a.ty", "2 error: unexpected argument '--colour' found");
     check_line("--colour=always check a.ty", "2 error: unexpected argument '--colour=always' found");
+    # An argument that is quoted cannot colour the message.
+    let red = "\x1b[31m";
+    let shown = "2 error: invalid value '␛[31m' for '--color <WHEN>': expected auto, always or never";
+    for line in [f"check a.ty --color={red}", f"check --color {red} a.ty", f"--color={red} check a.ty"] {
+        check_line(line, shown);
+    }
+    check_line(f"check a.ty -{red}", "2 error: unexpected argument '-␛' found");
+    check_line(f"nope{red}", "2 error: unrecognized subcommand 'nope␛[31m'");
+    check_true(help_text(["check", f"--color={red}"]).find("\x1b") < 0, "no ESC in the message");
     let title = "The Typhoon compiler: Python-flavoured syntax, static types, native binaries";
     check_line("--color=always", f"2 {title}");
     check_line("--color=always --help", f"show {title} +color");

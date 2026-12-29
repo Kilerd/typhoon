@@ -202,8 +202,25 @@ pub fn num_overlap(a_start: int, a_end: int, b_start: int, b_end: int, inclusive
     return a_in_b or b_in_a;
 }
 
-# Lines of cells, each a character and its style. Only `to_colored_str` writes escape
-# sequences, so a column is the index of a cell whether the output is in colour or not.
+const ESC: int = 0x1B;
+
+# What stands for ESC wherever text from outside is shown, as in `normalize_whitespace`.
+const SHOWN_ESC: int = 0x241B;
+
+# `s` without the character that starts an escape sequence. A message may quote a file name
+# or an argument, which must not control the terminal it is shown on.
+pub fn show_escapes(s: str) -> str {
+    return s.replace(chr(ESC), chr(SHOWN_ESC));
+}
+
+fn cell(cp: int, style: Style) -> tuple<int, Style> {
+    let shown = if cp == ESC { SHOWN_ESC } else { cp };
+    return (shown, style);
+}
+
+# Lines of cells, each a character and its style. No cell holds an ESC: only
+# `to_colored_str` writes escape sequences, so a column is the index of a cell whether the
+# output is in colour or not, and nothing in a diagnostic can be taken for its colours.
 pub struct StyledBuffer {
     lines: list<list<tuple<int, Style>>>
 }
@@ -234,7 +251,7 @@ impl StyledBuffer {
         while len(row) <= col {
             row.append((0x20, Style.Plain));
         }
-        row[col] = (cp, style);
+        row[col] = cell(cp, style);
     }
 
     pub fn puts(self, line: int, col: int, s: str, style: Style) {
@@ -279,7 +296,7 @@ impl StyledBuffer {
         let mut j = 0;
         while j < rn {
             let (cp, next_j) = decode_utf8_at(raw, j);
-            next_row.append((cp, style));
+            next_row.append(cell(cp, style));
             j = next_j;
         }
         let mut k = end;
@@ -330,11 +347,12 @@ impl StyledBuffer {
 }
 
 # Writes one line, with one pair of escape sequences around neighbours that look the same.
+# The text of a label may have line breaks of its own, and no colour goes over them.
 fn push_colored(out: ByteBuf, row: list<tuple<int, Style>>, severity: Severity) {
     let mut current = "";
-    for cell in row {
-        let (cp, style) = cell;
-        let wanted = sgr(style, severity);
+    for shown in row {
+        let (cp, style) = shown;
+        let wanted = if cp == 0x0A { "" } else { sgr(style, severity) };
         if wanted != current {
             if current != "" {
                 out.push_str(RESET);

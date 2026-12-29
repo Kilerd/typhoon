@@ -91,7 +91,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 
 1. **给 `ty_alloc` 与 `ty_alloc_atomic` 的 LLVM 声明加分配器属性**（`allockind` / `allocsize` / `alloc-family`）。LLVM 已经把不逃逸的字段降为标量，加上这组属性后 `clang -O2` 能把短命、非逃逸临时对象的 `ty_alloc*` 调用整体删掉；循环内每轮新建一次临时对象的微基准由此从秒级降到毫秒级。binary-trees 里的节点全部要被串进树里，并不是「不逃逸」的那种对象，这一步不会改变它的分配次数，但对真实程序里充斥的短命中间对象立竿见影。
 2. **调低回收频率**：`GC_free_space_divisor` 默认从 Boehm 自带的 3 降到 1，降低大堆上全量回收的频率（用户可用 `GC_FREE_SPACE_DIVISOR` 覆盖）。代价是峰值 RSS 上升，在分配密集负载上增幅显著：x86_64 Linux 上编译器自编译 252 → 280 MB（+11.1 %）、`bench/binary_trees` 67 → 118 MB（+76.1 %），长驻的官网服务 `site/server.ty` 稳态 RSS 从 5.0 MB 到 6.6 MB。
-3. **固定大小对象走分配快路径**：`struct` 与堆上的 `union` 变体改由 `ty_alloc_fixed` / `ty_alloc_fixed_atomic` 分配。它们用 Boehm 公开 API 建了自己的 kind（一个扫描、一个原子），不带默认 kind 为内部指针多要的那 1 字节，16 字节的节点真的只占 16 字节，而不是 32；16 到 128 字节按 16 字节分成 8 档，每档一条空闲链。链表在 runtime 里，没有内联到 IR，所以不增加 `clang` 的编译时间。binary-trees 由此降到 Go 的 0.38x–0.71x（x86_64 Linux，因机器而异）与 0.57x（arm64 Linux），第 2 步涨上去的峰值 RSS 也降了回来：同一台 x86_64 机器上，第 1、2 步之前、之后与这一步之后依次是 2.32 s / 65 MiB、2.01 s / 116 MiB、1.68 s / 38 MiB。
+3. **固定大小对象走分配快路径**：`struct` 与堆上的 `union` 变体改由 `ty_alloc_fixed` / `ty_alloc_fixed_atomic` 分配。它们用 Boehm 公开 API 建了自己的扫描与原子两个 kind，各有 8 档空闲链（16 到 128 字节，每 16 字节一档）。空闲链启用而且大小落在这 8 档里时，块不带默认 kind 为内部指针多要的那 1 字节，16 字节的节点就分到 16 字节的块，而不是 32；其他情形见 5.2。空闲链的操作在 runtime 里，没有内联到生成的 IR。binary-trees 由此降到 Go 的 0.38x–0.71x（x86_64 Linux，因机器而异）与 0.57x（arm64 Linux），第 2 步涨上去的峰值 RSS 也降了回来：同一台 x86_64 机器上，第 1、2 步之前、之后与这一步之后依次是 2.32 s / 65 MiB、2.01 s / 116 MiB、1.68 s / 38 MiB。
 4. **调优 runtime 数据结构**：dict 采用插入有序的紧凑哈希表（含单槽最近探测缓存）与切片键无分配探测路径；`str` 保持不可变原子分配的 `{byte_len, char_len, bytes}` 头部布局，并将 I/O、有损解码、拼接与 `join` 收口到单趟校验、单次分配直写的统一构造入口，避免中间缓冲与多余分配。
 5. **如有必要再评估替换 Boehm**：RC + move 语义（Nim ORC 模型，编译期插入引用计数、循环用 cycle collector 兜底）或精确分代 GC。两者都与并发模型（第 9 节第 3 条）耦合，必须与 M6 的并发决定一起做。
 
@@ -783,7 +783,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 
 1. **分配器属性（M5，已做）**：给 `ty_alloc` 与 `ty_alloc_atomic` 的 LLVM 声明加上 `allockind` / `allocsize` / `alloc-family`，让 `clang -O2` 自己把不逃逸的短命对象整体删掉。这是最便宜的一步，对真实程序里的短命中间对象立竿见影；对所有字段都串进长期数据结构的基准（如 binary-trees）没有变化。
 2. **回收参数（M5，已做）**：把 `GC_free_space_divisor` 的默认值从 Boehm 自带的 3 降到 1，降低大堆上全量回收的频率；用户可用 `GC_FREE_SPACE_DIVISOR` 覆盖。代价是峰值 RSS 上升，在分配密集负载上增幅显著：x86_64 Linux 上，编译器自编译 `emit-ir compiler/main.ty` 峰值 RSS 252 → 280 MB（+11.1 %），`bench/binary_trees` 67 → 118 MB（+76.1 %），长驻的官网服务（`site/server.ty`）20,000 次 `/healthz` 请求后稳态 RSS 从 5.0 MB 到 6.6 MB，远低于 64 MB 预算。
-3. **分配快路径（M5，已做）**：固定大小的对象（`struct`、堆上的 `union` 变体）经 `ty_alloc_fixed` / `ty_alloc_fixed_atomic` 分配，背后是两个自定义 kind 与 8 档（16、32……128 字节）空闲链。每次回收开始之前，回调丢掉全部空闲链，链上的块不会跨过一次标记；增量模式、别处先装了 `GC_set_start_callback` 或压力模式（5.1.1）下不用空闲链。大于 128 字节的块直接向 Boehm 要。大小可变的块（`str`、`list`、`bytes`、`dict`）仍走 `ty_alloc` / `ty_alloc_atomic`，保留多出的 1 字节，指向块尾之后的内部指针才安全。实测 `bench/binary_trees` 是 Go 的 0.38x–0.71x（x86_64 Linux，因机器而异）与 0.57x（arm64 Linux），峰值 RSS 116 → 38 MiB（`bench/README.md`）。
+3. **分配快路径（M5，已做）**：固定大小的对象（`struct`、堆上的 `union` 变体）经 `ty_alloc_fixed` / `ty_alloc_fixed_atomic` 分配，背后是扫描与原子两个自定义 kind，各有 8 档（16、32……128 字节）空闲链，命中时块的大小正好是那一档。每次回收开始之前，回调丢掉全部空闲链，链上的块不会跨过一次标记。空闲链关闭（增量模式、别处装了 `GC_set_start_callback`）、压力模式（5.1.1）或大于 128 字节时，改用同一个 kind 调 `GC_malloc_kind`，这时块可能带上那多出的 1 字节。大小可变的块（`str`、`list`、`bytes`、`dict`）仍走 `ty_alloc` / `ty_alloc_atomic`，保留多出的 1 字节，指向块尾之后的内部指针才安全。实测 `bench/binary_trees` 是 Go 的 0.38x–0.71x（x86_64 Linux，因机器而异）与 0.57x（arm64 Linux），峰值 RSS 116 → 38 MiB（`bench/README.md`）。
 4. **是否替换 Boehm（M5 不做，与 M6 一起决定）**，二选一：
    - **RC + move 语义（Nim ORC 模型）**：编译期插入引用计数增减，配合 move 分析消除大部分计数操作，循环引用由 cycle collector 兜底。优点是延迟可预测、内存及时回收、对 FFI 友好；缺点是编译器复杂度高。
    - **精确分代 GC**：需要精确的栈图（stack map）与写屏障，吞吐更好，但与未来并发模型耦合更深。
@@ -805,7 +805,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 
 | 目录 | 职责 |
 |---|---|
-| `diag/` | `Span`（file_id + 字节区间）、`Diagnostic`（message、主标签、次标签、note、help）、源文件表与渲染器；lexer/parser/sema 都依赖它。渲染的版式与 `annotate-snippets`（rust-lang 维护，cargo 使用）一致。渲染缓冲的每一格是一个字符和它的样式，列号就是格号；只有最后写出彩色文本时才加 SGR 转义序列，所以颜色不影响对齐，去掉这些序列就是纯文本，逐字节相同（`--self-test` 对每一种版式都检查） |
+| `diag/` | `Span`（file_id + 字节区间）、`Diagnostic`（message、主标签、次标签、note、help）、源文件表与渲染器；lexer/parser/sema 都依赖它。渲染的版式与 `annotate-snippets`（rust-lang 维护，cargo 使用）一致。渲染缓冲的每一格是一个字符和它的样式，列号就是格号；只有最后写出彩色文本时才加 SGR 转义序列，所以颜色不影响对齐，去掉这些序列就是纯文本，逐字节相同（`--self-test` 对每一种版式都检查）。文件名、标签、note 或源码里的 ESC（`0x1B`）在两种输出里都显示成 `␛`，诊断引用的内容因此控制不了终端，也不会被当成颜色 |
 | `lexer/` | 手写词法器；每个 token 带 span 与行首标记 `line_start`（RFC-0015 §4.2） |
 | `parser/` | 手写递归下降 + Pratt 表达式解析；语句以 `;` 结束，只有 RFC-0015 §4.4 的规则读取行首标记；带错误恢复（缺 `;` 时从下一行行首继续，否则跳过括号配平的余下部分直到 `;`、行首或顶层项）；泛型 `<>` 的推测解析与 `>>` 拆分 |
 | `ast/` | 纯数据结构，无逻辑；节点带 span |
