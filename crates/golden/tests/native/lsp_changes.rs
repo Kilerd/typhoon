@@ -115,12 +115,19 @@ fn an_open_file_does_not_get_out_of_its_folder(compiler: &Compiler) {
     ];
     for (step, version) in steps.iter().zip(2..) {
         step(&mut client);
-        client.change(&doc, version, &format!("{}{text}", "\n".repeat(version as usize)));
+        client.change(
+            &doc,
+            version,
+            &format!("{}{text}", "\n".repeat(version as usize)),
+        );
         let missing = format!("ws/dir/z.ty@{version}: {version}:7 cannot find module `u`");
         client.expect(&files.base(), &[&missing]);
     }
     let sent = format!("{:?}", client.history);
-    assert!(!sent.contains("outside") && !sent.contains("/out/"), "{sent}");
+    assert!(
+        !sent.contains("outside") && !sent.contains("/out/"),
+        "{sent}"
+    );
     assert!(!client.log().contains("/out"), "{}", client.log());
 
     // Whoever opens it again wants it as it is now.
@@ -218,7 +225,9 @@ fn a_late_change_changes_nothing(compiler: &Compiler) {
     // Neither does one whose version is none. One that has no version is taken, but
     // the last number still counts.
     let named = |version: &str, text: &str| {
-        format!(r#"{{"textDocument":{{"uri":"{doc}"{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#)
+        format!(
+            r#"{{"textDocument":{{"uri":"{doc}"{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#
+        )
     };
     for version in [r#""4""#, "4.5", "[4]", "true"] {
         let params = named(&format!(r#","version":{version}"#), "fn main() { odd; }");
