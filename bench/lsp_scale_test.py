@@ -99,6 +99,7 @@ class Lying(WithScripts):
             (3, self.told(other, [item] * 3), "a.ty, not 3 for"),
             (3, self.told(uri, [item] * 3, "$/other"), "not about any"),
             (3, self.told(uri, "abc"), "not about any"),
+            (3, self.told(uri, [item, item, {"message": ["severity"]}]), "not about any"),
             (3, "", "no message"),
             (3, "[1", "no message"),
         ]:
@@ -116,11 +117,13 @@ class Lying(WithScripts):
                         lsp_scale.names(Deadline(10), program, 3)
 
     def test_every_program_has_seen_what_is_below(self):
-        directory, last = self.directory / "programs", "m" * 100 + "2"
+        directory, last = self.directory / "programs", "m" * 100 + "0002"
         there, gone = f"import it with `import pkg.{last}`", f"no file `pkg/{last}.ty` exists either"
 
         def told(number, name, *hint):
-            messages = [f"cannot find value `{name}`", *(f"module `pkg` has no item\n{text}" for text in hint)]
+            return say(number, [f"cannot find value `{name}`", *(f"module `pkg` has no item\n{text}" for text in hint)])
+
+        def say(number, messages):
             return self.told((directory / f"p{number}.ty").as_uri(), [{"message": text} for text in messages])
 
         def reopen(first, second, after):
@@ -140,6 +143,10 @@ class Lying(WithScripts):
             (0, told(0, "before", gone)),
             (1, told(1, "before")),
             (1, told(1, "before", gone)),
+            # The right words are there, but the message is no text.
+            (0, say(0, [{"text": "wrong", "debug": "`before`"}, there])),
+            (1, say(1, ["`before`", [there]])),
+            (2, say(1, [["`before`"], {"text": gone}])),
             # It is still in the list when there is no such file any more.
             (2, told(1, "before", there)),
             (2, told(0, "in_7", gone)),
@@ -171,7 +178,7 @@ class Lying(WithScripts):
             (about(names[1:200], 801), 1000, "not about the missing module `x.v0`"),
             (about(names[:1] * 199, 801), 1000, "not about the missing module `x.v1`"),
             (sent(["cannot read `x.v0`"]), 1, "not about the missing module `x.v0`"),
-            (sent([None]), 1, "not about the missing module `x.v0`"),
+            (sent([None]), 1, "not about any diagnostics"),
         ]:
             with self.subTest(why), self.assertRaisesRegex(Failure, why):
                 lsp_scale.check_missing(told, "a", lsp_scale.modules(count))
@@ -190,6 +197,8 @@ class Lying(WithScripts):
             json.loads(self.told("a", {"x": 1, "y": 2, "z": 3})),
             json.loads(self.told("a", {})),
             json.loads(self.told("a", [1, 2, 3])),
+            json.loads(self.told("a", [{"severity": 1}] * 3)),
+            json.loads(self.told("a", [{"message": {"text": "here"}}] * 3)),
             json.loads(self.told("a", None)),
             json.loads(self.told(None, [item] * 3)),
             {"method": "textDocument/publishDiagnostics", "params": [item] * 3},

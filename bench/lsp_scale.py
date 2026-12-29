@@ -347,8 +347,8 @@ class Server:
         diagnostics as it has parts, each with that part in it."""
         missing = set(parts)
         while missing:
-            uri, found = diagnostics_in(read(self.child.stdout))
-            said, wanted = [str(item.get("message")) for item in found], parts.get(uri)
+            uri, said = diagnostics_in(read(self.child.stdout))
+            wanted = parts.get(uri)
             if wanted is None or len(said) != len(wanted) or any(part not in text for part, text in zip(wanted, said)):
                 raise Failure(f"expected {wanted} for one of {len(parts)} files, not {said} for {uri}")
             missing.discard(uri)
@@ -419,7 +419,7 @@ def reopen(
     uris = [(directory / name).as_uri() for name in names]
     entries, first, use, there, gone = [], "", "", [], []
     if below:
-        modules_below = [directory / "pkg" / f"{'m' * 100}{i}.ty" for i in range(below)]
+        modules_below = [directory / "pkg" / f"{'m' * 100}{i:04}.ty" for i in range(below)]
         modules_below[0].parent.mkdir(exist_ok=True)
         for path in [directory / "pkg.ty", *modules_below]:
             path.write_text("")
@@ -532,25 +532,27 @@ def labels(
     return seconds, memory
 
 
-def diagnostics_in(told: object) -> tuple[str, list]:
-    """The document that the message `told` is about, and its diagnostics."""
+def diagnostics_in(told: object) -> tuple[str, list[str]]:
+    """The document that the message `told` is about, and what its diagnostics say."""
     if isinstance(told, dict) and told.get("method") == "textDocument/publishDiagnostics":
         params = told.get("params")
         if isinstance(params, dict):
             uri, found = params.get("uri"), params.get("diagnostics")
             if isinstance(uri, str) and isinstance(found, list) and all(isinstance(item, dict) for item in found):
-                return uri, found
+                said = [item.get("message") for item in found]
+                # Whatever else is there says nothing, whichever words are in it.
+                if all(isinstance(text, str) for text in said):
+                    return uri, said
     raise Failure(f"this is not about any diagnostics: {str(told)[:200]}")
 
 
 def check_sent(told: object, uri: str, count: int) -> list[str]:
     """Whether the message `told` is about `count` diagnostics for `uri`. Returns what those
     say that it has: if there are too many, the last one tells how many are left out."""
-    about, found = diagnostics_in(told)
+    about, said = diagnostics_in(told)
     shown = min(count, MAX_DIAGNOSTICS)
-    if (about, len(found)) != (uri, shown):
-        raise Failure(f"{len(found)} diagnostics were sent for {about}, not {shown} for {uri}")
-    said = [str(item.get("message")) for item in found]
+    if (about, len(said)) != (uri, shown):
+        raise Failure(f"{len(said)} diagnostics were sent for {about}, not {shown} for {uri}")
     if count > shown:
         last, expected = said.pop(), f"{count - shown + 1} more diagnostics in this file are not shown"
         if last != expected:
