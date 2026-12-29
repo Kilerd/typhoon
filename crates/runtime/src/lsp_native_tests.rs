@@ -220,7 +220,6 @@ fn header_fields_are_checked() {
         "12345678901",
         "00000000001",
         "\t1",
-        "1\nX: 2",
     ] {
         assert_eq!(length(&format!("Content-Length:{value}")), not_a_length);
     }
@@ -230,8 +229,34 @@ fn header_fields_are_checked() {
     );
     let missing = Err("a message header has no `Content-Length`");
     assert_eq!(length("X: 1"), missing);
-    // A line ends with `\r\n`, so this is one field.
-    assert_eq!(length("X: 1\nContent-Length: 1"), missing);
+    // A line ends with `\r\n`, so each of these is one field.
+    let control = Err("a header line has a control character");
+    for line in [
+        "X: 1\nContent-Length: 1",
+        "X: 1\rContent-Length: 1",
+        "X\n: 1",
+        "X: \0",
+        "X: \u{1b}[0m",
+        "X: \u{7f}",
+        "Content-Length: 1\nX: 2",
+    ] {
+        assert_eq!(length(line), control, "{line:?}");
+        let other = format!("Content-Length: 1\r\n{line}");
+        assert_eq!(length(&other), control, "{other:?}");
+    }
+    let no_name = Err("a header line has no field name before its `:`");
+    for line in [
+        ": x", " : x", " X: x", "X : x", "X Y: x", "X\t: x", "é: x", "(X): x",
+    ] {
+        assert_eq!(length(line), no_name, "{line:?}");
+        let other = format!("Content-Length: 1\r\n{line}");
+        assert_eq!(length(&other), no_name, "{other:?}");
+    }
+    // Values may have anything else, and names all of these.
+    for line in ["X:", "X: \t é:x", "x-!#$%&'*+.^_`|~09: x"] {
+        let other = format!("{line}\r\nContent-Length: 1");
+        assert_eq!(length(&other), Ok(1), "{other:?}");
+    }
     let no_colon = Err("a header line has no `:`");
     assert_eq!(length(""), no_colon);
     assert_eq!(length("Content-Length 1"), no_colon);

@@ -194,8 +194,17 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+/// Whether `name` can be the name of a header field: a token, as in HTTP.
+fn is_field_name(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+}
+
 /// The value of `Content-Length` in `header`, whose lines are separated by
-/// `\r\n`. Other fields are ignored.
+/// `\r\n`. Other fields are ignored, but they have to be fields: where one is
+/// not, the client and this reader disagree about where a message starts.
 fn body_length(header: &[u8]) -> Result<usize, &'static str> {
     let mut length = None;
     let mut rest = Some(header);
@@ -210,9 +219,15 @@ fn body_length(header: &[u8]) -> Result<usize, &'static str> {
                 text
             }
         };
+        if line.iter().any(|&b| b.is_ascii_control() && b != b'\t') {
+            return Err("a header line has a control character");
+        }
         let Some(colon) = line.iter().position(|&b| b == b':') else {
             return Err("a header line has no `:`");
         };
+        if !is_field_name(&line[..colon]) {
+            return Err("a header line has no field name before its `:`");
+        }
         if !line[..colon].eq_ignore_ascii_case(b"Content-Length") {
             continue;
         }
