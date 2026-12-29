@@ -1,0 +1,550 @@
+# Self-tests of where text is in a diagnostic: the columns of wide characters and of marks
+# without a width, lines that are cut, and labels that share a row.
+
+import diag.color_tests.check_colored;
+import diag.color_tests.check_painted;
+import diag.color_tests.check_text;
+import diag.color_tests.check_true;
+import diag.color_tests.repeat;
+import diag.color_tests.span_at;
+import diag.engine;
+import diag.source_map.SourceMap;
+import diag.style.Style;
+import diag.text.StyledBuffer;
+import diag.text.char_width;
+import diag.text.decode_utf8_at;
+import diag.text.fit_columns;
+import diag.text.skip_columns;
+import diag.text.str_width;
+import diag.types;
+import diag.types.Diagnostic;
+import support.buf.ByteBuf;
+
+# A cell is a column whatever the characters are, and no half of a wide one is left over.
+fn test_cells() {
+    let buf = StyledBuffer.new();
+    buf.puts(0, 0, "中文字", Style.Plain);
+    buf.putc(0, 3, 0x7C, Style.Gutter);
+    check_text(buf.to_str(), "中 |字", "over the second half of a wide character");
+    buf.puts(0, 0, "a", Style.Plain);
+    buf.puts(0, 5, "文", Style.Plain);
+    check_text(buf.to_str(), "a  | 文", "over the first half, and from the second on");
+    buf.puts(0, 1, "e\u{301}\u{301}b", Style.Plain);
+    check_text(buf.to_str(), "ae\u{301}\u{301}b| 文", "marks go on the character before them");
+    buf.puts(0, 7, "\u{302}", Style.Plain);
+    check_text(buf.to_str(), "ae\u{301}\u{301}b| 文\u{302}", "a mark for the wide character before it");
+    buf.putc(0, 6, 0x78, Style.Plain);
+    check_text(buf.to_str(), "ae\u{301}\u{301}b|  x", "the mark goes with its character");
+    buf.puts(0, 5, "文", Style.Plain);
+    buf.puts(0, 7, "\u{302}", Style.Plain);
+    buf.puts(1, 0, "\u{301}", Style.Plain);
+    check_text(buf.to_str(), "ae\u{301}\u{301}b| 文\u{302}\n \u{301}", "a mark with nothing before it");
+
+    let wide = StyledBuffer.new();
+    wide.puts(0, 0, "a中文字b", Style.Plain);
+    let (start, end) = wide.replace(0, 2, 6, "...", Style.Gutter);
+    check_true(start == 3 and end == 5, "only whole characters are replaced");
+    check_text(wide.to_str(), "a中...字b", "what is over the edges stays");
+}
+
+fn test_marks_at_the_start_of_a_line() {
+    let buf = StyledBuffer.new();
+    buf.puts(0, 0, "\u{301}\u{302}a中", Style.Plain);
+    buf.putc(0, 4, 0x7C, Style.Plain);
+    check_text(buf.to_str(), " \u{301}\u{302}a中|", "marks on a space of their own");
+    buf.puts(0, 0, "\u{303}b", Style.Plain);
+    check_text(buf.to_str(), " \u{301}\u{302}\u{303}b中|", "marks on what is there");
+    buf.puts(0, -1, "\u{304}xy", Style.Plain);
+    check_text(buf.to_str(), "yb中|", "nothing before the first column");
+}
+
+# What `replace` makes of the only line `source`, and that it returns the same columns
+# twice if and only if it leaves the line alone.
+fn replaced(source: str, line: int, start: int, end: int) -> str {
+    let buf = StyledBuffer.new();
+    buf.puts(0, 0, source, Style.Plain);
+    let (first, last) = buf.replace(line, start, end, "...", Style.Gutter);
+    let label = f"replace {start} to {end} on line {line} of {source}";
+    check_true((first < last) == (buf.to_str() != source) and first <= last, label);
+    return buf.to_str();
+}
+
+fn test_replace_nothing() {
+    let khmer = "\u{17D8}";
+    for columns in [(1, 1), (1, 2), (0, 1), (2, 1), (-1, 2), (0, 3), (3, 3), (3, 9)] {
+        let (start, end) = columns;
+        check_text(replaced("中", 0, start, end), "中", f"{start} to {end} of a wide character");
+    }
+    for columns in [(0, 1), (0, 2), (1, 2), (1, 3), (2, 3), (1, 1)] {
+        let (start, end) = columns;
+        check_text(replaced(khmer, 0, start, end), khmer, f"{start} to {end} of a character of three columns");
+    }
+    for line in [-1, 1, 7] {
+        check_text(replaced("abc", line, 0, 2), "abc", f"no line {line}");
+    }
+    check_text(replaced("", 0, 0, 1), "", "a buffer without a line");
+    check_text(replaced("abc", 0, 0, 3), "...", "a whole line");
+    check_text(replaced(f"a{khmer}b", 0, 1, 4), "a...b", "a character of three columns");
+}
+
+# Both go over whole characters with their marks, up to either side of a wide one.
+fn test_columns_of_text() {
+    let raw = "e\u{301}中b".encode();
+    let expected = [
+        (0, (0, 0), (0, 0)),
+        (1, (3, 1), (3, 1)),
+        (2, (6, 3), (3, 1)),
+        (3, (6, 3), (6, 3)),
+        (9, (7, 4), (7, 4)),
+    ];
+    for columns in expected {
+        let (width, skipped, fitting) = columns;
+        check_true(skip_columns(raw, 0, width) == skipped, f"skip_columns of {width}");
+        check_true(fit_columns(raw, 0, width) == fitting, f"fit_columns of {width}");
+    }
+    let mark = "\u{301}a".encode();
+    check_true(skip_columns(mark, 0, 0) == (0, 0), "nothing to skip before a mark");
+    check_true(fit_columns(mark, 0, -1) == (0, 0), "no room for a mark");
+}
+
+# What is above the marks of `marks` on the line `source`, by the columns of a terminal,
+# with its own marks of no width. Both are lines of a plain diagnostic, the source has no
+# `.`, and only the text after the gutter counts.
+fn text_over(source: str, marks: str, label: str) -> str {
+    let (raw, under) = (source.encode(), marks.encode());
+    let gutter = marks.find("|") + 2;
+    let out = ByteBuf.new();
+    let mut col = 0;
+    let mut is_marked = False;
+    let mut i = 0;
+    while i < len(raw) {
+        let (cp, next_i) = decode_utf8_at(raw, i);
+        let width = char_width(cp);
+        let mut marked = 0;
+        let mark = if cp == 0x2E { 0x2E } else { 0x5E };
+        for c in range(max(col, gutter), min(col + width, len(under))) {
+            if under[c] != 0x20 {
+                check_true(under[c] == mark, f"{label}: `...` under `...`, and `^` under all else");
+                marked += 1;
+            }
+        }
+        check_true(marked == 0 or marked == width, f"{label}: a mark under a half of a character");
+        if width > 0 {
+            is_marked = marked > 0;
+        }
+        if is_marked {
+            out.push_char(cp);
+        }
+        col += width;
+        i = next_i;
+    }
+    check_true(len(under) <= col, f"{label}: a mark after the line");
+    return out.to_str();
+}
+
+# Whether `s` starts with a character that has columns of its own.
+fn starts_whole(s: str) -> bool {
+    let (cp, _) = decode_utf8_at(s.encode(), 0);
+    return char_width(cp) > 0;
+}
+
+# The marks for `needle` in the line `source` are under it, and `...` under the `...` for
+# what is left out of it, on a line that is too long for the terminal.
+fn check_marks(source: str, needle: str, label: str) {
+    let sm = SourceMap.new();
+    let f = sm.add("wide.ty", f"{source}\n");
+    let diag = Diagnostic.error("wide");
+    diag.add_label(span_at(sm, f, needle), "");
+    let plain = engine.render_diagnostic_colored(diag, sm, False);
+    check_colored(diag, sm, plain, label);
+    let rows = plain.split("\n");
+    check_true(len(rows) == 5, f"{label}: the number of rows");
+    check_true("..." in rows[3] and str_width(rows[3]) <= 140, f"{label}: cut to the terminal");
+    let marked = text_over(rows[3], rows[4], label);
+    let parts = marked.split("...");
+    if len(parts) == 1 {
+        check_text(marked, needle, label);
+        return;
+    }
+    check_true(len(parts) == 2 and str_width(needle) > 270, f"{label}: one cut, of a long label");
+    let (first, last) = (parts[0], parts[1]);
+    check_true(needle.startswith(first) and needle.endswith(last), f"{label}: both ends of the label");
+    check_true(starts_whole(needle[len(first):]) and starts_whole(last), f"{label}: no mark without its character");
+    check_true(min(str_width(first), str_width(last)) >= 45, f"{label}: enough of both ends");
+}
+
+# Every way a wide character can be over the place where a line is cut, with and without
+# marks of no width on the characters.
+fn test_marks_of_cut_wide_lines() {
+    for letters in [("中", "字", "c", "错误"), ("中\u{301}", "字", "c\u{301}\u{302}", "错\u{301}误\u{302}")] {
+        let (one, two, three, bad) = letters;
+        for lead in range(4) {
+            let narrow = repeat("a", lead);
+            let mixed = f"{narrow}{repeat(one, 60)}{narrow}文b{repeat(two + three, 60)}{narrow}{repeat(one, 60)}";
+            for tail in range(4) {
+                let end = repeat("z", tail);
+                let label = f"{one}, {lead} and {tail} narrow characters";
+                check_marks(f"{mixed}{bad}{end}", bad, f"{label}, cut at the start");
+                check_marks(f"{end}{bad}{mixed}", bad, f"{label}, cut at the end");
+                check_marks(f"{mixed}{bad}{end}{mixed}", bad, f"{label}, cut at both");
+                check_marks(f"({mixed}{end})", f"{mixed}{end}", f"{label}, cut inside");
+                check_marks(f"{mixed}错{mixed}误{end}", f"错{mixed}误", f"{label}, all three");
+            }
+        }
+    }
+}
+
+fn test_cut_wide_lines() {
+    let sm = SourceMap.new();
+    let (wide, wider) = (repeat("中", 100), repeat("中", 200));
+    let f = sm.add("cut.ty", f"{wider}\n甲乙{wide}\nab{wide}丙\nlet s = \"{wider}\" + 一 + 二;\n");
+    let middle = Diagnostic.error("cut");
+    middle.add_label(span_at(sm, f, wider), "");
+    check_painted(middle, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:1:1",
+            "  <b>|</>",
+            f"<b>1</> <b>|</> {repeat('中', 23)}<b>...</>{repeat('中', 23)}",
+            f"  <b>|</> <r>{repeat('^', 46)}</><b>...</><r>{repeat('^', 46)}</>",
+        ], "a line of wide characters without its middle");
+
+    let end = Diagnostic.error("cut");
+    end.add_label(span_at(sm, f, "甲乙"), "两个字");
+    check_painted(end, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:2:1",
+            "  <b>|</>",
+            f"<b>2</> <b>|</> 甲乙{repeat('中', 64)}<b>...</>",
+            "  <b>|</> <r>^^^^</> <r>两个字</>",
+        ], "a line of wide characters without its end");
+
+    let start = Diagnostic.error("cut");
+    start.add_label(span_at(sm, f, "丙"), "");
+    check_painted(start, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:3:103",
+            "  <b>|</>",
+            f"<b>3</> <b>|</> <b>...</>{repeat('中', 32)}丙",
+            f"  <b>|</> {repeat(' ', 67)}<r>^^</>",
+        ], "a line of wide characters without its start");
+
+    # What is right of the cut is moved on every row.
+    let several = Diagnostic.error("cut");
+    several.add_label(span_at(sm, f, f"\"{wider}\""), "太长的字符串");
+    several.add_secondary(span_at(sm, f, "一"), "左");
+    several.add_secondary(span_at(sm, f, "二"), "右");
+    let (marks, gap) = (repeat("^", 45), repeat(" ", 95));
+    check_painted(several, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:4:9",
+            "  <b>|</>",
+            f"<b>4</> <b>|</> <b>...</> = \"{repeat('中', 22)}<b>...</>{repeat('中', 22)}\" + 一 + 二;",
+            f"  <b>|</>       <r>{marks}</><b>...</><r>{marks}</>   <b>--</>   <b>--</> <b>右</>",
+            f"  <b>|</>       <r>|</>{gap}<b>|</>",
+            f"  <b>|</>       <r>|</>{gap}<b>左</>",
+            "  <b>|</>       <r>太长的字符串</>",
+        ], "labels after a cut");
+}
+
+fn test_labels_beside_cuts() {
+    let sm = SourceMap.new();
+    let (a, b) = (repeat("a", 300), repeat("b", 290));
+    let f = sm.add("cut.ty", f"{a}+{b}\n{b}中文{b}\n");
+    let two = Diagnostic.error("cut");
+    two.add_label(span_at(sm, f, a), "");
+    two.add_secondary(span_at(sm, f, f"+{b}"), "");
+    check_painted(two, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:1:1",
+            "  <b>|</>",
+            f"<b>1</> <b>|</> {repeat('a', 45)}<b>...</>{repeat('a', 45)}+{repeat('b', 44)}<b>...</>{repeat('b', 45)}",
+            f"  <b>|</> <r>{repeat('^', 45)}</><b>...</><r>{repeat('^', 45)}</><b>{repeat('-', 45)}...{repeat('-', 45)}</>",
+        ], "two cuts in a line");
+
+    let inner = Diagnostic.error("cut");
+    inner.add_label(span_at(sm, f, "中文"), "");
+    inner.add_secondary(span_at(sm, f, f"{b}中文{b}"), "");
+    let under = repeat("-", 290);
+    check_painted(inner, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:2:291",
+            "  <b>|</>",
+            f"<b>2</> <b>|</> {b}中文{b}",
+            f"  <b>|</> <b>{under}</><r>^^^^</><b>{under}</>",
+        ], "no cut through another label");
+}
+
+# How many columns of a line with `labels`, each from one column to another, are shown.
+fn shown_width(width: int, labels: list<tuple<int, int>>) -> int {
+    let sm = SourceMap.new();
+    let f = sm.add("cut.ty", repeat("a", width));
+    let diag = Diagnostic.error("cut");
+    for label in labels {
+        let (start, end) = label;
+        diag.add_label(types.span_new(f, start, end), "");
+    }
+    let plain = engine.render_diagnostic_colored(diag, sm, False);
+    check_colored(diag, sm, plain, "a long line");
+    return len(plain.split("\n")[3]) - len("1 | ");
+}
+
+fn test_when_a_line_is_cut() {
+    check_true(shown_width(272, [(0, 272)]) == 272, "up to twice the terminal is shown");
+    check_true(shown_width(273, [(0, 273)]) == 93, "from there on it is cut");
+    check_true(shown_width(300, [(0, 300), (0, 300)]) == 93, "one cut for two labels of the same text");
+    let far = [(0, 300), (0, 300), (890, 891), (899, 900)];
+    check_true(shown_width(900, far) == 693, "the same on a line that goes on");
+    check_true(shown_width(300, [(0, 300), (10, 44)]) == 93, "a label beside the cut");
+    check_true(shown_width(300, [(0, 300), (10, 45)]) == 300, "a label that ends where it would be cut");
+    check_true(shown_width(300, [(0, 300), (255, 290)]) == 300, "a label that starts where the cut would end");
+    check_true(shown_width(300, [(0, 300), (290, 293), (295, 300)]) == 300, "two labels in the long one");
+}
+
+# A label over several lines that starts after a cut, or in deep white space.
+fn test_blocks_and_cuts() {
+    let sm = SourceMap.new();
+    let (a, deep) = (repeat("a", 300), repeat(" ", 30));
+    let f = sm.add("cut.ty", f"{a} f(\n)\n{deep}if x {{\n{deep}    y;\n{deep}}}\n");
+    let call = Diagnostic.error("cut");
+    call.add_label(span_at(sm, f, "f(\n)"), "here");
+    call.add_secondary(span_at(sm, f, a), "");
+    check_painted(call, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:1:302",
+            "  <b>|</>",
+            f"<b>1</> <b>|</>   {repeat('a', 44)}<b>...</>{repeat('a', 44)} f(",
+            f"  <b>|</>  <r>_</><b>{repeat('-', 44)}...{repeat('-', 44)}</><r>_^</>",
+            "<b>2</> <b>|</> <r>|</> )",
+            "  <b>|</> <r>|_^</> <r>here</>",
+        ], "a connector past a cut");
+
+    let block = Diagnostic.error("cut");
+    block.add_label(span_at(sm, f, f"if x {{\n{deep}    y;\n{deep}}}"), "here");
+    check_painted(block, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:3:31",
+            "  <b>|</>",
+            f"<b>3</> <b>|</> <r>/</> <b>...</>{repeat(' ', 19)}if x {{",
+            f"<b>4</> <b>|</> <r>|</> <b>...</>{repeat(' ', 23)}y;",
+            f"<b>5</> <b>|</> <r>|</> <b>...</>{repeat(' ', 19)}}}",
+            f"  <b>|</> <r>|{repeat('_', 23)}^</> <r>here</>",
+        ], "less white space before a block");
+}
+
+# White space may be wide as well, and a label may be in it.
+fn test_wide_white_space() {
+    let sm = SourceMap.new();
+    let space = "\u{3000}";
+    let deep = repeat(space, 20);
+    let f = sm.add("w.ty", f"{deep}x = 错;\n{space}{space}if x {{\n{space}{space}}}\n");
+    let code = Diagnostic.error("space");
+    code.add_label(span_at(sm, f, "错"), "");
+    check_painted(code, sm, [
+            "<r>error</><t>: space</>",
+            " <b>--> </>w.ty:1:25",
+            "  <b>|</>",
+            f"<b>1</> <b>|</> <b>...</> {repeat(space, 9)}x = 错;",
+            f"  <b>|</> {repeat(' ', 26)}<r>^^</>",
+        ], "less white space before the code");
+
+    let first = Diagnostic.error("space");
+    first.add_label(span_at(sm, f, space), "not allowed");
+    check_painted(first, sm, [
+            "<r>error</><t>: space</>",
+            " <b>--> </>w.ty:1:1",
+            "  <b>|</>",
+            f"<b>1</> <b>|</> {deep}x = 错;",
+            "  <b>|</> <r>^^</> <r>not allowed</>",
+        ], "no white space left out before a label in it");
+
+    let tenth = Diagnostic.error("space");
+    tenth.add_label(types.span_new(f, 27, 30), "");
+    check_painted(tenth, sm, [
+            "<r>error</><t>: space</>",
+            " <b>--> </>w.ty:1:10",
+            "  <b>|</>",
+            f"<b>1</> <b>|</> {deep}x = 错;",
+            f"  <b>|</> {repeat(' ', 18)}<r>^^</>",
+        ], "no `...` over a label");
+
+    let block = Diagnostic.error("space");
+    block.add_label(span_at(sm, f, f"if x {{\n{space}{space}}}"), "here");
+    check_painted(block, sm, [
+            "<r>error</><t>: space</>",
+            " <b>--> </>w.ty:2:3",
+            "  <b>|</>",
+            f"<b>2</> <b>|</> <r>/</> {space}{space}if x {{",
+            f"<b>3</> <b>|</> <r>|</> {space}{space}}}",
+            "  <b>|</> <r>|_____^</> <r>here</>",
+        ], "only white space before a label over several lines");
+}
+
+# Labels next to each other on one row, and marks of no width in one of them.
+fn test_wide_labels_on_one_row() {
+    let sm = SourceMap.new();
+    let f = sm.add("main.ty", "let name = value;\n");
+    for shown in [("中文", "   "), ("e\u{301}e\u{301}", "     "), ("ab", "     ")] {
+        let (label, gap) = shown;
+        let diag = Diagnostic.error("one row");
+        diag.add_label(span_at(sm, f, "value"), "here");
+        diag.add_secondary(span_at(sm, f, "let"), label);
+        check_painted(diag, sm, [
+                "<r>error</><t>: one row</>",
+                " <b>--> </>main.ty:1:12",
+                "  <b>|</>",
+                "<b>1</> <b>|</> let name = value;",
+                f"  <b>|</> <b>---</> <b>{label}</>{gap}<r>^^^^^</> <r>here</>",
+            ], f"{label} left of another label");
+    }
+}
+
+# A cut brings the labels on its sides closer together. The marks of the long label are
+# not enough to keep them apart: it has no message of its own.
+fn test_messages_beside_a_cut() {
+    let sm = SourceMap.new();
+    let (wide, left) = (repeat("中", 150), repeat("左", 50));
+    let f = sm.add("cut.ty", f"x {wide}\n");
+    let diag = Diagnostic.error("cut");
+    diag.add_label(types.span_new(f, 449, 452), "RIGHT");
+    diag.add_secondary(types.span_new(f, 2, 452), "");
+    diag.add_secondary(types.span_new(f, 0, 1), left);
+    let (shown, gap) = (repeat("中", 23), repeat(" ", 94));
+    check_painted(diag, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:1:152",
+            "  <b>|</>",
+            f"<b>1</> <b>|</> x {shown}<b>...</>{shown}",
+            f"  <b>|</> <b>-</> <b>{repeat('-', 46)}...{repeat('-', 44)}</><r>^^</>",
+            f"  <b>|</> <b>|</>{gap}<r>|</>",
+            f"  <b>|</> <b>|</>{gap}<r>RIGHT</>",
+            f"  <b>|</> <b>{left}</>",
+        ], "a long message left of a cut");
+
+    # One column less, and it fits on the row of the other message: 94 with both spaces.
+    let near = Diagnostic.error("cut");
+    near.add_label(types.span_new(f, 449, 452), "RIGHT");
+    near.add_secondary(types.span_new(f, 2, 452), "");
+    near.add_secondary(types.span_new(f, 0, 1), repeat("左", 46));
+    let rows = engine.render_diagnostic_colored(near, sm, False).split("\n");
+    check_text(rows[6], f"  | {repeat('左', 46)}   RIGHT", "two messages on one row");
+}
+
+# A tab in a message is four spaces, and right of a line break there is nothing else.
+fn test_messages_with_tabs_and_line_breaks() {
+    let sm = SourceMap.new();
+    let f = sm.add("main.ty", "a     b\n");
+    for shown in [("\tXY", "    XY"), ("x\ny", "x</>\n<b>y"), ("x\n", "x</>\n"), ("中文", "中文"), ("中1", "")] {
+        let (message, text) = shown;
+        let diag = Diagnostic.error("one row");
+        diag.add_label(types.span_new(f, 6, 7), "R");
+        diag.add_secondary(types.span_new(f, 0, 1), message);
+        let head = ["<r>error</><t>: one row</>", " <b>--> </>main.ty:1:7", "  <b>|</>", "<b>1</> <b>|</> a     b"];
+        if text == "" {
+            check_painted(diag, sm, head + ["  <b>|</> <b>-</> <b>中1</> <r>^</> <r>R</>"], "a message that just fits");
+            continue;
+        }
+        let end = if text.endswith("\n") { "" } else { "</>" };
+        check_painted(
+            diag,
+            sm,
+            head + ["  <b>|</> <b>-</>     <r>^</> <r>R</>", "  <b>|</> <b>|</>", f"  <b>|</> <b>{text}{end}"],
+            f"the message {repr(message)} left of another label",
+        );
+    }
+    # The last text of a row may have line breaks.
+    let last = Diagnostic.error("one row");
+    last.add_label(types.span_new(f, 6, 7), "R\tS\nT");
+    last.add_secondary(types.span_new(f, 0, 1), "L");
+    check_painted(last, sm, [
+            "<r>error</><t>: one row</>",
+            " <b>--> </>main.ty:1:7",
+            "  <b>|</>",
+            "<b>1</> <b>|</> a     b",
+            "  <b>|</> <b>-</> <b>L</>   <r>^</> <r>R    S</>",
+            "<r>T</>",
+        ], "a line break at the end of a row");
+}
+
+# A label for nothing but marks of no width is under the character they are on.
+fn test_labels_on_marks() {
+    let sm = SourceMap.new();
+    let acute = "\u{301}";
+    let long = repeat("a", 200);
+    let f = sm.add("mark.ty", f"b\"{long}e{acute}x\"\ne{acute}x\n{acute}x中{acute}{acute}\ny\n");
+    let far = Diagnostic.error("mark");
+    far.add_label(types.span_new(f, 203, 205), "here");
+    check_painted(far, sm, [
+            "<r>error</><t>: mark</>",
+            " <b>--> </>mark.ty:1:204",
+            "  <b>|</>",
+            f"<b>1</> <b>|</> <b>...</>{repeat('a', 62)}e{acute}x\"",
+            f"  <b>|</> {repeat(' ', 65)}<r>^</> <r>here</>",
+        ], "a mark on a line without its start");
+
+    # Bytes of the file, the place that is named, and the row of the source and the marks.
+    let cases = [
+        (209, 211, "2:2", f"<b>2</> <b>|</> e{acute}x", "  <b>|</> <r>^</>"),
+        (208, 211, "2:1", f"<b>2</> <b>|</> e{acute}x", "  <b>|</> <r>^</>"),
+        (211, 211, "2:3", f"<b>2</> <b>|</> e{acute}x", "  <b>|</>  <r>^</>"),
+        (209, 212, "2:2", f"<b>2</> <b>|</> e{acute}x", "  <b>|</>  <r>^</>"),
+        (213, 215, "3:1", f"<b>3</> <b>|</> {acute}x中{acute}{acute}", "  <b>|</> <r>^</>"),
+        (219, 221, "3:4", f"<b>3</> <b>|</> {acute}x中{acute}{acute}", "  <b>|</>  <r>^^</>"),
+        (221, 223, "3:5", f"<b>3</> <b>|</> {acute}x中{acute}{acute}", "  <b>|</>  <r>^^</>"),
+        (223, 223, "3:6", f"<b>3</> <b>|</> {acute}x中{acute}{acute}", "  <b>|</>    <r>^</>"),
+    ];
+    for one in cases {
+        let (start, end, place, source, marks) = one;
+        let diag = Diagnostic.error("mark");
+        diag.add_label(types.span_new(f, start, end), "");
+        let rows = ["<r>error</><t>: mark</>", f" <b>--> </>mark.ty:{place}", "  <b>|</>", source, marks];
+        check_painted(diag, sm, rows, f"a label from {start} to {end}");
+    }
+
+    let lines = Diagnostic.error("mark");
+    lines.add_label(types.span_new(f, 221, 225), "");
+    check_painted(lines, sm, [
+            "<r>error</><t>: mark</>",
+            " <b>--> </>mark.ty:3:5",
+            "  <b>|</>",
+            f"<b>3</> <b>|</>   {acute}x中{acute}{acute}",
+            "  <b>|</>  <r>__^</>",
+            "<b>4</> <b>|</> <r>|</> y",
+            "  <b>|</> <r>|_^</>",
+        ], "a label over two lines from a mark on");
+}
+
+# Characters of two and three columns at the end of what is left out, and right of it.
+fn test_end_of_a_block_after_a_cut() {
+    let sm = SourceMap.new();
+    let khmer = "\u{17D8}";
+    let f = sm.add("cut.ty", f"{repeat('a', 140)}x\n{khmer}中{khmer}\n");
+    let diag = Diagnostic.error("cut");
+    diag.add_label(types.span_new(f, 140, 151), "");
+    check_painted(diag, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:1:141",
+            "  <b>|</>",
+            f"<b>1</> <b>|</>   <b>...</>{repeat('a', 136)}x",
+            f"  <b>|</>  <r>{repeat('_', 140)}^</>",
+            f"<b>2</> <b>|</> <r>|</> <b>...</> {khmer}",
+            "  <b>|</> <r>|_______^</>",
+        ], "the end of a label after a cut");
+}
+
+pub fn run_crop_self_test() {
+    test_cells();
+    test_marks_at_the_start_of_a_line();
+    test_replace_nothing();
+    test_columns_of_text();
+    test_cut_wide_lines();
+    test_marks_of_cut_wide_lines();
+    test_labels_beside_cuts();
+    test_when_a_line_is_cut();
+    test_blocks_and_cuts();
+    test_wide_white_space();
+    test_wide_labels_on_one_row();
+    test_messages_beside_a_cut();
+    test_messages_with_tabs_and_line_breaks();
+    test_labels_on_marks();
+    test_end_of_a_block_after_a_cut();
+}

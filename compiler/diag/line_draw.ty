@@ -46,7 +46,9 @@ impl Columns {
         }
         let moved = self.at(start) - start;
         let (first, last) = buf.replace(row, start + moved, end + moved, ELLIPSIS, Style.Gutter);
-        self.cuts.append((first - moved, last - moved));
+        if first < last {
+            self.cuts.append((first - moved, last - moved));
+        }
     }
 }
 
@@ -105,14 +107,16 @@ pub fn draw_line(
     let line_len = text.str_width(source_str);
     let right = margin.right(line_len);
     let raw = source_str.encode();
-    let (visible, left) = text.skip_columns(raw, 0, margin.left(line_len));
-    let mut start = visible;
+    let left = margin.left(line_len);
+    let mut start = 0;
     let mut col = code_offset;
     if margin.was_cut_left() {
+        # One step over what is left out and what is under the `...`. With a step for each,
+        # two wide characters at their ends could add up and hide the start of a label.
+        let (after, width) = text.skip_columns(raw, 0, left + ELLIPSIS_WIDTH);
         buf.puts(line_offset, col, ELLIPSIS, Style.Gutter);
-        let (after, width) = text.skip_columns(raw, start, ELLIPSIS_WIDTH);
         start = after;
-        col += width;
+        col += width - left;
     }
     let is_cut_right = line_len > right;
     let mut room = code_offset + right - left - col;
@@ -223,17 +227,30 @@ fn sort_positioned_by_len(items: list<PositionedAnn>) {
     }
 }
 
-fn anns_overlap(a1: layout.LineAnn, a2: layout.LineAnn, padding: int) -> bool {
+fn anns_overlap(a1: layout.LineAnn, a2: layout.LineAnn, padding: int, columns: Columns) -> bool {
     return text.num_overlap(
-        a1.start.display,
-        a1.end.display + padding,
-        a2.start.display,
-        a2.end.display,
+        columns.at(a1.start.display),
+        columns.at(a1.end.display) + padding,
+        columns.at(a2.start.display),
+        columns.at(a2.end.display),
         False,
     );
 }
 
-fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, list<bool>, int> {
+# The columns that the message of `ann` needs right of its marks, with a space on either
+# side. What is right of a line break would be on the next line, so nothing may be there.
+fn message_room(ann: layout.LineAnn) -> int {
+    if not ann.has_label() {
+        return 0;
+    }
+    return if "\n" in ann.label { 1 << 40 } else { text.str_width(ann.label) + 2 };
+}
+
+# The rows of the messages, by where the marks are in the buffer.
+fn compute_positions(
+    anns: list<layout.LineAnn>,
+    columns: Columns,
+) -> tuple<list<PositionedAnn>, list<bool>, int> {
     let n = len(anns);
     let overlap: list<bool> = [];
     let mut z = 0;
@@ -250,11 +267,11 @@ fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, l
         let mut j = 0;
         while j < n {
             let nxt = anns[j];
-            if anns_overlap(nxt, ann, 0) and j > 1 {
+            if anns_overlap(nxt, ann, 0, columns) and j > 1 {
                 overlap[i] = True;
                 overlap[j] = True;
             }
-            if anns_overlap(nxt, ann, 0) and ann.has_label() and j > i and p == 0 {
+            if anns_overlap(nxt, ann, 0, columns) and ann.has_label() and j > i and p == 0 {
                 let same_bounds = nxt.start.display == ann.start.display
                     and nxt.start.char_col == ann.start.char_col
                     and nxt.end.display == ann.end.display
@@ -272,8 +289,7 @@ fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, l
         let mut k = i + 1;
         while k < n {
             let nxt = anns[k];
-            let lbl_pad = if nxt.has_label() { len(nxt.label.encode()) + 2 } else { 0 };
-            let ov = anns_overlap(nxt, ann, lbl_pad);
+            let ov = anns_overlap(nxt, ann, message_room(nxt), columns);
             let end_le = nxt.end.display < ann.end.display
                 or (nxt.end.display == ann.end.display and nxt.end.char_col <= ann.end.char_col);
             let need_new = (ov and ann.has_label() and nxt.has_label())
@@ -385,15 +401,17 @@ fn has_label_edge(positioned: list<PositionedAnn>, start: int, end: int) -> bool
 }
 
 # Leaves out the middle of a label far wider than the terminal, but not the place of
-# another label. `by_len` has the labels from the longest to the shortest.
+# another label.
 fn cut_long_labels(
     buf: text.StyledBuffer,
-    by_len: list<PositionedAnn>,
+    positioned: list<PositionedAnn>,
     overlap: list<bool>,
     line_offset: int,
     columns: Columns,
     term_width: int,
 ) {
+    let by_len = [item for item in positioned];
+    sort_positioned_by_len(by_len);
     let pad = max(term_width // 3, 5);
     # Match annotate-snippets 0.12.16: index pre-sort `overlap` by the post-sort loop index.
     for k in range(len(by_len)) {
@@ -481,11 +499,13 @@ pub fn render_source_line(
         ci += 1;
     }
     sort_anns_desc_start(anns);
-    let (positioned, overlap, raw_line_len) = compute_positions(anns);
+    let columns = Columns(offset=code_offset - left, cuts=[]);
+    let (uncut, overlap, _) = compute_positions(anns, columns);
+    cut_long_labels(buf, uncut, overlap, line_offset, columns, margin.term_width);
+    # The labels on either side of a cut are closer together, and may need more rows.
+    let (positioned, _, raw_line_len) = compute_positions(anns, columns);
     let by_len = [item for item in positioned];
     sort_positioned_by_len(by_len);
-    let columns = Columns(offset=code_offset - left, cuts=[]);
-    cut_long_labels(buf, by_len, overlap, line_offset, columns, margin.term_width);
     let line_len = invert_all_multiline_starts(positioned, raw_line_len);
     let mut r = 0;
     while r <= line_len {

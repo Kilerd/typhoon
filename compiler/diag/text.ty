@@ -346,7 +346,8 @@ impl StyledBuffer {
             let width = char_width(cp);
             let (end, _) = fit_columns(raw, after, 0);
             self.put(line, at, raw[i:end].decode_lossy(), width, style);
-            at += width;
+            # Marks with nothing before them are on a space, which takes the first column.
+            at = if at == 0 and width == 0 { 1 } else { at + width };
             i = end;
         }
     }
@@ -361,16 +362,24 @@ impl StyledBuffer {
     }
 
     # Puts `s` in place of the characters that are wholly in the columns from `start` to
-    # `end`. Returns the columns they took: a wide character over either edge stays.
+    # `end`. Returns the columns they took: a wide character over either edge stays. If
+    # there are none, or if the line does not have all these columns, nothing is changed and
+    # the two are the same.
     pub fn replace(self, line: int, start: int, end: int, s: str, style: Style) -> tuple<int, int> {
+        if line < 0 or line >= len(self.lines) or start < 0 or end > len(self.lines[line]) {
+            return (start, start);
+        }
         let row = self.lines[line];
-        let mut first = min(start, len(row));
+        let mut first = start;
         while is_covered(row, first) {
             first += 1;
         }
-        let mut last = min(end, len(row));
-        while is_covered(row, last) {
+        let mut last = end;
+        while last > first and is_covered(row, last) {
             last -= 1;
+        }
+        if first >= last {
+            return (start, start);
         }
         self.lines[line] = [row[i] for i in range(first)];
         self.puts(line, first, s, style);
