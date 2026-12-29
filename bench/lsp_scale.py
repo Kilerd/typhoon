@@ -93,7 +93,8 @@ fn main() {
 """
 
 # A program for `names`: how many files there are. As many modules are looked for by their
-# names, by names in another case and by others, and what is below each of them as well.
+# names, by names in another case and by others, and what is below each of them as well,
+# which is three modules for the first one.
 NAMES = """\
 import ast.types.Ident;
 import ast.types.Path;
@@ -113,10 +114,13 @@ fn main() {
     for i in range(count) {
         files.add(f"/d/m{i}.ty", "");
     }
+    for i in range(3) {
+        files.add(f"/d/m0/x{i}.ty", "");
+    }
     let diags = diag_types.DiagnosticBag.new();
     let provider = SourceProvider.memory(files);
     let resolver = Resolver.new(provider, LoadMode.Path, StdSources.production(), "/d", diags);
-    # The directory is read before the start.
+    # The directories are read before the start.
     let mut below = len(resolver.submodules("m0"));
     let mut found = 0;
     let start = time.monotonic_ns();
@@ -338,14 +342,15 @@ class Server:
         while read(self.child.stdout).get("id") != self.requests:
             pass
 
-    def expect(self, uris: set[str], part: str) -> None:
-        """Waits until each of `uris`, and no other, has been told of one diagnostic with
-        `part` in it."""
-        missing = set(uris)
+    def expect(self, parts: dict[str, list[str]]) -> None:
+        """Waits until each of these documents, and no other, has been told of as many
+        diagnostics as it has parts, each with that part in it."""
+        missing = set(parts)
         while missing:
             uri, found = diagnostics_in(read(self.child.stdout))
-            if uri not in uris or len(found) != 1 or part not in found[0]["message"]:
-                raise Failure(f"expected {part!r} for one of {len(uris)} files, not {found} for {uri}")
+            said, wanted = [str(item.get("message")) for item in found], parts.get(uri)
+            if wanted is None or len(said) != len(wanted) or any(part not in text for part, text in zip(wanted, said)):
+                raise Failure(f"expected {wanted} for one of {len(parts)} files, not {said} for {uri}")
             missing.discard(uri)
 
     def stop(self) -> None:
@@ -387,11 +392,11 @@ def refresh(
         opened = [{"uri": uri, "version": 1, "text": text} for uri, text in texts.items()]
         # All at once, so that everything is checked only once, and then nothing is left.
         server.send(b"".join(message("textDocument/didOpen", {"textDocument": each}) for each in opened))
-        server.expect(files | set(texts), "`before`")
+        server.expect(dict.fromkeys(files | set(texts), ["`before`"]))
         change("after")
         start = time.monotonic()
         server.send(message("workspace/didChangeWatchedFiles", {"changes": []}))
-        server.expect(files, "`after`")
+        server.expect(dict.fromkeys(files, ["`after`"]))
         seconds = time.monotonic() - start - DEBOUNCE
         memory = peak(child.pid)
         server.stop()
@@ -399,26 +404,31 @@ def refresh(
 
 
 def reopen(
-    deadline: Deadline, typhoon: str, directory: pathlib.Path, count: int, below: int | None = None
+    deadline: Deadline, typhoon: str, directory: pathlib.Path, count: int, below: int = 0
 ) -> tuple[float, int]:
     """How long the server takes to check one of `count` files in a directory after it has
-    changed what it imports, and its peak memory. They are open, or else programs, of which
-    only that one is, and all of them import a module with so many `below` it."""
+    changed what it imports, and its peak memory.
+
+    They are open, or else, if there are modules `below` the one that they all import,
+    programs of which only that one is open. Each of them uses the last of those modules
+    without an import, so what it is told shows whether it has seen all of them."""
     directory.mkdir(exist_ok=True)
     for name in ("u", "v", "w"):
         (directory / f"{name}.ty").write_text("")
     names = [f"p{i}.ty" for i in range(count)]
     uris = [(directory / name).as_uri() for name in names]
-    first, entries = "", []
-    if below is not None:
-        first, entries = "import pkg;\n", names
-        (directory / "pkg").mkdir(exist_ok=True)
-        (directory / "pkg.ty").write_text("")
-        for i in range(below):
-            (directory / "pkg" / f"{'m' * 100}{i}.ty").write_text("")
+    entries, first, use, there, gone = [], "", "", [], []
+    if below:
+        modules_below = [directory / "pkg" / f"{'m' * 100}{i}.ty" for i in range(below)]
+        modules_below[0].parent.mkdir(exist_ok=True)
+        for path in [directory / "pkg.ty", *modules_below]:
+            path.write_text("")
+        last = max(modules_below)
+        entries, first, use = names, "import pkg;\n", f" pkg.{last.stem}();"
+        there, gone = [f"import it with `import pkg.{last.stem}`"], [f"no file `pkg/{last.name}` exists"]
 
     def text_with(module: str, name: str) -> str:
-        return f"{first}import {module};\nfn main() {{ {name}; }}\n"
+        return f"{first}import {module};\nfn main() {{ {name};{use} }}\n"
 
     for name in entries:
         (directory / name).write_text(text_with("u", "before"))
@@ -428,21 +438,26 @@ def reopen(
         opened = [{"uri": uri, "version": 1, "text": text_with("u", "before")} for uri in uris]
         shown = opened[:1] if entries else opened
         server.send(b"".join(message("textDocument/didOpen", {"textDocument": each}) for each in shown))
-        server.expect(set(uris), "`before`")
+        server.expect(dict.fromkeys(uris, ["`before`", *there]))
+        versions = iter(range(2, 100))
 
-        def change(version: int) -> tuple[float, int]:
+        def change(others: list[str], hint: list[str]) -> tuple[float, int]:
+            version = next(versions)
             text = text_with("vw"[version % 2], f"in_{version}")
             start = time.monotonic()
             document = {"uri": uris[0], "version": version}
             server.send(
                 message("textDocument/didChange", {"textDocument": document, "contentChanges": [{"text": text}]})
             )
-            server.expect({uris[0]}, f"`in_{version}`")
+            server.expect(dict.fromkeys(others, ["`before`", *hint]) | {uris[0]: [f"`in_{version}`", *hint]})
             return time.monotonic() - start - DEBOUNCE, 0
 
-        versions = iter(range(2, 100))
-        seconds, _ = quickest(lambda: change(next(versions)))
+        seconds, _ = quickest(lambda: change([], there))
         memory = peak(child.pid)
+        if below:
+            # Every program has to notice, and only that one is changed.
+            last.unlink()
+            change(uris[1:], gone)
         server.stop()
     return seconds, memory
 
@@ -496,7 +511,7 @@ def places(deadline: Deadline, program: pathlib.Path, size: int, count: int) -> 
 
 def names(deadline: Deadline, program: pathlib.Path, count: int) -> tuple[float, int]:
     seconds, memory, found, _ = run_program(deadline, program, count)
-    if found != [0, count, count, 2 * count]:
+    if found != [6, count, count, 2 * count]:
         raise Failure(f"`names` is wrong: {found} for {count} files")
     return seconds, memory
 

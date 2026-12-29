@@ -36,8 +36,8 @@ pub struct Shared {
 pub struct AnswerBook {
     # Root, then module.
     by_root: dict<str, dict<str, Shared>>
-    # Those that a root has.
-    known: dict<tuple<str, str, str, str, str>, Shared>
+    # Those that a root has. None of them is `None`, see `release`.
+    known: dict<tuple<str, str, str, str, str>, Shared | None>
     numbers: int
 }
 
@@ -50,7 +50,7 @@ pub fn text_of(names: list<str>) -> str {
 impl AnswerBook {
     pub fn new() -> Self {
         let by_root: dict<str, dict<str, Shared>> = {};
-        let known: dict<tuple<str, str, str, str, str>, Shared> = {};
+        let known: dict<tuple<str, str, str, str, str>, Shared | None> = {};
         return AnswerBook(by_root=by_root, known=known, numbers=0);
     }
 
@@ -70,8 +70,8 @@ impl AnswerBook {
                 is_new = True;
             }
         }
-        self.drop_root(root);
         self.by_root[root] = now;
+        self.release(before);
         return is_new;
     }
 
@@ -81,13 +81,23 @@ impl AnswerBook {
     }
 
     pub fn drop_root(self, root: str) {
-        for shared in self.of(root).values() {
+        let before = self.of(root);
+        self.by_root[root] = {};
+        let _ = self.by_root.pop(root);
+        self.release(before);
+    }
+
+    # One root less has these. A `dict` still holds the value of an entry that was removed,
+    # until it is full and is built anew, which may be never. So another value takes the
+    # place of each first, here and in `drop_root`: they may be large.
+    fn release(self, modules: dict<str, Shared>) {
+        for shared in modules.values() {
             shared.roots -= 1;
             if shared.roots == 0 {
+                self.known[shared.key] = None;
                 let _ = self.known.pop(shared.key);
             }
         }
-        let _ = self.by_root.pop(root, {});
     }
 
     # For one more root.

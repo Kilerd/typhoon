@@ -222,7 +222,9 @@ fn check_answers(session: Session) {
     }
     let known: dict<str, int> = {};
     for shared in book.known.values() {
-        known[f"{shared.number}"] = shared.roots;
+        if shared is not None {
+            known[f"{shared.number}"] = shared.roots;
+        }
     }
     check_text(counts(known), counts(roots), "how many roots have each answer");
 }

@@ -106,7 +106,7 @@ class Lying(WithScripts):
                 self.labels(found, last)
 
     def test_names_are_counted(self):
-        for found, is_right in [("0 3 3 6", True), ("1 3 3 6", False), ("0 2 3 6", False), ("0 3 0 6", False)]:
+        for found, is_right in [("6 3 3 6", True), ("0 3 3 6", False), ("6 2 3 6", False), ("6 3 0 6", False)]:
             program = self.script("names", f"echo 5000000 {found}\ncat")
             with self.subTest(found):
                 if is_right:
@@ -114,6 +114,38 @@ class Lying(WithScripts):
                 else:
                     with self.assertRaisesRegex(Failure, "`names` is wrong"):
                         lsp_scale.names(Deadline(10), program, 3)
+
+    def test_every_program_has_seen_what_is_below(self):
+        directory, last = self.directory / "programs", "m" * 100 + "2"
+        there, gone = f"import it with `import pkg.{last}`", f"no file `pkg/{last}.ty` exists either"
+
+        def told(number, name, *hint):
+            messages = [f"cannot find value `{name}`", *(f"module `pkg` has no item\n{text}" for text in hint)]
+            return self.told((directory / f"p{number}.ty").as_uri(), [{"message": text} for text in messages])
+
+        def reopen(first, second, after):
+            """What comes of it when these are the messages about two programs at first, and
+            about the second one in the end. The rest is as it should be."""
+            changes = [told(0, f"in_{version}", there) for version in range(2, 7)]
+            said = ['{"id": 1}', first, second, *changes, told(0, "in_7", gone), after, '{"id": 2}']
+            (self.directory / "said").write_bytes(b"".join(lsp_scale.frame(text.encode()) for text in said))
+            typhoon = self.script("typhoon", f"cat {shlex.quote(str(self.directory / 'said'))}\ncat")
+            lsp_scale.reopen(Deadline(10), typhoon, directory, 2, 3)
+
+        right = [told(0, "before", there), told(1, "before", there), told(1, "before", gone)]
+        reopen(*right)
+        for at, wrong in [
+            # `pkg` is not imported, or the last module is missing in the list.
+            (0, told(0, "before")),
+            (0, told(0, "before", gone)),
+            (1, told(1, "before")),
+            (1, told(1, "before", gone)),
+            # It is still in the list when there is no such file any more.
+            (2, told(1, "before", there)),
+            (2, told(0, "in_7", gone)),
+        ]:
+            with self.subTest(at=at, wrong=wrong), self.assertRaisesRegex(Failure, "expected .* not|about any"):
+                reopen(*right[:at], wrong, *right[at + 1 :])
 
     def test_what_is_left_out_is_counted(self):
         def sent(said):

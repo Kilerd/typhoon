@@ -69,6 +69,8 @@ mod lsp;
 mod lsp_changes;
 #[path = "native/lsp_documents.rs"]
 mod lsp_documents;
+#[path = "native/lsp_memory.rs"]
+mod lsp_memory;
 #[path = "native/match_scale.rs"]
 mod match_scale;
 #[path = "native/net.rs"]
@@ -112,6 +114,7 @@ fn suites() -> Vec<Suite> {
         ("lsp", lsp::tests()),
         ("lsp_changes", lsp_changes::tests()),
         ("lsp_documents", lsp_documents::tests()),
+        ("lsp_memory", lsp_memory::tests()),
         ("std_io", std_io::tests()),
         ("fs_native", fs_native::tests()),
         ("ffi", ffi::tests()),
