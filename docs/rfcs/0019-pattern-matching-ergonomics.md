@@ -16,7 +16,7 @@
 This RFC adds four forms to Typhoon's pattern matching. All of them reuse the patterns, the exhaustiveness checker and the lowering of `RFC-0008`, and the block values of `RFC-0015`:
 
 1. **Guards**: `Pat if cond => ...`. The bindings of the pattern are visible in `cond`, which must be a `bool`. It runs only after the pattern has matched. When it is `False`, matching goes on with the next arm. A guarded arm never counts toward exhaustiveness, and is itself still an error when earlier unguarded arms cover its pattern (§4.4).
-2. **Expression arms**: `Pat => expr,`. The expression is the arm's value, exactly as in `Pat => { expr }`. A `,` ends it, and only the last arm may leave the `,` out. After a block arm the `,` is optional. `=> {` always starts a block, never a `dict` or a `set` (§4.5).
+2. **Expression arms**: `Pat => expr,`. The expression is the arm's value, as the tail of a block would be. A `,` ends it, and only the last arm may leave the `,` out. After a block arm the `,` is optional. `=> {` always starts a block, never a `dict` or a `set` (§4.5).
 3. **`if let` and `while let`**: `if let Pat = expr { ... } else { ... }` and `while let Pat = expr { ... }`. The bindings exist only in the block that follows. `if let` chains freely with `else if`, and is a statement or a value in exactly the positions where `if` is one today. A pattern that always matches is an error (§4.6–§4.7).
 4. **Canonical formatting**: `typhoon fmt` spaces and indents the new forms and changes nothing else: it never adds a `,`, never joins or splits lines, and never rewrites one form into another (§4.9).
 
@@ -48,7 +48,7 @@ Two of the gaps cost more than typing:
 |---|---|
 | Python-like readability | Value tables read as `Color.Red => "red",`. One interesting case is one `if let`. |
 | Rust-like strong typing | One pattern language and one checker for all forms. Exhaustiveness stays sound with guards, and patterns that cannot fail are rejected. |
-| Compiled, fast builds | LL(1) decisions, no backtracking, and no work for programs that do not use the new forms. |
+| Compiled, fast builds | Each new choice in the parser takes one token and adds no backtracking. Programs that do not use the new forms cause no extra work. |
 | Performance close to Go | Guards run inside the existing decision tree. Every guard and every body is emitted once. |
 
 ## 3. Guide-level explanation
@@ -240,6 +240,11 @@ match n {
     _ => {}
 }
 
+match n {
+    0 => {}
+    _ => if loud { print(n); },    # error: an `if` used as a value must have an `else` branch
+}
+
 if let x = compute() { }       # error: this `if let` pattern always matches
 if let v = maybe { }           # the same error; the help shows `is not None`
 let y = if let Ok(v) = r { v };                # error: an `if` used as a value must have an `else` branch
@@ -261,8 +266,10 @@ if let Ok(v) = r and v > 0 { }                 # error: `and` cannot follow the 
 | `RFC-0008` §4.12: guards, `if let`, `while let` later | **Taken up.** `let ... else` and `\|` with bindings stay open (§4.14) |
 | `RFC-0015` §4.4 #3 and §4.3 #2: arms are separated by a line break | **Extended**: `,` separates arms, and a line break still does after a block arm (§4.5 #2) |
 | `RFC-0015` §4.4 #4: the `{` of a block is on the line of its header | **Kept**, for `=> {`, `if let ... {` and `while let ... {` |
-| `RFC-0015` §4.5: block results, contexts, the rule for `None`-typed tails | **Kept.** An expression arm is a block with only a tail (§4.5 #4) |
-| `RFC-0015` §4.6 #1: value positions of `if` and `match` | **Kept**, for `if let` too. An arm's expression is such a position (§4.5 #1) |
+| `RFC-0015` §4.5: block results, contexts, the rule for `None`-typed tails | **Kept.** An expression arm is a block whose only content is a tail expression (§4.5 #4) |
+| `RFC-0015` §4.6 #1: value positions of `if` and `match` | **Kept**, for `if let` too. An arm's expression is such a position (§4.5 #1). A guard and the subject of a `let` condition are not (§4.11 #2) |
+| `RFC-0015` §4.6 #2: a value needs a final `else`; a chain without a value tail is a statement | **Kept**, and decided once for a whole chain, `let` conditions included (§4.6 #1) |
+| `RFC-0005` §4.3 #4: a local may not have the name of a module alias | **Kept**, for the bindings of all new forms (§4.4 #3) |
 | `RFC-0015` §4.8: no bare block expressions; `{` in an expression is a literal | **Kept.** The token after `=>` is not in expression position (§4.5 #3) |
 | `RFC-0004` §4.3: `is` narrowing | **Kept**, and not extended (§4.8) |
 | `RFC-0016`: `const match`, `const if` | **Unchanged**: block arms on lines of their own, no guards, no `let` conditions (§4.14) |
@@ -295,16 +302,16 @@ There are no new tokens and no new keywords. `if`, `let`, `=>` and `,` exist, so
 
 ### 4.3 Why the grammar is unambiguous
 
-Each decision takes one token of lookahead. Nothing is parsed twice.
+Each choice that this RFC adds is made from the next token, and none of them backtracks. The parser already looks two tokens ahead in some places (`Name.` and `field =` in patterns), and reads some code tentatively and undoes it (type arguments, a header or a statement that starts with `{`). That stays as it is. The list shows that the new forms do not disturb it.
 
 1. **Guard or `=>`.** No pattern contains `if`, and no token that continues a pattern (`.`, `(`, `|`) is `if`. After a complete `or_pattern` the next token is `if` or `=>`. Anything else is an error.
-2. **The end of a guard.** `=>` is not an operator, and no expression contains it. `parse_expr` therefore stops at the `=>`, whatever the guard contains. A guard is not a header: no `{` follows it, so a `dict` or `set` literal in it needs no parentheses (`Tok.Op(o) if o in {"+", "-"} => ...`).
+2. **The end of a guard.** `=>` is not an operator, so `parse_expr` stops at the first `=>` outside braces. Inside an expression a `=>` can only stand within the braces of a `match`, which the parser reads as a whole and then rejects in this position (§4.11 #2). A guard is not a header: no `{` follows it, so a `dict` or `set` literal in it needs no parentheses (`Tok.Op(o) if o in {"+", "-"} => ...`).
 3. **`|` belongs to the pattern.** A guard applies to the whole `or_pattern`: `A | B if c` is `(A | B) if c`. A `|` inside the guard is bitwise or, as in any expression.
 4. **Block or expression.** If the token after `=>` is `{`, the body is a block. No other token starts a block.
 5. **The end of an expression arm.** `parse_expr` stops at a top-level `,` or at `}`. A tuple in an arm needs its parentheses (`=> (a, b),`), as it does as the tail of a block.
 6. **Type arguments do not cross into the next arm.** After `Pat => a < b,` the parser may try to read `<b, ...` as type arguments, as it does everywhere (`docs/DESIGN.md` §3.9). The attempt succeeds only at a `>`. After the arm's `,` come the tokens of a pattern, which never include `<` or `>`, and then `if` or `=>`, neither of which can be part of a type. So the attempt always fails before it leaves the pattern, and is undone, and the comparison stands.
 7. **`if let`.** `let` starts no expression, so `if` or `while` followed by `let` has one reading. A pattern contains `=` only inside parentheses (`Shape.Rect(w=w)`), so the first `=` outside them ends the pattern.
-8. **Headers stay LL(1).** The subject of a `let` condition is a header expression. Its rules, including the one for a leading `{`, are those of `if` and `while` conditions (`RFC-0002` §4.4, `parse_header_expr`).
+8. **Headers keep their rule.** The subject of a `let` condition is a header expression that stops before a top-level `and` or `or` (§4.6 #2). A leading `{` is read as a literal and must be followed by the block, as in `if` and `while` conditions (`RFC-0002` §4.4, `parse_header_expr`).
 
 ### 4.4 Guards
 
@@ -312,13 +319,14 @@ Each decision takes one token of lookahead. Nothing is parsed twice.
 
 2. **When a guard runs.** A guard runs at most once per evaluation of the `match`: only if its pattern matches, and only if no earlier arm was chosen. Guards run in source order. This also holds for `|`: `(1, _) | (_, 2) if check()` calls `check()` once for `(1, 2)`, although both alternatives match. Whether a pattern test runs at all cannot be observed, so the compiler may reorder and share those tests.
 
-3. **Scope.** The names bound by the pattern are in scope in the guard and in the body, in one scope that ends with the arm. Everything visible before the `match` is visible in the guard too, unless the pattern shadows it. The rules for the bindings do not change: they are immutable unless written `mut x`, `|` binds nothing, a name is bound once per pattern, and a visible constant cannot be shadowed (`RFC-0008` §4.4 #2). A guard is an expression, so it assigns nothing, not even a `mut` binding. It may call functions with side effects, and these are not undone when the guard is `False`.
+3. **Scope.** The names bound by the pattern are in scope in the guard and in the body, in one scope that ends with the arm. Everything visible before the `match` is visible in the guard too, except a local that a binding hides. The rules for the bindings do not change: they are immutable unless written `mut x`, `|` binds nothing, and a name is bound once per pattern. A binding may hide a local. It may not have the name of a visible constant (`RFC-0008` §4.4 #2), of a module alias (`RFC-0005` §4.3 #4) or of an `extern` block (`RFC-0007` §4.2 #5). Each of these stays an error. A guard is an expression, so it assigns nothing, not even a `mut` binding. It may call functions with side effects, and these are not undone when the guard is `False`.
 
-   A guard cannot change what a later arm sees. The subject is evaluated once into a hidden local, and everything a pattern can test, tags, literals, tuple members and variant payloads, is immutable. A `struct` or a `list` inside a payload can be changed by a guard, but no pattern looks inside one.
+   A guard cannot change which later patterns match. The subject is evaluated once into a hidden local, and everything a pattern can test, tags, literals, tuple members and variant payloads, is immutable. A guard can change a `struct` or a `list` inside a payload, and a later guard or body then reads the changed contents, but no pattern looks inside one.
 
 4. **Type, narrowing and flow.** The guard is checked like the condition of an `if`:
    - Its type must be `bool`. There is no truthiness.
    - What `narrowing_of` recognises (`x is None`, `x is Ok`, `x is Err`, `is not`, and `not` in front of them) narrows the body, for a binding and for an outer local: in `v if v is not None => ...` the body reads `v` as `T`. Later arms learn nothing from a guard that failed.
+   - `and` and `or` evaluate their right side only when it is needed, as everywhere.
    - `?` in a guard leaves the function, as in any condition. The guard still counts as falling through.
    - The guard reads locals under the definite-assignment rules, in the state before the `match`.
    - The `match` diverges when every arm body does, as before. The last arm of an accepted `match` never has a guard (#5), so a failed guard always has an arm to go on to.
@@ -342,7 +350,7 @@ Each decision takes one token of lookahead. Nothing is parsed twice.
 
 ### 4.5 Expression arms
 
-1. **What may follow `=>`.** An expression, an `if` (an `if let` too), a `match`, or a compile-time value. An `if` or a `match` here is a value, never a statement: `=> if c { a } else { b },` means `=> { (if c { a } else { b }) }`, so the `if` needs its `else`. `return`, `break`, `continue`, `let`, assignments and loops are statements, and stay inside `{ }` (§6.2).
+1. **What may follow `=>`.** An expression, an `if` (an `if let` too), a `match`, or a compile-time value. An `if` or a `match` here is a value, never a statement: `=> if c { a } else { b },` means `=> { (if c { a } else { b }) }`, with the parentheses. So the `if` needs its `else`, also where the arm's value is dropped: `_ => { if c { print(1); } }` is accepted, because the `if` in it is a statement, and `_ => if c { print(1); },` is an error. `return`, `break`, `continue`, `let`, assignments and loops are statements, and stay inside `{ }` (§6.2).
 
 2. **Separators.**
 
@@ -361,7 +369,7 @@ Each decision takes one token of lookahead. Nothing is parsed twice.
 
 3. **`{` after `=>` is a block, always.** So `=> {}` is an arm without a value, `=> { x }` has the value `x`, and `=> {"a": 1}` is a syntax error. A `dict`, a `set` or a comprehension in braces is written in parentheses, `=> ({"a": 1}),`, or as the tail of a block, `=> { {"a": 1} }`. No program changes its meaning by this: `=> {` has always started a block (`RFC-0008` §4.1 #2). `=> { x }` is never a set with one element. If a `set` is expected there, the type error says so, with the help of §4.10 #4.
 
-4. **Typing.** `Pat => e` is checked exactly as `Pat => { e }`, a block without statements whose tail is `e`. The context of the arm (`RFC-0015` §4.5 #3) decides:
+4. **Typing.** `Pat => e` is checked as a block without statements whose tail is the expression `e`. For an `if` or a `match`, the `const` forms included, that is `{ (e) }`. For everything else `{ e }` means the same. The context of the arm (`RFC-0015` §4.5 #3) decides:
 
    | Where the `match` stands | Context of the arms | What `e` may be |
    |---|---|---|
@@ -375,13 +383,16 @@ Each decision takes one token of lookahead. Nothing is parsed twice.
 
 ### 4.6 `if let`
 
-1. **Statement and value.** An `if` is both today. At the start of a statement it is `StmtKind.If`. In the four whole-statement positions of `RFC-0015` §4.6 #1 (`let` initializer, assignment to a name, `return` operand, tail of a block) it is a value. A chain with `let` conditions follows the same rules without exception. It needs a final `else` exactly when its value is used. A chain that starts a statement ends at its last `}`, takes one optional `;`, and as the last item of a block is that block's tail exactly when one of its branches has a value tail.
+1. **Statement and value.** An `if` is both today. At the start of a statement it is `StmtKind.If`. In the four whole-statement positions of `RFC-0015` §4.6 #1 (`let` initializer, assignment to a name, `return` operand, tail of a block) it is a value. A chain with `let` conditions follows the same rules. Two of them are about the chain as a whole, however its conditions mix:
+
+   - **Whether it is a value is decided once, at its first `if`.** It is a value in those four positions and after `=>` (§4.5 #1). A chain that starts a statement ends at its last `}` and takes one optional `;`. As the last item of a block that needs a value, without a `;`, it is that block's tail when at least one of its branches has a value tail (`RFC-0015` §4.6 #2). In all other cases it is a statement.
+   - **A chain that is a value needs a final `else` without a condition.** If it is missing, that is one error for the chain. Where an `int` is expected, `if c { 1 } else if let Ok(x) = r { return x; }` gets exactly this error, as `if c { 1 } else if d { return 2; }` does today. The second part does not count as a statement of its own because its branch has no value.
 
 2. **The subject.** `let_subject` is evaluated once, before the pattern is tested. The new names are not in scope in it, so `if let Ok(r) = r { ... }` tests the outer `r`. A narrowed local is read with its narrowed type, as by `match`. A `Result` used as the subject counts as handled, as in `match` and in `r is Ok`.
 
-   `and` and `or` at the top level of the subject are errors. `if let P = a and b` could later mean "the pattern matches, and `b` holds". Rejecting it now keeps that open, and today it would almost always be a mistake, since the pattern would be matched against a `bool`. A `bool` subject that needs them is written in parentheses. The parser reads the subject one level below `and` (`parse_not`) and reports an `and` or `or` that follows. `not`, comparisons, and everything that binds tighter need no parentheses.
+   `and` and `or` at the top level of the subject are errors. `if let P = a and b` could later mean "the pattern matches, and `b` holds". Rejecting it now keeps that open, and today it would almost always be a mistake, since the pattern would be matched against a `bool`. A `bool` subject that needs them is written in parentheses. The parser reports an `and` or `or` that follows the subject (§4.11 #2). `not`, comparisons, and everything that binds tighter need no parentheses.
 
-3. **Scope of the bindings.** The names are bound in a scope that holds the block after the condition and nothing else. They are not visible in the subject, in a later `else if` condition, in any other branch, or after the chain. They are immutable unless written `mut x`, and may shadow locals, under the rules for the bindings of an arm.
+3. **Scope of the bindings.** The names are bound in a scope that holds the block after the condition and nothing else. They are not visible in the subject, in a later `else if` condition, in any other branch, or after the chain. The rules of §4.4 #3 apply to them: they are immutable unless written `mut x`, and may hide a local, but not have the name of a constant, a module alias or an `extern` block.
 
 4. **Chains.** Plain and `let` conditions mix in any order. The conditions are evaluated from top to bottom until one holds. A plain condition narrows its own branch, and its negation narrows the rest of the chain, as today. A `let` condition narrows nothing: neither its branch nor the rest learns anything about a local used as the subject (§4.8).
 
@@ -392,7 +403,7 @@ Each decision takes one token of lookahead. Nothing is parsed twice.
    if let P = e { A }              ≡   match e { P => { A } _ => {} }        (statement only)
    ```
 
-   An `else if` is an `else` whose block holds the rest of the chain.
+   An `else if` is an `else` whose block holds the rest of the chain. The translation gives the meaning of an accepted program. Whether a program is accepted, with its value positions and its final `else`, is decided on the source as written (#1).
 
 6. **Patterns that always match are errors.** If no value of the subject's type fails to match `P`, the `else` can never run, and the condition is no condition. In the translation above, `_` would be an unreachable arm, which `match` rejects (`RFC-0008` §4.4 #3). `if let` rejects it for the same reason: `sema` has no warnings, and code that never runs is an error. This covers `_`, a bare name, `(a, b)` on a tuple, the only variant of a `union`, and combinations such as `True | False`. The checker already has the answer: after the row of `P`, no pattern is missing.
 
@@ -486,7 +497,8 @@ The texts below are new or changed. All others stay. Labels and helps are given 
 
 **Parser**
 
-1. **`,` missing after an expression arm**: ``expected `,` after the match arm, found `_` ``. If the token found starts a line, the label is at the end of the previous token (``add `,` here``) and parsing goes on with that token as the next arm, so one missing `,` gives one error. Otherwise the parser skips as for a missing `;` (`RFC-0015` §4.4 #1). Extra help by the token found:
+1. **`,` missing after an expression arm**: ``expected `,` after the match arm, found `_` ``. If the token found starts a line, the label is at the end of the previous token (``add `,` here``) and parsing goes on with that token as the next arm. Otherwise the parser skips as for a missing `;` (`RFC-0015` §4.4 #1). Either way one missing `,` gives one error. Extra help by the token found:
+   - `=>`, if a `-` in the expression starts a line: ``a line that starts with `-` continues the expression before it; end the arm above with `,` ``. This is `0 => a` with `-1 => b,` on the next line: the `-1` is read as part of `a - 1` before anything is missing, so the parser cannot go on with it as an arm. It skips the rest of that arm. No other token that starts a pattern can continue an expression from a new line
    - `=` or a compound assignment operator: ``an assignment is a statement: write `=> { x = ...; }` ``
    - `;`, which is skipped: ``an expression arm ends with `,`; statements go in a block: `=> { ...; }` ``
 2. **After a block arm** on the same line: ``expected `,` or a line break after the match arm, found ...``, and for `;`: ``expected `,` or a line break between match arms, found `;` ``. They replace `expected end of line after the match arm` and `expected a line break between match arms` for `match`. `const match` keeps the old texts.
@@ -516,29 +528,40 @@ The texts below are new or changed. All others stay. Labels and helps are given 
     ```
 
     For `while let` the help is ``use `while True { ... }` and leave it with `break` ``. For a bare name on a `T | None` subject the label is `` `v` also matches `None` ``, and the help is ``bind it first and test it: `let v = ...; if v is not None { ... }` ``. For `while let` that help is ``read it in the loop: `while True { let v = ...; if v is None { break; } ... }` ``. A bare name that is a variant of the subject's `union` or `enum` gets the hint that `match` gives: ``did you mean `Color.Red`?``.
-14. **Dropped value of an expression arm**: `the value of this match arm is not used`, with the help ``write `=> { ...; }` to discard the result`` for a call. Every other help that would tell the author of an expression arm to add a `;` uses the block form too, such as ``write `=> { ...; None }` `` for a `None`-typed value where `T | None` is expected (`RFC-0015` §4.10 #17).
-15. **Words of the construct**. Diagnostics about an `if let` or `while let` never mention `match`. They say `` `if` branch ``, `` `else` branch ``, ``the value of this `while` body``, `` `if` and `else` have incompatible types ``, ``an `if` used as a value must have an `else` branch ``, `` an `if` expression cannot be used here ``, and ``this `if let` is too complex to check``, and point at the `if` or `while`.
+14. **An `if` without `else` after `=>`, where the value is dropped**: ``an `if` used as a value must have an `else` branch``, with the help ``write `=> { if ... { ... } }` to run it as a statement``.
+15. **Dropped value of an expression arm**: `the value of this match arm is not used`, with the help ``write `=> { ...; }` to discard the result`` for a call. Every other help that would tell the author of an expression arm to add a `;` uses the block form too, such as ``write `=> { ...; None }` `` for a `None`-typed value where `T | None` is expected (`RFC-0015` §4.10 #17).
+16. **Words of the construct**. Diagnostics about an `if let` or `while let` never mention `match`. They say `` `if` branch ``, `` `else` branch ``, ``the value of this `while` body``, `` `if` and `else` have incompatible types ``, ``an `if` used as a value must have an `else` branch ``, `` an `if` expression cannot be used here ``, and ``this `if let` is too complex to check``, and point at the `if` or `while`.
 
 ### 4.11 Representation and lowering
 
 This section describes the intended implementation. §4.4–§4.7 define the behaviour.
 
-1. **AST.** `MatchArm` gains `guard: Expr | None` and `inline: bool`. An expression arm is stored as a `Block` without statements whose tail is the expression, with `inline=True`, which only diagnostics read. `StmtKind.Match` and `ExprKind.Match` gain `origin: MatchOrigin`, a `union` of `Match`, `IfLet(has_else: bool)` and `WhileLet`.
+1. **AST.** `MatchArm` gains `guard: Expr | None` and `inline: bool`. An expression arm is stored as a `Block` without statements whose tail is the expression, with `inline=True`, which only diagnostics read. An `if` or a `match` there is an `ExprKind`, as in parentheses. `StmtKind.Match` and `ExprKind.Match` gain `origin: MatchOrigin`, a `union` of `Match`, `IfLet(has_else: bool)` and `WhileLet`.
 
-   The parser writes the translations of §4.6 #5 and §4.7 #2 directly: `if let` becomes a `Match` node with two arms, and `while let` a `While` whose condition is `True` around one. The missing `else` becomes an empty block, and the end of the loop a `break`, both with the span of the construct. A chain with a `let` condition is nested: what follows an `else` becomes the block of that `else`, as its tail when the chain is a value, and as its last statement, with `open_end=True`, when the chain is a statement. A chain of plain conditions keeps today's flat `elifs`. The passes that walk statements, `mod_qualify_expr`, `narrow_names`, `reflect_precheck`, `reflect_defer` and `must_use`, therefore see only forms they know, and `match` stays the one place where patterns are checked (§6.6).
+   The parser writes the translations of §4.6 #5 and §4.7 #2 directly: `if let` becomes a `Match` node with two arms, and `while let` a `While` whose condition is `True` around one. The missing `else` becomes an empty block, and the end of the loop a `break`, both with the span of the construct. A chain with a `let` condition is nested: what follows an `else` becomes the block of that `else`, as its tail when the source has the chain in a value position, and as its last statement, with `open_end=True`, when the chain starts a statement. A chain of plain conditions keeps today's flat `elifs`.
 
-   Each such block counts as one level of nesting toward `MAX_NESTING` (128, `parser/state.ty`), so no input can make a later pass recurse without bound. A chain that long should be a `match`.
+   Two facts would be lost in the translation, so the tree keeps them. The kind of the node, `StmtKind` or `ExprKind`, says whether the source wrote a statement or a value, as for `if`. And `Block` gains `chain: bool = False`, which is `True` for a block that the parser wrote to hold the rest of a chain.
 
-2. **Name resolution** visits the guard after the pattern has declared its names and before the body (`match_parts` in `sema/mod_qualify_expr.ty`), so that a binding hides a module alias in both. The parser checks the guard with `check_nested_values` as code that runs conditionally.
+   The passes that walk statements, `mod_qualify_expr`, `narrow_names`, `reflect_precheck`, `reflect_defer` and `must_use`, therefore see only forms they know, and `match` stays the one place where patterns are checked (§6.6).
 
-3. **Checking** (`sema/matching.ty`).
-   - `check_arm_patterns` calls `usefulness.add_arm` and records a catch-all only for unguarded arms. The rows of a guarded arm serve the check of its own alternatives, and are then dropped.
+   Each block that holds the rest of a chain counts as one level of nesting toward `MAX_NESTING` (128, `parser/state.ty`), so no input can make a later pass recurse without bound. A chain that long should be a `match`.
+
+2. **Parsing.**
+   - **Positions of `if` and `match`.** `parse_block_inner` runs `check_value_positions` on each statement it reads and `check_value_root` on the tail. These look at conditions, subjects and values, and not into nested blocks, which had their own turn when they were parsed. A block that the parser writes itself never had one. So one helper writes all of them, for the body of an expression arm, the rest of a chain and the body around a `while let`, and runs the same check on the item it puts in. Every condition, subject and arm value is then checked exactly once: the head of a chain by the block or value position around it, everything after it by the helper.
+   - **Guards** are checked where they are parsed, by a new `check_conditional_values`. `check_nested_values` always assumes code that runs once, and its help `bind it first` would move the evaluation in front of the `match`.
+   - **The subject of a `let` condition** needs its own entry in `parser/exprs.ty`, `parse_let_subject`. `parse_not` stops at the right place, but it is private and does not count nesting. The new entry enters and leaves a level of nesting as `parse_expr` does. If `and` or `or` follows, it reports §4.10 #10 and reads the rest of the condition to recover. With a leading `{` it does so before the check of `parse_header_expr` for the block's `{`, which would otherwise undo the reading and report a missing value.
+
+3. **Name resolution** visits the guard after the pattern has declared its names and before the body (`match_parts` in `sema/mod_qualify_expr.ty`). `Qualify.declare` reports a binding with the name of a module alias or an `extern` block, as today. From there on the name stands for the local, in the guard and in the body, only so that the mistake is not reported again at each use.
+
+4. **Checking** (`sema/matching.ty`).
+   - `check_arm_patterns` calls `usefulness.add_arm` and records a catch-all only for unguarded arms. `ArmWalk.alternatives`, which compares the alternatives of one arm with each other without adding rows, does not change.
    - `check_arm_bodies` checks the guard after `declare_bindings`: `narrowing_of`, `check_condition`, `apply_narrowing(..., True)`, then the body. The checked guard is kept in `ArmValue` and `ArmLowering`.
    - For `IfLet` and `WhileLet`, an unreachable last arm is reported as §4.10 #13, and `Branch`, `Discarded` and `Construct` take their words from the origin.
+   - **Chains.** `check_branching` is where an `if` or a `match` is checked as a value, from a value position, a tail or an open-ended block. Statements go to `check_if` and `check_match` and never get there. `Context.Discard` does not tell the two apart, since a value can be dropped, and neither does an empty wildcard arm. So the final `else` is looked for in `check_branching` and nowhere else: once, at the head, following the `chain` blocks to the last condition. The rest of the chain is then checked as part of the same value, with the same context and one list of branches, as `check_else` does for `elifs` today. It goes directly from a `chain` block to the condition in it. `check_block_in` would judge that block alone, find no value tail in it, and take it for a statement. A missing `else` adds nothing to the list of branches, so it is not also reported as a branch without a value.
 
-4. **No new HIR.** Guards lower to `HirStmt.If`, `while let` to `HirStmt.While`. `compiler/codegen/` does not change. A `switch` is no loop target, so `break` and `continue` in an arm already jump to the enclosing loop (`emit_while` in `codegen/stmts.ty`).
+5. **No new HIR.** Guards lower to `HirStmt.If`, `while let` to `HirStmt.While`. `compiler/codegen/` does not change. A `switch` is no loop target, so `break` and `continue` in an arm already jump to the enclosing loop (`emit_while` in `codegen/stmts.ty`).
 
-5. **Arm by arm** (`sema/match_lower.ty`). A guard adds one `if` inside the arm. The flag is set only when the arm is chosen:
+6. **Arm by arm** (`sema/match_lower.ty`). A guard adds one `if` inside the arm. The flag is set only when the arm is chosen:
 
    ```text
    if (not done) and test(P) {
@@ -552,7 +575,7 @@ This section describes the intended implementation. §4.4–§4.7 define the beh
 
    The last arm is entered without a test, as today. It never has a guard (§4.4 #5).
 
-6. **Decision tree** (`sema/match_tree.ty`, `sema/match_tree_emit.ty`). A new node holds a guarded leaf:
+7. **Decision tree** (`sema/match_tree.ty`, `sema/match_tree_emit.ty`). A new node holds a guarded leaf:
 
    ```text
    Node.Guard(arm, binds, otherwise)   =>   store binds; if guard { body } else { otherwise }
@@ -562,11 +585,11 @@ This section describes the intended implementation. §4.4–§4.7 define the beh
 
    The first row decides which part is tested next. So no guard runs before the arms above it are ruled out, and source order is kept.
 
-7. **Each guard is emitted once.** If a second path through the tree reaches a guarded arm, the tree is given up and the `match` is lowered arm by arm, as for every other bound of `match_tree_cost`. Both lowerings thus emit every guard and every body exactly once, and code size stays linear in the source. A `Guard` node counts as one node, one more test on its path (`MAX_DECISION_DEPTH`) and one control block. `linear_cost` and `linear_blocks` count one more for a guarded arm, and the self-test that holds the count to the code (`match_arm_by_arm.ty`) covers guards. Bounds and results for `match`es without guards do not change.
+8. **Each guard is emitted once.** If a second path through the tree reaches a guarded arm, the tree is given up and the `match` is lowered arm by arm, as for every other bound of `match_tree_cost`. Both lowerings thus emit every guard and every body exactly once, and code size stays linear in the source. A `Guard` node counts as one node, one more test on its path (`MAX_DECISION_DEPTH`) and one control block. `linear_cost` and `linear_blocks` count one more for a guarded arm, and the self-test that holds the count to the code (`match_arm_by_arm.ty`) covers guards. Bounds and results for `match`es without guards do not change.
 
 ### 4.12 Compatibility
 
-1. **Source.** The change is additive. Each new form is a syntax error at `623e47dc`: `if` or `,` where the arm grammar has `=>` or a line break, an expression where it has a block, and `let` where a condition starts. Accepted programs keep their meaning. Their HIR and LLVM IR must be byte-identical, which the implementation checks (§4.13 #3). Of the existing diagnostics only the texts in §4.10 #2 change.
+1. **Source.** The change is additive. Each new form is a syntax error at `623e47dc`: `if` or `,` where the arm grammar has `=>` or a line break, an expression where it has a block, and `let` where a condition starts. Accepted programs keep their meaning. Their HIR and LLVM IR must be byte-identical, which the implementation checks (§4.13 #3). Rejected programs may get other messages. That happens where the source contains one of the new forms or comes close to one: a second arm on the line of a block arm (§4.10 #2), a statement or nothing after `=>` (§4.10 #3 and #5), an expression, a `dict` or a `set` after `=>` (§4.10 #1 and #4), `if` after a pattern, and `let` or a forgotten `let` after `if` and `while` (§4.10 #7–#10). All other diagnostics stay.
 
 2. **Garbage collector.** A guard and the bindings of `if let` and `while let` use locals of the kinds that `match` declares today: entry-block slots that Boehm GC scans conservatively. Nothing new is allocated. A binding of `while let` keeps its last value reachable until the next one is stored or the function returns, as a `let` in a loop does.
 
@@ -591,8 +614,9 @@ This section describes the intended implementation. §4.4–§4.7 define the beh
    | | `sema/mod_qualify_expr.ty` (357), `sema/matching.ty` (385), `sema/match_analysis.ty` (312), `sema/match_reads.ty` (166), `sema/block_types.ty` (400), `sema/block_reports.ty` (256) | scope, check, coverage, diagnostics |
    | | `sema/match_lower.ty` (208), `sema/match_tree.ty` (562), `sema/match_tree_emit.ty` (280), `sema/match_tree_cost.ty` (214) | both lowerings |
    | | `fmt/space.ty` (280) | `Ok(` and `Err(` |
-   | **2. `if let` and `while let`** | `parser/let_cond.ty` (new, about 200), `parser/stmts.ty` (438) | conditions, chains, translation |
-   | | `ast/nodes.ty`, `ast/dump.ty` (358), `ast/dump_exprs.ty`, `sema/matching.ty`, `sema/match_analysis.ty`, `sema/block_branches.ty` (345) | `origin`, patterns that always match, wording |
+   | **2. `if let` and `while let`** | `parser/let_cond.ty` (new, about 250), `parser/exprs.ty` (571), `parser/stmts.ty` (438), `parser/value_positions.ty` | conditions, subject, chains, translation |
+   | | `ast/nodes.ty`, `ast/dump.ty` (358), `ast/dump_exprs.ty`, `sema/matching.ty`, `sema/match_analysis.ty`, `sema/block_branches.ty` (345) | `origin`, `chain`, patterns that always match, wording |
+   | | `sema/block_ifs.ty` (139), `sema/block_types.ty` | chains as values, final `else` |
    | | `fmt/emitter.ty` (495) | `=` of a `let` condition in parentheses |
 
    Every file stays far below the limit of 1,000 lines, and no import cycle appears. `docs/DESIGN.md` §3.5, §3.10 and §9 #7 and the language tour in `README.md` are updated with the step that ships the feature.
@@ -601,19 +625,21 @@ This section describes the intended implementation. §4.4–§4.7 define the beh
 
    | Area | Where | Cases |
    |---|---|---|
-   | Guards, behaviour | `tests/run/` | order of evaluation with a trace; a guard that fails on the first, a middle and the last guarded arm; `\|` with two matching alternatives runs the guard once; nested patterns; `int`, `str`, `bool`, tuple, `T \| None`, `Result`, `union` and `enum` subjects; `?` in a guard; narrowing of a binding and of an outer local; a guard with a side effect; a `list` in a payload changed by a guard |
+   | Guards, behaviour | `tests/run/` | order of evaluation with a trace; a guard that fails on the first, a middle and the last guarded arm; `\|` with two matching alternatives runs the guard once; nested patterns; `int`, `str`, `bool`, tuple, `T \| None`, `Result`, `union` and `enum` subjects; `?` in a guard; `and` and `or` in a guard skip their right side; narrowing of a binding and of an outer local; a guard with a side effect; a `list` in a payload changed by a guard, read by a later arm |
    | Both lowerings agree | `tests/run/`, `--self-test` | the same `match` below and above each bound (more than 32 guards in a row, a guarded arm on two paths); count against code with guards |
    | Coverage | `tests/fail/`, `tests/run/` | the table of §4.4 #5; `if True`; a guarded catch-all before `_`; `None if c` before a binding; an alternative covered by an earlier arm, and by the same arm |
-   | Expression arms | `tests/run/`, `tests/fail/` | each row of §4.5 #2 and #4; `dict`, `set` and tuple values; `=> {}`; `if` and `match` as an arm's value; an arm that calls `panic`; comparisons and generic calls before a `,`; each error of §4.10 #1–#5 |
-   | Recovery | `tests/fail/` | two missing `,` in one `match` give two errors; a missing `,` before a block arm |
-   | `if let` | `tests/run/`, `tests/fail/` | statement, all four value positions, mixed chains, scope and shadowing (`if let Ok(r) = r`), definite assignment through both branches, always-matching patterns on every kind of type, `and`/`or`, missing `else` |
+   | Expression arms | `tests/run/`, `tests/fail/` | each row of §4.5 #2 and #4; `dict`, `set` and tuple values; `=> {}`; `if` and `match` as an arm's value; an arm that calls `panic`; comparisons and generic calls before a `,`; each error of §4.10 #1–#5; `if` without `else` after `=>` in a statement and as a value, and in `=> { }` |
+   | Positions of `if` and `match` | `tests/fail/`, `tests/run/` | exactly one error each for `_ => f(if c { 1 } else { 2 }),`, for `while let True = (if c { True } else { False }) {}`, for `if let Ok(v) = (match r { x => { x } }) {}`, for a guard that is or contains an `if` or a `match`, and for each condition after the first of a mixed chain; accepted: an `if`, an `if let` and a `match` as the whole value of an arm, with and without parentheses |
+   | Recovery | `tests/fail/` | two missing `,` in one `match` give two errors; a missing `,` before a block arm; a missing `,` before an arm that starts with `-1` gives one error, with its help |
+   | `if let` | `tests/run/`, `tests/fail/` | statement, all four value positions, mixed chains, scope and shadowing (`if let Ok(r) = r`), definite assignment through both branches, always-matching patterns on every kind of type, `and` and `or` after the subject, also after one that starts with `{`; a missing final `else` in every order of plain and `let` conditions, with values in the first, the last or no branch; a binding with the name of a constant, a module alias and an `extern` block; a subject and a chain nested to `MAX_NESTING` |
    | `while let` | `tests/run/`, `tests/fail/` | `break`, `continue`, nested loops, `?` in the subject, `mut` bindings, a body that assigns a narrowed local, zero iterations |
    | Generic code | `tests/run/`, `tests/fail/` | all forms in generic functions, trait defaults, and reflection templates |
    | Formatter | `compiler/fmt/tests.ty`, `crates/golden/tests/native/fmt.rs` | each row of §4.9 #1 from tight and from loose input; comments before, inside and after arms; CRLF; `if let` in parentheses; every result formatted twice |
    | Garbage collector | the golden suite with `TYPHOON_GC_STRESS` | guards and `while let` that allocate |
 
 3. **Checks for the PRs.**
-   - `emit-ir` and `dump-hir` of `compiler/main.ty`, `examples/`, `bench/`, `site/` and every program in `tests/run/` are byte-identical between the base and the head.
+   - **Valid sources**: the inputs are the files of the base commit, the same bytes for both compilers: its `compiler/`, `examples/`, `bench/`, `site/` and every program in its `tests/run/` that the base compiler accepts. `dump-hir` and `emit-ir` of the base compiler and of the head compiler are byte-identical on them. The `compiler/` of the head and new tests are not part of this comparison, since the implementation changes the one, and the base rejects the other.
+   - **Rejected sources**: both compilers also run on the base commit's `tests/fail/`. Every difference is listed in the PR and belongs to a case of §4.12 #1.
    - The bootstrap chain from the pinned seed closes (stage 2 equals stage 3), and `bench/compile_time.py --check` stays within its budgets.
    - A differential fuzzer compares random `match`es with guards against a reference that tries the arms one by one. It compares the output, and the trace of the guards that ran.
 
@@ -631,7 +657,7 @@ This section describes the intended implementation. §4.4–§4.7 define the beh
 
 ## 5. Drawbacks
 
-1. **More than one way to write the same thing.** `=> e,` and `=> { e }` mean the same, and so do `if let` and a two-arm `match`. The formatter does not choose between them. Reviewers will.
+1. **More than one way to write the same thing.** `=> e,` and `=> { e }` mean the same for most expressions, and so do `if let` and a two-arm `match`. The formatter does not choose between them. Reviewers will.
 2. **Two separator rules in one `match`**: an expression arm needs a `,`, a block arm does not. The rule is the one Rust users know, and the error names the missing `,`.
 3. **`if let` hides cases.** A `match` finds a new variant, an `if let` without `else` does not. §4.8 gives the advice, and the compiler does not enforce it.
 4. **Guards weaken what exhaustiveness can say.** `n if n < 0` and `n if n >= 0` do cover every `int`, but the last arm must still drop its guard.
@@ -673,8 +699,8 @@ This section describes the intended implementation. §4.4–§4.7 define the beh
 
 ### 6.6 Representation of `if let`
 
-- **F1 (Recommended): the parser writes a `Match` node with an origin.** Every pass keeps working, and `if let` cannot drift away from `match`. The diagnostics need the origin for their wording.
-- **F2: a condition that is an expression or a pattern** in `If`, `While` and `ElifBranch`. It is closer to the source. But every place that reads a condition must handle both cases, `const if` shares `ElifBranch` and must not have the second one, and `if` and `match` would check patterns side by side.
+- **F1 (Recommended): the parser writes a `Match` node with an origin.** Every pass that walks the tree keeps working, and `if let` cannot drift away from `match`. The price is that the tree no longer looks like the source: the origin is needed for the wording, the parser must check the positions in the blocks it writes (§4.11 #2), and the value rules must see the chain as one (§4.11 #4).
+- **F2: a condition that is an expression or a pattern** in `If`, `While` and `ElifBranch`. It is closer to the source, and keeps position checks and the final `else` as they are. But every place that reads a condition must handle both cases, `const if` shares `ElifBranch` and must not have the second one, and `if` and `match` would check patterns side by side.
 
 ### 6.7 Guards in the decision tree
 
@@ -693,7 +719,7 @@ This RFC is a **Draft**. These decisions are to be confirmed before it is accept
 
 **To verify during implementation.** A finding that contradicts this RFC reopens the detail:
 
-1. **No change for existing programs**: the byte-for-byte comparison of §4.13 #3 is empty, apart from the goldens of the texts in §4.10 #2.
+1. **No change for existing programs**: the comparison of valid sources in §4.13 #3 is empty, and every difference on rejected sources is one that §4.12 #1 names.
 2. **Formatter**: the current output for `Ok(v)` and for a parenthesized `if let`. §4.9 #1 derives both from the table in `fmt/space.ty`, not from a run. If `Ok(` and `Err(` are fixed before this RFC is implemented, that row becomes "today".
 3. **Cost of guards**: the IR and the running time of a `match` over a large `union` with one guard, lowered as a tree and arm by arm, against the same `match` written with nested `if`s.
 4. **Compile time**: `check` on `compiler/main.ty` and `bench/compile_time.py --check`, before and after.
