@@ -156,7 +156,10 @@ fn test_import_dirs() {
     let root = Root.new(RootKind.File, "/ws/compiler/parser/stmts.ty", "/ws", "x");
     check_text(project.place_file(provider, root, "import ast.nodes;\nfn {").dir, "/ws/compiler/parser", "at first");
     check_text(project.place_file(provider, root, "import ast.nodes;\n").dir, "/ws/compiler", "once it is right");
-    check_text(project.place_file(provider, root, "fn {").dir, "/ws/compiler", "while it is wrong again");
+    let empty = SourceProvider.memory(MemoryProvider.from_entries([]));
+    for other in [provider, empty] {
+        check_text(project.place_file(other, root, "fn {").dir, "/ws/compiler", "while it is wrong again");
+    }
 }
 
 fn test_entry_paths() {

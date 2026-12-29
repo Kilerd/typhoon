@@ -14,6 +14,7 @@ import support.nofollow.ListEntry;
 import support.nofollow.ListResult;
 import support.nofollow.ReadResult;
 import support.path as path_util;
+import support.path.Located;
 
 const LINK_OUT: str = "it is a symbolic link that leaves the project";
 const OUTSIDE: str = "it is outside the project";
@@ -69,19 +70,28 @@ impl ProjectDisk {
             return if known is None { Err(LINK_OUT) } else { Ok(known) };
         }
         if self.is_gone(path) {
-            return Ok(self.gone_key + path[len(self.gone):]);
+            return self.accept(path, self.gone_key + path[len(self.gone):]);
         }
-        let found = path_util.locate(path)?;
-        if not path_util.is_within(self.boundary, found.key) {
-            self.resolved[path] = None;
-            return Err(LINK_OUT);
-        }
-        if found.gone != "" {
+        return self.remember(path, path_util.locate(path)?);
+    }
+
+    # The key of `path`, which has just been `found`.
+    pub fn remember(self, path: str, found: Located) -> Result<str, str> {
+        if found.gone != "" and path_util.is_within(self.boundary, found.gone_key) {
             self.gone = found.gone;
             self.gone_key = found.gone_key;
         }
-        self.resolved[path] = found.key;
-        return Ok(found.key);
+        return self.accept(path, found.key);
+    }
+
+    # Every key goes through here, however it was found.
+    fn accept(self, path: str, key: str) -> Result<str, str> {
+        if not path_util.is_within(self.boundary, key) {
+            self.resolved[path] = None;
+            return Err(LINK_OUT);
+        }
+        self.resolved[path] = key;
+        return Ok(key);
     }
 
     # Whether it is known that nothing is at `path`.

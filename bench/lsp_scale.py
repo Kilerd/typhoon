@@ -14,6 +14,7 @@ at most `--limit` times as long, and as much memory on top of what an idle serve
     shared       the same in a module that is not open, and that two programs import
     entries      so many programs of one small file, all of them checked
     documents    the same with as many open documents that belong to none of them
+    open         an open file that imports another module than before, next to so many others
     missing      an open file with so many imports that nobody can find, below so many
                  directories, neither of which has been saved yet
 
@@ -347,11 +348,48 @@ def refresh(
     return seconds, memory
 
 
+def reopen(deadline: Deadline, typhoon: str, directory: pathlib.Path, count: int) -> tuple[float, int]:
+    """How long the server takes to check one of `count` open files, all of the files in their
+    directory, after it has changed what it imports, and its peak memory."""
+    directory.mkdir(exist_ok=True)
+    for name in ("u", "v", "w"):
+        (directory / f"{name}.ty").write_text("")
+    uris = [(directory / f"p{i}.ty").as_uri() for i in range(count)]
+    with deadline.process(typhoon, "lsp") as child:
+        server = Server(child)
+        server.ask("initialize", {"rootUri": directory.as_uri()})
+        opened = [{"uri": uri, "version": 1, "text": "import u;\nfn f() { before; }\n"} for uri in uris]
+        server.send(b"".join(message("textDocument/didOpen", {"textDocument": each}) for each in opened))
+        server.expect(set(uris), "`before`")
+
+        def change(version: int) -> tuple[float, int]:
+            text = f"import {'vw'[version % 2]};\nfn f() {{ in_{version}; }}\n"
+            start = time.monotonic()
+            document = {"uri": uris[0], "version": version}
+            server.send(
+                message("textDocument/didChange", {"textDocument": document, "contentChanges": [{"text": text}]})
+            )
+            server.expect({uris[0]}, f"`in_{version}`")
+            return time.monotonic() - start - DEBOUNCE, 0
+
+        versions = iter(range(2, 100))
+        seconds, _ = quickest(lambda: change(next(versions)))
+        memory = peak(child.pid)
+        server.stop()
+    return seconds, memory
+
+
+def modules(count: int) -> list[str]:
+    """The names of so many modules that are nowhere."""
+    return [f"x.v{i}" for i in range(count)]
+
+
 def missing(deadline: Deadline, typhoon: str, directory: pathlib.Path, count: int, depth: int) -> tuple[float, int]:
     """How long the server takes to look for `count` modules from below `depth` directories
     that are not there, and its peak memory."""
+    names = modules(count)
     uri = directory.joinpath(*["d"] * depth, "p.ty").as_uri()
-    text = "".join(f"import x.v{i};\n" for i in range(count)) + "fn main() {}\n"
+    text = "".join(f"import {name};\n" for name in names) + "fn main() {}\n"
     with deadline.process(typhoon, "lsp") as child:
         server = Server(child)
         server.ask("initialize", {"rootUri": directory.as_uri()})
@@ -360,9 +398,7 @@ def missing(deadline: Deadline, typhoon: str, directory: pathlib.Path, count: in
         told = read(child.stdout)
         seconds = time.monotonic() - start - DEBOUNCE
         memory = peak(child.pid)
-        check_sent(told, uri, min(count, MAX_DIAGNOSTICS))
-        if not all("`x.v" in item["message"] for item in told["params"]["diagnostics"][: MAX_DIAGNOSTICS - 1]):
-            raise Failure(f"these are not the missing modules: {told}")
+        check_missing(told, uri, names)
         server.stop()
     return seconds, memory
 
@@ -402,7 +438,7 @@ def labels(
         told = json.loads(last)
     except ValueError:
         raise Failure(f"this is no message: {last[:200]!r}") from None
-    check_sent(told, "untitled:u" if directory is None else (directory / "u.ty").as_uri(), min(count, MAX_DIAGNOSTICS))
+    check_sent(told, "untitled:u" if directory is None else (directory / "u.ty").as_uri(), count)
     return seconds, memory
 
 
@@ -417,11 +453,32 @@ def diagnostics_in(told: object) -> tuple[str, list]:
     raise Failure(f"this is not about any diagnostics: {str(told)[:200]}")
 
 
-def check_sent(told: object, uri: str, count: int) -> None:
-    """Whether the message `told` has `count` diagnostics for `uri`."""
+def check_sent(told: object, uri: str, count: int) -> list[str]:
+    """Whether the message `told` is about `count` diagnostics for `uri`. Returns what those
+    say that it has: if there are too many, the last one tells how many are left out."""
     about, found = diagnostics_in(told)
-    if (about, len(found)) != (uri, count):
-        raise Failure(f"{len(found)} diagnostics were sent for {about}, not {count} for {uri}")
+    shown = min(count, MAX_DIAGNOSTICS)
+    if (about, len(found)) != (uri, shown):
+        raise Failure(f"{len(found)} diagnostics were sent for {about}, not {shown} for {uri}")
+    said = [str(item.get("message")) for item in found]
+    if count > shown:
+        last, expected = said.pop(), f"{count - shown + 1} more diagnostics in this file are not shown"
+        if last != expected:
+            raise Failure(f"the last diagnostic is {last!r}, not {expected!r}")
+    return said
+
+
+def check_missing(told: object, uri: str, names: list[str]) -> None:
+    """Whether the message `told` says about `uri` that all of the modules `names` are missing."""
+    for name, said in zip(names, check_sent(told, uri, len(names))):
+        if f"cannot find module or item `{name}`" not in said:
+            raise Failure(f"{said!r} is not about the missing module `{name}`")
+
+
+def quickest(measure: Callable[[], tuple[float, int]], runs: int = 5) -> tuple[float, int]:
+    """The least time of some. A processor that has been idle, as it is while the server waits
+    for a pause, may be three times slower at first, which matters if there is little to do."""
+    return min(measure() for _ in range(runs))
 
 
 def median(measure: Callable[[], tuple[float, int]], runs: int) -> tuple[float, int]:
@@ -499,10 +556,21 @@ def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int
             [(f"2 x {n:,}", lambda n=n: refresh(deadline, typhoon, files, n, n)) for n in (DOCUMENTS // 2, DOCUMENTS)],
         ),
         (
+            "open",
+            "server",
+            [
+                (f"{n:,}", lambda n=n: reopen(deadline, typhoon, directory / f"open{n}", n))
+                for n in (DOCUMENTS // 2, DOCUMENTS)
+            ],
+        ),
+        (
             "missing",
             "server",
             [
-                (f"{n:,}, {depth} deep", lambda n=n, depth=depth: missing(deadline, typhoon, module, n, depth))
+                (
+                    f"{n:,}, {depth} deep",
+                    lambda n=n, depth=depth: quickest(lambda: missing(deadline, typhoon, module, n, depth)),
+                )
                 for n, depth in ((1_000, 200), (2_000, 400))
             ],
         ),

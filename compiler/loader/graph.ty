@@ -96,6 +96,11 @@ fn ensure_note(diag: diag_types.Diagnostic, note: str) {
     diag.add_note(note);
 }
 
+# What is reported about the module `mod_path` when its file cannot be read.
+pub fn unreadable(mod_path: str, why: str) -> str {
+    return f"cannot read module `{mod_path}`: {why}";
+}
+
 fn strip_trailing_curdir(p: str) -> str {
     let raw = p.encode();
     let mut end = len(raw);
@@ -335,7 +340,7 @@ impl Loader {
         let full = path_util.join(self.resolver.root, rel);
         let text = self.resolver.provider.read_file(full);
         if text is Err {
-            let d = diag_types.Diagnostic.error(f"cannot read module `{mod_path}`: {text}");
+            let d = diag_types.Diagnostic.error(unreadable(mod_path, text));
             d.add_label(imp.path.span(), f"`{rel}` could not be read");
             self.resolver.diags.emit(d);
             imp.kind = ImportKind.Unresolved;

@@ -105,6 +105,35 @@ class Lying(WithScripts):
             with self.subTest(last), self.assertRaisesRegex(Failure, why):
                 self.labels(found, last)
 
+    def test_what_is_left_out_is_counted(self):
+        def sent(said):
+            return json.loads(self.told("a", [{"message": message} for message in said]))
+
+        def about(names, left_out):
+            said = [f"cannot find module or item `{name}`" for name in names]
+            return sent(said + ([f"{left_out} more diagnostics in this file are not shown"] if left_out else []))
+
+        names = lsp_scale.modules(1000)
+        lsp_scale.check_missing(about(names[:199], 801), "a", names)
+        lsp_scale.check_missing(about(lsp_scale.modules(2000)[:199], 1801), "a", lsp_scale.modules(2000))
+        lsp_scale.check_missing(about(names[:200], 0), "a", names[:200])
+        for told, count, why in [
+            # As if only the first 200 of them had been looked for.
+            (about(names[:200], 0), 1000, "`x.v199`.*, not '801 more"),
+            (about(names[:199], 1), 1000, "the last diagnostic is '1 more .*, not '801 more"),
+            (about(names[:199], 801), 2000, "the last diagnostic is '801 more .*, not '1801 more"),
+            (about(names[:199], 802), 1000, "not '801 more"),
+            (about(names[:198], 802), 1000, "199 diagnostics were sent for a, not 200"),
+            (about(names[:200], 801), 1000, "201 diagnostics were sent for a, not 200"),
+            (about(names[:199], 1), 200, "not about the missing module `x.v199`"),
+            (about(names[1:200], 801), 1000, "not about the missing module `x.v0`"),
+            (about(names[:1] * 199, 801), 1000, "not about the missing module `x.v1`"),
+            (sent(["cannot read `x.v0`"]), 1, "not about the missing module `x.v0`"),
+            (sent([None]), 1, "not about the missing module `x.v0`"),
+        ]:
+            with self.subTest(why), self.assertRaisesRegex(Failure, why):
+                lsp_scale.check_missing(told, "a", lsp_scale.modules(count))
+
     def test_only_diagnostics_are(self):
         item = {"severity": 1, "message": "here"}
         lsp_scale.check_sent(json.loads(self.told("a", [item] * 3)), "a", 3)

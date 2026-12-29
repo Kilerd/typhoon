@@ -32,8 +32,10 @@ pub struct Outcome {
     # Which file each path was that was loaded, by the same. Without the file of a `File`
     # itself: that is the open document, and says nothing about what is at the path.
     paths: dict<str, str>
-    # What an `import` names that cannot be found or read, or the path of the root itself.
-    missing: set<str>
+    # What an `import` names that cannot be found or read, and why. That is "" for one that is
+    # wrong whatever there is on disk, because the file is loaded and imports this one, or
+    # because of its name. If the root itself cannot be read, there is only its path.
+    missing: dict<str, str>
     # How many diagnostics that is, before any limit.
     found: int
     # Of what the root says itself, for the log.
@@ -50,7 +52,7 @@ struct Run {
     sources: source_map.SourceMap
     diags: diag_types.DiagnosticBag
     dir: str
-    missing: set<str>
+    missing: dict<str, str>
 }
 
 impl Run {
@@ -113,15 +115,24 @@ impl Run {
         return Ok(None);
     }
 
-    fn unresolved(self, modules: list<ParsedModule>) -> set<str> {
-        let out: set<str> = set();
+    fn unresolved(self, modules: list<ParsedModule>) -> dict<str, str> {
+        let out: dict<str, str> = {};
         # A document that is no file does not look for any.
-        if self.root.kind != RootKind.Text {
-            for parsed in modules {
-                for item in parsed.module.imports {
-                    if item.kind == ImportKind.Unresolved {
-                        out.add(item.path.text());
-                    }
+        if self.root.kind == RootKind.Text {
+            return out;
+        }
+        # What is said about each place. If a module cannot be found or read, that is the path
+        # in the `import`, otherwise more or less than that.
+        let said: dict<tuple<int, int, int>, str> = {};
+        for diag in self.diags.items {
+            if len(diag.labels) > 0 {
+                said[diag.labels[0].span] = words_of(diag);
+            }
+        }
+        for parsed in modules {
+            for item in parsed.module.imports {
+                if item.kind == ImportKind.Unresolved {
+                    out[item.path.text()] = said.get(item.path.span(), "");
                 }
             }
         }
@@ -157,6 +168,11 @@ fn if_single(kind: RootKind) -> ImportMode {
     return if kind == RootKind.Text { ImportMode.SingleFile } else { ImportMode.Program };
 }
 
+# What `diag` says about an `import`. The notes only repeat what it names.
+pub fn words_of(diag: diag_types.Diagnostic) -> str {
+    return "\n".join([diag.message] + diag.helps);
+}
+
 fn stamp_of(docs: Documents, id: str, text: str) -> Stamp {
     let document = docs.effective(id);
     return if document is None { Stamp.Disk(DiskText.new(text)) } else { Stamp.Open(document.revision) };
@@ -165,6 +181,7 @@ fn stamp_of(docs: Documents, id: str, text: str) -> Stamp {
 # Checks `root`. An entry file that cannot be read has nothing wrong in it that could be
 # shown anywhere, so that only leaves a note.
 pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outcome {
+    let missing: dict<str, str> = {};
     let run = Run(
         root=root,
         docs=docs,
@@ -173,7 +190,7 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
         sources=source_map.SourceMap.new(),
         diags=diag_types.DiagnosticBag.new(),
         dir=path_util.parent(root.logical),
-        missing=set(),
+        missing=missing,
     );
     if root.kind == RootKind.File {
         # It is the open document that is checked, whatever is at its path by now.
@@ -185,7 +202,7 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
     let notes = run.files.disk.notes;
     if ended is Err {
         notes.append(f"cannot read {root.label}: {ended}");
-        return Outcome(files=files, paths=paths, missing={root.logical}, found=0, dir=run.dir, notes=notes);
+        return Outcome(files=files, paths=paths, missing={root.logical: ""}, found=0, dir=run.dir, notes=notes);
     }
     let table = run.table();
     let mut entry = "";

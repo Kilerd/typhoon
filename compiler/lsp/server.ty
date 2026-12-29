@@ -322,13 +322,13 @@ impl Server {
         # typing would never see a result. After a check it is the turn of the input
         # once, or many such roots would keep the client waiting.
         if not just_checked {
-            let overdue = self.session.jobs.overdue(now);
+            let overdue = self.session.overdue(now);
             if overdue is not None {
                 self.check(overdue);
                 return True;
             }
         }
-        let timeout = if just_checked { 0 } else { self.session.jobs.wait_ms(now) };
+        let timeout = if just_checked { 0 } else { self.session.wait_ms(now) };
         let ready = transport.wait(timeout);
         if ready is Err {
             self.finish(1, ready);
@@ -338,7 +338,7 @@ impl Server {
             self.receive(transport.read());
             return False;
         }
-        let next = self.session.jobs.next(time.monotonic_ns());
+        let next = self.session.next(time.monotonic_ns());
         if next is None {
             return False;
         }

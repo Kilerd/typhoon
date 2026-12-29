@@ -536,6 +536,11 @@ impl Client {
         &self.published[uri]
     }
 
+    /// Whether `line` is one of those that `expect` would want by now.
+    pub(super) fn is_told(&self, base: &str, line: &str) -> bool {
+        self.told(base).iter().any(|told| told == line)
+    }
+
     fn told(&self, base: &str) -> Vec<String> {
         let shown = self.published.iter().map(|(uri, now)| {
             let name = uri.strip_prefix(base).unwrap_or(uri);

@@ -170,13 +170,33 @@ fn imported_names(module: Module) -> set<str> {
     return names;
 }
 
-# How many of `names` are modules or directories in `dir`.
-fn count_found(provider: SourceProvider, dir: str, names: set<str>) -> int {
+# What an `import` can begin with in each directory, looked up once.
+pub struct Listings {
+    provider: SourceProvider
+    names: dict<str, set<str>>
+}
+
+impl Listings {
+    pub fn new(provider: SourceProvider) -> Self {
+        let names: dict<str, set<str>> = {};
+        return Listings(provider=provider, names=names);
+    }
+
+    fn names_in(self, dir: str) -> set<str> {
+        if dir not in self.names {
+            self.names[dir] = first_names(self.provider, dir);
+        }
+        return self.names[dir];
+    }
+}
+
+# The modules and directories in `dir`.
+fn first_names(provider: SourceProvider, dir: str) -> set<str> {
+    let there: set<str> = set();
     let entries = provider.list_dir(dir);
     if entries is Err {
-        return 0;
+        return there;
     }
-    let there: set<str> = set();
     for entry in entries {
         if entry.kind == EntryKind.Dir {
             there.add(entry.name);
@@ -184,7 +204,7 @@ fn count_found(provider: SourceProvider, dir: str, names: set<str>) -> int {
             there.add(entry.name[:len(entry.name) - len(SUFFIX)]);
         }
     }
-    return len([name for name in names if name in there]);
+    return there;
 }
 
 # The directories that the imports of the file `logical` may be found in, the nearest
@@ -225,10 +245,23 @@ fn is_module_name(name: str) -> bool {
 # Where the imports of `root`, a file with the content `text`, are found. With a syntax
 # error in it the imports may be incomplete, so it stays where it was.
 pub fn place_file(provider: SourceProvider, root: Root, text: str) -> Placement {
-    let places = candidates(root.logical, root.boundary);
     let diags = diag_types.DiagnosticBag.new();
     let module = parser_mod.parse_module(0, text, diags);
     if diags.has_errors() {
+        root.names = None;
+        return find_place(Listings.new(provider), root);
+    }
+    root.names = imported_names(module);
+    let place = find_place(Listings.new(provider), root);
+    root.import_dir = place.dir;
+    return place;
+}
+
+# The same for what it imports as far as is known.
+pub fn find_place(listings: Listings, root: Root) -> Placement {
+    let places = candidates(root.logical, root.boundary);
+    let names = root.names;
+    if names is None {
         for place in places {
             if place.dir == root.import_dir {
                 return place;
@@ -236,18 +269,17 @@ pub fn place_file(provider: SourceProvider, root: Root, text: str) -> Placement 
         }
         return places[0];
     }
-    let names = imported_names(module);
     let mut best = places[0];
     let mut most = 0;
     if len(names) > 0 {
         for place in places {
-            let count = count_found(provider, place.dir, names);
+            let there = listings.names_in(place.dir);
+            let count = len([name for name in names if name in there]);
             if count > most {
                 most = count;
                 best = place;
             }
         }
     }
-    root.import_dir = best.dir;
     return best;
 }

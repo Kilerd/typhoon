@@ -5,6 +5,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::compiler::{Compiler, repo_root};
 use crate::json::Json;
@@ -26,6 +27,7 @@ pub(super) fn tests() -> Vec<Test> {
         a_link_that_leads_elsewhere_does_so_for_all,
         a_module_that_has_come_is_there_for_all,
         a_file_with_two_names_is_gone_and_back_for_both,
+        a_module_that_is_gone_is_so_while_somebody_types,
         places_in_other_files_are_never_old_ones,
         names_in_another_case_are_as_the_volume_has_them,
         a_session_works_on_a_terminal,
@@ -409,6 +411,41 @@ fn a_file_with_two_names_is_gone_and_back_for_both(compiler: &Compiler) {
     files.write("u.ty", module);
     client.change(&a, 3, &format!("{}\n", main("u")));
     client.expect(&files.base(), &[]);
+    client.stop();
+}
+
+/// Two others are changed all the time, so there never is a moment without
+/// anything left to check.
+fn a_module_that_is_gone_is_so_while_somebody_types(compiler: &Compiler) {
+    let main = "import u;\n\nfn main() {\n    u.f();\n}\n";
+    let empty = "fn main() {}\n";
+    let files = Files::new(&[
+        ("a.ty", main),
+        ("b.ty", main),
+        ("c.ty", empty),
+        ("d.ty", empty),
+        ("u.ty", "pub fn f() {}\n"),
+    ]);
+    let mut client = files.start(compiler, &["a.ty", "b.ty", "c.ty", "d.ty"]);
+    for (name, text) in [("a.ty", main), ("c.ty", empty), ("d.ty", empty)] {
+        client.open(&files.uri(name), 1, text);
+    }
+    client.expect(&files.base(), &[]);
+
+    fs::remove_file(files.root.join("u.ty")).expect("remove the module");
+    client.change(&files.uri("a.ty"), 2, main);
+    let deadline = Instant::now() + LIMIT;
+    let mut version = 1;
+    while !client.is_told(&files.base(), "b.ty: 0:7 cannot find module `u`") {
+        assert!(Instant::now() < deadline, "the log is {}", client.log());
+        version += 1;
+        for name in ["c.ty", "d.ty"] {
+            client.change(&files.uri(name), version, empty);
+            // Each of them a third less than it would have to be left alone for.
+            let pause = Instant::now() + Duration::from_millis(50);
+            while client.next(pause).is_some() {}
+        }
+    }
     client.stop();
 }
 

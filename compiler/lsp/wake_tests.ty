@@ -230,14 +230,13 @@ fn gone_for_others(files: Files) -> Result<None, str> {
     return Ok(None);
 }
 
-# A file that is as before when somebody looks at it again. In between a module may have been
-# missed, so whoever misses any looks once more, but nobody else, and not every time.
+# A file that is as before when somebody looks at it again. That is no reason to check
+# anybody else, whether something is missing there or not.
 fn as_before(files: Files) -> Result<None, str> {
     files.write("a.ty", importing("u"))?;
     files.write("c.ty", EMPTY)?;
     files.write("d.ty", importing("never"))?;
     files.write("u.ty", body("old"))?;
-    # The one that misses something is checked first, before the other one knows better.
     let play = start(files, ["d.ty", "a.ty", "b.ty", "c.ty"]);
     play.put("b.ty", 1, importing("u"));
     let _ = play.told();
@@ -254,11 +253,7 @@ fn as_before(files: Files) -> Result<None, str> {
     let told = all_told(play);
     want_text(told, f"d.ty: 0:7 cannot find module `never`\nu.ty: {wrong('old')}", "as before")?;
     want(of[1].last_change == 0, "the one that misses nothing is left alone")?;
-    want(of[2].last_change > 0, "the one that does is not")?;
-    of[2].last_change = 0;
-    of[0].mark(0);
-    let _ = play.told();
-    return want(of[2].last_change == 0, "that was enough");
+    return want(of[2].last_change == 0, "and so is the one that misses something else");
 }
 
 # What one has found by now is not what another one has, when both are looked after at once.
@@ -320,6 +315,88 @@ fn never_agree(files: Files) -> Result<None, str> {
     return want(of_p.last_change == again, "nor is the open file by its name");
 }
 
+# Why a module is missing changes as well, and that is said to all who miss it.
+fn why(files: Files) -> Result<None, str> {
+    files.make(["ws/a.ty = " + EMPTY, "ws/", "out.ty = pub fn f() {}\n"])?;
+    files.write("ws/b.ty", importing("w"))?;
+    let play = start_in(files, ["ws"], ["a.ty", "b.ty"], True);
+    play.put("ws/a.ty", 1, EMPTY);
+    let _ = play.told();
+    let mut version = 1;
+    for state in [
+        ("", "cannot find module `w`"),
+        ("ws/w/", "cannot find module `w`"),
+        ("ws/w/x.ty = ", "`w` is a directory; import a module in it, such as `import w.x`"),
+        ("ws/w/v.ty = ", "`w` is a directory; import a module in it, such as `import w.v`"),
+        ("ws/w.ty -> nowhere.ty", "cannot read module `w`: it is a broken symbolic link"),
+        ("ws/w.ty -> ../out.ty", "cannot read module `w`: it is a symbolic link that leaves the project"),
+        ("ws/w.ty/", "`w` is a directory; import a module in it, such as `import w.v`"),
+    ] {
+        let (line, expected) = state;
+        if line.startswith("ws/w.ty -> .") {
+            files.remove("ws/w.ty")?;
+        } else if line == "ws/w.ty/" {
+            files.remove("ws/w.ty")?;
+        }
+        if line != "" {
+            files.make([line])?;
+        }
+        version += 1;
+        play.put("ws/a.ty", version, importing("w") + "\n".join(["" for _ in range(version)]));
+        let _ = play.told();
+        for name in ["ws/a.ty", "ws/b.ty"] {
+            let message = play.session.ledger.sent.get(play.uri(name), "");
+            want(expected in message, f"{name} after {repr(line)}: {message}")?;
+        }
+    }
+    return Ok(None);
+}
+
+# What is wrong with an `import` may have nothing to do with what is there. Whoever has such
+# a one is not checked again because of what somebody else finds.
+fn left_alone(files: Files) -> Result<None, str> {
+    files.write("a.ty", EMPTY)?;
+    files.write("one.ty", "import two;\nfn main() {}\n")?;
+    files.write("two.ty", "import one;\n")?;
+    files.write("bad.ty", "import Eq;\nimport u.Eq;\nimport std.json.Json.x;\nimport std.no;\nfn main() {}\n")?;
+    files.make(["sub/back.ty = import sub.open;\n"])?;
+    let play = start(files, ["a.ty", "one.ty", "bad.ty"]);
+    play.put("a.ty", 1, EMPTY);
+    play.put("sub/open.ty", 1, "import sub.back;\nimport sub.open;\nimport sub.never;\n");
+    play.put("sub/wrong.ty", 1, "import sub.never;\nimport back;\nfn {\n");
+    let _ = play.told();
+    want_text(missed(play, "one.ty"), "one", "a circle")?;
+    want_text(missed(play, "bad.ty"), "Eq std.json.Json.x u.Eq", "what nobody can have")?;
+    want_text(missed(play, "sub/open.ty"), "sub.never sub.open", "a circle with an open file")?;
+    want_text(missed(play, "sub/wrong.ty"), "sub.never sub.open", "a file that has never been right")?;
+    for root in play.session.jobs.all() {
+        root.last_change = 0;
+    }
+    for i in range(3) {
+        files.write(f"u{i}.ty", "")?;
+        play.put("a.ty", 2 + i, f"import u{i};\n{EMPTY}");
+        let _ = play.told();
+    }
+    for name in ["one.ty", "bad.ty", "sub/open.ty", "sub/wrong.ty"] {
+        want(root_of(play, name).last_change == 0, f"{name} is left alone")?;
+    }
+    return Ok(None);
+}
+
+# An open file takes the nearest module of those that it can mean.
+fn nearer(files: Files) -> Result<None, str> {
+    files.write("a.ty", EMPTY)?;
+    files.write("u.ty", body("far"))?;
+    files.make_dir("sub")?;
+    let play = start(files, ["a.ty"]);
+    play.put("a.ty", 1, EMPTY);
+    play.put("sub/d.ty", 1, "import u;\n");
+    want_text(all_told(play), f"u.ty: {wrong('far')}", "further up")?;
+    files.write("sub/u.ty", body("near"))?;
+    play.put("a.ty", 2, importing("sub.u"));
+    return want_text(all_told(play), f"sub/u.ty: {wrong('near')}", "next to it");
+}
+
 pub fn run_lsp_wake_self_test() {
     let labels = [
         "a module that was missing",
@@ -330,6 +407,9 @@ pub fn run_lsp_wake_self_test() {
         "a module that is gone",
         "a file that is as before",
         "two that look at once",
+        "why it is missing",
+        "imports that are wrong for ever",
+        "a module that is nearer",
         "roots that never agree",
     ];
     for i in range(len(labels)) {
@@ -348,6 +428,9 @@ fn with_files(files: Files, test: int) -> Result<None, str> {
         5 => { return gone_for_others(files); }
         6 => { return as_before(files); }
         7 => { return two_at_once(files); }
+        8 => { return why(files); }
+        9 => { return left_alone(files); }
+        10 => { return nearer(files); }
         _ => { return never_agree(files); }
     }
 }

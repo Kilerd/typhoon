@@ -5,6 +5,7 @@ import lsp.documents;
 import lsp.documents.Folder;
 import lsp.json;
 import lsp.json.JsonValue;
+import lsp.look.Look;
 import lsp.project;
 import lsp.project.Project;
 import lsp.session.Session;
@@ -20,15 +21,37 @@ import lsp.work.RootKind;
 pub fn settle(session: Session) {
     let mut now = 1000000 * work.NS_PER_MS;
     let mut checks = 0;
+    # There may be fewer roots at the end.
+    let mut most = 0;
     while True {
-        let root = session.jobs.next(now);
+        let root = session.next(now);
         if root is None {
-            return;
+            break;
         }
         checks += 1;
-        check_true(checks <= 10 * len(session.jobs.all()), "roots mark each other for ever");
+        most = max(most, len(session.jobs.all()));
+        check_true(checks <= 10 * most, "roots mark each other for ever");
         let _ = session.check(root, now);
         now += work.MAX_STALE_MS * work.NS_PER_MS;
+    }
+    check_int(session.wait_ms(now), -1, "how long there is to wait when all is done");
+}
+
+# Does what the server does until the time `end`, in milliseconds, if no input comes.
+pub fn run_until(session: Session, start: int, end: int) {
+    let mut at = start;
+    while True {
+        let root = session.next(at * work.NS_PER_MS);
+        if root is not None {
+            let _ = session.check(root, at * work.NS_PER_MS);
+            continue;
+        }
+        let wait = session.wait_ms(at * work.NS_PER_MS);
+        if wait < 0 or at + wait > end {
+            return;
+        }
+        check_true(wait > 0, "there is nothing to do, and yet no time to wait");
+        at += wait;
     }
 }
 
@@ -94,7 +117,11 @@ impl Play {
 
     # Changes a document, or opens it.
     pub fn put(self, name: str, version: int, text: str) {
-        self.session.change(self.uri(name), version, text, False, 0);
+        self.put_at(name, version, text, 0);
+    }
+
+    pub fn put_at(self, name: str, version: int, text: str, ms: int) {
+        self.session.change(self.uri(name), version, text, False, ms * work.NS_PER_MS);
     }
 
     # What is sent at once, and then once everything is checked.
@@ -103,8 +130,10 @@ impl Play {
         settle(self.session);
         let later = sent(self.session, self.files);
         check_books(self.session);
+        let look = Look.new(self.session.docs, self.session.ledger, self.session.std_sources);
         for root in self.session.jobs.all() {
-            check_int(root.aware, self.session.findings, f"what {root.label} takes into account");
+            check_true(not look.is_outdated(root), f"{root.label} is wrong about the disk");
+            check_true(not root.is_in_doubt, f"nobody has reason to doubt {root.label}");
         }
         return f"{at_once} => {later}";
     }

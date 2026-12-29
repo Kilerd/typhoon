@@ -155,11 +155,31 @@ fn ends_of_names(raw: bytes) -> list<int> {
     return ends;
 }
 
+# Tells where paths lead. A test has one of its own: what is on disk may be another thing
+# from one question to the next.
+pub trait Links {
+    # The path without links, or `None` if there is nothing.
+    fn follow(self, path: str) -> Result<str | None, str>;
+}
+
+struct DiskLinks {}
+
+impl Links for DiskLinks {
+    fn follow(self, path: str) -> Result<str | None, str> {
+        let found = fs.canonicalize(path);
+        if found is Ok {
+            return Ok(found);
+        }
+        return if found.not_found() { Ok(None) } else { Err(found.message()) };
+    }
+}
+
 # What `path_key` finds out about a path.
 pub struct Located {
     key: str
     # Where the path is there no longer: a part of it, up to the first name that does not
-    # exist, and the key of that. Both are "" if it is there as a whole.
+    # exist, and the key of that. Both are "" if it is there as a whole. When links change
+    # meanwhile, `gone_key` may be anywhere, also when `key` is where it should be.
     gone: str
     gone_key: str
 }
@@ -172,12 +192,13 @@ pub fn path_key(p: str) -> Result<str, str> {
 }
 
 pub fn locate(p: str) -> Result<Located, str> {
-    let whole = fs.canonicalize(p);
-    if whole is Ok {
+    return locate_with(DiskLinks(), p);
+}
+
+pub fn locate_with<L: Links>(links: L, p: str) -> Result<Located, str> {
+    let whole = links.follow(p)?;
+    if whole is not None {
         return Ok(Located(key=whole, gone="", gone_key=""));
-    }
-    if not whole.not_found() {
-        return Err(whole.message());
     }
     # The way to something that is there is there as well. So the first `there` names are,
     # `gone` of them are not, and the last directory that is lies between. It is nearly
@@ -191,15 +212,13 @@ pub fn locate(p: str) -> Result<Located, str> {
     let mut step = 1;
     while there + 1 < gone {
         let at = if there == 0 and gone - step > 0 { gone - step } else { (there + gone) // 2 };
-        let found = fs.canonicalize(raw[:ends[at - 1]].decode_lossy());
-        if found is Ok {
-            key = found;
-            there = at;
-        } else if found.not_found() {
+        let found = links.follow(raw[:ends[at - 1]].decode_lossy())?;
+        if found is None {
             gone = at;
             step *= 2;
         } else {
-            return Err(found.message());
+            key = found;
+            there = at;
         }
     }
     let mut gone_key = "";

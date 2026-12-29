@@ -8,15 +8,14 @@ import lsp.analysis.Outcome;
 import lsp.documents.Documents;
 import lsp.documents.Folder;
 import lsp.ledger.Ledger;
+import lsp.look.Look;
 import lsp.project.Project;
 import lsp.uri as uris;
+import lsp.work;
 import lsp.work.Root;
 import lsp.work.RootKind;
 import lsp.work.Work;
 import stdsrc.mod.StdSources;
-import support.nofollow;
-import support.nofollow.ReadResult;
-import support.path as path_util;
 import support.sets;
 
 # Whether a change to `version` comes after another one that was newer. A client that
@@ -28,13 +27,19 @@ fn is_late(known: int | None, version: int | None) -> bool {
     return if version is None { False } else { version <= known };
 }
 
+# The most rounds of `Session.look_around` in a row without any root that has found something
+# new. If nothing changes on disk meanwhile, there is only one.
+const MAX_ROUNDS: int = 10;
+
 pub struct Session {
     docs: Documents
     jobs: Work
     project: Project
     ledger: Ledger
-    # How many checks have found other modules than the check of the same root before.
-    findings: int
+    # Since when there is a reason to compare all roots with the disk, or `None`, and how
+    # often that was done since one of them has found something new. See `look_around`.
+    suspect_since: int | None
+    rounds: int
     std_sources: StdSources
     # Messages for the client, in order.
     outbox: list<str>
@@ -50,7 +55,8 @@ impl Session {
             jobs=Work.new(),
             project=project,
             ledger=Ledger.new(with_related, with_version),
-            findings=0,
+            suspect_since=None,
+            rounds=0,
             std_sources=StdSources.production(),
             outbox=[],
             notes=[],
@@ -126,9 +132,7 @@ impl Session {
         if root.kind == RootKind.Entry {
             dropped = self.drop_roots(self.project.match_documents(self.docs, self.jobs, now));
         }
-        if self.jobs.is_idle() {
-            self.look_around(now);
-        }
+        self.tend(now);
         self.publish(sets.set_str_union(files, dropped));
         let from_dir = if root.kind == RootKind.Text { "" } else { f" from {outcome.dir}" };
         return f"{root.label}{from_dir}: {len(outcome.files)} files, {outcome.found} diagnostics";
@@ -140,70 +144,75 @@ impl Session {
         for id in self.ledger.record(root.id, outcome.files) {
             self.jobs.wake(self.jobs.others_with(id, root), now);
         }
-        if not sets.dict_str_str_eq(root.paths, outcome.paths) or not sets.set_str_eq(root.missing, outcome.missing) {
-            self.findings += 1;
-        } else if root.is_in_doubt {
-            # It has come back already. Whoever has missed it meanwhile may still do so.
-            self.jobs.wake(self.jobs.missing_any(), now);
+        let is_new = not sets.dict_str_str_eq(root.paths, outcome.paths)
+            or not sets.dict_str_str_eq(root.missing, outcome.missing);
+        if is_new {
+            self.rounds = 0;
+        }
+        # In doubt, and yet as before: what was not there then is back, or the other way
+        # round, so what the other roots were compared with is not there any more, either.
+        if (is_new or root.is_in_doubt) and self.suspect_since is None {
+            self.suspect_since = now;
         }
         root.paths = outcome.paths;
         root.missing = outcome.missing;
-        root.aware = self.findings;
         root.is_in_doubt = False;
     }
 
-    # Marks the roots that may be wrong about the disk by now. When one of them finds other
+    # The root to check before any input, and the one to check if there is none. See `Work`.
+    pub fn overdue(self, now: int) -> Root | None {
+        self.tend(now);
+        return self.jobs.overdue(now);
+    }
+
+    pub fn next(self, now: int) -> Root | None {
+        self.tend(now);
+        return self.jobs.next(now);
+    }
+
+    # Looks around if there is a reason to, and nothing is left to check. If there always
+    # is something, because somebody types on and on, it waits no longer than a root does.
+    fn tend(self, now: int) {
+        let since = self.suspect_since;
+        if since is None {
+            return;
+        }
+        if self.jobs.is_idle() or since + work.MAX_STALE_MS * work.NS_PER_MS <= now {
+            self.look_around(now);
+        }
+    }
+
+    # In how many milliseconds `next` will have something to do, or -1 for never.
+    pub fn wait_ms(self, now: int) -> int {
+        let left = self.jobs.wait_ms(now);
+        let since = self.suspect_since;
+        if since is None {
+            return left;
+        }
+        let limit = work.ms_until(since + work.MAX_STALE_MS * work.NS_PER_MS, now);
+        return if left < 0 { limit } else { min(left, limit) };
+    }
+
+    # Marks the roots that are wrong about the disk. When one of them has found other
     # modules than before, somebody may have moved files about, and not every client tells.
     # Whether two roots mean the same file is hard to say, with links that may lead nowhere
-    # for a while, so nothing is guessed from what was found: everything that another root
-    # has read is compared with the disk, and what misses a module looks for it again.
+    # for a while, so nothing is guessed from what was found: whatever each of them has
+    # read or missed is compared with the disk, also of those that are still to be checked,
+    # and of the one that has found something: the disk may have changed since.
     #
-    # That is done once everything is checked, not after each check. It comes to an end,
-    # since a root that finds what it did before does not count.
+    # All of that is done at once. So if everything is as it should be, no two roots
+    # contradict each other, in whichever order they were checked. Otherwise it is done
+    # again after those that were wrong. That comes to an end, since what was checked is
+    # right, unless the disk changes all the time.
     fn look_around(self, now: int) {
-        let seen: dict<str, str> = {};
+        self.suspect_since = None;
+        self.rounds += 1;
+        let look = Look.new(self.docs, self.ledger, self.std_sources);
         for root in self.jobs.all() {
-            if root.aware == self.findings {
-                continue;
+            if look.is_outdated(root) {
+                root.is_in_doubt = self.rounds <= MAX_ROUNDS;
+                self.jobs.wake([root], now);
             }
-            root.aware = self.findings;
-            root.is_in_doubt = self.is_outdated(root, seen);
-            if root.is_in_doubt or len(root.missing) > 0 {
-                root.mark(now);
-            }
-        }
-    }
-
-    # Whether `root` has read anything that is not there any more, or not as it was. `seen`
-    # has what is right for another root already: a path, and the id of the file there.
-    fn is_outdated(self, root: Root, seen: dict<str, str>) -> bool {
-        for path in root.paths {
-            let id = root.paths[path];
-            if seen.get(path) == id {
-                continue;
-            }
-            if self.has_moved(path, id) {
-                return True;
-            }
-            seen[path] = id;
-        }
-        return False;
-    }
-
-    fn has_moved(self, path: str, id: str) -> bool {
-        let key = path_util.path_key(path);
-        if key is Err {
-            return True;
-        }
-        if key != id {
-            return True;
-        }
-        if self.docs.effective(id) is not None {
-            return False;
-        }
-        match nofollow.read(id) {
-            ReadResult.Text(identity=_, content=content) => { return self.ledger.disk_text(id) != content; }
-            _ => { return True; }
         }
     }
 
