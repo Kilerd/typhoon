@@ -5,6 +5,7 @@
 
 import lsp.analysis;
 import lsp.analysis.Outcome;
+import lsp.answers.AnswerBook;
 import lsp.documents.Documents;
 import lsp.documents.Folder;
 import lsp.ledger.Ledger;
@@ -36,6 +37,8 @@ pub struct Session {
     jobs: Work
     project: Project
     ledger: Ledger
+    # What the checks have asked besides that.
+    answers: AnswerBook
     # Since when there is a reason to compare all roots with the disk, or `None`, and how
     # often that was done since one of them has found something new. See `look_around`.
     suspect_since: int | None
@@ -55,6 +58,7 @@ impl Session {
             jobs=Work.new(),
             project=project,
             ledger=Ledger.new(with_related, with_version),
+            answers=AnswerBook.new(),
             suspect_since=None,
             rounds=0,
             std_sources=StdSources.production(),
@@ -144,8 +148,10 @@ impl Session {
         for id in self.ledger.record(root.id, outcome.files) {
             self.jobs.wake(self.jobs.others_with(id, root), now);
         }
-        let is_new = not sets.dict_str_str_eq(root.paths, outcome.paths)
-            or not sets.dict_str_str_eq(root.asked, outcome.asked);
+        let is_told_new = self.answers.record(root.id, root.boundary, outcome.dir, outcome.answers);
+        let is_new = is_told_new
+            or root.is_gone != outcome.is_gone
+            or not sets.dict_str_str_eq(root.paths, outcome.paths);
         if is_new {
             self.rounds = 0;
         }
@@ -155,7 +161,7 @@ impl Session {
             self.suspect_since = now;
         }
         root.paths = outcome.paths;
-        root.asked = outcome.asked;
+        root.is_gone = outcome.is_gone;
         root.is_in_doubt = False;
     }
 
@@ -207,7 +213,7 @@ impl Session {
     fn look_around(self, now: int) {
         self.suspect_since = None;
         self.rounds += 1;
-        let look = Look.new(self.docs, self.ledger, self.std_sources);
+        let look = Look.new(self.docs, self.ledger, self.answers, self.std_sources);
         for root in self.jobs.all() {
             if look.is_outdated(root) {
                 root.is_in_doubt = self.rounds <= MAX_ROUNDS;
@@ -225,6 +231,7 @@ impl Session {
                 files.add(id);
             }
             self.ledger.drop_root(root.id);
+            self.answers.drop_root(root.id);
         }
         return files;
     }

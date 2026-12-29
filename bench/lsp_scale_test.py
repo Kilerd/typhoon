@@ -105,6 +105,16 @@ class Lying(WithScripts):
             with self.subTest(last), self.assertRaisesRegex(Failure, why):
                 self.labels(found, last)
 
+    def test_names_are_counted(self):
+        for found, is_right in [("0 3 3 6", True), ("1 3 3 6", False), ("0 2 3 6", False), ("0 3 0 6", False)]:
+            program = self.script("names", f"echo 5000000 {found}\ncat")
+            with self.subTest(found):
+                if is_right:
+                    self.assertEqual(lsp_scale.names(Deadline(10), program, 3)[0], 0.005)
+                else:
+                    with self.assertRaisesRegex(Failure, "`names` is wrong"):
+                        lsp_scale.names(Deadline(10), program, 3)
+
     def test_what_is_left_out_is_counted(self):
         def sent(said):
             return json.loads(self.told("a", [{"message": message} for message in said]))

@@ -9,18 +9,21 @@ at most `--limit` times as long, and as much memory on top of what an idle serve
     escapes      one message, nearly all of it escapes in a string
     elements     one message, nearly all of it elements of one array
     places       places on one long line that become UTF-16 positions
+    names        so many modules that are looked for in a directory with as many files
     labels       a function that is declared again and again, for a client that has the
                  place of the first one, behind so many spaces, in the text of each message
     shared       the same in a module that is not open, and that two programs import
     entries      so many programs of one small file, all of them checked
     documents    the same with as many open documents that belong to none of them
     open         an open file that imports another module than before, next to so many others
+    programs     the same with one of so many programs in a directory, all of which import a
+                 module with so many others below it
     missing      an open file with so many imports that nobody can find, below so many
                  directories, neither of which has been saved yet
 
     python3 bench/lsp_scale.py --typhoon target/release/typhoon
 
-`places`, `labels` and `shared` measure the modules in `compiler/lsp/` in a program of its
+`places`, `names`, `labels` and `shared` measure the modules in `compiler/lsp/` in a program of its
 own: the server never sends more than 200 diagnostics for one file, and spends most of its
 time on checking. What a measurement has found is checked before its time counts, and all
 of them together have `--timeout` seconds. Python 3 standard library only.
@@ -52,6 +55,9 @@ MAX_BODY = 16 * MIB
 ENTRIES = 800
 DOCUMENTS = 400
 
+# And so many for `programs`, with five times as many modules below the one that they share.
+PROGRAMS = 400
+
 # The server waits so long for the next change before it checks anything, in seconds. That
 # is not work, and would make the ratios look better than they are.
 DEBOUNCE = 0.15
@@ -81,6 +87,50 @@ fn main() {
         sum += index.position(len(raw) // count * i).character;
     }
     print(f"{time.monotonic_ns() - start} {sum}");
+    # The memory is read before the end.
+    let _ = io.read_stdin();
+}
+"""
+
+# A program for `names`: how many files there are. As many modules are looked for by their
+# names, by names in another case and by others, and what is below each of them as well.
+NAMES = """\
+import ast.types.Ident;
+import ast.types.Path;
+import diag.types as diag_types;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import loader.resolve.LoadMode;
+import loader.resolve.Resolver;
+import std.env;
+import std.io;
+import std.time;
+import stdsrc.mod.StdSources;
+
+fn main() {
+    let count = int.parse(env.args()[0]).expect("a number of files");
+    let files = MemoryProvider.new();
+    for i in range(count) {
+        files.add(f"/d/m{i}.ty", "");
+    }
+    let diags = diag_types.DiagnosticBag.new();
+    let provider = SourceProvider.memory(files);
+    let resolver = Resolver.new(provider, LoadMode.Path, StdSources.production(), "/d", diags);
+    # The directory is read before the start.
+    let mut below = len(resolver.submodules("m0"));
+    let mut found = 0;
+    let start = time.monotonic_ns();
+    for i in range(count) {
+        below += len(resolver.submodules(f"m{i}"));
+        for name in [f"m{i}", f"M{i}", f"x{i}"] {
+            if resolver.resolve(Path.new([Ident.new(name, (0, 0, 0))]), "", False) is not None {
+                found += 1;
+            }
+        }
+    }
+    let taken = time.monotonic_ns() - start;
+    let similar = len([diag for diag in diags.items if len(diag.helps) > 0]);
+    print(f"{taken} {below} {found} {similar} {len(diags.items)}");
     # The memory is read before the end.
     let _ = io.read_stdin();
 }
@@ -348,22 +398,40 @@ def refresh(
     return seconds, memory
 
 
-def reopen(deadline: Deadline, typhoon: str, directory: pathlib.Path, count: int) -> tuple[float, int]:
-    """How long the server takes to check one of `count` open files, all of the files in their
-    directory, after it has changed what it imports, and its peak memory."""
+def reopen(
+    deadline: Deadline, typhoon: str, directory: pathlib.Path, count: int, below: int | None = None
+) -> tuple[float, int]:
+    """How long the server takes to check one of `count` files in a directory after it has
+    changed what it imports, and its peak memory. They are open, or else programs, of which
+    only that one is, and all of them import a module with so many `below` it."""
     directory.mkdir(exist_ok=True)
     for name in ("u", "v", "w"):
         (directory / f"{name}.ty").write_text("")
-    uris = [(directory / f"p{i}.ty").as_uri() for i in range(count)]
+    names = [f"p{i}.ty" for i in range(count)]
+    uris = [(directory / name).as_uri() for name in names]
+    first, entries = "", []
+    if below is not None:
+        first, entries = "import pkg;\n", names
+        (directory / "pkg").mkdir(exist_ok=True)
+        (directory / "pkg.ty").write_text("")
+        for i in range(below):
+            (directory / "pkg" / f"{'m' * 100}{i}.ty").write_text("")
+
+    def text_with(module: str, name: str) -> str:
+        return f"{first}import {module};\nfn main() {{ {name}; }}\n"
+
+    for name in entries:
+        (directory / name).write_text(text_with("u", "before"))
     with deadline.process(typhoon, "lsp") as child:
         server = Server(child)
-        server.ask("initialize", {"rootUri": directory.as_uri()})
-        opened = [{"uri": uri, "version": 1, "text": "import u;\nfn f() { before; }\n"} for uri in uris]
-        server.send(b"".join(message("textDocument/didOpen", {"textDocument": each}) for each in opened))
+        server.ask("initialize", {"rootUri": directory.as_uri(), "initializationOptions": {"entries": entries}})
+        opened = [{"uri": uri, "version": 1, "text": text_with("u", "before")} for uri in uris]
+        shown = opened[:1] if entries else opened
+        server.send(b"".join(message("textDocument/didOpen", {"textDocument": each}) for each in shown))
         server.expect(set(uris), "`before`")
 
         def change(version: int) -> tuple[float, int]:
-            text = f"import {'vw'[version % 2]};\nfn f() {{ in_{version}; }}\n"
+            text = text_with("vw"[version % 2], f"in_{version}")
             start = time.monotonic()
             document = {"uri": uris[0], "version": version}
             server.send(
@@ -423,6 +491,13 @@ def places(deadline: Deadline, program: pathlib.Path, size: int, count: int) -> 
     expected = sum(at // 8 * 7 + max(0, at % 8 - 1) for at in offsets)
     if found != [expected]:
         raise Failure(f"`places` is wrong: the sum is {found}, not {expected}")
+    return seconds, memory
+
+
+def names(deadline: Deadline, program: pathlib.Path, count: int) -> tuple[float, int]:
+    seconds, memory, found, _ = run_program(deadline, program, count)
+    if found != [0, count, count, 2 * count]:
+        raise Failure(f"`names` is wrong: {found} for {count} files")
     return seconds, memory
 
 
@@ -487,11 +562,11 @@ def median(measure: Callable[[], tuple[float, int]], runs: int) -> tuple[float, 
 
 
 def build(deadline: Deadline, typhoon: str, directory: pathlib.Path) -> None:
-    """Makes `directory/places` and `directory/labels`, with the modules of the compiler."""
+    """Makes `places`, `names` and `labels` in `directory`, with the modules of the compiler."""
     for part in (ROOT / "compiler").iterdir():
         if part.is_dir():
             (directory / part.name).symlink_to(part)
-    for name, source in (("places", PLACES), ("labels", LABELS)):
+    for name, source in (("places", PLACES), ("names", NAMES), ("labels", LABELS)):
         path = directory / f"{name}.ty"
         path.write_text(source)
         # The compiler starts others, such as the linker. What is wrong is for whoever reads
@@ -520,6 +595,7 @@ def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int
     idle = {
         "server": lambda: in_server(b""),
         "places": lambda: places(deadline, directory / "places", 8, 1),
+        "names": lambda: names(deadline, directory / "names", 1),
         "labels": lambda: labels(deadline, program, 1),
     }
     idle = {name: median(run, runs)[1] for name, run in idle.items()}
@@ -538,6 +614,11 @@ def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int
                 (f"{size // 1024} KiB, {n}", lambda size=size, n=n: places(deadline, directory / "places", size, n))
                 for size, n in ((MIB // 2, 250), (MIB, 500))
             ],
+        ),
+        (
+            "names",
+            "names",
+            [(f"{n:,}", lambda n=n: names(deadline, directory / "names", n)) for n in (5_000, 10_000)],
         ),
         ("labels", "labels", [(f"{n:,}", lambda n=n: labels(deadline, program, n)) for n in (20_000, 40_000)]),
         (
@@ -561,6 +642,14 @@ def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int
             [
                 (f"{n:,}", lambda n=n: reopen(deadline, typhoon, directory / f"open{n}", n))
                 for n in (DOCUMENTS // 2, DOCUMENTS)
+            ],
+        ),
+        (
+            "programs",
+            "server",
+            [
+                (f"{n:,}, {5 * n:,} below", lambda n=n: reopen(deadline, typhoon, directory / f"programs{n}", n, 5 * n))
+                for n in (PROGRAMS // 2, PROGRAMS)
             ],
         ),
         (

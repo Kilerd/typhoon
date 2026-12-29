@@ -130,7 +130,7 @@ impl Play {
         settle(self.session);
         let later = sent(self.session, self.files);
         check_books(self.session);
-        let look = Look.new(self.session.docs, self.session.ledger, self.session.std_sources);
+        let look = Look.new(self.session.docs, self.session.ledger, self.session.answers, self.session.std_sources);
         for root in self.session.jobs.all() {
             check_true(not look.is_outdated(root), f"{root.label} is wrong about the disk");
             check_true(not root.is_in_doubt, f"nobody has reason to doubt {root.label}");
@@ -204,6 +204,27 @@ fn check_books(session: Session) {
     }
     check_text(counts(session.jobs.covered), counts(covered), "how many entries have each file");
     check_text(" ".join(sorted([name for name in astray])), "", "results of no root");
+    check_answers(session);
+}
+
+# The answers are those of the roots that there are, and none is kept twice, nor when no
+# root has it any more.
+fn check_answers(session: Session) {
+    let book = session.answers;
+    let ids = {root.id for root in session.jobs.all()};
+    let roots: dict<str, int> = {};
+    for root in book.by_root {
+        check_true(root in ids, f"answers for {root}, which is no root");
+        for shared in book.by_root[root].values() {
+            let number = f"{shared.number}";
+            roots[number] = roots.get(number, 0) + 1;
+        }
+    }
+    let known: dict<str, int> = {};
+    for shared in book.known.values() {
+        known[f"{shared.number}"] = shared.roots;
+    }
+    check_text(counts(known), counts(roots), "how many roots have each answer");
 }
 
 # Every root with the files it has loaded, below the directory of the test.

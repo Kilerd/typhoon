@@ -326,12 +326,13 @@ impl Loader {
     }
 
     fn follow_user_import(self, imp: ImportDecl, kind: ImportKind, mod_path: str) {
+        # What it names, even if that cannot be imported here.
+        imp.kind = kind;
         let at = self.stack_index(mod_path);
         if at >= 0 {
             self.cycle(at, mod_path, imp.span);
             return;
         }
-        imp.kind = kind;
         if mod_path in self.seen {
             return;
         }

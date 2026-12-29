@@ -1,6 +1,7 @@
 # Self-tests of the language server: modules that come and go on disk while nobody tells.
 # The check that notices has the others looked after as well, whatever they call the module.
 
+import lsp.answers;
 import lsp.tests_play.Play;
 import lsp.tests_play.all_told;
 import lsp.tests_play.body;
@@ -30,9 +31,20 @@ fn root_of(play: Play, name: str) -> Root {
 
 # What it asks for in vain.
 fn missed(play: Play, name: str) -> str {
-    let asked = root_of(play, name).asked;
-    let names = [what for what in asked if not what.endswith(".*") and asked[what] not in ["module", "item"]];
-    return " ".join(sorted(names)).replace(f"{play.files.root}/", "");
+    let root = root_of(play, name);
+    if root.is_gone {
+        return "itself";
+    }
+    let names: set<str> = set();
+    for known in play.session.answers.of(root.id).values() {
+        let imports = known.answers.imports;
+        for path in imports {
+            if imports[path] not in [answers.MODULE, answers.ITEM] {
+                names.add(path);
+            }
+        }
+    }
+    return " ".join(sorted([path for path in names]));
 }
 
 # A module that one program finds may be the one that another has missed.
@@ -110,7 +122,7 @@ fn many_ways(files: Files) -> Result<None, str> {
     want_text(missed(play, "c.ty"), "pkg.v.f", "an item")?;
     want_text(missed(play, "sub/d.ty"), "w", "further up")?;
     want_text(missed(play, "a.ty"), "", "nothing")?;
-    want(len(play.session.jobs.all()[-1].asked) == 0, "nor can a document that is no file import any")?;
+    want(len(play.session.answers.of(play.session.jobs.all()[-1].id)) == 0, "nor can a document that is no file import any")?;
     files.make(["pkg/", "elsewhere.ty = " + body("return")])?;
     let mut version = 1;
     for change in [
@@ -141,7 +153,7 @@ fn own_file(files: Files) -> Result<None, str> {
     files.remove("b.ty")?;
     play.session.files_changed(0);
     let _ = play.told();
-    want_text(missed(play, "b.ty"), "b.ty", "its own file")?;
+    want_text(missed(play, "b.ty"), "itself", "its own file")?;
     files.write("b.ty", "pub fn f() {}\n")?;
     play.put("a.ty", 2, importing("b"));
     return want_text(play.told(), " => a.ty@2: \nb.ty: 0:0 this program has no `main` function", "back again");

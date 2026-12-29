@@ -151,19 +151,11 @@ fn find_first_byte(raw: bytes, target: int) -> int {
     return -1;
 }
 
-fn has_entry_named(entries: list<DirEntry>, name: str) -> bool {
-    for entry in entries {
-        if entry.name == name {
-            return True;
-        }
-    }
-    return False;
-}
-
 # What the directory `dir` has of `files`: those directly in it, and the directories on
 # the way to the others.
 fn entries_below(files: dict<str, str>, dir: str) -> list<DirEntry> {
     let entries: list<DirEntry> = [];
+    let names: set<str> = set();
     for file in sorted(files.keys()) {
         let rest = strip_dir_prefix(file, dir);
         if rest is None {
@@ -180,7 +172,8 @@ fn entries_below(files: dict<str, str>, dir: str) -> list<DirEntry> {
         if name == "" or name == "." or name == ".." {
             continue;
         }
-        if not has_entry_named(entries, name) {
+        if name not in names {
+            names.add(name);
             entries.append(DirEntry(name=name, kind=kind));
         }
     }
@@ -329,9 +322,10 @@ impl OverlayProvider {
         if on_disk is Err {
             return if len(opened) == 0 { Err(on_disk) } else { Ok(opened) };
         }
+        let names = {entry.name for entry in opened};
         let entries: list<DirEntry> = [];
         for entry in on_disk {
-            if not has_entry_named(opened, entry.name) {
+            if entry.name not in names {
                 let kind = if entry.kind == "D" { EntryKind.Dir } else { EntryKind.File };
                 entries.append(DirEntry(name=entry.name, kind=kind));
             }

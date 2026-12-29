@@ -8,6 +8,8 @@ import loader.mod as loader_mod;
 import loader.provider.OverlayProvider;
 import loader.provider.SourceProvider;
 import loader.resolve.first_invalid_segment;
+import lsp.answers;
+import lsp.answers.Answers;
 import lsp.diagnostics;
 import lsp.diagnostics.FileTable;
 import lsp.diagnostics.RawDiagnostic;
@@ -24,10 +26,6 @@ import sema.pipeline.CheckOptions;
 import stdsrc.mod.StdSources;
 import support.path as path_util;
 
-# What an `import` leads to: the module of that name, or an item of the one above.
-pub const MODULE: str = "module";
-pub const ITEM: str = "item";
-
 # How every file of the standard library is called.
 const STD: str = "<std>/";
 
@@ -37,10 +35,10 @@ pub struct Outcome {
     # Which file each path was that was loaded, by the same. Without the file of a `File`
     # itself: that is the open document, and says nothing about what is at the path.
     paths: dict<str, str>
-    # What else was asked about the files of the project, and the answers. For the path in each
-    # `import` that is `MODULE`, `ITEM`, or why it leads to nothing, and for `a.*` the modules
-    # below the module `a`. If the root itself cannot be read, there is only its path.
-    asked: dict<str, str>
+    # What else was asked about the files of the project, for each module by its path.
+    answers: dict<str, Answers>
+    # Whether the root itself cannot be read. Then there is nothing else.
+    is_gone: bool
     # How many diagnostics that is, before any limit.
     found: int
     # Of what the root says itself, for the log.
@@ -57,7 +55,7 @@ struct Run {
     sources: source_map.SourceMap
     diags: diag_types.DiagnosticBag
     dir: str
-    asked: dict<str, str>
+    answers: dict<str, Answers>
 }
 
 impl Run {
@@ -110,7 +108,7 @@ impl Run {
         let modules = self.load()?;
         # A document that is no file does not look for any module.
         if self.root.kind != RootKind.Text {
-            self.note_imports(modules);
+            self.note_answers(modules);
         }
         if self.diags.has_errors() {
             return Ok(None);
@@ -123,34 +121,34 @@ impl Run {
         return Ok(None);
     }
 
-    # Fills in `asked`, with what the loader has found out.
-    fn note_imports(self, modules: list<ParsedModule>) {
+    # Fills in `answers`, with what the loader has found out.
+    fn note_answers(self, modules: list<ParsedModule>) {
         # What is said about each place. If a module cannot be found or read, that is the path
-        # in the `import`; if it closes a circle, the whole of it.
+        # in the `import`.
         let said: dict<tuple<int, int, int>, str> = {};
         for diag in self.diags.items {
             if len(diag.labels) > 0 {
                 said[diag.labels[0].span] = words_of(diag);
             }
         }
-        let loaded = {parsed.path for parsed in modules};
         for parsed in modules {
             if parsed.is_std {
                 continue;
             }
-            self.asked[f"{parsed.path}.*"] = " ".join(parsed.submodules);
+            let imports: dict<str, str> = {};
             for item in parsed.module.imports {
                 # The answer to these is the same whatever there is on disk.
                 if item.path.first().as_str() == "std" or first_invalid_segment(item.path) is not None {
                     continue;
                 }
-                let name = item.path.text();
-                let mut found = if name in loaded { MODULE } else { ITEM };
-                if item.kind == ImportKind.Unresolved {
-                    found = said.get(item.path.span(), found);
-                }
-                self.asked[name] = found;
+                let found = match item.kind {
+                    ImportKind.Module => { answers.MODULE }
+                    ImportKind.Item => { answers.ITEM }
+                    _ => { said.get(item.path.span(), "") }
+                };
+                imports[item.path.text()] = found;
             }
+            self.answers[parsed.path] = Answers(imports=imports, below=answers.text_of(parsed.submodules));
         }
     }
 
@@ -196,7 +194,7 @@ fn stamp_of(docs: Documents, id: str, text: str) -> Stamp {
 # Checks `root`. An entry file that cannot be read has nothing wrong in it that could be
 # shown anywhere, so that only leaves a note.
 pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outcome {
-    let asked: dict<str, str> = {};
+    let told: dict<str, Answers> = {};
     let run = Run(
         root=root,
         docs=docs,
@@ -205,7 +203,7 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
         sources=source_map.SourceMap.new(),
         diags=diag_types.DiagnosticBag.new(),
         dir=path_util.parent(root.logical),
-        asked=asked,
+        answers=told,
     );
     if root.kind == RootKind.File {
         # It is the open document that is checked, whatever is at its path by now.
@@ -217,7 +215,7 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
     let notes = run.files.disk.notes;
     if ended is Err {
         notes.append(f"cannot read {root.label}: {ended}");
-        return Outcome(files=files, paths=paths, asked={root.logical: ""}, found=0, dir=run.dir, notes=notes);
+        return Outcome(files=files, paths=paths, answers={}, is_gone=True, found=0, dir=run.dir, notes=notes);
     }
     let table = run.table();
     let mut entry = "";
@@ -243,5 +241,13 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
         files[id].items.append(item);
     }
     let found = len(run.diags.items);
-    return Outcome(files=files, paths=paths, asked=run.asked, found=found, dir=run.dir, notes=notes);
+    return Outcome(
+        files=files,
+        paths=paths,
+        answers=run.answers,
+        is_gone=False,
+        found=found,
+        dir=run.dir,
+        notes=notes,
+    );
 }
