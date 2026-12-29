@@ -2,9 +2,9 @@
 
 - **RFC Number**: 0019
 - **Title**: Pattern Matching Ergonomics
-- **Status**: Draft
+- **Status**: Accepted
 - **Start Date**: 2026-12-29
-- **Decision Date**: Pending decision
+- **Decision Date**: 2026-12-29
 - **Depends on**: RFC-0002 (Accepted, [#54](https://github.com/Kilerd/typhoon/pull/54)), RFC-0003 (Accepted, [#57](https://github.com/Kilerd/typhoon/pull/57)), RFC-0004 (Accepted, [#59](https://github.com/Kilerd/typhoon/pull/59)), RFC-0008 (Accepted, [#72](https://github.com/Kilerd/typhoon/pull/72)), RFC-0015 (Accepted, [#119](https://github.com/Kilerd/typhoon/pull/119)), RFC-0018 (Accepted, [#142](https://github.com/Kilerd/typhoon/pull/142))
 - **Extends**: `RFC-0008` §4.1 #2 and §4.4 (`match_arm`, `match_body`); `RFC-0015` §4.3 #1, §4.4 #3, §4.6 and §4.7 (`if_chain`, arm separators, value positions). It takes up `RFC-0008` §4.12 (guards, `if let`, `while let`) and `RFC-0015` §4.15 (`Pat => expr,`). §4.1 lists every affected rule
 - **Related**: RFC-0016 (Compile-Time Reflection, Accepted, [#129](https://github.com/Kilerd/typhoon/pull/129)), whose `const match` and `const if` do not change
@@ -22,7 +22,7 @@ This RFC adds four forms to Typhoon's pattern matching. All of them reuse the pa
 
 Every new form is a syntax error today, so no accepted program changes its meaning. Nothing is added to HIR, to code generation, to the runtime or to its ABI (§4.11–§4.12).
 
-Alternatives are compared in §6. The decisions to confirm are in §7, and the decision record is in §8.
+Alternatives are compared in §6. §7 lists the four questions that were decided, and §8 records the decision.
 
 ## 2. Motivation
 
@@ -710,7 +710,7 @@ This section describes the intended implementation. §4.4–§4.7 define the beh
 
 ## 7. Unresolved questions
 
-This RFC is a **Draft**. These decisions are to be confirmed before it is accepted:
+All four questions below were resolved on 2026-12-29 (see §8; trade-offs in §6):
 
 1. **Coverage of guarded arms (§6.1)**: **A1 (Recommended)** they cover nothing, constant guards included.
 2. **Expression arms (§6.2, §6.3)**: **B1 + C1 (Recommended)** expressions only, a required `,` except after the last arm, and `=> {` is always a block, vs. **B2** also `=> return e,`.
@@ -729,7 +729,7 @@ This RFC is a **Draft**. These decisions are to be confirmed before it is accept
 
 | Field | Value |
 |---|---|
-| **Date** | Pending decision |
-| **Status** | Draft |
-| **Outcome** | Pending maintainer decision on questions 1–4 (§7). |
-| **Decision rationale** | Pending review. |
+| **Date** | 2026-12-29 |
+| **Status** | Accepted |
+| **Outcome** | Accepted with the recommended option for all four questions: (1) a guarded arm covers nothing for exhaustiveness, also when its guard is a constant such as `if True` (§6.1 Option **A1**); (2) an expression arm `Pat => expr,` takes an expression only, not `=> return e,`; the `,` is required except after the last arm, and `=> {` always starts a block (§6.2 Option **B1**, §6.3 Option **C1**); (3) a pattern that always matches is an error in `if let` and `while let`. A bare name matches any value, `None` included, exactly as in `match`, so `if let v = maybe` is rejected, with a help that shows `is not None` (§6.4 Option **D1**); (4) `and` and `or` at the top level after the subject of `if let` or `while let` are errors, which reserves them for chains (§6.5 Option **E1**). |
+| **Decision rationale** | Approved by the maintainer on 2026-12-29 with all recommended options. A pattern keeps one meaning in `match`, `if let` and `while let`, and `T \| None` keeps its own tool, `is not None`. The stricter choices leave room: `=> return e,`, the pattern `v?` and chains can be added later without changing accepted programs. The points under *To verify during implementation* in §7 remain open: the implementation PRs report them, and a finding that contradicts this RFC reopens the corresponding detail. |
