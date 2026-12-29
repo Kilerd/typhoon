@@ -55,6 +55,7 @@ fn tree_line(types: TypeArena, pats: list<Pat>, ty: int) -> str {
 fn push_cases(node: Node, out: list<int>) {
     match node {
         Node.Leaf(..) => {}
+        Node.Guard(otherwise=otherwise, ..) => { push_cases(otherwise, out); }
         Node.Test(cases=cases, default=default, ..) => {
             out.append(len(cases));
             for one in cases {

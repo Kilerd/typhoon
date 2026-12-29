@@ -1,0 +1,287 @@
+# `if let` (RFC-0019 §4.6): a statement and a value, wherever an `if` is one,
+# in chains that mix `let` and plain conditions. The subject runs once and does
+# not see the new names, which are gone after the block. Both branches count
+# for definite assignment, and a plain condition narrows the rest of the chain.
+# milestone: M4
+# expect: 3.0 3.0 0.0
+# expect: 43
+# expect: subject
+# expect: once
+# expect: subject
+# expect: other
+# expect: inner 4
+# expect: outer Ok(4)
+# expect: outer Err("bad")
+# expect: k=v, no entry
+# expect: v1 v2
+# expect: v3
+# expect: e e
+# expect: bad
+# expect: 1 20 300 4000 0
+# expect: none, five, 6 is big, 2 is small
+# expect: 9 8 13 0
+# expect: tail 1 never None
+# expect: 7 9 0
+# expect: deep 3, not higher, shallow
+# expect: shallow, point, end
+# expect: braces 1, braces 2, none
+# expect: True 1, True 2, False
+# expect: [1, 3] {"a": 1}
+# expect: 1 2 0
+# expect: Ok(6) Err("bad") Ok(-1)
+# expect: 5 7 8
+# expect: three
+# expect: after
+
+union Shape {
+    Point
+    Circle(float)
+    Rect(w: float, h: float)
+}
+
+fn width(shape: Shape) -> float {
+    if let Shape.Rect(w=w, ..) = shape {
+        w
+    } else if let Shape.Circle(r) = shape {
+        2.0 * r
+    } else {
+        0.0
+    }
+}
+
+fn once() -> Result<int, str> {
+    print("subject");
+    return Ok(1);
+}
+
+fn shadow(r: Result<int, str>) {
+    if let Ok(r) = r {
+        print(f"inner {r}");
+    }
+    print(f"outer {r}");
+}
+
+fn first_entry(table: dict<str, str>) -> tuple<str, str> | None {
+    for pair in table.items() {
+        return pair;
+    }
+    return None;
+}
+
+fn entry(table: dict<str, str>) -> str {
+    if let (key, value) = first_entry(table) {
+        return f"{key}={value}";
+    }
+    return "no entry";
+}
+
+# The four places where a value may be: `let`, an assignment, `return` and a tail.
+fn places(r: Result<int, str>) -> str {
+    let a = if let Ok(v) = r { f"v{v}" } else { "e" };
+    let mut b = "";
+    b = if let Ok(v) = r { f"v{v + 1}" } else { "e" };
+    print(a, b);
+    if b == "e" {
+        return if let Err(e) = r { e } else { "never" };
+    }
+    if let Ok(v) = r { f"v{v + 2}" } else { "never" }
+}
+
+# Plain and `let` conditions in turn, and one value for all of them.
+fn chain(n: int, r: Result<int, str>, s: Shape) -> int {
+    let v = if n == 1 {
+        1
+    } else if let Ok(20) = r {
+        20
+    } else if n == 3 {
+        300
+    } else if let Shape.Circle(_) = s {
+        4000
+    } else {
+        0
+    };
+    v
+}
+
+# A `let` condition narrows nothing, and a plain one what comes after it, across it.
+fn narrowed(o: int | None) -> str {
+    if o is None {
+        "none"
+    } else if let 5 = o {
+        "five"
+    } else if o > 5 {
+        f"{o + 0} is big"
+    } else {
+        f"{o + 0} is small"
+    }
+}
+
+fn assigned(r: Result<int, str>, n: int) -> int {
+    let out: int;
+    if let Ok(v) = r {
+        out = v;
+    } else if n > 0 {
+        out = n;
+    } else if let -1 = n {
+        out = 13;
+    } else {
+        return 0;
+    }
+    return out;
+}
+
+# The tail of a body, with a value only in some branches.
+fn tail(r: Result<int, str>) -> str | None {
+    if let Ok(v) = r {
+        f"tail {v}"
+    } else if let Err("never") = r {
+        return "never";
+    } else {
+        None
+    }
+}
+
+fn reassigned(r: Result<int, str>) -> int {
+    if let Ok(mut v) = r {
+        while v < 7 {
+            v += 1;
+        }
+        return v;
+    }
+    return 0;
+}
+
+# Nested patterns, and one `if let` in another.
+fn deep(r: Result<Shape | None, str>) -> str {
+    if let Ok(Shape.Rect(w=w, h=h)) = r {
+        if let (True, n) = (h > w, int(w)) {
+            return f"deep {n}";
+        }
+        return "not higher";
+    } else if let Ok(None) | Err("shallow") = r {
+        return "shallow";
+    } else if let Ok(Shape.Point) = r {
+        return "point";
+    }
+    return "end";
+}
+
+# A value may start with a `{`, also before the one of the block.
+fn braced(n: int) -> str {
+    if let True = {1: n}[1] > 2 {
+        return "braces 1";
+    } else if let 7 = {n: n + 5}[n] {
+        return "braces 2";
+    }
+    return "none";
+}
+
+# `not` and comparisons are part of the value; `and` and `or` need parentheses.
+fn bools(a: bool, n: int) -> str {
+    if let True = not a {
+        return "False";
+    }
+    if let (True, m) = (a and n > 0, n) {
+        return f"True {m}";
+    }
+    return if let False = (a or n > 0) { "never" } else { "True 2" };
+}
+
+# In a loop, where a branch goes on or leaves it.
+fn odd(xs: list<int | None>) -> list<int> {
+    let out: list<int> = [];
+    for x in xs {
+        if x is None {
+            continue;
+        }
+        if let 1 = x % 2 {
+            out.append(x);
+        } else if let 100 = x {
+            break;
+        }
+    }
+    return out;
+}
+
+# An empty block, and a block that is only a statement.
+fn emptied(table: dict<str, int>) {
+    if let 2 = len(table) {
+        let _ = table.pop("b");
+    } else if let 0 = len(table) {
+    } else {
+        table["c"] = 3;
+    }
+}
+
+# A value that is an `if let` in a branch of another, and one in a `match`.
+fn nested(r: Result<int, str>, s: Result<int, str>) -> int {
+    if let Ok(a) = r {
+        if let Ok(b) = s { a * 0 + b } else { 1 }
+    } else {
+        match s {
+            Ok(_) => 2,
+            Err(_) => if let Err("zero") = r { 0 } else { 9 },
+        }
+    }
+}
+
+# A `?` in the value leaves the function.
+fn tried(r: Result<int, str>) -> Result<int, str> {
+    if let 5 = r? {
+        return Ok(6);
+    }
+    return Ok(-1);
+}
+
+# What the branches that go on know about a local is known after the chain.
+fn joined(o: int | None, r: Result<int, str>) -> int {
+    if o is None {
+        return 5;
+    } else if let Err(_) = r {
+        return o + 6;
+    } else if let Ok(2) = r {
+        print(o + 1);
+    }
+    return o + 7;
+}
+
+fn main() {
+    let rect = Shape.Rect(w=3.0, h=4.0);
+    print(width(rect), width(Shape.Circle(1.5)), width(Shape.Point));
+    if let Ok(n) = int.parse("42") {
+        print(n + 1);
+    }
+    if let Ok(1) = once() {
+        print("once");
+    }
+    if let Err(_) | Ok(2) = once() {
+        print("never");
+    } else {
+        print("other");
+    }
+    shadow(Ok(4));
+    shadow(Err("bad"));
+    print(f"{entry({'k': 'v'})}, {entry({})}");
+    print(places(Ok(1)));
+    print(places(Err("bad")));
+    let round = Shape.Circle(1.0);
+    let firsts = f"{chain(1, Ok(20), round)} {chain(2, Ok(20), round)} {chain(3, Ok(3), round)}";
+    print(firsts, chain(4, Err("x"), round), chain(4, Ok(4), rect));
+    print(f"{narrowed(None)}, {narrowed(5)}, {narrowed(6)}, {narrowed(2)}");
+    print(assigned(Ok(9), 8), assigned(Err("x"), 8), assigned(Err("x"), -1), assigned(Err("x"), 0));
+    print(tail(Ok(1)), tail(Err("never")), tail(Err("x")));
+    print(reassigned(Ok(2)), reassigned(Ok(9)), reassigned(Err("x")));
+    let low = Shape.Rect(w=3.0, h=2.0);
+    print(f"{deep(Ok(rect))}, {deep(Ok(low))}, {deep(Ok(None))}");
+    print(f"{deep(Err('shallow'))}, {deep(Ok(Shape.Point))}, {deep(Err('x'))}");
+    print(f"{braced(3)}, {braced(2)}, {braced(1)}");
+    print(f"{bools(True, 1)}, {bools(True, 0)}, {bools(False, 1)}");
+    let table = {"a": 1, "b": 2};
+    emptied(table);
+    print(odd([1, None, 2, 3, 100, 5]), table);
+    print(nested(Ok(1), Ok(1)), nested(Err("x"), Ok(1)), nested(Err("zero"), Err("x")));
+    print(tried(Ok(5)), tried(Err("bad")), tried(Ok(4)));
+    print(joined(None, Err("x")), joined(1, Err("x")), joined(1, Ok(1)));
+    if let 3 = len([1, 2, 3]) { print("three"); };
+    print("after");
+}

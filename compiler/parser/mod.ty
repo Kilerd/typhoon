@@ -18,6 +18,7 @@ import parser.imports;
 import parser.imports.TopDecl;
 import parser.items;
 import parser.items_decl;
+import parser.let_cond;
 import parser.match_stmt;
 import parser.meta_exprs;
 import parser.recovery;

@@ -172,13 +172,14 @@ fn if_chain(
     }
 }
 
-# The subject and the arms of a `match`; each arm body sees the names its
-# pattern binds.
+# The subject and the arms of a `match`; the guard and the body of each arm see the
+# names its pattern binds.
 fn match_parts(q: Qualify, subject: Expr, arms: list<MatchArm>) {
     q.expr(subject);
     for arm in arms {
         let mark = q.locals.mark();
         qualify_pattern(q, arm.pattern);
+        q.opt_expr(arm.guard);
         q.block(arm.body);
         q.locals.restore(mark);
     }

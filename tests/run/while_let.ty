@@ -1,0 +1,213 @@
+# `while let` (RFC-0019 §4.7): the value runs before every iteration, also
+# after a `continue`, and the loop ends the first time the pattern does not
+# match. `break` and `continue` target it, the bindings are new each time, and
+# what the body does to a local is forgotten where the value is read again.
+# milestone: M4
+# expect: 3
+# expect: 1
+# expect: 0
+# expect: steps 5
+# expect: never ran 0
+# expect: a1 a2 b1 b2
+# expect: 0-0 0-1 1-0 1-1 2-0
+# expect: Ok(6) Err("empty") Err("stop")
+# expect: 11 12 13
+# expect: 3 1
+# expect: 5, None
+# expect: None
+# expect: 7
+# expect: [3, 2, 1]
+# expect: x3 x1
+# expect: 9 21
+
+union Step {
+    Next(int)
+    Done
+}
+
+struct Countdown {
+    left: int
+    steps: int
+}
+
+impl Countdown {
+    fn step(self) -> Step {
+        self.steps += 1;
+        if self.left == 0 {
+            return Step.Done;
+        }
+        self.left -= 1;
+        return Step.Next(self.left);
+    }
+
+    fn tried(self) -> Result<Step, str> {
+        if self.left == 2 {
+            return Err("stop");
+        }
+        return Ok(self.step());
+    }
+}
+
+fn countdown(left: int) -> Countdown {
+    return Countdown(left=left, steps=0);
+}
+
+# Two loops, one in the other: each jump is that of the innermost one.
+fn loops() -> str {
+    let out: list<str> = [];
+    let outer = countdown(3);
+    while let Step.Next(_) = outer.step() {
+        let inner = countdown(9);
+        while let Step.Next(n) = inner.step() {
+            if n == 8 {
+                continue;
+            }
+            let row = 2 - outer.left;
+            out.append(f"{row}-{7 - n}");
+            if row == 2 or n == 6 {
+                break;
+            }
+        }
+    }
+    return " ".join(out);
+}
+
+# In a `for`, and a `for` in it.
+fn letters() -> str {
+    let out: list<str> = [];
+    for name in ["a", "b"] {
+        let c = countdown(1);
+        while let Step.Next(_) = c.step() {
+            for i in range(9) {
+                if i == 0 {
+                    continue;
+                }
+                if i == 3 {
+                    break;
+                }
+                out.append(f"{name}{i}");
+            }
+        }
+    }
+    return " ".join(out);
+}
+
+# A `?` in the value, and a `return` in the body.
+fn sum(c: Countdown) -> Result<int, str> {
+    let mut total = 0;
+    while let Step.Next(n) = c.tried()? {
+        total += n;
+        if total == 6 {
+            return Ok(total);
+        }
+    }
+    if total == 0 {
+        return Err("empty");
+    }
+    return Ok(total);
+}
+
+# A `mut` binding is new in each iteration, and is not what the value reads.
+fn changed() {
+    let mut n = 0;
+    let out: list<int> = [];
+    while let (True, mut m) = (n < 3, n) {
+        m += 11;
+        out.append(m);
+        n += 1;
+    }
+    print(out[0], out[1], out[2]);
+}
+
+# A body that binds the name of a local, and one that assigns it.
+fn names() {
+    let mut n = 5;
+    let mut runs = 0;
+    while let 5 | 6 = n {
+        let n = 1;
+        runs += n;
+        if runs == 3 {
+            break;
+        }
+    }
+    while let 5 = n {
+        n = 1;
+    }
+    print(runs, n);
+}
+
+# The body may set a local to `None`, so its narrowing does not reach the value.
+fn narrowed(first: int | None) -> str {
+    let mut o = first;
+    if o is None {
+        return "None";
+    }
+    let start = o;
+    while let 5 | 6 = o {
+        o = None;
+    }
+    return if o is None { f"{start}, None" } else { f"{o}" };
+}
+
+# Two parts of one value, one of which decides.
+fn popped(xs: list<int>) -> list<int> {
+    let out: list<int> = [];
+    while let (True, n) = (len(xs) > 0, len(xs)) {
+        out.append(n);
+        let _ = xs.pop();
+    }
+    return out;
+}
+
+# Allocates in the value, in the bindings and in the body.
+fn texts() -> str {
+    let mut out = "";
+    let c = countdown(4);
+    while let (Step.Next(n), text) = (c.step(), f"x{c.left}") {
+        if let 1 = n % 2 {
+            out = if out == "" { text } else { f"{out} {text}" };
+        }
+    }
+    return out;
+}
+
+# The value starts with a brace.
+fn braced() {
+    let mut n = 1;
+    while let 1 | 2 | 3 | 4 | 5 | 6 = {1: n}[1] {
+        n += 4;
+    }
+    let mut total = 0;
+    while let True = not (total > 20) {
+        total += 7;
+    }
+    print(n, total);
+}
+
+fn main() {
+    let c = countdown(4);
+    while let Step.Next(n) = c.step() {
+        if n == 2 {
+            continue;
+        }
+        print(n);
+    }
+    print("steps", c.steps);
+    let done = countdown(0);
+    let mut runs = 0;
+    while let Step.Next(_) = done.step() {
+        runs += 1;
+    }
+    print("never ran", runs);
+    print(letters());
+    print(loops());
+    print(sum(countdown(7)), sum(countdown(0)), sum(countdown(3)));
+    changed();
+    names();
+    print(narrowed(5));
+    print(narrowed(None));
+    print(narrowed(7));
+    print(popped([7, 7, 7]));
+    print(texts());
+    braced();
+}

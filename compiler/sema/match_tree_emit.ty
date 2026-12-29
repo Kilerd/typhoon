@@ -5,6 +5,8 @@
 # inline there. An arm that several leaves reach (through `|`, or patterns that overlap) is not
 # emitted on each of them: each stores the arm's bindings and the arm's index in the hidden
 # `match.arm`, and one `switch` after the tree runs the body, so every arm body is emitted once.
+# An arm with a guard is reached once: it runs inline under an `if` whose `else` is the tree of the
+# arms after it.
 #
 # Each arm body is one `Group`, so that what is not in one is the tree's own code.
 #
@@ -32,14 +34,16 @@ import sema.types_defs.TypeKind;
 #
 # `types` has the type of each occurrence, `values` its value, once the case that reads it has
 # stored it, and `locals` the hidden local a case reads it into, once declared. `inline` has the
-# bodies of the arms one leaf reaches, and `bindings` the locals of each arm's bindings. `chosen`
-# holds the index of the arm a path through the tree chose, for the arms several paths reach.
+# bodies of the arms one leaf reaches, `bindings` the locals of each arm's bindings, and `guards` the
+# condition of each arm's guard. `chosen` holds the index of the arm a path through the tree chose,
+# for the arms several paths reach.
 struct Emission {
     types: list<int>
     values: list<HirExpr | None>
     locals: list<int | None>
     inline: list<HirBlock | None>
     bindings: list<list<int>>
+    guards: list<HirExpr | None>
     chosen: int | None
     span: tuple<int, int, int>
 }
@@ -87,6 +91,7 @@ impl TreeEmission for Checker {
             locals=[None for _ in tree.occurrences],
             inline=inline,
             bindings=[arm.locals for arm in arms],
+            guards=[arm.guard for arm in arms],
             chosen=chosen,
             span=span,
         );
@@ -106,15 +111,17 @@ impl TreeEmission for Checker {
 fn emit_node(c: Checker, node: Node, em: Emission) -> list<HirStmt> {
     match node {
         Node.Leaf(arm=arm, binds=binds) => { return emit_leaf(c, arm, binds, em); }
+        Node.Guard(arm=arm, binds=binds, otherwise=otherwise) => {
+            return emit_guard(c, arm, binds, otherwise, em);
+        }
         Node.Test(at=at, cases=cases, default=default) => {
             return emit_test(c, at, cases, default, em);
         }
     }
 }
 
-# The leaf of `arm`: its bindings stored from the occurrences of `binds`, then its body, or its
-# index for the `switch` after the tree.
-fn emit_leaf(
+# The bindings of `arm` stored from the occurrences of `binds`.
+fn store_binds(
     c: Checker,
     arm: int,
     binds: list<tuple<int, int>>,
@@ -126,6 +133,42 @@ fn emit_leaf(
         let target = em.bindings[arm][binding];
         stmts.append(hir_build.assign(target, c.binding_value(target, em.value(occ))));
     }
+    return stmts;
+}
+
+# `arm`, whose pattern matched, as far as its guard holds: its bindings stored, then an `if` that
+# runs its body, or `otherwise`.
+fn emit_guard(
+    c: Checker,
+    arm: int,
+    binds: list<tuple<int, int>>,
+    otherwise: Node,
+    em: Emission,
+) -> list<HirStmt> {
+    let stmts = store_binds(c, arm, binds, em);
+    let guard = em.guards[arm];
+    if guard is None {
+        panic("a guard that the arm does not have")
+    }
+    let body = em.inline[arm];
+    if body is None {
+        panic("an arm with a guard is reached once")
+    }
+    let then = HirBlock(stmts=[HirStmt.Group(body)]);
+    let rest = HirBlock(stmts=emit_node(c, otherwise, em));
+    stmts.append(HirStmt.If(cond=guard, then=then, else_=rest));
+    return stmts;
+}
+
+# The leaf of `arm`: its bindings stored from the occurrences of `binds`, then its body, or its
+# index for the `switch` after the tree.
+fn emit_leaf(
+    c: Checker,
+    arm: int,
+    binds: list<tuple<int, int>>,
+    em: Emission,
+) -> list<HirStmt> {
+    let stmts = store_binds(c, arm, binds, em);
     let body = em.inline[arm];
     let chosen = em.chosen;
     if body is not None {

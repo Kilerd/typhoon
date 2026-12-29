@@ -3,6 +3,7 @@
 
 import ast.items.FnDecl;
 import ast.nodes.MatchArm;
+import ast.nodes.MatchOrigin;
 import ast.nodes.StmtKind;
 import diag.source_map;
 import diag.types as diag_types;
@@ -92,7 +93,8 @@ pub fn arm_texts(files: list<tuple<str, list<str>>>) -> list<str> {
         if found is not None {
             for arm in found[0] {
                 let u = Usefulness.new().expect("room for no arms");
-                let checked = c.check_arm_pattern(arm.pattern, c.sigs[id].params[0].ty, u);
+                let ty = c.sigs[id].params[0].ty;
+                let checked = c.check_arm_pattern(arm.pattern, MatchOrigin.Match, ty, u);
                 out.append(s4b_tests_arms.arm_text(c.types, checked.expect("a small pattern")));
             }
         }
@@ -220,15 +222,15 @@ fn judge_arms(
     let start = c.diags.len();
     let usefulness = Usefulness.with_limit(limit);
     if usefulness is Err {
-        c.report_too_complex(at);
+        c.report_too_complex(at, MatchOrigin.Match);
         return TOO_COMPLEX;
     }
-    let found = matching.check_arm_patterns(c, arms, ty, at, usefulness);
+    let found = matching.check_arm_patterns(c, arms, MatchOrigin.Match, ty, at, usefulness);
     if found is Err {
         while c.diags.len() > start {
             let _ = c.diags.items.pop();
         }
-        c.report_too_complex(at);
+        c.report_too_complex(at, MatchOrigin.Match);
         return TOO_COMPLEX;
     }
     for report in found.found {

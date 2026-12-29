@@ -13,6 +13,7 @@ import ast.nodes.ElifBranch;
 import ast.nodes.Expr;
 import ast.nodes.ExprKind;
 import ast.nodes.MatchArm;
+import ast.nodes.MatchOrigin;
 import ast.nodes.ReflectExpr;
 import ast.nodes.ReflectStmt;
 import ast.nodes.Stmt;
@@ -70,6 +71,15 @@ impl Context {
             Context.Target(..) | Context.NoTarget => { return False; }
         }
     }
+}
+
+# Where the tail of a block stands, for the fixes that diagnostics about it suggest: after
+# what else is in its block, as all there is in the block of a `match` arm,
+# `P => { e }`, or without braces, `P => e,`.
+pub enum TailPlace {
+    Block
+    ArmBlock
+    Arm
 }
 
 # A checked block. `block` has its statements, without the store of its value.
@@ -138,11 +148,12 @@ pub struct MatchTail {
 }
 
 # One arm of a checked `match`, whose value is not stored yet: its pattern, the local
-# of each binding, in binding order, and its body.
+# of each binding, in binding order, its body, and the condition of its guard.
 pub struct ArmValue {
     pat: Pat
     locals: list<int>
     body: Checked
+    guard: HirExpr | None = None
 }
 
 # A checked `const match x as v(payload)`: `subject` is `x`, which is stored in the hidden
@@ -187,6 +198,18 @@ impl Checked {
     pub fn bare(outcome: Outcome) -> Self {
         return Checked(block=HirBlock.empty(), outcome=outcome);
     }
+
+    # The checked arms of a `match`, now that the type of the value they give is known to
+    # be `ty`.
+    pub fn typed(self, ty: int) -> Checked {
+        match self.outcome {
+            Outcome.Value(tail=Tail.Match(tail), ..) => {
+                let outcome = Outcome.Value(tail=Tail.Match(tail), ty=ty);
+                return Checked(block=self.block, outcome=outcome);
+            }
+            _ => { return self; }
+        }
+    }
 }
 
 impl Tail {
@@ -216,7 +239,8 @@ pub fn into_stmt(block: HirBlock) -> HirStmt | None {
 
 # The parts of an `if` chain, from a statement or an expression. `next` is the
 # index of its first `else if` in `elifs`, and `span` reaches from `if` to the end
-# of the last block.
+# of the last block. `inline` is whether the `if` is the value of an arm without
+# braces, `P => if ...,`.
 pub struct IfParts {
     cond: Expr
     then: Block
@@ -224,6 +248,7 @@ pub struct IfParts {
     next: int
     else_: Block | None
     span: tuple<int, int, int>
+    inline: bool = False
 }
 
 impl IfParts {
@@ -248,12 +273,43 @@ impl IfParts {
 }
 
 # The parts of a `match`, from a statement or an expression: `keyword` is where
-# exhaustiveness errors point, `span` reaches to its closing `}`.
+# exhaustiveness errors point, `span` reaches to its closing `}`. Those of an `if let`
+# or a `while let` have that as their `origin`, and `inline` means what it does in
+# `IfParts`.
 pub struct MatchParts {
     subject: Expr
     arms: list<MatchArm>
+    origin: MatchOrigin
     keyword: tuple<int, int, int>
     span: tuple<int, int, int>
+    inline: bool = False
+}
+
+impl MatchParts {
+    # What the diagnostics about it call it.
+    pub fn construct(self) -> Construct {
+        match self.origin {
+            MatchOrigin.Match => { return Construct.Match; }
+            MatchOrigin.IfLet(..) | MatchOrigin.WhileLet => { return Construct.If; }
+        }
+    }
+
+    # The block after the `else` of an `if let`, when it has one.
+    pub fn else_block(self) -> Block | None {
+        match self.origin {
+            MatchOrigin.IfLet(has_else=True) => { return self.arms[1].body; }
+            _ => { return None; }
+        }
+    }
+
+    # What drops the values of its arms when it is a statement.
+    pub fn discarded(self) -> Discarded {
+        match self.origin {
+            MatchOrigin.Match => { return Discarded.MatchArm; }
+            MatchOrigin.IfLet(..) => { return Discarded.If; }
+            MatchOrigin.WhileLet => { return Discarded.While; }
+        }
+    }
 }
 
 # A compile-time construct that produces a value.
@@ -290,10 +346,19 @@ impl Branching {
         }
     }
 
+    # Records that it is the value of an arm without braces.
+    pub fn mark_inline(self) {
+        match self {
+            Branching.If(parts) => { parts.inline = True; }
+            Branching.Match(parts) => { parts.inline = True; }
+            Branching.Reflect(_) => {}
+        }
+    }
+
     pub fn construct(self) -> Construct {
         match self {
             Branching.If(_) => { return Construct.If; }
-            Branching.Match(_) => { return Construct.Match; }
+            Branching.Match(parts) => { return parts.construct(); }
             Branching.Reflect(ReflectValue.Match(..)) => { return Construct.ConstMatch; }
             Branching.Reflect(ReflectValue.If(..)) => { return Construct.ConstIf; }
             Branching.Reflect(ReflectValue.Build(..)) => { return Construct.ConstBuild; }
@@ -323,6 +388,20 @@ impl Construct {
     }
 }
 
+# The rest of an `if` chain that `block`, which has `chain` set, holds.
+pub fn chain_parts(block: Block) -> Branching {
+    let tail = block.tail;
+    let parts = if tail is not None {
+        branching_expr(tail)
+    } else {
+        branching_stmt(block.stmts[0])
+    };
+    if parts is None {
+        panic("the rest of an `if` chain is no `if`")
+    }
+    return parts;
+}
+
 # The parts of `stmt` when it is a statement that can be the value of the block it
 # ends: a `const for` cannot.
 pub fn branching_stmt(stmt: Stmt) -> Branching | None {
@@ -337,10 +416,11 @@ pub fn branching_stmt(stmt: Stmt) -> Branching | None {
                 span=stmt.span,
             ));
         }
-        StmtKind.Match(subject=subject, arms=arms, span=keyword) => {
+        StmtKind.Match(subject=subject, arms=arms, origin=origin, span=keyword) => {
             return Branching.Match(MatchParts(
                 subject=subject,
                 arms=arms,
+                origin=origin,
                 keyword=keyword,
                 span=stmt.span,
             ));
@@ -373,10 +453,11 @@ pub fn branching_expr(expr: Expr) -> Branching | None {
                 span=expr.span,
             ));
         }
-        ExprKind.Match(subject=subject, arms=arms, span=keyword) => {
+        ExprKind.Match(subject=subject, arms=arms, origin=origin, span=keyword) => {
             return Branching.Match(MatchParts(
                 subject=subject,
                 arms=arms,
+                origin=origin,
                 keyword=keyword,
                 span=expr.span,
             ));

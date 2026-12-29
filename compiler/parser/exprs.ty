@@ -21,6 +21,7 @@ import parser.state.token_kind_eq;
 
 pub trait ExprParse {
     fn parse_expr(self) -> Expr;
+    fn parse_let_subject(self) -> Expr;
     fn parse_call_args(self) -> list<Arg>;
 }
 
@@ -554,6 +555,16 @@ impl ExprParse for Parser {
             return Expr.new(ExprKind.Error, self.span());
         }
         let expr = parse_or(self);
+        self.leave_nesting();
+        return expr;
+    }
+
+    # An expression without a top-level `and` or `or`, which `parse_expr` would go on with.
+    fn parse_let_subject(self) -> Expr {
+        if not self.enter_nesting() {
+            return Expr.new(ExprKind.Error, self.span());
+        }
+        let expr = parse_not(self);
         self.leave_nesting();
         return expr;
     }

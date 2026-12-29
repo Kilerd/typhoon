@@ -14,6 +14,7 @@ import sema.block_types.NoValue;
 import sema.block_types.Outcome;
 import sema.block_types.SemiStmt;
 import sema.block_types.Sink;
+import sema.block_types.TailPlace;
 import sema.block_types.Unused;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
@@ -28,8 +29,8 @@ pub trait BlockReports {
     fn finish_body(self, name: Ident, checked: Checked) -> HirBlock;
     fn report_unused(self, semi: SemiStmt);
     fn report_replacing(self, diag: diag_types.Diagnostic, semi: SemiStmt);
-    fn check_discarded_tail(self, expr: Expr, value: HirExpr, by: Discarded);
-    fn report_none_tail(self, expr: Expr, target: int);
+    fn check_discarded_tail(self, expr: Expr, value: HirExpr, by: Discarded, place: TailPlace);
+    fn report_none_tail(self, expr: Expr, target: int, place: TailPlace);
 }
 
 impl BlockReports for Checker {
@@ -82,10 +83,10 @@ impl BlockReports for Checker {
         self.error_kept(diag);
     }
 
-    # Reports the tail `expr` of a block in discard context when its value, `value`,
-    # is not `None`. Each tail is reported once across a template's definition and its
-    # instances; the definition-time pass reports only an unused `Result`.
-    fn check_discarded_tail(self, expr: Expr, value: HirExpr, by: Discarded) {
+    # Reports the tail `expr` of a block in discard context, which stands in `place`, when
+    # its value, `value`, is not `None`. Each tail is reported once across a template's
+    # definition and its instances; the definition-time pass reports only an unused `Result`.
+    fn check_discarded_tail(self, expr: Expr, value: HirExpr, by: Discarded, place: TailPlace) {
         if value.ty == types_defs.TYPE_UNIT or value.ty == types_defs.TYPE_ERROR {
             return;
         }
@@ -99,26 +100,42 @@ impl BlockReports for Checker {
         }
         rule.reported.add(value.span);
         if is_result {
-            self.error_kept(self.unused_result_diag(value));
+            let diag = self.unused_result_diag(value);
+            if place == TailPlace.Arm {
+                diag.add_help("a statement goes in a block: `=> { let _ = ...; }`");
+            }
+            self.error_kept(diag);
         } else if by == Discarded.Return {
-            report_returned_nothing(self, expr, value);
+            report_returned_nothing(self, expr, value, place);
         } else {
-            report_dropped(self, expr, value, by);
+            report_dropped(self, expr, value, by, place);
         }
     }
 
-    # Reports the tail `expr`, which has the type `None` where a `target` that is
-    # `T | None` is expected. The help is a fix that compiles.
-    fn report_none_tail(self, expr: Expr, target: int) {
+    # Reports the tail `expr`, in `place`, which has the type `None` where a `target` that
+    # is `T | None` is expected. The help is a fix that compiles.
+    fn report_none_tail(self, expr: Expr, target: int, place: TailPlace) {
         let call = call_text(expr);
         let what = if call is None { "this expression has type `None`" } else { f"`{call}` returns no value" };
-        let mut help = "check it explicitly, e.g. `if r is Err { ... }`, and end the block with `None`";
+        let is_arm = place == TailPlace.Arm;
+        let mut help = if is_arm {
+            "check it explicitly, e.g. `=> { if r is Err { ... } None }`"
+        } else {
+            "check it explicitly, e.g. `if r is Err { ... }`, and end the block with `None`"
+        };
         if must_use.discardable(expr) {
-            help = "add `;` and end the block with `None`";
+            help = if is_arm {
+                "write `=> { ...; None }`"
+            } else {
+                "add `;` and end the block with `None`"
+            };
         } else if not must_use.contains(expr, Seek.Effect) {
             help = "replace it with `None`";
         }
-        let diag = diag_types.Diagnostic.error(f"{what}, so it cannot be the value of this block");
+        let part = if is_arm { "match arm" } else { "block" };
+        let diag = diag_types.Diagnostic.error(
+            f"{what}, so it cannot be the value of this {part}",
+        );
         diag.add_label(expr.span, f"a value of type `{self.types.name(target)}` is expected here");
         diag.add_help(help);
         self.error(diag);
@@ -179,8 +196,16 @@ fn report_missing_return(c: Checker, name: Ident, semi: SemiStmt | None) {
     c.error(diag);
 }
 
+# How to drop the value of a call that is a tail in `place`.
+fn discard_help(place: TailPlace) -> str {
+    match place {
+        TailPlace.Arm => { return "write `=> { ...; }` to discard the result"; }
+        TailPlace.Block | TailPlace.ArmBlock => { return "add `;` to discard the result"; }
+    }
+}
+
 # Reports `value`, the tail of the body of a function that returns nothing.
-fn report_returned_nothing(c: Checker, expr: Expr, value: HirExpr) {
+fn report_returned_nothing(c: Checker, expr: Expr, value: HirExpr, place: TailPlace) {
     let fn_name = c.fn_state.fn_name;
     let ty = c.types.name(value.ty);
     let diag = diag_types.Diagnostic.error(
@@ -188,7 +213,7 @@ fn report_returned_nothing(c: Checker, expr: Expr, value: HirExpr) {
     );
     diag.add_label(value.span, f"this is a `{ty}` value");
     if must_use.discardable(expr) {
-        diag.add_help("add `;` to discard the result");
+        diag.add_help(discard_help(place));
     } else {
         diag.add_help(f"add `-> {ty}` to the signature of `{fn_name}`");
     }
@@ -196,11 +221,16 @@ fn report_returned_nothing(c: Checker, expr: Expr, value: HirExpr) {
 }
 
 # Reports `value`, the tail of a block whose value `by` drops.
-fn report_dropped(c: Checker, expr: Expr, value: HirExpr, by: Discarded) {
+fn report_dropped(c: Checker, expr: Expr, value: HirExpr, by: Discarded, place: TailPlace) {
     let diag = diag_types.Diagnostic.error(f"the value of this {discarded_name(by)} is not used");
-    diag.add_label(value.span, f"this `{c.types.name(value.ty)}` value ends the block");
+    let ty = c.types.name(value.ty);
+    if place == TailPlace.Arm {
+        diag.add_label(value.span, f"this is a `{ty}` value");
+    } else {
+        diag.add_label(value.span, f"this `{ty}` value ends the block");
+    }
     if must_use.discardable(expr) {
-        diag.add_help("add `;` to discard the result");
+        diag.add_help(discard_help(place));
     } else if by == Discarded.If {
         diag.add_help("use the `if` as a value, or remove this expression");
     } else {

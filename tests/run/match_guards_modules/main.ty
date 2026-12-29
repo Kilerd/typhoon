@@ -1,0 +1,54 @@
+# Names of other modules, and of an `extern` block, in guards, in the values of
+# arms without braces, and in the values of `if let` and `while let`
+# (RFC-0019 §4.11 #3).
+# milestone: M4
+# expect: near origin
+# expect: far 5
+# expect: circle 2
+# expect: other
+# expect: 7 0
+# expect: 3 2 1
+
+import geo;
+import geo.Shape;
+
+extern libc {
+    fn abs(n: c_int) -> c_int;
+}
+
+fn place(x: int) -> str {
+    match x {
+        n if geo.near(n) => geo.NAME,
+        n if libc.abs(n) > geo.LIMIT => f"far {libc.abs(n)}",
+        _ => "other",
+    }
+}
+
+fn name(shape: Shape) -> str {
+    if let geo.Shape.Circle(r) = geo.same(shape) {
+        f"circle {r}"
+    } else if let Ok(n) = geo.parse("x") {
+        f"never {n}"
+    } else {
+        "other"
+    }
+}
+
+fn parsed(text: str) -> int {
+    return if let Ok(n) = geo.parse(text) { n } else { geo.zero() };
+}
+
+fn main() {
+    print(place(1));
+    print(place(-5));
+    print(name(Shape.Circle(2)));
+    print(name(Shape.Dot));
+    print(parsed("7"), parsed("x"));
+    let out: list<str> = [];
+    let mut n = 3;
+    while let Shape.Circle(r) = geo.shape_of(n) {
+        out.append(f"{r}");
+        n -= 1;
+    }
+    print(" ".join(out));
+}

@@ -1,0 +1,239 @@
+# Self-tests of how arms with guards are lowered: in a decision tree and one by one, what they
+# cost in each, and when a `match` with them gets no tree. And that arms without braces, `if let`
+# and `while let` are lowered as what they stand for.
+
+import sema.mod_tests_support as t;
+import sema.s1b_tests_support as tests;
+import sema.s4c_tests_bounds;
+import sema.s4c_tests_support.Shape;
+import sema.s4c_tests_support.accepts_one_by_one;
+import sema.s4c_tests_support.check_apart;
+import sema.s4c_tests_support.over;
+import sema.s4c_tests_support.program_of;
+
+fn program() -> list<str> {
+    return [
+        "union Tok { Num(int), Word(str), End }",
+        "fn ok(n: int) -> bool { n > 1 }",
+        "fn f(tok: Tok, n: int) {",
+        "    match tok {",
+        "        Tok.Num(a) if ok(a) => { print(a); }",
+        "        Tok.Word(s) if ok(n) and s == \"x\" => { return; }",
+        "        Tok.Num(b) => { print(b); }",
+        "        _ => {}",
+        "    }",
+        "}",
+        "fn main() {}",
+    ];
+}
+
+# In a tree the guard comes after the test of the pattern, and its `else` goes on with the arms
+# below it: at the same place, so what was tested is not tested again.
+fn test_tree() {
+    tests.accepts(
+        "guards in a tree",
+        program(),
+        [
+            "fn ok(n: int) -> bool [id=0, sym=ty_user_ok, mod=<entry>]",
+            "  return (n:int > 1:int):bool",
+            "fn f(tok: Tok, n: int) -> None [id=1, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local s: str",
+            "  local b: int",
+            "  local match.tree.5: Tok",
+            "  local match.arm.6: int",
+            "  local match.field.7: int",
+            "  local match.field.8: str",
+            "  match.tree.5 = tok:Tok",
+            "  match.arm.6 = -1:int",
+            "  switch tag(match.tree.5:Tok):int:",
+            "    case 0:",
+            "      match.field.7 = match.tree.5:Tok.Num.0:int",
+            "      a = match.field.7:int",
+            "      if ok(a:int):bool:",
+            "        print(a:int):None",
+            "      else:",
+            "        b = match.field.7:int",
+            "        print(b:int):None",
+            "    case 1:",
+            "      match.field.8 = match.tree.5:Tok.Word.0:str",
+            "      s = match.field.8:str",
+            "      if (ok(n:int):bool and (s:str == \"x\":str):bool):bool:",
+            "        return",
+            "      else:",
+            "        match.arm.6 = 3:int",
+            "    default:",
+            "      match.arm.6 = 3:int",
+            "  switch match.arm.6:int:",
+            "    case 3:",
+            "    default:",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn test_one_by_one() {
+    accepts_one_by_one(
+        "guards one by one",
+        program(),
+        [
+            "fn ok(n: int) -> bool [id=0, sym=ty_user_ok, mod=<entry>]",
+            "  return (n:int > 1:int):bool",
+            "fn f(tok: Tok, n: int) -> None [id=1, sym=ty_user_f, mod=<entry>]",
+            "  local a: int",
+            "  local s: str",
+            "  local b: int",
+            "  local match.5: Tok",
+            "  local match.tag.6: int",
+            "  local match.part.7: int",
+            "  local match.done.8: bool",
+            "  match.5 = tok:Tok",
+            "  match.tag.6 = tag(match.5:Tok):int",
+            "  if (match.tag.6:int == 0:int):bool:",
+            "    match.part.7 = match.5:Tok.Num.0:int",
+            "  match.done.8 = False:bool",
+            "  if (match.tag.6:int == 0:int):bool:",
+            "    a = match.part.7:int",
+            "    if ok(a:int):bool:",
+            "      match.done.8 = True:bool",
+            "      print(a:int):None",
+            "  if (not match.done.8:bool:bool and (match.tag.6:int == 1:int):bool):bool:",
+            "    s = match.5:Tok.Word.0:str",
+            "    if (ok(n:int):bool and (s:str == \"x\":str):bool):bool:",
+            "      return",
+            "  if (not match.done.8:bool:bool and (match.tag.6:int == 0:int):bool):bool:",
+            "    match.done.8 = True:bool",
+            "    b = match.part.7:int",
+            "    print(b:int):None",
+            "  if not match.done.8:bool:bool:",
+            "fn main() -> None [id=2, sym=ty_user_main, mod=<entry>]",
+        ],
+    );
+}
+
+fn guards(count: int) -> list<str> {
+    let arms = ["n if ok()" for _ in range(count)];
+    arms.append("_");
+    return arms;
+}
+
+fn shapes() -> list<Shape> {
+    return [
+        over("Dir", ["Dir.North if ok()", "Dir.North", "_"]),
+        over("Dir", ["Dir.North if ok()!", "Dir.East", "_!"]),
+        over("int", ["n if ok()", "1 if ok()", "_"]),
+        over("Shape", ["Shape.Round(r) if ok()", "Shape.Round(None) if ok()", "_"]),
+        # Two paths reach the arm: two cases, both sides of a test, and an arm for every case.
+        over("int", ["1 | 2 if ok()", "_"]),
+        over("tuple<int, bool>", ["(1, _) | (_, True) if ok()", "_"]),
+        over("Dir", ["Dir.North", "_ if ok()", "Dir.East", "_"]),
+        # An arm without a guard may still be on several.
+        over("Dir", ["Dir.North if ok()", "Dir.East if ok()", "_"]),
+        # One test on a path for each guard.
+        over("int", guards(32)),
+        over("int", guards(33)),
+    ];
+}
+
+fn defs() -> list<str> {
+    return [
+        "union Dir { North, East, South, West }",
+        "union Shape { Dot, Round(int | None) }",
+        "fn ok() -> bool { True }",
+    ];
+}
+
+fn test_what_trees_spend() {
+    let expected = [
+        "tree nodes=4 holes=0 blocks=4 work=10 slots=1 depth=2 excess=0 linear=5/5",
+        "tree nodes=5 holes=0 blocks=8 work=10 slots=3 depth=2 excess=4 linear=5/4",
+        "tree nodes=6 holes=0 blocks=8 work=10 slots=3 depth=3 excess=3 linear=5/5",
+        "tree nodes=10 holes=1 blocks=9 work=22 slots=14 depth=4 excess=2 linear=8/7",
+        "no tree",
+        "no tree",
+        "no tree",
+        "tree nodes=6 holes=0 blocks=9 work=12 slots=3 depth=2 excess=3 linear=6/6",
+        "tree nodes=65 holes=0 blocks=32 work=560 slots=0 depth=32 excess=1 linear=64/64",
+        "no tree",
+    ];
+    s4c_tests_bounds.check_spent(defs(), shapes(), expected);
+}
+
+# One more for each guard, counted and emitted.
+fn test_counts() {
+    let expected = [
+        "counted 5 emitted 13",
+        "counted 5 emitted 11",
+        "counted 5 emitted 13",
+        "counted 8 emitted 20",
+        "counted 4 emitted 9",
+        "counted 4 emitted 9",
+        "counted 5 emitted 16",
+        "counted 6 emitted 15",
+        "counted 64 emitted 193",
+        "counted 66 emitted 199",
+    ];
+    let lines = program_of(defs(), shapes());
+    let declared = tests.declare([("main.ty", lines)]);
+    let apart = check_apart(declared, [id for id in range(len(declared.decls))]);
+    let found = [f"counted {one.counted} emitted {one.emitted}" for one in apart.counted()];
+    t.check_lines(found, expected, "guards one by one");
+}
+
+# The functions of a program with the body `body`, as `dump-hir` prints them.
+fn lines_of(label: str, body: str) -> list<str> {
+    let checked = tests.check_files([(
+        "main.ty",
+        [
+            "union U { A, B(int) }",
+            "fn f(n: int, u: U, r: Result<int, str>, xs: list<int>) -> int {",
+            "    let mut m = 0;",
+            f"    {body}",
+            "}",
+            "fn main() {}",
+        ],
+    )]);
+    t.check_lines(checked.diag_lines(), [], f"{label} is accepted: {body}");
+    return checked.function_lines();
+}
+
+# Each row is written with one of the forms, and with the `match`es that it stands for.
+fn test_what_the_forms_stand_for() {
+    let rows = [
+        ("match n { 0 => 1, _ => m, }", "match n { 0 => { 1 }\n _ => { m } }"),
+        (
+            "match n { 0 => xs.append(1), _ => if n > 1 { m = 1; } else {} } 1",
+            "match n { 0 => { xs.append(1) }\n _ => { (if n > 1 { m = 1; } else {}) } } 1",
+        ),
+        ("if let U.B(k) = u { m = k; } m", "match u { U.B(k) => { m = k; }\n _ => {} } m"),
+        ("if let U.B(k) = u { k } else { m }", "match u { U.B(k) => { k }\n _ => { m } }"),
+        (
+            "if n == 1 { m = 1; } else if let Ok(k) = r { m = k; } else if n == 2 { m = 2; } m",
+            "if n == 1 { m = 1; } else { match r { Ok(k) => { m = k; }\n _ => { if n == 2 { m = 2; } } } } m",
+        ),
+        (
+            "let v = if let Ok(k) = r { k } else if n == 2 { 2 } else if n == 3 { return 3; } else { 4 }; v",
+            "let v = match r { Ok(k) => { k }\n _ => { if n == 2 { 2 } else if n == 3 { return 3; } else { 4 } } }; v",
+        ),
+        (
+            "if let Ok(1) = r { 1 } else if let U.A = u { 2 } else { return 3; }",
+            "match r { Ok(1) => { 1 }\n _ => { match u { U.A => { 2 }\n _ => { return 3; } } } }",
+        ),
+        (
+            "while let U.B(k) = u { if k == n { continue; } m += k; } m",
+            "while True { match u { U.B(k) => { if k == n { continue; } m += k; }\n _ => { break; } } } m",
+        ),
+    ];
+    for row in rows {
+        let (form, stands_for) = row;
+        t.check_lines(lines_of("a form", form), lines_of("its meaning", stands_for), form);
+    }
+}
+
+pub fn run() {
+    test_tree();
+    test_one_by_one();
+    test_what_trees_spend();
+    test_counts();
+    test_what_the_forms_stand_for();
+}

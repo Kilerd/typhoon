@@ -1,0 +1,274 @@
+# What follows an `else` in a chain with a `let` condition is a level of nesting,
+# as is each pair of parentheses in a value, so that no source makes a tree that a
+# later pass cannot walk (RFC-0019 §4.11 #1). A chain of plain conditions has no
+# such limit.
+# milestone: M4
+# errors: 1
+# error: this input is nested too deeply
+# error: expressions and blocks may be nested at most 128 levels deep
+
+fn chain(n: int) {
+    if let 0 = n {
+        print(0);
+    } else if let 1 = n {
+        print(1);
+    } else if let 2 = n {
+        print(2);
+    } else if let 3 = n {
+        print(3);
+    } else if let 4 = n {
+        print(4);
+    } else if let 5 = n {
+        print(5);
+    } else if let 6 = n {
+        print(6);
+    } else if let 7 = n {
+        print(7);
+    } else if let 8 = n {
+        print(8);
+    } else if let 9 = n {
+        print(9);
+    } else if let 10 = n {
+        print(10);
+    } else if let 11 = n {
+        print(11);
+    } else if let 12 = n {
+        print(12);
+    } else if let 13 = n {
+        print(13);
+    } else if let 14 = n {
+        print(14);
+    } else if let 15 = n {
+        print(15);
+    } else if let 16 = n {
+        print(16);
+    } else if let 17 = n {
+        print(17);
+    } else if let 18 = n {
+        print(18);
+    } else if let 19 = n {
+        print(19);
+    } else if let 20 = n {
+        print(20);
+    } else if let 21 = n {
+        print(21);
+    } else if let 22 = n {
+        print(22);
+    } else if let 23 = n {
+        print(23);
+    } else if let 24 = n {
+        print(24);
+    } else if let 25 = n {
+        print(25);
+    } else if let 26 = n {
+        print(26);
+    } else if let 27 = n {
+        print(27);
+    } else if let 28 = n {
+        print(28);
+    } else if let 29 = n {
+        print(29);
+    } else if let 30 = n {
+        print(30);
+    } else if let 31 = n {
+        print(31);
+    } else if let 32 = n {
+        print(32);
+    } else if let 33 = n {
+        print(33);
+    } else if let 34 = n {
+        print(34);
+    } else if let 35 = n {
+        print(35);
+    } else if let 36 = n {
+        print(36);
+    } else if let 37 = n {
+        print(37);
+    } else if let 38 = n {
+        print(38);
+    } else if let 39 = n {
+        print(39);
+    } else if let 40 = n {
+        print(40);
+    } else if let 41 = n {
+        print(41);
+    } else if let 42 = n {
+        print(42);
+    } else if let 43 = n {
+        print(43);
+    } else if let 44 = n {
+        print(44);
+    } else if let 45 = n {
+        print(45);
+    } else if let 46 = n {
+        print(46);
+    } else if let 47 = n {
+        print(47);
+    } else if let 48 = n {
+        print(48);
+    } else if let 49 = n {
+        print(49);
+    } else if let 50 = n {
+        print(50);
+    } else if let 51 = n {
+        print(51);
+    } else if let 52 = n {
+        print(52);
+    } else if let 53 = n {
+        print(53);
+    } else if let 54 = n {
+        print(54);
+    } else if let 55 = n {
+        print(55);
+    } else if let 56 = n {
+        print(56);
+    } else if let 57 = n {
+        print(57);
+    } else if let 58 = n {
+        print(58);
+    } else if let 59 = n {
+        print(59);
+    } else if let 60 = n {
+        print(60);
+    } else if let 61 = n {
+        print(61);
+    } else if let 62 = n {
+        print(62);
+    } else if let 63 = n {
+        print(63);
+    } else if let 64 = n {
+        print(64);
+    } else if let 65 = n {
+        print(65);
+    } else if let 66 = n {
+        print(66);
+    } else if let 67 = n {
+        print(67);
+    } else if let 68 = n {
+        print(68);
+    } else if let 69 = n {
+        print(69);
+    } else if let 70 = n {
+        print(70);
+    } else if let 71 = n {
+        print(71);
+    } else if let 72 = n {
+        print(72);
+    } else if let 73 = n {
+        print(73);
+    } else if let 74 = n {
+        print(74);
+    } else if let 75 = n {
+        print(75);
+    } else if let 76 = n {
+        print(76);
+    } else if let 77 = n {
+        print(77);
+    } else if let 78 = n {
+        print(78);
+    } else if let 79 = n {
+        print(79);
+    } else if let 80 = n {
+        print(80);
+    } else if let 81 = n {
+        print(81);
+    } else if let 82 = n {
+        print(82);
+    } else if let 83 = n {
+        print(83);
+    } else if let 84 = n {
+        print(84);
+    } else if let 85 = n {
+        print(85);
+    } else if let 86 = n {
+        print(86);
+    } else if let 87 = n {
+        print(87);
+    } else if let 88 = n {
+        print(88);
+    } else if let 89 = n {
+        print(89);
+    } else if let 90 = n {
+        print(90);
+    } else if let 91 = n {
+        print(91);
+    } else if let 92 = n {
+        print(92);
+    } else if let 93 = n {
+        print(93);
+    } else if let 94 = n {
+        print(94);
+    } else if let 95 = n {
+        print(95);
+    } else if let 96 = n {
+        print(96);
+    } else if let 97 = n {
+        print(97);
+    } else if let 98 = n {
+        print(98);
+    } else if let 99 = n {
+        print(99);
+    } else if let 100 = n {
+        print(100);
+    } else if let 101 = n {
+        print(101);
+    } else if let 102 = n {
+        print(102);
+    } else if let 103 = n {
+        print(103);
+    } else if let 104 = n {
+        print(104);
+    } else if let 105 = n {
+        print(105);
+    } else if let 106 = n {
+        print(106);
+    } else if let 107 = n {
+        print(107);
+    } else if let 108 = n {
+        print(108);
+    } else if let 109 = n {
+        print(109);
+    } else if let 110 = n {
+        print(110);
+    } else if let 111 = n {
+        print(111);
+    } else if let 112 = n {
+        print(112);
+    } else if let 113 = n {
+        print(113);
+    } else if let 114 = n {
+        print(114);
+    } else if let 115 = n {
+        print(115);
+    } else if let 116 = n {
+        print(116);
+    } else if let 117 = n {
+        print(117);
+    } else if let 118 = n {
+        print(118);
+    } else if let 119 = n {
+        print(119);
+    } else if let 120 = n {
+        print(120);
+    } else if let 121 = n {
+        print(121);
+    } else if let 122 = n {
+        print(122);
+    } else if let 123 = n {
+        print(123);
+    } else if let 124 = n {
+        print(124);
+    } else if let 125 = n {
+        print(125);
+    } else if let 126 = n {
+        print(126);
+    } else if let 127 = n {
+        print(127);
+    } else if let 128 = n {
+        print(128);
+    } else if let 129 = n {
+        print(129);
+    }
+}
+
+fn main() {}

@@ -2,6 +2,7 @@
 # matches, how bindings narrow, and the work this takes.
 
 import sema.s4b_tests_budget;
+import sema.s4b_tests_forms;
 import sema.s4b_tests_generics;
 import sema.s4b_tests_missing;
 import sema.s4b_tests_modules;
@@ -28,5 +29,6 @@ pub fn run() {
     s4b_tests_narrow.run();
     s4b_tests_modules.run();
     s4b_tests_generics.run();
+    s4b_tests_forms.run();
     s4b_tests_work.run();
 }

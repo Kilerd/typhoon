@@ -4,8 +4,9 @@
 #
 # While `Checker.arm_by_arm` is a list, no `match` is given a tree. Each is lowered arm by arm with
 # every arm body set apart as one `Group`, which the lowering itself never emits, and what it
-# emitted besides the bodies is counted in the units of `linear_cost`: each `if`, each test in the
-# condition of one (what is not an `and`, an `or` or a `not` of others), and each store.
+# emitted besides the bodies is counted in the units of `linear_cost`: each `if`, that of a guard
+# included, each test in the condition of one (what is not an `and`, an `or` or a `not` of others),
+# and each store.
 
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
@@ -27,7 +28,13 @@ impl CountedLowering for Checker {
         let apart: list<ArmLowering> = [];
         for arm in arms {
             let body = HirBlock(stmts=[HirStmt.Group(arm.body)]);
-            apart.append(ArmLowering(pat=arm.pat, locals=arm.locals, body=body, falls=arm.falls));
+            apart.append(ArmLowering(
+                pat=arm.pat,
+                locals=arm.locals,
+                body=body,
+                falls=arm.falls,
+                guard=arm.guard,
+            ));
         }
         let lowered = self.lower_arms_linear(subject, apart);
         let seen = self.arm_by_arm;

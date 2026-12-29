@@ -1,0 +1,249 @@
+# Guards (RFC-0019 §4.4): a guard runs once its pattern matched and no
+# earlier arm was chosen, in source order, at most once per `match`, also
+# when two alternatives of a `|` match. When it is `False`, the next arm is
+# tried. The bindings are in scope in it, and what it finds out about a
+# binding or a local narrows its own arm only.
+# milestone: M4
+# expect: -7: a b last
+# expect: 1: a first
+# expect: 2: a b second
+# expect: 3: a b last
+# expect: 0: zero
+# expect: both, last (1,2)
+# expect: both, shared
+# expect: both, last (3,2)
+# expect: right, last (3,4)
+# expect: neg one big other
+# expect: hello! empty short: ab long
+# expect: on off off
+# expect: hidden 1, small 2, 30, nothing
+# expect: 6 0 -1
+# expect: got 5, none, outer 9, none
+# expect: err!, ok 3, ok None, err quiet
+# expect: ident x, keyword if, int 1, neg 2, nested y, rest
+# expect: left, right, 1
+# expect: left, 2
+# expect: left, right, 2
+# expect: [1, 2, 9] 3
+# expect: Ok("yes") Err("no digits") Ok("no")
+# expect: 12
+# expect: 7 8
+
+# Notes that a guard ran, and answers for it.
+fn ask(log: list<str>, name: str, answer: bool) -> bool {
+    log.append(name);
+    return answer;
+}
+
+fn trace(n: int) -> str {
+    let log = [f"{n}:"];
+    match n {
+        0 => { log.append("zero"); }
+        x if ask(log, "a", x == 1) => { log.append("first"); }
+        x if ask(log, "b", x == 2) => { log.append("second"); }
+        _ => { log.append("last"); }
+    }
+    return " ".join(log);
+}
+
+# Both alternatives match `(1, 2)`, and share one run of the guard.
+fn shared(a: int, b: int, answer: bool) -> str {
+    let log: list<str> = [];
+    match (a, b) {
+        (1, _) | (_, 2) if ask(log, "both", answer) => { log.append("shared"); }
+        (x, 4) if ask(log, "right", x > 100) => { log.append("never"); }
+        (x, y) => { log.append(f"last ({x},{y})"); }
+    }
+    return ", ".join(log);
+}
+
+fn ints(n: int) -> str {
+    match n {
+        _ if n < 0 => "neg",
+        1 if n > 5 => "never",
+        1 => "one",
+        n if n > 100 => "big",
+        _ => "other",
+    }
+}
+
+fn strings(s: str) -> str {
+    match s {
+        "hello" if len(s) == 5 => "hello!",
+        "" => "empty",
+        text if len(text) < 3 => f"short: {text}",
+        _ => "long",
+    }
+}
+
+fn bools(b: bool, loud: bool) -> str {
+    match b {
+        True if loud => "on",
+        True | False => "off",
+    }
+}
+
+fn tuples(t: tuple<int, tuple<str, bool>>) -> str {
+    match t {
+        (n, (_, False)) if n < 2 => f"hidden {n}",
+        (n, (s, _)) if n < 10 and s == "s" => f"small {n}",
+        (_, (_, True)) => "nothing",
+        (n, _) => f"{n}",
+    }
+}
+
+# The guard makes `v` an `int` in its own arm, and nowhere else.
+fn optional(v: int | None) -> int {
+    match v {
+        x if x is not None => x + 1,
+        x if x is None and len("ab") == 1 => 100,
+        None => 0,
+        _ => -1,
+    }
+}
+
+fn outer(n: int, o: int | None) -> str {
+    match n {
+        x if o is None => "none",
+        1 => f"got {x_or(o)}",
+        _ if o is not None => f"outer {o + 1}",
+        _ => "unreached",
+    }
+}
+
+fn x_or(o: int | None) -> int {
+    return if o is None { -1 } else { o };
+}
+
+fn results(r: Result<int | None, str>, quiet: bool) -> str {
+    match r {
+        Err(e) if not quiet => f"{e}!",
+        Ok(v) if v is not None => f"ok {v}",
+        Ok(v) => f"ok {v}",
+        Err(_) => "err quiet",
+    }
+}
+
+union Token {
+    Int(int)
+    Ident(str)
+    Pair(left: Token, right: Token)
+    End
+}
+
+fn tokens(tok: Token, keywords: list<str>) -> str {
+    match tok {
+        Token.Int(n) if n < 0 => f"neg {-n}",
+        Token.Ident(name) if name in keywords => f"keyword {name}",
+        Token.Pair(left=Token.Ident(name), ..) if name not in {"a", "b"} => f"nested {name}",
+        Token.Int(n) => f"int {n}",
+        Token.Ident(name) => f"ident {name}",
+        Token.Pair(..) | Token.End => "rest",
+    }
+}
+
+# `and` and `or` evaluate their right side only when it is needed.
+fn short(a: bool, b: bool) -> str {
+    let log: list<str> = [];
+    match 0 {
+        _ if ask(log, "left", a) and ask(log, "right", b) => log.append("1"),
+        _ => log.append("2"),
+    }
+    return ", ".join(log);
+}
+
+# What a guard does to a list in the subject is there for the arms after it.
+fn changed(xs: list<int>) -> str {
+    match (xs, 1) {
+        (ys, _) if push(ys) => "never",
+        (ys, one) => f"{ys} {len(ys) * one}",
+    }
+}
+
+fn push(xs: list<int>) -> bool {
+    xs.append(9);
+    return len(xs) > 5;
+}
+
+# A `?` in a guard leaves the function.
+fn tried(s: str) -> Result<str, str> {
+    let word = match s {
+        t if positive(t)? => "yes",
+        _ => "no",
+    };
+    return Ok(word);
+}
+
+fn positive(s: str) -> Result<bool, str> {
+    match int.parse(s) {
+        Ok(n) => Ok(n > 0),
+        Err(_) => Err("no digits"),
+    }
+}
+
+# Guards and arms that fall through, exit and assign, in a loop.
+fn flow(xs: list<int>) -> int {
+    let mut total = 0;
+    for x in xs {
+        let step: int;
+        match x {
+            n if n > 100 => { break; }
+            n if n % 2 == 1 => { continue; }
+            0 => { step = 0; }
+            n if n < 5 => { step = n; }
+            n => { step = n + 1; }
+        }
+        total += step;
+    }
+    return total;
+}
+
+# A binding may hide a local, also the one that the guard of the next arm reads.
+fn hides(n: int, o: int) -> int {
+    match o {
+        n if n == 1 => n + 6,
+        _ if n == 1 => o + 6,
+        _ => 0,
+    }
+}
+
+fn main() {
+    for n in [-7, 1, 2, 3, 0] {
+        print(trace(n));
+    }
+    print(shared(1, 2, False));
+    print(shared(1, 2, True));
+    print(shared(3, 2, False));
+    print(shared(3, 4, False));
+    print(ints(-3), ints(1), ints(101), ints(50));
+    print(strings("hello"), strings(""), strings("ab"), strings("abc"));
+    print(bools(True, True), bools(True, False), bools(False, True));
+    let hidden = tuples((1, ("s", False)));
+    let small = tuples((2, ("s", False)));
+    let plain = tuples((30, ("s", False)));
+    print(f"{hidden}, {small}, {plain}, {tuples((30, ('s', True)))}");
+    print(optional(5), optional(None), optional_none());
+    print(f"{outer(1, 5)}, {outer(1, None)}, {outer(2, 8)}, {outer(3, None)}");
+    let loud = results(Err("err"), False);
+    print(f"{loud}, {results(Ok(3), True)}, {results(Ok(None), True)}, {results(Err('e'), True)}");
+    let keywords = ["if"];
+    let x = Token.Ident("x");
+    let pair = Token.Pair(left=Token.Ident("y"), right=Token.End);
+    let all = [x, Token.Ident("if"), Token.Int(1), Token.Int(-2), pair, Token.End];
+    print(", ".join([tokens(tok, keywords) for tok in all]));
+    print(short(True, True));
+    print(short(False, True));
+    print(short(True, False));
+    print(changed([1, 2]));
+    print(tried("4"), tried("x"), tried("-4"));
+    print(flow([0, 1, 2, 3, 4, 5, 6, 7, 8, 500, 2]) - 10);
+    print(hides(0, 1), hides(1, 2));
+}
+
+# The last arm, for a value that no arm before it takes.
+fn optional_none() -> int {
+    match optional(None) {
+        n if n != 0 => n,
+        n => n - 1,
+    }
+}

@@ -2,6 +2,9 @@
 # no value reaches, the type of a binding at a `T | None` position, and the missing patterns
 # of a non-exhaustive `match`.
 
+import ast.nodes.MatchOrigin;
+import ast.patterns.Pattern;
+import ast.patterns.PatternKind;
 import sema.match_budget;
 import sema.match_budget.TooComplex;
 import sema.match_index.RowIndex;
@@ -45,7 +48,7 @@ pub trait MatchAnalysis {
         ty: int,
         at: tuple<int, int, int>,
     ) -> Result<Report | None, TooComplex>;
-    fn report_too_complex(self, at: tuple<int, int, int>);
+    fn report_too_complex(self, at: tuple<int, int, int>, origin: MatchOrigin);
 }
 
 impl MatchAnalysis for Checker {
@@ -134,14 +137,18 @@ impl MatchAnalysis for Checker {
         return Ok(report);
     }
 
-    # Reports a `match` whose checks would take more than `MAX_WORK`: whether it is
-    # exhaustive, and whether its later arms are reachable, is not known, so nothing is
-    # guessed.
-    fn report_too_complex(self, at: tuple<int, int, int>) {
+    # Reports a `match`, written as `origin`, whose checks would take more than `MAX_WORK`:
+    # whether it is exhaustive, and whether its later arms are reachable, is not known, so
+    # nothing is guessed.
+    fn report_too_complex(self, at: tuple<int, int, int>, origin: MatchOrigin) {
         let limit = f"{match_budget.MAX_WORK}";
-        let report = Report.error("this `match` is too complex to check", []);
+        let report = Report.error("this `{}` is too complex to check", [origin.words()]);
         report.add_label(at, "checking it would exceed the limit of {} steps", [limit]);
-        report.add_help("split it into smaller matches, or match on fewer fields at once", []);
+        if origin == MatchOrigin.Match {
+            report.add_help("split it into smaller matches, or match on fewer fields at once", []);
+        } else {
+            report.add_help("test fewer fields at once, and the others inside the block", []);
+        }
         self.error(report.diag);
     }
 }
@@ -168,6 +175,101 @@ fn unreachable_arm(
         _ => {}
     }
     return report;
+}
+
+# The error of an `if let` or a `while let`, `origin`, whose `pattern` matches every value of the
+# type `ty`.
+pub fn always_matches(
+    types: TypeArena,
+    origin: MatchOrigin,
+    pattern: Pattern,
+    ty: int,
+) -> Report {
+    let in_loop = origin == MatchOrigin.WhileLet;
+    let report = Report.error("this `{}` pattern always matches", [origin.words()]);
+    let binding: str | None = match pattern.kind {
+        PatternKind.Binding(name=name, ..) => { name.as_str() }
+        _ => { None }
+    };
+    if binding is not None {
+        if types.as_optional(ty) is not None {
+            matches_none_too(report, pattern.span, binding, in_loop);
+            return report;
+        }
+    }
+    report.add_label(pattern.span, "no value fails to match this", []);
+    if binding is not None {
+        if hint_bound_variant(types, report, binding, ty) {
+            return report;
+        }
+    }
+    let written = let_text(pattern);
+    if in_loop {
+        report.add_help("use `while True { ... }` and leave it with `break`", []);
+    } else if written is not None {
+        report.add_help("use `let {} = ...;` without the `if`", [written]);
+    } else {
+        report.add_help("the block always runs, so it needs no `if`", []);
+    }
+    return report;
+}
+
+# Says that the pattern `name` of a `let` condition, at `at`, matches a `None` as well, and how to
+# test for that.
+fn matches_none_too(report: Report, at: tuple<int, int, int>, name: str, in_loop: bool) {
+    report.add_label(at, "`{}` also matches `None`", [name]);
+    let help = if in_loop {
+        "read it in the loop: `while True { let {} = ...; if {} is None { break; } ... }`"
+    } else {
+        "bind it first and test it: `let {} = ...; if {} is not None { ... }`"
+    };
+    report.add_help(help, [name, name]);
+}
+
+# How a `let` writes `pattern`; `None` when it cannot.
+fn let_text(pattern: Pattern) -> str | None {
+    match pattern.kind {
+        PatternKind.Tuple(items) => {
+            let names: list<str> = [];
+            for item in items {
+                let name = let_name(item);
+                if name is None {
+                    return None;
+                }
+                names.append(name);
+            }
+            let joined = ", ".join(names);
+            return if len(names) == 1 { f"({joined},)" } else { f"({joined})" };
+        }
+        _ => { return let_name(pattern); }
+    }
+}
+
+fn let_name(pattern: Pattern) -> str | None {
+    match pattern.kind {
+        PatternKind.Wildcard => { return "_"; }
+        PatternKind.Binding(name=name, mutable=mutable) => {
+            return if mutable { f"mut {name.as_str()}" } else { name.as_str() };
+        }
+        _ => { return None; }
+    }
+}
+
+# Says that the pattern `name` of a `let` condition binds, when that is a variant of the type `ty`,
+# and returns whether it is one.
+fn hint_bound_variant(types: TypeArena, report: Report, name: str, ty: int) -> bool {
+    let id = types.enum_of(ty);
+    if id is None {
+        return False;
+    }
+    if types.variant_index(id, name) is None {
+        return False;
+    }
+    report.add_help(
+        "`{}` binds a variable instead of matching a {}; did you mean `{}.{}`?",
+        [name, types.enum_info(id).kind.item_noun(), types.enum_pattern_name(id), name],
+    );
+    return True;
 }
 
 # Says that a catch-all binds `name`, when that is a variant of the type `ty`.

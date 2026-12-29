@@ -1,0 +1,61 @@
+# A guard is checked like the condition of an `if` (RFC-0019 §4.4 #3 and #4):
+# it is a `bool`, as there is no truthiness; it reads locals that are set on
+# every path, and the bindings of its own arm only; and an arm after it learns
+# nothing from its being `False`. The bindings follow the rules they had.
+# milestone: M4
+# errors: 9
+# error: match_guard_invalid.ty:30:14
+# error: match_guard_invalid.ty:31:14
+# error: help: compare explicitly, e.g. `x != 0`
+# error: match_guard_invalid.ty:32:14
+# error: expected `bool`, found `str`
+# error: match_guard_invalid.ty:33:14
+# error: cannot find value `y` in this scope
+# error: match_guard_invalid.ty:34:14
+# error: use of possibly-uninitialized variable `later`
+# error: match_guard_invalid.ty:42:14
+# error: `int | None` may be `None` here
+# error: match_guard_invalid.ty:48:14
+# error: `?` on a `Result` requires a function returning `Result`
+# error: match_guard_invalid.ty:49:9
+# error: pattern binding `LIMIT` shadows constant `LIMIT`
+# error: match_guard_invalid.ty:56:25
+# error: cannot assign twice to immutable variable `x`
+
+const LIMIT: int = 3;
+
+fn kinds(n: int, s: str) {
+    let later: bool;
+    match n {
+        1 if n => {}
+        2 if n and True => {}
+        3 if s => {}
+        x if y => { print(x); }
+        y if later => { print(y); }
+        _ => {}
+    }
+}
+
+fn narrows(o: int | None) -> int {
+    match 1 {
+        _ if o is not None => o,
+        _ => o + 1,
+    }
+}
+
+fn tried(r: Result<bool, str>) {
+    match 1 {
+        1 if r? => {}
+        LIMIT if True => {}
+        _ => {}
+    }
+}
+
+fn assigns(n: int) {
+    match n {
+        x if x > 0 => { x = 3; }
+        _ => {}
+    }
+}
+
+fn main() {}

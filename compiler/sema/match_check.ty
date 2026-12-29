@@ -14,6 +14,7 @@
 #
 # The patterns of variants are checked in `match_variants`.
 
+import ast.nodes.MatchOrigin;
 import ast.ops.Variant;
 import ast.patterns.Pattern;
 import ast.patterns.PatternKind;
@@ -36,8 +37,10 @@ import sema.types_names;
 #
 # `budget` pays for the checks; once it is `spent`, nothing more is checked. `unpaid` are the
 # words of the diagnostics not paid for yet. `in_or` is set inside a `|`, where bindings are
-# rejected, and `or_reported` once a binding in the outermost `|` was.
+# rejected, and `or_reported` once a binding in the outermost `|` was. `origin` is what the
+# pattern was written in.
 pub struct PatCx {
+    origin: MatchOrigin
     budget: Budget
     spent: bool
     unpaid: int
@@ -48,8 +51,9 @@ pub struct PatCx {
 }
 
 impl PatCx {
-    fn new(budget: Budget) -> Self {
+    fn new(origin: MatchOrigin, budget: Budget) -> Self {
         return PatCx(
+            origin=origin,
             budget=budget,
             spent=False,
             unpaid=0,
@@ -78,6 +82,7 @@ pub trait PatternChecks {
     fn check_arm_pattern(
         self,
         pattern: Pattern,
+        origin: MatchOrigin,
         ty: int,
         usefulness: Usefulness,
     ) -> Result<ArmPattern, TooComplex>;
@@ -94,15 +99,16 @@ pub trait PatternChecks {
 }
 
 impl PatternChecks for Checker {
-    # Checks the pattern of one arm against the subject type `ty`, paying out of the budget of
-    # `usefulness`, the checks of its `match`.
+    # Checks the pattern of one arm of a `match`, written as `origin`, against the subject type
+    # `ty`, paying out of the budget of `usefulness`, the checks of its `match`.
     fn check_arm_pattern(
         self,
         pattern: Pattern,
+        origin: MatchOrigin,
         ty: int,
         usefulness: Usefulness,
     ) -> Result<ArmPattern, TooComplex> {
-        let cx = PatCx.new(usefulness.budget);
+        let cx = PatCx.new(origin, usefulness.budget);
         let pat = self.check_pattern(cx, pattern, ty);
         if cx.spent {
             return Err(TooComplex.OverBudget);
@@ -205,7 +211,11 @@ fn binding_pattern(c: Checker, cx: PatCx, name: Ident, mutable: bool, ty: int) -
             cx.or_reported = True;
             let report = Report.error("bindings are not supported in `|` patterns", []);
             report.add_label(name.span, "a binding inside `|`", []);
-            report.add_help("split into separate arms, or replace the binding with `_`", []);
+            if cx.origin == MatchOrigin.Match {
+                report.add_help("split into separate arms, or replace the binding with `_`", []);
+            } else {
+                report.add_help("bind the whole value, or replace the binding with `_`", []);
+            }
             cx.report(c, report);
         }
     } else {
@@ -255,10 +265,13 @@ fn shadows_const(c: Checker, cx: PatCx, name: Ident) -> bool {
     }
     let report = Report.error("pattern binding `{}` shadows constant `{}`", [text, text]);
     report.add_label(name.span, "this binds a new variable", []);
-    report.add_help(
-        "constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding",
-        [],
-    );
+    # Each text in one piece: what a diagnostic costs depends on how it was put together.
+    let help = if cx.origin == MatchOrigin.Match {
+        "constants cannot be matched by name in patterns; match a literal, compare with `==` inside an arm, or rename the binding"
+    } else {
+        "constants cannot be matched by name in patterns; match a literal, compare with `==` inside the block, or rename the binding"
+    };
+    report.add_help(help, []);
     cx.report(c, report);
     return True;
 }

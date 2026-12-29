@@ -193,6 +193,7 @@ fn build_snapshot_eval_fn() -> items.FnDecl {
                     nodes.StmtKind.Match(
                         subject=mk_name("e", 138, 139),
                         arms=build_snapshot_match_arms(),
+                        origin=nodes.MatchOrigin.Match,
                         span=sp(132, 137),
                     ),
                     sp(132, 258),
@@ -557,6 +558,7 @@ fn test_more_patterns() {
                 nodes.MatchArm(pattern=pat_tuple, body=mk_empty_blk(33, 35), span=sp(0, 35)),
                 nodes.MatchArm(pattern=pat_named, body=mk_empty_blk(7, 9), span=sp(0, 9)),
             ],
+            origin=nodes.MatchOrigin.Match,
             span=sp(0, 5),
         ),
         sp(0, 36),
@@ -736,7 +738,7 @@ fn test_exprs_collections_and_control() {
         "result/propagate/is_variant",
     );
 
-    let match_expr = nodes.Expr.new(nodes.ExprKind.Match(subject=mk_name("v", 6, 7), arms=[], span=sp(0, 5)), sp(0, 10));
+    let match_expr = nodes.Expr.new(nodes.ExprKind.Match(subject=mk_name("v", 6, 7), arms=[], origin=nodes.MatchOrigin.Match, span=sp(0, 5)), sp(0, 10));
     let if_expr = nodes.Expr.new(nodes.ExprKind.If(cond=mk_name("c", 3, 4), then=mk_empty_blk(5, 7), elifs=[], else_=None), sp(0, 7));
     check_eq_str(dump.dump_expr(match_expr), "MatchExpr @0..10\n  keyword `match` @0..5\n  subject Name `v` @6..7", "match expr");
     check_eq_str(dump.dump_expr(if_expr), "IfExpr @0..7\n  cond Name `c` @3..4\n  then Block @5..7", "if expr");

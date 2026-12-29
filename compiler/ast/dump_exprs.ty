@@ -21,6 +21,7 @@ import ast.nodes.Expr;
 import ast.nodes.ExprKind;
 import ast.nodes.FStringPart;
 import ast.nodes.MatchArm;
+import ast.nodes.MatchOrigin;
 import ast.nodes.MetaExpr;
 import ast.nodes.ReflectExpr;
 import ast.nodes.ReflectStmt;
@@ -184,23 +185,38 @@ fn dump_pattern(d: Dumper, label: str, pattern: Pattern) {
     }
 }
 
+fn arm_header(arm: MatchArm) -> str {
+    return if arm.inline { "MatchArm (inline)" } else { "MatchArm" };
+}
+
 fn dump_match_node(
     d: Dumper,
     label: str,
     kind: str,
     sp: tuple<int, int, int>,
     keyword: tuple<int, int, int>,
+    origin: MatchOrigin,
     subject: Expr,
     arms: list<MatchArm>,
 ) {
-    d.line(label, kind, sp);
+    let (form, word) = match origin {
+        MatchOrigin.Match => { ("", "`match`") }
+        MatchOrigin.IfLet(has_else=True) => { (" (if let, else)", "`if`") }
+        MatchOrigin.IfLet(has_else=False) => { (" (if let)", "`if`") }
+        MatchOrigin.WhileLet => { (" (while let)", "`while`") }
+    };
+    d.line(label, kind + form, sp);
     d.push_indent();
-    d.line("keyword", "`match`", keyword);
+    d.line("keyword", word, keyword);
     d.dump_expr("subject", subject);
     for arm in arms {
-        d.line("arm", "MatchArm", arm.span);
+        d.line("arm", arm_header(arm), arm.span);
         d.push_indent();
         dump_pattern(d, "pattern", arm.pattern);
+        let guard = arm.guard;
+        if guard is not None {
+            d.dump_expr("guard", guard);
+        }
         d.dump_block("body", arm.body);
         d.pop_indent();
     }
@@ -633,7 +649,13 @@ fn dump_propagate(d: Dumper, label: str, value: Expr, sp: tuple<int, int, int>) 
 
 impl DumpExprs for Dumper {
     fn dump_block(self, label: str, block: Block) {
-        let header = if block.open_end { "Block (open end)" } else { "Block" };
+        let header = if block.chain {
+            if block.open_end { "Block (chain, open end)" } else { "Block (chain)" }
+        } else if block.open_end {
+            "Block (open end)"
+        } else {
+            "Block"
+        };
         self.line(label, header, block.span);
         self.push_indent();
         for stmt in block.stmts {
@@ -715,8 +737,8 @@ impl DumpExprs for Dumper {
             }
             StmtKind.Break => { self.line("", "Break", sp); }
             StmtKind.Continue => { self.line("", "Continue", sp); }
-            StmtKind.Match(subject=subject, arms=arms, span=keyword) => {
-                dump_match_node(self, "", "Match", sp, keyword, subject, arms);
+            StmtKind.Match(subject=subject, arms=arms, origin=origin, span=keyword) => {
+                dump_match_node(self, "", "Match", sp, keyword, origin, subject, arms);
             }
             StmtKind.Reflect(reflect) => { dump_reflect_stmt(self, reflect, sp); }
         }
@@ -768,8 +790,8 @@ impl DumpExprs for Dumper {
             ExprKind.If(cond=cond, then=then, elifs=elifs, else_=else_) => {
                 dump_if_chain(self, label, "IfExpr", sp, cond, then, elifs, else_);
             }
-            ExprKind.Match(subject=subject, arms=arms, span=keyword) => {
-                dump_match_node(self, label, "MatchExpr", sp, keyword, subject, arms);
+            ExprKind.Match(subject=subject, arms=arms, origin=origin, span=keyword) => {
+                dump_match_node(self, label, "MatchExpr", sp, keyword, origin, subject, arms);
             }
             ExprKind.Reflect(reflect) => { dump_reflect_expr(self, label, reflect, sp); }
             ExprKind.Error => { self.line(label, "Error", sp); }

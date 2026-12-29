@@ -1,0 +1,79 @@
+# Mistakes in guards, arm values and `let` conditions of generic functions,
+# default methods and reflection templates (RFC-0019 §4.6 #5). What does not
+# depend on the type is reported once, at the definition; the rest for the
+# instances, and once for all of them where the rules for `match` say so.
+# milestone: M4
+# errors: 9
+# error: pattern_forms_template.ty:22:18
+# error: pattern_forms_template.ty:25:12
+# error: this `if let` pattern always matches
+# error: pattern_forms_template.ty:26:15
+# error: pattern_forms_template.ty:29:9
+# error: pattern_forms_template.ty:33:14
+# error: the value of this match arm is not used
+# error: help: write `=> { ...; }` to discard the result
+# error: pattern_forms_template.ty:34:14
+# error: pattern_forms_template.ty:47:17
+# error: pattern_forms_template.ty:49:18
+# error: pattern_forms_template.ty:69:25
+
+fn generic<T>(r: Result<T, str>, xs: list<T>, n: int) {
+    match r {
+        Ok(_) if n => {}
+        _ => {}
+    }
+    if let v = r {}
+    while let Ok(_) | Err(_) = r {}
+    match r {
+        Err(_) => {}
+        Err(e) if n > 1 => print(e),
+        Ok(_) => {}
+    }
+    match n {
+        0 => xs.pop(),
+        1 => twice(n),
+        _ => {}
+    }
+}
+
+fn twice(n: int) -> Result<int, str> {
+    return Ok(n);
+}
+
+trait Counted {
+    fn count(self) -> int;
+
+    fn shown(self) -> int {
+        let v = if let 1 = self.count() { 1 };
+        match self.count() {
+            n if n => 1,
+            _ => v,
+        }
+    }
+}
+
+struct A {}
+
+impl Counted for A {
+    fn count(self) -> int { 1 }
+}
+
+struct B {}
+
+impl Counted for B {
+    fn count(self) -> int { 2 }
+}
+
+fn reflected<T>(value: T) -> int {
+    const match T {
+        int => { if let m = value { m } else { 0 } }
+        _ => { 0 }
+    }
+}
+
+fn main() {
+    generic(Ok(1), [1], 1);
+    generic(Ok("a"), ["a"], 1);
+    print(A().shown(), B().shown());
+    print(reflected(1), reflected("a"));
+}

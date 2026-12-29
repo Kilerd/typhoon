@@ -54,12 +54,15 @@ struct Frame {
 # stack's depth drives indent, its top drives the keyword-`=` and
 # slice-`:` rules, and `prev_prev_ends_operand` carries the operand-ending
 # status of the token two steps back, so the spacing rules can tell
-# `a - b` (binary) from `-b` (unary).
+# `a - b` (binary) from `-b` (unary). `let_depth` is the depth at which an
+# `if let` or a `while let` still waits for its `=`, and -1 when none does:
+# those inside its pattern are deeper.
 struct Emitter {
     src: bytes
     out: bytes
     stack: list<Frame>
     prev_prev_ends_operand: bool
+    let_depth: int
     corrupt: bool
 }
 
@@ -71,6 +74,7 @@ impl Emitter {
             out=bytes(),
             stack=stack,
             prev_prev_ends_operand=False,
+            let_depth=-1,
             corrupt=False,
         );
     }
@@ -93,6 +97,11 @@ impl Emitter {
             return False;
         }
         return self.stack[n - 1].has_colon_since_comma;
+    }
+
+    # Whether an `=` at this point gives a value to a pattern or a parameter.
+    fn eq_assigns(self) -> bool {
+        return self.paren_top_has_colon() or self.let_depth == self.depth();
     }
 
     fn mark_colon(self) {
@@ -163,6 +172,23 @@ impl Emitter {
             top.angle_depth -= amount;
         } else {
             top.angle_depth = 0;
+        }
+    }
+
+    # Notes a `let` directly after `if` or `while`, the `=` of which is
+    # still to come, and forgets it once that `=` and what follows it are
+    # written.
+    fn track_let(self, prev: TokenKind, kind: TokenKind) {
+        match (prev, kind) {
+            (TokenKind.If, TokenKind.Let) | (TokenKind.While, TokenKind.Let) => {
+                self.let_depth = self.depth();
+            }
+            (TokenKind.Eq, _) => {
+                if self.let_depth == self.depth() {
+                    self.let_depth = -1;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -273,7 +299,7 @@ impl Emitter {
             prev,
             next,
             self.paren_top(),
-            self.paren_top_has_colon(),
+            self.eq_assigns(),
             prev_is_unary,
         );
         if decision == 0 {
@@ -484,6 +510,7 @@ pub fn emit(src: str, tokens: list<Token>) -> Output {
             TokenKind.GtGt => { emitter.angle_pop(2); }
             _ => {}
         }
+        emitter.track_let(prev_kind, tok.kind);
         emitter.prev_prev_ends_operand = space.ends_operand(prev_kind);
         i += 1;
     }

@@ -1,0 +1,174 @@
+# Guards, expression arms, `if let` and `while let` in generic functions, in
+# default methods of a trait, and in templates that use reflection, where the
+# types are known only for each instance (RFC-0019 §4.6 #5).
+# milestone: M4
+# expect: 3 -1 a -
+# expect: none, one 1, more 2
+# expect: 2 1 None z
+# expect: flat, square 4 of 16, square 5 of 25, side 1
+# expect: [1, 2] ["x"]
+# expect: Point: x=many, name="p", flag=no, at=None, near=3
+# expect: Point: x=1, name="", flag=yes, at=9, near=
+# expect: Left, Right(2), Right
+# expect: 12 0
+
+fn or_else<T>(r: Result<T, str>, other: T) -> T {
+    if let Ok(v) = r { v } else { other }
+}
+
+fn shown<T: Repr>(value: T | None, count: int) -> str {
+    match value {
+        None => "none",
+        _ if count > 1 => f"more {count}",
+        v => f"one {v}",
+    }
+}
+
+fn largest<T: Ord>(x: T, y: T, limit: T) -> T | None {
+    match (x, y) {
+        (a, b) if a > limit and b > limit => None,
+        (a, b) if b < a => a,
+        (_, b) => b,
+    }
+}
+
+trait Sized {
+    fn size(self) -> int;
+
+    # Default methods: `Self` is known only for each type.
+    fn describe(self) -> str {
+        match self.size() {
+            0 => "flat",
+            n if n > 3 and n % 2 == self.odd() => f"square {n} of {n * n}",
+            n => f"side {n}",
+        }
+    }
+
+    fn odd(self) -> int {
+        if let 0 | 2 | 4 = self.size() { 0 } else { 1 }
+    }
+}
+
+struct Tile {
+    side: int
+}
+
+impl Sized for Tile {
+    fn size(self) -> int {
+        self.side
+    }
+}
+
+union Queue<T> {
+    Empty
+    Item(value: T, rest: Queue<T>)
+}
+
+fn drained<T>(first: Queue<T>) -> list<T> {
+    let out: list<T> = [];
+    let mut queue = first;
+    while let Queue.Item(value=value, rest=rest) = queue {
+        out.append(value);
+        queue = rest;
+    }
+    return out;
+}
+
+struct Point {
+    x: int
+    name: str
+    flag: bool
+    at: int | None
+    near: list<int>
+}
+
+# The forms in the bodies of a `const for` and in the arms of a `const match`.
+fn fields_of<T>(value: T) -> str {
+    let out: list<str> = [];
+    const for f in @fields(T) {
+        let part = text_of(@field(value, f));
+        match part {
+            text if text == "?" => out.append(f"{f.name}={first_of(@field(value, f))}"),
+            text => out.append(f"{f.name}={text}"),
+        }
+    }
+    return f"{@type_name(T)}: {', '.join(out)}";
+}
+
+fn text_of<T>(value: T) -> str {
+    const match T {
+        str => { f"\"{value}\"" }
+        bool => { match value { v if v => "yes", _ => "no" } }
+        int => { if let 1 = value { "1" } else { "many" } }
+        U | None => {
+            match value {
+                v if v is not None => f"{v}",
+                _ => "None",
+            }
+        }
+        _ => { "?" }
+    }
+}
+
+# The last element of a list, taken off in a loop, and nothing for other types.
+fn first_of<T>(value: T) -> str {
+    const match T {
+        list<E> => {
+            let mut last = "";
+            while let (True, n) = (len(value) > 0, len(value)) {
+                last = f"{value[n - 1]}";
+                let _ = value.pop();
+            }
+            last
+        }
+        _ => { "" }
+    }
+}
+
+union Either {
+    Left
+    Right(int)
+}
+
+# A name bound by a variant of any `union`, in a `const match` on the value.
+fn variant_of<T>(value: T, most: int) -> str {
+    const match value as v(payload) {
+        let mut name = v.name;
+        const for f in @variant_fields(v) {
+            match @field(payload, f) {
+                n if n < most => { name = f"{v.name}({n})"; }
+                _ => {}
+            }
+        }
+        name
+    }
+}
+
+# An arm whose value is a compile-time one, and a guard that depends on `T`.
+fn sized<T>(value: T) -> int {
+    match @type_name(T) {
+        name if name == "int" => const match T {
+            int => { value * 3 }
+            _ => { 1 }
+        },
+        _ => const if T == str { len(value) } else { 0 },
+    }
+}
+
+fn main() {
+    print(or_else(Ok(3), 0), or_else(Err("x"), -1), or_else(Ok("a"), "b"), or_else(Err("x"), "-"));
+    let nothing: str | None = None;
+    let one: int | None = 1;
+    print(f"{shown(nothing, 5)}, {shown(one, 1)}, {shown(one, 2)}");
+    print(largest(1, 2, 5), largest(1, 0, 0), largest(2, 3, 1), largest("z", "y", "yy"));
+    let tiles = [Tile(side=0), Tile(side=4), Tile(side=5), Tile(side=1)];
+    print(", ".join([tile.describe() for tile in tiles]));
+    let last: Queue<int> = Queue.Item(value=2, rest=Queue.Empty);
+    let words: Queue<str> = Queue.Item(value="x", rest=Queue.Empty);
+    print(drained(Queue.Item(value=1, rest=last)), drained(words));
+    print(fields_of(Point(x=7, name="p", flag=False, at=None, near=[3, 4])));
+    print(fields_of(Point(x=1, name="", flag=True, at=9, near=[])));
+    let sides = [Either.Left, Either.Right(2), Either.Right(30)];
+    print(", ".join([variant_of(side, 10) for side in sides]));
+    print(sized(4), sized(1.5));
+}

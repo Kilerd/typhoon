@@ -142,14 +142,16 @@ pub fn fuses(prev: TokenKind, next: TokenKind) -> bool {
 # Returns the canonical space count between `prev` and `next` on the same
 # source line. `paren_top` is the innermost unclosed opener among `(`, `[`,
 # `{` encoded as the matching `TokenKind` (LParen/LBracket/LBrace), or the
-# sentinel `TokenKind.Eof` when there is none. `prev_is_unary_prefix` tells
-# the caller `prev` sits in a non-operand slot, so `-x` / `+x` / `~x` glues
-# to its operand.
+# sentinel `TokenKind.Eof` when there is none. `eq_assigns` is whether an
+# `=` directly inside a `(` gives a value to a name or a pattern, as after a
+# type or in a `let` condition, and names no argument.
+# `prev_is_unary_prefix` tells the caller `prev` sits in a non-operand slot,
+# so `-x` / `+x` / `~x` glues to its operand.
 pub fn space_between(
     prev: TokenKind,
     next: TokenKind,
     paren_top: TokenKind,
-    paren_top_has_colon: bool,
+    eq_assigns: bool,
     prev_is_unary_prefix: bool,
 ) -> int {
     # Operator fusion always wins: without a gap, `> =` re-lexes as `>=`.
@@ -222,12 +224,12 @@ pub fn space_between(
     # `=` outside any `(` is an assignment, always spaced.
     # `=` inside `(...)` without a prior `:` in the same argument slot is
     # a keyword argument (`f(a=1)`, no space); after a `:` type annotation
-    # it is a default value (`fn f(x: T = None)`, spaced).
+    # it is a default value (`fn f(x: T = None)`, spaced), as in `if let`.
     match next {
         TokenKind.Eq => {
             match paren_top {
                 TokenKind.LParen => {
-                    return if paren_top_has_colon { 1 } else { 0 };
+                    return if eq_assigns { 1 } else { 0 };
                 }
                 _ => { return 1; }
             }
@@ -238,7 +240,7 @@ pub fn space_between(
         TokenKind.Eq => {
             match paren_top {
                 TokenKind.LParen => {
-                    return if paren_top_has_colon { 1 } else { 0 };
+                    return if eq_assigns { 1 } else { 0 };
                 }
                 _ => { return 1; }
             }

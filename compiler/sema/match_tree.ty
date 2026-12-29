@@ -6,6 +6,10 @@
 # stores into hidden locals at the start of that case. The same field of the same constructor of
 # the same occurrence is one occurrence on every path that reads it, held by one local.
 #
+# An arm with a guard is a node that goes on with the arms after it where the guard is `False`. Its
+# guard and its body are emitted there, so a tree that would reach one arm with a guard on two paths
+# is dropped too.
+#
 # Building is bounded, and a tree that would pass any bound of `match_tree_cost` is dropped for the
 # arm-by-arm lowering. Building has no side effect, so dropping a tree costs only the work done on
 # it.
@@ -28,7 +32,7 @@ import sema.types_layout;
 # A decision tree and the parts of the subject it reads.
 #
 # `occurrences` has the type of each occurrence, the subject first, and `leaves` the number of
-# leaves that reach each arm. `slots` are the wasm value slots the tree takes, `nodes` is what it
+# paths that reach each arm. `slots` are the wasm value slots the tree takes, `nodes` is what it
 # costs past the arms one by one, and `depth` the most tests on one path through it.
 pub struct Tree {
     root: Node
@@ -41,9 +45,12 @@ pub struct Tree {
 
 # `Leaf` is where the arm `arm` matches; each of its bindings, by index, takes the value of an
 # occurrence. `Test` asks which constructor built the occurrence `at`; `default` is for every other
-# value, `None` when the cases cover them all.
+# value, `None` when the cases cover them all. `Guard` is where the pattern of the arm `arm`, which
+# has a guard, matches: its bindings are stored as at a leaf, and `otherwise` is for a guard that is
+# `False`.
 pub union Node {
     Leaf(arm: int, binds: list<tuple<int, int>>)
+    Guard(arm: int, binds: list<tuple<int, int>>, otherwise: Node)
     Test(at: int, cases: list<Case>, default: Node | None)
 }
 
@@ -86,6 +93,7 @@ impl Tree {
             fields={},
             widths={},
             leaves=[0 for _ in arms],
+            guarded=[arm.guard is not None for arm in arms],
             shared=False,
             budget=budget,
         );
@@ -166,13 +174,15 @@ union Key {
 # Builds one tree.
 #
 # `fields` has the occurrence of each field read so far, and `widths` the wasm value slots of each
-# type measured so far. `shared` is whether two leaves reach one arm.
+# type measured so far. `guarded` is whether each arm has a guard, and `shared` whether two leaves
+# reach one arm.
 struct Builder {
     types: TypeArena
     occurrences: list<int>
     fields: dict<FieldKey, int>
     widths: dict<int, int>
     leaves: list<int>
+    guarded: list<bool>
     shared: bool
     budget: TreeBudget
 }
@@ -253,14 +263,17 @@ impl Builder {
     fn node(self, occs: list<int>, rows: list<Row>, depth: int) -> Result<Node, TooCostly> {
         self.budget.add_nodes(1, 0)?;
         # The `match` is exhaustive, so some row is left: the first one whose patterns all match
-        # anything is chosen.
+        # anything is chosen, unless its guard is `False`.
         if len(rows) == 0 {
             return Err(TooCostly.PastBound);
         }
         let first = rows[0];
         let col = tested_column(first);
         if col is None {
-            return self.leaf(first, occs);
+            if self.guarded[first.arm] {
+                return self.guard(occs, rows, depth);
+            }
+            return Ok(Node.Leaf(arm=first.arm, binds=self.reach(first, occs)?));
         }
         self.budget.add_test(depth)?;
         let expanded = self.expand_or(rows, col)?;
@@ -301,8 +314,27 @@ impl Builder {
         return self.budget.add_slots(self.copied(ty) + match_tree_cost.test_locals(ty));
     }
 
-    # The leaf of `row`, whose patterns all match anything.
-    fn leaf(self, row: Row, occs: list<int>) -> Result<Node, TooCostly> {
+    # The node of the first of `rows`, whose patterns all match anything and whose arm has a guard,
+    # and below it the tree of the rows of the other arms. The other rows of its own arm are
+    # alternatives of a `|`, which share the one run of its guard.
+    fn guard(self, occs: list<int>, rows: list<Row>, depth: int) -> Result<Node, TooCostly> {
+        let first = rows[0];
+        let arm = first.arm;
+        if self.leaves[arm] > 0 {
+            return Err(TooCostly.PastBound);
+        }
+        self.budget.add_test(depth)?;
+        self.budget.add_blocks(1)?;
+        let binds = self.reach(first, occs)?;
+        self.budget.add_work(len(rows))?;
+        let others = [row for row in rows if row.arm != arm];
+        let otherwise = self.node(occs, others, depth + 1)?;
+        return Ok(Node.Guard(arm=arm, binds=binds, otherwise=otherwise));
+    }
+
+    # The bindings of the arm of `row`, whose patterns all match anything, where a path through the
+    # tree reaches it.
+    fn reach(self, row: Row, occs: list<int>) -> Result<list<tuple<int, int>>, TooCostly> {
         let binds = [bind for bind in row.binds];
         for i in range(len(row.cells)) {
             match row.cells[i] {
@@ -323,7 +355,7 @@ impl Builder {
         if self.leaves[row.arm] == 2 {
             self.pay_for_sharing()?;
         }
-        return Ok(Node.Leaf(arm=row.arm, binds=binds));
+        return Ok(binds);
     }
 
     # Pays for an arm that a second leaf reaches, which the code after the tree runs from one

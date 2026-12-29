@@ -49,10 +49,11 @@ impl StatementChecks for Checker {
             StmtKind.Continue => {
                 return check_jump(self, "continue", HirStmt.Continue, stmt.span);
             }
-            StmtKind.Match(subject=subject, arms=arms, span=keyword) => {
+            StmtKind.Match(subject=subject, arms=arms, origin=origin, span=keyword) => {
                 return self.check_match(MatchParts(
                     subject=subject,
                     arms=arms,
+                    origin=origin,
                     keyword=keyword,
                     span=stmt.span,
                 ));

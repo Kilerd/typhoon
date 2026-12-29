@@ -1,0 +1,825 @@
+# A chain of 100 `let` conditions is a value like a short one, and one of plain
+# conditions may be longer than any nesting (RFC-0019 §4.11 #1).
+# milestone: M4
+# expect: let 0, let 57, let 99, other
+# expect: plain 0, plain 299, let 7, other
+
+fn lets(n: int) -> str {
+    if let 0 = n {
+        "let 0"
+    } else if let 1 = n {
+        "let 1"
+    } else if let 2 = n {
+        "let 2"
+    } else if let 3 = n {
+        "let 3"
+    } else if let 4 = n {
+        "let 4"
+    } else if let 5 = n {
+        "let 5"
+    } else if let 6 = n {
+        "let 6"
+    } else if let 7 = n {
+        "let 7"
+    } else if let 8 = n {
+        "let 8"
+    } else if let 9 = n {
+        "let 9"
+    } else if let 10 = n {
+        "let 10"
+    } else if let 11 = n {
+        "let 11"
+    } else if let 12 = n {
+        "let 12"
+    } else if let 13 = n {
+        "let 13"
+    } else if let 14 = n {
+        "let 14"
+    } else if let 15 = n {
+        "let 15"
+    } else if let 16 = n {
+        "let 16"
+    } else if let 17 = n {
+        "let 17"
+    } else if let 18 = n {
+        "let 18"
+    } else if let 19 = n {
+        "let 19"
+    } else if let 20 = n {
+        "let 20"
+    } else if let 21 = n {
+        "let 21"
+    } else if let 22 = n {
+        "let 22"
+    } else if let 23 = n {
+        "let 23"
+    } else if let 24 = n {
+        "let 24"
+    } else if let 25 = n {
+        "let 25"
+    } else if let 26 = n {
+        "let 26"
+    } else if let 27 = n {
+        "let 27"
+    } else if let 28 = n {
+        "let 28"
+    } else if let 29 = n {
+        "let 29"
+    } else if let 30 = n {
+        "let 30"
+    } else if let 31 = n {
+        "let 31"
+    } else if let 32 = n {
+        "let 32"
+    } else if let 33 = n {
+        "let 33"
+    } else if let 34 = n {
+        "let 34"
+    } else if let 35 = n {
+        "let 35"
+    } else if let 36 = n {
+        "let 36"
+    } else if let 37 = n {
+        "let 37"
+    } else if let 38 = n {
+        "let 38"
+    } else if let 39 = n {
+        "let 39"
+    } else if let 40 = n {
+        "let 40"
+    } else if let 41 = n {
+        "let 41"
+    } else if let 42 = n {
+        "let 42"
+    } else if let 43 = n {
+        "let 43"
+    } else if let 44 = n {
+        "let 44"
+    } else if let 45 = n {
+        "let 45"
+    } else if let 46 = n {
+        "let 46"
+    } else if let 47 = n {
+        "let 47"
+    } else if let 48 = n {
+        "let 48"
+    } else if let 49 = n {
+        "let 49"
+    } else if let 50 = n {
+        "let 50"
+    } else if let 51 = n {
+        "let 51"
+    } else if let 52 = n {
+        "let 52"
+    } else if let 53 = n {
+        "let 53"
+    } else if let 54 = n {
+        "let 54"
+    } else if let 55 = n {
+        "let 55"
+    } else if let 56 = n {
+        "let 56"
+    } else if let 57 = n {
+        "let 57"
+    } else if let 58 = n {
+        "let 58"
+    } else if let 59 = n {
+        "let 59"
+    } else if let 60 = n {
+        "let 60"
+    } else if let 61 = n {
+        "let 61"
+    } else if let 62 = n {
+        "let 62"
+    } else if let 63 = n {
+        "let 63"
+    } else if let 64 = n {
+        "let 64"
+    } else if let 65 = n {
+        "let 65"
+    } else if let 66 = n {
+        "let 66"
+    } else if let 67 = n {
+        "let 67"
+    } else if let 68 = n {
+        "let 68"
+    } else if let 69 = n {
+        "let 69"
+    } else if let 70 = n {
+        "let 70"
+    } else if let 71 = n {
+        "let 71"
+    } else if let 72 = n {
+        "let 72"
+    } else if let 73 = n {
+        "let 73"
+    } else if let 74 = n {
+        "let 74"
+    } else if let 75 = n {
+        "let 75"
+    } else if let 76 = n {
+        "let 76"
+    } else if let 77 = n {
+        "let 77"
+    } else if let 78 = n {
+        "let 78"
+    } else if let 79 = n {
+        "let 79"
+    } else if let 80 = n {
+        "let 80"
+    } else if let 81 = n {
+        "let 81"
+    } else if let 82 = n {
+        "let 82"
+    } else if let 83 = n {
+        "let 83"
+    } else if let 84 = n {
+        "let 84"
+    } else if let 85 = n {
+        "let 85"
+    } else if let 86 = n {
+        "let 86"
+    } else if let 87 = n {
+        "let 87"
+    } else if let 88 = n {
+        "let 88"
+    } else if let 89 = n {
+        "let 89"
+    } else if let 90 = n {
+        "let 90"
+    } else if let 91 = n {
+        "let 91"
+    } else if let 92 = n {
+        "let 92"
+    } else if let 93 = n {
+        "let 93"
+    } else if let 94 = n {
+        "let 94"
+    } else if let 95 = n {
+        "let 95"
+    } else if let 96 = n {
+        "let 96"
+    } else if let 97 = n {
+        "let 97"
+    } else if let 98 = n {
+        "let 98"
+    } else if let 99 = n {
+        "let 99"
+    } else {
+        "other"
+    }
+}
+
+fn plain(n: int, r: Result<int, str>) -> str {
+    if n == 0 {
+        "plain 0"
+    } else if n == 1 {
+        "plain 1"
+    } else if n == 2 {
+        "plain 2"
+    } else if n == 3 {
+        "plain 3"
+    } else if n == 4 {
+        "plain 4"
+    } else if n == 5 {
+        "plain 5"
+    } else if n == 6 {
+        "plain 6"
+    } else if n == 7 {
+        "plain 7"
+    } else if n == 8 {
+        "plain 8"
+    } else if n == 9 {
+        "plain 9"
+    } else if n == 10 {
+        "plain 10"
+    } else if n == 11 {
+        "plain 11"
+    } else if n == 12 {
+        "plain 12"
+    } else if n == 13 {
+        "plain 13"
+    } else if n == 14 {
+        "plain 14"
+    } else if n == 15 {
+        "plain 15"
+    } else if n == 16 {
+        "plain 16"
+    } else if n == 17 {
+        "plain 17"
+    } else if n == 18 {
+        "plain 18"
+    } else if n == 19 {
+        "plain 19"
+    } else if n == 20 {
+        "plain 20"
+    } else if n == 21 {
+        "plain 21"
+    } else if n == 22 {
+        "plain 22"
+    } else if n == 23 {
+        "plain 23"
+    } else if n == 24 {
+        "plain 24"
+    } else if n == 25 {
+        "plain 25"
+    } else if n == 26 {
+        "plain 26"
+    } else if n == 27 {
+        "plain 27"
+    } else if n == 28 {
+        "plain 28"
+    } else if n == 29 {
+        "plain 29"
+    } else if n == 30 {
+        "plain 30"
+    } else if n == 31 {
+        "plain 31"
+    } else if n == 32 {
+        "plain 32"
+    } else if n == 33 {
+        "plain 33"
+    } else if n == 34 {
+        "plain 34"
+    } else if n == 35 {
+        "plain 35"
+    } else if n == 36 {
+        "plain 36"
+    } else if n == 37 {
+        "plain 37"
+    } else if n == 38 {
+        "plain 38"
+    } else if n == 39 {
+        "plain 39"
+    } else if n == 40 {
+        "plain 40"
+    } else if n == 41 {
+        "plain 41"
+    } else if n == 42 {
+        "plain 42"
+    } else if n == 43 {
+        "plain 43"
+    } else if n == 44 {
+        "plain 44"
+    } else if n == 45 {
+        "plain 45"
+    } else if n == 46 {
+        "plain 46"
+    } else if n == 47 {
+        "plain 47"
+    } else if n == 48 {
+        "plain 48"
+    } else if n == 49 {
+        "plain 49"
+    } else if n == 50 {
+        "plain 50"
+    } else if n == 51 {
+        "plain 51"
+    } else if n == 52 {
+        "plain 52"
+    } else if n == 53 {
+        "plain 53"
+    } else if n == 54 {
+        "plain 54"
+    } else if n == 55 {
+        "plain 55"
+    } else if n == 56 {
+        "plain 56"
+    } else if n == 57 {
+        "plain 57"
+    } else if n == 58 {
+        "plain 58"
+    } else if n == 59 {
+        "plain 59"
+    } else if n == 60 {
+        "plain 60"
+    } else if n == 61 {
+        "plain 61"
+    } else if n == 62 {
+        "plain 62"
+    } else if n == 63 {
+        "plain 63"
+    } else if n == 64 {
+        "plain 64"
+    } else if n == 65 {
+        "plain 65"
+    } else if n == 66 {
+        "plain 66"
+    } else if n == 67 {
+        "plain 67"
+    } else if n == 68 {
+        "plain 68"
+    } else if n == 69 {
+        "plain 69"
+    } else if n == 70 {
+        "plain 70"
+    } else if n == 71 {
+        "plain 71"
+    } else if n == 72 {
+        "plain 72"
+    } else if n == 73 {
+        "plain 73"
+    } else if n == 74 {
+        "plain 74"
+    } else if n == 75 {
+        "plain 75"
+    } else if n == 76 {
+        "plain 76"
+    } else if n == 77 {
+        "plain 77"
+    } else if n == 78 {
+        "plain 78"
+    } else if n == 79 {
+        "plain 79"
+    } else if n == 80 {
+        "plain 80"
+    } else if n == 81 {
+        "plain 81"
+    } else if n == 82 {
+        "plain 82"
+    } else if n == 83 {
+        "plain 83"
+    } else if n == 84 {
+        "plain 84"
+    } else if n == 85 {
+        "plain 85"
+    } else if n == 86 {
+        "plain 86"
+    } else if n == 87 {
+        "plain 87"
+    } else if n == 88 {
+        "plain 88"
+    } else if n == 89 {
+        "plain 89"
+    } else if n == 90 {
+        "plain 90"
+    } else if n == 91 {
+        "plain 91"
+    } else if n == 92 {
+        "plain 92"
+    } else if n == 93 {
+        "plain 93"
+    } else if n == 94 {
+        "plain 94"
+    } else if n == 95 {
+        "plain 95"
+    } else if n == 96 {
+        "plain 96"
+    } else if n == 97 {
+        "plain 97"
+    } else if n == 98 {
+        "plain 98"
+    } else if n == 99 {
+        "plain 99"
+    } else if n == 100 {
+        "plain 100"
+    } else if n == 101 {
+        "plain 101"
+    } else if n == 102 {
+        "plain 102"
+    } else if n == 103 {
+        "plain 103"
+    } else if n == 104 {
+        "plain 104"
+    } else if n == 105 {
+        "plain 105"
+    } else if n == 106 {
+        "plain 106"
+    } else if n == 107 {
+        "plain 107"
+    } else if n == 108 {
+        "plain 108"
+    } else if n == 109 {
+        "plain 109"
+    } else if n == 110 {
+        "plain 110"
+    } else if n == 111 {
+        "plain 111"
+    } else if n == 112 {
+        "plain 112"
+    } else if n == 113 {
+        "plain 113"
+    } else if n == 114 {
+        "plain 114"
+    } else if n == 115 {
+        "plain 115"
+    } else if n == 116 {
+        "plain 116"
+    } else if n == 117 {
+        "plain 117"
+    } else if n == 118 {
+        "plain 118"
+    } else if n == 119 {
+        "plain 119"
+    } else if n == 120 {
+        "plain 120"
+    } else if n == 121 {
+        "plain 121"
+    } else if n == 122 {
+        "plain 122"
+    } else if n == 123 {
+        "plain 123"
+    } else if n == 124 {
+        "plain 124"
+    } else if n == 125 {
+        "plain 125"
+    } else if n == 126 {
+        "plain 126"
+    } else if n == 127 {
+        "plain 127"
+    } else if n == 128 {
+        "plain 128"
+    } else if n == 129 {
+        "plain 129"
+    } else if n == 130 {
+        "plain 130"
+    } else if n == 131 {
+        "plain 131"
+    } else if n == 132 {
+        "plain 132"
+    } else if n == 133 {
+        "plain 133"
+    } else if n == 134 {
+        "plain 134"
+    } else if n == 135 {
+        "plain 135"
+    } else if n == 136 {
+        "plain 136"
+    } else if n == 137 {
+        "plain 137"
+    } else if n == 138 {
+        "plain 138"
+    } else if n == 139 {
+        "plain 139"
+    } else if n == 140 {
+        "plain 140"
+    } else if n == 141 {
+        "plain 141"
+    } else if n == 142 {
+        "plain 142"
+    } else if n == 143 {
+        "plain 143"
+    } else if n == 144 {
+        "plain 144"
+    } else if n == 145 {
+        "plain 145"
+    } else if n == 146 {
+        "plain 146"
+    } else if n == 147 {
+        "plain 147"
+    } else if n == 148 {
+        "plain 148"
+    } else if n == 149 {
+        "plain 149"
+    } else if n == 150 {
+        "plain 150"
+    } else if n == 151 {
+        "plain 151"
+    } else if n == 152 {
+        "plain 152"
+    } else if n == 153 {
+        "plain 153"
+    } else if n == 154 {
+        "plain 154"
+    } else if n == 155 {
+        "plain 155"
+    } else if n == 156 {
+        "plain 156"
+    } else if n == 157 {
+        "plain 157"
+    } else if n == 158 {
+        "plain 158"
+    } else if n == 159 {
+        "plain 159"
+    } else if n == 160 {
+        "plain 160"
+    } else if n == 161 {
+        "plain 161"
+    } else if n == 162 {
+        "plain 162"
+    } else if n == 163 {
+        "plain 163"
+    } else if n == 164 {
+        "plain 164"
+    } else if n == 165 {
+        "plain 165"
+    } else if n == 166 {
+        "plain 166"
+    } else if n == 167 {
+        "plain 167"
+    } else if n == 168 {
+        "plain 168"
+    } else if n == 169 {
+        "plain 169"
+    } else if n == 170 {
+        "plain 170"
+    } else if n == 171 {
+        "plain 171"
+    } else if n == 172 {
+        "plain 172"
+    } else if n == 173 {
+        "plain 173"
+    } else if n == 174 {
+        "plain 174"
+    } else if n == 175 {
+        "plain 175"
+    } else if n == 176 {
+        "plain 176"
+    } else if n == 177 {
+        "plain 177"
+    } else if n == 178 {
+        "plain 178"
+    } else if n == 179 {
+        "plain 179"
+    } else if n == 180 {
+        "plain 180"
+    } else if n == 181 {
+        "plain 181"
+    } else if n == 182 {
+        "plain 182"
+    } else if n == 183 {
+        "plain 183"
+    } else if n == 184 {
+        "plain 184"
+    } else if n == 185 {
+        "plain 185"
+    } else if n == 186 {
+        "plain 186"
+    } else if n == 187 {
+        "plain 187"
+    } else if n == 188 {
+        "plain 188"
+    } else if n == 189 {
+        "plain 189"
+    } else if n == 190 {
+        "plain 190"
+    } else if n == 191 {
+        "plain 191"
+    } else if n == 192 {
+        "plain 192"
+    } else if n == 193 {
+        "plain 193"
+    } else if n == 194 {
+        "plain 194"
+    } else if n == 195 {
+        "plain 195"
+    } else if n == 196 {
+        "plain 196"
+    } else if n == 197 {
+        "plain 197"
+    } else if n == 198 {
+        "plain 198"
+    } else if n == 199 {
+        "plain 199"
+    } else if n == 200 {
+        "plain 200"
+    } else if n == 201 {
+        "plain 201"
+    } else if n == 202 {
+        "plain 202"
+    } else if n == 203 {
+        "plain 203"
+    } else if n == 204 {
+        "plain 204"
+    } else if n == 205 {
+        "plain 205"
+    } else if n == 206 {
+        "plain 206"
+    } else if n == 207 {
+        "plain 207"
+    } else if n == 208 {
+        "plain 208"
+    } else if n == 209 {
+        "plain 209"
+    } else if n == 210 {
+        "plain 210"
+    } else if n == 211 {
+        "plain 211"
+    } else if n == 212 {
+        "plain 212"
+    } else if n == 213 {
+        "plain 213"
+    } else if n == 214 {
+        "plain 214"
+    } else if n == 215 {
+        "plain 215"
+    } else if n == 216 {
+        "plain 216"
+    } else if n == 217 {
+        "plain 217"
+    } else if n == 218 {
+        "plain 218"
+    } else if n == 219 {
+        "plain 219"
+    } else if n == 220 {
+        "plain 220"
+    } else if n == 221 {
+        "plain 221"
+    } else if n == 222 {
+        "plain 222"
+    } else if n == 223 {
+        "plain 223"
+    } else if n == 224 {
+        "plain 224"
+    } else if n == 225 {
+        "plain 225"
+    } else if n == 226 {
+        "plain 226"
+    } else if n == 227 {
+        "plain 227"
+    } else if n == 228 {
+        "plain 228"
+    } else if n == 229 {
+        "plain 229"
+    } else if n == 230 {
+        "plain 230"
+    } else if n == 231 {
+        "plain 231"
+    } else if n == 232 {
+        "plain 232"
+    } else if n == 233 {
+        "plain 233"
+    } else if n == 234 {
+        "plain 234"
+    } else if n == 235 {
+        "plain 235"
+    } else if n == 236 {
+        "plain 236"
+    } else if n == 237 {
+        "plain 237"
+    } else if n == 238 {
+        "plain 238"
+    } else if n == 239 {
+        "plain 239"
+    } else if n == 240 {
+        "plain 240"
+    } else if n == 241 {
+        "plain 241"
+    } else if n == 242 {
+        "plain 242"
+    } else if n == 243 {
+        "plain 243"
+    } else if n == 244 {
+        "plain 244"
+    } else if n == 245 {
+        "plain 245"
+    } else if n == 246 {
+        "plain 246"
+    } else if n == 247 {
+        "plain 247"
+    } else if n == 248 {
+        "plain 248"
+    } else if n == 249 {
+        "plain 249"
+    } else if n == 250 {
+        "plain 250"
+    } else if n == 251 {
+        "plain 251"
+    } else if n == 252 {
+        "plain 252"
+    } else if n == 253 {
+        "plain 253"
+    } else if n == 254 {
+        "plain 254"
+    } else if n == 255 {
+        "plain 255"
+    } else if n == 256 {
+        "plain 256"
+    } else if n == 257 {
+        "plain 257"
+    } else if n == 258 {
+        "plain 258"
+    } else if n == 259 {
+        "plain 259"
+    } else if n == 260 {
+        "plain 260"
+    } else if n == 261 {
+        "plain 261"
+    } else if n == 262 {
+        "plain 262"
+    } else if n == 263 {
+        "plain 263"
+    } else if n == 264 {
+        "plain 264"
+    } else if n == 265 {
+        "plain 265"
+    } else if n == 266 {
+        "plain 266"
+    } else if n == 267 {
+        "plain 267"
+    } else if n == 268 {
+        "plain 268"
+    } else if n == 269 {
+        "plain 269"
+    } else if n == 270 {
+        "plain 270"
+    } else if n == 271 {
+        "plain 271"
+    } else if n == 272 {
+        "plain 272"
+    } else if n == 273 {
+        "plain 273"
+    } else if n == 274 {
+        "plain 274"
+    } else if n == 275 {
+        "plain 275"
+    } else if n == 276 {
+        "plain 276"
+    } else if n == 277 {
+        "plain 277"
+    } else if n == 278 {
+        "plain 278"
+    } else if n == 279 {
+        "plain 279"
+    } else if n == 280 {
+        "plain 280"
+    } else if n == 281 {
+        "plain 281"
+    } else if n == 282 {
+        "plain 282"
+    } else if n == 283 {
+        "plain 283"
+    } else if n == 284 {
+        "plain 284"
+    } else if n == 285 {
+        "plain 285"
+    } else if n == 286 {
+        "plain 286"
+    } else if n == 287 {
+        "plain 287"
+    } else if n == 288 {
+        "plain 288"
+    } else if n == 289 {
+        "plain 289"
+    } else if n == 290 {
+        "plain 290"
+    } else if n == 291 {
+        "plain 291"
+    } else if n == 292 {
+        "plain 292"
+    } else if n == 293 {
+        "plain 293"
+    } else if n == 294 {
+        "plain 294"
+    } else if n == 295 {
+        "plain 295"
+    } else if n == 296 {
+        "plain 296"
+    } else if n == 297 {
+        "plain 297"
+    } else if n == 298 {
+        "plain 298"
+    } else if n == 299 {
+        "plain 299"
+    } else if let Ok(m) = r {
+        f"let {m}"
+    } else {
+        "other"
+    }
+}
+
+fn main() {
+    print(f"{lets(0)}, {lets(57)}, {lets(99)}, {lets(100)}");
+    let bad: Result<int, str> = Err("bad");
+    print(f"{plain(0, bad)}, {plain(299, bad)}, {plain(300, Ok(7))}, {plain(300, bad)}");
+}

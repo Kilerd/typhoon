@@ -1,0 +1,129 @@
+# Self-tests of what the diagnostics about arms with and without braces and about `let`
+# conditions say in full: which helps they have, and that others do not have them.
+
+import sema.s1b_tests_support as tests;
+
+# `=> { x }` may have been meant as a `set`, but only when there is nothing else in the braces,
+# and where a `dict` or a `set` is expected.
+fn test_braces() {
+    tests.rejects(
+        "braces after `=>`",
+        [
+            "fn f(n: int) -> set<int> | None {",
+            "    match n {",
+            "        0 => { n }",
+            "        1 => { let m = n; m }",
+            "        2 => n,",
+            "        _ => { if n > 3 { n } else { return None; } }",
+            "    }",
+            "}",
+            "fn g(n: int) -> str {",
+            "    match n {",
+            "        0 => { n }",
+            "        _ => \"\",",
+            "    }",
+            "}",
+            "fn h(n: int) -> dict<int, int> {",
+            "    if let 1 = n { n } else { {} }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "mismatched types: expected `set<int> | None`, found `int` / ^[n] expected `set<int> | None`, found `int` / help: a `{` after `=>` starts a block; to give a `dict` or a `set`, write `=> ({ ... })`",
+            "mismatched types: expected `set<int> | None`, found `int` / ^[m] expected `set<int> | None`, found `int`",
+            "mismatched types: expected `set<int> | None`, found `int` / ^[n] expected `set<int> | None`, found `int`",
+            "mismatched types: expected `set<int> | None`, found `int` / ^[n] expected `set<int> | None`, found `int`",
+            "mismatched types: expected `str`, found `int` / ^[n] expected `str`, found `int`",
+            "mismatched types: expected `dict<int, int>`, found `int` / ^[n] expected `dict<int, int>`, found `int`",
+        ],
+    );
+}
+
+# One chain is one `if`, and lacks one `else`.
+fn test_else() {
+    tests.rejects(
+        "a missing `else`",
+        [
+            "fn f(n: int, r: Result<int, str>) {",
+            "    match n {",
+            "        0 => if let Ok(1) = r {} else if let Ok(2) = r {} else if n > 1 {},",
+            "        1 => { (if let Ok(1) = r {} else if n > 1 {}) }",
+            "        _ => {}",
+            "    }",
+            "}",
+            "fn g(n: int, r: Result<int, str>) -> int {",
+            "    match n {",
+            "        0 => if n > 1 { return 1; } else if let Ok(k) = r { k },",
+            "        _ => 1,",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "an `if` used as a value must have an `else` branch / ^[if let Ok(1) = r {} else if let Ok(2) = r {} else if n > 1 {}] this `if` has no `else` / help: write `=> { if ... { ... } }` to run it as a statement",
+            "an `if` used as a value must have an `else` branch / ^[if let Ok(1) = r {} else if n > 1 {}] this `if` has no `else` / help: add `else { ... }` with a value",
+            "an `if` used as a value must have an `else` branch / ^[if n > 1 { return 1; } else if let Ok(k) = r { k }] this `if` has no `else` / help: add `else { ... }` with a value of type `int`",
+        ],
+    );
+}
+
+# The values of a chain are compared with the first one, whatever condition is before them.
+fn test_branch_types() {
+    tests.rejects(
+        "types in a chain",
+        [
+            "fn f(n: int, r: Result<int, str>) {",
+            "    let a = if let Ok(k) = r { k } else if n == 1 { \"b\" } else if let 3 = n { True } else { 4 };",
+            "    let b = if n == 1 { 1 } else if let Err(e) = r { e } else {};",
+            "    let c = match n { 1 => 1, 2 => \"d\", _ => {} };",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "`if` and `else` have incompatible types / ^[\"b\"] expected `int`, found `str` / -[k] this branch is `int`",
+            "`if` and `else` have incompatible types / ^[True] expected `int`, found `bool` / -[k] this branch is `int`",
+            "`if` and `else` have incompatible types / ^[e] expected `int`, found `str` / -[1] this branch is `int`",
+            "this `else` branch has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+            "`match` arms have incompatible types / ^[\"d\"] expected `int`, found `str` / -[1] this branch is `int`",
+            "this match arm has no value / ^[}] the branch can reach its end without a value / help: end the branch with an expression of type `int`",
+        ],
+    );
+}
+
+# What an arm with a guard covers: nothing, so the arm after it is the one that covers `1`.
+fn test_covered() {
+    tests.rejects(
+        "arms after one with a guard",
+        [
+            "fn f(n: int, c: bool) {",
+            "    match n {",
+            "        a if c => print(a),",
+            "        b => print(b),",
+            "        1 => {}",
+            "    }",
+            "    match n {",
+            "        a if c => print(a),",
+            "        1 => {}",
+            "        2 | 1 if c => {}",
+            "    }",
+            "    match n {",
+            "        1 => {}",
+            "    }",
+            "}",
+            "fn main() {}",
+        ],
+        [
+            "unreachable match arm / ^[1] this pattern is already covered by earlier arms / -[b] this earlier arm already covers all values",
+            "unreachable pattern in `|` / ^[1] this pattern is already covered by an earlier pattern",
+            "non-exhaustive match / ^[match] missing pattern: `_` / note: an arm with a guard may be skipped, so it covers no case / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "non-exhaustive match / ^[match] missing pattern: `_` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
+pub fn run() {
+    test_covered();
+    test_braces();
+    test_else();
+    test_branch_types();
+}

@@ -8,7 +8,7 @@
 # error: help: remove it
 # error: expected `,` or a line break between fields, found `;`
 # error: expected `,` or a line break between variants, found `;`
-# error: expected a line break between match arms, found `;`
+# error: expected `,` or a line break between match arms, found `;`
 
 struct Point {
     x: int;

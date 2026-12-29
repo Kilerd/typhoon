@@ -1,0 +1,66 @@
+# The `,` after an expression arm (RFC-0019 §4.5 #2, §4.10 #1): where the next
+# token starts a line, it starts the next arm, so one missing `,` is one error,
+# and otherwise the rest of the line is skipped. Only the last arm needs none.
+# milestone: M4
+# errors: 13
+# error: match_arm_comma.ty:37:18
+# error: match_arm_comma.ty:38:18
+# error: expected `,` after the match arm, found `1`
+# error: add `,` here
+# error: match_arm_comma.ty:42:18
+# error: match_arm_comma.ty:44:45
+# error: match_arm_comma.ty:45:19
+# error: match_arm_comma.ty:50:12
+# error: expected `,` after the match arm, found `=>`
+# error: help: a line that starts with `-` continues the expression before it; end the arm above with `,`
+# error: match_arm_comma.ty:52:16
+# error: match_arm_comma.ty:56:16
+# error: expected `,` after the match arm, found `=`
+# error: match_arm_comma.ty:57:16
+# error: expected `,` after the match arm, found `+=`
+# error: help: an assignment is a statement: write `=> { x = ...; }`
+# error: match_arm_comma.ty:58:18
+# error: expected `,` after the match arm, found `;`
+# error: help: an expression arm ends with `,`; statements go in a block: `=> { ...; }`
+# error: match_arm_comma.ty:62:9
+# error: match_arm_comma.ty:63:19
+# error: expected a pattern, found `,`
+# error: match_arm_comma.ty:64:24
+# error: expected `,` or a line break after the match arm, found `_`
+
+fn f(n: int) {}
+
+fn main() {
+    let n = 1;
+    let mut x = 0;
+    match n {
+        0 => f(0)
+        1 => f(1)
+        _ => f(2),
+    }
+    match n {
+        0 => f(0)
+        1 => { f(1); }
+        2 => if n > 1 { f(2) } else { f(3) }
+        3 => f(3) 4 => f(4),
+        _ => f(5)
+    }
+    let a = match n {
+        0 => n
+        -1 => 3,
+        # Another mistake in the same `match` is still found.
+        1 => n 2 => 4,
+        _ => 5
+    };
+    match n {
+        0 => x = 1,
+        1 => x += 1,
+        2 => f(x);
+        _ => f(a),
+    }
+    match n {
+        , 0 => f(0),
+        1 => f(1),,
+        2 => { f(2); } _ => f(3),
+    }
+}

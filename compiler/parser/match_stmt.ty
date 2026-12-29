@@ -1,8 +1,11 @@
 # `match` statements, `match` expressions, and pattern parsing.
 
+import ast.nodes.ARM_LITERAL_HELP;
+import ast.nodes.Block;
 import ast.nodes.Expr;
 import ast.nodes.ExprKind;
 import ast.nodes.MatchArm;
+import ast.nodes.MatchOrigin;
 import ast.nodes.Stmt;
 import ast.nodes.StmtKind;
 import ast.ops.Variant;
@@ -13,12 +16,16 @@ import ast.patterns.VariantPatArgs;
 import ast.types.Ident;
 import ast.types.Path;
 import diag.types as diag_types;
+import lexer.token;
 import lexer.token.TokenKind;
 import parser.state.Parser;
+import parser.state.span_shrink_to_end;
 import parser.state.token_kind_eq;
+import parser.stmts_decl.aug_assign_op;
 import support.checked;
 
 pub trait MatchParse {
+    fn parse_or_pattern(self) -> Pattern;
     fn parse_match(self) -> Stmt | None;
     fn parse_match_expr(self) -> Expr;
     fn reject_case(self);
@@ -336,21 +343,236 @@ fn parse_or_pattern(p: Parser) -> Pattern {
     return Pattern.new(PatternKind.Or(alts), diag_types.span_merge(start, p.prev_span()));
 }
 
+# The `if cond` after the pattern of an arm, when there is one.
+fn parse_guard(p: Parser) -> Expr | None {
+    if not p.eat(TokenKind.If) {
+        return None;
+    }
+    let guard = parse_arm_expr(p);
+    p.check_conditional_values(guard);
+    return guard;
+}
+
+# An expression in the header or the place of the body of an arm. A `,` after it is that of
+# the arm, whatever the `match` stands in.
+fn parse_arm_expr(p: Parser) -> Expr {
+    let saved = p.enter_brackets();
+    let expr = p.parse_expr();
+    p.restore_bare_tuple(saved);
+    return expr;
+}
+
 fn parse_match_arm(p: Parser) -> MatchArm | None {
     let pattern = parse_or_pattern(p);
-    if not p.expect(TokenKind.FatArrow, "`=>` after the pattern") {
+    let guard = parse_guard(p);
+    if not p.eat(TokenKind.FatArrow) {
+        if guard is None {
+            let _ = p.expected("`=>` after the pattern");
+        } else if not p.current_token_reported() {
+            let _ = p.expected("`=>` after the guard");
+        }
         p.recover_from_broken_header();
         return None;
     }
-    let (body, opened) = p.parse_body_checked("`=>`", False);
-    if opened {
-        p.expect_line_break("the match arm", "a line break between match arms");
+    let inline = not p.at(TokenKind.LBrace);
+    let body = if inline { parse_value_arm(p) } else { parse_block_arm(p) };
+    if body is None {
+        return None;
     }
     return MatchArm(
         pattern=pattern,
+        guard=guard,
         body=body,
+        inline=inline,
         span=diag_types.span_merge(pattern.span, body.span),
     );
+}
+
+# The block of an arm, from its `{`, and what separates the arm from the next one: a `,` or
+# a line break.
+fn parse_block_arm(p: Parser) -> Block | None {
+    let (open, errors) = (p.pos, p.diag_count());
+    let (body, _) = p.parse_body_checked("`=>`", False);
+    if p.diag_count() > errors and braces_hold_literal(p, open) {
+        while p.diag_count() > errors + 1 {
+            let _ = p.diags.items.pop();
+        }
+        p.diags.items[errors].add_help(ARM_LITERAL_HELP);
+    }
+    if p.eat(TokenKind.Comma) or p.at(TokenKind.RBrace) or p.line_start() or p.at_eof() {
+        return body;
+    }
+    if p.at(TokenKind.Semi) {
+        let _ = p.expected("`,` or a line break between match arms");
+        let _ = p.bump();
+    } else {
+        let _ = p.expected("`,` or a line break after the match arm");
+        p.skip_stmt_rest();
+    }
+    return body;
+}
+
+# Whether what is between the `{` at the token `open` and its `}` looks like a `dict`, a `set`
+# or a comprehension: a `,`, a `:` or a `for` that belongs to no statement.
+fn braces_hold_literal(p: Parser, open: int) -> bool {
+    let mut depth = 0;
+    let mut found = False;
+    for i in range(open, len(p.tokens)) {
+        match p.tokens[i].kind {
+            TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace => { depth += 1; }
+            TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    return found;
+                }
+            }
+            TokenKind.Comma | TokenKind.Colon => { found = found or depth == 1; }
+            TokenKind.For => {
+                if depth == 1 {
+                    if i == open + 1 {
+                        return False;
+                    }
+                    found = True;
+                }
+            }
+            # A statement, or type arguments.
+            TokenKind.Semi
+                | TokenKind.Eq
+                | TokenKind.Lt
+                | TokenKind.Let
+                | TokenKind.Return
+                | TokenKind.If
+                | TokenKind.Match
+                | TokenKind.While => {
+                if depth == 1 {
+                    return False;
+                }
+            }
+            _ => {}
+        }
+    }
+    return False;
+}
+
+# The value of an arm without braces, from the token after its `=>`, as the block that it
+# stands for, and the `,` after it. `None` when there is no value.
+fn parse_value_arm(p: Parser) -> Block | None {
+    let statement = statement_help(p.peek_kind());
+    if statement is not None {
+        reject_arm_statement(p, statement);
+        return None;
+    }
+    let start = p.pos;
+    if not starts_value(p.peek_kind()) {
+        let _ = p.expected("an expression or `{` after `=>`");
+        end_value_arm(p, start);
+        return None;
+    }
+    let body = p.written_value(parse_arm_expr(p), False);
+    end_value_arm(p, start);
+    return body;
+}
+
+# Whether an expression can start with `kind`, or the parser of expressions has a report of
+# its own for it.
+fn starts_value(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Eof
+            | TokenKind.Comma
+            | TokenKind.Semi
+            | TokenKind.Colon
+            | TokenKind.Dot
+            | TokenKind.DotDot
+            | TokenKind.RParen
+            | TokenKind.RBracket
+            | TokenKind.RBrace
+            | TokenKind.Eq
+            | TokenKind.FatArrow
+            | TokenKind.Else => { return False; }
+        _ => { return True; }
+    }
+}
+
+# How to write a statement that starts with `kind` as an arm; `None` when no statement that
+# is no expression starts with it.
+fn statement_help(kind: TokenKind) -> str | None {
+    match kind {
+        TokenKind.Return => { return "return ...;"; }
+        TokenKind.Break => { return "break;"; }
+        TokenKind.Continue => { return "continue;"; }
+        TokenKind.Let => { return "let ... = ...;"; }
+        TokenKind.While => { return "while ... { ... }"; }
+        TokenKind.For => { return "for ... in ... { ... }"; }
+        _ => { return None; }
+    }
+}
+
+# Reports a statement after `=>` that is not in a block, `written` like this, and skips it.
+fn reject_arm_statement(p: Parser, written: str) {
+    let word = token.describe_token_kind(p.peek_kind());
+    let d = diag_types.Diagnostic.error(
+        f"{word} is a statement; a match arm takes an expression or a block",
+    );
+    d.add_label(p.span(), "expected an expression or `{` after `=>`");
+    d.add_help(f"write `=> {{ {written} }}`");
+    p.report(d);
+    let _ = p.bump();
+    p.skip_stmt_rest();
+}
+
+# Reads the `,` after an arm whose value started at the token `start`. The last arm may
+# leave it out. When it is missing, what is left of the line is skipped, up to and including
+# a `;`; when the next token starts a line, that is nothing, and it starts the next arm.
+fn end_value_arm(p: Parser, start: int) {
+    if p.eat(TokenKind.Comma) or p.at(TokenKind.RBrace) or p.at_eof() {
+        return;
+    }
+    if not p.current_token_reported() {
+        report_missing_comma(p, start);
+    }
+    p.skip_stmt_rest();
+}
+
+fn report_missing_comma(p: Parser, start: int) {
+    let found = p.peek_kind();
+    let desc = token.describe_token_kind(found);
+    let d = diag_types.Diagnostic.error(f"expected `,` after the match arm, found {desc}");
+    if p.line_start() {
+        d.add_label(span_shrink_to_end(p.prev_span()), "add `,` here");
+    } else {
+        d.add_label(p.span(), "expected `,`");
+    }
+    if p.at(TokenKind.FatArrow) {
+        if line_starts_with_minus(p, start) {
+            d.add_help(
+                "a line that starts with `-` continues the expression before it; end the arm above with `,`",
+            );
+        }
+    } else if p.at(TokenKind.Eq) or aug_assign_op(found) is not None {
+        d.add_help("an assignment is a statement: write `=> { x = ...; }`");
+    } else if p.at(TokenKind.Semi) {
+        d.add_help("an expression arm ends with `,`; statements go in a block: `=> { ...; }`");
+    }
+    p.report(d);
+}
+
+# Whether a line since the token `start`, outside brackets, starts with a `-`: it was read as
+# the operator of a subtraction, and may have been meant as the pattern of the next arm.
+fn line_starts_with_minus(p: Parser, start: int) -> bool {
+    let mut depth = 0;
+    for i in range(start, p.pos) {
+        match p.tokens[i].kind {
+            TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace => { depth += 1; }
+            TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace => { depth -= 1; }
+            TokenKind.Minus => {
+                if depth == 0 and i > start and p.tokens[i].line_start {
+                    return True;
+                }
+            }
+            _ => {}
+        }
+    }
+    return False;
 }
 
 fn parse_match_body(p: Parser) -> tuple<list<MatchArm>, tuple<int, int, int>> {
@@ -360,6 +582,9 @@ fn parse_match_body(p: Parser) -> tuple<list<MatchArm>, tuple<int, int, int>> {
         if p.at(TokenKind.Case) {
             p.report_case();
             p.recover_from_stray_header();
+        } else if p.at(TokenKind.Comma) {
+            let _ = p.expected("a pattern");
+            let _ = p.bump();
         } else {
             let arm = parse_match_arm(p);
             if arm is not None {
@@ -400,6 +625,10 @@ fn parse_match_parts(p: Parser) -> MatchParts | None {
 }
 
 impl MatchParse for Parser {
+    fn parse_or_pattern(self) -> Pattern {
+        return parse_or_pattern(self);
+    }
+
     fn parse_match(self) -> Stmt | None {
         let parts = parse_match_parts(self);
         if parts is None {
@@ -409,6 +638,7 @@ impl MatchParse for Parser {
         let kind = StmtKind.Match(
             subject=parts.subject,
             arms=parts.arms,
+            origin=MatchOrigin.Match,
             span=parts.keyword,
         );
         return Stmt.new(kind, parts.span);
@@ -423,6 +653,7 @@ impl MatchParse for Parser {
         let kind = ExprKind.Match(
             subject=parts.subject,
             arms=parts.arms,
+            origin=MatchOrigin.Match,
             span=parts.keyword,
         );
         return Expr.new(kind, parts.span);

@@ -1,5 +1,6 @@
 # Blocks: their statements, and the value they end in.
 
+import ast.nodes.ARM_LITERAL_HELP;
 import ast.nodes.Block;
 import ast.nodes.Expr;
 import ast.nodes.Stmt;
@@ -16,6 +17,7 @@ import sema.block_types.Outcome;
 import sema.block_types.SemiStmt;
 import sema.block_types.Sink;
 import sema.block_types.Tail;
+import sema.block_types.TailPlace;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
@@ -24,10 +26,12 @@ import sema.optional;
 import sema.state.Checker;
 import sema.state_fn.Flow;
 import sema.types_defs;
+import sema.types_defs.TypeKind;
 
 pub trait BlockChecks {
     fn check_block(self, block: Block, by: Discarded) -> tuple<HirBlock, Flow>;
     fn check_block_in(self, block: Block, ctx: Context) -> Checked;
+    fn check_block_at(self, block: Block, place: TailPlace, ctx: Context) -> Checked;
     fn store(self, checked: Checked, sink: Sink) -> HirBlock;
     fn could_be(self, semi: SemiStmt, target: int) -> bool;
 }
@@ -42,8 +46,13 @@ impl BlockChecks for Checker {
 
     # Checks a block in `ctx`, in a scope of its own.
     fn check_block_in(self, block: Block, ctx: Context) -> Checked {
+        return self.check_block_at(block, TailPlace.Block, ctx);
+    }
+
+    # Checks a block in `ctx`, in a scope of its own, whose tail stands in `place`.
+    fn check_block_at(self, block: Block, place: TailPlace, ctx: Context) -> Checked {
         let mark = self.push_scope();
-        let checked = check_items(self, block, ctx);
+        let checked = check_items(self, block, place, ctx);
         self.pop_scope(mark);
         return checked;
     }
@@ -148,7 +157,7 @@ fn last_of(block: Block, ctx: Context) -> Last {
 # The statements of a block, then its last item, in order. After statements that
 # cannot fall through, the last item is still checked, but neither decides the
 # result nor is lowered.
-fn check_items(c: Checker, block: Block, ctx: Context) -> Checked {
+fn check_items(c: Checker, block: Block, place: TailPlace, ctx: Context) -> Checked {
     let last = last_of(block, ctx);
     let count = match last {
         Last.Open(_) | Last.Semi(..) => { len(block.stmts) - 1 }
@@ -168,7 +177,7 @@ fn check_items(c: Checker, block: Block, ctx: Context) -> Checked {
             flow = Flow.Diverges;
         }
     }
-    let (stmts, outcome) = check_last(c, last, ctx);
+    let (stmts, outcome) = check_last(c, last, place, ctx);
     if flow.diverges() {
         match outcome {
             Outcome.NoValue(NoValue.Semi(semi)) => { c.report_unused(semi); }
@@ -184,10 +193,15 @@ fn check_items(c: Checker, block: Block, ctx: Context) -> Checked {
 
 # Checks the last item of a block in `ctx`: the statements it lowers to, and the
 # block's result when the statements before it fall through.
-fn check_last(c: Checker, last: Last, ctx: Context) -> tuple<list<HirStmt>, Outcome> {
+fn check_last(
+    c: Checker,
+    last: Last,
+    place: TailPlace,
+    ctx: Context,
+) -> tuple<list<HirStmt>, Outcome> {
     match last {
         Last.Stmt => { return ([], Outcome.NoValue(NoValue.Plain)); }
-        Last.Tail(expr) => { return check_tail(c, expr, ctx); }
+        Last.Tail(expr) => { return check_tail(c, expr, place, ctx); }
         Last.Open(parts) => {
             let checked = c.check_branching(parts, ctx);
             return (checked.block.stmts, checked.outcome);
@@ -221,8 +235,13 @@ fn one_or_none(stmt: HirStmt | None) -> list<HirStmt> {
     return [stmt];
 }
 
-# Checks the tail `expr` of a block in `ctx`.
-fn check_tail(c: Checker, expr: Expr, ctx: Context) -> tuple<list<HirStmt>, Outcome> {
+# Checks the tail `expr` of a block, which stands in `place`, in `ctx`.
+fn check_tail(
+    c: Checker,
+    expr: Expr,
+    place: TailPlace,
+    ctx: Context,
+) -> tuple<list<HirStmt>, Outcome> {
     # A call that never returns, known by what its callee resolves to, diverges.
     let diverging = c.check_diverging(expr);
     if diverging is not None {
@@ -230,17 +249,20 @@ fn check_tail(c: Checker, expr: Expr, ctx: Context) -> tuple<list<HirStmt>, Outc
     }
     let parts = block_types.branching_expr(expr);
     if parts is not None {
+        if place == TailPlace.Arm {
+            parts.mark_inline();
+        }
         let checked = c.check_branching(parts, ctx);
         return (checked.block.stmts, checked.outcome);
     }
     match ctx {
         Context.Discard(by) => {
             let value = c.check_expr(expr);
-            c.check_discarded_tail(expr, value, by);
+            c.check_discarded_tail(expr, value, by, place);
             return ([], Outcome.Value(tail=Tail.Expr(value), ty=value.ty));
         }
         Context.Target(ty=ty, returns=returns) => {
-            return ([], check_target_tail(c, expr, ty, returns));
+            return ([], check_target_tail(c, expr, place, ty, returns));
         }
         Context.NoTarget => {
             let value = c.check_expr(expr);
@@ -250,14 +272,21 @@ fn check_tail(c: Checker, expr: Expr, ctx: Context) -> tuple<list<HirStmt>, Outc
 }
 
 # The tail `expr` of a block whose value must be a `target`: a tail of type `None`
-# is only the literal `None` where `target` is `T | None`.
-fn check_target_tail(c: Checker, expr: Expr, target: int, returns: bool) -> Outcome {
+# is only the literal `None` where `target` is `T | None`. It stands in `place`.
+fn check_target_tail(
+    c: Checker,
+    expr: Expr,
+    place: TailPlace,
+    target: int,
+    returns: bool,
+) -> Outcome {
     let value = c.check_expr_hint(expr, target);
     let to_optional = c.types.as_optional(target) is not None;
     if value.ty == types_defs.TYPE_UNIT and to_optional and not optional.is_none(expr) {
-        c.report_none_tail(expr, target);
+        c.report_none_tail(expr, target, place);
         return Outcome.reported(value.span);
     }
+    let before = c.diags.len();
     let mut stored: HirExpr | None = None;
     if returns {
         stored = c.returned_value(expr, value, target);
@@ -267,7 +296,23 @@ fn check_target_tail(c: Checker, expr: Expr, target: int, returns: bool) -> Outc
         c.mismatch(value.span, target, value.ty);
     }
     if stored is None {
+        if place == TailPlace.ArmBlock and is_braced_literal_type(c, target) {
+            if c.diags.len() > before {
+                c.diags.items[before].add_help(ARM_LITERAL_HELP);
+            }
+        }
         return Outcome.reported(value.span);
     }
     return Outcome.Value(tail=Tail.Expr(stored), ty=target);
+}
+
+# Whether `ty` is, but for a `| None`, the type of a literal in braces: `{ e }` after `=>`
+# may have been meant as one.
+fn is_braced_literal_type(c: Checker, ty: int) -> bool {
+    let inner = c.types.as_optional(ty);
+    let written = if inner is None { ty } else { inner };
+    match c.types.get(written) {
+        TypeKind.Dict(_, _) | TypeKind.Set(_) => { return True; }
+        _ => { return False; }
+    }
 }

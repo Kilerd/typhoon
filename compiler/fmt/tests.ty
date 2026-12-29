@@ -231,6 +231,136 @@ fn t_results() {
     check("`is Ok` and `is Err`", tests, tests);
 }
 
+# Arms of a `match`: each row is written with as few spaces as it can have, with more than it has to
+# have, and as it comes out. A space before `..` is up to the author.
+fn t_pattern_arms() {
+    let rows = [
+        ("T.I(n)if n==0=>1,", "T . I ( n )  if  n  ==  0  =>  1  ,", "T.I(n) if n == 0 => 1,"),
+        ("1|2 if a and not b=>{}", "1  |  2  if  a  and  not  b  =>  {}", "1 | 2 if a and not b => {}"),
+        ("1=>-1,", "1  =>  -  1  ,", "1 => -1,"),
+        ("-1=>a-1,", "-  1  =>  a  -  1  ,", "-1 => a - 1,"),
+        ("1=>(a,b),", "1  =>  (  a  ,  b  )  ,", "1 => (a, b),"),
+        ("1=>[1,2],", "1  =>  [  1  ,  2  ]  ,", "1 => [1, 2],"),
+        ("1=>{},", "1  =>  {}  ,", "1 => {},"),
+        ("1=>{ g(); }", "1  =>  { g ( ) ; }", "1 => { g(); }"),
+        ("1=>({}),", "1  =>  (  {}  )  ,", "1 => ({}),"),
+        ("1=>1,2=>2", "1  =>  1  ,  2  =>  2", "1 => 1, 2 => 2"),
+        ("1=>{ 1 },2=>{ 2 }", "1  =>  { 1 }  ,  2  =>  { 2 }", "1 => { 1 }, 2 => { 2 }"),
+        ("Ok(v)=>Ok(v),", "Ok  (  v  )  =>  Ok  (  v  )  ,", "Ok(v) => Ok(v),"),
+        ("Err(e)if g(e)=>Err(-1),", "Err (e)  if  g (e)  =>  Err (-1) ,", "Err(e) if g(e) => Err(-1),"),
+        ("R.S(w=w, ..)=>w,", "R.S ( w = w , .. )  =>  w ,", "R.S(w=w, ..) => w,"),
+        ("n if n in{1,2}=>1,", "n  if  n  in  {1  ,  2}  =>  1  ,", "n if n in {1, 2} => 1,"),
+        (
+            "_=>if let 1=n{ 1 }else{ 2 },",
+            "_  =>  if  let  1  =  n  { 1 }  else  { 2 }  ,",
+            "_ => if let 1 = n { 1 } else { 2 },",
+        ),
+        (
+            "_=>(if let 1=n{ 1 }else{ 2 }),",
+            "_  =>  (  if  let  1  =  n  { 1 }  else  { 2 }  )  ,",
+            "_ => (if let 1 = n { 1 } else { 2 }),",
+        ),
+    ];
+    for row in rows {
+        let (tight, loose, want) = row;
+        let head = "fn f() {\n    match n {\n        ";
+        let tail = "\n    }\n}\n";
+        for written in [tight, loose, want] {
+            check(f"the arm `{written}`", head + written + tail, head + want + tail);
+        }
+    }
+}
+
+# The same for statements, most of them with a `let` condition.
+fn t_let_conditions() {
+    let rows = [
+        ("if let 1=n{}", "if  let  1  =  n  {}", "if let 1 = n {}"),
+        ("while let(a,1)=e{}", "while  let  (  a  ,  1  )  =  e  {}", "while let (a, 1) = e {}"),
+        ("if let Ok(v)=r{}else{}", "if  let  Ok (v)  =  r  {}  else  {}", "if let Ok(v) = r {} else {}"),
+        (
+            "if a{}else if let R.S(w=w, ..)=e{}",
+            "if  a  {}  else  if  let  R.S ( w  =  w  ,  .. )  =  e  {}",
+            "if a {} else if let R.S(w=w, ..) = e {}",
+        ),
+        (
+            "let v=(if let R.S(w=w)=g(k=1){ 1 }else{ h(k=2) });",
+            "let  v  =  ( if  let  R.S ( w  =  w )  =  g ( k  =  1 )  { 1 }  else  { h ( k  =  2 ) } ) ;",
+            "let v = (if let R.S(w=w) = g(k=1) { 1 } else { h(k=2) });",
+        ),
+        (
+            "let v=(if a{ g(k=1) }else if let(1,w)=e{ w }else{ 2 });",
+            "let v = ( if a { g(k = 1) } else if let ( 1 , w )  =  e { w } else { 2 } );",
+            "let v = (if a { g(k=1) } else if let (1, w) = e { w } else { 2 });",
+        ),
+        (
+            "v=((if let 1=e{ g(k=1) }else if let 2=e{ g(k=2) }else{ 3 }));",
+            "v = (  (  if let 1  =  e { g(k = 1) } else if let 2  =  e { g(k = 2) } else { 3 }  )  );",
+            "v = ((if let 1 = e { g(k=1) } else if let 2 = e { g(k=2) } else { 3 }));",
+        ),
+        (
+            "let v=(if let 1=n{ 1 }else{ 2 });g(k=1);",
+            "let v = (if let 1 = n { 1 } else { 2 }) ;  g ( k = 1 ) ;",
+            "let v = (if let 1 = n { 1 } else { 2 }); g(k=1);",
+        ),
+    ];
+    for row in rows {
+        let (tight, loose, want) = row;
+        for written in [tight, loose, want] {
+            check(f"`{written}`", "fn f() {\n    " + written + "\n}\n", "fn f() {\n    " + want + "\n}\n");
+        }
+    }
+}
+
+# Lines are neither joined nor split, and comments, blank lines and the ends of lines stay.
+fn t_pattern_layout() {
+    let want = [
+        "fn f(tok: Tok) -> Kind {",
+        "    # Before the arms.",
+        "    match tok {",
+        "        # Before an arm.",
+        "        Tok.Ident(name) if (",
+        "            name in keywords  # In a guard.",
+        "            and depth == 0",
+        "        ) => Kind.Keyword,  # After an arm.",
+        "",
+        "        Tok.Ident(_) => Kind.Name,",
+        "        Tok.Int(n)",
+        "        if n > 0 =>",
+        "        # Before a value.",
+        "        Kind.Int,",
+        "        Tok.Pair(",
+        "            left=a,",
+        "            right=_,",
+        "        ) => {",
+        "            count += 1;",
+        "            Kind.Punct",
+        "        }",
+        "        _ => {",
+        "            if let Ok(v) = r {",
+        "                # In a block.",
+        "                v",
+        "            } else if let (",
+        "                1,",
+        "                w,",
+        "            ) = e {",
+        "                w",
+        "            } else {",
+        "                Kind.Other",
+        "            }",
+        "        }",
+        "        # After the arms.",
+        "    }",
+        "}",
+        "",
+    ];
+    let flat = [line.strip() for line in want];
+    let wide = ["  " + line.replace("  #", "      #") + "   " for line in want];
+    for lines in [want, flat, wide] {
+        check("the layout of a `match`", "\n".join(lines), "\n".join(want));
+    }
+    check("the same with CRLF", "\r\n".join(flat), "\n".join(want));
+}
+
 fn t_struct_literal_multiline() {
     check(
         "multi-line struct keeps its layout",
@@ -474,6 +604,9 @@ pub fn run_fmt_self_test() {
     t_fstring_bytes_raw();
     t_match();
     t_results();
+    t_pattern_arms();
+    t_let_conditions();
+    t_pattern_layout();
     t_struct_literal_multiline();
     t_imports();
     t_int_dot();
