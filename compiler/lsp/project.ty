@@ -11,6 +11,7 @@ import loader.provider.SourceProvider;
 import lsp.documents.Document;
 import lsp.documents.Documents;
 import lsp.json.JsonValue;
+import lsp.uri as uris;
 import lsp.work.Root;
 import lsp.work.RootKind;
 import lsp.work.Work;
@@ -26,8 +27,10 @@ const SUFFIX: str = ".ty";
 pub struct Entry {
     # Relative to one of the folders.
     path: str
-    # The root it became. Which folder it is in does not change after that.
+    # Whether it became a root. Which folder it is in does not change after that.
     found: bool
+    # The id of that.
+    root: str = ""
 }
 
 pub struct Project {
@@ -66,6 +69,39 @@ pub fn read_entries(items: list<JsonValue>, notes: list<str>) -> Project {
 }
 
 impl Project {
+    # The first program that has loaded the file `id`, as the client has put them in order.
+    pub fn program_with(self, id: str, jobs: Work) -> Root | None {
+        for entry in self.entries {
+            let root = jobs.roots.get(entry.root);
+            if root is not None {
+                if id in root.loaded {
+                    return root;
+                }
+            }
+        }
+        return None;
+    }
+
+    # Whether `root`, which loads the open file `id`, is the one that is asked about it: see
+    # `Session.root_for`.
+    pub fn is_asked(self, root: Root, id: str, jobs: Work) -> bool {
+        if root.kind != RootKind.Entry {
+            return id == root.own;
+        }
+        for entry in self.entries {
+            if entry.root == root.id {
+                break;
+            }
+            let other = jobs.roots.get(entry.root);
+            if other is not None {
+                if id in other.loaded {
+                    return False;
+                }
+            }
+        }
+        return True;
+    }
+
     # Turns every entry whose file exists by now, on disk or in the editor, into a root.
     pub fn find_entries(self, docs: Documents, jobs: Work, notes: list<str>) {
         for entry in self.entries {
@@ -103,7 +139,9 @@ impl Project {
             if found {
                 entry.found = True;
                 # An entry that is named twice is one root.
-                jobs.add(Root.new(RootKind.Entry, logical, folder.key, key));
+                let root = Root.new(RootKind.Entry, logical, folder.key, key);
+                entry.root = root.id;
+                jobs.add(root);
                 return;
             }
         }
@@ -119,7 +157,8 @@ impl Project {
         let wanted: dict<str, Root> = {};
         for text_uri in docs.by_uri {
             let document = docs.by_uri[text_uri];
-            if not jobs.is_covered(document.id()) {
+            # What the user reads of the standard library is no program of theirs.
+            if not uris.is_std(text_uri) and not jobs.is_covered(document.id()) {
                 let root = root_of(document);
                 wanted[root.id] = root;
             }
@@ -142,7 +181,8 @@ impl Project {
     }
 }
 
-fn root_of(document: Document) -> Root {
+# The root of a document that no program has loaded.
+pub fn root_of(document: Document) -> Root {
     let kind = if document.key is None { RootKind.Text } else { RootKind.File };
     let root = Root.new(kind, document.logical, document.boundary, document.id());
     if kind == RootKind.Text {

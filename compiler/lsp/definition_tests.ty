@@ -1,0 +1,384 @@
+# Self-tests of the language server: where a name leads, and which root is asked about it.
+
+import lsp.definition;
+import lsp.definition.Location;
+import lsp.json;
+import lsp.options;
+import lsp.query_tests.document;
+import lsp.query_tests.hover_at;
+import lsp.query_tests.position;
+import lsp.tests_play.Play;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.uri;
+import stdsrc.mod.StdSources;
+
+const NOW: int = 1000000000;
+
+fn show(place: Location | None, play: Play) -> str {
+    if place is None {
+        return "-";
+    }
+    let (start, end) = (place.lines.position(place.start), place.lines.position(place.end));
+    let name = place.uri.replace(play.uri(""), "");
+    return f"{name} {start.line}:{start.character}-{end.character}";
+}
+
+# Where the name at `mark` leads. `with_std` tells whether the editor can show the standard
+# library.
+fn target_with(play: Play, name: str, mark: str, with_std: bool) -> str {
+    let asked = document(play, name);
+    return show(play.session.definition(asked, position(asked, mark, 0), with_std, NOW), play);
+}
+
+fn target(play: Play, name: str, mark: str) -> str {
+    return target_with(play, name, mark, True);
+}
+
+# How many checks the last questions took.
+fn checks(play: Play) -> str {
+    let count = len(play.session.traces);
+    play.session.traces = [];
+    return f"{count}";
+}
+
+fn use_geo(rest: str) -> str {
+    return f"import geo;\nimport geo.Point;\nfn main() {{ let p = Point(x=1); geo.far(p); p.norm(); {rest} }}\n";
+}
+
+const GEO: str = "pub struct Point { x: int }\nimpl Point { pub fn norm(self) -> int { return self.x; } }\npub fn far(p: Point) {}\n";
+
+# Names of the same file and of others, on disk or not.
+fn definitions(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    let play = start(files, ["main.ty"]);
+    play.put("main.ty", 1, use_geo("print(p);"));
+    want_text(target(play, "main.ty", "p.norm"), "main.ty 2:16-17", "a variable")?;
+    want_text(checks(play), "1", "the first question")?;
+    want_text(target(play, "main.ty", "p = "), "main.ty 2:16-17", "where it is declared")?;
+    want_text(target(play, "main.ty", "Point;"), "geo.ty 0:11-16", "what is imported")?;
+    want_text(target(play, "main.ty", "geo;"), "geo.ty 0:0-0", "a module")?;
+    want_text(target(play, "main.ty", "geo.far"), "geo.ty 0:0-0", "a module, before one of its names")?;
+    want_text(target(play, "main.ty", "far("), "geo.ty 2:7-10", "that name")?;
+    want_text(target(play, "main.ty", "x=1"), "geo.ty 0:19-20", "a field")?;
+    want_text(target(play, "main.ty", "norm"), "geo.ty 1:20-24", "a method")?;
+    want_text(target(play, "main.ty", "print"), "-", "what is built in is nowhere")?;
+    want_text(checks(play), "0", "all of the others")?;
+
+    # Another text of the module, which nobody has saved.
+    play.put("geo.ty", 1, f"# 😀\n\n{GEO}");
+    want_text(target(play, "main.ty", "far("), "geo.ty 4:7-10", "in the document")?;
+    want_text(target(play, "geo.ty", "Point)"), "geo.ty 2:11-16", "from there")?;
+    want_text(checks(play), "1", "the program has both")?;
+    play.session.close(play.uri("geo.ty"), 0);
+    want_text(target(play, "main.ty", "far("), "geo.ty 2:7-10", "on disk again")?;
+
+    # A document that is no file has its own names.
+    let untitled = "untitled:Untitled-1";
+    play.session.open(untitled, 1, "fn f() {}\nfn g() { f(); }\n", False, 0);
+    return want_text(target(play, untitled, "f(); "), f"{untitled} 0:3-4", "in a document without a file");
+}
+
+# A mistake in the syntax leaves nothing that could be right, wherever it is. Any other
+# mistake is only about its own place.
+fn mistakes(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    let play = start(files, []);
+    play.put("main.ty", 1, use_geo("p.y; nobody();"));
+    want_text(target(play, "main.ty", "far("), "geo.ty 2:7-10", "with mistakes in other places")?;
+    want_text(target(play, "main.ty", "nobody"), "-", "an unknown name")?;
+    play.put("main.ty", 2, use_geo("p.;"));
+    want_text(target(play, "main.ty", "far("), "-", "a mistake in the syntax")?;
+    want_text(hover_at(play, "main.ty", "far("), "-", "the same for what is shown")?;
+    play.put("main.ty", 3, use_geo(""));
+    want_text(target(play, "main.ty", "far("), "geo.ty 2:7-10", "when it is corrected")?;
+    play.put("geo.ty", 1, "pub fn far(");
+    want_text(target(play, "main.ty", "far("), "-", "a mistake in the module")?;
+    let _ = play.told();
+    let _ = checks(play);
+    play.put("geo.ty", 2, GEO);
+    want_text(target(play, "main.ty", "far("), "geo.ty 2:7-10", "when that is corrected")?;
+    want_text(checks(play), "1", "one check, though both are open")?;
+    return want_text(play.told(), "geo.ty@2:  => ", "and what it has found is told");
+}
+
+# Files that change on disk while nobody tells.
+fn unnoticed(files: Files) -> Result<None, str> {
+    files.make(["one/", "two/", "geo.ty -> one/geo.ty"])?;
+    files.write("one/geo.ty", GEO)?;
+    let play = start(files, ["main.ty"]);
+    play.put("main.ty", 1, use_geo(""));
+    want_text(target(play, "main.ty", "far("), "one/geo.ty 2:7-10", "through a link")?;
+    want_text(checks(play), "1", "the first question")?;
+    files.write("one/geo.ty", f"\n{GEO}")?;
+    want_text(target(play, "main.ty", "far("), "one/geo.ty 3:7-10", "where it is by now")?;
+    want_text(target(play, "main.ty", "p.norm"), "main.ty 2:16-17", "a place in the document")?;
+    want_text(checks(play), "1", "the check of the new text")?;
+
+    # The same text, but another file.
+    files.write("two/geo.ty", f"\n{GEO}")?;
+    files.remove("geo.ty")?;
+    files.link("geo.ty", "two/geo.ty")?;
+    want_text(target(play, "main.ty", "far("), "two/geo.ty 3:7-10", "where the link leads by now")?;
+    files.remove("geo.ty")?;
+    want_text(target(play, "main.ty", "far("), "-", "a file that is gone")?;
+    want_text(hover_at(play, "main.ty", "far("), "-", "and nothing to show about it")?;
+    files.link("geo.ty", "two/geo.ty")?;
+    play.session.files_changed(0);
+    want_text(target(play, "main.ty", "far("), "two/geo.ty 3:7-10", "when it is back")?;
+    files.remove("geo.ty")?;
+    files.link("geo.ty", "/dev/null")?;
+    return want_text(target(play, "main.ty", "far("), "-", "a link that leads out of the folder");
+}
+
+# The editor has another text where the file is by now, and so no name for it.
+fn nameless(files: Files) -> Result<None, str> {
+    files.make(["one/", "geo.ty -> one/geo.ty"])?;
+    files.write("one/geo.ty", GEO)?;
+    let play = start(files, ["main.ty"]);
+    play.put("main.ty", 1, use_geo(""));
+    play.put("geo.ty", 1, GEO);
+    want_text(target(play, "main.ty", "far("), "geo.ty 2:7-10", "the document")?;
+    files.remove("geo.ty")?;
+    files.write("geo.ty", f"\n{GEO}")?;
+    want_text(target(play, "main.ty", "far("), "-", "a file in its place")?;
+    return want(hover_at(play, "main.ty", "far(").startswith("fn far("), "which can be shown");
+}
+
+# A program that finds the same file twice. Whoever asks wants the one of that name.
+fn twice(files: Files) -> Result<None, str> {
+    files.make(["real/", "alias -> real"])?;
+    let shared = "pub fn id<T>(x: T) -> T { return x; }\n";
+    files.write("real/geo.ty", shared)?;
+    files.write("main.ty", "import real.geo as a;\nimport alias.geo as b;\nfn main() { a.id(1); b.id(\"s\"); }\n")?;
+    for sample in [("real", "int"), ("alias", "str")] {
+        let (name, ty) = sample;
+        let play = start(files, ["main.ty"]);
+        play.put(f"{name}/geo.ty", 1, shared);
+        let _ = play.told();
+        want_text(hover_at(play, f"{name}/geo.ty", "x; "), f"x: {ty} | / in `{name}.geo.id<{ty}>`", name)?;
+    }
+    return Ok(None);
+}
+
+# The same file under two names, and two documents of it.
+fn aliases(files: Files) -> Result<None, str> {
+    files.make(["real/", "alias -> real"])?;
+    files.write("real/geo.ty", GEO)?;
+    files.write("real/main.ty", use_geo(""))?;
+    let play = start(files, []);
+    play.put("alias/main.ty", 1, use_geo(""));
+    want_text(target(play, "alias/main.ty", "far("), "real/geo.ty 2:7-10", "a file goes by its own name")?;
+    want_text(target(play, "alias/main.ty", "p.norm"), "alias/main.ty 2:16-17", "but the document by its own")?;
+    play.put("alias/geo.ty", 1, GEO);
+    want_text(target(play, "alias/main.ty", "far("), "alias/geo.ty 2:7-10", "a file that is open")?;
+
+    # The last change counts. The other document has no root that knows its text.
+    play.put("real/geo.ty", 1, f"\n{GEO}");
+    want_text(target(play, "alias/main.ty", "far("), "real/geo.ty 3:7-10", "the text that counts")?;
+    want_text(target(play, "alias/geo.ty", "Point)"), "-", "in a text that does not count")?;
+    want_text(target(play, "real/geo.ty", "Point)"), "real/geo.ty 1:11-16", "in the one that does")?;
+    play.put("alias/geo.ty", 2, f"\n{GEO}");
+    return want_text(target(play, "alias/geo.ty", "Point)"), "alias/geo.ty 1:11-16", "when both are the same");
+}
+
+fn program(value: str) -> str {
+    return f"import shared;\nfn main() {{ shared.id({value}); }}\n";
+}
+
+# The first program that loads a file is asked about it, or else its own root.
+fn who_is_asked(files: Files) -> Result<None, str> {
+    files.write("one.ty", program("1"))?;
+    files.write("two.ty", program("\"s\""))?;
+    let shared = "pub fn id<T>(x: T) -> T { return x; }\n";
+    files.write("shared.ty", shared)?;
+    let play = start(files, ["one.ty", "two.ty"]);
+    play.put("shared.ty", 1, shared);
+    let _ = play.told();
+    want_text(hover_at(play, "shared.ty", "x; "), "x: int | / in `shared.id<int>`", "the first program")?;
+    want_text(checks(play), "0", "it was asked before the second one")?;
+    let kept = [root.snapshot for root in play.session.jobs.all()];
+    want_text(names_kept(play), "one.ty=1 two.ty=0", "the second one does not keep what nobody asks")?;
+    want(len(kept) == 2, "the document has no root of its own")?;
+    let of_second = kept[1];
+    want(of_second is not None, "the second one has been checked")?;
+    if of_second is not None {
+        want_text(f"{len(of_second.index.symbols)}", "0", "nor what is declared in its files")?;
+    }
+
+    play.put("one.ty", 1, "fn main() {}\n");
+    want_text(hover_at(play, "shared.ty", "x; "), "x: str | / in `shared.id<str>`", "the second program")?;
+    want_text(checks(play), "2", "both were checked")?;
+    play.put("two.ty", 1, "fn main() {}\n");
+    want_text(hover_at(play, "shared.ty", "x; "), "-", "no program, so there is no instance")?;
+    want_text(hover_at(play, "shared.ty", "id<"), "fn id<T>(x: T) -> T |", "but its own root knows the rest")?;
+    play.put("one.ty", 2, program("2.5"));
+    let _ = play.told();
+    return want_text(hover_at(play, "shared.ty", "x; "), "x: float | / in `shared.id<float>`", "the first one again");
+}
+
+# How many files each root has names of.
+fn names_kept(play: Play) -> str {
+    let out: list<str> = [];
+    for root in play.session.jobs.all() {
+        let snapshot = root.snapshot;
+        let count = if snapshot is None { -1 } else { len(snapshot.index.uses) };
+        out.append(f"{root.logical[len(play.files.root) + 1:]}={count}");
+    }
+    return " ".join(out);
+}
+
+fn std_text(name: str) -> str {
+    let text = definition.std_text(name, StdSources.production());
+    return if text is None { "-" } else { text };
+}
+
+# The standard library is only shown to a client that asks for its text. That is a document
+# like any other from then on.
+fn standard_library(files: Files) -> Result<None, str> {
+    let text = "import std.json;\nimport std.json.JsonWriter;\nimport std.fs;\nfn main() { let w = JsonWriter.new(); w.null(); fs.exists(\"a\"); }\n";
+    let play = start(files, []);
+    play.put("0.ty", 1, "import std.http.proto;\nfn f() {}\n");
+    play.put("a.ty", 1, text);
+    play.put("b.ty", 1, text);
+    play.put("c.ty", 1, "fn f() {}\n");
+    let source = "typhoon-std:///std/json.ty";
+    let place = target(play, "a.ty", "null");
+    want(place.startswith(f"{source} "), f"a method of the standard library: {place}")?;
+    want_text(target_with(play, "a.ty", "null", False), "-", "for a client that cannot show it")?;
+    want_text(target_with(play, "a.ty", "w.null", False), "a.ty 3:16-17", "but it can show this")?;
+    want(hover_at(play, "a.ty", "null").startswith("fn null(self) |"), "what is shown is the same for both")?;
+    want_text(target(play, "a.ty", "json;"), f"{source} 0:0-0", "a module")?;
+    want_text(target(play, "a.ty", "exists"), "-", "what is native has no source")?;
+    want_text(hover_at(play, "a.ty", "exists"), "fn std.fs.exists(str) -> bool |", "but it can be shown")?;
+
+    play.session.open(source, 1, std_text(source), False, 0);
+    let _ = play.told();
+    want_text(names_kept(play), "0.ty=1 a.ty=1 b.ty=1 c.ty=1", "nobody has asked about it yet")?;
+    let _ = checks(play);
+    let own = target(play, source, "new() -> Self");
+    want(own.startswith(f"{source} "), f"from the document itself: {own}")?;
+    want_text(checks(play), "1", "one root is checked for that")?;
+    want_text(names_kept(play), "0.ty=1 a.ty=2 b.ty=1 c.ty=1", "and it is the only one")?;
+    let _ = hover_at(play, source, "new() -> Self");
+    want_text(checks(play), "0", "and not again")?;
+    play.put("a.ty", 2, "fn main(");
+    want(target(play, source, "new() -> Self") == own, "another root answers")?;
+    want_text(checks(play), "2", "both were checked")?;
+    play.put("a.ty", 3, text);
+    let _ = play.told();
+    want(target(play, source, "new() -> Self") == own, "and it goes on to do so")?;
+    want_text(checks(play), "0", "although the first one could")?;
+    play.put("a.ty", 4, "fn main() {}\n");
+    play.session.change(source, 2, f"\n{std_text(source)}", False, 0);
+    want_text(target(play, source, "new() -> Self"), "-", "another text")?;
+    play.put("b.ty", 2, "fn main() {}\n");
+    play.session.change(source, 3, std_text(source), False, 0);
+    return want_text(target(play, source, "new() -> Self"), "-", "nobody imports it any more");
+}
+
+fn std_uris(files: Files) -> Result<None, str> {
+    want_text(uri.std_uri("<std>/http/proto.ty"), "typhoon-std:///std/http/proto.ty", "the URI of a module")?;
+    for name in ["typhoon-std:///std/http/proto.ty", "typhoon-std:/std/http/proto.ty", "TYPHOON-STD:/std/http/proto.ty"] {
+        want_text(f"{uri.std_name(name)}", "<std>/http/proto.ty", name)?;
+        want(std_text(name).startswith("#"), f"the text of {name}")?;
+    }
+    for name in [
+        "",
+        "typhoon-std",
+        "typhoon-std:",
+        "typhoon-std:///std",
+        "typhoon-std:///http.ty",
+        "typhoon-std://std/json.ty",
+        "typhoon-std:std/json.ty",
+        "typhoon-stdx:///std/json.ty",
+        "file:///std/json.ty",
+        "typhoon-std:///std/",
+        "typhoon-std:///std/fs.ty",
+        "typhoon-std:///std/../std/json.ty",
+        "typhoon-std:///std//json.ty",
+        "typhoon-std:///std/json.ty#1",
+        "typhoon-std:///std/%6Ason.ty",
+    ] {
+        want_text(std_text(name), "-", f"the text of `{name}`")?;
+    }
+    return Ok(None);
+}
+
+fn abilities(capabilities: str) -> str {
+    let read = options.read(json.parse(f"{{\"capabilities\":{capabilities}}}").expect("JSON"));
+    return if read is Err { read } else { f"{read.with_contents} {read.with_markdown}" };
+}
+
+# What a client can show.
+fn client_abilities(files: Files) -> Result<None, str> {
+    for sample in [
+        ("{}", "False True"),
+        ("{\"workspace\":{\"textDocumentContent\":{\"dynamicRegistration\":true}}}", "True True"),
+        ("{\"workspace\":{\"textDocumentContent\":[]}}", "True True"),
+        ("{\"workspace\":{\"textDocumentContent\":null}}", "False True"),
+        ("{\"workspace\":{\"textDocumentContent\":1}}", "`params.capabilities.workspace.textDocumentContent` is not an object"),
+        ("{\"workspace\":true}", "`params.capabilities.workspace` is not an object"),
+        ("{\"textDocument\":{\"hover\":{\"contentFormat\":[\"x\",\"plaintext\",\"markdown\"]}}}", "False False"),
+        ("{\"textDocument\":{\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]}}}", "False True"),
+        ("{\"textDocument\":{\"hover\":{\"contentFormat\":[\"x\"]}}}", "False False"),
+        ("{\"textDocument\":{\"hover\":{\"contentFormat\":[]}}}", "False True"),
+        ("{\"textDocument\":{\"hover\":{\"contentFormat\":null}}}", "False True"),
+        ("{\"textDocument\":{\"hover\":0}}", "`params.capabilities.textDocument.hover` is not an object"),
+        (
+            "{\"textDocument\":{\"hover\":{\"contentFormat\":[\"markdown\",2]}}}",
+            "`params.capabilities.textDocument.hover.contentFormat[1]` is not a string",
+        ),
+    ] {
+        let (capabilities, expected) = sample;
+        want_text(abilities(capabilities), expected, capabilities)?;
+    }
+    return Ok(None);
+}
+
+# What a root knows goes with it.
+fn forgotten(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    let play = start(files, ["main.ty"]);
+    play.put("geo.ty", 1, GEO);
+    let _ = play.told();
+    let own = play.session.jobs.all()[0];
+    want(own.snapshot is not None, "the root of the document has been checked")?;
+    play.put("main.ty", 1, use_geo(""));
+    let _ = play.told();
+    want(own.snapshot is None, "a program has it by now")?;
+    want_text(names_kept(play), "main.ty=2", "which knows both")?;
+    let program = play.session.jobs.all()[0];
+    play.put("main.ty", 2, "fn main(");
+    let _ = play.told();
+    return want(program.snapshot is None, "nothing is left of the text before");
+}
+
+pub fn run_lsp_definition_self_test() {
+    let places = new_files("where a name leads");
+    finish(places, definitions(places), "where a name leads");
+    let wrong = new_files("documents with mistakes");
+    finish(wrong, mistakes(wrong), "documents with mistakes");
+    let disk = new_files("changes on disk");
+    finish(disk, unnoticed(disk), "changes on disk");
+    let other = new_files("a file that has no name");
+    finish(other, nameless(other), "a file that has no name");
+    let both = new_files("a file that is there twice");
+    finish(both, twice(both), "a file that is there twice");
+    let names = new_files("documents of the same file");
+    finish(names, aliases(names), "documents of the same file");
+    let asked = new_files("which root is asked");
+    finish(asked, who_is_asked(asked), "which root is asked");
+    let std = new_files("the standard library");
+    finish(std, standard_library(std), "the standard library");
+    let uris = new_files("URIs of the standard library");
+    finish(uris, std_uris(uris), "URIs of the standard library");
+    let abilities = new_files("what a client can show");
+    finish(abilities, client_abilities(abilities), "what a client can show");
+    let left = new_files("what is forgotten");
+    finish(left, forgotten(left), "what is forgotten");
+}

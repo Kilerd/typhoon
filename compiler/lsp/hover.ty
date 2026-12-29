@@ -1,0 +1,253 @@
+# What an editor shows about a name: its declaration as it is written, the comment above
+# that, and the type that it has at this place if that is another one.
+
+import std.json.JsonWriter;
+
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import lsp.ledger;
+import lsp.snapshot.Found;
+import lsp.snapshot.Snapshot;
+import sema.query.Symbol;
+import sema.query.SymbolKind;
+
+# The most bytes of a declaration that are shown. A constant can be as long as it likes.
+const MAX_SHOWN: int = 2000;
+
+const COMMENT: int = 0x23;
+
+# ---- The declaration ----
+
+# `raw` as text, cut where a character begins if it is too long.
+fn shorten(raw: bytes) -> str {
+    if len(raw) <= MAX_SHOWN {
+        return raw.decode_lossy();
+    }
+    let mut end = MAX_SHOWN;
+    while end > 0 and (raw[end] & 0xC0) == 0x80 {
+        end -= 1;
+    }
+    return raw[:end].decode_lossy() + "…";
+}
+
+fn opens(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace | TokenKind.Lt => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn closes(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace | TokenKind.Gt => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_comma(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Comma => { return True; }
+        _ => { return False; }
+    }
+}
+
+# What is between two tokens when all is on one line. Within a line it stays as it is.
+fn gap_between(raw: bytes, last: Token, next: Token) -> str {
+    let gap = raw[last.span[2]:next.span[1]].decode_lossy();
+    if gap.find("\n") < 0 {
+        return gap;
+    }
+    return if opens(last.kind) or closes(next.kind) { "" } else { " " };
+}
+
+# The declaration `text` on one line and without comments, from the word before the name on,
+# which is `at` bytes into it: what a `fn` or a `struct` is, but not its attributes nor
+# whether it is `pub`.
+fn on_one_line(text: str, at: int) -> str {
+    let raw = text.encode();
+    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+    let mut first = 0;
+    for i in range(len(tokens)) {
+        if tokens[i].span[1] == at {
+            first = max(0, i - 1);
+        }
+    }
+    let out = bytes();
+    for i in range(first, len(tokens)) {
+        let token = tokens[i];
+        let end = token.span[2];
+        # The last token is the end of the text.
+        if token.span[1] == end {
+            break;
+        }
+        let next = tokens[min(i + 1, len(tokens) - 1)];
+        let gap = gap_between(raw, token, next);
+        # A comma at the end of a line has no place before a bracket.
+        let drops = is_comma(token.kind) and closes(next.kind) and gap == "";
+        if not drops {
+            out.extend(raw[token.span[1]:end]);
+        }
+        if next.span[1] < next.span[2] {
+            out.extend(gap);
+        }
+    }
+    return shorten(out);
+}
+
+# How `symbol` is declared.
+fn declaration(symbol: Symbol, snapshot: Snapshot) -> str {
+    let (head, at) = (symbol.head, symbol.at);
+    if head is None {
+        return with_type(symbol.detail, symbol.ty);
+    }
+    let raw = snapshot.texts[head[0]].encode();
+    let start = if at is None { 0 } else { at[1] - head[1] };
+    return on_one_line(raw[head[1]:head[2]].decode_lossy(), start);
+}
+
+fn with_type(name: str, ty: str | None) -> str {
+    return if ty is None { name } else { f"{name}: {ty}" };
+}
+
+# ---- The comment ----
+
+# Where the line that has the byte `at` starts.
+fn line_start(raw: bytes, at: int) -> int {
+    let mut start = at;
+    while start > 0 and raw[start - 1] != 0x0A {
+        start -= 1;
+    }
+    return start;
+}
+
+# The text of the comment that the line `line` consists of, or `None`.
+fn comment_in(line: bytes) -> str | None {
+    let text = line.decode_lossy().strip();
+    if not text.startswith("#") {
+        return None;
+    }
+    return if text.startswith("# ") { text[2:] } else { text[1:] };
+}
+
+# The comment that ends right above the declaration at the byte `at`. If something else is
+# before that on its line, the comment above is not about this.
+fn comment_above(raw: bytes, at: int) -> list<str> {
+    let mut start = line_start(raw, at);
+    let before = raw[start:at].decode_lossy().strip();
+    let lines: list<str> = [];
+    if before != "" and before != "pub" {
+        return lines;
+    }
+    while start > 0 {
+        let above = line_start(raw, start - 1);
+        let text = comment_in(raw[above:start - 1]);
+        if text is None {
+            break;
+        }
+        lines.append(text);
+        start = above;
+    }
+    let count = len(lines);
+    return [lines[count - 1 - i] for i in range(count)];
+}
+
+# The comment that a file begins with.
+fn comment_on_top(raw: bytes) -> list<str> {
+    let lines: list<str> = [];
+    let mut start = 0;
+    while start < len(raw) and raw[start] == COMMENT {
+        let mut end = start;
+        while end < len(raw) and raw[end] != 0x0A {
+            end += 1;
+        }
+        let text = comment_in(raw[start:end]);
+        if text is not None {
+            lines.append(text);
+        }
+        start = end + 1;
+    }
+    return lines;
+}
+
+fn comment_on(symbol: Symbol, snapshot: Snapshot) -> list<str> {
+    let at = symbol.at;
+    if at is None {
+        return [];
+    }
+    let raw = snapshot.texts[at[0]].encode();
+    if symbol.kind == SymbolKind.Module {
+        return comment_on_top(raw);
+    }
+    let head = symbol.head;
+    return if head is None { [] } else { comment_above(raw, head[1]) };
+}
+
+# ---- The answer ----
+
+# `code` between enough backticks that none of its own ends it.
+fn as_block(code: str) -> str {
+    let mut fence = "```";
+    while code.find(fence) >= 0 {
+        fence += "`";
+    }
+    return f"{fence}typhoon\n{code}\n{fence}";
+}
+
+# What is shown about `found`, as Markdown or as plain text.
+pub fn text_of(found: Found, markdown: bool) -> str {
+    let symbol = found.symbol();
+    let declared = declaration(symbol, found.snapshot);
+    let (span, ty) = (found.name.span, found.name.ty);
+    let mut first = declared;
+    let below: list<str> = [];
+    if ty is not None {
+        # `n: int`, where `n` is an `int | None`.
+        first = with_type(found.lines.raw[span[1]:span[2]].decode_lossy(), ty);
+        let whole = if_none(symbol.ty, declared);
+        let shown = if markdown { f"`{whole}`" } else { whole };
+        below.append(f"declared as {shown}");
+    }
+    let instance = found.name.instance;
+    if instance is not None {
+        if symbol.is_of_instance() {
+            let shown = if markdown { f"`{instance}`" } else { instance };
+            below.append(f"in {shown}");
+        }
+    }
+    let comment = comment_on(symbol, found.snapshot);
+    let mut text = if markdown { as_block(first) } else { first };
+    if len(below) > 0 {
+        text += "\n" + "\n".join(below);
+    }
+    if len(comment) > 0 {
+        text += "\n\n" + "\n".join(comment);
+    }
+    return text;
+}
+
+fn if_none(text: str | None, other: str) -> str {
+    return if text is None { other } else { text };
+}
+
+# Writes the result of the request.
+pub fn write(w: JsonWriter, found: Found | None, markdown: bool) {
+    if found is None {
+        w.null();
+        return;
+    }
+    w.begin_object();
+    w.key("contents");
+    w.begin_object();
+    w.field_str("kind", if_markdown(markdown));
+    w.field_str("value", text_of(found, markdown));
+    w.end_object();
+    let span = found.name.span;
+    ledger.write_range(w, found.lines, span[1], span[2]);
+    w.end_object();
+}
+
+fn if_markdown(markdown: bool) -> str {
+    return if markdown { "markdown" } else { "plaintext" };
+}

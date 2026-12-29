@@ -112,7 +112,7 @@ pub fn write_position(w: JsonWriter, name: str, at: Position) {
     w.end_object();
 }
 
-fn write_range(w: JsonWriter, lines: LineIndex, start: int, end: int) {
+pub fn write_range(w: JsonWriter, lines: LineIndex, start: int, end: int) {
     w.key("range");
     w.begin_object();
     write_position(w, "start", lines.position(start));

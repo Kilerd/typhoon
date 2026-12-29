@@ -5,6 +5,8 @@
 # when nothing has changed for a moment, so that fast typing costs one check, or at the
 # latest when it has been dirty for a second. No root waits for ever.
 
+import lsp.snapshot.Snapshot;
+
 pub const NS_PER_MS: int = 1000000;
 
 # A root is checked when it has been left alone for so long, in milliseconds.
@@ -47,6 +49,10 @@ pub struct Root {
     is_gone: bool
     # Whether what it knows was not what is on disk when `Session.look_around` compared them.
     is_in_doubt: bool
+    # What the last check says about names, or `None` if it did not get that far.
+    snapshot: Snapshot | None
+    # Whether it is asked about the open files of the standard library. One root is enough.
+    with_std: bool
     dirty: bool
     # Times in nanoseconds, meaningful while it is dirty: of the first change since the
     # last check, and of the latest one.
@@ -72,6 +78,8 @@ impl Root {
             paths=paths,
             is_gone=False,
             is_in_doubt=False,
+            snapshot=None,
+            with_std=False,
             dirty=False,
             first_dirty=0,
             last_change=0,
@@ -144,7 +152,10 @@ impl Work {
 
     pub fn remove(self, id: str) {
         if id in self.roots {
-            self.count(self.roots[id], -1);
+            let root = self.roots[id];
+            self.count(root, -1);
+            # The entry of a dict goes on holding what was in it.
+            root.snapshot = None;
             let _ = self.roots.pop(id);
         }
     }

@@ -19,6 +19,11 @@ pub struct Options {
     with_related: bool
     # Whether it wants to know which version of a document a diagnostic is about.
     with_version: bool
+    # Whether it asks for the text of documents that are no files, and so can show the
+    # standard library.
+    with_contents: bool
+    # Whether it takes Markdown for what it shows about a name.
+    with_markdown: bool
     # For the log: what is right as far as it goes, and still of no use.
     notes: list<str>
 }
@@ -76,6 +81,19 @@ impl Field {
         }
     }
 
+    # Whether there is something, though it may be empty, which has to be an object.
+    fn is_there(self) -> Result<bool, str> {
+        let _ = self.object()?;
+        let value = self.value;
+        if value is None {
+            return Ok(False);
+        }
+        match value {
+            JsonValue.Null => { return Ok(False); }
+            _ => { return Ok(True); }
+        }
+    }
+
     # A string, and whether half of a surrogate pair in it was replaced.
     fn text(self) -> Result<tuple<str, bool> | None, str> {
         let value = self.value;
@@ -114,12 +132,33 @@ fn folder_uris(params: Field) -> Result<list<tuple<str, bool>>, str> {
     return Ok(uris);
 }
 
+# Whether the client is to get Markdown, of the formats that it names, the best first. One
+# that names none gets it.
+fn takes_markdown(formats: Field) -> Result<bool, str> {
+    let items = formats.list()?;
+    if items is None {
+        return Ok(True);
+    }
+    let mut first = "";
+    for i in range(len(items)) {
+        let format = Field(name=f"{formats.name}[{i}]", value=items[i]).text()?;
+        if format is not None {
+            if first == "" and format[0] in ["markdown", "plaintext"] {
+                first = format[0];
+            }
+        }
+    }
+    return Ok(first == "markdown" or len(items) == 0);
+}
+
 pub fn read(params: JsonValue) -> Result<Options, str> {
     let all = Field(name="params", value=params);
-    let publishing = all
-        .inner("capabilities").object()?
-        .inner("textDocument").object()?
-        .inner("publishDiagnostics").object()?;
+    let capabilities = all.inner("capabilities").object()?;
+    let features = capabilities.inner("textDocument").object()?;
+    let publishing = features.inner("publishDiagnostics").object()?;
+    let with_markdown = takes_markdown(features.inner("hover").object()?.inner("contentFormat"))?;
+    let workspace = capabilities.inner("workspace").object()?;
+    let with_contents = workspace.inner("textDocumentContent").is_there()?;
     let with_related = publishing.inner("relatedInformation").flag()?;
     let with_version = publishing.inner("versionSupport").flag()?;
     let entries = all.inner("initializationOptions").object()?.inner("entries").list()?;
@@ -146,6 +185,8 @@ pub fn read(params: JsonValue) -> Result<Options, str> {
         project=project.read_entries(items, notes),
         with_related=with_related,
         with_version=with_version,
+        with_contents=with_contents,
+        with_markdown=with_markdown,
         notes=notes,
     ));
 }
