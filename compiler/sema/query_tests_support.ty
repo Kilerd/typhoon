@@ -1,0 +1,233 @@
+# What the self-tests of the query index share: checking a program that is held in memory,
+# and writing down what the index says about its names.
+
+import codegen.mod as codegen;
+import diag.source_map;
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.RawFStringPart;
+import lexer.token.TokenKind;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.dump;
+import sema.hir_program.HirProgram;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as tests;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.query.QueryIndex;
+import sema.query.Use;
+import sema.types_core.TypeArena;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+import stdsrc.mod.StdSources;
+
+pub struct Indexed {
+    index: QueryIndex
+    sources: SourceMap
+    # What was found and lowered, and the types that the checker has made for that, in the
+    # order of their numbers.
+    result: str
+}
+
+# A type as the table has it, whose parts are numbers in the same table.
+fn type_text(types: TypeArena, id: int) -> str {
+    match types.get(id) {
+        TypeKind.List(elem) => { return f"list {elem}"; }
+        TypeKind.Set(elem) => { return f"set {elem}"; }
+        TypeKind.Tuple(members) => { return f"tuple {types.tuple_members(members)}"; }
+        TypeKind.Dict(key, value) => { return f"dict {key} {value}"; }
+        TypeKind.Result(ok, err) => { return f"Result {ok} {err}"; }
+        TypeKind.Optional(inner) => { return f"optional {inner}"; }
+        TypeKind.Struct(at) => { return f"struct {at} {types.structs[at].path.args}"; }
+        TypeKind.Enum(at) => { return f"enum {at} {types.enums[at].path.args}"; }
+        _ => { return types.name(id); }
+    }
+}
+
+# Everything that was lowered: the types, the locals with their numbers, and the code.
+pub fn lowered(program: HirProgram) -> str {
+    let out = [f"{id} {type_text(program.types, id)}" for id in range(program.types.len())];
+    for func in program.functions {
+        out.append(f"{func.symbol} {func.ret} {[(local.name, local.ty) for local in func.locals]}");
+    }
+    out.append(dump.dump(program));
+    out.append(codegen.emit_program(program));
+    return "\n".join(out);
+}
+
+# Checks the program whose entry file is `main.ty`. What was lowered is only part of the
+# result with `whole`.
+pub fn check(files: list<tuple<str, str>>, std: StdSources, with_index: bool, whole: bool) -> Indexed {
+    let found = unfinished(files, std, with_index, whole, False);
+    found.index.finish();
+    return found;
+}
+
+# The same, but the index still has what is only there to record more, and with `tracks` also
+# which names are built in.
+pub fn unfinished(
+    files: list<tuple<str, str>>,
+    std: StdSources,
+    with_index: bool,
+    whole: bool,
+    tracks: bool,
+) -> Indexed {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let sources = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags).expect("a program");
+    if diags.has_errors() {
+        tests.fail(f"the program does not load: {diags.items[0].message}");
+    }
+    let index = QueryIndex.new(sources, None);
+    if tracks {
+        index.track_builtins();
+    }
+    let options = CheckOptions(
+        mode=ImportMode.Program,
+        needs_main=False,
+        index=if_wanted(with_index, index),
+    );
+    let program = pipeline.check_modules(modules, std, diags, options);
+    let lines = tests.bag_lines(diags, sources, 0);
+    if program is not None {
+        if whole {
+            lines.append(lowered(program));
+        }
+    }
+    let result = "\n".join(lines);
+    return Indexed(index=index, sources=sources, result=result);
+}
+
+fn if_wanted(wanted: bool, index: QueryIndex) -> QueryIndex | None {
+    return if wanted { index } else { None };
+}
+
+# Checks the program whose entry file is `main.ty`, which may have mistakes. The index
+# must change nothing, and all that it has must be the names of the source.
+pub fn index_files(label: str, files: list<tuple<str, str>>, std: StdSources) -> Indexed {
+    let found = check(files, std, True, True);
+    let without = check(files, std, False, True);
+    tests.check_str(found.result, without.result, f"{label}: with an index and without");
+    check_uses(found, label);
+    return found;
+}
+
+fn by_place(uses: list<Use>) -> list<int> {
+    return [key[1] for key in sorted([(uses[i].span[1], i) for i in range(len(uses))])];
+}
+
+# Adds where the identifiers of `text` begin, which itself begins at the byte `shift`, and
+# where they end. Those in the expressions of f-strings are identifiers as well.
+fn add_identifiers(all: dict<int, int>, text: str, shift: int) {
+    for token in lexer.tokenize(0, text, diag_types.DiagnosticBag.new()) {
+        match token.kind {
+            TokenKind.Ident(_) => { all[shift + token.span[1]] = shift + token.span[2]; }
+            TokenKind.FString(parts) => {
+                for part in parts {
+                    match part {
+                        RawFStringPart.Expr(text=inner, span=at, ..) => {
+                            add_identifiers(all, inner, shift + at[1]);
+                        }
+                        RawFStringPart.Literal(..) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+# Every name is one identifier of the source, and is there once.
+pub fn check_uses(found: Indexed, label: str) {
+    for file in found.index.uses {
+        let uses = found.index.uses[file];
+        let there: dict<int, int> = {};
+        add_identifiers(there, found.sources.files[file].text, 0);
+        let mut last = -1;
+        for i in by_place(uses) {
+            let (_, start, end) = uses[i].span;
+            let at = f"{label}: {found.sources.name(file)}:{place(found, uses[i].span)}";
+            tests.check_true(start > last, f"{at}: a name in another one");
+            tests.check_true(there.get(start, -1) == end, f"{at}, {end - start} bytes: this is no identifier");
+            last = end;
+        }
+    }
+    check_builtins(found, label);
+}
+
+# So is everything that was found to be built in, or to bind nothing.
+fn check_builtins(found: Indexed, label: str) {
+    let builtins = found.index.builtins;
+    if builtins is None {
+        return;
+    }
+    let files: list<dict<int, int>> = [{} for _ in found.sources.files];
+    for i in range(len(files)) {
+        add_identifiers(files[i], found.sources.files[i].text, 0);
+    }
+    for span in builtins {
+        let is_name = files[span[0]].get(span[1], -1) == span[2];
+        tests.check_true(is_name, f"{label}: {span} is built in, but no identifier");
+    }
+}
+
+fn place(found: Indexed, span: tuple<int, int, int>) -> str {
+    let (line, column) = found.sources.line_col(span[0], span[1]);
+    return f"{line}:{column}";
+}
+
+# `5:9 x -> 3:4 let x: int | None as int in f<int>`: a name, where it is declared, what
+# that is, and what is special here. Declarations of another file have its name.
+fn show(found: Indexed, name: Use) -> str {
+    let symbol = name.symbol;
+    let mut target = "nowhere";
+    let at = symbol.at;
+    if at is not None {
+        let file = if at[0] == name.span[0] { "" } else { f"{found.sources.name(at[0])}:" };
+        target = f"{file}{place(found, at)}";
+    }
+    let text = tests.span_text(found.sources, name.span);
+    let mut out = f"{place(found, name.span)} {text} -> {target} {symbol.kind.name}";
+    if symbol.detail != "" {
+        out += f" {symbol.detail}";
+    }
+    let (declared, ty, instance) = (symbol.ty, name.ty, name.instance);
+    if declared is not None {
+        out += f": {declared}";
+    }
+    if ty is not None {
+        out += f" as {ty}";
+    }
+    if instance is not None and symbol.is_of_instance() {
+        out += f" in {instance}";
+    }
+    return out;
+}
+
+# What the index says about the names of the file `name`, in their order.
+pub fn names_in(found: Indexed, name: str) -> list<str> {
+    for source in found.sources.files {
+        if source.name == name {
+            let uses = found.index.uses.get(source.id, []);
+            return [show(found, uses[i]) for i in by_place(uses)];
+        }
+    }
+    return [f"there is no file {name}"];
+}
+
+# What the index says about the program `lines`, and no more than that.
+pub fn check_names(label: str, lines: list<str>, expected: list<str>) {
+    let found = index_files(label, [("main.ty", tests.text(lines))], tests.std_table([]));
+    tests.check_lines(names_in(found, "main.ty"), expected, label);
+}
+
+# What the index says about those names of the program that are called `name`.
+pub fn check_name(label: str, lines: list<str>, name: str, expected: list<str>) {
+    let found = index_files(label, [("main.ty", tests.text(lines))], tests.std_table([]));
+    let shown = [line for line in names_in(found, "main.ty") if line.split(" ")[1] == name];
+    tests.check_lines(shown, expected, label);
+}

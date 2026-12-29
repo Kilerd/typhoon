@@ -358,6 +358,7 @@ impl Qualify {
         let mut key: str | None = UNRESOLVED;
         match binding {
             ImportBinding.Module(module=module, ..) => {
+                self.checker.note_module(alias, module);
                 key = self.item(module, name, span);
                 if key is not None and len(path.segments) > 2 {
                     self.not_a_module(path, name);
@@ -386,7 +387,10 @@ impl Qualify {
         if not info.is_pub and module != self.module {
             self.checker.private_item(info, name, module, at);
         }
-        return self.checker.modules.key(module, name.as_str());
+        let key = self.checker.modules.key(module, name.as_str());
+        # The caller puts the key in the place of both parts of `alias.Item`.
+        self.checker.note_item(name, key);
+        return key;
     }
 
     # Reports `geo.Point.Inner`: a qualified name is exactly `alias.Item`.

@@ -1,0 +1,520 @@
+# What the checker tells the index of an editor (`sema.query`) while it checks: one method
+# for each kind of name. Without an index, and in code that is only checked for mistakes,
+# they do nothing.
+
+import ast.items.ImportDecl;
+import ast.items.Param;
+import ast.nodes.Arg;
+import ast.types.Ident;
+import sema.exprs_names;
+import sema.hir_std.StdFn;
+import sema.mod_names;
+import sema.query.QueryIndex;
+import sema.query.Recording;
+import sema.query.Symbol;
+import sema.query.SymbolKind;
+import sema.query.TypeBinder;
+import sema.query_types;
+import sema.state.Checker;
+import sema.state_fn.BindingKind;
+import sema.state_modules;
+import sema.state_modules.ImportBinding;
+import sema.state_modules.UNRESOLVED;
+import sema.state_traits.BuiltinTrait;
+import sema.std_items.StdItemKind;
+import sema.std_sigs;
+import sema.symbols.ExternBlockEntry;
+import sema.types_core.TypeArena;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_names;
+
+pub trait QueryNotes {
+    fn record_as(self, what: Recording) -> Recording;
+    fn note_item(self, name: Ident, key: str);
+    fn note_name(self, name: Ident);
+    fn note_type(self, name: Ident);
+    fn note_module(self, alias: Ident, module: int);
+    fn note_import(self, imp: ImportDecl, binding: ImportBinding);
+    fn note_type_binders(self, names: list<Ident>) -> int;
+    fn drop_type_binders(self, count: int);
+    fn note_local(self, id: int, at: tuple<int, int, int>, read: int);
+    fn note_descriptor(self, name: Ident);
+    fn note_declared(self, at: tuple<int, int, int>, name: tuple<int, int, int>);
+    fn note_function(self, name: Ident, func: int);
+    fn note_member(self, name: Ident, owner: Nominal, variant: str);
+    fn note_member_of(self, name: Ident, owner: str, variant: str);
+    fn note_fields(self, args: list<Arg>, owner: Nominal, variant: str);
+    fn note_fields_of(self, args: list<Arg>, owner: str, variant: str);
+    fn note_params(self, args: list<Arg>, params: list<Param>);
+    fn note_c_function(self, name: Ident, block: ExternBlockEntry);
+    fn note_std(self, name: Ident, func: StdFn);
+    fn note_builtin(self, name: Ident);
+    fn note_builtin_method(self, name: Ident, of: int);
+    fn note_builtin_type(self, name: Ident);
+    fn note_wildcard(self, at: tuple<int, int, int>);
+}
+
+impl QueryNotes for Checker {
+    # What is checked from now on is `what` to the program. Returns what it was before, to
+    # which the caller goes back.
+    fn record_as(self, what: Recording) -> Recording {
+        let index = self.index;
+        if index is None {
+            return Recording.Off;
+        }
+        match what {
+            Recording.Instance(func) => {
+                if index.is_nameless(func) {
+                    index.name_instance(func, query_types.cut(self.sigs[func].name));
+                }
+            }
+            _ => {}
+        }
+        let before = index.recording;
+        index.recording = what;
+        return before;
+    }
+
+    # `name` is a use of the item `key`, or of what is built in, if there is no such item.
+    fn note_item(self, name: Ident, key: str) {
+        let index = index_for(self, name.span);
+        if index is None {
+            return;
+        }
+        let known = index.with_key(key);
+        if known is not None {
+            index.add_use(name.span, known, None);
+            return;
+        }
+        let symbol = undeclared(self, index, name.as_str(), key);
+        if symbol is not None {
+            index.add_use(name.span, symbol, None);
+        }
+    }
+
+    # `name` is a use of the item that it names where it is written.
+    fn note_name(self, name: Ident) {
+        if index_for(self, name.span) is not None {
+            self.note_item(name, self.key_of(name));
+        }
+    }
+
+    # `name` is a use of a type: a type parameter, a type that a pattern has bound, `Self`, or
+    # an item. `int` is none of them, and not the function of that name either.
+    fn note_type(self, name: Ident) {
+        let index = index_for(self, name.span);
+        if index is None {
+            return;
+        }
+        let text = name.as_str();
+        if self.type_param(text) is None {
+            if index.with_key(self.key_of(name)) is not None or not exprs_names.is_builtin(text) {
+                self.note_name(name);
+            }
+            return;
+        }
+        let bound = index.bound_type(text);
+        if bound is not None {
+            index.add_use(name.span, bound, None);
+            return;
+        }
+        let scope = index.scope_of(name.span, text);
+        if scope is None {
+            return;
+        }
+        if text in scope.names {
+            index.add_use(name.span, scope.names[text], None);
+            return;
+        }
+        let target = scope.target;
+        if target is not None {
+            self.note_item(name, self.key_of(target.last()));
+        }
+    }
+
+    # `alias` stands for the module with the number `module`.
+    fn note_module(self, alias: Ident, module: int) {
+        let index = index_for(self, alias.span);
+        if index is not None {
+            index.add_use(alias.span, index.module(module, self.modules.get(module).path), None);
+        }
+    }
+
+    # The names in `imp`, which binds `binding`. Those before the module are directories.
+    fn note_import(self, imp: ImportDecl, binding: ImportBinding) {
+        if self.recorder() is None {
+            return;
+        }
+        match binding {
+            ImportBinding.Module(module=module, ..) => {
+                self.note_module(imp.path.last(), module);
+                self.note_module(imp.binding(), module);
+            }
+            ImportBinding.Item(key=key, ..) => {
+                self.note_item(imp.path.last(), key);
+                self.note_item(imp.binding(), key);
+                let module = self.modules.by_path(state_modules.path_of_key(key));
+                if module is not None {
+                    self.note_module(imp.path.segments[len(imp.path.segments) - 2], module);
+                }
+            }
+            ImportBinding.Poisoned(..) => {}
+        }
+    }
+
+    # Gives each of `names`, which the pattern of a `const match` binds to types, a meaning
+    # in its arm. Returns how many there were before, to which the caller goes back.
+    fn note_type_binders(self, names: list<Ident>) -> int {
+        let index = self.recorder();
+        if index is None {
+            return 0;
+        }
+        let binders = index.tables.binders;
+        let before = len(binders);
+        for name in names {
+            let mut symbol = index.named_at(name.span);
+            if symbol is None {
+                symbol = index.name(Symbol.declared(SymbolKind.TypeParam, name.span, name.span), name.span);
+            }
+            if symbol is not None {
+                if index.wants(name.span) {
+                    index.add_use(name.span, symbol, None);
+                }
+                binders.append(TypeBinder(name=name.as_str(), symbol=symbol));
+            }
+        }
+        return before;
+    }
+
+    # Forgets the names of types but for the first `count`.
+    fn drop_type_binders(self, count: int) {
+        let index = self.recorder();
+        if index is not None {
+            while len(index.tables.binders) > count {
+                let _ = index.tables.binders.pop();
+            }
+        }
+    }
+
+    # The local `id` is named at `at`, where it is a `read`.
+    fn note_local(self, id: int, at: tuple<int, int, int>, read: int) {
+        let index = index_for(self, at);
+        if index is None {
+            return;
+        }
+        if is_recovered(self, id) {
+            return;
+        }
+        let local = self.fn_state.locals[id];
+        let narrowed = read != local.ty and read != types_defs.TYPE_ERROR;
+        let ty: str | None = if narrowed { type_name(self, index, read) } else { None };
+        let known = index.local_at(local.span, id);
+        if known is not None {
+            index.add_use(at, known, ty);
+            return;
+        }
+        let name = index.sources.span_text(local.span);
+        if name is not None {
+            let symbol = local_symbol(self, index, id, name);
+            index.add_use(at, index.add_local(local.span, id, symbol), ty);
+        }
+    }
+
+    # `name` is a use of the compile-time descriptor of that name, or what binds it.
+    fn note_descriptor(self, name: Ident) {
+        let index = index_for(self, name.span);
+        if index is None {
+            return;
+        }
+        let active = self.fn_state.reflect.bindings.get(name.as_str());
+        if active is None {
+            return;
+        }
+        let known = index.descriptor_at(active.span);
+        if known is not None {
+            index.add_use(name.span, known, None);
+            return;
+        }
+        let detail = f"descriptor {name.as_str()}";
+        let kind = SymbolKind.Descriptor;
+        let symbol = Symbol(kind=kind, detail=detail, ty=None, head=None, at=active.span);
+        index.add_use(name.span, index.add_descriptor(active.span, symbol), None);
+    }
+
+    # The name at `at` means what is declared with the name at `name`.
+    fn note_declared(self, at: tuple<int, int, int>, name: tuple<int, int, int>) {
+        let index = index_for(self, at);
+        if index is None {
+            return;
+        }
+        let symbol = index.named_at(name);
+        if symbol is not None {
+            index.add_use(at, symbol, None);
+        }
+    }
+
+    # `name` calls the function `func`. One that the checker wrote is declared nowhere.
+    fn note_function(self, name: Ident, func: int) {
+        self.note_declared(name.span, self.sigs[func].name_span);
+    }
+
+    # `name` is a field or a variant of `owner`, or a field of its variant `variant` if that
+    # is not empty.
+    fn note_member(self, name: Ident, owner: Nominal, variant: str) {
+        if index_for(self, name.span) is not None {
+            self.note_member_of(name, key_of_type(self, owner), variant);
+        }
+    }
+
+    # The same for the type `owner`, given by its key, or for a block of C functions.
+    fn note_member_of(self, name: Ident, owner: str, variant: str) {
+        let index = index_for(self, name.span);
+        if index is None {
+            return;
+        }
+        let of = owner_of(index, owner, variant);
+        if of is not None {
+            let symbol = index.member(of, name.as_str());
+            if symbol is not None {
+                index.add_use(name.span, symbol, None);
+            }
+        }
+    }
+
+    # The keywords of `args` are fields, as in `note_member`.
+    fn note_fields(self, args: list<Arg>, owner: Nominal, variant: str) {
+        if self.recorder() is not None {
+            self.note_fields_of(args, key_of_type(self, owner), variant);
+        }
+    }
+
+    fn note_fields_of(self, args: list<Arg>, owner: str, variant: str) {
+        if self.recorder() is None {
+            return;
+        }
+        for arg in args {
+            let name = arg.name;
+            if name is not None {
+                self.note_member_of(name, owner, variant);
+            }
+        }
+    }
+
+    # The keywords of `args` are among `params`.
+    fn note_params(self, args: list<Arg>, params: list<Param>) {
+        if self.recorder() is None {
+            return;
+        }
+        for arg in args {
+            let name = arg.name;
+            if name is None {
+                continue;
+            }
+            for param in params {
+                if param.name.as_str() == name.as_str() {
+                    self.note_declared(name.span, param.name.span);
+                }
+            }
+        }
+    }
+
+    # `name` is a function that `block` declares, if it does.
+    fn note_c_function(self, name: Ident, block: ExternBlockEntry) {
+        if self.recorder() is not None {
+            let module = self.module_of(block.name_span);
+            self.note_member_of(name, self.modules.key(module, block.name), "");
+        }
+    }
+
+    # `name` is the method `func` of a type of a `std` module without a source.
+    fn note_std(self, name: Ident, func: StdFn) {
+        let index = index_for(self, name.span);
+        if index is not None {
+            index.add_use(name.span, std_symbol(index, func), None);
+        }
+    }
+
+    # `name` is something that a type has that is built in, or an `enum` without data. There
+    # is nothing to say about it, but the self-test asks which names these are.
+    fn note_builtin(self, name: Ident) {
+        let index = self.recorder();
+        if index is not None {
+            index.add_builtin(name.span);
+        }
+    }
+
+    # The same for a method of a value of the type `of`, if that is built in.
+    fn note_builtin_method(self, name: Ident, of: int) {
+        if not tracks_builtins(self) {
+            return;
+        }
+        match self.types.get(of) {
+            TypeKind.List(_) | TypeKind.Dict(_, _) | TypeKind.Set(_) => { self.note_builtin(name); }
+            TypeKind.Str | TypeKind.Bytes | TypeKind.Float => { self.note_builtin(name); }
+            TypeKind.Result(_, _) => { self.note_builtin(name); }
+            _ => {}
+        }
+    }
+
+    # The same for the name of a type, if that is built in.
+    fn note_builtin_type(self, name: Ident) {
+        if tracks_builtins(self) {
+            let text = name.as_str();
+            if types_defs.is_builtin_type(text) or text == "Result" {
+                self.note_builtin(name);
+            }
+        }
+    }
+
+    # The `_` at `at` binds nothing. The arm for the rest of an `if let` has none: it is
+    # where the `if` is.
+    fn note_wildcard(self, at: tuple<int, int, int>) {
+        let index = self.recorder();
+        if index is not None {
+            if at[2] - at[1] == 1 {
+                index.add_builtin(at);
+            }
+        }
+    }
+}
+
+fn tracks_builtins(c: Checker) -> bool {
+    let index = c.recorder();
+    return if index is None { False } else { index.tracks_builtins() };
+}
+
+# The index, if the use of a name at `at` is to be recorded.
+fn index_for(c: Checker, at: tuple<int, int, int>) -> QueryIndex | None {
+    let index = c.recorder();
+    if index is None {
+        return None;
+    }
+    return if index.wants(at) { index } else { None };
+}
+
+# The item `owner`, or its variant `variant` if that is not empty.
+fn owner_of(index: QueryIndex, owner: str, variant: str) -> int | None {
+    let item = index.with_key(owner);
+    if item is None {
+        return None;
+    }
+    return if variant == "" { item } else { index.member(item, variant) };
+}
+
+# The key of the declaration that `nominal` is, or is an instance of.
+fn key_of_type(c: Checker, nominal: Nominal) -> str {
+    let path = c.types.nominal_path(nominal);
+    return if path.module == "" { path.base } else { f"{path.module}.{path.base}" };
+}
+
+fn type_name(c: Checker, index: QueryIndex, ty: int) -> str {
+    return index.type_name(query_types.short_name(c.types, ty));
+}
+
+# ---- Variables and parameters ----
+
+# Whether the local `id` is only there because of a mistake, as after `x = 1;` for an `x` that
+# nobody has declared: `bind_poisoned` gives it the name in the source. Any other hidden local
+# is a variable of a comprehension, or cannot be named.
+fn is_recovered(c: Checker, id: int) -> bool {
+    return c.fn_state.bindings[id].kind == BindingKind.Hidden and "." not in c.fn_state.locals[id].name;
+}
+
+# The local `id`, called `name` in the source.
+fn local_symbol(c: Checker, index: QueryIndex, id: int, name: str) -> Symbol {
+    let local = c.fn_state.locals[id];
+    let binding = c.fn_state.bindings[id];
+    let mut kind = SymbolKind.Local;
+    let mut before = "";
+    match binding.kind {
+        BindingKind.Let => { before = if binding.mutable { "let mut " } else { "let " }; }
+        BindingKind.Param | BindingKind.SelfParam => { kind = SymbolKind.Param; }
+        # The variable of a comprehension is hidden from others, and cannot change.
+        BindingKind.LoopVar | BindingKind.Pattern | BindingKind.Hidden => {}
+    }
+    if before == "" and binding.mutable and binding.kind != BindingKind.Hidden {
+        before = "mut ";
+    }
+    let is_wrong = local.ty == types_defs.TYPE_ERROR;
+    let ty: str | None = if is_wrong { None } else { type_name(c, index, local.ty) };
+    return Symbol(kind=kind, detail=f"{before}{name}", ty=ty, head=None, at=local.span);
+}
+
+# ---- What no source file declares ----
+
+fn built_in(index: QueryIndex, key: str, detail: str) -> int {
+    let id = index.add_symbol(Symbol.builtin(detail));
+    index.set_key(key, id);
+    return id;
+}
+
+# What `name`, which was looked up as `key`, means when no source file declares `key`: an
+# item of a `std` module without a source, a builtin function or a builtin trait.
+fn undeclared(c: Checker, index: QueryIndex, name: str, key: str) -> int | None {
+    let item = c.std_table.lookup_key(key);
+    if item is not None {
+        match item.kind {
+            StdItemKind.Fn(func) => { return std_symbol(index, func); }
+            StdItemKind.Type(_) => { return built_in(index, key, f"type {key}"); }
+        }
+    }
+    let mut detail: str | None = None;
+    if key == UNRESOLVED {
+        return None;
+    } else if exprs_names.is_builtin(name) {
+        detail = builtin_signature(name);
+    } else if BuiltinTrait.from_name(name) is not None {
+        detail = f"trait {name}";
+    }
+    if detail is None {
+        return None;
+    }
+    let known = index.with_key(f"builtin {name}");
+    return if known is None { built_in(index, f"builtin {name}", detail) } else { known };
+}
+
+# `fn std.fs.read_text(str) -> Result<str, IoError>`. A method has its receiver first.
+#
+# The types of the signature are made in an arena of their own: those of the program get
+# their numbers in the order in which the checker makes them.
+fn std_symbol(index: QueryIndex, func: StdFn) -> int {
+    let name = func.qualified_name();
+    let known = index.with_key(name);
+    if known is not None {
+        return known;
+    }
+    let types = TypeArena.new();
+    let (params, ret) = std_sigs.signature(types, func);
+    let names = [types.name(param) for param in params];
+    let either = std_sigs.takes_either(func);
+    if either is not None {
+        names[either] = "bytes | str";
+    }
+    let listed = ", ".join(names);
+    let result = if ret == types_defs.TYPE_UNIT { "" } else { f" -> {types.name(ret)}" };
+    return built_in(index, name, f"fn {name}({listed}){result}");
+}
+
+# What a builtin function takes and returns. `T` is any type that it is defined for.
+fn builtin_signature(name: str) -> str | None {
+    match name {
+        "print" | "eprint" => { return f"fn {name}(value: T, ...)"; }
+        "len" => { return "fn len(value: T) -> int"; }
+        "range" => { return "fn range(start: int = 0, stop: int, step: int = 1)"; }
+        "float" | "int" => { return f"fn {name}(value: T) -> {name}"; }
+        "str" | "repr" => { return f"fn {name}(value: T) -> str"; }
+        "hash" => { return "fn hash(value: T) -> int"; }
+        "abs" => { return "fn abs(value: T) -> T"; }
+        "min" | "max" => { return f"fn {name}(a: T, b: T) -> T"; }
+        "sorted" => { return "fn sorted(items: list<T>) -> list<T>"; }
+        "ord" => { return "fn ord(s: str) -> int"; }
+        "chr" => { return "fn chr(n: int) -> str"; }
+        "bytes" => { return "fn bytes() -> bytes"; }
+        "set" => { return "fn set() -> set<T>"; }
+        "dict" => { return "fn dict() -> dict<K, V>"; }
+        "panic" => { return "fn panic(msg: str)"; }
+        _ => { return None; }
+    }
+}

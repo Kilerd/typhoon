@@ -181,6 +181,7 @@ fn check_variant(
     if variant.as_str() != "_" {
         let desc = ConstDescriptor.EnumVariant(enum_id=subject.enum_id, variant_idx=index);
         bindings.push(variant.as_str(), desc, variant.span);
+        c.note_descriptor(variant);
     }
     if payload.as_str() != "_" and payload.as_str() != variant.as_str() {
         let handle = ConstDescriptor.VariantPayload(
@@ -189,6 +190,7 @@ fn check_variant(
             variant_idx=index,
         );
         bindings.push(payload.as_str(), handle, payload.span);
+        c.note_descriptor(payload);
     }
     let checked = c.check_block_in(parts.body, ctx);
     while len(bindings.entries) > mark {

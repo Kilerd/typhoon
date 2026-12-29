@@ -183,6 +183,7 @@ impl BuiltinRules for Checker {
         if name.as_str() != "panic" or not self.means_builtin(name) {
             return None;
         }
+        self.note_name(name);
         return args_of(expr);
     }
 
@@ -225,9 +226,11 @@ impl BuiltinRules for Checker {
         if self.fn_state.scope.contains(name.as_str()) {
             return None;
         }
-        if self.std_table.lookup_fn(self.key_of(name)) != StdFn.ProcessExit {
+        let key = self.key_of(name);
+        if self.std_table.lookup_fn(key) != StdFn.ProcessExit {
             return None;
         }
+        self.note_item(name, key);
         return args_of(expr);
     }
 

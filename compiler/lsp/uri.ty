@@ -134,3 +134,32 @@ pub fn from_path(path: str) -> str {
     }
     return out.to_str();
 }
+
+# ---- The standard library ----
+
+# The scheme for the sources of the standard library, which are in the compiler alone.
+pub const STD_SCHEME: str = "typhoon-std";
+
+# How the compiler calls all of them.
+const STD_DIR: str = "<std>/";
+
+# The URI of `<std>/http/proto.ty`.
+pub fn std_uri(name: str) -> str {
+    return f"{STD_SCHEME}:///std/{name[len(STD_DIR):]}";
+}
+
+# Whether `uri` stands for a source of the standard library, or would if there was one.
+pub fn is_std(uri: str) -> bool {
+    return uri[:len(STD_SCHEME) + 1].lower() == f"{STD_SCHEME}:";
+}
+
+# The name of the source that `uri` stands for, or `None` if it cannot stand for any. An
+# editor may leave out the `//` before an empty host.
+pub fn std_name(uri: str) -> str | None {
+    if not is_std(uri) {
+        return None;
+    }
+    let rest = uri[len(STD_SCHEME) + 1:];
+    let path = if rest.startswith("///") { rest[2:] } else { rest };
+    return if path.startswith("/std/") { STD_DIR + path[len("/std/"):] } else { None };
+}

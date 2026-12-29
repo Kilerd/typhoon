@@ -87,6 +87,7 @@ impl StdCalls for Checker {
             self.error(diag);
             return self.error_expr(span);
         }
+        self.note_std(name, func);
         if kind.is_native_only() {
             let display = without_std(func.qualified_name());
             self.record_native_call(display, func.module(), span, NativeOnlyKind.StdVirtual);

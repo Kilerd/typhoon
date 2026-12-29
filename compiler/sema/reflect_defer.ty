@@ -21,6 +21,8 @@ import sema.block_types.Outcome;
 import sema.block_types.Tail;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
+import sema.query.Recording;
+import sema.query_notes;
 import sema.reflect_precheck;
 import sema.state.Checker;
 
@@ -37,7 +39,10 @@ pub fn defer_block(
     c.fn_state.reflect.saw_deferred_const = True;
     recheck_block(c, block);
     if c.generics.validating and not c.generics.must_use.in_pass {
+        # Which arm or branch there will be is not known, so no name in it means anything yet.
+        let recording = c.record_as(Recording.Off);
         reflect_precheck.precheck_deferred_block(c, block, descs, binders, in_value);
+        let _ = c.record_as(recording);
     }
 }
 

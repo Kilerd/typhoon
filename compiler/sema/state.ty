@@ -10,6 +10,7 @@ import sema.format_room;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
 import sema.hir_program.HirLocal;
+import sema.query.QueryIndex;
 import sema.state_chain.ChainOperands;
 import sema.state_fn.ArmByArm;
 import sema.state_fn.Binding;
@@ -68,6 +69,9 @@ const INSTANTIATED_HERE: str = "`{}` instantiated here";
 #
 # While `arm_by_arm` is a list, which only the self-tests make it, every `match`
 # is lowered arm by arm and counted there.
+#
+# `index` is what an editor asks about the program. The checker writes it when there is
+# one, and never reads it.
 pub struct Checker {
     diags: diag_types.DiagnosticBag
     types: TypeArena
@@ -89,6 +93,7 @@ pub struct Checker {
     std_sources: StdSources
     std_table: StdTable
     arm_by_arm: list<ArmByArm> | None
+    index: QueryIndex | None
 }
 
 # The state a definition-time check rolls back to. The queues are set aside
@@ -126,7 +131,18 @@ impl Checker {
             std_sources=std_sources,
             std_table=StdTable.new(),
             arm_by_arm=None,
+            index=None,
         );
+    }
+
+    # The index, when there is one and what is being checked belongs into it. What is
+    # recorded is made up only once this has returned one.
+    pub fn recorder(self) -> QueryIndex | None {
+        let index = self.index;
+        if index is None {
+            return None;
+        }
+        return if index.is_on() { index } else { None };
     }
 
     # ---- Diagnostics ----

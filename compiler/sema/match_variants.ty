@@ -66,6 +66,7 @@ impl VariantPatterns for Checker {
         span: tuple<int, int, int>,
     ) -> Pat {
         let (type_path, variant) = path;
+        self.note_type(type_path.last());
         let (outer, optional) = self.present_layer(ty);
         let id = pattern_enum(self, cx, type_path, outer, ty, span);
         if id is None {
@@ -79,6 +80,7 @@ impl VariantPatterns for Checker {
             check_failed_args(self, cx, args);
             return Pat.wild(span);
         }
+        self.note_member(variant, Nominal.Enum(id), "");
         let tag = self.types.variant_index(id, variant.as_str());
         if tag is None {
             cx.report(self, enums_construct.no_variant(self, id, variant));
@@ -330,6 +332,7 @@ fn named_fields(
     let mut ok = True;
     let mut next = 0;
     for field in args[0] {
+        c.note_member(field.name, Nominal.Enum(named.enum_id), named.variant.as_str());
         let index = field_index(cx, declared, field.name.as_str(), next);
         if index is None {
             if cx.spent {

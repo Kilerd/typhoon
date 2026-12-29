@@ -1,0 +1,255 @@
+# Self-tests of the language server: what an editor is shown about a name.
+
+import lsp.documents.Document;
+import lsp.hover;
+import lsp.positions.LineIndex;
+import lsp.positions.Position;
+import lsp.tests_play.Play;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.check_true;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want_text;
+
+const NOW: int = 1000000000;
+
+pub fn document(play: Play, name: str) -> Document {
+    return play.session.docs.by_uri[if_name(play, name)];
+}
+
+# `name` is the name of a file, or a URI.
+fn if_name(play: Play, name: str) -> str {
+    return if ":" in name { name } else { play.uri(name) };
+}
+
+# The position `shift` bytes after the start of `mark`, which is somewhere in the text.
+pub fn position(document: Document, mark: str, shift: int) -> Position {
+    let at = document.text.encode().find(mark.encode());
+    check_true(at >= 0, f"there is `{mark}` in {document.uri}");
+    return LineIndex.new(document.text.encode()).position(at + shift);
+}
+
+# What is shown at `mark`, or `-`.
+pub fn hover_text(play: Play, name: str, mark: str, shift: int, markdown: bool) -> str {
+    let asked = document(play, name);
+    let found = play.session.find(asked, position(asked, mark, shift), NOW);
+    return if found is None { "-" } else { hover.text_of(found, markdown) };
+}
+
+# The same as Markdown, on one line and without the fence.
+pub fn hover_at(play: Play, name: str, mark: str) -> str {
+    let text = hover_text(play, name, mark, 0, True);
+    return text.replace("```typhoon\n", "").replace("\n```", " |").replace("\n", " / ");
+}
+
+fn shown() -> list<str> {
+    return [
+        "# The first line.",
+        "#",
+        "#   the last `line`",
+        "",
+        "# Not about anything.",
+        "",
+        "# How far it is.",
+        "@derive(Eq)",
+        "pub struct Place {",
+        "    # From the left.",
+        "    x: int,  # and this is not shown",
+        "    y: int",
+        "}",
+        "",
+        "# Nothing is above `far`.",
+        "pub const NEAR: int = 1; pub const far: int = 2;",
+        "",
+        "impl Place {",
+        "    # From the",
+        "    # origin.",
+        "    pub fn of(",
+        "        x: int,",
+        "        # Not this one.",
+        "        y: int = int(\"2\"),",
+        "    ) -> Self {",
+        "        return Place(x=x, y=y);",
+        "    }",
+        "}",
+        "fn twice<T>(value: T) -> tuple<T, T> { let kept = value; return (kept, kept); }",
+        "fn maybe(n: int) -> int | None { return n; }",
+        "struct Odd<  # {",
+        "    T,",
+        "> { kept: T }",
+        "extern libc { fn abs(n: c_int) -> c_int; }",
+        "fn tail() { let a = twice(\"a\"); let found = maybe(1); if found is not None { print(found, len(a)); } }",
+        "",
+    ];
+}
+
+# The comment that ends right above a declaration belongs to it. What a `fn` has inside its
+# parentheses is on one line, and without comments.
+fn hover_texts(files: Files) -> Result<None, str> {
+    let play = start(files, []);
+    play.put("a.ty", 1, "\n".join(shown()));
+    let cases = [
+        ("Place {", "struct Place | /  / How far it is."),
+        ("x: int,  #", "x: int | /  / From the left."),
+        ("y: int\n", "y: int |"),
+        ("NEAR", "const NEAR: int = 1 | /  / Nothing is above `far`."),
+        ("far: int", "const far: int = 2 |"),
+        ("of(", "fn of(x: int, y: int = int(\"2\")) -> Self | /  / From the / origin."),
+        ("y=y", "y: int |"),
+        ("y);", "y: int |"),
+        ("twice<T>", "fn twice<T>(value: T) -> tuple<T, T> |"),
+        ("T>(", "T |"),
+        ("value;", "value: str | / in `twice<str>`"),
+        ("kept)", "let kept: str | / in `twice<str>`"),
+        ("found is", "let found: int | None |"),
+        ("found, len", "found: int | / declared as `int | None`"),
+        ("len(", "fn len(value: T) -> int |"),
+        ("print", "fn print(value: T, ...) |"),
+        ("Odd<", "struct Odd<T> |"),
+        ("libc", "extern libc |"),
+        ("abs", "fn abs(n: c_int) -> c_int |"),
+        ("n: c_int", "n: c_int |"),
+        ("int = 1;", "-"),
+        ("return n", "-"),
+    ];
+    for entry in cases {
+        let (mark, expected) = entry;
+        want_text(hover_at(play, "a.ty", mark), expected, f"at `{mark}`")?;
+    }
+
+    play.put("b.ty", 1, "import a;\nfn f() { a.twice(1); }\n");
+    let of_module = "module a | /  / The first line. /  /   the last `line`";
+    want_text(hover_at(play, "b.ty", "a.twice"), of_module, "a module")?;
+    want_text(hover_at(play, "b.ty", "twice"), "fn twice<T>(value: T) -> tuple<T, T> |", "a function in it")?;
+    play.put("c.ty", 1, "# Nothing else.");
+    play.put("b.ty", 2, "import a;\nimport c;\nfn f() { a.twice(1); }\n");
+    want_text(hover_at(play, "b.ty", "c;"), "module c | /  / Nothing else.", "a module that is only a comment")?;
+    # `b.ty` has another instance first, but it is not asked about this file.
+    return want_text(hover_at(play, "a.ty", "value;"), "value: str | / in `twice<str>`", "as its own root has it");
+}
+
+# Without Markdown it is the same as text. Code that has backticks ends nothing.
+fn hover_formats(files: Files) -> Result<None, str> {
+    let play = start(files, []);
+    let long = "".join(["é" for _ in range(1500)]);
+    let lines = [
+        "const TICKS: str = \"```\";",
+        f"const LONG: str = \"{long}\";",
+        "fn f(n: int | None) { if n is not None { print(n, TICKS, LONG); } }",
+        "",
+    ];
+    play.put("a.ty", 1, "\n".join(lines));
+    want_text(hover_text(play, "a.ty", "n, T", 0, False), "n: int\ndeclared as int | None", "plain text")?;
+    let ticks = "````typhoon\nconst TICKS: str = \"```\"\n````";
+    want_text(hover_text(play, "a.ty", "TICKS", 0, True), ticks, "a longer fence")?;
+    let whole = "".join(["x" for _ in range(1983)]);
+    play.put("b.ty", 1, f"const L: str = \"{whole}\";\n");
+    want_text(hover_text(play, "b.ty", "L:", 0, False), f"const L: str = \"{whole}\"", "2,000 bytes")?;
+    # 19 bytes come before it, so the limit of 2,000 is inside of a character.
+    let cut = "".join(["é" for _ in range(990)]);
+    let text = hover_text(play, "a.ty", "LONG", 0, False);
+    return want_text(text, f"const LONG: str = \"{cut}…", "a declaration that is too long");
+}
+
+# A name can be longer than what is shown of a declaration, wherever it is and whatever is
+# known about it there.
+fn hover_long_names(files: Files) -> Result<None, str> {
+    let play = start(files, []);
+    for sample in [(3000, f"{letters(2000)}…"), (1995, f"{letters(1995)}: int"), (1996, f"{letters(1996)}: in…")] {
+        let (length, narrowed) = sample;
+        let name = letters(length);
+        play.put(f"{length}.ty", 1, f"fn f({name}: int | None) {{ if {name} is not None {{ print({name}); }} }}\n");
+        let declared = hover_text(play, f"{length}.ty", f"{name} is", 0, False);
+        want_text(declared, f"{name}: int | None"[:2000] + "…", "as it is declared")?;
+        let read = hover_text(play, f"{length}.ty", f"{name});", 0, False);
+        want_text(read, f"{narrowed}\ndeclared as int | None", "as it is read")?;
+    }
+    return Ok(None);
+}
+
+fn letters(count: int) -> str {
+    return "".join(["n" for _ in range(count)]);
+}
+
+# The cursor may be anywhere in a name, or right after it. The client counts in UTF-16.
+fn hover_places(files: Files) -> Result<None, str> {
+    let play = start(files, []);
+    play.put("a.ty", 1, "fn main() {\r\n    let ab = 1; print(\"é😀\", ab);\r\n}\r\n# 😀\rconst C: int = ab;");
+    let asked = document(play, "a.ty");
+    let cases = [
+        (1, 7, "-"),
+        (1, 8, "let ab: int"),
+        (1, 9, "let ab: int"),
+        (1, 10, "let ab: int"),
+        (1, 11, "-"),
+        (1, 28, "-"),
+        (1, 29, "let ab: int"),
+        (1, 31, "let ab: int"),
+        (1, 32, "-"),
+        (1, 1000, "-"),
+        (0, 3, "fn main()"),
+        (0, 9223372036854775807, "-"),
+        (9223372036854775807, 0, "-"),
+        (9223372036854775807, 9223372036854775807, "-"),
+    ];
+    for entry in cases {
+        let (line, character, expected) = entry;
+        let found = play.session.find(asked, Position(line=line, character=character), NOW);
+        let text = if found is None { "-" } else { hover.text_of(found, False) };
+        want_text(text, expected, f"at {line}:{character}")?;
+    }
+    return Ok(None);
+}
+
+# The syntax that a pattern may have in an `if`, a `while` and a guard.
+fn hover_patterns(files: Files) -> Result<None, str> {
+    let play = start(files, []);
+    let lines = [
+        "union Shape { Circle(radius: float), Dot }",
+        "fn next(n: int) -> int | None { if n > 3 { return None; } return n + 1; }",
+        "fn f(s: Shape | None) -> float {",
+        "    if let Shape.Circle(radius=r1) = s { return r1; }",
+        "    let mut at = next(0);",
+        "    while let Shape.Circle(radius=r2) = s { at = None; return r2; }",
+        "    let size = match s {",
+        "        Shape.Circle(radius=r3) if r3 > 1.0 and at is None => r3,",
+        "        kept if kept is None => 0.0,",
+        "        _ => { let r4 = 2.0; r4 }",
+        "    };",
+        "    return size;",
+        "}",
+        "",
+    ];
+    play.put("a.ty", 1, "\n".join(lines));
+    want_text(play.told(), " => a.ty@1: ", "there is no mistake in it")?;
+    let cases = [
+        ("r1; }", "r1: float |"),
+        ("r2; }", "r2: float |"),
+        ("r3 > 1.0", "r3: float |"),
+        ("r3,", "r3: float |"),
+        ("r4 }", "let r4: float |"),
+        ("kept is None", "kept: Shape | None |"),
+        ("radius=r1", "radius: float |"),
+        ("Circle(radius=r2", "Circle(radius: float) |"),
+        ("size;", "let size: float |"),
+    ];
+    for entry in cases {
+        let (mark, expected) = entry;
+        want_text(hover_at(play, "a.ty", mark), expected, f"at `{mark}`")?;
+    }
+    return Ok(None);
+}
+
+pub fn run_lsp_query_self_test() {
+    let texts = new_files("what is shown about a name");
+    finish(texts, hover_texts(texts), "what is shown about a name");
+    let formats = new_files("the formats of that");
+    finish(formats, hover_formats(formats), "the formats of that");
+    let long = new_files("long names");
+    finish(long, hover_long_names(long), "long names");
+    let places = new_files("where a name is");
+    finish(places, hover_places(places), "where a name is");
+    let patterns = new_files("names in patterns");
+    finish(patterns, hover_patterns(patterns), "names in patterns");
+}

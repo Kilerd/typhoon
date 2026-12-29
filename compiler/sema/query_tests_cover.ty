@@ -1,0 +1,432 @@
+# Self-tests of the query index: every name in the sources of this compiler. None may be in
+# another one, and each has either an answer or a reason to have none, never both. So a name
+# that loses its answer is always found.
+#
+# This goes for the code that is checked, and there is no compile-time reflection in it: what
+# the descriptors of that have, and the types in its patterns, are not explained here.
+
+import std.fs;
+
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.RawFStringPart;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+import loader.mod as loader_mod;
+import loader.provider.SourceProvider;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as tests;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.query.QueryIndex;
+import sema.query.Recording;
+import sema.query.SymbolKind;
+import sema.query_tests_support as support;
+import sema.query_tests_support.Indexed;
+import sema.std_items.StdTable;
+import stdsrc.mod.StdSources;
+
+# Why a name has no answer: the checker has found that it is a type that is built in,
+# something that such a type has, or a `_` that binds nothing; or it is a directory in an
+# import, or an attribute. There is no other reason, and the compiler has each of these.
+pub enum Reason {
+    BuiltinType
+    BuiltinMember
+    Directory
+    Wildcard
+    Attribute
+}
+
+# What the names of one file are.
+struct Names {
+    # The index, and the number of the file there.
+    index: QueryIndex
+    file: int
+    # The modules of the program by their paths, and the one that the `import` is about that is
+    # being read.
+    modules: set<str>
+    module: str
+    # Where the names begin that the index has, and where they end.
+    known: dict<int, int>
+    # How often there was each reason.
+    reasons: dict<Reason, int>
+    # Where there was neither an answer nor a reason, or both.
+    wrong: list<int>
+}
+
+fn ident(token: Token) -> str | None {
+    match token.kind {
+        TokenKind.Ident(name) => { return name; }
+        _ => { return None; }
+    }
+}
+
+fn is_dot(token: Token) -> bool {
+    match token.kind {
+        TokenKind.Dot => { return True; }
+        _ => { return False; }
+    }
+}
+
+# Whether `token` is the word `import`, or a `;` with `ends`.
+fn is_import(token: Token, ends: bool) -> bool {
+    match token.kind {
+        TokenKind.Import => { return not ends; }
+        TokenKind.Semi => { return ends; }
+        _ => { return False; }
+    }
+}
+
+fn is_const(token: Token) -> bool {
+    match token.kind {
+        TokenKind.Const => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_colon(token: Token) -> bool {
+    match token.kind {
+        TokenKind.Colon => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_at(token: Token) -> bool {
+    match token.kind {
+        TokenKind.At => { return True; }
+        _ => { return False; }
+    }
+}
+
+impl Names {
+    # The module that the `import` which is the token number `i` is about: the longest path that is
+    # one. After that comes an item, and before it there are directories.
+    fn imported(self, tokens: list<Token>, i: int) -> str {
+        let (mut path, mut module) = ("", "");
+        for at in range(i + 1, len(tokens)) {
+            let name = ident(tokens[at]);
+            if name is not None {
+                path = f"{path}{name}";
+                if path in self.modules {
+                    module = path;
+                }
+            } else if is_dot(tokens[at]) {
+                path += ".";
+            } else {
+                break;
+            }
+        }
+        return module;
+    }
+
+    # Why the token number `i` of `tokens`, which is `name` and is at `at` in the file, needs no
+    # answer. `path` is what an `import` has before it, or `None` anywhere else.
+    fn reason(
+        self,
+        tokens: list<Token>,
+        i: int,
+        name: str,
+        path: str | None,
+        at: tuple<int, int, int>,
+    ) -> Reason | None {
+        if path is not None {
+            # There may be a module as well that is called like the directory.
+            return if len(path) + len(name) < len(self.module) { Reason.Directory } else { None };
+        }
+        if i > 0 {
+            if is_at(tokens[i - 1]) {
+                return Reason.Attribute;
+            }
+        }
+        if not self.index.is_builtin(at) {
+            return None;
+        }
+        if name == "_" {
+            return Reason.Wildcard;
+        }
+        let is_member = i > 0 and is_dot(tokens[i - 1]);
+        return if is_member { Reason.BuiltinMember } else { Reason.BuiltinType };
+    }
+
+    # Looks at the names of `text`, which begins at the byte `shift`, and at those in its
+    # f-strings.
+    fn read(self, text: str, shift: int) {
+        let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+        let mut path: str | None = None;
+        for i in range(len(tokens)) {
+            let token = tokens[i];
+            if is_import(token, path is not None) {
+                self.module = self.imported(tokens, i);
+                path = if path is None { "" } else { None };
+            }
+            match token.kind {
+                TokenKind.FString(parts) => { self.read_parts(parts, shift); }
+                _ => {}
+            }
+            let name = ident(token);
+            if name is None {
+                continue;
+            }
+            if name == "build" and i > 0 {
+                # In `const build T` this is a keyword, but `const build: int` declares it.
+                if is_const(tokens[i - 1]) and not is_colon(tokens[i + 1]) {
+                    continue;
+                }
+            }
+            self.note(tokens, i, name, path, shift);
+            if path is not None {
+                path = f"{path}{name}.";
+            }
+        }
+    }
+
+    fn read_parts(self, parts: list<RawFStringPart>, shift: int) {
+        for part in parts {
+            match part {
+                RawFStringPart.Expr(text=text, span=span, ..) => { self.read(text, shift + span[1]); }
+                RawFStringPart.Literal(..) => {}
+            }
+        }
+    }
+
+    fn note(self, tokens: list<Token>, i: int, name: str, path: str | None, shift: int) {
+        let (_, start, end) = tokens[i].span;
+        let has_answer = self.known.get(shift + start, -1) == shift + end;
+        let at = (self.file, shift + start, shift + end);
+        let reason = self.reason(tokens, i, name, path, at);
+        if has_answer == (reason is not None) {
+            self.wrong.append(shift + start);
+        }
+        if reason is not None {
+            self.reasons[reason] = self.reasons.get(reason, 0) + 1;
+        }
+    }
+}
+
+# Where there are names in `file` with neither an answer nor a reason, or with both. `known` are
+# the answers, and `reasons` counts the reasons.
+fn wrong_names(
+    found: Indexed,
+    modules: set<str>,
+    file: int,
+    known: dict<int, int>,
+    reasons: dict<Reason, int>,
+) -> list<str> {
+    let names = Names(
+        index=found.index,
+        file=file,
+        modules=modules,
+        module="",
+        known=known,
+        reasons=reasons,
+        wrong=[],
+    );
+    names.read(found.sources.files[file].text, 0);
+    return [place(found.sources, file, at) for at in names.wrong];
+}
+
+# The modules `paths`, and those of the standard library that have no source.
+fn with_std(paths: list<str>) -> set<str> {
+    let modules = {path for path in StdTable.new().modules};
+    for path in paths {
+        modules.add(path);
+    }
+    return modules;
+}
+
+# Where the names of `file` begin that have an answer, and where they end.
+fn answers(index: QueryIndex, file: int) -> dict<int, int> {
+    return {found.span[1]: found.span[2] for found in index.uses.get(file, [])};
+}
+
+fn place(sources: SourceMap, file: int, at: int) -> str {
+    let (line, column) = sources.line_col(file, at);
+    return f"{sources.files[file].name}:{line}:{column}";
+}
+
+# The answer at the byte `at` is taken away from `file`, and found to be missing.
+fn check_lost(found: Indexed, modules: set<str>, file: int, at: int) {
+    let known = answers(found.index, file);
+    let where = place(found.sources, file, at);
+    tests.check_true(at in known, f"{where} has an answer");
+    let _ = known.pop(at);
+    let lost = wrong_names(found, modules, file, known, {});
+    tests.check_lines(lost, [where], "a name that has lost its answer");
+}
+
+# Every name in the sources of this compiler has an answer, or a reason to have none.
+pub fn test_compiler() {
+    let entry = "compiler/main.ty";
+    if not fs.exists(entry) {
+        print(f"the query index was not tested with the compiler: there is no {entry} here");
+        return;
+    }
+    let sources = SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let std = StdSources.production();
+    let modules = loader_mod.load_with_std_sources(SourceProvider.fs(), entry, std, sources, diags).expect(entry);
+    let paths = with_std([module.path for module in modules]);
+    let index = QueryIndex.new(sources, None);
+    index.track_builtins();
+    pipeline.check_for_tools(modules, std, diags, CheckOptions(
+            mode=ImportMode.Program,
+            needs_main=True,
+            index=index,
+        ));
+    tests.check_lines(tests.bag_lines(diags, sources, 0), [], entry);
+    let found = Indexed(index=index, sources=sources, result="");
+
+    let reasons: dict<Reason, int> = {};
+    let places: list<str> = [];
+    let mut tried = 0;
+    for source in sources.files {
+        for at in wrong_names(found, paths, source.id, answers(index, source.id), reasons) {
+            places.append(at);
+        }
+        # A field, though `enum`s without data have a property of the same name.
+        if source.name.endswith("diag/source_map.ty") {
+            let at = source.raw.find("sf.name".encode());
+            tests.check_true(at >= 0, f"there is `sf.name` in {source.name}");
+            check_lost(found, paths, source.id, at + len("sf."));
+            tried += 1;
+        }
+    }
+    tests.check_true(tried == 1, f"a field has lost its answer {tried} times, not once");
+    tests.check_lines(places, [], "names with neither an answer nor a reason, or with both");
+    let counts = [f"{reason.name} {reasons.get(reason, 0)}" for reason in Reason.values()];
+    tests.check_true(len(reasons) == len(counts), f"a reason that nothing has: {counts}");
+    index.finish();
+    support.check_uses(found, entry);
+}
+
+# Every name of the program `files` has an answer or a reason, and is missed when it has lost its
+# answer. So often there is the reason `reason`.
+fn check_files(label: str, files: list<tuple<str, str>>, reason: Reason, times: int) {
+    let std = tests.std_table([]);
+    let found = support.unfinished(files, std, True, True, True);
+    let without = support.check(files, std, False, True);
+    tests.check_str(found.result, without.result, f"{label}: with an index and without");
+    tests.check_str(support.check(files, std, False, False).result, "", f"{label} is right");
+    support.check_uses(found, label);
+    let modules = with_std([entry[0].replace(".ty", "").replace("/", ".") for entry in files]);
+    let reasons: dict<Reason, int> = {};
+    for file in range(len(files)) {
+        let known = answers(found.index, file);
+        tests.check_lines(wrong_names(found, modules, file, known, reasons), [], label);
+        for at in known {
+            check_lost(found, modules, file, at);
+        }
+    }
+    let count = reasons.get(reason, 0);
+    tests.check_true(count == times, f"{label}: {count} times {reason.name}, not {times}");
+}
+
+fn check_program(label: str, lines: list<str>, wildcards: int) {
+    check_files(label, [("main.ty", tests.text(lines))], Reason.Wildcard, wildcards);
+}
+
+# A `_` that a `let` or a `for` declares is a variable, and can be read. That in a pattern is none,
+# and neither is that of a `const for`.
+fn test_wildcards() {
+    check_program("a variable", ["fn f(n: int) { let _ = n; let a = _; for _ in [a] { print(_); } }", "fn main() { f(1); }"], 0);
+    let pair = "let pair: tuple<int, int | None> = (1, None);";
+    check_program("a part of a `let`", ["fn main() {", pair, "let (_, b) = pair; print(_); }"], 0);
+    check_program("a condition", ["fn main() {", pair, "if let (_, None) = pair { print(1); } }"], 1);
+    check_program("a loop", ["fn main() {", pair, "while let (_, 0) = pair { let _ = 1; print(_); } }"], 1);
+    let arms = ["match pair {", "(_, None) | (0, _) => {}", "(_, n) => { let _ = n; }", "}"];
+    check_program("arms", ["fn main() {", pair] + arms + ["}"], 3);
+    let shape = ["union Shape { Dot, Box(int), Line(low: int, high: int) }", "fn f(s: Shape) -> int {", "match s {"];
+    let variants = ["Shape.Box(_) => 1,", "Shape.Line(low=_, high=n) => n,", "_ => 0,"];
+    check_program("variants", shape + variants + ["}", "}", "fn main() { print(f(Shape.Dot)); }"], 3);
+}
+
+fn test_reflected_wildcards() {
+    let types = ["struct Two { a: int, b: str }", "union Shape { Dot, Box(int) }"];
+    let count = ["fn count<T>() -> int {", "let mut n = 0;", "const for _ in @fields(T) { n += 1; }", "n", "}"];
+    check_program("a `const for`", types + count + ["fn main() { print(count<Two>()); }"], 1);
+    let made = ["fn main() { let one = const build One for _ { 1 }; print(one.a); }"];
+    check_program("a `const build`", ["struct One { a: int }"] + made, 1);
+    let of_type = ["fn f<T>(x: T) -> int {", "const match T {", "_ | None => { 1 }", "_ => { 2 }", "}", "}"];
+    check_program("types", of_type + ["fn main() { print(f(1)); }"], 2);
+    let both = ["fn f(s: Shape) -> int { const match s as _(_) { 1 } }", "fn main() { print(f(Shape.Dot)); }"];
+    check_program("a variant", types + both, 2);
+}
+
+# In the program `lines` one instance reads the field `name` of a `Label` with `x.name`, and another
+# one the property of an `enum`. The field is the answer, whichever comes first, and the index also
+# has who has found the property.
+fn check_both(label: str, lines: list<str>) {
+    check_program(label, lines, 0);
+    let text = tests.text(lines);
+    let found = support.unfinished([("main.ty", text)], tests.std_table([]), True, False, True);
+    let (declared, read) = (text.find("name: str"), text.find("x.name") + len("x."));
+    let span = (0, read, read + len("name"));
+    let name = found.index.use_at(0, read);
+    if name is None {
+        tests.fail(f"{label}: the field has no answer");
+        return;
+    }
+    tests.check_true(name.span == span, f"{label}: {name.span} is not all of the name");
+    let symbol = name.symbol;
+    let is_field = symbol.kind == SymbolKind.Field and symbol.at == (0, declared, declared + len("name"));
+    tests.check_true(is_field, f"{label}: the answer is a {symbol.kind.name} at {symbol.at}");
+    let builtins = found.index.builtins;
+    let others: set<int> | None = if builtins is None { None } else { builtins.get(span) };
+    if others is None {
+        tests.fail(f"{label}: nobody has found the property");
+        return;
+    }
+    let (_, answered) = found.index.tables.seen[read];
+    let is_other = len(others) == 1 and answered not in others;
+    tests.check_true(is_other, f"{label}: {answered} has the answer, and {others} the property");
+}
+
+# What is built in for one instance is a field of the user for another one. Which of them comes
+# first does not matter.
+fn test_instances() {
+    let types = ["struct Label { name: str }", "enum Color { Red }", "fn label<T>(x: T) -> str { x.name }"];
+    let calls = ["print(label(Label(name=\"x\")));", "print(label(Color.Red));"];
+    check_both("a field first", types + ["fn main() {"] + calls + ["}"]);
+    check_both("a property first", types + ["fn main() {", calls[1], calls[0], "}"]);
+
+    # But one of them alone cannot have both.
+    let found = support.unfinished([("main.ty", "fn main() { let ab = 1; }")], tests.std_table([]), True, False, True);
+    found.index.recording = Recording.Instance(7);
+    found.index.add_builtin((0, 16, 18));
+    let known = answers(found.index, 0);
+    tests.check_lines(wrong_names(found, {"main"}, 0, known, {}), [], "another instance");
+    found.index.recording = Recording.Definition;
+    found.index.add_builtin((0, 16, 18));
+    tests.check_lines(wrong_names(found, {"main"}, 0, known, {}), ["main.ty:1:17"], "an answer and a reason");
+}
+
+fn test_builtins() {
+    let c = ["@link(\"c\")", "extern c { fn getenv(name: c_str) -> c_str | None; fn free(p: c_ptr | None); }"];
+    check_program("types of C", c + ["fn main() { print(c.getenv(\"HOME\") is None); c.free(None); }"], 0);
+    check_program("operators", ["fn main() { print((1).__eq__(1), \"a\".__lt__(\"b\"), (2).__hash__()); }"], 0);
+    let numbers = ["print(int.parse(\"1\").is_ok(), float.from_bits(1).to_bits(), {1: [2]}.get(1, []));"];
+    check_program("methods", ["fn main() {"] + numbers + ["}"], 0);
+}
+
+# `build` is only a keyword after `const`, and not when that declares it.
+fn test_build() {
+    check_program("a constant", ["const build: int = 1;", "fn main() { print(build); }"], 0);
+}
+
+fn test_directories() {
+    let imports = ["import geo;", "import geo.shapes;", "import geo.shapes.area as size;", "import std.env.args;"];
+    let main = tests.text(imports + ["fn main() { print(geo.one(), shapes.area(2), size(3), len(args())); }"]);
+    let geo = ("geo.ty", "pub fn one() -> int { 1 }");
+    let shapes = ("geo/shapes.ty", "pub fn area(r: int) -> int { r * r }");
+    check_files("directories", [("main.ty", main), geo, shapes], Reason.Directory, 3);
+}
+
+pub fn run() {
+    test_wildcards();
+    test_directories();
+    test_build();
+    test_reflected_wildcards();
+    test_instances();
+    test_builtins();
+}

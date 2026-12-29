@@ -160,6 +160,7 @@ fn check_field(c: Checker, fields: BuildFields, desc: ConstDescriptor, ty: int) 
     let binds = fields.var.as_str() != "_";
     if binds {
         bindings.push(fields.var.as_str(), desc, fields.var.span);
+        c.note_descriptor(fields.var);
     }
     let ctx = Context.Target(ty=ty, returns=False);
     let entry = c.fn_state.assigned.copy();
@@ -189,6 +190,7 @@ fn resolve_target(c: Checker, build: ConstBuild, fields: BuildFields) -> Resolve
     if name is not None {
         let active = c.fn_state.reflect.bindings.get(name.as_str());
         if active is not None {
+            c.note_descriptor(name);
             return target_of_descriptor(c, name.as_str(), active.desc, at);
         }
     }
@@ -332,6 +334,7 @@ fn check_without_fields(c: Checker, expr: Expr, build: ConstBuild, ctx: Context)
         report_no_unit(c, name.as_str(), at);
         return failed;
     }
+    c.note_descriptor(name);
     let (enum_id, index) = match active.desc {
         ConstDescriptor.EnumVariant(enum_id=id, variant_idx=index) => {
             reflect_vis.check_reflect_enum_visibility(c, id, at);

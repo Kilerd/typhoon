@@ -122,6 +122,7 @@ fn add_variant(c: Checker, pending: Pending, name: Ident) {
 fn impl_target(c: Checker, decl: ImplDecl, names: TypeNames) -> int | None {
     let target = decl.target_name.last();
     let key = c.key_of(target);
+    c.note_item(target, key);
     let index = names.index_of(key);
     if index is not None {
         return index;
@@ -342,6 +343,7 @@ fn impl_trait(
     names: TypeNames,
 ) -> int | None {
     let id = c.trait_of(trait_ident);
+    c.note_name(trait_ident);
     if id is None {
         report_no_trait(c, trait_ident, names);
         return None;

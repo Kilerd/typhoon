@@ -55,7 +55,9 @@ pub fn infer_variant_call(
     args: list<Arg>,
 ) -> HirExpr {
     let mut inferred: Inferred | None = None;
-    match call.decl.variants[call.index].payload {
+    let variant = call.decl.variants[call.index];
+    c.note_declared(call.at, variant.name.span);
+    match variant.payload {
         VariantPayload.Unit => {
             let path = call.path();
             let diag = diag_types.Diagnostic.error(f"unit variant `{path}` takes no arguments");
@@ -65,7 +67,10 @@ pub fn infer_variant_call(
             return c.discard_call(args, call.span);
         }
         VariantPayload.Tuple(types) => { inferred = infer_tuple(c, call, solver, types, args); }
-        VariantPayload.Named(named) => { inferred = infer_named(c, call, solver, named, args); }
+        VariantPayload.Named(named) => {
+            c.note_fields_of(args, call.key, call.name());
+            inferred = infer_named(c, call, solver, named, args);
+        }
     }
     if inferred is None {
         return c.error_expr(call.span);

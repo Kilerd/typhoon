@@ -168,7 +168,11 @@ impl NameRules for Checker {
                         if text != "set" and text != "dict" {
                             return None;
                         }
-                        return if self.means_builtin(name) { text } else { None };
+                        if not self.means_builtin(name) {
+                            return None;
+                        }
+                        self.note_name(name);
+                        return text;
                     }
                     _ => { return None; }
                 }

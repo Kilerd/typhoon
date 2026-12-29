@@ -87,6 +87,7 @@ fn check_step(c: Checker, unrolled: ConstFor, desc: ConstDescriptor) -> tuple<Hi
     let binds = var.as_str() != "_";
     if binds {
         bindings.push(var.as_str(), desc, var.span);
+        c.note_descriptor(var);
     }
     let entry = c.fn_state.assigned.copy();
     let (block, flow) = c.check_block(unrolled.body, Discarded.ConstFor);
@@ -260,6 +261,7 @@ fn report_wrong_type(
 fn fields_of_variant(c: Checker, variant: Ident) -> ResolvedIter {
     let name = variant.as_str();
     let active = c.fn_state.reflect.bindings.get(name);
+    c.note_descriptor(variant);
     if active is None {
         let diag = diag_types.Diagnostic.error(f"`{name}` is not a union variant descriptor");
         diag.add_label(

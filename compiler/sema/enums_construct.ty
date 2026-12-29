@@ -85,7 +85,10 @@ impl EnumValues for Checker {
                 return None;
             }
             match self.types.get(ty) {
-                TypeKind.Enum(id) => { return id; }
+                TypeKind.Enum(id) => {
+                    self.note_type(name);
+                    return id;
+                }
                 _ => { return None; }
             }
         }
@@ -93,6 +96,7 @@ impl EnumValues for Checker {
         if key not in self.enums {
             return None;
         }
+        self.note_item(name, key);
         return self.enums[key].id;
     }
 
@@ -104,6 +108,7 @@ impl EnumValues for Checker {
         span: tuple<int, int, int>,
     ) -> HirExpr {
         let info = self.types.enum_info(enum_id);
+        self.note_member(name, Nominal.Enum(enum_id), "");
         if info.kind == EnumKind.Pure and enums_builtins.is_property(name.as_str()) {
             enums_builtins.report_property_on_type(self, enum_id, name);
             return self.error_expr(span);
@@ -135,12 +140,14 @@ impl EnumValues for Checker {
     ) -> HirExpr {
         let builtin = self.check_pure_enum_assoc_call(enum_id, name, args, span);
         if builtin is not None {
+            self.note_builtin(name);
             return builtin;
         }
         let index = self.types.variant_index(enum_id, name.as_str());
         if index is None {
             return self.call_assoc(Nominal.Enum(enum_id), name, args, span);
         }
+        self.note_member(name, Nominal.Enum(enum_id), "");
         let values = check_payload(self, enum_id, index, name, args, span);
         if values is None {
             return self.discard_call(args, span);
@@ -194,6 +201,7 @@ impl EnumValues for Checker {
         }
         let func = self.class_method(nominal, text, name.span);
         if func is not None {
+            self.note_function(name, func);
             if not self.sigs[func].has_receiver {
                 return self.assoc_on_instance(nominal, name, args, span);
             }
@@ -383,6 +391,7 @@ fn check_payload(
                 }
             }
             let callee = Callee(name=path, fields=fields, defaults=[], at=name.span);
+            c.note_fields(args, Nominal.Enum(id), name.as_str());
             return assoc_construct.keyword_fields(c, callee, args, span);
         }
     }

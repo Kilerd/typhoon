@@ -20,6 +20,10 @@ at most `--limit` times as long, and as much memory on top of what an idle serve
                  module with so many others below it
     missing      an open file with so many imports that nobody can find, below so many
                  directories, neither of which has been saved yet
+    questions    where a function is declared, asked right after a change of the open module
+                 with so many of them, which so many programs import
+    handed       so many of the programs, one after another, each of which takes over a small
+                 open module from one that also has a large module, with so many functions
 
     python3 bench/lsp_scale.py --typhoon target/release/typhoon
 
@@ -57,6 +61,12 @@ DOCUMENTS = 400
 
 # And so many for `programs`, with five times as many modules below the one that they share.
 PROGRAMS = 400
+
+# And so many for `questions`, with twenty functions for each in the module that they share.
+ASKED = 100
+
+# And so many for `handed`, with four hundred functions for each in the large module.
+HANDED = 20
 
 # The server waits so long for the next change before it checks anything, in seconds. That
 # is not work, and would make the ratios look better than they are.
@@ -335,12 +345,13 @@ class Server:
         self.writer = threading.Thread(target=write, daemon=True)
         self.writer.start()
 
-    def ask(self, method: str, params: object, before: bytes = b"") -> None:
+    def ask(self, method: str, params: object, before: bytes = b"") -> dict:
         """Sends `before` and a request, and waits for the answer to that."""
         self.requests += 1
         self.send(before + message(method, params, self.requests))
-        while read(self.child.stdout).get("id") != self.requests:
+        while (answer := read(self.child.stdout)).get("id") != self.requests:
             pass
+        return answer
 
     def expect(self, parts: dict[str, list[str]]) -> None:
         """Waits until each of these documents, and no other, has been told of as many
@@ -352,6 +363,14 @@ class Server:
             if wanted is None or len(said) != len(wanted) or any(part not in text for part, text in zip(wanted, said)):
                 raise Failure(f"expected {wanted} for one of {len(parts)} files, not {said} for {uri}")
             missing.discard(uri)
+
+    def wait_for(self, words: dict[str, str]) -> None:
+        """Until a diagnostic with these words was sent for each of the documents `words`."""
+        missing = dict(words)
+        while missing:
+            told, said = diagnostics_in(read(self.child.stdout))
+            if any(missing.get(told, "nothing") in text for text in said):
+                del missing[told]
 
     def stop(self) -> None:
         self.ask("shutdown", None)
@@ -486,6 +505,140 @@ def missing(deadline: Deadline, typhoon: str, directory: pathlib.Path, count: in
     return seconds, memory
 
 
+def questions(
+    deadline: Deadline, typhoon: str, directory: pathlib.Path, programs: int, functions: int
+) -> tuple[float, int]:
+    """How long the server takes to tell where the last of so many functions is, right after
+    the open module that has them was changed, and its peak memory once every program that
+    imports the module was checked. One of them is asked, and nobody waits for the others."""
+    directory.mkdir(exist_ok=True)
+    names = [f"p{i}.ty" for i in range(programs)]
+
+    def change(step: str) -> None:
+        # Each has a mistake of its own. The first one calls `same` with something else.
+        for i, path in enumerate(names):
+            value = '""' if i == 0 else i
+            (directory / path).write_text(f"import u;\nfn main() {{ u.same({value}); {step}{i}; }}\n")
+
+    change("before")
+    text = "".join(f"pub fn f{i}(a: int) -> int {{ a }}\n" for i in range(functions))
+    text += f"fn last() {{ f{functions - 1}(0); }}\npub fn same<T>(x: T) -> T {{ x }}\n"
+    (directory / "u.ty").write_text(text)
+    uri = (directory / "u.ty").as_uri()
+    document = {"uri": uri, "version": 1, "text": text}
+    versions = iter(range(2, 100))
+    with deadline.process(typhoon, "lsp") as child:
+        server = Server(child)
+        server.ask("initialize", {"rootUri": directory.as_uri(), "initializationOptions": {"entries": names}})
+        server.send(message("textDocument/didOpen", {"textDocument": document}))
+
+        uris = [(directory / name).as_uri() for name in names]
+        # Before that the module has a root of its own, and no program is asked about it.
+        server.wait_for({uri: f"`before{i}`" for i, uri in enumerate(uris)})
+
+        def ask() -> tuple[float, int]:
+            version = next(versions)
+            changed = {
+                "textDocument": {"uri": uri, "version": version},
+                "contentChanges": [{"text": "\n" * version + text}],
+            }
+            at = {"line": version + functions, "character": len("fn last() { ")}
+            start = time.monotonic()
+            answer = server.ask(
+                "textDocument/definition",
+                {"textDocument": {"uri": uri}, "position": at},
+                message("textDocument/didChange", changed),
+            )
+            seconds = time.monotonic() - start
+            check_place(answer, uri, version + functions - 1, f"f{functions - 1}")
+            # Nobody else can know this: `x` is an `int` for the others, and nothing for `u`.
+            at = {"line": version + functions + 1, "character": len("pub fn same<T>(x: T) -> T { ")}
+            check_shown(server.ask("textDocument/hover", {"textDocument": {"uri": uri}, "position": at}), "x: str")
+            return seconds, 0
+
+        seconds, _ = quickest(ask)
+        change("after")
+        server.send(message("workspace/didChangeWatchedFiles", {"changes": []}))
+        server.wait_for({uri: f"`after{i}`" for i, uri in enumerate(uris)})
+        memory = peak(child.pid)
+        server.stop()
+    return seconds, memory
+
+
+def handed(
+    deadline: Deadline, typhoon: str, directory: pathlib.Path, programs: int, functions: int
+) -> tuple[float, int]:
+    """How long the server takes to check so many programs, one after another, and its peak
+    memory. Each of them has just begun to import a small open module of its own. Until then
+    another program was asked about all of these, and it goes on being asked about a large one
+    with so many functions. How large that is must not matter to anybody else.
+
+    There are always as many programs. A check looks at the directory and at the others, so it
+    takes longer the more of them there are, as in `open`."""
+    directory.mkdir(exist_ok=True)
+    everybody = range(HANDED)
+    small = "pub fn same<T>(x: T) -> T { x }\n"
+    # Twenty names in each.
+    large = "".join(f"pub fn f{i}(a: int) -> int {{ {' + '.join(['a'] * 18)} }}\n" for i in range(functions))
+    large += f"fn last() {{ f{functions - 1}(0); }}\n"
+    last = "".join(f"import u{i};\n" for i in everybody) + "import large;\nfn main() {"
+    last += "".join(f" u{i}.same({i});" for i in everybody) + " before; }\n"
+    texts = {f"p{i}.ty": f"fn main() {{ before{i}; }}\n" for i in everybody}
+    entries = [*texts, "last.ty"]
+    texts |= {f"u{i}.ty": small for i in everybody} | {"large.ty": large, "last.ty": last}
+    # The server may check the entries before it hears of any document. What it says then must
+    # not be taken for an answer about the documents, so other names are missing on disk.
+    for name, text in texts.items():
+        (directory / name).write_text(text.replace("before", "on_disk"))
+    uris = {name: (directory / name).as_uri() for name in texts}
+    with deadline.process(typhoon, "lsp") as child:
+        server = Server(child)
+        server.ask("initialize", {"rootUri": directory.as_uri(), "initializationOptions": {"entries": entries}})
+        opened = [{"uri": uris[name], "version": 1, "text": text} for name, text in texts.items()]
+        server.send(b"".join(message("textDocument/didOpen", {"textDocument": each}) for each in opened))
+        # `last.ty` is opened last. So all of them are open when its new text is checked, and
+        # that program has the names of every module.
+        server.wait_for({uris[f"p{i}.ty"]: f"`before{i}`" for i in everybody} | {uris["last.ty"]: "`before`"})
+
+        def ask(method: str, name: str, line: int, character: int, before: bytes = b"") -> dict:
+            at = {"textDocument": {"uri": uris[name]}, "position": {"line": line, "character": character}}
+            return server.ask(method, at, before)
+
+        seconds = 0.0
+        for i in range(programs):
+            text = f'import u{i};\nfn main() {{ u{i}.same(""); }}\n'
+            document = {"uri": uris[f"p{i}.ty"], "version": 2}
+            changed = message("textDocument/didChange", {"textDocument": document, "contentChanges": [{"text": text}]})
+            start = time.monotonic()
+            answer = ask("textDocument/definition", f"p{i}.ty", 1, text.index("same") - text.index("fn"), changed)
+            seconds += time.monotonic() - start
+            check_place(answer, uris[f"u{i}.ty"], 0, "same")
+            # It is an `int` for the other program.
+            check_shown(ask("textDocument/hover", f"u{i}.ty", 0, small.index("x }")), "x: str")
+        answer = ask("textDocument/definition", "large.ty", functions, len("fn last() { "))
+        check_place(answer, uris["large.ty"], functions - 1, f"f{functions - 1}")
+        memory = peak(child.pid)
+        server.stop()
+    return seconds, memory
+
+
+def check_place(answer: dict, uri: str, line: int, name: str) -> None:
+    """Whether `answer` is all of `name`, a function that is declared in this line of `uri`."""
+    begin = len("pub fn ")
+    start, end = ({"line": line, "character": at} for at in (begin, begin + len(name)))
+    if answer.get("result") != {"uri": uri, "range": {"start": start, "end": end}}:
+        raise Failure(f"{str(answer)[:200]} is not `{name}` in line {line} of {uri}")
+
+
+def check_shown(answer: dict, code: str) -> None:
+    """Whether `answer` shows the declaration `code` first."""
+    result = answer.get("result")
+    contents = result.get("contents") if isinstance(result, dict) else None
+    shown = contents.get("value") if isinstance(contents, dict) else None
+    if not isinstance(shown, str) or not shown.startswith(f"```typhoon\n{code}\n```"):
+        raise Failure(f"{str(answer)[:200]} does not show `{code}`")
+
+
 def run_program(deadline: Deadline, program: pathlib.Path, *args: object) -> tuple[float, int, list[int], bytes]:
     """The seconds that `program` says it has taken, its peak memory, the other numbers in
     the first line that it prints, and the rest."""
@@ -568,9 +721,11 @@ def check_missing(told: object, uri: str, names: list[str]) -> None:
 
 
 def quickest(measure: Callable[[], tuple[float, int]], runs: int = 5) -> tuple[float, int]:
-    """The least time of some. A processor that has been idle, as it is while the server waits
-    for a pause, may be three times slower at first, which matters if there is little to do."""
-    return min(measure() for _ in range(runs))
+    """The least time of some, and the usual peak memory. A processor that has been idle, as it
+    is while the server waits for a pause, may be three times slower at first, which matters if
+    there is little to do. How much memory the quickest one takes says nothing about the others."""
+    taken = [measure() for _ in range(runs)]
+    return min(t for t, _ in taken), int(statistics.median(m for _, m in taken))
 
 
 def median(measure: Callable[[], tuple[float, int]], runs: int) -> tuple[float, int]:
@@ -678,6 +833,29 @@ def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int
                     lambda n=n, depth=depth: quickest(lambda: missing(deadline, typhoon, module, n, depth)),
                 )
                 for n, depth in ((1_000, 200), (2_000, 400))
+            ],
+        ),
+        (
+            "questions",
+            "server",
+            [
+                (
+                    f"{n:,}, {20 * n:,} each",
+                    # One server is up to half slower than the next one, however often it is asked.
+                    lambda n=n: quickest(lambda: questions(deadline, typhoon, directory / f"asked{n}", n, 20 * n)),
+                )
+                for n in (ASKED // 2, ASKED)
+            ],
+        ),
+        (
+            "handed",
+            "server",
+            [
+                (
+                    f"{n:,}, {400 * n:,} functions",
+                    lambda n=n: quickest(lambda: handed(deadline, typhoon, directory / f"handed{n}", n, 400 * n)),
+                )
+                for n in (HANDED // 2, HANDED)
             ],
         ),
     ]

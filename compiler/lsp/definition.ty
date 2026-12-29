@@ -1,0 +1,120 @@
+# Where a name is declared, as an editor can go there.
+#
+# The sources of the standard library are in the compiler and nowhere on disk. A client that
+# can ask for the text of a document goes there all the same, by a URI of their own.
+
+import std.json.JsonWriter;
+
+import loader.provider.OverlayProvider;
+import lsp.documents.Document;
+import lsp.documents.Documents;
+import lsp.ledger;
+import lsp.positions.LineIndex;
+import lsp.snapshot.Found;
+import lsp.uri as uris;
+import stdsrc.mod.StdSources;
+
+# A place in a document.
+pub struct Location {
+    uri: str
+    lines: LineIndex
+    start: int
+    end: int
+}
+
+# Whether the file in which `found` is declared is still the same, with the same text, as
+# when it was checked. If not, the place may be a wrong one. `files` are those that the
+# check could read.
+pub fn is_current(found: Found, document: Document, files: OverlayProvider) -> bool {
+    let at = found.symbol().at;
+    if at is None {
+        return True;
+    }
+    let snapshot = found.snapshot;
+    let (file, id) = (at[0], snapshot.ids[at[0]]);
+    # What the document has was compared already, and the standard library does not change.
+    if id is None or id == document.id() {
+        return True;
+    }
+    let key = files.key_of(snapshot.paths[file]);
+    if key is Err {
+        return False;
+    }
+    let text = files.read_file(snapshot.paths[file]);
+    return if text is Err { False } else { key == id and text == snapshot.texts[file] };
+}
+
+# Where `found`, a name in `document`, is declared, or `None` if no editor can show that.
+# `with_std` tells whether this one can show the standard library.
+pub fn location_of(found: Found, document: Document, docs: Documents, with_std: bool) -> Location | None {
+    let at = found.symbol().at;
+    if at is None {
+        return None;
+    }
+    let snapshot = found.snapshot;
+    let (file, id) = (at[0], snapshot.ids[at[0]]);
+    let mut uri: str | None = None;
+    if id is None {
+        if with_std {
+            uri = std_document(snapshot.paths[file], snapshot.texts[file], document, docs);
+        }
+    } else if id == document.id() {
+        # The same file can be open under another name as well.
+        uri = document.uri;
+    } else {
+        let known = docs.uris_of(id);
+        if len(known) > 0 {
+            uri = known[0];
+        }
+    }
+    if uri is None {
+        return None;
+    }
+    let lines = LineIndex.new(snapshot.texts[file].encode());
+    return Location(uri=uri, lines=lines, start=at[1], end=at[2]);
+}
+
+# The URI of the file `name` of the standard library, in which the place is one of `text`. If
+# it is open, that is a document with this text, and best the one that was asked about. None
+# will do if somebody has changed all of them: an editor would go to a wrong place.
+fn std_document(name: str, text: str, asked: Document, docs: Documents) -> str | None {
+    if uris.std_name(asked.uri) == name {
+        return asked.uri;
+    }
+    let mut is_open = False;
+    for uri in docs.by_uri {
+        if uris.std_name(uri) == name {
+            if docs.by_uri[uri].text == text {
+                return uri;
+            }
+            is_open = True;
+        }
+    }
+    return if is_open { None } else { uris.std_uri(name) };
+}
+
+# Writes the result of the request.
+pub fn write(w: JsonWriter, location: Location | None) {
+    if location is None {
+        w.null();
+        return;
+    }
+    w.begin_object();
+    w.field_str("uri", location.uri);
+    ledger.write_range(w, location.lines, location.start, location.end);
+    w.end_object();
+}
+
+# The text of the file of the standard library that `uri` stands for.
+pub fn std_text(uri: str, std_sources: StdSources) -> str | None {
+    let name = uris.std_name(uri);
+    if name is None {
+        return None;
+    }
+    for module in std_sources.modules {
+        if module.display_name == name {
+            return module.source;
+        }
+    }
+    return None;
+}

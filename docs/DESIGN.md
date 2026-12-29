@@ -851,7 +851,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 | `codegen/` | typed HIR → LLVM IR 文本 |
 | `driver/` | 命令行（`typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件），`typhoon fmt` 与 `typhoon lsp`，查找工具链，调用 `clang` 链接，`@link` 输入与动态依赖检查，运行产物；诊断是否带颜色也在这里决定（`driver/color.ty`：`--color`，其次 `NO_COLOR`、`CLICOLOR_FORCE`、`TERM=dumb`，最后看 stderr 是不是终端） |
 | `fmt/` | `typhoon fmt` 的格式化引擎：从 token 流重排空白与换行，保留全部注释，输出前重新解析核对 |
-| `lsp/` | 语言服务器 `typhoon lsp`（6.6）：帧与 JSON-RPC、打开的文档、从哪里检查哪个文件、诊断的发布与撤回、格式化请求。只有 `driver/` 用到它 |
+| `lsp/` | 语言服务器 `typhoon lsp`（6.6）：帧与 JSON-RPC、打开的文档、从哪里检查哪个文件、诊断的发布与撤回、格式化请求、悬停与跳转。只有 `driver/` 用到它 |
 | `support/` | 字节缓冲、带溢出检查的算术、路径，不跟随符号链接的读取与列目录（`nofollow.ty`，`fmt` 与 `lsp` 共用），以及 list、set 与 key 的辅助函数 |
 
 **Rust workspace**：`crates/`，编译器不链接其中任何一个，只有 runtime 会链接进它和它编出的程序：
@@ -997,7 +997,9 @@ trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导�
 
 ### 6.6 语言服务器 `typhoon lsp`
 
-`typhoon lsp` 在 stdin 与 stdout 上为编辑器提供实时诊断与整篇格式化。它直接用编译器的 `loader/`、`parser/`、`sema/` 与 `fmt/`，结果与 `typhoon check`、`typhoon fmt` 相同。检查哪些文件、路径与符号链接的规则、诊断怎样发布与撤回、已知限制，见 [语言服务器](lsp.md)。
+`typhoon lsp` 在 stdin 与 stdout 上为编辑器提供实时诊断、整篇格式化、悬停与跳转到定义。它直接用编译器的 `loader/`、`parser/`、`sema/` 与 `fmt/`，结果与 `typhoon check`、`typhoon fmt` 相同。检查哪些文件、路径与符号链接的规则、诊断怎样发布与撤回、什么时候不回答、已知限制，见 [语言服务器](lsp.md)。
+
+悬停与跳转来自 `sema/query.ty` 的 `QueryIndex`：检查器在给了索引时，把每个名字的位置、含义与类型记进去。它只写不读，所以有没有索引，诊断、HIR 与产物都逐字节相同；命令行从不给。
 
 ---
 
@@ -1061,7 +1063,7 @@ fn main() {
 | B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`（已实现）；规范化 HIR dump 与诊断差分（已通过：以当时 `tests/` 与 `examples/` 下全部 960 个 `.ty` 文件逐个作入口，`dump-hir` 的退出码、stdout 与 stderr 与 Rust 版逐字节一致，含报错的文件） | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
 | B4 后端与驱动 | 用 Typhoon 重写原生 `codegen`、`diag`、`driver`、`cli`（runtime 保留 Rust，不含 wasm 后端与 playground）（已实现）；golden harness 支持外部编译器模式（已实现，见 7.1）；stage1 通过全部原生 golden 测试（自举闭环时共 898 项：884 个程序与 14 项 harness 自检） | stage1 通过全部原生 golden 测试 |
 | B5 自举闭环 | stage0 → stage1 → stage2 → stage3 全链路验证（共用 Rust 构建的 runtime）、CI 接入与文档（均已实现，见 6.5 与 7.1）；CI 强制 stage1、stage2、stage3 的 `emit-ir` 输出逐字节一致（自举闭环时 stage0 是 Rust 版编译器，四个阶段都一致）、Linux 上 stage2 与 stage3 的二进制逐字节一致、stage1 与 stage2 各自通过全部原生 golden 测试（自举闭环时共 898 项），并报告 stage1 与 stage2 的二进制是否相同 | stage2 与 stage3 的 `emit-ir` 输出逐字节一致、Linux CI 上二进制逐字节一致；stage2 通过全部原生 golden 测试；CI 运行完整的 stage0 → stage3 |
-| M5 性能与体验 | 分配器属性让 LLVM 删除不逃逸的短命对象、`GC_free_space_divisor` 回收参数调优、固定大小对象的分配快路径（5.2 第 1、2、3 步，已做）；formatter（`typhoon fmt`，已做）、彩色诊断（`--color` 与 `NO_COLOR`，已做）、语言服务器（`typhoon lsp` 的诊断与格式化，已做，见 6.6；悬停与跳转未做）；JIT `run` 未做。是否替换 Boehm（5.2 第 4 步）绑定到 M6，不在本里程碑独立下结论 | binary-trees ≤ 1.0x（以纯自举编译器在 x86_64 与 arm64 的 Linux 上达标：0.38x–0.71x 与 0.57x） |
+| M5 性能与体验 | 分配器属性让 LLVM 删除不逃逸的短命对象、`GC_free_space_divisor` 回收参数调优、固定大小对象的分配快路径（5.2 第 1、2、3 步，已做）；formatter（`typhoon fmt`，已做）、彩色诊断（`--color` 与 `NO_COLOR`，已做）、语言服务器（`typhoon lsp`，已做，见 6.6）；JIT `run` 未做。是否替换 Boehm（5.2 第 4 步）绑定到 M6，不在本里程碑独立下结论 | binary-trees ≤ 1.0x（以纯自举编译器在 x86_64 与 arm64 的 Linux 上达标：0.38x–0.71x 与 0.57x） |
 | M6 并发 | 模型待定（见开放问题） | 待定 |
 
 每个里程碑的退出标准都是**可测量的**：要么是 CI 上跑通的用例，要么是基准比值。没达到就不进下一阶段。

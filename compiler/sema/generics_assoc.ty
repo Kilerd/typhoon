@@ -48,6 +48,8 @@ impl GenericAssociated for Checker {
         if found is None {
             return self.discard_call(args, span);
         }
+        self.note_declared(method.span, found.decl.name.span);
+        self.note_params(args, found.decl.params);
         # `Self` is `Name<A, B>`, with the type parameters as the `impl` block names them.
         let itself = TypeExpr.new(
             TypeExprKind.Named(

@@ -17,12 +17,17 @@ import lsp.documents.Documents;
 import lsp.ledger.Contribution;
 import lsp.ledger.DiskText;
 import lsp.ledger.Stamp;
-import lsp.project;
+import lsp.project as projects;
+import lsp.project.Project;
+import lsp.snapshot.Snapshot;
+import lsp.uri as uris;
 import lsp.work.Root;
 import lsp.work.RootKind;
+import lsp.work.Work;
 import sema.mod_imports.ImportMode;
 import sema.pipeline;
 import sema.pipeline.CheckOptions;
+import sema.query.QueryIndex;
 import stdsrc.mod.StdSources;
 import support.path as path_util;
 
@@ -44,12 +49,16 @@ pub struct Outcome {
     # Of what the root says itself, for the log.
     dir: str
     notes: list<str>
+    # What it says about names, or `None` if there is a mistake in the syntax or an `import`.
+    snapshot: Snapshot | None
 }
 
 # One check while it runs.
 struct Run {
     root: Root
     docs: Documents
+    project: Project
+    jobs: Work
     files: OverlayProvider
     std_sources: StdSources
     sources: source_map.SourceMap
@@ -78,7 +87,7 @@ impl Run {
                 ));
             }
             RootKind.File => {
-                let place = project.place_file(provider, root, provider.read_file(root.logical)?);
+                let place = projects.place_file(provider, root, provider.read_file(root.logical)?);
                 let module_path = place.module_path;
                 self.dir = place.dir;
                 if module_path is not None {
@@ -104,7 +113,8 @@ impl Run {
     }
 
     # A program that does not parse is not checked any further, as on the command line.
-    fn check(self) -> Result<None, str> {
+    # Returns what there is to know about its names otherwise.
+    fn check(self) -> Result<Snapshot | None, str> {
         let modules = self.load()?;
         # A document that is no file does not look for any module.
         if self.root.kind != RootKind.Text {
@@ -113,12 +123,47 @@ impl Run {
         if self.diags.has_errors() {
             return Ok(None);
         }
+        let table = self.table();
+        let index = QueryIndex.new(self.sources, self.asked_files(table));
         let options = CheckOptions(
             mode=if_single(self.root.kind),
             needs_main=self.root.kind == RootKind.Entry,
+            index=index,
         );
         pipeline.check_for_tools(modules, self.std_sources, self.diags, options);
-        return Ok(None);
+        index.finish();
+        return Ok(Snapshot.new(index, table));
+    }
+
+    # Whether the file `name` of the standard library is open, and no other root has its names.
+    fn is_std_asked(self, name: str) -> bool {
+        if self.jobs.root_of_std(name) is None {
+            for uri in self.docs.by_uri {
+                if uris.std_name(uri) == name {
+                    return True;
+                }
+            }
+        }
+        return False;
+    }
+
+    # The numbers of the files whose names somebody may ask this root about: they are open,
+    # and no other root is asked. Opening a document checks everything again.
+    fn asked_files(self, table: FileTable) -> set<int> {
+        let files: set<int> = set();
+        for file in range(len(table.ids)) {
+            let id = table.ids[file];
+            let mut is_asked = False;
+            if id is None {
+                is_asked = self.is_std_asked(self.sources.name(file));
+            } else if id in self.docs.by_id {
+                is_asked = self.project.is_asked(self.root, id, self.jobs);
+            }
+            if is_asked {
+                files.add(file);
+            }
+        }
+        return files;
     }
 
     # Fills in `answers`, with what the loader has found out.
@@ -193,11 +238,13 @@ fn stamp_of(docs: Documents, id: str, text: str) -> Stamp {
 
 # Checks `root`. An entry file that cannot be read has nothing wrong in it that could be
 # shown anywhere, so that only leaves a note.
-pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outcome {
+pub fn check_root(root: Root, docs: Documents, project: Project, jobs: Work, std_sources: StdSources) -> Outcome {
     let told: dict<str, Answers> = {};
     let run = Run(
         root=root,
         docs=docs,
+        project=project,
+        jobs=jobs,
         files=docs.files_in(root.boundary),
         std_sources=std_sources,
         sources=source_map.SourceMap.new(),
@@ -215,7 +262,16 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
     let notes = run.files.disk.notes;
     if ended is Err {
         notes.append(f"cannot read {root.label}: {ended}");
-        return Outcome(files=files, paths=paths, answers={}, is_gone=True, found=0, dir=run.dir, notes=notes);
+        return Outcome(
+            files=files,
+            paths=paths,
+            answers={},
+            is_gone=True,
+            found=0,
+            dir=run.dir,
+            notes=notes,
+            snapshot=None,
+        );
     }
     let table = run.table();
     let mut entry = "";
@@ -249,5 +305,6 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
         found=found,
         dir=run.dir,
         notes=notes,
+        snapshot=ended,
     );
 }

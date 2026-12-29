@@ -4,13 +4,16 @@
 import std.json.JsonWriter;
 import std.time;
 
+import lsp.definition;
 import lsp.documents.Document;
 import lsp.formatting;
 import lsp.formatting.TextEdit;
+import lsp.hover;
 import lsp.json;
 import lsp.json.JsonValue;
 import lsp.ledger;
 import lsp.options;
+import lsp.positions.Position;
 import lsp.project.Project;
 import lsp.protocol;
 import lsp.protocol.Message;
@@ -36,6 +39,9 @@ struct Server {
     # Set once the process is to end.
     exit_code: int | None
     debug: bool
+    # As in `Options`.
+    with_contents: bool
+    with_markdown: bool
     session: Session
     # What has been noted already: the same note comes with every check.
     noted: set<str>
@@ -56,6 +62,8 @@ impl Server {
             state=State.Created,
             exit_code=None,
             debug=transport.wants_debug(),
+            with_contents=False,
+            with_markdown=False,
             session=no_session(),
             noted=noted,
         );
@@ -98,6 +106,10 @@ impl Server {
             }
         }
         self.session.notes = [];
+        for text in self.session.traces {
+            self.trace(text);
+        }
+        self.session.traces = [];
         for body in self.session.outbox {
             self.send(body);
         }
@@ -161,6 +173,11 @@ impl Server {
             self.send(protocol.error_message(id, protocol.INVALID_REQUEST, "`initialize` comes only once"));
             return;
         }
+        # Before a look at `params`: what cannot be done here has no wrong ones.
+        if not self.supports(method) {
+            self.send(protocol.error_message(id, protocol.METHOD_NOT_FOUND, "this method is not supported"));
+            return;
+        }
         if not takes(method, params) {
             self.send(protocol.error_message(id, protocol.INVALID_PARAMS, f"these are no `params` of `{method}`"));
             return;
@@ -169,9 +186,19 @@ impl Server {
             "initialize" => { self.initialize(id, params); }
             "shutdown" => { self.shutdown(id); }
             "textDocument/formatting" => { self.format(id, params); }
-            _ => {
-                self.send(protocol.error_message(id, protocol.METHOD_NOT_FOUND, "this method is not supported"));
-            }
+            "textDocument/hover" | "textDocument/definition" => { self.answer(id, method, params); }
+            "workspace/textDocumentContent" => { self.std_text(id, params); }
+            _ => {}
+        }
+    }
+
+    # Whether this server answers requests of `method`, and has told this client so.
+    fn supports(self, method: str) -> bool {
+        match method {
+            "initialize" | "shutdown" | "textDocument/formatting" => { return True; }
+            "textDocument/hover" | "textDocument/definition" => { return True; }
+            "workspace/textDocumentContent" => { return self.with_contents; }
+            _ => { return False; }
         }
     }
 
@@ -205,12 +232,14 @@ impl Server {
             return;
         }
         self.state = State.Running;
+        self.with_contents = given.with_contents;
+        self.with_markdown = given.with_markdown;
         self.session = Session.new(given.folders, given.project, given.with_related, given.with_version);
         self.session.notes = given.notes;
         self.session.files_changed(time.monotonic_ns());
         let w = protocol.begin_result(id);
         w.begin_object();
-        write_capabilities(w);
+        write_capabilities(w, given.with_contents);
         w.key("serverInfo");
         w.begin_object();
         w.field_str("name", "typhoon");
@@ -314,6 +343,55 @@ impl Server {
         self.send(protocol.finish(w));
     }
 
+    fn refuse(self, id: RequestId, why: str) {
+        self.send(protocol.error_message(id, protocol.INVALID_PARAMS, why));
+    }
+
+    # Answers a question about the name at a place, `method`.
+    fn answer(self, id: RequestId, method: str, params: JsonValue) {
+        let place = place_in(params);
+        if place is Err {
+            self.refuse(id, place);
+            return;
+        }
+        let (uri, position) = place;
+        let document = self.session.docs.by_uri.get(uri);
+        if document is None {
+            self.refuse(id, "the document is not open");
+            return;
+        }
+        let now = time.monotonic_ns();
+        let w = protocol.begin_result(id);
+        if method == "textDocument/hover" {
+            hover.write(w, self.session.find(document, position, now), self.with_markdown);
+        } else {
+            let location = self.session.definition(document, position, self.with_contents, now);
+            definition.write(w, location);
+        }
+        self.send(protocol.finish(w));
+        # There may have been a check.
+        self.flush();
+    }
+
+    # The text of a file of the standard library.
+    fn std_text(self, id: RequestId, params: JsonValue) {
+        let uri = json.text_of(params.field("uri"));
+        if uri is None {
+            self.refuse(id, "`uri` is not a string");
+            return;
+        }
+        let text = definition.std_text(uri, self.session.std_sources);
+        if text is None {
+            self.refuse(id, "there is no such document");
+            return;
+        }
+        let w = protocol.begin_result(id);
+        w.begin_object();
+        w.field_str("text", text);
+        w.end_object();
+        self.send(protocol.finish(w));
+    }
+
     # Waits for something to do, and does it. `just_checked` tells that a check was the
     # last thing done; the same is returned about this one.
     fn step(self, just_checked: bool) -> bool {
@@ -363,7 +441,40 @@ fn version_in(named: JsonValue) -> Result<int | None, str> {
 }
 
 fn needs_params(method: str) -> bool {
-    return method == "initialize" or method == "textDocument/formatting";
+    match method {
+        "initialize" | "textDocument/formatting" => { return True; }
+        "textDocument/hover" | "textDocument/definition" | "workspace/textDocumentContent" => {
+            return True;
+        }
+        _ => { return False; }
+    }
+}
+
+# A line, or a place in one.
+fn coordinate(position: JsonValue, name: str) -> Result<int, str> {
+    let written = position.field(name);
+    if written is None {
+        return Err(f"there is no `position.{name}`");
+    }
+    let number = written.as_int();
+    if number is None {
+        return Err(f"`position.{name}` is not an integer");
+    }
+    return if number < 0 { Err(f"`position.{name}` is negative") } else { Ok(number) };
+}
+
+# The document and the position that a question is about.
+fn place_in(params: JsonValue) -> Result<tuple<str, Position>, str> {
+    let uri = json.text_of(params.at(["textDocument", "uri"]));
+    if uri is None {
+        return Err("`textDocument.uri` is not a string");
+    }
+    let position = params.field("position");
+    if position is None {
+        return Err("there is no `position`");
+    }
+    let line = coordinate(position, "line")?;
+    return Ok((uri, Position(line=line, character=coordinate(position, "character")?)));
 }
 
 # Whether `params` can be those of `method`. It is asked before anything is done, so that a
@@ -378,8 +489,9 @@ fn takes(method: str, params: JsonValue) -> bool {
     }
 }
 
-# What this server can do, as `initialize` answers.
-fn write_capabilities(w: JsonWriter) {
+# What this server can do, as `initialize` answers. The standard library is only for a client
+# that can ask for its text, `with_contents`.
+fn write_capabilities(w: JsonWriter, with_contents: bool) {
     w.key("capabilities");
     w.begin_object();
     w.field_str("positionEncoding", "utf-16");
@@ -394,6 +506,20 @@ fn write_capabilities(w: JsonWriter) {
     w.end_object();
     w.end_object();
     w.field_bool("documentFormattingProvider", True);
+    w.field_bool("hoverProvider", True);
+    w.field_bool("definitionProvider", True);
+    if with_contents {
+        w.key("workspace");
+        w.begin_object();
+        w.key("textDocumentContent");
+        w.begin_object();
+        w.key("schemes");
+        w.begin_array();
+        w.str(uris.STD_SCHEME);
+        w.end_array();
+        w.end_object();
+        w.end_object();
+    }
     w.end_object();
 }
 

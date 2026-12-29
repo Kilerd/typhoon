@@ -52,6 +52,7 @@ impl ConstEvaluation for Checker {
             ExprKind.Str(v) => { return ConstValue.Str(v); }
             ExprKind.Name(name) => {
                 let key = self.key_of(name);
+                self.note_item(name, key);
                 if key in self.consts {
                     return self.consts[key].value;
                 }

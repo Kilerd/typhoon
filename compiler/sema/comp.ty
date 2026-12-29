@@ -340,6 +340,7 @@ fn check_walk_clause(
 fn bind_comp_var(c: Checker, var: Ident, ty: int) -> int {
     let id = c.declare_hidden(var.as_str(), ty, var.span);
     c.fn_state.scope.bind(var.as_str(), id);
+    c.note_local(id, var.span, ty);
     return id;
 }
 

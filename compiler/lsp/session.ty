@@ -6,11 +6,17 @@
 import lsp.analysis;
 import lsp.analysis.Outcome;
 import lsp.answers.AnswerBook;
+import lsp.definition;
+import lsp.definition.Location;
+import lsp.documents.Document;
 import lsp.documents.Documents;
 import lsp.documents.Folder;
 import lsp.ledger.Ledger;
 import lsp.look.Look;
+import lsp.positions.Position;
+import lsp.project as projects;
 import lsp.project.Project;
+import lsp.snapshot.Found;
 import lsp.uri as uris;
 import lsp.work;
 import lsp.work.Root;
@@ -48,6 +54,8 @@ pub struct Session {
     outbox: list<str>
     # For the log.
     notes: list<str>
+    # What was checked for a question, for the log when it is to say everything.
+    traces: list<str>
 }
 
 impl Session {
@@ -64,6 +72,7 @@ impl Session {
             std_sources=StdSources.production(),
             outbox=[],
             notes=[],
+            traces=[],
         );
     }
 
@@ -113,7 +122,9 @@ impl Session {
     # Checks `root`, and says what was done.
     pub fn check(self, root: Root, now: int) -> str {
         root.dirty = False;
-        let outcome = analysis.check_root(root, self.docs, self.std_sources);
+        # What was there before must not take up space at the same time.
+        self.jobs.keep(root, None);
+        let outcome = analysis.check_root(root, self.docs, self.project, self.jobs, self.std_sources);
         for note in outcome.notes {
             self.notes.append(note);
         }
@@ -163,6 +174,108 @@ impl Session {
         root.paths = outcome.paths;
         root.is_gone = outcome.is_gone;
         root.is_in_doubt = False;
+        let snapshot = outcome.snapshot;
+        if snapshot is not None {
+            snapshot.share(self.ledger);
+        }
+        self.jobs.keep(root, snapshot);
+    }
+
+    # ---- Questions ----
+
+    # The root that is asked about `document`: the first program that has loaded it, or
+    # else its own.
+    fn root_for(self, document: Document) -> Root | None {
+        let std = uris.std_name(document.uri);
+        if std is not None {
+            return self.root_with_std(std);
+        }
+        let program = self.project.program_with(document.id(), self.jobs);
+        return if program is None { self.jobs.roots.get(projects.root_of(document).id) } else { program };
+    }
+
+    # The root that has the names of the file `name` of the standard library, or else the first
+    # that has loaded it when it was checked last. If there is none, it may be any that is
+    # still to be checked.
+    fn root_with_std(self, name: str) -> Root | None {
+        let known = self.jobs.root_of_std(name);
+        if known is not None {
+            return known;
+        }
+        let mut dirty: Root | None = None;
+        for root in self.jobs.all() {
+            let snapshot = root.snapshot;
+            if snapshot is not None {
+                if snapshot.has_std(name) {
+                    return root;
+                }
+            }
+            if root.dirty and dirty is None {
+                dirty = root;
+            }
+        }
+        return dirty;
+    }
+
+    # The name at `position` of `document`, with the root that knows it. A root that is
+    # still to be checked is checked first. `None` if there is no name, or if nothing can be
+    # said for sure: no answer is better than a wrong one.
+    fn ask(self, document: Document, position: Position, now: int) -> tuple<Root, Found> | None {
+        # Each time another root is checked, unless somebody changes files all the time.
+        for _ in range(2 * len(self.jobs.roots) + 1) {
+            let root = self.root_for(document);
+            if root is None {
+                return None;
+            }
+            if not root.dirty {
+                let snapshot = root.snapshot;
+                if snapshot is None {
+                    return None;
+                }
+                let file = snapshot.file_of(document);
+                if file is None {
+                    return None;
+                }
+                if snapshot.index.has(file) {
+                    let found = snapshot.find(file, position);
+                    return if found is None { None } else { (root, found) };
+                }
+                # When it was checked, another one was to be asked.
+            }
+            self.traces.append(f"checked {self.check(root, now)}, for a question");
+        }
+        return None;
+    }
+
+    # What is known about the name at `position` of `document`.
+    pub fn find(self, document: Document, position: Position, now: int) -> Found | None {
+        let asked = self.ask(document, position, now);
+        return if asked is None { None } else { asked[1] };
+    }
+
+    # Where the name at `position` of `document` is declared. `with_std` as in
+    # `definition.location_of`.
+    pub fn definition(
+        self,
+        document: Document,
+        position: Position,
+        with_std: bool,
+        now: int,
+    ) -> Location | None {
+        # Once more is enough, unless somebody changes files all the time.
+        for _ in range(3) {
+            let asked = self.ask(document, position, now);
+            if asked is None {
+                return None;
+            }
+            let (root, found) = asked;
+            if definition.is_current(found, document, self.docs.files_in(root.boundary)) {
+                return definition.location_of(found, document, self.docs, with_std);
+            }
+            # That file has changed on disk, and nobody has told.
+            self.jobs.wake([root], now);
+        }
+        return None;
     }
 
     # The root to check before any input, and the one to check if there is none. See `Work`.

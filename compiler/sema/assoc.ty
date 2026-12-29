@@ -90,6 +90,9 @@ impl AssociatedCalls for Checker {
         let name = method.as_str();
         # The functions of a generic type are instantiated on first call.
         let func = self.class_method(nominal, name, method.span);
+        if func is not None {
+            self.note_function(method, func);
+        }
         if func is None {
             # One that exists but could not be instantiated was reported.
             if not self.is_generic_method(nominal, name) {
@@ -179,6 +182,7 @@ fn call_self(
     args: list<Arg>,
     span: tuple<int, int, int>,
 ) -> HirExpr {
+    c.note_type(name);
     match self_target(c, name) {
         Target.Struct(id) => { return c.check_construct(id, name.span, args, span); }
         Target.Enum(id) => { report_enum_called(c, id, name); }
@@ -247,6 +251,7 @@ fn check_assoc_value(
 fn assoc_target(c: Checker, target: Ident, type_args: list<TypeExpr> | None) -> Target {
     let text = target.as_str();
     let written = args_span(type_args);
+    c.note_type(target);
     if text == "Self" {
         if written is None {
             return self_target(c, target);

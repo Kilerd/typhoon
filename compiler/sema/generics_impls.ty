@@ -46,6 +46,9 @@ impl GenericImpls for Checker {
             return None;
         }
         for index in range(len(params)) {
+            self.note_declared(decl.target_args[index].span, decl.generics[index].name.span);
+        }
+        for index in range(len(params)) {
             check_bounds(self, decl.generics[index], params[index], of.name);
         }
         return decl.generics;

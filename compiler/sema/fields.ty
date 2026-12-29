@@ -36,6 +36,7 @@ impl FieldAccess for Checker {
         let obj = self.check_expr(base);
         let property = self.check_pure_enum_property(obj, attr, span);
         if property is not None {
+            self.note_builtin(attr);
             return property;
         }
         let found = self.resolve_field(obj, attr);
@@ -54,6 +55,7 @@ impl FieldAccess for Checker {
             TypeKind.Error => {}
             TypeKind.Struct(id) => {
                 let index = self.visible_field(id, name);
+                self.note_member(name, Nominal.Struct(id), "");
                 if index is not None {
                     return (id, index);
                 }

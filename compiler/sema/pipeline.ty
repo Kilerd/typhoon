@@ -70,6 +70,9 @@ import sema.must_use;
 import sema.protocols;
 import sema.protocols_keys;
 import sema.protocols_synth;
+import sema.query.QueryIndex;
+import sema.query.Recording;
+import sema.query_notes;
 import sema.reflect_checks;
 import sema.result;
 import sema.result_api;
@@ -93,6 +96,8 @@ pub struct CheckOptions {
     mode: ImportMode
     # Whether a program without `main` is an error. One that is there is checked anyway.
     needs_main: bool
+    # Where to record what an editor may ask about the program, if anywhere.
+    index: QueryIndex | None = None
 }
 
 # Checks a whole program, the modules the loader produced in load order, and lowers
@@ -131,21 +136,32 @@ pub fn check_for_tools(
     let _ = check_modules(modules, std_sources, diags, options);
 }
 
-fn check_modules(
+# What all of these do, as `options` say.
+pub fn check_modules(
     modules: list<ParsedModule>,
     std_sources: StdSources,
     diags: diag_types.DiagnosticBag,
     options: CheckOptions,
 ) -> HirProgram | None {
     let errors_before = diags.error_count();
-    let merged = mod_driver.merge_modules(modules, options.mode, std_sources, diags);
+    let index = options.index;
+    let merged = mod_driver.merge_modules(modules, options.mode, std_sources, diags, index);
     let c = merged.checker;
     # Diagnostics about the program as a whole point at the start of the entry file.
     let whole_file = diag_types.span_new(merged.entry_file, 0, 0);
     let decls = collect(c, merged.module);
     let functions: list<HirFunction> = [];
     for id in range(len(decls)) {
-        functions.append(c.check_function(decls[id], id));
+        let decl = decls[id];
+        let mut recording = Recording.Definition;
+        if decl.name.span in c.traits.defaults_by_span {
+            # The copy of a default method for one type. The method itself was checked
+            # where the trait defines it.
+            recording = Recording.Instance(id);
+        }
+        let before = c.record_as(recording);
+        functions.append(c.check_function(decl, id));
+        let _ = c.record_as(before);
     }
     # The instances of generic functions and methods requested so far, and the ones
     # those request in turn.

@@ -229,6 +229,7 @@ fn qualified(q: Qualify, expr: Expr) -> bool {
                     expr.kind = ExprKind.Error;
                     let module = q.module_alias(alias);
                     if module is not None {
+                        q.checker.note_module(alias, module);
                         let key = q.item(module, attr, expr.span);
                         if key is not None {
                             expr.kind = ExprKind.Name(Ident.new(key, expr.span));

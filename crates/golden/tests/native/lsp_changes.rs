@@ -552,8 +552,10 @@ import std.fs;
 import lsp.analysis;
 import lsp.documents.Documents;
 import lsp.positions.PlaceIndex;
+import lsp.project.Project;
 import lsp.work.Root;
 import lsp.work.RootKind;
+import lsp.work.Work;
 import stdsrc.mod.StdSources;
 
 fn main() {
@@ -561,7 +563,7 @@ fn main() {
     let std_sources = StdSources.production();
     for path in env.args() {
         let root = Root.new(RootKind.Entry, path, "/", path);
-        let outcome = analysis.check_root(root, docs, std_sources);
+        let outcome = analysis.check_root(root, docs, Project(entries=[]), Work.new(), std_sources);
         for id in outcome.files {
             let index = PlaceIndex.new(fs.read_text(id).expect("the file").encode());
             for item in outcome.files[id].items {

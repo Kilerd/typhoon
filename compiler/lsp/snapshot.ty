@@ -1,0 +1,153 @@
+# What a check leaves behind for the questions of an editor.
+#
+# There is one for every root. What it has of a file is the text that others have as well.
+# The names of a file are in one of them only: see `Work.keep`.
+
+import lsp.diagnostics.FileTable;
+import lsp.documents.Document;
+import lsp.ledger.Ledger;
+import lsp.positions.LineIndex;
+import lsp.positions.Position;
+import lsp.uri as uris;
+import sema.query.QueryIndex;
+import sema.query.Symbol;
+import sema.query.Use;
+
+pub struct Snapshot {
+    index: QueryIndex
+    # The files of the check, in the order of their numbers: where they were found, which
+    # they are, by `Document.id()` or `None` for one of the standard library, and what was
+    # in them.
+    paths: list<str>
+    ids: list<str | None>
+    texts: list<str>
+    # Those whose names it has.
+    known: Known
+}
+
+# Some files. Those that may be open in the editor are there by `Document.id()`, with their
+# numbers: a file can be there twice, under two paths. Those of the standard library are by
+# their names.
+pub struct Known {
+    ids: dict<str, list<int>>
+    std: set<str>
+    # No numbers, for the entries of `ids` that are gone.
+    nothing: list<int>
+}
+
+impl Known {
+    fn add(self, id: str, file: int) {
+        if id in self.ids {
+            self.ids[id].append(file);
+        } else {
+            self.ids[id] = [file];
+        }
+    }
+}
+
+# A name in a document, and what is known about it.
+pub struct Found {
+    snapshot: Snapshot
+    name: Use
+    # The lines of the document.
+    lines: LineIndex
+}
+
+impl Found {
+    pub fn symbol(self) -> Symbol {
+        return self.name.symbol;
+    }
+}
+
+impl Snapshot {
+    # What `index` says about the files of `table`.
+    pub fn new(index: QueryIndex, table: FileTable) -> Self {
+        let files = table.sources.files;
+        let known = Known(ids={}, std=set(), nothing=[]);
+        for file in index.recorded() {
+            let id = table.ids[file];
+            if id is None {
+                known.std.add(files[file].name);
+            } else {
+                known.add(id, file);
+            }
+        }
+        return Snapshot(
+            index=index,
+            paths=[source.name for source in files],
+            ids=table.ids,
+            texts=[source.text for source in files],
+            known=known,
+        );
+    }
+
+    # Takes the texts of `ledger`, where it has the same: each root reads a file anew.
+    pub fn share(self, ledger: Ledger) {
+        for file in range(len(self.ids)) {
+            let id = self.ids[file];
+            if id is not None {
+                let known = ledger.disk_text(id);
+                if known is not None {
+                    if known == self.texts[file] {
+                        self.texts[file] = known;
+                    }
+                }
+            }
+        }
+    }
+
+    # Whether the file `file` is the document. A document of the standard library is no file
+    # in the editor, so it goes by its name.
+    fn is_document(self, file: int, document: Document) -> bool {
+        let id = self.ids[file];
+        if id is not None {
+            return id == document.id();
+        }
+        return uris.std_name(document.uri) == self.paths[file];
+    }
+
+    # The file that `document` is, or `None` if it has another text by now, where every
+    # place would be wrong. A file can be there twice, under two names: then it is the one
+    # that is called like the document, or else the first.
+    pub fn file_of(self, document: Document) -> int | None {
+        let mut best = -1;
+        for file in range(len(self.ids)) {
+            if self.is_document(file, document) {
+                if best < 0 or self.paths[file] == document.logical {
+                    best = file;
+                }
+            }
+        }
+        if best < 0 {
+            return None;
+        }
+        return if self.texts[best] == document.text { best } else { None };
+    }
+
+    # The name at `position` of the file `file`, if it is known what it means.
+    pub fn find(self, file: int, position: Position) -> Found | None {
+        let lines = LineIndex.new(self.texts[file].encode());
+        let name = self.index.use_at(file, lines.offset(position));
+        return if name is None { None } else { Found(snapshot=self, name=name, lines=lines) };
+    }
+
+    # Whether the check has read the file `name` of the standard library.
+    pub fn has_std(self, name: str) -> bool {
+        for file in range(len(self.ids)) {
+            if self.ids[file] is None and self.paths[file] == name {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    # Forgets the names of the file `id`, which it has.
+    pub fn forget(self, id: str) {
+        for file in self.known.ids[id] {
+            self.index.forget(file);
+        }
+        # The entry of a dict goes on holding what was in it.
+        self.known.ids[id] = self.known.nothing;
+        let _ = self.known.ids.pop(id);
+    }
+}

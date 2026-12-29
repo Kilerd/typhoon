@@ -172,7 +172,10 @@ impl PatternChecks for Checker {
 fn pattern_of(c: Checker, cx: PatCx, pattern: Pattern, ty: int) -> Pat {
     let span = pattern.span;
     match pattern.kind {
-        PatternKind.Wildcard => { return Pat.wild(span); }
+        PatternKind.Wildcard => {
+            c.note_wildcard(span);
+            return Pat.wild(span);
+        }
         PatternKind.Binding(name=name, mutable=mutable) => {
             return binding_pattern(c, cx, name, mutable, ty);
         }

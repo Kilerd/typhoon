@@ -154,6 +154,41 @@ class Lying(WithScripts):
             with self.subTest(at=at, wrong=wrong), self.assertRaisesRegex(Failure, "expected .* not|about any"):
                 reopen(*right[:at], wrong, *right[at + 1 :])
 
+    def test_what_was_checked_before_the_documents_were_open_is_no_answer(self):
+        directory = self.directory / "programs"
+        names = [*(f"p{i}.ty" for i in range(lsp_scale.HANDED)), "last.ty"]
+
+        def handed(said):
+            """What comes of it when the server says this and then no more."""
+            (self.directory / "said").write_bytes(b"".join(lsp_scale.frame(text.encode()) for text in said))
+            typhoon = self.script("typhoon", f"cat {shlex.quote(str(self.directory / 'said'))}\nexec > /dev/null\ncat")
+            return lsp_scale.handed(Deadline(10), typhoon, directory, 1, 1)
+
+        def told(name, missing):
+            item = {"message": f"cannot find value `{missing}`"}
+            return self.told((directory / name).as_uri(), [item])
+
+        def place(number, module, name):
+            start, end = ({"line": 0, "character": at} for at in (7, 7 + len(name)))
+            result = {"uri": (directory / module).as_uri(), "range": {"start": start, "end": end}}
+            return json.dumps({"id": number, "result": result})
+
+        with self.assertRaisesRegex(Failure, "closed its output"):
+            handed([])
+        # The files are there now, and each of them says what is missing.
+        on_disk = [told(name, (directory / name).read_text().split()[-2].strip(";")) for name in names]
+        is_open = [*(told(name, f"before{i}") for i, name in enumerate(names[:-1])), told("last.ty", "before")]
+        shown = {"contents": {"kind": "markdown", "value": "```typhoon\nx: str\n```"}}
+        # From here on everything is as it should be.
+        rest = [place(2, "u0.ty", "same"), json.dumps({"id": 3, "result": shown}), place(4, "large.ty", "f0")]
+        rest.append('{"id": 5}')
+        handed(['{"id": 1}', *on_disk, *is_open, *rest])
+        for left_out in [is_open, is_open[:1], is_open[-1:]]:
+            said = on_disk + [text for text in is_open if text not in left_out]
+            # It is still waiting for the others when the first answer comes.
+            with self.subTest(left_out), self.assertRaisesRegex(Failure, "not about any diagnostics: {'id': 2,"):
+                handed(['{"id": 1}', *said, *rest])
+
     def test_what_is_left_out_is_counted(self):
         def sent(said):
             return json.loads(self.told("a", [{"message": message} for message in said]))
@@ -182,6 +217,38 @@ class Lying(WithScripts):
         ]:
             with self.subTest(why), self.assertRaisesRegex(Failure, why):
                 lsp_scale.check_missing(told, "a", lsp_scale.modules(count))
+
+    def test_a_place_is_the_right_one(self):
+        def at(line, character=7, uri="a", end=10, last=None):
+            start, end = {"line": line, "character": character}, {"line": last or line, "character": end}
+            return {"id": 1, "result": {"uri": uri, "range": {"start": start, "end": end}}}
+
+        lsp_scale.check_place(at(3), "a", 3, "f12")
+        wrong = [at(2), at(3, 6), at(3, uri="b"), at(3, end=7), at(3, end=9), at(3, end=11), at(3, last=4)]
+        wrong += [{"id": 1, "result": result} for result in (None, [], {"uri": "a"}, [at(3)["result"]])]
+        for answer in [*wrong, {"id": 1, "error": {"code": -32602}}]:
+            with self.subTest(answer), self.assertRaisesRegex(Failure, "is not `f12` in line 3 of a"):
+                lsp_scale.check_place(answer, "a", 3, "f12")
+
+    def test_the_quickest_does_not_hide_the_memory_of_the_others(self):
+        def quickest(samples):
+            left = iter(samples)
+            return lsp_scale.quickest(lambda: next(left), len(samples))
+
+        small = quickest([(0.3, 20), (0.1, 20), (0.2, 20), (0.2, 20), (0.2, 20)])
+        large = quickest([(0.6, 80), (0.4, 80), (0.2, 40), (0.4, 80), (0.4, 80)])
+        self.assertEqual((small, large), ((0.1, 20), (0.2, 80)))
+        self.assertEqual(quickest([(0.2, 90), (0.1, 30), (0.3, 10)]), (0.1, 30))
+
+    def test_what_is_shown_is_the_right_name(self):
+        def shown(text):
+            return {"id": 1, "result": {"contents": {"kind": "markdown", "value": text}}}
+
+        lsp_scale.check_shown(shown("```typhoon\nx: str\n```\nin `u.same<str>`"), "x: str")
+        wrong = [shown("```typhoon\nx: int\n```"), shown("```typhoon\nx: str | None\n```"), shown("x: str"), shown(1)]
+        for answer in [*wrong, {"id": 1, "result": None}, {"id": 1, "result": {"contents": "x: str"}}, {"id": 1}]:
+            with self.subTest(answer), self.assertRaisesRegex(Failure, "does not show `x: str`"):
+                lsp_scale.check_shown(answer, "x: str")
 
     def test_only_diagnostics_are(self):
         item = {"severity": 1, "message": "here"}

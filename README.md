@@ -169,7 +169,7 @@ tracked by milestone; each one has a measurable exit criterion
 | **B3** Sema port | Port `loader` and `sema` to Typhoon; canonical HIR dump and diagnostic differential testing | Canonical HIR dumps match the Rust compiler and all fail-case diagnostic substrings match | **Done** — `dump-hir` gives the same exit code, stdout and stderr as the Rust compiler, byte for byte, for each of the 960 `.ty` files under `tests/` and `examples/` at the time, rejected ones included |
 | **B4** Backend & driver | Port native `codegen`, `diag`, `driver`, and `cli` to Typhoon (runtime stays in Rust; excludes wasm/playground); external-compiler golden mode | Stage1 passes all native golden tests | **Done** — [`compiler/`](compiler/) is a complete native compiler, and stage1 passes the whole native golden suite: 898 tests when B5 closed, 884 programs and 14 checks of the harness itself |
 | **B5** Self-hosting closure | Stage0 → stage1 → stage2 → stage3 bootstrap pipeline, CI integration, documentation | Stage2 and stage3 `emit-ir` match byte for byte (and Linux CI binaries match byte for byte); stage2 passes all native golden tests; CI runs stage0 → stage3 | **Done** — the `bootstrap` job runs stage0 → stage3 on Linux for every pull request. It requires that stage1, stage2 and stage3 emit byte-identical IR for the compiler itself (as did stage0, then the Rust compiler, when this milestone closed), that stage2 and stage3 are byte-identical executables, and that stage1 and stage2 each pass the whole native golden suite (898 tests when this milestone closed); it also reports whether stage1 and stage2 are the same executable |
-| M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter, language server | binary-trees ≤ 1.0x | **In progress** — `binary_trees` is at 0.38x to 0.71x on x86-64, depending on the machine, and 0.57x on arm64 Linux ([`bench/README.md`](bench/README.md#self-hosted-results)); `typhoon fmt`, diagnostics in colour and a language server (`typhoon lsp`: diagnostics and formatting) are in. Escape analysis and JIT `run` are not |
+| M5 Performance & UX | Escape analysis, GC replacement study, JIT `run`, diagnostics, formatter, language server | binary-trees ≤ 1.0x | **In progress** — `binary_trees` is at 0.38x to 0.71x on x86-64, depending on the machine, and 0.57x on arm64 Linux ([`bench/README.md`](bench/README.md#self-hosted-results)); `typhoon fmt`, diagnostics in colour and a language server (`typhoon lsp`) are in. Escape analysis and JIT `run` are not |
 | M6 Concurrency | Model undecided | TBD | Not started |
 
 The whole pipeline is in place for the language up to B1; B2–B5 ported the
@@ -425,7 +425,7 @@ name of the command ([Colour](#colour)).
 | `emit-ir` | Stops after codegen and prints the textual LLVM IR (`docs/DESIGN.md` §6.3) |
 | `check` | Runs the frontend only; prints diagnostics and produces no binary |
 | `fmt` | Formats Typhoon source in place; `--check` reports files that would change; `--stdout` prints the formatted text to stdout; `-` reads stdin |
-| `lsp` | Serves an editor over stdin and stdout: diagnostics while you type, and formatting ([Editors](#editors)) |
+| `lsp` | Serves an editor over stdin and stdout: diagnostics while you type, formatting, what a name is, and where it is declared ([Editors](#editors)) |
 
 The file given is the program's entry file: every module it imports is
 loaded from that file's directory (`import geo.shapes` reads
@@ -508,14 +508,20 @@ Exit codes depend on the subcommand:
 
 `typhoon lsp` is a language server for any editor that speaks the Language Server
 Protocol. It checks what is in the editor, saved or not, with the same rules as
-`typhoon check`, and formats like `typhoon fmt`. The editor starts it; there is
-nothing to install besides the compiler.
+`typhoon check`, and formats like `typhoon fmt`. It also shows the declaration of the
+name under the cursor, with its type and the comment above it, and goes to it. The
+editor starts it; there is nothing to install besides the compiler.
 
 A file is checked on its own, and needs no `main` then. Its imports are looked for
 in its directory and in those above it, up to the folder that is open. To have a
 whole program checked, list its entry file under `entries`, relative to that folder.
 That is needed when a file calls methods that another module gives to a type and does
 not import that module: on its own, such a file is reported not to have them.
+
+Names have no answer while the program has a syntax error or an import that is not
+found. The sources of the standard library are inside the compiler, so only an editor
+that supports `workspace/textDocumentContent` (LSP 3.18) can go to them; every editor
+can show what their names are.
 
 Neovim 0.11 or later, in `init.lua`:
 
@@ -571,7 +577,8 @@ Only messages go to stdout; logs go to stderr, which the editor has to keep apar
 in which the imports of a file are looked for.
 
 [`docs/lsp.md`](docs/lsp.md) (in Chinese, like the design) has the details: what is
-checked when, how links are treated, and what is not formatted.
+checked when, how links are treated, what is not formatted, and which names have no
+answer.
 
 ### Colour
 
