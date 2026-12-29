@@ -22,6 +22,10 @@
 //!   mid-flight parent-symlink flip even when the `O_NOFOLLOW` walk
 //!   succeeded on every component) followed by one
 //!   `"<kind> <dev> <ino> <byte_len>:<name>\n"` per entry, sorted by name.
+//!   `<kind>` is `F` for a regular file, `D` for a directory, `L` for a
+//!   symbolic link, which is never followed, and `O` for anything else. Names
+//!   and kinds come from one directory fd, opened once, so they stay those of
+//!   that directory when something else takes its path meanwhile.
 //!   The payload is strictly UTF-8; a `d_name` that is not UTF-8 fails
 //!   the whole call with `"E:invalid UTF-8 in directory entry"`.
 //! * `typhoon_fmt_read_nofollow`: `"OK:<dev>:<ino>:<mode>\n<contents>"` or
@@ -57,14 +61,7 @@ use crate::ty_rt_flush_stdout;
 /// ensure `bytes` is NUL-free: any payload that could carry an interior NUL
 /// is rejected earlier with `"E:contains NUL"`.
 fn alloc_c_str(bytes: &[u8]) -> *const u8 {
-    let out = crate::ty_alloc_atomic(bytes.len() + 1);
-    // SAFETY: `ty_alloc_atomic` returns `bytes.len() + 1` writable bytes;
-    // `bytes` does not overlap the fresh allocation.
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
-        *out.add(bytes.len()) = 0;
-    }
-    out
+    crate::c_str_reply::alloc_c_str(&[bytes])
 }
 
 /// `"E:<errno>:<reason>"` encoded as a GC c_str.
@@ -298,6 +295,7 @@ pub unsafe extern "C" fn typhoon_fmt_list_dir_nofollow(path: *const u8) -> *cons
     let dir_guard = DirGuard(dirp);
     // SAFETY: `dir_guard.0` is a valid DIR*.
     let dirfd = unsafe { libc::dirfd(dir_guard.0) };
+    replace::fire("after_open_list_dir");
 
     let mut entries: Vec<(Vec<u8>, &'static str, u64, u64)> = Vec::new();
     loop {
@@ -333,7 +331,7 @@ pub unsafe extern "C" fn typhoon_fmt_list_dir_nofollow(path: *const u8) -> *cons
             Err(e) => return err_tag(e),
         };
         let tag = match st.st_mode & libc::S_IFMT {
-            libc::S_IFLNK => continue,
+            libc::S_IFLNK => "L",
             libc::S_IFREG => "F",
             libc::S_IFDIR => "D",
             _ => "O",
@@ -351,7 +349,12 @@ pub unsafe extern "C" fn typhoon_fmt_list_dir_nofollow(path: *const u8) -> *cons
         Ok(s) => s,
         Err(e) => return err_tag(e),
     };
-    let head = format!("OK D {} {}\n", dir_st.st_dev as u64, dir_st.st_ino as u64,);
+    alloc_c_str(&listing(&dir_st, &entries))
+}
+
+/// The reply for the directory `dir` with `entries`: name, kind, device, inode.
+fn listing(dir: &libc::stat, entries: &[(Vec<u8>, &str, u64, u64)]) -> Vec<u8> {
+    let head = format!("OK D {} {}\n", dir.st_dev as u64, dir.st_ino as u64);
     let mut out: Vec<u8> = head.into_bytes();
     for (name, tag, dev, ino) in entries {
         if name.contains(&0) {
@@ -359,10 +362,10 @@ pub unsafe extern "C" fn typhoon_fmt_list_dir_nofollow(path: *const u8) -> *cons
         }
         let header = format!("{tag} {dev} {ino} {}:", name.len());
         out.extend_from_slice(header.as_bytes());
-        out.extend_from_slice(&name);
+        out.extend_from_slice(name);
         out.push(b'\n');
     }
-    alloc_c_str(&out)
+    out
 }
 
 /// `fstat` against an open fd.

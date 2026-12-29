@@ -802,3 +802,6 @@ fn posix_acl_on_source_is_refused() {
 
 #[path = "fs_native_fmt_replace_tests_ext.rs"]
 mod tests_ext;
+
+#[path = "fs_native_fmt_list_tests.rs"]
+mod list_tests;
