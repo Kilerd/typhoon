@@ -1,0 +1,158 @@
+# Self-tests of the language server: a program is right only as long as every question that
+# its check has asked the disk has the same answer. In each case only `b` is changed, and
+# what the client is told about `a` has to fit to what it finds.
+
+import lsp.tests_play.Play;
+import lsp.tests_play.all_told;
+import lsp.tests_play.body;
+import lsp.tests_play.importing;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.run_tool;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+
+const EMPTY: str = "fn main() {}\n";
+
+# A program that imports `path` and does `call`.
+fn calling(path: str, call: str) -> str {
+    return f"import {path};\nfn main() {{\n    {call};\n}}\n";
+}
+
+# The programs `a` and `b`, which are the same.
+fn two_programs(files: Files, text: str) -> Result<Play, str> {
+    files.write("a.ty", text)?;
+    files.write("b.ty", text)?;
+    let play = start(files, ["a.ty", "b.ty"]);
+    play.put("b.ty", 1, text);
+    want_text(all_told(play), "", "nothing is wrong at first")?;
+    return Ok(play);
+}
+
+# The text of an open file still counts when a directory has taken its place, but by a link
+# to it nobody can find it any more.
+fn file_that_is_a_directory(files: Files) -> Result<None, str> {
+    files.write("real.ty", body("return"))?;
+    files.link("u.ty", "real.ty")?;
+    let play = two_programs(files, importing("u"))?;
+    play.put("real.ty", 1, body("return"));
+    want_text(all_told(play), "", "one of them is open")?;
+    files.remove("real.ty")?;
+    files.make_dir("real.ty")?;
+    play.put("b.ty", 2, importing("u") + "\n");
+    let missing = "0:7 cannot find module `u`";
+    want_text(all_told(play), f"a.ty: {missing}\nb.ty@2: {missing}", "a directory has no text")?;
+    files.remove_dir("real.ty")?;
+    files.write("real.ty", "")?;
+    play.put("b.ty", 3, importing("u"));
+    return want_text(all_told(play), "", "a file again");
+}
+
+# A file may lose its text and still be there. And a directory with a name that is no text
+# cannot be listed: its files can be read or not as before, but nobody finds them.
+fn no_text(files: Files, path: str, call: str, sought: str) -> Result<None, str> {
+    files.write("u.ty", body("return"))?;
+    let own = calling(path, call);
+    let play = two_programs(files, own)?;
+    let unreadable = "0:7 cannot read module `u`: invalid UTF-8";
+    let missing = f"0:7 cannot find {sought}";
+    let name = "\"$0/$(printf 'x\\377')\"";
+    let steps = [
+        ("printf '\\377' > \"$0/u.ty\"", unreadable),
+        (f": > {name}", missing),
+        (f"rm {name}", unreadable),
+        ("echo 'pub fn f() {}' > \"$0/u.ty\"", ""),
+        (f": > {name}", missing),
+        (f"rm {name}", ""),
+    ];
+    let mut version = 2;
+    for step in steps {
+        let (script, wrong) = step;
+        if run_tool("sh", ["-c", script, files.root]) is Err {
+            # Not every system has such names.
+            return Ok(None);
+        }
+        play.put("b.ty", version, f"{own}# {version}\n");
+        let told = if wrong == "" { "" } else { f"a.ty: {wrong}\nb.ty@{version}: {wrong}" };
+        want_text(all_told(play), told, f"after {script}")?;
+        version += 1;
+    }
+    return Ok(None);
+}
+
+# A file that imports itself, by the name that it was opened with. When that leads nowhere,
+# it is no circle any more. As long as it does, there is no reason to check the file.
+fn broken_circle(files: Files) -> Result<None, str> {
+    files.write("real.ty", "")?;
+    files.link("v.ty", "real.ty")?;
+    files.write("b.ty", EMPTY)?;
+    let play = start(files, ["b.ty"]);
+    play.put("b.ty", 1, EMPTY);
+    play.put("v.ty", 1, "import v;\n" + body("return"));
+    want_text(all_told(play), "v.ty@1: 0:0 import cycle: v -> v", "a circle")?;
+    let of_v = play.session.jobs.all()[1];
+    of_v.last_change = 0;
+    play.put("b.ty", 2, importing("w"));
+    let told = "b.ty@2: 0:7 cannot find module `w`\nv.ty@1: 0:0 import cycle: v -> v";
+    want_text(all_told(play), told, "something else is missing")?;
+    want(of_v.last_change == 0, "and the file is left alone")?;
+    files.remove("v.ty")?;
+    play.put("b.ty", 3, importing("v"));
+    let missing = "0:7 cannot find module `v`";
+    want_text(all_told(play), f"b.ty@3: {missing}\nv.ty@1: {missing}", "missing for both")?;
+    files.link("v.ty", "real.ty")?;
+    play.put("b.ty", 4, importing("v") + "\n");
+    return want_text(all_told(play), "v.ty@1: 0:0 import cycle: b -> v -> v", "a circle again");
+}
+
+# What was an item is a module as soon as there is a file for it, for everybody. And whoever
+# imports the module above it has one name for two things.
+fn item_and_module(files: Files) -> Result<None, str> {
+    let conflict = "pkg.ty: 0:7 item `x` of module `pkg` has the same path as the module file `pkg/x.ty`";
+    for thing in [
+        ("pkg.x", "x()", "a.ty: 2:4 module `x` is not a value"),
+        ("pkg", "pkg.f()", conflict),
+    ] {
+        let (path, call, expected) = thing;
+        files.write("pkg.ty", "pub fn x() {}\npub fn f() {}\n")?;
+        let own = calling(path, call);
+        let play = two_programs(files, own)?;
+        files.make(["pkg/x.ty = "])?;
+        play.put("b.ty", 2, own + "\n");
+        let _ = play.told();
+        # What the other one finds does not count any more.
+        play.put("b.ty", 3, EMPTY);
+        want_text(all_told(play), expected, f"{path} is two things")?;
+        files.remove_dir("pkg")?;
+        play.put("b.ty", 4, own);
+        want_text(all_told(play), "", f"{path} is one thing again")?;
+    }
+    return Ok(None);
+}
+
+pub fn run_lsp_look_self_test() {
+    let labels = [
+        "a file that is a directory",
+        "names and files without text",
+        "a circle that is broken",
+        "an item and a module",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return file_that_is_a_directory(files); }
+        1 => {
+            no_text(files, "u", "u.f()", "module `u`")?;
+            return no_text(files, "u.f", "f()", "module or item `u.f`");
+        }
+        2 => { return broken_circle(files); }
+        _ => { return item_and_module(files); }
+    }
+}

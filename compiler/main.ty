@@ -18,6 +18,7 @@ import loader.tests as loader_tests;
 import lsp.change_tests;
 import lsp.json_tests;
 import lsp.link_tests;
+import lsp.look_tests;
 import lsp.order_tests;
 import lsp.session_tests;
 import lsp.tests as lsp_tests;
@@ -527,6 +528,7 @@ fn run_self_test() {
     link_tests.run_lsp_link_self_test();
     wake_tests.run_lsp_wake_self_test();
     order_tests.run_lsp_order_self_test();
+    look_tests.run_lsp_look_self_test();
     print("bootstrap self-test ok");
 }
 

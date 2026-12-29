@@ -23,13 +23,17 @@ import support.nofollow;
 import support.nofollow.ReadResult;
 import support.path as path_util;
 
+# The end of a name that asks for the modules below another one.
+const BELOW: str = ".*";
+
 # What the roots with the same boundary may see.
 pub struct View {
     provider: SourceProvider
     listings: Listings
     # By the directory where imports are looked for.
     resolvers: dict<str, Resolver>
-    # What `why_missing` says, by that directory and the name in the `import`.
+    # What `answer` and `reason` say, by that directory and the name.
+    answers: dict<tuple<str, str>, str>
     reasons: dict<tuple<str, str>, str | None>
 }
 
@@ -42,45 +46,66 @@ pub struct Look {
     same: dict<str, str>
 }
 
-fn module_of(target: Target) -> str | None {
-    match target {
-        Target.Module(module) => { return module; }
-        Target.Item(module) => { return module; }
-        _ => { return None; }
-    }
+# Whether there is a file that the `import` leads to.
+fn is_found(answer: str) -> bool {
+    return answer == analysis.MODULE or answer == analysis.ITEM;
 }
 
-# Why the module `name` cannot be had, as the loader would say it, or `None` if it can.
-fn why_missing(resolver: Resolver, name: str) -> str | None {
+# What the loader finds out about `name`, one of `Outcome.asked`, before it reads the file.
+fn answer(resolver: Resolver, name: str) -> str {
+    if name.endswith(BELOW) {
+        return " ".join(resolver.submodules(name[:len(name) - len(BELOW)]));
+    }
     let path = Path.new([Ident.new(segment, (0, 0, 0)) for segment in name.split(".")]);
     let target = resolver.resolve(path, "", False);
     if target is None {
         return analysis.words_of(resolver.diags.items[-1]);
     }
-    let module = module_of(target);
-    if module is None {
-        return None;
+    match target {
+        Target.Module(_) => { return analysis.MODULE; }
+        _ => { return analysis.ITEM; }
     }
-    let text = resolver.provider.read_file(path_util.join(resolver.root, module.replace(".", "/") + ".ty"));
-    return if text is Err { graph.unreadable(module, text) } else { None };
+}
+
+# Why the file that `name` leads to cannot be read, or `None` if it can.
+fn reason(resolver: Resolver, name: str, is_module: bool) -> str | None {
+    let path = name.replace(".", "/");
+    let file = if is_module { path } else { path_util.parent(path) };
+    let text = resolver.provider.read_file(path_util.join(resolver.root, f"{file}.ty"));
+    return if text is Err { graph.unreadable(file.replace("/", "."), text) } else { None };
 }
 
 impl View {
     fn new(provider: SourceProvider) -> Self {
         let resolvers: dict<str, Resolver> = {};
+        let answers: dict<tuple<str, str>, str> = {};
         let reasons: dict<tuple<str, str>, str | None> = {};
-        return View(provider=provider, listings=Listings.new(provider), resolvers=resolvers, reasons=reasons);
+        let listings = Listings.new(provider);
+        return View(provider=provider, listings=listings, resolvers=resolvers, answers=answers, reasons=reasons);
     }
 
-    fn why(self, dir: str, name: str, std_sources: StdSources) -> str | None {
-        if (dir, name) not in self.reasons {
-            if dir not in self.resolvers {
-                let diags = diag_types.DiagnosticBag.new();
-                self.resolvers[dir] = Resolver.new(self.provider, LoadMode.Path, std_sources, dir, diags);
-            }
-            self.reasons[(dir, name)] = why_missing(self.resolvers[dir], name);
+    # Whether `name`, looked for in `dir`, still leads to what is `known`.
+    fn is_same(self, dir: str, name: str, known: str, std_sources: StdSources) -> bool {
+        if dir not in self.resolvers {
+            let diags = diag_types.DiagnosticBag.new();
+            self.resolvers[dir] = Resolver.new(self.provider, LoadMode.Path, std_sources, dir, diags);
         }
-        return self.reasons[(dir, name)];
+        let key = (dir, name);
+        if key not in self.answers {
+            self.answers[key] = answer(self.resolvers[dir], name);
+        }
+        let now = self.answers[key];
+        if now == known {
+            return True;
+        }
+        if not is_found(now) {
+            return False;
+        }
+        # The file is there, but if there was something wrong with it, that may still be so.
+        if key not in self.reasons {
+            self.reasons[key] = reason(self.resolvers[dir], name, now == analysis.MODULE);
+        }
+        return self.reasons[key] == known;
     }
 }
 
@@ -91,8 +116,9 @@ impl Look {
         return Look(docs=docs, ledger=ledger, std_sources=std_sources, views=views, same=same);
     }
 
-    # Whether `root` has read anything that is not there any more, or not as it was, or has
-    # missed something that is there, or missing for another reason.
+    # Whether anything that a check of `root` asks the disk has another answer by now. That is
+    # what is at each path that was read, where the imports are looked for, and what they
+    # lead to. Nothing else goes into it, so a check would find what it did before.
     pub fn is_outdated(self, root: Root) -> bool {
         for path in root.paths {
             if self.has_moved(path, root.paths[path]) {
@@ -128,14 +154,15 @@ impl Look {
         return False;
     }
 
-    # Whether the imports of `root` would be looked for somewhere else by now, or what it has
-    # missed would be found, or be missing for another reason.
+    # Whether the imports of `root` would be looked for somewhere else by now, or lead to
+    # something else. A file can be read at its path and still not be found: that also takes
+    # a list of its directory in which it is a file.
     fn finds_other(self, root: Root) -> bool {
         if root.boundary not in self.views {
             self.views[root.boundary] = View.new(SourceProvider.Overlay(self.docs.files_in(root.boundary)));
         }
         let view = self.views[root.boundary];
-        if root.logical in root.missing {
+        if root.logical in root.asked {
             return view.provider.read_file(root.logical) is Ok;
         }
         let mut dir = path_util.parent(root.logical);
@@ -145,9 +172,8 @@ impl Look {
                 return True;
             }
         }
-        for name in root.missing {
-            let why = root.missing[name];
-            if why != "" and why != view.why(dir, name, self.std_sources) {
+        for name in root.asked {
+            if not view.is_same(dir, name, root.asked[name], self.std_sources) {
                 return True;
             }
         }

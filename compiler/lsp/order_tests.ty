@@ -55,18 +55,19 @@ fn four_programs(files: Files) -> Result<Play, str> {
 fn back_in_between(files: Files) -> Result<None, str> {
     let play = four_programs(files)?;
     let roots = play.session.jobs.all();
-    for order in [(0, 1), (1, 0)] {
-        let (first, second) = order;
+    for order in [(0, 1, 2), (1, 0, 4)] {
+        let (first, second, version) = order;
         files.remove("u.ty")?;
-        play.put("a.ty", 2, U + "\n");
-        play.put("b.ty", 2, W + "\n");
+        play.put("a.ty", version, U + "\n");
+        play.put("b.ty", version, W + "\n");
+        want(roots[first].dirty and roots[second].dirty, "both are to be checked")?;
         let _ = play.session.check(roots[first], 0);
         want(roots[second].dirty, "the other one is still to be checked")?;
         files.write("u.ty", body("return"))?;
         let _ = play.told();
         want_text(missed(play), "", f"it is back, {first} first")?;
-        play.put("a.ty", 3, U);
-        play.put("b.ty", 3, W);
+        play.put("a.ty", version + 1, U);
+        play.put("b.ty", version + 1, W);
         let _ = play.told();
     }
     return Ok(None);

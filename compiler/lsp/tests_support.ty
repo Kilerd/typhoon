@@ -56,7 +56,7 @@ fn message(result: Result<None, str>, what: str) -> Result<None, str> {
     return if result is Err { Err(f"{what}: {result}") } else { Ok(None) };
 }
 
-fn run_tool(name: str, args: list<str>) -> Result<None, str> {
+pub fn run_tool(name: str, args: list<str>) -> Result<None, str> {
     let ended = process.command(name).args(args).output();
     if ended is Err {
         return Err(ended.message());

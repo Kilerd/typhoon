@@ -41,10 +41,10 @@ pub struct Root {
     # The files of the last check, by `Document.id()`. Before the first one it is a guess:
     # its own file. `Work.set_loaded` changes it.
     loaded: set<str>
-    # The path at which each of them was found, and its id, and what was looked for and not
-    # found, and why. See `Outcome`.
+    # The path at which each of them was found, and its id, and what else was asked about the
+    # files of the project. See `Outcome`.
     paths: dict<str, str>
-    missing: dict<str, str>
+    asked: dict<str, str>
     # Whether that was not what is on disk when `Session.look_around` compared them.
     is_in_doubt: bool
     dirty: bool
@@ -58,7 +58,7 @@ impl Root {
     # A root that has not been checked.
     pub fn new(kind: RootKind, logical: str, boundary: str, own: str) -> Self {
         let paths: dict<str, str> = {};
-        let missing: dict<str, str> = {};
+        let asked: dict<str, str> = {};
         return Root(
             # No path has a NUL character.
             id="\0".join([kind.name, boundary, logical, own]),
@@ -71,7 +71,7 @@ impl Root {
             names=None,
             loaded={own},
             paths=paths,
-            missing=missing,
+            asked=asked,
             is_in_doubt=False,
             dirty=False,
             first_dirty=0,

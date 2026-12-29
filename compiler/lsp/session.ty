@@ -145,7 +145,7 @@ impl Session {
             self.jobs.wake(self.jobs.others_with(id, root), now);
         }
         let is_new = not sets.dict_str_str_eq(root.paths, outcome.paths)
-            or not sets.dict_str_str_eq(root.missing, outcome.missing);
+            or not sets.dict_str_str_eq(root.asked, outcome.asked);
         if is_new {
             self.rounds = 0;
         }
@@ -155,7 +155,7 @@ impl Session {
             self.suspect_since = now;
         }
         root.paths = outcome.paths;
-        root.missing = outcome.missing;
+        root.asked = outcome.asked;
         root.is_in_doubt = False;
     }
 
@@ -193,12 +193,12 @@ impl Session {
         return if left < 0 { limit } else { min(left, limit) };
     }
 
-    # Marks the roots that are wrong about the disk. When one of them has found other
-    # modules than before, somebody may have moved files about, and not every client tells.
+    # Marks the roots that are wrong about the disk. When one of them has got other answers
+    # than before, somebody may have moved files about, and not every client tells.
     # Whether two roots mean the same file is hard to say, with links that may lead nowhere
-    # for a while, so nothing is guessed from what was found: whatever each of them has
-    # read or missed is compared with the disk, also of those that are still to be checked,
-    # and of the one that has found something: the disk may have changed since.
+    # for a while, so nothing is guessed from what was found: whatever their checks have
+    # asked the disk is asked again, also for those that are still to be checked, and for
+    # the one that has found something: the disk may have changed since.
     #
     # All of that is done at once. So if everything is as it should be, no two roots
     # contradict each other, in whichever order they were checked. Otherwise it is done

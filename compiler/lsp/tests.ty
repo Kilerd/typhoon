@@ -7,7 +7,6 @@ import loader.provider.SourceProvider;
 import lsp.positions.LineIndex;
 import lsp.positions.Position;
 import lsp.tests_support.Files;
-import lsp.tests_support.check;
 import lsp.tests_support.check_int;
 import lsp.tests_support.check_text;
 import lsp.tests_support.check_true;
@@ -263,9 +262,10 @@ fn path_key_cases(files: Files) -> Result<None, str> {
     return want_text(key_of("/"), "/", "the root");
 }
 
-# A disk with the directory `/ws/b`, where the link `v` to `/` appears in it after some
-# questions.
+# A disk where the link `v` to `/` appears in the directory `base` after some questions. Of
+# what there is otherwise, only `base` and the directories above it matter.
 struct LateLink {
+    base: str
     questions: int
     late: int
 }
@@ -273,46 +273,60 @@ struct LateLink {
 impl path_util.Links for LateLink {
     fn follow(self, path: str) -> Result<str | None, str> {
         self.questions += 1;
-        let link = "/ws/b/v";
+        let link = f"{self.base}/v";
         let mut found = path;
         if self.questions > self.late and path_util.is_within(link, path) {
             found = path_util.join("/", path[len(link) + 1:]);
         }
-        return if found in ["/", "/ws", "/ws/b"] { Ok(found) } else { Ok(None) };
+        return if path_util.is_within(found, self.base) { Ok(found) } else { Ok(None) };
     }
 }
 
 # What is outside of the project stays there when links change between two questions about
 # one path: that it is inside as a whole says nothing about the directories on the way.
-fn late_link_cases() -> Result<None, str> {
-    let open = {"/ws/other.ty": "outside", "/ws/b/in.ty": "inside"};
-    let mut astray = 0;
-    for late in range(8) {
-        let path = "/ws/b/v/ws/b";
-        let found = path_util.locate_with(LateLink(questions=0, late=late), path)?;
-        let (key, inside) = if late < 4 { ("/ws/b", "in.ty") } else { (path, "error: not found") };
-        want_text(found.key, key, f"after {late} questions")?;
-        if found.gone != "" and not path_util.is_within("/ws/b", found.gone_key) {
-            want_text(f"{found.gone} {found.gone_key}", "/ws/b/v/ws /ws", "a part of it is outside")?;
-            astray += 1;
+fn late_link_cases(files: Files) -> Result<None, str> {
+    files.make_dir("b")?;
+    let base = files.path("b");
+    let open: dict<str, str> = {};
+    open[files.path("other.ty")] = "outside";
+    open[f"{base}/in.ty"] = "inside";
+    # The directory `b` once more, by the way of the link, and the one above it.
+    let above = f"{base}/v{files.root}";
+    let path = f"{above}/b";
+    let seen: set<str> = set();
+    let mut late = 0;
+    while "nowhere" not in seen {
+        want(late < 100, "there are only so many questions")?;
+        let found = path_util.locate_with(LateLink(base=base, questions=0, late=late), path)?;
+        want(found.key == base or found.key == path, f"after {late} questions: {found.key}")?;
+        let there = if found.key == base { "in.ty" } else { "error: not found" };
+        if found.key == path {
+            seen.add("nowhere");
+        } else if found.gone != "" and not path_util.is_within(base, found.gone_key) {
+            seen.add("a part of it outside");
         }
-        let disk = ProjectDisk.new("/ws/b");
-        want_text(disk.remember(path, found)?, found.key, "the path itself is not")?;
+        let disk = ProjectDisk.new(base);
+        want_text(disk.remember(path, found)?, found.key, "the path itself is inside")?;
         let both = SourceProvider.Overlay(OverlayProvider.new(disk, open));
-        want_text(names(both, path), inside, f"what is in it, {late}")?;
-        want_text(names(both, "/ws/b/v/ws"), "error: not found", f"the directory above it, {late}")?;
-        want_text(read_text(both, "/ws/b/v/ws/other.ty"), "error: not found", f"a file in there, {late}")?;
+        want_text(names(both, path), there, f"what is in it, {late}")?;
+        want_text(names(both, above), "error: not found", f"the directory above it, {late}")?;
+        want_text(read_text(both, f"{above}/other.ty"), "error: not found", f"a file in there, {late}")?;
+        late += 1;
     }
-    want(astray > 0, "a part of the path was found outside")?;
+    want("a part of it outside" in seen, "a part of the path was found outside")?;
+    let links = LateLink(base="/ws", questions=0, late=0);
+    let deep = path_util.locate_with(links, "/ws" + "".join(["/x" for _ in range(1000)]))?;
+    want_text(deep.gone, "/ws/x", "a long way to nothing")?;
+    want(links.questions < 30, f"{links.questions} questions about it")?;
 
     # Whatever is known about a directory, nothing outside comes of it.
-    let disk = ProjectDisk.new("/ws/b");
-    disk.gone = "/ws/b/v/ws";
-    disk.gone_key = "/ws";
+    let disk = ProjectDisk.new(base);
+    disk.gone = above;
+    disk.gone_key = files.root;
     let both = SourceProvider.Overlay(OverlayProvider.new(disk, open));
-    want_text(names(both, "/ws/b/v/ws"), LINK_OUT, "a directory that is known to be outside")?;
-    want_text(read_text(both, "/ws/b/v/ws/other.ty"), LINK_OUT, "a file in there")?;
-    return want_text(read_text(both, "/ws/b/v/ws/b/in.ty"), "inside", "and one that is inside again");
+    want_text(names(both, above), LINK_OUT, "a directory that is known to be outside")?;
+    want_text(read_text(both, f"{above}/other.ty"), LINK_OUT, "a file in there")?;
+    return want_text(read_text(both, f"{path}/in.ty"), "inside", "and one that is inside again");
 }
 
 fn read_text(provider: SourceProvider, path: str) -> str {
@@ -439,9 +453,10 @@ pub fn run_lsp_self_test() {
     test_long_line();
     test_uris();
     test_path_boundary();
-    check(late_link_cases());
     let keys = new_files("path keys");
     finish(keys, path_key_cases(keys), "path keys");
+    let late = new_files("a late link");
+    finish(late, late_link_cases(late), "a late link");
     let disk = new_files("project files");
     finish(disk, disk_cases(disk), "project files");
     let overlay = new_files("open files");

@@ -159,6 +159,20 @@ pub fn body(name: str) -> str {
     return f"pub fn f() {{\n    {name};\n}}\n";
 }
 
+# A program that calls `f` in the module `path`.
+pub fn importing(path: str) -> str {
+    let names = path.split(".");
+    return f"import {path};\nfn main() {{\n    {names[len(names) - 1]}.f();\n}}\n";
+}
+
+# What the client was told last about each file, unless that is nothing.
+pub fn all_told(play: Play) -> str {
+    let _ = play.told();
+    let folder = f"{uri.from_path(play.files.root)}/";
+    let lines = [show(message, folder) for message in play.session.ledger.sent.values()];
+    return "\n".join(sorted([line for line in lines if not line.endswith(": ")]));
+}
+
 pub fn wrong(name: str) -> str {
     return f"1:4 cannot find value `{name}` in this scope";
 }

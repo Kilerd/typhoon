@@ -2,27 +2,22 @@
 # The check that notices has the others looked after as well, whatever they call the module.
 
 import lsp.tests_play.Play;
+import lsp.tests_play.all_told;
 import lsp.tests_play.body;
-import lsp.tests_play.show;
+import lsp.tests_play.importing;
 import lsp.tests_play.start;
 import lsp.tests_play.start_in;
 import lsp.tests_play.wrong;
 import lsp.tests_support.Files;
 import lsp.tests_support.finish;
 import lsp.tests_support.new_files;
+import lsp.tests_support.run_tool;
 import lsp.tests_support.want;
 import lsp.tests_support.want_text;
-import lsp.uri;
 import lsp.work.Root;
 
 const EMPTY: str = "fn main() {}\n";
 const MISSING: str = "0:7 cannot find module `u`";
-
-# A program that calls `f` in the module `path`.
-fn importing(path: str) -> str {
-    let names = path.split(".");
-    return f"import {path};\nfn main() {{\n    {names[len(names) - 1]}.f();\n}}\n";
-}
 
 fn root_of(play: Play, name: str) -> Root {
     for root in play.session.jobs.all() {
@@ -33,16 +28,11 @@ fn root_of(play: Play, name: str) -> Root {
     return play.session.jobs.all()[-1];
 }
 
+# What it asks for in vain.
 fn missed(play: Play, name: str) -> str {
-    return " ".join(sorted([what for what in root_of(play, name).missing])).replace(f"{play.files.root}/", "");
-}
-
-# What the client was told last about each file, unless that is nothing.
-fn all_told(play: Play) -> str {
-    let _ = play.told();
-    let folder = f"{uri.from_path(play.files.root)}/";
-    let lines = [show(message, folder) for message in play.session.ledger.sent.values()];
-    return "\n".join(sorted([line for line in lines if not line.endswith(": ")]));
+    let asked = root_of(play, name).asked;
+    let names = [what for what in asked if not what.endswith(".*") and asked[what] not in ["module", "item"]];
+    return " ".join(sorted(names)).replace(f"{play.files.root}/", "");
 }
 
 # A module that one program finds may be the one that another has missed.
@@ -64,7 +54,7 @@ fn created_module(files: Files) -> Result<None, str> {
     files.write("u.ty", body("return"))?;
     play.put("a.ty", 100, importing("u"));
     want_text(play.told(), " => a.ty@100: \nb.ty: ", "found for both")?;
-    want(len(of_b.missing) == 0, "nothing is missing any more")?;
+    want_text(missed(play, "b.ty"), "", "nothing is missing any more")?;
     let done = of_b.last_change;
     play.put("a.ty", 101, importing("another"));
     let _ = play.told();
@@ -120,7 +110,7 @@ fn many_ways(files: Files) -> Result<None, str> {
     want_text(missed(play, "c.ty"), "pkg.v.f", "an item")?;
     want_text(missed(play, "sub/d.ty"), "w", "further up")?;
     want_text(missed(play, "a.ty"), "", "nothing")?;
-    want(len(play.session.jobs.all()[-1].missing) == 0, "nor can a document that is no file import any")?;
+    want(len(play.session.jobs.all()[-1].asked) == 0, "nor can a document that is no file import any")?;
     files.make(["pkg/", "elsewhere.ty = " + body("return")])?;
     let mut version = 1;
     for change in [
@@ -358,16 +348,15 @@ fn left_alone(files: Files) -> Result<None, str> {
     files.write("a.ty", EMPTY)?;
     files.write("one.ty", "import two;\nfn main() {}\n")?;
     files.write("two.ty", "import one;\n")?;
-    files.write("bad.ty", "import Eq;\nimport u.Eq;\nimport std.json.Json.x;\nimport std.no;\nfn main() {}\n")?;
+    files.write("bad.ty", "import Eq;\nimport u.Eq;\nimport std.json.Json.x;\nimport std.no;\nimport raw.x;\n")?;
+    run_tool("sh", ["-c", "printf '\\377' > \"$0/raw.ty\"", files.root])?;
     files.make(["sub/back.ty = import sub.open;\n"])?;
     let play = start(files, ["a.ty", "one.ty", "bad.ty"]);
     play.put("a.ty", 1, EMPTY);
     play.put("sub/open.ty", 1, "import sub.back;\nimport sub.open;\nimport sub.never;\n");
     play.put("sub/wrong.ty", 1, "import sub.never;\nimport back;\nfn {\n");
     let _ = play.told();
-    want_text(missed(play, "one.ty"), "one", "a circle")?;
-    want_text(missed(play, "bad.ty"), "Eq std.json.Json.x u.Eq", "what nobody can have")?;
-    want_text(missed(play, "sub/open.ty"), "sub.never sub.open", "a circle with an open file")?;
+    want_text(missed(play, "sub/open.ty"), "sub.never", "a circle with an open file")?;
     want_text(missed(play, "sub/wrong.ty"), "sub.never sub.open", "a file that has never been right")?;
     for root in play.session.jobs.all() {
         root.last_change = 0;
