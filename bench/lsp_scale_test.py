@@ -183,6 +183,16 @@ class Lying(WithScripts):
             with self.subTest(why), self.assertRaisesRegex(Failure, why):
                 lsp_scale.check_missing(told, "a", lsp_scale.modules(count))
 
+    def test_a_place_is_the_right_one(self):
+        def at(line, character=7, uri="a"):
+            start, end = {"line": line, "character": character}, {"line": line, "character": 9}
+            return {"id": 1, "result": {"uri": uri, "range": {"start": start, "end": end}}}
+
+        lsp_scale.check_place(at(3), "a", 3)
+        for answer in [at(2), at(3, 6), at(3, 7, "b"), {"id": 1, "result": None}, {"id": 1, "error": {"code": -32602}}]:
+            with self.subTest(answer), self.assertRaisesRegex(Failure, "is not line 3 of a"):
+                lsp_scale.check_place(answer, "a", 3)
+
     def test_only_diagnostics_are(self):
         item = {"severity": 1, "message": "here"}
         lsp_scale.check_sent(json.loads(self.told("a", [item] * 3)), "a", 3)

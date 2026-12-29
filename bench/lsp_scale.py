@@ -20,6 +20,8 @@ at most `--limit` times as long, and as much memory on top of what an idle serve
                  module with so many others below it
     missing      an open file with so many imports that nobody can find, below so many
                  directories, neither of which has been saved yet
+    questions    where a function is declared, asked right after a change of the open module
+                 with so many of them, which so many programs import
 
     python3 bench/lsp_scale.py --typhoon target/release/typhoon
 
@@ -57,6 +59,9 @@ DOCUMENTS = 400
 
 # And so many for `programs`, with five times as many modules below the one that they share.
 PROGRAMS = 400
+
+# And so many for `questions`, with twenty functions for each in the module that they share.
+ASKED = 200
 
 # The server waits so long for the next change before it checks anything, in seconds. That
 # is not work, and would make the ratios look better than they are.
@@ -335,12 +340,13 @@ class Server:
         self.writer = threading.Thread(target=write, daemon=True)
         self.writer.start()
 
-    def ask(self, method: str, params: object, before: bytes = b"") -> None:
+    def ask(self, method: str, params: object, before: bytes = b"") -> dict:
         """Sends `before` and a request, and waits for the answer to that."""
         self.requests += 1
         self.send(before + message(method, params, self.requests))
-        while read(self.child.stdout).get("id") != self.requests:
+        while (answer := read(self.child.stdout)).get("id") != self.requests:
             pass
+        return answer
 
     def expect(self, parts: dict[str, list[str]]) -> None:
         """Waits until each of these documents, and no other, has been told of as many
@@ -484,6 +490,69 @@ def missing(deadline: Deadline, typhoon: str, directory: pathlib.Path, count: in
         check_missing(told, uri, names)
         server.stop()
     return seconds, memory
+
+
+def questions(
+    deadline: Deadline, typhoon: str, directory: pathlib.Path, programs: int, functions: int
+) -> tuple[float, int]:
+    """How long the server takes to tell where the last of so many functions is, right after
+    the open module that has them was changed, and its peak memory once every program that
+    imports the module was checked. One of them is asked, and nobody waits for the others."""
+    directory.mkdir(exist_ok=True)
+    names = [f"p{i}.ty" for i in range(programs)]
+    files = {(directory / name).as_uri() for name in names}
+
+    def change(name: str) -> None:
+        for path in names:
+            (directory / path).write_text(f"import u;\nfn main() {{ {name} }}\n")
+
+    change("")
+    text = "".join(f"pub fn f{i}(a: int) -> int {{ a }}\n" for i in range(functions))
+    text += f"fn last() {{ f{functions - 1}(0); }}\n"
+    (directory / "u.ty").write_text(text)
+    uri = (directory / "u.ty").as_uri()
+    document = {"uri": uri, "version": 1, "text": text}
+    versions = iter(range(2, 100))
+    with deadline.process(typhoon, "lsp") as child:
+        server = Server(child)
+        server.ask("initialize", {"rootUri": directory.as_uri(), "initializationOptions": {"entries": names}})
+        server.send(message("textDocument/didOpen", {"textDocument": document}))
+
+        def ask() -> tuple[float, int]:
+            version = next(versions)
+            changed = {
+                "textDocument": {"uri": uri, "version": version},
+                "contentChanges": [{"text": "\n" * version + text}],
+            }
+            at = {"line": version + functions, "character": len("fn last() { ")}
+            start = time.monotonic()
+            answer = server.ask(
+                "textDocument/definition",
+                {"textDocument": {"uri": uri}, "position": at},
+                message("textDocument/didChange", changed),
+            )
+            seconds = time.monotonic() - start
+            check_place(answer, uri, version + functions - 1)
+            return seconds, 0
+
+        seconds, _ = quickest(ask)
+        change("after;")
+        server.send(message("workspace/didChangeWatchedFiles", {"changes": []}))
+        while files:
+            told, said = diagnostics_in(read(child.stdout))
+            if any("`after`" in text for text in said):
+                files.discard(told)
+        memory = peak(child.pid)
+        server.stop()
+    return seconds, memory
+
+
+def check_place(answer: dict, uri: str, line: int) -> None:
+    """Whether `answer` is the name of a function that is declared in this line of `uri`."""
+    place = answer.get("result")
+    start = place["range"]["start"] if isinstance(place, dict) and place.get("uri") == uri else None
+    if start != {"line": line, "character": len("pub fn ")}:
+        raise Failure(f"{str(answer)[:200]} is not line {line} of {uri}")
 
 
 def run_program(deadline: Deadline, program: pathlib.Path, *args: object) -> tuple[float, int, list[int], bytes]:
@@ -678,6 +747,14 @@ def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int
                     lambda n=n, depth=depth: quickest(lambda: missing(deadline, typhoon, module, n, depth)),
                 )
                 for n, depth in ((1_000, 200), (2_000, 400))
+            ],
+        ),
+        (
+            "questions",
+            "server",
+            [
+                (f"{n:,}, {20 * n:,} each", lambda n=n: questions(deadline, typhoon, directory / f"asked{n}", n, 20 * n))
+                for n in (ASKED // 2, ASKED)
             ],
         ),
     ]
