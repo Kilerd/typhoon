@@ -500,15 +500,16 @@ def questions(
     imports the module was checked. One of them is asked, and nobody waits for the others."""
     directory.mkdir(exist_ok=True)
     names = [f"p{i}.ty" for i in range(programs)]
-    files = {(directory / name).as_uri() for name in names}
 
-    def change(name: str) -> None:
-        for path in names:
-            (directory / path).write_text(f"import u;\nfn main() {{ {name} }}\n")
+    def change(step: str) -> None:
+        # Each has a mistake of its own. The first one calls `same` with something else.
+        for i, path in enumerate(names):
+            value = '""' if i == 0 else i
+            (directory / path).write_text(f"import u;\nfn main() {{ u.same({value}); {step}{i}; }}\n")
 
-    change("")
+    change("before")
     text = "".join(f"pub fn f{i}(a: int) -> int {{ a }}\n" for i in range(functions))
-    text += f"fn last() {{ f{functions - 1}(0); }}\n"
+    text += f"fn last() {{ f{functions - 1}(0); }}\npub fn same<T>(x: T) -> T {{ x }}\n"
     (directory / "u.ty").write_text(text)
     uri = (directory / "u.ty").as_uri()
     document = {"uri": uri, "version": 1, "text": text}
@@ -517,6 +518,17 @@ def questions(
         server = Server(child)
         server.ask("initialize", {"rootUri": directory.as_uri(), "initializationOptions": {"entries": names}})
         server.send(message("textDocument/didOpen", {"textDocument": document}))
+
+        def wait(step: str) -> None:
+            """Until every program has been checked with this mistake."""
+            missing = {(directory / name).as_uri(): f"`{step}{i}`" for i, name in enumerate(names)}
+            while missing:
+                told, said = diagnostics_in(read(child.stdout))
+                if any(missing.get(told, "nothing") in text for text in said):
+                    del missing[told]
+
+        # Before that the module has a root of its own, and no program is asked about it.
+        wait("before")
 
         def ask() -> tuple[float, int]:
             version = next(versions)
@@ -532,27 +544,36 @@ def questions(
                 message("textDocument/didChange", changed),
             )
             seconds = time.monotonic() - start
-            check_place(answer, uri, version + functions - 1)
+            check_place(answer, uri, version + functions - 1, f"f{functions - 1}")
+            # Nobody else can know this: `x` is an `int` for the others, and nothing for `u`.
+            at = {"line": version + functions + 1, "character": len("pub fn same<T>(x: T) -> T { ")}
+            check_shown(server.ask("textDocument/hover", {"textDocument": {"uri": uri}, "position": at}), "x: str")
             return seconds, 0
 
         seconds, _ = quickest(ask)
-        change("after;")
+        change("after")
         server.send(message("workspace/didChangeWatchedFiles", {"changes": []}))
-        while files:
-            told, said = diagnostics_in(read(child.stdout))
-            if any("`after`" in text for text in said):
-                files.discard(told)
+        wait("after")
         memory = peak(child.pid)
         server.stop()
     return seconds, memory
 
 
-def check_place(answer: dict, uri: str, line: int) -> None:
-    """Whether `answer` is the name of a function that is declared in this line of `uri`."""
-    place = answer.get("result")
-    start = place["range"]["start"] if isinstance(place, dict) and place.get("uri") == uri else None
-    if start != {"line": line, "character": len("pub fn ")}:
-        raise Failure(f"{str(answer)[:200]} is not line {line} of {uri}")
+def check_place(answer: dict, uri: str, line: int, name: str) -> None:
+    """Whether `answer` is all of `name`, a function that is declared in this line of `uri`."""
+    begin = len("pub fn ")
+    start, end = ({"line": line, "character": at} for at in (begin, begin + len(name)))
+    if answer.get("result") != {"uri": uri, "range": {"start": start, "end": end}}:
+        raise Failure(f"{str(answer)[:200]} is not `{name}` in line {line} of {uri}")
+
+
+def check_shown(answer: dict, code: str) -> None:
+    """Whether `answer` shows the declaration `code` first."""
+    result = answer.get("result")
+    contents = result.get("contents") if isinstance(result, dict) else None
+    shown = contents.get("value") if isinstance(contents, dict) else None
+    if not isinstance(shown, str) or not shown.startswith(f"```typhoon\n{code}\n```"):
+        raise Failure(f"{str(answer)[:200]} does not show `{code}`")
 
 
 def run_program(deadline: Deadline, program: pathlib.Path, *args: object) -> tuple[float, int, list[int], bytes]:

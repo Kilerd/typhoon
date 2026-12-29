@@ -184,14 +184,26 @@ class Lying(WithScripts):
                 lsp_scale.check_missing(told, "a", lsp_scale.modules(count))
 
     def test_a_place_is_the_right_one(self):
-        def at(line, character=7, uri="a"):
-            start, end = {"line": line, "character": character}, {"line": line, "character": 9}
+        def at(line, character=7, uri="a", end=10, last=None):
+            start, end = {"line": line, "character": character}, {"line": last or line, "character": end}
             return {"id": 1, "result": {"uri": uri, "range": {"start": start, "end": end}}}
 
-        lsp_scale.check_place(at(3), "a", 3)
-        for answer in [at(2), at(3, 6), at(3, 7, "b"), {"id": 1, "result": None}, {"id": 1, "error": {"code": -32602}}]:
-            with self.subTest(answer), self.assertRaisesRegex(Failure, "is not line 3 of a"):
-                lsp_scale.check_place(answer, "a", 3)
+        lsp_scale.check_place(at(3), "a", 3, "f12")
+        wrong = [at(2), at(3, 6), at(3, uri="b"), at(3, end=7), at(3, end=9), at(3, end=11), at(3, last=4)]
+        wrong += [{"id": 1, "result": result} for result in (None, [], {"uri": "a"}, [at(3)["result"]])]
+        for answer in [*wrong, {"id": 1, "error": {"code": -32602}}]:
+            with self.subTest(answer), self.assertRaisesRegex(Failure, "is not `f12` in line 3 of a"):
+                lsp_scale.check_place(answer, "a", 3, "f12")
+
+    def test_what_is_shown_is_the_right_name(self):
+        def shown(text):
+            return {"id": 1, "result": {"contents": {"kind": "markdown", "value": text}}}
+
+        lsp_scale.check_shown(shown("```typhoon\nx: str\n```\nin `u.same<str>`"), "x: str")
+        wrong = [shown("```typhoon\nx: int\n```"), shown("```typhoon\nx: str | None\n```"), shown("x: str"), shown(1)]
+        for answer in [*wrong, {"id": 1, "result": None}, {"id": 1, "result": {"contents": "x: str"}}, {"id": 1}]:
+            with self.subTest(answer), self.assertRaisesRegex(Failure, "does not show `x: str`"):
+                lsp_scale.check_shown(answer, "x: str")
 
     def test_only_diagnostics_are(self):
         item = {"severity": 1, "message": "here"}
