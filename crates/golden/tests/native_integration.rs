@@ -47,6 +47,8 @@ mod streams;
 mod alloc_elision;
 #[path = "native/cli.rs"]
 mod cli;
+#[path = "native/diag_color.rs"]
+mod diag_color;
 #[path = "native/ffi.rs"]
 mod ffi;
 #[path = "native/fmt.rs"]
@@ -91,6 +93,7 @@ fn suites() -> Vec<Suite> {
         ("std_services", std_services::tests()),
         ("std_services_fs_signal", std_services_fs_signal::tests()),
         ("cli", cli::tests()),
+        ("diag_color", diag_color::tests()),
         ("fmt", fmt::tests()),
         ("std_io", std_io::tests()),
         ("fs_native", fs_native::tests()),

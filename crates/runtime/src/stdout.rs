@@ -356,6 +356,15 @@ pub unsafe extern "C" fn typhoon_fmt_write_stdout(text: *const u8) -> libc::c_in
     0
 }
 
+/// Whether standard error is a terminal: `1` if it is, `0` if it is not or is
+/// closed. The compiler asks before it writes diagnostics in colour.
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn typhoon_stderr_is_tty() -> libc::c_int {
+    // SAFETY: `isatty` takes any descriptor number and reports a bad one as `0`.
+    unsafe { libc::isatty(libc::STDERR_FILENO) }
+}
+
 #[cfg(test)]
 #[path = "stdout_tests.rs"]
 mod tests;

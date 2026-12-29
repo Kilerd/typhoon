@@ -61,7 +61,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 | fib(35)、循环求和 | 纯 CPU、递归 | ≤ 1.0x | M1 |
 | nbody、mandelbrot、spectral-norm | 浮点数值 | ≤ 1.0x | M1 |
 | fannkuch-redux | 整数数组 | ≤ 1.0x | M2 |
-| binary-trees | 分配密集 | ≤ 2.0x（Boehm 阶段）→ ≤ 1.0x（分配器属性 + 回收参数调优后） | M2 → M5 |
+| binary-trees | 分配密集 | ≤ 2.0x（Boehm 阶段）→ ≤ 1.0x（分配器属性、回收参数调优与分配快路径之后） | M2 → M5 |
 | 字符串拼接/fasta | 字符串 | ≤ 1.5x → ≤ 1.0x | M2 → M4 |
 | k-nucleotide | dict 密集 | ≤ 1.5x → ≤ 1.0x | M3 → M4 |
 | 并发基准 | goroutine 风格 | 未定义，见开放问题 | M6+ |
@@ -91,7 +91,7 @@ typhoon 走自有静态语言路线：**借鉴 Python 的表达式易写性，�
 
 1. **给 `ty_alloc` 与 `ty_alloc_atomic` 的 LLVM 声明加分配器属性**（`allockind` / `allocsize` / `alloc-family`）。LLVM 已经把不逃逸的字段降为标量，加上这组属性后 `clang -O2` 能把短命、非逃逸临时对象的 `ty_alloc*` 调用整体删掉；循环内每轮新建一次临时对象的微基准由此从秒级降到毫秒级。binary-trees 里的节点全部要被串进树里，并不是「不逃逸」的那种对象，这一步不会改变它的分配次数，但对真实程序里充斥的短命中间对象立竿见影。
 2. **调低回收频率**：`GC_free_space_divisor` 默认从 Boehm 自带的 3 降到 1，降低大堆上全量回收的频率（用户可用 `GC_FREE_SPACE_DIVISOR` 覆盖）。代价是峰值 RSS 上升，在分配密集负载上增幅显著：x86_64 Linux 上编译器自编译 252 → 280 MB（+11.1 %）、`bench/binary_trees` 67 → 118 MB（+76.1 %），长驻的官网服务 `site/server.ty` 稳态 RSS 从 5.0 MB 到 6.6 MB。
-3. **调优分配快路径**：按大小类的空闲链表内联到生成的 IR，再用 Boehm 公开 API 建自己的 kind 去掉 16 字节粒度填充（默认 kind 的描述符不扫描块尾一个字，不能简单「少要 1 字节」）。binary-trees 这类固定大小节点能明显受益，真实程序的收益小、而且会放大 `clang` 自身的编译时间，需要先看第 1、2 步落地之后的余量再做。
+3. **固定大小对象走分配快路径**：`struct` 与堆上的 `union` 变体改由 `ty_alloc_fixed` / `ty_alloc_fixed_atomic` 分配。它们用 Boehm 公开 API 建了自己的扫描与原子两个 kind，各有 8 档空闲链（16 到 128 字节，每 16 字节一档）。实际从空闲链取得块时，块不带默认 kind 为内部指针多要的那 1 字节，16 字节的节点就分到 16 字节的块，而不是 32；其他情形见 5.2。空闲链的操作在 runtime 里，没有内联到生成的 IR。binary-trees 由此降到 Go 的 0.38x–0.71x（x86_64 Linux，因机器而异）与 0.57x（arm64 Linux），第 2 步涨上去的峰值 RSS 也降了回来：同一台 x86_64 机器上，第 1、2 步之前、之后与这一步之后依次是 2.32 s / 65 MiB、2.01 s / 116 MiB、1.68 s / 38 MiB。
 4. **调优 runtime 数据结构**：dict 采用插入有序的紧凑哈希表（含单槽最近探测缓存）与切片键无分配探测路径；`str` 保持不可变原子分配的 `{byte_len, char_len, bytes}` 头部布局，并将 I/O、有损解码、拼接与 `join` 收口到单趟校验、单次分配直写的统一构造入口，避免中间缓冲与多余分配。
 5. **如有必要再评估替换 Boehm**：RC + move 语义（Nim ORC 模型，编译期插入引用计数、循环用 cycle collector 兜底）或精确分代 GC。两者都与并发模型（第 9 节第 3 条）耦合，必须与 M6 的并发决定一起做。
 
@@ -783,11 +783,11 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 
 1. **分配器属性（M5，已做）**：给 `ty_alloc` 与 `ty_alloc_atomic` 的 LLVM 声明加上 `allockind` / `allocsize` / `alloc-family`，让 `clang -O2` 自己把不逃逸的短命对象整体删掉。这是最便宜的一步，对真实程序里的短命中间对象立竿见影；对所有字段都串进长期数据结构的基准（如 binary-trees）没有变化。
 2. **回收参数（M5，已做）**：把 `GC_free_space_divisor` 的默认值从 Boehm 自带的 3 降到 1，降低大堆上全量回收的频率；用户可用 `GC_FREE_SPACE_DIVISOR` 覆盖。代价是峰值 RSS 上升，在分配密集负载上增幅显著：x86_64 Linux 上，编译器自编译 `emit-ir compiler/main.ty` 峰值 RSS 252 → 280 MB（+11.1 %），`bench/binary_trees` 67 → 118 MB（+76.1 %），长驻的官网服务（`site/server.ty`）20,000 次 `/healthz` 请求后稳态 RSS 从 5.0 MB 到 6.6 MB，远低于 64 MB 预算。
-3. **分配快路径（M5，待评估）**：按大小类的空闲链表内联到 IR，并用 Boehm 公开 API 建自己的 kind 去掉 16 字节粒度填充。binary-trees 这类固定大小节点能明显受益；对编译器自编译的时间增益较小，且会放大 `clang` 自身的编译时间，需要先看第 1、2 步落地之后还剩多少余量再做。
+3. **分配快路径（M5，已做）**：固定大小的对象（`struct`、堆上的 `union` 变体）经 `ty_alloc_fixed` / `ty_alloc_fixed_atomic` 分配，背后是扫描与原子两个自定义 kind，各有 8 档（16、32……128 字节）空闲链，命中时块的大小正好是那一档。每次回收开始之前，回调丢掉全部空闲链，链上的块不会跨过一次标记。空闲链关闭（增量模式、别处装了 `GC_set_start_callback`）、压力模式（5.1.1）或大于 128 字节时，改用同一个 kind 调 `GC_malloc_kind`，这时块可能带上那多出的 1 字节。大小可变的块（`str`、`list`、`bytes`、`dict`）仍走 `ty_alloc` / `ty_alloc_atomic`，保留多出的 1 字节，指向块尾之后的内部指针才安全。实测 `bench/binary_trees` 是 Go 的 0.38x–0.71x（x86_64 Linux，因机器而异）与 0.57x（arm64 Linux），峰值 RSS 116 → 38 MiB（`bench/README.md`）。
 4. **是否替换 Boehm（M5 不做，与 M6 一起决定）**，二选一：
    - **RC + move 语义（Nim ORC 模型）**：编译期插入引用计数增减，配合 move 分析消除大部分计数操作，循环引用由 cycle collector 兜底。优点是延迟可预测、内存及时回收、对 FFI 友好；缺点是编译器复杂度高。
    - **精确分代 GC**：需要精确的栈图（stack map）与写屏障，吞吐更好，但与未来并发模型耦合更深。
-   决策绑定到并发模型（第 9 节第 3 条）：可增长栈、并发标记与保守扫描互相冲突，必须一起定。先做了第 1、2 步，再看第 3 步与 M6 的并发方案落地之后是否还有必须换 GC 的理由。
+   决策绑定到并发模型（第 9 节第 3 条）：可增长栈、并发标记与保守扫描互相冲突，必须一起定。前三步已经让 binary-trees 快过 Go，所以要等 M6 的并发方案定下来，再看是否还有必须换 GC 的理由。
 
 ### 5.3 明确不做
 
@@ -805,7 +805,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 
 | 目录 | 职责 |
 |---|---|
-| `diag/` | `Span`（file_id + 字节区间）、`Diagnostic`（message、主标签、次标签、note、help）、源文件表与渲染器；lexer/parser/sema 都依赖它。渲染的版式与 `annotate-snippets`（rust-lang 维护，cargo 使用）一致 |
+| `diag/` | `Span`（file_id + 字节区间）、`Diagnostic`（message、主标签、次标签、note、help）、源文件表与渲染器；lexer/parser/sema 都依赖它。渲染的版式与 `annotate-snippets`（rust-lang 维护，cargo 使用）一致。渲染缓冲的每一格是一个字符和它的样式，列号就是格号；只有最后写出彩色文本时才加 SGR 转义序列，所以颜色不影响对齐，去掉这些序列就是纯文本，逐字节相同（`--self-test` 对每一种版式都检查）。文件名、标签、note 或源码里的 ESC（`0x1B`）在两种输出里都显示成 `␛`，引用内容中的 ESC 因此无法引入 ANSI 转义序列，也不会被当成颜色 |
 | `lexer/` | 手写词法器；每个 token 带 span 与行首标记 `line_start`（RFC-0015 §4.2） |
 | `parser/` | 手写递归下降 + Pratt 表达式解析；语句以 `;` 结束，只有 RFC-0015 §4.4 的规则读取行首标记；带错误恢复（缺 `;` 时从下一行行首继续，否则跳过括号配平的余下部分直到 `;`、行首或顶层项）；泛型 `<>` 的推测解析与 `>>` 拆分 |
 | `ast/` | 纯数据结构，无逻辑；节点带 span |
@@ -814,7 +814,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 | `sema/` | 名字解析、类型推断与检查、定值分析、编译期反射、单态化；内置虚拟标准库表（RFC-0006）并复用 `stdsrc/` 的 `Targets`；对源码 `std` 模块禁止 v1 `extern`、定义期检查全部泛型、调整 `<std>/...` 诊断（RFC-0012）；类型经 interning 表示为整数编号。输出 typed HIR |
 | `ir` | **规划中，尚无这个目录**：带类型的中间表示（CFG + 简单 SSA），后端无关，逃逸分析（M5）等优化放在此层。目前 `codegen/` 直接下降 `sema/` 输出的 typed HIR |
 | `codegen/` | typed HIR → LLVM IR 文本 |
-| `driver/` | 命令行（`typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件），查找工具链，调用 `clang` 链接，`@link` 输入与动态依赖检查，运行产物 |
+| `driver/` | 命令行（`typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件），查找工具链，调用 `clang` 链接，`@link` 输入与动态依赖检查，运行产物；诊断是否带颜色也在这里决定（`driver/color.ty`：`--color`，其次 `NO_COLOR`、`CLICOLOR_FORCE`、`TERM=dumb`，最后看 stderr 是不是终端） |
 | `support/` | 字节缓冲、带溢出检查的算术、路径，以及 list、set 与 key 的辅助函数 |
 
 **Rust workspace**：`crates/`，编译器不链接其中任何一个，只有 runtime 会链接进它和它编出的程序：
@@ -1020,7 +1020,7 @@ fn main() {
 | B3 sema 移植 | 用 Typhoon 重写 `loader` 与 `sema`（已实现）；规范化 HIR dump 与诊断差分（已通过：以当时 `tests/` 与 `examples/` 下全部 960 个 `.ty` 文件逐个作入口，`dump-hir` 的退出码、stdout 与 stderr 与 Rust 版逐字节一致，含报错的文件） | 全部 golden 的规范化 HIR dump 与 Rust 版一致，全部 fail 用例的诊断子串匹配 |
 | B4 后端与驱动 | 用 Typhoon 重写原生 `codegen`、`diag`、`driver`、`cli`（runtime 保留 Rust，不含 wasm 后端与 playground）（已实现）；golden harness 支持外部编译器模式（已实现，见 7.1）；stage1 通过全部原生 golden 测试（自举闭环时共 898 项：884 个程序与 14 项 harness 自检） | stage1 通过全部原生 golden 测试 |
 | B5 自举闭环 | stage0 → stage1 → stage2 → stage3 全链路验证（共用 Rust 构建的 runtime）、CI 接入与文档（均已实现，见 6.5 与 7.1）；CI 强制 stage1、stage2、stage3 的 `emit-ir` 输出逐字节一致（自举闭环时 stage0 是 Rust 版编译器，四个阶段都一致）、Linux 上 stage2 与 stage3 的二进制逐字节一致、stage1 与 stage2 各自通过全部原生 golden 测试（自举闭环时共 898 项），并报告 stage1 与 stage2 的二进制是否相同 | stage2 与 stage3 的 `emit-ir` 输出逐字节一致、Linux CI 上二进制逐字节一致；stage2 通过全部原生 golden 测试；CI 运行完整的 stage0 → stage3 |
-| M5 性能与体验 | 分配器属性让 LLVM 删除不逃逸的短命对象、`GC_free_space_divisor` 回收参数调优（5.2 第 1、2 步，已做）；分配快路径（5.2 第 3 步，待评估）、JIT `run`、诊断（ariadne / miette 风格）、formatter。是否替换 Boehm（5.2 第 4 步）绑定到 M6，不在本里程碑独立下结论 | binary-trees ≤ 1.0x（x86_64 Linux 上以纯自举编译器达标，arm64 仍待实测） |
+| M5 性能与体验 | 分配器属性让 LLVM 删除不逃逸的短命对象、`GC_free_space_divisor` 回收参数调优、固定大小对象的分配快路径（5.2 第 1、2、3 步，已做）；formatter（`typhoon fmt`，已做）、彩色诊断（`--color` 与 `NO_COLOR`，已做）；JIT `run` 未做。是否替换 Boehm（5.2 第 4 步）绑定到 M6，不在本里程碑独立下结论 | binary-trees ≤ 1.0x（以纯自举编译器在 x86_64 与 arm64 的 Linux 上达标：0.38x–0.71x 与 0.57x） |
 | M6 并发 | 模型待定（见开放问题） | 待定 |
 
 每个里程碑的退出标准都是**可测量的**：要么是 CI 上跑通的用例，要么是基准比值。没达到就不进下一阶段。

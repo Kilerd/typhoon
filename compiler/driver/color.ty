@@ -1,0 +1,69 @@
+# Whether the diagnostics of a command are in colour: what `--color` asks for, and what
+# `auto` goes by.
+
+import std.env;
+
+extern rt {
+    fn typhoon_stderr_is_tty() -> c_int;
+}
+
+# Set and not empty, it asks every program for output without colour
+# (https://no-color.org).
+pub const NO_COLOR_ENV: str = "NO_COLOR";
+
+# Anything but nothing and `0` asks for colour, wherever the output goes.
+pub const FORCE_COLOR_ENV: str = "CLICOLOR_FORCE";
+
+pub enum ColorChoice {
+    Auto
+    Always
+    Never
+}
+
+# The choice that `name` stands for on the command line.
+pub fn parse_choice(name: str) -> ColorChoice | None {
+    match name {
+        "auto" => { return ColorChoice.Auto; }
+        "always" => { return ColorChoice.Always; }
+        "never" => { return ColorChoice.Never; }
+        _ => { return None; }
+    }
+}
+
+# Whether to use colour, given the variables `NO_COLOR`, `CLICOLOR_FORCE` and `TERM` and
+# whether the output goes to a terminal. Only `auto` looks at any of them; the first that
+# has something to say decides.
+pub fn wants_color(
+    choice: ColorChoice,
+    no_color: str | None,
+    force: str | None,
+    term: str | None,
+    is_terminal: bool,
+) -> bool {
+    match choice {
+        ColorChoice.Always => { return True; }
+        ColorChoice.Never => { return False; }
+        ColorChoice.Auto => {}
+    }
+    if no_color is not None and no_color != "" {
+        return False;
+    }
+    if force is not None and force != "" and force != "0" {
+        return True;
+    }
+    if term is not None and term == "dumb" {
+        return False;
+    }
+    return is_terminal;
+}
+
+# The same for what this process writes to stderr.
+pub fn stderr_wants_color(choice: ColorChoice) -> bool {
+    return wants_color(
+        choice,
+        env.get(NO_COLOR_ENV),
+        env.get(FORCE_COLOR_ENV),
+        env.get("TERM"),
+        rt.typhoon_stderr_is_tty() != 0,
+    );
+}

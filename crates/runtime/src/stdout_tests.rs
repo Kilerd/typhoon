@@ -151,3 +151,14 @@ fn stderr_write_and_fs_ops_flush_pending_stdout_in_order() {
     assert!(status.success(), "child exited with {status:?}");
     assert_eq!(merged, b"out1|err1|out2|list|kind");
 }
+
+/// The answer is that of the standard library, whatever the tests write to;
+/// `native/diag_color.rs` of the native suite has it with a real terminal.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stderr_is_tty_agrees_with_std() {
+    use std::io::IsTerminal;
+
+    let expected = i32::from(std::io::stderr().is_terminal());
+    assert_eq!(super::typhoon_stderr_is_tty(), expected);
+}

@@ -1,0 +1,43 @@
+# The colours of a rendered diagnostic, which are those of rustc: bold, and one of the
+# colours that a terminal has a readable shade of for both dark and light backgrounds.
+
+import diag.types.Severity;
+
+# What a character of the output belongs to. Without colour they all look the same.
+pub enum Style {
+    # The source text, paths, and the text of notes.
+    Plain
+    # Line numbers, the `|` next to them, `-->`, and the `...` for what is left out.
+    Gutter
+    # `error` or `warning`.
+    Level
+    # What follows that in the title.
+    Title
+    # The mark of a primary label, with its text and the lines that lead to it.
+    Primary
+    # The same for a secondary label.
+    Secondary
+    # `note` or `help`.
+    Footer
+}
+
+pub const RED: str = "\x1b[1;31m";
+pub const YELLOW: str = "\x1b[1;33m";
+pub const BLUE: str = "\x1b[1;34m";
+pub const CYAN: str = "\x1b[1;36m";
+pub const BOLD: str = "\x1b[1m";
+pub const RESET: str = "\x1b[0m";
+
+# The escape sequence that turns on `style` in a diagnostic of `severity`, empty for the
+# text that has the colour of the terminal. `RESET` turns it off.
+pub fn sgr(style: Style, severity: Severity) -> str {
+    match style {
+        Style.Plain => { return ""; }
+        Style.Level | Style.Primary => {
+            return if severity == Severity.Error { RED } else { YELLOW };
+        }
+        Style.Gutter | Style.Secondary => { return BLUE; }
+        Style.Title => { return BOLD; }
+        Style.Footer => { return CYAN; }
+    }
+}

@@ -271,7 +271,7 @@ fn fmt_non_utf8_path_is_a_usage_error(cc: &Compiler) {
 fn fmt_help_lists_the_flags(cc: &Compiler) {
     let out = ended(&mut command(cc, &["fmt", "--help"]));
     assert_eq!(out.code, 0, "stderr: {}", out.stderr);
-    for needle in ["--check", "--stdout", "<PATH>..."] {
+    for needle in ["--check", "--stdout", "--color", "<PATH>..."] {
         assert!(
             out.stdout.contains(needle),
             "help missing `{needle}`:\n{}",

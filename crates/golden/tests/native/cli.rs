@@ -293,7 +293,7 @@ fn help_exits_zero_and_lists_every_subcommand(cc: &Compiler) {
 
 fn build_help_documents_every_flag(cc: &Compiler) {
     let out = typhoon(cc, &["build", "--help"]);
-    for flag in ["--output", "--emit-ir", "--keep-temps", "-O"] {
+    for flag in ["--output", "--emit-ir", "--keep-temps", "-O", "--color"] {
         out.assert_printed_part(flag);
     }
 }

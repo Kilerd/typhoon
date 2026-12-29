@@ -112,7 +112,9 @@ nullable references, `fannkuch` needs `list<int>` and `tuple`.
 ## Self-hosted results
 
 The compiler of this repository, compiled by itself: `stage2` of
-`bootstrap.py --seed` at commit `579b4579` (`typhoon 0.1.0`).
+`bootstrap.py --seed`. The first table is from commit `579b4579` (`typhoon 0.1.0`), before
+any of the work on allocation in M5; [the current one](#with-the-allocation-fast-path)
+follows it.
 
 - machine: x86-64, AMD EPYC (Turin, Zen 5), a KVM guest with 96 vCPUs that other
   workloads share; the container may use 32 CPUs and 48 GiB and was never throttled
@@ -153,9 +155,67 @@ reading the table:
 
   This already meets the `<= 1.0x` that M5 asks for, on this machine. It is a comparison
   at default settings: with `GOGC=400` Go needs 2.37 s, as much as Typhoon.
-- **arm64 has not been measured again.** The two rows that were above 1.0x on the
-  Apple M4 with the Rust compiler, `loops` (1.04x) and `binary_trees` (1.06x), are well
-  below it here, which says nothing about arm64.
+
+### With the allocation fast path
+
+The compiler has since got allocator attributes, a lower `GC_free_space_divisor` and a
+fast path for objects of a fixed size (DESIGN section 5.2). These are the results of the
+compiler at commit `16f6e618` (`typhoon 0.2.0`), on the machine above with the same clang
+and Boehm GC: one run of the suite with `--runs 7`, 2026-12-29.
+
+| benchmark | go (s) | typhoon (s) | spread go / ty (s) | ratio ty/go | target | result |
+|---|---|---|---|---|---|---|
+| `fib` | 2.235 | 1.229 | 2.213-2.321 / 1.207-1.239 | 0.55x | <= 1.0x | PASS |
+| `loops` | 2.897 | 2.137 | 2.886-2.940 / 2.130-2.168 | 0.74x | <= 1.0x | PASS |
+| `mandelbrot` | 2.306 | 2.255 | 2.302-2.369 / 2.250-2.264 | 0.98x | <= 1.0x | PASS |
+| `nbody` | 2.085 | 1.274 | 2.080-2.141 / 1.273-1.312 | 0.61x | <= 1.0x | PASS |
+| `binary_trees` | 4.358 | 1.642 | 3.709-4.693 / 1.628-1.667 | 0.38x | <= 2.0x | PASS |
+| `fannkuch` | 1.879 | 1.798 | 1.850-1.929 / 1.791-1.841 | 0.96x | <= 1.0x | PASS |
+| `spectral_norm` | 1.486 | 1.466 | 1.472-1.555 / 1.460-1.478 | 0.99x | <= 1.0x | PASS |
+| `k_nucleotide` | 1.387 | 0.702 | 1.334-1.435 / 0.698-0.739 | 0.51x | <= 1.0x | PASS |
+| `fasta` | 1.310 | 1.137 | 1.286-1.596 / 1.115-1.142 | 0.87x | <= 1.0x | PASS |
+| `bytes_scan` | 0.463 | 0.396 | 0.419-0.511 / 0.364-0.407 | 0.86x | <= 1.0x | PASS |
+
+The ratio of `binary_trees` still moves with the time of Go, which was longer in this run
+than in the next one. What each step did to it, on that machine as well: medians of
+7 runs that took turns, with Go at 3.51 s.
+
+| compiler | typhoon (s) | ratio ty/go | peak RSS |
+|---|---:|---:|---:|
+| `2f86c43b`, before all three | 2.32 | 0.66x | 65 MiB |
+| `0a2de835`, allocator attributes and `GC_free_space_divisor=1` | 2.01 | 0.57x | 116 MiB |
+| `6ca19892`, the fast path as well | 1.68 | 0.48x | 38 MiB |
+
+### On GitHub runners, x86-64 and arm64
+
+The `Benchmarks` workflow at commit `6ca19892` ([run 52321682374](https://github.com/Kilerd/typhoon/actions/runs/52321682374)),
+`--runs 7`, 2026-12-28. Both are virtual machines with 4 CPUs on shared hosts:
+
+- x86-64 (`ubuntu-latest`): Intel Xeon 6975P-C, on AWS
+- arm64 (`ubuntu-24.04-arm`): on Azure; the system does not name the CPU
+
+| benchmark | x86-64 go (s) | typhoon (s) | ratio | arm64 go (s) | typhoon (s) | ratio | target |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `fib` | 2.712 | 1.663 | 0.61x | 2.323 | 1.206 | 0.52x | <= 1.0x |
+| `loops` | 2.509 | 2.899 | 1.16x (FAIL) | 2.954 | 2.909 | 0.98x | <= 1.0x |
+| `mandelbrot` | 2.766 | 2.721 | 0.98x | 3.593 | 3.491 | 0.97x | <= 1.0x |
+| `nbody` | 4.628 | 1.516 | 0.33x | 3.511 | 2.001 | 0.57x | <= 1.0x |
+| `binary_trees` | 3.372 | 2.387 | 0.71x | 3.321 | 1.886 | 0.57x | <= 2.0x |
+| `fannkuch` | 2.195 | 2.224 | 1.01x (FAIL) | 1.738 | 1.677 | 0.96x | <= 1.0x |
+| `spectral_norm` | 1.841 | 1.841 | 1.00x | 1.306 | 1.711 | 1.31x (FAIL) | <= 1.0x |
+| `k_nucleotide` | 2.078 | 1.024 | 0.49x | 1.738 | 0.864 | 0.50x | <= 1.0x |
+| `fasta` | 1.632 | 1.514 | 0.93x | 1.791 | 1.241 | 0.69x | <= 1.0x |
+| `bytes_scan` | 0.489 | 0.455 | 0.93x | 0.411 | 0.385 | 0.94x | <= 1.0x |
+
+- arm64 meets 9 of 10 targets, and this x86-64 machine 8 of 10. A miss fails the run of the
+  workflow, which is started by hand and blocks nothing.
+- `binary_trees` meets the `<= 1.0x` of M5 on all three machines, by a margin that differs a
+  lot: 0.38x to 0.48x on the EPYC, 0.71x on the Xeon and 0.57x on arm64.
+- `loops` is at 1.16x on this Xeon and at 0.74x on the EPYC, with the same code. `fannkuch`
+  misses by 1% there and passes by 4% on the EPYC.
+- `spectral_norm` at 1.31x on arm64 is a real gap: both sides vary by less than 0.3%. Go
+  fuses `a*b + c` there and typhoon does not (see [Notes](#notes)); how much of the gap
+  that explains has not been measured.
 
 ## Compile time
 
@@ -196,6 +256,15 @@ Every budget is met. `frontend+IR` is the compiler itself, which is Typhoon code
 these builds, linking alone took 74 ms, for `traits` as for `prototype`. For the small
 programs that is most of `clang+link`, so `-O0` saves them little. For `prototype` at
 `-O2` it is not: compiling its IR took 162 ms.
+
+On the GitHub runners of the run [above](#on-github-runners-x86-64-and-arm64), `--runs 7`:
+
+- arm64 meets all 8 budgets, with `traits` at `-O0` in 123.9 ms and `prototype` at `-O2` in
+  291.8 ms.
+- The x86-64 one meets 7 of 8. `traits` at `-O0` takes 351.3 ms, over its 300 ms: 349.0 ms of
+  that is `clang+link`, about three times as long as on the other two machines, and the
+  compiler itself takes 0.8 ms. For machines like this one, CI checks the budgets with
+  `--tolerance 1.0`.
 
 ## Go baseline
 
@@ -244,9 +313,12 @@ lowering defect. It is tracked, not fixed.
 `binary_trees` lands well inside its `<= 2.0x` Boehm-phase target. The explanation at the
 time assumed that a node of typhoon takes two words in the heap, against two words and a
 header in Go, and that escape analysis would hold the line in M5, when the target
-tightens to `<= 1.0x`. Neither holds for typhoon: Boehm GC pads a block by one byte when
-interior pointers count, which turns the 16 bytes of a node into 32, and every node
-escapes into its tree, which leaves escape analysis nothing to put on the stack.
+tightens to `<= 1.0x`. Neither held for typhoon: Boehm GC pads a block by one byte when
+interior pointers count, which turned the 16 bytes of a node into 32, and every node
+escapes into its tree, which leaves escape analysis nothing to put on the stack. Since
+then a node gets a block of 16 bytes from a free list of the fast path for fixed sizes;
+where that is off, as in the GC pressure mode, the block comes from `GC_malloc_kind` and
+may be padded as before.
 
 `fannkuch` needed two codegen changes to reach parity, both now in
 `compiler/codegen/data_list.ty`: the emitter attaches TBAA metadata that separates a

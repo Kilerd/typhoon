@@ -11,6 +11,8 @@
 
 import std.io;
 
+import driver.color;
+import driver.color.ColorChoice;
 import driver.fmt_cmd;
 import driver.fmt_cmd.FmtRequest;
 import driver.mod as driver_mod;
@@ -23,6 +25,7 @@ import support.lists;
 
 const NAME: str = "typhoon";
 const VERSION: str = "0.2.0";
+const MAIN_USAGE: str = "[OPTIONS] <COMMAND>";
 
 # What a command line asks for.
 pub union Command {
@@ -40,6 +43,12 @@ pub union Command {
     DumpTokens(str)
     DumpAst(str)
     DumpHir(str)
+}
+
+# A command line: the command, and when what it reports is in colour.
+pub struct Invocation {
+    command: Command
+    color: ColorChoice
 }
 
 # One option of a command. An option without a name for its `value` is a flag.
@@ -105,12 +114,17 @@ fn long_opt(long: str, value: str, help: str) -> Opt {
     return Opt(short="", long=long, value=value, help=help);
 }
 
+# Every command has this option, which may come before its name as well.
+fn color_opt() -> Opt {
+    return long_opt("--color", "WHEN", "When diagnostics are in colour: auto, always or never [default: auto]");
+}
+
 fn dump_command(name: str, about: str) -> Spec {
     return Spec(
         name=name,
         about=about,
-        usage=f"{name} <FILE>",
-        options=[],
+        usage=f"{name} [OPTIONS] <FILE>",
+        options=[color_opt()],
         forwards=False,
         hidden=True,
         many_positional=False,
@@ -132,6 +146,7 @@ fn commands() -> list<Spec> {
                 level_opt(),
                 long_opt("--emit-ir", "", "Also write the generated LLVM IR next to the executable"),
                 long_opt("--keep-temps", "", "The same, but before linking, so that it stays if linking fails"),
+                color_opt(),
             ],
             forwards=False,
             hidden=False,
@@ -143,7 +158,7 @@ fn commands() -> list<Spec> {
             name="run",
             about="Compile a program and run it",
             usage="run [OPTIONS] <FILE> [-- <ARGS>...]",
-            options=[level_opt()],
+            options=[level_opt(), color_opt()],
             forwards=True,
             hidden=False,
             many_positional=False,
@@ -154,7 +169,7 @@ fn commands() -> list<Spec> {
             name="emit-ir",
             about="Print the generated LLVM IR and stop",
             usage="emit-ir [OPTIONS] <FILE>",
-            options=[output_opt("Where to write the IR [default: stdout]")],
+            options=[output_opt("Where to write the IR [default: stdout]"), color_opt()],
             forwards=False,
             hidden=False,
             many_positional=False,
@@ -164,8 +179,8 @@ fn commands() -> list<Spec> {
         Spec(
             name="check",
             about="Type-check a program without producing a binary",
-            usage="check <FILE>",
-            options=[],
+            usage="check [OPTIONS] <FILE>",
+            options=[color_opt()],
             forwards=False,
             hidden=False,
             many_positional=False,
@@ -179,6 +194,7 @@ fn commands() -> list<Spec> {
             options=[
                 long_opt("--check", "", "Report unformatted files and leave the disk untouched"),
                 long_opt("--stdout", "", "Write the formatted result of one file to stdout"),
+                color_opt(),
             ],
             forwards=False,
             hidden=False,
@@ -190,6 +206,21 @@ fn commands() -> list<Spec> {
         dump_command("dump-ast", "Print the syntax tree of a source file"),
         dump_command("dump-hir", "Print the typed form of a program"),
     ];
+}
+
+# What stands before the name of the command, with the one option that may be there.
+fn main_spec() -> Spec {
+    return Spec(
+        name="",
+        about="The Typhoon compiler: Python-flavoured syntax, static types, native binaries",
+        usage=MAIN_USAGE,
+        options=[color_opt()],
+        forwards=False,
+        hidden=True,
+        many_positional=False,
+        positional_label="<COMMAND>",
+        positional_help="",
+    );
 }
 
 fn find_command(name: str) -> Spec | None {
@@ -228,10 +259,11 @@ fn command_help(spec: Spec) -> str {
 }
 
 fn main_help() -> str {
+    let main = main_spec();
     let lines = [
-        "The Typhoon compiler: Python-flavoured syntax, static types, native binaries",
+        main.about,
         "",
-        f"Usage: {NAME} <COMMAND>",
+        f"Usage: {NAME} {main.usage}",
         "",
         "Commands:",
     ];
@@ -244,6 +276,7 @@ fn main_help() -> str {
         help_row("help", "Print this message or the help of the given command"),
         "",
         "Options:",
+        help_row(color_opt().with_value("--color"), color_opt().help),
         help_row("-h, --help", "Print help"),
         help_row("-V, --version", "Print version"),
         help_row("--self-test", "Run the tests of the compiler itself"),
@@ -252,6 +285,9 @@ fn main_help() -> str {
         help_row(driver_mod.MEMORY_LIMIT_ENV, "A positive whole number of MiB, or `off`. The value is"),
         help_row("", "checked, but this compiler does not limit its memory"),
         help_row(TIMINGS_ENV, "`1` or `json`: report how long a build took, on stderr"),
+        help_row(color.NO_COLOR_ENV, "Not empty: `--color auto` means no colour"),
+        help_row(color.FORCE_COLOR_ENV, "Neither empty nor `0`: `--color auto` means colour even if"),
+        help_row("", "stderr is not a terminal; `NO_COLOR` comes first"),
     ]);
     return "\n".join(lines);
 }
@@ -371,6 +407,20 @@ impl ArgParser {
         return Ok(None);
     }
 
+    # The options before the name of the command, as many as there are of `--color`. The
+    # rest of the arguments start at `next`.
+    fn before_command(self) -> Result<None, Failure> {
+        while self.next < len(self.raw_args) {
+            let arg = top_level_decode(self.raw_args[self.next])?;
+            if arg != "--color" and not arg.startswith("--color=") {
+                break;
+            }
+            self.next += 1;
+            self.long_option(arg)?;
+        }
+        return Ok(None);
+    }
+
     # `--name`, `--name VALUE` or `--name=VALUE`.
     fn long_option(self, arg: str) -> Result<None, Failure> {
         let eq = arg.find("=");
@@ -433,8 +483,11 @@ impl ArgParser {
         if key in self.out.values {
             return Err(self.error(f"the argument '{shown}' cannot be used multiple times"));
         }
-        if key == "--output" and value == "" {
+        if key in ["--output", "--color"] and value == "" {
             return Err(self.missing_value(shown));
+        }
+        if key == "--color" and color.parse_choice(value) is None {
+            return Err(self.error(f"invalid value '{value}' for '{shown}': expected auto, always or never"));
         }
         self.out.values[key] = value;
         if key == "-O" {
@@ -477,13 +530,26 @@ impl ArgParser {
     }
 }
 
-fn parse_command(spec: Spec, raw_args: list<bytes>) -> Result<Command, Failure> {
+# The value of `--color` among the options that were given.
+fn color_of(values: dict<str, str>) -> ColorChoice {
+    let choice = color.parse_choice(values.get("--color", "auto"));
+    return if choice is None { ColorChoice.Auto } else { choice };
+}
+
+# What `raw_args`, the arguments after the name of the command `spec`, ask for. An option
+# in `given`, from before the name, counts like one after it.
+fn parse_command(spec: Spec, raw_args: list<bytes>, given: dict<str, str>) -> Result<Invocation, Failure> {
     let parser = ArgParser.new(spec, raw_args);
+    parser.out.values = given;
     let parsed = parser.parse()?;
+    let command = if parsed.wants_help { Command.Show(command_help(spec)) } else { command_of(parser)? };
+    return Ok(Invocation(command=command, color=color_of(parsed.values)));
+}
+
+# The command that `parser`, which is done, has read the arguments of.
+fn command_of(parser: ArgParser) -> Result<Command, Failure> {
+    let (spec, parsed) = (parser.spec, parser.out);
     let file = parsed.file;
-    if parsed.wants_help {
-        return Ok(Command.Show(command_help(spec)));
-    }
     if file is None {
         return Err(parser.error(f"the following required arguments were not provided:\n  {spec.positional_label}"));
     }
@@ -519,14 +585,14 @@ fn parse_command(spec: Spec, raw_args: list<bytes>) -> Result<Command, Failure> 
 }
 
 fn unknown_command(name: str) -> Failure {
-    return mistake("<COMMAND>", f"unrecognized subcommand '{name}'");
+    return mistake(MAIN_USAGE, f"unrecognized subcommand '{name}'");
 }
 
 # Strict-decodes one argument of the top-level command line.
 fn top_level_decode(raw: bytes) -> Result<str, Failure> {
     let decoded = raw.decode();
     if decoded is Err {
-        return Err(mistake("<COMMAND>", "an argument is not valid UTF-8"));
+        return Err(mistake(MAIN_USAGE, "an argument is not valid UTF-8"));
     }
     return Ok(decoded);
 }
@@ -553,12 +619,24 @@ fn parse_help(raw_args: list<bytes>) -> Result<Command, Failure> {
 }
 
 # What `raw_args`, the arguments of the process as raw bytes, ask for.
-pub fn parse_args(raw_args: list<bytes>) -> Result<Command, Failure> {
-    if len(raw_args) == 0 {
+pub fn parse_args(raw_args: list<bytes>) -> Result<Invocation, Failure> {
+    let before = ArgParser.new(main_spec(), raw_args);
+    before.before_command()?;
+    let given = before.out.values;
+    if before.next == len(raw_args) {
         return Err(Failure(code=program.EXIT_USAGE, text=main_help()));
     }
-    let first = top_level_decode(raw_args[0])?;
-    let raw_rest = lists.slice_bytes(raw_args, 1, len(raw_args));
+    let first = top_level_decode(raw_args[before.next])?;
+    let raw_rest = lists.slice_bytes(raw_args, before.next + 1, len(raw_args));
+    let spec = find_command(first);
+    if spec is None {
+        return Ok(Invocation(command=parse_no_command(first, raw_rest)?, color=color_of(given)));
+    }
+    return parse_command(spec, raw_rest, given);
+}
+
+# What `first`, which is not the name of a command, and `raw_rest` after it ask for.
+fn parse_no_command(first: str, raw_rest: list<bytes>) -> Result<Command, Failure> {
     if first == "help" {
         return parse_help(raw_rest);
     }
@@ -569,13 +647,9 @@ pub fn parse_args(raw_args: list<bytes>) -> Result<Command, Failure> {
         return Ok(Command.Show(f"{NAME} {VERSION}"));
     }
     if first.startswith("-") {
-        return Err(mistake("<COMMAND>", f"unexpected argument '{first}' found"));
+        return Err(mistake(MAIN_USAGE, f"unexpected argument '{first}' found"));
     }
-    let spec = find_command(first);
-    if spec is None {
-        return Err(unknown_command(first));
-    }
-    return parse_command(spec, raw_rest);
+    return Err(unknown_command(first));
 }
 
 # Writes `text` to stdout, with a line break at the end unless it is empty.
@@ -633,8 +707,7 @@ fn perform(command: Command) -> Result<int, Failure> {
     return Ok(0);
 }
 
-fn parse_and_perform(raw_args: list<bytes>) -> Result<int, Failure> {
-    let command = parse_args(raw_args)?;
+fn check_and_perform(command: Command) -> Result<int, Failure> {
     match command {
         Command.Show(_) => {}
         _ => { check_environment()?; }
@@ -645,9 +718,14 @@ fn parse_and_perform(raw_args: list<bytes>) -> Result<int, Failure> {
 # Runs the compiler with `raw_args`, the arguments of the process as raw bytes;
 # returns the exit code of the process.
 pub fn run(raw_args: list<bytes>) -> int {
-    let code = parse_and_perform(raw_args);
+    let invocation = parse_args(raw_args);
+    if invocation is Err {
+        eprint(invocation.text);
+        return invocation.code;
+    }
+    let code = check_and_perform(invocation.command);
     if code is Err {
-        eprint(code.text);
+        eprint(code.render(color.stderr_wants_color(invocation.color)));
         return code.code;
     }
     return code;

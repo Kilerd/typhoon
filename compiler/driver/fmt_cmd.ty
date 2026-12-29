@@ -22,7 +22,6 @@ import std.fs;
 import std.io;
 import std.process;
 
-import diag.render;
 import diag.source_map;
 import diag.types as diag_types;
 import driver.program;
@@ -399,7 +398,7 @@ fn format_one(path: str, text: str) -> Result<str, Failure> {
     let formatted = fmt_mod.format_with_diags(file_id, text, diags);
     if formatted is None {
         if diags.has_errors() {
-            return Err(fmt_error(render.render_all_cli(diags.items, sources)));
+            return Err(program.rejected(diags, sources));
         }
         return Err(fmt_error(
             f"error: `{path}` does not round-trip through the formatter",
@@ -637,7 +636,7 @@ fn run_stdin(req: FmtRequest) -> Result<int, Failure> {
     let formatted = fmt_mod.format_with_diags(file_id, text, diags);
     if formatted is None {
         if diags.has_errors() {
-            return Err(fmt_error(render.render_all_cli(diags.items, sources)));
+            return Err(program.rejected(diags, sources));
         }
         return Err(fmt_error(
             "error: stdin does not round-trip through the formatter",
