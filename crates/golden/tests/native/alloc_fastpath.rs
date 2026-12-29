@@ -213,9 +213,9 @@ int64_t probe_dual_entry_continuous_hold(int64_t strict_bucket_size) {
             for (int j = 0; j < sz; j++) {
                 unsigned char pat =
                     (unsigned char)((sz & 0xff) ^ (i & 0xff) ^ (j & 0xff));
-                if (s[j] != pat) { return -(sz * 100 + i); }
+                if (s[j] != pat) { return -(100 + sz * K + i); }
                 if (a[j] != (unsigned char)(pat ^ 0xA5)) {
-                    return -(1000 + sz * 10 + i);
+                    return -(1000 + sz * K + i);
                 }
             }
         }
@@ -234,9 +234,9 @@ int64_t probe_dual_entry_continuous_hold(int64_t strict_bucket_size) {
                 if (sz <= 128) {
                     int idx = sz == 0 ? 0 : (int)(((size_t)sz - 1) >> 4);
                     size_t b = BUCKETS[idx];
-                    // `GC_generic_malloc_many` falls back once to
-                    // `GC_generic_malloc_inner(b, k)` (adding 1 granule) on
-                    // the allocation that triggers heap expansion.
+                    // When `GC_allochblk` fails, `GC_generic_malloc_many`
+                    // falls back to single-block `GC_generic_malloc_inner`
+                    // (adding 1 granule) to collect or expand the heap.
                     if (ss == b + 16) { sz_scan_exp++; scan_expanded++; }
                     else if (ss != b) { return -2000 - sz; }
                     if (aa == b + 16) { sz_atom_exp++; atom_expanded++; }
@@ -253,7 +253,7 @@ int64_t probe_dual_entry_continuous_hold(int64_t strict_bucket_size) {
         if (sz_scan_exp > 1) { return -2500 - sz; }
         if (sz_atom_exp > 1) { return -3500 - sz; }
     }
-    if (scan_expanded > 8 || atom_expanded > 8) { return -7000; }
+    if (scan_expanded > 8 || atom_expanded > 8) { return -8000; }
     void *all[2 * N * K];
     int m = 0;
     for (int sz = 0; sz < N; sz++) {

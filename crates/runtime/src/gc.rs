@@ -76,11 +76,10 @@ unsafe extern "C" {
         old_client_data: *mut *mut c_void,
     );
     // The custom-kind entry points behind [`alloc_fixed`] (DESIGN §5.2): a
-    // scanned and an atomic kind, each with its own free list, so that a
-    // fixed-size struct or heap union variant block fits its request exactly
-    // (no `GC_all_interior_pointers` padding byte) and the common sizes can
-    // be served from a per-size free list without going back into
-    // `GC_malloc_kind` on every call.
+    // scanned and an atomic kind, each with its own free list, so that bulk
+    // refills via `GC_generic_malloc_many` avoid the `GC_all_interior_pointers`
+    // trailing byte and serve common sizes from a per-size free list without
+    // calling `GC_malloc_kind` on every allocation.
     #[cfg(not(test))]
     fn GC_new_kind(
         free_list: *mut *mut c_void,
@@ -546,12 +545,13 @@ unsafe fn stressed(size: usize, atomic: bool) -> *mut c_void {
 //
 // Two custom Boehm kinds — one scanned, one atomic — paired with an eight-
 // entry per-size free list (`BUCKET_SIZES = [16, 32, 48, 64, 80, 96, 112,
-// 128]`, `idx = (size.max(1) - 1) >> 4`). The custom kinds skip the one
-// trailing byte Boehm appends under `GC_all_interior_pointers = 1`, so a
-// 16-byte struct occupies 16 and not 32 bytes (DESIGN §5.2;
-// `bench/binary_trees` goes from ~2.4 s / 65 MB to ~1.3 s / 37 MB). A
-// request above 128 bytes goes through `GC_malloc_kind`, which keeps
-// Boehm's trailing byte there.
+// 128]`, `idx = (size.max(1) - 1) >> 4`). Bulk refills through
+// `GC_generic_malloc_many` skip the trailing byte Boehm appends under
+// `GC_all_interior_pointers = 1`, so a 16-byte struct normally occupies 16
+// bytes instead of 32 (DESIGN §5.2). Requests above 128 bytes go through
+// `GC_malloc_kind`, and any single-block fallback inside
+// `GC_generic_malloc_many` goes through `GC_generic_malloc_inner`; both keep
+// Boehm's trailing byte.
 //
 // Chain safety: the collector does not scan an atomic block (the chain's
 // next-pointers would otherwise be invisible to it), and an incremental
@@ -826,7 +826,8 @@ unsafe fn pop_or_refill(
         // SAFETY: `kind` is a published custom kind id.
         return unsafe { GC_malloc_kind(size, kind) };
     }
-    // SAFETY: fills `*head` with a chain of `lb`-byte blocks, or leaves
+    // SAFETY: fills `*head` with a NULL-terminated chain of blocks of at
+    // least `lb` bytes (or a single `>= lb`-byte fallback block), or leaves
     // it null on failure; `lb` is 16-byte aligned (asserted above).
     unsafe { GC_generic_malloc_many(lb, kind, head) };
     let p = unsafe { *head };
@@ -871,15 +872,13 @@ unsafe fn fixed_stressed_inner(size: usize, atomic: bool) -> *mut c_void {
 
 /// Allocates a `size`-byte block through the fixed-size fast path. The
 /// scanned custom kind serves `atomic == false`, the atomic one serves
-/// `atomic == true`. Bucketed requests (`size <= 128`) come back with
-/// `GC_size == BUCKET_SIZES[idx]` on normal bulk refills from
-/// `GC_generic_malloc_many`; on the single allocation where `GC_allochblk`
-/// fails and `GC_generic_malloc_many` falls back internally to
-/// `GC_generic_malloc_inner(bucket_lb, kind)` to expand the heap or collect,
-/// that one block may be padded by one granule (`BUCKET_SIZES[idx] + 16`),
-/// after which subsequent refills return exact `BUCKET_SIZES[idx]` blocks.
-/// Above the top bucket, or when the cache is off or a guard fails,
-/// `GC_malloc_kind` serves the request directly.
+/// `atomic == true`. For bucketed requests (`size <= 128`), each successful
+/// bulk refill from `GC_generic_malloc_many` returns exact `BUCKET_SIZES[idx]`
+/// blocks; whenever `GC_allochblk` fails, `GC_generic_malloc_many` falls back
+/// internally to a single `GC_generic_malloc_inner(bucket_lb, kind)` block
+/// that may be padded by one granule (`BUCKET_SIZES[idx] + 16`). Above the
+/// top bucket, or when the cache is off or a guard fails, `GC_malloc_kind`
+/// serves the request directly.
 ///
 /// Returns null on OOM, which [`crate::ty_alloc_fixed`] turns into a
 /// panic. Under the pressure mode (DESIGN §5.1.1) every call goes
