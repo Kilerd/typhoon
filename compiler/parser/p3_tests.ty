@@ -308,6 +308,10 @@ fn test_next_arm_is_found() {
         ("0 => a 1 => b 2 =>\nc,", [f"{comma} `1`", f"{comma} `2`"]),
         ("0 => {} 1 =>\n3,", [f"{block} `1`"]),
         ("0 1 =>\n3,", ["expected `=>` after the pattern, found `1`"]),
+        # What is no pattern is a part of the mistake, and not another one.
+        ("0 case =>\n3,", ["expected `=>` after the pattern, found `case`"]),
+        ("0 - if c\nand a =>\n3,", ["expected `=>` after the pattern, found `-`"]),
+        ("0 if c case =>\n3,", ["expected `=>` after the guard, found `case`"]),
         ("0\n1 =>\n3,", ["expected `=>` after the pattern, found `1`"]),
         ("0 if c d =>\n3,", ["expected `=>` after the guard, found `d`"]),
         ("0 => => 3,", ["expected an expression or `{` after `=>`, found `=>`"]),
@@ -319,11 +323,13 @@ fn test_next_arm_is_found() {
         ("0 1 => { a b }, 2\n| 3 => c,", ["expected `=>` after the pattern, found `1`"]),
         ("0 1 => { f(a, b c) }, 2\n| 3 => c,", ["expected `=>` after the pattern, found `1`"]),
         ("0 1 => {} 2] , 3 4 => { a b }", ["expected `=>` after the pattern, found `1`"]),
+        ("0 1 => { a } {1}, 2;", ["expected `=>` after the pattern, found `1`"]),
         ("0 1 => { f({a}, b) }", ["expected `=>` after the pattern, found `1`"]),
         ("0 {a}, 1 => {b}", ["expected `=>` after the pattern, found `{`"]),
         ("0 {a}, 1 2 => {b}", ["expected `=>` after the pattern, found `{`", "expected `=>` after the pattern, found `2`"]),
         ("0 1(match a { _ => {} }), 2 => { a b }", ["expected `=>` after the pattern, found `1`"]),
         ("0 => {} 1 => { a b }, 2 3 => c,", [f"{block} `1`", "expected `=>` after the pattern, found `3`"]),
+        ("0 => {} return {1}, 2;", [f"{block} `return`"]),
         ("case 0 => { a b }", ["`case` is not used in `match`"]),
         ("case\n0 => { a b }", ["`case` is not used in `match`", b_in_block]),
         # After a guard they are not: no arm had one before it could have a value.
@@ -399,6 +405,19 @@ fn test_statements_are_skipped() {
         ("break, 1 => (2,\n3),", "break"),
         ("let x, 1 =>\n3,", "let"),
         ("while a, 1 =>\n3,", "while"),
+        # A `,` may be part of the value, and the `}` before it the end of a `dict` or a `set`.
+        ("return {1}, 2;", "return"),
+        ("return {1: 2}, 3;", "return"),
+        ("return a, {1}, {2}, 3;", "return"),
+        ("return if a { 1 } else { 2 }, 3;", "return"),
+        ("return match a { _ => 1 }, 3;", "return"),
+        ("let x = {1}, 2;", "let"),
+        ("return {1}, 2", "return"),
+        ("return a, b", "return"),
+        ("return a, b,", "return"),
+        ("return a, b\n-1 => c,", "return"),
+        ("return a\n+ b, c,", "return"),
+        ("let x = a, b,", "let"),
     ] {
         let (written, word) = row;
         let found = messages(reports(f" match n {{ 0 => {written}\n_ => }} "));
@@ -413,7 +432,11 @@ fn test_statements_are_skipped() {
     for row in [
         ("return a; 1 2 => b,", "return", pattern),
         ("return a, 1 => { b c }", "return", block),
+        ("return {1}, 2; 1 2 => b", "return", pattern),
+        ("return {1}, 1 => { b c }", "return", block),
+        ("return a\n+ b, 1\nif c => { b c }", "return", block),
         ("for a in b {}, 1 2 => {}", "for", pattern),
+        ("while a {}, 1 2 => {}", "while", pattern),
         ("for a in b\n.c {}, 1 2 => {}", "for", pattern),
         ("break, 1\n| 3 => a, 1 2 => {}", "break", pattern),
         ("return a\n+ b, 1 2 => {}", "return", pattern),
@@ -429,7 +452,7 @@ fn test_statements_are_skipped() {
         check_lines(found, [f"`{word}` {statement}", next], f"after `=> {written}`");
     }
     # The `match` or the file may end anywhere in it.
-    for written in ["let", "let x", "let x: int =", "return", "return a", "break", "for a", "while"] {
+    for written in ["let", "let x", "let x: int =", "return", "return a, b", "break", "for a", "while"] {
         let word = written.split(" ")[0];
         let after = messages(reports(f" match n {{ 0 => {written} }} let = 1; "));
         check_lines(
@@ -639,10 +662,12 @@ fn test_deep_mistakes() {
     for count in range(MAX_NESTING - 3, MAX_NESTING + 2) {
         let opened = "".join(["(" for _ in range(count)]);
         let deep = opened + "2" + opened.replace("(", ")");
+        let deep_lines = deep.replace("(", "(\n");
         for row in [
             (f"match n {{ 0 => return {deep}, }}", statement),
             (f"match n {{ 0 => return {deep}\n }}", statement),
             (f"match n {{ 0 => return {deep}, 1\n | 2 => a }}", statement),
+            (f"match n {{ 0 => return {deep_lines} }}", statement),
             (f"match n {{ 0 => return g({{1: [{deep}, a]}}, b), }}", statement),
             (f"match n {{ 0 => let x =\n{deep};\n }}", statement.replace("return", "let")),
             (f"if let 1 = a and {deep} {{ }}", "`and` cannot follow the value of `if let`"),

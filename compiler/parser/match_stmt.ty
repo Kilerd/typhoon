@@ -419,6 +419,8 @@ fn find_next_arm(p: Parser, blocks: bool) -> bool | None {
         return False;
     }
     let mut depth = 0;
+    # Whether the next `{` opens a block, and not a `dict` or a `set`.
+    let mut block = p.at(TokenKind.LBrace) or p.at(TokenKind.For) or p.at(TokenKind.While);
     for i in range(p.pos, len(p.tokens)) {
         let kind = p.tokens[i].kind;
         if depth == 0 {
@@ -438,6 +440,13 @@ fn find_next_arm(p: Parser, blocks: bool) -> bool | None {
                     return None;
                 }
                 depth -= 1;
+                if depth == 0 {
+                    if block and token_kind_eq(p.tokens[i + 1].kind, TokenKind.Comma) {
+                        p.pos = i + 2;
+                        return False;
+                    }
+                    block = False;
+                }
             }
             TokenKind.Semi => {
                 if depth == 0 {
@@ -449,12 +458,7 @@ fn find_next_arm(p: Parser, blocks: bool) -> bool | None {
                     p.pos = i;
                     return True;
                 }
-            }
-            TokenKind.Comma => {
-                if depth == 0 and token_kind_eq(p.tokens[i - 1].kind, TokenKind.RBrace) {
-                    p.pos = i + 1;
-                    return False;
-                }
+                block = block or depth == 0;
             }
             _ => {}
         }
@@ -463,7 +467,8 @@ fn find_next_arm(p: Parser, blocks: bool) -> bool | None {
 }
 
 # Whether an arm reads to its `=>` from the token `start` on, which starts its pattern, with
-# `pattern`, or its guard. Never within another read without reports: each one around it would
+# `pattern`, or its guard. A pattern with a mistake does not count: what starts there may be a part
+# of the mistake before it. Never within another read without reports: each one around it would
 # double the work, and nobody sees the difference.
 fn reads_to_arrow(p: Parser, start: int, pattern: bool, blocks: bool) -> bool {
     if p.is_silenced() {
@@ -471,11 +476,8 @@ fn reads_to_arrow(p: Parser, start: int, pattern: bool, blocks: bool) -> bool {
     }
     let cp = p.save_checkpoint();
     p.pos = start;
+    let started = not pattern or reads_pattern(p);
     p.enter_speculate();
-    if pattern {
-        let _ = parse_or_pattern(p);
-    }
-    let started = p.pos > start or not pattern;
     let guarded = p.at(TokenKind.If);
     let _ = parse_guard(p);
     let found = started
@@ -679,13 +681,20 @@ fn without_pattern(p: Parser, expr: Expr, start: int) -> Expr {
 
 # Whether the tokens from `start` up to the current one are a pattern without a mistake.
 fn is_pattern_from(p: Parser, start: int) -> bool {
-    let (cp, diags) = (p.save_checkpoint(), p.diags);
-    p.diags = diag_types.DiagnosticBag.new();
+    let cp = p.save_checkpoint();
     p.pos = start;
-    let _ = parse_or_pattern(p);
-    let found = p.pos == cp.pos and p.diags.len() == 0;
-    p.diags = diags;
+    let found = reads_pattern(p) and p.pos == cp.pos;
     p.restore_checkpoint(cp);
+    return found;
+}
+
+# Reads a pattern, and reports nothing: whether it is one without a mistake.
+fn reads_pattern(p: Parser) -> bool {
+    let diags = p.diags;
+    p.diags = diag_types.DiagnosticBag.new();
+    let _ = parse_or_pattern(p);
+    let found = p.diags.len() == 0;
+    p.diags = diags;
     return found;
 }
 
@@ -756,7 +765,9 @@ fn reject_arm_statement(p: Parser, written: str) -> bool {
     return skip_arm_rest(p, True);
 }
 
-# Goes back to the end of the statement at `cp`, which has no `;`: to that of its value, if any. A
+# Goes back to the end of the statement at `cp`, which has no `;`: to that of its value, if any. That
+# may be a tuple without parentheses. One that stops within a line took a part of the next arm, so
+# then its first item is the value, unless it took a whole pattern, up to the guard or the `=>`. A
 # loop ends with its block, and nothing after that was skipped.
 fn unskip_after_statement(p: Parser, cp: Checkpoint) {
     let first = p.tokens[cp.pos].kind;
@@ -775,7 +786,16 @@ fn unskip_after_statement(p: Parser, cp: Checkpoint) {
         }
         has_value = p.eat(TokenKind.Eq);
     }
-    if has_value {
+    if not has_value {
+        return;
+    }
+    let value = p.save_checkpoint();
+    p.enter_speculate();
+    let _ = p.parse_expr_or_bare_tuple();
+    let _ = p.end_silent_read(cp);
+    let after_pattern = p.at(TokenKind.If) or p.at(TokenKind.FatArrow);
+    if not (after_pattern or p.line_start() or p.at(TokenKind.RBrace) or p.at_eof()) {
+        p.restore_checkpoint(value);
         p.enter_speculate();
         let _ = p.parse_expr();
         let _ = p.end_silent_read(cp);
