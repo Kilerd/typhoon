@@ -143,11 +143,10 @@ int64_t probe_stress_count_atom(int64_t n) {
 
 struct FixedChainNode { int64_t marker; struct FixedChainNode *tail; };
 
-/// Build a scanned 16-byte tail-pointer chain, walk it across a
-/// forced `GC_gcollect`. Asserts `sizeof(Node) == 16`,
-/// `offsetof(Node, tail) == 8`, `GC_size == 16` at head/middle/tail,
-/// `GC_get_gc_no` strictly advanced, exact node count. Returns the
-/// marker sum on success, a negative sentinel per failing assert.
+/// Build a scanned 16-byte tail-pointer chain across a forced GC.
+/// Asserts layout, `GC_get_gc_no` advanced, exact count, every node's
+/// `GC_size` is 16 (or 32 on a single-block heap-expansion fallback
+/// inside `GC_generic_malloc_many`), and at most 4 nodes fell back.
 int64_t probe_scanned_chain_survival(int64_t n) {
     if (sizeof(struct FixedChainNode) != 16) { return -1; }
     if (offsetof(struct FixedChainNode, tail) != 8) { return -2; }
@@ -155,18 +154,20 @@ int64_t probe_scanned_chain_survival(int64_t n) {
         (struct FixedChainNode *)ty_alloc_fixed(sizeof(struct FixedChainNode));
     head->marker = 0; head->tail = NULL;
     struct FixedChainNode *cur = head;
-    struct FixedChainNode *mid = NULL;
     for (int64_t i = 1; i < n; i++) {
         struct FixedChainNode *next =
             (struct FixedChainNode *)ty_alloc_fixed(sizeof(struct FixedChainNode));
         next->marker = i; next->tail = NULL;
         cur->tail = next;
         cur = next;
-        if (i == n / 2) { mid = next; }
     }
-    if (GC_size(head) != 16) { return -3; }
-    if (mid != NULL && GC_size(mid) != 16) { return -4; }
-    if (GC_size(cur) != 16) { return -5; }
+    int64_t expanded = 0;
+    for (struct FixedChainNode *p = head; p != NULL; p = p->tail) {
+        size_t sz = GC_size(p);
+        if (sz == 32) { expanded++; }
+        else if (sz != 16) { return -3; }
+    }
+    if (expanded > 4) { return -4; }
     unsigned long gc_no_before = GC_get_gc_no();
     GC_gcollect();
     if (GC_get_gc_no() <= gc_no_before) { return -6; }
@@ -180,13 +181,11 @@ int64_t probe_scanned_chain_survival(int64_t n) {
     return sum;
 }
 
-/// Continuous sweep 0..=129, both entry points, 4 live blocks per
-/// (size, kind). Writes a per-(sz, slot, byte) XOR byte and reads it
-/// back on every block, plus a pairwise-distinct check over all `2 *
-/// 130 * 4` addresses. `strict_bucket_size != 0` asserts exact bucket
-/// `GC_size`; under `TYPHOON_GC_STRESS` the alloc goes through
-/// `GC_malloc_kind` which may pad, so the pass drops to `>= max(sz,
-/// 1)`. 1 on success, negative on fail.
+/// Continuous sweep 0..=129, both kinds, 4 live blocks per (size, kind).
+/// Checks per-byte XOR data, pairwise distinctness, and `GC_size` (exact
+/// bucket or `bucket + 16` on a bounded `GC_generic_malloc_many` heap-
+/// expansion fallback when `strict_bucket_size != 0`; `>= max(sz, 1)` under
+/// `TYPHOON_GC_STRESS`). Returns 1 on success, negative on failure.
 int64_t probe_dual_entry_continuous_hold(int64_t strict_bucket_size) {
     enum { N = 130, K = 4 };
     void *scan[N][K];
@@ -214,24 +213,34 @@ int64_t probe_dual_entry_continuous_hold(int64_t strict_bucket_size) {
             for (int j = 0; j < sz; j++) {
                 unsigned char pat =
                     (unsigned char)((sz & 0xff) ^ (i & 0xff) ^ (j & 0xff));
-                if (s[j] != pat) { return -(sz * 100 + i); }
+                if (s[j] != pat) { return -(100 + sz * K + i); }
                 if (a[j] != (unsigned char)(pat ^ 0xA5)) {
-                    return -(1000 + sz * 10 + i);
+                    return -(1000 + sz * K + i);
                 }
             }
         }
     }
     static const size_t BUCKETS[8] = {16, 32, 48, 64, 80, 96, 112, 128};
+    int scan_expanded = 0;
+    int atom_expanded = 0;
     for (int sz = 0; sz < N; sz++) {
         size_t min_sz = sz == 0 ? 1u : (size_t)sz;
+        int sz_scan_exp = 0;
+        int sz_atom_exp = 0;
         for (int i = 0; i < K; i++) {
             size_t ss = GC_size(scan[sz][i]);
             size_t aa = GC_size(atom[sz][i]);
             if (strict_bucket_size) {
                 if (sz <= 128) {
                     int idx = sz == 0 ? 0 : (int)(((size_t)sz - 1) >> 4);
-                    if (ss != BUCKETS[idx]) { return -2000 - sz; }
-                    if (aa != BUCKETS[idx]) { return -3000 - sz; }
+                    size_t b = BUCKETS[idx];
+                    // When `GC_allochblk` fails, `GC_generic_malloc_many`
+                    // falls back to single-block `GC_generic_malloc_inner`
+                    // (adding 1 granule) to collect or expand the heap.
+                    if (ss == b + 16) { sz_scan_exp++; scan_expanded++; }
+                    else if (ss != b) { return -2000 - sz; }
+                    if (aa == b + 16) { sz_atom_exp++; atom_expanded++; }
+                    else if (aa != b) { return -3000 - sz; }
                 } else {
                     if (ss < 129) { return -4000 - sz; }
                     if (aa < 129) { return -5000 - sz; }
@@ -241,7 +250,10 @@ int64_t probe_dual_entry_continuous_hold(int64_t strict_bucket_size) {
                 if (aa < min_sz) { return -3000 - sz; }
             }
         }
+        if (sz_scan_exp > 1) { return -2500 - sz; }
+        if (sz_atom_exp > 1) { return -3500 - sz; }
     }
+    if (scan_expanded > 8 || atom_expanded > 8) { return -8000; }
     void *all[2 * N * K];
     int m = 0;
     for (int sz = 0; sz < N; sz++) {
@@ -732,13 +744,9 @@ fn main() {
     }
 }
 
-/// Continuous 0..=129 sweep on both entry points, 4 live blocks per
-/// (size, kind). The C probe writes a per-(sz, slot, byte) XOR byte
-/// and reads it back on every block, plus a pairwise-distinct check
-/// across all `2 * 130 * 4` addresses. `strict_bucket_size = 1`
-/// asserts exact bucket `GC_size`; under `TYPHOON_GC_STRESS` the
-/// alloc goes through `GC_malloc_kind` which may pad, so the pass
-/// drops to `>= max(sz, 1)`.
+/// Continuous 0..=129 sweep (4 live blocks per size/kind), verifying XOR
+/// contents, distinct addresses, and bucket sizes (allowing bounded single-
+/// block heap-expansion fallbacks inside `GC_generic_malloc_many`).
 fn continuous_sweep_holds_both_kinds_live(cc: &Compiler) {
     let source = r#"
 import std.env;
@@ -834,12 +842,8 @@ fn main() {
     );
 }
 
-/// Scanned bucket survives one `GC_gcollect` between two 16 B
-/// allocations. The normal start callback drains every head on the
-/// collection, so the second 16 B lands in an empty bucket and goes
-/// through the usual batched refill (not a mismatch fallback): first
-/// `GC_size == 16`, second's address differs. No stress, no
-/// preinstalled callback.
+/// Scanned bucket survives a forced GC: the start callback drains heads so
+/// the next 16 B refills cleanly (first `GC_size == 16`, distinct address).
 fn scanned_bucket_chain_survives_cross_gc(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -863,10 +867,9 @@ fn main() { print(gc_probe.probe_atomic_cross_gc()); }
     run_args(&binary, &[]).assert_is(0, b"161\n", b"");
 }
 
-/// 1024-node scanned chain across a forced GC. The C probe asserts
-/// `sizeof(Node) == 16`, `offsetof(Node, tail) == 8`, `GC_size ==
-/// 16` at head/middle/tail, `GC_get_gc_no` advanced, exact node
-/// count 1024 and sum `523776`.
+/// 1024-node scanned chain across a forced GC: asserts layout, `GC_size`
+/// (16 B, allowing at most 4 heap-expansion fallbacks at 32 B), `gc_no`
+/// advance, node count 1024, and sum `523776`.
 fn scanned_chain_walk_survives_internal_collection(cc: &Compiler) {
     let source = r#"
 @link("probe.o")
@@ -877,14 +880,9 @@ fn main() { print(gc_probe.probe_scanned_chain_survival(1024)); }
     run_args(&binary, &[]).assert_is(0, b"523776\n", b"");
 }
 
-/// Swap-callback safety. Runs twice in independent subprocesses,
-/// one per `first_kind`. The C probe restores the original callback
-/// FIRST (right after the dummy-callback collection), THEN does the
-/// first `fresh` 16 B request on `first_kind`: the chain still holds
-/// a stale head whose `gc_no_slot` is behind the just-bumped counter,
-/// so the mismatch guard discards it and the request must land via
-/// single-block `GC_malloc_kind` (strictly `GC_size == 32` under
-/// `GC_all_interior_pointers = 1`).
+/// Swap-callback safety (one subprocess per `first_kind`): restores the
+/// original callback after a dummy-callback GC so the next 16 B request
+/// sees a stale `gc_no_slot` and falls back to `GC_malloc_kind` (32 B).
 fn callback_swap_sequence_safe_under_cache_fallback(cc: &Compiler) {
     let source = r#"
 import std.env;
