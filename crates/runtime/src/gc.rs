@@ -872,10 +872,14 @@ unsafe fn fixed_stressed_inner(size: usize, atomic: bool) -> *mut c_void {
 /// Allocates a `size`-byte block through the fixed-size fast path. The
 /// scanned custom kind serves `atomic == false`, the atomic one serves
 /// `atomic == true`. Bucketed requests (`size <= 128`) come back with
-/// `GC_size == BUCKET_SIZES[idx]` when the per-size cache is on; above
-/// the top bucket, and whenever the cache is off or a run-time guard
-/// has failed, `GC_malloc_kind` serves the request directly (still on
-/// the custom kind, so still no padding for sizes `0..bucket - 1`).
+/// `GC_size == BUCKET_SIZES[idx]` on normal bulk refills from
+/// `GC_generic_malloc_many`; on the single allocation where `GC_allochblk`
+/// fails and `GC_generic_malloc_many` falls back internally to
+/// `GC_generic_malloc_inner(bucket_lb, kind)` to expand the heap or collect,
+/// that one block may be padded by one granule (`BUCKET_SIZES[idx] + 16`),
+/// after which subsequent refills return exact `BUCKET_SIZES[idx]` blocks.
+/// Above the top bucket, or when the cache is off or a guard fails,
+/// `GC_malloc_kind` serves the request directly.
 ///
 /// Returns null on OOM, which [`crate::ty_alloc_fixed`] turns into a
 /// panic. Under the pressure mode (DESIGN §5.1.1) every call goes
