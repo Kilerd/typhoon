@@ -162,6 +162,7 @@ fn check_name(
         return None;
     }
     let declared = c.fn_state.locals[id].ty;
+    c.note_local(id, name.span, declared);
     if declared == types_defs.TYPE_ERROR {
         let _ = c.check_expr(aug.value);
         return None;

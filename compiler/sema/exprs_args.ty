@@ -158,6 +158,7 @@ fn keyword_parameter(
         if callee.params[index].name != text {
             continue;
         }
+        c.note_declared(name.span, callee.params[index].span);
         if matched.slots[index] is None {
             return index;
         }

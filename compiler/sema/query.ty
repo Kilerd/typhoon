@@ -1,0 +1,385 @@
+# What an editor can ask about a program: which names are where, and what they mean.
+#
+# The checker writes an index while it checks, when its caller gives it one, and never
+# reads it: with an index or without one, it finds the same and lowers the same. Types
+# are kept as text, since the checker takes types back that only a check needed.
+
+import ast.types.Path;
+import diag.source_map.SourceMap;
+import lexer.cursor;
+
+pub enum SymbolKind {
+    Local
+    Param
+    Function
+    Method
+    Struct
+    Union
+    Enum
+    Variant
+    Field
+    Trait
+    Const
+    Extern
+    Module
+    TypeParam
+    Descriptor
+    Builtin
+}
+
+pub struct Symbol {
+    kind: SymbolKind
+    # What it is in one line, or nothing if `head` says it.
+    detail: str
+    # The declared type of a variable or a parameter, unless there is a mistake in it.
+    ty: str | None
+    # What is shown of a declaration: all of it, or a function up to its body.
+    head: tuple<int, int, int> | None
+    # The name where it is declared. What is built in is declared nowhere.
+    at: tuple<int, int, int> | None
+}
+
+impl Symbol {
+    # Something with the declaration `head`, in which `at` is its name.
+    pub fn declared(
+        kind: SymbolKind,
+        at: tuple<int, int, int>,
+        head: tuple<int, int, int>,
+    ) -> Self {
+        return Symbol(kind=kind, detail="", ty=None, head=head, at=at);
+    }
+
+    # Something that no source file declares.
+    pub fn builtin(detail: str) -> Self {
+        return Symbol(kind=SymbolKind.Builtin, detail=detail, ty=None, head=None, at=None);
+    }
+
+    # Whether what this is depends on the instance of a generic item it is found in.
+    pub fn is_of_instance(self) -> bool {
+        match self.kind {
+            SymbolKind.Local | SymbolKind.Param => { return True; }
+            SymbolKind.Method | SymbolKind.Variant | SymbolKind.Field => { return True; }
+            _ => { return False; }
+        }
+    }
+}
+
+# A name that means something.
+pub struct Use {
+    # One identifier in the source.
+    span: tuple<int, int, int>
+    symbol: int
+    # The type of the value that is read here, when it is not the declared one.
+    ty: str | None
+    # The instance of a generic item that this was found in, such as `id<str>`.
+    instance: str | None
+}
+
+# What the code that is being checked is to the program. The same source may be checked
+# many times over.
+pub union Recording {
+    # What the source says: a declaration, the body of a plain function, or the check of a
+    # generic item where it is defined.
+    Definition
+    # An instance that the program uses.
+    Instance(str)
+    # Code that is only checked to find mistakes in it, and then forgotten.
+    Off
+}
+
+# An item in which type parameters or `Self` have a meaning, from `start` to `end`.
+pub struct TypeScope {
+    start: int
+    end: int
+    # The scope it is in, or -1.
+    parent: int
+    names: dict<str, int>
+    # What `Self` is in an `impl` block. The path is a key once names are resolved.
+    target: Path | None
+}
+
+impl TypeScope {
+    fn knows(self, name: str) -> bool {
+        return name in self.names or (name == "Self" and self.target is not None);
+    }
+}
+
+# Which symbols there are, while the program is checked. `by_key` has the items by their
+# keys, and their members below them: `geo.Point#x`, `geo.Shape#Circle` and
+# `geo.Shape#Circle#radius`. What is built in goes by `builtin len`. `modules` are by their
+# numbers, and `by_name` has everything with a declaration, by the place of its name.
+#
+# `locals` are by the place of the name and the instance, which is empty in a definition.
+# `seen` tells which entry of `uses` a name has, and whether a definition made it.
+pub struct Tables {
+    by_key: dict<str, int>
+    modules: dict<int, int>
+    by_name: dict<int, int>
+    locals: dict<tuple<int, str>, int>
+    seen: dict<int, tuple<int, bool>>
+    scopes: dict<int, list<TypeScope>>
+}
+
+fn no_tables() -> Tables {
+    return Tables(by_key={}, modules={}, by_name={}, locals={}, seen={}, scopes={});
+}
+
+# Where `span` begins, as one number. Two names never begin at the same place.
+fn place(span: tuple<int, int, int>) -> int {
+    return (span[0] << 40) + span[1];
+}
+
+pub struct QueryIndex {
+    # What is being checked.
+    sources: SourceMap
+    symbols: list<Symbol>
+    # The files whose names are recorded, or `None` for all of them. What they mean may be
+    # in any other.
+    files: set<int> | None
+    # The names of each file, none of which overlap.
+    uses: dict<int, list<Use>>
+    recording: Recording
+    tables: Tables
+}
+
+impl QueryIndex {
+    # An index of a program whose sources are in `sources`. `files` as in the struct.
+    pub fn new(sources: SourceMap, files: set<int> | None) -> Self {
+        return QueryIndex(
+            sources=sources,
+            symbols=[],
+            files=files,
+            uses={},
+            recording=Recording.Definition,
+            tables=no_tables(),
+        );
+    }
+
+    # ---- Asking ----
+
+    # Whether the names of `file` were recorded.
+    pub fn has(self, file: int) -> bool {
+        let files = self.files;
+        return if files is None { True } else { file in files };
+    }
+
+    # The name at the byte `offset` of `file`, or that ends there.
+    pub fn use_at(self, file: int, offset: int) -> Use | None {
+        let uses = self.uses.get(file);
+        if uses is None {
+            return None;
+        }
+        for found in uses {
+            if found.span[1] <= offset and offset <= found.span[2] {
+                return found;
+            }
+        }
+        return None;
+    }
+
+    # ---- Recording ----
+
+    # Whether what is being checked is part of the program.
+    pub fn is_on(self) -> bool {
+        match self.recording {
+            Recording.Off => { return False; }
+            _ => { return True; }
+        }
+    }
+
+    # The instance that is being checked, if it is one.
+    fn instance(self) -> str | None {
+        match self.recording {
+            Recording.Instance(name) => { return name; }
+            _ => { return None; }
+        }
+    }
+
+    # Whether a use at `span` would be kept. A definition says more than an instance does,
+    # and so takes its place. Otherwise the first use stays, which has the types of the
+    # first instance.
+    #
+    # A qualified name is one identifier for the checker, `alias.Item`, whose two parts
+    # were recorded when they were made one. What is no identifier in the source is left
+    # out, so that no two uses overlap.
+    pub fn wants(self, span: tuple<int, int, int>) -> bool {
+        if not self.has(span[0]) {
+            return False;
+        }
+        let known = self.tables.seen.get(place(span));
+        if known is not None {
+            return not known[1] and self.instance() is None;
+        }
+        return self.is_name(span);
+    }
+
+    # Whether the source has one identifier at `span`.
+    fn is_name(self, span: tuple<int, int, int>) -> bool {
+        let file = self.sources.get_file(span[0]);
+        if file is None {
+            return False;
+        }
+        let (raw, start, end) = (file.raw, span[1], span[2]);
+        if start >= end or end > len(raw) or not cursor.is_ident_start(raw[start]) {
+            return False;
+        }
+        for at in range(start + 1, end) {
+            if not cursor.is_ident_continue(raw[at]) {
+                return False;
+            }
+        }
+        return True;
+    }
+
+    # Records that the name at `span`, which `wants` has said yes to, means `symbol`. It is
+    # read as a `ty` if that is not its declared type.
+    pub fn add_use(self, span: tuple<int, int, int>, symbol: int, ty: str | None) {
+        let file = span[0];
+        if file not in self.uses {
+            self.uses[file] = [];
+        }
+        let uses = self.uses[file];
+        let instance = self.instance();
+        let found = Use(span=span, symbol=symbol, ty=ty, instance=instance);
+        let known = self.tables.seen.get(place(span));
+        if known is None {
+            self.tables.seen[place(span)] = (len(uses), instance is None);
+            uses.append(found);
+        } else {
+            self.tables.seen[place(span)] = (known[0], True);
+            uses[known[0]] = found;
+        }
+    }
+
+    pub fn add_symbol(self, symbol: Symbol) -> int {
+        self.symbols.append(symbol);
+        return len(self.symbols) - 1;
+    }
+
+    # Adds something that the source declares with the name at `at`.
+    pub fn name(self, symbol: Symbol, at: tuple<int, int, int>) -> int {
+        let id = self.add_symbol(symbol);
+        self.tables.by_name[place(at)] = id;
+        return id;
+    }
+
+    # The same, for a name that means this where it is declared, too.
+    pub fn declare(self, symbol: Symbol, at: tuple<int, int, int>) -> int {
+        let id = self.name(symbol, at);
+        if self.wants(at) {
+            self.add_use(at, id, None);
+        }
+        return id;
+    }
+
+    # The item or member `key`.
+    pub fn with_key(self, key: str) -> int | None {
+        return self.tables.by_key.get(key);
+    }
+
+    # Lets `key` mean `symbol`. The first of a repeated name wins, as for the checker.
+    pub fn set_key(self, key: str, symbol: int) {
+        if key not in self.tables.by_key {
+            self.tables.by_key[key] = symbol;
+        }
+    }
+
+    # The module with the number `module`, whose path is `path`. One without a source gets
+    # here when it is imported.
+    pub fn module(self, module: int, path: str) -> int {
+        let known = self.tables.modules.get(module);
+        if known is not None {
+            return known;
+        }
+        let id = self.add_symbol(Symbol.builtin(f"module {path}"));
+        self.tables.modules[module] = id;
+        return id;
+    }
+
+    # Adds the module with the number `module`, which `file` has.
+    pub fn add_module(self, module: int, path: str, file: int) {
+        let id = self.module(module, path);
+        self.symbols[id].kind = SymbolKind.Module;
+        self.symbols[id].at = (file, 0, 0);
+    }
+
+    # What is declared with the name at `at`.
+    pub fn named_at(self, at: tuple<int, int, int>) -> int | None {
+        return self.tables.by_name.get(place(at));
+    }
+
+    # The variable or parameter with the name at `at`, as the code that is being checked
+    # knows it.
+    pub fn local_at(self, at: tuple<int, int, int>) -> int | None {
+        return self.tables.locals.get(self.local_key(at));
+    }
+
+    pub fn add_local(self, at: tuple<int, int, int>, symbol: Symbol) -> int {
+        let id = self.add_symbol(symbol);
+        self.tables.locals[self.local_key(at)] = id;
+        return id;
+    }
+
+    fn local_key(self, at: tuple<int, int, int>) -> tuple<int, str> {
+        let found = self.instance();
+        let instance = if found is None { "" } else { found };
+        return (place(at), instance);
+    }
+
+    # ---- Type parameters ----
+
+    # Adds a scope of `file`, which must come after those that begin before it.
+    pub fn add_scope(self, file: int, scope: TypeScope) -> int {
+        if file not in self.tables.scopes {
+            self.tables.scopes[file] = [];
+        }
+        self.tables.scopes[file].append(scope);
+        return len(self.tables.scopes[file]) - 1;
+    }
+
+    # The innermost scope around `at` that has a meaning for the type parameter `name`, or
+    # for `Self`.
+    pub fn scope_of(self, at: tuple<int, int, int>, name: str) -> TypeScope | None {
+        let scopes = self.tables.scopes.get(at[0]);
+        if scopes is None {
+            return None;
+        }
+        let (mut low, mut high) = (0, len(scopes));
+        while low < high {
+            let middle = (low + high) // 2;
+            if scopes[middle].start <= at[1] {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let mut index = low - 1;
+        while index >= 0 {
+            let scope = scopes[index];
+            if at[1] < scope.end and scope.knows(name) {
+                return scope;
+            }
+            index = scope.parent;
+        }
+        return None;
+    }
+
+    # Forgets what is only there to record more, and what no name means. An index may stay
+    # for long, and it is not to be larger than the files whose names it has.
+    pub fn finish(self) {
+        let kept: list<Symbol> = [];
+        let numbers: dict<int, int> = {};
+        for file in self.uses {
+            for found in self.uses[file] {
+                if found.symbol not in numbers {
+                    numbers[found.symbol] = len(kept);
+                    kept.append(self.symbols[found.symbol]);
+                }
+                found.symbol = numbers[found.symbol];
+            }
+        }
+        self.symbols = kept;
+        self.sources = SourceMap.new();
+        self.tables = no_tables();
+    }
+}

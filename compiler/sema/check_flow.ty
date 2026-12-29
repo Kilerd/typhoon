@@ -159,7 +159,11 @@ impl FlowChecks for Checker {
             ExprKind.Call(callee=callee, ..) => {
                 match callee.kind {
                     ExprKind.Name(name) => {
-                        return name.as_str() == "range" and self.means_builtin(name);
+                        if name.as_str() != "range" or not self.means_builtin(name) {
+                            return False;
+                        }
+                        self.note_name(name);
+                        return True;
                     }
                     _ => { return False; }
                 }

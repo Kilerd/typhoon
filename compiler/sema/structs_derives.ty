@@ -145,6 +145,7 @@ fn derivable(
     let text = name.as_str();
     let rule = if decl.is_pure_enum() { ENUM_DERIVABLE } else { DERIVABLE };
     let id = c.trait_of(name);
+    c.note_name(name);
     if id is not None {
         let builtin = BuiltinTrait.of_id(id);
         let mut body = "...";

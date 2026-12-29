@@ -156,6 +156,7 @@ fn resolve_tuple(c: Checker, args: list<int>, span: tuple<int, int, int>) -> int
 # of the standard library, or a declared struct, union or enum.
 fn resolve_declared(c: Checker, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int {
     let text = name.as_str();
+    c.note_type(name);
     if c.type_param(text) is not None {
         return c.resolve_type_param(name, args, span);
     }

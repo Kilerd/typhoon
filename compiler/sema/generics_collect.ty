@@ -127,6 +127,7 @@ impl GenericDeclarations for Checker {
 # Whether the bound `bound` of the type parameter `param` names a trait, reporting one that
 # does not.
 fn is_trait(c: Checker, bound: Ident, param: GenericParam) -> bool {
+    c.note_name(bound);
     if c.trait_of(bound) is not None {
         return True;
     }

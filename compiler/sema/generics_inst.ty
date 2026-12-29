@@ -13,6 +13,8 @@ import sema.generics_bounds;
 import sema.generics_queries;
 import sema.generics_queue;
 import sema.mod_names;
+import sema.query.Recording;
+import sema.query_notes;
 import sema.state;
 import sema.state.Checker;
 import sema.state_generics.FnTemplate;
@@ -108,7 +110,10 @@ impl Instantiation for Checker {
         let nominal = Nominal.Struct(id);
         template.instances.insert(args_key, id);
         let saved = open_instance(self, nominal, key, args, decl.generics, what, at);
+        # What the template says was recorded where it is declared.
+        let recording = self.record_as(Recording.Off);
         let (fields, defaults) = collect_decls.resolve_fields(self, decl);
+        let _ = self.record_as(recording);
         close_instance(self, nominal, key, saved);
         self.types.set_fields(id, fields);
         self.types.end_instantiation();
@@ -146,7 +151,9 @@ impl Instantiation for Checker {
         let nominal = Nominal.Enum(id);
         template.instances.insert(args_key, id);
         let saved = open_instance(self, nominal, key, args, decl.generics, what, at);
+        let recording = self.record_as(Recording.Off);
         let variants = enums.resolve_variants(self, decl);
+        let _ = self.record_as(recording);
         close_instance(self, nominal, key, saved);
         self.types.set_variants(id, variants);
         self.types.end_instantiation();
@@ -193,7 +200,9 @@ impl Instantiation for Checker {
         self.generics.env = env;
         self.generics.stack.append(Frame(what=what, at=at));
         let safe = symbols.symbol_safe(symbol);
+        let recording = self.record_as(Recording.Off);
         let sig = collect_fns.instance_sig(self, decl, nominal, what, safe);
+        let _ = self.record_as(recording);
         let stack = [frame for frame in self.generics.stack];
         let _ = self.generics.stack.pop();
         self.generics.env = saved;

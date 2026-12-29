@@ -100,6 +100,7 @@ pub fn check_descriptor_name(c: Checker, name: Ident) -> HirExpr | None {
             return c.error_expr(name.span);
         }
     }
+    c.note_descriptor(name);
     let diag = diag_types.Diagnostic.error(
         f"compile-time descriptor `{text}` cannot be used as a runtime value",
     );
@@ -203,6 +204,7 @@ pub fn resolve_descriptor_type(
     if active is None {
         return types_defs.TYPE_ERROR;
     }
+    c.note_descriptor(path.segments[0]);
     let desc = active.desc;
     if type_property(desc) != prop.as_str() {
         report_no_type_property(c, name, desc, prop);

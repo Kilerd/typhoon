@@ -23,9 +23,12 @@ impl NameReads for Checker {
         }
         let id = self.fn_state.scope.get(text);
         if id is not None {
-            return check_local_read(self, id, name);
+            let read = check_local_read(self, id, name);
+            self.note_local(id, span, read.ty);
+            return read;
         }
         let key = self.key_of(name);
+        self.note_item(name, key);
         if key in self.consts {
             return self.consts[key].value.to_expr(span);
         }

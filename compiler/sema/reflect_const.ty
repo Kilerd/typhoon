@@ -54,6 +54,7 @@ pub fn try_eval_reflect_const(c: Checker, expr: Expr) -> ConstAttempt {
                     if active is None {
                         return ConstAttempt.NotReflective;
                     }
+                    c.note_descriptor(name);
                     let desc = active.desc;
                     return ConstAttempt.Evaluated(
                         reflect_props.descriptor_property(c, text, desc, attr, expr.span),
@@ -230,6 +231,7 @@ fn type_operand(c: Checker, expr: Expr, report: bool) -> int | None {
                     if active is None {
                         return None;
                     }
+                    c.note_descriptor(name);
                     let desc = active.desc;
                     if reflect_desc.type_property(desc) != attr.as_str() {
                         return None;
@@ -251,6 +253,7 @@ fn named_type(c: Checker, name: Ident) -> int | None {
     if c.fn_state.reflect.bindings.contains(text) {
         return None;
     }
+    c.note_type(name);
     let param = c.type_param(text);
     if param is not None {
         return param;

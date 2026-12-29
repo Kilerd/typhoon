@@ -138,6 +138,7 @@ impl BranchingChecks for Checker {
             return (None, flow);
         }
         let declared = self.fn_state.locals[id].ty;
+        self.note_local(id, name.span, declared);
         let assigned_before = self.fn_state.assigned.is_maybe(id);
         let ctx = Context.Target(ty=declared, returns=False);
         let checked = self.check_branching(parts_of(value), ctx);

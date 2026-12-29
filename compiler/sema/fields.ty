@@ -54,6 +54,7 @@ impl FieldAccess for Checker {
             TypeKind.Error => {}
             TypeKind.Struct(id) => {
                 let index = self.visible_field(id, name);
+                self.note_member(name, Nominal.Struct(id), "");
                 if index is not None {
                     return (id, index);
                 }

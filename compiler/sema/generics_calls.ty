@@ -103,6 +103,7 @@ fn check_named_call(c: Checker, call: Call, at: tuple<int, int, int>) -> HirExpr
     let (text, key) = (name.as_str(), c.key_of(name));
     let is_local = c.fn_state.scope.contains(text);
     if not is_local {
+        c.note_item(name, key);
         if key in c.generics.classes {
             return check_generic_construct(c, call, key);
         }
@@ -157,6 +158,7 @@ fn check_generic_fn_call(c: Checker, call: Call, index: int) -> HirExpr {
             return c.discard_call(args, span);
         }
     }
+    c.note_params(args, decl.params);
     let slots = [Slot(name=param.name.as_str(), ty=param.ty) for param in decl.params];
     let inferred = generics_infer.infer_call(
         c,
@@ -258,6 +260,7 @@ fn check_generic_construct(c: Checker, call: Call, key: str) -> HirExpr {
     for field in decl.fields {
         slots.append(Slot(name=field.name.as_str(), ty=field.ty));
     }
+    c.note_fields_of(args, key, "");
     # The expected type, an instance of another type, takes no part.
     let inferred = generics_infer.infer_call(
         c,

@@ -97,6 +97,9 @@ impl LocalBindings for Checker {
         );
         let id = self.push_local(local, binding, assigned);
         self.fn_state.scope.bind(name, id);
+        if binding.kind != BindingKind.Hidden {
+            self.note_local(id, span, local_ty);
+        }
         return id;
     }
 

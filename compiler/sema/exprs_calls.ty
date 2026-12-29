@@ -87,6 +87,7 @@ fn call_name(
         return c.error_expr(span);
     }
     let key = c.key_of(name);
+    c.note_item(name, key);
     let entry = c.classes.get(key);
     if entry is not None {
         return c.check_construct(entry.id, callee_span, args, span);
@@ -234,6 +235,9 @@ fn struct_method_call(
     if func is None {
         # The methods of a generic struct are instantiated on first call.
         func = c.instantiate_method(nominal, name);
+    }
+    if func is not None {
+        c.note_function(name, func);
     }
     if func is None {
         check_args(c, args);

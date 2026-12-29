@@ -12,6 +12,7 @@ import sema.state.Checker;
 import sema.symbols.ConstValue;
 import sema.symbols.FieldDefault;
 import sema.types_defs.FieldInfo;
+import sema.types_defs.Nominal;
 import sema.types_names;
 
 # What a constructor builds: how a diagnostic names it, its fields and their defaults, and
@@ -56,6 +57,7 @@ impl Constructors for Checker {
             defaults=self.field_defaults(struct_id),
             at=callee_span,
         );
+        self.note_fields(args, Nominal.Struct(struct_id), "");
         let values = keyword_fields(self, callee, args, span);
         if values is None {
             return self.error_expr(span);

@@ -5,7 +5,10 @@ import sema.collect_fns;
 import sema.generics_queries;
 import sema.hir_program.HirFunction;
 import sema.protocols_synth;
+import sema.query.Recording;
+import sema.query_notes;
 import sema.state.Checker;
+import sema.state_generics.PendingBody;
 import sema.state_traits.BuiltinTrait;
 import sema.state_traits.ConformanceJob;
 import sema.traits_conform;
@@ -48,7 +51,9 @@ impl InstanceQueues for Checker {
                 self.generics.env = body.env;
                 self.generics.stack = body.stack;
                 let saved_checked = self.generics.aug.swap_checked(body.checked);
+                let recording = self.record_as(recording_of(self, body));
                 let function = self.check_function(body.decl, body.id);
+                let _ = self.record_as(recording);
                 done.append(Built(id=body.id, function=function));
                 let _ = self.generics.aug.swap_checked(saved_checked);
                 self.generics.stack = saved_stack;
@@ -57,13 +62,35 @@ impl InstanceQueues for Checker {
             }
             let job = self.traits.pending.pop_front();
             if job is not None {
+                let recording = self.record_as(Recording.Off);
                 done.append(Built(id=job.id, function=self.build_synth(job)));
+                let _ = self.record_as(recording);
                 continue;
             }
             open = not self.traits.conformance.is_empty();
         }
         return done;
     }
+}
+
+# What `body` is to the program. The queue of a check at the definition of a generic item
+# has two kinds of bodies: the methods of the type that is being checked, and instances
+# that these need, which the program may have no use for.
+fn recording_of(c: Checker, body: PendingBody) -> Recording {
+    let sig = c.sigs[body.id];
+    if not c.generics.validating {
+        return Recording.Instance(sig.name);
+    }
+    let self_ty = sig.self_ty;
+    # A function has no type, and neither has the check of one, which makes them no pair.
+    if self_ty is None {
+        return Recording.Off;
+    }
+    if body.decl.name.span in c.traits.defaults_by_span {
+        return Recording.Off;
+    }
+    let is_checked = c.types.nominal_of(self_ty) == c.generics.aug.def_check_nominal;
+    return if is_checked { Recording.Definition } else { Recording.Off };
 }
 
 # Queues the check of the traits of `nominal`, a new instance of the generic type `key`,
@@ -92,7 +119,9 @@ fn run_conformance(c: Checker) {
         }
         let saved = c.generics.stack;
         c.generics.stack = job.stack;
+        let recording = c.record_as(Recording.Off);
         traits_conform.check_traits(c, job.nominal, c.declared_traits(job.nominal));
+        let _ = c.record_as(recording);
         c.generics.stack = saved;
     }
 }

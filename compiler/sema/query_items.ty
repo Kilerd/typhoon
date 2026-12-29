@@ -1,0 +1,217 @@
+# The declarations of a program, for the index that an editor asks: every item, with its
+# fields, variants, methods and parameters.
+#
+# They are taken from the trees as they were written, before the checker makes one name of
+# each `alias.Item`. The tables of the checker do not say where a field or a variant is.
+
+import ast.items.EnumDecl;
+import ast.items.EnumKind;
+import ast.items.ExternDecl;
+import ast.items.FnDecl;
+import ast.items.ImplDecl;
+import ast.items.Item;
+import ast.items.ParsedModule;
+import ast.items.StructDecl;
+import ast.items.TraitDecl;
+import ast.items.VariantPayload;
+import ast.types.GenericParam;
+import ast.types.Ident;
+import ast.types.Path;
+import sema.query.QueryIndex;
+import sema.query.Symbol;
+import sema.query.SymbolKind;
+import sema.query.TypeScope;
+import sema.state_modules.Modules;
+
+# The walk over the declarations of the module `module`, whose source is `raw`.
+struct Walk {
+    index: QueryIndex
+    table: Modules
+    module: int
+    raw: bytes
+}
+
+# Adds the declarations of `modules`, which `table` knows by the same numbers.
+pub fn index_items(index: QueryIndex, modules: list<ParsedModule>, table: Modules) {
+    for module in range(len(modules)) {
+        let parsed = modules[module];
+        index.add_module(module, parsed.path, parsed.file);
+        let source = index.sources.get_file(parsed.file);
+        if source is None {
+            continue;
+        }
+        let walk = Walk(index=index, table=table, module=module, raw=source.raw);
+        for item in parsed.module.items {
+            walk.item(item);
+        }
+    }
+}
+
+# Where the body of a declaration begins, whose header goes on at `start` and has no
+# strings in it.
+fn body_start(raw: bytes, start: int) -> int {
+    let mut in_comment = False;
+    for at in range(start, len(raw)) {
+        if in_comment {
+            in_comment = raw[at] != 0x0A;
+        } else if raw[at] == 0x23 {
+            in_comment = True;
+        } else if raw[at] == 0x7B {
+            return at;
+        }
+    }
+    return start;
+}
+
+impl Walk {
+    fn item(self, item: Item) {
+        match item {
+            Item.Fn(decl) => {
+                let id = self.function(decl, SymbolKind.Function, True, -1);
+                self.index.set_key(self.key(decl.name), id);
+            }
+            Item.Struct(decl) => { self.struct_(decl); }
+            Item.Enum(decl) => { self.enum_(decl); }
+            Item.Trait(decl) => { self.trait_(decl); }
+            Item.Impl(decl) => { self.impl_(decl); }
+            Item.Extern(decl) => { self.extern_(decl); }
+            Item.Const(decl) => {
+                let symbol = Symbol.declared(SymbolKind.Const, decl.name.span, decl.span);
+                self.index.set_key(self.key(decl.name), self.index.declare(symbol, decl.name.span));
+            }
+        }
+    }
+
+    fn key(self, name: Ident) -> str {
+        return self.table.key(self.module, name.as_str());
+    }
+
+    # Adds the type `name`, whose declaration is at `span`, with its key and its scope.
+    fn type_(
+        self,
+        kind: SymbolKind,
+        name: Ident,
+        generics: list<GenericParam>,
+        span: tuple<int, int, int>,
+    ) -> str {
+        let head = (span[0], span[1], body_start(self.raw, name.span[2]));
+        let id = self.index.declare(Symbol.declared(kind, name.span, head), name.span);
+        let key = self.key(name);
+        self.index.set_key(key, id);
+        let names = self.type_params(generics);
+        names["Self"] = id;
+        let _ = self.open(span, -1, names, None);
+        return key;
+    }
+
+    fn type_params(self, generics: list<GenericParam>) -> dict<str, int> {
+        let names: dict<str, int> = {};
+        for param in generics {
+            let symbol = Symbol.declared(SymbolKind.TypeParam, param.name.span, param.span);
+            let id = self.index.declare(symbol, param.name.span);
+            # One that is there twice was meant the first time.
+            if param.name.as_str() not in names {
+                names[param.name.as_str()] = id;
+            }
+        }
+        return names;
+    }
+
+    fn open(
+        self,
+        span: tuple<int, int, int>,
+        parent: int,
+        names: dict<str, int>,
+        target: Path | None,
+    ) -> int {
+        let scope = TypeScope(
+            start=span[1],
+            end=span[2],
+            parent=parent,
+            names=names,
+            target=target,
+        );
+        return self.index.add_scope(span[0], scope);
+    }
+
+    # Adds a function, which is a method of the scope `parent` if that is not -1. The check
+    # of its body records its parameters. Without a body, they are what they say here.
+    fn function(self, decl: FnDecl, kind: SymbolKind, has_body: bool, parent: int) -> int {
+        let end = if has_body { decl.body.span[1] } else { decl.span[2] };
+        let head = (decl.span[0], decl.span[1], end);
+        let id = self.index.declare(Symbol.declared(kind, decl.name.span, head), decl.name.span);
+        if len(decl.generics) > 0 {
+            let _ = self.open(decl.span, parent, self.type_params(decl.generics), None);
+        }
+        for param in decl.params {
+            let symbol = Symbol.declared(SymbolKind.Param, param.name.span, param.span);
+            if has_body {
+                let _ = self.index.name(symbol, param.name.span);
+            } else {
+                let _ = self.index.declare(symbol, param.name.span);
+            }
+        }
+        return id;
+    }
+
+    fn struct_(self, decl: StructDecl) {
+        let key = self.type_(SymbolKind.Struct, decl.name, decl.generics, decl.span);
+        for field in decl.fields {
+            self.member(SymbolKind.Field, key, field.name, field.span);
+        }
+    }
+
+    fn enum_(self, decl: EnumDecl) {
+        let kind = if decl.kind == EnumKind.Union { SymbolKind.Union } else { SymbolKind.Enum };
+        let key = self.type_(kind, decl.name, decl.generics, decl.span);
+        for variant in decl.variants {
+            self.member(SymbolKind.Variant, key, variant.name, variant.span);
+            match variant.payload {
+                VariantPayload.Named(fields) => {
+                    let owner = f"{key}#{variant.name.as_str()}";
+                    for field in fields {
+                        self.member(SymbolKind.Field, owner, field.name, field.span);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    # Adds the member `name` of `owner`, which `span` declares.
+    fn member(self, kind: SymbolKind, owner: str, name: Ident, span: tuple<int, int, int>) {
+        let id = self.index.declare(Symbol.declared(kind, name.span, span), name.span);
+        self.index.set_key(f"{owner}#{name.as_str()}", id);
+    }
+
+    fn trait_(self, decl: TraitDecl) {
+        let _ = self.type_(SymbolKind.Trait, decl.name, [], decl.span);
+        for method in decl.methods {
+            let _ = self.function(method.decl, SymbolKind.Method, method.has_body, -1);
+        }
+    }
+
+    fn impl_(self, decl: ImplDecl) {
+        let names = self.type_params(decl.generics);
+        let scope = self.open(decl.span, -1, names, decl.target_name);
+        for method in decl.methods {
+            let _ = self.function(method, SymbolKind.Method, True, scope);
+        }
+    }
+
+    fn extern_(self, decl: ExternDecl) {
+        let end = body_start(self.raw, decl.name.span[2]);
+        let head = (decl.span[0], decl.span[1], end);
+        let symbol = Symbol.declared(SymbolKind.Extern, decl.name.span, head);
+        let key = self.key(decl.name);
+        self.index.set_key(key, self.index.declare(symbol, decl.name.span));
+        for func in decl.fns {
+            self.member(SymbolKind.Function, key, func.name, func.span);
+            for param in func.params {
+                let at = param.name.span;
+                let whole = (at[0], at[1], param.ty.span[2]);
+                let _ = self.index.declare(Symbol.declared(SymbolKind.Param, at, whole), at);
+            }
+        }
+    }
+}

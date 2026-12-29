@@ -1,0 +1,149 @@
+# What the self-tests of the query index share: checking a program that is held in memory,
+# and writing down what the index says about its names.
+
+import diag.source_map;
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import lexer.cursor;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.dump;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as tests;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.query.QueryIndex;
+import sema.query.Use;
+import stdsrc.mod.StdSources;
+
+pub struct Indexed {
+    index: QueryIndex
+    sources: SourceMap
+    # What was found and lowered.
+    result: str
+}
+
+fn check(files: list<tuple<str, str>>, std: StdSources, with_index: bool) -> Indexed {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let sources = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags).expect("a program");
+    if diags.has_errors() {
+        tests.fail(f"the program does not load: {diags.items[0].message}");
+    }
+    let index = QueryIndex.new(sources, None);
+    let options = CheckOptions(
+        mode=ImportMode.Program,
+        needs_main=False,
+        index=if_wanted(with_index, index),
+    );
+    let program = pipeline.check_modules(modules, std, diags, options);
+    index.finish();
+    let lines = tests.bag_lines(diags, sources, 0);
+    let result = if program is None { "\n".join(lines) } else { "\n".join(lines + [dump.dump(program)]) };
+    return Indexed(index=index, sources=sources, result=result);
+}
+
+fn if_wanted(wanted: bool, index: QueryIndex) -> QueryIndex | None {
+    return if wanted { index } else { None };
+}
+
+# Checks the program whose entry file is `main.ty`, which may have mistakes. The index
+# must change nothing, and all that it has must be the names of the source.
+pub fn index_files(label: str, files: list<tuple<str, str>>, std: StdSources) -> Indexed {
+    let found = check(files, std, True);
+    tests.check_str(found.result, check(files, std, False).result, f"{label}: with an index and without");
+    check_uses(found, label);
+    return found;
+}
+
+fn by_place(uses: list<Use>) -> list<int> {
+    return [key[1] for key in sorted([(uses[i].span[1], i) for i in range(len(uses))])];
+}
+
+# Whether `raw` is one identifier.
+fn is_name(raw: bytes) -> bool {
+    if len(raw) == 0 or not cursor.is_ident_start(raw[0]) {
+        return False;
+    }
+    for b in raw {
+        if not cursor.is_ident_continue(b) {
+            return False;
+        }
+    }
+    return True;
+}
+
+# Every name is one identifier, and none is in another.
+pub fn check_uses(found: Indexed, label: str) {
+    for file in found.index.uses {
+        let uses = found.index.uses[file];
+        let raw = found.sources.files[file].raw;
+        let mut last = -1;
+        for i in by_place(uses) {
+            let (_, start, end) = uses[i].span;
+            let at = f"{label}: {found.sources.name(file)}, bytes {start} to {end}";
+            tests.check_true(start > last, f"{at}: a name in another one");
+            tests.check_true(is_name(raw[start:end]), f"{at}: not a name");
+            last = end;
+        }
+    }
+}
+
+fn place(found: Indexed, span: tuple<int, int, int>) -> str {
+    let (line, column) = found.sources.line_col(span[0], span[1]);
+    return f"{line}:{column}";
+}
+
+# `5:9 x -> 3:4 let x: int | None as int in f<int>`: a name, where it is declared, what
+# that is, and what is special here. Declarations of another file have its name.
+fn show(found: Indexed, name: Use) -> str {
+    let symbol = found.index.symbols[name.symbol];
+    let mut target = "nowhere";
+    let at = symbol.at;
+    if at is not None {
+        let file = if at[0] == name.span[0] { "" } else { f"{found.sources.name(at[0])}:" };
+        target = f"{file}{place(found, at)}";
+    }
+    let text = tests.span_text(found.sources, name.span);
+    let mut out = f"{place(found, name.span)} {text} -> {target} {symbol.kind.name}";
+    if symbol.detail != "" {
+        out += f" {symbol.detail}";
+    }
+    let (declared, ty, instance) = (symbol.ty, name.ty, name.instance);
+    if declared is not None {
+        out += f": {declared}";
+    }
+    if ty is not None {
+        out += f" as {ty}";
+    }
+    if instance is not None and symbol.is_of_instance() {
+        out += f" in {instance}";
+    }
+    return out;
+}
+
+# What the index says about the names of the file `name`, in their order.
+pub fn names_in(found: Indexed, name: str) -> list<str> {
+    for source in found.sources.files {
+        if source.name == name {
+            let uses = found.index.uses.get(source.id, []);
+            return [show(found, uses[i]) for i in by_place(uses)];
+        }
+    }
+    return [f"there is no file {name}"];
+}
+
+# What the index says about the program `lines`, and no more than that.
+pub fn check_names(label: str, lines: list<str>, expected: list<str>) {
+    let found = index_files(label, [("main.ty", tests.text(lines))], tests.std_table([]));
+    tests.check_lines(names_in(found, "main.ty"), expected, label);
+}
+
+# What the index says about those names of the program that are called `name`.
+pub fn check_name(label: str, lines: list<str>, name: str, expected: list<str>) {
+    let found = index_files(label, [("main.ty", tests.text(lines))], tests.std_table([]));
+    let shown = [line for line in names_in(found, "main.ty") if line.split(" ")[1] == name];
+    tests.check_lines(shown, expected, label);
+}

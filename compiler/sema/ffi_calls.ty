@@ -56,6 +56,7 @@ impl ExternCalls for Checker {
         if block is None {
             return None;
         }
+        self.note_c_function(attr, block);
         return check_extern_call(self, block, attr, args, span);
     }
 
@@ -71,6 +72,7 @@ impl ExternCalls for Checker {
         if block is None {
             return None;
         }
+        self.note_c_function(attr, block);
         if attr.as_str() in block.fns {
             let display = block.fns[attr.as_str()].display;
             let diag = diag_types.Diagnostic.error(f"C function `{display}` must be called");
@@ -127,6 +129,7 @@ fn block_named(c: Checker, base: Expr) -> ExternBlockEntry | None {
             if key not in c.ffi.blocks {
                 return None;
             }
+            c.note_item(name, key);
             return c.ffi.blocks[key];
         }
         _ => { return None; }

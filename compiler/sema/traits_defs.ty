@@ -8,6 +8,8 @@
 import ast.items.FnDecl;
 import sema.collect_fns;
 import sema.protocols_synth;
+import sema.query.Recording;
+import sema.query_notes;
 import sema.state.Checker;
 import sema.state_traits.BuiltinTrait;
 import sema.state_traits.TraitInfo;
@@ -58,10 +60,15 @@ impl DefinitionChecks for Checker {
         self.generics.stack = [];
         self.generics.validating = True;
         let saved_checked = self.generics.aug.swap_checked(False);
+        # A pass that only looks for dropped values knows no types yet.
+        let only_judges = self.generics.must_use.in_pass;
+        let recording = if only_judges { Recording.Off } else { Recording.Definition };
+        let before = self.record_as(recording);
         let sig = collect_fns.instance_sig(self, decl, nominal, name, THROWAWAY);
         let id = len(self.sigs);
         self.sigs.append(sig);
         let _ = self.check_function(decl, id);
+        let _ = self.record_as(before);
         let _ = self.generics.aug.swap_checked(saved_checked);
         self.generics.validating = saved_flag;
         self.generics.stack = saved_stack;

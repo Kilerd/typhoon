@@ -140,6 +140,7 @@ impl GenericUnions for Checker {
         if slot_args is None {
             return None;
         }
+        self.note_item(target, key);
         let bindings: list<int | None> = [];
         for slot_arg in slot_args {
             bindings.append(generics_unify.subst(self, solver, slot_arg));
@@ -292,6 +293,8 @@ fn infer_unit_variant(
     span: tuple<int, int, int>,
 ) -> HirExpr {
     let key = c.key_of(target);
+    c.note_item(target, key);
+    c.note_member_of(variant, key, "");
     let template = c.generics.enums[key];
     if template.poisoned {
         return c.error_expr(span);

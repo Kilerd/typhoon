@@ -62,6 +62,7 @@ impl NameAssignment for Checker {
         }
         self.check_rebind(id, name);
         let declared = self.fn_state.locals[id].ty;
+        self.note_local(id, name.span, declared);
         if not self.assignable(declared, value.ty) {
             self.mismatch(value.span, declared, value.ty);
             return None;
@@ -73,7 +74,9 @@ impl NameAssignment for Checker {
     # variable that was never declared.
     fn reject_unbound_target(self, name: Ident, span: tuple<int, int, int>) {
         let text = name.as_str();
-        if self.key_of(name) in self.consts {
+        let key = self.key_of(name);
+        if key in self.consts {
+            self.note_item(name, key);
             let diag = diag_types.Diagnostic.error(f"cannot assign to the constant `{text}`");
             diag.add_label(span, "constants are immutable");
             diag.add_note("top-level constants are not variables, see DESIGN.md section 3.3");
@@ -129,6 +132,7 @@ fn assign_value(
         return None;
     }
     let declared = c.fn_state.locals[id].ty;
+    c.note_local(id, name.span, declared);
     # The value is checked before the local counts as assigned, so a deferred
     # `let x: int` followed by `x = x + 1` reads it too early.
     let value = c.check_expr_hint(expr, declared);

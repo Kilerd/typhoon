@@ -43,7 +43,9 @@ impl ImportBinder for Checker {
         let mut module = 0;
         for parsed in modules {
             for imp in parsed.module.imports {
-                add_binding(self, module, imp, resolve_import(self, module, imp, mode));
+                let binding = resolve_import(self, module, imp, mode);
+                self.note_import(imp, binding);
+                add_binding(self, module, imp, binding);
             }
             module += 1;
         }

@@ -31,6 +31,7 @@ pub fn check_descriptor_attr(
             if active is None {
                 return None;
             }
+            c.note_descriptor(name);
             if attr.as_str() == "default" {
                 return field_default(c, name.as_str(), active.desc, span);
             }
