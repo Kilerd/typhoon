@@ -80,12 +80,44 @@ fn reject_second_condition(p: Parser, words: str) {
         "put the second condition in an `if` inside the block, or use a `match` arm with a guard; a `bool` value needs parentheses",
     );
     p.report(d);
+    let cp = p.save_checkpoint();
     p.enter_speculate();
     while at_bool_op(p) {
         let _ = p.bump();
         let _ = p.parse_let_subject();
     }
-    p.leave_speculate();
+    if not p.end_silent_read(cp) {
+        skip_condition(p);
+    }
+}
+
+# Skips the rest of a condition, up to the `{` of its block or another token that ends it.
+fn skip_condition(p: Parser) {
+    let mut depth = 0;
+    while not p.at_eof() {
+        match p.peek_kind() {
+            TokenKind.LParen | TokenKind.LBracket => { depth += 1; }
+            TokenKind.LBrace => {
+                if depth == 0 {
+                    return;
+                }
+                depth += 1;
+            }
+            TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace => {
+                if depth == 0 {
+                    return;
+                }
+                depth -= 1;
+            }
+            TokenKind.Comma | TokenKind.Semi | TokenKind.FatArrow => {
+                if depth == 0 {
+                    return;
+                }
+            }
+            _ => {}
+        }
+        let _ = p.bump();
+    }
 }
 
 impl LetConditionParse for Parser {
@@ -120,13 +152,16 @@ impl LetConditionParse for Parser {
             "an expression",
             "a `let` pattern may only come directly after `if` or `while`",
         );
+        let cp = self.save_checkpoint();
         self.enter_speculate();
         let _ = self.bump();
         let _ = self.parse_or_pattern();
         if self.eat(TokenKind.Eq) {
             let _ = self.parse_let_subject();
         }
-        self.leave_speculate();
+        if not self.end_silent_read(cp) {
+            skip_condition(self);
+        }
         return Expr.new(ExprKind.Error, self.span_from(start));
     }
 

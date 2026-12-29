@@ -3,36 +3,37 @@
 # was read as part of the value, and the value after it is on lines of its own.
 # Only the last arm needs none.
 # milestone: M4
-# errors: 18
-# error: match_arm_comma.ty:43:18
+# errors: 19
 # error: match_arm_comma.ty:44:18
+# error: match_arm_comma.ty:45:18
 # error: expected `,` after the match arm, found `1`
 # error: add `,` here
-# error: match_arm_comma.ty:48:18
-# error: match_arm_comma.ty:50:45
-# error: match_arm_comma.ty:51:19
-# error: match_arm_comma.ty:56:12
+# error: match_arm_comma.ty:49:18
+# error: match_arm_comma.ty:51:45
+# error: match_arm_comma.ty:52:19
+# error: match_arm_comma.ty:57:12
 # error: expected `,` after the match arm, found `=>`
 # error: help: a line that starts with `-` continues the expression before it; end the arm above with `,`
-# error: match_arm_comma.ty:58:16
-# error: match_arm_comma.ty:62:16
-# error: expected `,` after the match arm, found `=`
+# error: match_arm_comma.ty:59:16
 # error: match_arm_comma.ty:63:16
+# error: expected `,` after the match arm, found `=`
+# error: match_arm_comma.ty:64:16
 # error: expected `,` after the match arm, found `+=`
 # error: help: an assignment is a statement: write `=> { x = ...; }`
-# error: match_arm_comma.ty:64:18
+# error: match_arm_comma.ty:65:18
 # error: expected `,` after the match arm, found `;`
 # error: help: an expression arm ends with `,`; statements go in a block: `=> { ...; }`
-# error: match_arm_comma.ty:68:9
-# error: match_arm_comma.ty:69:19
+# error: match_arm_comma.ty:69:9
+# error: match_arm_comma.ty:70:19
 # error: expected a pattern, found `,`
-# error: match_arm_comma.ty:70:24
+# error: match_arm_comma.ty:71:24
 # error: expected `,` or a line break after the match arm, found `_`
-# error: match_arm_comma.ty:74:12
-# error: match_arm_comma.ty:77:12
-# error: match_arm_comma.ty:80:19
-# error: match_arm_comma.ty:82:24
-# error: match_arm_comma.ty:84:20
+# error: match_arm_comma.ty:75:12
+# error: match_arm_comma.ty:78:12
+# error: match_arm_comma.ty:82:12
+# error: match_arm_comma.ty:85:19
+# error: match_arm_comma.ty:87:24
+# error: match_arm_comma.ty:89:20
 
 fn f(n: int) {}
 
@@ -77,6 +78,10 @@ fn main() {
         -2 if n < 0 =>
             f(3)
                 + 0,
+        8 => f(7)
+        -3 if n < 0
+            and n > -9 =>
+            f(3),
         2 => f(7) 3 =>
             f(3),
         4 => { f(7); } 5 =>

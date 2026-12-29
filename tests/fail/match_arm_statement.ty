@@ -2,31 +2,32 @@
 # statement is named and needs `{ }`, and an arm without anything is an error at
 # what comes next. The rest of the arm is skipped, and the next one is read.
 # milestone: M4
-# errors: 13
-# error: match_arm_statement.ty:35:14
+# errors: 14
+# error: match_arm_statement.ty:36:14
 # error: `return` is a statement; a match arm takes an expression or a block
 # error: help: write `=> { return ...; }`
-# error: match_arm_statement.ty:36:14
-# error: match_arm_statement.ty:54:18
-# error: help: write `=> { break; }`
-# error: match_arm_statement.ty:55:18
-# error: help: write `=> { continue; }`
-# error: match_arm_statement.ty:56:18
-# error: help: write `=> { let ... = ...; }`
-# error: match_arm_statement.ty:57:18
-# error: help: write `=> { while ... { ... } }`
+# error: match_arm_statement.ty:37:14
 # error: match_arm_statement.ty:58:18
-# error: help: write `=> { for ... in ... { ... } }`
+# error: help: write `=> { break; }`
 # error: match_arm_statement.ty:59:18
-# error: expected an expression or `{` after `=>`, found `,`
+# error: help: write `=> { continue; }`
 # error: match_arm_statement.ty:60:18
+# error: help: write `=> { let ... = ...; }`
+# error: match_arm_statement.ty:61:18
+# error: help: write `=> { while ... { ... } }`
+# error: match_arm_statement.ty:62:18
+# error: help: write `=> { for ... in ... { ... } }`
+# error: match_arm_statement.ty:63:18
+# error: expected an expression or `{` after `=>`, found `,`
+# error: match_arm_statement.ty:64:18
 # error: expected an expression or `{` after `=>`, found `;`
-# error: match_arm_statement.ty:61:15
+# error: match_arm_statement.ty:65:15
 # error: expected `=>` after the pattern, found `f`
-# error: match_arm_statement.ty:63:9
+# error: match_arm_statement.ty:67:9
 # error: expected an expression or `{` after `=>`, found `}`
-# error: match_arm_statement.ty:43:14
-# error: match_arm_statement.ty:45:14
+# error: match_arm_statement.ty:44:14
+# error: match_arm_statement.ty:46:14
+# error: match_arm_statement.ty:48:14
 
 fn f(n: int) {}
 
@@ -44,6 +45,9 @@ fn sum(n: int) -> int {
             + 1,
         1 => return 1, 2 =>
             3,
+        3 => return n
+            + 2, 4
+            | 5 => 3,
         _ => 4,
     }
 }
