@@ -57,10 +57,10 @@ fn test_recording() {
     let index = QueryIndex.new(one_file("ab c"), {0});
     let (first, second) = (index.add_symbol(Symbol.builtin("first")), index.add_symbol(Symbol.builtin("second")));
     let ab = (0, 0, 2);
-    index.recording = Recording.Instance(1);
+    index.recording = Recording.Instance(0);
     tests.check_true(index.wants(ab), "nobody was there before");
     index.add_use(ab, first, "int");
-    index.recording = Recording.Instance(2);
+    index.recording = Recording.Instance(1);
     tests.check_true(not index.wants(ab), "the first instance stays");
     index.recording = Recording.Definition;
     tests.check_true(index.wants(ab), "a definition is better");
@@ -128,17 +128,48 @@ fn test_all_files() {
     tests.check_str(text_at(index, 1), "0..2 own -", "and it still says what the name means");
 }
 
-# Where there are names that are built in is only kept for who has asked for it, and nothing
-# is said about them.
+# Which names are built in is only kept for who has asked for it, and nothing is said about them.
+# They are names of the files that were chosen.
 fn test_builtins() {
-    let index = QueryIndex.new(one_file("ab c"), None);
-    index.add_builtin((0, 0, 2));
-    tests.check_true(not index.tracks_builtins() and not index.is_builtin_at(0, 0), "nobody asked");
+    let sources = one_file("ab c");
+    let _ = sources.add("b.ty", "ab");
+    let index = QueryIndex.new(sources, {0});
+    let (ab, c) = ((0, 0, 2), (0, 3, 4));
+    index.add_builtin(ab);
+    tests.check_true(not index.tracks_builtins() and not index.is_builtin(ab), "nobody asked");
     index.track_builtins();
-    index.add_builtin((0, 3, 4));
-    tests.check_true(index.is_builtin_at(0, 3), "this one is built in");
-    tests.check_true(not index.is_builtin_at(0, 0) and not index.is_builtin_at(1, 3), "and no other");
-    tests.check_true(index.use_at(0, 3) is None, "it has no answer");
+    index.add_builtin(c);
+    tests.check_true(index.is_builtin(c) and index.use_at(0, 3) is None, "this one has no answer");
+    let made_up = [(-1, 0, 0), (-1, 0, 2), (0, -1, 2), (0, -2, -1)];
+    let parts = [(0, 0, 1), (0, 1, 2), (0, 0, 4), (0, 2, 3)];
+    for span in made_up + parts + [(0, 3, 5), (0, 5, 6), (0, 3, 3), (1, 0, 2), (2, 0, 2)] {
+        index.add_builtin(span);
+        tests.check_true(not index.is_builtin(span), f"{span} is no name of the first file");
+    }
+    let builtins = index.builtins;
+    let kept = if builtins is None { 0 } else { len(builtins) };
+    tests.check_true(kept == 1, "nothing else was kept");
+    tests.check_true(not index.is_builtin(ab) and not index.is_builtin((0, 3, 5)), "and no other is");
+}
+
+# An answer and a reason only contradict each other if they are from the same instance.
+fn test_who_finds_it() {
+    let index = QueryIndex.new(one_file("ab c"), None);
+    index.track_builtins();
+    let (ab, own) = ((0, 0, 2), index.add_symbol(Symbol.builtin("own")));
+    index.recording = Recording.Instance(1);
+    index.add_builtin(ab);
+    tests.check_true(index.is_builtin(ab), "nobody has an answer");
+    index.recording = Recording.Instance(2);
+    index.add_use(ab, own, None);
+    tests.check_true(not index.is_builtin(ab), "another one has an answer");
+    index.add_builtin(ab);
+    tests.check_true(index.is_builtin(ab), "the same one has both");
+    index.recording = Recording.Definition;
+    index.add_use(ab, own, None);
+    tests.check_true(not index.is_builtin(ab), "now the answer is from the definition");
+    index.add_builtin(ab);
+    tests.check_true(index.is_builtin(ab), "which has both as well");
 }
 
 fn scope(start: int, end: int, parent: int, names: dict<str, int>, target: Path | None) -> TypeScope {
@@ -200,12 +231,14 @@ pub fn run_query_self_test() {
     test_forget();
     test_all_files();
     test_builtins();
+    test_who_finds_it();
     test_type_scopes();
     test_instances();
     query_tests_names.run();
     query_tests_items.run();
     query_tests_reflect.run();
     query_tests_edges.run();
+    query_tests_cover.run();
     # Under GC stress this would take hours.
     if env.get("TYPHOON_GC_STRESS") is None {
         query_tests_cover.test_compiler();

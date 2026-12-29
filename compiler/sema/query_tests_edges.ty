@@ -359,13 +359,15 @@ fn size(index: QueryIndex) -> str {
     let tables = index.tables;
     let items = f"{len(tables.by_key)} {len(tables.members)} {len(tables.modules)} {len(tables.by_name)}";
     let bodies = f"{len(tables.locals)} {len(tables.descriptors)} {len(tables.type_names)} {len(tables.binders)}";
-    return f"{len(index.symbols)} symbols, {items} {bodies} {len(tables.seen)} {len(tables.instances)}";
+    let builtins = index.builtins;
+    let others = if builtins is None { 0 } else { len(builtins) };
+    return f"{len(index.symbols)} symbols, {items} {bodies} {len(tables.seen)} {len(tables.instances)} {others}";
 }
 
 # In code that is only checked for mistakes an arm is taken like any other, but it leaves
 # nothing behind: neither names nor what they would mean.
 fn test_unused_arms() {
-    let inner = "fn inner<U>(x: U) { const match U {\n list<E> => { print(@type_name(E)); }\n _ => {}\n } }";
+    let inner = "fn inner<U>(x: U) { const match U {\n list<E> => { print(@type_name(E).upper(), int.parse(\"1\").is_ok()); }\n _ => {}\n } }";
     let probe = "fn probe<T: Eq>(v: T)";
     let sizes: list<str> = [];
     for lines in [
@@ -374,7 +376,7 @@ fn test_unused_arms() {
         [inner, f"{probe} {{ inner([1]); }}", "fn main() { inner([1]); }"],
         [inner, f"{probe} {{ inner([1]); }}", "fn main() { inner(2.5); }"],
     ] {
-        let found = support.unfinished([("main.ty", tests.text(lines))], tests.std_table([]), True, False);
+        let found = support.unfinished([("main.ty", tests.text(lines))], tests.std_table([]), True, False, True);
         tests.check_str(found.result, "", "a program without mistakes");
         sizes.append(size(found.index));
     }

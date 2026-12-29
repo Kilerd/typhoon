@@ -151,7 +151,9 @@ fn main() {
     for i in range(LARGE) {
         session.close(f"untitled:{i}", 0);
     }
-    print(full - empty, changed - full, gc.probe_live_bytes() - empty, known);
+    let left = gc.probe_live_bytes() - empty;
+    # This needs `session`, so its tables were still there just now.
+    print(full - empty, changed - full, left, known + len(session.docs.by_uri));
 }
 "#;
 
@@ -211,7 +213,10 @@ fn main() {
         if i == 0 { first = gc.probe_live_bytes() - empty; }
         if holders(play) == f"{name} u.ty" and shown(play) == "let b: int" { right += 1; }
     }
-    print(first, gc.probe_live_bytes() - empty, right);
+    let all = gc.probe_live_bytes() - empty;
+    # This needs `play`, so everything was still there just now.
+    if holders(play) != f"{names[0]} u.ty" { right = 0; }
+    print(first, all, right);
     tests_support.finish(files, Ok(None), "lsp-memory");
 }
 "#;
@@ -288,7 +293,7 @@ fn freed_numbers() -> int {
     let before = gc.probe_live_bytes();
     for i in range(FILES) { snapshot.forget(f"{i}"); }
     let freed = before - gc.probe_live_bytes();
-    return if len(snapshot.known.ids) == 0 and len(snapshot.ids) == len(ids) { freed } else { -1 };
+    return if len(snapshot.known.ids) == 0 and len(snapshot.ids) == FILES * NAMES { freed } else { -1 };
 }
 
 fn main() {
@@ -300,8 +305,10 @@ fn main() {
     remove(jobs, 0, COUNT // 2);
     print(len(jobs.ids), len(jobs.std), right(jobs, COUNT // 2));
     remove(jobs, COUNT // 2, COUNT);
+    let left = gc.probe_live_bytes() - empty;
+    # This needs `jobs`, so its tables were still there just now.
     print(len(jobs.ids), len(jobs.std), right(jobs, COUNT));
-    print(full, gc.probe_live_bytes() - empty, freed_numbers());
+    print(full, left, freed_numbers());
 }
 "#;
 

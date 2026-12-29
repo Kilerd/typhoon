@@ -174,7 +174,10 @@ fn resolve_pat(
     bound: Bound,
 ) -> ResolvedTypePat {
     match pat.kind {
-        TypePatternKind.Wildcard => { return ResolvedTypePat.Wildcard; }
+        TypePatternKind.Wildcard => {
+            c.note_wildcard(pat.span);
+            return ResolvedTypePat.Wildcard;
+        }
         TypePatternKind.Struct => { return ResolvedTypePat.Struct; }
         TypePatternKind.Union => { return ResolvedTypePat.Union; }
         TypePatternKind.Enum => { return ResolvedTypePat.Enum; }
@@ -231,7 +234,10 @@ fn resolve_arg(
     bound: Bound,
 ) -> ResolvedPatArg {
     match arg.kind {
-        TypePatternKind.Wildcard => { return ResolvedPatArg.Wildcard; }
+        TypePatternKind.Wildcard => {
+            c.note_wildcard(arg.span);
+            return ResolvedPatArg.Wildcard;
+        }
         TypePatternKind.Binder(name) => { return bind_type_name(c, name, outer, bound); }
         TypePatternKind.Type(written) => { return resolve_written(c, written, arg.span, outer); }
         # The parser lets no other pattern be an argument.

@@ -122,8 +122,8 @@ pub struct TypeBinder {
 # the place and the function. That is -1 in a definition.
 #
 # `type_names` has every name of a type once, and `instances` that of each instance, by the
-# number of the function. `seen` tells which entry of `uses` a name has, and whether a
-# definition made it.
+# number of the function. `seen` tells which entry of `uses` a name has, and which instance
+# made it.
 pub struct Tables {
     by_key: dict<str, int>
     members: dict<tuple<int, str>, int>
@@ -133,7 +133,7 @@ pub struct Tables {
     descriptors: dict<tuple<int, int>, int>
     type_names: dict<str, str>
     instances: dict<int, str>
-    seen: dict<int, tuple<int, bool>>
+    seen: dict<int, tuple<int, int>>
     scopes: dict<int, list<TypeScope>>
     # Those of the arms around the code that is being checked, from the outside in.
     binders: list<TypeBinder>
@@ -172,10 +172,10 @@ pub struct QueryIndex {
     uses: dict<int, list<Use>>
     recording: Recording
     tables: Tables
-    # Where the checker has found the name of a type that is built in, or of something that
-    # such a type has. They have no answer. Only the self-test asks for this, see
-    # `track_builtins`.
-    builtins: set<int> | None
+    # The names of types that are built in and of what they have, and each `_` that binds
+    # nothing, with the instances that have found this. They have no answer. Only the
+    # self-test asks for this, see `track_builtins`.
+    builtins: dict<tuple<int, int, int>, set<int>> | None
 }
 
 impl QueryIndex {
@@ -261,7 +261,7 @@ impl QueryIndex {
         let known = self.tables.seen.get(place(span));
         if known is not None {
             # What takes its place is the same name, and not a part of it.
-            return not known[1] and self.func() < 0 and self.uses[span[0]][known[0]].span == span;
+            return known[1] >= 0 and self.func() < 0 and self.uses[span[0]][known[0]].span == span;
         }
         return self.is_name(span);
     }
@@ -273,7 +273,7 @@ impl QueryIndex {
             return False;
         }
         let (raw, start, end) = (file.raw, span[1], span[2]);
-        if start >= end or end > len(raw) or not cursor.is_ident_start(raw[start]) {
+        if start < 0 or start >= end or end > len(raw) or not cursor.is_ident_start(raw[start]) {
             return False;
         }
         for at in range(start + 1, end) {
@@ -299,34 +299,52 @@ impl QueryIndex {
         let found = Use(span=span, symbol=self.symbols[symbol], ty=ty, instance=instance);
         let known = self.tables.seen.get(place(span));
         if known is None {
-            self.tables.seen[place(span)] = (len(uses), func < 0);
+            self.tables.seen[place(span)] = (len(uses), func);
             uses.append(found);
         } else {
-            self.tables.seen[place(span)] = (known[0], True);
+            self.tables.seen[place(span)] = (known[0], func);
             uses[known[0]] = found;
         }
     }
 
-    # Notes from now on where there is a name that is built in.
+    # Notes from now on which names are built in, or bind nothing.
     pub fn track_builtins(self) {
-        self.builtins = set();
+        self.builtins = {};
     }
 
     pub fn tracks_builtins(self) -> bool {
         return self.builtins is not None;
     }
 
-    pub fn add_builtin(self, at: tuple<int, int, int>) {
+    # The name at `span` is one of these. The checker makes up some that are not in the
+    # source, such as those in the traits that are built in.
+    pub fn add_builtin(self, span: tuple<int, int, int>) {
         let builtins = self.builtins;
-        if builtins is not None {
-            builtins.add(place(at));
+        if builtins is None {
+            return;
         }
+        if not self.has(span[0]) or not self.is_name(span) {
+            return;
+        }
+        if span not in builtins {
+            builtins[span] = set();
+        }
+        builtins[span].add(self.func());
     }
 
-    # Whether the name that begins at the byte `start` of `file` was found to be built in.
-    pub fn is_builtin_at(self, file: int, start: int) -> bool {
+    # Whether the name at `span` is one of these for whoever has given its answer, or for
+    # anybody if it has none: two instances may disagree. `finish` forgets who it was.
+    pub fn is_builtin(self, span: tuple<int, int, int>) -> bool {
         let builtins = self.builtins;
-        return if builtins is None { False } else { place((file, start, start)) in builtins };
+        if builtins is None {
+            return False;
+        }
+        let found = builtins.get(span);
+        if found is None {
+            return False;
+        }
+        let known = self.tables.seen.get(place(span));
+        return if known is None { True } else { known[1] in found };
     }
 
     pub fn add_symbol(self, symbol: Symbol) -> int {

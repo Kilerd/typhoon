@@ -53,6 +53,7 @@ pub trait QueryNotes {
     fn note_builtin(self, name: Ident);
     fn note_builtin_method(self, name: Ident, of: int);
     fn note_builtin_type(self, name: Ident);
+    fn note_wildcard(self, at: tuple<int, int, int>);
 }
 
 impl QueryNotes for Checker {
@@ -366,10 +367,21 @@ impl QueryNotes for Checker {
             }
         }
     }
+
+    # The `_` at `at` binds nothing. The arm for the rest of an `if let` has none: it is
+    # where the `if` is.
+    fn note_wildcard(self, at: tuple<int, int, int>) {
+        let index = self.recorder();
+        if index is not None {
+            if at[2] - at[1] == 1 {
+                index.add_builtin(at);
+            }
+        }
+    }
 }
 
 fn tracks_builtins(c: Checker) -> bool {
-    let index = c.index;
+    let index = c.recorder();
     return if index is None { False } else { index.tracks_builtins() };
 }
 

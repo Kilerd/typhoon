@@ -1,5 +1,6 @@
 # The types a C function may take and return.
 
+import ast.types.Ident;
 import ast.types.TypeExpr;
 import ast.types.TypeExprKind;
 import diag.types as diag_types;
@@ -81,7 +82,12 @@ fn resolve_optional(
     members: list<TypeExpr>,
     ty: TypeExpr,
 ) -> tuple<ExternType, int> | None {
-    match optional_name(members) {
+    let name = optional_name(members);
+    if name is None {
+        return reject_other_type(c, ty);
+    }
+    c.note_builtin_type(name);
+    match name.as_str() {
         "c_str" => { return (ExternType.CStrOpt, c.types.optional_of(types_defs.TYPE_STR)); }
         "c_ptr" => { return (ExternType.CPtrOpt, c.types.optional_of(c.types.c_ptr())); }
         "c_int" => {
@@ -95,23 +101,23 @@ fn resolve_optional(
 }
 
 # `T` when the `members`, always two or more, are one name `T` without type arguments and
-# otherwise `None`; empty for any others.
-fn optional_name(members: list<TypeExpr>) -> str {
-    let mut name = "";
+# otherwise `None`; `None` for any others.
+fn optional_name(members: list<TypeExpr>) -> Ident | None {
+    let mut name: Ident | None = None;
     let mut names = 0;
     for member in members {
         match member.kind {
             TypeExprKind.None_ => { continue; }
             TypeExprKind.Named(name=path, args=args) => {
                 if len(args) == 0 {
-                    name = path.last().as_str();
+                    name = path.last();
                 }
             }
             _ => {}
         }
         names += 1;
     }
-    return if names == 1 { name } else { "" };
+    return if names == 1 { name } else { None };
 }
 
 fn not_a_boundary_type(name: str, span: tuple<int, int, int>) -> diag_types.Diagnostic {

@@ -22,6 +22,7 @@ import sema.types_enums.VariantShape;
 pub fn validate_descriptor_binder(c: Checker, ident: Ident) {
     let name = ident.as_str();
     if name == "_" {
+        c.note_wildcard(ident.span);
         return;
     }
     let outer = c.fn_state.reflect.bindings.get(name);

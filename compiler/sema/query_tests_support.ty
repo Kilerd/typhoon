@@ -61,17 +61,19 @@ pub fn lowered(program: HirProgram) -> str {
 # Checks the program whose entry file is `main.ty`. What was lowered is only part of the
 # result with `whole`.
 pub fn check(files: list<tuple<str, str>>, std: StdSources, with_index: bool, whole: bool) -> Indexed {
-    let found = unfinished(files, std, with_index, whole);
+    let found = unfinished(files, std, with_index, whole, False);
     found.index.finish();
     return found;
 }
 
-# The same, but the index still has what is only there to record more.
+# The same, but the index still has what is only there to record more, and with `tracks` also
+# which names are built in.
 pub fn unfinished(
     files: list<tuple<str, str>>,
     std: StdSources,
     with_index: bool,
     whole: bool,
+    tracks: bool,
 ) -> Indexed {
     let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
     let sources = source_map.SourceMap.new();
@@ -81,6 +83,9 @@ pub fn unfinished(
         tests.fail(f"the program does not load: {diags.items[0].message}");
     }
     let index = QueryIndex.new(sources, None);
+    if tracks {
+        index.track_builtins();
+    }
     let options = CheckOptions(
         mode=ImportMode.Program,
         needs_main=False,
@@ -150,6 +155,23 @@ pub fn check_uses(found: Indexed, label: str) {
             tests.check_true(there.get(start, -1) == end, f"{at}, {end - start} bytes: this is no identifier");
             last = end;
         }
+    }
+    check_builtins(found, label);
+}
+
+# So is everything that was found to be built in, or to bind nothing.
+fn check_builtins(found: Indexed, label: str) {
+    let builtins = found.index.builtins;
+    if builtins is None {
+        return;
+    }
+    let files: list<dict<int, int>> = [{} for _ in found.sources.files];
+    for i in range(len(files)) {
+        add_identifiers(files[i], found.sources.files[i].text, 0);
+    }
+    for span in builtins {
+        let is_name = files[span[0]].get(span[1], -1) == span[2];
+        tests.check_true(is_name, f"{label}: {span} is built in, but no identifier");
     }
 }
 
