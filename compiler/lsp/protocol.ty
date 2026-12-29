@@ -1,0 +1,118 @@
+# The messages of JSON-RPC 2.0, as far as the language server protocol uses them.
+
+import std.json.JsonWriter;
+
+import lsp.json;
+import lsp.json.JsonValue;
+
+pub const PARSE_ERROR: int = -32700;
+pub const INVALID_REQUEST: int = -32600;
+pub const METHOD_NOT_FOUND: int = -32601;
+pub const INVALID_PARAMS: int = -32602;
+pub const SERVER_NOT_INITIALIZED: int = -32002;
+
+pub union RequestId {
+    Num(int)
+    Text(str)
+}
+
+pub union Message {
+    Request(id: RequestId, method: str, params: JsonValue)
+    Notification(method: str, params: JsonValue)
+    # The answer to a request of this server, which makes none.
+    Response
+    Invalid(id: RequestId | None, why: str)
+}
+
+# A number with a fraction and half of a surrogate pair are no names for a request.
+fn read_id(value: JsonValue) -> RequestId | None {
+    let number = value.as_int();
+    if number is not None {
+        return RequestId.Num(number);
+    }
+    let text = value.as_str();
+    return if text is None { None } else { RequestId.Text(text) };
+}
+
+# What `value`, a whole message, is.
+pub fn classify(value: JsonValue) -> Message {
+    match value {
+        JsonValue.Object(_) => {}
+        # Several messages in one are not part of the language server protocol.
+        _ => { return Message.Invalid(id=None, why="a message is not an object"); }
+    }
+    let written = value.field("id");
+    let mut id: RequestId | None = None;
+    if written is not None {
+        id = read_id(written);
+    }
+    if json.text_of(value.field("jsonrpc")) != "2.0" {
+        return Message.Invalid(id=id, why="`jsonrpc` is not \"2.0\"");
+    }
+    let name = value.field("method");
+    if name is None {
+        if value.field("result") is not None or value.field("error") is not None {
+            return Message.Response;
+        }
+        return Message.Invalid(id=id, why="a message has no `method`");
+    }
+    let method = name.as_str();
+    if method is None {
+        return Message.Invalid(id=None, why="`method` is not a string");
+    }
+    let given = value.field("params");
+    let params = if given is None { JsonValue.Null } else { given };
+    if written is None {
+        return Message.Notification(method=method, params=params);
+    }
+    if id is None {
+        return Message.Invalid(id=None, why="`id` is neither an integer nor a string");
+    }
+    return Message.Request(id=id, method=method, params=params);
+}
+
+fn begin(id: RequestId | None) -> JsonWriter {
+    let w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("jsonrpc", "2.0");
+    w.key("id");
+    match id {
+        None => { w.null(); }
+        RequestId.Num(number) => { w.int(number); }
+        RequestId.Text(text) => { w.str(text); }
+    }
+    return w;
+}
+
+# The answer to the request `id`, up to its `result`, which the caller writes. `finish`
+# completes it.
+pub fn begin_result(id: RequestId) -> JsonWriter {
+    let w = begin(id);
+    w.key("result");
+    return w;
+}
+
+# A notification of this server, up to its `params`.
+pub fn begin_notification(method: str) -> JsonWriter {
+    let w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("jsonrpc", "2.0");
+    w.field_str("method", method);
+    w.key("params");
+    return w;
+}
+
+pub fn finish(w: JsonWriter) -> str {
+    w.end_object();
+    return w.to_str();
+}
+
+pub fn error_message(id: RequestId | None, code: int, text: str) -> str {
+    let w = begin(id);
+    w.key("error");
+    w.begin_object();
+    w.field_int("code", code);
+    w.field_str("message", text);
+    w.end_object();
+    return finish(w);
+}

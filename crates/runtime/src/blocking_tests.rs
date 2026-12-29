@@ -108,3 +108,20 @@ fn raw_write_with_clamps_each_call_to_max_chunk_and_macos_ceiling_is_c_int_max_m
     assert_eq!(res, Ok(3));
     assert_eq!(seen_len, 3);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_broken_pipe_ends_the_process_unless_that_is_turned_off() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let ends_process = AtomicBool::new(true);
+    let mut ended = 0;
+    super::on_broken_pipe(&ends_process, || ended += 1);
+    assert_eq!(ended, 1);
+    ends_process.store(false, Ordering::Relaxed);
+    super::on_broken_pipe(&ends_process, || ended += 1);
+    assert_eq!(ended, 1);
+
+    // The process-wide switch is on: nothing but `typhoon lsp` turns it off.
+    assert!(super::BROKEN_PIPE_ENDS_PROCESS.load(Ordering::Relaxed));
+}

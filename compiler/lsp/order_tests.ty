@@ -1,0 +1,303 @@
+# Self-tests of the language server: files that change on disk between two checks, while
+# nobody tells. What the programs have found must fit together at the end, in whatever
+# order they were checked, and however little time there is between two changes.
+
+import lsp.tests_play.Play;
+import lsp.tests_play.body;
+import lsp.tests_play.run_until;
+import lsp.tests_play.settle;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.uri;
+import lsp.work;
+
+const EMPTY: str = "fn main() {}\n";
+const U: str = "import u;\nfn main() {\n    u.f();\n}\n";
+const W: str = "import w;\nfn main() {\n    w.f();\n}\n";
+
+# Of which open documents the client was told last that their module cannot be found or
+# read.
+fn missed(play: Play) -> str {
+    let out: list<str> = [];
+    for name in ["a.ty", "b.ty", "c.ty", "d.ty"] {
+        let message = play.session.ledger.sent.get(play.uri(name), "");
+        if "cannot find module" in message or "cannot read module" in message {
+            out.append(name[:1]);
+        }
+    }
+    return " ".join(out);
+}
+
+# `a` and `b` import the same file, `b` by a link. The others have nothing to do with it.
+fn four_programs(files: Files) -> Result<Play, str> {
+    let names = ["a.ty", "b.ty", "c.ty", "d.ty"];
+    let texts = [U, W, EMPTY, EMPTY];
+    files.write("u.ty", body("return"))?;
+    files.link("w.ty", "u.ty")?;
+    for i in range(len(names)) {
+        files.write(names[i], texts[i])?;
+    }
+    let play = start(files, names);
+    for i in range(len(names)) {
+        play.put(names[i], 1, texts[i]);
+    }
+    let _ = play.told();
+    want_text(missed(play), "", "nothing is missing")?;
+    return Ok(play);
+}
+
+# Both are to be checked when the module goes, and it is back in between. So the second one
+# finds what it did before, and only the first one is wrong.
+fn back_in_between(files: Files) -> Result<None, str> {
+    let play = four_programs(files)?;
+    let roots = play.session.jobs.all();
+    for order in [(0, 1, 2), (1, 0, 4)] {
+        let (first, second, version) = order;
+        files.remove("u.ty")?;
+        play.put("a.ty", version, U + "\n");
+        play.put("b.ty", version, W + "\n");
+        want(roots[first].dirty and roots[second].dirty, "both are to be checked")?;
+        let _ = play.session.check(roots[first], 0);
+        want(roots[second].dirty, "the other one is still to be checked")?;
+        files.write("u.ty", body("return"))?;
+        let _ = play.told();
+        want_text(missed(play), "", f"it is back, {first} first")?;
+        play.put("a.ty", version + 1, U);
+        play.put("b.ty", version + 1, W);
+        let _ = play.told();
+    }
+    return Ok(None);
+}
+
+# Two others are changed in turn, so there always is something left to check. Whoever has
+# the module that is gone is looked at a second after somebody has missed it, no matter
+# that more is found meanwhile, and once.
+fn others_type_on(files: Files) -> Result<None, str> {
+    let play = four_programs(files)?;
+    let of_b = play.session.jobs.all()[1];
+    files.remove("u.ty")?;
+    play.put_at("a.ty", 2, U + "\n", 0);
+    let mut marked: list<int> = [];
+    let mut told = 0;
+    for i in range(1, 50) {
+        run_until(play.session, 100 * i - 100, 100 * i);
+        if told == 0 and missed(play) == "a b" {
+            told = i;
+        }
+        let at = of_b.last_change // work.NS_PER_MS;
+        if at > 0 and at not in marked {
+            marked.append(at);
+        }
+        want(not play.session.jobs.is_idle() or i < 3, f"there is something to check at {100 * i} ms")?;
+        let line = if i % 4 < 2 { "import never;\n" } else { "" };
+        play.put_at(["c.ty", "d.ty"][i % 2], i + 1, line + EMPTY, 100 * i);
+    }
+    want_text(f"{marked}", "[1150]", "when it is looked at: `a` was checked at 150 ms")?;
+    want_text(f"{told}", "13", "when the client is told: before 1300 ms")?;
+    let _ = play.told();
+    return want_text(missed(play), "a b c d", "when they stop");
+}
+
+# With input all the time, nothing but what is overdue is looked at before the next message.
+fn no_pause(files: Files) -> Result<None, str> {
+    let play = four_programs(files)?;
+    files.remove("u.ty")?;
+    play.put_at("a.ty", 2, U + "\n", 0);
+    for at in range(10, 2500, 10) {
+        let root = play.session.overdue(at * work.NS_PER_MS);
+        if root is not None {
+            let _ = play.session.check(root, at * work.NS_PER_MS);
+        }
+        for name in ["c.ty", "d.ty"] {
+            play.put_at(name, at, EMPTY, at);
+        }
+    }
+    want_text(missed(play), "a", "one of them is overdue after a second")?;
+    let marked = play.session.jobs.all()[1].last_change // work.NS_PER_MS;
+    return want_text(f"{marked}", "2000", "when the other one is looked at");
+}
+
+# How long the server waits for that, if no root is due before. When all is closed there is
+# nothing to compare, and that is not asked for again and again.
+fn time_to_wait(files: Files) -> Result<None, str> {
+    let play = start(files, []);
+    let names = ["a.ty", "b.ty", "c.ty"];
+    for name in names {
+        play.put(name, 1, EMPTY);
+    }
+    let _ = play.told();
+    play.put_at("a.ty", 2, U, 1000);
+    play.put_at("b.ty", 2, EMPTY, 1140);
+    run_until(play.session, 1000, 1200);
+    want_text(missed(play), "a", "it is missing since 1150 ms")?;
+    play.put_at("c.ty", 2, EMPTY, 1200);
+    run_until(play.session, 1200, 1300);
+    let waits = [(1300, "50", "until a root is due"), (2100, "50", "until a second is over"), (2160, "0", "no more")];
+    for wait in waits {
+        let (at, expected, label) = wait;
+        want_text(f"{play.session.wait_ms(at * work.NS_PER_MS)}", expected, label)?;
+        play.put_at("c.ty", 3, EMPTY, 2100);
+    }
+    for name in names {
+        play.session.close(play.uri(name), 2100 * work.NS_PER_MS);
+    }
+    want_text(f"{play.session.wait_ms(2149 * work.NS_PER_MS)}", "1", "without any root")?;
+    want(play.session.next(2149 * work.NS_PER_MS) is None, "there is nothing to check")?;
+    return want_text(f"{play.session.wait_ms(2149 * work.NS_PER_MS)}", "-1", "nothing is left");
+}
+
+# The module comes or goes before each check, so whoever looks finds what was there before
+# the last one. That could go on for ever.
+fn back_and_forth(files: Files) -> Result<None, str> {
+    let play = four_programs(files)?;
+    files.remove("u.ty")?;
+    play.put("a.ty", 2, U + "\n");
+    let mut checks = 0;
+    while True {
+        let root = play.session.next(1000000 * work.NS_PER_MS);
+        if root is None {
+            break;
+        }
+        let _ = play.session.check(root, 0);
+        checks += 1;
+        want(checks < 100, "it ends")?;
+        if checks % 2 == 1 {
+            files.write("u.ty", body("return"))?;
+        } else {
+            files.remove("u.ty")?;
+        }
+    }
+    want_text(f"{checks}", "12", "one that has found something new, and one for each round")?;
+    # The next one to find something new puts it right.
+    if checks % 2 == 0 {
+        files.write("u.ty", body("return"))?;
+    }
+    play.put("c.ty", 2, U);
+    let _ = play.told();
+    return want_text(missed(play), "", "nothing is missing at the end");
+}
+
+# One of them is still waiting when the other ones are compared with the disk after a second.
+# That does not put it off, but it is among those that were wrong: when it is checked, the
+# module is back.
+fn still_waiting(files: Files) -> Result<None, str> {
+    let play = four_programs(files)?;
+    let of_b = play.session.jobs.all()[1];
+    files.remove("u.ty")?;
+    play.put_at("a.ty", 2, U + "\n", 0);
+    play.put_at("d.ty", 2, EMPTY, 140);
+    run_until(play.session, 0, 200);
+    play.put_at("b.ty", 2, W + "\n", 210);
+    for at in range(300, 1200, 100) {
+        play.put_at("b.ty", at, W, at);
+        run_until(play.session, at, at + 90);
+    }
+    want_text(missed(play), "a", "only one has been checked")?;
+    want(of_b.is_in_doubt and of_b.dirty, "the other one is known to be wrong")?;
+    want_text(f"{of_b.last_change // work.NS_PER_MS}", "1100", "but has not been put off")?;
+    files.write("u.ty", body("return"))?;
+    let _ = play.told();
+    return want_text(missed(play), "", "it is back");
+}
+
+# After the module has gone, and `a` and `b` have changed: every order of `length` steps
+# out of six. At the end either both of them have the module or none.
+pub fn every_order(files: Files, length: int, only: int, of: int) -> Result<None, str> {
+    let play = four_programs(files)?;
+    let kinds = ["u", "a", "b", "c", "n", "s"];
+    let mut version = 1;
+    let mut count = 1;
+    for _ in range(length) {
+        count *= len(kinds);
+    }
+    for number in range(only, count, of) {
+        let steps: list<str> = ["u", "a", "b"];
+        let mut left = number;
+        for _ in range(length) {
+            steps.append(kinds[left % len(kinds)]);
+            left //= len(kinds);
+        }
+        version += 100;
+        in_order(files, play, steps, version)?;
+    }
+    return Ok(None);
+}
+
+fn in_order(files: Files, play: Play, steps: list<str>, first_version: int) -> Result<None, str> {
+    let mut version = first_version;
+    let mut is_there = True;
+    let mut now = 0;
+    for step in steps {
+        version += 1;
+        match step {
+            # The module goes or comes.
+            "u" => {
+                if is_there {
+                    files.remove("u.ty")?;
+                } else {
+                    files.write("u.ty", body("return"))?;
+                }
+                is_there = not is_there;
+            }
+            "a" => { play.put_at("a.ty", version, U, now); }
+            "b" => { play.put_at("b.ty", version, W, now); }
+            "c" => { play.put_at("c.ty", version, EMPTY, now); }
+            # The next check, or a second without one.
+            "n" => {
+                now += work.DEBOUNCE_MS;
+                let root = play.session.next(now * work.NS_PER_MS);
+                if root is not None {
+                    let _ = play.session.check(root, now * work.NS_PER_MS);
+                }
+            }
+            _ => {
+                now += work.MAX_STALE_MS;
+                let _ = play.session.overdue(now * work.NS_PER_MS);
+            }
+        }
+    }
+    # Whoever has not looked since the last change may be wrong, if all of them are.
+    settle(play.session);
+    let found = missed(play);
+    want(found == "" or found == "a b", f"{''.join(steps)}: missing for {found}")?;
+    if not is_there {
+        files.write("u.ty", body("return"))?;
+    }
+    play.put("c.ty", version + 1, U);
+    let _ = play.told();
+    play.put("c.ty", version + 2, EMPTY);
+    let _ = play.told();
+    return want_text(missed(play), "", f"{''.join(steps)}: in the end");
+}
+
+pub fn run_lsp_order_self_test() {
+    let labels = [
+        "a module that is back in between",
+        "others who type on",
+        "others who never pause",
+        "how long to wait",
+        "a module that comes and goes",
+        "one that is still waiting",
+        "every order",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return back_in_between(files); }
+        1 => { return others_type_on(files); }
+        2 => { return no_pause(files); }
+        3 => { return time_to_wait(files); }
+        4 => { return back_and_forth(files); }
+        5 => { return still_waiting(files); }
+        _ => { return every_order(files, 2, 0, 1); }
+    }
+}

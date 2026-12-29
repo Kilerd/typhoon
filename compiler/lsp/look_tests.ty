@@ -1,0 +1,301 @@
+# Self-tests of the language server: a program is right only as long as every question that
+# its check has asked the disk has the same answer. In each case only `b` is changed, and
+# what the client is told about `a` has to fit to what it finds.
+
+import lsp.answers;
+import lsp.answers.AnswerBook;
+import lsp.answers.Answers;
+import lsp.tests_play.Play;
+import lsp.tests_play.all_told;
+import lsp.tests_play.body;
+import lsp.tests_play.importing;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.run_tool;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.work;
+
+const EMPTY: str = "fn main() {}\n";
+
+# A program that imports `path` and does `call`.
+fn calling(path: str, call: str) -> str {
+    return f"import {path};\nfn main() {{\n    {call};\n}}\n";
+}
+
+# The programs `a` and `b`, which are the same.
+fn two_programs(files: Files, text: str) -> Result<Play, str> {
+    files.write("a.ty", text)?;
+    files.write("b.ty", text)?;
+    let play = start(files, ["a.ty", "b.ty"]);
+    play.put("b.ty", 1, text);
+    want_text(all_told(play), "", "nothing is wrong at first")?;
+    return Ok(play);
+}
+
+# The text of an open file still counts when a directory has taken its place, but by a link
+# to it nobody can find it any more.
+fn file_that_is_a_directory(files: Files) -> Result<None, str> {
+    files.write("real.ty", body("return"))?;
+    files.link("u.ty", "real.ty")?;
+    let play = two_programs(files, importing("u"))?;
+    play.put("real.ty", 1, body("return"));
+    want_text(all_told(play), "", "one of them is open")?;
+    files.remove("real.ty")?;
+    files.make_dir("real.ty")?;
+    play.put("b.ty", 2, importing("u") + "\n");
+    let missing = "0:7 cannot find module `u`";
+    want_text(all_told(play), f"a.ty: {missing}\nb.ty@2: {missing}", "a directory has no text")?;
+    files.remove_dir("real.ty")?;
+    files.write("real.ty", "")?;
+    play.put("b.ty", 3, importing("u"));
+    return want_text(all_told(play), "", "a file again");
+}
+
+fn shell(files: Files, script: str) -> Result<None, str> {
+    return run_tool("sh", ["-c", script, files.root]);
+}
+
+# A file may lose its text and still be there. And a directory with a name that is no text
+# cannot be listed: its files can be read or not as before, but nobody finds them.
+fn no_text(files: Files, path: str, call: str, sought: str) -> Result<None, str> {
+    files.write("u.ty", body("return"))?;
+    let own = calling(path, call);
+    let play = two_programs(files, own)?;
+    let unreadable = "0:7 cannot read module `u`: invalid UTF-8";
+    let missing = f"0:7 cannot find {sought}";
+    # Not every system has such names. Everything else has to work.
+    let name = "\"$0/$(printf 'x\\377')\"";
+    let has_such = shell(files, f": > {name}") is Ok;
+    if has_such {
+        shell(files, f"rm {name}")?;
+    }
+    let steps = [
+        ("printf '\\377' > \"$0/u.ty\"", unreadable),
+        (f": > {name}", missing),
+        (f"rm {name}", unreadable),
+        ("echo 'pub fn f() {}' > \"$0/u.ty\"", ""),
+        (f": > {name}", missing),
+        (f"rm {name}", ""),
+    ];
+    let mut version = 2;
+    for step in steps {
+        let (script, wrong) = step;
+        if name in script and not has_such {
+            continue;
+        }
+        shell(files, script)?;
+        play.put("b.ty", version, f"{own}# {version}\n");
+        let told = if wrong == "" { "" } else { f"a.ty: {wrong}\nb.ty@{version}: {wrong}" };
+        want_text(all_told(play), told, f"after {script}")?;
+        version += 1;
+    }
+    return Ok(None);
+}
+
+# A file that imports itself, by the name that it was opened with. When that leads nowhere,
+# it is no circle any more. As long as it does, there is no reason to check the file.
+fn broken_circle(files: Files) -> Result<None, str> {
+    files.write("real.ty", "")?;
+    files.link("v.ty", "real.ty")?;
+    files.write("b.ty", EMPTY)?;
+    let play = start(files, ["b.ty"]);
+    play.put("b.ty", 1, EMPTY);
+    play.put("v.ty", 1, "import v;\n" + body("return"));
+    want_text(all_told(play), "v.ty@1: 0:0 import cycle: v -> v", "a circle")?;
+    let of_v = play.session.jobs.all()[1];
+    of_v.last_change = 0;
+    play.put("b.ty", 2, importing("w"));
+    let told = "b.ty@2: 0:7 cannot find module `w`\nv.ty@1: 0:0 import cycle: v -> v";
+    want_text(all_told(play), told, "something else is missing")?;
+    want(of_v.last_change == 0, "and the file is left alone")?;
+    files.remove("v.ty")?;
+    play.put("b.ty", 3, importing("v"));
+    let missing = "0:7 cannot find module `v`";
+    want_text(all_told(play), f"b.ty@3: {missing}\nv.ty@1: {missing}", "missing for both")?;
+    files.link("v.ty", "real.ty")?;
+    play.put("b.ty", 4, importing("v") + "\n");
+    return want_text(all_told(play), "v.ty@1: 0:0 import cycle: b -> v -> v", "a circle again");
+}
+
+# What was an item is a module as soon as there is a file for it, for everybody. And whoever
+# imports the module above it has one name for two things.
+fn item_and_module(files: Files) -> Result<None, str> {
+    let conflict = "pkg.ty: 0:7 item `x` of module `pkg` has the same path as the module file `pkg/x.ty`";
+    for thing in [
+        ("pkg.x", "x()", "a.ty: 2:4 module `x` is not a value"),
+        ("pkg", "pkg.f()", conflict),
+    ] {
+        let (path, call, expected) = thing;
+        files.write("pkg.ty", "pub fn x() {}\npub fn f() {}\n")?;
+        let own = calling(path, call);
+        let play = two_programs(files, own)?;
+        files.make(["pkg/x.ty = "])?;
+        play.put("b.ty", 2, own + "\n");
+        let _ = play.told();
+        # What the other one finds does not count any more.
+        play.put("b.ty", 3, EMPTY);
+        want_text(all_told(play), expected, f"{path} is two things")?;
+        files.remove_dir("pkg")?;
+        play.put("b.ty", 4, own);
+        want_text(all_told(play), "", f"{path} is one thing again")?;
+    }
+    return Ok(None);
+}
+
+# Whatever takes the place of the files below a module, both programs are told what one is
+# that starts now. With their names in a row, some of these would look the same.
+fn names_below(files: Files) -> Result<None, str> {
+    let own = calling("pkg", "pkg.f()");
+    let items = "".join([f"pub fn {name}() {{}}\n" for name in ["f", "x", "y", "item", "module"]]);
+    files.write("pkg.ty", items)?;
+    files.write("a.ty", own)?;
+    let choices = [["x", "y"], ["x y"], ["x", " y"], ["item"], ["module"], ["x"], []];
+    for i in range(len(choices) * len(choices)) {
+        let (before, after) = (choices[i // len(choices)], choices[i % len(choices)]);
+        files.write("b.ty", own)?;
+        files.make(["pkg"] + [f"pkg/{name}.ty = " for name in before])?;
+        let play = start(files, ["a.ty", "b.ty"]);
+        play.put("b.ty", 1, own);
+        let _ = play.told();
+        files.remove_dir("pkg")?;
+        files.make(["pkg"] + [f"pkg/{name}.ty = " for name in after])?;
+        play.put("b.ty", 2, EMPTY);
+        let told = all_told(play);
+        want_text(told, all_told(start(files, ["a.ty"])), f"{before} and then {after}")?;
+        let conflicts = len([name for name in after if " " not in name]);
+        want(len(told.split("item `")) == conflicts + 1, f"{conflicts} of {after} are items: {told}")?;
+        files.remove_dir("pkg")?;
+    }
+    let empty: list<str> = [];
+    let texts = {answers.text_of(names) for names in [empty, [""], ["", ""], ["a", "b"], ["a b"], ["ab"], ["a\nb"]]};
+    return want(len(texts) == 7, "all of them are different");
+}
+
+# The name of a program may look like that of an item. Nothing changes here, so one look at
+# the disk is enough.
+fn dotted_name(files: Files) -> Result<None, str> {
+    files.write("pkg.ty", "pub fn x() {}\n")?;
+    let own = calling("pkg.x", "x()");
+    let play = start(files, ["pkg.x.ty"]);
+    files.write("pkg.x.ty", own)?;
+    play.put("pkg.x.ty", 1, own);
+    want_text(all_told(play), "", "it calls the item")?;
+    want(play.session.rounds == 1, f"{play.session.rounds} looks")?;
+    files.write("pkg.ty", "import pkg.x;\n\npub fn x() {}\n")?;
+    play.put("pkg.x.ty", 2, own);
+    want_text(all_told(play), "pkg.ty: 0:0 import cycle: pkg.x -> pkg -> pkg", "a module with its own item")?;
+    want(play.session.rounds == 1, f"{play.session.rounds} looks at a circle")?;
+    files.make(["pkg/x.ty = "])?;
+    play.put("pkg.x.ty", 3, own);
+    want_text(all_told(play), "pkg.x.ty@3: 0:0 import cycle: pkg.x -> pkg.x", "a module with the name of the program")?;
+    return want(play.session.rounds == 1, f"{play.session.rounds} looks at the module");
+}
+
+# Any difference between two roots, or two modules, makes other answers.
+fn same_answers() -> Result<None, str> {
+    let book = AnswerBook.new();
+    let told = {"m": Answers(imports={"x": answers.ITEM}, below="y/")};
+    want(book.record("root", "/w", "/w/d", told), "nothing was known before")?;
+    want(not book.record("root", "/w", "/w/d", told), "it is told the same again")?;
+    want(not book.record("root", "/w", "/w/d", {"m": Answers(imports={"x": "item"}, below="y/")}), "in other words")?;
+    for other in [
+        ("/", "/w/d", "m", "x", "item", "y/"),
+        ("/w", "/w", "m", "x", "item", "y/"),
+        ("/w", "/w/d", "n", "x", "item", "y/"),
+        ("/w", "/w/d", "m", "z", "item", "y/"),
+        ("/w", "/w/d", "m", "x", "module", "y/"),
+        ("/w", "/w/d", "m", "x", "item", ""),
+    ] {
+        let (boundary, dir, module, name, leads_to, below) = other;
+        let its = {module: Answers(imports={name: leads_to}, below=below)};
+        want(book.record("other", boundary, dir, its) and len(book.known) == 2, f"{other} is something else")?;
+        want(book.record("root", boundary, dir, its), f"{other} is news")?;
+        want(book.record("root", "/w", "/w/d", told), "and what was known before as well")?;
+        book.drop_root("other");
+    }
+    told["n"] = told["m"];
+    want(book.record("root", "/w", "/w/d", told) and len(book.known) == 2, "one more module")?;
+    let _ = told.pop("n");
+    return want(book.record("root", "/w", "/w/d", told) and len(book.known) == 1, "one less");
+}
+
+# A program that cannot be read when it is checked for the first time was still there when
+# the other one was checked and all was compared.
+fn gone_at_first(files: Files) -> Result<None, str> {
+    files.write("a.ty", importing("b"))?;
+    files.write("b.ty", body("return"))?;
+    let play = start(files, ["a.ty", "b.ty"]);
+    play.put("a.ty", 1, importing("b"));
+    let roots = play.session.jobs.all();
+    let _ = play.session.check(roots[0], 0);
+    let late = 2 * work.MAX_STALE_MS * work.NS_PER_MS;
+    let _ = play.session.overdue(late);
+    want(play.session.suspect_since is None and roots[1].dirty, "one of them has been checked")?;
+    files.remove("b.ty")?;
+    let _ = play.session.check(roots[1], late);
+    want(roots[1].is_gone, "it is gone")?;
+    return want_text(all_told(play), "a.ty@1: 0:7 cannot find module `b`", "for the other one as well");
+}
+
+# However many programs import a module, what is below it is known once, and nothing of it
+# is left when they are gone.
+fn known_once(files: Files) -> Result<None, str> {
+    let count = 20;
+    files.write("pkg.ty", "pub fn f() {}\n")?;
+    files.make([f"pkg/m{i}.ty = " for i in range(count)])?;
+    let play = start(files, []);
+    for round in range(3) {
+        for i in range(count) {
+            play.put(f"p{i}.ty", round + 1, f"import pkg;\n# {round}\n");
+        }
+        want_text(all_told(play), "", f"nothing is wrong, {round}")?;
+        let book = play.session.answers;
+        let numbers = {book.of(root.id)["pkg"].number for root in play.session.jobs.all()};
+        want(len(numbers) == 1 and len(book.known) == count + 1, f"{len(numbers)} kept in {len(book.known)}")?;
+        files.make([f"pkg/n{round}.ty = "])?;
+    }
+    for i in range(count) {
+        play.session.close(play.uri(f"p{i}.ty"), 0);
+    }
+    let _ = play.told();
+    let book = play.session.answers;
+    return want(len(book.known) == 0 and len(book.by_root) == 0, f"{len(book.known)} are left");
+}
+
+pub fn run_lsp_look_self_test() {
+    let labels = [
+        "a file that is a directory",
+        "names and files without text",
+        "a circle that is broken",
+        "an item and a module",
+        "names below a module",
+        "a program with a dot in its name",
+        "what many programs know",
+        "answers that are the same",
+        "a program that was never there",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return file_that_is_a_directory(files); }
+        1 => {
+            no_text(files, "u", "u.f()", "module `u`")?;
+            return no_text(files, "u.f", "f()", "module or item `u.f`");
+        }
+        2 => { return broken_circle(files); }
+        3 => { return item_and_module(files); }
+        4 => { return names_below(files); }
+        5 => { return dotted_name(files); }
+        6 => { return known_once(files); }
+        7 => { return same_answers(); }
+        _ => { return gone_at_first(files); }
+    }
+}

@@ -2,6 +2,7 @@
 
 import std.fs;
 
+import loader.disk.ProjectDisk;
 import support.buf.ByteBuf;
 import support.lists;
 import support.path as path_util;
@@ -150,13 +151,33 @@ fn find_first_byte(raw: bytes, target: int) -> int {
     return -1;
 }
 
-fn has_entry_named(entries: list<DirEntry>, name: str) -> bool {
-    for entry in entries {
-        if entry.name == name {
-            return True;
+# What the directory `dir` has of `files`: those directly in it, and the directories on
+# the way to the others.
+fn entries_below(files: dict<str, str>, dir: str) -> list<DirEntry> {
+    let entries: list<DirEntry> = [];
+    let names: set<str> = set();
+    for file in sorted(files.keys()) {
+        let rest = strip_dir_prefix(file, dir);
+        if rest is None {
+            continue;
+        }
+        let raw = rest.encode();
+        let slash = find_first_byte(raw, 0x2F);
+        let mut name = rest;
+        let mut kind = EntryKind.File;
+        if slash >= 0 {
+            name = raw[0:slash].decode().expect("utf8");
+            kind = EntryKind.Dir;
+        }
+        if name == "" or name == "." or name == ".." {
+            continue;
+        }
+        if name not in names {
+            names.add(name);
+            entries.append(DirEntry(name=name, kind=kind));
         }
     }
-    return False;
+    return entries;
 }
 
 # Files held in memory, for tests and `load_single_source`: every directory on
@@ -254,30 +275,63 @@ impl MemoryProvider {
     # case-insensitive filesystems.
     pub fn list_dir(self, dir_path: str) -> Result<list<DirEntry>, str> {
         let dir = self.resolve_key(dir_path);
-        let entries: list<DirEntry> = [];
-        let keys = sorted(self.files.keys());
-        for file in keys {
-            let rest = strip_dir_prefix(file, dir);
-            if rest is None {
-                continue;
-            }
-            let raw = rest.encode();
-            let slash = find_first_byte(raw, 0x2F);
-            let mut name = rest;
-            let mut kind = EntryKind.File;
-            if slash >= 0 {
-                name = raw[0:slash].decode().expect("utf8");
-                kind = EntryKind.Dir;
-            }
-            if name == "" or name == "." or name == ".." {
-                continue;
-            }
-            if not has_entry_named(entries, name) {
-                entries.append(DirEntry(name=name, kind=kind));
-            }
-        }
+        let entries = entries_below(self.files, dir);
         if len(entries) == 0 and dir != "" {
             return Err("no such directory");
+        }
+        return Ok(entries);
+    }
+}
+
+# Files as an editor has them, over the project on disk.
+pub struct OverlayProvider {
+    disk: ProjectDisk
+    # By the path without links, see `support.path.path_key`.
+    files: dict<str, str>
+    # Paths of open files that are not looked up: which of `files` they are is known from
+    # when they were opened, whatever is at the path by now.
+    pinned: dict<str, str>
+}
+
+impl OverlayProvider {
+    pub fn new(disk: ProjectDisk, files: dict<str, str>) -> Self {
+        let pinned: dict<str, str> = {};
+        return OverlayProvider(disk=disk, files=files, pinned=pinned);
+    }
+
+    # The path without links, or why nothing may be read there.
+    pub fn key_of(self, path: str) -> Result<str, str> {
+        return if path in self.pinned { Ok(self.pinned[path]) } else { self.disk.key_of(path) };
+    }
+
+    # Whether a file may be read does not depend on whether it happens to be open.
+    pub fn read_file(self, file_path: str) -> Result<str, str> {
+        let key = self.key_of(file_path)?;
+        if key in self.files {
+            return Ok(self.files[key]);
+        }
+        return self.disk.read(file_path);
+    }
+
+    # A directory that is not on disk yet is there as soon as an open file is in it, so
+    # that a module can be imported before it is saved for the first time.
+    pub fn list_dir(self, dir_path: str) -> Result<list<DirEntry>, str> {
+        let key = self.disk.key_of(dir_path)?;
+        let opened = entries_below(self.files, key);
+        let on_disk = self.disk.list(dir_path);
+        if on_disk is Err {
+            return if len(opened) == 0 { Err(on_disk) } else { Ok(opened) };
+        }
+        let names = {entry.name for entry in opened};
+        let entries: list<DirEntry> = [];
+        for entry in on_disk {
+            if entry.name not in names {
+                let kind = if entry.kind == "D" { EntryKind.Dir } else { EntryKind.File };
+                entries.append(DirEntry(name=entry.name, kind=kind));
+            }
+        }
+        for entry in opened {
+            entries.append(entry);
         }
         return Ok(entries);
     }
@@ -287,6 +341,7 @@ impl MemoryProvider {
 pub union SourceProvider {
     Fs(FsProvider)
     Memory(MemoryProvider)
+    Overlay(OverlayProvider)
 }
 
 impl SourceProvider {
@@ -302,6 +357,7 @@ impl SourceProvider {
         match self {
             SourceProvider.Fs(p) => { return p.read_file(file_path); }
             SourceProvider.Memory(p) => { return p.read_file(file_path); }
+            SourceProvider.Overlay(p) => { return p.read_file(file_path); }
         }
     }
 
@@ -315,6 +371,7 @@ impl SourceProvider {
         match self {
             SourceProvider.Fs(p) => { return p.list_dir(dir_path); }
             SourceProvider.Memory(p) => { return p.list_dir(dir_path); }
+            SourceProvider.Overlay(p) => { return p.list_dir(dir_path); }
         }
     }
 }

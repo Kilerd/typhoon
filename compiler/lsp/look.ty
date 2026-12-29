@@ -1,0 +1,206 @@
+# Whether what the roots know about files is what is there, at one moment and for all of them.
+#
+# Nothing is checked here. Many roots may know the same, so whatever was looked up once is
+# not looked up again: a `Look` is good for one round, see `Session.look_around`.
+
+import ast.types.Ident;
+import ast.types.Path;
+import diag.types as diag_types;
+import loader.graph;
+import loader.provider.SourceProvider;
+import loader.resolve.LoadMode;
+import loader.resolve.Resolver;
+import loader.resolve.Target;
+import lsp.analysis;
+import lsp.answers;
+import lsp.answers.AnswerBook;
+import lsp.answers.Shared;
+import lsp.documents.Documents;
+import lsp.ledger.Ledger;
+import lsp.project;
+import lsp.project.Listings;
+import lsp.work.Root;
+import stdsrc.mod.StdSources;
+import support.nofollow;
+import support.nofollow.ReadResult;
+import support.path as path_util;
+
+# What the roots with the same boundary may see.
+pub struct View {
+    provider: SourceProvider
+    listings: Listings
+    # By the directory where imports are looked for.
+    resolvers: dict<str, Resolver>
+    # What `answer` and `reason` say, by that directory and the name.
+    answers: dict<tuple<str, str>, str>
+    reasons: dict<tuple<str, str>, str | None>
+    # Whether all that was said for one module is still so, by its number.
+    verdicts: dict<int, bool>
+}
+
+pub struct Look {
+    docs: Documents
+    ledger: Ledger
+    book: AnswerBook
+    std_sources: StdSources
+    views: dict<str, View>
+    # The paths that are as they were, and the files there, by `Document.id()`.
+    same: dict<str, str>
+}
+
+# Whether there is a file that the `import` leads to.
+fn is_found(answer: str) -> bool {
+    return answer == answers.MODULE or answer == answers.ITEM;
+}
+
+# What the loader finds out about an `import` of `name` before it reads the file.
+fn answer(resolver: Resolver, name: str) -> str {
+    let path = Path.new([Ident.new(segment, (0, 0, 0)) for segment in name.split(".")]);
+    let target = resolver.resolve(path, "", False);
+    if target is None {
+        return analysis.words_of(resolver.diags.items[-1]);
+    }
+    match target {
+        Target.Module(_) => { return answers.MODULE; }
+        _ => { return answers.ITEM; }
+    }
+}
+
+# Why the file that `name` leads to cannot be read, or `None` if it can.
+fn reason(resolver: Resolver, name: str, is_module: bool) -> str | None {
+    let path = name.replace(".", "/");
+    let file = if is_module { path } else { path_util.parent(path) };
+    let text = resolver.provider.read_file(path_util.join(resolver.root, f"{file}.ty"));
+    return if text is Err { graph.unreadable(file.replace("/", "."), text) } else { None };
+}
+
+impl View {
+    fn new(provider: SourceProvider) -> Self {
+        let resolvers: dict<str, Resolver> = {};
+        let found: dict<tuple<str, str>, str> = {};
+        let reasons: dict<tuple<str, str>, str | None> = {};
+        let verdicts: dict<int, bool> = {};
+        return View(
+            provider=provider,
+            listings=Listings.new(provider),
+            resolvers=resolvers,
+            answers=found,
+            reasons=reasons,
+            verdicts=verdicts,
+        );
+    }
+
+    # Whether a check would be told what is `known` for a module again.
+    fn is_right(self, known: Shared, std_sources: StdSources) -> bool {
+        if known.number not in self.verdicts {
+            self.verdicts[known.number] = self.compare(known, std_sources);
+        }
+        return self.verdicts[known.number];
+    }
+
+    fn compare(self, known: Shared, std_sources: StdSources) -> bool {
+        let dir = known.dir;
+        if dir not in self.resolvers {
+            let diags = diag_types.DiagnosticBag.new();
+            self.resolvers[dir] = Resolver.new(self.provider, LoadMode.Path, std_sources, dir, diags);
+        }
+        if answers.text_of(self.resolvers[dir].submodules(known.module)) != known.answers.below {
+            return False;
+        }
+        let imports = known.answers.imports;
+        for name in imports {
+            if not self.is_same(dir, name, imports[name]) {
+                return False;
+            }
+        }
+        return True;
+    }
+
+    # Whether an `import` of `name`, looked for in `dir`, still leads to what is `known`.
+    fn is_same(self, dir: str, name: str, known: str) -> bool {
+        let key = (dir, name);
+        if key not in self.answers {
+            self.answers[key] = answer(self.resolvers[dir], name);
+        }
+        let now = self.answers[key];
+        if now == known {
+            return True;
+        }
+        if not is_found(now) {
+            return False;
+        }
+        # The file is there, but if there was something wrong with it, that may still be so.
+        if key not in self.reasons {
+            self.reasons[key] = reason(self.resolvers[dir], name, now == answers.MODULE);
+        }
+        return self.reasons[key] == known;
+    }
+}
+
+impl Look {
+    pub fn new(docs: Documents, ledger: Ledger, book: AnswerBook, std_sources: StdSources) -> Self {
+        let views: dict<str, View> = {};
+        let same: dict<str, str> = {};
+        return Look(docs=docs, ledger=ledger, book=book, std_sources=std_sources, views=views, same=same);
+    }
+
+    # Whether anything that a check of `root` asks the disk has another answer by now. That is
+    # what is at each path that was read, where the imports are looked for, and what they
+    # lead to. Nothing else goes into it, so a check would find what it did before.
+    pub fn is_outdated(self, root: Root) -> bool {
+        for path in root.paths {
+            if self.has_moved(path, root.paths[path]) {
+                return True;
+            }
+        }
+        return self.finds_other(root);
+    }
+
+    # Whether the file `id` is not what is at `path`, or not as it was read last.
+    fn has_moved(self, path: str, id: str) -> bool {
+        if self.same.get(path) == id {
+            return False;
+        }
+        let key = path_util.path_key(path);
+        if key is Err {
+            return True;
+        }
+        if key != id {
+            return True;
+        }
+        if self.docs.effective(id) is None {
+            match nofollow.read(id) {
+                ReadResult.Text(identity=_, content=content) => {
+                    if self.ledger.disk_text(id) != content {
+                        return True;
+                    }
+                }
+                _ => { return True; }
+            }
+        }
+        self.same[path] = id;
+        return False;
+    }
+
+    # Whether the imports of `root` would be looked for somewhere else by now, or lead to
+    # something else. A file can be read at its path and still not be found: that also takes
+    # a list of its directory in which it is a file.
+    fn finds_other(self, root: Root) -> bool {
+        if root.boundary not in self.views {
+            self.views[root.boundary] = View.new(SourceProvider.Overlay(self.docs.files_in(root.boundary)));
+        }
+        let view = self.views[root.boundary];
+        if root.is_gone {
+            return view.provider.read_file(root.logical) is Ok;
+        }
+        if root.names is not None and project.find_place(view.listings, root).dir != root.import_dir {
+            return True;
+        }
+        for known in self.book.of(root.id).values() {
+            if not view.is_right(known, self.std_sources) {
+                return True;
+            }
+        }
+        return False;
+    }
+}

@@ -1,0 +1,461 @@
+# What each check found, and what each document has been told.
+#
+# Several roots may load the same file, and each is checked when its turn comes. So every
+# result carries the text it is about: of a file that has changed since, only the results
+# for the present text are shown, since places in another text would be wrong in it.
+
+import std.json.JsonWriter;
+
+import lsp.diagnostics.RawDiagnostic;
+import lsp.diagnostics.Related;
+import lsp.documents.Document;
+import lsp.documents.Documents;
+import lsp.positions.LineIndex;
+import lsp.positions.PlaceIndex;
+import lsp.positions.Position;
+import lsp.protocol;
+
+# More than this for one file helps nobody.
+pub const MAX_DIAGNOSTICS: int = 200;
+
+# The text of a file that is not open, as somebody has read it.
+pub struct DiskText {
+    text: str
+    # Which text it is, so that two of a file can be told apart without comparing them.
+    # The ledger gives the numbers, and none of them twice.
+    number: int
+}
+
+impl DiskText {
+    pub fn new(text: str) -> Self {
+        return DiskText(text=text, number=0);
+    }
+}
+
+# Which text a result is about.
+pub union Stamp {
+    # The revision of an open document.
+    Open(int)
+    Disk(DiskText)
+}
+
+# What one root says about one file. A file without anything wrong is there as well.
+pub struct Contribution {
+    stamp: Stamp
+    items: list<RawDiagnostic>
+}
+
+pub struct Ledger {
+    # Root, then file, both by id.
+    by_root: dict<str, dict<str, Contribution>>
+    # What the last check read of every file that is not open.
+    disk: dict<str, DiskText>
+    # How many texts have got a number.
+    numbers: int
+    # The URIs that were last told about a file, by its id. None of the lists is empty.
+    recipients: dict<str, list<str>>
+    # The same the other way around: which file each URI was last told about.
+    subject: dict<str, str>
+    # The last message to each URI.
+    sent: dict<str, str>
+    # Whether the client shows places in other files next to a diagnostic. If not, they
+    # are lines of its message.
+    with_related: bool
+    # Whether the client wants to know which version of a document is meant.
+    with_version: bool
+}
+
+# The lines of the files that one message is about.
+struct Lines {
+    ledger: Ledger
+    docs: Documents
+    known: dict<str, LineIndex>
+    # As the command line counts them.
+    places: dict<str, PlaceIndex>
+}
+
+impl Lines {
+    fn raw(self, id: str) -> bytes {
+        let document = self.docs.effective(id);
+        if document is not None {
+            return document.text.encode();
+        }
+        let text = self.ledger.disk_text(id);
+        return if text is None { bytes() } else { text.encode() };
+    }
+
+    fn of(self, id: str) -> LineIndex {
+        let known = self.known.get(id);
+        if known is not None {
+            return known;
+        }
+        let index = LineIndex.new(self.raw(id));
+        self.known[id] = index;
+        return index;
+    }
+
+    # `a/b.ty:3:7`
+    fn place(self, at: Related) -> str {
+        let known = self.places.get(at.file);
+        let index = if known is None { PlaceIndex.new(self.raw(at.file)) } else { known };
+        self.places[at.file] = index;
+        let (line, column) = index.place(at.start);
+        return f"{at.name}:{line}:{column}";
+    }
+}
+
+pub fn write_position(w: JsonWriter, name: str, at: Position) {
+    w.key(name);
+    w.begin_object();
+    w.field_int("line", at.line);
+    w.field_int("character", at.character);
+    w.end_object();
+}
+
+fn write_range(w: JsonWriter, lines: LineIndex, start: int, end: int) {
+    w.key("range");
+    w.begin_object();
+    write_position(w, "start", lines.position(start));
+    write_position(w, "end", lines.position(end));
+    w.end_object();
+}
+
+fn write_related(w: JsonWriter, place: Related, lines: Lines) {
+    w.begin_object();
+    w.key("location");
+    w.begin_object();
+    w.field_str("uri", lines.docs.uris_of(place.file)[0]);
+    write_range(w, lines.of(place.file), place.start, place.end);
+    w.end_object();
+    w.field_str("message", place.message);
+    w.end_object();
+}
+
+fn has_place(places: list<Related>, place: Related) -> bool {
+    for other in places {
+        if other.file == place.file and other.start == place.start and other.end == place.end {
+            if other.message == place.message {
+                return True;
+            }
+        }
+    }
+    return False;
+}
+
+# `items` in the order of their places, and each once. What two roots say about the same
+# thing is one item with the places of both.
+fn by_place(items: list<RawDiagnostic>) -> list<RawDiagnostic> {
+    let keys: list<tuple<int, int, int, str, int>> = [];
+    let first: dict<tuple<int, int, int, str>, int> = {};
+    for i in range(len(items)) {
+        let item = items[i];
+        let key = (item.start, item.end, item.severity, item.message);
+        if key not in first {
+            first[key] = i;
+            keys.append((key[0], key[1], key[2], key[3], i));
+            continue;
+        }
+        let same = items[first[key]];
+        for place in item.related {
+            if not has_place(same.related, place) {
+                same.related.append(place);
+            }
+        }
+    }
+    return [items[key[4]] for key in sorted(keys)];
+}
+
+# Not more than `MAX_DIAGNOSTICS`, of which the last says how many are missing.
+fn limited(items: list<RawDiagnostic>) -> list<RawDiagnostic> {
+    let count = len(items);
+    if count <= MAX_DIAGNOSTICS {
+        return items;
+    }
+    let kept = MAX_DIAGNOSTICS - 1;
+    let next = items[kept];
+    let out = [items[i] for i in range(kept)];
+    out.append(RawDiagnostic(
+        start=next.start,
+        end=next.end,
+        severity=next.severity,
+        message=f"{count - kept} more diagnostics in this file are not shown",
+        related=[],
+    ));
+    return out;
+}
+
+impl Ledger {
+    pub fn new(with_related: bool, with_version: bool) -> Self {
+        let by_root: dict<str, dict<str, Contribution>> = {};
+        let disk: dict<str, DiskText> = {};
+        let recipients: dict<str, list<str>> = {};
+        let subject: dict<str, str> = {};
+        let sent: dict<str, str> = {};
+        return Ledger(
+            by_root=by_root,
+            disk=disk,
+            numbers=0,
+            recipients=recipients,
+            subject=subject,
+            sent=sent,
+            with_related=with_related,
+            with_version=with_version,
+        );
+    }
+
+    # Replaces what `root` has found. Returns the files that are not open and have
+    # changed on disk since another root read them.
+    pub fn record(self, root: str, files: dict<str, Contribution>) -> list<str> {
+        self.by_root[root] = files;
+        let changed: list<str> = [];
+        for id in files {
+            match files[id].stamp {
+                Stamp.Open(_) => {}
+                Stamp.Disk(read) => {
+                    let known = self.disk.get(id);
+                    if known is not None {
+                        if known.text == read.text {
+                            files[id].stamp = Stamp.Disk(known);
+                            continue;
+                        }
+                        changed.append(id);
+                    }
+                    self.numbers += 1;
+                    read.number = self.numbers;
+                    self.disk[id] = read;
+                }
+            }
+        }
+        return changed;
+    }
+
+    # What was read last of a file that is not open.
+    pub fn disk_text(self, id: str) -> str | None {
+        let known = self.disk.get(id);
+        return if known is None { None } else { known.text };
+    }
+
+    # Forgets a root. The files it had are to be published again.
+    pub fn drop_root(self, root: str) {
+        let _ = self.by_root.pop(root, {});
+    }
+
+    # Whether `stamp` is about the text that `id` has now.
+    fn is_current(self, id: str, stamp: Stamp, docs: Documents) -> bool {
+        let document = docs.effective(id);
+        match stamp {
+            Stamp.Open(revision) => { return if document is None { False } else { document.revision == revision }; }
+            Stamp.Disk(read) => {
+                let known = self.disk.get(id);
+                let is_same = if known is None { False } else { known.number == read.number };
+                return document is None and is_same;
+            }
+        }
+    }
+
+    # Whether places in the file `id` are still right, as a root with these `files` has
+    # found them, and anybody can look at them: without a URI, the editor has another text
+    # where the file is.
+    fn can_show(self, id: str, files: dict<str, Contribution>, docs: Documents) -> bool {
+        if id not in files or not self.is_current(id, files[id].stamp, docs) {
+            return False;
+        }
+        return len(docs.uris_of(id)) > 0;
+    }
+
+    # Everything that is known about the present text of `id`, or `None` if no root has
+    # looked at that.
+    fn collect(self, id: str, docs: Documents) -> list<RawDiagnostic> | None {
+        let mut checked = False;
+        let items: list<RawDiagnostic> = [];
+        for root in self.by_root {
+            let files = self.by_root[root];
+            if id not in files or not self.is_current(id, files[id].stamp, docs) {
+                continue;
+            }
+            checked = True;
+            # By the file: there may be a place for every item, all in the same one.
+            let shown: dict<str, bool> = {};
+            for item in files[id].items {
+                let related: list<Related> = [];
+                for place in item.related {
+                    if place.file not in shown {
+                        shown[place.file] = self.can_show(place.file, files, docs);
+                    }
+                    if shown[place.file] {
+                        related.append(place);
+                    }
+                }
+                items.append(RawDiagnostic(
+                    start=item.start,
+                    end=item.end,
+                    severity=item.severity,
+                    message=item.message,
+                    related=related,
+                ));
+            }
+        }
+        return if checked { limited(by_place(items)) } else { None };
+    }
+
+    # The version that a message about `document` names, if any.
+    fn version_of(self, document: Document | None) -> int | None {
+        if document is None {
+            return None;
+        }
+        return if self.with_version { document.version } else { None };
+    }
+
+    # The message with `items` for the document `text_uri`.
+    fn message(
+        self,
+        text_uri: str,
+        document: Document | None,
+        items: list<RawDiagnostic>,
+        id: str,
+        lines: Lines,
+    ) -> str {
+        let w = protocol.begin_notification("textDocument/publishDiagnostics");
+        w.begin_object();
+        w.field_str("uri", text_uri);
+        let version = self.version_of(document);
+        if version is not None {
+            w.field_int("version", version);
+        }
+        w.key("diagnostics");
+        w.begin_array();
+        for item in items {
+            w.begin_object();
+            write_range(w, lines.of(id), item.start, item.end);
+            w.field_int("severity", item.severity);
+            w.field_str("source", "typhoon");
+            w.field_str("message", self.text_of(item, lines));
+            if self.with_related and len(item.related) > 0 {
+                w.key("relatedInformation");
+                w.begin_array();
+                for place in item.related {
+                    write_related(w, place, lines);
+                }
+                w.end_array();
+            }
+            w.end_object();
+        }
+        w.end_array();
+        w.end_object();
+        return protocol.finish(w);
+    }
+
+    fn text_of(self, item: RawDiagnostic, lines: Lines) -> str {
+        if self.with_related {
+            return item.message;
+        }
+        let out = [item.message];
+        for place in item.related {
+            out.append(f"{lines.place(place)}: {place.message}");
+        }
+        return "\n".join(out);
+    }
+
+    # `text_uri` is told about the file `id` from now on, and about no other.
+    fn assign(self, text_uri: str, id: str) {
+        if self.subject.get(text_uri) == id {
+            return;
+        }
+        self.detach(text_uri);
+        self.subject[text_uri] = id;
+        if id not in self.recipients {
+            self.recipients[id] = [];
+        }
+        self.recipients[id].append(text_uri);
+    }
+
+    # `text_uri` is told about no file any more. What it was told stays known.
+    fn detach(self, text_uri: str) {
+        let id = self.subject.get(text_uri);
+        if id is None {
+            return;
+        }
+        let _ = self.subject.pop(text_uri);
+        let left = [other for other in self.recipients[id] if other != text_uri];
+        if len(left) == 0 {
+            let _ = self.recipients.pop(id);
+        } else {
+            self.recipients[id] = left;
+        }
+    }
+
+    fn release(self, text_uri: str) {
+        self.detach(text_uri);
+        let _ = self.sent.pop(text_uri, "");
+    }
+
+    # The messages that bring everyone up to date about the file `id`. `is_pending` tells
+    # that a root which has it is still to be checked.
+    pub fn publish(self, id: str, docs: Documents, is_pending: bool) -> list<str> {
+        let found = self.collect(id, docs);
+        if found is None and is_pending {
+            # Taking back what is there now would make it blink.
+            return [];
+        }
+        let items: list<RawDiagnostic> = if found is None { [] } else { found };
+        let known: dict<str, LineIndex> = {};
+        let places: dict<str, PlaceIndex> = {};
+        let lines = Lines(ledger=self, docs=docs, known=known, places=places);
+        let out: list<str> = [];
+        let told = docs.uris_of(id);
+        for text_uri in told {
+            let document = docs.by_uri.get(text_uri);
+            if document is None and len(items) == 0 and text_uri not in self.sent {
+                # A file that is not open is only mentioned when there is something to say.
+                continue;
+            }
+            self.assign(text_uri, id);
+            let text = self.message(text_uri, document, items, id, lines);
+            if self.sent.get(text_uri) != text {
+                self.sent[text_uri] = text;
+                out.append(text);
+            }
+        }
+        let before = [text_uri for text_uri in self.recipients.get(id, []) if text_uri not in told];
+        for text_uri in before {
+            # It has another text by now, or is another file, or is closed.
+            let nothing = self.message(text_uri, docs.by_uri.get(text_uri), [], id, lines);
+            if self.sent.get(text_uri) != nothing {
+                out.append(nothing);
+            }
+            self.release(text_uri);
+        }
+        if docs.effective(id) is None and len(items) == 0 {
+            self.forget(id, told);
+        }
+        return out;
+    }
+
+    # Nothing is left to say about a file that is not open.
+    fn forget(self, id: str, told: list<str>) {
+        for text_uri in told {
+            self.release(text_uri);
+        }
+        for root in self.by_root {
+            if id in self.by_root[root] {
+                return;
+            }
+        }
+        if id in self.disk {
+            let _ = self.disk.pop(id);
+        }
+    }
+
+    # The message that takes everything back from a document that is being closed.
+    pub fn close(self, document: Document) -> str {
+        self.release(document.uri);
+        let w = protocol.begin_notification("textDocument/publishDiagnostics");
+        w.begin_object();
+        w.field_str("uri", document.uri);
+        w.key("diagnostics");
+        w.begin_array();
+        w.end_array();
+        w.end_object();
+        return protocol.finish(w);
+    }
+}

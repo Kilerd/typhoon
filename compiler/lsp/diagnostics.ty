@@ -1,0 +1,155 @@
+# What the compiler reports, as the editor is to show it.
+#
+# Places stay offsets in bytes here. They become positions when they are sent, from the
+# same text, see `lsp.ledger`.
+
+import diag.source_map;
+import diag.types as diag_types;
+
+# A place in another file, or in the same one, that a diagnostic also points at. How it
+# is shown depends on the client, and whether it is, on the text that the file has by then.
+pub struct Related {
+    # The file, by `Document.id()`.
+    file: str
+    # How a message calls it.
+    name: str
+    start: int
+    end: int
+    message: str
+}
+
+pub struct RawDiagnostic {
+    start: int
+    end: int
+    severity: int
+    message: str
+    related: list<Related>
+}
+
+# The files of one check, in the order of their numbers.
+pub struct FileTable {
+    sources: source_map.SourceMap
+    # By `Document.id()`, or `None` for a file of the standard library, which the editor
+    # cannot show.
+    ids: list<str | None>
+    # How a message calls them.
+    names: list<str>
+}
+
+impl FileTable {
+    # The file that `label` is in, if the editor can show it.
+    fn id_of(self, label: diag_types.Label) -> str | None {
+        let file = diag_types.span_file(label.span);
+        return if file < 0 or file >= len(self.ids) { None } else { self.ids[file] };
+    }
+
+    # `<std>/a.ty:3:7`, counted as the command line does.
+    fn place(self, label: diag_types.Label) -> str {
+        let file = diag_types.span_file(label.span);
+        let (line, column) = self.sources.line_col(file, diag_types.span_start(label.span));
+        return f"{self.names[file]}:{line}:{column}";
+    }
+
+    # The place of `label`, if it is in a file that the editor can show.
+    fn related(self, label: diag_types.Label) -> Related | None {
+        let file = self.id_of(label);
+        if file is None {
+            return None;
+        }
+        let (_, start, end) = label.span;
+        let name = self.names[diag_types.span_file(label.span)];
+        return Related(file=file, name=name, start=start, end=end, message=label.message);
+    }
+
+    fn is_known(self, label: diag_types.Label) -> bool {
+        let file = diag_types.span_file(label.span);
+        return file >= 0 and file < len(self.ids);
+    }
+}
+
+fn severity_code(severity: diag_types.Severity) -> int {
+    match severity {
+        diag_types.Severity.Error => { return 1; }
+        diag_types.Severity.Warning => { return 2; }
+    }
+}
+
+# The index of the label that a diagnostic is mainly about, or -1.
+fn main_label(diag: diag_types.Diagnostic) -> int {
+    for i in range(len(diag.labels)) {
+        if diag.labels[i].style == diag_types.LabelStyle.Primary {
+            return i;
+        }
+    }
+    return if len(diag.labels) > 0 { 0 } else { -1 };
+}
+
+# The index of the label whose place is shown: `main` if its file can be, else the first
+# one whose file can be, or -1.
+fn shown_label(diag: diag_types.Diagnostic, table: FileTable, main: int) -> int {
+    if main >= 0 and table.id_of(diag.labels[main]) is not None {
+        return main;
+    }
+    for i in range(len(diag.labels)) {
+        if table.id_of(diag.labels[i]) is not None {
+            return i;
+        }
+    }
+    return -1;
+}
+
+# The file that `diag` is shown in, by `Document.id()`, and what is shown. Without any
+# place in a file that the editor has, that is the start of `entry`.
+pub fn convert(diag: diag_types.Diagnostic, table: FileTable, entry: str) -> tuple<str, RawDiagnostic> {
+    let main = main_label(diag);
+    let shown = shown_label(diag, table, main);
+    let mut head = diag.message;
+    if main >= 0 and main != shown and table.is_known(diag.labels[main]) {
+        head = f"in {table.names[diag_types.span_file(diag.labels[main].span)]}: {head}";
+    }
+    let lines = [head];
+    for i in [main, shown] {
+        if i >= 0 and diag.labels[i].message not in ["", diag.message] and diag.labels[i].message not in lines {
+            lines.append(diag.labels[i].message);
+        }
+    }
+    for note in diag.notes {
+        lines.append(f"note: {note}");
+    }
+    for help in diag.helps {
+        lines.append(f"help: {help}");
+    }
+    let related: list<Related> = [];
+    for i in range(len(diag.labels)) {
+        let label = diag.labels[i];
+        if i == main or i == shown or not table.is_known(label) {
+            continue;
+        }
+        let place = table.related(label);
+        if place is None {
+            lines.append(f"{table.place(label)}: {label.message}");
+        } else {
+            related.append(place);
+        }
+    }
+    let mut file = entry;
+    let mut start = 0;
+    let mut end = 0;
+    if shown >= 0 {
+        let label = diag.labels[shown];
+        let id = table.id_of(label);
+        if id is not None {
+            file = id;
+            start = diag_types.span_start(label.span);
+            end = diag_types.span_end(label.span);
+        }
+    }
+    let raw = RawDiagnostic(
+        start=start,
+        end=end,
+        severity=severity_code(diag.severity),
+        message="\n".join(lines),
+        related=related,
+    );
+    return (file, raw);
+}

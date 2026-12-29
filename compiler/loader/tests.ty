@@ -303,6 +303,20 @@ fn test_case_sensitivity() {
         "ci file help",
     );
 
+    let d_like = load_mem_diags([
+        ("main.ty", "import geo;\nimport GEO.X;\n\nfn main() {}\n"),
+        ("Geo.ty", ""),
+        ("gEO.ty", ""),
+        ("Geo/x.ty", ""),
+    ]);
+    let hints = [help for d in d_like.items for help in d.helps];
+    let expected = [
+        "a file named `Geo.ty` exists; module names are case-sensitive",
+        "a file named `Geo.ty` exists; module names are case-sensitive",
+        "a directory named `Geo` exists; module names are case-sensitive",
+    ];
+    check_eq_str_list(hints, expected, "the first of its kind that differs in case only");
+
     let (m3, d3) = load_ci([
         ("main.ty", "import geo.shapes;\nimport Geo.shapes as s;\n\nfn main() {}\n"),
         ("geo/shapes.ty", ""),
@@ -333,6 +347,13 @@ fn test_cycles_conflicts_and_entry() {
     check_eq_opt_str(sm.span_text(diags.items[0].labels[1].span), "import b", "cycle label 1 text");
     check_eq_int(len(diags.items[0].notes), 0, "non-entry cycle no note");
     check_eq_str_list(module_paths(mods), ["b", "a", "main"], "cycle post-order");
+    check_true(mods[0].module.imports[0].kind == ImportKind.Module, "cycle to a module");
+    let (rings, ring_diags, _) = load_mem([
+        ("main.ty", "import a.f;\n\nfn main() {}\n"),
+        ("a.ty", "import a.f;\n\npub fn f() {}\n"),
+    ], "main.ty");
+    check_eq_str_list(diag_messages(ring_diags), ["import cycle: main -> a -> a"], "cycle to an item msg");
+    check_true(rings[0].module.imports[0].kind == ImportKind.Item, "cycle to an item");
 
     let d_entry = load_mem_diags([
         ("main.ty", "import geo;\n\npub fn helper() {}\n\nfn main() {}\n"),

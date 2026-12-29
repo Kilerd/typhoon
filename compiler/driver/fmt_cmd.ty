@@ -10,7 +10,8 @@
 #   `2` — a command-line usage error (unknown flags, mutually exclusive
 #         options, `-` mixed with other paths, …).
 #
-# The filesystem primitives are exposed by the runtime in `extern rt { ... }`:
+# The filesystem primitives are exposed by the runtime in `extern rt { ... }`,
+# those that only read in `support.nofollow`:
 # every one of them walks the path a component at a time with `O_NOFOLLOW`
 # so no intermediate symlink can be resolved, reads and writes relative to
 # a `parent_fd`, snapshots the file identity `(dev, ino, mode)` on read so
@@ -28,13 +29,15 @@ import driver.program;
 import driver.program.Failure;
 import driver.temp as driver_temp;
 import fmt.mod as fmt_mod;
+import support.nofollow;
+import support.nofollow.InspectResult;
+import support.nofollow.ListEntry;
+import support.nofollow.ListResult;
+import support.nofollow.ReadResult;
 import support.path as path_util;
 
 extern rt {
     fn typhoon_fmt_write_stdout(text: c_str) -> c_int;
-    fn typhoon_fmt_inspect_path(path: c_str) -> c_str;
-    fn typhoon_fmt_list_dir_nofollow(path: c_str) -> c_str;
-    fn typhoon_fmt_read_nofollow(path: c_str) -> c_str;
     fn typhoon_fmt_replace_file(
         path: c_str,
         expected_identity: c_str,
@@ -114,223 +117,6 @@ fn join_path(dir: str, name: str) -> str {
     return f"{dir}/{name}";
 }
 
-# Pulls apart the `"T:<dev>:<ino>"` body of an inspect/list entry into its
-# three fields. The list of ":"-separated tokens avoids a `str.split` call
-# site here.
-fn split_three(body: str) -> tuple<str, str, str> {
-    let a = body.find(":");
-    if a < 0 {
-        return (body, "", "");
-    }
-    let rest = body[a + 1:];
-    let b = rest.find(":");
-    if b < 0 {
-        return (body[:a], rest, "");
-    }
-    return (body[:a], rest[:b], rest[b + 1:]);
-}
-
-# The tagged outcome of an `inspect_path` query.
-union InspectResult {
-    File(dev: str, ino: str)
-    Dir(dev: str, ino: str)
-    Symlink
-    Other
-    Error(message: str)
-}
-
-fn inspect_path(path: str) -> InspectResult {
-    let text = rt.typhoon_fmt_inspect_path(path);
-    if text == "L:" {
-        return InspectResult.Symlink;
-    }
-    if text.startswith("E:") {
-        return InspectResult.Error(message=text[2:]);
-    }
-    if text == "O:" or text.startswith("O:") {
-        return InspectResult.Other;
-    }
-    if text.startswith("F:") {
-        let (_, dev, ino) = split_three(text);
-        return InspectResult.File(dev=dev, ino=ino);
-    }
-    if text.startswith("D:") {
-        let (_, dev, ino) = split_three(text);
-        return InspectResult.Dir(dev=dev, ino=ino);
-    }
-    return InspectResult.Error(message=f"unknown inspect result `{text}`");
-}
-
-# Splits an `"E:<errno>:<reason>"` body into `(errno, reason)`; messages that
-# are not errno-shaped (`"symlink"`, `"not a regular file"`, …) use `errno=-1`.
-fn parse_error(body: str) -> tuple<int, str> {
-    let colon = body.find(":");
-    if colon < 0 {
-        return (-1, body);
-    }
-    let head = body[:colon];
-    if head == "" {
-        return (-1, body);
-    }
-    let mut n = 0;
-    let bs = head.encode();
-    for b in bs {
-        if b < 0x30 or b > 0x39 {
-            return (-1, body);
-        }
-        n = n * 10 + (b - 0x30);
-    }
-    return (n, body[colon + 1:]);
-}
-
-
-# The outcome of listing a directory. On `Entries` we also carry the
-# `(dev, ino)` of the directory the runtime actually opened, so the
-# caller can refuse a mid-flight parent-symlink flip whose intermediate
-# components still resolved under `O_NOFOLLOW`.
-union ListResult {
-    Entries(dev: str, ino: str, entries: list<ListEntry>)
-    Symlink
-    Error(message: str)
-}
-
-struct ListEntry {
-    name: str
-    kind: str
-    dev: str
-    ino: str
-}
-
-# Reads one ASCII byte token from `bs[i..]`, stopping at `stop` (space or
-# colon). Returns `(end, text)` where `end` is the position of `stop`;
-# the caller advances past it. Any non-ASCII byte in the token makes the
-# parse fail with `None`.
-fn read_ascii_token(bs: bytes, start: int, stop: int) -> tuple<int, str> | None {
-    let n = len(bs);
-    let mut j = start;
-    while j < n and bs[j] != stop {
-        let b = bs[j];
-        if b < 0x20 or b >= 0x80 {
-            return None;
-        }
-        j += 1;
-    }
-    if j >= n {
-        return None;
-    }
-    let slice: bytes = bs[start:j];
-    let text_r = slice.decode();
-    if text_r is Err {
-        return None;
-    }
-    let text: str = text_r;
-    return (j, text);
-}
-
-# Parses `<digits>` as a non-negative decimal int, rejecting empty and any
-# non-digit byte.
-fn parse_decimal(text: str) -> int | None {
-    let bs = text.encode();
-    if len(bs) == 0 {
-        return None;
-    }
-    let mut n = 0;
-    for b in bs {
-        if b < 0x30 or b > 0x39 {
-            return None;
-        }
-        n = n * 10 + (b - 0x30);
-    }
-    return n;
-}
-
-fn parse_list(text: str) -> ListResult {
-    if text == "L:" {
-        return ListResult.Symlink;
-    }
-    if text.startswith("E:") {
-        return ListResult.Error(message=text[2:]);
-    }
-    # The identity header prefixes the entry stream: `OK D <dev> <ino>\n`.
-    if not text.startswith("OK D ") {
-        return ListResult.Error(message=f"unknown list result `{text}`");
-    }
-    # Parse strictly on bytes so a filename that happens to contain `\n`
-    # inside its declared `byte_len` payload still ends up in the right
-    # entry, and so a non-UTF-8 byte sequence (which the Rust side
-    # already refused) is rejected a second time if it somehow slipped
-    # through.
-    let full = text.encode();
-    let total = len(full);
-    # Read the identity header: `OK D <dev> <ino>\n`.
-    let mut i = 5;
-    let hdr_dev_r = read_ascii_token(full, i, 0x20);
-    if hdr_dev_r is None {
-        return ListResult.Error(message="malformed list header: expected dev");
-    }
-    let (hd_end, hdr_dev) = hdr_dev_r;
-    i = hd_end + 1;
-    let hdr_ino_r = read_ascii_token(full, i, 0x0A);
-    if hdr_ino_r is None {
-        return ListResult.Error(message="malformed list header: expected ino");
-    }
-    let (hi_end, hdr_ino) = hdr_ino_r;
-    i = hi_end + 1;
-    let entries: list<ListEntry> = [];
-    while i < total {
-        if full[i] == 0x0A {
-            i += 1;
-            continue;
-        }
-        # kind (ASCII letter, followed by space)
-        let kind_r = read_ascii_token(full, i, 0x20);
-        if kind_r is None {
-            return ListResult.Error(message="malformed list entry: expected kind");
-        }
-        let (k_end, kind) = kind_r;
-        i = k_end + 1;
-        let dev_r = read_ascii_token(full, i, 0x20);
-        if dev_r is None {
-            return ListResult.Error(message="malformed list entry: expected dev");
-        }
-        let (d_end, dev) = dev_r;
-        i = d_end + 1;
-        let ino_r = read_ascii_token(full, i, 0x20);
-        if ino_r is None {
-            return ListResult.Error(message="malformed list entry: expected ino");
-        }
-        let (in_end, ino) = ino_r;
-        i = in_end + 1;
-        let blen_r = read_ascii_token(full, i, 0x3A);
-        if blen_r is None {
-            return ListResult.Error(message="malformed list entry: expected byte_len");
-        }
-        let (bl_end, blen_text) = blen_r;
-        i = bl_end + 1;
-        let blen_opt = parse_decimal(blen_text);
-        if blen_opt is None {
-            return ListResult.Error(message=f"malformed byte_len `{blen_text}`");
-        }
-        let blen: int = blen_opt;
-        if i + blen > total {
-            return ListResult.Error(message="truncated list entry");
-        }
-        let name_bytes: bytes = full[i:i + blen];
-        i = i + blen;
-        if i >= total or full[i] != 0x0A {
-            return ListResult.Error(message="list entry not newline-terminated");
-        }
-        i += 1;
-        let name_r = name_bytes.decode();
-        if name_r is Err {
-            return ListResult.Error(message="list entry has non-UTF-8 name");
-        }
-        let name: str = name_r;
-        entries.append(ListEntry(name=name, kind=kind, dev=dev, ino=ino));
-    }
-    return ListResult.Entries(dev=hdr_dev, ino=hdr_ino, entries=entries);
-}
-
 # A `(dev, ino)` pair encoded as a flat string so a `set<str>` deduplicates it.
 fn dev_ino_key(dev: str, ino: str) -> str {
     return f"{dev}:{ino}";
@@ -356,36 +142,19 @@ struct Snapshot {
 }
 
 # Reads `path` without following any symlink on the way. On `Ok` returns a
-# `Snapshot`; on `Err` a `fmt_error` with the `read_nofollow` reason.
-#
-# The runtime reply is `"OK:<dev>:<ino>:<mode>\n<contents>"`. The header
-# lets `commit_write` later ask the runtime to require the same identity
-# at `renameat` time.
+# `Snapshot`; on `Err` a `fmt_error` with the reason. The identity lets
+# `commit_write` later ask the runtime to require the same one at
+# `renameat` time.
 fn snapshot_path(path: str) -> Result<Snapshot, Failure> {
-    let text = rt.typhoon_fmt_read_nofollow(path);
-    if text.startswith("E:") {
-        let (_, reason) = parse_error(text[2:]);
-        if reason == "symlink" {
+    match nofollow.read(path) {
+        ReadResult.Text(identity=identity, content=content) => {
+            return Ok(Snapshot(identity=identity, content=content));
+        }
+        ReadResult.Symlink => {
             return Err(fmt_error(f"error: refusing to follow symbolic link `{path}`"));
         }
-        return Err(io_failure(path, "read", reason));
+        ReadResult.Error(message=reason) => { return Err(io_failure(path, "read", reason)); }
     }
-    if text.startswith("OK:") {
-        let bs = text.encode();
-        let n = len(bs);
-        # Find the first `\n`.
-        let mut nl = 3;
-        while nl < n and bs[nl] != 0x0A {
-            nl += 1;
-        }
-        if nl >= n {
-            return Err(io_failure(path, "read", "runtime reply missing header newline"));
-        }
-        let identity = text[3:nl];
-        let content = text[nl + 1:];
-        return Ok(Snapshot(identity=identity, content=content));
-    }
-    return Err(io_failure(path, "read", "unexpected runtime reply"));
 }
 
 # Formats `text` against a fresh source map / diagnostic bag; when the
@@ -424,7 +193,7 @@ fn commit_write(path: str, snap: Snapshot, formatted: str) -> Result<bool, Failu
         return Ok(True);
     }
     if out.startswith("E:") {
-        let (_, reason) = parse_error(out[2:]);
+        let (_, reason) = nofollow.parse_error(out[2:]);
         if reason == "symlink" {
             return Err(fmt_error(f"error: refusing to follow symbolic link `{path}`"));
         }
@@ -451,15 +220,12 @@ fn walk_dir(
     seen_files: set<str>,
     visited: set<str>,
 ) -> Result<None, Failure> {
-    let reply = rt.typhoon_fmt_list_dir_nofollow(root);
-    let parsed = parse_list(reply);
     let entries: list<ListEntry> = [];
-    match parsed {
+    match nofollow.list_dir(root) {
         ListResult.Symlink => {
             return Err(fmt_error(f"error: refusing to follow symbolic link `{root}`"));
         }
-        ListResult.Error(message=msg) => {
-            let (_, reason) = parse_error(msg);
+        ListResult.Error(message=reason) => {
             return Err(io_failure(root, "read", reason));
         }
         ListResult.Entries(dev=actual_dev, ino=actual_ino, entries=es) => {
@@ -541,15 +307,14 @@ fn expand_paths(paths: list<str>) -> Result<list<Candidate>, Failure> {
         if p == "-" {
             continue;
         }
-        let info = inspect_path(p);
+        let info = nofollow.inspect_path(p);
         match info {
             InspectResult.Symlink => {
                 return Err(fmt_error(
                     f"error: refusing to follow symbolic link `{p}`",
                 ));
             }
-            InspectResult.Error(message=msg) => {
-                let (_, reason) = parse_error(msg);
+            InspectResult.Error(message=reason) => {
                 return Err(io_failure(p, "read", reason));
             }
             InspectResult.Other => {
@@ -683,7 +448,7 @@ pub fn run(req: FmtRequest) -> Result<int, Failure> {
             return Err(fmt_usage("`--stdout` takes exactly one input file"));
         }
         let only = req.paths[0];
-        let info = inspect_path(only);
+        let info = nofollow.inspect_path(only);
         let mut cand_dev: str = "";
         let mut cand_ino: str = "";
         match info {
@@ -692,8 +457,7 @@ pub fn run(req: FmtRequest) -> Result<int, Failure> {
                     f"error: refusing to follow symbolic link `{only}`",
                 ));
             }
-            InspectResult.Error(message=msg) => {
-                let (_, reason) = parse_error(msg);
+            InspectResult.Error(message=reason) => {
                 return Err(io_failure(only, "read", reason));
             }
             InspectResult.Dir(dev=_, ino=_) => {
@@ -774,7 +538,7 @@ fn identity_self_test_body(raw_root: str) -> Result<None, str> {
     # Real `(dev, ino)` for both the file and its parent, straight
     # from the inspect primitive — single-field mismatches only lie
     # about one of the two.
-    let file_info = inspect_path(p);
+    let file_info = nofollow.inspect_path(p);
     let mut real_file_dev: str = "";
     let mut real_file_ino: str = "";
     match file_info {
@@ -786,7 +550,7 @@ fn identity_self_test_body(raw_root: str) -> Result<None, str> {
             return Err("inspect_path on a.ty did not return File");
         }
     }
-    let dir_info = inspect_path(root);
+    let dir_info = nofollow.inspect_path(root);
     let mut real_dir_dev: str = "";
     let mut real_dir_ino: str = "";
     match dir_info {

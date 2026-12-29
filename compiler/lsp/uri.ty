@@ -1,0 +1,136 @@
+# The URIs of files, as editors write them, and the paths they stand for.
+
+import support.buf.ByteBuf;
+import support.path as path_util;
+
+const SCHEME: str = "file:";
+
+# Whether `uri` names a file, though maybe not one of this machine. Any other document,
+# such as `untitled:Untitled-1`, exists in the editor alone.
+pub fn is_file(uri: str) -> bool {
+    return uri[:len(SCHEME)].lower() == SCHEME;
+}
+
+# The longest scheme that the log repeats.
+const MAX_SCHEME: int = 20;
+
+fn is_scheme_byte(b: int) -> bool {
+    let lower = b | 0x20;
+    return (lower >= 0x61 and lower <= 0x7A) or (b >= 0x30 and b <= 0x39) or b == 0x2B or b == 0x2D or b == 0x2E;
+}
+
+# How the log may call `uri`. The path of a file is told, and of anything else only the
+# scheme: the URI of a document can have its whole text in it, as with `data:`.
+pub fn shown(uri: str) -> str {
+    if is_file(uri) {
+        return uri;
+    }
+    let raw = uri.encode();
+    let mut end = 0;
+    while end < len(raw) and end <= MAX_SCHEME and is_scheme_byte(raw[end]) {
+        end += 1;
+    }
+    if end == 0 or end > MAX_SCHEME or end == len(raw) or raw[end] != 0x3A {
+        return "a URI without a scheme";
+    }
+    return raw[:end + 1].decode_lossy();
+}
+
+fn hex_value(b: int) -> int {
+    if b >= 0x30 and b <= 0x39 {
+        return b - 0x30;
+    }
+    let lower = b | 0x20;
+    return if lower >= 0x61 and lower <= 0x66 { lower - 0x61 + 10 } else { -1 };
+}
+
+# `text` with each `%XX` replaced by its byte.
+fn decode(text: str) -> Result<str, str> {
+    let raw = text.encode();
+    let out = bytes();
+    let mut i = 0;
+    while i < len(raw) {
+        if raw[i] != 0x25 {
+            out.append(raw[i]);
+            i += 1;
+            continue;
+        }
+        let high = if i + 2 < len(raw) { hex_value(raw[i + 1]) } else { -1 };
+        let low = if i + 2 < len(raw) { hex_value(raw[i + 2]) } else { -1 };
+        if high < 0 or low < 0 {
+            return Err("`%` is not followed by two hexadecimal digits");
+        }
+        out.append(high * 16 + low);
+        i += 3;
+    }
+    let decoded = out.decode();
+    return if decoded is Err { Err("it is not UTF-8") } else { Ok(decoded) };
+}
+
+# What is after the host of a file on this machine.
+fn local_path(uri: str) -> Result<str, str> {
+    if not is_file(uri) {
+        return Err("it is not a `file:` URI");
+    }
+    let rest = uri[len(SCHEME):];
+    if not rest.startswith("//") {
+        return if rest.startswith("/") { Ok(rest) } else { Err("its path is relative") };
+    }
+    let after = rest[2:];
+    let slash = after.find("/");
+    if slash < 0 {
+        return Err("it has no path");
+    }
+    let host = after[:slash].lower();
+    if host != "" and host != "localhost" {
+        return Err("it is on another machine");
+    }
+    return Ok(after[slash:]);
+}
+
+# The absolute path that `uri` stands for, or why it is none.
+#
+# It is cut into segments first, and these are decoded one by one, so that no `%2F` and
+# no `%2E%2E` changes where the path leads.
+pub fn to_path(uri: str) -> Result<str, str> {
+    let out = ByteBuf.new();
+    for part in local_path(uri)?.split("/") {
+        if part == "" {
+            continue;
+        }
+        let segment = decode(part)?;
+        path_util.check_segment(segment)?;
+        out.push_byte(0x2F);
+        out.push_str(segment);
+    }
+    return Ok(if_empty(out.to_str(), "/"));
+}
+
+fn if_empty(text: str, other: str) -> str {
+    return if text == "" { other } else { text };
+}
+
+# Letters, digits and `-._~/` stand for themselves.
+fn is_plain(b: int) -> bool {
+    if b >= 0x2D and b <= 0x39 {
+        return True;
+    }
+    let lower = b | 0x20;
+    return (lower >= 0x61 and lower <= 0x7A) or b == 0x5F or b == 0x7E;
+}
+
+# The URI of the file at the absolute `path`. It is for files that the editor has not
+# named itself: for those, only the URI it gave will do.
+pub fn from_path(path: str) -> str {
+    let out = ByteBuf.new();
+    out.push_str("file://");
+    for b in path.encode() {
+        if is_plain(b) {
+            out.push_byte(b);
+        } else {
+            out.push_byte(0x25);
+            out.push_hex_byte_upper(b);
+        }
+    }
+    return out.to_str();
+}

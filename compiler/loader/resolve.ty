@@ -33,6 +33,55 @@ pub union Target {
 
 pub struct CachedListing {
     entries: list<DirEntry> | None
+    # The names of the files and of the directories among them.
+    files: set<str>
+    dirs: set<str>
+    # The first name of each kind that is the same but for the case, by the kind and that
+    # name in lower case, or `None` until somebody asks. Few programs need it.
+    folded: dict<tuple<str, str>, str> | None
+}
+
+impl CachedListing {
+    fn new(entries: list<DirEntry> | None) -> Self {
+        let files: set<str> = set();
+        let dirs: set<str> = set();
+        if entries is not None {
+            for entry in entries {
+                if entry.kind == EntryKind.File {
+                    files.add(entry.name);
+                } else {
+                    dirs.add(entry.name);
+                }
+            }
+        }
+        return CachedListing(entries=entries, files=files, dirs=dirs, folded=None);
+    }
+
+    fn has(self, kind: EntryKind, name: str) -> bool {
+        return if kind == EntryKind.File { name in self.files } else { name in self.dirs };
+    }
+
+    # An entry whose name is `name` but for the case of ASCII letters.
+    fn like(self, kind: EntryKind, name: str) -> str | None {
+        let known = self.folded;
+        let folded = if known is None { self.fold() } else { known };
+        self.folded = folded;
+        return folded.get((kind.name, name.lower()));
+    }
+
+    fn fold(self) -> dict<tuple<str, str>, str> {
+        let folded: dict<tuple<str, str>, str> = {};
+        let entries = self.entries;
+        if entries is not None {
+            for entry in entries {
+                let key = (entry.kind.name, entry.name.lower());
+                if key not in folded {
+                    folded[key] = entry.name;
+                }
+            }
+        }
+        return folded;
+    }
 }
 
 fn rsplit_once_slash(rel: str) -> tuple<str, str> {
@@ -55,29 +104,6 @@ fn strip_ty_suffix(name: str) -> str | None {
     }
     let raw = name.encode();
     return raw[0:len(raw) - 3].decode().expect("utf8");
-}
-
-fn ascii_lower_byte(b: int) -> int {
-    if b >= 0x41 and b <= 0x5A {
-        return b + 32;
-    }
-    return b;
-}
-
-fn eq_ignore_ascii_case(a: str, b: str) -> bool {
-    let ra = a.encode();
-    let rb = b.encode();
-    if len(ra) != len(rb) {
-        return False;
-    }
-    let mut i = 0;
-    while i < len(ra) {
-        if ascii_lower_byte(ra[i]) != ascii_lower_byte(rb[i]) {
-            return False;
-        }
-        i += 1;
-    }
-    return True;
 }
 
 # Formats the help line for importing an enum variant directly.
@@ -144,18 +170,7 @@ impl Resolver {
     pub fn listing(self, rel: str) -> list<DirEntry> | None {
         if rel != "" {
             let (parent, name) = rsplit_once_slash(rel);
-            let parent_entries = self.listing(parent);
-            if parent_entries is None {
-                return None;
-            }
-            let mut exact = False;
-            for entry in parent_entries {
-                if entry.kind == EntryKind.Dir and entry.name == name {
-                    exact = True;
-                    break;
-                }
-            }
-            if not exact {
+            if self.listing(parent) is None or not self.listings[parent].has(EntryKind.Dir, name) {
                 return None;
             }
         }
@@ -165,11 +180,8 @@ impl Resolver {
     fn read_listing(self, rel: str) -> list<DirEntry> | None {
         if rel not in self.listings {
             let res = self.provider.list_dir(path_util.join(self.root, rel));
-            if res is Err {
-                self.listings[rel] = CachedListing(entries=None);
-            } else {
-                self.listings[rel] = CachedListing(entries=res);
-            }
+            let entries: list<DirEntry> | None = if res is Err { None } else { res };
+            self.listings[rel] = CachedListing.new(entries);
         }
         return self.listings[rel].entries;
     }
@@ -177,16 +189,7 @@ impl Resolver {
     # Whether the file `rel` below the root exists, by exact byte-for-byte name.
     pub fn has_file(self, rel: str) -> bool {
         let (dir, name) = rsplit_once_slash(rel);
-        let entries = self.listing(dir);
-        if entries is None {
-            return False;
-        }
-        for entry in entries {
-            if entry.kind == EntryKind.File and entry.name == name {
-                return True;
-            }
-        }
-        return False;
+        return self.listing(dir) is not None and self.listings[dir].has(EntryKind.File, name);
     }
 
     # Sorted stems of the `.ty` module files directly below module `mod_path`.
@@ -410,27 +413,19 @@ impl Resolver {
             let kind = if is_last { EntryKind.File } else { EntryKind.Dir };
             let noun = if is_last { "file" } else { "directory" };
             let dir_rel = "/".join(lists.slice_str(segments, 0, at));
-            let entries = self.listing(dir_rel);
-            if entries is None {
+            if self.listing(dir_rel) is None {
                 return None;
             }
-            let mut exact = False;
-            for entry in entries {
-                if entry.kind == kind and entry.name == name {
-                    exact = True;
-                    break;
-                }
+            let listing = self.listings[dir_rel];
+            if not listing.has(kind, name) {
+                let like = listing.like(kind, name);
+                return if like is None {
+                    None
+                } else {
+                    f"a {noun} named `{like}` exists; module names are case-sensitive"
+                };
             }
-            if exact {
-                at += 1;
-                continue;
-            }
-            for entry in entries {
-                if entry.kind == kind and eq_ignore_ascii_case(entry.name, name) {
-                    return f"a {noun} named `{entry.name}` exists; module names are case-sensitive";
-                }
-            }
-            return None;
+            at += 1;
         }
         return None;
     }

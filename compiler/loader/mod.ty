@@ -31,6 +31,19 @@ pub fn load_with_std_sources(
     return Loader.new(provider, entry, std_sources, sources, diags).run();
 }
 
+# Like `load_with_std_sources`, for the module `module_path` of the tree below `root`,
+# such as `parser.stmts` for `parser/stmts.ty`. Imports are found from `root` as well.
+pub fn load_rooted(
+    provider: SourceProvider,
+    root: str,
+    module_path: str,
+    std_sources: StdSources,
+    sources: source_map.SourceMap,
+    diags: diag_types.DiagnosticBag,
+) -> Result<list<ParsedModule>, str> {
+    return Loader.new_rooted(provider, root, module_path, std_sources, sources, diags).run();
+}
+
 # Loads one in-memory Typhoon source file without touching the file system.
 pub fn load_single_source(
     name: str,

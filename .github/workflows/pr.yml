@@ -288,9 +288,12 @@ jobs:
             --work-dir /tmp/typhoon-bootstrap \
             --summary-file "$GITHUB_STEP_SUMMARY"
 
-      # The host helper every bench script uses: not run by `cargo test`.
-      - name: Self-test the bench host helper
-        run: python3 bench/host_test.py
+      # The host helper every bench script uses, and the one that measures the language
+      # server: not run by `cargo test`.
+      - name: Self-test the bench scripts
+        run: |
+          python3 bench/host_test.py
+          python3 bench/lsp_scale_test.py
 
       # Guards against a regression in compile times or in the dynamic libraries
       # a built binary pulls in. Budgets live in bench/compile_time.py; the

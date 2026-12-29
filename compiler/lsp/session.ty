@@ -1,0 +1,246 @@
+# What one client has open, and what follows from each change of it.
+#
+# Nothing here reads a message or writes one: what is to be sent waits in `outbox`, and
+# the time comes from the caller. So a whole session can be played in a test.
+
+import lsp.analysis;
+import lsp.analysis.Outcome;
+import lsp.answers.AnswerBook;
+import lsp.documents.Documents;
+import lsp.documents.Folder;
+import lsp.ledger.Ledger;
+import lsp.look.Look;
+import lsp.project.Project;
+import lsp.uri as uris;
+import lsp.work;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import lsp.work.Work;
+import stdsrc.mod.StdSources;
+import support.sets;
+
+# Whether a change to `version` comes after another one that was newer. A client that
+# does not number its versions sends them in order.
+fn is_late(known: int | None, version: int | None) -> bool {
+    if known is None {
+        return False;
+    }
+    return if version is None { False } else { version <= known };
+}
+
+# The most rounds of `Session.look_around` in a row without any root that has found something
+# new. If nothing changes on disk meanwhile, there is only one.
+const MAX_ROUNDS: int = 10;
+
+pub struct Session {
+    docs: Documents
+    jobs: Work
+    project: Project
+    ledger: Ledger
+    # What the checks have asked besides that.
+    answers: AnswerBook
+    # Since when there is a reason to compare all roots with the disk, or `None`, and how
+    # often that was done since one of them has found something new. See `look_around`.
+    suspect_since: int | None
+    rounds: int
+    std_sources: StdSources
+    # Messages for the client, in order.
+    outbox: list<str>
+    # For the log.
+    notes: list<str>
+}
+
+impl Session {
+    # `with_related` and `with_version` as in `Ledger`.
+    pub fn new(folders: list<Folder>, project: Project, with_related: bool, with_version: bool) -> Self {
+        return Session(
+            docs=Documents.new(folders),
+            jobs=Work.new(),
+            project=project,
+            ledger=Ledger.new(with_related, with_version),
+            answers=AnswerBook.new(),
+            suspect_since=None,
+            rounds=0,
+            std_sources=StdSources.production(),
+            outbox=[],
+            notes=[],
+        );
+    }
+
+    # What exists has changed, on disk or in the editor, so any `import` may lead to
+    # another file from now on, and any path as well.
+    pub fn files_changed(self, now: int) {
+        self.docs.locate();
+        self.project.find_entries(self.docs, self.jobs, self.notes);
+        let removed = self.project.match_documents(self.docs, self.jobs, now);
+        self.jobs.mark_all(now);
+        self.publish(self.drop_roots(removed));
+    }
+
+    # The editor has opened the document `uri`. `damaged` as in `Document`.
+    pub fn open(self, uri: str, version: int | None, text: str, damaged: bool, now: int) {
+        let document = self.docs.open(uri, version, text, damaged);
+        if document is Err {
+            self.notes.append(f"ignored: {uris.shown(uri)}: {document}");
+            return;
+        }
+        self.files_changed(now);
+    }
+
+    # The document `uri` has another text. If it was never opened, it is now.
+    pub fn change(self, uri: str, version: int | None, text: str, damaged: bool, now: int) {
+        let document = self.docs.by_uri.get(uri);
+        if document is None {
+            self.open(uri, version, text, damaged, now);
+            return;
+        }
+        if is_late(document.newest, version) {
+            self.notes.append(f"ignored: {document.label()}: a change to a version that is not newer");
+            return;
+        }
+        self.docs.change(document, version, text, damaged);
+        self.jobs.mark_loading(document.id(), now);
+    }
+
+    pub fn close(self, uri: str, now: int) {
+        let document = self.docs.close(uri);
+        if document is not None {
+            self.outbox.append(self.ledger.close(document));
+            self.files_changed(now);
+        }
+    }
+
+    # Checks `root`, and says what was done.
+    pub fn check(self, root: Root, now: int) -> str {
+        root.dirty = False;
+        let outcome = analysis.check_root(root, self.docs, self.std_sources);
+        for note in outcome.notes {
+            self.notes.append(note);
+        }
+        # Nothing is taken back from a file while a root that has it is still to be checked,
+        # so what it had before is to be published in any case.
+        let files: set<str> = set();
+        for id in root.loaded {
+            files.add(id);
+        }
+        # An entry that cannot be read has loaded nothing, so it does not cover any document
+        # either. Of any other root the own file is there: it is open.
+        let loaded: set<str> = set();
+        for id in outcome.files {
+            files.add(id);
+            loaded.add(id);
+        }
+        self.take_over(root, outcome, now);
+        self.jobs.set_loaded(root, loaded);
+        let mut dropped: set<str> = set();
+        if root.kind == RootKind.Entry {
+            dropped = self.drop_roots(self.project.match_documents(self.docs, self.jobs, now));
+        }
+        self.tend(now);
+        self.publish(sets.set_str_union(files, dropped));
+        let from_dir = if root.kind == RootKind.Text { "" } else { f" from {outcome.dir}" };
+        return f"{root.label}{from_dir}: {len(outcome.files)} files, {outcome.found} diagnostics";
+    }
+
+    # Takes over what `root` has found. When a file has another text by now, the other roots
+    # that have it are to be checked as well.
+    fn take_over(self, root: Root, outcome: Outcome, now: int) {
+        for id in self.ledger.record(root.id, outcome.files) {
+            self.jobs.wake(self.jobs.others_with(id, root), now);
+        }
+        let is_told_new = self.answers.record(root.id, root.boundary, outcome.dir, outcome.answers);
+        let is_new = is_told_new
+            or root.is_gone != outcome.is_gone
+            or not sets.dict_str_str_eq(root.paths, outcome.paths);
+        if is_new {
+            self.rounds = 0;
+        }
+        # In doubt, and yet as before: what was not there then is back, or the other way
+        # round, so what the other roots were compared with is not there any more, either.
+        if (is_new or root.is_in_doubt) and self.suspect_since is None {
+            self.suspect_since = now;
+        }
+        root.paths = outcome.paths;
+        root.is_gone = outcome.is_gone;
+        root.is_in_doubt = False;
+    }
+
+    # The root to check before any input, and the one to check if there is none. See `Work`.
+    pub fn overdue(self, now: int) -> Root | None {
+        self.tend(now);
+        return self.jobs.overdue(now);
+    }
+
+    pub fn next(self, now: int) -> Root | None {
+        self.tend(now);
+        return self.jobs.next(now);
+    }
+
+    # Looks around if there is a reason to, and nothing is left to check. If there always
+    # is something, because somebody types on and on, it waits no longer than a root does.
+    fn tend(self, now: int) {
+        let since = self.suspect_since;
+        if since is None {
+            return;
+        }
+        if self.jobs.is_idle() or since + work.MAX_STALE_MS * work.NS_PER_MS <= now {
+            self.look_around(now);
+        }
+    }
+
+    # In how many milliseconds `next` will have something to do, or -1 for never.
+    pub fn wait_ms(self, now: int) -> int {
+        let left = self.jobs.wait_ms(now);
+        let since = self.suspect_since;
+        if since is None {
+            return left;
+        }
+        let limit = work.ms_until(since + work.MAX_STALE_MS * work.NS_PER_MS, now);
+        return if left < 0 { limit } else { min(left, limit) };
+    }
+
+    # Marks the roots that are wrong about the disk. When one of them has got other answers
+    # than before, somebody may have moved files about, and not every client tells.
+    # Whether two roots mean the same file is hard to say, with links that may lead nowhere
+    # for a while, so nothing is guessed from what was found: whatever their checks have
+    # asked the disk is asked again, also for those that are still to be checked, and for
+    # the one that has found something: the disk may have changed since.
+    #
+    # All of that is done at once. So if everything is as it should be, no two roots
+    # contradict each other, in whichever order they were checked. Otherwise it is done
+    # again after those that were wrong. That comes to an end, since what was checked is
+    # right, unless the disk changes all the time.
+    fn look_around(self, now: int) {
+        self.suspect_since = None;
+        self.rounds += 1;
+        let look = Look.new(self.docs, self.ledger, self.answers, self.std_sources);
+        for root in self.jobs.all() {
+            if look.is_outdated(root) {
+                root.is_in_doubt = self.rounds <= MAX_ROUNDS;
+                self.jobs.wake([root], now);
+            }
+        }
+    }
+
+    # Forgets what these roots found, which are not there any more. Returns the files that
+    # this is about, also those of a root that nobody has checked yet.
+    fn drop_roots(self, roots: list<Root>) -> set<str> {
+        let files: set<str> = set();
+        for root in roots {
+            for id in root.loaded {
+                files.add(id);
+            }
+            self.ledger.drop_root(root.id);
+            self.answers.drop_root(root.id);
+        }
+        return files;
+    }
+
+    fn publish(self, files: set<str>) {
+        for id in sorted([id for id in files]) {
+            for message in self.ledger.publish(id, self.docs, self.jobs.is_pending(id)) {
+                self.outbox.append(message);
+            }
+        }
+    }
+}

@@ -1,0 +1,285 @@
+# Which roots there are, and where the imports of a file are found.
+#
+# The compiler looks for imports in the directory of the entry file. An editor opens any
+# file of a program, so the directory has to be worked out: it is the one, from that of
+# the file upwards, that has the most of what the file imports.
+
+import ast.items.Module;
+import diag.types as diag_types;
+import loader.provider.EntryKind;
+import loader.provider.SourceProvider;
+import lsp.documents.Document;
+import lsp.documents.Documents;
+import lsp.json.JsonValue;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import lsp.work.Work;
+import parser.mod as parser_mod;
+import stdsrc.mod as stdsrc_mod;
+import support.nofollow;
+import support.nofollow.InspectResult;
+import support.path as path_util;
+
+const SUFFIX: str = ".ty";
+
+# A program that the client named in `initializationOptions.entries`.
+pub struct Entry {
+    # Relative to one of the folders.
+    path: str
+    # The root it became. Which folder it is in does not change after that.
+    found: bool
+}
+
+pub struct Project {
+    entries: list<Entry>
+}
+
+# Why `path` cannot name an entry.
+fn check_entry(path: str) -> Result<None, str> {
+    if path.startswith("/") {
+        return Err("it is not relative to a workspace folder");
+    }
+    for segment in path.split("/") {
+        path_util.check_segment(segment)?;
+    }
+    return if path.endswith(SUFFIX) { Ok(None) } else { Err(f"it does not end in `{SUFFIX}`") };
+}
+
+# The programs whose paths are the `items`. Those that cannot be are left out, and `notes`
+# tell why.
+pub fn read_entries(items: list<JsonValue>, notes: list<str>) -> Project {
+    let entries: list<Entry> = [];
+    for item in items {
+        let path = item.as_str();
+        if path is None {
+            notes.append("an entry is not a string");
+            continue;
+        }
+        let valid = check_entry(path);
+        if valid is Err {
+            notes.append(f"the entry {repr(path)} is ignored: {valid}");
+        } else {
+            entries.append(Entry(path=path, found=False));
+        }
+    }
+    return Project(entries=entries);
+}
+
+impl Project {
+    # Turns every entry whose file exists by now, on disk or in the editor, into a root.
+    pub fn find_entries(self, docs: Documents, jobs: Work, notes: list<str>) {
+        for entry in self.entries {
+            if not entry.found {
+                self.find_entry(entry, docs, jobs, notes);
+            }
+        }
+    }
+
+    # The first folder that has the file is the one that is meant. Whether it has is not
+    # asked of anything outside: a link that leads there is refused, whatever is there.
+    fn find_entry(self, entry: Entry, docs: Documents, jobs: Work, notes: list<str>) {
+        for folder in docs.folders {
+            let logical = path_util.join(folder.key, entry.path);
+            let key = path_util.path_key(logical);
+            if key is Err {
+                notes.append(f"the entry `{entry.path}` is ignored: {key}");
+                return;
+            }
+            if not path_util.is_within(folder.key, key) {
+                notes.append(f"the entry `{entry.path}` is ignored: it is outside the workspace folder {folder.key}");
+                return;
+            }
+            let mut found = docs.effective(key) is not None;
+            if not found {
+                match nofollow.inspect_path(key) {
+                    InspectResult.File(dev=_, ino=_) => { found = True; }
+                    InspectResult.Symlink => {
+                        notes.append(f"the entry `{entry.path}` is ignored: it is a broken symbolic link");
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if found {
+                entry.found = True;
+                # An entry that is named twice is one root.
+                jobs.add(Root.new(RootKind.Entry, logical, folder.key, key));
+                return;
+            }
+        }
+        notes.append(f"the entry `{entry.path}` is in none of the workspace folders yet");
+    }
+
+    # Gives every open file that no entry has loaded a root of its own, and takes the
+    # others away. Returns those.
+    #
+    # Which files an entry loads changes with every `import`, so this is done after each
+    # check of one, and when documents come and go.
+    pub fn match_documents(self, docs: Documents, jobs: Work, now: int) -> list<Root> {
+        let wanted: dict<str, Root> = {};
+        for text_uri in docs.by_uri {
+            let document = docs.by_uri[text_uri];
+            if not jobs.is_covered(document.id()) {
+                let root = root_of(document);
+                wanted[root.id] = root;
+            }
+        }
+        let removed: list<Root> = [];
+        for root in jobs.all() {
+            if root.kind != RootKind.Entry and root.id not in wanted {
+                jobs.remove(root.id);
+                removed.append(root);
+            }
+        }
+        for id in wanted {
+            if id not in jobs.roots {
+                let root = wanted[id];
+                root.mark(now);
+                jobs.add(root);
+            }
+        }
+        return removed;
+    }
+}
+
+fn root_of(document: Document) -> Root {
+    let kind = if document.key is None { RootKind.Text } else { RootKind.File };
+    let root = Root.new(kind, document.logical, document.boundary, document.id());
+    if kind == RootKind.Text {
+        root.label = f"{kind.name}:{document.label()}";
+    }
+    return root;
+}
+
+# How a file is loaded: as the module `module_path` of the tree below `dir`, or, without
+# one, as an entry file in its own directory.
+pub struct Placement {
+    dir: str
+    module_path: str | None
+}
+
+# The first names of what `module` imports, without `std`.
+fn imported_names(module: Module) -> set<str> {
+    let names: set<str> = set();
+    for item in module.imports {
+        let name = item.path.first().as_str();
+        if name != "std" {
+            names.add(name);
+        }
+    }
+    return names;
+}
+
+# What an `import` can begin with in each directory, looked up once.
+pub struct Listings {
+    provider: SourceProvider
+    names: dict<str, set<str>>
+}
+
+impl Listings {
+    pub fn new(provider: SourceProvider) -> Self {
+        let names: dict<str, set<str>> = {};
+        return Listings(provider=provider, names=names);
+    }
+
+    fn names_in(self, dir: str) -> set<str> {
+        if dir not in self.names {
+            self.names[dir] = first_names(self.provider, dir);
+        }
+        return self.names[dir];
+    }
+}
+
+# The modules and directories in `dir`.
+fn first_names(provider: SourceProvider, dir: str) -> set<str> {
+    let there: set<str> = set();
+    let entries = provider.list_dir(dir);
+    if entries is Err {
+        return there;
+    }
+    for entry in entries {
+        if entry.kind == EntryKind.Dir {
+            there.add(entry.name);
+        } else if entry.name.endswith(SUFFIX) {
+            there.add(entry.name[:len(entry.name) - len(SUFFIX)]);
+        }
+    }
+    return there;
+}
+
+# The directories that the imports of the file `logical` may be found in, the nearest
+# first: from its own up to `boundary`, as long as the path from there is that of a
+# module.
+fn candidates(logical: str, boundary: str) -> list<Placement> {
+    let own = path_util.parent(logical);
+    let out = [Placement(dir=own, module_path=None)];
+    let file = path_util.file_name(logical);
+    let mut module_path = path_util.file_stem(logical);
+    if file != f"{module_path}{SUFFIX}" or not is_module_name(module_path) {
+        return out;
+    }
+    let mut dir = own;
+    while dir != boundary and path_util.is_within(boundary, dir) {
+        let name = path_util.file_name(dir);
+        if not is_module_name(name) {
+            break;
+        }
+        module_path = f"{name}.{module_path}";
+        dir = path_util.parent(dir);
+        out.append(Placement(dir=dir, module_path=module_path));
+    }
+    return out;
+}
+
+# Whether an `import` can have `name` in its path.
+fn is_module_name(name: str) -> bool {
+    let diags = diag_types.DiagnosticBag.new();
+    let module = parser_mod.parse_module(0, f"import {name};\n", diags);
+    if diags.has_errors() or len(module.imports) != 1 {
+        return False;
+    }
+    let path = module.imports[0].path;
+    return path.text() == name and "." not in name and stdsrc_mod.invalid_import_segment_reason(name) is None;
+}
+
+# Where the imports of `root`, a file with the content `text`, are found. With a syntax
+# error in it the imports may be incomplete, so it stays where it was.
+pub fn place_file(provider: SourceProvider, root: Root, text: str) -> Placement {
+    let diags = diag_types.DiagnosticBag.new();
+    let module = parser_mod.parse_module(0, text, diags);
+    if diags.has_errors() {
+        root.names = None;
+        return find_place(Listings.new(provider), root);
+    }
+    root.names = imported_names(module);
+    let place = find_place(Listings.new(provider), root);
+    root.import_dir = place.dir;
+    return place;
+}
+
+# The same for what it imports as far as is known.
+pub fn find_place(listings: Listings, root: Root) -> Placement {
+    let places = candidates(root.logical, root.boundary);
+    let names = root.names;
+    if names is None {
+        for place in places {
+            if place.dir == root.import_dir {
+                return place;
+            }
+        }
+        return places[0];
+    }
+    let mut best = places[0];
+    let mut most = 0;
+    if len(names) > 0 {
+        for place in places {
+            let there = listings.names_in(place.dir);
+            let count = len([name for name in names if name in there]);
+            if count > most {
+                most = count;
+                best = place;
+            }
+        }
+    }
+    return best;
+}

@@ -1,4 +1,6 @@
-# Pure-string POSIX path utilities.
+# POSIX path utilities. Only `path_key` looks at the file system.
+
+import std.fs;
 
 import support.buf.ByteBuf;
 
@@ -118,4 +120,115 @@ pub fn with_extension(p: str, ext: str) -> str {
         return new_name;
     }
     return join(dir, new_name);
+}
+
+# Why `segment` cannot be one step of a path that must not lead elsewhere.
+pub fn check_segment(segment: str) -> Result<None, str> {
+    if segment == "" {
+        return Err("a segment of it is empty");
+    }
+    if segment == "." or segment == ".." {
+        return Err("it has a `.` or `..` segment");
+    }
+    if "/" in segment {
+        return Err("a segment of it has a `/`");
+    }
+    return if "\0" in segment { Err("it has a NUL character") } else { Ok(None) };
+}
+
+# Whether `p` is `dir` or below it, as they are written. Both are absolute.
+pub fn is_within(dir: str, p: str) -> bool {
+    if p == dir {
+        return True;
+    }
+    return if dir == "/" { p.startswith("/") } else { p.startswith(f"{dir}/") };
+}
+
+# Where each name of the path `raw` ends.
+fn ends_of_names(raw: bytes) -> list<int> {
+    let ends: list<int> = [];
+    for i in range(len(raw)) {
+        if raw[i] != 0x2F and (i + 1 == len(raw) or raw[i + 1] == 0x2F) {
+            ends.append(i + 1);
+        }
+    }
+    return ends;
+}
+
+# Tells where paths lead. A test has one of its own: what is on disk may be another thing
+# from one question to the next.
+pub trait Links {
+    # The path without links, or `None` if there is nothing.
+    fn follow(self, path: str) -> Result<str | None, str>;
+}
+
+struct DiskLinks {}
+
+impl Links for DiskLinks {
+    fn follow(self, path: str) -> Result<str | None, str> {
+        let found = fs.canonicalize(path);
+        if found is Ok {
+            return Ok(found);
+        }
+        return if found.not_found() { Ok(None) } else { Err(found.message()) };
+    }
+}
+
+# What `path_key` finds out about a path.
+pub struct Located {
+    key: str
+    # Where the path is there no longer: a part of it, up to the first name that does not
+    # exist, and the key of that. Both are "" if it is there as a whole. When links change
+    # meanwhile, `gone_key` may be anywhere, also when `key` is where it should be.
+    gone: str
+    gone_key: str
+}
+
+# The one name of the file at the absolute path `p`: the path without any symbolic link.
+# What does not exist yet keeps its name, below the directory where it would be. An error
+# means that it cannot be found out, for example without permission.
+pub fn path_key(p: str) -> Result<str, str> {
+    return Ok(locate(p)?.key);
+}
+
+pub fn locate(p: str) -> Result<Located, str> {
+    return locate_with(DiskLinks(), p);
+}
+
+pub fn locate_with<L: Links>(links: L, p: str) -> Result<Located, str> {
+    let whole = links.follow(p)?;
+    if whole is not None {
+        return Ok(Located(key=whole, gone="", gone_key=""));
+    }
+    # The way to something that is there is there as well. So the first `there` names are,
+    # `gone` of them are not, and the last directory that is lies between. It is nearly
+    # always the next one, so each step goes up twice as far as the one before until there
+    # is something, and then to the middle.
+    let raw = p.encode();
+    let ends = ends_of_names(raw);
+    let mut key = "/";
+    let mut there = 0;
+    let mut gone = len(ends);
+    let mut step = 1;
+    while there + 1 < gone {
+        let at = if there == 0 and gone - step > 0 { gone - step } else { (there + gone) // 2 };
+        let found = links.follow(raw[:ends[at - 1]].decode_lossy())?;
+        if found is None {
+            gone = at;
+            step *= 2;
+        } else {
+            key = found;
+            there = at;
+        }
+    }
+    let mut gone_key = "";
+    for i in range(there, len(ends)) {
+        let start = if i == 0 { 0 } else { ends[i - 1] };
+        key = join(key, raw[start:ends[i]].decode_lossy().replace("/", ""));
+        if i == there {
+            gone_key = key;
+        }
+    }
+    let gone = if there < len(ends) { raw[:ends[there]].decode_lossy() } else { "" };
+    return Ok(Located(key=key, gone=gone, gone_key=gone_key));
 }

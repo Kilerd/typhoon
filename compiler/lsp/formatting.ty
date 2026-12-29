@@ -1,0 +1,79 @@
+# Formatting a document, as the one edit that does it.
+
+import fmt.mod as fmt_mod;
+import lsp.positions.LineIndex;
+import lsp.positions.Position;
+
+pub struct TextEdit {
+    start: Position
+    end: Position
+    text: str
+}
+
+# Where every line starts, and where the last one ends. A line includes its `\n`.
+fn line_bounds(raw: bytes) -> list<int> {
+    let bounds = [0];
+    for i in range(len(raw)) {
+        if raw[i] == 0x0A {
+            bounds.append(i + 1);
+        }
+    }
+    if bounds[len(bounds) - 1] != len(raw) {
+        bounds.append(len(raw));
+    }
+    return bounds;
+}
+
+fn same(a: bytes, a_start: int, a_end: int, b: bytes, b_start: int, b_end: int) -> bool {
+    if a_end - a_start != b_end - b_start {
+        return False;
+    }
+    for i in range(a_end - a_start) {
+        if a[a_start + i] != b[b_start + i] {
+            return False;
+        }
+    }
+    return True;
+}
+
+# The edit that turns `old` into `new`, or `None` when they are equal. The lines that
+# both start and end with are left alone, so that the editor keeps what it knows about
+# them, such as where the cursor is.
+pub fn difference(old: str, new: str) -> TextEdit | None {
+    if old == new {
+        return None;
+    }
+    let (a, b) = (old.encode(), new.encode());
+    let (a_lines, b_lines) = (line_bounds(a), line_bounds(b));
+    let (a_count, b_count) = (len(a_lines) - 1, len(b_lines) - 1);
+    let shorter = min(a_count, b_count);
+    let mut head = 0;
+    while head < shorter
+        and same(a, a_lines[head], a_lines[head + 1], b, b_lines[head], b_lines[head + 1]) {
+        head += 1;
+    }
+    let mut a_end = a_count;
+    let mut b_end = b_count;
+    while a_end > head
+        and b_end > head
+        and same(a, a_lines[a_end - 1], a_lines[a_end], b, b_lines[b_end - 1], b_lines[b_end]) {
+        a_end -= 1;
+        b_end -= 1;
+    }
+    let index = LineIndex.new(a);
+    return TextEdit(
+        start=index.position(a_lines[head]),
+        end=index.position(a_lines[a_end]),
+        text=b[b_lines[head]:b_lines[b_end]].decode().expect("whole lines are valid UTF-8"),
+    );
+}
+
+# The edit that formats `text`, or `None` when it is formatted already. The error tells
+# why it cannot be, without any of the text; a syntax error is one.
+pub fn format(text: str) -> Result<TextEdit | None, str> {
+    if "\0" in text {
+        # `typhoon fmt` refuses it as well. The escape `\0` in a literal is no such character.
+        return Err("it has a NUL character");
+    }
+    return Ok(difference(text, fmt_mod.format_text(text)?));
+}

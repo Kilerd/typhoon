@@ -15,6 +15,15 @@ import driver.tests as driver_tests;
 import fmt.tests as fmt_tests;
 import lexer.tests as lexer_tests;
 import loader.tests as loader_tests;
+import lsp.change_tests;
+import lsp.json_tests;
+import lsp.link_tests;
+import lsp.look_tests;
+import lsp.order_tests;
+import lsp.session_tests;
+import lsp.tests as lsp_tests;
+import lsp.wake_tests;
+import lsp.work_tests;
 import parser.p1_tests;
 import parser.p2_tests;
 import parser.p3_tests;
@@ -27,6 +36,7 @@ import support.buf;
 import support.checked;
 import support.keys;
 import support.lists;
+import support.nofollow;
 import support.path;
 import support.sets;
 
@@ -511,6 +521,16 @@ fn run_self_test() {
     m1_tests.run_codegen_m1_self_test();
     fmt_tests.run_fmt_self_test();
     fmt_cmd.run_identity_self_tests();
+    nofollow.run_nofollow_self_test();
+    json_tests.run_json_self_test();
+    lsp_tests.run_lsp_self_test();
+    work_tests.run_lsp_work_self_test();
+    session_tests.run_lsp_session_self_test();
+    change_tests.run_lsp_change_self_test();
+    link_tests.run_lsp_link_self_test();
+    wake_tests.run_lsp_wake_self_test();
+    order_tests.run_lsp_order_self_test();
+    look_tests.run_lsp_look_self_test();
     print("bootstrap self-test ok");
 }
 

@@ -645,6 +645,8 @@ pub fn format_float(value: f64) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 mod blocking;
 mod bytes;
+#[cfg(not(target_arch = "wasm32"))]
+mod c_str_reply;
 pub mod dict;
 mod env;
 #[cfg(unix)]
@@ -725,6 +727,8 @@ mod process_spawn;
 mod env_native;
 #[cfg(not(target_arch = "wasm32"))]
 mod fs_native;
+#[cfg(not(target_arch = "wasm32"))]
+mod lsp_native;
 
 #[cfg(test)]
 mod tests;

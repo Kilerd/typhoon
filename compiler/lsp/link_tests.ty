@@ -1,0 +1,339 @@
+# Self-tests of the language server: links that lead somewhere else while documents are
+# open and programs are checked, and what a client may say when it starts.
+
+import lsp.json;
+import lsp.options;
+import lsp.tests_play.Play;
+import lsp.tests_play.body;
+import lsp.tests_play.roots;
+import lsp.tests_play.start;
+import lsp.tests_play.start_in;
+import lsp.tests_play.wrong;
+import lsp.tests_support.Files;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.uri;
+
+fn main_with(name: str) -> str {
+    return f"import {name};\nfn main() {{\n    {name}.f();\n}}\n";
+}
+
+const MISSING: str = "0:7 cannot find module `u`";
+
+# `name` leads somewhere else from now on.
+fn relink(files: Files, name: str, target: str) -> Result<None, str> {
+    files.remove(name)?;
+    return files.link(name, target);
+}
+
+# Something that has nothing to do with it makes the server look at everything again.
+fn refresh(play: Play, how: int) {
+    match how {
+        0 => { play.session.files_changed(0); }
+        1 => { play.session.open("untitled:other", 1, "", False, 0); }
+        _ => { play.session.close("untitled:other", 0); }
+    }
+}
+
+# Where the document `name` is, and how far its imports may go.
+fn whereabouts(play: Play, name: str) -> str {
+    let document = play.session.docs.by_uri[play.uri(name)];
+    return f"{document.logical} {document.key} in {document.boundary}".replace(f"{play.files.root}/", "");
+}
+
+# An open file whose directory leads out of the folder stays the one that was opened, and
+# nothing is read where it leads to.
+fn way_out(files: Files) -> Result<None, str> {
+    files.make(["ws/real/", "out/", "ws/dir -> real"])?;
+    files.write("ws/real/u.ty", body("inside"))?;
+    files.write("out/u.ty", body("outside"))?;
+    let z = "ws/dir/z.ty";
+    let play = start_in(files, ["ws"], [], True);
+    play.session.open("untitled:other", 1, "", False, 0);
+    play.put(z, 1, main_with("u"));
+    want_text(play.told(), f" => untitled:other@1: \nws/real/u.ty: {wrong('inside')}\n{z}@1: ", "inside")?;
+    let before = whereabouts(play, z);
+    want_text(before, "ws/dir/z.ty ws/real/z.ty in ws", "as it is opened")?;
+    relink(files, "ws/dir", "../out")?;
+    for how in [2, 1, 0] {
+        refresh(play, how);
+        play.put(z, 5 - how, main_with("u") + "\n");
+        let told = play.told();
+        want("outside" not in told and "out/" not in told, f"nothing is read outside: {told}")?;
+        want("inside" not in told, f"nor where it led before: {told}")?;
+        want_text(whereabouts(play, z), before, f"it stays there, {how}")?;
+    }
+    want("cannot find module" in play.session.ledger.sent[play.uri(z)], "so the module is missing")?;
+    # Whoever opens it again wants it as it is now.
+    play.session.close(play.uri(z), 0);
+    play.put(z, 1, main_with("u"));
+    let told = play.told();
+    want(f"out/u.ty: {wrong('outside')}" in told, f"opened again: {told}")?;
+    return want_text(whereabouts(play, z), "out/z.ty out/z.ty in out", "a file in no folder");
+}
+
+# The same with a folder in another one, which is out of the inner one as well. The other
+# way around it is fine, and so is the way back.
+fn nested_ways(files: Files) -> Result<None, str> {
+    files.make(["ws/sub/in/", "ws/far/", "ws/sub/dir -> in", "ws/dir -> far"])?;
+    files.write("ws/far/u.ty", body("far"))?;
+    files.write("ws/sub/in/u.ty", body("near"))?;
+    let play = start_in(files, ["ws", "ws/sub"], [], True);
+    play.put("ws/sub/dir/z.ty", 1, main_with("u"));
+    play.put("ws/dir/z.ty", 1, main_with("u"));
+    let _ = play.told();
+    let inner = "ws/sub/dir/z.ty ws/sub/in/z.ty in ws/sub";
+    want_text(whereabouts(play, "ws/sub/dir/z.ty"), inner, "in the inner folder")?;
+    let outer = "ws/dir/z.ty ws/far/z.ty in ws";
+    want_text(whereabouts(play, "ws/dir/z.ty"), outer, "in the outer folder")?;
+
+    relink(files, "ws/sub/dir", "../far")?;
+    relink(files, "ws/dir", "sub/in")?;
+    play.session.files_changed(0);
+    let _ = play.told();
+    want_text(whereabouts(play, "ws/sub/dir/z.ty"), inner, "not further out")?;
+    want_text(whereabouts(play, "ws/dir/z.ty"), "ws/sub/in/z.ty ws/sub/in/z.ty in ws/sub", "further in")?;
+    for root in play.session.jobs.all() {
+        want(files.path("ws/far/u.ty") not in root.loaded, f"{root.label} reads nothing in there")?;
+    }
+
+    relink(files, "ws/dir", "far")?;
+    play.session.files_changed(0);
+    return want_text(whereabouts(play, "ws/dir/z.ty"), outer, "back to where it was opened");
+}
+
+# Without a place in the first place there is none that could be kept to.
+fn no_way(files: Files) -> Result<None, str> {
+    files.make(["ws/", "out/", "ws/loop -> loop"])?;
+    files.write("out/u.ty", body("outside"))?;
+    let play = start_in(files, ["ws"], [], True);
+    play.put("ws/loop/z.ty", 1, main_with("u"));
+    let _ = play.told();
+    relink(files, "ws/loop", "../out")?;
+    play.session.files_changed(0);
+    let told = play.told();
+    want("outside" not in told, f"nothing is read outside: {told}")?;
+    return want(roots(play.session, files).startswith("Text:"), "it stays alone");
+}
+
+# Without a folder the limit is the directory of the file, and there is no other one to
+# keep to when the file itself leads to that directory, or takes its place.
+fn no_folder(files: Files) -> Result<None, str> {
+    files.make(["sub/in/x.ty = ", "sub/y.ty = ", "sub/z.ty -> y.ty", "box.ty/entry.ty = ", "z.ty -> box.ty/entry.ty"])?;
+    files.write("u.ty", body("outside"))?;
+    let play = start_in(files, [], [], True);
+    for name in ["sub/z.ty", "z.ty"] {
+        play.put(name, 1, main_with("u"));
+    }
+    let _ = play.told();
+    want_text(whereabouts(play, "sub/z.ty"), "sub/y.ty sub/y.ty in sub", "as it is opened")?;
+    let boxed = "box.ty/entry.ty box.ty/entry.ty in box.ty";
+    want_text(whereabouts(play, "z.ty"), boxed, "as the other one is opened")?;
+
+    files.remove_dir("box.ty")?;
+    files.write("box.ty", "")?;
+    relink(files, "z.ty", "box.ty")?;
+    for change in [
+        (".", "sub/y.ty sub/y.ty in sub"),
+        ("..", "sub/y.ty sub/y.ty in sub"),
+        ("in/x.ty", "sub/in/x.ty sub/in/x.ty in sub/in"),
+        (".", "sub/in/x.ty sub/in/x.ty in sub/in"),
+        ("y.ty", "sub/y.ty sub/y.ty in sub"),
+    ] {
+        let (target, expected) = change;
+        relink(files, "sub/z.ty", target)?;
+        play.session.files_changed(0);
+        let told = play.told();
+        want("outside" not in told, f"nothing is read outside: {told}")?;
+        want_text(whereabouts(play, "sub/z.ty"), expected, f"the link leads to {target}")?;
+        want_text(whereabouts(play, "z.ty"), boxed, "the directory is a file now")?;
+    }
+    for root in play.session.jobs.all() {
+        want(files.path("u.ty") not in root.loaded, f"{root.label} reads nothing in there")?;
+    }
+    return Ok(None);
+}
+
+# A name that is in no folder may lead to a file in one, and then to the folder itself. The
+# imports of that would be looked for next to the folder.
+fn folder_itself(files: Files) -> Result<None, str> {
+    files.make(["ws/a.ty = ", "z.ty -> ws/a.ty"])?;
+    files.write("u.ty", body("outside"))?;
+    let play = start_in(files, ["ws"], [], True);
+    play.put("z.ty", 1, main_with("u"));
+    let _ = play.told();
+    relink(files, "z.ty", "ws")?;
+    play.session.files_changed(0);
+    let told = play.told();
+    want("outside" not in told, f"nothing is read outside: {told}")?;
+    return want_text(whereabouts(play, "z.ty"), "ws/a.ty ws/a.ty in ws", "it stays there");
+}
+
+# Two programs have a module by a link that both of them import. One of them finds out
+# that it leads somewhere else, or nowhere, though what it led to is as before.
+fn shared_link(files: Files) -> Result<None, str> {
+    let main = main_with("u");
+    files.write("old.ty", body("old"))?;
+    files.write("new.ty", body("new"))?;
+    files.write("a.ty", main)?;
+    files.write("b.ty", main)?;
+    let new = f"new.ty: {wrong('new')}";
+    for change in [
+        ("", main, f" => a.ty@2: {MISSING}\nb.ty: {MISSING}\nold.ty: "),
+        ("new.ty", main, f" => a.ty@2: \n{new}\nold.ty: "),
+        # It does not import the module any more, so it cannot tell by itself.
+        ("", "fn main() {}\n", f" => a.ty@2: \nb.ty: {MISSING}\nold.ty: "),
+        ("new.ty", "fn main() {}\n", f" => a.ty@2: \n{new}\nold.ty: "),
+        ("old.ty", "fn main() {}\n", " => a.ty@2: "),
+    ] {
+        let (target, text, expected) = change;
+        files.link("u.ty", "old.ty")?;
+        let play = start(files, ["a.ty", "b.ty"]);
+        play.put("a.ty", 1, main);
+        want_text(play.told(), f" => a.ty@1: \nold.ty: {wrong('old')}", "both have it")?;
+        files.remove("u.ty")?;
+        if target != "" {
+            files.link("u.ty", target)?;
+        }
+        play.put("a.ty", 2, text + "\n");
+        want_text(play.told(), expected, f"the link leads to {repr(target)}")?;
+        if target != "" {
+            files.remove("u.ty")?;
+        }
+    }
+    return Ok(None);
+}
+
+# A document takes over a file from the program that had it, and is gone before anybody has
+# looked at it. What the program has said about the file is taken back all the same.
+fn short_reign(files: Files) -> Result<None, str> {
+    files.write("u.ty", body("on_disk"))?;
+    files.write("v.ty", "")?;
+    files.write("main.ty", main_with("u"))?;
+    for is_closed in [True, False] {
+        files.link("z.ty", "u.ty")?;
+        let play = start(files, ["main.ty"]);
+        play.put("main.ty", 1, main_with("u"));
+        want_text(play.told(), f" => main.ty@1: \nu.ty: {wrong('on_disk')}", "the program has it")?;
+        play.put("z.ty", 1, "fn f() {}\n");
+        play.put("main.ty", 2, "fn main() {}\n");
+        let _ = play.session.check(play.session.jobs.all()[0], 0);
+        want_text(roots(play.session, files), "Entry:main.ty[main.ty] | File:z.ty[u.ty]", "now the document has it")?;
+        if is_closed {
+            play.session.close(play.uri("z.ty"), 0);
+        } else {
+            relink(files, "z.ty", "v.ty")?;
+            play.session.files_changed(0);
+        }
+        let told = play.told();
+        want("u.ty: \n" in told or "u.ty:  => " in told or told.endswith("u.ty: "), f"taken back: {told}")?;
+        let l = play.session.ledger;
+        let (file, name) = (files.path("u.ty"), play.uri("u.ty"));
+        want(file not in l.disk and file not in l.recipients, "the file is forgotten")?;
+        want(name not in l.sent and name not in l.subject, "and so is its URI")?;
+        files.remove("z.ty")?;
+    }
+    return Ok(None);
+}
+
+fn shown_options(text: str, files: Files) -> str {
+    let read = options.read(json.parse(text).expect("JSON"));
+    if read is Err {
+        return read;
+    }
+    let folders = " ".join([folder.path for folder in read.folders]).replace(files.root, "~");
+    let entries = " ".join([entry.path for entry in read.project.entries]);
+    let notes = "".join([f" ({note})" for note in read.notes]);
+    return f"[{folders}] [{entries}] {read.with_related} {read.with_version}{notes}";
+}
+
+# What is wrong with it is the first thing that a client hears, and not that something
+# does not work later on.
+fn start_options(files: Files) -> Result<None, str> {
+    files.make(["a/", "b/"])?;
+    let (a, b) = (uri.from_path(files.path("a")), uri.from_path(files.path("b")));
+    let publishing = "{\"textDocument\":{\"publishDiagnostics\":{\"relatedInformation\":true,\"versionSupport\":true}}}";
+    let both = f"[{{\"uri\":\"{a}\",\"name\":\"a\"}},{{\"uri\":\"{b}\"}}]";
+    for sample in [
+        ("{}", "[] [] False False"),
+        (
+            f"{{\"capabilities\":{publishing},\"workspaceFolders\":{both},\"rootUri\":\"{a}\","
+                + "\"initializationOptions\":{\"entries\":[\"x.ty\",1,\"/y.ty\",\"z.ty\"]}}",
+            "[~/a ~/b] [x.ty z.ty] True True (an entry is not a string)"
+                + " (the entry \"/y.ty\" is ignored: it is not relative to a workspace folder)",
+        ),
+        (f"{{\"rootUri\":\"{a}\",\"workspaceFolders\":null}}", "[~/a] [] False False"),
+        (f"{{\"rootUri\":\"{a}\",\"workspaceFolders\":[]}}", "[] [] False False"),
+        ("{\"rootUri\":null,\"capabilities\":null,\"initializationOptions\":null}", "[] [] False False"),
+        ("{\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":null}}}", "[] [] False False"),
+        ("{\"initializationOptions\":{\"entries\":null,\"other\":1},\"processId\":\"x\"}", "[] [] False False"),
+        ("{\"capabilities\":[],\"initializationOptions\":[]}", "[] [] False False"),
+        (f"{{\"capabilities\":{{\"textDocument\":[]}},\"rootUri\":\"{a}\"}}", "[~/a] [] False False"),
+        (
+            "{\"rootUri\":\"untitled:x\"}",
+            "[] [] False False (the workspace folder untitled: is ignored: it is not a `file:` URI)",
+        ),
+        (
+            "{\"rootUri\":\"file:///\\ud800\"}",
+            "[] [] False False (a workspace folder is ignored: its URI has half of a surrogate pair)",
+        ),
+        ("{\"capabilities\":false,\"workspaceFolders\":1}", "`params.capabilities` is not an object"),
+        ("{\"capabilities\":{},\"workspaceFolders\":1}", "`params.workspaceFolders` is not a list"),
+        ("{\"workspaceFolders\":[1]}", "`params.workspaceFolders[0]` is not an object"),
+        (f"{{\"workspaceFolders\":[{{\"uri\":\"{a}\"}},{{}}]}}", "`params.workspaceFolders[1].uri` is missing"),
+        ("{\"workspaceFolders\":[null]}", "`params.workspaceFolders[0].uri` is missing"),
+        ("{\"workspaceFolders\":[{\"uri\":[]}]}", "`params.workspaceFolders[0].uri` is not a string"),
+        (f"{{\"workspaceFolders\":{both},\"rootUri\":7}}", "`params.rootUri` is not a string"),
+        ("{\"capabilities\":{\"textDocument\":[{}]}}", "`params.capabilities.textDocument` is not an object"),
+        (
+            "{\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":1}}}",
+            "`params.capabilities.textDocument.publishDiagnostics` is not an object",
+        ),
+        (
+            "{\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":{\"versionSupport\":\"yes\"}}}}",
+            "`params.capabilities.textDocument.publishDiagnostics.versionSupport` is not a boolean",
+        ),
+        (
+            "{\"capabilities\":{\"textDocument\":{\"publishDiagnostics\":{\"relatedInformation\":1}}}}",
+            "`params.capabilities.textDocument.publishDiagnostics.relatedInformation` is not a boolean",
+        ),
+        ("{\"initializationOptions\":[\"main.ty\"]}", "`params.initializationOptions` is not an object"),
+        ("{\"initializationOptions\":{\"entries\":\"main.ty\"}}", "`params.initializationOptions.entries` is not a list"),
+    ] {
+        let (text, expected) = sample;
+        want_text(shown_options(text, files), expected, text)?;
+    }
+    return Ok(None);
+}
+
+pub fn run_lsp_link_self_test() {
+    let labels = [
+        "a way out of the folder",
+        "ways between folders",
+        "a way that leads nowhere",
+        "a link that two programs share",
+        "ways without a folder",
+        "a way to the folder itself",
+        "a document that is soon gone",
+        "what a client says at the start",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return way_out(files); }
+        1 => { return nested_ways(files); }
+        2 => { return no_way(files); }
+        3 => { return shared_link(files); }
+        4 => { return no_folder(files); }
+        5 => { return folder_itself(files); }
+        6 => { return short_reign(files); }
+        _ => { return start_options(files); }
+    }
+}

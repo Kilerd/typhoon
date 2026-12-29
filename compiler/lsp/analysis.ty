@@ -1,0 +1,253 @@
+# Checking one root: what `typhoon check` does, with the files as the editor has them.
+
+import ast.items.ImportKind;
+import ast.items.ParsedModule;
+import diag.source_map;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.OverlayProvider;
+import loader.provider.SourceProvider;
+import loader.resolve.first_invalid_segment;
+import lsp.answers;
+import lsp.answers.Answers;
+import lsp.diagnostics;
+import lsp.diagnostics.FileTable;
+import lsp.diagnostics.RawDiagnostic;
+import lsp.documents.Documents;
+import lsp.ledger.Contribution;
+import lsp.ledger.DiskText;
+import lsp.ledger.Stamp;
+import lsp.project;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import sema.mod_imports.ImportMode;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import stdsrc.mod.StdSources;
+import support.path as path_util;
+
+# How every file of the standard library is called.
+const STD: str = "<std>/";
+
+pub struct Outcome {
+    # What was found, for every file that was loaded, by `Document.id()`.
+    files: dict<str, Contribution>
+    # Which file each path was that was loaded, by the same. Without the file of a `File`
+    # itself: that is the open document, and says nothing about what is at the path.
+    paths: dict<str, str>
+    # What else was asked about the files of the project, for each module by its path.
+    answers: dict<str, Answers>
+    # Whether the root itself cannot be read. Then there is nothing else.
+    is_gone: bool
+    # How many diagnostics that is, before any limit.
+    found: int
+    # Of what the root says itself, for the log.
+    dir: str
+    notes: list<str>
+}
+
+# One check while it runs.
+struct Run {
+    root: Root
+    docs: Documents
+    files: OverlayProvider
+    std_sources: StdSources
+    sources: source_map.SourceMap
+    diags: diag_types.DiagnosticBag
+    dir: str
+    answers: dict<str, Answers>
+}
+
+impl Run {
+    # The modules of the root, or why its own file cannot be read.
+    fn load(self) -> Result<list<ParsedModule>, str> {
+        let root = self.root;
+        let provider = SourceProvider.Overlay(self.files);
+        match root.kind {
+            RootKind.Text => {
+                let document = self.docs.effective(root.own);
+                if document is None {
+                    return Err("it is closed");
+                }
+                return Ok(loader_mod.load_single_source_with_std_sources(
+                    root.logical,
+                    document.text,
+                    self.std_sources,
+                    self.sources,
+                    self.diags,
+                ));
+            }
+            RootKind.File => {
+                let place = project.place_file(provider, root, provider.read_file(root.logical)?);
+                let module_path = place.module_path;
+                self.dir = place.dir;
+                if module_path is not None {
+                    return loader_mod.load_rooted(
+                        provider,
+                        place.dir,
+                        module_path,
+                        self.std_sources,
+                        self.sources,
+                        self.diags,
+                    );
+                }
+            }
+            RootKind.Entry => {}
+        }
+        return loader_mod.load_with_std_sources(
+            provider,
+            root.logical,
+            self.std_sources,
+            self.sources,
+            self.diags,
+        );
+    }
+
+    # A program that does not parse is not checked any further, as on the command line.
+    fn check(self) -> Result<None, str> {
+        let modules = self.load()?;
+        # A document that is no file does not look for any module.
+        if self.root.kind != RootKind.Text {
+            self.note_answers(modules);
+        }
+        if self.diags.has_errors() {
+            return Ok(None);
+        }
+        let options = CheckOptions(
+            mode=if_single(self.root.kind),
+            needs_main=self.root.kind == RootKind.Entry,
+        );
+        pipeline.check_for_tools(modules, self.std_sources, self.diags, options);
+        return Ok(None);
+    }
+
+    # Fills in `answers`, with what the loader has found out.
+    fn note_answers(self, modules: list<ParsedModule>) {
+        # What is said about each place. If a module cannot be found or read, that is the path
+        # in the `import`.
+        let said: dict<tuple<int, int, int>, str> = {};
+        for diag in self.diags.items {
+            if len(diag.labels) > 0 {
+                said[diag.labels[0].span] = words_of(diag);
+            }
+        }
+        for parsed in modules {
+            if parsed.is_std {
+                continue;
+            }
+            let imports: dict<str, str> = {};
+            for item in parsed.module.imports {
+                # The answer to these is the same whatever there is on disk.
+                if item.path.first().as_str() == "std" or first_invalid_segment(item.path) is not None {
+                    continue;
+                }
+                let found = match item.kind {
+                    ImportKind.Module => { answers.MODULE }
+                    ImportKind.Item => { answers.ITEM }
+                    _ => { said.get(item.path.span(), "") }
+                };
+                imports[item.path.text()] = found;
+            }
+            self.answers[parsed.path] = Answers(imports=imports, below=answers.text_of(parsed.submodules));
+        }
+    }
+
+    # Which file each source is.
+    fn table(self) -> FileTable {
+        let ids: list<str | None> = [];
+        let names: list<str> = [];
+        for source in self.sources.files {
+            let name = source.name;
+            let mut id: str | None = None;
+            let mut shown = name;
+            if self.root.kind == RootKind.Text and source.id == 0 {
+                id = self.root.own;
+            } else if not name.startswith(STD) {
+                let key = self.files.key_of(name);
+                id = if key is Err { name } else { key };
+                if path_util.is_within(self.root.boundary, name) and self.root.boundary != "/" {
+                    shown = name[len(self.root.boundary) + 1:];
+                }
+            }
+            ids.append(id);
+            names.append(shown);
+        }
+        return FileTable(sources=self.sources, ids=ids, names=names);
+    }
+}
+
+# An `import` in a document that is no file cannot be found, and is reported in `sema`.
+fn if_single(kind: RootKind) -> ImportMode {
+    return if kind == RootKind.Text { ImportMode.SingleFile } else { ImportMode.Program };
+}
+
+# What `diag` says about an `import`. The notes only repeat what it names.
+pub fn words_of(diag: diag_types.Diagnostic) -> str {
+    return "\n".join([diag.message] + diag.helps);
+}
+
+fn stamp_of(docs: Documents, id: str, text: str) -> Stamp {
+    let document = docs.effective(id);
+    return if document is None { Stamp.Disk(DiskText.new(text)) } else { Stamp.Open(document.revision) };
+}
+
+# Checks `root`. An entry file that cannot be read has nothing wrong in it that could be
+# shown anywhere, so that only leaves a note.
+pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outcome {
+    let told: dict<str, Answers> = {};
+    let run = Run(
+        root=root,
+        docs=docs,
+        files=docs.files_in(root.boundary),
+        std_sources=std_sources,
+        sources=source_map.SourceMap.new(),
+        diags=diag_types.DiagnosticBag.new(),
+        dir=path_util.parent(root.logical),
+        answers=told,
+    );
+    if root.kind == RootKind.File {
+        # It is the open document that is checked, whatever is at its path by now.
+        run.files.pinned[root.logical] = root.own;
+    }
+    let files: dict<str, Contribution> = {};
+    let paths: dict<str, str> = {};
+    let ended = run.check();
+    let notes = run.files.disk.notes;
+    if ended is Err {
+        notes.append(f"cannot read {root.label}: {ended}");
+        return Outcome(files=files, paths=paths, answers={}, is_gone=True, found=0, dir=run.dir, notes=notes);
+    }
+    let table = run.table();
+    let mut entry = "";
+    for i in range(len(table.ids)) {
+        let id = table.ids[i];
+        if id is None {
+            continue;
+        }
+        if entry == "" {
+            entry = id;
+        }
+        let path = run.sources.files[i].name;
+        if root.kind != RootKind.Text and path not in run.files.pinned {
+            paths[path] = id;
+        }
+        if id not in files {
+            let items: list<RawDiagnostic> = [];
+            files[id] = Contribution(stamp=stamp_of(docs, id, run.sources.text(i)), items=items);
+        }
+    }
+    for diag in run.diags.items {
+        let (id, item) = diagnostics.convert(diag, table, entry);
+        files[id].items.append(item);
+    }
+    let found = len(run.diags.items);
+    return Outcome(
+        files=files,
+        paths=paths,
+        answers=run.answers,
+        is_gone=False,
+        found=found,
+        dir=run.dir,
+        notes=notes,
+    );
+}

@@ -9,6 +9,7 @@
 
 use std::ffi::{c_int, c_short};
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `POLLIN`, the same on every Unix.
 pub(crate) const POLLIN: c_short = 0x1;
@@ -159,6 +160,28 @@ fn raw_write_fd(fd: c_int, data: &[u8]) -> Result<usize, StreamWriteError> {
     })
 }
 
+/// Whether a broken pipe on fd 1 or 2 ends the process by `SIGPIPE`. It always
+/// does (RFC-0010 §4.4 #2) but in `typhoon lsp`, see [`outlive_broken_pipes`].
+#[cfg(unix)]
+static BROKEN_PIPE_ENDS_PROCESS: AtomicBool = AtomicBool::new(true);
+
+/// From now on, output that nobody reads any more is lost, and the process goes
+/// on. A language server calls this: it has to end with an exit code of its own
+/// even when its client closed both pipes and it can no longer say why.
+#[cfg(unix)]
+pub(crate) fn outlive_broken_pipes() {
+    BROKEN_PIPE_ENDS_PROCESS.store(false, Ordering::Relaxed);
+}
+
+/// What [`write_standard_fd`] does about a broken pipe: `end` runs unless
+/// `ends_process` is off.
+#[cfg(unix)]
+fn on_broken_pipe(ends_process: &AtomicBool, end: impl FnOnce()) {
+    if ends_process.load(Ordering::Relaxed) {
+        end();
+    }
+}
+
 /// Writes `data` to standard stream descriptor `fd` (1 or 2) under the policy
 /// of RFC-0010 §4.2 #9 and §4.4 #2.
 #[cfg(unix)]
@@ -167,7 +190,11 @@ pub(crate) fn write_standard_fd(fd: c_int, data: &[u8]) {
         data,
         |chunk| raw_write_fd(fd, chunk),
         || wait_for(fd, POLLOUT).is_ok(),
-        || crate::process::end_by_signal(libc::SIGPIPE),
+        || {
+            on_broken_pipe(&BROKEN_PIPE_ENDS_PROCESS, || {
+                crate::process::end_by_signal(libc::SIGPIPE)
+            });
+        },
     );
 }
 

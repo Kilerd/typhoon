@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Tests of lsp_scale.py: `python3 lsp_scale_test.py`. Standard library only.
+
+They are about compilers and servers that hang or lie, and need no real one.
+"""
+
+import json
+import os
+import pathlib
+import shlex
+import tempfile
+import time
+import unittest
+
+import lsp_scale
+from lsp_scale import Deadline, Failure
+
+
+class WithScripts(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        # A word that is in every diagnostic may be in a path as well, and so may a quote.
+        self.directory = pathlib.Path(scratch.name).resolve() / "o'neil $HOME severity"
+        self.directory.mkdir()
+
+    def script(self, name, text):
+        path = self.directory / name
+        path.write_text(f"#!/bin/sh\n{text}\n")
+        path.chmod(0o755)
+        return path
+
+
+class Hanging(WithScripts):
+    def setUp(self):
+        super().setUp()
+        # Whoever is still there has this open for writing.
+        path = self.directory / "fifo"
+        os.mkfifo(path)
+        self.alive = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, self.alive)
+        self.start = time.monotonic()
+        self.waits = f"exec 3> {shlex.quote(str(path))}\necho started >&3\nsleep 20 &\nwait"
+
+    def assert_nobody_left(self):
+        """That everything has ended long before it would by itself."""
+        self.assertEqual(os.read(self.alive, 100), b"started\n")
+        while time.monotonic() < self.start + 10:
+            try:
+                self.assertEqual(os.read(self.alive, 100), b"")
+                return
+            except BlockingIOError:
+                time.sleep(0.01)
+        self.fail("a process that the script has started runs on")
+
+    def test_a_build_ends_with_everything_that_it_has_started(self):
+        typhoon = self.script("typhoon", self.waits)
+        with self.assertRaisesRegex(Failure, "no result after 2 seconds"):
+            lsp_scale.build(Deadline(2), typhoon, self.directory)
+        self.assert_nobody_left()
+
+    def test_so_does_a_server(self):
+        typhoon = self.script("typhoon", self.waits)
+        with self.assertRaisesRegex(Failure, "no result after 2 seconds"):
+            lsp_scale.serve(Deadline(2), typhoon, b"")
+        self.assert_nobody_left()
+
+    def test_half_an_answer_is_none(self):
+        typhoon = self.script("typhoon", f"printf 'Content-Length: 9\\r\\n\\r\\n{{'\n{self.waits}")
+        with self.assertRaisesRegex(Failure, "no result after 2 seconds"):
+            lsp_scale.serve(Deadline(2), typhoon, b"")
+        self.assert_nobody_left()
+
+
+class Lying(WithScripts):
+    def test_a_build_that_fails(self):
+        with self.assertRaisesRegex(Failure, "exit code 3"):
+            lsp_scale.build(Deadline(10), self.script("typhoon", "exit 3"), self.directory)
+
+    def labels(self, found, last):
+        """What comes of it when a program has `found` so many diagnostics for each of two
+        roots, and `last` is its last message."""
+        sent = self.directory / "sent"
+        sent.write_text(last + "\n")
+        program = self.script("labels", f"echo 5000000 {found} {found}\ncat {shlex.quote(str(sent))}\ncat")
+        return lsp_scale.labels(Deadline(10), program, 3, self.directory)[0]
+
+    def told(self, uri, diagnostics, method="textDocument/publishDiagnostics"):
+        return json.dumps({"jsonrpc": "2.0", "method": method, "params": {"uri": uri, "diagnostics": diagnostics}})
+
+    def test_labels_are_counted(self):
+        uri, other = ((self.directory / name).as_uri() for name in ("u.ty", "a.ty"))
+        item = {"severity": 1, "message": "severity"}
+        self.assertEqual(self.labels(3, self.told(uri, [item] * 3)), 0.005)
+        for found, last, why in [
+            (2, self.told(uri, [item] * 3), "2, 2. diagnostics, not"),
+            (3, self.told(uri, [item] * 2), "2 diagnostics were sent"),
+            (3, self.told(uri, [item] * 4), "4 diagnostics were sent"),
+            (3, self.told(other, [item] * 3), "a.ty, not 3 for"),
+            (3, self.told(uri, [item] * 3, "$/other"), "not about any"),
+            (3, self.told(uri, "abc"), "not about any"),
+            (3, self.told(uri, [item, item, {"message": ["severity"]}]), "not about any"),
+            (3, "", "no message"),
+            (3, "[1", "no message"),
+        ]:
+            with self.subTest(last), self.assertRaisesRegex(Failure, why):
+                self.labels(found, last)
+
+    def test_names_are_counted(self):
+        for found, is_right in [("6 3 3 6", True), ("0 3 3 6", False), ("6 2 3 6", False), ("6 3 0 6", False)]:
+            program = self.script("names", f"echo 5000000 {found}\ncat")
+            with self.subTest(found):
+                if is_right:
+                    self.assertEqual(lsp_scale.names(Deadline(10), program, 3)[0], 0.005)
+                else:
+                    with self.assertRaisesRegex(Failure, "`names` is wrong"):
+                        lsp_scale.names(Deadline(10), program, 3)
+
+    def test_every_program_has_seen_what_is_below(self):
+        directory, last = self.directory / "programs", "m" * 100 + "0002"
+        there, gone = f"import it with `import pkg.{last}`", f"no file `pkg/{last}.ty` exists either"
+
+        def told(number, name, *hint):
+            return say(number, [f"cannot find value `{name}`", *(f"module `pkg` has no item\n{text}" for text in hint)])
+
+        def say(number, messages):
+            return self.told((directory / f"p{number}.ty").as_uri(), [{"message": text} for text in messages])
+
+        def reopen(first, second, after):
+            """What comes of it when these are the messages about two programs at first, and
+            about the second one in the end. The rest is as it should be."""
+            changes = [told(0, f"in_{version}", there) for version in range(2, 7)]
+            said = ['{"id": 1}', first, second, *changes, told(0, "in_7", gone), after, '{"id": 2}']
+            (self.directory / "said").write_bytes(b"".join(lsp_scale.frame(text.encode()) for text in said))
+            typhoon = self.script("typhoon", f"cat {shlex.quote(str(self.directory / 'said'))}\ncat")
+            lsp_scale.reopen(Deadline(10), typhoon, directory, 2, 3)
+
+        right = [told(0, "before", there), told(1, "before", there), told(1, "before", gone)]
+        reopen(*right)
+        for at, wrong in [
+            # `pkg` is not imported, or the last module is missing in the list.
+            (0, told(0, "before")),
+            (0, told(0, "before", gone)),
+            (1, told(1, "before")),
+            (1, told(1, "before", gone)),
+            # The right words are there, but the message is no text.
+            (0, say(0, [{"text": "wrong", "debug": "`before`"}, there])),
+            (1, say(1, ["`before`", [there]])),
+            (2, say(1, [["`before`"], {"text": gone}])),
+            # It is still in the list when there is no such file any more.
+            (2, told(1, "before", there)),
+            (2, told(0, "in_7", gone)),
+        ]:
+            with self.subTest(at=at, wrong=wrong), self.assertRaisesRegex(Failure, "expected .* not|about any"):
+                reopen(*right[:at], wrong, *right[at + 1 :])
+
+    def test_what_is_left_out_is_counted(self):
+        def sent(said):
+            return json.loads(self.told("a", [{"message": message} for message in said]))
+
+        def about(names, left_out):
+            said = [f"cannot find module or item `{name}`" for name in names]
+            return sent(said + ([f"{left_out} more diagnostics in this file are not shown"] if left_out else []))
+
+        names = lsp_scale.modules(1000)
+        lsp_scale.check_missing(about(names[:199], 801), "a", names)
+        lsp_scale.check_missing(about(lsp_scale.modules(2000)[:199], 1801), "a", lsp_scale.modules(2000))
+        lsp_scale.check_missing(about(names[:200], 0), "a", names[:200])
+        for told, count, why in [
+            # As if only the first 200 of them had been looked for.
+            (about(names[:200], 0), 1000, "`x.v199`.*, not '801 more"),
+            (about(names[:199], 1), 1000, "the last diagnostic is '1 more .*, not '801 more"),
+            (about(names[:199], 801), 2000, "the last diagnostic is '801 more .*, not '1801 more"),
+            (about(names[:199], 802), 1000, "not '801 more"),
+            (about(names[:198], 802), 1000, "199 diagnostics were sent for a, not 200"),
+            (about(names[:200], 801), 1000, "201 diagnostics were sent for a, not 200"),
+            (about(names[:199], 1), 200, "not about the missing module `x.v199`"),
+            (about(names[1:200], 801), 1000, "not about the missing module `x.v0`"),
+            (about(names[:1] * 199, 801), 1000, "not about the missing module `x.v1`"),
+            (sent(["cannot read `x.v0`"]), 1, "not about the missing module `x.v0`"),
+            (sent([None]), 1, "not about any diagnostics"),
+        ]:
+            with self.subTest(why), self.assertRaisesRegex(Failure, why):
+                lsp_scale.check_missing(told, "a", lsp_scale.modules(count))
+
+    def test_only_diagnostics_are(self):
+        item = {"severity": 1, "message": "here"}
+        lsp_scale.check_sent(json.loads(self.told("a", [item] * 3)), "a", 3)
+        lsp_scale.check_sent(json.loads(self.told("a", [])), "a", 0)
+        for told in [
+            [],
+            {},
+            None,
+            {"params": {"uri": "a", "diagnostics": [item] * 3}},
+            json.loads(self.told("a", [item] * 3, "$/other")),
+            json.loads(self.told("a", "abc")),
+            json.loads(self.told("a", {"x": 1, "y": 2, "z": 3})),
+            json.loads(self.told("a", {})),
+            json.loads(self.told("a", [1, 2, 3])),
+            json.loads(self.told("a", [{"severity": 1}] * 3)),
+            json.loads(self.told("a", [{"message": {"text": "here"}}] * 3)),
+            json.loads(self.told("a", None)),
+            json.loads(self.told(None, [item] * 3)),
+            {"method": "textDocument/publishDiagnostics", "params": [item] * 3},
+            {"method": "textDocument/publishDiagnostics"},
+        ]:
+            with self.subTest(told), self.assertRaisesRegex(Failure, "not about any diagnostics"):
+                lsp_scale.check_sent(told, "a", 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

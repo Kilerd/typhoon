@@ -1,0 +1,129 @@
+# What the checks have asked about the files of the project, besides what is in them, and
+# what the answers were.
+#
+# It is asked for each module that a root has loaded, and one module may belong to many
+# roots, with any number of others below it. So what is the same is kept once, however many
+# roots have been told so, and for as long as there is one. `lsp.look` compares it with the
+# disk.
+
+# What an `import` leads to: the module of that name, or an item of the one above.
+pub const MODULE: str = "module";
+pub const ITEM: str = "item";
+
+# What one root was told about one module.
+pub struct Answers {
+    # For the path in each `import` that is `MODULE`, `ITEM`, or why it leads to nothing.
+    imports: dict<str, str>
+    # The modules below this one, see `text_of`.
+    below: str
+}
+
+# The same for all roots that were told so.
+pub struct Shared {
+    # The directory where the imports of these roots are looked for, and the path of the
+    # module.
+    dir: str
+    module: str
+    answers: Answers
+    # The boundary of the roots and all of the above. No two have the same.
+    key: tuple<str, str, str, str, str>
+    # Short for the key. Numbers are not used again.
+    number: int
+    # How many roots there are.
+    roots: int
+}
+
+pub struct AnswerBook {
+    # Root, then module.
+    by_root: dict<str, dict<str, Shared>>
+    # Those that a root has. None of them is `None`, see `release`.
+    known: dict<tuple<str, str, str, str, str>, Shared | None>
+    numbers: int
+}
+
+# The names of some files as one text. After each there is a `/`, which none has in it, so
+# no other names have the same.
+pub fn text_of(names: list<str>) -> str {
+    return "".join([f"{name}/" for name in names]);
+}
+
+impl AnswerBook {
+    pub fn new() -> Self {
+        let by_root: dict<str, dict<str, Shared>> = {};
+        let known: dict<tuple<str, str, str, str, str>, Shared | None> = {};
+        return AnswerBook(by_root=by_root, known=known, numbers=0);
+    }
+
+    # Replaces what `root` was told, for each module. Returns whether it was something else
+    # before.
+    pub fn record(self, root: str, boundary: str, dir: str, found: dict<str, Answers>) -> bool {
+        let before = self.of(root);
+        let now: dict<str, Shared> = {};
+        let mut is_new = len(before) != len(found);
+        for module in found {
+            let shared = self.share(boundary, dir, module, found[module]);
+            now[module] = shared;
+            let old = before.get(module);
+            if old is None {
+                is_new = True;
+            } else if old.number != shared.number {
+                is_new = True;
+            }
+        }
+        self.by_root[root] = now;
+        self.release(before);
+        return is_new;
+    }
+
+    # What `root` was told last, for each module.
+    pub fn of(self, root: str) -> dict<str, Shared> {
+        return self.by_root.get(root, {});
+    }
+
+    pub fn drop_root(self, root: str) {
+        let before = self.of(root);
+        self.by_root[root] = {};
+        let _ = self.by_root.pop(root);
+        self.release(before);
+    }
+
+    # One root less has these. A `dict` still holds the value of an entry that was removed,
+    # until it is full and is built anew, which may be never. So another value takes the
+    # place of each first, here and in `drop_root`: they may be large.
+    fn release(self, modules: dict<str, Shared>) {
+        for shared in modules.values() {
+            shared.roots -= 1;
+            if shared.roots == 0 {
+                self.known[shared.key] = None;
+                let _ = self.known.pop(shared.key);
+            }
+        }
+    }
+
+    # For one more root.
+    fn share(self, boundary: str, dir: str, module: str, answers: Answers) -> Shared {
+        let said: list<str> = [];
+        for path in answers.imports {
+            said.append(path);
+            said.append(answers.imports[path]);
+        }
+        # A NUL is in none of them.
+        let key = (boundary, dir, module, "\0".join(said), answers.below);
+        let known = self.known.get(key);
+        if known is not None {
+            known.roots += 1;
+            return known;
+        }
+        self.numbers += 1;
+        let shared = Shared(
+            dir=dir,
+            module=module,
+            answers=answers,
+            key=key,
+            number=self.numbers,
+            roots=1,
+        );
+        self.known[key] = shared;
+        return shared;
+    }
+}

@@ -1,0 +1,377 @@
+# Self-tests of the language server: what every document is told, from one change to the
+# next, and how that is written.
+
+import diag.source_map;
+import diag.types as diag_types;
+import lsp.diagnostics;
+import lsp.diagnostics.FileTable;
+import lsp.diagnostics.RawDiagnostic;
+import lsp.documents;
+import lsp.documents.Document;
+import lsp.documents.Documents;
+import lsp.formatting;
+import lsp.json;
+import lsp.ledger;
+import lsp.ledger.Contribution;
+import lsp.ledger.DiskText;
+import lsp.ledger.Ledger;
+import lsp.ledger.Stamp;
+import lsp.positions.LineIndex;
+import lsp.protocol;
+import lsp.protocol.Message;
+import lsp.protocol.RequestId;
+import lsp.tests_play.array_of;
+import lsp.tests_play.body;
+import lsp.tests_play.show;
+import lsp.tests_play.start;
+import lsp.tests_play.wrong;
+import lsp.tests_support.Files;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import lsp.tests_support.fail;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.uri;
+
+# Two documents that are the same file. Every step says all that is sent.
+fn aliases(files: Files) -> Result<None, str> {
+    files.make(["real/", "alias -> real", "main.ty = import real.u;\\nfn main() {\\n    u.f();\\n}\\n"])?;
+    files.write("real/u.ty", body("e0"))?;
+    let (e0, e1, e2) = (wrong("e0"), wrong("e1"), wrong("e2"));
+    let play = start(files, ["main.ty"]);
+    want_text(play.told(), f" => real/u.ty: {e0}", "0. from the disk")?;
+
+    # A is another path of the file, and B its own.
+    let (a, b) = ("alias/u.ty", "real/u.ty");
+    play.put(a, 1, body("e1"));
+    want_text(play.told(), f" => {a}@1: {e1}\nreal/u.ty: ", "1. A is opened, so the file itself is no longer meant")?;
+
+    play.put(b, 10, body("e1"));
+    want_text(play.told(), f" => {b}@10: {e1}", "2. B is opened with the same text")?;
+    play.put(b, 11, body("e2"));
+    want_text(play.told(), f" => {b}@11: {e2}\n{a}@1: ", "3. B is changed")?;
+    play.put(a, 2, body("e2"));
+    want_text(play.told(), f" => {a}@2: {e2}", "4. A is changed to the same")?;
+    play.put(a, 3, body("return"));
+    want_text(play.told(), f" => {a}@3: \n{b}@11: ", "5. A is corrected")?;
+    play.session.close(play.uri(a), 0);
+    want_text(play.told(), f"{a}:  => {b}@11: {e2}", "6. A is closed, so B is meant")?;
+    play.session.close(play.uri(b), 0);
+    want_text(play.told(), f"{b}:  => {b}: {e0}", "7. B is closed, so the disk is meant")?;
+
+    want_text(" ".join(play.session.ledger.sent.keys()), play.uri(b), "what the server remembers")?;
+    files.write("real/u.ty", body("return"))?;
+    play.session.files_changed(0);
+    want_text(play.told(), f" => {b}: ", "corrected on disk")?;
+    let left = play.session.ledger;
+    return want_text(f"{len(left.sent)} {len(left.recipients)}", "0 0", "nothing is left of it");
+}
+
+# While another document of the same file is open, closing one asks nothing of the disk,
+# and takes nothing back from the other one.
+fn one_of_two(files: Files) -> Result<None, str> {
+    files.make(["real/", "alias -> real", "real/u.ty = on disk"])?;
+    let play = start(files, []);
+    play.put("real/u.ty", 1, body("e1"));
+    play.put("alias/u.ty", 1, body("e1"));
+    let e1 = wrong("e1");
+    let both = f"real/u.ty@1: {e1}\nalias/u.ty@1: {e1}";
+    want_text(play.told(), f" => {both}", "both are told")?;
+    play.session.close(play.uri("alias/u.ty"), 0);
+    want_text(play.told(), "alias/u.ty:  => ", "the other one hears nothing")?;
+    play.put("real/u.ty", 2, body("e2"));
+    return want_text(play.told(), f" => real/u.ty@2: {wrong('e2')}", "until it is changed");
+}
+
+# A file that is not open and changes without anybody saying so is noticed by the next
+# root that reads it, and then the others follow.
+fn unnoticed(files: Files) -> Result<None, str> {
+    files.write("u.ty", body("e1"))?;
+    files.write("a.ty", "import u;\nfn main() {\n    u.f();\n}\n")?;
+    files.write("b.ty", "import u;\nfn main() {\n    u.f();\n}\n")?;
+    let play = start(files, ["a.ty", "b.ty"]);
+    want_text(play.told(), f" => u.ty: {wrong('e1')}", "said once, though both have it")?;
+    play.put("a.ty", 1, "import u;\nfn main() {\n    u.f();\n}\n");
+    want_text(play.told(), " => a.ty@1: ", "nothing else is new")?;
+    files.write("u.ty", body("e2"))?;
+    # This is about `a.ty` alone, so only the root with that is to be checked.
+    play.put("a.ty", 2, "import u;\nfn main() {\n    u.f();\n}\n\n");
+    want_text(play.told(), f" => a.ty@2: \nu.ty: {wrong('e2')}", "the next check reads the new text")?;
+    let of_b = play.session.ledger.by_root[play.session.jobs.all()[1].id];
+    want("`e2`" in of_b[files.path("u.ty")].items[0].message, "the other root has read it again")?;
+
+    # An entry that is gone has nothing to say any more, not even about other files.
+    files.remove("b.ty")?;
+    play.put("a.ty", 3, "fn main() {}\n");
+    play.session.files_changed(0);
+    return want_text(play.told(), " => a.ty@3: \nu.ty: ", "taken back with the entry");
+}
+
+fn found(at: int, message: str) -> RawDiagnostic {
+    return RawDiagnostic(start=at, end=at + 1, severity=1, message=message, related=[]);
+}
+
+fn about(stamp: Stamp, items: list<RawDiagnostic>) -> dict<str, Contribution> {
+    return {"/u.ty": Contribution(stamp=stamp, items=items)};
+}
+
+fn numbered(first: int, count: int) -> list<RawDiagnostic> {
+    return [found(first + 2 * i, f"m{first + 2 * i}") for i in range(count)];
+}
+
+fn show_all(messages: list<str>) -> str {
+    return "\n".join([show(message, "file:///") for message in messages]);
+}
+
+# Two roots `A` and `B` that have the same file.
+fn test_stale() {
+    let docs = Documents.new([]);
+    let notes = Ledger.new(True, True);
+    let _ = notes.record("A", about(Stamp.Disk(DiskText.new("one")), [found(0, "a")]));
+    let _ = notes.record("B", about(Stamp.Disk(DiskText.new("one")), [found(1, "b"), found(0, "a")]));
+    check_text(show_all(notes.publish("/u.ty", docs, False)), "u.ty: 0:0 a | 0:1 b", "two roots, each thing once");
+    check_text(show_all(notes.publish("/u.ty", docs, False)), "", "the same is not sent again");
+
+    # Only `A` has seen the new text, so what `B` said is about another one.
+    let changed = notes.record("A", about(Stamp.Disk(DiskText.new("two")), [found(2, "c")]));
+    check_text(" ".join(changed), "/u.ty", "the text is another one");
+    check_text(show_all(notes.publish("/u.ty", docs, True)), "u.ty: 0:2 c", "what is out of date is left out");
+    let _ = notes.record("B", about(Stamp.Disk(DiskText.new("two")), [found(1, "d")]));
+    check_text(show_all(notes.publish("/u.ty", docs, False)), "u.ty: 0:1 d | 0:2 c", "and then both again");
+
+    # Nobody has looked at the present text yet: nothing is sent while somebody is about
+    # to, and else what was said is taken back.
+    let _ = notes.record("A", about(Stamp.Disk(DiskText.new("three")), []));
+    notes.drop_root("A");
+    check_text(show_all(notes.publish("/u.ty", docs, True)), "", "soon there will be more to say");
+    check_text(show_all(notes.publish("/u.ty", docs, False)), "u.ty: ", "nobody has anything to say");
+    check_int(len(notes.sent) + len(notes.recipients), 0, "nothing is left of it");
+}
+
+fn about_open(document: Document, items: list<RawDiagnostic>) -> dict<str, Contribution> {
+    return {document.id(): Contribution(stamp=Stamp.Open(document.revision), items=items)};
+}
+
+# The same for a document that is open: a result is about one version of it.
+fn test_stale_document() {
+    let docs = Documents.new([]);
+    let notes = Ledger.new(True, True);
+    let first = docs.open("untitled:u", 7, "one", False).expect("a document");
+    let _ = notes.record("A", about_open(first, [found(0, "a")]));
+    let _ = notes.record("B", about_open(first, [found(1, "b")]));
+    check_text(show_all(notes.publish(first.id(), docs, False)), "untitled:u@7: 0:0 a | 0:1 b", "two roots");
+    let second = docs.open("untitled:u", 8, "two", False).expect("a document");
+    check_text(show_all(notes.publish(first.id(), docs, True)), "", "nobody has seen the new text");
+    let _ = notes.record("A", about_open(second, [found(2, "c")]));
+    check_text(show_all(notes.publish(first.id(), docs, True)), "untitled:u@8: 0:2 c", "only one has");
+    # Even the same text again is another version, in which something else may be open.
+    let third = docs.open("untitled:u", 9, "one", False).expect("a document");
+    let _ = notes.record("A", about_open(third, []));
+    check_text(show_all(notes.publish(first.id(), docs, True)), "untitled:u@9: ", "what `B` found is not back");
+}
+
+fn count_items(message: str) -> int {
+    return len(array_of(json.parse(message).expect("a message"), ["params", "diagnostics"]));
+}
+
+fn test_limit() {
+    let docs = Documents.new([]);
+    let notes = Ledger.new(True, True);
+    let text = "".join(["x" for _ in range(1000)]);
+    # Neither has too many, but both together do.
+    let _ = notes.record("B", about(Stamp.Disk(DiskText.new(text)), numbered(1, 150)));
+    let first = notes.publish("/u.ty", docs, False)[0];
+    check_int(count_items(first), 150, "all of them");
+    let _ = notes.record("A", about(Stamp.Disk(DiskText.new(text)), numbered(0, 150)));
+    let both = notes.publish("/u.ty", docs, False)[0];
+    check_int(count_items(both), ledger.MAX_DIAGNOSTICS, "as many as there may be");
+    let shown = show(both, "file:///").split(" | ");
+    check_text(shown[198], "0:198 m198", "in the order of their places, whoever found them");
+    check_text(shown[199], "0:199 101 more diagnostics in this file are not shown", "and how many are missing");
+    let _ = notes.record("B", about(Stamp.Disk(DiskText.new(text)), numbered(1, 50)));
+    let exact = notes.publish("/u.ty", docs, False)[0];
+    check_text(show(exact, "file:///").split(" | ")[199], "0:298 m298", "exactly as many need no such line");
+}
+
+# What a diagnostic points at in a file that has changed since is left out.
+fn test_related() {
+    let docs = Documents.new([]);
+    let notes = Ledger.new(True, False);
+    let other = diagnostics.Related(file="/v w.ty", name="v w.ty", start=2, end=3, message="there");
+    # Each file counts for itself. Nobody has read this one.
+    let unknown = diagnostics.Related(file="/x.ty", name="x.ty", start=0, end=1, message="nowhere");
+    let item = RawDiagnostic(start=1, end=2, severity=2, message="here", related=[other, unknown]);
+    let none: list<RawDiagnostic> = [];
+    let files = about(Stamp.Disk(DiskText.new("\nab")), [item]);
+    files["/v w.ty"] = Contribution(stamp=Stamp.Disk(DiskText.new("\n\nx")), items=none);
+    let _ = notes.record("A", files);
+    let start = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
+        + "\"params\":{\"uri\":\"file:///u.ty\",\"diagnostics\":["
+        + "{\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":1}},"
+        + "\"severity\":2,\"source\":\"typhoon\",\"message\":\"here\"";
+    let place = ",\"relatedInformation\":[{\"location\":{\"uri\":\"file:///v%20w.ty\",\"range\":{\"start\":{\"line\":2,"
+        + "\"character\":0},\"end\":{\"line\":2,\"character\":1}}},\"message\":\"there\"}]";
+    check_text(notes.publish("/u.ty", docs, False)[0], f"{start}{place}}}]}}}}", "a whole message");
+    let _ = notes.record("B", {"/v w.ty": Contribution(stamp=Stamp.Disk(DiskText.new("other")), items=none)});
+    check_text(notes.publish("/u.ty", docs, False)[0], f"{start}}}]}}}}", "without what is out of date");
+}
+
+fn shown_as(diag: diag_types.Diagnostic) -> str {
+    let sources = source_map.SourceMap.new();
+    let _ = sources.add("/ws/a.ty", "one\ntwo\n");
+    let _ = sources.add("<std>/json.ty", "std\n");
+    let _ = sources.add("/ws/b.ty", "é\nthree\n");
+    let table = FileTable(
+        sources=sources,
+        ids=["/ws/a.ty", None, "/ws/b.ty"],
+        names=["a.ty", "<std>/json.ty", "b.ty"],
+    );
+    let (file, raw) = diagnostics.convert(diag, table, "/ws/entry.ty");
+    let shown = " + ".join([f"{r.file}={r.name} {r.start}-{r.end} {r.message}" for r in raw.related]);
+    return f"{file} {raw.start}-{raw.end} {raw.severity} {repr(raw.message)}{shown}";
+}
+
+fn test_conversion() {
+    let plain = diag_types.Diagnostic.error("wrong");
+    plain.add_label((0, 4, 7), "this one");
+    check_text(shown_as(plain), "/ws/a.ty 4-7 1 \"wrong\\nthis one\"", "the label comes second");
+
+    let full = diag_types.Diagnostic.warning("odd");
+    full.add_secondary((2, 3, 8), "see here");
+    full.add_label((0, 0, 3), "odd");
+    full.add_note("a note");
+    full.add_help("some help");
+    full.add_secondary((1, 0, 3), "and there");
+    check_text(
+        shown_as(full),
+        "/ws/a.ty 0-3 2 \"odd\\nnote: a note\\nhelp: some help\\n<std>/json.ty:1:1: and there\"/ws/b.ty=b.ty 3-8 see here",
+        "one place that the editor can show, and one that it cannot",
+    );
+
+    # Something wrong inside the standard library is shown where that is used.
+    let inside = diag_types.Diagnostic.error("cannot derive");
+    inside.add_label((1, 0, 3), "in here");
+    inside.add_secondary((2, 3, 8), "used here");
+    inside.add_secondary((0, 0, 1), "and here");
+    check_text(
+        shown_as(inside),
+        "/ws/b.ty 3-8 1 \"in <std>/json.ty: cannot derive\\nin here\\nused here\"/ws/a.ty=a.ty 0-1 and here",
+        "moved out of the standard library",
+    );
+    let lost = diag_types.Diagnostic.error("no place");
+    lost.add_label((1, 0, 3), "in here");
+    check_text(shown_as(lost), "/ws/entry.ty 0-0 1 \"in <std>/json.ty: no place\\nin here\"", "only in there");
+
+    let nowhere = diag_types.Diagnostic.error("no `main`");
+    check_text(shown_as(nowhere), "/ws/entry.ty 0-0 1 \"no `main`\"", "without any place");
+    nowhere.add_label(diag_types.span_dummy(), "no `main`");
+    check_text(shown_as(nowhere), "/ws/entry.ty 0-0 1 \"no `main`\"", "with a place that is none");
+}
+
+fn edit(old: str, new: str) -> str {
+    let found = formatting.difference(old, new);
+    if found is None {
+        return "-";
+    }
+    let (first, last) = (found.start, found.end);
+    let shown = f"{first.line}:{first.character}-{last.line}:{last.character} {repr(found.text)}";
+    # Whatever it says, it has to lead from the one to the other.
+    let raw = old.encode();
+    let index = LineIndex.new(raw);
+    let mut start = -1;
+    let mut end = -1;
+    for i in range(len(raw) + 1) {
+        let at = index.position(i);
+        if start < 0 and at.line == first.line and at.character == first.character {
+            start = i;
+        }
+        if end < 0 and at.line == last.line and at.character == last.character {
+            end = i;
+        }
+    }
+    let result = raw[:start].decode().expect("UTF-8") + found.text + raw[end:].decode().expect("UTF-8");
+    check_text(result, new, f"the edit {shown} of {repr(old)}");
+    return shown;
+}
+
+fn test_formatting() {
+    check_text(edit("a\nb\n", "a\nb\n"), "-", "nothing to do");
+    check_text(edit("a\nb", "a\nb\n"), "1:0-1:1 \"b\\n\"", "only the last line break");
+    check_text(edit("a\nb\n\n", "a\nb\n"), "2:0-3:0 \"\"", "one line break too many");
+    check_text(edit(" a\nb\nc\n", "a\nb\nc\n"), "0:0-1:0 \"a\\n\"", "the first line");
+    check_text(edit("a\nb\n c\n", "a\nb\nc\n"), "2:0-3:0 \"c\\n\"", "the last line");
+    check_text(edit("a\n b\nc\n d\ne\n", "a\nb\nc\nd\ne\n"), "1:0-4:0 \"b\\nc\\nd\\n\"", "from the first to the last");
+    check_text(edit("a\na\n", "a\n"), "1:0-2:0 \"\"", "one of two that are equal");
+    check_text(edit("a\n", "a\na\n"), "1:0-1:0 \"a\\n\"", "one more of them");
+    check_text(edit("", "a\n"), "0:0-0:0 \"a\\n\"", "from nothing");
+    check_text(edit("\n\n", ""), "0:0-2:0 \"\"", "to nothing");
+    check_text(edit("é\r\n\u{1F600} x\n", "é\n\u{1F600} x\n"), "0:0-1:0 \"é\\n\"", "a line that ends otherwise");
+
+    let done = formatting.format("fn  f(){  }\n").expect("source text");
+    if done is None {
+        fail("the formatter has changed nothing");
+    } else {
+        check_text(f"{done.start.line}-{done.end.line} {done.text}", "0-1 fn f() {}\n", "what the formatter writes");
+    }
+    let wrong = formatting.format("fn f( {\n");
+    check_true(wrong is Err, "a syntax error has no edit");
+}
+
+fn show_id(id: RequestId | None) -> str {
+    match id {
+        None => { return "-"; }
+        RequestId.Num(number) => { return f"{number}"; }
+        RequestId.Text(text) => { return repr(text); }
+    }
+}
+
+fn kind_of(text: str) -> str {
+    match protocol.classify(json.parse(text).expect("JSON")) {
+        Message.Request(id=id, method=method, params=_) => { return f"request {show_id(id)} {method}"; }
+        Message.Notification(method=method, params=_) => { return f"notification {method}"; }
+        Message.Response => { return "response"; }
+        Message.Invalid(id=id, why=why) => { return f"invalid {show_id(id)} {why}"; }
+    }
+}
+
+fn test_messages() {
+    let head = "{\"jsonrpc\":\"2.0\"";
+    check_text(kind_of(head + ",\"id\":7,\"method\":\"m\"}"), "request 7 m", "a request");
+    let named = kind_of(head + ",\"id\":\"7\",\"method\":\"m\",\"params\":[]}");
+    check_text(named, "request \"7\" m", "an id that is text");
+    check_text(kind_of(head + ",\"method\":\"m\"}"), "notification m", "a notification");
+    check_text(kind_of(head + ",\"id\":7,\"result\":null}"), "response", "an answer");
+    check_text(kind_of(head + ",\"id\":7,\"error\":{}}"), "response", "an answer that is an error");
+    check_text(kind_of(head + ",\"id\":7}"), "invalid 7 a message has no `method`", "neither");
+    check_text(kind_of("{\"id\":7,\"method\":\"m\"}"), "invalid 7 `jsonrpc` is not \"2.0\"", "another protocol");
+    check_text(kind_of("[]"), "invalid - a message is not an object", "several messages");
+    let odd = "invalid - `id` is neither an integer nor a string";
+    for id in ["null", "1.5", "true", "[]", "\"\\ud800\""] {
+        check_text(kind_of(f"{head},\"id\":{id},\"method\":\"m\"}}"), odd, f"the id {id}");
+    }
+    check_text(kind_of(head + ",\"method\":1}"), "invalid - `method` is not a string", "a method that is no name");
+    check_text(
+        protocol.error_message(None, protocol.PARSE_ERROR, "x\"y"),
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"x\\\"y\"}}",
+        "an error",
+    );
+}
+
+pub fn run_lsp_session_self_test() {
+    test_messages();
+    test_formatting();
+    test_conversion();
+    test_stale();
+    test_stale_document();
+    test_limit();
+    test_related();
+    let first = new_files("aliases");
+    finish(first, aliases(first), "two documents of one file");
+    let second = new_files("one of two");
+    finish(second, one_of_two(second), "closing one of two documents");
+    let third = new_files("unnoticed");
+    finish(third, unnoticed(third), "a file that changes on disk");
+}

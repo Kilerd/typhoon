@@ -20,6 +20,7 @@ import driver.mod.BuildOptions;
 import driver.program;
 import driver.program.Failure;
 import driver.timings.TIMINGS_ENV;
+import lsp.server as lsp_server;
 import support.buf.ByteBuf;
 import support.lists;
 
@@ -40,6 +41,7 @@ pub union Command {
     EmitIr(file: str, output: str | None)
     Check(str)
     Fmt(FmtRequest)
+    Lsp
     DumpTokens(str)
     DumpAst(str)
     DumpHir(str)
@@ -95,6 +97,10 @@ struct Spec {
     many_positional: bool
     positional_label: str
     positional_help: str
+    # A command without a file takes no positional argument at all.
+    needs_file: bool = True
+    # More than `about` has room for.
+    note: str = ""
 }
 
 fn output_opt(help: str) -> Opt {
@@ -130,6 +136,27 @@ fn dump_command(name: str, about: str) -> Spec {
         many_positional=False,
         positional_label="<FILE>",
         positional_help="The entry `.ty` file",
+    );
+}
+
+# The only command that is about no file.
+fn lsp_command() -> Spec {
+    return Spec(
+        name="lsp",
+        about="Serve an editor with the language server protocol, on stdin and stdout",
+        usage="lsp [OPTIONS]",
+        options=[
+            long_opt("--stdio", "", "Changes nothing: there is no other way to connect"),
+            long_opt("--version", "", "Print version"),
+        ],
+        forwards=False,
+        hidden=False,
+        many_positional=False,
+        positional_label="",
+        positional_help="",
+        needs_file=False,
+        note="Messages use stdout, logs use stderr; diagnostics are never coloured.\n"
+            + "The two must stay apart: with `2>&1`, the log ends up among the messages.",
     );
 }
 
@@ -202,6 +229,7 @@ fn commands() -> list<Spec> {
             positional_label="<PATH>...",
             positional_help="A `.ty` file or directory to format (use `-` to format stdin)",
         ),
+        lsp_command(),
         dump_command("dump-tokens", "Print the tokens of a source file"),
         dump_command("dump-ast", "Print the syntax tree of a source file"),
         dump_command("dump-hir", "Print the typed form of a program"),
@@ -244,12 +272,18 @@ fn help_row(left: str, text: str) -> str {
 }
 
 fn command_help(spec: Spec) -> str {
-    let lines = [spec.about, "", f"Usage: {NAME} {spec.usage}", "", "Arguments:"];
-    lines.append(help_row(spec.positional_label, spec.positional_help));
-    if spec.forwards {
-        lines.append(help_row("<ARGS>...", "Arguments passed to the program, after `--`"));
+    let lines = [spec.about, ""];
+    if spec.note != "" {
+        lists.extend_str(lines, [spec.note, ""]);
     }
-    lines.append("");
+    lists.extend_str(lines, [f"Usage: {NAME} {spec.usage}", ""]);
+    if spec.needs_file {
+        lists.extend_str(lines, ["Arguments:", help_row(spec.positional_label, spec.positional_help)]);
+        if spec.forwards {
+            lines.append(help_row("<ARGS>...", "Arguments passed to the program, after `--`"));
+        }
+        lines.append("");
+    }
     lines.append("Options:");
     for opt in spec.options {
         lines.append(opt.row());
@@ -392,6 +426,9 @@ impl ArgParser {
                 self.out.file = arg;
             }
             return Ok(None);
+        }
+        if not self.spec.needs_file {
+            return Err(self.unexpected(arg));
         }
         # Single-positional commands report an extra argument as unexpected
         # before anything else, so `check a.ty ''` says "unexpected argument"
@@ -546,9 +583,17 @@ fn parse_command(spec: Spec, raw_args: list<bytes>, given: dict<str, str>) -> Re
     return Ok(Invocation(command=command, color=color_of(parsed.values)));
 }
 
+fn show_version() -> Command {
+    return Command.Show(f"{NAME} {VERSION}");
+}
+
 # The command that `parser`, which is done, has read the arguments of.
 fn command_of(parser: ArgParser) -> Result<Command, Failure> {
     let (spec, parsed) = (parser.spec, parser.out);
+    if spec.name == "lsp" {
+        let command = if "--version" in parsed.values { show_version() } else { Command.Lsp };
+        return Ok(command);
+    }
     let file = parsed.file;
     if file is None {
         return Err(parser.error(f"the following required arguments were not provided:\n  {spec.positional_label}"));
@@ -644,7 +689,7 @@ fn parse_no_command(first: str, raw_rest: list<bytes>) -> Result<Command, Failur
         return Ok(Command.Show(main_help()));
     }
     if first == "--version" or first.startswith("-V") {
-        return Ok(Command.Show(f"{NAME} {VERSION}"));
+        return Ok(show_version());
     }
     if first.startswith("-") {
         return Err(mistake(MAIN_USAGE, f"unexpected argument '{first}' found"));
@@ -700,6 +745,7 @@ fn perform(command: Command) -> Result<int, Failure> {
         }
         Command.Check(file) => { let _ = program.load_program(file)?; }
         Command.Fmt(req) => { return fmt_cmd.run(req); }
+        Command.Lsp => { return Ok(lsp_server.run(VERSION)); }
         Command.DumpTokens(file) => { write_text(program.dump_tokens(file)?); }
         Command.DumpAst(file) => { write_text(program.dump_ast(file)?); }
         Command.DumpHir(file) => { write_text(program.dump_hir(file)?); }

@@ -1,0 +1,138 @@
+# What the self-tests of the language server share.
+#
+# `check_*` end the process at once when something is not as expected. A test that has
+# files returns what is wrong instead, as `want_*` do, so that its directory is removed
+# before `run_with_files` ends the process.
+
+import std.fs;
+import std.process;
+
+pub fn fail(msg: str) {
+    eprint(f"language server self-test failed: {msg}");
+    process.exit(1);
+}
+
+pub fn want(cond: bool, label: str) -> Result<None, str> {
+    return if cond { Ok(None) } else { Err(label) };
+}
+
+pub fn want_text(actual: str, expected: str, label: str) -> Result<None, str> {
+    if actual == expected {
+        return Ok(None);
+    }
+    return Err(f"{label}: got {repr(actual)}, expected {repr(expected)}");
+}
+
+pub fn check(result: Result<None, str>) {
+    if result is Err {
+        fail(result);
+    }
+}
+
+pub fn check_true(cond: bool, label: str) {
+    check(want(cond, label));
+}
+
+pub fn check_int(actual: int, expected: int, label: str) {
+    check(want_text(f"{actual}", f"{expected}", label));
+}
+
+pub fn check_text(actual: str, expected: str, label: str) {
+    check(want_text(actual, expected, label));
+}
+
+# A directory of files that a test asks for in one go, each as a line:
+#
+#     app/main.ty = TEXT      a file; `\n` in TEXT is a line break
+#     app/                    a directory
+#     app/a.ty -> ../b.ty     a symbolic link
+#     app/pipe.ty |           a named pipe
+pub struct Files {
+    # Without symbolic links.
+    root: str
+}
+
+fn message(result: Result<None, str>, what: str) -> Result<None, str> {
+    return if result is Err { Err(f"{what}: {result}") } else { Ok(None) };
+}
+
+pub fn run_tool(name: str, args: list<str>) -> Result<None, str> {
+    let ended = process.command(name).args(args).output();
+    if ended is Err {
+        return Err(ended.message());
+    }
+    let said = ended.stderr().decode_lossy();
+    return want(ended.status().success(), f"{name} {args}: {said}");
+}
+
+impl Files {
+    pub fn path(self, name: str) -> str {
+        return f"{self.root}/{name}";
+    }
+
+    pub fn write(self, name: str, text: str) -> Result<None, str> {
+        let written = fs.write_text(self.path(name), text);
+        return if written is Err { Err(written.message()) } else { Ok(None) };
+    }
+
+    pub fn remove(self, name: str) -> Result<None, str> {
+        let removed = fs.remove_file(self.path(name));
+        return if removed is Err { Err(removed.message()) } else { Ok(None) };
+    }
+
+    # Removes a directory, with all that is in it.
+    pub fn remove_dir(self, name: str) -> Result<None, str> {
+        let removed = fs.remove_dir_all(self.path(name));
+        return if removed is Err { Err(removed.message()) } else { Ok(None) };
+    }
+
+    pub fn link(self, name: str, target: str) -> Result<None, str> {
+        return run_tool("ln", ["-s", target, self.path(name)]);
+    }
+
+    pub fn make_dir(self, name: str) -> Result<None, str> {
+        let made = fs.create_dir_all(self.path(name));
+        return if made is Err { Err(made.message()) } else { Ok(None) };
+    }
+
+    fn make_parent(self, name: str) -> Result<None, str> {
+        let parts = name.split("/");
+        let _ = parts.pop();
+        return self.make_dir("/".join(parts));
+    }
+
+    pub fn make(self, lines: list<str>) -> Result<None, str> {
+        for line in lines {
+            if " -> " in line {
+                let parts = line.split(" -> ");
+                self.make_parent(parts[0])?;
+                self.link(parts[0], parts[1])?;
+            } else if " = " in line {
+                let parts = line.split(" = ");
+                self.make_parent(parts[0])?;
+                self.write(parts[0], parts[1].replace("\\n", "\n"))?;
+            } else if line.endswith(" |") {
+                self.make_parent(line)?;
+                run_tool("mkfifo", [self.path(line[:len(line) - 2])])?;
+            } else {
+                self.make_dir(line)?;
+            }
+        }
+        return Ok(None);
+    }
+}
+
+# A new directory for the test `label`, which must be given to `finish` afterwards.
+pub fn new_files(label: str) -> Files {
+    let made = fs.make_temp_dir("typhoon-lsp-").expect(f"a directory for {label}");
+    return Files(root=fs.canonicalize(made).expect("the path of a new directory"));
+}
+
+# Removes the files of a test, and then ends the process if it has failed.
+pub fn finish(files: Files, result: Result<None, str>, label: str) {
+    let removed = fs.remove_dir_all(files.root);
+    check(message(result, label));
+    if removed is Err {
+        fail(f"{label}: {removed.message()}");
+    }
+}

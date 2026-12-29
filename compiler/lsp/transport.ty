@@ -1,0 +1,70 @@
+# The two ends of the server: messages on stdin and stdout, and the log on stderr.
+#
+# Only frames may go to stdout. `open` gives them a descriptor of their own and puts
+# stderr in place of stdout, so that whatever else is printed ends up in the log. Text
+# printed before that would still reach the client, so nothing may be.
+
+import std.env;
+
+extern rt {
+    fn typhoon_lsp_open() -> c_int;
+    fn typhoon_lsp_wait(timeout_ms: c_int) -> c_int;
+    fn typhoon_lsp_read_frame() -> c_str;
+    fn typhoon_lsp_write_frame(body: c_str) -> c_int;
+}
+
+# `debug` adds a line for each message and each check to the log.
+pub const LOG_ENV: str = "TYPHOON_LSP_LOG";
+
+# What comes next on the input.
+pub union Frame {
+    Message(str)
+    # The end of the input, between two messages.
+    End
+    # A message that is no text. The next one can still be read.
+    Unreadable(str)
+    # Nothing more can be read.
+    Broken(str)
+}
+
+fn checked(code: int, what: str) -> Result<int, str> {
+    return if code < 0 { Err(f"cannot {what}: error {-code}") } else { Ok(code) };
+}
+
+pub fn open() -> Result<None, str> {
+    let _ = checked(rt.typhoon_lsp_open(), "take over stdout")?;
+    return Ok(None);
+}
+
+# Whether `read` has something to return at once, after `timeout_ms` milliseconds at
+# most. A negative time has no limit.
+pub fn wait(timeout_ms: int) -> Result<bool, str> {
+    return Ok(checked(rt.typhoon_lsp_wait(timeout_ms), "wait for a message")? > 0);
+}
+
+pub fn read() -> Frame {
+    let text = rt.typhoon_lsp_read_frame();
+    let rest = text[2:];
+    match text[:2] {
+        "M:" => { return Frame.Message(rest); }
+        "Z:" => { return Frame.End; }
+        "B:" => { return Frame.Unreadable(rest); }
+        _ => { return Frame.Broken(rest); }
+    }
+}
+
+# `body` is JSON, which has no NUL character.
+pub fn write(body: str) -> Result<None, str> {
+    let _ = checked(rt.typhoon_lsp_write_frame(body), "write a message")?;
+    return Ok(None);
+}
+
+pub fn wants_debug() -> bool {
+    return env.get(LOG_ENV) == "debug";
+}
+
+# One line on stderr. Never the content of a document.
+pub fn log(text: str) {
+    let line = text.replace("\r", "\\r").replace("\n", "\\n").replace("\u{1B}", "\\u{1B}");
+    eprint(f"typhoon lsp: {line}");
+}

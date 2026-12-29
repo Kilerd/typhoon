@@ -1,0 +1,438 @@
+# Self-tests of the language server: when a root is checked, which roots there are, and
+# where the imports of a file are found.
+
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import diag.source_map;
+import diag.types as diag_types;
+import lsp.json;
+import lsp.project;
+import lsp.project.Project;
+import lsp.session.Session;
+import lsp.tests_play.folders;
+import lsp.tests_play.roots;
+import lsp.tests_play.settle;
+import lsp.tests_support.Files;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.uri;
+import lsp.work;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import lsp.work.Work;
+import stdsrc.mod.StdSources;
+
+const MS: int = work.NS_PER_MS;
+
+fn ms(time: int) -> int {
+    return time * MS;
+}
+
+fn name_of(root: Root | None) -> str {
+    return if root is None { "-" } else { root.logical };
+}
+
+# What is due at each of `times`, in milliseconds.
+fn due(jobs: Work, times: list<int>) -> str {
+    return " ".join([name_of(jobs.next(ms(t))) for t in times]);
+}
+
+fn some_roots(names: list<str>) -> Work {
+    let jobs = Work.new();
+    for name in names {
+        jobs.add(Root.new(RootKind.File, name, "/", name));
+    }
+    return jobs;
+}
+
+fn test_schedule() {
+    let jobs = some_roots(["a", "b", "c"]);
+    let (a, b, c) = (jobs.all()[0], jobs.all()[1], jobs.all()[2]);
+    check_int(jobs.wait_ms(0), -1, "without work there is nothing to wait for");
+    check_text(due(jobs, [0, 5000]), "- -", "nothing is due without a change");
+
+    # Alone for 150 ms.
+    a.mark(ms(100));
+    check_text(due(jobs, [100, 249, 250, 9000]), "- - a a", "one root is due when it is left alone");
+    check_int(jobs.wait_ms(ms(100)), 150, "until then there is this long to wait");
+    check_int(jobs.wait_ms(ms(250) - 1), 1, "less than a millisecond is rounded up");
+    check_int(jobs.wait_ms(ms(250)), 0, "and then no longer");
+    check_int(jobs.wait_ms(ms(400)), 0, "never less than nothing");
+
+    # Of two that are left alone, the one that changed last comes first.
+    b.mark(ms(300));
+    check_text(due(jobs, [449, 450]), "a b", "the latest change comes first");
+    b.dirty = False;
+    check_text(due(jobs, [450]), "a", "and then the other one");
+    a.dirty = False;
+
+    # Typing every 100 ms: the root is never left alone, but it is due after a second.
+    for t in range(1000, 2000, 100) {
+        a.mark(ms(t));
+        check_text(name_of(jobs.overdue(ms(t))), "-", "not overdue yet");
+        check_text(due(jobs, [t]), "-", "not left alone");
+    }
+    check_int(jobs.wait_ms(ms(1950)), 50, "the second is up before the pause is long enough");
+    a.mark(ms(2000));
+    check_text(name_of(jobs.overdue(ms(2000))), "a", "overdue a second after the first change");
+    a.dirty = False;
+
+    # Overdue roots go by age, and come before one that is only left alone.
+    c.mark(ms(3000));
+    a.mark(ms(3010));
+    b.mark(ms(3990));
+    check_text(name_of(jobs.overdue(ms(4100))), "c", "the oldest change comes first");
+    check_text(due(jobs, [4200]), "c", "before the latest one");
+    c.dirty = False;
+    check_text(due(jobs, [4200]), "a", "the next oldest");
+    a.dirty = False;
+    check_text(due(jobs, [4200]), "b", "and then what is left alone");
+    b.dirty = False;
+
+    # Equally due: in the order in which they were added.
+    jobs.mark_all(ms(5000));
+    check_text(due(jobs, [5150, 6500]), "a a", "the first of the roots");
+
+    # A change of a file concerns the roots that have it.
+    let shared = some_roots(["x", "y", "z"]);
+    shared.all()[0].loaded.add("u");
+    shared.all()[2].loaded.add("u");
+    shared.mark_loading("u", 0);
+    let dirty = " ".join([root.logical for root in shared.all() if root.dirty]);
+    check_text(dirty, "x z", "the roots with a changed file");
+    check_text(f"{shared.is_pending('u')} {shared.is_pending('y')}", "True False", "who is still to be checked");
+}
+
+fn placed(files: list<tuple<str, str>>, logical: str, boundary: str) -> str {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let root = Root.new(RootKind.File, logical, boundary, logical);
+    let text = provider.read_file(logical).expect("the file itself");
+    let place = project.place_file(provider, root, text);
+    return f"{place.dir} {place.module_path}";
+}
+
+fn test_import_dirs() {
+    let tree = [
+        ("/ws/compiler/ast/nodes.ty", ""),
+        ("/ws/compiler/diag/types.ty", ""),
+        ("/ws/compiler/parser/state.ty", ""),
+        ("/ws/compiler/parser/stmts.ty", "import ast.nodes;\nimport diag.types;\nimport parser.state;\n"),
+        ("/ws/compiler/parser/deep/x.ty", "import ast.nodes;\nimport parser.state;\n"),
+        ("/ws/compiler/main.ty", "import parser.stmts;\nimport std.env;\n"),
+        ("/ws/tests/run/x.ty", "import std.fs;\n"),
+        ("/ws/tests/run/y.ty", ""),
+        ("/ws/tests/run/z.ty", "import nowhere;\n"),
+        ("/ws/near/geo.ty", ""),
+        ("/ws/near/a.ty", "import geo;\nimport ast;\n"),
+        ("/ws/geo.ty", ""),
+        ("/ws/my-dir/in/a.ty", "import geo;\n"),
+        ("/ws/odd/my-file.ty", "import geo;\n"),
+        ("/ws/odd/match/a.ty", "import geo;\n"),
+        ("/ws/odd/name.txt", "import geo;\n"),
+    ];
+    check_text(placed(tree, "/ws/compiler/parser/stmts.ty", "/ws"), "/ws/compiler parser.stmts", "one level up");
+    check_text(placed(tree, "/ws/compiler/parser/deep/x.ty", "/ws"), "/ws/compiler parser.deep.x", "two levels up");
+    check_text(placed(tree, "/ws/compiler/main.ty", "/ws"), "/ws/compiler None", "next to what is imported");
+    check_text(placed(tree, "/ws/tests/run/x.ty", "/ws"), "/ws/tests/run None", "only `std` is imported");
+    check_text(placed(tree, "/ws/tests/run/y.ty", "/ws"), "/ws/tests/run None", "nothing is imported");
+    check_text(placed(tree, "/ws/tests/run/z.ty", "/ws"), "/ws/tests/run None", "what is imported is nowhere");
+    check_text(placed(tree, "/ws/near/a.ty", "/ws"), "/ws/near None", "as good further up, but this is nearer");
+    # The boundary is as far as it goes: for a file outside every folder, its directory.
+    let bounded = placed(tree, "/ws/compiler/parser/stmts.ty", "/ws/compiler/parser");
+    check_text(bounded, "/ws/compiler/parser None", "no further");
+    # What cannot be part of an import path cannot be on the way either.
+    check_text(placed(tree, "/ws/my-dir/in/a.ty", "/ws"), "/ws/my-dir/in None", "a directory with a `-`");
+    check_text(placed(tree, "/ws/odd/my-file.ty", "/ws"), "/ws/odd None", "a file with a `-`");
+    check_text(placed(tree, "/ws/odd/match/a.ty", "/ws"), "/ws/odd/match None", "a directory named like a keyword");
+    check_text(placed(tree, "/ws/odd/name.txt", "/ws"), "/ws/odd None", "a file that is no module");
+
+    # With a syntax error, it stays where it was.
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(tree));
+    let root = Root.new(RootKind.File, "/ws/compiler/parser/stmts.ty", "/ws", "x");
+    check_text(project.place_file(provider, root, "import ast.nodes;\nfn {").dir, "/ws/compiler/parser", "at first");
+    check_text(project.place_file(provider, root, "import ast.nodes;\n").dir, "/ws/compiler", "once it is right");
+    let empty = SourceProvider.memory(MemoryProvider.from_entries([]));
+    for other in [provider, empty] {
+        check_text(project.place_file(other, root, "fn {").dir, "/ws/compiler", "while it is wrong again");
+    }
+}
+
+fn test_entry_paths() {
+    let notes: list<str> = [];
+    let value = json.parse(
+        "[\"a/b.ty\", \"/a.ty\", \"\", \"a//b.ty\", \"./a.ty\", \"a/../b.ty\", \"a\\u0000.ty\", \"a\\u0000/b.ty\", "
+            + "\"a.txt\", \"a/\", 1, null, \"\\ud800.ty\", \"c.ty\"]",
+    ).expect("JSON");
+    let items = value.as_array();
+    if items is None {
+        return check_text("no list", "a list", "the entries");
+    }
+    let read = project.read_entries(items, notes);
+    check_text(" ".join([entry.path for entry in read.entries]), "a/b.ty c.ty", "the entries that can be");
+    check_text("\n".join(notes), "\n".join([
+        "the entry \"/a.ty\" is ignored: it is not relative to a workspace folder",
+        "the entry \"\" is ignored: a segment of it is empty",
+        "the entry \"a//b.ty\" is ignored: a segment of it is empty",
+        "the entry \"./a.ty\" is ignored: it has a `.` or `..` segment",
+        "the entry \"a/../b.ty\" is ignored: it has a `.` or `..` segment",
+        "the entry " + repr("a\0.ty") + " is ignored: it has a NUL character",
+        "the entry " + repr("a\0/b.ty") + " is ignored: it has a NUL character",
+        "the entry \"a.txt\" is ignored: it does not end in `.ty`",
+        "the entry \"a/\" is ignored: a segment of it is empty",
+        "an entry is not a string",
+        "an entry is not a string",
+        "an entry is not a string",
+    ]), "why the others cannot");
+}
+
+fn entries(paths: list<str>) -> Project {
+    return Project(entries=[project.Entry(path=path, found=False) for path in paths]);
+}
+
+fn start(files: Files, folder_names: list<str>, entry_paths: list<str>) -> Session {
+    let session = Session.new(folders(files, folder_names), entries(entry_paths), False, False);
+    session.files_changed(0);
+    return session;
+}
+
+fn open(session: Session, files: Files, name: str, text: str) {
+    session.open(uri.from_path(files.path(name)), 1, text, False, 0);
+}
+
+# The messages of the diagnostics in `name`, whatever root they are from.
+fn said(session: Session, files: Files, name: str) -> str {
+    let out: list<str> = [];
+    for root in session.ledger.by_root {
+        let found = session.ledger.by_root[root].get(files.path(name));
+        if found is not None {
+            for item in found.items {
+                out.append(item.message.split("\n")[0]);
+            }
+        }
+    }
+    return " | ".join(out);
+}
+
+fn entry_name(session: Session, files: Files, logical: str) -> str {
+    let provider = SourceProvider.Overlay(session.docs.files_in(files.path("ws")));
+    let sources = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load_with_std_sources(
+        provider,
+        files.path(logical),
+        StdSources.production(),
+        sources,
+        diags,
+    );
+    if modules is Err {
+        return f"error: {modules}";
+    }
+    return modules[len(modules) - 1].path;
+}
+
+const START: str = "import util;\nfn main() {\n    print(util.name());\n}\n";
+
+fn util(text: str) -> str {
+    return f"pub fn name() -> str {{\n    return {text};\n}}\n";
+}
+
+# `app/main.ty` is a link to `src/start.ty`, and each directory has a `util.ty` of its
+# own. The one next to the path that the user wrote is meant.
+fn linked_entry(files: Files) -> Result<None, str> {
+    files.make(["ws/app/", "ws/src/", "ws/app/main.ty -> ../src/start.ty"])?;
+    files.write("ws/src/start.ty", START)?;
+    files.write("ws/app/util.ty", util("from_app"))?;
+    files.write("ws/src/util.ty", util("from_src"))?;
+
+    let one = start(files, ["ws"], ["app/main.ty"]);
+    settle(one);
+    want_text(roots(one, files), "Entry:ws/app/main.ty[ws/app/util.ty ws/src/start.ty]", "a linked entry")?;
+    want_text(said(one, files, "ws/app/util.ty"), "cannot find value `from_app` in this scope", "its import")?;
+    want_text(entry_name(one, files, "ws/app/main.ty"), "main", "the name of the entry module")?;
+
+    let two = start(files, ["ws"], ["app/main.ty", "src/start.ty"]);
+    settle(two);
+    want_text(
+        roots(two, files),
+        "Entry:ws/app/main.ty[ws/app/util.ty ws/src/start.ty] | Entry:ws/src/start.ty[ws/src/start.ty ws/src/util.ty]",
+        "the same file as two entries",
+    )?;
+    open(two, files, "ws/src/start.ty", START.replace("util.name()", "changed"));
+    settle(two);
+    let twice = "cannot find value `changed` in this scope";
+    return want_text(said(two, files, "ws/src/start.ty"), f"{twice} | {twice}", "both see an open file");
+}
+
+# The boundary of an entry is the folder it was found in, even when another folder is
+# deeper around the file that it is a link to.
+fn nested_folders(files: Files) -> Result<None, str> {
+    files.make(["ws/app/", "ws/src/", "ws/app/main.ty -> ../src/start.ty", "out/util.ty = "])?;
+    files.write("ws/src/start.ty", START)?;
+    files.write("ws/app/util.ty", util("from_app"))?;
+    files.write("ws/src/util.ty", util("from_src"))?;
+    files.write("out/start.ty", START)?;
+    for names in [["ws", "ws/src"], ["ws/src", "ws"]] {
+        let disk = start(files, names, ["app/main.ty"]);
+        settle(disk);
+        let both = "Entry:ws/app/main.ty[ws/app/util.ty ws/src/start.ty]";
+        want_text(roots(disk, files), both, f"an entry in {names}")?;
+        want_text(said(disk, files, "ws/app/util.ty"), "cannot find value `from_app` in this scope", "on disk")?;
+        want_text(entry_name(disk, files, "ws/app/main.ty"), "main", "the name of the entry module")?;
+
+        let edited = start(files, names, ["app/main.ty"]);
+        open(edited, files, "ws/src/start.ty", START.replace("util.name()", "util.name(), in_editor"));
+        open(edited, files, "ws/app/util.ty", util("also_in_editor"));
+        settle(edited);
+        want_text(roots(edited, files), both, f"open files of an entry in {names}")?;
+        want_text(
+            said(edited, files, "ws/app/util.ty") + ", " + said(edited, files, "ws/src/start.ty"),
+            "cannot find value `also_in_editor` in this scope, cannot find value `in_editor` in this scope",
+            "as they are in the editor",
+        )?;
+
+        # Opened on its own, the file belongs to the deepest folder around it.
+        let alone = start(files, names, []);
+        open(alone, files, "ws/src/start.ty", START);
+        settle(alone);
+        want_text(roots(alone, files), "File:ws/src/start.ty[ws/src/start.ty ws/src/util.ty]", f"a file in {names}")?;
+        want_text(alone.jobs.all()[0].boundary, files.path("ws/src"), "its boundary")?;
+        # By the other path as well: that one is not in this folder.
+        let linked = start(files, names, []);
+        open(linked, files, "ws/app/main.ty", START);
+        settle(linked);
+        want_text(roots(linked, files), "File:ws/src/start.ty[ws/src/start.ty ws/src/util.ty]", "a linked file")?;
+    }
+    return links_out(files);
+}
+
+fn links_out(files: Files) -> Result<None, str> {
+    let names = ["ws", "ws/src"];
+    files.remove("ws/app/util.ty")?;
+    files.link("ws/app/util.ty", "../../out/util.ty")?;
+    let session = start(files, names, ["app/main.ty"]);
+    settle(session);
+    want_text(
+        said(session, files, "ws/src/start.ty"),
+        "cannot read module `util`: it is a symbolic link that leaves the project",
+        "an import that leaves the folder",
+    )?;
+    files.remove("ws/app/main.ty")?;
+    files.link("ws/app/main.ty", "../../out/start.ty")?;
+    let outside = start(files, names, ["app/main.ty"]);
+    want_text(roots(outside, files), "", "an entry that leaves the folder")?;
+    let folder = files.path("ws");
+    return want_text(
+        " | ".join(outside.notes),
+        f"the entry `app/main.ty` is ignored: it is outside the workspace folder {folder}",
+        "which is said",
+    );
+}
+
+# An entry that is only in the editor, or only there later, is found when it is.
+fn late_entry(files: Files) -> Result<None, str> {
+    files.make(["one/", "two/"])?;
+    let session = start(files, ["one", "two"], ["main.ty"]);
+    want_text(roots(session, files), "", "no entry yet")?;
+    want_text(session.notes[0], "the entry `main.ty` is in none of the workspace folders yet", "which is said")?;
+    files.write("two/main.ty", "fn main() {}\n")?;
+    session.files_changed(0);
+    want_text(roots(session, files), "Entry:two/main.ty[two/main.ty]", "found later")?;
+    files.write("one/main.ty", "fn main() {}\n")?;
+    session.files_changed(0);
+    want_text(roots(session, files), "Entry:two/main.ty[two/main.ty]", "and it stays that one")?;
+
+    let edited = start(files, ["two/nested", "one"], ["new/main.ty"]);
+    open(edited, files, "one/new/main.ty", "fn main() {}\n");
+    return want_text(roots(edited, files), "Entry:one/new/main.ty[one/new/main.ty]", "an entry in the editor");
+}
+
+# How a path is written changes nothing about where the file belongs, but a link inside
+# the folder does.
+fn logical_paths(files: Files) -> Result<None, str> {
+    files.make(["real/sub/", "alias -> real", "real/in.ty -> sub/a.ty", "real/out.ty -> ../other.ty"])?;
+    files.write("real/sub/a.ty", "")?;
+    files.write("other.ty", "")?;
+    for folder in ["real", "alias"] {
+        for dir in ["real", "alias"] {
+            let session = start(files, [folder], []);
+            for name in ["sub/a.ty", "in.ty", "out.ty", "sub/new.ty"] {
+                open(session, files, f"{dir}/{name}", "");
+            }
+            let shown = [
+                f"{d.logical} {d.key} {d.boundary}".replace(f"{files.root}/", "").replace(files.root, ".")
+                for d in session.docs.by_uri.values()
+            ];
+            # Another way into a folder than the one that the client opened it by is not
+            # recognised, so a link in there counts as the file that it leads to.
+            let inner = if folder == "real" and dir == "alias" { "real/sub/a.ty" } else { "real/in.ty" };
+            want_text(
+                " | ".join(shown),
+                f"real/sub/a.ty real/sub/a.ty real | {inner} real/sub/a.ty real | "
+                    + "other.ty other.ty . | real/sub/new.ty real/sub/new.ty real",
+                f"files below {dir} in the folder {folder}",
+            )?;
+        }
+    }
+    return Ok(None);
+}
+
+# An open file has a root of its own exactly as long as no entry loads it.
+fn matching(files: Files) -> Result<None, str> {
+    files.make(["p/"])?;
+    files.write("p/util.ty", "pub fn f() {}\n")?;
+    let with_import = "import util;\nfn main() {\n    util.f();\n}\n";
+    files.write("p/main.ty", with_import)?;
+    let session = start(files, ["p"], ["main.ty"]);
+    settle(session);
+    open(session, files, "p/main.ty", with_import);
+    open(session, files, "p/util.ty", "pub fn f() { wrong; }\n");
+    settle(session);
+    let covered = "Entry:p/main.ty[p/main.ty p/util.ty]";
+    want_text(roots(session, files), covered, "loaded by the entry")?;
+    let wrong = said(session, files, "p/util.ty");
+    want(wrong != "", "the open file has a diagnostic")?;
+
+    open(session, files, "p/main.ty", "fn main() {}\n");
+    settle(session);
+    want_text(roots(session, files), "Entry:p/main.ty[p/main.ty] | File:p/util.ty[p/util.ty]", "no longer imported")?;
+    want_text(said(session, files, "p/util.ty"), wrong, "still checked")?;
+
+    open(session, files, "p/main.ty", with_import);
+    settle(session);
+    want_text(roots(session, files), covered, "imported again")?;
+    want_text(said(session, files, "p/util.ty"), wrong, "checked once")?;
+    want(session.ledger.by_root.keys() == [session.jobs.all()[0].id], "nothing left behind")?;
+
+    # Without `main` a program is wrong, and a file is not.
+    open(session, files, "p/main.ty", "fn other() {}\n");
+    settle(session);
+    return want_text(said(session, files, "p/main.ty"), "this program has no `main` function", "an entry needs one");
+}
+
+fn with_files(label: str, test: int) {
+    let files = new_files(label);
+    let mut result: Result<None, str> = Ok(None);
+    match test {
+        0 => { result = linked_entry(files); }
+        1 => { result = nested_folders(files); }
+        2 => { result = late_entry(files); }
+        3 => { result = logical_paths(files); }
+        _ => { result = matching(files); }
+    }
+    finish(files, result, label);
+}
+
+pub fn run_lsp_work_self_test() {
+    test_schedule();
+    test_import_dirs();
+    test_entry_paths();
+    let labels = ["a linked entry", "nested folders", "a late entry", "logical paths", "roots of open files"];
+    for i in range(len(labels)) {
+        with_files(labels[i], i);
+    }
+}
