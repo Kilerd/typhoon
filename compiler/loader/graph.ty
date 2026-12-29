@@ -166,6 +166,24 @@ impl Loader {
         );
     }
 
+    # Loads the program whose entry is the module `module_path` of the tree below `root`.
+    # `Loader.new` can only have an entry file directly in the root.
+    pub fn new_rooted(
+        provider: SourceProvider,
+        root: str,
+        module_path: str,
+        std_sources: StdSources,
+        sources: source_map.SourceMap,
+        diags: diag_types.DiagnosticBag,
+    ) -> Self {
+        let file = module_path.replace(".", "/") + ".ty";
+        let loader = Loader.new(provider, path_util.join(root, file), std_sources, sources, diags);
+        loader.resolver.root = root;
+        loader.entry = module_path;
+        loader.entry_file = file;
+        return loader;
+    }
+
     pub fn new_single_source(
         provider: SourceProvider,
         name: str,

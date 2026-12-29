@@ -1,0 +1,165 @@
+# The files of a project, as a language server may read them.
+#
+# The command line reads what its user names. A server reads what a file says that
+# happens to be open in an editor, and it has one thread: a pipe that nobody writes to
+# would stop it for good. So it reads regular files inside one directory, the boundary,
+# and nothing else. A symbolic link inside works as it does for the command line, but is
+# never followed while a file is opened: where it leads is found out first, and must be
+# inside as well.
+
+import lexer.cursor;
+import support.nofollow;
+import support.nofollow.InspectResult;
+import support.nofollow.ListEntry;
+import support.nofollow.ListResult;
+import support.nofollow.ReadResult;
+import support.path as path_util;
+
+const LINK_OUT: str = "it is a symbolic link that leaves the project";
+const OUTSIDE: str = "it is outside the project";
+
+pub struct ProjectDisk {
+    # A path without links, see `support.path.path_key`.
+    boundary: str
+    # Paths that were asked for, and the same without links; `None` for one that leads
+    # out of the boundary.
+    resolved: dict<str, str | None>
+    # What was left out of a listing, and why.
+    notes: list<str>
+}
+
+# Whether `name` can be a module, `a.ty`, or a directory of modules, `a`.
+fn may_be_module(name: str) -> bool {
+    let stem = if is_source(name) { name[:len(name) - 3] } else { name };
+    if stem == "" {
+        return False;
+    }
+    let raw = stem.encode();
+    for i in range(len(raw)) {
+        if not cursor.is_ident_continue(raw[i]) or (i == 0 and not cursor.is_ident_start(raw[i])) {
+            return False;
+        }
+    }
+    return True;
+}
+
+fn is_source(name: str) -> bool {
+    return name.endswith(".ty");
+}
+
+impl ProjectDisk {
+    pub fn new(boundary: str) -> Self {
+        let resolved: dict<str, str | None> = {};
+        let notes: list<str> = [];
+        return ProjectDisk(boundary=boundary, resolved=resolved, notes=notes);
+    }
+
+    # The absolute `path` without links, or why it is not to be read.
+    pub fn key_of(self, path: str) -> Result<str, str> {
+        if not path_util.is_within(self.boundary, path) {
+            return Err(OUTSIDE);
+        }
+        if path in self.resolved {
+            let known = self.resolved[path];
+            return if known is None { Err(LINK_OUT) } else { Ok(known) };
+        }
+        let key = path_util.path_key(path)?;
+        if not path_util.is_within(self.boundary, key) {
+            self.resolved[path] = None;
+            return Err(LINK_OUT);
+        }
+        self.resolved[path] = key;
+        return Ok(key);
+    }
+
+    # The text of the file at the absolute `path`.
+    pub fn read(self, path: str) -> Result<str, str> {
+        if not path_util.is_within(self.boundary, path) {
+            return Err(OUTSIDE);
+        }
+        match nofollow.read(path) {
+            ReadResult.Text(identity=_, content=content) => { return Ok(content); }
+            ReadResult.Error(message=why) => { return Err(why); }
+            ReadResult.Symlink => {}
+        }
+        # Not followed the second time either: where the link led a moment ago is what
+        # has been checked.
+        match nofollow.read(self.key_of(path)?) {
+            ReadResult.Text(identity=_, content=content) => { return Ok(content); }
+            ReadResult.Error(message=why) => { return Err(why); }
+            ReadResult.Symlink => { return Err("it is a broken symbolic link"); }
+        }
+    }
+
+    # The directory at the absolute `path`, each entry a file (`F`) or a directory (`D`).
+    #
+    # What has the name of a module but cannot be read is a file too, so that an import
+    # of it says why. Other names nobody can ask for, and links with such are left out.
+    pub fn list(self, path: str) -> Result<list<ListEntry>, str> {
+        if not path_util.is_within(self.boundary, path) {
+            return Err(OUTSIDE);
+        }
+        let mut dir = path;
+        let mut entries = list_twice(dir)?;
+        if entries is None {
+            dir = self.key_of(path)?;
+            entries = list_twice(dir)?;
+        }
+        if entries is None {
+            return Err("it is a broken symbolic link");
+        }
+        let out: list<ListEntry> = [];
+        for entry in entries {
+            let kind = if entry.kind == "L" { self.link_kind(dir, entry.name) } else { entry.kind };
+            if kind == "" {
+                continue;
+            }
+            let shown = if kind == "D" { "D" } else { "F" };
+            out.append(ListEntry(name=entry.name, kind=shown, dev=entry.dev, ino=entry.ino));
+        }
+        return Ok(out);
+    }
+
+    # What the link `name` in the directory `dir`, a path without links, stands for in a
+    # listing: `F`, `D`, or nothing.
+    fn link_kind(self, dir: str, name: str) -> str {
+        if not may_be_module(name) {
+            return "";
+        }
+        let path = path_util.join(dir, name);
+        let key = self.key_of(path);
+        if key is Ok {
+            match nofollow.inspect_path(key) {
+                InspectResult.Dir(dev=_, ino=_) => { return "D"; }
+                InspectResult.File(dev=_, ino=_) => { return "F"; }
+                _ => {}
+            }
+        }
+        if is_source(name) {
+            return "F";
+        }
+        let why = if key is Err { key } else { "it is a broken symbolic link" };
+        self.notes.append(f"{path} is left out: {why}");
+        return "";
+    }
+}
+
+# The entries of the directory `path`, or `None` when that is or goes through a link.
+#
+# An editor that saves a file makes another one and renames it, so an entry may be gone
+# between its name and its kind. It is tried again once.
+fn list_twice(path: str) -> Result<list<ListEntry> | None, str> {
+    let first = list_once(path);
+    if first is Err {
+        return list_once(path);
+    }
+    return Ok(first);
+}
+
+fn list_once(path: str) -> Result<list<ListEntry> | None, str> {
+    match nofollow.list_dir(path) {
+        ListResult.Entries(dev=_, ino=_, entries=entries) => { return Ok(entries); }
+        ListResult.Symlink => { return Ok(None); }
+        ListResult.Error(message=why) => { return Err(why); }
+    }
+}

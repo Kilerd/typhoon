@@ -1,4 +1,6 @@
-# Pure-string POSIX path utilities.
+# POSIX path utilities. Only `path_key` looks at the file system.
+
+import std.fs;
 
 import support.buf.ByteBuf;
 
@@ -118,4 +120,50 @@ pub fn with_extension(p: str, ext: str) -> str {
         return new_name;
     }
     return join(dir, new_name);
+}
+
+# Why `segment` cannot be one step of a path that must not lead elsewhere.
+pub fn check_segment(segment: str) -> Result<None, str> {
+    if segment == "" {
+        return Err("a segment of it is empty");
+    }
+    if segment == "." or segment == ".." {
+        return Err("it has a `.` or `..` segment");
+    }
+    if "/" in segment {
+        return Err("a segment of it has a `/`");
+    }
+    return if "\0" in segment { Err("it has a NUL character") } else { Ok(None) };
+}
+
+# Whether `p` is `dir` or below it, as they are written. Both are absolute.
+pub fn is_within(dir: str, p: str) -> bool {
+    if p == dir {
+        return True;
+    }
+    return if dir == "/" { p.startswith("/") } else { p.startswith(f"{dir}/") };
+}
+
+# The one name of the file at the absolute path `p`: the path without any symbolic link.
+# What does not exist yet keeps its name, below the directory where it would be. An error
+# means that it cannot be found out, for example without permission.
+pub fn path_key(p: str) -> Result<str, str> {
+    let mut known = p;
+    let missing: list<str> = [];
+    while True {
+        let found = fs.canonicalize(known);
+        if found is Ok {
+            let mut key = found;
+            for i in range(len(missing) - 1, -1, -1) {
+                key = join(key, missing[i]);
+            }
+            return Ok(key);
+        }
+        if not found.not_found() or parent(known) == "" {
+            return Err(found.message());
+        }
+        missing.append(file_name(known));
+        known = parent(known);
+    }
+    return Err("not found");
 }

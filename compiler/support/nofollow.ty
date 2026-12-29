@@ -1,0 +1,317 @@
+# Reading the file system without ever following a symbolic link.
+#
+# The runtime has the primitives, in `extern rt { ... }`: every one of them walks the
+# path a component at a time with `O_NOFOLLOW`, so no intermediate link is resolved
+# either, and replies with a tagged `c_str`. Here the replies become values. `typhoon
+# fmt` and the project files of the language server are read this way.
+#
+# In every `Error` is the reason alone, such as `permission denied`.
+
+import std.process;
+
+extern rt {
+    fn typhoon_fmt_inspect_path(path: c_str) -> c_str;
+    fn typhoon_fmt_list_dir_nofollow(path: c_str) -> c_str;
+    fn typhoon_fmt_read_nofollow(path: c_str) -> c_str;
+}
+
+const HAS_NUL: str = "the path has a NUL character";
+
+# What a path names, with the identity of a file or directory.
+pub union InspectResult {
+    File(dev: str, ino: str)
+    Dir(dev: str, ino: str)
+    Symlink
+    Other
+    Error(message: str)
+}
+
+# The outcome of listing a directory. On `Entries` we also carry the
+# `(dev, ino)` of the directory the runtime actually opened, so the
+# caller can refuse a mid-flight parent-symlink flip whose intermediate
+# components still resolved under `O_NOFOLLOW`.
+pub union ListResult {
+    Entries(dev: str, ino: str, entries: list<ListEntry>)
+    # The path itself is or goes through a link.
+    Symlink
+    Error(message: str)
+}
+
+# One entry of a directory. Its `kind` is `F` for a regular file, `D` for a directory,
+# `L` for a symbolic link and `O` for anything else.
+pub struct ListEntry {
+    name: str
+    kind: str
+    dev: str
+    ino: str
+}
+
+# The content of a regular file, with its identity `<dev>:<ino>:<mode>`.
+pub union ReadResult {
+    Text(identity: str, content: str)
+    # The path is or goes through a link.
+    Symlink
+    Error(message: str)
+}
+
+# Pulls apart the `"T:<dev>:<ino>"` body of an inspect entry into its
+# three fields. The list of ":"-separated tokens avoids a `str.split` call
+# site here.
+fn split_three(body: str) -> tuple<str, str, str> {
+    let a = body.find(":");
+    if a < 0 {
+        return (body, "", "");
+    }
+    let rest = body[a + 1:];
+    let b = rest.find(":");
+    if b < 0 {
+        return (body[:a], rest, "");
+    }
+    return (body[:a], rest[:b], rest[b + 1:]);
+}
+
+# Splits an `"E:<errno>:<reason>"` body into `(errno, reason)`; messages that
+# are not errno-shaped (`"symlink"`, `"not a regular file"`, …) use `errno=-1`.
+pub fn parse_error(body: str) -> tuple<int, str> {
+    let colon = body.find(":");
+    if colon < 0 {
+        return (-1, body);
+    }
+    let errno = parse_decimal(body[:colon]);
+    return if errno is None { (-1, body) } else { (errno, body[colon + 1:]) };
+}
+
+# Parses `<digits>` as a non-negative decimal int, rejecting empty and any
+# non-digit byte.
+fn parse_decimal(text: str) -> int | None {
+    let bs = text.encode();
+    if len(bs) == 0 {
+        return None;
+    }
+    let mut n = 0;
+    for b in bs {
+        if b < 0x30 or b > 0x39 {
+            return None;
+        }
+        n = n * 10 + (b - 0x30);
+    }
+    return n;
+}
+
+# The runtime panics on a path that does not fit a C string.
+fn fits_c(path: str) -> bool {
+    return "\0" not in path;
+}
+
+pub fn inspect_path(path: str) -> InspectResult {
+    if not fits_c(path) {
+        return InspectResult.Error(message=HAS_NUL);
+    }
+    let text = rt.typhoon_fmt_inspect_path(path);
+    if text == "L:" {
+        return InspectResult.Symlink;
+    }
+    if text.startswith("E:") {
+        return InspectResult.Error(message=parse_error(text[2:])[1]);
+    }
+    if text.startswith("O:") {
+        return InspectResult.Other;
+    }
+    if text.startswith("F:") {
+        let (_, dev, ino) = split_three(text);
+        return InspectResult.File(dev=dev, ino=ino);
+    }
+    if text.startswith("D:") {
+        let (_, dev, ino) = split_three(text);
+        return InspectResult.Dir(dev=dev, ino=ino);
+    }
+    return InspectResult.Error(message=f"unknown inspect result `{text}`");
+}
+
+# The text of the regular file at `path`. A pipe or a device is refused without waiting
+# for it.
+pub fn read(path: str) -> ReadResult {
+    if not fits_c(path) {
+        return ReadResult.Error(message=HAS_NUL);
+    }
+    return parse_read(rt.typhoon_fmt_read_nofollow(path));
+}
+
+# The reply is `"OK:<dev>:<ino>:<mode>\n<contents>"` or `"E:<reason>"`.
+fn parse_read(text: str) -> ReadResult {
+    if text.startswith("E:") {
+        let (_, reason) = parse_error(text[2:]);
+        return if reason == "symlink" { ReadResult.Symlink } else { ReadResult.Error(message=reason) };
+    }
+    if not text.startswith("OK:") {
+        return ReadResult.Error(message="unexpected runtime reply");
+    }
+    let nl = text.find("\n");
+    if nl < 0 {
+        return ReadResult.Error(message="runtime reply missing header newline");
+    }
+    return ReadResult.Text(identity=text[3:nl], content=text[nl + 1:]);
+}
+
+# The entries of the directory at `path`, sorted by name. They all come from one open
+# directory, whatever happens to its path meanwhile.
+pub fn list_dir(path: str) -> ListResult {
+    if not fits_c(path) {
+        return ListResult.Error(message=HAS_NUL);
+    }
+    return parse_list(rt.typhoon_fmt_list_dir_nofollow(path));
+}
+
+# The reply to a listing, and how far it has been read. It is read as bytes, so that a
+# name with a `\n` in it stays in its own entry.
+struct ListReader {
+    raw: bytes
+    at: int
+}
+
+impl ListReader {
+    # The ASCII text before the next `stop`, and goes past that. `None` when there is
+    # none, or another byte in between.
+    fn token(self, stop: int) -> str | None {
+        let start = self.at;
+        let mut end = start;
+        while end < len(self.raw) and self.raw[end] != stop {
+            if self.raw[end] < 0x20 or self.raw[end] >= 0x80 {
+                return None;
+            }
+            end += 1;
+        }
+        if end >= len(self.raw) {
+            return None;
+        }
+        self.at = end + 1;
+        return self.raw[start:end].decode_lossy();
+    }
+
+    # `token`, or an error that `what` was expected.
+    fn field(self, stop: int, what: str) -> Result<str, str> {
+        let text = self.token(stop);
+        return if text is None { Err(f"malformed list {what}") } else { Ok(text) };
+    }
+
+    # `<kind> <dev> <ino> <byte_len>:<name>\n`
+    fn entry(self) -> Result<ListEntry, str> {
+        let kind = self.field(0x20, "entry: expected kind")?;
+        let dev = self.field(0x20, "entry: expected dev")?;
+        let ino = self.field(0x20, "entry: expected ino")?;
+        let length = self.field(0x3A, "entry: expected byte_len")?;
+        let count = parse_decimal(length);
+        if count is None {
+            return Err(f"malformed byte_len `{length}`");
+        }
+        let end = self.at + count;
+        if end > len(self.raw) {
+            return Err("truncated list entry");
+        }
+        if end == len(self.raw) or self.raw[end] != 0x0A {
+            return Err("list entry not newline-terminated");
+        }
+        let name = self.raw[self.at:end].decode();
+        if name is Err {
+            return Err("list entry has non-UTF-8 name");
+        }
+        self.at = end + 1;
+        return Ok(ListEntry(name=name, kind=kind, dev=dev, ino=ino));
+    }
+}
+
+# The identity `OK D <dev> <ino>\n` comes before the entries.
+fn parse_list(text: str) -> ListResult {
+    if text == "L:" {
+        return ListResult.Symlink;
+    }
+    if text.startswith("E:") {
+        return ListResult.Error(message=parse_error(text[2:])[1]);
+    }
+    if not text.startswith("OK D ") {
+        return ListResult.Error(message=f"unknown list result `{text}`");
+    }
+    let parsed = parse_entries(ListReader(raw=text.encode(), at=5));
+    return if parsed is Err { ListResult.Error(message=parsed) } else { parsed };
+}
+
+fn parse_entries(reader: ListReader) -> Result<ListResult, str> {
+    let dev = reader.field(0x20, "header: expected dev")?;
+    let ino = reader.field(0x0A, "header: expected ino")?;
+    let entries: list<ListEntry> = [];
+    while reader.at < len(reader.raw) {
+        entries.append(reader.entry()?);
+    }
+    return Ok(ListResult.Entries(dev=dev, ino=ino, entries=entries));
+}
+
+fn show_list(text: str) -> str {
+    match parse_list(text) {
+        ListResult.Symlink => { return "symlink"; }
+        ListResult.Error(message=why) => { return f"error: {why}"; }
+        ListResult.Entries(dev=dev, ino=ino, entries=entries) => {
+            let shown = [f"{e.kind} {e.dev} {e.ino} {repr(e.name)}" for e in entries];
+            return f"{dev} {ino} {shown}";
+        }
+    }
+}
+
+fn show_read(text: str) -> str {
+    match parse_read(text) {
+        ReadResult.Symlink => { return "symlink"; }
+        ReadResult.Error(message=why) => { return f"error: {why}"; }
+        ReadResult.Text(identity=identity, content=content) => { return f"{identity} {repr(content)}"; }
+    }
+}
+
+fn check(actual: str, expected: str) {
+    if actual != expected {
+        eprint(f"nofollow self-test failed: got {repr(actual)}, expected {repr(expected)}");
+        process.exit(1);
+    }
+}
+
+pub fn run_nofollow_self_test() {
+    check(show_list("L:"), "symlink");
+    check(show_list("E:2:not found"), "error: not found");
+    check(show_list("E:invalid UTF-8 in directory entry"), "error: invalid UTF-8 in directory entry");
+    check(show_list("OK D 1 2\n"), "1 2 []");
+    # The length of a name is in bytes, and a name may hold what ends an entry.
+    let entries = ["F 3 4 " + repr("a\n:中"), "L 5 6 " + repr("b")];
+    check(show_list("OK D 1 2\nF 3 4 6:a\n:中\nL 5 6 1:b\n"), f"1 2 {entries}");
+    check(show_list("OK"), "error: unknown list result `OK`");
+    check(show_list("OK D "), "error: malformed list header: expected dev");
+    check(show_list("OK D 1 2"), "error: malformed list header: expected ino");
+    check(show_list("OK D 1 2\nF"), "error: malformed list entry: expected kind");
+    check(show_list("OK D 1 2\nF 3"), "error: malformed list entry: expected dev");
+    check(show_list("OK D 1 2\nF 3 4"), "error: malformed list entry: expected ino");
+    check(show_list("OK D 1 2\nF 3 4 1"), "error: malformed list entry: expected byte_len");
+    check(show_list("OK D 1 2\nF 3 4 x:a\n"), "error: malformed byte_len `x`");
+    check(show_list("OK D 1 2\nF 3 4 9:a\n"), "error: truncated list entry");
+    check(show_list("OK D 1 2\nF 3 4 1:a"), "error: list entry not newline-terminated");
+    check(show_list("OK D 1 2\nF 3 4 1:ab\n"), "error: list entry not newline-terminated");
+    check(show_list("OK D 1 2\nF 3 4 1:中\n"), "error: list entry not newline-terminated");
+
+    check(show_read("E:symlink"), "symlink");
+    check(show_read("E:13:permission denied"), "error: permission denied");
+    check(show_read("E:not a regular file"), "error: not a regular file");
+    check(show_read("OK:1:2:420\n"), "1:2:420 \"\"");
+    check(show_read("OK:1:2:420\n中\nb"), "1:2:420 " + repr("中\nb"));
+    check(show_read("OK:1:2:420"), "error: runtime reply missing header newline");
+    check(show_read("?"), "error: unexpected runtime reply");
+
+    # Without the check, the call itself would panic.
+    let nul = "a\0b";
+    match read(nul) {
+        ReadResult.Error(message=why) => { check(why, HAS_NUL); }
+        _ => { check("read", "an error"); }
+    }
+    match list_dir(nul) {
+        ListResult.Error(message=why) => { check(why, HAS_NUL); }
+        _ => { check("listed", "an error"); }
+    }
+    match inspect_path(nul) {
+        InspectResult.Error(message=why) => { check(why, HAS_NUL); }
+        _ => { check("inspected", "an error"); }
+    }
+}

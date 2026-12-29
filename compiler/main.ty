@@ -26,6 +26,7 @@ import support.buf;
 import support.checked;
 import support.keys;
 import support.lists;
+import support.nofollow;
 import support.path;
 import support.sets;
 
@@ -509,6 +510,7 @@ fn run_self_test() {
     m1_tests.run_codegen_m1_self_test();
     fmt_tests.run_fmt_self_test();
     fmt_cmd.run_identity_self_tests();
+    nofollow.run_nofollow_self_test();
     print("bootstrap self-test ok");
 }
 
