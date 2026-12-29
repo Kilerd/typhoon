@@ -301,6 +301,41 @@ H1, H2 and B1 add:
   [RFC-0018](docs/rfcs/0018-tagged-unions-and-pure-enums.md)): a `union` has
   variants with payloads and may be generic, an `enum` is a plain set of names
   with optional `int` or `str` values, and `match` must cover every case.
+* **Guards, expression arms, `if let` and `while let`**
+  ([RFC-0019](docs/rfcs/0019-pattern-matching-ergonomics.md)): an arm may have a
+  condition, and may be an expression that ends with `,`. `if let` and
+  `while let` run a block when a value matches a pattern:
+
+  ```typhoon
+  union Token {
+      Int(int)
+      Ident(str)
+      End
+  }
+
+  fn describe(tok: Token, keywords: list<str>) -> str {
+      match tok {
+          Token.Int(n) if n < 0 => "negative",
+          Token.Int(_) => "number",
+          Token.Ident(name) if name in keywords => f"keyword {name}",
+          Token.Ident(name) => name,
+          Token.End => { "end" }
+      }
+  }
+
+  fn main() {
+      if let Ok(n) = int.parse("42") {
+          print(describe(Token.Int(n), []));
+      } else {
+          print("not a number");
+      }
+  }
+  ```
+
+  A guard may be `False`, so an arm with one covers no case. `=> {` always
+  starts a block: a `dict` or a `set` there is written `({ ... })`. A pattern
+  that always matches is an error in `if let`, and `x is not None` stays the test
+  for a `T | None`.
 * **Compile-time reflection** ([RFC-0016](docs/rfcs/0016-compile-time-reflection.md)):
   `const if`, `const for`, `const match` and `const build` inspect types and
   build values field by field; all of it is expanded before code generation.
