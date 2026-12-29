@@ -195,6 +195,16 @@ class Lying(WithScripts):
             with self.subTest(answer), self.assertRaisesRegex(Failure, "is not `f12` in line 3 of a"):
                 lsp_scale.check_place(answer, "a", 3, "f12")
 
+    def test_the_quickest_does_not_hide_the_memory_of_the_others(self):
+        def quickest(samples):
+            left = iter(samples)
+            return lsp_scale.quickest(lambda: next(left), len(samples))
+
+        small = quickest([(0.3, 20), (0.1, 20), (0.2, 20), (0.2, 20), (0.2, 20)])
+        large = quickest([(0.6, 80), (0.4, 80), (0.2, 40), (0.4, 80), (0.4, 80)])
+        self.assertEqual((small, large), ((0.1, 20), (0.2, 80)))
+        self.assertEqual(quickest([(0.2, 90), (0.1, 30), (0.3, 10)]), (0.1, 30))
+
     def test_what_is_shown_is_the_right_name(self):
         def shown(text):
             return {"id": 1, "result": {"contents": {"kind": "markdown", "value": text}}}
