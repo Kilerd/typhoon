@@ -535,6 +535,9 @@ Only messages go to stdout; logs go to stderr, which the editor has to keep apar
 `TYPHOON_LSP_LOG=debug`, every message and every check is logged, with the directory
 in which the imports of a file are looked for.
 
+[`docs/lsp.md`](docs/lsp.md) (in Chinese, like the design) has the details: what is
+checked when, how links are treated, and what is not formatted.
+
 ### Colour
 
 Diagnostics are in colour when stderr is a terminal, and plain text everywhere
