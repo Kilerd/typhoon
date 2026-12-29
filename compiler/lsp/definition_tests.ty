@@ -221,6 +221,54 @@ fn who_is_asked(files: Files) -> Result<None, str> {
     return want_text(hover_at(play, "shared.ty", "x; "), "x: float | / in `shared.id<float>`", "the first one again");
 }
 
+# A file whose names one program has, until another one is asked about it. Whoever is not
+# asked any more has nothing left of them.
+fn handed_over(files: Files) -> Result<None, str> {
+    let shared = "\n".join([f"pub fn f{i}(a: int) -> int {{ let b = a; return b; }}" for i in range(20)]);
+    let (with, without) = ("import shared;\nfn main() { shared.f1(1); }\n", "fn main() {}\n");
+    for name in ["one.ty", "two.ty", "three.ty"] {
+        files.write(name, without)?;
+    }
+    files.write("shared.ty", shared)?;
+    let play = start(files, ["one.ty", "two.ty", "three.ty"]);
+    play.put("shared.ty", 1, shared);
+    play.put("one.ty", 1, without);
+    play.put("two.ty", 1, without);
+    play.put("three.ty", 1, with);
+    let _ = play.told();
+    want_text(names_kept(play), "one.ty=1 two.ty=1 three.ty=2", "one program imports it")?;
+    let large = symbols_kept(play, 2);
+    play.put("two.ty", 2, with);
+    let _ = play.told();
+    want_text(names_kept(play), "one.ty=1 two.ty=2 three.ty=1", "another one that is asked first")?;
+    want(symbols_kept(play, 2) < 4 and large > 20, "what the names meant is gone as well")?;
+    want_text(target(play, "three.ty", "f1(1"), "shared.ty 1:7-9", "it still knows its own names")?;
+    play.put("one.ty", 2, with);
+    let _ = play.told();
+    want_text(names_kept(play), "one.ty=2 two.ty=1 three.ty=1", "and the first one")?;
+    let _ = checks(play);
+    want_text(hover_at(play, "shared.ty", "b; }"), "let b: int |", "which is asked")?;
+    want_text(checks(play), "0", "without another check")?;
+
+    # And back again, when somebody asks.
+    play.put("one.ty", 3, without);
+    let _ = play.told();
+    want_text(names_kept(play), "one.ty=1 two.ty=1 three.ty=1", "nobody has been asked")?;
+    let _ = checks(play);
+    want_text(hover_at(play, "shared.ty", "b; }"), "let b: int |", "the second one")?;
+    want_text(checks(play), "1", "it was checked for that")?;
+    want_text(names_kept(play), "one.ty=1 two.ty=2 three.ty=1", "and has the names")?;
+    play.put("one.ty", 4, with);
+    let _ = play.told();
+    return want_text(names_kept(play), "one.ty=2 two.ty=1 three.ty=1", "until the first one is back");
+}
+
+# How many symbols the root number `number` has.
+fn symbols_kept(play: Play, number: int) -> int {
+    let snapshot = play.session.jobs.all()[number].snapshot;
+    return if snapshot is None { -1 } else { len(snapshot.index.symbols) };
+}
+
 # How many files each root has names of.
 fn names_kept(play: Play) -> str {
     let out: list<str> = [];
@@ -258,27 +306,67 @@ fn standard_library(files: Files) -> Result<None, str> {
 
     play.session.open(source, 1, std_text(source), False, 0);
     let _ = play.told();
-    want_text(names_kept(play), "0.ty=1 a.ty=1 b.ty=1 c.ty=1", "nobody has asked about it yet")?;
+    want_text(names_kept(play), "0.ty=1 a.ty=2 b.ty=1 c.ty=1", "the first one that has loaded it")?;
     let _ = checks(play);
     let own = target(play, source, "new() -> Self");
     want(own.startswith(f"{source} "), f"from the document itself: {own}")?;
-    want_text(checks(play), "1", "one root is checked for that")?;
-    want_text(names_kept(play), "0.ty=1 a.ty=2 b.ty=1 c.ty=1", "and it is the only one")?;
     let _ = hover_at(play, source, "new() -> Self");
-    want_text(checks(play), "0", "and not again")?;
+    want_text(checks(play), "0", "nothing is checked for that")?;
     play.put("a.ty", 2, "fn main(");
     want(target(play, source, "new() -> Self") == own, "another root answers")?;
     want_text(checks(play), "2", "both were checked")?;
+    want_text(names_kept(play), "0.ty=1 a.ty=-1 b.ty=2 c.ty=1", "that has the names now")?;
     play.put("a.ty", 3, text);
     let _ = play.told();
     want(target(play, source, "new() -> Self") == own, "and it goes on to do so")?;
     want_text(checks(play), "0", "although the first one could")?;
+    want_text(names_kept(play), "0.ty=1 a.ty=1 b.ty=2 c.ty=1", "which does not have them again")?;
+    play.put("b.ty", 2, f"\n{text}");
+    want(target(play, source, "new() -> Self") == own, "with another text of its own")?;
+    want_text(checks(play), "1", "it was checked once")?;
     play.put("a.ty", 4, "fn main() {}\n");
     play.session.change(source, 2, f"\n{std_text(source)}", False, 0);
     want_text(target(play, source, "new() -> Self"), "-", "another text")?;
-    play.put("b.ty", 2, "fn main() {}\n");
+    play.put("b.ty", 3, "fn main() {}\n");
     play.session.change(source, 3, std_text(source), False, 0);
-    return want_text(target(play, source, "new() -> Self"), "-", "nobody imports it any more");
+    want_text(target(play, source, "new() -> Self"), "-", "nobody imports it any more")?;
+
+    # Nothing has been checked yet, so nobody knows who has it.
+    play.put("b.ty", 4, text);
+    play.session.files_changed(0);
+    for root in play.session.jobs.all() {
+        play.session.jobs.keep(root, None);
+    }
+    return want(target(play, source, "new() -> Self") == own, "whoever has it is found");
+}
+
+# The document of a standard library file may have another text than the compiler. Then
+# there is no way to a place in it, by whichever name the editor calls it.
+fn changed_library(files: Files) -> Result<None, str> {
+    let play = start(files, []);
+    play.put("a.ty", 1, "import std.json.JsonWriter;\nfn main() { let w = JsonWriter.new(); w.null(); }\n");
+    let (name, alias) = ("typhoon-std:///std/json.ty", "typhoon-std:/std/json.ty");
+    let text = std_text(name);
+    let place = target(play, "a.ty", "null");
+    want(place.startswith(f"{name} "), f"it is not open: {place}")?;
+    let there = place[len(name):];
+    play.session.open(name, 1, text, False, 0);
+    want_text(target(play, "a.ty", "null"), place, "the document with the same text")?;
+    play.session.change(name, 2, f"\n{text}", False, 0);
+    want_text(target(play, "a.ty", "null"), "-", "one line more")?;
+    want(hover_at(play, "a.ty", "null").startswith("fn null(self) |"), "it can be shown all the same")?;
+    want_text(target(play, "a.ty", "w.null"), "a.ty 1:16-17", "and other places are right")?;
+
+    play.session.open(alias, 1, text, False, 0);
+    want_text(target(play, "a.ty", "null"), f"{alias}{there}", "another document of it that is right")?;
+    play.session.close(name, 0);
+    play.session.change(alias, 2, f"# {text}", False, 0);
+    want_text(target(play, "a.ty", "null"), "-", "the same mistake under the other name")?;
+    play.session.change(alias, 3, text, False, 0);
+    want_text(target(play, "a.ty", "null"), f"{alias}{there}", "the text is back")?;
+    want(target(play, alias, "new() -> Self").startswith(f"{alias} "), "from a document to itself")?;
+    play.session.close(alias, 0);
+    return want_text(target(play, "a.ty", "null"), place, "none is open");
 }
 
 fn std_uris(files: Files) -> Result<None, str> {
@@ -375,6 +463,10 @@ pub fn run_lsp_definition_self_test() {
     finish(asked, who_is_asked(asked), "which root is asked");
     let std = new_files("the standard library");
     finish(std, standard_library(std), "the standard library");
+    let changed = new_files("the standard library in the editor");
+    finish(changed, changed_library(changed), "the standard library in the editor");
+    let handed = new_files("who has the names of a file");
+    finish(handed, handed_over(handed), "who has the names of a file");
     let uris = new_files("URIs of the standard library");
     finish(uris, std_uris(uris), "URIs of the standard library");
     let abilities = new_files("what a client can show");

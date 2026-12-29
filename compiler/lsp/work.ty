@@ -51,8 +51,6 @@ pub struct Root {
     is_in_doubt: bool
     # What the last check says about names, or `None` if it did not get that far.
     snapshot: Snapshot | None
-    # Whether it is asked about the open files of the standard library. One root is enough.
-    with_std: bool
     dirty: bool
     # Times in nanoseconds, meaningful while it is dirty: of the first change since the
     # last check, and of the latest one.
@@ -79,7 +77,6 @@ impl Root {
             is_gone=False,
             is_in_doubt=False,
             snapshot=None,
-            with_std=False,
             dirty=False,
             first_dirty=0,
             last_change=0,
@@ -109,19 +106,40 @@ pub fn ms_until(time: int, now: int) -> int {
     return (max(0, time - now) + NS_PER_MS - 1) // NS_PER_MS;
 }
 
+# Removes `names` from `holders`, which has all of them.
+fn drop_all(holders: dict<str, str>, names: set<str>) {
+    for name in names {
+        let _ = holders.pop(name);
+    }
+}
+
+# Gives `names` to the root `id`, and adds those that had them to `others`.
+fn take_all(holders: dict<str, str>, names: set<str>, id: str, others: set<str>) {
+    for name in names {
+        let before = holders.get(name);
+        if before is not None {
+            others.add(before);
+        }
+        holders[name] = id;
+    }
+}
+
 pub struct Work {
     # In the order in which they were added: of two roots that are due equally, the first
     # is checked first.
     roots: dict<str, Root>
     # How many entries have loaded each file. None of the numbers is 0.
     covered: dict<str, int>
+    # Which root has the names of each file, as in `Known`.
+    ids: dict<str, str>
+    std: dict<str, str>
 }
 
 impl Work {
     pub fn new() -> Self {
         let roots: dict<str, Root> = {};
         let covered: dict<str, int> = {};
-        return Work(roots=roots, covered=covered);
+        return Work(roots=roots, covered=covered, ids={}, std={});
     }
 
     pub fn all(self) -> list<Root> {
@@ -155,7 +173,7 @@ impl Work {
             let root = self.roots[id];
             self.count(root, -1);
             # The entry of a dict goes on holding what was in it.
-            root.snapshot = None;
+            self.keep(root, None);
             let _ = self.roots.pop(id);
         }
     }
@@ -193,6 +211,37 @@ impl Work {
     # The other roots that have loaded the file `id`.
     pub fn others_with(self, id: str, but: Root) -> list<Root> {
         return [root for root in self.all() if id in root.loaded and root.id != but.id];
+    }
+
+    # Gives `root` the snapshot `snapshot` in place of the one it has. No two roots have the
+    # names of the same file: whoever had them before is not asked any more, and forgets them.
+    pub fn keep(self, root: Root, snapshot: Snapshot | None) {
+        let old = root.snapshot;
+        if old is not None {
+            let known = old.known();
+            drop_all(self.ids, known.ids);
+            drop_all(self.std, known.std);
+        }
+        root.snapshot = snapshot;
+        if snapshot is None {
+            return;
+        }
+        let known = snapshot.known();
+        let others: set<str> = set();
+        take_all(self.ids, known.ids, root.id, others);
+        take_all(self.std, known.std, root.id, others);
+        for id in others {
+            let other = self.roots[id].snapshot;
+            if other is not None {
+                other.forget(known);
+            }
+        }
+    }
+
+    # The root that has the names of the file `name` of the standard library.
+    pub fn root_of_std(self, name: str) -> Root | None {
+        let id = self.std.get(name);
+        return if id is None { None } else { self.roots.get(id) };
     }
 
     # Whether a program has loaded the file `id`.

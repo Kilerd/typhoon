@@ -135,24 +135,27 @@ impl Run {
         return Ok(Snapshot.new(index, table));
     }
 
-    # The numbers of the files whose names somebody may ask this root about: they are open,
-    # and no other root is asked. Opening a document checks everything again.
-    fn asked_files(self, table: FileTable) -> set<int> {
-        let std: set<str> = set();
-        if self.root.with_std {
+    # Whether the file `name` of the standard library is open, and no other root has its names.
+    fn is_std_asked(self, name: str) -> bool {
+        if self.jobs.root_of_std(name) is None {
             for uri in self.docs.by_uri {
-                let name = uris.std_name(uri);
-                if name is not None {
-                    std.add(name);
+                if uris.std_name(uri) == name {
+                    return True;
                 }
             }
         }
+        return False;
+    }
+
+    # The numbers of the files whose names somebody may ask this root about: they are open,
+    # and no other root is asked. Opening a document checks everything again.
+    fn asked_files(self, table: FileTable) -> set<int> {
         let files: set<int> = set();
         for file in range(len(table.ids)) {
             let id = table.ids[file];
             let mut is_asked = False;
             if id is None {
-                is_asked = self.sources.name(file) in std;
+                is_asked = self.is_std_asked(self.sources.name(file));
             } else if id in self.docs.by_id {
                 is_asked = self.project.is_asked(self.root, id, self.jobs);
             }

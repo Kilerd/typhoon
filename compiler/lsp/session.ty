@@ -123,7 +123,7 @@ impl Session {
     pub fn check(self, root: Root, now: int) -> str {
         root.dirty = False;
         # What was there before must not take up space at the same time.
-        root.snapshot = None;
+        self.jobs.keep(root, None);
         let outcome = analysis.check_root(root, self.docs, self.project, self.jobs, self.std_sources);
         for note in outcome.notes {
             self.notes.append(note);
@@ -178,7 +178,7 @@ impl Session {
         if snapshot is not None {
             snapshot.share(self.ledger);
         }
-        root.snapshot = snapshot;
+        self.jobs.keep(root, snapshot);
     }
 
     # ---- Questions ----
@@ -194,28 +194,27 @@ impl Session {
         return if program is None { self.jobs.roots.get(projects.root_of(document).id) } else { program };
     }
 
-    # A root that has loaded the file `name` of the standard library when it was checked
-    # last: one that was asked before, or else the first. If there is none, it may be any
-    # that is still to be checked.
+    # The root that has the names of the file `name` of the standard library, or else the first
+    # that has loaded it when it was checked last. If there is none, it may be any that is
+    # still to be checked.
     fn root_with_std(self, name: str) -> Root | None {
-        let mut best: Root | None = None;
-        let mut rank = 3;
+        let known = self.jobs.root_of_std(name);
+        if known is not None {
+            return known;
+        }
+        let mut dirty: Root | None = None;
         for root in self.jobs.all() {
             let snapshot = root.snapshot;
-            let has = if snapshot is None { False } else { snapshot.has_std(name) };
-            let mut own = if root.dirty { 2 } else { 3 };
-            if has {
-                own = if root.with_std { 0 } else { 1 };
+            if snapshot is not None {
+                if snapshot.has_std(name) {
+                    return root;
+                }
             }
-            if own < rank {
-                best = root;
-                rank = own;
+            if root.dirty and dirty is None {
+                dirty = root;
             }
         }
-        if best is not None {
-            best.with_std = True;
-        }
-        return best;
+        return dirty;
     }
 
     # The name at `position` of `document`, with the root that knows it. A root that is

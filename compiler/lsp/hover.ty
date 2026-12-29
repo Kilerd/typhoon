@@ -100,7 +100,7 @@ fn on_one_line(text: str, at: int) -> str {
 fn declaration(symbol: Symbol, snapshot: Snapshot) -> str {
     let (head, at) = (symbol.head, symbol.at);
     if head is None {
-        return with_type(symbol.detail, symbol.ty);
+        return shorten(with_type(symbol.detail, symbol.ty).encode());
     }
     let raw = snapshot.texts[head[0]].encode();
     let start = if at is None { 0 } else { at[1] - head[1] };
@@ -212,7 +212,8 @@ pub fn text_of(found: Found, markdown: bool) -> str {
     let instance = found.name.instance;
     if instance is not None {
         if symbol.is_of_instance() {
-            let shown = if markdown { f"`{instance}`" } else { instance };
+            let name = shorten(instance.encode());
+            let shown = if markdown { f"`{name}`" } else { name };
             below.append(f"in {shown}");
         }
     }

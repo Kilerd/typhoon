@@ -205,6 +205,27 @@ fn check_books(session: Session) {
     check_text(counts(session.jobs.covered), counts(covered), "how many entries have each file");
     check_text(" ".join(sorted([name for name in astray])), "", "results of no root");
     check_answers(session);
+    check_known(session);
+}
+
+# The names of a file are in one snapshot at most, and `Work` knows which.
+fn check_known(session: Session) {
+    let ids: list<str> = [];
+    let std: list<str> = [];
+    for root in session.jobs.all() {
+        let snapshot = root.snapshot;
+        if snapshot is not None {
+            let known = snapshot.known();
+            for id in known.ids { ids.append(f"{id}={root.id}"); }
+            for name in known.std { std.append(f"{name}={root.id}"); }
+        }
+    }
+    check_text(holders(session.jobs.ids), " ".join(sorted(ids)), "who has the names of each file");
+    check_text(holders(session.jobs.std), " ".join(sorted(std)), "and of the standard library");
+}
+
+fn holders(names: dict<str, str>) -> str {
+    return " ".join(sorted([f"{name}={names[name]}" for name in names]));
 }
 
 # The answers are those of the roots that there are, and none is kept twice, nor when no

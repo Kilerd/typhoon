@@ -19,6 +19,7 @@ pub(super) fn tests() -> Vec<Test> {
     tests![
         answers_that_nobody_has_are_freed,
         names_that_nobody_can_ask_about_are_freed,
+        names_that_another_program_has_are_freed,
     ]
 }
 
@@ -83,6 +84,7 @@ fn main() {
 /// Forty documents with a thousand functions each, whose names are all in the
 /// index of their root. One of them changes ten times, and then all are closed.
 const NAMES: &str = r#"
+import lsp.hover;
 import lsp.project.Project;
 import lsp.positions.Position;
 import lsp.session.Session;
@@ -105,9 +107,16 @@ fn settle(session: Session) {
     }
 }
 
-fn is_known(session: Session, uri: str) -> bool {
-    let found = session.find(session.docs.by_uri[uri], Position(line=999, character=3), 0);
-    return found is not None;
+# What is said about a function and a variable is that of the text of this round.
+fn is_known(session: Session, uri: str, round: int) -> bool {
+    let head = f"fn f{round}_999(a: int) -> int";
+    let read = len(head) + len(" { let b = ");
+    return shown(session, uri, 3) == head and shown(session, uri, read) == "a: int";
+}
+
+fn shown(session: Session, uri: str, character: int) -> str {
+    let found = session.find(session.docs.by_uri[uri], Position(line=999, character=character), 0);
+    return if found is None { "" } else { hover.text_of(found, False) };
 }
 
 fn fill(session: Session) {
@@ -125,13 +134,60 @@ fn main() {
     let mut known = 0;
     for round in range(1, 11) {
         session.change("untitled:0", round + 1, text(round), False, 0);
-        if is_known(session, "untitled:0") { known += 1; }
+        if is_known(session, "untitled:0", round) { known += 1; }
     }
     let changed = gc.probe_live_bytes();
     for i in range(LARGE) {
         session.close(f"untitled:{i}", 0);
     }
     print(full - empty, changed - full, gc.probe_live_bytes() - empty, known);
+}
+"#;
+
+/// Ten programs, of which one after another imports a large module that is open,
+/// always one that is asked about it before those that did so already.
+const HANDED: &str = r#"
+import lsp.tests_play;
+import lsp.tests_play.Play;
+import lsp.tests_support;
+
+@link("probe.o")
+extern gc { fn probe_live_bytes() -> int; }
+
+const PROGRAMS: int = 10;
+
+fn kept(play: Play) -> int {
+    let mut count = 0;
+    for root in play.session.jobs.all() {
+        let snapshot = root.snapshot;
+        if snapshot is not None {
+            if len(snapshot.index.symbols) > 1000 { count += 1; }
+        }
+    }
+    return count;
+}
+
+fn main() {
+    let files = tests_support.new_files("lsp-memory");
+    let names = [f"p{i}.ty" for i in range(PROGRAMS)];
+    let large = "\n".join([f"pub fn f{i}(a: int) -> int {{ let b = a; return b + a; }}" for i in range(2000)]);
+    for name in names { files.write(name, "fn main() {}\n").expect(name); }
+    files.write("u.ty", large).expect("u.ty");
+    let play = tests_play.start(files, names);
+    play.put("u.ty", 1, large);
+    for name in names { play.put(name, 1, "fn main() {}\n"); }
+    let _ = play.told();
+    let empty = gc.probe_live_bytes();
+    let mut first = 0;
+    let mut most = 0;
+    for i in range(PROGRAMS) {
+        play.put(names[PROGRAMS - 1 - i], 2, "import u;\nfn main() { u.f1(1); }\n");
+        let _ = play.told();
+        if i == 0 { first = gc.probe_live_bytes() - empty; }
+        most = max(most, kept(play));
+    }
+    print(first, gc.probe_live_bytes() - empty, most);
+    tests_support.finish(files, Ok(None), "lsp-memory");
 }
 "#;
 
@@ -175,7 +231,8 @@ fn answers_that_nobody_has_are_freed(compiler: &Compiler) {
     assert_eq!(entries, 0);
 }
 
-fn names_that_nobody_can_ask_about_are_freed(compiler: &Compiler) {
+/// The same for a program that can use all of the compiler.
+fn numbers_with_all(compiler: &Compiler, program: &str) -> Vec<i64> {
     let parts: Vec<String> = fs::read_dir(repo_root().join("compiler"))
         .expect("the compiler")
         .map(|entry| entry.expect("an entry"))
@@ -183,7 +240,26 @@ fn names_that_nobody_can_ask_about_are_freed(compiler: &Compiler) {
         .map(|entry| entry.file_name().into_string().expect("a name"))
         .collect();
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
-    let numbers = numbers_of(compiler, NAMES, &parts);
+    numbers_of(compiler, program, &parts)
+}
+
+fn names_that_another_program_has_are_freed(compiler: &Compiler) {
+    let numbers = numbers_with_all(compiler, HANDED);
+    let [first, all, most] = numbers[..] else {
+        panic!("not three numbers: {numbers:?}");
+    };
+    assert_eq!(most, 1, "how many programs have the names at the same time");
+    // The names of the module take more than a megabyte, and were there before the first
+    // program had them. What grows with the programs is small.
+    assert!(
+        first < 2_000_000,
+        "{first} bytes more for the first program"
+    );
+    assert!(all < 4_000_000, "{all} bytes more for all of them");
+}
+
+fn names_that_nobody_can_ask_about_are_freed(compiler: &Compiler) {
+    let numbers = numbers_with_all(compiler, NAMES);
     let [all, more, left, known] = numbers[..] else {
         panic!("not four numbers: {numbers:?}");
     };

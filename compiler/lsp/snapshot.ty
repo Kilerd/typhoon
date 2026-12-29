@@ -1,6 +1,7 @@
 # What a check leaves behind for the questions of an editor.
 #
 # There is one for every root. What it has of a file is the text that others have as well.
+# The names of a file are in one of them only: see `Work.keep`.
 
 import lsp.diagnostics.FileTable;
 import lsp.documents.Document;
@@ -20,6 +21,13 @@ pub struct Snapshot {
     paths: list<str>
     ids: list<str | None>
     texts: list<str>
+}
+
+# Files whose names are known: those that may be open in the editor by `Document.id()`, and
+# those of the standard library by their names.
+pub struct Known {
+    ids: set<str>
+    std: set<str>
 }
 
 # A name in a document, and what is known about it.
@@ -106,5 +114,32 @@ impl Snapshot {
             }
         }
         return False;
+    }
+
+    # The files that it has the names of.
+    pub fn known(self) -> Known {
+        let out = Known(ids=set(), std=set());
+        for file in self.index.recorded() {
+            let id = self.ids[file];
+            if id is None {
+                out.std.add(self.paths[file]);
+            } else {
+                out.ids.add(id);
+            }
+        }
+        return out;
+    }
+
+    # Forgets the names of `files`.
+    pub fn forget(self, files: Known) {
+        let gone: set<int> = set();
+        for file in self.index.recorded() {
+            let id = self.ids[file];
+            let is_one = if id is None { self.paths[file] in files.std } else { id in files.ids };
+            if is_one {
+                gone.add(file);
+            }
+        }
+        self.index.forget(gone);
     }
 }

@@ -370,12 +370,33 @@ impl Client {
 
     /// Sends a request, and returns the whole answer.
     pub(super) fn ask(&mut self, method: &str, params: &str) -> Json {
+        self.ask_with(method, &format!(r#","params":{params}"#))
+    }
+
+    /// The same without any `params`.
+    pub(super) fn ask_without_params(&mut self, method: &str) -> Json {
+        self.ask_with(method, "")
+    }
+
+    fn ask_with(&mut self, method: &str, rest: &str) -> Json {
         self.last_id += 1;
         let id = self.last_id;
-        self.send(&request(id, method, params));
+        let method = quote(method);
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":{method}{rest}}}"#
+        ));
         let answer = self.answer();
         assert_eq!(answer.get("id").int(), Some(id), "{answer:?}");
         answer
+    }
+
+    /// The most memory that the server has had so far, in bytes, where the system
+    /// tells it.
+    pub(super) fn peak_memory(&self) -> Option<u64> {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).ok()?;
+        let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kib * 1024)
     }
 
     /// The next message that is no notification.

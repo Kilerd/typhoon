@@ -173,6 +173,11 @@ impl Server {
             self.send(protocol.error_message(id, protocol.INVALID_REQUEST, "`initialize` comes only once"));
             return;
         }
+        # Before a look at `params`: what cannot be done here has no wrong ones.
+        if not self.supports(method) {
+            self.send(protocol.error_message(id, protocol.METHOD_NOT_FOUND, "this method is not supported"));
+            return;
+        }
         if not takes(method, params) {
             self.send(protocol.error_message(id, protocol.INVALID_PARAMS, f"these are no `params` of `{method}`"));
             return;
@@ -183,9 +188,17 @@ impl Server {
             "textDocument/formatting" => { self.format(id, params); }
             "textDocument/hover" | "textDocument/definition" => { self.answer(id, method, params); }
             "workspace/textDocumentContent" => { self.std_text(id, params); }
-            _ => {
-                self.send(protocol.error_message(id, protocol.METHOD_NOT_FOUND, "this method is not supported"));
-            }
+            _ => {}
+        }
+    }
+
+    # Whether this server answers requests of `method`, and has told this client so.
+    fn supports(self, method: str) -> bool {
+        match method {
+            "initialize" | "shutdown" | "textDocument/formatting" => { return True; }
+            "textDocument/hover" | "textDocument/definition" => { return True; }
+            "workspace/textDocumentContent" => { return self.with_contents; }
+            _ => { return False; }
         }
     }
 
@@ -362,10 +375,6 @@ impl Server {
 
     # The text of a file of the standard library.
     fn std_text(self, id: RequestId, params: JsonValue) {
-        if not self.with_contents {
-            self.send(protocol.error_message(id, protocol.METHOD_NOT_FOUND, "this method is not supported"));
-            return;
-        }
         let uri = json.text_of(params.field("uri"));
         if uri is None {
             self.refuse(id, "`uri` is not a string");

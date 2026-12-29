@@ -20,11 +20,14 @@ pub(super) fn tests() -> Vec<Test> {
         requests_with_errors_change_nothing,
         positions_may_be_anywhere,
         the_standard_library_is_for_clients_that_can_show_it,
+        what_was_not_offered_is_not_there,
+        a_changed_library_has_no_places,
         the_abilities_of_a_client_are_checked,
         a_file_goes_by_its_name_in_the_editor,
         nothing_is_read_outside_of_the_folder,
         the_new_syntax_of_patterns_has_names,
         the_compiler_itself_can_be_read,
+        a_type_without_end_has_a_short_name,
     ]
 }
 
@@ -274,9 +277,6 @@ fn requests_with_errors_change_nothing(compiler: &Compiler) {
         let answer = client.ask(method, &about(doc, r#"{"line":0,"character":3}"#));
         assert_ne!(*answer.get("result"), Json::Null, "{method}");
     }
-    // It has not said that it can do this.
-    let params = r#"{"uri":"typhoon-std:///std/json.ty"}"#;
-    assert_eq!(outcome(&client.ask(CONTENT, params)), "-32601");
     client.close(doc);
     let answer = client.ask(HOVER, &about(doc, r#"{"line":0,"character":3}"#));
     assert_eq!(outcome(&answer), "-32602");
@@ -404,12 +404,65 @@ fn f() {
     for params in ["{}", "[]", "null", r#"{"uri":null}"#, r#"{"uri":[]}"#] {
         assert_eq!(outcome(&client.ask(CONTENT, params)), "-32602", "{params}");
     }
+    let answer = client.ask_without_params(CONTENT);
+    assert_eq!(outcome(&answer), "-32602");
 
     // An editor opens it like any other document, and may go on from there.
     client.open(json, 1, &std);
     let to = target(&mut client, json, json, &std, "_buf.append(0x2C)");
     assert!(to.is_some(), "a name in the standard library");
     client.expect(&files.base(), &[]);
+    client.stop();
+}
+
+/// Whatever is wrong with the parameters, the server has not said that it can do this.
+fn what_was_not_offered_is_not_there(compiler: &Compiler) {
+    let files = Files::new(&[]);
+    let mut client = Client::spawn(compiler, &Options::default());
+    client.ask("initialize", &start_with("{}", &files));
+    for params in [
+        r#"{"uri":"typhoon-std:///std/json.ty"}"#,
+        r#"{"uri":1}"#,
+        "{}",
+        "null",
+        "[]",
+        "7",
+    ] {
+        assert_eq!(outcome(&client.ask(CONTENT, params)), "-32601", "{params}");
+    }
+    assert_eq!(outcome(&client.ask_without_params(CONTENT)), "-32601");
+    assert_eq!(outcome(&client.ask_without_params(HOVER)), "-32602");
+    client.stop();
+}
+
+/// Nobody goes to a place in a text that is not there any more, by whichever name the
+/// editor has opened it.
+fn a_changed_library_has_no_places(compiler: &Compiler) {
+    let files = Files::new(&[]);
+    let mut client = Client::spawn(compiler, &Options::default());
+    client.ask("initialize", &start_with(WITH_CONTENT, &files));
+    let doc = files.uri("a.ty");
+    let text = "import std.json.JsonWriter;\nfn f(w: JsonWriter) { w.null(); }\n";
+    client.open(&doc, 1, text);
+    let (json, alias) = ("typhoon-std:///std/json.ty", "typhoon-std:/std/json.ty");
+    let answer = client.ask(CONTENT, &format!(r#"{{"uri":{}}}"#, quote(json)));
+    let std = answer.at("result.text").str().to_owned();
+    let there = position_of(&std, "fn null(");
+    let to = |client: &mut Client| target(client, "", &doc, text, "null");
+    let place = |uri: &str| Some(format!("{uri} {there}"));
+
+    assert_eq!(to(&mut client), place(json));
+    client.open(json, 1, &std);
+    assert_eq!(to(&mut client), place(json));
+    client.change(json, 2, &format!("\n{std}"));
+    assert_eq!(to(&mut client), None);
+    client.open(alias, 1, &std);
+    assert_eq!(to(&mut client), place(alias));
+    client.change(alias, 2, &format!("\n{std}"));
+    client.close(json);
+    assert_eq!(to(&mut client), None);
+    client.close(alias);
+    assert_eq!(to(&mut client), place(json));
     client.stop();
 }
 
@@ -586,5 +639,34 @@ fn the_compiler_itself_can_be_read(compiler: &Compiler) {
         shown.starts_with("```typhoon\nmodule lsp.transport\n```\n\n"),
         "{shown}"
     );
+    client.stop();
+}
+
+/// Each line makes the name of a type twice as long. Written down, those of all the
+/// types here would take one and a half gigabytes.
+fn a_type_without_end_has_a_short_name(compiler: &Compiler) {
+    let files = Files::new(&[]);
+    let mut client = files.start(compiler, &[]);
+    let doc = files.uri("a.ty");
+    let mut text = "fn main() {\n    let x0 = 1;\n".to_owned();
+    for i in 1..=26 {
+        text += &format!("    let x{i} = (x{0}, x{0});\n", i - 1);
+    }
+    text += "}\n";
+    client.open(&doc, 1, &text);
+    for (mark, begins) in [
+        ("x1 =", "let x1: tuple<int, int>\n"),
+        ("x26 =", "let x26: tuple<tuple<"),
+        ("x25);", "let x25: tuple<tuple<"),
+    ] {
+        let (shown, _) = hover(&mut client, &doc, &text, mark).expect("a name");
+        let shown = shown.strip_prefix("```typhoon\n").expect("some code");
+        assert!(shown.starts_with(begins), "{shown}");
+        assert!(shown.len() < 1_000, "{} bytes", shown.len());
+    }
+    client.expect(&files.base(), &[]);
+    if let Some(peak) = client.peak_memory() {
+        assert!(peak < 200 << 20, "{peak} bytes");
+    }
     client.stop();
 }
