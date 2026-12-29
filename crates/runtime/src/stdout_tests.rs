@@ -4,7 +4,9 @@
 use std::io::Write;
 use std::sync::atomic::Ordering;
 
-use super::{PENDING, out, ty_io_write, ty_io_write_err, ty_rt_flush_stdout};
+use super::{
+    PENDING, out, ty_io_write, ty_io_write_err, ty_rt_flush_stdout, typhoon_stderr_is_tty,
+};
 
 #[test]
 fn pending_flag_tracks_buffered_bytes_and_skips_flush_when_empty() {
@@ -150,4 +152,14 @@ fn stderr_write_and_fs_ops_flush_pending_stdout_in_order() {
     let _ = std::fs::remove_file(&out_path);
     assert!(status.success(), "child exited with {status:?}");
     assert_eq!(merged, b"out1|err1|out2|list|kind");
+}
+
+/// The answer is that of the standard library, whatever the tests write to;
+/// `native/diag_color.rs` of the native suite has it with a real terminal.
+#[test]
+fn stderr_is_tty_agrees_with_std() {
+    use std::io::IsTerminal;
+
+    let expected = libc::c_int::from(std::io::stderr().is_terminal());
+    assert_eq!(typhoon_stderr_is_tty(), expected);
 }

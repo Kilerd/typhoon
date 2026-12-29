@@ -1,8 +1,9 @@
-# Plain-text rustc-style diagnostic rendering engine (annotate-snippets 0.12.16 subset).
+# rustc-style diagnostic rendering engine (annotate-snippets 0.12.16 subset).
 
 import diag.layout;
 import diag.line_draw;
 import diag.source_map;
+import diag.style.Style;
 import diag.text;
 import diag.types;
 import support.buf.ByteBuf;
@@ -103,7 +104,7 @@ fn spaces(count: int) -> str {
 }
 
 fn render_title(
-    buf: text.PlainBuffer,
+    buf: text.StyledBuffer,
     level_str: str,
     body_text: str,
     max_line_num_len: int,
@@ -111,10 +112,12 @@ fn render_title(
 ) {
     let row = buf.num_lines();
     if is_secondary {
-        buf.puts(row, max_line_num_len + 1, "= ");
+        buf.puts(row, max_line_num_len + 1, "= ", Style.Gutter);
     }
-    buf.append(row, level_str);
-    buf.append(row, ": ");
+    let level_style = if is_secondary { Style.Footer } else { Style.Level };
+    let body_style = if is_secondary { Style.Plain } else { Style.Title };
+    buf.append(row, level_str, level_style);
+    buf.append(row, ": ", body_style);
     let label_width = len(level_str.encode()) + 2;
     let pad_len = if is_secondary { max_line_num_len + 3 + label_width } else { label_width };
     let pad_str = spaces(pad_len);
@@ -124,9 +127,9 @@ fn render_title(
     let mut i = 0;
     while i < n {
         if i != 0 {
-            buf.append(row + i, pad_str);
+            buf.append(row + i, pad_str, Style.Plain);
         }
-        buf.append(row + i, parts[i]);
+        buf.append(row + i, parts[i], body_style);
         i += 1;
     }
 }
@@ -193,7 +196,7 @@ fn find_origin_loc(lines: list<layout.AnnotatedLine>, is_primary: bool) -> tuple
 }
 
 fn render_origin(
-    buf: text.PlainBuffer,
+    buf: text.StyledBuffer,
     max_line_num_len: int,
     path: str,
     line_num: int,
@@ -202,13 +205,13 @@ fn render_origin(
 ) {
     let row = buf.num_lines();
     let prefix = if is_primary { "--> " } else { "::: " };
-    buf.puts(row, max_line_num_len, prefix);
+    buf.puts(row, max_line_num_len, prefix, Style.Gutter);
     if line_num > 0 and col_num > 0 {
-        buf.append(row, f"{path}:{line_num}:{col_num}");
+        buf.append(row, f"{path}:{line_num}:{col_num}", Style.Plain);
     } else if line_num > 0 {
-        buf.append(row, f"{path}:{line_num}");
+        buf.append(row, f"{path}:{line_num}", Style.Plain);
     } else {
-        buf.append(row, path);
+        buf.append(row, path, Style.Plain);
     }
 }
 
@@ -270,46 +273,49 @@ fn compute_snippet_margin(lines: list<layout.AnnotatedLine>, code_offset: int) -
 }
 
 fn draw_bridge_multilines(
-    buf: text.PlainBuffer,
+    buf: text.StyledBuffer,
     row: int,
     width_offset: int,
-    multilines: list<int>,
+    multilines: list<line_draw.Bar>,
     cur_anns: list<layout.LineAnn>,
 ) {
     let mut i = 0;
     while i < len(multilines) {
-        buf.putc(row, width_offset + multilines[i] - 1, 0x7C);
+        buf.putc(row, width_offset + multilines[i].depth - 1, 0x7C, multilines[i].style);
         i += 1;
     }
     let mut j = 0;
     while j < len(cur_anns) {
         if cur_anns[j].kind == layout.LineAnnKind.MultilineStart {
-            buf.putc(row, width_offset + cur_anns[j].depth - 1, 0x7C);
+            buf.putc(row, width_offset + cur_anns[j].depth - 1, 0x7C, line_draw.mark_style(cur_anns[j]));
         }
         j += 1;
     }
 }
 
-fn toggle_multilines(active: list<int>, depths: list<int>) -> list<int> {
-    let to_add: list<int> = [];
+fn find_depth(bars: list<line_draw.Bar>, depth: int) -> int {
     let mut i = 0;
-    while i < len(depths) {
-        let d = depths[i];
-        let mut found = -1;
-        let mut j = 0;
-        while j < len(active) {
-            if active[j] == d {
-                found = j;
-                break;
-            }
-            j += 1;
+    while i < len(bars) {
+        if bars[i].depth == depth {
+            return i;
         }
+        i += 1;
+    }
+    return -1;
+}
+
+fn toggle_multilines(active: list<line_draw.Bar>, toggled: list<line_draw.Bar>) -> list<line_draw.Bar> {
+    let to_add: list<line_draw.Bar> = [];
+    let mut i = 0;
+    while i < len(toggled) {
+        let bar = toggled[i];
+        let found = find_depth(active, bar.depth);
         if found >= 0 {
             let last = len(active) - 1;
             active[found] = active[last];
             let _ = active.pop();
-        } else if not contains_int(to_add, d) {
-            to_add.append(d);
+        } else if find_depth(to_add, bar.depth) < 0 {
+            to_add.append(bar);
         }
         i += 1;
     }
@@ -317,7 +323,7 @@ fn toggle_multilines(active: list<int>, depths: list<int>) -> list<int> {
 }
 
 fn render_snippet(
-    buf: text.PlainBuffer,
+    buf: text.StyledBuffer,
     snip: SnippetData,
     max_line_num_len: int,
     multiline_depth: int,
@@ -336,7 +342,7 @@ fn render_snippet(
         width_offset + multiline_depth + 1
     };
     let margin = compute_snippet_margin(snip.lines, code_offset);
-    let active_ml: list<int> = [];
+    let active_ml: list<line_draw.Bar> = [];
     let n = len(snip.lines);
     let mut i = 0;
     while i < n {
@@ -352,10 +358,10 @@ fn render_snippet(
         let to_add = toggle_multilines(active_ml, toggled);
         let mut m = 0;
         while m < len(active_ml) {
-            let col = width_offset + active_ml[m] - 1;
+            let col = width_offset + active_ml[m].depth - 1;
             let mut r = prev_row;
             while r < buf.num_lines() {
-                buf.putc(r, col, 0x7C);
+                buf.putc(r, col, 0x7C, active_ml[m].style);
                 r += 1;
             }
             m += 1;
@@ -364,7 +370,7 @@ fn render_snippet(
             let delta = snip.lines[i + 1].line_index - snip.lines[i].line_index;
             if delta > 2 {
                 let row = buf.num_lines();
-                buf.puts(row, 0, "...");
+                buf.puts(row, 0, "...", Style.Gutter);
                 draw_bridge_multilines(buf, row, width_offset, active_ml, snip.lines[i].annotations);
             } else if delta == 2 {
                 let mid_line = snip.lines[i].line_index + 1;
@@ -391,7 +397,7 @@ fn render_snippet(
     }
 }
 
-pub fn render_diagnostic(diag: types.Diagnostic, sm: source_map.SourceMap) -> str {
+fn draw_diagnostic(diag: types.Diagnostic, sm: source_map.SourceMap) -> text.StyledBuffer {
     let file_ids = collect_snippet_files(diag, sm);
     let snippets: list<SnippetData> = [];
     let mut max_line_num = 0;
@@ -417,7 +423,7 @@ pub fn render_diagnostic(diag: types.Diagnostic, sm: source_map.SourceMap) -> st
         fi += 1;
     }
     let max_line_num_len = text.num_decimal_digits(max_line_num);
-    let buf = text.PlainBuffer.new();
+    let buf = text.StyledBuffer.new();
     let sev_str = if diag.severity == types.Severity.Error { "error" } else { "warning" };
     render_title(buf, sev_str, diag.message, max_line_num_len, False);
     let has_footers = len(diag.notes) > 0 or len(diag.helps) > 0;
@@ -442,33 +448,31 @@ pub fn render_diagnostic(diag: types.Diagnostic, sm: source_map.SourceMap) -> st
         render_title(buf, "help", diag.helps[hi], max_line_num_len, True);
         hi += 1;
     }
-    return buf.to_str();
+    return buf;
 }
 
-pub fn render_all(diags: list<types.Diagnostic>, sm: source_map.SourceMap) -> str {
-    let out = ByteBuf.new();
-    let n = len(diags);
-    let mut i = 0;
-    while i < n {
-        if i > 0 {
-            out.push_str("\n\n");
-        }
-        out.push_str(render_diagnostic(diags[i], sm));
-        i += 1;
-    }
-    return out.to_str();
+# `diag` as text. The colours only add escape sequences: without them, the text is the
+# same byte for byte as with `use_color` off.
+pub fn render_diagnostic_colored(diag: types.Diagnostic, sm: source_map.SourceMap, use_color: bool) -> str {
+    let buf = draw_diagnostic(diag, sm);
+    return if use_color { buf.to_colored_str(diag.severity) } else { buf.to_str() };
 }
 
-pub fn render_all_cli(diags: list<types.Diagnostic>, sm: source_map.SourceMap) -> str {
-    let out = ByteBuf.new();
-    let n = len(diags);
-    let mut i = 0;
-    while i < n {
-        if i > 0 {
-            out.push_byte(0x0A);
-        }
-        out.push_str(render_diagnostic(diags[i], sm));
-        i += 1;
-    }
-    return out.to_str();
+fn render_joined(
+    diags: list<types.Diagnostic>,
+    sm: source_map.SourceMap,
+    use_color: bool,
+    separator: str,
+) -> str {
+    return separator.join([render_diagnostic_colored(diag, sm, use_color) for diag in diags]);
+}
+
+# Diagnostics with an empty line between them.
+pub fn render_all_colored(diags: list<types.Diagnostic>, sm: source_map.SourceMap, use_color: bool) -> str {
+    return render_joined(diags, sm, use_color, "\n\n");
+}
+
+# Diagnostics one right after the other, as the command line prints them.
+pub fn render_all_cli_colored(diags: list<types.Diagnostic>, sm: source_map.SourceMap, use_color: bool) -> str {
+    return render_joined(diags, sm, use_color, "\n");
 }

@@ -39,10 +39,31 @@ pub const EXIT_ERROR: int = 1;
 # The exit code of a wrong command line, and of an entry file that cannot be read.
 pub const EXIT_USAGE: int = 2;
 
+# Diagnostics, with the files they are about.
+pub struct Report {
+    diags: diag_types.DiagnosticBag
+    sources: source_map.SourceMap
+}
+
 # Why a command stopped: the exit code, and the text for stderr.
 pub struct Failure {
     code: int
+    # Without colour.
     text: str
+    # What `text` shows, if that is diagnostics. A message about the command line or a
+    # file, and one of `clang`, is only text.
+    report: Report | None = None
+}
+
+impl Failure {
+    # The text for stderr. Only diagnostics are ever in colour.
+    pub fn render(self, use_color: bool) -> str {
+        let report = self.report;
+        if report is None {
+            return self.text;
+        }
+        return render.render_all_cli_colored(report.diags.items, report.sources, use_color);
+    }
 }
 
 # A failure of the command line or of the entry file.
@@ -67,8 +88,13 @@ fn read_failure(file_path: str, message: str) -> Failure {
     return usage_failure(f"cannot read `{file_path}`: {io_reason(message)}");
 }
 
-fn rejected(diags: diag_types.DiagnosticBag, sources: source_map.SourceMap) -> Failure {
-    return error_failure(render.render_all_cli(diags.items, sources));
+# The failure of a command that reports `diags`.
+pub fn rejected(diags: diag_types.DiagnosticBag, sources: source_map.SourceMap) -> Failure {
+    return Failure(
+        code=EXIT_ERROR,
+        text=render.render_all_cli(diags.items, sources),
+        report=Report(diags=diags, sources=sources),
+    );
 }
 
 # Whether `file_path` is written as the path of a directory: `.`, `..`, or a path that

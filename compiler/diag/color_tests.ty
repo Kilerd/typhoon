@@ -1,0 +1,345 @@
+# Self-tests of diagnostics in colour. `check_colored` compares one with its plain text,
+# and `diag.render` calls it for every layout it tests.
+
+import std.process;
+
+import diag.engine;
+import diag.source_map.SourceMap;
+import diag.style.BLUE;
+import diag.style.BOLD;
+import diag.style.CYAN;
+import diag.style.RED;
+import diag.style.RESET;
+import diag.style.YELLOW;
+import diag.types;
+import diag.types.Diagnostic;
+import support.buf.ByteBuf;
+
+fn check_text(actual: str, expected: str, label: str) {
+    if actual != expected {
+        eprint(f"diag color self-test failed ({label}):");
+        eprint(f"--- actual ---\n{actual}\n{repr(actual)}");
+        eprint(f"--- expected ---\n{expected}\n{repr(expected)}");
+        process.exit(1);
+    }
+}
+
+fn check_true(cond: bool, label: str) {
+    if not cond {
+        eprint(f"diag color self-test failed ({label})");
+        process.exit(1);
+    }
+}
+
+# Where the escape sequence `ESC [ digits and ; m` at `start` ends, or -1 if there is none.
+fn sequence_end(raw: bytes, start: int) -> int {
+    let n = len(raw);
+    if start + 1 >= n or raw[start] != 0x1B or raw[start + 1] != 0x5B {
+        return -1;
+    }
+    let mut i = start + 2;
+    while i < n and ((raw[i] >= 0x30 and raw[i] <= 0x39) or raw[i] == 0x3B) {
+        i += 1;
+    }
+    return if i < n and raw[i] == 0x6D { i + 1 } else { -1 };
+}
+
+pub fn strip_ansi(s: str) -> str {
+    let raw = s.encode();
+    let out = ByteBuf.new();
+    let mut i = 0;
+    while i < len(raw) {
+        let end = sequence_end(raw, i);
+        if end < 0 {
+            out.push_byte(raw[i]);
+            i += 1;
+        } else {
+            i = end;
+        }
+    }
+    return out.to_str();
+}
+
+# Every colour is turned off before the next one starts, before the line ends, and
+# nowhere else.
+fn check_balanced(colored: str, label: str) {
+    let raw = colored.encode();
+    let mut is_on = False;
+    let mut i = 0;
+    while i < len(raw) {
+        let end = sequence_end(raw, i);
+        if end < 0 {
+            check_true(raw[i] != 0x1B, f"{label}: another escape sequence");
+            check_true(raw[i] != 0x0A or not is_on, f"{label}: a colour goes over the end of a line");
+            i += 1;
+            continue;
+        }
+        let is_reset = raw[i:end].decode_lossy() == RESET;
+        check_true(is_reset == is_on, f"{label}: colours that are not in pairs");
+        is_on = not is_reset;
+        i = end;
+    }
+    check_true(not is_on, f"{label}: a colour that stays on");
+}
+
+# `diag` in colour is `plain`, its text without, but for the escape sequences.
+pub fn check_colored(diag: Diagnostic, sm: SourceMap, plain: str, label: str) {
+    let colored = engine.render_diagnostic_colored(diag, sm, True);
+    check_text(strip_ansi(colored), plain, f"{label}, without its colours");
+    check_balanced(colored, label);
+    let title = if diag.is_error() { f"{RED}error{RESET}{BOLD}: " } else { f"{YELLOW}warning{RESET}{BOLD}: " };
+    check_true(colored.startswith(title), f"{label}: the colour of the title");
+}
+
+# `text` with `<r>`, `<y>`, `<b>`, `<c>` and `<t>` for red, yellow, blue, cyan and the bold
+# text of a title, and `</>` for the end of each.
+fn paint(text: str) -> str {
+    return text.replace("<r>", RED)
+    .replace("<y>", YELLOW)
+    .replace("<b>", BLUE)
+    .replace("<c>", CYAN)
+    .replace("<t>", BOLD)
+    .replace("</>", RESET);
+}
+
+fn check_painted(diag: Diagnostic, sm: SourceMap, lines: list<str>, label: str) {
+    check_text(engine.render_diagnostic_colored(diag, sm, True), paint("\n".join(lines)), label);
+    check_colored(diag, sm, engine.render_diagnostic_colored(diag, sm, False), label);
+}
+
+fn span_at(sm: SourceMap, file: int, needle: str) -> tuple<int, int, int> {
+    let source = sm.get_file(file);
+    let start = if source is None { -1 } else { source.raw.find(needle.encode()) };
+    check_true(start >= 0, f"the source has {needle}");
+    return types.span_new(file, start, start + len(needle.encode()));
+}
+
+fn test_strip() {
+    check_text(strip_ansi(f"{RED}a{RESET}\x1b[mb\x1b[38;5;1mc"), "abc", "strip_ansi removes every colour");
+    for kept in ["", "a[1m", "\x1b", "\x1b[", "\x1b[1", "\x1b[1x", "\x1b]1m", "中"] {
+        check_text(strip_ansi(kept), kept, "strip_ansi keeps all else");
+    }
+}
+
+fn test_one_file() {
+    let sm = SourceMap.new();
+    let f = sm.add("main.ty", "fn main() {\n    total = 0;\n    # a\n    # b\n    print(totl);\n}\n");
+    let error = Diagnostic.error("cannot find `totl`");
+    error.add_label(span_at(sm, f, "totl"), "not found");
+    error.add_secondary(span_at(sm, f, "total = 0"), "similar name");
+    error.add_help("write `total`\nor declare it");
+    error.add_note("names are\ncase-sensitive");
+    check_painted(error, sm, [
+            "<r>error</><t>: cannot find `totl`</>",
+            " <b>--> </>main.ty:5:11",
+            "  <b>|</>",
+            "<b>2</> <b>|</>     total = 0;",
+            "  <b>|</>     <b>---------</> <b>similar name</>",
+            "<b>...</>",
+            "<b>5</> <b>|</>     print(totl);",
+            "  <b>|</>           <r>^^^^</> <r>not found</>",
+            "  <b>|</>",
+            "  <b>= </><c>note</>: names are",
+            "          case-sensitive",
+            "  <b>= </><c>help</>: write `total`",
+            "          or declare it",
+        ], "an error with every part");
+
+    let warning = Diagnostic.warning("unused `total`\nin `main`");
+    warning.add_label(span_at(sm, f, "total"), "never read");
+    check_painted(warning, sm, [
+            "<y>warning</><t>: unused `total`</>",
+            "         <t>in `main`</>",
+            " <b>--> </>main.ty:2:5",
+            "  <b>|</>",
+            "<b>2</> <b>|</>     total = 0;",
+            "  <b>|</>     <y>^^^^^</> <y>never read</>",
+        ], "a warning");
+
+    let bare = Diagnostic.error("no `fn main()`");
+    check_painted(bare, sm, ["<r>error</><t>: no `fn main()`</>"], "a title alone");
+    bare.add_help("add one");
+    check_painted(bare, sm, [
+            "<r>error</><t>: no `fn main()`</>",
+            "  <b>|</>",
+            "  <b>= </><c>help</>: add one",
+        ], "help without a place");
+}
+
+fn test_two_files_with_wide_text() {
+    let sm = SourceMap.new();
+    let a = sm.add("甲.ty", "pub fn 问候() {}\n");
+    let b = sm.add("main.ty", "\tlet s = \"中文✅\" + 问候(1);\r\n");
+    let diag = Diagnostic.error("参数太多");
+    diag.add_label(span_at(sm, b, "1"), "多余");
+    diag.add_secondary(span_at(sm, b, "中文✅"), "");
+    diag.add_secondary(span_at(sm, a, "问候"), "定义在这里");
+    check_painted(diag, sm, [
+            "<r>error</><t>: 参数太多</>",
+            " <b>--> </>main.ty:1:21",
+            "  <b>|</>",
+            "<b>1</> <b>|</>     let s = \"中文✅\" + 问候(1);",
+            "  <b>|</>              <b>------</>         <r>^</> <r>多余</>",
+            "  <b>|</>",
+            " <b>::: </>甲.ty:1:8",
+            "  <b>|</>",
+            "<b>1</> <b>|</> pub fn 问候() {}",
+            "  <b>|</>        <b>----</> <b>定义在这里</>",
+        ], "two files with wide text");
+}
+
+# The lines beside the source have the colour of the label they belong to.
+fn test_labels_over_several_lines() {
+    let sm = SourceMap.new();
+    let f = sm.add("main.ty", "fn outer() {\n    if x {\n        y;\n    }\n}\nlet z = f(\n    1,\n);\n");
+    let nested = Diagnostic.error("nested");
+    nested.add_label(span_at(sm, f, "if x {\n        y;\n    }"), "inner");
+    nested.add_secondary(span_at(sm, f, "fn outer() {\n    if x {\n        y;\n    }\n}"), "outer");
+    check_painted(nested, sm, [
+            "<r>error</><t>: nested</>",
+            " <b>--> </>main.ty:2:5",
+            "  <b>|</>",
+            "<b>1</> <b>|</> <b>/</>  fn outer() {",
+            "<b>2</> <b>|</> <b>|</><r>/</>     if x {",
+            "<b>3</> <b>|</> <b>|</><r>|</>         y;",
+            "<b>4</> <b>|</> <b>|</><r>|</>     }",
+            "  <b>|</> <b>|</><r>|_____^</> <r>inner</>",
+            "<b>5</> <b>|</> <b>|</>  }",
+            "  <b>|</> <b>|__-</> <b>outer</>",
+        ], "a label in another");
+
+    let call = Diagnostic.warning("a call");
+    call.add_label(span_at(sm, f, "f(\n    1,\n)"), "here");
+    call.add_secondary(span_at(sm, f, "z"), "result");
+    check_painted(call, sm, [
+            "<y>warning</><t>: a call</>",
+            " <b>--> </>main.ty:6:9",
+            "  <b>|</>",
+            "<b>6</> <b>|</>   let z = f(",
+            "  <b>|</>  <y>_____</><b>-</><y>___^</>",
+            "  <b>|</> <y>|</>     <b>|</>",
+            "  <b>|</> <y>|</>     <b>result</>",
+            "<b>7</> <b>|</> <y>|</>     1,",
+            "<b>8</> <b>|</> <y>|</> );",
+            "  <b>|</> <y>|_^</> <y>here</>",
+        ], "a label from the middle of a line");
+}
+
+# The lines of a label go on through what is left out of the source.
+fn test_gaps() {
+    let sm = SourceMap.new();
+    let body = "\n".join([f"    let a{n} = {n};" for n in range(8)]);
+    let f = sm.add("gap.ty", f"fn big() {{\n{body}\n}}\nlet z = f(\n\n\n\n    1,\n);\n");
+    let long = Diagnostic.error("too long");
+    long.add_label(span_at(sm, f, f"fn big() {{\n{body}\n}}"), "all of it");
+    check_painted(long, sm, [
+            "<r>error</><t>: too long</>",
+            "  <b>--> </>gap.ty:1:1",
+            "   <b>|</>",
+            "<b> 1</> <b>|</> <r>/</> fn big() {",
+            "<b> 2</> <b>|</> <r>|</>     let a0 = 0;",
+            "<b> 3</> <b>|</> <r>|</>     let a1 = 1;",
+            "<b> 4</> <b>|</> <r>|</>     let a2 = 2;",
+            "<b>...</>  <r>|</>",
+            "<b> 9</> <b>|</> <r>|</>     let a7 = 7;",
+            "<b>10</> <b>|</> <r>|</> }",
+            "   <b>|</> <r>|_^</> <r>all of it</>",
+        ], "a long label");
+
+    let call = Diagnostic.error("a call");
+    call.add_label(span_at(sm, f, "f(\n\n\n\n    1,\n)"), "here");
+    check_painted(call, sm, [
+            "<r>error</><t>: a call</>",
+            "  <b>--> </>gap.ty:11:9",
+            "   <b>|</>",
+            "<b>11</> <b>|</>   let z = f(",
+            "   <b>|</>  <r>_________^</>",
+            "<b>...</>  <r>|</>",
+            "<b>16</> <b>|</> <r>|</> );",
+            "   <b>|</> <r>|_^</> <r>here</>",
+        ], "a label that starts before a gap");
+}
+
+fn test_overlapping_labels() {
+    let sm = SourceMap.new();
+    let f = sm.add("main.ty", "fn foo(x: int) {\n");
+    let diag = Diagnostic.error("overlap");
+    diag.add_label(span_at(sm, f, "x: int"), "param");
+    diag.add_secondary(span_at(sm, f, "fn foo(x: int)"), "signature");
+    check_painted(diag, sm, [
+            "<r>error</><t>: overlap</>",
+            " <b>--> </>main.ty:1:8",
+            "  <b>|</>",
+            "<b>1</> <b>|</> fn foo(x: int) {",
+            "  <b>|</> <b>-------</><r>^^^^^^</><b>-</>",
+            "  <b>|</> <b>|</>      <r>|</>",
+            "  <b>|</> <b>|</>      <r>param</>",
+            "  <b>|</> <b>signature</>",
+        ], "a label in another on one line");
+}
+
+fn repeat(s: str, n: int) -> str {
+    return "".join([s for _ in range(n)]);
+}
+
+# What stands for left out source is not in the colour of the source.
+fn test_cut_lines() {
+    let sm = SourceMap.new();
+    let (indent, wide, wider) = (repeat(" ", 40), repeat("a", 200), repeat("b", 400));
+    let f = sm.add("cut.ty", f"{indent}let x = bad; # \x1b[31m\nok({wide})\nf({wider})\n");
+    let start = Diagnostic.error("cut");
+    start.add_label(span_at(sm, f, "bad"), "");
+    check_painted(start, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:1:49",
+            "  <b>|</>",
+            "<b>1</> <b>|</> <b>...</>                   let x = bad; # ␛[31m",
+            "  <b>|</>                               <r>^^^</>",
+        ], "a line without its start");
+
+    let end = Diagnostic.error("cut");
+    end.add_label(span_at(sm, f, "ok"), "");
+    check_painted(end, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:2:1",
+            "  <b>|</>",
+            f"<b>2</> <b>|</> ok({repeat('a', 130)}<b>...</>",
+            "  <b>|</> <r>^^</>",
+        ], "a line without its end");
+
+    let middle = Diagnostic.error("cut");
+    middle.add_label(span_at(sm, f, wider), "");
+    check_painted(middle, sm, [
+            "<r>error</><t>: cut</>",
+            " <b>--> </>cut.ty:3:3",
+            "  <b>|</>",
+            f"<b>3</> <b>|</> f({repeat('b', 45)}<b>...</>{repeat('b', 45)})",
+            f"  <b>|</>   <r>{repeat('^', 45)}</><b>...</><r>{repeat('^', 45)}</>",
+        ], "a line without its middle");
+}
+
+fn test_several_diagnostics() {
+    let sm = SourceMap.new();
+    let empty: list<Diagnostic> = [];
+    let diags = [Diagnostic.error("one"), Diagnostic.warning("two")];
+    for use_color in [True, False] {
+        check_text(engine.render_all_colored(empty, sm, use_color), "", "no diagnostics");
+        check_text(engine.render_all_cli_colored(empty, sm, use_color), "", "no diagnostics on the command line");
+    }
+    let (one, two) = (paint("<r>error</><t>: one</>"), paint("<y>warning</><t>: two</>"));
+    check_text(engine.render_all_colored(diags, sm, True), f"{one}\n\n{two}", "two diagnostics");
+    check_text(engine.render_all_cli_colored(diags, sm, True), f"{one}\n{two}", "two diagnostics on the command line");
+    check_text(engine.render_all_colored(diags, sm, False), "error: one\n\nwarning: two", "without colour");
+    check_text(engine.render_all_cli_colored(diags, sm, False), "error: one\nwarning: two", "the same on the command line");
+}
+
+pub fn run_color_self_test() {
+    test_strip();
+    test_one_file();
+    test_two_files_with_wide_text();
+    test_labels_over_several_lines();
+    test_gaps();
+    test_overlapping_labels();
+    test_cut_lines();
+    test_several_diagnostics();
+}

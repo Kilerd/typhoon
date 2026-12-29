@@ -6,6 +6,8 @@ import std.fs;
 
 import driver.cli;
 import driver.cli.Command;
+import driver.color;
+import driver.color.ColorChoice;
 import driver.files;
 import driver.program;
 import driver.program.Checked;
@@ -38,10 +40,19 @@ fn describe_failure(failure: Failure) -> str {
 # A command line in one line of text, with every value it was given.
 fn describe(args: list<str>) -> str {
     let raw_args: list<bytes> = [a.encode() for a in args];
-    let command = cli.parse_args(raw_args);
-    if command is Err {
-        return describe_failure(command);
+    let invocation = cli.parse_args(raw_args);
+    if invocation is Err {
+        return describe_failure(invocation);
     }
+    let command = describe_command(invocation.command);
+    match invocation.color {
+        ColorChoice.Auto => { return command; }
+        ColorChoice.Always => { return f"{command} +color"; }
+        ColorChoice.Never => { return f"{command} -color"; }
+    }
+}
+
+fn describe_command(command: Command) -> str {
     match command {
         Command.Show(text) => { return f"show {first_line(text)}"; }
         Command.Build(file=file, target=target, opts=opts) => {
@@ -76,11 +87,11 @@ fn check_line(line: str, expected: str) {
 # Same as `describe`, but the arguments come as raw bytes, so that non-UTF-8
 # bytes can be tested.
 fn describe_raw(raw_args: list<bytes>) -> str {
-    let command = cli.parse_args(raw_args);
-    if command is Err {
-        return describe_failure(command);
+    let invocation = cli.parse_args(raw_args);
+    if invocation is Err {
+        return describe_failure(invocation);
     }
-    match command {
+    match invocation.command {
         Command.Show(text) => { return f"show {first_line(text)}"; }
         Command.Build(file=file, target=target, opts=opts) => {
             return f"build {file} {target} O{opts.opt_level} ir={opts.emit_ir} temps={opts.keep_temps} {opts.output}";
@@ -248,11 +259,11 @@ fn test_help_lines() {
 
 fn help_text(args: list<str>) -> str {
     let raw_args: list<bytes> = [a.encode() for a in args];
-    let command = cli.parse_args(raw_args);
-    if command is Err {
-        return command.text;
+    let invocation = cli.parse_args(raw_args);
+    if invocation is Err {
+        return invocation.text;
     }
-    match command {
+    match invocation.command {
         Command.Show(text) => { return text; }
         _ => { return ""; }
     }
@@ -270,6 +281,7 @@ fn test_help_text() {
         "",
         "Options:",
         "  -O <LEVEL>              Optimisation level passed to clang, 0 to 3 [default: 2]",
+        "      --color <WHEN>      When diagnostics are in colour: auto, always or never [default: auto]",
         "  -h, --help              Print help",
     ]);
     check_text(help_text(["run", "--help"]), expected, "the help of run");
@@ -277,16 +289,123 @@ fn test_help_text() {
     for row in ["  -o, --output <OUT>      Where", "      --target <TARGET>   What", "      --emit-ir           Also"] {
         check_true(options.find(f"\n{row}") >= 0, f"the help of build has {repr(row)}");
     }
+    for name in ["build", "run", "emit-ir", "check", "fmt", "dump-tokens", "dump-ast", "dump-hir"] {
+        let text = help_text([name, "--help"]);
+        check_true(text.find("\n      --color <WHEN>      When") >= 0, f"the help of {name} has --color");
+        check_true(text.find(f"\nUsage: typhoon {name} [OPTIONS] <") >= 0, f"the usage of {name} has options");
+    }
     let main = help_text([]);
+    check_true(main.find("\nUsage: typhoon [OPTIONS] <COMMAND>\n") >= 0, "the usage of the compiler");
+    check_true(main.find("\n  --color <WHEN>          When") >= 0, "the help lists --color");
     for name in ["build", "run", "emit-ir", "check", "help"] {
         check_true(main.find(f"\n  {name}   ") >= 0, f"the help lists {name}");
     }
     check_true(main.find("\n  build                   Compile") >= 0, "the help says what a command does");
-    for name in ["TYPHOON_MEMORY_LIMIT", "TYPHOON_TIMINGS     "] {
+    for name in ["TYPHOON_MEMORY_LIMIT", "TYPHOON_TIMINGS     ", "NO_COLOR            ", "CLICOLOR_FORCE      "] {
         check_true(main.find(f"\n  {name}    ") >= 0, f"the help lists {name}");
     }
     check_true(main.find("dump-") < 0, "the help leaves out the dump commands");
     check_text(help_text(["--help"]), main, "the help asked for and the help without arguments");
+}
+
+# `--color`, which every command has and which may come before the command as well.
+fn test_color_option() {
+    let build = "build a.ty native O2 ir=False temps=False None";
+    let accepted = [
+        ("build a.ty", build),
+        ("run a.ty", "run a.ty O2 []"),
+        ("emit-ir a.ty", "emit-ir a.ty None"),
+        ("check a.ty", "check a.ty"),
+        ("fmt a.ty", "fmt check=False stdout=False [\"a.ty\"]"),
+        ("dump-tokens a.ty", "dump-tokens a.ty"),
+        ("dump-ast a.ty", "dump-ast a.ty"),
+        ("dump-hir a.ty", "dump-hir a.ty"),
+    ];
+    for pair in accepted {
+        let (line, shown) = pair;
+        let (name, file) = (line.split(" ")[0], "a.ty");
+        for choice in [("always", " +color"), ("never", " -color"), ("auto", "")] {
+            let (value, mark) = choice;
+            for option in [f"--color={value}", f"--color {value}"] {
+                check_line(f"{name} {option} {file}", f"{shown}{mark}");
+                check_line(f"{name} {file} {option}", f"{shown}{mark}");
+                check_line(f"{option} {name} {file}", f"{shown}{mark}");
+            }
+        }
+        for wrong in ["bogus", "Always", "1", "always,never"] {
+            let message = f"2 error: invalid value '{wrong}' for '--color <WHEN>': expected auto, always or never";
+            for option in [f"--color={wrong}", f"--color {wrong}"] {
+                check_line(f"{line} {option}", message);
+                check_line(f"{option} {line}", message);
+            }
+        }
+        let missing = "2 error: a value is required for '--color <WHEN>' but none was supplied";
+        for option in ["--color", "--color=", "--color ''"] {
+            check_line(f"{line} {option}", missing);
+        }
+        for option in ["--color=", "--color ''", "--color --color=never"] {
+            check_line(f"{option} {line}", missing);
+        }
+        # Like every other option it is given at most once, wherever that is.
+        let twice = "2 error: the argument '--color <WHEN>' cannot be used multiple times";
+        check_line(f"{line} --color=always --color never", twice);
+        check_line(f"--color=always {line} --color=always", twice);
+        check_line(f"--color=always --color=never {line}", twice);
+    }
+    check_line("--color=never run a.ty -- --color=always", "run a.ty O2 [\"--color=always\"] -color");
+    check_line("check -- --color=always", "check --color=always");
+    check_line("check --colour=always a.ty", "2 error: unexpected argument '--colour' found");
+    check_line("--colour=always check a.ty", "2 error: unexpected argument '--colour=always' found");
+    let title = "The Typhoon compiler: Python-flavoured syntax, static types, native binaries";
+    check_line("--color=always", f"2 {title}");
+    check_line("--color=always --help", f"show {title} +color");
+    check_line("--color never --version", "show typhoon 0.2.0 -color");
+    check_line("--color=never help check", "show Type-check a program without producing a binary -color");
+    check_line("--color=never nope", "2 error: unrecognized subcommand 'nope'");
+}
+
+fn check_colors(choice: ColorChoice, row: tuple<str | None, str | None, str | None, bool>, expected: bool) {
+    let (no_color, force, term, is_terminal) = row;
+    let actual = color.wants_color(choice, no_color, force, term, is_terminal);
+    let shown = f"NO_COLOR={no_color} CLICOLOR_FORCE={force} TERM={term} terminal={is_terminal}";
+    check_true(actual == expected, f"the choice of colour with {shown}");
+}
+
+# What decides on colour, over all that a user can set.
+fn test_color_choice() {
+    let unset: str | None = None;
+    for no_color in [unset, "", "0", "1"] {
+        for force in [unset, "", "0", "1", "00", "yes"] {
+            for term in [unset, "", "dumb", "xterm-256color", "dumber"] {
+                for is_terminal in [True, False] {
+                    let row = (no_color, force, term, is_terminal);
+                    check_colors(ColorChoice.Always, row, True);
+                    check_colors(ColorChoice.Never, row, False);
+                    if no_color is not None and no_color != "" {
+                        check_colors(ColorChoice.Auto, row, False);
+                    } else if force is not None and force != "" and force != "0" {
+                        check_colors(ColorChoice.Auto, row, True);
+                    } else if term is not None and term == "dumb" {
+                        check_colors(ColorChoice.Auto, row, False);
+                    } else {
+                        check_colors(ColorChoice.Auto, row, is_terminal);
+                    }
+                }
+            }
+        }
+    }
+    # The same rules for the cases that are easily got wrong, one by one.
+    check_colors(ColorChoice.Auto, (None, None, None, True), True);
+    check_colors(ColorChoice.Auto, (None, None, None, False), False);
+    check_colors(ColorChoice.Auto, ("", None, None, True), True);
+    check_colors(ColorChoice.Auto, ("0", None, None, True), False);
+    check_colors(ColorChoice.Auto, ("1", "1", None, True), False);
+    check_colors(ColorChoice.Auto, (None, "1", "dumb", False), True);
+    check_colors(ColorChoice.Auto, (None, "0", None, False), False);
+    check_colors(ColorChoice.Auto, (None, "0", None, True), True);
+    check_colors(ColorChoice.Auto, (None, None, "dumb", True), False);
+    check_colors(ColorChoice.Always, ("1", "0", "dumb", False), True);
+    check_colors(ColorChoice.Never, (None, "1", "xterm", True), False);
 }
 
 fn check_failure(result: Result<None, Failure>, expected: str, label: str) {
@@ -498,6 +617,8 @@ pub fn run_cli_self_test() {
     test_rejected_lines();
     test_help_lines();
     test_help_text();
+    test_color_option();
+    test_color_choice();
     test_non_utf8_arguments();
     test_entry_paths();
     test_stream_names();

@@ -24,6 +24,9 @@ pub(super) const REQUIRE_COMPILER: &str = "TYPHOON_GOLDEN_REQUIRE_COMPILER";
 /// The GC pressure mode switch of the native runtime (DESIGN §5.1.1).
 pub(super) const GC_STRESS: &str = "TYPHOON_GC_STRESS";
 
+/// Asks the compiler for diagnostics in colour even on a pipe.
+const FORCE_COLOR: &str = "CLICOLOR_FORCE";
+
 /// Whether [`GC_STRESS`] reaches the compiler too: `0` keeps it away.
 pub(super) const COMPILER_GC_STRESS: &str = "TYPHOON_COMPILER_GC_STRESS";
 
@@ -74,12 +77,14 @@ impl Compiler {
     }
 
     /// A command that runs the compiler. It inherits the environment of the
-    /// harness, but for [`GC_STRESS`] when the compiler is not to be stressed.
+    /// harness, but for [`GC_STRESS`] when the compiler is not to be stressed,
+    /// and for [`FORCE_COLOR`], as the tests compare diagnostics without colour.
     pub(super) fn command(&self) -> Command {
         let mut command = Command::new(&self.path);
         if !self.stressed {
             command.env_remove(GC_STRESS);
         }
+        command.env_remove(FORCE_COLOR);
         command
     }
 }

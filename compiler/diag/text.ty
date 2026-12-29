@@ -1,5 +1,9 @@
-# UTF-8 display width, whitespace normalization, and plain 2D text buffer.
+# UTF-8 display width, whitespace normalization, and the 2D buffer of styled text.
 
+import diag.style.RESET;
+import diag.style.Style;
+import diag.style.sgr;
+import diag.types.Severity;
 import diag.width_table;
 import support.buf.ByteBuf;
 
@@ -198,14 +202,16 @@ pub fn num_overlap(a_start: int, a_end: int, b_start: int, b_end: int, inclusive
     return a_in_b or b_in_a;
 }
 
-pub struct PlainBuffer {
-    lines: list<list<int>>
+# Lines of cells, each a character and its style. Only `to_colored_str` writes escape
+# sequences, so a column is the index of a cell whether the output is in colour or not.
+pub struct StyledBuffer {
+    lines: list<list<tuple<int, Style>>>
 }
 
-impl PlainBuffer {
+impl StyledBuffer {
     pub fn new() -> Self {
-        let lines: list<list<int>> = [];
-        return PlainBuffer(lines=lines);
+        let lines: list<list<tuple<int, Style>>> = [];
+        return StyledBuffer(lines=lines);
     }
 
     pub fn num_lines(self) -> int {
@@ -214,46 +220,46 @@ impl PlainBuffer {
 
     fn ensure_lines(self, line: int) {
         while len(self.lines) <= line {
-            let empty: list<int> = [];
+            let empty: list<tuple<int, Style>> = [];
             self.lines.append(empty);
         }
     }
 
-    pub fn putc(self, line: int, col: int, cp: int) {
+    pub fn putc(self, line: int, col: int, cp: int, style: Style) {
         if line < 0 or col < 0 {
             return;
         }
         self.ensure_lines(line);
         let row = self.lines[line];
         while len(row) <= col {
-            row.append(0x20);
+            row.append((0x20, Style.Plain));
         }
-        row[col] = cp;
+        row[col] = (cp, style);
     }
 
-    pub fn puts(self, line: int, col: int, s: str) {
+    pub fn puts(self, line: int, col: int, s: str, style: Style) {
         let raw = s.encode();
         let n = len(raw);
         let mut i = 0;
         let mut offset = 0;
         while i < n {
             let (cp, next_i) = decode_utf8_at(raw, i);
-            self.putc(line, col + offset, cp);
+            self.putc(line, col + offset, cp, style);
             offset += 1;
             i = next_i;
         }
     }
 
-    pub fn append(self, line: int, s: str) {
+    pub fn append(self, line: int, s: str, style: Style) {
         if line >= len(self.lines) {
-            self.puts(line, 0, s);
+            self.puts(line, 0, s, style);
         } else {
             let col = len(self.lines[line]);
-            self.puts(line, col, s);
+            self.puts(line, col, s, style);
         }
     }
 
-    pub fn replace(self, line: int, start: int, end: int, s: str) {
+    pub fn replace(self, line: int, start: int, end: int, s: str, style: Style) {
         if start == end or line < 0 or line >= len(self.lines) {
             return;
         }
@@ -262,7 +268,7 @@ impl PlainBuffer {
         if start < 0 or start > row_len or end < start or end > row_len {
             return;
         }
-        let next_row: list<int> = [];
+        let next_row: list<tuple<int, Style>> = [];
         let mut i = 0;
         while i < start {
             next_row.append(row[i]);
@@ -273,7 +279,7 @@ impl PlainBuffer {
         let mut j = 0;
         while j < rn {
             let (cp, next_j) = decode_utf8_at(raw, j);
-            next_row.append(cp);
+            next_row.append((cp, style));
             j = next_j;
         }
         let mut k = end;
@@ -293,7 +299,8 @@ impl PlainBuffer {
             let m = len(row);
             let mut j = 0;
             while j < m {
-                out.push_char(row[j]);
+                let (cp, _) = row[j];
+                out.push_char(cp);
                 j += 1;
             }
             if i + 1 < n {
@@ -302,5 +309,42 @@ impl PlainBuffer {
             i += 1;
         }
         return out.to_str();
+    }
+
+    # The same text in the colours of a diagnostic of `severity`: without the escape
+    # sequences it is `to_str`. Every line ends in the colour of the terminal, so a line
+    # taken out of the output does not colour what follows it.
+    pub fn to_colored_str(self, severity: Severity) -> str {
+        let out = ByteBuf.new();
+        let n = len(self.lines);
+        let mut i = 0;
+        while i < n {
+            push_colored(out, self.lines[i], severity);
+            if i + 1 < n {
+                out.push_byte(0x0A);
+            }
+            i += 1;
+        }
+        return out.to_str();
+    }
+}
+
+# Writes one line, with one pair of escape sequences around neighbours that look the same.
+fn push_colored(out: ByteBuf, row: list<tuple<int, Style>>, severity: Severity) {
+    let mut current = "";
+    for cell in row {
+        let (cp, style) = cell;
+        let wanted = sgr(style, severity);
+        if wanted != current {
+            if current != "" {
+                out.push_str(RESET);
+            }
+            out.push_str(wanted);
+            current = wanted;
+        }
+        out.push_char(cp);
+    }
+    if current != "" {
+        out.push_str(RESET);
     }
 }
