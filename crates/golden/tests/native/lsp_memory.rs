@@ -218,8 +218,8 @@ fn main() {
 
 /// Documents without a file, whose URIs are long. The id of a root has that of its
 /// document, and says who has the names of what. Each of them has a module of the standard
-/// library as well, which no other one has. Then there is one file that a program has under
-/// very many names, all of which go to another program, while the first one stays.
+/// library as well, which no other one has. Then there are files that a program has under
+/// many names each, all of which go to another program, while the first one stays.
 const LONG_IDS: &str = r#"
 import diag.source_map.SourceMap;
 import lsp.diagnostics.FileTable;
@@ -233,7 +233,8 @@ import sema.query.QueryIndex;
 extern gc { fn probe_live_bytes() -> int; }
 
 const COUNT: int = 100;
-const NAMES: int = 200000;
+const FILES: int = 200;
+const NAMES: int = 1000;
 
 fn root_of(number: int) -> Root {
     let uri = f"untitled:{number}" + "".join(["0123456789" for _ in range(2000)]);
@@ -271,23 +272,23 @@ fn remove(jobs: Work, first: int, end: int) {
     for i in range(first, end) { jobs.remove(root_of(i).id); }
 }
 
-# How many bytes are free when a snapshot, which stays, has forgotten a file with `NAMES`
-# numbers.
+# How many bytes are free when a snapshot, which stays, has forgotten `FILES` files with
+# `NAMES` numbers each.
 fn freed_numbers() -> int {
     let sources = SourceMap.new();
     let files: set<int> = set();
     let ids: list<str | None> = [];
-    for _ in range(NAMES) {
+    for i in range(FILES * NAMES) {
         files.add(sources.add("a.ty", ""));
-        ids.append("a");
+        ids.append(f"{i % FILES}");
     }
     let index = QueryIndex.new(sources, files);
     index.finish();
     let snapshot = Snapshot.new(index, FileTable(sources=sources, ids=ids, names=[]));
     let before = gc.probe_live_bytes();
-    snapshot.forget("a");
+    for i in range(FILES) { snapshot.forget(f"{i}"); }
     let freed = before - gc.probe_live_bytes();
-    return if len(snapshot.known.ids) == 0 and len(snapshot.ids) == NAMES { freed } else { -1 };
+    return if len(snapshot.known.ids) == 0 and len(snapshot.ids) == len(ids) { freed } else { -1 };
 }
 
 fn main() {
@@ -382,8 +383,9 @@ fn ids_of_roots_that_are_gone_are_freed(compiler: &Compiler) {
     // Each URI has 20,000 bytes, and is in the id of its root twice.
     assert!(full > 5_000_000, "only {full} bytes for all of them");
     assert!(left < full / 10, "{left} bytes of {full} when all are gone");
-    // Each number has eight bytes.
-    assert!(freed > 1_500_000, "only {freed} bytes of the numbers");
+    // Two hundred lists of a thousand numbers with eight bytes each. The collector may take
+    // some number for the address of one, so a few of them can still be there.
+    assert!(freed > 1_000_000, "only {freed} bytes of the numbers");
 }
 
 fn names_that_nobody_can_ask_about_are_freed(compiler: &Compiler) {
