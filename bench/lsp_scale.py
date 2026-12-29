@@ -14,6 +14,8 @@ at most `--limit` times as long, and as much memory on top of what an idle serve
     shared       the same in a module that is not open, and that two programs import
     entries      so many programs of one small file, all of them checked
     documents    the same with as many open documents that belong to none of them
+    missing      an open file with so many imports that nobody can find, below so many
+                 directories, neither of which has been saved yet
 
     python3 bench/lsp_scale.py --typhoon target/release/typhoon
 
@@ -290,12 +292,9 @@ class Server:
         `part` in it."""
         missing = set(uris)
         while missing:
-            told = read(self.child.stdout)
-            if told.get("method") != "textDocument/publishDiagnostics":
-                raise Failure(f"unexpected: {told}")
-            uri, found = told["params"]["uri"], told["params"]["diagnostics"]
+            uri, found = diagnostics_in(read(self.child.stdout))
             if uri not in uris or len(found) != 1 or part not in found[0]["message"]:
-                raise Failure(f"expected {part!r} for one of {len(uris)} files, not {told}")
+                raise Failure(f"expected {part!r} for one of {len(uris)} files, not {found} for {uri}")
             missing.discard(uri)
 
     def stop(self) -> None:
@@ -348,6 +347,26 @@ def refresh(
     return seconds, memory
 
 
+def missing(deadline: Deadline, typhoon: str, directory: pathlib.Path, count: int, depth: int) -> tuple[float, int]:
+    """How long the server takes to look for `count` modules from below `depth` directories
+    that are not there, and its peak memory."""
+    uri = directory.joinpath(*["d"] * depth, "p.ty").as_uri()
+    text = "".join(f"import x.v{i};\n" for i in range(count)) + "fn main() {}\n"
+    with deadline.process(typhoon, "lsp") as child:
+        server = Server(child)
+        server.ask("initialize", {"rootUri": directory.as_uri()})
+        start = time.monotonic()
+        server.send(message("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": text}}))
+        told = read(child.stdout)
+        seconds = time.monotonic() - start - DEBOUNCE
+        memory = peak(child.pid)
+        check_sent(told, uri, min(count, MAX_DIAGNOSTICS))
+        if not all("`x.v" in item["message"] for item in told["params"]["diagnostics"][: MAX_DIAGNOSTICS - 1]):
+            raise Failure(f"these are not the missing modules: {told}")
+        server.stop()
+    return seconds, memory
+
+
 def run_program(deadline: Deadline, program: pathlib.Path, *args: object) -> tuple[float, int, list[int], bytes]:
     """The seconds that `program` says it has taken, its peak memory, the other numbers in
     the first line that it prints, and the rest."""
@@ -379,19 +398,30 @@ def labels(
     expected = [count] * (1 + len(where))
     if found != expected:
         raise Failure(f"`labels` is wrong: {found} diagnostics, not {expected}")
-    check_sent(last, "untitled:u" if directory is None else (directory / "u.ty").as_uri(), min(count, MAX_DIAGNOSTICS))
+    try:
+        told = json.loads(last)
+    except ValueError:
+        raise Failure(f"this is no message: {last[:200]!r}") from None
+    check_sent(told, "untitled:u" if directory is None else (directory / "u.ty").as_uri(), min(count, MAX_DIAGNOSTICS))
     return seconds, memory
 
 
-def check_sent(message: bytes, uri: str, count: int) -> None:
-    """Whether `message` tells the client of `count` diagnostics for `uri`."""
-    try:
-        params = json.loads(message)["params"]
-        sent = params["uri"], len(params["diagnostics"])
-    except (ValueError, KeyError, TypeError):
-        raise Failure(f"this is not about any diagnostics: {message[:200]!r}") from None
-    if sent != (uri, count):
-        raise Failure(f"{sent[1]} diagnostics were sent for {sent[0]}, not {count} for {uri}")
+def diagnostics_in(told: object) -> tuple[str, list]:
+    """The document that the message `told` is about, and its diagnostics."""
+    if isinstance(told, dict) and told.get("method") == "textDocument/publishDiagnostics":
+        params = told.get("params")
+        if isinstance(params, dict):
+            uri, found = params.get("uri"), params.get("diagnostics")
+            if isinstance(uri, str) and isinstance(found, list) and all(isinstance(item, dict) for item in found):
+                return uri, found
+    raise Failure(f"this is not about any diagnostics: {str(told)[:200]}")
+
+
+def check_sent(told: object, uri: str, count: int) -> None:
+    """Whether the message `told` has `count` diagnostics for `uri`."""
+    about, found = diagnostics_in(told)
+    if (about, len(found)) != (uri, count):
+        raise Failure(f"{len(found)} diagnostics were sent for {about}, not {count} for {uri}")
 
 
 def median(measure: Callable[[], tuple[float, int]], runs: int) -> tuple[float, int]:
@@ -467,6 +497,14 @@ def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int
             "documents",
             "server",
             [(f"2 x {n:,}", lambda n=n: refresh(deadline, typhoon, files, n, n)) for n in (DOCUMENTS // 2, DOCUMENTS)],
+        ),
+        (
+            "missing",
+            "server",
+            [
+                (f"{n:,}, {depth} deep", lambda n=n, depth=depth: missing(deadline, typhoon, module, n, depth))
+                for n, depth in ((1_000, 200), (2_000, 400))
+            ],
         ),
     ]
     within = True

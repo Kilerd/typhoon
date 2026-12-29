@@ -1,17 +1,18 @@
 # Self-tests of the language server: modules that come and go on disk while nobody tells.
-# The check that notices has the others that it concerns checked again, and only those.
+# The check that notices has the others looked after as well, whatever they call the module.
 
 import lsp.tests_play.Play;
 import lsp.tests_play.body;
+import lsp.tests_play.show;
 import lsp.tests_play.start;
 import lsp.tests_play.start_in;
 import lsp.tests_play.wrong;
 import lsp.tests_support.Files;
-import lsp.tests_support.check_int;
 import lsp.tests_support.finish;
 import lsp.tests_support.new_files;
 import lsp.tests_support.want;
 import lsp.tests_support.want_text;
+import lsp.uri;
 import lsp.work.Root;
 
 const EMPTY: str = "fn main() {}\n";
@@ -33,8 +34,15 @@ fn root_of(play: Play, name: str) -> Root {
 }
 
 fn missed(play: Play, name: str) -> str {
-    let paths = sorted([path for path in root_of(play, name).missing]);
-    return " ".join(paths).replace(f"{play.files.root}/", "");
+    return " ".join(sorted([what for what in root_of(play, name).missing])).replace(f"{play.files.root}/", "");
+}
+
+# What the client was told last about each file, unless that is nothing.
+fn all_told(play: Play) -> str {
+    let _ = play.told();
+    let folder = f"{uri.from_path(play.files.root)}/";
+    let lines = [show(message, folder) for message in play.session.ledger.sent.values()];
+    return "\n".join(sorted([line for line in lines if not line.endswith(": ")]));
 }
 
 # A module that one program finds may be the one that another has missed.
@@ -47,15 +55,12 @@ fn created_module(files: Files) -> Result<None, str> {
     let play = start(files, ["b.ty", "a.ty", "c.ty"]);
     want_text(play.told(), f" => b.ty: {MISSING}", "it is missing")?;
     let of_b = play.session.jobs.all()[0];
-    want(of_b.last_change == 0, "what is found at the start is not new")?;
     play.put("a.ty", 1, "fn main() {}\n");
     let _ = play.told();
     let checked = of_b.last_change;
-    for text in ["fn main() {}\n\n", importing("other")] {
-        play.put("a.ty", 2 + len(text), text);
-        let _ = play.told();
-        want(of_b.last_change == checked, f"there is nothing new for it in {repr(text)}")?;
-    }
+    play.put("a.ty", 2, "fn main() {}\n\n");
+    let _ = play.told();
+    want(of_b.last_change == checked, "nothing new was found")?;
     files.write("u.ty", body("return"))?;
     play.put("a.ty", 100, importing("u"));
     want_text(play.told(), " => a.ty@100: \nb.ty: ", "found for both")?;
@@ -64,9 +69,11 @@ fn created_module(files: Files) -> Result<None, str> {
     play.put("a.ty", 101, importing("another"));
     let _ = play.told();
     want(of_b.last_change == done, "so another module is of no interest")?;
+    want(root_of(play, "c.ty").last_change == 0, "nor was it ever for a program that has all of its own")?;
 
     play.put("a.ty", 102, importing("late"));
     want_text(play.told(), " => a.ty@102: 0:7 cannot find module `late`", "it is missing")?;
+    want(root_of(play, "a.ty").last_change == 0, "whoever misses it need not look again")?;
     files.write("late.ty", body("return"))?;
     play.put("a.ty", 103, importing("late"));
     want_text(play.told(), " => a.ty@103: ", "it is found")?;
@@ -101,19 +108,17 @@ fn many_ways(files: Files) -> Result<None, str> {
     files.make(["real/", "dir -> real", "other -> real", "sub/"])?;
     files.write("a.ty", EMPTY)?;
     files.write("real/x.ty", body("return"))?;
-    # What it finds is not missing, though `real/x/f.ty` could be meant as well.
+    # What it finds is not missing.
     files.write("b.ty", "import real.x.f;\n" + importing("dir.u"))?;
-    files.write("sub/e.ty", importing("w"))?;
     files.write("c.ty", importing("pkg.v.f").replace("f.f", "f"))?;
-    let play = start(files, ["a.ty", "b.ty", "c.ty", "sub/e.ty"]);
+    let play = start(files, ["a.ty", "b.ty", "c.ty"]);
     play.put("a.ty", 1, EMPTY);
     play.put("sub/d.ty", 1, importing("w"));
     play.session.open("untitled:x", 1, "import u;\nfn (", False, 0);
     let _ = play.told();
-    want_text(missed(play, "b.ty"), "dir.ty dir/u.ty real/u.ty", "by a link")?;
-    want_text(missed(play, "c.ty"), "pkg/v.ty pkg/v/f.ty", "an item")?;
-    want_text(missed(play, "sub/d.ty"), "sub/w.ty w.ty", "further up")?;
-    want_text(missed(play, "sub/e.ty"), "sub/w.ty", "but not for a program")?;
+    want_text(missed(play, "b.ty"), "dir.u", "by a link")?;
+    want_text(missed(play, "c.ty"), "pkg.v.f", "an item")?;
+    want_text(missed(play, "sub/d.ty"), "w", "further up")?;
     want_text(missed(play, "a.ty"), "", "nothing")?;
     want(len(play.session.jobs.all()[-1].missing) == 0, "nor can a document that is no file import any")?;
     files.make(["pkg/", "elsewhere.ty = " + body("return")])?;
@@ -136,20 +141,13 @@ fn many_ways(files: Files) -> Result<None, str> {
     return Ok(None);
 }
 
-# An `import` that closes a cycle finds no module, but none is missing. A program whose own
-# file is gone misses that.
+# A program whose own file is gone misses that.
 fn own_file(files: Files) -> Result<None, str> {
-    files.make(["real/", "dir -> real"])?;
     files.write("a.ty", EMPTY)?;
-    files.write("b.ty", importing("c"))?;
-    files.write("c.ty", "import b;\npub fn f() {}\n")?;
-    files.write("real/b.ty", importing("c"))?;
-    files.write("real/c.ty", "import b;\npub fn f() {}\n")?;
-    let play = start(files, ["a.ty", "b.ty", "dir/b.ty"]);
+    files.write("b.ty", EMPTY)?;
+    let play = start(files, ["a.ty", "b.ty"]);
     play.put("a.ty", 1, EMPTY);
-    let told = play.told();
-    check_int(len(told.split("import cycle")), 3, "two cycles");
-    want_text(missed(play, "b.ty") + missed(play, "dir/b.ty"), "", "a cycle")?;
+    let _ = play.told();
     files.remove("b.ty")?;
     play.session.files_changed(0);
     let _ = play.told();
@@ -159,17 +157,60 @@ fn own_file(files: Files) -> Result<None, str> {
     return want_text(play.told(), " => a.ty@2: \nb.ty: 0:0 this program has no `main` function", "back again");
 }
 
+# Every way in which two programs can call the same file, by links to it, to another link or
+# to its directory. When the file or its directory is gone, one of them notices, and when it
+# is back as well, and then both of them know.
+fn same_file(files: Files) -> Result<None, str> {
+    let names = ["real.m", "real.k", "v", "w", "dir.m"];
+    files.make(["real/", "v.ty -> real/m.ty", "w.ty -> v.ty", "dir -> real"])?;
+    for i in range(2 * len(names) * len(names)) {
+        let (mine, other) = (names[i % len(names)], names[i // 2 // len(names)]);
+        let all_of_it = i // len(names) % 2 == 1;
+        let label = f"{mine} and {other}, {all_of_it}";
+        files.make(["real/k.ty -> m.ty"])?;
+        files.write("real/m.ty", body("inside"))?;
+        files.write("b.ty", importing(other))?;
+        let play = start(files, ["a.ty", "b.ty"]);
+        play.put("a.ty", 1, EMPTY);
+        let there = f"real/m.ty: {wrong('inside')}";
+        want_text(all_told(play), there, f"{label}: only one of them has it")?;
+        if all_of_it {
+            files.remove_dir("real")?;
+        } else {
+            files.remove("real/m.ty")?;
+        }
+        play.put("a.ty", 2, importing(mine));
+        let gone = all_told(play).split("\n");
+        want(len(gone) == 2 and gone[0].startswith("a.ty@2: 0:7 cannot "), f"{label}: gone for one: {gone}")?;
+        want(gone[1].startswith("b.ty: 0:7 cannot "), f"{label}: and for the other one: {gone}")?;
+        files.make(["real/"])?;
+        if all_of_it {
+            files.make(["real/k.ty -> m.ty"])?;
+        }
+        files.write("real/m.ty", body("inside"))?;
+        play.put("a.ty", 3, importing(mine) + "\n");
+        want_text(all_told(play), there, f"{label}: back for both")?;
+        files.write("real/m.ty", body("changed"))?;
+        play.put("a.ty", 4, importing(mine));
+        want_text(all_told(play), f"real/m.ty: {wrong('changed')}", f"{label}: something else")?;
+        files.remove("real/k.ty")?;
+    }
+    return Ok(None);
+}
+
 # A module is gone, and the first one to notice has never had it. If it comes back before
 # the others look, whoever has missed it is told as well.
 fn gone_for_others(files: Files) -> Result<None, str> {
     files.write("a.ty", importing("u"))?;
     files.write("b.ty", EMPTY)?;
     files.write("c.ty", importing("u"))?;
+    files.write("d.ty", importing("never"))?;
     for comes_back in [False, True] {
         files.write("u.ty", body("old"))?;
-        let play = start(files, ["a.ty", "b.ty", "c.ty"]);
+        let play = start(files, ["a.ty", "b.ty", "c.ty", "d.ty"]);
         play.put("b.ty", 1, EMPTY);
-        want_text(play.told(), f" => u.ty: {wrong('old')}\nb.ty@1: ", "two of them have it")?;
+        let never = "d.ty: 0:7 cannot find module `never`";
+        want_text(play.told(), f" => u.ty: {wrong('old')}\nb.ty@1: \n{never}", "two of them have it")?;
         files.remove("u.ty")?;
         play.put("b.ty", 2, importing("u"));
         if comes_back {
@@ -189,12 +230,66 @@ fn gone_for_others(files: Files) -> Result<None, str> {
     return Ok(None);
 }
 
+# A file that is as before when somebody looks at it again. In between a module may have been
+# missed, so whoever misses any looks once more, but nobody else, and not every time.
+fn as_before(files: Files) -> Result<None, str> {
+    files.write("a.ty", importing("u"))?;
+    files.write("c.ty", EMPTY)?;
+    files.write("d.ty", importing("never"))?;
+    files.write("u.ty", body("old"))?;
+    # The one that misses something is checked first, before the other one knows better.
+    let play = start(files, ["d.ty", "a.ty", "b.ty", "c.ty"]);
+    play.put("b.ty", 1, importing("u"));
+    let _ = play.told();
+    let of = [root_of(play, name) for name in ["a.ty", "c.ty", "d.ty"]];
+    # Nobody asks for that while there is nothing to check, so it tells who has been marked.
+    for root in of {
+        root.last_change = 0;
+    }
+    files.write("u.ty", body("new"))?;
+    play.put("b.ty", 2, EMPTY);
+    let _ = play.session.check(root_of(play, "b.ty"), 0);
+    want(of[0].dirty and not of[1].dirty, "one of them has read the file")?;
+    files.write("u.ty", body("old"))?;
+    let told = all_told(play);
+    want_text(told, f"d.ty: 0:7 cannot find module `never`\nu.ty: {wrong('old')}", "as before")?;
+    want(of[1].last_change == 0, "the one that misses nothing is left alone")?;
+    want(of[2].last_change > 0, "the one that does is not")?;
+    of[2].last_change = 0;
+    of[0].mark(0);
+    let _ = play.told();
+    return want(of[2].last_change == 0, "that was enough");
+}
+
+# What one has found by now is not what another one has, when both are looked after at once.
+fn two_at_once(files: Files) -> Result<None, str> {
+    files.write("old.ty", body("same"))?;
+    files.write("new.ty", body("same"))?;
+    files.link("v.ty", "old.ty")?;
+    files.write("w.ty", body("return"))?;
+    let play = start(files, ["a.ty", "b.ty", "c.ty"]);
+    play.put("a.ty", 1, importing("v"));
+    play.put("b.ty", 1, importing("v"));
+    play.put("c.ty", 1, EMPTY);
+    want_text(all_told(play), f"old.ty: {wrong('same')}", "both have the old one")?;
+    files.remove("v.ty")?;
+    files.link("v.ty", "new.ty")?;
+    play.put("a.ty", 2, importing("v"));
+    play.put("c.ty", 2, importing("w"));
+    let all = play.session.jobs.all();
+    let _ = play.session.check(all[0], 0);
+    let _ = play.session.check(all[2], 0);
+    want(all[1].dirty, "the second one still has the old one")?;
+    return want_text(all_told(play), f"new.ty: {wrong('same')}", "both have the new one");
+}
+
 # Two roots that may not read the same never agree on what there is, and that is no reason
 # to check either of them again and again.
 fn never_agree(files: Files) -> Result<None, str> {
     files.make(["ws/far/q.ty = pub fn f() {}\n", "ws/sub/pkg -> ../far"])?;
     files.write("ws/sub/b.ty", EMPTY)?;
     files.write("ws/sub/real.ty", "")?;
+    files.write("ws/sub/other.ty", "")?;
     files.link("ws/sub/p.ty", "real.ty")?;
     let play = start_in(files, ["ws", "ws/sub"], ["sub/b.ty"], True);
     play.put("ws/sub/b.ty", 1, EMPTY);
@@ -207,7 +302,7 @@ fn never_agree(files: Files) -> Result<None, str> {
     let told = play.told();
     want("cannot find module `p`" in told, f"the program misses the file: {told}")?;
     let (of_b, of_p) = (root_of(play, "ws/sub/b.ty"), root_of(play, "ws/sub/p.ty"));
-    want(files.path("ws/sub/pkg/q.ty") in of_p.missing, "and the file misses the module")?;
+    want_text(missed(play, "ws/sub/p.ty"), "pkg.q", "and the file misses the module")?;
     let before = (of_b.last_change, of_p.last_change);
     play.put("ws/sub/p.ty", 2, own + "\n");
     let _ = play.told();
@@ -215,7 +310,14 @@ fn never_agree(files: Files) -> Result<None, str> {
     let after = of_p.last_change;
     play.put("ws/sub/b.ty", 3, "import p;\nimport pkg.q;\nfn main() {}\n");
     let _ = play.told();
-    return want(of_p.last_change == after, "and so is the file");
+    want(of_p.last_change == after, "and so is the file")?;
+    # Without anything missing, not even news are a reason, although its name leads nowhere.
+    play.put("ws/sub/p.ty", 3, "pub fn f() {}\n");
+    let _ = play.told();
+    let again = of_p.last_change;
+    play.put("ws/sub/b.ty", 4, "import pkg.q;\nimport other;\nfn main() {}\n");
+    let _ = play.told();
+    return want(of_p.last_change == again, "nor is the open file by its name");
 }
 
 pub fn run_lsp_wake_self_test() {
@@ -223,8 +325,11 @@ pub fn run_lsp_wake_self_test() {
         "a module that was missing",
         "an open file that takes over",
         "ways to a module that is missing",
-        "a file that is its own module",
+        "a program that is gone",
+        "one file by many names",
         "a module that is gone",
+        "a file that is as before",
+        "two that look at once",
         "roots that never agree",
     ];
     for i in range(len(labels)) {
@@ -239,7 +344,10 @@ fn with_files(files: Files, test: int) -> Result<None, str> {
         1 => { return successor(files); }
         2 => { return many_ways(files); }
         3 => { return own_file(files); }
-        4 => { return gone_for_others(files); }
+        4 => { return same_file(files); }
+        5 => { return gone_for_others(files); }
+        6 => { return as_before(files); }
+        7 => { return two_at_once(files); }
         _ => { return never_agree(files); }
     }
 }

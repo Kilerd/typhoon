@@ -25,6 +25,7 @@ pub(super) fn tests() -> Vec<Test> {
         a_module_that_is_gone_is_gone_for_all,
         a_link_that_leads_elsewhere_does_so_for_all,
         a_module_that_has_come_is_there_for_all,
+        a_file_with_two_names_is_gone_and_back_for_both,
         places_in_other_files_are_never_old_ones,
         names_in_another_case_are_as_the_volume_has_them,
         a_session_works_on_a_terminal,
@@ -378,6 +379,35 @@ fn a_module_that_has_come_is_there_for_all(compiler: &Compiler) {
 
     files.write("u.ty", "pub fn f() {}\n");
     client.change(&files.uri("a.ty"), 2, "fn main() {}\n");
+    client.expect(&files.base(), &[]);
+    client.stop();
+}
+
+/// One program calls it by a link, which leads nowhere for a while. Only the
+/// other one is ever changed when the file goes and when it comes.
+fn a_file_with_two_names_is_gone_and_back_for_both(compiler: &Compiler) {
+    let main = |name: &str| format!("import {name};\n\nfn main() {{\n    {name}.f();\n}}\n");
+    let (empty, module) = ("fn main() {}\n", "pub fn f() {}\n");
+    let files = Files::new(&[("a.ty", empty), ("b.ty", &main("v")), ("u.ty", module)]);
+    symlink("u.ty", files.root.join("v.ty")).expect("a link");
+    let mut client = files.start(compiler, &["a.ty", "b.ty"]);
+    let (a, b) = (files.uri("a.ty"), files.uri("b.ty"));
+    client.open(&a, 1, empty);
+    client.open(&b, 1, &main("v"));
+    client.expect(&files.base(), &[]);
+
+    fs::remove_file(files.root.join("u.ty")).expect("remove the file");
+    client.change(&a, 2, &main("u"));
+    let missing = "a.ty@2: 0:7 cannot find module `u`";
+    let broken = |version: i64| {
+        format!("b.ty@{version}: 0:7 cannot read module `v`: it is a broken symbolic link")
+    };
+    client.expect(&files.base(), &[missing, &broken(1)]);
+    client.change(&b, 2, &format!("{}\n", main("v")));
+    client.expect(&files.base(), &[missing, &broken(2)]);
+
+    files.write("u.ty", module);
+    client.change(&a, 3, &format!("{}\n", main("u")));
     client.expect(&files.base(), &[]);
     client.stop();
 }

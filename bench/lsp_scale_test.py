@@ -7,6 +7,7 @@ They are about compilers and servers that hang or lie, and need no real one.
 import json
 import os
 import pathlib
+import shlex
 import tempfile
 import time
 import unittest
@@ -19,8 +20,8 @@ class WithScripts(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        # A word that is in every diagnostic may be in a path as well.
-        self.directory = pathlib.Path(scratch.name).resolve() / "severity"
+        # A word that is in every diagnostic may be in a path as well, and so may a quote.
+        self.directory = pathlib.Path(scratch.name).resolve() / "o'neil $HOME severity"
         self.directory.mkdir()
 
     def script(self, name, text):
@@ -39,7 +40,7 @@ class Hanging(WithScripts):
         self.alive = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         self.addCleanup(os.close, self.alive)
         self.start = time.monotonic()
-        self.waits = f"exec 3> '{path}'\necho started >&3\nsleep 20 &\nwait"
+        self.waits = f"exec 3> {shlex.quote(str(path))}\necho started >&3\nsleep 20 &\nwait"
 
     def assert_nobody_left(self):
         """That everything has ended long before it would by itself."""
@@ -76,31 +77,55 @@ class Lying(WithScripts):
         with self.assertRaisesRegex(Failure, "exit code 3"):
             lsp_scale.build(Deadline(10), self.script("typhoon", "exit 3"), self.directory)
 
-    def labels(self, found, uri, sent):
+    def labels(self, found, last):
         """What comes of it when a program has `found` so many diagnostics for each of two
-        roots, and says that it has sent so many for `uri`."""
-        params = {"uri": uri, "diagnostics": [{"severity": 1, "message": "severity"}] * sent}
-        text = json.dumps({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params})
-        (self.directory / "sent").write_text(text + "\n")
-        program = self.script("labels", f"echo 5000000 {found} {found}\ncat '{self.directory}/sent'\ncat")
+        roots, and `last` is its last message."""
+        sent = self.directory / "sent"
+        sent.write_text(last + "\n")
+        program = self.script("labels", f"echo 5000000 {found} {found}\ncat {shlex.quote(str(sent))}\ncat")
         return lsp_scale.labels(Deadline(10), program, 3, self.directory)[0]
 
+    def told(self, uri, diagnostics, method="textDocument/publishDiagnostics"):
+        return json.dumps({"jsonrpc": "2.0", "method": method, "params": {"uri": uri, "diagnostics": diagnostics}})
+
     def test_labels_are_counted(self):
-        uri = (self.directory / "u.ty").as_uri()
-        self.assertEqual(self.labels(3, uri, 3), 0.005)
-        for found, about, sent, why in [
-            (2, uri, 3, "diagnostics, not"),
-            (3, uri, 2, "2 diagnostics were sent"),
-            (3, uri, 4, "4 diagnostics were sent"),
-            (3, uri.replace("u.ty", "a.ty"), 3, "a.ty, not 3"),
+        uri, other = ((self.directory / name).as_uri() for name in ("u.ty", "a.ty"))
+        item = {"severity": 1, "message": "severity"}
+        self.assertEqual(self.labels(3, self.told(uri, [item] * 3)), 0.005)
+        for found, last, why in [
+            (2, self.told(uri, [item] * 3), "2, 2. diagnostics, not"),
+            (3, self.told(uri, [item] * 2), "2 diagnostics were sent"),
+            (3, self.told(uri, [item] * 4), "4 diagnostics were sent"),
+            (3, self.told(other, [item] * 3), "a.ty, not 3 for"),
+            (3, self.told(uri, [item] * 3, "$/other"), "not about any"),
+            (3, self.told(uri, "abc"), "not about any"),
+            (3, "", "no message"),
+            (3, "[1", "no message"),
         ]:
-            with self.assertRaisesRegex(Failure, why):
-                self.labels(found, about, sent)
+            with self.subTest(last), self.assertRaisesRegex(Failure, why):
+                self.labels(found, last)
 
     def test_only_diagnostics_are(self):
-        for message in [b"", b"no JSON", b"[]", b"{}", b'{"params":{"uri":"a"}}', b'{"params":{"diagnostics":[]}}']:
-            with self.assertRaisesRegex(Failure, "not about any diagnostics"):
-                lsp_scale.check_sent(message, "a", 0)
+        item = {"severity": 1, "message": "here"}
+        lsp_scale.check_sent(json.loads(self.told("a", [item] * 3)), "a", 3)
+        lsp_scale.check_sent(json.loads(self.told("a", [])), "a", 0)
+        for told in [
+            [],
+            {},
+            None,
+            {"params": {"uri": "a", "diagnostics": [item] * 3}},
+            json.loads(self.told("a", [item] * 3, "$/other")),
+            json.loads(self.told("a", "abc")),
+            json.loads(self.told("a", {"x": 1, "y": 2, "z": 3})),
+            json.loads(self.told("a", {})),
+            json.loads(self.told("a", [1, 2, 3])),
+            json.loads(self.told("a", None)),
+            json.loads(self.told(None, [item] * 3)),
+            {"method": "textDocument/publishDiagnostics", "params": [item] * 3},
+            {"method": "textDocument/publishDiagnostics"},
+        ]:
+            with self.subTest(told), self.assertRaisesRegex(Failure, "not about any diagnostics"):
+                lsp_scale.check_sent(told, "a", 3)
 
 
 if __name__ == "__main__":

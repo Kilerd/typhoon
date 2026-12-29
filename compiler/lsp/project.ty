@@ -20,7 +20,7 @@ import support.nofollow;
 import support.nofollow.InspectResult;
 import support.path as path_util;
 
-pub const SUFFIX: str = ".ty";
+const SUFFIX: str = ".ty";
 
 # A program that the client named in `initializationOptions.entries`.
 pub struct Entry {
@@ -209,14 +209,6 @@ fn candidates(logical: str, boundary: str) -> list<Placement> {
         out.append(Placement(dir=dir, module_path=module_path));
     }
     return out;
-}
-
-# The directories that the imports of `root` may be found in, by now or later on.
-pub fn import_dirs(root: Root) -> list<str> {
-    if root.kind != RootKind.File {
-        return [path_util.parent(root.logical)];
-    }
-    return [place.dir for place in candidates(root.logical, root.boundary)];
 }
 
 # Whether an `import` can have `name` in its path.

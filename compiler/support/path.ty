@@ -144,26 +144,72 @@ pub fn is_within(dir: str, p: str) -> bool {
     return if dir == "/" { p.startswith("/") } else { p.startswith(f"{dir}/") };
 }
 
+# Where each name of the path `raw` ends.
+fn ends_of_names(raw: bytes) -> list<int> {
+    let ends: list<int> = [];
+    for i in range(len(raw)) {
+        if raw[i] != 0x2F and (i + 1 == len(raw) or raw[i + 1] == 0x2F) {
+            ends.append(i + 1);
+        }
+    }
+    return ends;
+}
+
+# What `path_key` finds out about a path.
+pub struct Located {
+    key: str
+    # Where the path is there no longer: a part of it, up to the first name that does not
+    # exist, and the key of that. Both are "" if it is there as a whole.
+    gone: str
+    gone_key: str
+}
+
 # The one name of the file at the absolute path `p`: the path without any symbolic link.
 # What does not exist yet keeps its name, below the directory where it would be. An error
 # means that it cannot be found out, for example without permission.
 pub fn path_key(p: str) -> Result<str, str> {
-    let mut known = p;
-    let missing: list<str> = [];
-    while True {
-        let found = fs.canonicalize(known);
+    return Ok(locate(p)?.key);
+}
+
+pub fn locate(p: str) -> Result<Located, str> {
+    let whole = fs.canonicalize(p);
+    if whole is Ok {
+        return Ok(Located(key=whole, gone="", gone_key=""));
+    }
+    if not whole.not_found() {
+        return Err(whole.message());
+    }
+    # The way to something that is there is there as well. So the first `there` names are,
+    # `gone` of them are not, and the last directory that is lies between. It is nearly
+    # always the next one, so each step goes up twice as far as the one before until there
+    # is something, and then to the middle.
+    let raw = p.encode();
+    let ends = ends_of_names(raw);
+    let mut key = "/";
+    let mut there = 0;
+    let mut gone = len(ends);
+    let mut step = 1;
+    while there + 1 < gone {
+        let at = if there == 0 and gone - step > 0 { gone - step } else { (there + gone) // 2 };
+        let found = fs.canonicalize(raw[:ends[at - 1]].decode_lossy());
         if found is Ok {
-            let mut key = found;
-            for i in range(len(missing) - 1, -1, -1) {
-                key = join(key, missing[i]);
-            }
-            return Ok(key);
-        }
-        if not found.not_found() or parent(known) == "" {
+            key = found;
+            there = at;
+        } else if found.not_found() {
+            gone = at;
+            step *= 2;
+        } else {
             return Err(found.message());
         }
-        missing.append(file_name(known));
-        known = parent(known);
     }
-    return Err("not found");
+    let mut gone_key = "";
+    for i in range(there, len(ends)) {
+        let start = if i == 0 { 0 } else { ends[i - 1] };
+        key = join(key, raw[start:ends[i]].decode_lossy().replace("/", ""));
+        if i == there {
+            gone_key = key;
+        }
+    }
+    let gone = if there < len(ends) { raw[:ends[there]].decode_lossy() } else { "" };
+    return Ok(Located(key=key, gone=gone, gone_key=gone_key));
 }

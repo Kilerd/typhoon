@@ -224,14 +224,20 @@ fn removed_module(files: Files) -> Result<None, str> {
     play.put("a.ty", 7, main_with("u", "u.f()"));
     let _ = play.told();
 
-    files.remove("u.ty")?;
-    play.put("a.ty", 8, main_with("u", "u.f()") + "\n");
     # The other one is due already, and is not put off by what this one finds.
+    files.write("u.ty", body("third"))?;
+    play.put("a.ty", 8, main_with("u", "u.f()") + "\n");
     of_b.mark(5);
     let _ = play.session.check(play.session.jobs.all()[0], 1000);
     want(of_b.last_change == 5, "it is checked when it is due")?;
+    let _ = play.told();
+    files.remove("u.ty")?;
+    play.put("a.ty", 9, main_with("u", "u.f()"));
+    of_b.mark(5);
+    let _ = play.session.check(play.session.jobs.all()[0], 1000);
+    want(of_b.last_change == 5, "nor by what is gone")?;
     let missing = "0:7 cannot find module `u`";
-    want_text(play.told(), f"a.ty@8: {missing} => b.ty: {missing}\nu.ty: ", "gone for both")?;
+    want_text(play.told(), f"a.ty@9: {missing} => b.ty: {missing}\nu.ty: ", "gone for both")?;
     return want(files.path("u.ty") not in play.session.ledger.disk, "and forgotten");
 }
 

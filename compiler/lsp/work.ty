@@ -39,10 +39,14 @@ pub struct Root {
     # The files of the last check, by `Document.id()`. Before the first one it is a guess:
     # its own file. `Work.set_loaded` changes it.
     loaded: set<str>
-    # The path at which each of them was found, and its id, and the paths where an
-    # `import` has looked for a module in vain. See `Outcome`.
+    # The path at which each of them was found, and its id, and what was looked for and not
+    # found. See `Outcome`.
     paths: dict<str, str>
     missing: set<str>
+    # The number of `Session.findings` that it takes into account, and whether it is to be
+    # checked because something that it had found was not there.
+    aware: int
+    is_in_doubt: bool
     dirty: bool
     # Times in nanoseconds, meaningful while it is dirty: of the first change since the
     # last check, and of the latest one.
@@ -66,6 +70,8 @@ impl Root {
             loaded={own},
             paths=paths,
             missing=set(),
+            aware=0,
+            is_in_doubt=False,
             dirty=False,
             first_dirty=0,
             last_change=0,
@@ -149,6 +155,15 @@ impl Work {
         }
     }
 
+    # Marks these, but for those that are to be checked anyway: it would take even longer.
+    pub fn wake(self, roots: list<Root>, now: int) {
+        for root in roots {
+            if not root.dirty {
+                root.mark(now);
+            }
+        }
+    }
+
     # The content of the file `id` has changed.
     pub fn mark_loading(self, id: str, now: int) {
         for root in self.all() {
@@ -163,38 +178,24 @@ impl Work {
         return [root for root in self.all() if id in root.loaded and root.id != but.id];
     }
 
+    # The roots that have looked for something in vain.
+    pub fn missing_any(self) -> list<Root> {
+        return [root for root in self.all() if len(root.missing) > 0];
+    }
+
     # Whether a program has loaded the file `id`.
     pub fn is_covered(self, id: str) -> bool {
         return id in self.covered;
     }
 
-    # The other roots that have looked for a module at one of `paths` in vain.
-    pub fn others_missing(self, paths: set<str>, but: Root) -> list<Root> {
-        let out: list<Root> = [];
+    # Whether there is nothing to check, now or later.
+    pub fn is_idle(self) -> bool {
         for root in self.all() {
-            if root.id == but.id {
-                continue;
-            }
-            for path in root.missing {
-                if path in paths {
-                    out.append(root);
-                    break;
-                }
+            if root.dirty {
+                return False;
             }
         }
-        return out;
-    }
-
-    # The files that the roots have found at `path`, by id. It is more than one if some of
-    # them have not looked for a while.
-    pub fn found_at(self, path: str) -> set<str> {
-        let out: set<str> = set();
-        for root in self.all() {
-            if path in root.paths {
-                out.add(root.paths[path]);
-            }
-        }
-        return out;
+        return True;
     }
 
     # Whether a check that is still to come will say something about the file `id`.

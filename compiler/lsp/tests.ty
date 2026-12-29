@@ -245,6 +245,18 @@ fn path_key_cases(files: Files) -> Result<None, str> {
     want_text(key_of(files.path("alias/a.ty")), f"{real}/a.ty", "through a linked directory")?;
     want_text(key_of(files.path("alias/b.ty")), f"{real}/a.ty", "a link through a linked directory")?;
     want_text(key_of(files.path("alias/x/y/z.ty")), f"{real}/x/y/z.ty", "directories that do not exist")?;
+    for depth in range(40) {
+        let below = "/".join([f"n{i}" for i in range(depth)] + ["z.ty"]);
+        want_text(key_of(files.path(f"alias/{below}")), f"{real}/{below}", f"{depth} directories that do not")?;
+        want_text(key_of(f"/no such/{below}"), f"/no such/{below}", f"{depth} of them below none that does")?;
+    }
+    let far = path_util.locate(files.path("alias/x/y/z.ty"))?;
+    want_text(f"{far.gone} {far.gone_key}", files.path(f"alias/x {real}/x"), "what is not there")?;
+    let near = path_util.locate(files.path("alias/b.ty"))?;
+    want_text(near.gone + near.gone_key, "", "nothing if it is there")?;
+    want_text(key_of(files.path("alias//x///z.ty")), f"{real}/x/z.ty", "more slashes than needed")?;
+    want_text(key_of("/no such directory"), "/no such directory", "directly in the root")?;
+    want_text(key_of(files.path("alias/b.ty/x/y.ty")), f"{real}/a.ty/x/y.ty", "below a file")?;
     want_text(key_of(files.path("alias/gone.ty")), f"{real}/gone.ty", "a broken link")?;
     want(key_of(files.path("loop/a.ty")).startswith("error: canonicalize "), "a link to itself")?;
     return want_text(key_of("/"), "/", "the root");
@@ -338,6 +350,7 @@ fn overlay_cases(files: Files) -> Result<None, str> {
     open[files.path("ws/dir/b.ty")] = "open b";
     open[files.path("ws/new/deep/c.ty")] = "open c";
     open[files.path("ws/dir/d.ty")] = "open d";
+    open[files.path("ws/dir/fresh/deep/e.ty")] = "open e";
     open[files.path("ws/broken")] = "a file now";
     open[files.path("out/secret.ty")] = "open secret";
     let both = SourceProvider.Overlay(OverlayProvider.new(ProjectDisk.new(files.path("ws")), open));
@@ -348,7 +361,12 @@ fn overlay_cases(files: Files) -> Result<None, str> {
     )?;
     want_text(names(both, files.path("ws/new")), "deep/", "a directory that is not on disk")?;
     want_text(names(both, files.path("ws/new/deep")), "c.ty", "one inside it")?;
-    want_text(names(both, files.path("ws/linked")), "b.ty d.ty", "open files in a linked directory")?;
+    want_text(names(both, files.path("ws/linked")), "b.ty d.ty fresh/", "open files in a linked directory")?;
+    # The one further down tells that the one above it is not there, either.
+    want_text(names(both, files.path("ws/linked/fresh/deep")), "e.ty", "a new directory in there")?;
+    want_text(names(both, files.path("ws/linked/fresh")), "deep/", "and the one above")?;
+    want_text(names(both, files.path("ws/linked/fresh/other")), "error: not found", "and one that nobody has")?;
+    want_text(read_text(both, files.path("ws/linked/fresh/deep/e.ty")), "open e", "and the file")?;
     want_text(names(both, files.path("ws/other")), "error: not found", "a directory nobody has")?;
 
     want_text(read_text(both, files.path("ws/a.ty")), "open a", "an open file")?;

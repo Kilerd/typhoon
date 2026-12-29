@@ -22,7 +22,6 @@ import sema.pipeline;
 import sema.pipeline.CheckOptions;
 import stdsrc.mod.StdSources;
 import support.path as path_util;
-import support.sets;
 
 # How every file of the standard library is called.
 const STD: str = "<std>/";
@@ -33,8 +32,7 @@ pub struct Outcome {
     # Which file each path was that was loaded, by the same. Without the file of a `File`
     # itself: that is the open document, and says nothing about what is at the path.
     paths: dict<str, str>
-    # The paths where a module that an `import` names could be, but cannot be read. Each is
-    # there as it is written and without links, as another root may get there another way.
+    # What an `import` names that cannot be found or read, or the path of the root itself.
     missing: set<str>
     # How many diagnostics that is, before any limit.
     found: int
@@ -104,7 +102,7 @@ impl Run {
     fn check(self) -> Result<None, str> {
         let modules = self.load()?;
         if self.diags.has_errors() {
-            self.find_missing(modules);
+            self.missing = self.unresolved(modules);
             return Ok(None);
         }
         let options = CheckOptions(
@@ -115,35 +113,19 @@ impl Run {
         return Ok(None);
     }
 
-    fn find_missing(self, modules: list<ParsedModule>) {
-        if self.root.kind == RootKind.Text {
-            return;
-        }
-        let dirs = project.import_dirs(self.root);
-        for parsed in modules {
-            for item in parsed.module.imports {
-                if item.kind != ImportKind.Unresolved {
-                    continue;
-                }
-                # The last name can be that of an item.
-                let path = item.path.text().replace(".", "/");
-                for dir in dirs {
-                    self.miss(path_util.join(dir, f"{path}{project.SUFFIX}"));
-                    let above = path_util.parent(path);
-                    if above != "" {
-                        self.miss(path_util.join(dir, f"{above}{project.SUFFIX}"));
+    fn unresolved(self, modules: list<ParsedModule>) -> set<str> {
+        let out: set<str> = set();
+        # A document that is no file does not look for any.
+        if self.root.kind != RootKind.Text {
+            for parsed in modules {
+                for item in parsed.module.imports {
+                    if item.kind == ImportKind.Unresolved {
+                        out.add(item.path.text());
                     }
                 }
             }
         }
-    }
-
-    fn miss(self, path: str) {
-        self.missing.add(path);
-        let key = path_util.path_key(path);
-        if key is Ok {
-            self.missing.add(key);
-        }
+        return out;
     }
 
     # Which file each source is.
@@ -199,13 +181,11 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
     }
     let files: dict<str, Contribution> = {};
     let paths: dict<str, str> = {};
-    let there: set<str> = set();
     let ended = run.check();
     let notes = run.files.disk.notes;
     if ended is Err {
         notes.append(f"cannot read {root.label}: {ended}");
-        run.miss(root.logical);
-        return Outcome(files=files, paths=paths, missing=run.missing, found=0, dir=run.dir, notes=notes);
+        return Outcome(files=files, paths=paths, missing={root.logical}, found=0, dir=run.dir, notes=notes);
     }
     let table = run.table();
     let mut entry = "";
@@ -218,8 +198,6 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
             entry = id;
         }
         let path = run.sources.files[i].name;
-        there.add(path);
-        there.add(id);
         if root.kind != RootKind.Text and path not in run.files.pinned {
             paths[path] = id;
         }
@@ -233,7 +211,5 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
         files[id].items.append(item);
     }
     let found = len(run.diags.items);
-    # The `import` that closes a cycle leads to none either, but to a file that is there.
-    let missing = sets.set_str_difference(run.missing, there);
-    return Outcome(files=files, paths=paths, missing=missing, found=found, dir=run.dir, notes=notes);
+    return Outcome(files=files, paths=paths, missing=run.missing, found=found, dir=run.dir, notes=notes);
 }

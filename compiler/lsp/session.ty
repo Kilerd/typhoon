@@ -28,20 +28,13 @@ fn is_late(known: int | None, version: int | None) -> bool {
     return if version is None { False } else { version <= known };
 }
 
-# Those that are to be checked anyway are left alone, or it would take even longer.
-fn wake(roots: list<Root>, now: int) {
-    for root in roots {
-        if not root.dirty {
-            root.mark(now);
-        }
-    }
-}
-
 pub struct Session {
     docs: Documents
     jobs: Work
     project: Project
     ledger: Ledger
+    # How many checks have found other modules than the check of the same root before.
+    findings: int
     std_sources: StdSources
     # Messages for the client, in order.
     outbox: list<str>
@@ -57,6 +50,7 @@ impl Session {
             jobs=Work.new(),
             project=project,
             ledger=Ledger.new(with_related, with_version),
+            findings=0,
             std_sources=StdSources.production(),
             outbox=[],
             notes=[],
@@ -126,61 +120,74 @@ impl Session {
             files.add(id);
             loaded.add(id);
         }
-        self.wake_others(root, outcome, now);
+        self.take_over(root, outcome, now);
         self.jobs.set_loaded(root, loaded);
-        root.paths = outcome.paths;
-        root.missing = outcome.missing;
         let mut dropped: set<str> = set();
         if root.kind == RootKind.Entry {
             dropped = self.drop_roots(self.project.match_documents(self.docs, self.jobs, now));
+        }
+        if self.jobs.is_idle() {
+            self.look_around(now);
         }
         self.publish(sets.set_str_union(files, dropped));
         let from_dir = if root.kind == RootKind.Text { "" } else { f" from {outcome.dir}" };
         return f"{root.label}{from_dir}: {len(outcome.files)} files, {outcome.found} diagnostics";
     }
 
-    # Takes over what `root` has found, and marks the other roots that this concerns.
-    # Nobody has said that anything is different on disk, so they do not know.
-    fn wake_others(self, root: Root, outcome: Outcome, now: int) {
-        # That it does not import something any more says nothing about what is there.
-        for path in root.paths {
-            if outcome.paths.get(path) != root.paths[path] {
-                self.tell_moved(path, root.paths[path], root, now);
-            }
-        }
-        for path in outcome.missing {
-            for id in self.jobs.found_at(path) {
-                self.tell_moved(path, id, root, now);
-            }
-        }
+    # Takes over what `root` has found. When a file has another text by now, the other roots
+    # that have it are to be checked as well.
+    fn take_over(self, root: Root, outcome: Outcome, now: int) {
         for id in self.ledger.record(root.id, outcome.files) {
-            wake(self.jobs.others_with(id, root), now);
+            self.jobs.wake(self.jobs.others_with(id, root), now);
         }
-        let news: set<str> = set();
-        for path in outcome.paths {
-            let id = outcome.paths[path];
-            if root.paths.get(path) != id {
-                news.add(path);
-                news.add(id);
-            }
+        if not sets.dict_str_str_eq(root.paths, outcome.paths) or not sets.set_str_eq(root.missing, outcome.missing) {
+            self.findings += 1;
+        } else if root.is_in_doubt {
+            # It has come back already. Whoever has missed it meanwhile may still do so.
+            self.jobs.wake(self.jobs.missing_any(), now);
         }
-        wake(self.jobs.others_missing(news, root), now);
+        root.paths = outcome.paths;
+        root.missing = outcome.missing;
+        root.aware = self.findings;
+        root.is_in_doubt = False;
     }
 
-    # Marks the other roots that have the file `id` if it is not what is at `path` any more,
-    # or not as they have it.
-    fn tell_moved(self, path: str, id: str, root: Root, now: int) {
-        let others = self.jobs.others_with(id, root);
-        if len(others) == 0 or not self.has_moved(path, id) {
-            return;
-        }
-        for other in others {
-            # When one of them finds it there again, that is news to the others.
-            if other.paths.get(path) == id {
-                let _ = other.paths.pop(path);
+    # Marks the roots that may be wrong about the disk by now. When one of them finds other
+    # modules than before, somebody may have moved files about, and not every client tells.
+    # Whether two roots mean the same file is hard to say, with links that may lead nowhere
+    # for a while, so nothing is guessed from what was found: everything that another root
+    # has read is compared with the disk, and what misses a module looks for it again.
+    #
+    # That is done once everything is checked, not after each check. It comes to an end,
+    # since a root that finds what it did before does not count.
+    fn look_around(self, now: int) {
+        let seen: dict<str, str> = {};
+        for root in self.jobs.all() {
+            if root.aware == self.findings {
+                continue;
+            }
+            root.aware = self.findings;
+            root.is_in_doubt = self.is_outdated(root, seen);
+            if root.is_in_doubt or len(root.missing) > 0 {
+                root.mark(now);
             }
         }
-        wake(others, now);
+    }
+
+    # Whether `root` has read anything that is not there any more, or not as it was. `seen`
+    # has what is right for another root already: a path, and the id of the file there.
+    fn is_outdated(self, root: Root, seen: dict<str, str>) -> bool {
+        for path in root.paths {
+            let id = root.paths[path];
+            if seen.get(path) == id {
+                continue;
+            }
+            if self.has_moved(path, id) {
+                return True;
+            }
+            seen[path] = id;
+        }
+        return False;
     }
 
     fn has_moved(self, path: str, id: str) -> bool {

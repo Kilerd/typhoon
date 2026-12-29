@@ -9,6 +9,7 @@ import lsp.project;
 import lsp.project.Project;
 import lsp.session.Session;
 import lsp.tests_support.Files;
+import lsp.tests_support.check_int;
 import lsp.tests_support.check_text;
 import lsp.tests_support.check_true;
 import lsp.uri;
@@ -20,12 +21,12 @@ pub fn settle(session: Session) {
     let mut now = 1000000 * work.NS_PER_MS;
     let mut checks = 0;
     while True {
-        checks += 1;
-        check_true(checks < 100, "two roots mark each other for ever");
         let root = session.jobs.next(now);
         if root is None {
             return;
         }
+        checks += 1;
+        check_true(checks <= 10 * len(session.jobs.all()), "roots mark each other for ever");
         let _ = session.check(root, now);
         now += work.MAX_STALE_MS * work.NS_PER_MS;
     }
@@ -102,6 +103,9 @@ impl Play {
         settle(self.session);
         let later = sent(self.session, self.files);
         check_books(self.session);
+        for root in self.session.jobs.all() {
+            check_int(root.aware, self.session.findings, f"what {root.label} takes into account");
+        }
         return f"{at_once} => {later}";
     }
 }

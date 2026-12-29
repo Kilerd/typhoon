@@ -24,6 +24,11 @@ pub struct ProjectDisk {
     # Paths that were asked for, and the same without links; `None` for one that leads
     # out of the boundary.
     resolved: dict<str, str | None>
+    # The last of them that was found not to exist, up to the first name that does not, and
+    # the same without links. What is below is not asked for again: an open file that was
+    # never saved may be far down, and its imports are looked for in every directory above.
+    gone: str
+    gone_key: str
     # What was left out of a listing, and why.
     notes: list<str>
 }
@@ -51,7 +56,7 @@ impl ProjectDisk {
     pub fn new(boundary: str) -> Self {
         let resolved: dict<str, str | None> = {};
         let notes: list<str> = [];
-        return ProjectDisk(boundary=boundary, resolved=resolved, notes=notes);
+        return ProjectDisk(boundary=boundary, resolved=resolved, gone="", gone_key="", notes=notes);
     }
 
     # The absolute `path` without links, or why it is not to be read.
@@ -63,13 +68,25 @@ impl ProjectDisk {
             let known = self.resolved[path];
             return if known is None { Err(LINK_OUT) } else { Ok(known) };
         }
-        let key = path_util.path_key(path)?;
-        if not path_util.is_within(self.boundary, key) {
+        if self.is_gone(path) {
+            return Ok(self.gone_key + path[len(self.gone):]);
+        }
+        let found = path_util.locate(path)?;
+        if not path_util.is_within(self.boundary, found.key) {
             self.resolved[path] = None;
             return Err(LINK_OUT);
         }
-        self.resolved[path] = key;
-        return Ok(key);
+        if found.gone != "" {
+            self.gone = found.gone;
+            self.gone_key = found.gone_key;
+        }
+        self.resolved[path] = found.key;
+        return Ok(found.key);
+    }
+
+    # Whether it is known that nothing is at `path`.
+    fn is_gone(self, path: str) -> bool {
+        return self.gone != "" and path_util.is_within(self.gone, path);
     }
 
     # The text of the file at the absolute `path`.
@@ -98,6 +115,9 @@ impl ProjectDisk {
     pub fn list(self, path: str) -> Result<list<ListEntry>, str> {
         if not path_util.is_within(self.boundary, path) {
             return Err(OUTSIDE);
+        }
+        if self.is_gone(path) {
+            return Err("not found");
         }
         let mut dir = path;
         let mut entries = list_twice(dir)?;

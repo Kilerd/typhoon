@@ -30,6 +30,18 @@ pub fn dict_str_int_eq(a: dict<str, int>, b: dict<str, int>) -> bool {
     return True;
 }
 
+pub fn dict_str_str_eq(a: dict<str, str>, b: dict<str, str>) -> bool {
+    if len(a) != len(b) {
+        return False;
+    }
+    for k in a {
+        if b.get(k) != a[k] {
+            return False;
+        }
+    }
+    return True;
+}
+
 pub fn set_str_eq(a: set<str>, b: set<str>) -> bool {
     if len(a) != len(b) {
         return False;
