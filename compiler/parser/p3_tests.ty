@@ -437,6 +437,8 @@ fn test_statements_are_skipped() {
         ("return a\n+ b, 1\nif c => { b c }", "return", block),
         ("for a in b {}, 1 2 => {}", "for", pattern),
         ("while a {}, 1 2 => {}", "while", pattern),
+        ("while n in {1, 2} {}, 1 2 => {}", "while", pattern),
+        ("for k in {\"a\": 1} {}, 1 2 => {}", "for", pattern),
         ("for a in b\n.c {}, 1 2 => {}", "for", pattern),
         ("break, 1\n| 3 => a, 1 2 => {}", "break", pattern),
         ("return a\n+ b, 1 2 => {}", "return", pattern),

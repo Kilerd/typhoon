@@ -419,8 +419,10 @@ fn find_next_arm(p: Parser, blocks: bool) -> bool | None {
         return False;
     }
     let mut depth = 0;
-    # Whether the next `{` opens a block, and not a `dict` or a `set`.
-    let mut block = p.at(TokenKind.LBrace) or p.at(TokenKind.For) or p.at(TokenKind.While);
+    # Whether the next `{` opens a block, and not a `dict` or a `set`. The header of a loop may hold
+    # those too, but no `,` comes after them.
+    let in_loop = p.at(TokenKind.For) or p.at(TokenKind.While);
+    let mut block = in_loop or p.at(TokenKind.LBrace);
     for i in range(p.pos, len(p.tokens)) {
         let kind = p.tokens[i].kind;
         if depth == 0 {
@@ -445,7 +447,7 @@ fn find_next_arm(p: Parser, blocks: bool) -> bool | None {
                         p.pos = i + 2;
                         return False;
                     }
-                    block = False;
+                    block = in_loop;
                 }
             }
             TokenKind.Semi => {
