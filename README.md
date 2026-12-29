@@ -479,6 +479,8 @@ nothing to install besides the compiler.
 A file is checked on its own, and needs no `main` then. Its imports are looked for
 in its directory and in those above it, up to the folder that is open. To have a
 whole program checked, list its entry file under `entries`, relative to that folder.
+That is needed when a file calls methods that another module gives to a type and does
+not import that module: on its own, such a file is reported not to have them.
 
 Neovim 0.11 or later, in `init.lua`:
 
