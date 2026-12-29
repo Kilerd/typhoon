@@ -1,4 +1,7 @@
 # UTF-8 display width, whitespace normalization, and the 2D buffer of styled text.
+#
+# A column is always a column of the terminal (`char_width`), never the index of a
+# character: a wide character takes two, and a combining mark none.
 
 import diag.style.RESET;
 import diag.style.Style;
@@ -67,6 +70,44 @@ pub fn str_width(s: str) -> int {
         i = next_i;
     }
     return total;
+}
+
+# Goes over the fewest characters of `raw` from `start` that take at least `width` columns,
+# with the marks on the last one. Returns where the next one starts and the columns taken,
+# which are more than `width` if a wide character is at the edge.
+pub fn skip_columns(raw: bytes, start: int, width: int) -> tuple<int, int> {
+    let n = len(raw);
+    let mut i = start;
+    let mut taken = 0;
+    while i < n {
+        let (cp, next_i) = decode_utf8_at(raw, i);
+        let w = char_width(cp);
+        if taken >= width and (w > 0 or taken == 0) {
+            break;
+        }
+        taken += w;
+        i = next_i;
+    }
+    return (i, taken);
+}
+
+# Goes over the most characters of `raw` from `start` that take at most `width` columns.
+# Returns where the next one starts and the columns taken, which are fewer than `width` if
+# a wide character is at the edge.
+pub fn fit_columns(raw: bytes, start: int, width: int) -> tuple<int, int> {
+    let n = len(raw);
+    let mut i = start;
+    let mut taken = 0;
+    while i < n {
+        let (cp, next_i) = decode_utf8_at(raw, i);
+        let w = char_width(cp);
+        if taken + w > width {
+            break;
+        }
+        taken += w;
+        i = next_i;
+    }
+    return (i, taken);
 }
 
 pub fn is_whitespace_cp(cp: int) -> bool {
@@ -213,21 +254,43 @@ pub fn show_escapes(s: str) -> str {
     return s.replace(chr(ESC), chr(SHOWN_ESC));
 }
 
-fn cell(cp: int, style: Style) -> tuple<int, Style> {
-    let shown = if cp == ESC { SHOWN_ESC } else { cp };
-    return (shown, style);
+# Whether the column `col` is a further one of the wide character before it.
+fn is_covered(row: list<tuple<str, Style>>, col: int) -> bool {
+    if col >= len(row) {
+        return False;
+    }
+    let (shown, _) = row[col];
+    return shown == "";
 }
 
-# Lines of cells, each a character and its style. No cell holds an ESC: only
-# `to_colored_str` writes escape sequences, so a column is the index of a cell whether the
-# output is in colour or not, and nothing in a diagnostic can be taken for its colours.
+# Puts spaces in place of the whole character that is in the column `col`.
+fn blank_char(row: list<tuple<str, Style>>, col: int) {
+    let mut start = col;
+    while is_covered(row, start) {
+        start -= 1;
+    }
+    let mut end = col + 1;
+    while is_covered(row, end) {
+        end += 1;
+    }
+    while start < end {
+        row[start] = (" ", Style.Plain);
+        start += 1;
+    }
+}
+
+# Lines of cells, one for each column, so that a column is the index of a cell whatever
+# is before it. A cell is a character, with the marks of no width that go on it, and its
+# style. A wide character is in the first of its columns, and the others have no text. No
+# cell holds an ESC: only `to_colored_str` writes escape sequences, so columns are the
+# same in colour, and nothing in a diagnostic can be taken for its colours.
 pub struct StyledBuffer {
-    lines: list<list<tuple<int, Style>>>
+    lines: list<list<tuple<str, Style>>>
 }
 
 impl StyledBuffer {
     pub fn new() -> Self {
-        let lines: list<list<tuple<int, Style>>> = [];
+        let lines: list<list<tuple<str, Style>>> = [];
         return StyledBuffer(lines=lines);
     }
 
@@ -237,33 +300,54 @@ impl StyledBuffer {
 
     fn ensure_lines(self, line: int) {
         while len(self.lines) <= line {
-            let empty: list<tuple<int, Style>> = [];
+            let empty: list<tuple<str, Style>> = [];
             self.lines.append(empty);
         }
     }
 
-    pub fn putc(self, line: int, col: int, cp: int, style: Style) {
+    # Puts `shown`, one character of `width` columns with its marks, at the column `col`.
+    # Marks alone have no width, and go on the character before `col`.
+    fn put(self, line: int, col: int, shown: str, width: int, style: Style) {
         if line < 0 or col < 0 {
             return;
         }
         self.ensure_lines(line);
         let row = self.lines[line];
-        while len(row) <= col {
-            row.append((0x20, Style.Plain));
+        while len(row) < max(col + width, 1) {
+            row.append((" ", Style.Plain));
         }
-        row[col] = cell(cp, style);
+        if width == 0 {
+            let mut at = max(col - 1, 0);
+            while is_covered(row, at) {
+                at -= 1;
+            }
+            let (marked, its_style) = row[at];
+            row[at] = (marked + shown, its_style);
+            return;
+        }
+        for i in range(width) {
+            blank_char(row, col + i);
+            row[col + i] = ("", style);
+        }
+        row[col] = (shown, style);
+    }
+
+    pub fn putc(self, line: int, col: int, cp: int, style: Style) {
+        self.puts(line, col, chr(cp), style);
     }
 
     pub fn puts(self, line: int, col: int, s: str, style: Style) {
-        let raw = s.encode();
+        let raw = show_escapes(s).encode();
         let n = len(raw);
+        let mut at = col;
         let mut i = 0;
-        let mut offset = 0;
         while i < n {
-            let (cp, next_i) = decode_utf8_at(raw, i);
-            self.putc(line, col + offset, cp, style);
-            offset += 1;
-            i = next_i;
+            let (cp, after) = decode_utf8_at(raw, i);
+            let width = char_width(cp);
+            let (end, _) = fit_columns(raw, after, 0);
+            self.put(line, at, raw[i:end].decode_lossy(), width, style);
+            at += width;
+            i = end;
         }
     }
 
@@ -276,35 +360,22 @@ impl StyledBuffer {
         }
     }
 
-    pub fn replace(self, line: int, start: int, end: int, s: str, style: Style) {
-        if start == end or line < 0 or line >= len(self.lines) {
-            return;
-        }
+    # Puts `s` in place of the characters that are wholly in the columns from `start` to
+    # `end`. Returns the columns they took: a wide character over either edge stays.
+    pub fn replace(self, line: int, start: int, end: int, s: str, style: Style) -> tuple<int, int> {
         let row = self.lines[line];
-        let row_len = len(row);
-        if start < 0 or start > row_len or end < start or end > row_len {
-            return;
+        let mut first = min(start, len(row));
+        while is_covered(row, first) {
+            first += 1;
         }
-        let next_row: list<tuple<int, Style>> = [];
-        let mut i = 0;
-        while i < start {
-            next_row.append(row[i]);
-            i += 1;
+        let mut last = min(end, len(row));
+        while is_covered(row, last) {
+            last -= 1;
         }
-        let raw = s.encode();
-        let rn = len(raw);
-        let mut j = 0;
-        while j < rn {
-            let (cp, next_j) = decode_utf8_at(raw, j);
-            next_row.append(cell(cp, style));
-            j = next_j;
-        }
-        let mut k = end;
-        while k < row_len {
-            next_row.append(row[k]);
-            k += 1;
-        }
-        self.lines[line] = next_row;
+        self.lines[line] = [row[i] for i in range(first)];
+        self.puts(line, first, s, style);
+        self.lines[line] = self.lines[line] + [row[i] for i in range(last, len(row))];
+        return (first, last);
     }
 
     pub fn to_str(self) -> str {
@@ -316,8 +387,8 @@ impl StyledBuffer {
             let m = len(row);
             let mut j = 0;
             while j < m {
-                let (cp, _) = row[j];
-                out.push_char(cp);
+                let (shown, _) = row[j];
+                out.push_str(shown);
                 j += 1;
             }
             if i + 1 < n {
@@ -348,11 +419,11 @@ impl StyledBuffer {
 
 # Writes one line, with one pair of escape sequences around neighbours that look the same.
 # The text of a label may have line breaks of its own, and no colour goes over them.
-fn push_colored(out: ByteBuf, row: list<tuple<int, Style>>, severity: Severity) {
+fn push_colored(out: ByteBuf, row: list<tuple<str, Style>>, severity: Severity) {
     let mut current = "";
-    for shown in row {
-        let (cp, style) = shown;
-        let wanted = if cp == 0x0A { "" } else { sgr(style, severity) };
+    for cell in row {
+        let (shown, style) = cell;
+        let wanted = if shown.startswith("\n") { "" } else { sgr(style, severity) };
         if wanted != current {
             if current != "" {
                 out.push_str(RESET);
@@ -360,7 +431,7 @@ fn push_colored(out: ByteBuf, row: list<tuple<int, Style>>, severity: Severity) 
             out.push_str(wanted);
             current = wanted;
         }
-        out.push_char(cp);
+        out.push_str(shown);
     }
     if current != "" {
         out.push_str(RESET);

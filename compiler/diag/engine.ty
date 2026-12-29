@@ -219,6 +219,7 @@ fn compute_snippet_margin(lines: list<layout.AnnotatedLine>, code_offset: int) -
     let inf = 1 << 60;
     let mut ws_margin = inf;
     let mut sp_left = inf;
+    let mut label_left = inf;
     let mut sp_right = 0;
     let mut lbl_right = 0;
     let mut max_line_len = 0;
@@ -235,8 +236,7 @@ fn compute_snippet_margin(lines: list<layout.AnnotatedLine>, code_offset: int) -
             let (cp, next_idx) = text.decode_utf8_at(raw, idx);
             if text.is_whitespace_cp(cp) {
                 if not has_non_ws {
-                    let step = if cp == 0x09 { 4 } else { 1 };
-                    lead_ws += step;
+                    lead_ws += text.char_width(cp);
                 }
             } else {
                 has_non_ws = True;
@@ -258,6 +258,9 @@ fn compute_snippet_margin(lines: list<layout.AnnotatedLine>, code_offset: int) -
             sp_right = max(sp_right, max(ann.start.display, ann.end.display));
             let lr_extra = if ann.has_label() { text.str_width(ann.label) + 1 } else { 0 };
             lbl_right = max(lbl_right, ann.end.display + lr_extra);
+            if not ann.is_line() {
+                label_left = min(label_left, ann.start.display);
+            }
             j += 1;
         }
         i += 1;
@@ -269,7 +272,12 @@ fn compute_snippet_margin(lines: list<layout.AnnotatedLine>, code_offset: int) -
         sp_left = 0;
     }
     let col_width = max(0, layout.DEFAULT_TERM_WIDTH - code_offset);
-    return layout.Margin.compute(ws_margin, sp_left, sp_right, lbl_right, col_width, max_line_len);
+    let margin = layout.Margin.compute(ws_margin, sp_left, sp_right, lbl_right, col_width, max_line_len);
+    if not margin.hides(label_left) {
+        return margin;
+    }
+    # A label starts in the white space before the code, so less of that is left out.
+    return layout.Margin.compute(label_left, sp_left, sp_right, lbl_right, col_width, max_line_len);
 }
 
 fn draw_bridge_multilines(

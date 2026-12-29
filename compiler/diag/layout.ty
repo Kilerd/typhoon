@@ -494,6 +494,12 @@ impl Margin {
         return self.computed_left > 0;
     }
 
+    # Whether a label that starts at the column `display` is left out, or its start is where
+    # the `...` for the start of the line may be.
+    pub fn hides(self, display: int) -> bool {
+        return self.was_cut_left() and display < self.computed_left + ELLIPSIS_PADDING;
+    }
+
     pub fn left(self, line_len: int) -> int {
         return min(self.computed_left, line_len);
     }
