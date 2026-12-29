@@ -24,7 +24,7 @@ import support.buf.ByteBuf;
 import support.lists;
 
 const NAME: str = "typhoon";
-const VERSION: str = "0.2.0";
+const VERSION: str = "0.2.1";
 const MAIN_USAGE: str = "[OPTIONS] <COMMAND>";
 
 # What a command line asks for.

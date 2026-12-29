@@ -5,9 +5,51 @@ import diag.style.Style;
 import diag.text;
 import support.buf.ByteBuf;
 
+# What stands for source that is left out, and its columns.
+const ELLIPSIS: str = "...";
+const ELLIPSIS_WIDTH: int = 3;
+
 struct PositionedAnn {
     pos: int
     ann: layout.LineAnn
+}
+
+# Where the columns of a source line are in the buffer. `offset` is how far they are moved
+# by the gutter and by what is left out at the start of the line. `cuts` are the ranges of
+# columns that are left out in the middle, each with `...` in its place.
+struct Columns {
+    offset: int
+    cuts: list<tuple<int, int>>
+}
+
+impl Columns {
+    # The place of the column `display`, which is in none of the cuts.
+    fn at(self, display: int) -> int {
+        let mut col = self.offset + display;
+        for cut in self.cuts {
+            let (start, end) = cut;
+            if display >= end {
+                col -= end - start - ELLIPSIS_WIDTH;
+            }
+        }
+        return col;
+    }
+
+    # Leaves the columns from `start` to `end` out of the source at `row`, but for a wide
+    # character over either edge, unless some of them are left out already.
+    fn cut(self, buf: text.StyledBuffer, row: int, start: int, end: int) {
+        for cut in self.cuts {
+            let (cut_start, cut_end) = cut;
+            if start < cut_end and cut_start < end {
+                return;
+            }
+        }
+        let moved = self.at(start) - start;
+        let (first, last) = buf.replace(row, start + moved, end + moved, ELLIPSIS, Style.Gutter);
+        if first < last {
+            self.cuts.append((first - moved, last - moved));
+        }
+    }
 }
 
 # The vertical line beside the source of a label that spans several lines, by its depth.
@@ -50,6 +92,8 @@ fn draw_range(buf: text.StyledBuffer, cp: int, row: int, col_from: int, col_to: 
     }
 }
 
+# Draws the source between the two margins, with `...` where they leave some of it out.
+# Returns the first column that is not left out at the start.
 pub fn draw_line(
     buf: text.StyledBuffer,
     source_str: str,
@@ -61,73 +105,46 @@ pub fn draw_line(
     margin: layout.Margin,
 ) -> int {
     let line_len = text.str_width(source_str);
-    let mut left = margin.left(line_len);
     let right = margin.right(line_len);
     let raw = source_str.encode();
-    let rn = len(raw);
-    let code_cps: list<int> = [];
-    let mut skipped = 0;
-    let mut taken = 0;
-    let mut i = 0;
-    while i < rn {
-        let (cp, next_i) = text.decode_utf8_at(raw, i);
-        let w = text.char_width(cp);
-        if skipped < left {
-            skipped += w;
-        } else {
-            taken += w;
-            if taken > right - left {
-                break;
-            }
-            code_cps.append(cp);
-        }
-        i = next_i;
-    }
-    if skipped > left {
-        left = skipped;
-    }
-    let mut start_idx = 0;
-    let mut width_taken = 0;
+    let left = margin.left(line_len);
+    let mut start = 0;
+    let mut col = code_offset;
     if margin.was_cut_left() {
-        while start_idx < len(code_cps) and width_taken < 3 {
-            width_taken += text.char_width(code_cps[start_idx]);
-            start_idx += 1;
-        }
-        buf.puts(line_offset, code_offset, "...", Style.Gutter);
+        # One step over what is left out and what is under the `...`. With a step for each,
+        # two wide characters at their ends could add up and hide the start of a label.
+        let (after, width) = text.skip_columns(raw, left + ELLIPSIS_WIDTH);
+        buf.puts(line_offset, col, ELLIPSIS, Style.Gutter);
+        start = after;
+        col += width - left;
     }
-    let mut k = start_idx;
-    while k < len(code_cps) {
-        buf.putc(line_offset, code_offset + width_taken + (k - start_idx), code_cps[k], Style.Plain);
-        k += 1;
+    let is_cut_right = line_len > right;
+    let mut room = code_offset + right - left - col;
+    if is_cut_right {
+        room -= ELLIPSIS_WIDTH;
     }
-    if line_len > right {
-        let mut char_taken = 0;
-        let mut w_tail = 0;
-        let mut r = len(code_cps) - 1;
-        while r >= 0 and w_tail < 3 {
-            w_tail += text.char_width(code_cps[r]);
-            char_taken += 1;
-            r -= 1;
-        }
-        let rem = len(code_cps) - start_idx;
-        buf.puts(line_offset, code_offset + width_taken + rem - char_taken, "...", Style.Gutter);
+    let (end, width) = text.fit_columns(raw, start, room);
+    buf.puts(line_offset, col, raw[start:end].decode_lossy(), Style.Plain);
+    if is_cut_right {
+        buf.puts(line_offset, col + width, ELLIPSIS, Style.Gutter);
     }
     buf.puts(line_offset, 0, format_line_num(line_index, max_line_num_len), Style.Gutter);
     draw_col_sep(buf, line_offset, width_offset - 2);
     return left;
 }
 
-fn leading_cols_all_ws(source_str: str, count: int) -> bool {
+# Whether the first `width` columns are white space.
+fn leading_cols_all_ws(source_str: str, width: int) -> bool {
     let raw = source_str.encode();
     let n = len(raw);
     let mut i = 0;
     let mut seen = 0;
-    while i < n and seen < count {
+    while i < n and seen < width {
         let (cp, next_i) = text.decode_utf8_at(raw, i);
         if not text.is_whitespace_cp(cp) {
             return False;
         }
-        seen += 1;
+        seen += text.char_width(cp);
         i = next_i;
     }
     return True;
@@ -210,17 +227,30 @@ fn sort_positioned_by_len(items: list<PositionedAnn>) {
     }
 }
 
-fn anns_overlap(a1: layout.LineAnn, a2: layout.LineAnn, padding: int) -> bool {
+fn anns_overlap(a1: layout.LineAnn, a2: layout.LineAnn, padding: int, columns: Columns) -> bool {
     return text.num_overlap(
-        a1.start.display,
-        a1.end.display + padding,
-        a2.start.display,
-        a2.end.display,
+        columns.at(a1.start.display),
+        columns.at(a1.end.display) + padding,
+        columns.at(a2.start.display),
+        columns.at(a2.end.display),
         False,
     );
 }
 
-fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, list<bool>, int> {
+# The columns that the message of `ann` needs right of its marks, with a space on either
+# side. What is right of a line break would be on the next line, so nothing may be there.
+fn message_room(ann: layout.LineAnn) -> int {
+    if not ann.has_label() {
+        return 0;
+    }
+    return if "\n" in ann.label { 1 << 40 } else { text.str_width(ann.label) + 2 };
+}
+
+# The rows of the messages, by where the marks are in the buffer.
+fn compute_positions(
+    anns: list<layout.LineAnn>,
+    columns: Columns,
+) -> tuple<list<PositionedAnn>, list<bool>, int> {
     let n = len(anns);
     let overlap: list<bool> = [];
     let mut z = 0;
@@ -237,11 +267,11 @@ fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, l
         let mut j = 0;
         while j < n {
             let nxt = anns[j];
-            if anns_overlap(nxt, ann, 0) and j > 1 {
+            if anns_overlap(nxt, ann, 0, columns) and j > 1 {
                 overlap[i] = True;
                 overlap[j] = True;
             }
-            if anns_overlap(nxt, ann, 0) and ann.has_label() and j > i and p == 0 {
+            if anns_overlap(nxt, ann, 0, columns) and ann.has_label() and j > i and p == 0 {
                 let same_bounds = nxt.start.display == ann.start.display
                     and nxt.start.char_col == ann.start.char_col
                     and nxt.end.display == ann.end.display
@@ -259,8 +289,7 @@ fn compute_positions(anns: list<layout.LineAnn>) -> tuple<list<PositionedAnn>, l
         let mut k = i + 1;
         while k < n {
             let nxt = anns[k];
-            let lbl_pad = if nxt.has_label() { len(nxt.label.encode()) + 2 } else { 0 };
-            let ov = anns_overlap(nxt, ann, lbl_pad);
+            let ov = anns_overlap(nxt, ann, message_room(nxt), columns);
             let end_le = nxt.end.display < ann.end.display
                 or (nxt.end.display == ann.end.display and nxt.end.char_col <= ann.end.char_col);
             let need_new = (ov and ann.has_label() and nxt.has_label())
@@ -314,8 +343,7 @@ fn draw_multiline_connectors(
     positioned: list<PositionedAnn>,
     line_offset: int,
     width_offset: int,
-    code_offset: int,
-    left: int,
+    columns: Columns,
     line_len: int,
 ) {
     let n = len(positioned);
@@ -324,7 +352,7 @@ fn draw_multiline_connectors(
         let pos = positioned[i].pos + 1;
         let ann = positioned[i].ann;
         if ann.takes_space() {
-            let col_to = max(0, code_offset + ann.start.display - left);
+            let col_to = columns.at(ann.start.display);
             draw_range(buf, 0x5F, line_offset + pos, width_offset + ann.depth, col_to, mark_style(ann));
         }
         i += 1;
@@ -335,7 +363,7 @@ fn draw_multiline_connectors(
         let ann = positioned[j].ann;
         let style = mark_style(ann);
         if pos > 1 and (ann.has_label() or ann.takes_space()) {
-            let col = max(0, code_offset + ann.start.display - left);
+            let col = columns.at(ann.start.display);
             let mut r = line_offset + 1;
             while r <= line_offset + pos {
                 buf.putc(r, col, 0x7C, style);
@@ -360,63 +388,73 @@ fn draw_multiline_connectors(
     }
 }
 
-fn draw_labels_and_underlines(
+# Whether a label starts or ends in the columns from `start` to `end`.
+fn has_label_edge(positioned: list<PositionedAnn>, start: int, end: int) -> bool {
+    for item in positioned {
+        for edge in [item.ann.start.display, item.ann.end.display] {
+            if edge >= start and edge <= end {
+                return True;
+            }
+        }
+    }
+    return False;
+}
+
+# Leaves out the middle of a label far wider than the terminal, but not the place of
+# another label.
+fn cut_long_labels(
     buf: text.StyledBuffer,
     positioned: list<PositionedAnn>,
     overlap: list<bool>,
     line_offset: int,
-    code_offset: int,
-    left: int,
+    columns: Columns,
     term_width: int,
 ) {
-    let n = len(positioned);
-    let mut i = 0;
-    while i < n {
-        let p = positioned[i].pos;
-        let ann = positioned[i].ann;
-        if ann.has_label() {
-            if p == 0 {
-                let extra = if ann.end.display == 0 { 2 } else { 1 };
-                let col = max(0, ann.end.display + extra - left);
-                buf.puts(line_offset + 1, code_offset + col, ann.label, mark_style(ann));
-            } else {
-                let col = max(0, ann.start.display - left);
-                buf.puts(line_offset + p + 2, code_offset + col, ann.label, mark_style(ann));
-            }
-        }
-        i += 1;
-    }
-    sort_positioned_by_len(positioned);
-    let mut j = 0;
-    while j < n {
-        let ann = positioned[j].ann;
-        let ucp = if ann.is_primary { 0x5E } else { 0x2D };
-        let style = mark_style(ann);
-        let mut c = ann.start.display;
-        while c < ann.end.display {
-            buf.putc(line_offset + 1, max(0, code_offset + c - left), ucp, style);
-            c += 1;
-        }
-        if ann.takes_space() or (positioned[j].pos != 0 and ann.has_label()) {
-            buf.putc(line_offset + 1, max(0, code_offset + ann.start.display - left), ucp, style);
-        }
-        j += 1;
-    }
+    let by_len = [item for item in positioned];
+    sort_positioned_by_len(by_len);
+    let pad = max(term_width // 3, 5);
     # Match annotate-snippets 0.12.16: index pre-sort `overlap` by the post-sort loop index.
-    let mut k = 0;
-    while k < n {
-        let ann = positioned[k].ann;
-        if not overlap[k] and ann.kind == layout.LineAnnKind.Singleline {
-            let width = ann.end.display - ann.start.display;
-            if width > term_width * 2 and width > 13 {
-                let pad = max(term_width // 3, 5);
-                let s_col = code_offset + max(0, ann.start.display + pad - left);
-                let e_col = code_offset + max(0, ann.end.display - pad - left);
-                buf.replace(line_offset, s_col, e_col, "...", Style.Gutter);
-                buf.replace(line_offset + 1, s_col, e_col, "...", Style.Gutter);
-            }
+    for k in range(len(by_len)) {
+        let ann = by_len[k].ann;
+        if overlap[k] or ann.kind != layout.LineAnnKind.Singleline {
+            continue;
         }
-        k += 1;
+        let (start, end) = (ann.start.display + pad, ann.end.display - pad);
+        if ann.span_len() > max(term_width * 2, 13) and not has_label_edge(by_len, start, end) {
+            columns.cut(buf, line_offset, start, end);
+        }
+    }
+}
+
+fn draw_labels(buf: text.StyledBuffer, positioned: list<PositionedAnn>, line_offset: int, columns: Columns) {
+    for item in positioned {
+        let ann = item.ann;
+        if not ann.has_label() {
+            continue;
+        }
+        if item.pos == 0 {
+            let extra = if ann.end.display == 0 { 2 } else { 1 };
+            buf.puts(line_offset + 1, columns.at(ann.end.display) + extra, ann.label, mark_style(ann));
+        } else {
+            buf.puts(line_offset + item.pos + 2, columns.at(ann.start.display), ann.label, mark_style(ann));
+        }
+    }
+}
+
+fn draw_underlines(buf: text.StyledBuffer, by_len: list<PositionedAnn>, line_offset: int, columns: Columns) {
+    let row = line_offset + 1;
+    for item in by_len {
+        let ann = item.ann;
+        let ucp = if ann.is_primary { 0x5E } else { 0x2D };
+        let start = columns.at(ann.start.display);
+        draw_range(buf, ucp, row, start, columns.at(ann.end.display), mark_style(ann));
+        if ann.takes_space() or (item.pos != 0 and ann.has_label()) {
+            buf.putc(row, start, ucp, mark_style(ann));
+        }
+    }
+    for cut in columns.cuts {
+        let (start, _) = cut;
+        buf.puts(row, columns.at(start), ELLIPSIS, Style.Gutter);
     }
 }
 
@@ -428,7 +466,7 @@ pub fn render_source_line(
     max_line_num_len: int,
     margin: layout.Margin,
 ) -> list<Bar> {
-    let source_str = text.normalize_whitespace(info.line);
+    let source_str = text.shown_line(info.line);
     let line_offset = buf.num_lines();
     let left = draw_line(
         buf,
@@ -461,30 +499,21 @@ pub fn render_source_line(
         ci += 1;
     }
     sort_anns_desc_start(anns);
-    let (positioned, overlap, raw_line_len) = compute_positions(anns);
+    let columns = Columns(offset=code_offset - left, cuts=[]);
+    let (uncut, overlap, _) = compute_positions(anns, columns);
+    cut_long_labels(buf, uncut, overlap, line_offset, columns, margin.term_width);
+    # The labels on either side of a cut are closer together, and may need more rows.
+    let (positioned, _, raw_line_len) = compute_positions(anns, columns);
+    let by_len = [item for item in positioned];
+    sort_positioned_by_len(by_len);
     let line_len = invert_all_multiline_starts(positioned, raw_line_len);
     let mut r = 0;
     while r <= line_len {
         draw_col_sep(buf, line_offset + r + 1, width_offset - 2);
         r += 1;
     }
-    draw_multiline_connectors(buf, positioned, line_offset, width_offset, code_offset, left, line_len);
-    draw_labels_and_underlines(
-        buf,
-        positioned,
-        overlap,
-        line_offset,
-        code_offset,
-        left,
-        margin.term_width,
-    );
-    let toggled: list<Bar> = [];
-    let mut ti = 0;
-    while ti < len(positioned) {
-        if positioned[ti].ann.takes_space() {
-            toggled.append(bar_of(positioned[ti].ann));
-        }
-        ti += 1;
-    }
-    return toggled;
+    draw_multiline_connectors(buf, positioned, line_offset, width_offset, columns, line_len);
+    draw_labels(buf, positioned, line_offset, columns);
+    draw_underlines(buf, by_len, line_offset, columns);
+    return [bar_of(item.ann) for item in by_len if item.ann.takes_space()];
 }

@@ -15,7 +15,7 @@ import diag.types;
 import diag.types.Diagnostic;
 import support.buf.ByteBuf;
 
-fn check_text(actual: str, expected: str, label: str) {
+pub fn check_text(actual: str, expected: str, label: str) {
     if actual != expected {
         eprint(f"diag color self-test failed ({label}):");
         eprint(f"--- actual ---\n{actual}\n{repr(actual)}");
@@ -24,7 +24,7 @@ fn check_text(actual: str, expected: str, label: str) {
     }
 }
 
-fn check_true(cond: bool, label: str) {
+pub fn check_true(cond: bool, label: str) {
     if not cond {
         eprint(f"diag color self-test failed ({label})");
         process.exit(1);
@@ -102,12 +102,12 @@ fn paint(text: str) -> str {
     .replace("</>", RESET);
 }
 
-fn check_painted(diag: Diagnostic, sm: SourceMap, lines: list<str>, label: str) {
+pub fn check_painted(diag: Diagnostic, sm: SourceMap, lines: list<str>, label: str) {
     check_text(engine.render_diagnostic_colored(diag, sm, True), paint("\n".join(lines)), label);
     check_colored(diag, sm, engine.render_diagnostic_colored(diag, sm, False), label);
 }
 
-fn span_at(sm: SourceMap, file: int, needle: str) -> tuple<int, int, int> {
+pub fn span_at(sm: SourceMap, file: int, needle: str) -> tuple<int, int, int> {
     let source = sm.get_file(file);
     let start = if source is None { -1 } else { source.raw.find(needle.encode()) };
     check_true(start >= 0, f"the source has {needle}");
@@ -278,7 +278,7 @@ fn test_overlapping_labels() {
         ], "a label in another on one line");
 }
 
-fn repeat(s: str, n: int) -> str {
+pub fn repeat(s: str, n: int) -> str {
     return "".join([s for _ in range(n)]);
 }
 

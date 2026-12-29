@@ -20,6 +20,10 @@ impl Loc {
         return Loc(line=0, char_col=0, display=0, byte_off=0);
     }
 
+    fn with_display(self, display: int) -> Loc {
+        return Loc(line=self.line, char_col=self.char_col, display=display, byte_off=self.byte_off);
+    }
+
     pub fn eq(self, other: Loc) -> bool {
         return self.line == other.line
             and self.char_col == other.char_col
@@ -160,10 +164,33 @@ fn measure_prefix_cols(line: str, byte_limit: int) -> tuple<int, int> {
     while i < lim {
         let (cp, next_i) = text.decode_utf8_at(raw, i);
         char_pos += 1;
-        disp_pos += text.char_width(cp);
+        disp_pos += text.width_at(cp, i);
         i = next_i;
     }
     return (char_pos, disp_pos);
+}
+
+# The columns of the character that the text of `line` from `start` to `end` is on, if that
+# is nothing but marks without columns of their own.
+fn columns_under_marks(line: str, start: int, end: int) -> tuple<int, int> | None {
+    let raw = line.encode();
+    let lim = min(end, len(raw));
+    let mut under: tuple<int, int> | None = None;
+    let mut col = 0;
+    let mut i = 0;
+    while i < lim {
+        let (cp, next_i) = text.decode_utf8_at(raw, i);
+        let width = text.width_at(cp, i);
+        if width > 0 {
+            if i >= start {
+                return None;
+            }
+            under = (col, col + width);
+        }
+        col += width;
+        i = next_i;
+    }
+    return if start < lim { under } else { None };
 }
 
 fn sort_multiline_anns(items: list<MultilineAnn>) {
@@ -335,6 +362,24 @@ impl SnippetMap {
         return (start, end);
     }
 
+    # Where the marks of a label start and end. They are at least one column wide.
+    fn label_locations(self, span: tuple<int, int, int>) -> tuple<Loc, Loc> {
+        let start_b = text.snap_down(self.raw, types.span_start(span));
+        let end_b = text.snap_up(self.raw, max(types.span_end(span), start_b));
+        let (lo, hi) = self.span_to_locations(start_b, end_b);
+        let info = self.lines[lo.line - 1];
+        let under = columns_under_marks(info.line, start_b - info.start_byte, end_b - info.start_byte);
+        if under is not None {
+            let (first, last) = under;
+            let end = if lo.line == hi.line { hi.with_display(last) } else { hi };
+            return (lo.with_display(first), end);
+        }
+        if lo.display == hi.display and lo.line == hi.line {
+            return (lo, hi.with_display(hi.display + 1));
+        }
+        return (lo, hi);
+    }
+
     fn add_ann_to_line(self, all_lines: list<AnnotatedLine>, line_index: int, ann: LineAnn) {
         let idx = line_index - 1;
         if idx >= 0 and idx < len(all_lines) {
@@ -394,20 +439,17 @@ impl SnippetMap {
         let mut li = 0;
         while li < num_labels {
             let lbl = labels[li];
-            let start_b = text.snap_down(self.raw, types.span_start(lbl.span));
-            let end_b = text.snap_up(self.raw, max(types.span_end(lbl.span), start_b));
-            let (lo, hi0) = self.span_to_locations(start_b, end_b);
+            let (lo, hi) = self.label_locations(lbl.span);
             let is_pri = lbl.style == types.LabelStyle.Primary;
-            let mut hi = hi0;
-            if lo.display == hi.display and lo.line == hi.line {
-                hi = Loc(line=hi.line, char_col=hi.char_col, display=hi.display + 1, byte_off=hi.byte_off);
-            }
+            # Every character of the message takes the columns it is counted with, like the
+            # source: a tab, for one, would go to a place that depends on the terminal.
+            let message = text.shown_line(lbl.message);
             if lo.line == hi.line {
                 let ann = LineAnn(
                     start=lo,
                     end=hi,
                     is_primary=is_pri,
-                    label=lbl.message,
+                    label=message,
                     kind=LineAnnKind.Singleline,
                     depth=0,
                 );
@@ -418,7 +460,7 @@ impl SnippetMap {
                     start=lo,
                     end=hi,
                     is_primary=is_pri,
-                    label=lbl.message,
+                    label=message,
                     overlaps_exactly=False,
                 ));
             }
@@ -492,6 +534,12 @@ impl Margin {
 
     pub fn was_cut_left(self) -> bool {
         return self.computed_left > 0;
+    }
+
+    # Whether a label that starts at the column `display` is left out, or its start is where
+    # the `...` for the start of the line may be.
+    pub fn hides(self, display: int) -> bool {
+        return self.was_cut_left() and display < self.computed_left + ELLIPSIS_PADDING;
     }
 
     pub fn left(self, line_len: int) -> int {

@@ -14,7 +14,7 @@
 
 import lexer.token.TokenKind;
 
-# The `cursor.ends_an_operand` set plus the postfix `?`: tokens whose text
+# The `cursor.ends_an_operand` set plus `Ok` and `Err`: tokens whose text
 # completes a value expression on their own, so a following `(` or `[`
 # begins a call or subscript rather than a grouping.
 pub fn ends_operand(kind: TokenKind) -> bool {
@@ -29,6 +29,8 @@ pub fn ends_operand(kind: TokenKind) -> bool {
             | TokenKind.KwTrue
             | TokenKind.KwFalse
             | TokenKind.KwNone
+            | TokenKind.KwOk
+            | TokenKind.KwErr
             | TokenKind.RParen
             | TokenKind.RBracket
             | TokenKind.RBrace

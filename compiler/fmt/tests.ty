@@ -217,6 +217,20 @@ fn t_match() {
     );
 }
 
+# `Ok` and `Err` are keywords, and called like any other name.
+fn t_results() {
+    for call in ["Ok(v)", "Err(e)", "Ok(-1)", "Err(-1)", "Ok(None)", "Err((1, 2))", "Ok([1])", "Ok(Err(-v))"] {
+        let want = f"fn f() -> R {{\n    return {call};\n}}\n";
+        check(f"`{call}`", want, want);
+        check(f"`{call}` with a space before `(`", want.replace("Ok(", "Ok (").replace("Err(", "Err ("), want);
+    }
+    let arms = "fn f(r: R) -> int {\n    match r {\n        Ok(v) => { return v; }\n        Err(e) => { return -1; }\n    }\n}\n";
+    check("the arms of a match on a result", arms, arms);
+    check("the same with spaces", arms.replace("Ok(", "Ok (").replace("Err(", "Err  ("), arms);
+    let tests = "fn f(x: R) -> bool {\n    if x is Ok {\n        return x is not Err and (x is Ok);\n    }\n    return x is Err;\n}\n";
+    check("`is Ok` and `is Err`", tests, tests);
+}
+
 fn t_struct_literal_multiline() {
     check(
         "multi-line struct keeps its layout",
@@ -459,6 +473,7 @@ pub fn run_fmt_self_test() {
     t_crlf();
     t_fstring_bytes_raw();
     t_match();
+    t_results();
     t_struct_literal_multiline();
     t_imports();
     t_int_dot();

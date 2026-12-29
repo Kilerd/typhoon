@@ -3,6 +3,7 @@
 import std.process;
 
 import diag.color_tests;
+import diag.crop_tests;
 import diag.engine;
 import diag.source_map;
 import diag.text;
@@ -587,4 +588,5 @@ pub fn run_render_self_test() {
     test_real_stage0_parity();
     test_render_all_variants();
     color_tests.run_color_self_test();
+    crop_tests.run_crop_self_test();
 }
