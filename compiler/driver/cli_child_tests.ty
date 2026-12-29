@@ -231,7 +231,7 @@ fn text_of(result: Result<str, Failure>) -> Result<str, str> {
 
 fn test_exit_codes(child: Child) -> Result<None, str> {
     let (good, bad, absent) = (child.path("a.ty"), child.path("bad.ty"), child.path("no.ty"));
-    child.want(["--version"], "typhoon 0.2.0\n")?;
+    child.want(["--version"], "typhoon 0.2.1\n")?;
     child.want(["check", good], "")?;
     for name in ["check", "emit-ir", "build", "run", "dump-hir"] {
         child.want_refused([name, bad], 1, "error: cannot find value `total` in this scope")?;
