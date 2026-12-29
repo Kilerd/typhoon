@@ -165,7 +165,11 @@ fn test_entry_paths() {
         "[\"a/b.ty\", \"/a.ty\", \"\", \"a//b.ty\", \"./a.ty\", \"a/../b.ty\", \"a\\u0000.ty\", \"a\\u0000/b.ty\", "
             + "\"a.txt\", \"a/\", 1, null, \"\\ud800.ty\", \"c.ty\"]",
     ).expect("JSON");
-    let read = project.read_entries(value, notes);
+    let items = value.as_array();
+    if items is None {
+        return check_text("no list", "a list", "the entries");
+    }
+    let read = project.read_entries(items, notes);
     check_text(" ".join([entry.path for entry in read.entries]), "a/b.ty c.ty", "the entries that can be");
     check_text("\n".join(notes), "\n".join([
         "the entry \"/a.ty\" is ignored: it is not relative to a workspace folder",
@@ -181,10 +185,6 @@ fn test_entry_paths() {
         "an entry is not a string",
         "an entry is not a string",
     ]), "why the others cannot");
-    let none: list<str> = [];
-    check_int(len(project.read_entries(json.parse("{}").expect("JSON"), none).entries), 0, "entries that are no list");
-    check_int(len(project.read_entries(None, none).entries), 0, "no entries");
-    check_text(" ".join(none), "`entries` is not a list", "which is said");
 }
 
 fn entries(paths: list<str>) -> Project {

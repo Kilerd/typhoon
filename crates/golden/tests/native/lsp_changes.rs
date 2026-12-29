@@ -18,9 +18,11 @@ use crate::terminal::open_terminal;
 pub(super) fn tests() -> Vec<Test> {
     tests![
         a_name_that_becomes_another_file_keeps_its_document,
+        an_open_file_does_not_get_out_of_its_folder,
         an_entry_that_becomes_another_file_lets_go_of_the_old_one,
         a_late_change_changes_nothing,
         a_module_that_is_gone_is_gone_for_all,
+        a_link_that_leads_elsewhere_does_so_for_all,
         places_in_other_files_are_never_old_ones,
         names_in_another_case_are_as_the_volume_has_them,
         a_session_works_on_a_terminal,
@@ -84,6 +86,49 @@ fn a_name_that_becomes_another_file_keeps_its_document(compiler: &Compiler) {
         );
         client.stop();
     }
+}
+
+/// The directory of an open file becomes a link out of the folder, and then
+/// everything is looked at again. What is out there is neither read nor listed.
+fn an_open_file_does_not_get_out_of_its_folder(compiler: &Compiler) {
+    let text = "import u;\n\nfn main() {\n    u.f();\n}\n";
+    let files = Files::new(&[
+        ("ws/real/u.ty", &wrong("inside")),
+        ("out/u.ty", &wrong("outside")),
+    ]);
+    let dir = files.root.join("ws/dir");
+    symlink("real", &dir).expect("a link");
+    let mut client = Client::start(compiler, &[&files.root.join("ws")], &[]);
+    let (doc, other) = (files.uri("ws/dir/z.ty"), "untitled:other");
+    client.open(&doc, 1, text);
+    let inside = format!("ws/real/u.ty: {}", undeclared("inside"));
+    client.expect(&files.base(), &[&inside]);
+
+    fs::remove_file(&dir).expect("remove the link");
+    symlink("../out", &dir).expect("a link");
+    let saved = format!(r#"{{"textDocument":{{"uri":"{other}"}}}}"#);
+    let steps: [&dyn Fn(&mut Client); 4] = [
+        &|client| client.notify(WATCHED, r#"{"changes":[]}"#),
+        &|client| client.open(other, 1, "fn main() {}\n"),
+        &|client| client.notify("textDocument/didSave", &saved),
+        &|client| client.close(other),
+    ];
+    for (step, version) in steps.iter().zip(2..) {
+        step(&mut client);
+        client.change(&doc, version, &format!("{}{text}", "\n".repeat(version as usize)));
+        let missing = format!("ws/dir/z.ty@{version}: {version}:7 cannot find module `u`");
+        client.expect(&files.base(), &[&missing]);
+    }
+    let sent = format!("{:?}", client.history);
+    assert!(!sent.contains("outside") && !sent.contains("/out/"), "{sent}");
+    assert!(!client.log().contains("/out"), "{}", client.log());
+
+    // Whoever opens it again wants it as it is now.
+    client.close(&doc);
+    client.open(&doc, 1, text);
+    let outside = format!("out/u.ty: {}", undeclared("outside"));
+    client.expect(&files.base(), &[&outside]);
+    client.stop();
 }
 
 fn an_entry_that_becomes_another_file_lets_go_of_the_old_one(compiler: &Compiler) {
@@ -170,6 +215,31 @@ fn a_late_change_changes_nothing(compiler: &Compiler) {
     );
     client.wait_for_log("ignored: untitled:#1: a change to a version that is not newer");
 
+    // Neither does one whose version is none. One that has no version is taken, but
+    // the last number still counts.
+    let named = |version: &str, text: &str| {
+        format!(r#"{{"textDocument":{{"uri":"{doc}"{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#)
+    };
+    for version in [r#""4""#, "4.5", "[4]", "true"] {
+        let params = named(&format!(r#","version":{version}"#), "fn main() { odd; }");
+        client.notify("textDocument/didChange", &params);
+    }
+    client.change(doc, 2, "fn main() { two; }\n");
+    client.expect("", &[]);
+    client.wait_for_log("ignored: untitled:: its version is not an integer");
+    for (version, name) in [("", "none"), (r#","version":null"#, "null")] {
+        let text = format!("fn  main() {{ {name}; }}");
+        client.notify("textDocument/didChange", &named(version, &text));
+        client.change(doc, 3, "fn main() { three; }\n");
+        let found = format!("untitled:a: 0:13 cannot find value `{name}` in this scope");
+        client.expect("", &[&found]);
+    }
+    client.change(doc, 4, "fn main() { four; }\n");
+    client.expect(
+        "",
+        &["untitled:a@4: 0:12 cannot find value `four` in this scope"],
+    );
+
     // Another document by the same name starts over.
     client.close(doc);
     client.open(doc, 1, "fn main() { again; }\n");
@@ -198,6 +268,44 @@ fn a_module_that_is_gone_is_gone_for_all(compiler: &Compiler) {
             "b.ty: 0:7 cannot find module `u`",
         ],
     );
+    client.stop();
+}
+
+/// The same for a link, though the file that it led to is still there.
+fn a_link_that_leads_elsewhere_does_so_for_all(compiler: &Compiler) {
+    let main = "import u;\n\nfn main() {\n    u.f();\n}\n";
+    let files = Files::new(&[
+        ("a.ty", main),
+        ("b.ty", main),
+        ("old.ty", &wrong("old")),
+        ("new.ty", &wrong("new")),
+    ]);
+    let link = files.root.join("u.ty");
+    let relink = |target: &str| {
+        // There is none at first.
+        let _ = fs::remove_file(&link);
+        if !target.is_empty() {
+            symlink(target, &link).expect("a link");
+        }
+    };
+    relink("old.ty");
+    let mut client = files.start(compiler, &["a.ty", "b.ty"]);
+    let a = files.uri("a.ty");
+    client.open(&a, 1, main);
+    client.expect(&files.base(), &[&format!("old.ty: {}", undeclared("old"))]);
+    let new = format!("new.ty: {}", undeclared("new"));
+    let missing = |name: &str| format!("{name}: 0:7 cannot find module `u`");
+    for (version, target, expected) in [
+        (2, "new.ty", vec![new.clone()]),
+        (3, "", vec![missing("a.ty@3"), missing("b.ty")]),
+        (4, "new.ty", vec![new]),
+    ] {
+        relink(target);
+        let blank = "\n".repeat(usize::try_from(version).expect("a small number"));
+        client.change(&a, version, &format!("{main}{blank}"));
+        let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+        client.expect(&files.base(), &expected);
+    }
     client.stop();
 }
 

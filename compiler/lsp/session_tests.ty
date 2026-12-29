@@ -13,6 +13,7 @@ import lsp.formatting;
 import lsp.json;
 import lsp.ledger;
 import lsp.ledger.Contribution;
+import lsp.ledger.DiskText;
 import lsp.ledger.Ledger;
 import lsp.ledger.Stamp;
 import lsp.positions.LineIndex;
@@ -129,21 +130,21 @@ fn show_all(messages: list<str>) -> str {
 fn test_stale() {
     let docs = Documents.new([]);
     let notes = Ledger.new(True, True);
-    let _ = notes.record("A", about(Stamp.Disk("one"), [found(0, "a")]));
-    let _ = notes.record("B", about(Stamp.Disk("one"), [found(1, "b"), found(0, "a")]));
+    let _ = notes.record("A", about(Stamp.Disk(DiskText.new("one")), [found(0, "a")]));
+    let _ = notes.record("B", about(Stamp.Disk(DiskText.new("one")), [found(1, "b"), found(0, "a")]));
     check_text(show_all(notes.publish("/u.ty", docs, False)), "u.ty: 0:0 a | 0:1 b", "two roots, each thing once");
     check_text(show_all(notes.publish("/u.ty", docs, False)), "", "the same is not sent again");
 
     # Only `A` has seen the new text, so what `B` said is about another one.
-    let changed = notes.record("A", about(Stamp.Disk("two"), [found(2, "c")]));
+    let changed = notes.record("A", about(Stamp.Disk(DiskText.new("two")), [found(2, "c")]));
     check_text(" ".join(changed), "/u.ty", "the text is another one");
     check_text(show_all(notes.publish("/u.ty", docs, True)), "u.ty: 0:2 c", "what is out of date is left out");
-    let _ = notes.record("B", about(Stamp.Disk("two"), [found(1, "d")]));
+    let _ = notes.record("B", about(Stamp.Disk(DiskText.new("two")), [found(1, "d")]));
     check_text(show_all(notes.publish("/u.ty", docs, False)), "u.ty: 0:1 d | 0:2 c", "and then both again");
 
     # Nobody has looked at the present text yet: nothing is sent while somebody is about
     # to, and else what was said is taken back.
-    let _ = notes.record("A", about(Stamp.Disk("three"), []));
+    let _ = notes.record("A", about(Stamp.Disk(DiskText.new("three")), []));
     notes.drop_root("A");
     check_text(show_all(notes.publish("/u.ty", docs, True)), "", "soon there will be more to say");
     check_text(show_all(notes.publish("/u.ty", docs, False)), "u.ty: ", "nobody has anything to say");
@@ -181,16 +182,16 @@ fn test_limit() {
     let notes = Ledger.new(True, True);
     let text = "".join(["x" for _ in range(1000)]);
     # Neither has too many, but both together do.
-    let _ = notes.record("B", about(Stamp.Disk(text), numbered(1, 150)));
+    let _ = notes.record("B", about(Stamp.Disk(DiskText.new(text)), numbered(1, 150)));
     let first = notes.publish("/u.ty", docs, False)[0];
     check_int(count_items(first), 150, "all of them");
-    let _ = notes.record("A", about(Stamp.Disk(text), numbered(0, 150)));
+    let _ = notes.record("A", about(Stamp.Disk(DiskText.new(text)), numbered(0, 150)));
     let both = notes.publish("/u.ty", docs, False)[0];
     check_int(count_items(both), ledger.MAX_DIAGNOSTICS, "as many as there may be");
     let shown = show(both, "file:///").split(" | ");
     check_text(shown[198], "0:198 m198", "in the order of their places, whoever found them");
     check_text(shown[199], "0:199 101 more diagnostics in this file are not shown", "and how many are missing");
-    let _ = notes.record("B", about(Stamp.Disk(text), numbered(1, 50)));
+    let _ = notes.record("B", about(Stamp.Disk(DiskText.new(text)), numbered(1, 50)));
     let exact = notes.publish("/u.ty", docs, False)[0];
     check_text(show(exact, "file:///").split(" | ")[199], "0:298 m298", "exactly as many need no such line");
 }
@@ -200,10 +201,12 @@ fn test_related() {
     let docs = Documents.new([]);
     let notes = Ledger.new(True, False);
     let other = diagnostics.Related(file="/v w.ty", name="v w.ty", start=2, end=3, message="there");
-    let item = RawDiagnostic(start=1, end=2, severity=2, message="here", related=[other]);
+    # Each file counts for itself. Nobody has read this one.
+    let unknown = diagnostics.Related(file="/x.ty", name="x.ty", start=0, end=1, message="nowhere");
+    let item = RawDiagnostic(start=1, end=2, severity=2, message="here", related=[other, unknown]);
     let none: list<RawDiagnostic> = [];
-    let files = about(Stamp.Disk("\nab"), [item]);
-    files["/v w.ty"] = Contribution(stamp=Stamp.Disk("\n\nx"), items=none);
+    let files = about(Stamp.Disk(DiskText.new("\nab")), [item]);
+    files["/v w.ty"] = Contribution(stamp=Stamp.Disk(DiskText.new("\n\nx")), items=none);
     let _ = notes.record("A", files);
     let start = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
         + "\"params\":{\"uri\":\"file:///u.ty\",\"diagnostics\":["
@@ -212,7 +215,7 @@ fn test_related() {
     let place = ",\"relatedInformation\":[{\"location\":{\"uri\":\"file:///v%20w.ty\",\"range\":{\"start\":{\"line\":2,"
         + "\"character\":0},\"end\":{\"line\":2,\"character\":1}}},\"message\":\"there\"}]";
     check_text(notes.publish("/u.ty", docs, False)[0], f"{start}{place}}}]}}}}", "a whole message");
-    let _ = notes.record("B", {"/v w.ty": Contribution(stamp=Stamp.Disk("other"), items=none)});
+    let _ = notes.record("B", {"/v w.ty": Contribution(stamp=Stamp.Disk(DiskText.new("other")), items=none)});
     check_text(notes.publish("/u.ty", docs, False)[0], f"{start}}}]}}}}", "without what is out of date");
 }
 

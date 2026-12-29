@@ -1,0 +1,147 @@
+# What a client says about itself and its workspace when it starts, the `params` of
+# `initialize`.
+#
+# Every field that is used here has to have the right type if it is there, or none of it
+# counts, and the client can try again. `null` is as good as nothing.
+
+import lsp.documents;
+import lsp.documents.Folder;
+import lsp.json.JsonValue;
+import lsp.project;
+import lsp.project.Project;
+import lsp.uri;
+
+pub struct Options {
+    folders: list<Folder>
+    project: Project
+    # Whether the client shows places in other files next to a diagnostic.
+    with_related: bool
+    # Whether it wants to know which version of a document a diagnostic is about.
+    with_version: bool
+    # For the log: what is right as far as it goes, and still of no use.
+    notes: list<str>
+}
+
+# The value of a field, and what an error calls it.
+struct Field {
+    name: str
+    value: JsonValue | None
+}
+
+impl Field {
+    fn inner(self, name: str) -> Field {
+        let outer = self.value;
+        let value: JsonValue | None = if outer is None { None } else { outer.field(name) };
+        return Field(name=f"{self.name}.{name}", value=value);
+    }
+
+    # The field itself if there is something in it, and that is an object.
+    fn object(self) -> Result<Field, str> {
+        let value = self.value;
+        if value is None {
+            return Ok(self);
+        }
+        match value {
+            JsonValue.Object(_) => { return Ok(self); }
+            JsonValue.Null => { return Ok(Field(name=self.name, value=None)); }
+            _ => { return Err(f"`{self.name}` is not an object"); }
+        }
+    }
+
+    fn list(self) -> Result<list<JsonValue> | None, str> {
+        let value = self.value;
+        if value is None {
+            return Ok(None);
+        }
+        match value {
+            JsonValue.Array(items) => { return Ok(items); }
+            JsonValue.Null => { return Ok(None); }
+            _ => { return Err(f"`{self.name}` is not a list"); }
+        }
+    }
+
+    fn flag(self) -> Result<bool, str> {
+        let value = self.value;
+        if value is None {
+            return Ok(False);
+        }
+        match value {
+            JsonValue.Bool(set) => { return Ok(set); }
+            JsonValue.Null => { return Ok(False); }
+            _ => { return Err(f"`{self.name}` is not a boolean"); }
+        }
+    }
+
+    # A string, and whether half of a surrogate pair in it was replaced.
+    fn text(self) -> Result<tuple<str, bool> | None, str> {
+        let value = self.value;
+        if value is None {
+            return Ok(None);
+        }
+        match value {
+            JsonValue.Str(text=text, damaged=damaged) => { return Ok((text, damaged)); }
+            JsonValue.Null => { return Ok(None); }
+            _ => { return Err(f"`{self.name}` is not a string"); }
+        }
+    }
+}
+
+# The URIs of the folders, each as `Field.text` gives it.
+fn folder_uris(params: Field) -> Result<list<tuple<str, bool>>, str> {
+    let uris: list<tuple<str, bool>> = [];
+    let root = params.inner("rootUri").text()?;
+    let listed = params.inner("workspaceFolders");
+    let items = listed.list()?;
+    if items is None {
+        if root is not None {
+            uris.append(root);
+        }
+        return Ok(uris);
+    }
+    for i in range(len(items)) {
+        let item = Field(name=f"{listed.name}[{i}]", value=items[i]).object()?;
+        let named = item.inner("uri");
+        let text = named.text()?;
+        if text is None {
+            return Err(f"`{named.name}` is missing");
+        }
+        uris.append(text);
+    }
+    return Ok(uris);
+}
+
+pub fn read(params: JsonValue) -> Result<Options, str> {
+    let all = Field(name="params", value=params);
+    let publishing = all
+        .inner("capabilities").object()?
+        .inner("textDocument").object()?
+        .inner("publishDiagnostics").object()?;
+    let with_related = publishing.inner("relatedInformation").flag()?;
+    let with_version = publishing.inner("versionSupport").flag()?;
+    let entries = all.inner("initializationOptions").object()?.inner("entries").list()?;
+    let uris = folder_uris(all)?;
+
+    let notes: list<str> = [];
+    let folders: list<Folder> = [];
+    for named in uris {
+        let (text, damaged) = named;
+        if damaged {
+            notes.append("a workspace folder is ignored: its URI has half of a surrogate pair");
+            continue;
+        }
+        let folder = documents.folder_at(text);
+        if folder is Err {
+            notes.append(f"the workspace folder {uri.shown(text)} is ignored: {folder}");
+        } else {
+            folders.append(folder);
+        }
+    }
+    let items: list<JsonValue> = if entries is None { [] } else { entries };
+    return Ok(Options(
+        folders=folders,
+        project=project.read_entries(items, notes),
+        with_related=with_related,
+        with_version=with_version,
+        notes=notes,
+    ));
+}

@@ -9,8 +9,10 @@ import lsp.project;
 import lsp.project.Project;
 import lsp.session.Session;
 import lsp.tests_support.Files;
+import lsp.tests_support.check_text;
 import lsp.uri;
 import lsp.work;
+import lsp.work.RootKind;
 
 # Checks everything that there is to check, as time goes by.
 pub fn settle(session: Session) {
@@ -95,6 +97,7 @@ impl Play {
         let at_once = sent(self.session, self.files);
         settle(self.session);
         let later = sent(self.session, self.files);
+        check_books(self.session);
         return f"{at_once} => {later}";
     }
 }
@@ -123,6 +126,35 @@ pub fn wrong(name: str) -> str {
     return f"1:4 cannot find value `{name}` in this scope";
 }
 
+fn counts(numbers: dict<str, int>) -> str {
+    return " ".join(sorted([f"{id}={numbers[id]}" for id in numbers]));
+}
+
+# What is written down twice says the same: how many entries have each file, and that a
+# root has every file that it said something about.
+fn check_books(session: Session) {
+    let covered: dict<str, int> = {};
+    let astray: set<str> = set();
+    for root in session.ledger.by_root {
+        astray.add(root);
+    }
+    for root in session.jobs.all() {
+        astray.discard(root.id);
+        for id in session.ledger.by_root.get(root.id, {}) {
+            if id not in root.loaded {
+                astray.add(f"{id} of {root.id}");
+            }
+        }
+        if root.kind == RootKind.Entry {
+            for id in root.loaded {
+                covered[id] = covered.get(id, 0) + 1;
+            }
+        }
+    }
+    check_text(counts(session.jobs.covered), counts(covered), "how many entries have each file");
+    check_text(" ".join(sorted([name for name in astray])), "", "results of no root");
+}
+
 # Every root with the files it has loaded, below the directory of the test.
 pub fn roots(session: Session, files: Files) -> str {
     let out: list<str> = [];
@@ -131,5 +163,6 @@ pub fn roots(session: Session, files: Files) -> str {
         let loaded = " ".join(sorted([id.replace(below, "") for id in root.loaded]));
         out.append(f"{root.label}[{loaded}]".replace(below, ""));
     }
+    check_books(session);
     return " | ".join(out);
 }

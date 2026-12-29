@@ -130,7 +130,15 @@ fn requests_are_answered_according_to_the_state(compiler: &Compiler) {
         assert_eq!(outcome(&client.ask(method, "{}")), "-32002", "{method}");
     }
     // Nothing has started with these either.
-    for params in ["false", "null", "[]", "[{}]"] {
+    for params in [
+        "false",
+        "null",
+        "[]",
+        "[{}]",
+        r#"{"capabilities":false,"workspaceFolders":1}"#,
+        r#"{"capabilities":{},"workspaceFolders":[{"uri":1}]}"#,
+        r#"{"capabilities":{},"initializationOptions":{"entries":"a.ty"}}"#,
+    ] {
         assert_eq!(
             outcome(&client.ask("initialize", params)),
             "-32602",

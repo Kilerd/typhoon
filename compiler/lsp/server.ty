@@ -4,15 +4,14 @@
 import std.json.JsonWriter;
 import std.time;
 
-import lsp.documents;
 import lsp.documents.Document;
-import lsp.documents.Folder;
 import lsp.formatting;
 import lsp.formatting.TextEdit;
 import lsp.json;
 import lsp.json.JsonValue;
 import lsp.ledger;
-import lsp.project;
+import lsp.options;
+import lsp.project.Project;
 import lsp.protocol;
 import lsp.protocol.Message;
 import lsp.protocol.RequestId;
@@ -46,7 +45,7 @@ struct Server {
 const MAX_NOTED: int = 1000;
 
 fn no_session() -> Session {
-    return Session.new([], project.read_entries(None, []), False, False);
+    return Session.new([], Project(entries=[]), False, False);
 }
 
 impl Server {
@@ -200,16 +199,14 @@ impl Server {
     }
 
     fn initialize(self, id: RequestId, params: JsonValue) {
+        let given = options.read(params);
+        if given is Err {
+            self.send(protocol.error_message(id, protocol.INVALID_PARAMS, given));
+            return;
+        }
         self.state = State.Running;
-        let publishing = params.at(["capabilities", "textDocument", "publishDiagnostics"]);
-        let notes: list<str> = [];
-        self.session = Session.new(
-            read_folders(params, notes),
-            project.read_entries(params.at(["initializationOptions", "entries"]), notes),
-            is_set(publishing, "relatedInformation"),
-            is_set(publishing, "versionSupport"),
-        );
-        self.session.notes = notes;
+        self.session = Session.new(given.folders, given.project, given.with_related, given.with_version);
+        self.session.notes = given.notes;
         self.session.files_changed(time.monotonic_ns());
         let w = protocol.begin_result(id);
         w.begin_object();
@@ -269,15 +266,15 @@ impl Server {
             transport.log(f"ignored: {uris.shown(uri)}: there is no text");
             return;
         }
-        let version = named.field("version");
-        let mut number: int | None = None;
-        if version is not None {
-            number = version.as_int();
+        let version = version_in(named);
+        if version is Err {
+            transport.log(f"ignored: {uris.shown(uri)}: {version}");
+            return;
         }
         if opens {
-            self.session.open(uri, number, text[0], text[1], now);
+            self.session.open(uri, version, text[0], text[1], now);
         } else {
-            self.session.change(uri, number, text[0], text[1], now);
+            self.session.change(uri, version, text[0], text[1], now);
         }
     }
 
@@ -350,6 +347,21 @@ impl Server {
     }
 }
 
+# The version of the document that `named` is about. Without one there is `None`, and
+# `null` is as good as that.
+fn version_in(named: JsonValue) -> Result<int | None, str> {
+    let version = named.field("version");
+    if version is None {
+        return Ok(None);
+    }
+    match version {
+        JsonValue.Null => { return Ok(None); }
+        _ => {}
+    }
+    let number = version.as_int();
+    return if number is None { Err("its version is not an integer") } else { Ok(number) };
+}
+
 fn needs_params(method: str) -> bool {
     return method == "initialize" or method == "textDocument/formatting";
 }
@@ -399,46 +411,6 @@ fn edit_of(document: Document) -> TextEdit | None {
         return None;
     }
     return edit;
-}
-
-# Whether the capability `name` is `true` in `value`.
-fn is_set(value: JsonValue | None, name: str) -> bool {
-    if value is None {
-        return False;
-    }
-    let found = value.field(name);
-    return if found is None { False } else { found.as_bool() == True };
-}
-
-# The folders of the workspace, as `initialize` names them.
-fn read_folders(params: JsonValue, notes: list<str>) -> list<Folder> {
-    let named: list<str | None> = [];
-    let items = json.items_of(params.field("workspaceFolders"));
-    if items is not None {
-        for item in items {
-            named.append(json.text_of(item.field("uri")));
-        }
-    } else {
-        # `null` is how a client says that it has none.
-        let root = json.text_of(params.field("rootUri"));
-        if root is not None {
-            named.append(root);
-        }
-    }
-    let folders: list<Folder> = [];
-    for uri in named {
-        if uri is None {
-            notes.append("a workspace folder has no valid URI");
-            continue;
-        }
-        let folder = documents.folder_at(uri);
-        if folder is Err {
-            notes.append(f"the workspace folder {uris.shown(uri)} is ignored: {folder}");
-        } else {
-            folders.append(folder);
-        }
-    }
-    return folders;
 }
 
 # Serves one client on stdin and stdout until it is done. Returns the exit code.

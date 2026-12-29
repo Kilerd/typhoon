@@ -26,7 +26,12 @@ pub struct Document {
     logical: str
     # The directory that nothing outside of is read for it.
     boundary: str
+    # The boundary that it had when it was opened. However links change meanwhile, it does
+    # not get out of there. `None` without a key: it stays alone.
+    limit: str | None
     version: int | None
+    # The last number that its version was. It outlasts a change that comes without one.
+    newest: int | None
     # Goes up with every change of any document, and never comes back.
     revision: int
     text: str
@@ -148,12 +153,15 @@ impl Documents {
         let old = self.close(text_uri);
         self.revision += 1;
         self.count += 1;
+        let limit: str | None = if place.key is None { None } else { place.boundary };
         let document = Document(
             uri=text_uri,
             key=place.key,
             logical=place.logical,
             boundary=place.boundary,
+            limit=limit,
             version=version,
+            newest=version,
             revision=self.revision,
             text=text,
             damaged=damaged,
@@ -168,6 +176,9 @@ impl Documents {
     pub fn change(self, document: Document, version: int | None, text: str, damaged: bool) {
         self.revision += 1;
         document.version = version;
+        if version is not None {
+            document.newest = version;
+        }
         document.revision = self.revision;
         document.text = text;
         document.damaged = damaged;
@@ -185,17 +196,29 @@ impl Documents {
     }
 
     # Finds out anew which file each document is: a link on the way to it may lead to
-    # another one by now. A document for which this cannot be told stays what it was.
+    # another one by now. One that leads out of the limit, or nobody knows where, changes
+    # nothing: the document stays the file that it was. Whoever wants the other one has to
+    # open it.
     pub fn locate(self) {
         for text_uri in self.by_uri {
             let document = self.by_uri[text_uri];
+            let limit = document.limit;
+            if limit is None {
+                continue;
+            }
             let found = self.place(text_uri);
-            if found is Ok {
-                if found.key is not None {
-                    document.key = found.key;
-                    document.logical = found.logical;
-                    document.boundary = found.boundary;
-                }
+            if found is Err {
+                continue;
+            }
+            let key = found.key;
+            if key is None {
+                continue;
+            }
+            # Then the boundary is as well: no folder that is further out was the deepest.
+            if path_util.is_within(limit, key) {
+                document.key = key;
+                document.logical = found.logical;
+                document.boundary = found.boundary;
             }
         }
         self.index();

@@ -135,7 +135,12 @@ fn late_change(files: Files) -> Result<None, str> {
     want_text(play.told(), f" => {a}@1: {wrong('four')}", "opened without being closed")?;
     # Without numbers they come in order.
     play.session.change(play.uri(a), None, body("five"), False, 0);
-    return want_text(play.told(), f" => {a}: {wrong('five')}", "no version");
+    want_text(play.told(), f" => {a}: {wrong('five')}", "no version")?;
+    # But a number that comes after that is still compared with the last one.
+    play.put(a, 1, body("late"));
+    want_text(play.told(), " => ", "version 1 was there already")?;
+    play.put(a, 2, body("six"));
+    return want_text(play.told(), f" => {a}@2: {wrong('six')}", "version 2 was not");
 }
 
 # What an entry was does not matter once it is something else.
@@ -180,6 +185,7 @@ fn shared_entry(files: Files) -> Result<None, str> {
         let expected = f"ws/sub/main.ty: {refused}\nws/u.ty: {wrong('in_u')}";
         want_text("\n".join(told), expected, f"both for {entries}")?;
         check_int(len(play.session.jobs.all()), 2, "a root for each folder, and only one");
+        let _ = roots(play.session, files);
     }
     return Ok(None);
 }
@@ -198,19 +204,34 @@ fn removed_module(files: Files) -> Result<None, str> {
     want_text(play.told(), " => a.ty@2: ", "it is still there for the other one")?;
     let of_b = play.session.jobs.all()[1];
     want_text(f"{of_b.dirty} {of_b.last_change}", "False 0", "which is not checked again")?;
-    # Unless it is another one by then.
+    # Nor does it when the file is open, whatever there is on disk.
+    play.put("u.ty", 1, body("in_u"));
+    files.write("u.ty", body("unseen"))?;
     play.put("a.ty", 3, main_with("u", "u.f()"));
     let _ = play.told();
-    files.write("u.ty", body("other"))?;
+    let before = of_b.last_change;
     play.put("a.ty", 4, "fn main() {}\n");
-    want_text(play.told(), f" => a.ty@4: \nu.ty: {wrong('other')}", "the other one looks at it again")?;
+    let _ = play.told();
+    want(of_b.last_change == before, "the text in the editor is the same")?;
+    play.session.close(play.uri("u.ty"), 0);
+    let _ = play.told();
+    # Unless it is another one by then.
     play.put("a.ty", 5, main_with("u", "u.f()"));
+    let _ = play.told();
+    files.write("u.ty", body("other"))?;
+    play.put("a.ty", 6, "fn main() {}\n");
+    want_text(play.told(), f" => a.ty@6: \nu.ty: {wrong('other')}", "the other one looks at it again")?;
+    play.put("a.ty", 7, main_with("u", "u.f()"));
     let _ = play.told();
 
     files.remove("u.ty")?;
-    play.put("a.ty", 6, main_with("u", "u.f()") + "\n");
+    play.put("a.ty", 8, main_with("u", "u.f()") + "\n");
+    # The other one is due already, and is not put off by what this one finds.
+    of_b.mark(5);
+    let _ = play.session.check(play.session.jobs.all()[0], 1000);
+    want(of_b.last_change == 5, "it is checked when it is due")?;
     let missing = "0:7 cannot find module `u`";
-    want_text(play.told(), f" => a.ty@6: {missing}\nb.ty: {missing}\nu.ty: ", "gone for both")?;
+    want_text(play.told(), f"a.ty@8: {missing} => b.ty: {missing}\nu.ty: ", "gone for both")?;
     return want(files.path("u.ty") not in play.session.ledger.disk, "and forgotten");
 }
 
@@ -256,8 +277,7 @@ fn place_under_a_taken_name(files: Files) -> Result<None, str> {
         files.write("v.ty", PRIVATE)?;
         play.put("u.ty", 2, "import v.f;\n");
         want_text(play.told(), " => u.ty@2: 0:7 function `f` is private to module `v`", "v.ty is not told anything")?;
-        let expected = if with_related { "" } else { "v.ty:1:4" };
-        want_text(places(play, "u.ty"), expected, f"with_related={with_related}")?;
+        want_text(places(play, "u.ty"), "", f"nor is anybody sent there, with_related={with_related}")?;
         files.remove("v.ty")?;
         files.link("v.ty", "a.ty")?;
     }

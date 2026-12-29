@@ -45,18 +45,10 @@ fn check_entry(path: str) -> Result<None, str> {
     return if path.endswith(SUFFIX) { Ok(None) } else { Err(f"it does not end in `{SUFFIX}`") };
 }
 
-# The programs that `value`, a list of paths, names. What is wrong with it is added to
-# `notes`, and left out.
-pub fn read_entries(value: JsonValue | None, notes: list<str>) -> Project {
+# The programs whose paths are the `items`. Those that cannot be are left out, and `notes`
+# tell why.
+pub fn read_entries(items: list<JsonValue>, notes: list<str>) -> Project {
     let entries: list<Entry> = [];
-    if value is None {
-        return Project(entries=entries);
-    }
-    let items = value.as_array();
-    if items is None {
-        notes.append("`entries` is not a list");
-        return Project(entries=entries);
-    }
     for item in items {
         let path = item.as_str();
         if path is None {
@@ -119,11 +111,11 @@ impl Project {
     }
 
     # Gives every open file that no entry has loaded a root of its own, and takes the
-    # others away. Returns the ids of those.
+    # others away. Returns those.
     #
     # Which files an entry loads changes with every `import`, so this is done after each
     # check of one, and when documents come and go.
-    pub fn match_documents(self, docs: Documents, jobs: Work, now: int) -> list<str> {
+    pub fn match_documents(self, docs: Documents, jobs: Work, now: int) -> list<Root> {
         let wanted: dict<str, Root> = {};
         for text_uri in docs.by_uri {
             let document = docs.by_uri[text_uri];
@@ -132,11 +124,11 @@ impl Project {
                 wanted[root.id] = root;
             }
         }
-        let removed: list<str> = [];
+        let removed: list<Root> = [];
         for root in jobs.all() {
             if root.kind != RootKind.Entry and root.id not in wanted {
                 jobs.remove(root.id);
-                removed.append(root.id);
+                removed.append(root);
             }
         }
         for id in wanted {

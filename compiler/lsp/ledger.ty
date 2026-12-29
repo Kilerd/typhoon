@@ -18,12 +18,25 @@ import lsp.protocol;
 # More than this for one file helps nobody.
 pub const MAX_DIAGNOSTICS: int = 200;
 
+# The text of a file that is not open, as somebody has read it.
+pub struct DiskText {
+    text: str
+    # Which text it is, so that two of a file can be told apart without comparing them.
+    # The ledger gives the numbers, and none of them twice.
+    number: int
+}
+
+impl DiskText {
+    pub fn new(text: str) -> Self {
+        return DiskText(text=text, number=0);
+    }
+}
+
 # Which text a result is about.
 pub union Stamp {
     # The revision of an open document.
     Open(int)
-    # The text of a file that is not open.
-    Disk(str)
+    Disk(DiskText)
 }
 
 # What one root says about one file. A file without anything wrong is there as well.
@@ -36,7 +49,9 @@ pub struct Ledger {
     # Root, then file, both by id.
     by_root: dict<str, dict<str, Contribution>>
     # What the last check read of every file that is not open.
-    disk: dict<str, str>
+    disk: dict<str, DiskText>
+    # How many texts have got a number.
+    numbers: int
     # The URIs that were last told about a file, by its id. None of the lists is empty.
     recipients: dict<str, list<str>>
     # The same the other way around: which file each URI was last told about.
@@ -62,8 +77,11 @@ struct Lines {
 impl Lines {
     fn raw(self, id: str) -> bytes {
         let document = self.docs.effective(id);
-        let text = if document is None { self.ledger.disk.get(id, "") } else { document.text };
-        return text.encode();
+        if document is not None {
+            return document.text.encode();
+        }
+        let text = self.ledger.disk_text(id);
+        return if text is None { bytes() } else { text.encode() };
     }
 
     fn of(self, id: str) -> LineIndex {
@@ -169,13 +187,14 @@ fn limited(items: list<RawDiagnostic>) -> list<RawDiagnostic> {
 impl Ledger {
     pub fn new(with_related: bool, with_version: bool) -> Self {
         let by_root: dict<str, dict<str, Contribution>> = {};
-        let disk: dict<str, str> = {};
+        let disk: dict<str, DiskText> = {};
         let recipients: dict<str, list<str>> = {};
         let subject: dict<str, str> = {};
         let sent: dict<str, str> = {};
         return Ledger(
             by_root=by_root,
             disk=disk,
+            numbers=0,
             recipients=recipients,
             subject=subject,
             sent=sent,
@@ -192,21 +211,28 @@ impl Ledger {
         for id in files {
             match files[id].stamp {
                 Stamp.Open(_) => {}
-                Stamp.Disk(text) => {
-                    if id in self.disk and self.disk[id] != text {
+                Stamp.Disk(read) => {
+                    let known = self.disk.get(id);
+                    if known is not None {
+                        if known.text == read.text {
+                            files[id].stamp = Stamp.Disk(known);
+                            continue;
+                        }
                         changed.append(id);
                     }
-                    self.disk[id] = text;
+                    self.numbers += 1;
+                    read.number = self.numbers;
+                    self.disk[id] = read;
                 }
             }
         }
         return changed;
     }
 
-    # The files that `root` has said something about.
-    pub fn files_of(self, root: str) -> list<str> {
-        let files = self.by_root.get(root);
-        return if files is None { [] } else { files.keys() };
+    # What was read last of a file that is not open.
+    pub fn disk_text(self, id: str) -> str | None {
+        let known = self.disk.get(id);
+        return if known is None { None } else { known.text };
     }
 
     # Forgets a root. The files it had are to be published again.
@@ -214,36 +240,27 @@ impl Ledger {
         let _ = self.by_root.pop(root, {});
     }
 
-    # The files that are not open which `root` has read and `now`, its next result, has not.
-    pub fn lost(self, root: str, now: dict<str, Contribution>) -> list<str> {
-        let out: list<str> = [];
-        for id in self.files_of(root) {
-            if id not in now {
-                match self.by_root[root][id].stamp {
-                    Stamp.Open(_) => {}
-                    Stamp.Disk(_) => { out.append(id); }
-                }
-            }
-        }
-        return out;
-    }
-
     # Whether `stamp` is about the text that `id` has now.
     fn is_current(self, id: str, stamp: Stamp, docs: Documents) -> bool {
         let document = docs.effective(id);
         match stamp {
             Stamp.Open(revision) => { return if document is None { False } else { document.revision == revision }; }
-            Stamp.Disk(text) => { return document is None and self.disk.get(id) == text; }
+            Stamp.Disk(read) => {
+                let known = self.disk.get(id);
+                let is_same = if known is None { False } else { known.number == read.number };
+                return document is None and is_same;
+            }
         }
     }
 
-    # Whether `place`, which a root with these `files` has found, is still right.
-    fn can_show(self, place: Related, files: dict<str, Contribution>, docs: Documents) -> bool {
-        if place.file not in files or not self.is_current(place.file, files[place.file].stamp, docs) {
+    # Whether places in the file `id` are still right, as a root with these `files` has
+    # found them, and anybody can look at them: without a URI, the editor has another text
+    # where the file is.
+    fn can_show(self, id: str, files: dict<str, Contribution>, docs: Documents) -> bool {
+        if id not in files or not self.is_current(id, files[id].stamp, docs) {
             return False;
         }
-        # Without a URI, the editor has another text there.
-        return not self.with_related or len(docs.uris_of(place.file)) > 0;
+        return len(docs.uris_of(id)) > 0;
     }
 
     # Everything that is known about the present text of `id`, or `None` if no root has
@@ -257,10 +274,15 @@ impl Ledger {
                 continue;
             }
             checked = True;
+            # By the file: there may be a place for every item, all in the same one.
+            let shown: dict<str, bool> = {};
             for item in files[id].items {
                 let related: list<Related> = [];
                 for place in item.related {
-                    if self.can_show(place, files, docs) {
+                    if place.file not in shown {
+                        shown[place.file] = self.can_show(place.file, files, docs);
+                    }
+                    if shown[place.file] {
                         related.append(place);
                     }
                 }
@@ -419,7 +441,9 @@ impl Ledger {
                 return;
             }
         }
-        let _ = self.disk.pop(id, "");
+        if id in self.disk {
+            let _ = self.disk.pop(id);
+        }
     }
 
     # The message that takes everything back from a document that is being closed.

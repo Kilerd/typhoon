@@ -37,8 +37,13 @@ pub struct Root {
     # Where the imports of a `File` were found when it last had no syntax error.
     import_dir: str | None
     # The files of the last check, by `Document.id()`. Before the first one it is a guess:
-    # its own file.
+    # its own file. `Work.set_loaded` changes it.
     loaded: set<str>
+    # The path at which each of them was found, and its id.
+    paths: dict<str, str>
+    # Whether it has been checked, and whether the last check ended with the loading.
+    checked: bool
+    broken: bool
     dirty: bool
     # Times in nanoseconds, meaningful while it is dirty: of the first change since the
     # last check, and of the latest one.
@@ -49,6 +54,7 @@ pub struct Root {
 impl Root {
     # A root that has not been checked.
     pub fn new(kind: RootKind, logical: str, boundary: str, own: str) -> Self {
+        let paths: dict<str, str> = {};
         return Root(
             # No path has a NUL character.
             id="\0".join([kind.name, boundary, logical, own]),
@@ -59,6 +65,9 @@ impl Root {
             own=own,
             import_dir=None,
             loaded={own},
+            paths=paths,
+            checked=False,
+            broken=False,
             dirty=False,
             first_dirty=0,
             last_change=0,
@@ -86,24 +95,54 @@ pub struct Work {
     # In the order in which they were added: of two roots that are due equally, the first
     # is checked first.
     roots: dict<str, Root>
+    # How many entries have loaded each file. None of the numbers is 0.
+    covered: dict<str, int>
 }
 
 impl Work {
     pub fn new() -> Self {
         let roots: dict<str, Root> = {};
-        return Work(roots=roots);
+        let covered: dict<str, int> = {};
+        return Work(roots=roots, covered=covered);
     }
 
     pub fn all(self) -> list<Root> {
         return self.roots.values();
     }
 
+    # Adds what `root` has loaded to `covered`, or takes it away.
+    fn count(self, root: Root, by: int) {
+        if root.kind != RootKind.Entry {
+            return;
+        }
+        for id in root.loaded {
+            let number = self.covered.get(id, 0) + by;
+            if number == 0 {
+                let _ = self.covered.pop(id);
+            } else {
+                self.covered[id] = number;
+            }
+        }
+    }
+
+    # One with the same id is replaced.
     pub fn add(self, root: Root) {
+        self.remove(root.id);
         self.roots[root.id] = root;
+        self.count(root, 1);
     }
 
     pub fn remove(self, id: str) {
-        let _ = self.roots.pop(id);
+        if id in self.roots {
+            self.count(self.roots[id], -1);
+            let _ = self.roots.pop(id);
+        }
+    }
+
+    pub fn set_loaded(self, root: Root, loaded: set<str>) {
+        self.count(root, -1);
+        root.loaded = loaded;
+        self.count(root, 1);
     }
 
     pub fn mark_all(self, now: int) {
@@ -128,8 +167,18 @@ impl Work {
 
     # Whether a program has loaded the file `id`.
     pub fn is_covered(self, id: str) -> bool {
+        return id in self.covered;
+    }
+
+    # The other roots that may miss a module.
+    pub fn others_broken(self, but: Root) -> list<Root> {
+        return [root for root in self.all() if root.broken and root.id != but.id];
+    }
+
+    # Whether any root has loaded a file at `path`.
+    pub fn is_known(self, path: str) -> bool {
         for root in self.all() {
-            if root.kind == RootKind.Entry and id in root.loaded {
+            if path in root.paths {
                 return True;
             }
         }
