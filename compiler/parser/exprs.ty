@@ -560,11 +560,14 @@ impl ExprParse for Parser {
     }
 
     # An expression without a top-level `and` or `or`, which `parse_expr` would go on with.
+    # No tuple without parentheses can be here, whatever the `if` or the `while` stands in.
     fn parse_let_subject(self) -> Expr {
         if not self.enter_nesting() {
             return Expr.new(ExprKind.Error, self.span());
         }
+        let saved = self.enter_brackets();
         let expr = parse_not(self);
+        self.restore_bare_tuple(saved);
         self.leave_nesting();
         return expr;
     }

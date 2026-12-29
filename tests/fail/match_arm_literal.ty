@@ -1,16 +1,21 @@
 # `=> {` always starts a block (RFC-0019 §4.5 #3, §4.10 #4), so a `dict`, a
 # `set` or a comprehension there is an error, one for each arm, whose help shows
-# the parentheses. The errors of what is a block get no such help.
+# the parentheses. The errors of what is a block get no such help, and those in
+# brackets, which have a cause of their own, all stay.
 # milestone: M4
-# errors: 7
-# error: match_arm_literal.ty:17:20
+# errors: 10
+# error: match_arm_literal.ty:22:20
 # error: help: a `{` after `=>` starts a block; to give a `dict` or a `set`, write `=> ({ ... })`
-# error: match_arm_literal.ty:19:18
-# error: match_arm_literal.ty:30:16
-# error: match_arm_literal.ty:22:22
-# error: match_arm_literal.ty:31:16
-# error: match_arm_literal.ty:32:24
-# error: match_arm_literal.ty:33:24
+# error: match_arm_literal.ty:24:18
+# error: match_arm_literal.ty:35:16
+# error: match_arm_literal.ty:27:22
+# error: match_arm_literal.ty:36:16
+# error: match_arm_literal.ty:37:24
+# error: match_arm_literal.ty:38:24
+# error: match_arm_literal.ty:45:22
+# error: match_arm_literal.ty:60:30
+# error: an `if` expression cannot be used here
+# error: match_arm_literal.ty:61:31
 
 fn table(n: int) -> dict<str, int> {
     match n {
@@ -32,6 +37,30 @@ fn numbers(n: int, a: int, b: int) -> set<int> {
         2 => { let x = ; {a, b} }
         3 => { print(a b); {a} }
         _ => ({a, b}),
+    }
+}
+
+fn signs(n: int) -> dict<str, bool> {
+    match n {
+        _ => {"neg": n < 0}
+    }
+}
+
+struct Pair {
+    left: int
+    right: int
+}
+
+fn same(n: int) -> int { n }
+
+fn built(b: bool) -> Pair {
+    match b {
+        _ => { const build Pair for field {
+            match b {
+                True => same(if b { 1 } else { 0 }),
+                False => same(if b { 2 } else { 3 }),
+            }
+        } }
     }
 }
 

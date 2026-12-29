@@ -176,8 +176,9 @@ impl Emitter {
     }
 
     # Notes a `let` directly after `if` or `while`, the `=` of which is
-    # still to come, and forgets it once that `=` and what follows it are
-    # written.
+    # still to come, and forgets it once the gap after that `=` is written.
+    # To be called before `kind` is: a bracket that follows the `=` opens
+    # another depth.
     fn track_let(self, prev: TokenKind, kind: TokenKind) {
         match (prev, kind) {
             (TokenKind.If, TokenKind.Let) | (TokenKind.While, TokenKind.Let) => {
@@ -500,6 +501,7 @@ pub fn emit(src: str, tokens: list<Token>) -> Output {
         if is_eof(tok.kind) {
             break;
         }
+        emitter.track_let(prev_kind, tok.kind);
         emitter.emit_token(tok);
         match tok.kind {
             TokenKind.Colon => { emitter.mark_colon(); }
@@ -510,7 +512,6 @@ pub fn emit(src: str, tokens: list<Token>) -> Output {
             TokenKind.GtGt => { emitter.angle_pop(2); }
             _ => {}
         }
-        emitter.track_let(prev_kind, tok.kind);
         emitter.prev_prev_ends_operand = space.ends_operand(prev_kind);
         i += 1;
     }

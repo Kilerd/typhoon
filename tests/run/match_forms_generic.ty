@@ -11,6 +11,7 @@
 # expect: Point: x=1, name="", flag=yes, at=9, near=
 # expect: Left, Right(2), Right
 # expect: 12 0
+# expect: 7 7 7
 
 fn or_else<T>(r: Result<T, str>, other: T) -> T {
     if let Ok(v) = r { v } else { other }
@@ -155,6 +156,30 @@ fn sized<T>(value: T) -> int {
     }
 }
 
+fn first<A, B>(x: A, y: B) -> A { x }
+
+# Type arguments over several lines after the `=` of a `let` condition, all of
+# them inside the value of a `let`.
+fn over_lines() -> str {
+    let inline = match 0 {
+        _ => if let 1 = first<int,
+        str>(1, "s") { 7 } else { 0 }
+    };
+    let block = match 0 {
+        _ => { if let 1 = first<int,
+            str>(1, "s") { 7 } else { 0 } }
+    };
+    let loop_ = match 0 {
+        _ => {
+            let mut n = 0;
+            while let 0 | 1 = first<int,
+            str>(n, "s") { n += 7; }
+            n
+        }
+    };
+    f"{inline} {block} {loop_}"
+}
+
 fn main() {
     print(or_else(Ok(3), 0), or_else(Err("x"), -1), or_else(Ok("a"), "b"), or_else(Err("x"), "-"));
     let nothing: str | None = None;
@@ -171,4 +196,5 @@ fn main() {
     let sides = [Either.Left, Either.Right(2), Either.Right(30)];
     print(", ".join([variant_of(side, 10) for side in sides]));
     print(sized(4), sized(1.5));
+    print(over_lines());
 }

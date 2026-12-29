@@ -8,6 +8,7 @@ import ast.nodes.MatchArm;
 import ast.nodes.MatchOrigin;
 import ast.nodes.Stmt;
 import ast.nodes.StmtKind;
+import ast.ops.BinOp;
 import ast.ops.Variant;
 import ast.patterns.NamedPatField;
 import ast.patterns.Pattern;
@@ -18,7 +19,9 @@ import ast.types.Path;
 import diag.types as diag_types;
 import lexer.token;
 import lexer.token.TokenKind;
+import parser.state.Checkpoint;
 import parser.state.Parser;
+import parser.state.diag_primary_span;
 import parser.state.span_shrink_to_end;
 import parser.state.token_kind_eq;
 import parser.stmts_decl.aug_assign_op;
@@ -362,8 +365,11 @@ fn parse_arm_expr(p: Parser) -> Expr {
     return expr;
 }
 
-fn parse_match_arm(p: Parser) -> MatchArm | None {
-    let pattern = parse_or_pattern(p);
+# Reads an arm: the arm, when it has a pattern and a body, and whether a mistake made the reading
+# stop at the `=>` of an arm after it, whose pattern is lost. With `lost` it did so before this
+# arm, which has only its `=>` and what follows.
+fn parse_match_arm(p: Parser, lost: bool) -> tuple<MatchArm | None, bool> {
+    let pattern = if lost { Pattern.new(PatternKind.Error, p.span()) } else { parse_or_pattern(p) };
     let guard = parse_guard(p);
     if not p.eat(TokenKind.FatArrow) {
         if guard is None {
@@ -371,81 +377,69 @@ fn parse_match_arm(p: Parser) -> MatchArm | None {
         } else if not p.current_token_reported() {
             let _ = p.expected("`=>` after the guard");
         }
-        p.recover_from_broken_header();
-        return None;
+        return (None, skip_arm_rest(p));
     }
     let inline = not p.at(TokenKind.LBrace);
-    let body = if inline { parse_value_arm(p) } else { parse_block_arm(p) };
+    let (body, at_arrow) = if inline { parse_value_arm(p) } else { parse_block_arm(p) };
     if body is None {
-        return None;
+        return (None, at_arrow);
     }
-    return MatchArm(
+    let arm = MatchArm(
         pattern=pattern,
         guard=guard,
         body=body,
         inline=inline,
         span=diag_types.span_merge(pattern.span, body.span),
     );
+    return (arm, at_arrow);
 }
 
-# The block of an arm, from its `{`, and what separates the arm from the next one: a `,` or
-# a line break.
-fn parse_block_arm(p: Parser) -> Block | None {
-    let (open, errors) = (p.pos, p.diag_count());
-    let (body, _) = p.parse_body_checked("`=>`", False);
-    if p.diag_count() > errors and braces_hold_literal(p, open) {
-        while p.diag_count() > errors + 1 {
-            let _ = p.diags.items.pop();
-        }
-        p.diags.items[errors].add_help(ARM_LITERAL_HELP);
+# Skips what is left of the line of an arm after a mistake, up to and including a `;`, and returns
+# whether that ended at the `=>` of an arm. A token that starts a line starts the next arm, unless
+# it is one that comes after a pattern.
+fn skip_arm_rest(p: Parser) -> bool {
+    let after_pattern = p.at(TokenKind.If) or p.at(TokenKind.FatArrow);
+    if (after_pattern or not p.line_start()) and skip_to_arrow(p) {
+        return True;
     }
-    if p.eat(TokenKind.Comma) or p.at(TokenKind.RBrace) or p.line_start() or p.at_eof() {
-        return body;
-    }
-    if p.at(TokenKind.Semi) {
-        let _ = p.expected("`,` or a line break between match arms");
-        let _ = p.bump();
-    } else {
-        let _ = p.expected("`,` or a line break after the match arm");
-        p.skip_stmt_rest();
-    }
-    return body;
+    p.recover_from_broken_header();
+    return False;
 }
 
-# Whether what is between the `{` at the token `open` and its `}` looks like a `dict`, a `set`
-# or a comprehension: a `,`, a `:` or a `for` that belongs to no statement.
-fn braces_hold_literal(p: Parser, open: int) -> bool {
+# Goes on to the next `=>` on this line, or on that of a guard which starts the next one, and
+# returns whether there is one. The value after it is not skipped with the line, because it may
+# start on a later line and go on over several. A block starts on this line, and ends where its
+# braces do, so that the `=>` before one does not count, except after a guard.
+fn skip_to_arrow(p: Parser) -> bool {
     let mut depth = 0;
-    let mut found = False;
-    for i in range(open, len(p.tokens)) {
-        match p.tokens[i].kind {
+    let mut guarded = p.at(TokenKind.If);
+    for i in range(p.pos, len(p.tokens)) {
+        let kind = p.tokens[i].kind;
+        if depth == 0 and i > p.pos and p.tokens[i].line_start {
+            if guarded or not token_kind_eq(kind, TokenKind.If) {
+                return False;
+            }
+            guarded = True;
+        }
+        match kind {
             TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace => { depth += 1; }
-            TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace => {
-                depth -= 1;
+            TokenKind.RParen | TokenKind.RBracket => { depth = max(depth - 1, 0); }
+            TokenKind.RBrace => {
                 if depth == 0 {
-                    return found;
-                }
-            }
-            TokenKind.Comma | TokenKind.Colon => { found = found or depth == 1; }
-            TokenKind.For => {
-                if depth == 1 {
-                    if i == open + 1 {
-                        return False;
-                    }
-                    found = True;
-                }
-            }
-            # A statement, or type arguments.
-            TokenKind.Semi
-                | TokenKind.Eq
-                | TokenKind.Lt
-                | TokenKind.Let
-                | TokenKind.Return
-                | TokenKind.If
-                | TokenKind.Match
-                | TokenKind.While => {
-                if depth == 1 {
                     return False;
+                }
+                depth -= 1;
+            }
+            TokenKind.Semi => {
+                if depth == 0 {
+                    return False;
+                }
+            }
+            TokenKind.FatArrow => {
+                let block = token_kind_eq(p.tokens[i + 1].kind, TokenKind.LBrace);
+                if depth == 0 and (guarded or not block) {
+                    p.pos = i;
+                    return True;
                 }
             }
             _ => {}
@@ -454,23 +448,174 @@ fn braces_hold_literal(p: Parser, open: int) -> bool {
     return False;
 }
 
+# The block of an arm, from its `{`, and what separates the arm from the next one: a `,` or
+# a line break. Then whether the reading stopped at the `=>` of the next arm.
+fn parse_block_arm(p: Parser) -> tuple<Block | None, bool> {
+    let cp = p.save_checkpoint();
+    let (body, _) = p.parse_body_checked("`=>`", False);
+    if p.diag_count() > cp.diag_count and not p.is_silenced() {
+        explain_literal(p, cp);
+    }
+    if p.eat(TokenKind.Comma) or p.at(TokenKind.RBrace) or p.line_start() or p.at_eof() {
+        return (body, False);
+    }
+    if p.at(TokenKind.Semi) {
+        let _ = p.expected("`,` or a line break between match arms");
+        let _ = p.bump();
+        return (body, False);
+    }
+    let _ = p.expected("`,` or a line break after the match arm");
+    if skip_to_arrow(p) {
+        return (body, True);
+    }
+    p.skip_stmt_rest();
+    return (body, False);
+}
+
+# Explains the errors since `cp`, which is at the `{` of the block of an arm, when that `{` was
+# meant to start a `dict`, a `set` or a comprehension: the first of those outside all brackets in
+# it gets a help, and the others of them go, because all of them come from reading statements
+# where there are none. An error inside brackets has a cause of its own, and stays.
+fn explain_literal(p: Parser, cp: Checkpoint) {
+    let end = p.pos;
+    let found = [p.diags.items[i] for i in range(cp.diag_count, p.diag_count())];
+    p.restore_checkpoint(cp);
+    p.enter_speculate();
+    let top = literal_offsets(p);
+    p.restore_checkpoint(cp);
+    p.pos = end;
+    let mut explained = False;
+    for diag in found {
+        let outside = starts_at_one_of(diag, top);
+        if outside and explained {
+            continue;
+        }
+        if outside {
+            diag.add_help(ARM_LITERAL_HELP);
+            explained = True;
+        }
+        p.diags.items.append(diag);
+    }
+}
+
+fn starts_at_one_of(diag: diag_types.Diagnostic, offsets: set<int>) -> bool {
+    let at = diag_primary_span(diag);
+    if at is None {
+        return False;
+    }
+    return diag_types.span_start(at) in offsets;
+}
+
+# Where the tokens between the `{` at the current token and its `}` start and end, apart from those
+# inside further brackets. None at all when the braces do not look like a `dict`, a `set` or a
+# comprehension: an expression, then a `,`, a `:` or a `for`, and nothing that is in none of them.
+fn literal_offsets(p: Parser) -> set<int> {
+    let _ = p.bump();
+    let first = p.pos;
+    let _ = parse_arm_expr(p);
+    let none: set<int> = set();
+    if p.pos == first or not at_literal_separator(p, p.tokens[first].kind) {
+        return none;
+    }
+    let offsets: set<int> = set();
+    let mut depth = 0;
+    for i in range(first, len(p.tokens)) {
+        let (_, start, end) = p.tokens[i].span;
+        match p.tokens[i].kind {
+            TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace => {
+                if depth == 0 {
+                    offsets.add(start);
+                }
+                depth += 1;
+            }
+            TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace => {
+                if depth == 0 {
+                    offsets.add(start);
+                    return offsets;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    offsets.add(end);
+                }
+            }
+            _ => {
+                if depth == 0 {
+                    if never_in_literal(p.tokens[i].kind) {
+                        return none;
+                    }
+                    offsets.add(start);
+                    offsets.add(end);
+                }
+            }
+        }
+    }
+    return none;
+}
+
+# Whether the current token goes on with a literal in braces, the first expression of which
+# started with `first`. A `for` after an `if`, a `match` or a `const` block is a statement.
+fn at_literal_separator(p: Parser, first: TokenKind) -> bool {
+    match p.peek_kind() {
+        TokenKind.Comma | TokenKind.Colon => { return True; }
+        TokenKind.For => {
+            match first {
+                TokenKind.If | TokenKind.Match | TokenKind.Const => { return False; }
+                _ => { return True; }
+            }
+        }
+        _ => { return False; }
+    }
+}
+
+# Whether `kind` outside brackets is part of a statement, or of an arm after a missing `}`.
+fn never_in_literal(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Semi
+            | TokenKind.FatArrow
+            | TokenKind.Eq
+            | TokenKind.Let
+            | TokenKind.Return
+            | TokenKind.Break
+            | TokenKind.Continue
+            | TokenKind.While => { return True; }
+        _ => { return aug_assign_op(kind) is not None; }
+    }
+}
+
 # The value of an arm without braces, from the token after its `=>`, as the block that it
-# stands for, and the `,` after it. `None` when there is no value.
-fn parse_value_arm(p: Parser) -> Block | None {
+# stands for, and the `,` after it; no block when there is no value. Then whether the reading
+# stopped at the `=>` of the next arm.
+fn parse_value_arm(p: Parser) -> tuple<Block | None, bool> {
     let statement = statement_help(p.peek_kind());
     if statement is not None {
-        reject_arm_statement(p, statement);
-        return None;
+        return (None, reject_arm_statement(p, statement));
     }
     let start = p.pos;
     if not starts_value(p.peek_kind()) {
         let _ = p.expected("an expression or `{` after `=>`");
-        end_value_arm(p, start);
-        return None;
+        return (None, end_value_arm(p, start));
     }
-    let body = p.written_value(parse_arm_expr(p), False);
-    end_value_arm(p, start);
-    return body;
+    let mut value = parse_arm_expr(p);
+    if p.at(TokenKind.FatArrow) or p.at(TokenKind.If) {
+        value = without_pattern(value);
+    }
+    return (p.written_value(value, False), end_value_arm(p, start));
+}
+
+# The value of an arm that was read with the pattern of the next one, for lack of a `,`: `-1` as a
+# subtraction, `(1, _)` as a call, and what comes after a `|` in either. That matters for an `if`
+# or a `match`, which may be the whole value and no part of one; for all others it is `expr`.
+fn without_pattern(expr: Expr) -> Expr {
+    let mut left = expr;
+    while True {
+        match left.kind {
+            ExprKind.Binary(op=BinOp.BitOr | BinOp.Sub, lhs=lhs, ..) => { left = lhs; }
+            ExprKind.Call(callee=callee, ..) => { left = callee; }
+            ExprKind.If(..) | ExprKind.Match(..) | ExprKind.Reflect(_) => { return left; }
+            _ => { break; }
+        }
+    }
+    return expr;
 }
 
 # Whether an expression can start with `kind`, or the parser of expressions has a report of
@@ -507,8 +652,9 @@ fn statement_help(kind: TokenKind) -> str | None {
     }
 }
 
-# Reports a statement after `=>` that is not in a block, `written` like this, and skips it.
-fn reject_arm_statement(p: Parser, written: str) {
+# Reports a statement after `=>` that is not in a block, `written` like this, and skips it;
+# whether that ended at the `=>` of the next arm.
+fn reject_arm_statement(p: Parser, written: str) -> bool {
     let word = token.describe_token_kind(p.peek_kind());
     let d = diag_types.Diagnostic.error(
         f"{word} is a statement; a match arm takes an expression or a block",
@@ -516,21 +662,31 @@ fn reject_arm_statement(p: Parser, written: str) {
     d.add_label(p.span(), "expected an expression or `{` after `=>`");
     d.add_help(f"write `=> {{ {written} }}`");
     p.report(d);
-    let _ = p.bump();
-    p.skip_stmt_rest();
+    if skip_to_arrow(p) {
+        return True;
+    }
+    # The value of a statement may go on over line breaks too, so the statement is read.
+    p.enter_speculate();
+    let _ = p.parse_stmt();
+    p.leave_speculate();
+    let ended = token_kind_eq(p.tokens[p.pos - 1].kind, TokenKind.Semi);
+    if not ended and not p.eat(TokenKind.Comma) {
+        p.skip_stmt_rest();
+    }
+    return False;
 }
 
-# Reads the `,` after an arm whose value started at the token `start`. The last arm may
-# leave it out. When it is missing, what is left of the line is skipped, up to and including
-# a `;`; when the next token starts a line, that is nothing, and it starts the next arm.
-fn end_value_arm(p: Parser, start: int) {
+# Reads the `,` after an arm whose value started at the token `start`; the last arm may leave it
+# out. When it is missing, the pattern of the next arm may have been read as part of the value:
+# then the reading goes on from the `=>` of that arm. Whether it does.
+fn end_value_arm(p: Parser, start: int) -> bool {
     if p.eat(TokenKind.Comma) or p.at(TokenKind.RBrace) or p.at_eof() {
-        return;
+        return False;
     }
     if not p.current_token_reported() {
         report_missing_comma(p, start);
     }
-    p.skip_stmt_rest();
+    return skip_arm_rest(p);
 }
 
 fn report_missing_comma(p: Parser, start: int) {
@@ -577,16 +733,22 @@ fn line_starts_with_minus(p: Parser, start: int) -> bool {
 
 fn parse_match_body(p: Parser) -> tuple<list<MatchArm>, tuple<int, int, int>> {
     let arms: list<MatchArm> = [];
+    # Whether a mistake took the pattern of the next arm, so that the current token is its `=>`.
+    let mut lost = False;
     while not p.at(TokenKind.RBrace) and not p.at_eof() {
         let before = p.pos;
         if p.at(TokenKind.Case) {
             p.report_case();
-            p.recover_from_stray_header();
+            lost = skip_to_arrow(p);
+            if not lost {
+                p.recover_from_stray_header();
+            }
         } else if p.at(TokenKind.Comma) {
             let _ = p.expected("a pattern");
             let _ = p.bump();
         } else {
-            let arm = parse_match_arm(p);
+            let (arm, at_arrow) = parse_match_arm(p, lost);
+            lost = at_arrow;
             if arm is not None {
                 arms.append(arm);
             }

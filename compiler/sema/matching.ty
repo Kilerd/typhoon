@@ -292,11 +292,8 @@ pub fn check_arm_patterns(
         }
     }
     if not checked.failed and len(arms) > 0 {
-        let missing = c.non_exhaustive(usefulness, ty, at)?;
+        let missing = c.non_exhaustive(usefulness, ty, at, has_guard(arms))?;
         if missing is not None {
-            if has_guard(arms) {
-                missing.add_note("an arm with a guard may be skipped, so it covers no case");
-            }
             checked.found.append(missing);
         }
     }

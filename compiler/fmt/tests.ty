@@ -302,6 +302,22 @@ fn t_let_conditions() {
             "let v = (if let 1 = n { 1 } else { 2 }) ;  g ( k = 1 ) ;",
             "let v = (if let 1 = n { 1 } else { 2 }); g(k=1);",
         ),
+        # A value that starts with a bracket.
+        (
+            "let v=(if let 1=(1){ g(k=1) }else{ 2 });g(k=1);",
+            "let v = (if let 1  =  ( 1 ) { g(k = 1) } else { 2 }) ;  g ( k = 1 ) ;",
+            "let v = (if let 1 = (1) { g(k=1) } else { 2 }); g(k=1);",
+        ),
+        (
+            "let v=(if let 1=[1][0]{ 1 }else if let 2=(2){ 2 }else{ 3 });g(k=1);",
+            "let v = (if let 1  =  [ 1 ][ 0 ] { 1 } else if let 2  =  ( 2 ) { 2 } else { 3 }); g(k = 1);",
+            "let v = (if let 1 = [1][0] { 1 } else if let 2 = (2) { 2 } else { 3 }); g(k=1);",
+        ),
+        (
+            "let v=(if let 1={1: 2}[1]{ 1 }else{ 2 });g(k=1);",
+            "let v = (if let 1  =  {1 : 2}[ 1 ] { 1 } else { 2 }) ; g( k = 1 );",
+            "let v = (if let 1 = {1: 2}[1] { 1 } else { 2 }); g(k=1);",
+        ),
     ];
     for row in rows {
         let (tight, loose, want) = row;

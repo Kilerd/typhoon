@@ -47,6 +47,7 @@ pub trait MatchAnalysis {
         usefulness: Usefulness,
         ty: int,
         at: tuple<int, int, int>,
+        guarded: bool,
     ) -> Result<Report | None, TooComplex>;
     fn report_too_complex(self, at: tuple<int, int, int>, origin: MatchOrigin);
 }
@@ -105,12 +106,14 @@ impl MatchAnalysis for Checker {
     }
 
     # The error of a `match` whose arms, which `usefulness` holds, leave some value of `ty`
-    # unmatched, listing what is missing; `None` when they leave none.
+    # unmatched, listing what is missing; `None` when they leave none. `guarded` is whether it
+    # has arms with a guard, which are not among those.
     fn non_exhaustive(
         self,
         usefulness: Usefulness,
         ty: int,
         at: tuple<int, int, int>,
+        guarded: bool,
     ) -> Result<Report | None, TooComplex> {
         let wild = usefulness.intern(Pat.wild(at))?;
         if not usefulness.useful(self.types, wild, ty, [])? {
@@ -131,6 +134,9 @@ impl MatchAnalysis for Checker {
             report.add_label(at, "missing patterns: {}, and more", [listed]);
         } else {
             report.add_label(at, "missing patterns: {}", [listed]);
+        }
+        if guarded {
+            report.add_note("an arm with a guard may be skipped, so it covers no case");
         }
         report.add_help("add arms for the missing cases, or add a `_ => { ... }` arm", []);
         usefulness.charge(report.words())?;
