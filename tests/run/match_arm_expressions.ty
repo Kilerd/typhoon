@@ -1,0 +1,224 @@
+# Expression arms (RFC-0019 §4.5): `Pat => expr,` is a block with the tail
+# `expr`, in every context a `match` has. A `,` ends it, and the last arm may
+# leave it out; after a block arm a `,` or a line break does. `=> {` starts a
+# block, so a `dict` or a `set` is in parentheses.
+# milestone: M4
+# expect: zero one two many
+# expect: 10 20 30 40
+# expect: None 5 None
+# expect: {"level": 0} {"level": 3, "strip": 1} {} {"k": 7}
+# expect: {1} {2, 3} {0, 1, 4}
+# expect: (1, "a") (2, "b") (0, "")
+# expect: True False True
+# expect: 3 4 5
+# expect: small 12 none err
+# expect: [1, 2]
+# expect: [1, 3]
+# expect: unit
+# expect: a
+# expect: b
+# expect: 1 -1 -6
+# expect: Ok(80) Err("99999 is not a port")
+# expect: bad port: invalid digit
+# expect: Err("not a number")
+# expect: 9 8
+# expect: str int
+# expect: over
+# exit: 101
+# stderr: no arm for 7
+
+enum Mode {
+    Fast
+    Small
+    None_
+    Other
+}
+
+fn name(n: int) -> str {
+    match n { 0 => "zero", 1 => "one", 2 => { "two" }, _ => "many" }
+}
+
+# Separators: a `,` or a line break after a block, and a body on the next line.
+fn mixed(n: int) -> int {
+    match n {
+        0 => { 10 }
+        1 => { 20 },
+        2 =>
+            30,
+        _ => {
+            let x = 4;
+            x * 10
+        },
+    }
+}
+
+fn optional(n: int) -> int | None {
+    match n {
+        0 => None,
+        1 => 5,
+        _ => { None }
+    }
+}
+
+fn tables(mode: Mode) -> dict<str, int> {
+    match mode {
+        Mode.Fast => ({"level": 0}),
+        Mode.Small => ({"level": 3, "strip": 1}),
+        Mode.None_ => ({}),
+        Mode.Other => { {"k": 7} }
+    }
+}
+
+fn sets(n: int) -> set<int> {
+    match n {
+        0 => ({1}),
+        1 => { {2, 3} }
+        _ => ({x * x for x in range(3)}),
+    }
+}
+
+fn pairs(n: int) -> tuple<int, str> {
+    match n {
+        1 => (1, "a"),
+        2 => { (2, "b") }
+        _ => (0, ""),
+    }
+}
+
+# A comparison at the end of an arm is not the start of type arguments.
+fn compare(n: int, a: int, b: int) -> bool {
+    match n {
+        0 => a < b,
+        1 => b < a,
+        _ => identity<int>(a) < identity<int>(b),
+    }
+}
+
+fn identity<T>(x: T) -> T {
+    x
+}
+
+# An `if`, an `if let` and a `match` are values there, also in parentheses.
+fn nested(n: int, r: Result<int, str>) -> str {
+    match n {
+        0 => if r is Ok { "small" } else { "large" },
+        1 => (if let Ok(v) = r { f"{v}" } else { "err" }),
+        2 => match r { Ok(v) if v > 100 => "huge", Ok(_) => "none", Err(e) => e },
+        _ => if let Ok(v) = r {
+            f"{v}"
+        } else if n > 5 {
+            "above"
+        } else {
+            "err"
+        },
+    }
+}
+
+# In a statement, an arm is a call without a value, or one that never returns.
+fn effects(xs: list<int>, n: int) {
+    match n {
+        0 => xs.append(2),
+        1 => xs.insert(2, 3),
+        2 => {}
+        3 => { let _ = xs.pop(); },
+        _ => panic(f"no arm for {n}"),
+    }
+}
+
+fn unit(n: int) {
+    match n {
+        0 => print("unit"),
+        _ => {}
+    };
+}
+
+fn chars(n: int) {
+    for i in range(n) {
+        match i {
+            0 => print("a"),
+            _ => print("b"),
+        }
+    }
+}
+
+# An operator in front starts the value of an arm, and the pattern of the next.
+fn signs(n: int, a: int) -> int {
+    match n {
+        -1 => -a,
+        -2 => a
+            - 7,
+        _ => +a,
+    }
+}
+
+fn parse_port(text: str) -> Result<int, str> {
+    match int.parse(text) {
+        Ok(n) if n >= 1 and n <= 65535 => Ok(n),
+        Ok(n) => Err(f"{n} is not a port"),
+        Err(reason) => {
+            print(f"bad port: {reason}");
+            Err("not a number")
+        }
+    }
+}
+
+# A `match` that is a value of each kind of position.
+fn positions(n: int) -> int {
+    let a = match n { 0 => 1, _ => 2 };
+    let mut b = 0;
+    b = match n { 0 => 3, _ => 4 };
+    if a + b > 5 {
+        return match n { 0 => 0, _ => a + b + 2 };
+    }
+    match n { 0 => a + b + 5, _ => 0 }
+}
+
+# The first arm with a value gives the type; one that never returns has none.
+fn inferred(n: int) -> str {
+    let v = match n {
+        0 => panic("never"),
+        1 => "str",
+        _ => { return "int"; }
+    };
+    v
+}
+
+fn main() {
+    print(name(0), name(1), name(2), name(3));
+    print(mixed(0), mixed(1), mixed(2), mixed(3));
+    print(optional(0), optional(1), optional(2));
+    print(tables(Mode.Fast), tables(Mode.Small), tables(Mode.None_), tables(Mode.Other));
+    print(sets(0), sets(1), sets(2));
+    print(pairs(1), pairs(2), pairs(3));
+    print(compare(0, 1, 2), compare(1, 1, 2), compare(2, 1, 2));
+    let words = [name(i) for i in range(3)];
+    print(match_len(words, 0), match_len(words, 1), match_len(words, 2));
+    print(nested(0, Ok(1)), nested(1, Ok(12)), nested(2, Ok(5)), nested(3, Err("x")));
+    let xs = [1];
+    effects(xs, 0);
+    print(xs);
+    effects(xs, 1);
+    effects(xs, 2);
+    effects(xs, 3);
+    effects(xs, 3);
+    effects(xs, 4 - 4);
+    let _ = xs.pop();
+    xs.append(3);
+    print(xs);
+    unit(0);
+    chars(2);
+    print(signs(5, 1), signs(-1, 1), signs(-2, 1));
+    print(parse_port("80"), parse_port("99999"));
+    print(parse_port("http"));
+    print(positions(0), positions(1));
+    print(inferred(1), inferred(2));
+    print("over");
+    effects(xs, 7);
+}
+
+fn match_len(words: list<str>, extra: int) -> int {
+    match words {
+        ws if len(ws) == 0 => 0,
+        ws => len(ws) + extra,
+    }
+}

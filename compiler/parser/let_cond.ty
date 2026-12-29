@@ -1,0 +1,185 @@
+# `let` conditions, `if let P = e` and `while let P = e`, and the blocks that the parser
+# writes where the source has no braces.
+
+import ast.nodes.Block;
+import ast.nodes.Expr;
+import ast.nodes.ExprKind;
+import ast.nodes.MatchArm;
+import ast.nodes.Stmt;
+import ast.patterns.Pattern;
+import ast.patterns.PatternKind;
+import diag.types as diag_types;
+import lexer.token;
+import lexer.token.TokenKind;
+import parser.state.Parser;
+
+# The condition `let pattern = subject`; `keyword` is the `if` or the `while` before it.
+pub struct LetCondition {
+    pattern: Pattern
+    subject: Expr
+    keyword: tuple<int, int, int>
+}
+
+impl LetCondition {
+    # The arms of the `match` that the condition stands for: `then` runs when the pattern
+    # matches, and `otherwise` when it does not.
+    pub fn arms(self, then: Block, otherwise: Block) -> list<MatchArm> {
+        let rest = Pattern.new(PatternKind.Wildcard, self.keyword);
+        let start = self.pattern.span;
+        return [
+            MatchArm(
+                pattern=self.pattern,
+                body=then,
+                span=diag_types.span_merge(start, then.span),
+            ),
+            MatchArm(pattern=rest, body=otherwise, span=otherwise.span),
+        ];
+    }
+}
+
+pub trait LetConditionParse {
+    fn parse_let_condition(
+        self,
+        keyword: tuple<int, int, int>,
+        words: str,
+    ) -> LetCondition | None;
+    fn parse_misplaced_let(self) -> Expr;
+    fn written_value(self, expr: Expr, chain: bool) -> Block;
+    fn written_stmt(self, stmt: Stmt, chain: bool) -> Block;
+}
+
+# Whether `and` or `or` comes next.
+fn at_bool_op(p: Parser) -> bool {
+    return p.at(TokenKind.And) or p.at(TokenKind.Or);
+}
+
+# The value that a `let` condition takes apart, a header expression that ends before a
+# top-level `and` or `or`; `words` are `if let` or `while let`.
+fn parse_subject(p: Parser, words: str) -> Expr {
+    let braced = p.at(TokenKind.LBrace);
+    let cp = p.save_checkpoint();
+    let subject = p.parse_let_subject();
+    # Before a leading `{` is taken for that of the block.
+    if at_bool_op(p) and (not braced or p.diag_count() == cp.diag_count) {
+        reject_second_condition(p, words);
+        return subject;
+    }
+    if braced {
+        return p.finish_braced_header(cp, subject, "value");
+    }
+    return subject;
+}
+
+# Reports the `and` or `or` after the value of a `let` condition, and reads on to the end
+# of the header.
+fn reject_second_condition(p: Parser, words: str) {
+    let op = token.describe_token_kind(p.peek_kind());
+    let d = diag_types.Diagnostic.error(f"{op} cannot follow the value of `{words}`");
+    d.add_label(p.span(), "the pattern takes the whole value before this");
+    d.add_help(
+        "put the second condition in an `if` inside the block, or use a `match` arm with a guard; a `bool` value needs parentheses",
+    );
+    p.report(d);
+    let cp = p.save_checkpoint();
+    p.enter_speculate();
+    while at_bool_op(p) {
+        let _ = p.bump();
+        let _ = p.parse_let_subject();
+    }
+    if not p.end_silent_read(cp) {
+        skip_condition(p);
+    }
+}
+
+# Skips the rest of a condition, up to the `{` of its block or another token that ends it.
+fn skip_condition(p: Parser) {
+    let mut depth = 0;
+    while not p.at_eof() {
+        match p.peek_kind() {
+            TokenKind.LParen | TokenKind.LBracket => { depth += 1; }
+            TokenKind.LBrace => {
+                if depth == 0 {
+                    return;
+                }
+                depth += 1;
+            }
+            TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace => {
+                if depth == 0 {
+                    return;
+                }
+                depth -= 1;
+            }
+            TokenKind.Comma | TokenKind.Semi | TokenKind.FatArrow => {
+                if depth == 0 {
+                    return;
+                }
+            }
+            _ => {}
+        }
+        let _ = p.bump();
+    }
+}
+
+impl LetConditionParse for Parser {
+    # Reads `let P = e` after `keyword`, the two of them written `words`. `None` when the
+    # header is broken and was skipped, up to and including its block.
+    fn parse_let_condition(
+        self,
+        keyword: tuple<int, int, int>,
+        words: str,
+    ) -> LetCondition | None {
+        let _ = self.bump();
+        let pattern = self.parse_or_pattern();
+        if self.eat(TokenKind.Eq) {
+            let subject = parse_subject(self, words);
+            return LetCondition(pattern=pattern, subject=subject, keyword=keyword);
+        }
+        if not self.current_token_reported() {
+            let _ = self.expected("`=` after the pattern");
+        }
+        if not self.at(TokenKind.LBrace) {
+            self.recover_from_broken_header();
+            return None;
+        }
+        let missing = Expr.new(ExprKind.Error, self.span());
+        return LetCondition(pattern=pattern, subject=missing, keyword=keyword);
+    }
+
+    # Reports a `let` where an expression must be, and skips its pattern and its value.
+    fn parse_misplaced_let(self) -> Expr {
+        let start = self.span();
+        let _ = self.expected_with_help(
+            "an expression",
+            "a `let` pattern may only come directly after `if` or `while`",
+        );
+        let cp = self.save_checkpoint();
+        self.enter_speculate();
+        let _ = self.bump();
+        let _ = self.parse_or_pattern();
+        if self.eat(TokenKind.Eq) {
+            let _ = self.parse_let_subject();
+        }
+        if not self.end_silent_read(cp) {
+            skip_condition(self);
+        }
+        return Expr.new(ExprKind.Error, self.span_from(start));
+    }
+
+    # The block of the value `expr`, which has no braces of its own: that of an arm
+    # `P => expr,`, or, for `chain`, the rest of an `if` chain that is a value.
+    #
+    # Like every other block, this one and that of `written_stmt` have their `if`s and
+    # `match`es checked where they are made: the blocks around them do not look inside.
+    fn written_value(self, expr: Expr, chain: bool) -> Block {
+        self.check_value_root(expr);
+        return Block(stmts=[], tail=expr, open_end=False, span=expr.span, chain=chain);
+    }
+
+    # The block of the statement `stmt`, which has no braces of its own: the body of the
+    # loop that a `while let` stands for, or, for `chain`, the rest of an `if` chain that
+    # is a statement.
+    fn written_stmt(self, stmt: Stmt, chain: bool) -> Block {
+        self.check_value_positions(stmt);
+        return Block(stmts=[stmt], tail=None, open_end=chain, span=stmt.span, chain=chain);
+    }
+}

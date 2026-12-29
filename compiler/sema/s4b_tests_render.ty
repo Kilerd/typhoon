@@ -132,7 +132,7 @@ fn test_literal_past_the_budget() -> Result<None, TooComplex> {
     # The search takes less than this, and the literal, of 36,000 bytes, more.
     let limit = u.budget.spent + 2000;
     u.budget.limit = limit;
-    t.check_true(c.non_exhaustive(u, ty, diag_types.span_dummy()) is Err, "a literal past the budget");
+    t.check_true(c.non_exhaustive(u, ty, diag_types.span_dummy(), False) is Err, "a literal past the budget");
     let past = u.budget.spent - limit;
     t.check_true(past > 0 and past <= 1, f"{past} words past the budget");
     return Ok(None);
@@ -166,7 +166,7 @@ fn test_largest_budget() -> Result<None, TooComplex> {
     let u = Usefulness.with_limit(9223372036854775807)?;
     let ty = types_defs.TYPE_BOOL;
     let _ = shapes.add_arms(u, c.types, ty, [shapes.flag(True)])?;
-    let found = c.non_exhaustive(u, ty, diag_types.span_dummy())?;
+    let found = c.non_exhaustive(u, ty, diag_types.span_dummy(), False)?;
     t.check_true(found is not None, "`False` is missing");
     return Ok(None);
 }
@@ -190,7 +190,7 @@ fn test_text_past_the_budget() -> Result<None, TooComplex> {
     let u = Usefulness.new()?;
     let first = shapes.build(Ctor.Variant(0), []);
     let _ = shapes.add_arms(u, c.types, ty, [shapes.members([first for _ in range(100)])])?;
-    t.check_true(c.non_exhaustive(u, ty, diag_types.span_dummy()) is Err, "a text of a gigabyte");
+    t.check_true(c.non_exhaustive(u, ty, diag_types.span_dummy(), False) is Err, "a text of a gigabyte");
     # It stops at the name that is past the budget, and counts no more than that.
     let most = match_budget.MAX_WORK + match_budget.text_words(long.byte_len());
     t.check_true(u.budget.spent <= most + 100, f"stopped at {u.budget.spent} words");

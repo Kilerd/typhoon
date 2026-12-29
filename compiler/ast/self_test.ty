@@ -393,7 +393,7 @@ fn test_stmts_and_blocks() {
         span=sp(0, 6),
     );
     let m_stmt = nodes.Stmt.new(
-        nodes.StmtKind.Match(subject=e_one, arms=[arm], span=sp(0, 5)),
+        nodes.StmtKind.Match(subject=e_one, arms=[arm], origin=nodes.MatchOrigin.Match, span=sp(0, 5)),
         sp(0, 15),
     );
     let open_match = nodes.Block(stmts=[m_stmt], tail=None, open_end=True, span=sp(0, 15));
@@ -408,7 +408,7 @@ fn test_stmts_and_blocks() {
         sp(0, 20),
     );
     let e_match = nodes.Expr.new(
-        nodes.ExprKind.Match(subject=e_one, arms=[arm], span=sp(0, 5)),
+        nodes.ExprKind.Match(subject=e_one, arms=[arm], origin=nodes.MatchOrigin.Match, span=sp(0, 5)),
         sp(0, 20),
     );
     let other_stmts: list<nodes.Stmt> = [

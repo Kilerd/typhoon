@@ -136,18 +136,28 @@ pub union ExprKind {
     Propagate(Expr)
     IsVariant(value: Expr, variant: Variant, negated: bool)
     If(cond: Expr, then: Block, elifs: list<ElifBranch>, else_: Block | None)
-    Match(subject: Expr, arms: list<MatchArm>, span: tuple<int, int, int>)
+    Match(
+        subject: Expr,
+        arms: list<MatchArm>,
+        origin: MatchOrigin,
+        span: tuple<int, int, int>,
+    )
     Reflect(ReflectExpr)
     Error
 }
 
 # ---- Blocks, statements, and match arms ----
 
+# `chain` is set for a block without braces in the source: the rest of an `if` chain, after
+# an `else`, which the parser put into a block of its own because one of the conditions of
+# the chain is a `let`. It holds one `if`, or one `match` that stands for an `if let`: its
+# tail when the chain is a value, and its last statement otherwise.
 pub struct Block {
     stmts: list<Stmt>
     tail: Expr | None
     open_end: bool
     span: tuple<int, int, int>
+    chain: bool = False
 }
 
 fn elifs_have_value_tail(elifs: list<ElifBranch>) -> bool {
@@ -235,10 +245,41 @@ pub struct ElifBranch {
     span: tuple<int, int, int>
 }
 
+# The help for a block after `=>` that was meant as a literal.
+pub const ARM_LITERAL_HELP: str = "a `{` after `=>` starts a block; to give a `dict` or a `set`, write `=> ({ ... })`";
+
+# One arm of a `match`: `pattern if guard => body`. The body of `pattern => e,` is a block
+# that only has the tail `e`, and `inline` is set for it, which only diagnostics read.
 pub struct MatchArm {
     pattern: Pattern
     body: Block
     span: tuple<int, int, int>
+    guard: Expr | None = None
+    inline: bool = False
+}
+
+# What the source has where the tree has a `match`.
+#
+# `if let P = e { A } else { B }` is a `match e` with the arms `P => { A }` and
+# `_ => { B }`; without an `else`, for which `has_else` is not set, `B` is empty. `while
+# let P = e { A }` is a `while True` around a `match e` whose second arm is
+# `_ => { break; }`. The `span` of such a `match` is the `if` or the `while`.
+@derive(Eq)
+pub union MatchOrigin {
+    Match
+    IfLet(has_else: bool)
+    WhileLet
+}
+
+impl MatchOrigin {
+    # The words it is written with.
+    pub fn words(self) -> str {
+        match self {
+            Self.Match => { return "match"; }
+            Self.IfLet(..) => { return "if let"; }
+            Self.WhileLet => { return "while let"; }
+        }
+    }
 }
 
 pub union StmtKind {
@@ -252,7 +293,12 @@ pub union StmtKind {
     For(var: Ident, mutable: bool, iter: Expr, body: Block)
     Break
     Continue
-    Match(subject: Expr, arms: list<MatchArm>, span: tuple<int, int, int>)
+    Match(
+        subject: Expr,
+        arms: list<MatchArm>,
+        origin: MatchOrigin,
+        span: tuple<int, int, int>,
+    )
     Reflect(ReflectStmt)
 }
 

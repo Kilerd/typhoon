@@ -7,6 +7,7 @@ import ast.nodes.ElifBranch;
 import ast.nodes.Expr;
 import ast.nodes.ExprKind;
 import ast.nodes.FStringPart;
+import ast.nodes.MatchOrigin;
 import ast.nodes.MetaExpr;
 import ast.nodes.ReflectExpr;
 import ast.nodes.ReflectStmt;
@@ -21,6 +22,7 @@ pub trait ValuePositionCheck {
     fn check_value_root(self, expr: Expr);
     fn parse_decl_expr(self) -> Expr;
     fn check_nested_values(self, expr: Expr);
+    fn check_conditional_values(self, expr: Expr);
 }
 
 enum Construct {
@@ -292,8 +294,12 @@ fn misplaced_values(p: Parser, root: Expr, root_eval: Evaluation) {
                     pending.append(PendingCheck(expr=elif_branch.cond, evaluation=evaluation));
                 }
             }
-            ExprKind.Match(subject=subject, span=sp, ..) => {
-                report_misplaced(p, Construct.Match, sp, evaluation);
+            ExprKind.Match(subject=subject, origin=origin, span=sp, ..) => {
+                let construct = match origin {
+                    MatchOrigin.Match => { Construct.Match }
+                    MatchOrigin.IfLet(..) | MatchOrigin.WhileLet => { Construct.If }
+                };
+                report_misplaced(p, construct, sp, evaluation);
                 pending.append(PendingCheck(expr=subject, evaluation=evaluation));
             }
             ExprKind.Reflect(reflect) => {
@@ -418,5 +424,10 @@ impl ValuePositionCheck for Parser {
 
     fn check_nested_values(self, expr: Expr) {
         misplaced_values(self, expr, Evaluation.Once);
+    }
+
+    # `check_nested_values` for an expression that runs only on some paths, such as a guard.
+    fn check_conditional_values(self, expr: Expr) {
+        misplaced_values(self, expr, Evaluation.Conditional);
     }
 }

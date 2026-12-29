@@ -1,0 +1,30 @@
+pub const LIMIT: int = 3;
+pub const NAME: str = "near origin";
+
+pub union Shape {
+    Dot
+    Circle(int)
+}
+
+pub fn near(n: int) -> bool {
+    match n {
+        x if x > 1 or x < -1 => False,
+        _ => True,
+    }
+}
+
+pub fn same(shape: Shape) -> Shape {
+    shape
+}
+
+pub fn shape_of(n: int) -> Shape {
+    if n > 0 { Shape.Circle(n) } else { Shape.Dot }
+}
+
+pub fn parse(text: str) -> Result<int, str> {
+    return int.parse(text);
+}
+
+pub fn zero() -> int {
+    0
+}

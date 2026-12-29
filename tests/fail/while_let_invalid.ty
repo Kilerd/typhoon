@@ -1,0 +1,78 @@
+# `while let` (RFC-0019 §4.7) has no value and no `else`. The body may run zero
+# times and may run again, so what it assigns or narrows is not known after it,
+# nor where its value is read, and the loop never leaves the function for good.
+# Its diagnostics speak of a `while`.
+# milestone: M4
+# errors: 10
+# error: while_let_invalid.ty:34:9
+# error: the value of this `while` body is not used
+# error: while_let_invalid.ty:37:9
+# error: unused `Result` value
+# error: while_let_invalid.ty:46:19
+# error: `int | None` may be `None` here
+# error: while_let_invalid.ty:57:12
+# error: use of possibly-uninitialized variable `out`
+# error: while_let_invalid.ty:60:4
+# error: missing return in function `never_done` returning `int`
+# error: while_let_invalid.ty:67:15
+# error: expected `int`, found `Ok(...)`
+# error: while_let_invalid.ty:68:19
+# error: while_let_invalid.ty:69:19
+# error: help: bind the whole value, or replace the binding with `_`
+# error: while_let_invalid.ty:70:15
+# error: help: constants cannot be matched by name in patterns; match a literal, compare with `==` inside the block, or rename the binding
+# error: while_let_invalid.ty:71:22
+
+const LIMIT: int = 3;
+
+fn next(n: int) -> Result<int, str> {
+    return Ok(n);
+}
+
+fn values() {
+    while let Ok(n) = next(1) {
+        n
+    }
+    while let Ok(n) = next(1) {
+        next(n)
+    }
+}
+
+fn forgets(first: int | None) {
+    let mut o = first;
+    if o is None {
+        return;
+    }
+    while let 1 = o + 1 {
+        o = None;
+    }
+}
+
+fn unassigned() -> int {
+    let mut out: int;
+    while let Ok(n) = next(1) {
+        out = n;
+        break;
+    }
+    return out;
+}
+
+fn never_done() -> int {
+    while let Ok(n) = next(1) {
+        return n;
+    }
+}
+
+fn patterns(n: int, r: Result<int, str>) {
+    while let Ok(_) = n {}
+    while let 1 = r? {}
+    while let 1 | m = n {}
+    while let LIMIT = n {}
+    while let Ok((a, a)) = pair() {}
+}
+
+fn pair() -> Result<tuple<int, int>, str> {
+    return Ok((1, 2));
+}
+
+fn main() {}

@@ -28,6 +28,18 @@ pub trait Recovery {
     fn report_case(self);
 }
 
+# What to say when an `=` follows the condition `after`: it may be the pattern of a `let`
+# condition without the `let`.
+fn forgotten_let_help(after: str) -> str | None {
+    match after {
+        "the `if` condition" | "the `else if` condition" => {
+            return "to match a pattern, write `if let ... = ...`";
+        }
+        "the `while` condition" => { return "to match a pattern, write `while let ... = ...`"; }
+        _ => { return None; }
+    }
+}
+
 fn is_always_terminated(after: str) -> bool {
     return after == "a `let` declaration"
         or after == "an assignment"
@@ -207,7 +219,12 @@ impl Recovery for Parser {
             );
             let _ = self.bump();
         } else {
-            let _ = self.expected(f"`{{` after {after}");
+            let help: str | None = if self.at(TokenKind.Eq) { forgotten_let_help(after) } else { None };
+            if help is not None {
+                let _ = self.expected_with_help(f"`{{` after {after}", help);
+            } else {
+                let _ = self.expected(f"`{{` after {after}");
+            }
         }
         if top_level {
             self.sync_to_item();

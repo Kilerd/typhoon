@@ -1,0 +1,97 @@
+# The value of an expression arm has the type that a block's tail in its place
+# has to have (RFC-0019 §4.5 #4), and the helps are fixes that fit an arm without
+# braces. `=> { x }` where a `set` is expected is not a literal, and says so.
+# milestone: M4
+# errors: 15
+# error: match_arm_expression_types.ty:42:16
+# error: match_arm_expression_types.ty:50:16
+# error: help: a `{` after `=>` starts a block; to give a `dict` or a `set`, write `=> ({ ... })`
+# error: match_arm_expression_types.ty:44:14
+# error: expected `set<int>`, found `int`
+# error: match_arm_expression_types.ty:58:14
+# error: `print(...)` returns no value, so it cannot be the value of this match arm
+# error: help: write `=> { ...; None }`
+# error: match_arm_expression_types.ty:59:16
+# error: `print(...)` returns no value, so it cannot be the value of this block
+# error: match_arm_expression_types.ty:60:14
+# error: match_arm_expression_types.ty:61:14
+# error: help: check it explicitly, e.g. `=> { if r is Err { ... } None }`
+# error: match_arm_expression_types.ty:62:14
+# error: match_arm_expression_types.ty:73:14
+# error: `match` arms have incompatible types
+# error: match_arm_expression_types.ty:82:14
+# error: the value of this match arm is not used
+# error: this is a `int` value
+# error: help: write `=> { ...; }` to discard the result
+# error: match_arm_expression_types.ty:83:16
+# error: help: add `;` to discard the result
+# error: match_arm_expression_types.ty:84:14
+# error: unused `Result` value
+# error: help: a statement goes in a block: `=> { let _ = ...; }`
+# error: match_arm_expression_types.ty:85:14
+# error: help: remove this expression
+# error: match_arm_expression_types.ty:92:14
+# error: match_arm_expression_types.ty:93:14
+
+fn tried() -> Result<None, str> {
+    return Ok(None);
+}
+
+fn numbers(n: int, x: int) -> set<int> {
+    match n {
+        0 => { x }
+        1 => ({x}),
+        _ => x,
+    }
+}
+
+fn tables(n: int) -> dict<str, int> | None {
+    match n {
+        0 => { "a" }
+        1 => None,
+        _ => ({}),
+    }
+}
+
+fn optional(n: int, r: Result<None, str>) -> Result<int | None, str> {
+    let v: int | None = match n {
+        0 => print(n),
+        1 => { print(n) }
+        2 => tried()?,
+        6 => r?,
+        3 => "s",
+        4 => n,
+        _ => None,
+    };
+    return Ok(v);
+}
+
+fn inferred(n: int) {
+    let v = match n {
+        0 => panic("no value, and no type"),
+        1 => 1,
+        2 => "b",
+        _ => 2,
+    };
+    print(v);
+}
+
+fn dropped(xs: list<int>, n: int) {
+    match n {
+        0 => xs.append(1),
+        1 => xs.pop(),
+        2 => { xs.pop() }
+        3 => tried(),
+        4 => n + 1,
+        _ => panic("fine"),
+    }
+}
+
+fn nothing(xs: list<int>, n: int) {
+    match n {
+        0 => xs.pop(),
+        _ => n,
+    }
+}
+
+fn main() {}

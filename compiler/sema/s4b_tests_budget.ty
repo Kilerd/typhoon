@@ -422,6 +422,27 @@ fn test_domains() {
     t.check_true(of_pair.at(2) is None, "past the last member");
 }
 
+# The note about guards is paid for like the rest of the diagnostic that it is in.
+fn test_note_about_guards() {
+    tests.judge(
+        "missing patterns, with and without a guard",
+        [],
+        [
+            tests.over("bool", ["False"]),
+            tests.over("bool", ["False", "True if True"]),
+            tests.over("bool", ["True if True"]),
+        ],
+        [
+            "f0: [] 455",
+            "  2:5 non-exhaustive match / ^[match] missing pattern: `True` / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f1: [; ] 523",
+            "  7:5 non-exhaustive match / ^[match] missing pattern: `True` / note: an arm with a guard may be skipped, so it covers no case / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+            "f2: [] 241",
+            "  13:5 non-exhaustive match / ^[match] missing pattern: `_` / note: an arm with a guard may be skipped, so it covers no case / help: add arms for the missing cases, or add a `_ => { ... }` arm",
+        ],
+    );
+}
+
 pub fn run() {
     for result in [test_rooms(), test_ids(), test_lists(), test_problems(), test_afford()] {
         t.check_true(result is Ok, "a budget with enough room");
@@ -429,6 +450,7 @@ pub fn run() {
     test_keys();
     test_reports();
     test_reported();
+    test_note_about_guards();
     test_too_complex();
     test_too_complex_after_unreachable();
     test_large_amounts();

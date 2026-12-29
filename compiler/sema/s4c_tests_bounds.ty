@@ -83,7 +83,7 @@ fn check_less(types: TypeArena, of: Lowerable, took: TreeBudget, label: str) {
 }
 
 # What the tree of each of `shapes` spends, `no tree` for one that gets none.
-fn check_spent(defs: list<str>, shapes: list<Shape>, expected: list<str>) {
+pub fn check_spent(defs: list<str>, shapes: list<Shape>, expected: list<str>) {
     let declared = programs.declare([("main.ty", program_of(defs, shapes))]);
     let types = declared.checker.types;
     let lines: list<str> = [];

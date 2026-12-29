@@ -276,6 +276,14 @@ fn parse_bracketed_primary(p: Parser, kind: int) -> Expr {
     return res;
 }
 
+# Whether the last token is a word that a condition or an operand of one follows.
+fn after_condition_word(p: Parser) -> bool {
+    match p.prev_kind() {
+        TokenKind.If | TokenKind.And | TokenKind.Or | TokenKind.Not => { return True; }
+        _ => { return False; }
+    }
+}
+
 fn parse_primary_keyword_or_err(p: Parser, sp: tuple<int, int, int>) -> Expr {
     match p.peek_kind() {
         TokenKind.KwOk => { return p.parse_result_ctor(Variant.Ok_); }
@@ -306,6 +314,13 @@ fn parse_primary_keyword_or_err(p: Parser, sp: tuple<int, int, int>) -> Expr {
         TokenKind.Case => {
             p.report_case();
             let _ = p.bump();
+            return Expr.new(ExprKind.Error, sp);
+        }
+        TokenKind.Let => {
+            if after_condition_word(p) {
+                return p.parse_misplaced_let();
+            }
+            let _ = p.expected("an expression");
             return Expr.new(ExprKind.Error, sp);
         }
         TokenKind.Enum | TokenKind.Union => {

@@ -1,0 +1,93 @@
+# The `,` after an expression arm (RFC-0019 §4.5 #2, §4.10 #1): one missing `,`
+# is one error, also where the pattern of the next arm is on the same line or
+# was read as part of the value, and the value after it is on lines of its own.
+# Only the last arm needs none.
+# milestone: M4
+# errors: 19
+# error: match_arm_comma.ty:44:18
+# error: match_arm_comma.ty:45:18
+# error: expected `,` after the match arm, found `1`
+# error: add `,` here
+# error: match_arm_comma.ty:49:18
+# error: match_arm_comma.ty:51:45
+# error: match_arm_comma.ty:52:19
+# error: match_arm_comma.ty:57:12
+# error: expected `,` after the match arm, found `=>`
+# error: help: a line that starts with `-` continues the expression before it; end the arm above with `,`
+# error: match_arm_comma.ty:59:16
+# error: match_arm_comma.ty:63:16
+# error: expected `,` after the match arm, found `=`
+# error: match_arm_comma.ty:64:16
+# error: expected `,` after the match arm, found `+=`
+# error: help: an assignment is a statement: write `=> { x = ...; }`
+# error: match_arm_comma.ty:65:18
+# error: expected `,` after the match arm, found `;`
+# error: help: an expression arm ends with `,`; statements go in a block: `=> { ...; }`
+# error: match_arm_comma.ty:69:9
+# error: match_arm_comma.ty:70:19
+# error: expected a pattern, found `,`
+# error: match_arm_comma.ty:71:24
+# error: expected `,` or a line break after the match arm, found `_`
+# error: match_arm_comma.ty:75:12
+# error: match_arm_comma.ty:78:12
+# error: match_arm_comma.ty:82:12
+# error: match_arm_comma.ty:85:19
+# error: match_arm_comma.ty:87:24
+# error: match_arm_comma.ty:89:20
+
+fn f(n: int) {}
+
+fn main() {
+    let n = 1;
+    let mut x = 0;
+    match n {
+        0 => f(0)
+        1 => f(1)
+        _ => f(2),
+    }
+    match n {
+        0 => f(0)
+        1 => { f(1); }
+        2 => if n > 1 { f(2) } else { f(3) }
+        3 => f(3) 4 => f(4),
+        _ => f(5)
+    }
+    let a = match n {
+        0 => n
+        -1 => 3,
+        # Another mistake in the same `match` is still found.
+        1 => n 2 => 4,
+        _ => 5
+    };
+    match n {
+        0 => x = 1,
+        1 => x += 1,
+        2 => f(x);
+        _ => f(a),
+    }
+    match n {
+        , 0 => f(0),
+        1 => f(1),,
+        2 => { f(2); } _ => f(3),
+    }
+    match n {
+        0 => f(7)
+        -1 =>
+            f(3),
+        1 => f(7)
+        -2 if n < 0 =>
+            f(3)
+                + 0,
+        8 => f(7)
+        -3 if n < 0
+            and n > -9 =>
+            f(3),
+        2 => f(7) 3 =>
+            f(3),
+        4 => { f(7); } 5 =>
+            f(3),
+        n if n > 6 n =>
+            f(3),
+        _ => f(9),
+    }
+}

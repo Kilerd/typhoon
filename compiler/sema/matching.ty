@@ -5,20 +5,29 @@
 #
 # Every arm starts from the state before the `match`; the states of the arms that fall through are
 # joined afterwards, as for the branches of an `if`.
+#
+# A guard is a condition on its whole arm, checked where the bindings of the arm are in scope. As it
+# may be `False`, its arm covers nothing: the arms after it are checked as if it were not there.
+#
+# An `if let` or a `while let` is a `match` of two arms, whose second one matches everything. It is
+# checked like any other, but says so when no value is left for the second arm.
 
+import ast.nodes.Expr;
 import ast.nodes.MatchArm;
+import ast.nodes.MatchOrigin;
 import sema.block_branches.Branch;
+import sema.block_ifs;
 import sema.block_types;
 import sema.block_types.ArmValue;
 import sema.block_types.Checked;
-import sema.block_types.Construct;
 import sema.block_types.Context;
-import sema.block_types.Discarded;
 import sema.block_types.MatchParts;
 import sema.block_types.MatchTail;
+import sema.block_types.NoValue;
 import sema.block_types.Outcome;
 import sema.block_types.Sink;
 import sema.block_types.Tail;
+import sema.block_types.TailPlace;
 import sema.hir_build;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
@@ -40,6 +49,7 @@ import sema.match_tree_cost;
 import sema.match_tree_emit;
 import sema.match_usefulness.Usefulness;
 import sema.match_variants;
+import sema.narrow;
 import sema.state.Checker;
 import sema.state_fn.Binding;
 import sema.state_fn.BindingKind;
@@ -87,24 +97,30 @@ pub struct ArmPatterns {
     failed: bool
 }
 
-# The checked arms of a `match`, whose values are not stored yet, what their diagnostics need, and
-# whether any falls through.
+# The checked arms of a `match`, whose values are not stored yet, and whether any falls through.
 struct ArmBodies {
     arms: list<ArmValue>
-    branches: list<Branch>
     flow: Flow
 }
 
 pub trait MatchChecks {
     fn check_match(self, parts: MatchParts) -> tuple<HirStmt | None, Flow>;
     fn check_match_value(self, parts: MatchParts, ctx: Context) -> Checked;
+    fn check_arms(
+        self,
+        parts: MatchParts,
+        ctx: Context,
+        kind: str,
+        branches: list<Branch>,
+    ) -> Checked;
     fn store_match(self, tail: MatchTail, sink: Sink) -> HirStmt;
 }
 
 impl MatchChecks for Checker {
-    # `match subject { arms }` as a statement: its arms are in discard context.
+    # `match subject { arms }`, an `if let` or the step of a `while let`, as a statement: its
+    # arms are in discard context.
     fn check_match(self, parts: MatchParts) -> tuple<HirStmt | None, Flow> {
-        let checked = self.check_match_value(parts, Context.Discard(Discarded.MatchArm));
+        let checked = self.check_match_value(parts, Context.Discard(parts.discarded()));
         let flow = checked.outcome.flow();
         return (block_types.into_stmt(self.store(checked, Sink.Discard)), flow);
     }
@@ -112,12 +128,28 @@ impl MatchChecks for Checker {
     # `match subject { arms }`, whose arm bodies are checked in `ctx`: its value has the target's
     # type in a target context, and that of its first arm with a value in the no-target one. It
     # diverges when every arm does.
+    fn check_match_value(self, parts: MatchParts, ctx: Context) -> Checked {
+        let branches: list<Branch> = [];
+        let checked = self.check_arms(parts, ctx, "match arm", branches);
+        return checked.typed(self.judge_branches(parts.construct(), ctx, branches));
+    }
+
+    # Checks the subject and the arms of `parts` in `ctx`, and adds what each arm produces to
+    # `branches`, where diagnostics call it `kind`; those of an `if let` are its first branch, and
+    # the branches after its `else`. The type of the value is not known before all branches are
+    # judged together.
     #
     # The patterns are checked first, and the search asked about them; the arm bodies only once that
     # is done. When the checks run out of work, the `match` gets that one error and nothing else:
     # what the patterns and the search found before is dropped, and neither the patterns after nor
     # any arm body is checked.
-    fn check_match_value(self, parts: MatchParts, ctx: Context) -> Checked {
+    fn check_arms(
+        self,
+        parts: MatchParts,
+        ctx: Context,
+        kind: str,
+        branches: list<Branch>,
+    ) -> Checked {
         let subject = self.check_expr(parts.subject);
         let mark = self.diags.len();
         let checked = patterns_of(self, parts, subject.ty);
@@ -134,10 +166,9 @@ impl MatchChecks for Checker {
         # The depth of the trees nested in these arms, from zero.
         let outer_depth = self.fn_state.tree_depth;
         self.fn_state.tree_depth = 0;
-        let bodies = check_arm_bodies(self, parts.arms, checked, ctx);
+        let bodies = check_arm_bodies(self, parts, checked, ctx, kind, branches);
         let nested = self.fn_state.tree_depth;
         self.fn_state.tree_depth = outer_depth;
-        let ty = self.judge_branches(Construct.Match, ctx, bodies.branches);
         if rejected {
             self.fn_state.tree_depth = max(nested, outer_depth);
             if bodies.flow.diverges() {
@@ -152,7 +183,7 @@ impl MatchChecks for Checker {
             span=parts.span,
             nested=nested,
         );
-        return checked_match(self, tail, ctx, bodies.flow, ty);
+        return checked_match(self, tail, ctx, bodies.flow);
     }
 
     # The statement `tail` lowers to once each arm stores its value by `sink`: the trees in the arms
@@ -165,7 +196,13 @@ impl MatchChecks for Checker {
         for arm in tail.arms {
             let falls = not arm.body.outcome.diverges();
             let body = self.store(arm.body, sink);
-            arms.append(ArmLowering(pat=arm.pat, locals=arm.locals, body=body, falls=falls));
+            arms.append(ArmLowering(
+                pat=arm.pat,
+                locals=arm.locals,
+                body=body,
+                falls=falls,
+                guard=arm.guard,
+            ));
         }
         self.fn_state.match_scratch.depth -= 1;
         let stmt = lower_match(self, tail.subject, arms, tail.keyword);
@@ -176,14 +213,14 @@ impl MatchChecks for Checker {
 
 fn patterns_of(c: Checker, parts: MatchParts, ty: int) -> Result<ArmPatterns, TooComplex> {
     let usefulness = Usefulness.new()?;
-    return check_arm_patterns(c, parts.arms, ty, parts.keyword, usefulness);
+    return check_arm_patterns(c, parts.arms, parts.origin, ty, parts.keyword, usefulness);
 }
 
 # The result of a `match` whose checks ran out of work. The code after it is checked as after an
 # error: as if a statement did not fall through, and as if its arms assigned each local they might
 # assign, so that nothing they might have done is reported again.
 fn too_complex(c: Checker, parts: MatchParts, ctx: Context) -> Checked {
-    c.report_too_complex(parts.keyword);
+    c.report_too_complex(parts.keyword, parts.origin);
     c.assume_arms_ran(parts.arms);
     match ctx {
         Context.Discard(_) => { return Checked.bare(Outcome.Diverges); }
@@ -191,15 +228,15 @@ fn too_complex(c: Checker, parts: MatchParts, ctx: Context) -> Checked {
     }
 }
 
-# The result of the accepted `match` `tail`, whose arms are in `ctx` and leave it with `flow`; its
-# value has the type `ty`.
-fn checked_match(c: Checker, tail: MatchTail, ctx: Context, flow: Flow, ty: int) -> Checked {
+# The result of the accepted `match` `tail`, whose arms are in `ctx` and leave it with `flow`. The
+# type of its value is not known yet.
+fn checked_match(c: Checker, tail: MatchTail, ctx: Context, flow: Flow) -> Checked {
     let is_value = match ctx {
         Context.Discard(_) => { False }
         Context.Target(..) | Context.NoTarget => { not flow.diverges() }
     };
     if is_value {
-        return Checked.bare(Outcome.Value(tail=Tail.Match(tail), ty=ty));
+        return Checked.bare(Outcome.Value(tail=Tail.Match(tail), ty=types_defs.TYPE_ERROR));
     }
     # A statement, or arms that all exit: nothing is stored, and the tree is built now.
     let block = HirBlock(stmts=[c.store_match(tail, Sink.Discard)]);
@@ -215,10 +252,12 @@ fn checked_match(c: Checker, tail: MatchTail, ctx: Context, flow: Flow, ty: int)
 # holds no arm yet, whether each is reachable, how its bindings narrow, and, at the `match` keyword
 # `at`, what no arm matches. A pattern that failed to check stands for anything, so past one nothing
 # more is asked; an arm or alternative that no value reaches does not keep the `match` from being
-# checked for exhaustiveness.
+# checked for exhaustiveness. An arm with a guard is asked about like the others, but is not one of
+# those that an arm after it is asked about.
 pub fn check_arm_patterns(
     c: Checker,
     arms: list<MatchArm>,
+    origin: MatchOrigin,
     ty: int,
     at: tuple<int, int, int>,
     usefulness: Usefulness,
@@ -226,25 +265,34 @@ pub fn check_arm_patterns(
     let checked = ArmPatterns(patterns=[], types=[], found=[], failed=False);
     let mut catch_all: ArmPattern | None = None;
     for arm in arms {
-        let pattern = c.check_arm_pattern(arm.pattern, ty, usefulness)?;
+        let pattern = c.check_arm_pattern(arm.pattern, origin, ty, usefulness)?;
         checked.patterns.append(pattern);
         checked.failed = checked.failed or pattern.failed;
         if checked.failed {
             checked.types.append([binding.ty for binding in pattern.bindings]);
         } else {
             let id = usefulness.intern(pattern.pat)?;
-            for report in c.find_unreachable(usefulness, catch_all, pattern, id, ty)? {
-                checked.found.append(report);
+            let found = c.find_unreachable(usefulness, catch_all, pattern, id, ty)?;
+            if origin != MatchOrigin.Match and len(checked.patterns) > 1 and len(found) > 0 {
+                let always = match_analysis.always_matches(c.types, origin, arms[0].pattern, ty);
+                usefulness.charge(always.words())?;
+                checked.found.append(always);
+            } else {
+                for report in found {
+                    checked.found.append(report);
+                }
             }
             checked.types.append(c.binding_types(usefulness, pattern, id, ty)?);
-            usefulness.add_arm(id)?;
+            if arm.guard is None {
+                usefulness.add_arm(id)?;
+            }
         }
-        if catch_all is None and pattern.pat.is_catch_all() {
+        if catch_all is None and arm.guard is None and pattern.pat.is_catch_all() {
             catch_all = pattern;
         }
     }
     if not checked.failed and len(arms) > 0 {
-        let missing = c.non_exhaustive(usefulness, ty, at)?;
+        let missing = c.non_exhaustive(usefulness, ty, at, has_guard(arms))?;
         if missing is not None {
             checked.found.append(missing);
         }
@@ -252,35 +300,92 @@ pub fn check_arm_patterns(
     return Ok(checked);
 }
 
-# Checks the body of each of `arms`, whose patterns were checked into `checked`, in `ctx`: every arm
-# starts from the state before the `match`, and the states of those that fall through are joined
-# after it.
+fn has_guard(arms: list<MatchArm>) -> bool {
+    for arm in arms {
+        if arm.guard is not None {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Checks the guard and the body of each arm of `parts`, whose patterns were checked into `checked`,
+# the bodies in `ctx`: every arm starts from the state before the `match`, and the states of those
+# that fall through are joined after it.
 fn check_arm_bodies(
     c: Checker,
-    arms: list<MatchArm>,
+    parts: MatchParts,
     checked: ArmPatterns,
     ctx: Context,
+    kind: str,
+    branches: list<Branch>,
 ) -> ArmBodies {
     let entry = c.save_flow_snapshot();
     let visible = len(c.fn_state.locals);
     let values: list<ArmValue> = [];
-    let branches: list<Branch> = [];
     let join = ArmJoin.new();
     c.fn_state.match_scratch.depth += 1;
-    for index in range(len(arms)) {
-        let (arm, pattern) = (arms[index], checked.patterns[index]);
+    for index in range(len(parts.arms)) {
+        let pattern = checked.patterns[index];
         c.restore_flow_snapshot(entry);
         let scope = c.push_scope();
         let locals = declare_bindings(c, pattern.bindings, checked.types[index]);
-        let body = c.check_block_in(arm.body, ctx);
+        let guard = check_guard(c, parts.arms[index].guard);
+        let body = check_arm_body(c, parts, index, ctx, kind, branches);
         c.pop_scope(scope);
-        branches.append(Branch.of("match arm", arm.body, body));
         let left = c.swap_flow_snapshot(FlowSnapshot.empty());
         join.add(body.outcome.flow(), left, visible);
-        values.append(ArmValue(pat=pattern.pat, locals=locals, body=body));
+        values.append(ArmValue(pat=pattern.pat, locals=locals, body=body, guard=guard));
     }
     c.fn_state.match_scratch.depth -= 1;
-    return ArmBodies(arms=values, branches=branches, flow=join_arms(c, join, entry));
+    return ArmBodies(arms=values, flow=join_arms(c, join, entry));
+}
+
+# Checks the guard of an arm, whose bindings are in scope, like the condition of an `if`: the body of
+# the arm is checked where it holds.
+fn check_guard(c: Checker, guard: Expr | None) -> HirExpr | None {
+    if guard is None {
+        return None;
+    }
+    let narrowing = c.narrowing_of(guard);
+    let checked = c.check_condition(guard);
+    c.apply_narrowing(narrowing, True);
+    return checked;
+}
+
+# Checks the body of the arm of `parts` at `index` in `ctx`, and adds what it produces to `branches`.
+# The second arm of an `if let` is its `else`, and adds nothing when there is none.
+fn check_arm_body(
+    c: Checker,
+    parts: MatchParts,
+    index: int,
+    ctx: Context,
+    kind: str,
+    branches: list<Branch>,
+) -> Checked {
+    let arm = parts.arms[index];
+    let mut place = TailPlace.Block;
+    match parts.origin {
+        MatchOrigin.Match => {
+            if arm.inline {
+                place = TailPlace.Arm;
+            } else if len(arm.body.stmts) == 0 {
+                place = TailPlace.ArmBlock;
+            }
+        }
+        MatchOrigin.IfLet(has_else=has_else) => {
+            if index > 0 {
+                if has_else {
+                    return c.check_else_block(arm.body, ctx, branches);
+                }
+                return Checked.bare(Outcome.NoValue(NoValue.Plain));
+            }
+        }
+        MatchOrigin.WhileLet => {}
+    }
+    let body = c.check_block_at(arm.body, place, ctx);
+    branches.append(Branch.of(kind, arm.body, body));
+    return body;
 }
 
 # Declares the bindings of one arm in the current scope, with their (possibly narrowed) `types`,

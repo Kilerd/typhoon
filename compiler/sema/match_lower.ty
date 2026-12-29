@@ -32,7 +32,9 @@ impl ArmByArmLowering for Checker {
     # it read more than once, then the arms tested in order (the `match` is exhaustive, so the
     # last one needs no test). An arm that matches and falls through sets a hidden flag that
     # skips the tests of the arms after it; when no arm before another falls through, reaching
-    # that arm's test means none of them matched, so it needs no flag.
+    # that arm's test means none of them was chosen, so it needs no flag. A guard is tested once
+    # the bindings of its arm are stored, and before the flag is set: when it is `False`, the arm
+    # was not chosen. The last arm has none, or the `match` would not be exhaustive.
     fn lower_arms_linear(self, subject: HirExpr, arms: list<ArmLowering>) -> HirBlock {
         let span = subject.span;
         let last = len(arms) - 1;
@@ -52,16 +54,13 @@ impl ArmByArmLowering for Checker {
             } else {
                 pattern_test(self, arm.pat, SUBJECT, parts)
             };
-            let body: list<HirStmt> = [];
+            let mark: list<HirStmt> = [];
             if done is not None {
                 if index != last and arm.falls {
-                    body.append(hir_build.assign(done, hir_build.bool_lit(True, span)));
+                    mark.append(hir_build.assign(done, hir_build.bool_lit(True, span)));
                 }
             }
-            bind_arm(self, arm, parts, body);
-            for stmt in arm.body.stmts {
-                body.append(stmt);
-            }
+            let body = run_arm(self, arm, parts, mark);
             let flag: int | None = if fell { done } else { None };
             let cond = unless_done(flag, test, span);
             fell = fell or arm.falls;
@@ -75,6 +74,21 @@ impl ArmByArmLowering for Checker {
         }
         return HirBlock(stmts=stmts);
     }
+}
+
+# The statements that run `arm` once its pattern matched: those of `mark`, which say that an arm was
+# chosen, the assignments of its bindings, and its body. With a guard, the bindings come first, and
+# the rest runs only where it holds.
+fn run_arm(c: Checker, arm: ArmLowering, parts: Parts, mark: list<HirStmt>) -> list<HirStmt> {
+    let binds: list<HirStmt> = [];
+    bind_arm(c, arm, parts, binds);
+    let guard = arm.guard;
+    if guard is None {
+        return mark + binds + arm.body.stmts;
+    }
+    let chosen = HirBlock(stmts=mark + arm.body.stmts);
+    binds.append(HirStmt.If(cond=guard, then=chosen, else_=None));
+    return binds;
 }
 
 # Whether one of the first `count` of `arms` may fall through.

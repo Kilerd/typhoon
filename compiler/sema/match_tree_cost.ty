@@ -61,7 +61,7 @@ pub const MAX_FUNCTION_TREE_NODES: int = 4096;
 # does, counted as the nodes of a tree are, and never more than that lowering emits:
 # - each arm but the last: the `if` it is tested by, and a test for each constructor its pattern
 #   tests whose type has others;
-# - every arm: a store for each binding.
+# - every arm: a store for each binding, and the `if` of its guard.
 #
 # The last arm is entered untested, and a `|` with an alternative that tests nothing is not
 # tested. Fields are not counted: the lowering reads one where a test needs it, or once before the
@@ -77,6 +77,9 @@ pub fn linear_cost(types: TypeArena, arms: list<ArmLowering>, ty: int) -> int {
             }
         }
         total += pattern_binds(types, pat, ty);
+        if arms[index].guard is not None {
+            total += 1;
+        }
     }
     return total;
 }
@@ -85,7 +88,8 @@ pub fn linear_cost(types: TypeArena, arms: list<ArmLowering>, ty: int) -> int {
 # one:
 # - each arm before the last: its tests (`n` of them join with `n - 1` short-circuit `if`s inside
 #   the `if` of the arm, plus one more when an earlier arm can fall through);
-# - the last arm: the `if` that skips it when an earlier arm can fall through.
+# - the last arm: the `if` that skips it when an earlier arm can fall through;
+# - each arm with a guard: the `if` of that.
 pub fn linear_blocks(types: TypeArena, arms: list<ArmLowering>, ty: int) -> int {
     let mut total = 0;
     let mut fell = False;
@@ -94,6 +98,9 @@ pub fn linear_blocks(types: TypeArena, arms: list<ArmLowering>, ty: int) -> int 
             total += pattern_tests(types, arms[index].pat, ty);
         }
         if fell {
+            total += 1;
+        }
+        if arms[index].guard is not None {
             total += 1;
         }
         fell = fell or arms[index].falls;

@@ -1,0 +1,115 @@
+# A guard may be `False`, so its arm covers nothing (RFC-0019 §4.4 #5): not for
+# the arms after it, not for exhaustiveness, and not for the type of a binding
+# after it, also when the guard is `True` itself. The arm is still reported when
+# no value reaches it, and so is an alternative that one before it covers.
+# milestone: M4
+# errors: 11
+# error: note: an arm with a guard may be skipped, so it covers no case
+# error: missing pattern: `_`
+# error: match_guard_coverage.ty:41:5
+# error: match_guard_coverage.ty:53:9
+# error: match_guard_coverage.ty:58:9
+# error: this earlier arm already covers all values
+# error: match_guard_coverage.ty:64:9
+# error: match_guard_coverage.ty:68:13
+# error: this pattern is already covered by an earlier pattern
+# error: match_guard_coverage.ty:71:5
+# error: match_guard_coverage.ty:74:5
+# error: missing pattern: `False`
+# error: match_guard_coverage.ty:80:9
+# error: match_guard_coverage.ty:89:5
+# error: missing pattern: `Color.Red`
+# error: match_guard_coverage.ty:101:14
+# error: expected `int`, found `int | None`
+# error: match_guard_coverage.ty:109:9
+
+union Color {
+    Red
+    Green
+    Blue
+}
+
+fn yes() -> bool {
+    return True;
+}
+
+fn table(n: int, a: bool, b: bool) {
+    match n {
+        n if n < 0 => {}
+        n => { print(n); }
+    }
+    match n {
+        n if n < 0 => {}
+        n if n >= 0 => {}
+    }
+    match n {
+        0 if a => {}
+        0 if b => {}
+        0 => {}
+        _ => {}
+    }
+    match n {
+        0 => {}
+        0 if a => {}
+        _ => {}
+    }
+    match n {
+        _ => {}
+        n if a => { print(n); }
+    }
+    match n {
+        # The arm with a guard is not the one that covers everything.
+        n if a => { print(n); }
+        whole => { print(whole + 1); }
+        1 => {}
+    }
+    match n {
+        # Both alternatives share one run of the guard.
+        1 | 1 if a => {}
+        _ => {}
+    }
+    match a {
+        _ if True => {}
+    }
+    match a {
+        True => {}
+        False if True => {}
+    }
+    match n {
+        1 | 2 => {}
+        2 | 1 if yes() => {}
+        _ if a => {}
+        _ if b => {}
+        _ => {}
+    }
+}
+
+# A variant that only arms with a guard name is missing, and each of them is reached.
+fn variants(c: Color) {
+    match c {
+        Color.Red if yes() => {}
+        Color.Green => {}
+        Color.Red if yes() => {}
+        Color.Blue => {}
+    }
+}
+
+# After `None if quiet` the binding may still be `None`.
+fn narrows(v: int | None, quiet: bool) -> int {
+    match v {
+        None if quiet => 0,
+        w => w,
+    }
+}
+
+fn nested(t: tuple<Color, bool>) {
+    match t {
+        (Color.Red, _) if yes() => {}
+        (Color.Red, True) => {}
+        (Color.Red, True) if yes() => {}
+        (Color.Green | Color.Blue, _) => {}
+        (_, False) => {}
+    }
+}
+
+fn main() {}

@@ -14,13 +14,14 @@ import sema.types_defs;
 import sema.types_layout;
 
 # One arm, checked, ready to be lowered: its pattern, the local of each binding, in binding
-# order, and its body. `falls` is whether the body may fall through to the code after the
-# `match`.
+# order, its body, and the condition of its guard. `falls` is whether the body may fall
+# through to the code after the `match`.
 pub struct ArmLowering {
     pat: Pat
     locals: list<int>
     body: HirBlock
     falls: bool
+    guard: HirExpr | None = None
 }
 
 # A field of the value numbered `at`, which `ctor` built, as the key of a table.

@@ -1,0 +1,720 @@
+# Self-tests of how the parser reads guards, arms without braces, and `if let` and
+# `while let`: the trees it writes for them, what it says about mistakes in them, and
+# how it goes on after one.
+
+import ast.dump as ast_dump;
+import diag.types as diag_types;
+import parser.mod as parser_mod;
+import parser.state.MAX_NESTING;
+import std.process;
+
+fn fail(msg: str) {
+    eprint(f"parser p3 self-test failed: {msg}");
+    process.exit(1);
+}
+
+fn check_lines(actual: list<str>, expected: list<str>, label: str) {
+    for i in range(min(len(actual), len(expected))) {
+        if actual[i] != expected[i] {
+            fail(f"{label}, line {i}: got {repr(actual[i])}, expected {repr(expected[i])}");
+        }
+    }
+    if len(actual) != len(expected) {
+        fail(f"{label}: got {len(actual)} lines, expected {len(expected)}: {actual}");
+    }
+}
+
+# ---- Trees ----
+
+# The dump of the body `body` of a function, from its first statement on. Without `spans`
+# the lines have no places.
+fn tree_of(label: str, body: str, spans: bool) -> list<str> {
+    let diags = diag_types.DiagnosticBag.new();
+    let module = parser_mod.parse_module(0, "fn f() {" + body + "}", diags);
+    if diags.has_errors() {
+        fail(f"{label}: unexpected error: {diags.items[0].message}");
+    }
+    let end = if spans { "\n" } else { " @" };
+    let out: list<str> = [];
+    for line in ast_dump.dump(module).split("\n") {
+        if line.startswith("      ") {
+            let shown = line[6:len(line)];
+            out.append(shown.split(end)[0]);
+        }
+    }
+    return out;
+}
+
+# The places are those of the source: an arm reaches from its pattern to the end of its
+# value, and what the source does not have is where the construct is.
+fn test_trees() {
+    check_lines(
+        tree_of("a guard", " match n { A.B(x) | _ if x > 1 => x, _ => {} } ", True),
+        [
+            "Match @9..54",
+            "  keyword `match` @9..14",
+            "  subject Name `n` @15..16",
+            "  arm MatchArm (inline) @19..43",
+            "    pattern Or @19..29",
+            "      Variant `A`.`B` (tuple) @19..25",
+            "        Binding `x` @23..24",
+            "      Wildcard @28..29",
+            "    guard Compare @33..38",
+            "      left Name `x` @33..34",
+            "      cmp `>` @35..36",
+            "        Int 1 @37..38",
+            "    body Block @42..43",
+            "      tail Name `x` @42..43",
+            "  arm MatchArm @45..52",
+            "    pattern Wildcard @45..46",
+            "    body Block @50..52",
+        ],
+        "a guard",
+    );
+    check_lines(
+        tree_of("a loop", " while let 1 = n { f(); } ", True),
+        [
+            "While @9..33",
+            "  cond Bool True @9..14",
+            "  body Block @9..33",
+            "    Match (while let) @9..33",
+            "      keyword `while` @9..14",
+            "      subject Name `n` @23..24",
+            "      arm MatchArm @19..33",
+            "        pattern Int 1 @19..20",
+            "        body Block @25..33",
+            "          ExprStmt @27..30",
+            "            Call @27..30",
+            "              callee Name `f` @27..28",
+            "      arm MatchArm @9..33",
+            "        pattern Wildcard @9..14",
+            "        body Block @9..33",
+            "          Break @9..33",
+        ],
+        "a loop",
+    );
+}
+
+# A chain whose conditions are plain is flat, and what follows an `else` next to a `let` is
+# in a block of its own: a statement in a statement, and a value in a value.
+fn test_chains() {
+    let chain = "if a {} else if b {} else if let 1 = n {} else if c {} else if d {}";
+    let rest = [
+        "    pattern Int 1",
+        "    body Block",
+        "  arm MatchArm",
+        "    pattern Wildcard",
+    ];
+    check_lines(
+        tree_of("a chain", f" {chain} ", False),
+        [
+            "If",
+            "  cond Name `a`",
+            "  then Block",
+            "  elif ElifBranch",
+            "    cond Name `b`",
+            "    body Block",
+            "  else Block (chain, open end)",
+            "    Match (if let, else)",
+            "      keyword `if`",
+            "      subject Name `n`",
+            "      arm MatchArm",
+        ] + ["    " + line for line in rest] + [
+            "        body Block (chain, open end)",
+            "          If",
+            "            cond Name `c`",
+            "            then Block",
+            "            elif ElifBranch",
+            "              cond Name `d`",
+            "              body Block",
+        ],
+        "a chain",
+    );
+    check_lines(
+        tree_of("a value", " let v = if a {} else if let 1 = n {}; ", False),
+        [
+            "Let `v`",
+            "  value IfExpr",
+            "    cond Name `a`",
+            "    then Block",
+            "    else Block (chain)",
+            "      tail MatchExpr (if let)",
+            "        keyword `if`",
+            "        subject Name `n`",
+            "        arm MatchArm",
+        ] + ["      " + line for line in rest] + ["          body Block"],
+        "a value",
+    );
+}
+
+# Where a pattern, a guard, a value and an arm end, on one line of a dump each.
+fn test_ends() {
+    let rows = [
+        # A guard is for the whole pattern, and `|` in it is an operator of numbers.
+        ("1 | 2 if a | b == 3 => {}", "guard Compare"),
+        # No block follows a guard, so a `{` in it starts a literal.
+        ("o if o in {1, 2} => {}", "guard Compare"),
+        ("o if {1: a}[1] => {}", "guard Index"),
+        # `<` is no start of type arguments when a pattern follows the `,`.
+        ("1 => a < b, (2, c) if d > (3) => e", "tail Compare"),
+        ("1 => f<int>(a), _ => e", "tail Call"),
+        # A `,` at the end of a line ends a tuple without parentheses, and no arm is one.
+        ("1 => f<int,\n str>(a), _ => e", "tail Call"),
+        ("1 if f<int,\n str>(a) => 2, _ => e", "guard Call"),
+        # Neither is the value of a `let` condition, also in a block.
+        ("1 => if let 2 = f<int,\n str>(a) { b } else { c }", "subject Call"),
+        ("1 => { if let 2 = f<int,\n str>(a) { b } else { c } }", "subject Call"),
+        ("1 => { while let 2 = f<int,\n str>(a) { b(); } c }", "subject Call"),
+        ("1 => (a, b), _ => e", "tail Tuple"),
+        ("1 =>\n a\n - 1, _ => e", "tail Binary -"),
+        ("1 => -a, -1 => -b", "tail Unary -"),
+        ("1 => { a }, _ => { b }\n", "tail Name `a`"),
+        ("1 => ({a}), _ => ({a: b})", "tail Set"),
+        ("1 => if a { b } else { c }, _ => e", "tail IfExpr"),
+        ("1 => (match a { _ => b }), _ => e", "tail MatchExpr"),
+        ("1 => if let 1 = a { b } else { c }", "tail MatchExpr (if let, else)"),
+        ("1 => const if a { b } else { c }", "tail ConstIfExpr"),
+    ];
+    for row in rows {
+        let (arms, expected) = row;
+        for start in ["match", "let v = match"] {
+            let end = if start == "match" { "}" } else { "};" };
+            let lines = tree_of(arms, f" {start} n {{ {arms} {end} ", False);
+            if expected not in [line.strip() for line in lines] {
+                fail(f"`{arms}` after `{start}` has no {expected}: {lines}");
+            }
+        }
+    }
+}
+
+# ---- Diagnostics ----
+
+# What the parser says about the body `body` of a function: each message, the places and the
+# texts of its labels, and its helps.
+fn reports(body: str) -> list<str> {
+    return reports_of("fn f() {" + body + "}");
+}
+
+fn reports_of(source: str) -> list<str> {
+    let diags = diag_types.DiagnosticBag.new();
+    let _ = parser_mod.parse_module(0, source, diags);
+    let out: list<str> = [];
+    for diag in diags.items {
+        out.append(diag.message);
+        for label in diag.labels {
+            let (_, start, end) = label.span;
+            out.append(f"  {start}..{end} {label.message}");
+        }
+        for help in diag.helps {
+            out.append(f"  help: {help}");
+        }
+    }
+    return out;
+}
+
+# The messages in what `reports` gave.
+fn messages(found: list<str>) -> list<str> {
+    return [line for line in found if not line.startswith("  ")];
+}
+
+fn test_missing_commas() {
+    check_lines(
+        reports(" match n { 0 => a\n1 => b\n_ => c } "),
+        [
+            "expected `,` after the match arm, found `1`",
+            "  25..25 add `,` here",
+            "expected `,` after the match arm, found `_`",
+            "  32..32 add `,` here",
+        ],
+        "two missing commas",
+    );
+    check_lines(
+        reports(" match n { 0 => a 1 => b\n_ => c, 2 3 } "),
+        [
+            "expected `,` after the match arm, found `1`",
+            "  26..27 expected `,`",
+            "expected `,` after the match arm, found `_`",
+            "  32..32 add `,` here",
+            "expected `=>` after the pattern, found `3`",
+            "  43..44 expected `=>` after the pattern",
+        ],
+        "a missing comma on one line",
+    );
+    check_lines(
+        reports(" match n { 0 => a\n-1 => b,\n_ => c - d => e } "),
+        [
+            "expected `,` after the match arm, found `=>`",
+            "  29..31 expected `,`",
+            "  help: a line that starts with `-` continues the expression before it; end the arm above with `,`",
+            "expected `,` after the match arm, found `=>`",
+            "  46..48 expected `,`",
+        ],
+        "a line that starts with a minus",
+    );
+    # A `-` inside brackets, or in front of the value, was not meant as a pattern.
+    check_lines(
+        reports(" match n { 0 => (a\n- b) => c,\n1 =>\n-a => 2 } "),
+        [
+            "expected `,` after the match arm, found `=>`",
+            "  32..34 expected `,`",
+            "expected `,` after the match arm, found `=>`",
+            "  46..48 expected `,`",
+        ],
+        "a minus that starts no pattern",
+    );
+}
+
+# After one mistake the arms are read on from the right place, whatever the mistake took of the
+# next arm and wherever the value of that arm starts and ends. The last arm has a mistake of its
+# own, which is found.
+fn test_next_arm_is_found() {
+    let comma = "expected `,` after the match arm, found";
+    let block = "expected `,` or a line break after the match arm, found";
+    let b_in_block = "expected `;` after an expression statement, found `b`";
+    let rows = [
+        ("0 => 7\n-1 =>\n3,", [f"{comma} `=>`"]),
+        ("0 => 7\n-1 => 3\n+ 4,", [f"{comma} `=>`"]),
+        ("0 => 7\n-1 => f(3,\n4)\n.x,", [f"{comma} `=>`"]),
+        ("0 => 7\n-1 => {\n3\n}", [f"{comma} `=>`"]),
+        ("0 => 7\n-1 if c =>\n3,", [f"{comma} `if`"]),
+        ("0 => 7\n-1\nif c =>\n3,", [f"{comma} `if`"]),
+        ("0 => 7\n-1\nif c => { 3 }", [f"{comma} `if`"]),
+        # The pattern and the guard go on over line breaks too.
+        ("0 => 7\n-1 if n < 0 and\nn > -2 =>\n3,", [f"{comma} `if`"]),
+        ("0 => 7\n-1\nif c\nor f(n,\n3) => { 3 }", [f"{comma} `if`"]),
+        ("0 => 7 1 if n < 0 and\nn > -2 =>\n3,", [f"{comma} `1`"]),
+        ("0 => a A.B\n| A.C(x,\n_)\nif c\nand x > 1 =>\n3,", [f"{comma} `A`"]),
+        ("0 => {} 1 if c\nand n > 3 =>\n3,", [f"{block} `1`"]),
+        ("0 => {} 1 if c\nand n > 3 => { 3 }", [f"{block} `1`"]),
+        ("0 1 if n < 0 and\nn > -2 =>\n3,", ["expected `=>` after the pattern, found `1`"]),
+        ("case 0 if c and\nn > 2 =>\n3,", ["`case` is not used in `match`"]),
+        # Mistakes in the guard and after it are found as in any other arm.
+        (
+            "0 => 7\n-1 if n < 0 and\nf(if a { b } else { c }) => d e,",
+            [f"{comma} `if`", "an `if` expression cannot be used here", f"{comma} `e`"],
+        ),
+        ("0 => 7 1 if a b => c,", [f"{comma} `1`"]),
+        # A Python conditional has an `if` that is no guard.
+        ("0 => a if b else c,", [f"{comma} `if`"]),
+        ("0 => 7 -1 =>\n3,", [f"{comma} `=>`"]),
+        ("0 => a 1 => { b c }", [f"{comma} `1`", "expected `;` after an expression statement, found `c`"]),
+        ("0 => 7 1 =>\n3,", [f"{comma} `1`"]),
+        ("0 => 7 (1, _)\nif c =>\n3,", [f"{comma} `if`"]),
+        ("0 => a 1\nif c =>\n3,", [f"{comma} `1`"]),
+        ("0 => a\n=> 3,", [f"{comma} `=>`"]),
+        ("0 => a\n{ b }", [f"{comma} `{{`"]),
+        # Each missing `,` is an error of its own.
+        ("0 => a\n-1 =>\nb\n1 => c,", [f"{comma} `=>`", f"{comma} `1`"]),
+        ("0 => a 1 => b 2 =>\nc,", [f"{comma} `1`", f"{comma} `2`"]),
+        ("0 => {} 1 =>\n3,", [f"{block} `1`"]),
+        ("0 1 =>\n3,", ["expected `=>` after the pattern, found `1`"]),
+        # What is no pattern is a part of the mistake, and not another one.
+        ("0 case =>\n3,", ["expected `=>` after the pattern, found `case`"]),
+        ("0 - if c\nand a =>\n3,", ["expected `=>` after the pattern, found `-`"]),
+        ("0 if c case =>\n3,", ["expected `=>` after the guard, found `case`"]),
+        ("0\n1 =>\n3,", ["expected `=>` after the pattern, found `1`"]),
+        ("0 if c d =>\n3,", ["expected `=>` after the guard, found `d`"]),
+        ("0 => => 3,", ["expected an expression or `{` after `=>`, found `=>`"]),
+        ("case 0 =>\n3,", ["`case` is not used in `match`"]),
+        # Blocks on the line of the mistake are skipped with it.
+        ("0 1 => { a b } 2 => { c d }", ["expected `=>` after the pattern, found `1`"]),
+        ("0 1\n{ a b }", ["expected `=>` after the pattern, found `1`"]),
+        # But the `,` after one ends it.
+        ("0 1 => { a b }, 2\n| 3 => c,", ["expected `=>` after the pattern, found `1`"]),
+        ("0 1 => { f(a, b c) }, 2\n| 3 => c,", ["expected `=>` after the pattern, found `1`"]),
+        ("0 1 => {} 2] , 3 4 => { a b }", ["expected `=>` after the pattern, found `1`"]),
+        ("0 1 => { a } {1}, 2;", ["expected `=>` after the pattern, found `1`"]),
+        ("0 1 => { f({a}, b) }", ["expected `=>` after the pattern, found `1`"]),
+        ("0 {a}, 1 => {b}", ["expected `=>` after the pattern, found `{`"]),
+        ("0 {a}, 1 2 => {b}", ["expected `=>` after the pattern, found `{`", "expected `=>` after the pattern, found `2`"]),
+        ("0 1(match a { _ => {} }), 2 => { a b }", ["expected `=>` after the pattern, found `1`"]),
+        ("0 => {} 1 => { a b }, 2 3 => c,", [f"{block} `1`", "expected `=>` after the pattern, found `3`"]),
+        ("0 => {} return {1}, 2;", [f"{block} `return`"]),
+        ("case 0 => { a b }", ["`case` is not used in `match`"]),
+        ("case\n0 => { a b }", ["`case` is not used in `match`", b_in_block]),
+        # After a guard they are not: no arm had one before it could have a value.
+        ("0 if c 1 => { a b }", ["expected `=>` after the guard, found `1`", b_in_block]),
+        ("0 => a b\n1 => (c,\nd),", [f"{comma} `b`"]),
+        ("0 => a b;1 =>\n3,", [f"{comma} `b`"]),
+        # A `=>` in brackets is not that of the next arm.
+        ("0 => a f(match b { 1 => 2, _ => 3 }),", [f"{comma} `f`"]),
+        # Nothing of an arm is skipped that starts after a line break, a `;` or a `,`.
+        ("0 => a\n1 2 => b,", [f"{comma} `1`", "expected `=>` after the pattern, found `2`"]),
+        ("0 => a b; 1 2 => c,", [f"{comma} `b`", "expected `=>` after the pattern, found `2`"]),
+    ];
+    for row in rows {
+        let (arms, expected) = row;
+        let found = messages(reports(f" match n {{ {arms}\n_ => }} "));
+        let end = "expected an expression or `{` after `=>`, found `}`";
+        check_lines(found, expected + [end], f"after `{arms}`");
+    }
+}
+
+# An `if` or a `match` that is the whole value of an arm may stand there, also when the pattern of
+# the next arm was read as part of the value. In what is part of the value itself, none may.
+fn test_value_before_a_lost_pattern() {
+    let comma = "expected `,` after the match arm, found";
+    let one = "if a { 1 } else { 2 }";
+    for row in [
+        (f"{one}\n-1 =>", "`=>`"),
+        (f"({one})\n-1 =>", "`=>`"),
+        ("match a { _ => 1 }\n-1 | -2 | 3 if c =>", "`if`"),
+        (f"{one} (1, _) | (_, 1) =>", "`=>`"),
+        (f"(({one})) (A.B, _) if c =>", "`if`"),
+        ("const if a { 1 } else { 2 }\n-1 =>", "`=>`"),
+    ] {
+        let (written, found) = row;
+        check_lines(messages(reports(f" match n {{ 0 => {written} 3 }} ")), [f"{comma} {found}"], written);
+    }
+    for written in [
+        f"f({one})\n-1 =>",
+        f"(({one}) - n)\n-1 =>",
+        f"({one}) - n\n-1 =>",
+        f"({one}) - n =>",
+        f"(({one}) - 1)\n-1 =>",
+        f"(({one}) - 1) | 2 =>",
+        f"({one}) - 1 - 1 =>",
+        f"({one}) - 1 + 1 =>",
+        f"({one})(n)\n-1 =>",
+        f"({one})(n + 1) =>",
+        f"({one}) - 1.5 =>",
+        f"({one})(1.5) =>",
+        f"({one}) | 1\n-1 =>",
+        f"({one}) | n (1, _) =>",
+    ] {
+        check_lines(
+            messages(reports(f" match n {{ 0 => {written} 3 }} ")),
+            ["an `if` expression cannot be used here", f"{comma} `=>`"],
+            written,
+        );
+    }
+}
+
+# The arms after a statement in the place of a value, which is skipped to its end, are read.
+fn test_statements_are_skipped() {
+    let statement = "is a statement; a match arm takes an expression or a block";
+    for row in [
+        ("return a\n+ b,", "return"),
+        ("return 1, 2 =>\n3,", "return"),
+        ("return a, 1 if b and\nc > 2 =>\n3,", "return"),
+        ("return;", "return"),
+        ("return\n1 => 2,", "return"),
+        ("let x =\n5;", "let"),
+        ("for a in b {\nc();\n},", "for"),
+        ("while a {} b", "while"),
+        ("break, 1 => (2,\n3),", "break"),
+        ("let x, 1 =>\n3,", "let"),
+        ("while a, 1 =>\n3,", "while"),
+        # A `,` may be part of the value, and the `}` before it the end of a `dict` or a `set`.
+        ("return {1}, 2;", "return"),
+        ("return {1: 2}, 3;", "return"),
+        ("return a, {1}, {2}, 3;", "return"),
+        ("return if a { 1 } else { 2 }, 3;", "return"),
+        ("return match a { _ => 1 }, 3;", "return"),
+        ("let x = {1}, 2;", "let"),
+        ("return {1}, 2", "return"),
+        ("return a, b", "return"),
+        ("return a, b,", "return"),
+        ("return a, b\n-1 => c,", "return"),
+        ("return a\n+ b, c,", "return"),
+        ("let x = a, b,", "let"),
+    ] {
+        let (written, word) = row;
+        let found = messages(reports(f" match n {{ 0 => {written}\n_ => }} "));
+        check_lines(
+            found,
+            [f"`{word}` {statement}", "expected an expression or `{` after `=>`, found `}`"],
+            f"after `=> {written}`",
+        );
+    }
+    let pattern = "expected `=>` after the pattern, found `2`";
+    let block = "expected `;` after an expression statement, found `c`";
+    for row in [
+        ("return a; 1 2 => b,", "return", pattern),
+        ("return a, 1 => { b c }", "return", block),
+        ("return {1}, 2; 1 2 => b", "return", pattern),
+        ("return {1}, 1 => { b c }", "return", block),
+        ("return a\n+ b, 1\nif c => { b c }", "return", block),
+        ("for a in b {}, 1 2 => {}", "for", pattern),
+        ("while a {}, 1 2 => {}", "while", pattern),
+        ("while n in {1, 2} {}, 1 2 => {}", "while", pattern),
+        ("for k in {\"a\": 1} {}, 1 2 => {}", "for", pattern),
+        ("for a in b\n.c {}, 1 2 => {}", "for", pattern),
+        ("break, 1\n| 3 => a, 1 2 => {}", "break", pattern),
+        ("return a\n+ b, 1 2 => {}", "return", pattern),
+        ("return a\n+ b, c; 1 2 => {}", "return", pattern),
+        ("return a\n+ b 1 => { b c }", "return", block),
+        ("return\n1 2 => b", "return", pattern),
+        ("let x\n1 2 => b", "let", pattern),
+        ("let x, 1 => { b c }", "let", block),
+        ("let x: int =\n5, 1 2 => {}", "let", pattern),
+    ] {
+        let (written, word, next) = row;
+        let found = messages(reports(f" match n {{ 0 => {written} }} "));
+        check_lines(found, [f"`{word}` {statement}", next], f"after `=> {written}`");
+    }
+    # The `match` or the file may end anywhere in it.
+    for written in ["let", "let x", "let x: int =", "return", "return a, b", "break", "for a", "while"] {
+        let word = written.split(" ")[0];
+        let after = messages(reports(f" match n {{ 0 => {written} }} let = 1; "));
+        check_lines(
+            after,
+            [f"`{word}` {statement}", "expected a variable name, found `=`"],
+            f"`{written}` ends the `match`",
+        );
+        let found = messages(reports_of(f"fn f() {{ match n {{ 0 => {written}"));
+        check_lines([found[0]], [f"`{word}` {statement}"], f"`{written}` ends the file");
+    }
+}
+
+# What a diagnostic calls the condition before a missing `{`.
+fn test_headers() {
+    let rows = [
+        ("if let 1 = a b", "the value of `if let`"),
+        ("while let 1 = a b", "the value of `while let`"),
+        ("if let 1 = a {} else if b c", "the `else if` condition"),
+        ("if let 1 = a {} else if b {} else if c d", "the `else if` condition"),
+        ("if a {} else if let 1 = b c", "the value of `if let`"),
+        ("if a {} else if let 1 = b {} else if c d", "the `else if` condition"),
+    ];
+    for row in rows {
+        let (body, after) = row;
+        let found = reports(f" {body}; ");
+        let last = body[len(body) - 1:len(body)];
+        check_lines(messages(found), [f"expected `{{` after {after}, found `{last}`"], body);
+    }
+}
+
+fn test_literals_in_braces() {
+    let help = "  help: a `{` after `=>` starts a block; to give a `dict` or a `set`, write `=> ({ ... })`";
+    let rows = [
+        ("{\"a\": 1}", True),
+        ("{a, b, c}", True),
+        ("{a: b for a in c}", True),
+        ("{f(a, b): 1, b: 2}", True),
+        ("{\"neg\": n < 0}", True),
+        ("{n < 0, n > 1}", True),
+        ("{\"a\": if b { 1 } else { 2 }}", True),
+        ("{f(a)\nfor a in b}", True),
+        # One that has a mistake of its own.
+        ("{\"a\": 1 \"b\": 2}", True),
+        ("{\n\"a\": 1\n\"b\": 2\n}", True),
+        ("{ let a = 1, b }", False),
+        ("{ f(a b, c); }", False),
+        ("{ for a in b, c {} }", False),
+        ("{ if a {}\nfor b in c {}\nd e }", False),
+        # The `,` is one of type arguments.
+        ("{ f<a, b>(c) d }", False),
+        ("{ a, b; c d }", False),
+        ("{ a, b = 1 2 }", False),
+        ("{ a, b += 1 }", False),
+        ("{ return a, b c }", False),
+        ("{ const build S for f { a } b }", False),
+        ("{ const for f in S.fields { a; } b c }", False),
+        ("{ a.; }", False),
+        ("{ a, b ", False),
+        ("{ a ", False),
+    ];
+    for row in rows {
+        let (written, literal) = row;
+        let found = reports(f" match n {{ 0 => {written}\n _ => {{}} }} ");
+        let errors = len(messages(found));
+        if errors == 0 or (help in found) != literal {
+            fail(f"`=> {written}`: {found}");
+        }
+        if literal and errors != 1 {
+            fail(f"`=> {written}` is more than one error: {found}");
+        }
+    }
+    for word in ["let", "return", "break", "continue", "while"] {
+        let found = reports(f" match n {{ 0 => {{ a, b\n{word} c d }}\n _ => {{}} }} ");
+        if len(found) == 0 or help in found {
+            fail(f"a tuple before `{word}`: {found}");
+        }
+    }
+    let call = reports(" let v = match n { 0 => { f<a,\n b>(c) d }\n _ => {} }; ");
+    if len(call) == 0 or help in call {
+        fail(f"type arguments on two lines: {call}");
+    }
+    # An error inside brackets does not come from the `{`: it stays, and has no such help.
+    let inner = [
+        "an `if` expression cannot be used here",
+        "  help: bind it first: `let v = if ... { ... } else { ... };`",
+    ];
+    let one = "True => f(if a { 1 } else { 0 })";
+    let two = "False => f(if a { 2 } else { 3 })";
+    let nested = f"match a {{ {one}, {two} }}";
+    let comma = "expected an expression, found `,`";
+    for row in [
+        (f"{{ const build S for field {{ {nested} }} }}", inner + inner),
+        (f"{{ {nested}, 1 }}", inner + inner + [comma, help]),
+        (f"{{ {nested}, 1\n2, 3 4 }}", inner + inner + [comma, help]),
+        (f"{{ a: 1,\n{nested}: 2,\n3: 4 }}", ["expected a type, found `1`", help] + inner + inner),
+    ] {
+        let (written, expected) = row;
+        let found = reports(f" match n {{ 0 => {written}\n _ => {{}} }} ");
+        let shown = [line for line in found if not is_label(line)];
+        check_lines(shown, expected, f"`=> {written}`");
+    }
+}
+
+# Whether `line` of what `reports` gave is about a label.
+fn is_label(line: str) -> bool {
+    return line.startswith("  ") and not line.startswith("  help: ");
+}
+
+# Every `if` and `match` in a place where none may be is reported once, also in the blocks
+# that the parser writes. `$` stands for the `if`.
+fn test_places_are_checked_once() {
+    let bodies = [
+        "match n { _ => f($), }",
+        "match n { _ if $ => {}, _ => {} }",
+        "match n { _ if a and f($) => {}, _ => {} }",
+        "match n { _ => { f($); } }",
+        "while let 1 = ($) {}",
+        "while let 1 = n { f($); }",
+        "if let 1 = f($) {}",
+        "if a {} else if let 1 = ($) {}",
+        "if let 1 = n {} else if ($) {}",
+        "if let 1 = n {} else if a {} else if f($) {}",
+        "if let 1 = n {} else if let 2 = n {} else if let 3 = f($) {}",
+        "let v = if let 1 = n { 1 } else if let 2 = ($) { 2 } else { 3 };",
+        "let v = if let 1 = n { 1 } else if ($) { 2 } else { 3 };",
+        "let v = if let 1 = n { f($) } else { 3 };",
+        "let v = if let 1 = n { 1 } else { f($) };",
+        "match n { _ => if a { 1 } else if let 2 = ($) { 2 } else { 3 }, }",
+        "match n { _ => if let 1 = n { 1 } else if ($) { 2 } else { 3 } }",
+        "match n { _ => match ($) { _ => 1 } }",
+    ];
+    for body in bodies {
+        for value in ["if a { b } else { c }", "if let 1 = a { b } else { c }"] {
+            let found = reports(" " + body.replace("$", value) + " ");
+            let label = f"`{body}` with `{value}`";
+            check_lines(messages(found), ["an `if` expression cannot be used here"], label);
+        }
+    }
+    let whole = " let v = if let 1 = n { if a { 1 } else { 2 } } else { match n { _ => 3 } }; ";
+    check_lines(reports(whole), [], "values in the blocks of an `if let`");
+}
+
+# What comes after the value of a `let` condition is read as if that were not there: here a tuple
+# without parentheses, which ends at the end of its line.
+fn test_after_a_let_value() {
+    let found = reports(" let t = if let 1 = a { b } else { c }, d < e,\nf > (g); ");
+    check_lines(
+        messages(found),
+        [
+            "expected `;` after a `let` declaration, found `f`",
+            "an `if` expression cannot be used here",
+        ],
+        "a tuple after an `if let`",
+    );
+}
+
+# ---- Nesting ----
+
+# An `if` chain with `count` conditions after its first one, each written as `next`.
+fn chain_of(first: str, next: str, count: int) -> str {
+    return " " + first + " {}" + "".join([f" else {next} {{}}" for _ in range(count)]) + " ";
+}
+
+# Only what follows an `else` next to a `let` is a level of nesting.
+fn test_nesting() {
+    let deep = ["this input is nested too deeply"];
+    # The body of the function is a level, and so are each condition and each block.
+    for row in [
+        ("if a", "if b", 3 * MAX_NESTING, True),
+        ("if let 1 = a", "if let 2 = b", MAX_NESTING - 2, True),
+        ("if let 1 = a", "if let 2 = b", MAX_NESTING - 1, False),
+        ("if a", "if let 2 = b", MAX_NESTING - 2, True),
+        ("if a", "if let 2 = b", MAX_NESTING - 1, False),
+    ] {
+        let (first, next, count, fits) = row;
+        let found = reports(chain_of(first, next, count));
+        let expected: list<str> = if fits { [] } else { deep };
+        check_lines(messages(found), expected, f"{count} times `{next}` after `{first}`");
+    }
+    # Each chain gives back the levels it took.
+    let one = chain_of("if a", "if let 2 = b", 2);
+    check_lines(reports("".join([one for _ in range(MAX_NESTING)])), [], "chains one after another");
+    # The body of the function is a level, and so are the value and each pattern that the
+    # parentheses are in.
+    for form in [("if let 1 = ", "n", "", 2), ("while let 1 = ", "n", "", 2), ("if let (1 | ", "2", ") = n", 3)] {
+        let (open, name, close, levels) = form;
+        for count in range(MAX_NESTING - levels, MAX_NESTING + 1) {
+            let expected: list<str> = if count > MAX_NESTING - levels { deep } else { [] };
+            let opened = "".join(["(" for _ in range(count)]);
+            let inner = opened + name + opened.replace("(", ")");
+            let found = reports(f" {open}{inner}{close} {{}} ");
+            check_lines(messages(found), expected, f"{open} and {count} parentheses");
+        }
+    }
+    # The parser says nothing after that error, whatever the block that it is in holds.
+    let opened = "".join(["(" for _ in range(MAX_NESTING)]);
+    let inner = opened + "n" + opened.replace("(", ")");
+    let found = reports(f" match n {{ 0 => {{ {inner} }}\n1 2 => {{}} }} ");
+    check_lines(messages(found), deep, "an arm after one that is too deep");
+}
+
+# What is nested too deeply in something that is read without a report, because it is part of a
+# mistake, says nothing itself, and the parser goes on to report what comes after it.
+fn test_deep_mistakes() {
+    let statement = "`return` is a statement; a match arm takes an expression or a block";
+    let after = "expected a variable name, found `=`";
+    for count in range(MAX_NESTING - 3, MAX_NESTING + 2) {
+        let opened = "".join(["(" for _ in range(count)]);
+        let deep = opened + "2" + opened.replace("(", ")");
+        let deep_lines = deep.replace("(", "(\n");
+        for row in [
+            (f"match n {{ 0 => return {deep}, }}", statement),
+            (f"match n {{ 0 => return {deep}\n }}", statement),
+            (f"match n {{ 0 => return {deep}, 1\n | 2 => a }}", statement),
+            (f"match n {{ 0 => return {deep_lines} }}", statement),
+            (f"match n {{ 0 => return g({{1: [{deep}, a]}}, b), }}", statement),
+            (f"match n {{ 0 => let x =\n{deep};\n }}", statement.replace("return", "let")),
+            (f"if let 1 = a and {deep} {{ }}", "`and` cannot follow the value of `if let`"),
+            (f"if let 1 = a and {deep} + f({{1}}) and b {{ }}", "`and` cannot follow the value of `if let`"),
+            (f"if a and let 1 = {deep} {{ }}", "expected an expression, found `let`"),
+            (f"if a and let {deep} = b {{ }}", "expected an expression, found `let`"),
+            (f"match n {{ 0 if let 1 = {deep} => a, }}", "expected an expression, found `let`"),
+            (f"let v = [a for a in b if let 1 = {deep}];", "expected an expression, found `let`"),
+        ] {
+            let (written, mistake) = row;
+            let found = messages(reports(f" {written} let = 1; "));
+            check_lines(found, [mistake, after], f"{count} parentheses in `{mistake}`");
+        }
+    }
+    # Something else that is too deep is still reported.
+    let opened = "".join(["(" for _ in range(MAX_NESTING)]);
+    let deep = opened + "2" + opened.replace("(", ")");
+    check_lines(
+        messages(reports(f" match n {{ 0 => return {deep}, }} let v = {deep}; ")),
+        [statement, "this input is nested too deeply"],
+        "a deep mistake before a deep value",
+    );
+    # Each level is read a few times, and not twice as often as the one around it.
+    let (mut guards, mut values) = ("a", "a");
+    for _ in range(30) {
+        guards = f"match a {{ 0 => return 1, 2 if {guards} => 3, }}";
+        values = f"match a {{ 0 => return {values} }}";
+    }
+    if len(reports(f" {guards} ")) == 0 or len(reports(f" {values} ")) == 0 {
+        fail("nested mistakes are accepted");
+    }
+}
+
+pub fn run_parser_p3_self_test() {
+    test_trees();
+    test_chains();
+    test_ends();
+    test_missing_commas();
+    test_next_arm_is_found();
+    test_value_before_a_lost_pattern();
+    test_statements_are_skipped();
+    test_headers();
+    test_literals_in_braces();
+    test_after_a_let_value();
+    test_places_are_checked_once();
+    test_nesting();
+    test_deep_mistakes();
+}

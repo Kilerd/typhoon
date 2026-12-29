@@ -1,0 +1,43 @@
+# A guard is one plain condition, and `=>` comes after it (RFC-0019 §4.2 and
+# §4.4 #4). An `if` or a `match` in it runs only on some paths, so the help is
+# not to bind it first. Each mistake is one error, and the next arm is read.
+# milestone: M4
+# errors: 9
+# error: match_guard_syntax.ty:32:15
+# error: an `if` expression cannot be used here
+# error: help: use an `if` statement around the whole expression
+# error: match_guard_syntax.ty:33:16
+# error: a `match` expression cannot be used here
+# error: help: use a `match` statement around the whole expression
+# error: match_guard_syntax.ty:34:28
+# error: match_guard_syntax.ty:35:14
+# error: expected an expression, found `let`
+# error: help: a `let` pattern may only come directly after `if` or `while`
+# error: match_guard_syntax.ty:36:22
+# error: expected `=>` after the guard, found `{`
+# error: match_guard_syntax.ty:37:21
+# error: expected `=>` after the guard, found `,`
+# error: match_guard_syntax.ty:38:14
+# error: expected an expression, found `=>`
+# error: match_guard_syntax.ty:39:11
+# error: expected `=>` after the pattern, found `while`
+# error: match_guard_syntax.ty:40:22
+# error: expected `=>` after the guard, found `if`
+
+fn f(b: bool) -> bool { b }
+
+fn main() {
+    let r: Result<int, str> = Ok(1);
+    match 1 {
+        1 if (if True { True } else { False }) => {}
+        2 if f(match r { _ => True }) => {}
+        3 if f(True) and f(if let Ok(_) = r { True } else { False }) => {}
+        4 if let Ok(v) = r => {}
+        5 if f(True) { print(5); }
+        6 if f(True), => {}
+        7 if => {}
+        8 while f(True) => {}
+        9 if f(True) if f(False) => {}
+        _ => {}
+    }
+}

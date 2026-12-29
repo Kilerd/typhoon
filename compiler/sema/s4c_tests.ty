@@ -5,6 +5,7 @@ import sema.s4c_tests_arms;
 import sema.s4c_tests_bounds;
 import sema.s4c_tests_built;
 import sema.s4c_tests_counts;
+import sema.s4c_tests_guards;
 import sema.s4c_tests_hoists;
 import sema.s4c_tests_mistakes;
 import sema.s4c_tests_paths;
@@ -18,6 +19,7 @@ pub fn run() {
     s4c_tests_trees.run();
     s4c_tests_paths.run();
     s4c_tests_arms.run();
+    s4c_tests_guards.run();
     s4c_tests_hoists.run();
     s4c_tests_places.run();
     s4c_tests_bounds.run();

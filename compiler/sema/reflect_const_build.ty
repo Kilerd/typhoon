@@ -20,6 +20,7 @@ import sema.block_types.Context;
 import sema.block_types.Outcome;
 import sema.block_types.Sink;
 import sema.block_types.Tail;
+import sema.block_types.TailPlace;
 import sema.hir_nodes.HirBlock;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
@@ -402,7 +403,7 @@ fn constructor(target: Target, args: list<HirExpr>, span: tuple<int, int, int>) 
 # The result of the block that ends in `made`, the value of `expr`, in `ctx`.
 fn adapt(c: Checker, expr: Expr, made: HirExpr, ctx: Context) -> Outcome {
     match ctx {
-        Context.Discard(by) => { c.check_discarded_tail(expr, made, by); }
+        Context.Discard(by) => { c.check_discarded_tail(expr, made, by, TailPlace.Block); }
         Context.NoTarget => {}
         Context.Target(ty=wanted, ..) => {
             if not c.assignable(wanted, made.ty) {

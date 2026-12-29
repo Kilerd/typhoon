@@ -1,0 +1,59 @@
+# The bindings of an arm with a guard, of an `if let` and of a `while let` may not
+# have the name of a module alias, an `extern` block or a constant (RFC-0019
+# §4.4 #3, §4.6 #3). Each is one error, however often the name is used after it.
+# milestone: M4
+# errors: 9
+# error: the name `geo` already refers to the module `geo`
+# error: the name `libc` already refers to the extern block `libc`
+# error: pattern binding `LIMIT` shadows constant `LIMIT`
+# error: main.ty:30:9
+# error: main.ty:31:9
+# error: main.ty:32:9
+# error: main.ty:38:15
+# error: main.ty:40:23
+# error: main.ty:42:22
+# error: main.ty:48:18
+# error: main.ty:51:18
+# error: main.ty:54:18
+
+import geo;
+
+const LIMIT: int = 3;
+
+extern libc {
+    fn abs(n: c_int) -> c_int;
+}
+
+fn arms(n: int) -> int {
+    match n {
+        1 => geo.zero(),
+        geo if geo > 1 and geo < 9 => geo,
+        libc if libc > 1 => libc + libc,
+        LIMIT if n > 1 => n,
+        _ => 0,
+    }
+}
+
+fn conditions(r: Result<int, int>) {
+    if let Ok(geo) = r {
+        print(geo + geo);
+    } else if let Err(libc) = r {
+        print(libc);
+    } else if let Ok(LIMIT) = r {
+        print(1);
+    }
+}
+
+fn loops(r: Result<int, int>) {
+    while let Ok(geo) = r {
+        print(geo + 1);
+    }
+    while let Ok(libc) = r {
+        print(libc + 1);
+    }
+    while let Ok(LIMIT) = r {
+        print(2);
+    }
+}
+
+fn main() {}

@@ -1,0 +1,65 @@
+# The mistakes around `if let` and `while let` that the parser finds (RFC-0019
+# §4.6 #2, §4.10 #7-#10): `and` or `or` after the value, a `let` anywhere else, a
+# forgotten `let`, and a missing `=`. Each is one error, and reading goes on.
+# milestone: M4
+# errors: 20
+# error: if_let_syntax.ty:45:22
+# error: `and` cannot follow the value of `if let`
+# error: help: put the second condition in an `if` inside the block, or use a `match` arm with a guard; a `bool` value needs parentheses
+# error: if_let_syntax.ty:46:24
+# error: `or` cannot follow the value of `while let`
+# error: if_let_syntax.ty:47:29
+# error: if_let_syntax.ty:48:35
+# error: if_let_syntax.ty:49:25
+# error: if_let_syntax.ty:50:14
+# error: expected an expression, found `let`
+# error: help: a `let` pattern may only come directly after `if` or `while`
+# error: if_let_syntax.ty:51:33
+# error: if_let_syntax.ty:52:14
+# error: if_let_syntax.ty:53:12
+# error: if_let_syntax.ty:54:14
+# error: expected `{` after the `if` condition, found `=`
+# error: help: to match a pattern, write `if let ... = ...`
+# error: if_let_syntax.ty:55:27
+# error: expected `{` after the `else if` condition, found `=`
+# error: if_let_syntax.ty:56:17
+# error: expected `{` after the `while` condition, found `=`
+# error: help: to match a pattern, write `while let ... = ...`
+# error: if_let_syntax.ty:57:18
+# error: expected `=` after the pattern, found `{`
+# error: if_let_syntax.ty:58:18
+# error: expected `=` after the pattern, found `==`
+# error: if_let_syntax.ty:59:12
+# error: expected a pattern, found `=`
+# error: if_let_syntax.ty:60:20
+# error: if_let_syntax.ty:61:22
+# error: expected `{` after the value of `if let`, found `print`
+# error: if_let_syntax.ty:62:25
+# error: expected `{` after the value of `while let`, found `print`
+# error: if_let_syntax.ty:63:22
+# error: if_let_syntax.ty:64:28
+
+fn main() {
+    let r: Result<int, str> = Ok(1);
+    let (a, b) = (True, False);
+    if let Ok(v) = r and v > 0 { print(v); }
+    while let True = a or b { break; }
+    if let True = {1: a}[1] and b { print(1); }
+    if a {} else if let Ok(v) = r and v > 0 { print(v); } else {}
+    if let True = not a and b or a and not (a or b) { print(2); }
+    if a and let Ok(v) = r { print(3); }
+    let xs = [x for x in [1] if let 1 = x];
+    const if let 1 = 1 {}
+    if not let Ok(v) = r {}
+    if Ok(v) = r { print(4); }
+    if a {} else if Ok(v) = r { print(5); }
+    while Ok(v) = r { print(6); }
+    if let Ok(v) { print(7); }
+    if let Ok(v) == r { print(8); }
+    if let = r { print(9); }
+    if let Ok(v) = { print(10); }
+    if let Ok(v) = r print(11);
+    while let Ok(v) = r print(12);
+    if let Ok(v) = r if v > 0 {}
+    while let Ok(v) = r {} else {}
+}

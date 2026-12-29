@@ -9,6 +9,7 @@ import sema.block_types.Construct;
 import sema.block_types.Context;
 import sema.block_types.Discarded;
 import sema.block_types.NoValue;
+import sema.block_types.TailPlace;
 import sema.mod_tests_support as t;
 import sema.pipeline;
 import sema.s1a_tests_open.Opened;
@@ -125,7 +126,7 @@ fn test_dropped_values() {
         let f = open([], "(x: int)", ["let a = x;"]);
         let expr = f.value(0);
         let value = f.checker().check_expr(expr);
-        f.checker().check_discarded_tail(expr, value, by);
+        f.checker().check_discarded_tail(expr, value, by, TailPlace.Block);
         let help = if by == Discarded.If { "use the `if` as a value, or remove this expression" } else { "remove this expression" };
         f.check_diags(
             [f"the value of this {name} is not used / ^[x] this `int` value ends the block / help: {help}"],
@@ -150,7 +151,8 @@ fn test_none_tails() {
         let (text, what, help) = row;
         let f = open([], "(x: int)", [f"let a = {text};"]);
         let c = f.checker();
-        c.report_none_tail(f.value(0), c.types.optional_of(types_defs.TYPE_INT));
+        let target = c.types.optional_of(types_defs.TYPE_INT);
+        c.report_none_tail(f.value(0), target, TailPlace.Block);
         f.check_diags(
             [f"{what}, so it cannot be the value of this block / ^[{text}] a value of type `int | None` is expected here / help: {help}"],
             text,

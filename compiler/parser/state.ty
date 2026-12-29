@@ -92,6 +92,27 @@ impl Parser {
         self.silence -= 1;
     }
 
+    # Ends a read without reports, started by `enter_speculate` after `cp` was saved, and returns
+    # whether it came to its end. One that was nested too deeply stopped somewhere inside, and the
+    # parser says nothing after that by itself: what is left of the brackets that it was in is
+    # skipped, and what comes after them is reported on again.
+    pub fn end_silent_read(self, cp: Checkpoint) -> bool {
+        if self.depth_exceeded == cp.depth_exceeded {
+            self.leave_speculate();
+            return True;
+        }
+        self.silence = cp.silence;
+        self.depth_exceeded = cp.depth_exceeded;
+        let mut depth = 0;
+        let mut i = cp.pos;
+        while i < self.pos or depth > 0 and i + 1 < len(self.tokens) {
+            depth = max(depth + bracket_step(self.tokens[i].kind), 0);
+            i += 1;
+        }
+        self.pos = i;
+        return False;
+    }
+
     pub fn save_checkpoint(self) -> Checkpoint {
         return Checkpoint(
             pos=self.pos,
@@ -140,6 +161,15 @@ impl Parser {
         if self.silence == 0 {
             self.diags.emit(diag);
         }
+    }
+}
+
+# How much deeper in brackets what follows a token of `kind` is.
+fn bracket_step(kind: TokenKind) -> int {
+    match kind {
+        TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace => { return 1; }
+        TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace => { return -1; }
+        _ => { return 0; }
     }
 }
 

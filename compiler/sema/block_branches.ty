@@ -93,7 +93,12 @@ impl BranchChecks for Checker {
     fn check_branching(self, parts: Branching, ctx: Context) -> Checked {
         match parts {
             Branching.If(chain) => { return self.check_if_value(chain, ctx); }
-            Branching.Match(dispatch) => { return self.check_match_value(dispatch, ctx); }
+            Branching.Match(dispatch) => {
+                if dispatch.construct() == Construct.If {
+                    return self.check_if_let_value(dispatch, ctx);
+                }
+                return self.check_match_value(dispatch, ctx);
+            }
             Branching.Reflect(value) => { return self.check_reflect_value(value, ctx); }
         }
     }

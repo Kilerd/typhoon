@@ -1,0 +1,62 @@
+# `if let` is a value where an `if` is one, and an error elsewhere, which speaks
+# of an `if` (RFC-0019 §4.11 #2). The conditions and values that the parser puts
+# into blocks of its own are looked at like all others, once: after an `else`, in
+# the value of a `while let`, and in the value of an arm.
+# milestone: M4
+# errors: 14
+# error: an `if` expression cannot be used here
+# error: if_let_misplaced.ty:31:7
+# error: help: bind it first: `let v = if ... { ... } else { ... };`
+# error: if_let_misplaced.ty:32:18
+# error: if_let_misplaced.ty:33:15
+# error: help: use an `if` statement around the whole expression
+# error: if_let_misplaced.ty:35:16
+# error: if_let_misplaced.ty:37:23
+# error: a `match` expression cannot be used here
+# error: if_let_misplaced.ty:38:21
+# error: if_let_misplaced.ty:39:25
+# error: if_let_misplaced.ty:41:16
+# error: if_let_misplaced.ty:42:28
+# error: if_let_misplaced.ty:46:16
+# error: if_let_misplaced.ty:48:28
+# error: if_let_misplaced.ty:50:16
+# error: if_let_misplaced.ty:56:42
+# error: if_let_misplaced.ty:61:29
+
+fn f(n: int) -> int { n }
+
+fn main() {
+    let r: Result<int, str> = Ok(1);
+    let c = True;
+    f(if let Ok(v) = r { v } else { 2 });
+    let a = 1 + (if let Ok(v) = r { v } else { 2 });
+    let xs = [if let 1 = x { 1 } else { 2 } for x in [1]];
+    match a {
+        _ => f(if c { 1 } else { 2 }),
+    }
+    while let True = (if c { True } else { False }) {}
+    if let Ok(v) = (match r { x => { x } }) {}
+    while let Ok(v) = f(match a { x => { x } }) {}
+    if let Ok(1) = r {
+    } else if (if c { True } else { False }) {
+    } else if let Ok(2) = (match r { x => { x } }) {
+    }
+    let b = if let Ok(1) = r {
+        1
+    } else if (if c { True } else { False }) {
+        2
+    } else if let Ok(2) = (match r { x => { x } }) {
+        3
+    } else if (match a { _ => True }) {
+        4
+    } else {
+        5
+    };
+    let d = match a {
+        1 => if c { 1 } else if let 2 = (match a { x => { x } }) { 2 } else { 3 },
+        _ => 4,
+    };
+    # The whole value of a chain, a block and an arm are places for one.
+    let e = if let Ok(v) = r { if let 1 = v { 1 } else { 2 } } else { match a { _ => 3 } };
+    print(a, b, d, e, xs, f(match a { _ => 1 }));
+}

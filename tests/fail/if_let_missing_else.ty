@@ -1,0 +1,78 @@
+# Whether a chain is a value is decided once, at its first `if`, and such a chain
+# ends with an `else` without a condition, however its conditions mix (RFC-0019
+# §4.6 #1). A missing one is one error, also when only one branch has a value, and
+# the branches are still checked against each other. Without any value, a chain at
+# the end of a block is a statement.
+# milestone: M4
+# errors: 17
+# error: an `if` used as a value must have an `else` branch
+# error: this `if` has no `else`
+# error: if_let_missing_else.ty:34:18
+# error: if_let_missing_else.ty:35:18
+# error: if_let_missing_else.ty:36:18
+# error: if_let_missing_else.ty:37:18
+# error: if_let_missing_else.ty:38:18
+# error: if_let_missing_else.ty:39:18
+# error: if_let_missing_else.ty:41:6
+# error: help: add `else { ... }` with a value of type `int`
+# error: if_let_missing_else.ty:45:5
+# error: if_let_missing_else.ty:50:9
+# error: if_let_missing_else.ty:52:16
+# error: if_let_missing_else.ty:54:13
+# error: help: add `else { ... }` with a value of type `str`
+# error: if_let_missing_else.ty:55:13
+# error: if_let_missing_else.ty:60:13
+# error: `if` and `else` have incompatible types
+# error: if_let_missing_else.ty:60:49
+# error: if_let_missing_else.ty:61:53
+# error: this `else if` branch has no value
+# error: if_let_missing_else.ty:62:63
+# error: if_let_missing_else.ty:67:4
+# error: missing return in function `ends_early` returning `int`
+
+fn lets(c: bool, d: bool, r: Result<int, str>) -> int {
+    let a: int = if c { 1 } else if let Ok(v) = r { v };
+    let b: int = if let Ok(v) = r { v } else if c { 1 };
+    let e: int = if let Ok(v) = r { v };
+    let f: int = if c { return 1; } else if let Ok(v) = r { v };
+    let g: int = if c { 1 } else if let Ok(v) = r { return v; };
+    let h: int = if let Ok(1) = r { 1 } else if c { 2 } else if let Ok(v) = r { v } else if d { 4 };
+    print(a, b, e, f, g, h);
+    (if let Ok(v) = r { v } else if c { 1 })
+}
+
+fn tails(c: bool, r: Result<int, str>) -> int {
+    if c { 1 } else if let Ok(x) = r { return x; }
+}
+
+fn others(c: bool, r: Result<int, str>) -> int {
+    let mut a = 0;
+    a = if let Ok(v) = r { v };
+    if a > 1 {
+        return if let Ok(v) = r { v } else if c { 1 };
+    }
+    let b = if let Err(e) = r { e } else if c { "x" };
+    let d = if let Ok(v) = r { return v; } else if c { return 1; };
+    return 0;
+}
+
+fn typed(c: bool, r: Result<int, str>) -> int {
+    let a = if c { 1 } else if let Err(e) = r { e };
+    let b: int = if c { 1 } else if let Ok(v) = r { if let 1 = v { 2 } } else { 3 };
+    let d: int = if c { 1 } else if let Ok(v) = r { print(v); } else { 3 };
+    return 0;
+}
+
+# No branch has a value, so this chain is a statement, and the body ends without one.
+fn ends_early(c: bool, r: Result<int, str>) -> int {
+    if c { return 1; } else if let Ok(x) = r { return x; }
+}
+
+# As statements, chains need no `else`.
+fn statements(c: bool, r: Result<int, str>) {
+    if c { print(1); } else if let Ok(x) = r { print(x); }
+    if let Ok(x) = r { print(x); } else if c { print(1); }
+    if let Ok(x) = r { print(x); }
+}
+
+fn main() {}

@@ -4,12 +4,15 @@ import ast.nodes.Block;
 import ast.nodes.ElifBranch;
 import ast.nodes.Expr;
 import ast.nodes.ExprKind;
+import ast.nodes.MatchOrigin;
 import ast.nodes.ReflectStmt;
 import ast.nodes.Stmt;
 import ast.nodes.StmtKind;
 import diag.types as diag_types;
 import lexer.token.TokenKind;
+import parser.let_cond.LetCondition;
 import parser.meta_exprs.is_field_meta;
+import parser.state.Checkpoint;
 import parser.state.Parser;
 import parser.state.token_kind_eq;
 import parser.stmts_decl.aug_assign_op;
@@ -21,16 +24,70 @@ pub trait StmtParse {
     fn parse_expr_or_bare_tuple(self) -> Expr;
     fn parse_stmt_after_expr(self, start: tuple<int, int, int>, expr: Expr) -> Stmt | None;
     fn parse_header_expr(self, what: str) -> Expr;
+    fn finish_braced_header(self, cp: Checkpoint, expr: Expr, what: str) -> Expr;
     fn parse_if_expr(self) -> Expr;
 }
 
+# The first condition of an `if` chain. Only a plain one is followed by flat `else if`s.
+union ChainHead {
+    Plain(cond: Expr, elifs: list<ElifBranch>)
+    Let(LetCondition)
+}
+
+# An `if` chain as it was read; `opened` is whether its last block has its `{`.
 struct IfChain {
-    cond: Expr
+    head: ChainHead
     then: Block
-    elifs: list<ElifBranch>
     else_: Block | None
     span: tuple<int, int, int>
     opened: bool
+}
+
+impl IfChain {
+    # The chain as a statement.
+    fn stmt(self) -> Stmt {
+        let kind = match self.head {
+            ChainHead.Plain(cond=cond, elifs=elifs) => {
+                StmtKind.If(cond=cond, then=self.then, elifs=elifs, else_=self.else_)
+            }
+            ChainHead.Let(cond) => {
+                StmtKind.Match(
+                    subject=cond.subject,
+                    arms=cond.arms(self.then, self.otherwise()),
+                    origin=MatchOrigin.IfLet(has_else=self.else_ is not None),
+                    span=cond.keyword,
+                )
+            }
+        };
+        return Stmt.new(kind, self.span);
+    }
+
+    # The chain as a value.
+    fn expr(self) -> Expr {
+        let kind = match self.head {
+            ChainHead.Plain(cond=cond, elifs=elifs) => {
+                ExprKind.If(cond=cond, then=self.then, elifs=elifs, else_=self.else_)
+            }
+            ChainHead.Let(cond) => {
+                ExprKind.Match(
+                    subject=cond.subject,
+                    arms=cond.arms(self.then, self.otherwise()),
+                    origin=MatchOrigin.IfLet(has_else=self.else_ is not None),
+                    span=cond.keyword,
+                )
+            }
+        };
+        return Expr.new(kind, self.span);
+    }
+
+    # The block of the `else`, an empty one when there is none.
+    fn otherwise(self) -> Block {
+        let block = self.else_;
+        if block is None {
+            return Block.new([], self.span);
+        }
+        return block;
+    }
 }
 
 fn ends_open(stmt: Stmt) -> bool {
@@ -168,79 +225,160 @@ fn parse_bare_tuple(p: Parser) -> Expr {
     return Expr.new(ExprKind.Tuple(items), diag_types.span_merge(start, p.prev_span()));
 }
 
-fn parse_if_chain(p: Parser) -> IfChain {
+# Reads an `if` chain from its `if`; `header` is how a diagnostic names its first condition
+# when that is a plain one, and `as_value` whether the chain is a value.
+#
+# A run of plain conditions is flat. What follows an `else` goes into a block of its own
+# where it, or the condition before it, is a `let`.
+fn parse_if_chain(p: Parser, header: str, as_value: bool) -> IfChain {
     let start = p.span();
     let _ = p.bump();
-    let cond = p.parse_header_expr("condition");
-    let (then, mut opened) = p.parse_body_checked("the `if` condition", False);
     let elifs: list<ElifBranch> = [];
+    let head = parse_chain_head(p, start, elifs);
+    if head is None {
+        let empty: list<Stmt> = [];
+        return IfChain(
+            head=ChainHead.Plain(cond=Expr.new(ExprKind.Error, start), elifs=elifs),
+            then=Block.new(empty, p.prev_span()),
+            else_=None,
+            span=p.span_from(start),
+            opened=False,
+        );
+    }
+    let (after, after_let) = match head {
+        ChainHead.Plain(..) => { (header, False) }
+        ChainHead.Let(_) => { ("the value of `if let`", True) }
+    };
+    let (then, mut opened) = p.parse_body_checked(after, False);
     let mut else_: Block | None = None;
     let mut end = then.span;
-    while True {
-        let mut header = "";
-        if p.at(TokenKind.Else) and token_kind_eq(p.peek_at(1), TokenKind.If) {
-            header = "the `else if` condition";
-        } else if p.at(TokenKind.Else) {
+    while p.at(TokenKind.Else) or p.at(TokenKind.Elif) {
+        let retired = p.at(TokenKind.Elif);
+        if retired {
+            p.report_retired_elif();
+        }
+        if not retired and not token_kind_eq(p.peek_at(1), TokenKind.If) {
             let _ = p.bump();
             let (body, branch_opened) = p.parse_body_checked("`else`", False);
             opened = branch_opened;
             end = body.span;
             else_ = body;
             break;
-        } else if p.at(TokenKind.Elif) {
-            p.report_retired_elif();
-            header = "the `elif` condition";
-        } else {
+        }
+        let branch_header = if retired { "the `elif` condition" } else { "the `else if` condition" };
+        let condition = if retired { 1 } else { 2 };
+        if after_let or token_kind_eq(p.peek_at(condition), TokenKind.Let) {
+            let _ = p.eat(TokenKind.Else);
+            let (rest, branch_opened) = parse_chain_rest(p, branch_header, as_value);
+            opened = branch_opened;
+            end = rest.span;
+            else_ = rest;
             break;
         }
         let branch_start = p.span();
         let _ = p.eat(TokenKind.Else);
         let _ = p.bump();
         let branch_cond = p.parse_header_expr("condition");
-        let (body, branch_opened) = p.parse_body_checked(header, False);
+        let (body, branch_opened) = p.parse_body_checked(branch_header, False);
         opened = branch_opened;
         end = body.span;
-        elifs.append(
-            ElifBranch(
-                cond=branch_cond,
-                body=body,
-                span=diag_types.span_merge(branch_start, end),
-            ),
-        );
+        let span = diag_types.span_merge(branch_start, end);
+        elifs.append(ElifBranch(cond=branch_cond, body=body, span=span));
     }
     return IfChain(
-        cond=cond,
+        head=head,
         then=then,
-        elifs=elifs,
         else_=else_,
         span=diag_types.span_merge(start, end),
         opened=opened,
     );
 }
 
+# The first condition of a chain, whose `if` is at `start`; `None` when it is broken and was
+# skipped with its block. `elifs` takes the flat conditions after a plain one.
+fn parse_chain_head(
+    p: Parser,
+    start: tuple<int, int, int>,
+    elifs: list<ElifBranch>,
+) -> ChainHead | None {
+    if not p.at(TokenKind.Let) {
+        return ChainHead.Plain(cond=p.parse_header_expr("condition"), elifs=elifs);
+    }
+    let cond = p.parse_let_condition(start, "if let");
+    if cond is None {
+        return None;
+    }
+    return ChainHead.Let(cond);
+}
+
+# The rest of a chain, from the `if` after an `else`, as the block of that `else`, and
+# whether it ended with a block. Each such block is a level of nesting, so that no chain is
+# deeper than what comes after the parser can walk.
+fn parse_chain_rest(p: Parser, header: str, as_value: bool) -> tuple<Block, bool> {
+    if not p.enter_nesting() {
+        p.recover_from_broken_header();
+        let empty: list<Stmt> = [];
+        return (Block.new(empty, p.prev_span()), False);
+    }
+    let chain = parse_if_chain(p, header, as_value);
+    p.leave_nesting();
+    let rest = if as_value {
+        p.written_value(chain.expr(), True)
+    } else {
+        p.written_stmt(chain.stmt(), True)
+    };
+    return (rest, chain.opened);
+}
+
 fn parse_if(p: Parser) -> Stmt {
-    let chain = parse_if_chain(p);
+    let chain = parse_if_chain(p, "the `if` condition", False);
     if chain.opened {
         p.end_block_stmt(TokenKind.If);
     }
-    let kind = StmtKind.If(
-        cond=chain.cond,
-        then=chain.then,
-        elifs=chain.elifs,
-        else_=chain.else_,
-    );
-    return Stmt.new(kind, chain.span);
+    return chain.stmt();
 }
 
 fn parse_while(p: Parser) -> Stmt {
     let start = p.span();
     let _ = p.bump();
+    if p.at(TokenKind.Let) {
+        return parse_while_let(p, start);
+    }
     let cond = p.parse_header_expr("condition");
     let (body, opened) = p.parse_body_checked("the `while` condition", False);
     if opened {
         p.end_block_stmt(TokenKind.While);
     }
     return Stmt.new(StmtKind.While(cond=cond, body=body), diag_types.span_merge(start, body.span));
+}
+
+# `while let P = e { ... }` from its `let`, as the loop it stands for:
+# `while True { match e { P => { ... } _ => { break; } } }`.
+fn parse_while_let(p: Parser, start: tuple<int, int, int>) -> Stmt {
+    let cond = p.parse_let_condition(start, "while let");
+    if cond is None {
+        let empty: list<Stmt> = [];
+        let body = Block.new(empty, p.prev_span());
+        let kind = StmtKind.While(cond=Expr.new(ExprKind.Error, start), body=body);
+        return Stmt.new(kind, p.span_from(start));
+    }
+    let (body, opened) = p.parse_body_checked("the value of `while let`", False);
+    if opened {
+        p.end_block_stmt(TokenKind.While);
+    }
+    let sp = diag_types.span_merge(start, body.span);
+    let stop = Block.new([Stmt.new(StmtKind.Break, sp)], sp);
+    let step = StmtKind.Match(
+        subject=cond.subject,
+        arms=cond.arms(body, stop),
+        origin=MatchOrigin.WhileLet,
+        span=start,
+    );
+    let kind = StmtKind.While(
+        cond=Expr.new(ExprKind.Bool(True), start),
+        body=p.written_stmt(Stmt.new(step, sp), False),
+    );
+    return Stmt.new(kind, sp);
 }
 
 fn parse_for(p: Parser) -> Stmt | None {
@@ -413,6 +551,12 @@ impl StmtParse for Parser {
         }
         let cp = self.save_checkpoint();
         let expr = self.parse_expr();
+        return self.finish_braced_header(cp, expr, what);
+    }
+
+    # `expr`, a header expression that was read from `cp` on and starts with a `{`. When no
+    # block follows it, that `{` was the one of the block, and `what` is missing.
+    fn finish_braced_header(self, cp: Checkpoint, expr: Expr, what: str) -> Expr {
         let followed_by_body = self.at(TokenKind.LBrace) or self.at(TokenKind.Colon);
         if self.diag_count() == cp.diag_count and followed_by_body {
             return expr;
@@ -426,13 +570,6 @@ impl StmtParse for Parser {
     }
 
     fn parse_if_expr(self) -> Expr {
-        let chain = parse_if_chain(self);
-        let kind = ExprKind.If(
-            cond=chain.cond,
-            then=chain.then,
-            elifs=chain.elifs,
-            else_=chain.else_,
-        );
-        return Expr.new(kind, chain.span);
+        return parse_if_chain(self, "the `if` condition", True).expr();
     }
 }

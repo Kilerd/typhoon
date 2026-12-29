@@ -58,6 +58,7 @@ pub(super) fn tests() -> Vec<Test> {
         fmt_stdout_append_preserves_prefix,
         fmt_rejects_unsearchable_directory,
         fmt_crlf_file_round_trips,
+        fmt_pattern_forms_keep_their_meaning,
         fmt_unicode_filename_formats_in_place,
         fmt_non_utf8_filename_in_directory_rejected,
         fmt_stdin_nul_is_rejected,
@@ -395,6 +396,96 @@ fn fmt_deduplicates_dot_dot_aliases(cc: &Compiler) {
         "the first display name must survive: got {}",
         lines[0],
     );
+}
+
+/// Guards, arms without braces, `if let` and `while let`, with as few spaces
+/// as they can have, no indentation and CRLF line ends.
+const PATTERNS: &str = "\
+union Tok{
+Num(int)
+Word(text:str,at:int)
+End
+}
+fn name(tok:Tok,words:list<str>)->str{
+match tok{
+# Before an arm.
+Tok.Num(n)if n==0=>\"zero\",
+Tok.Num(-1)=>\"minus\",Tok.Num(_)=>\"number\",
+Tok.Word(text=text, ..)if(
+text in words# In a guard.
+and len(words)==1
+)=>(if let True=text==\"x\"{ \"x!\" }else{ text }),
+Tok.Word(..)=>{ \"word\" },
+_=>\"end\"
+}
+}
+fn main(){
+for tok in[Tok.Num(0),Tok.Num(-1),Tok.Num(7),Tok.Word(text=\"x\",at=1),Tok.Word(text=\"y\",at=2),Tok.End]{
+print(name(tok,[\"x\"]));
+}
+let mut n=0;
+while let 0|1|2=n{ n+=1; }
+if let 4=n{}else if let(3,m)=(n,-n){ print(m); }
+}
+";
+
+const PATTERNS_FORMATTED: &str = "\
+union Tok {
+    Num(int)
+    Word(text: str, at: int)
+    End
+}
+fn name(tok: Tok, words: list<str>) -> str {
+    match tok {
+        # Before an arm.
+        Tok.Num(n) if n == 0 => \"zero\",
+        Tok.Num(-1) => \"minus\", Tok.Num(_) => \"number\",
+        Tok.Word(text=text, ..) if (
+            text in words  # In a guard.
+            and len(words) == 1
+        ) => (if let True = text == \"x\" { \"x!\" } else { text }),
+        Tok.Word(..) => { \"word\" },
+        _ => \"end\"
+    }
+}
+fn main() {
+    for tok in [Tok.Num(0), Tok.Num(-1), Tok.Num(7), Tok.Word(text=\"x\", at=1), Tok.Word(text=\"y\", at=2), Tok.End] {
+        print(name(tok, [\"x\"]));
+    }
+    let mut n = 0;
+    while let 0 | 1 | 2 = n { n += 1; }
+    if let 4 = n {} else if let (3, m) = (n, -n) { print(m); }
+}
+";
+
+fn fmt_pattern_forms_keep_their_meaning(cc: &Compiler) {
+    let dir = Scratch::new("fmt-patterns");
+    let root = canon_root(&dir);
+    let a = root.join("a.ty");
+    write(&a, &PATTERNS.replace('\n', "\r\n"));
+    let shown = "zero\nminus\nnumber\nx!\nword\nend\n-3\n";
+    for _ in 0..2 {
+        let ran = ended(&mut command(cc, &["run", utf8(&a)]));
+        assert_eq!(ran.code, 0, "stderr: {}", ran.stderr);
+        assert_eq!(ran.stdout, shown);
+        let out = ended(&mut command(cc, &["fmt", utf8(&a)]));
+        assert_eq!(out.code, 0, "stderr: {}", out.stderr);
+        assert_eq!(read(&a), PATTERNS_FORMATTED);
+    }
+    let out = ended(&mut command(cc, &["fmt", "--check", utf8(&a)]));
+    assert_eq!(out.code, 0, "stdout: {}", out.stdout);
+    // A source that the parser rejects is left alone.
+    let broken = PATTERNS.replace("=>{ \"word\" },", "=>\"word\"");
+    write(&a, &broken);
+    let out = ended(&mut command(cc, &["fmt", utf8(&a)]));
+    assert_eq!(out.code, 1, "stderr: {}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("expected `,` after the match arm, found `_`"),
+        "stderr: {}",
+        out.stderr
+    );
+    assert_eq!(read(&a), broken);
 }
 
 #[path = "fmt_safety.rs"]

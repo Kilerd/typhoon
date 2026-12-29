@@ -1,0 +1,223 @@
+# A `match` with guards does the same as a decision tree and arm by arm
+# (RFC-0019 §4.11 #6-#8). It is lowered arm by arm when a second path through
+# the tree reaches an arm with a guard, as that would put the guard into the
+# program twice, and when one path has more tests than a tree may have, each
+# guard being one. In both, guards run in source order, and each at most once.
+# milestone: M4
+# expect: a zero | a zero
+# expect: a b same | a b same
+# expect: a b rest | a b rest
+# expect: a c three | a c three
+# expect: a zero | a zero
+# expect: a c rest | a c rest
+# expect: rest | rest
+# expect: below: g0 1 True, g29 30 True, last 30 True
+# expect: above: g0 1 True, g39 40 True, last 40 True
+# expect: 11 201 4 401 -5
+# expect: A! A B long other
+# expect: left 1, both 3, right 4, none
+
+union Op {
+    Add(int)
+    Sub(int)
+    Neg
+}
+
+fn ask(log: list<str>, name: str, answer: bool) -> bool {
+    log.append(name);
+    return answer;
+}
+
+# One path to each arm with a guard: a tree, whose root is one `switch`.
+fn tree(n: int, op: Op) -> str {
+    let log: list<str> = [];
+    match op {
+        Op.Add(x) if ask(log, "a", x == 0) => log.append("zero"),
+        Op.Add(x) if ask(log, "b", x == n) => log.append("same"),
+        Op.Sub(x) if ask(log, "a", x == 0) => log.append("zero"),
+        Op.Sub(_) if ask(log, "c", n == 3) => log.append("three"),
+        _ => log.append("rest"),
+    }
+    return " ".join(log);
+}
+
+# The same with an arm that two paths reach, and whose guard is never `True`.
+fn arms(n: int, op: Op) -> str {
+    let log: list<str> = [];
+    match op {
+        Op.Add(x) if ask(log, "a", x == 0) => log.append("zero"),
+        Op.Add(x) if ask(log, "b", x == n) => log.append("same"),
+        Op.Sub(x) if ask(log, "a", x == 0) => log.append("zero"),
+        Op.Sub(_) if ask(log, "c", n == 3) => log.append("three"),
+        Op.Add(_) | Op.Sub(_) if n < 0 => log.append("never"),
+        _ => log.append("rest"),
+    }
+    return " ".join(log);
+}
+
+fn hit(runs: list<int>, x: int, wanted: int) -> bool {
+    runs.append(wanted);
+    return x == wanted;
+}
+
+# 30 guards on one path, which a tree may have.
+fn below(n: int, runs: list<int>) -> str {
+    match n {
+        x if hit(runs, x, 0) => "g0",
+        x if hit(runs, x, 1) => "g1",
+        x if hit(runs, x, 2) => "g2",
+        x if hit(runs, x, 3) => "g3",
+        x if hit(runs, x, 4) => "g4",
+        x if hit(runs, x, 5) => "g5",
+        x if hit(runs, x, 6) => "g6",
+        x if hit(runs, x, 7) => "g7",
+        x if hit(runs, x, 8) => "g8",
+        x if hit(runs, x, 9) => "g9",
+        x if hit(runs, x, 10) => "g10",
+        x if hit(runs, x, 11) => "g11",
+        x if hit(runs, x, 12) => "g12",
+        x if hit(runs, x, 13) => "g13",
+        x if hit(runs, x, 14) => "g14",
+        x if hit(runs, x, 15) => "g15",
+        x if hit(runs, x, 16) => "g16",
+        x if hit(runs, x, 17) => "g17",
+        x if hit(runs, x, 18) => "g18",
+        x if hit(runs, x, 19) => "g19",
+        x if hit(runs, x, 20) => "g20",
+        x if hit(runs, x, 21) => "g21",
+        x if hit(runs, x, 22) => "g22",
+        x if hit(runs, x, 23) => "g23",
+        x if hit(runs, x, 24) => "g24",
+        x if hit(runs, x, 25) => "g25",
+        x if hit(runs, x, 26) => "g26",
+        x if hit(runs, x, 27) => "g27",
+        x if hit(runs, x, 28) => "g28",
+        x if hit(runs, x, 29) => "g29",
+        _ => "last",
+    }
+}
+
+# 40 guards on one path, which are too many for a tree.
+fn above(n: int, runs: list<int>) -> str {
+    match n {
+        x if hit(runs, x, 0) => "g0",
+        x if hit(runs, x, 1) => "g1",
+        x if hit(runs, x, 2) => "g2",
+        x if hit(runs, x, 3) => "g3",
+        x if hit(runs, x, 4) => "g4",
+        x if hit(runs, x, 5) => "g5",
+        x if hit(runs, x, 6) => "g6",
+        x if hit(runs, x, 7) => "g7",
+        x if hit(runs, x, 8) => "g8",
+        x if hit(runs, x, 9) => "g9",
+        x if hit(runs, x, 10) => "g10",
+        x if hit(runs, x, 11) => "g11",
+        x if hit(runs, x, 12) => "g12",
+        x if hit(runs, x, 13) => "g13",
+        x if hit(runs, x, 14) => "g14",
+        x if hit(runs, x, 15) => "g15",
+        x if hit(runs, x, 16) => "g16",
+        x if hit(runs, x, 17) => "g17",
+        x if hit(runs, x, 18) => "g18",
+        x if hit(runs, x, 19) => "g19",
+        x if hit(runs, x, 20) => "g20",
+        x if hit(runs, x, 21) => "g21",
+        x if hit(runs, x, 22) => "g22",
+        x if hit(runs, x, 23) => "g23",
+        x if hit(runs, x, 24) => "g24",
+        x if hit(runs, x, 25) => "g25",
+        x if hit(runs, x, 26) => "g26",
+        x if hit(runs, x, 27) => "g27",
+        x if hit(runs, x, 28) => "g28",
+        x if hit(runs, x, 29) => "g29",
+        x if hit(runs, x, 30) => "g30",
+        x if hit(runs, x, 31) => "g31",
+        x if hit(runs, x, 32) => "g32",
+        x if hit(runs, x, 33) => "g33",
+        x if hit(runs, x, 34) => "g34",
+        x if hit(runs, x, 35) => "g35",
+        x if hit(runs, x, 36) => "g36",
+        x if hit(runs, x, 37) => "g37",
+        x if hit(runs, x, 38) => "g38",
+        x if hit(runs, x, 39) => "g39",
+        _ => "last",
+    }
+}
+
+# How many guards ran, and whether they did in source order.
+fn counted(name: str, runs: list<int>) -> str {
+    let mut ordered = True;
+    for i in range(len(runs)) {
+        ordered = ordered and runs[i] == i;
+    }
+    return f"{name} {len(runs)} {ordered}";
+}
+
+fn counts(name: str, wide: bool) {
+    let shown: list<str> = [];
+    for n in [0, if_wide(wide, 39, 29), 99] {
+        let runs: list<int> = [];
+        let arm = if wide { above(n, runs) } else { below(n, runs) };
+        shown.append(counted(arm, runs));
+    }
+    print(f"{name}: {', '.join(shown)}");
+}
+
+fn if_wide(wide: bool, a: int, b: int) -> int {
+    if wide { a } else { b }
+}
+
+# Arms that go on, in front of and behind one that leaves the function.
+fn flags(n: int) -> int {
+    let mut out = 0;
+    match (n, n % 2) {
+        (1, _) | (_, 1) if n < 2 => { out += 10; }
+        (_, 1) if n > 4 => { return -n; }
+        (2 | 3, _) if n == 3 => { out += 3; }
+        (x, y) => { out += x * 100 + y; }
+    }
+    out += 1;
+    return out;
+}
+
+# A value that is tested before the guard, and again after it.
+fn text(s: str, loud: bool) -> str {
+    match s {
+        "a" if loud => "A!",
+        "b" => "B",
+        "a" => "A",
+        t if len(t) > 3 => "long",
+        _ => "other",
+    }
+}
+
+# Bindings that a failed guard leaves behind, and arms after it that bind others.
+fn sides(l: int | None, r: int | None) -> str {
+    match (l, r) {
+        (x, None) if x is not None => f"left {x}",
+        (None, y) if y is not None => f"right {y}",
+        (x, y) if x is not None => { if y is None { "never" } else { f"both {x + y}" } }
+        (_, _) => "none",
+    }
+}
+
+fn main() {
+    let ops = [
+        (1, Op.Add(0)),
+        (2, Op.Add(2)),
+        (1, Op.Add(5)),
+        (3, Op.Sub(5)),
+        (3, Op.Sub(0)),
+        (1, Op.Sub(5)),
+        (1, Op.Neg),
+    ];
+    for pair in ops {
+        let (n, op) = pair;
+        print(f"{tree(n, op)} | {arms(n, op)}");
+    }
+    counts("below", False);
+    counts("above", True);
+    print(flags(1), flags(2), flags(3), flags(4), flags(5));
+    print(text("a", True), text("a", False), text("b", True), text("abcd", False), text("c", True));
+    print(f"{sides(1, None)}, {sides(1, 2)}, {sides(None, 4)}, {sides(None, None)}");
+}
