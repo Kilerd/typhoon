@@ -11,6 +11,7 @@ import ast.dump as ast_dump;
 import codegen.mod as codegen_mod;
 import diag.render;
 import diag.source_map;
+import diag.text.show_escapes;
 import diag.types as diag_types;
 import driver.files;
 import driver.link;
@@ -69,9 +70,10 @@ impl Failure {
     }
 }
 
-# A failure of the command line or of the entry file.
+# A failure of the command line, of the environment or of the entry file. `message` may
+# quote any of them.
 pub fn usage_failure(message: str) -> Failure {
-    return Failure(code=EXIT_USAGE, text=f"error: {message}");
+    return Failure(code=EXIT_USAGE, text=f"error: {show_escapes(message)}");
 }
 
 # A failure to produce what was asked for. `clang` and the search for the toolchain

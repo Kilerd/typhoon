@@ -11,7 +11,6 @@
 
 import std.io;
 
-import diag.text.show_escapes;
 import driver.color;
 import driver.color.ColorChoice;
 import driver.fmt_cmd;
@@ -293,9 +292,9 @@ fn main_help() -> str {
     return "\n".join(lines);
 }
 
-# The error `message`, which may quote an argument, with the usage line it belongs to.
+# The error `message` with the usage line it belongs to.
 fn mistake(usage: str, message: str) -> Failure {
-    return program.usage_failure(f"{show_escapes(message)}\n\nUsage: {NAME} {usage}\n\nFor more information, try '--help'.");
+    return program.usage_failure(f"{message}\n\nUsage: {NAME} {usage}\n\nFor more information, try '--help'.");
 }
 
 # What the arguments of one command hold. A flag has an empty value. `forwarded`

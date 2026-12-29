@@ -208,7 +208,7 @@ const ESC: int = 0x1B;
 const SHOWN_ESC: int = 0x241B;
 
 # `s` without the character that starts an escape sequence. A message may quote a file name
-# or an argument, which must not control the terminal it is shown on.
+# or an argument, which must not bring an escape sequence to the terminal.
 pub fn show_escapes(s: str) -> str {
     return s.replace(chr(ESC), chr(SHOWN_ESC));
 }

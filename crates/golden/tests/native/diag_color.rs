@@ -36,6 +36,7 @@ pub(super) fn tests() -> Vec<Test> {
         only_diagnostics_are_coloured,
         a_terminal_gets_colours,
         only_the_terminal_of_stderr_counts,
+        a_screen_is_read_up_to_a_zero_byte_and_no_longer_than_allowed,
         fmt_follows_the_same_rules,
     ]
 }
@@ -206,8 +207,9 @@ fn source_that_does_not_parse_is_coloured_too(cc: &Compiler) {
     }
 }
 
-/// An escape sequence in a file name, in the source or in an argument reaches no
-/// terminal: its first character is shown as `␛`, with colour and without.
+/// An escape sequence in a file name, in the source, in an argument or in the
+/// environment reaches no terminal: its first character is shown as `␛`, with
+/// colour and without.
 fn escape_characters_of_the_input_are_shown(cc: &Compiler) {
     let dir = Scratch::new("diag-color-escape");
     let file = "a\x1b[31m.ty";
@@ -220,13 +222,35 @@ fn escape_characters_of_the_input_are_shown(cc: &Compiler) {
         assert!(plain.contains(part), "no {part:?} in {plain:?}");
         assert!(colored.contains(part), "no {part:?} in {colored:?}");
     }
-    let args = ["check", file, "--color=\x1b[31m"];
-    let stderr = stderr_of(cc, &dir, &[("CLICOLOR_FORCE", "1")], &args, 2);
-    assert!(
-        stderr.starts_with("error: invalid value '␛[31m' for "),
-        "{stderr:?}"
-    );
-    assert!(!stderr.contains(ESC), "{stderr:?}");
+    let limit = ("TYPHOON_MEMORY_LIMIT", "\x1b[31m");
+    for (vars, args, start) in [
+        (
+            &[][..],
+            ["check", file, "--color=\x1b[31m"],
+            "error: invalid value '␛[31m' for ",
+        ),
+        (
+            &[],
+            ["build", file, "--target=\x1b[31m"],
+            "error: unknown target `␛[31m`: ",
+        ),
+        (
+            &[],
+            ["check", "--color=auto", "missing\x1b[31m.ty"],
+            "error: cannot read `missing␛[31m.ty`: ",
+        ),
+        (
+            &[limit],
+            ["check", "--color=auto", file],
+            "error: TYPHOON_MEMORY_LIMIT ",
+        ),
+    ] {
+        let vars = [vars, &[("CLICOLOR_FORCE", "1")]].concat();
+        let stderr = stderr_of(cc, &dir, &vars, &args, 2);
+        assert!(stderr.starts_with(start), "{args:?}: {stderr:?}");
+        assert!(stderr.contains("␛[31m"), "{args:?}: {stderr:?}");
+        assert!(!stderr.contains(ESC), "{args:?}: {stderr:?}");
+    }
 }
 
 fn no_color_only_counts_for_auto(cc: &Compiler) {
@@ -316,8 +340,9 @@ fn only_diagnostics_are_coloured(cc: &Compiler) {
 
 // -- terminals --------------------------------------------------------------
 
-/// The end of a terminal that a program gets. When it is dropped, also by a test
-/// that fails, it writes the zero byte at which [`read_screen`] stops.
+/// The end of a terminal that a program gets, while a thread reads the other end.
+/// When it is dropped, also by a test that fails, it writes the zero byte at which
+/// [`read_screen`] stops.
 struct Stream(File);
 
 impl Drop for Stream {
@@ -341,7 +366,7 @@ fn close_on_exec(fd: RawFd) -> bool {
 
 /// A new terminal: the end that shows what a program writes, and the end that a
 /// program gets, which leaves line breaks alone.
-fn open_terminal() -> (File, Stream) {
+fn open_terminal() -> (File, File) {
     let (mut screen, mut stream) = (-1, -1);
     let name = std::ptr::null_mut();
     // SAFETY: both descriptors are written to variables of this function, and
@@ -370,38 +395,53 @@ fn open_terminal() -> (File, Stream) {
         libc::cfmakeraw(settings.as_mut_ptr());
         assert_eq!(libc::tcsetattr(fd, libc::TCSANOW, settings.as_ptr()), 0);
     }
-    (screen, Stream(stream))
+    (screen, stream)
 }
 
-/// What a terminal shows, up to the zero byte that its [`Stream`] ends with.
+/// Waits until there is something to read from `screen`, but no longer than
+/// `limit`, and tells whether there is. A signal can end the wait early.
+fn wait_for_output(screen: &File, limit: Duration) -> io::Result<bool> {
+    let mut waiting = libc::pollfd {
+        fd: screen.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // Less than a millisecond is rounded up: 0 would not wait at all.
+    let millis = i32::try_from(limit.as_millis()).unwrap_or(i32::MAX).max(1);
+    // SAFETY: `waiting` is the one entry, and lives longer than the call.
+    match unsafe { libc::poll(&raw mut waiting, 1, millis) } {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => match io::Error::last_os_error() {
+            err if err.kind() == ErrorKind::Interrupted => Ok(false),
+            err => Err(err),
+        },
+    }
+}
+
+/// What a terminal shows up to the first zero byte, as [`Stream`] writes one at
+/// the end. From `deadline` on, nothing more is read.
 fn read_screen(mut screen: File, deadline: Instant) -> io::Result<Vec<u8>> {
     let mut shown = Vec::new();
     let mut chunk = [0; 4096];
-    while !shown.ends_with(&[0]) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let mut waiting = libc::pollfd {
-            fd: screen.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
+    loop {
+        let left = deadline.checked_duration_since(Instant::now());
+        let Some(left) = left.filter(|left| !left.is_zero()) else {
+            return Err(ErrorKind::TimedOut.into());
         };
-        let millis = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
-        // SAFETY: `waiting` is the one entry, and lives longer than the call.
-        match unsafe { libc::poll(&raw mut waiting, 1, millis) } {
-            0 => return Err(ErrorKind::TimedOut.into()),
-            1 => match screen.read(&mut chunk)? {
-                0 => return Err(ErrorKind::UnexpectedEof.into()),
-                n => shown.extend_from_slice(&chunk[..n]),
-            },
-            _ => {
-                let err = io::Error::last_os_error();
-                if err.kind() != ErrorKind::Interrupted {
-                    return Err(err);
-                }
-            }
+        if !wait_for_output(&screen, left)? {
+            continue;
+        }
+        let read = screen.read(&mut chunk)?;
+        if read == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        let end = chunk[..read].iter().position(|&byte| byte == 0);
+        shown.extend_from_slice(&chunk[..end.unwrap_or(read)]);
+        if end.is_some() {
+            return Ok(shown);
         }
     }
-    shown.pop();
-    Ok(shown)
 }
 
 /// Runs `command` with its stderr on a terminal and its stdout on a pipe, and
@@ -411,7 +451,7 @@ fn on_terminal(command: &mut Command) -> (i32, String) {
     // Whatever fails in here, `stream` is dropped before the scope waits for the
     // thread, which then ends. Nothing is compared before that.
     let (out, shown) = std::thread::scope(|scope| {
-        let stream = stream;
+        let stream = Stream(stream);
         let deadline = Instant::now() + 2 * LIMIT;
         let reader = scope.spawn(move || read_screen(screen, deadline));
         let stderr = stream
@@ -467,12 +507,7 @@ fn only_the_terminal_of_stderr_counts(cc: &Compiler) {
     let dir = rejected_program();
     let plain = stderr_of(cc, &dir, &[], &["check", "main.ty"], 1);
     let (_screen, stream) = open_terminal();
-    let handle = || {
-        stream
-            .0
-            .try_clone()
-            .expect("another handle of the terminal")
-    };
+    let handle = || stream.try_clone().expect("another handle of the terminal");
     let mut command = command(cc, &dir, &[], &["check", "main.ty"]);
     command
         .stdin(handle())
@@ -481,6 +516,18 @@ fn only_the_terminal_of_stderr_counts(cc: &Compiler) {
     let out = finish(spawn_with_default_signals(&mut command, None), LIMIT);
     assert_eq!(effective_status(out.status), 1);
     assert_eq!(text(out.stderr), plain);
+}
+
+/// The rules of [`read_screen`], which the tests above rely on.
+fn a_screen_is_read_up_to_a_zero_byte_and_no_longer_than_allowed(_: &Compiler) {
+    let (screen, mut stream) = open_terminal();
+    stream.write_all(b"hello\0trailing").expect("write");
+    assert!(wait_for_output(&screen, LIMIT).expect("poll"));
+    // There is something to read, but no time left, and it is still there after.
+    let late = read_screen(screen.try_clone().expect("another handle"), Instant::now());
+    assert_eq!(late.expect_err("too late").kind(), ErrorKind::TimedOut);
+    let shown = read_screen(screen, Instant::now() + LIMIT);
+    assert_eq!(shown.expect("read from the terminal"), b"hello");
 }
 
 // -- `fmt` ------------------------------------------------------------------

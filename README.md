@@ -480,9 +480,9 @@ else. What decides, first to last:
 `--color=auto`, the default, stands for steps 2 to 5. Colour only adds escape
 sequences: without them, the text is the plain one byte for byte. An ESC character
 in what a diagnostic quotes, such as a file name or the source, is shown as `␛` in
-both, so that it cannot control the terminal. Messages that are not about a place
-in the source, such as a wrong command line or what `clang` prints, get no colour
-from the compiler.
+both, so that it cannot inject ANSI escape sequences. Messages that are not about
+a place in the source, such as a wrong command line or what `clang` prints, get no
+colour from the compiler.
 
 ### Memory
 
