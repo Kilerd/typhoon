@@ -153,7 +153,7 @@ fn main() {
     }
     let left = gc.probe_live_bytes() - empty;
     # This needs `session`, so its tables were still there just now.
-    print(full - empty, changed - full, left, known + len(session.docs.by_uri));
+    print(full - empty, changed - full, left, known, len(session.docs.by_uri));
 }
 "#;
 
@@ -397,10 +397,11 @@ fn ids_of_roots_that_are_gone_are_freed(compiler: &Compiler) {
 
 fn names_that_nobody_can_ask_about_are_freed(compiler: &Compiler) {
     let numbers = numbers_with_all(compiler, NAMES);
-    let [all, more, left, known] = numbers[..] else {
-        panic!("not four numbers: {numbers:?}");
+    let [all, more, left, known, open] = numbers[..] else {
+        panic!("not five numbers: {numbers:?}");
     };
     assert_eq!(known, 10, "every text was asked about");
+    assert_eq!(open, 0, "documents that are still open");
     let one = all / 40;
     assert!(one > 500_000, "only {one} bytes for a document");
     assert!(more < 4 * one, "{more} bytes of texts before the last one");

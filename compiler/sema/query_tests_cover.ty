@@ -21,6 +21,7 @@ import sema.pipeline;
 import sema.pipeline.CheckOptions;
 import sema.query.QueryIndex;
 import sema.query.Recording;
+import sema.query.SymbolKind;
 import sema.query_tests_support as support;
 import sema.query_tests_support.Indexed;
 import sema.std_items.StdTable;
@@ -80,6 +81,13 @@ fn is_import(token: Token, ends: bool) -> bool {
 fn is_const(token: Token) -> bool {
     match token.kind {
         TokenKind.Const => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_colon(token: Token) -> bool {
+    match token.kind {
+        TokenKind.Colon => { return True; }
         _ => { return False; }
     }
 }
@@ -160,9 +168,11 @@ impl Names {
             if name is None {
                 continue;
             }
-            # In `const build` this is a keyword.
-            if name == "build" and i > 0 and is_const(tokens[i - 1]) {
-                continue;
+            if name == "build" and i > 0 {
+                # In `const build T` this is a keyword, but `const build: int` declares it.
+                if is_const(tokens[i - 1]) and not is_colon(tokens[i + 1]) {
+                    continue;
+                }
             }
             self.note(tokens, i, name, path, shift);
             if path is not None {
@@ -269,15 +279,20 @@ pub fn test_compiler() {
 
     let reasons: dict<Reason, int> = {};
     let places: list<str> = [];
+    let mut tried = 0;
     for source in sources.files {
         for at in wrong_names(found, paths, source.id, answers(index, source.id), reasons) {
             places.append(at);
         }
         # A field, though `enum`s without data have a property of the same name.
         if source.name.endswith("diag/source_map.ty") {
-            check_lost(found, paths, source.id, source.raw.find("sf.name".encode()) + len("sf."));
+            let at = source.raw.find("sf.name".encode());
+            tests.check_true(at >= 0, f"there is `sf.name` in {source.name}");
+            check_lost(found, paths, source.id, at + len("sf."));
+            tried += 1;
         }
     }
+    tests.check_true(tried == 1, f"a field has lost its answer {tried} times, not once");
     tests.check_lines(places, [], "names with neither an answer nor a reason, or with both");
     let counts = [f"{reason.name} {reasons.get(reason, 0)}" for reason in Reason.values()];
     tests.check_true(len(reasons) == len(counts), f"a reason that nothing has: {counts}");
@@ -338,13 +353,42 @@ fn test_reflected_wildcards() {
     check_program("a variant", types + both, 2);
 }
 
+# In the program `lines` one instance reads the field `name` of a `Label` with `x.name`, and another
+# one the property of an `enum`. The field is the answer, whichever comes first, and the index also
+# has who has found the property.
+fn check_both(label: str, lines: list<str>) {
+    check_program(label, lines, 0);
+    let text = tests.text(lines);
+    let found = support.unfinished([("main.ty", text)], tests.std_table([]), True, False, True);
+    let (declared, read) = (text.find("name: str"), text.find("x.name") + len("x."));
+    let span = (0, read, read + len("name"));
+    let name = found.index.use_at(0, read);
+    if name is None {
+        tests.fail(f"{label}: the field has no answer");
+        return;
+    }
+    tests.check_true(name.span == span, f"{label}: {name.span} is not all of the name");
+    let symbol = name.symbol;
+    let is_field = symbol.kind == SymbolKind.Field and symbol.at == (0, declared, declared + len("name"));
+    tests.check_true(is_field, f"{label}: the answer is a {symbol.kind.name} at {symbol.at}");
+    let builtins = found.index.builtins;
+    let others: set<int> | None = if builtins is None { None } else { builtins.get(span) };
+    if others is None {
+        tests.fail(f"{label}: nobody has found the property");
+        return;
+    }
+    let (_, answered) = found.index.tables.seen[read];
+    let is_other = len(others) == 1 and answered not in others;
+    tests.check_true(is_other, f"{label}: {answered} has the answer, and {others} the property");
+}
+
 # What is built in for one instance is a field of the user for another one. Which of them comes
 # first does not matter.
 fn test_instances() {
     let types = ["struct Label { name: str }", "enum Color { Red }", "fn label<T>(x: T) -> str { x.name }"];
     let calls = ["print(label(Label(name=\"x\")));", "print(label(Color.Red));"];
-    check_program("a field first", types + ["fn main() {"] + calls + ["}"], 0);
-    check_program("a property first", types + ["fn main() {", calls[1], calls[0], "}"], 0);
+    check_both("a field first", types + ["fn main() {"] + calls + ["}"]);
+    check_both("a property first", types + ["fn main() {", calls[1], calls[0], "}"]);
 
     # But one of them alone cannot have both.
     let found = support.unfinished([("main.ty", "fn main() { let ab = 1; }")], tests.std_table([]), True, False, True);
@@ -365,6 +409,11 @@ fn test_builtins() {
     check_program("methods", ["fn main() {"] + numbers + ["}"], 0);
 }
 
+# `build` is only a keyword after `const`, and not when that declares it.
+fn test_build() {
+    check_program("a constant", ["const build: int = 1;", "fn main() { print(build); }"], 0);
+}
+
 fn test_directories() {
     let imports = ["import geo;", "import geo.shapes;", "import geo.shapes.area as size;", "import std.env.args;"];
     let main = tests.text(imports + ["fn main() { print(geo.one(), shapes.area(2), size(3), len(args())); }"]);
@@ -376,6 +425,7 @@ fn test_directories() {
 pub fn run() {
     test_wildcards();
     test_directories();
+    test_build();
     test_reflected_wildcards();
     test_instances();
     test_builtins();
