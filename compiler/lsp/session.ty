@@ -129,8 +129,7 @@ impl Session {
         self.wake_others(root, outcome, now);
         self.jobs.set_loaded(root, loaded);
         root.paths = outcome.paths;
-        root.broken = outcome.broken;
-        root.checked = True;
+        root.missing = outcome.missing;
         let mut dropped: set<str> = set();
         if root.kind == RootKind.Entry {
             dropped = self.drop_roots(self.project.match_documents(self.docs, self.jobs, now));
@@ -143,43 +142,45 @@ impl Session {
     # Takes over what `root` has found, and marks the other roots that this concerns.
     # Nobody has said that anything is different on disk, so they do not know.
     fn wake_others(self, root: Root, outcome: Outcome, now: int) {
-        let moved = self.moved_files(root, outcome.paths);
-        for id in self.ledger.record(root.id, outcome.files) + moved {
+        # That it does not import something any more says nothing about what is there.
+        for path in root.paths {
+            if outcome.paths.get(path) != root.paths[path] {
+                self.tell_moved(path, root.paths[path], root, now);
+            }
+        }
+        for path in outcome.missing {
+            for id in self.jobs.found_at(path) {
+                self.tell_moved(path, id, root, now);
+            }
+        }
+        for id in self.ledger.record(root.id, outcome.files) {
             wake(self.jobs.others_with(id, root), now);
         }
-        let broken = self.jobs.others_broken(root);
-        if root.checked and len(broken) > 0 and self.has_new_path(outcome.paths) {
-            # Maybe that is what they were looking for.
-            wake(broken, now);
+        let news: set<str> = set();
+        for path in outcome.paths {
+            let id = outcome.paths[path];
+            if root.paths.get(path) != id {
+                news.add(path);
+                news.add(id);
+            }
         }
+        wake(self.jobs.others_missing(news, root), now);
     }
 
-    # Whether one of `paths` is where no root had found a file before.
-    fn has_new_path(self, paths: dict<str, str>) -> bool {
-        for path in paths {
-            if not self.jobs.is_known(path) {
-                return True;
+    # Marks the other roots that have the file `id` if it is not what is at `path` any more,
+    # or not as they have it.
+    fn tell_moved(self, path: str, id: str, root: Root, now: int) {
+        let others = self.jobs.others_with(id, root);
+        if len(others) == 0 or not self.has_moved(path, id) {
+            return;
+        }
+        for other in others {
+            # When one of them finds it there again, that is news to the others.
+            if other.paths.get(path) == id {
+                let _ = other.paths.pop(path);
             }
         }
-        return False;
-    }
-
-    # The files that `root` had found at a path where they are not any more, or not as they
-    # were. `paths` is what it has found now. That it does not import something any more
-    # says nothing, so for what is missing there the disk is asked, unless no other root
-    # has it.
-    fn moved_files(self, root: Root, paths: dict<str, str>) -> list<str> {
-        let out: set<str> = set();
-        for path in root.paths {
-            let id = root.paths[path];
-            if paths.get(path) == id or id in out or len(self.jobs.others_with(id, root)) == 0 {
-                continue;
-            }
-            if self.has_moved(path, id) {
-                out.add(id);
-            }
-        }
-        return [id for id in out];
+        wake(others, now);
     }
 
     fn has_moved(self, path: str, id: str) -> bool {

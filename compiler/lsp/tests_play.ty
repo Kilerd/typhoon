@@ -10,6 +10,7 @@ import lsp.project.Project;
 import lsp.session.Session;
 import lsp.tests_support.Files;
 import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
 import lsp.uri;
 import lsp.work;
 import lsp.work.RootKind;
@@ -17,7 +18,10 @@ import lsp.work.RootKind;
 # Checks everything that there is to check, as time goes by.
 pub fn settle(session: Session) {
     let mut now = 1000000 * work.NS_PER_MS;
+    let mut checks = 0;
     while True {
+        checks += 1;
+        check_true(checks < 100, "two roots mark each other for ever");
         let root = session.jobs.next(now);
         if root is None {
             return;

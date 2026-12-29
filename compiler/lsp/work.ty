@@ -39,11 +39,10 @@ pub struct Root {
     # The files of the last check, by `Document.id()`. Before the first one it is a guess:
     # its own file. `Work.set_loaded` changes it.
     loaded: set<str>
-    # The path at which each of them was found, and its id.
+    # The path at which each of them was found, and its id, and the paths where an
+    # `import` has looked for a module in vain. See `Outcome`.
     paths: dict<str, str>
-    # Whether it has been checked, and whether the last check ended with the loading.
-    checked: bool
-    broken: bool
+    missing: set<str>
     dirty: bool
     # Times in nanoseconds, meaningful while it is dirty: of the first change since the
     # last check, and of the latest one.
@@ -66,8 +65,7 @@ impl Root {
             import_dir=None,
             loaded={own},
             paths=paths,
-            checked=False,
-            broken=False,
+            missing=set(),
             dirty=False,
             first_dirty=0,
             last_change=0,
@@ -170,19 +168,33 @@ impl Work {
         return id in self.covered;
     }
 
-    # The other roots that may miss a module.
-    pub fn others_broken(self, but: Root) -> list<Root> {
-        return [root for root in self.all() if root.broken and root.id != but.id];
-    }
-
-    # Whether any root has loaded a file at `path`.
-    pub fn is_known(self, path: str) -> bool {
+    # The other roots that have looked for a module at one of `paths` in vain.
+    pub fn others_missing(self, paths: set<str>, but: Root) -> list<Root> {
+        let out: list<Root> = [];
         for root in self.all() {
-            if path in root.paths {
-                return True;
+            if root.id == but.id {
+                continue;
+            }
+            for path in root.missing {
+                if path in paths {
+                    out.append(root);
+                    break;
+                }
             }
         }
-        return False;
+        return out;
+    }
+
+    # The files that the roots have found at `path`, by id. It is more than one if some of
+    # them have not looked for a while.
+    pub fn found_at(self, path: str) -> set<str> {
+        let out: set<str> = set();
+        for root in self.all() {
+            if path in root.paths {
+                out.add(root.paths[path]);
+            }
+        }
+        return out;
     }
 
     # Whether a check that is still to come will say something about the file `id`.

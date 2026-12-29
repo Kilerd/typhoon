@@ -1,5 +1,6 @@
 # Checking one root: what `typhoon check` does, with the files as the editor has them.
 
+import ast.items.ImportKind;
 import ast.items.ParsedModule;
 import diag.source_map;
 import diag.types as diag_types;
@@ -21,6 +22,7 @@ import sema.pipeline;
 import sema.pipeline.CheckOptions;
 import stdsrc.mod.StdSources;
 import support.path as path_util;
+import support.sets;
 
 # How every file of the standard library is called.
 const STD: str = "<std>/";
@@ -28,10 +30,12 @@ const STD: str = "<std>/";
 pub struct Outcome {
     # What was found, for every file that was loaded, by `Document.id()`.
     files: dict<str, Contribution>
-    # Which file each path was that was loaded, by the same.
+    # Which file each path was that was loaded, by the same. Without the file of a `File`
+    # itself: that is the open document, and says nothing about what is at the path.
     paths: dict<str, str>
-    # Whether it ended with the loading: a module may be missing.
-    broken: bool
+    # The paths where a module that an `import` names could be, but cannot be read. Each is
+    # there as it is written and without links, as another root may get there another way.
+    missing: set<str>
     # How many diagnostics that is, before any limit.
     found: int
     # Of what the root says itself, for the log.
@@ -48,7 +52,7 @@ struct Run {
     sources: source_map.SourceMap
     diags: diag_types.DiagnosticBag
     dir: str
-    broken: bool
+    missing: set<str>
 }
 
 impl Run {
@@ -99,8 +103,8 @@ impl Run {
     # A program that does not parse is not checked any further, as on the command line.
     fn check(self) -> Result<None, str> {
         let modules = self.load()?;
-        self.broken = self.diags.has_errors();
-        if self.broken {
+        if self.diags.has_errors() {
+            self.find_missing(modules);
             return Ok(None);
         }
         let options = CheckOptions(
@@ -109,6 +113,37 @@ impl Run {
         );
         pipeline.check_for_tools(modules, self.std_sources, self.diags, options);
         return Ok(None);
+    }
+
+    fn find_missing(self, modules: list<ParsedModule>) {
+        if self.root.kind == RootKind.Text {
+            return;
+        }
+        let dirs = project.import_dirs(self.root);
+        for parsed in modules {
+            for item in parsed.module.imports {
+                if item.kind != ImportKind.Unresolved {
+                    continue;
+                }
+                # The last name can be that of an item.
+                let path = item.path.text().replace(".", "/");
+                for dir in dirs {
+                    self.miss(path_util.join(dir, f"{path}{project.SUFFIX}"));
+                    let above = path_util.parent(path);
+                    if above != "" {
+                        self.miss(path_util.join(dir, f"{above}{project.SUFFIX}"));
+                    }
+                }
+            }
+        }
+    }
+
+    fn miss(self, path: str) {
+        self.missing.add(path);
+        let key = path_util.path_key(path);
+        if key is Ok {
+            self.missing.add(key);
+        }
     }
 
     # Which file each source is.
@@ -156,7 +191,7 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
         sources=source_map.SourceMap.new(),
         diags=diag_types.DiagnosticBag.new(),
         dir=path_util.parent(root.logical),
-        broken=True,
+        missing=set(),
     );
     if root.kind == RootKind.File {
         # It is the open document that is checked, whatever is at its path by now.
@@ -164,11 +199,13 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
     }
     let files: dict<str, Contribution> = {};
     let paths: dict<str, str> = {};
+    let there: set<str> = set();
     let ended = run.check();
     let notes = run.files.disk.notes;
     if ended is Err {
         notes.append(f"cannot read {root.label}: {ended}");
-        return Outcome(files=files, paths=paths, broken=True, found=0, dir=run.dir, notes=notes);
+        run.miss(root.logical);
+        return Outcome(files=files, paths=paths, missing=run.missing, found=0, dir=run.dir, notes=notes);
     }
     let table = run.table();
     let mut entry = "";
@@ -180,8 +217,11 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
         if entry == "" {
             entry = id;
         }
-        if root.kind != RootKind.Text {
-            paths[run.sources.files[i].name] = id;
+        let path = run.sources.files[i].name;
+        there.add(path);
+        there.add(id);
+        if root.kind != RootKind.Text and path not in run.files.pinned {
+            paths[path] = id;
         }
         if id not in files {
             let items: list<RawDiagnostic> = [];
@@ -193,5 +233,7 @@ pub fn check_root(root: Root, docs: Documents, std_sources: StdSources) -> Outco
         files[id].items.append(item);
     }
     let found = len(run.diags.items);
-    return Outcome(files=files, paths=paths, broken=run.broken, found=found, dir=run.dir, notes=notes);
+    # The `import` that closes a cycle leads to none either, but to a file that is there.
+    let missing = sets.set_str_difference(run.missing, there);
+    return Outcome(files=files, paths=paths, missing=missing, found=found, dir=run.dir, notes=notes);
 }

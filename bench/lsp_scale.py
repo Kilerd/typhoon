@@ -85,13 +85,14 @@ fn main() {
 
 # A program for `labels` and `shared`: how many spaces there are, how many functions after
 # them, and a directory. Without one the text is that of a document, else that of a module
-# in there, which is not open. It prints how long that took, how many diagnostics each root
-# has found, and how many were sent about the text.
+# in there, which is not open. It prints how long that took and how many diagnostics each
+# root has found, and in the next line the last message to the client.
 LABELS = """\
 import lsp.documents;
 import lsp.project.Entry;
 import lsp.project.Project;
 import lsp.session.Session;
+import lsp.uri;
 import std.env;
 import std.fs;
 import std.io;
@@ -109,7 +110,7 @@ fn main() {
     } else {
         fs.write_text(f"{args[2]}/u.ty", text).expect("write the module");
         let entries = [Entry(path=path, found=False) for path in ["a.ty", "b.ty"]];
-        let folder = documents.folder_at(f"file://{args[2]}").expect("a folder");
+        let folder = documents.folder_at(uri.from_path(args[2])).expect("a folder");
         session = Session.new([folder], Project(entries=entries), False, True);
         session.files_changed(0);
     }
@@ -131,9 +132,8 @@ fn main() {
         }
         found = f"{found} {sum}";
     }
-    let last = session.outbox[len(session.outbox) - 1];
-    let sent = len(last.split("severity")) - 1;
-    print(f"{taken}{found} {sent}");
+    print(f"{taken}{found}");
+    print(session.outbox[-1]);
     # The memory is read before the end.
     let _ = io.read_stdin();
 }
@@ -155,7 +155,7 @@ class Deadline:
         return max(0.0, self.end - time.monotonic())
 
     @contextlib.contextmanager
-    def process(self, *argv: object) -> Iterator[subprocess.Popen[bytes]]:
+    def process(self, *argv: object, stderr: int | None = subprocess.DEVNULL) -> Iterator[subprocess.Popen[bytes]]:
         """The program `argv` with a pipe at both ends. It is gone afterwards, whatever
         happens: in time it ends by itself, and with 0, and else it is killed, so that
         nobody waits for it, neither to read nor to write. So is everything that it has
@@ -165,7 +165,7 @@ class Deadline:
             command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=stderr,
             start_new_session=True,
         )
         late = threading.Event()
@@ -187,8 +187,8 @@ class Deadline:
             child.stdout.read()
             if child.wait() != 0 and not late.is_set():
                 raise Failure(f"`{command[0]}` ended with exit code {child.returncode}")
-        except (OSError, Failure):
-            # A pipe breaks when the process is killed, and nothing more is read.
+        except (OSError, ValueError, Failure):
+            # A pipe breaks when the process is killed, and half a message is none.
             if not late.is_set():
                 raise
         finally:
@@ -348,19 +348,21 @@ def refresh(
     return seconds, memory
 
 
-def run_program(deadline: Deadline, program: pathlib.Path, *args: object) -> tuple[float, int, list[int]]:
-    """The seconds that `program` says it has taken, its peak memory, and the other numbers
-    that it prints."""
+def run_program(deadline: Deadline, program: pathlib.Path, *args: object) -> tuple[float, int, list[int], bytes]:
+    """The seconds that `program` says it has taken, its peak memory, the other numbers in
+    the first line that it prints, and the rest."""
     with deadline.process(program, *args) as child:
         numbers = [int(word) for word in child.stdout.readline().split()]
         memory = peak(child.pid)
+        child.stdin.close()
+        rest = child.stdout.read()
     if not numbers:
         raise Failure(f"`{program.name}` has printed nothing")
-    return numbers[0] / 1e9, memory, numbers[1:]
+    return numbers[0] / 1e9, memory, numbers[1:], rest
 
 
 def places(deadline: Deadline, program: pathlib.Path, size: int, count: int) -> tuple[float, int]:
-    seconds, memory, found = run_program(deadline, program, size, count)
+    seconds, memory, found, _ = run_program(deadline, program, size, count)
     # Every eight bytes have seven characters, of which the first one takes two.
     offsets = [size // 8 * 8 // count * i for i in range(count)]
     expected = sum(at // 8 * 7 + max(0, at % 8 - 1) for at in offsets)
@@ -373,11 +375,23 @@ def labels(
     deadline: Deadline, program: pathlib.Path, count: int, directory: pathlib.Path | None = None
 ) -> tuple[float, int]:
     where = [] if directory is None else [directory]
-    seconds, memory, found = run_program(deadline, program, count, count, *where)
-    expected = [count] * (1 + len(where)) + [min(count, MAX_DIAGNOSTICS)]
+    seconds, memory, found, last = run_program(deadline, program, count, count, *where)
+    expected = [count] * (1 + len(where))
     if found != expected:
         raise Failure(f"`labels` is wrong: {found} diagnostics, not {expected}")
+    check_sent(last, "untitled:u" if directory is None else (directory / "u.ty").as_uri(), min(count, MAX_DIAGNOSTICS))
     return seconds, memory
+
+
+def check_sent(message: bytes, uri: str, count: int) -> None:
+    """Whether `message` tells the client of `count` diagnostics for `uri`."""
+    try:
+        params = json.loads(message)["params"]
+        sent = params["uri"], len(params["diagnostics"])
+    except (ValueError, KeyError, TypeError):
+        raise Failure(f"this is not about any diagnostics: {message[:200]!r}") from None
+    if sent != (uri, count):
+        raise Failure(f"{sent[1]} diagnostics were sent for {sent[0]}, not {count} for {uri}")
 
 
 def median(measure: Callable[[], tuple[float, int]], runs: int) -> tuple[float, int]:
@@ -393,13 +407,10 @@ def build(deadline: Deadline, typhoon: str, directory: pathlib.Path) -> None:
     for name, source in (("places", PLACES), ("labels", LABELS)):
         path = directory / f"{name}.ty"
         path.write_text(source)
-        command = [typhoon, "build", "-O2", str(path), "-o", str(directory / name)]
-        try:
-            subprocess.run(command, check=True, timeout=deadline.left())
-        except subprocess.TimeoutExpired:
-            raise Failure(f"there is no result after {deadline.seconds:g} seconds") from None
-        except subprocess.CalledProcessError as error:
-            raise Failure(f"`{name}` does not compile: exit code {error.returncode}") from None
+        # The compiler starts others, such as the linker. What is wrong is for whoever reads
+        # this, so that is not left out.
+        with deadline.process(typhoon, "build", "-O2", path, "-o", directory / name, stderr=None):
+            pass
 
 
 def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int, limit: float) -> bool:

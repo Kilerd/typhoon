@@ -118,6 +118,59 @@ fn no_way(files: Files) -> Result<None, str> {
     return want(roots(play.session, files).startswith("Text:"), "it stays alone");
 }
 
+# Without a folder the limit is the directory of the file, and there is no other one to
+# keep to when the file itself leads to that directory, or takes its place.
+fn no_folder(files: Files) -> Result<None, str> {
+    files.make(["sub/in/x.ty = ", "sub/y.ty = ", "sub/z.ty -> y.ty", "box.ty/entry.ty = ", "z.ty -> box.ty/entry.ty"])?;
+    files.write("u.ty", body("outside"))?;
+    let play = start_in(files, [], [], True);
+    for name in ["sub/z.ty", "z.ty"] {
+        play.put(name, 1, main_with("u"));
+    }
+    let _ = play.told();
+    want_text(whereabouts(play, "sub/z.ty"), "sub/y.ty sub/y.ty in sub", "as it is opened")?;
+    let boxed = "box.ty/entry.ty box.ty/entry.ty in box.ty";
+    want_text(whereabouts(play, "z.ty"), boxed, "as the other one is opened")?;
+
+    files.remove_dir("box.ty")?;
+    files.write("box.ty", "")?;
+    relink(files, "z.ty", "box.ty")?;
+    for change in [
+        (".", "sub/y.ty sub/y.ty in sub"),
+        ("..", "sub/y.ty sub/y.ty in sub"),
+        ("in/x.ty", "sub/in/x.ty sub/in/x.ty in sub/in"),
+        (".", "sub/in/x.ty sub/in/x.ty in sub/in"),
+        ("y.ty", "sub/y.ty sub/y.ty in sub"),
+    ] {
+        let (target, expected) = change;
+        relink(files, "sub/z.ty", target)?;
+        play.session.files_changed(0);
+        let told = play.told();
+        want("outside" not in told, f"nothing is read outside: {told}")?;
+        want_text(whereabouts(play, "sub/z.ty"), expected, f"the link leads to {target}")?;
+        want_text(whereabouts(play, "z.ty"), boxed, "the directory is a file now")?;
+    }
+    for root in play.session.jobs.all() {
+        want(files.path("u.ty") not in root.loaded, f"{root.label} reads nothing in there")?;
+    }
+    return Ok(None);
+}
+
+# A name that is in no folder may lead to a file in one, and then to the folder itself. The
+# imports of that would be looked for next to the folder.
+fn folder_itself(files: Files) -> Result<None, str> {
+    files.make(["ws/a.ty = ", "z.ty -> ws/a.ty"])?;
+    files.write("u.ty", body("outside"))?;
+    let play = start_in(files, ["ws"], [], True);
+    play.put("z.ty", 1, main_with("u"));
+    let _ = play.told();
+    relink(files, "z.ty", "ws")?;
+    play.session.files_changed(0);
+    let told = play.told();
+    want("outside" not in told, f"nothing is read outside: {told}")?;
+    return want_text(whereabouts(play, "z.ty"), "ws/a.ty ws/a.ty in ws", "it stays there");
+}
+
 # Two programs have a module by a link that both of them import. One of them finds out
 # that it leads somewhere else, or nowhere, though what it led to is as before.
 fn shared_link(files: Files) -> Result<None, str> {
@@ -151,35 +204,6 @@ fn shared_link(files: Files) -> Result<None, str> {
         }
     }
     return Ok(None);
-}
-
-# A module that one program finds may be the one that another has missed.
-fn created_module(files: Files) -> Result<None, str> {
-    files.write("a.ty", "fn main() {}\n")?;
-    files.write("b.ty", main_with("u"))?;
-    files.write("c.ty", main_with("other"))?;
-    files.write("other.ty", body("return"))?;
-    files.write("another.ty", body("return"))?;
-    let play = start(files, ["b.ty", "a.ty", "c.ty"]);
-    want_text(play.told(), f" => b.ty: {MISSING}", "it is missing")?;
-    let of_b = play.session.jobs.all()[0];
-    want(of_b.last_change == 0, "what is found at the start is not new")?;
-    play.put("a.ty", 1, "fn main() {}\n");
-    let _ = play.told();
-    let checked = of_b.last_change;
-    for text in ["fn main() {}\n\n", main_with("other")] {
-        play.put("a.ty", 2 + len(text), text);
-        let _ = play.told();
-        want(of_b.last_change == checked, f"there is nothing new for it in {repr(text)}")?;
-    }
-    files.write("u.ty", body("return"))?;
-    play.put("a.ty", 100, main_with("u"));
-    want_text(play.told(), " => a.ty@100: \nb.ty: ", "found for both")?;
-    want(not of_b.broken, "nothing is missing any more")?;
-    let done = of_b.last_change;
-    play.put("a.ty", 101, main_with("another"));
-    let _ = play.told();
-    return want(of_b.last_change == done, "so another module is of no interest");
 }
 
 # A document takes over a file from the program that had it, and is gone before anybody has
@@ -290,7 +314,8 @@ pub fn run_lsp_link_self_test() {
         "ways between folders",
         "a way that leads nowhere",
         "a link that two programs share",
-        "a module that was missing",
+        "ways without a folder",
+        "a way to the folder itself",
         "a document that is soon gone",
         "what a client says at the start",
     ];
@@ -306,8 +331,9 @@ fn with_files(files: Files, test: int) -> Result<None, str> {
         1 => { return nested_ways(files); }
         2 => { return no_way(files); }
         3 => { return shared_link(files); }
-        4 => { return created_module(files); }
-        5 => { return short_reign(files); }
+        4 => { return no_folder(files); }
+        5 => { return folder_itself(files); }
+        6 => { return short_reign(files); }
         _ => { return start_options(files); }
     }
 }

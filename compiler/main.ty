@@ -20,6 +20,7 @@ import lsp.json_tests;
 import lsp.link_tests;
 import lsp.session_tests;
 import lsp.tests as lsp_tests;
+import lsp.wake_tests;
 import lsp.work_tests;
 import parser.p1_tests;
 import parser.p2_tests;
@@ -523,6 +524,7 @@ fn run_self_test() {
     session_tests.run_lsp_session_self_test();
     change_tests.run_lsp_change_self_test();
     link_tests.run_lsp_link_self_test();
+    wake_tests.run_lsp_wake_self_test();
     print("bootstrap self-test ok");
 }
 

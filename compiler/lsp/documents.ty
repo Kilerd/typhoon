@@ -196,9 +196,9 @@ impl Documents {
     }
 
     # Finds out anew which file each document is: a link on the way to it may lead to
-    # another one by now. One that leads out of the limit, or nobody knows where, changes
-    # nothing: the document stays the file that it was. Whoever wants the other one has to
-    # open it.
+    # another one by now. One that leads nobody knows where, or to where more could be read
+    # than before, changes nothing: the document stays the file that it was. Whoever wants
+    # the other one has to open it.
     pub fn locate(self) {
         for text_uri in self.by_uri {
             let document = self.by_uri[text_uri];
@@ -210,13 +210,12 @@ impl Documents {
             if found is Err {
                 continue;
             }
-            let key = found.key;
-            if key is None {
+            if found.key is None or not path_util.is_within(limit, found.boundary) {
                 continue;
             }
-            # Then the boundary is as well: no folder that is further out was the deepest.
-            if path_util.is_within(limit, key) {
-                document.key = key;
+            # The first place where its imports are looked for.
+            if path_util.is_within(found.boundary, path_util.parent(found.logical)) {
+                document.key = found.key;
                 document.logical = found.logical;
                 document.boundary = found.boundary;
             }

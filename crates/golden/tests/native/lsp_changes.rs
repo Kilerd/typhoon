@@ -19,10 +19,12 @@ pub(super) fn tests() -> Vec<Test> {
     tests![
         a_name_that_becomes_another_file_keeps_its_document,
         an_open_file_does_not_get_out_of_its_folder,
+        nor_does_one_that_is_in_no_folder,
         an_entry_that_becomes_another_file_lets_go_of_the_old_one,
         a_late_change_changes_nothing,
         a_module_that_is_gone_is_gone_for_all,
         a_link_that_leads_elsewhere_does_so_for_all,
+        a_module_that_has_come_is_there_for_all,
         places_in_other_files_are_never_old_ones,
         names_in_another_case_are_as_the_volume_has_them,
         a_session_works_on_a_terminal,
@@ -135,6 +137,45 @@ fn an_open_file_does_not_get_out_of_its_folder(compiler: &Compiler) {
     client.open(&doc, 1, text);
     let outside = format!("out/u.ty: {}", undeclared("outside"));
     client.expect(&files.base(), &[&outside]);
+    client.stop();
+}
+
+/// Without a folder it is the directory of the file that nothing outside of is
+/// read, also when its name leads to that directory itself.
+fn nor_does_one_that_is_in_no_folder(compiler: &Compiler) {
+    let text = "import u;\n\nfn main() {\n    u.f();\n}\n";
+    let files = Files::new(&[
+        ("u.ty", &wrong("outside")),
+        ("sub/z.ty", text),
+        ("box.ty/entry.ty", text),
+    ]);
+    let boxed = files.root.join("z.ty");
+    symlink("box.ty/entry.ty", &boxed).expect("a link");
+    let mut client = Client::start(compiler, &[], &[]);
+    let missing =
+        |name: &str, version: i64| format!("{name}@{version}: 0:7 cannot find module `u`");
+    let both = ["sub/z.ty", "z.ty"];
+    for name in both {
+        client.open(&files.uri(name), 1, text);
+    }
+    let told = both.map(|name| missing(name, 1));
+    client.expect(&files.base(), &told.each_ref().map(String::as_str));
+
+    let below = files.root.join("sub/z.ty");
+    fs::remove_file(&below).expect("remove the file");
+    symlink(".", &below).expect("a link");
+    fs::remove_dir_all(files.root.join("box.ty")).expect("remove the directory");
+    files.write("box.ty", "");
+    fs::remove_file(&boxed).expect("remove the link");
+    symlink("box.ty", &boxed).expect("a link");
+    client.notify(WATCHED, r#"{"changes":[]}"#);
+    for name in both {
+        client.change(&files.uri(name), 2, &format!("{text}\n"));
+    }
+    let told = both.map(|name| missing(name, 2));
+    client.expect(&files.base(), &told.each_ref().map(String::as_str));
+    let sent = format!("{:?}", client.history);
+    assert!(!sent.contains("outside"), "{sent}");
     client.stop();
 }
 
@@ -315,6 +356,29 @@ fn a_link_that_leads_elsewhere_does_so_for_all(compiler: &Compiler) {
         let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
         client.expect(&files.base(), &expected);
     }
+    client.stop();
+}
+
+/// The first one to see it is an open file that a program has just let go of,
+/// so that it has never been checked for itself.
+fn a_module_that_has_come_is_there_for_all(compiler: &Compiler) {
+    let main = |name: &str| format!("import {name};\n\nfn main() {{\n    {name}.f();\n}}\n");
+    let between = "import u;\n\npub fn f() {\n    u.f();\n}\n";
+    let files = Files::new(&[
+        ("a.ty", &main("f")),
+        ("b.ty", &main("u")),
+        ("f.ty", between),
+    ]);
+    let mut client = files.start(compiler, &["a.ty", "b.ty"]);
+    let missing = |name: &str| format!("{name}: 0:7 cannot find module `u`");
+    client.expect(&files.base(), &[&missing("b.ty"), &missing("f.ty")]);
+    client.open(&files.uri("a.ty"), 1, &main("f"));
+    client.open(&files.uri("f.ty"), 1, between);
+    client.expect(&files.base(), &[&missing("b.ty"), &missing("f.ty@1")]);
+
+    files.write("u.ty", "pub fn f() {}\n");
+    client.change(&files.uri("a.ty"), 2, "fn main() {}\n");
+    client.expect(&files.base(), &[]);
     client.stop();
 }
 
