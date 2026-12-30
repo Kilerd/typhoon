@@ -18,6 +18,7 @@ use crate::scratch::Scratch;
 const PROBE_C: &str = r#"
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 extern void GC_gcollect(void);
 extern void GC_disable(void);
@@ -55,6 +56,31 @@ int64_t probe_object_bytes(void) {
     GC_gcollect();
     GC_call_with_alloc_lock(add_sizes, &sum);
     return (int64_t)sum;
+}
+
+struct begins { const char *start; size_t length; int64_t count; };
+
+/* A `str` is its length in bytes, that in characters, and the bytes. */
+static void add_text(void *object, size_t size, void *arg) {
+    struct begins *with = arg;
+    int64_t length;
+    if (size < 16 + with->length) return;
+    memcpy(&length, object, sizeof length);
+    if (length < (int64_t)with->length || length > (int64_t)size - 16) return;
+    with->count += memcmp((char *)object + 16, with->start, with->length) == 0;
+}
+
+static void *add_texts(void *with) {
+    GC_enumerate_reachable_objects_inner(add_text, with);
+    return 0;
+}
+
+/* How many texts there are that begin with `start`. That is exact, whatever else there is. */
+int64_t probe_texts(const char *start) {
+    struct begins with = { start, strlen(start), 0 };
+    GC_gcollect();
+    GC_call_with_alloc_lock(add_texts, &with);
+    return with.count;
 }
 
 /* All that was ever asked for. */
