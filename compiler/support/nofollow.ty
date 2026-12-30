@@ -3,7 +3,8 @@
 # The runtime has the primitives, in `extern rt { ... }`: every one of them walks the
 # path a component at a time with `O_NOFOLLOW`, so no intermediate link is resolved
 # either, and replies with a tagged `c_str`. Here the replies become values. `typhoon
-# fmt` and the project files of the language server are read this way.
+# fmt` and the project files of the language server are read this way, and the server asks the
+# same way whether a file could be written.
 #
 # In every `Error` is the reason alone, such as `permission denied`.
 
@@ -13,9 +14,13 @@ extern rt {
     fn typhoon_fmt_inspect_path(path: c_str) -> c_str;
     fn typhoon_fmt_list_dir_nofollow(path: c_str) -> c_str;
     fn typhoon_fmt_read_nofollow(path: c_str) -> c_str;
+    fn typhoon_lsp_probe_write(path: c_str) -> c_str;
 }
 
 const HAS_NUL: str = "the path has a NUL character";
+
+# The number of the error that there is no such file, on every system.
+const ENOENT: int = 2;
 
 # What a path names, with the identity of a file or directory.
 pub union InspectResult {
@@ -128,6 +133,68 @@ pub fn inspect_path(path: str) -> InspectResult {
     return InspectResult.Error(message=f"unknown inspect result `{text}`");
 }
 
+# Which file a path names, for somebody who has to know whether there is none.
+pub union FileIdentity {
+    At(dev: str, ino: str)
+    # There is nothing.
+    Missing
+    # Anything else, also a directory, and why.
+    Unknown(why: str)
+}
+
+# Which regular file is at `path`. It asks what `inspect_path` does, which does not tell one
+# error from another.
+pub fn identity_of(path: str) -> FileIdentity {
+    return if fits_c(path) { parse_identity(rt.typhoon_fmt_inspect_path(path)) } else { FileIdentity.Unknown(why=HAS_NUL) };
+}
+
+fn parse_identity(text: str) -> FileIdentity {
+    if text.startswith("F:") {
+        let (_, dev, ino) = split_three(text);
+        return FileIdentity.At(dev=dev, ino=ino);
+    }
+    if text.startswith("E:") {
+        let (errno, reason) = parse_error(text[2:]);
+        return if errno == ENOENT { FileIdentity.Missing } else { FileIdentity.Unknown(why=reason) };
+    }
+    return FileIdentity.Unknown(why=if_link(text == "L:"));
+}
+
+fn if_link(is_link: bool) -> str {
+    return if is_link { "a symbolic link is in the way" } else { "it is not a regular file" };
+}
+
+# Whether a file could be written, and which one it is.
+pub union WriteResult {
+    Writable(dev: str, ino: str)
+    # Not by this process.
+    ReadOnly
+    # There is nothing.
+    Missing
+    Error(why: str)
+}
+
+# Whether the regular file at `path` could be written. Nothing is.
+pub fn probe_write(path: str) -> WriteResult {
+    return if fits_c(path) { parse_probe(rt.typhoon_lsp_probe_write(path)) } else { WriteResult.Error(why=HAS_NUL) };
+}
+
+fn parse_probe(text: str) -> WriteResult {
+    if text.startswith("W:") {
+        let (_, dev, ino) = split_three(text);
+        return WriteResult.Writable(dev=dev, ino=ino);
+    }
+    if text.startswith("E:") {
+        return WriteResult.Error(why=parse_error(text[2:])[1]);
+    }
+    match text {
+        "R:" => { return WriteResult.ReadOnly; }
+        "N:" => { return WriteResult.Missing; }
+        "L:" => { return WriteResult.Error(why=if_link(True)); }
+        _ => { return WriteResult.Error(why="unexpected runtime reply"); }
+    }
+}
+
 # The text of the regular file at `path`. A pipe or a device is refused without waiting
 # for it.
 pub fn read(path: str) -> ReadResult {
@@ -135,6 +202,12 @@ pub fn read(path: str) -> ReadResult {
         return ReadResult.Error(message=HAS_NUL);
     }
     return parse_read(rt.typhoon_fmt_read_nofollow(path));
+}
+
+# The device and the inode in the identity of a file, as `read` returns it.
+pub fn inode_of(identity: str) -> tuple<str, str> {
+    let (dev, ino, _) = split_three(identity);
+    return (dev, ino);
 }
 
 # The reply is `"OK:<dev>:<ino>:<mode>\n<contents>"` or `"E:<reason>"`.
@@ -271,7 +344,52 @@ fn check(actual: str, expected: str) {
     }
 }
 
+fn show_identity(text: str) -> str {
+    match parse_identity(text) {
+        FileIdentity.At(dev=dev, ino=ino) => { return f"{dev} {ino}"; }
+        FileIdentity.Missing => { return "missing"; }
+        FileIdentity.Unknown(why=why) => { return f"unknown: {why}"; }
+    }
+}
+
+fn show_probe(text: str) -> str {
+    match parse_probe(text) {
+        WriteResult.Writable(dev=dev, ino=ino) => { return f"{dev} {ino}"; }
+        WriteResult.ReadOnly => { return "read-only"; }
+        WriteResult.Missing => { return "missing"; }
+        WriteResult.Error(why=why) => { return f"error: {why}"; }
+    }
+}
+
+fn test_identities() {
+    let (dev, ino) = inode_of("1:2:420");
+    check(f"{dev} {ino}", "1 2");
+    check(show_identity("F:1:2"), "1 2");
+    check(show_identity("E:2:not found"), "missing");
+    check(show_identity("E:13:permission denied"), "unknown: permission denied");
+    check(show_identity("E:empty path"), "unknown: empty path");
+    check(show_identity("L:"), "unknown: a symbolic link is in the way");
+    check(show_identity("D:1:2"), "unknown: it is not a regular file");
+    check(show_identity("O:1:2"), "unknown: it is not a regular file");
+    match identity_of("a\0b") {
+        FileIdentity.Unknown(why=why) => { check(why, HAS_NUL); }
+        _ => { check("known", "an error"); }
+    }
+    check(show_probe("W:1:2"), "1 2");
+    check(show_probe("R:"), "read-only");
+    check(show_probe("N:"), "missing");
+    check(show_probe("L:"), "error: a symbolic link is in the way");
+    check(show_probe("E:not a regular file"), "error: not a regular file");
+    check(show_probe("E:5:input/output error"), "error: input/output error");
+    check(show_probe("?"), "error: unexpected runtime reply");
+    match probe_write("a\0b") {
+        WriteResult.Error(why=why) => { check(why, HAS_NUL); }
+        _ => { check("probed", "an error"); }
+    }
+}
+
 pub fn run_nofollow_self_test() {
+    test_identities();
     check(show_list("L:"), "symlink");
     check(show_list("E:2:not found"), "error: not found");
     check(show_list("E:invalid UTF-8 in directory entry"), "error: invalid UTF-8 in directory entry");

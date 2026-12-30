@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::compiler::Compiler;
 use crate::json::{Json, quote};
-use crate::lsp_client::{Client, Files, Options, change, frame, notification, outcome, request};
+use crate::lsp_client::{Client, Files, Options, at, change, notification, outcome, request};
 use crate::run::{Test, tests};
 
 pub(super) fn tests() -> Vec<Test> {
@@ -26,22 +26,6 @@ pub(super) fn tests() -> Vec<Test> {
 
 const REFERENCES: &str = "textDocument/references";
 const CANCEL: &str = "$/cancelRequest";
-
-/// The parameters of a question about `mark` in `text`, which has a `|` where the
-/// cursor is, with `rest` after them.
-fn at(uri: &str, text: &str, mark: &str, rest: &str) -> String {
-    let start = text
-        .find(&mark.replace('|', ""))
-        .unwrap_or_else(|| panic!("there is no {mark}"));
-    let before = &text[..start + mark.find('|').expect("a cursor")];
-    let line = before.matches('\n').count();
-    let column = before.rsplit('\n').next().unwrap_or_default();
-    format!(
-        r#"{{"textDocument":{{"uri":{}}},"position":{{"line":{line},"character":{}}}{rest}}}"#,
-        quote(uri),
-        column.encode_utf16().count()
-    )
-}
 
 const ALL: &str = r#","context":{"includeDeclaration":true}"#;
 
@@ -76,13 +60,6 @@ fn answers(client: &mut Client, count: usize) -> Vec<String> {
             format!("{:?} {told}", answer.get("id"))
         })
         .collect()
-}
-
-/// Several messages in one go: the server reads all of them before it goes on with
-/// a request.
-fn together(client: &mut Client, bodies: &[String]) {
-    let frames: Vec<u8> = bodies.iter().flat_map(|b| frame(b.as_bytes())).collect();
-    client.write(&frames);
 }
 
 fn uses_are_found_in_files_that_are_not_open(compiler: &Compiler) {
@@ -214,7 +191,7 @@ fn every_request_has_one_answer(compiler: &Compiler) {
         asked(&quote(&"x".repeat(1001)), &good),
         asked("4", &good),
     ];
-    together(&mut client, &bodies);
+    client.send_together(&bodies);
     let long = format!("Str({:?}) -32803", "x".repeat(1001));
     let mut told = answers(&mut client, 7);
     assert_eq!(
@@ -261,7 +238,7 @@ fn a_change_overtakes_requests(compiler: &Compiler) {
             request(101, REFERENCES, &good),
             notification(method, &params),
         ];
-        together(&mut client, &bodies);
+        client.send_together(&bodies);
         assert_eq!(
             answers(&mut client, 2),
             ["Int(100) -32801", "Int(101) -32801"],
@@ -273,7 +250,7 @@ fn a_change_overtakes_requests(compiler: &Compiler) {
         request(102, REFERENCES, &good),
         notification("textDocument/didChange", &change(&doc, 9, "")),
     ];
-    together(&mut client, &bodies);
+    client.send_together(&bodies);
     assert_eq!(answers(&mut client, 1), ["Int(102) 2 uses"]);
     client.stop();
 }
@@ -291,7 +268,7 @@ fn the_end_of_a_session_ends_requests(compiler: &Compiler) {
         request(9, "shutdown", "null"),
         asked("10", &good),
     ];
-    together(&mut client, &bodies);
+    client.send_together(&bodies);
     let told = answers(&mut client, 4);
     assert_eq!(
         told,
@@ -309,11 +286,11 @@ fn the_end_of_a_session_ends_requests(compiler: &Compiler) {
     let mut client = files.start(compiler, &[]);
     client.open(&doc, 1, text);
     let bodies = [asked("7", &good), notification("exit", "null")];
-    together(&mut client, &bodies);
+    client.send_together(&bodies);
     assert_eq!(client.wait().code(), Some(1));
     let mut client = files.start(compiler, &[]);
     client.open(&doc, 1, text);
-    together(&mut client, &[asked("7", &good)]);
+    client.send_together(&[asked("7", &good)]);
     client.close_stdin();
     client.wait_for_end();
 }
@@ -326,7 +303,7 @@ fn only_so_many_requests_wait(compiler: &Compiler) {
     client.open(&doc, 1, text);
     let good = at(&doc, text, "|f(); ", ALL);
     let bodies: Vec<String> = (0..67).map(|id| request(id, REFERENCES, &good)).collect();
-    together(&mut client, &bodies);
+    client.send_together(&bodies);
     let mut told = answers(&mut client, 67);
     let refused: Vec<String> = (64..67).map(|id| format!("Int({id}) -32803")).collect();
     assert_eq!(told[..3], refused);

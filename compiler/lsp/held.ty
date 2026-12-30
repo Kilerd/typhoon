@@ -35,8 +35,10 @@ pub struct Held {
     hits: dict<tuple<int, int, int>, int>
     # The names that an `import` binds after an `as`, as far as one of the hits goes by them.
     explicit: set<int>
-    # The methods that implement each other, both ways.
+    # The methods that implement each other, both ways, and those that implement one method in
+    # one program and another one in the next.
     links: dict<int, list<int>>
+    torn: list<int>
     # What is wanted: with each method, all that it is linked to. Those in `grown` are new, and
     # nobody has looked for the roots that have them.
     family: set<int>
@@ -48,6 +50,11 @@ pub struct Held {
 }
 
 impl Held {
+    # What a hit stands for, as in `Fresh`.
+    pub fn key_of(self, meaning: int, via: int) -> int {
+        return if via in self.explicit { via } else { meaning };
+    }
+
     pub fn new() -> Self {
         return Held.with_room(MAX_ENTRIES, MAX_BYTES);
     }
@@ -63,6 +70,7 @@ impl Held {
             hits={},
             explicit=set(),
             links={},
+            torn=[],
             family=set(),
             grown=[],
             roots=[],
@@ -77,6 +85,15 @@ impl Held {
             return False;
         }
         self.entries -= 1;
+        self.bytes -= bytes;
+        return True;
+    }
+
+    # Pays for so many bytes of text alone.
+    pub fn take_text(self, bytes: int) -> bool {
+        if bytes > self.bytes {
+            return False;
+        }
         self.bytes -= bytes;
         return True;
     }
@@ -134,6 +151,9 @@ impl Held {
         if not self.take(0) {
             return False;
         }
+        if method in self.links {
+            self.torn.append(method);
+        }
         for ends in [(method, declared), (declared, method)] {
             let (from_, to) = ends;
             if from_ not in self.links {
@@ -148,20 +168,42 @@ impl Held {
         return True;
     }
 
-    # Lets `member` be wanted, with all that it is linked to.
-    pub fn join(self, member: int) {
+    # Adds `member` to `members`, with all that it is linked to but for what they have already.
+    # Returns what is new.
+    fn spread(self, member: int, members: set<int>) -> list<int> {
         let open = [member];
+        let added: list<int> = [];
         while len(open) > 0 {
             let next = open.pop();
-            if next in self.family {
+            if next in members {
                 continue;
             }
-            self.family.add(next);
-            self.grown.append(next);
+            members.add(next);
+            added.append(next);
             for other in self.links.get(next, []) {
                 open.append(other);
             }
         }
+        return added;
+    }
+
+    # Lets `member` be wanted, with all that it is linked to.
+    pub fn join(self, member: int) {
+        for added in self.spread(member, self.family) {
+            self.grown.append(added);
+        }
+    }
+
+    # Whether all of `members` belong together, as far as the programs that were looked into say.
+    pub fn is_one(self, members: list<int>) -> bool {
+        let linked: set<int> = set();
+        let _ = self.spread(members[0], linked);
+        for member in members {
+            if member not in linked {
+                return False;
+            }
+        }
+        return True;
     }
 }
 
@@ -171,11 +213,22 @@ pub struct Merge {
     found: TrialResult
     # The numbers of its files there, or -1 as long as nobody has asked.
     files: list<int>
+    # The hits that no other program has found before, each with its place there and with what
+    # it stands for.
+    fresh: list<Fresh>
+}
+
+# What a name stands for is what it means, unless an `import` gives that another name: then it is
+# the place of that name, where nothing is declared.
+pub struct Fresh {
+    hit: Hit
+    at: int
+    key: int
 }
 
 impl Merge {
     pub fn new(held: Held, found: TrialResult) -> Self {
-        return Merge(held=held, found=found, files=[-1 for _ in found.table.ids]);
+        return Merge(held=held, found=found, files=[-1 for _ in found.table.ids], fresh=[]);
     }
 
     # A place in the program as one of `held`, or `None` if there is no room.
@@ -237,9 +290,12 @@ impl Merge {
             return False;
         }
         held.hits[(at, meaning, via)] = hit.end;
+        let mut key = meaning;
         if hit.via in self.found.explicit {
             held.explicit.add(via);
+            key = via;
         }
+        self.fresh.append(Fresh(hit=hit, at=at, key=key));
         return True;
     }
 

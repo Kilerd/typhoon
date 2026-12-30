@@ -1,0 +1,131 @@
+# Where a name is written in a text, whatever it means there, and what stands next to it.
+#
+# The checker says what a name means, but only of code that it has looked at. This finds every
+# place by the letters alone, so that nobody overlooks one.
+
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.RawFStringPart;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+
+# An identifier that is one of those asked for.
+pub struct Word {
+    # Which one, by its number.
+    name: int
+    # The byte where it begins.
+    start: int
+    # It comes after an `@`.
+    is_attribute: bool
+    # The `build` of `const build T`, which is a keyword only there.
+    is_keyword: bool
+    # It comes after a `.`.
+    is_member: bool
+    # It is where the name of an argument would be: `(x =` or `, x =`.
+    is_argument: bool
+}
+
+struct Reader {
+    names: list<str>
+    words: list<Word>
+}
+
+# Each place where one of `names` is written as an identifier in `text`, in the order in which they
+# are there, but for those in f-strings.
+pub fn words(text: str, names: list<str>) -> list<Word> {
+    let reader = Reader(names=names, words=[]);
+    if reader.is_worth(text) {
+        reader.read(text, 0);
+    }
+    return reader.words;
+}
+
+# A token next to a word, as far as that matters.
+enum Near {
+    At
+    Const
+    Dot
+    # An argument may begin after it.
+    Opening
+    Equal
+    Colon
+    Other
+}
+
+fn near(token: Token) -> Near {
+    match token.kind {
+        TokenKind.At => { return Near.At; }
+        TokenKind.Const => { return Near.Const; }
+        TokenKind.Dot => { return Near.Dot; }
+        TokenKind.LParen | TokenKind.Comma => { return Near.Opening; }
+        TokenKind.Eq => { return Near.Equal; }
+        TokenKind.Colon => { return Near.Colon; }
+        _ => { return Near.Other; }
+    }
+}
+
+impl Reader {
+    # Whether one of the names can be in `text` at all. Cutting it into tokens takes much longer.
+    fn is_worth(self, text: str) -> bool {
+        for name in self.names {
+            if name in text {
+                return True;
+            }
+        }
+        return False;
+    }
+
+    fn number_of(self, name: str) -> int | None {
+        for i in range(len(self.names)) {
+            if self.names[i] == name {
+                return i;
+            }
+        }
+        return None;
+    }
+
+    # Reads `text`, which begins at the byte `shift`.
+    fn read(self, text: str, shift: int) {
+        let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+        let mut before = Near.Other;
+        for i in range(len(tokens)) {
+            let token = tokens[i];
+            match token.kind {
+                TokenKind.Ident(name) => {
+                    let number = self.number_of(name);
+                    if number is not None {
+                        # The end of the text is a token as well.
+                        self.words.append(word(number, shift + token.span[1], name, before, near(tokens[i + 1])));
+                    }
+                }
+                TokenKind.FString(parts) => { self.read_parts(parts, shift); }
+                _ => {}
+            }
+            before = near(token);
+        }
+    }
+
+    fn read_parts(self, parts: list<RawFStringPart>, shift: int) {
+        for part in parts {
+            match part {
+                RawFStringPart.Expr(text=text, span=span, ..) => {
+                    if self.is_worth(text) {
+                        self.read(text, shift + span[1]);
+                    }
+                }
+                RawFStringPart.Literal(..) => {}
+            }
+        }
+    }
+}
+
+fn word(number: int, start: int, name: str, before: Near, after: Near) -> Word {
+    return Word(
+        name=number,
+        start=start,
+        is_attribute=before == Near.At,
+        is_keyword=name == "build" and before == Near.Const and after != Near.Colon,
+        is_member=before == Near.Dot,
+        is_argument=before == Near.Opening and after == Near.Equal,
+    );
+}

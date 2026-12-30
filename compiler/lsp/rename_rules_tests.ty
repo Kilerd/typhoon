@@ -1,0 +1,129 @@
+# Self-tests of the language server: where a name is written in a text, and where it matters what it
+# means there.
+
+import lsp.rename_rules;
+import lsp.rename_rules.Declared;
+import lsp.rename_rules.Target;
+import lsp.spelling;
+import lsp.spelling.Word;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import sema.query.SymbolKind;
+
+# `12ax`: the byte where it begins, which name it is, and what is special about it.
+fn show_word(word: Word, names: list<str>) -> str {
+    let mut out = f"{word.start}{names[word.name]}";
+    if word.is_attribute { out += "@"; }
+    if word.is_keyword { out += "!"; }
+    if word.is_member { out += "."; }
+    if word.is_argument { out += "="; }
+    return out;
+}
+
+fn test_words() {
+    let names = ["a", "build"];
+    for sample in [
+        ("", ""),
+        ("b c", ""),
+        ("a ab ba a", "0a 8a"),
+        ("# a\na \"a\" b\"a\"", "4a"),
+        ("@a(a) @ a", "1a@ 3a 8a@"),
+        ("x.a . a a.x", "2a. 6a. 8a"),
+        ("f(a=1, a = 2, a == 3, a) a = 1", "2a= 7a= 14a 22a 25a"),
+        ("[a=1; a=2]", "1a 6a"),
+        ("(a: a = 1)", "1a 4a"),
+        ("const build a for a in const build: int build", "6build! 12a 18a 29build 40build"),
+        ("const a = 1", "6a"),
+        ("f\"a {a} {a:>3} {x.a} {f(a=1)} { a }\"", "5a 9a 18a. 24a= 32a"),
+        ("f\"{f'{a}{g(a, a=1)}'}\" a", "6a 11a 14a= 23a"),
+        ("é a f\"é{a}é{a}\"", "3a 10a 15a"),
+        ("é a f\"é {b}é{a}\"", "3a 16a"),
+    ] {
+        let found = " ".join([show_word(word, names) for word in spelling.words(sample[0], names)]);
+        check_text(found, sample[1], sample[0]);
+    }
+    # A name that is in a text only as a part of another one.
+    check_text(f"{len(spelling.words('ab f', ['a', 'x']))}", "0", "no name of these");
+}
+
+const TEXT: str = "import x;\n@derive(Eq)\npub struct S { a: int }\nfn f(a: int) { let a = 1; }\nfn main() {}\nextern c { fn g(a: int); }\n";
+
+fn declared(mark: str, kind: SymbolKind | None) -> Declared {
+    return Declared.new("/a", TEXT, TEXT.find(mark.replace("|", "")) + mark.find("|"), kind);
+}
+
+fn show_home(mark: str, kind: SymbolKind | None) -> str {
+    let found = declared(mark, kind);
+    let home = found.home;
+    let text = TEXT.encode()[home.start:home.end].decode_lossy();
+    let marks = [if_true(home.is_function, " function"), if_true(home.is_c, " c")];
+    return f"{found.reach().name}{marks[0]}{marks[1]}: {text}";
+}
+
+fn if_true(cond: bool, text: str) -> str {
+    return if cond { text } else { "" };
+}
+
+# What a declaration is, by the text of its file.
+fn test_homes() {
+    let function = "fn f(a: int) { let a = 1; }";
+    let c = "extern c { fn g(a: int); }";
+    let local: SymbolKind | None = None;
+    check_text(show_home("fn |f", SymbolKind.Function), f"Item function: {function}", "a function");
+    check_text(show_home("f(|a", SymbolKind.Param), f"Param: {function}", "a parameter");
+    check_text(show_home("let |a", local), f"Local: {function}", "a variable");
+    check_text(show_home("let |a", SymbolKind.TypeParam), f"Local: {function}", "a type parameter");
+    check_text(show_home("fn |main", SymbolKind.Function), "Item function: fn main() {}", "`main`");
+    check_text(show_home("fn |g", SymbolKind.Function), f"Item c: {c}", "a function of C");
+    check_text(show_home("g(|a", SymbolKind.Param), f"Param: {c}", "its parameter");
+    check_text(show_home("extern |c", SymbolKind.Extern), f"Item: {c}", "the block");
+    check_text(show_home("{ |a", SymbolKind.Field), "Member: ", "a field");
+}
+
+# Which words matter: `.` for one that does not, and the number of each that does.
+fn matters(target: Target, is_new: bool, file: str) -> str {
+    let mut out = "";
+    for word in spelling.words(TEXT, ["a"]) {
+        let is_wanted = target.concerns(word, is_new, file);
+        out += if_true(is_wanted, "x");
+        out += if_true(not is_wanted, ".");
+    }
+    return out;
+}
+
+fn test_concerns() {
+    # The field, the parameter, the variable, and that of the function of C.
+    let variable = Target.of(declared("let |a", None));
+    check_text(matters(variable, False, "/a"), ".xx.", "a variable in its file");
+    check_text(matters(variable, True, "/a"), ".xx.", "its new name");
+    check_text(matters(variable, False, "/b"), "....", "in another file");
+    let param = Target.of(declared("f(|a", SymbolKind.Param));
+    check_text(matters(param, False, "/a"), ".xx.", "a parameter");
+    check_text(matters(param, False, "/b"), "....", "in another file");
+    let argument = Word(name=0, start=50, is_attribute=False, is_keyword=False, is_member=False, is_argument=True);
+    check_true(param.concerns(argument, False, "/b"), "the name of an argument");
+    check_true(not param.concerns(argument, True, "/b"), "but not the new one");
+    let alias = Target.alias("/a");
+    check_text(matters(alias, False, "/a") + matters(alias, True, "/a"), "xxxxxxxx", "a name of an `import`");
+    check_text(matters(alias, False, "/b") + matters(alias, True, "/b"), "........", "in another file");
+    let item = Target.of(declared("fn |f", SymbolKind.Function));
+    let member = Word(name=0, start=50, is_attribute=False, is_keyword=False, is_member=True, is_argument=False);
+    check_text(matters(item, False, "/b") + matters(item, True, "/b"), "xxxxxxxx", "a function");
+    check_true(item.concerns(member, False, "/b") and not item.concerns(member, True, "/b"), "after a `.`");
+    let field = Target.of(declared("{ |a", SymbolKind.Field));
+    check_text(matters(field, False, "/b") + matters(field, True, "/b"), "xxxx....", "a field");
+    check_text(f"{variable.only()} {param.only()} {alias.only()} {item.only()}", "/a None /a None", "the only file");
+}
+
+fn test_aliases() {
+    let text = "import a.b as c;\nimport d;\nimport e.f as g;\nfn h() {}\n";
+    let found = [name for name in ["a", "b", "c", "d", "e", "f", "g", "h"] if rename_rules.is_alias(text, name)];
+    check_text(" ".join(found), "c g", "names after an `as`");
+}
+
+pub fn run_lsp_rename_rules_self_test() {
+    test_words();
+    test_homes();
+    test_concerns();
+    test_aliases();
+}

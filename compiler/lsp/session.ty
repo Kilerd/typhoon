@@ -13,7 +13,6 @@ import lsp.definition.Location;
 import lsp.documents.Document;
 import lsp.documents.Documents;
 import lsp.documents.Folder;
-import lsp.held;
 import lsp.ledger.Ledger;
 import lsp.look.Look;
 import lsp.positions.Position;
@@ -21,6 +20,7 @@ import lsp.project as projects;
 import lsp.project.Project;
 import lsp.protocol;
 import lsp.references.Progress;
+import lsp.rename;
 import lsp.snapshot.Found;
 import lsp.tasks;
 import lsp.tasks.Attempt;
@@ -246,12 +246,17 @@ impl Session {
         return dirty;
     }
 
+    # The most checks for one question. Each time it is another root that is checked, unless
+    # somebody changes files all the time.
+    fn most_checks(self) -> int {
+        return 2 * len(self.jobs.roots) + 1;
+    }
+
     # The name at `position` of `document`, with the root that knows it. A root that is
-    # still to be checked is checked first. `None` if there is no name, or if nothing can be
-    # said for sure: no answer is better than a wrong one.
-    fn ask(self, document: Document, position: Position, now: int) -> tuple<Root, Found> | None {
-        # Each time another root is checked, unless somebody changes files all the time.
-        for _ in range(2 * len(self.jobs.roots) + 1) {
+    # still to be checked is checked first, but not more than `most` of them. `None` if there
+    # is no name, or if nothing can be said for sure: no answer is better than a wrong one.
+    fn ask(self, document: Document, position: Position, most: int, now: int) -> tuple<Root, Found> | None {
+        for checks in range(most + 1) {
             let root = self.root_for(document);
             if root is None {
                 return None;
@@ -271,6 +276,9 @@ impl Session {
                 }
                 # When it was checked, another one was to be asked.
             }
+            if checks == most {
+                break;
+            }
             self.traces.append(f"checked {self.check(root, now)}, for a question");
         }
         return None;
@@ -278,8 +286,18 @@ impl Session {
 
     # What is known about the name at `position` of `document`.
     pub fn find(self, document: Document, position: Position, now: int) -> Found | None {
-        let asked = self.ask(document, position, now);
+        let asked = self.ask(document, position, self.most_checks(), now);
         return if asked is None { None } else { asked[1] };
+    }
+
+    # The name there, if it may get another one as far as that can be told at once. For that no
+    # more than one root is checked: it is only asked before the user says which name.
+    pub fn renamable(self, document: Document, position: Position, now: int) -> Found | None {
+        let asked = self.ask(document, position, 1, now);
+        if asked is None {
+            return None;
+        }
+        return if rename.may_begin(asked[1], document) { asked[1] } else { None };
     }
 
     # Where the name at `position` of `document` is declared. `with_std` as in
@@ -293,7 +311,7 @@ impl Session {
     ) -> Location | None {
         # Once more is enough, unless somebody changes files all the time.
         for _ in range(3) {
-            let asked = self.ask(document, position, now);
+            let asked = self.ask(document, position, self.most_checks(), now);
             if asked is None {
                 return None;
             }
@@ -329,28 +347,35 @@ impl Session {
             self.start_again(now);
             return "start again";
         }
-        match task.work {
-            TaskWork.References(asked) => {
-                let said = f"references {asked.stage.name}";
-                let progress = asked.step(self.world(), document, task.position, self.root_for(document));
-                match progress {
-                    Progress.Going => {}
-                    Progress.Ready => {
-                        if self.is_fresh() {
-                            let out = Answer.new(protocol.begin_result(task.id), answer.MAX_ANSWER);
-                            asked.write(out, self.world(), document);
-                            self.send(out);
-                        } else {
-                            self.start_again(now);
-                        }
-                    }
-                    Progress.Failed(why) => { self.refuse(why, now); }
-                }
-                return f"{said}, {held.MAX_ENTRIES - asked.held.entries} entries, {held.MAX_BYTES - asked.held.bytes} bytes";
-            }
-            TaskWork.Done => {}
+        # The task gives it up when it is answered.
+        let asked = task.work;
+        let said = asked.stage();
+        match asked.step(self.world(), document, task.position, self.root_for(document)) {
+            Progress.Going => {}
+            Progress.Ready => { self.deliver(asked, document, now); }
+            Progress.Failed(why) => { self.refuse(why, now); }
         }
-        return "";
+        return f"{said}, {asked.cost()}";
+    }
+
+    # Answers the first task, which is about `document`, if what it was told is still right.
+    fn deliver(self, asked: TaskWork, document: Document, now: int) {
+        let look = self.fresh_look();
+        if look is None {
+            self.start_again(now);
+            return;
+        }
+        let out = Answer.new(protocol.begin_result(self.tasks.items[0].id), answer.MAX_ANSWER);
+        let obstacle = asked.write(out, self.world(), document, look.inodes);
+        if obstacle is None {
+            self.send(out);
+            return;
+        }
+        self.tasks.fail(0, protocol.REQUEST_FAILED, obstacle.why, self.outbox);
+        if obstacle.has_moved {
+            # Somebody would have told, if the client had known.
+            self.rescan(now);
+        }
     }
 
     # What the first task can know, which stands still as long as the task does not start again.
@@ -365,18 +390,18 @@ impl Session {
         );
     }
 
-    # Whether everything that was read is what is there at this moment.
-    fn is_fresh(self) -> bool {
+    # A look at everything that was read, if it is what is there at this moment.
+    fn fresh_look(self) -> Look | None {
         if not self.jobs.is_idle() or not self.project.is_settled(self.docs) {
-            return False;
+            return None;
         }
         let look = Look.new(self.docs, self.ledger, self.answers, self.std_sources);
         for root in self.jobs.all() {
             if look.is_outdated(root) {
-                return False;
+                return None;
             }
         }
-        return True;
+        return look;
     }
 
     # Answers the first task with `out`, unless that is too long.
@@ -390,10 +415,10 @@ impl Session {
 
     # Answers the first task with an error, if the reason is still right.
     fn refuse(self, why: str, now: int) {
-        if self.is_fresh() {
-            self.tasks.fail(0, protocol.REQUEST_FAILED, why, self.outbox);
-        } else {
+        if self.fresh_look() is None {
             self.start_again(now);
+        } else {
+            self.tasks.fail(0, protocol.REQUEST_FAILED, why, self.outbox);
         }
     }
 

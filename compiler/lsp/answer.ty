@@ -108,6 +108,13 @@ impl Answer {
         }
     }
 
+    # The same for a `name` that can have anything in it.
+    pub fn name(self, name: str) {
+        if self.take(quoted_length(name) + 1) {
+            self.w.key(name);
+        }
+    }
+
     pub fn int_at(self, name: str, value: int) {
         self.key(name);
         if self.value(f"{value}".byte_len()) {

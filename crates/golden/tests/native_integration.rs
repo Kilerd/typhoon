@@ -35,6 +35,8 @@ mod json;
 mod lsp_client;
 #[path = "support/lsp_client_checks.rs"]
 mod lsp_client_checks;
+#[path = "support/lsp_edits.rs"]
+mod lsp_edits;
 #[path = "../../../tests/support/milestones.rs"]
 mod milestones;
 #[cfg(target_os = "linux")]
@@ -81,6 +83,10 @@ mod lsp_outline;
 mod lsp_query;
 #[path = "native/lsp_references.rs"]
 mod lsp_references;
+#[path = "native/lsp_rename.rs"]
+mod lsp_rename;
+#[path = "native/lsp_rename_disk.rs"]
+mod lsp_rename_disk;
 #[path = "native/match_scale.rs"]
 mod match_scale;
 #[path = "native/net.rs"]
@@ -128,6 +134,8 @@ fn suites() -> Vec<Suite> {
         ("lsp_outline", lsp_outline::tests()),
         ("lsp_query", lsp_query::tests()),
         ("lsp_references", lsp_references::tests()),
+        ("lsp_rename", lsp_rename::tests()),
+        ("lsp_rename_disk", lsp_rename_disk::tests()),
         ("std_io", std_io::tests()),
         ("fs_native", fs_native::tests()),
         ("ffi", ffi::tests()),

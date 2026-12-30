@@ -13,6 +13,7 @@ import lsp.uri as uris;
 pub struct Features {
     # As in `Options`.
     with_contents: bool
+    with_prepare: bool
 }
 
 impl Features {
@@ -22,6 +23,8 @@ impl Features {
             "initialize" | "shutdown" | "textDocument/formatting" => { return True; }
             "textDocument/hover" | "textDocument/definition" => { return True; }
             "textDocument/documentSymbol" | "textDocument/references" => { return True; }
+            "textDocument/rename" => { return True; }
+            "textDocument/prepareRename" => { return self.with_prepare; }
             "workspace/textDocumentContent" => { return self.with_contents; }
             _ => { return False; }
         }
@@ -48,6 +51,15 @@ impl Features {
         w.field_bool("definitionProvider", True);
         w.field_bool("referencesProvider", True);
         w.field_bool("documentSymbolProvider", True);
+        if self.with_prepare {
+            w.key("renameProvider");
+            w.begin_object();
+            w.field_bool("prepareProvider", True);
+            w.end_object();
+        } else {
+            # Only a client that knows the other form may get it.
+            w.field_bool("renameProvider", True);
+        }
         if self.with_contents {
             w.key("workspace");
             w.begin_object();
@@ -85,7 +97,9 @@ fn needs_params(method: str) -> bool {
         "textDocument/hover" | "textDocument/definition" | "workspace/textDocumentContent" => {
             return True;
         }
-        "textDocument/references" => { return True; }
+        "textDocument/references" | "textDocument/prepareRename" | "textDocument/rename" => {
+            return True;
+        }
         _ => { return False; }
     }
 }
@@ -124,6 +138,14 @@ pub fn place_in(params: JsonValue) -> Result<tuple<str, Position>, str> {
 # server protocol says so in a `context`, which must be there; one that is not says no.
 pub fn wants_declaration(params: JsonValue) -> Result<bool, str> {
     return Field(name="context", value=params.field("context")).object()?.inner("includeDeclaration").flag();
+}
+
+# The name that something is to get. What the user has typed may be no name at all, which is
+# for `lsp.rename_rules` to say.
+pub fn new_name_in(params: JsonValue) -> Result<str, str> {
+    let written = params.field("newName");
+    let text: tuple<str, bool> | None = if written is None { None } else { written.as_text() };
+    return if text is None { Err("`newName` is not a string") } else { Ok(text[0]) };
 }
 
 # Whether `params` can be those of `method`. It is asked before anything is done, so that a

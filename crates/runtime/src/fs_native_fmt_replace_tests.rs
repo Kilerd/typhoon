@@ -805,3 +805,6 @@ mod tests_ext;
 
 #[path = "fs_native_fmt_list_tests.rs"]
 mod list_tests;
+
+#[path = "fs_native_fmt_probe_tests.rs"]
+mod probe_tests;

@@ -1,0 +1,241 @@
+# What an edit of names does to a program: the checker says so itself, before the edit and
+# after it. Nothing here knows when one name hides another one, or which of them may be there
+# twice.
+#
+# Both times everything has to be the same, but for the name: what is reported, and what each
+# name means that is written like the old one or like the new one. Places are those before.
+
+import diag.types as diag_types;
+import lsp.edits.Edits;
+import lsp.held;
+import lsp.source_text;
+import lsp.trial.TrialResult;
+import lsp.trial.TrialState;
+import lsp.trial.World;
+import sema.query_hunt.parts;
+import sema.query_hunt.place;
+
+struct Check {
+    world: World
+    edits: Edits
+    # What was found, and whether that was after the edit.
+    found: TrialResult
+    is_after: bool
+    # The numbers of files, and of what has no source, by `=` and its key. Both checks have the
+    # same ones.
+    numbers: dict<str, int>
+}
+
+# `text` without what is in backticks, where a message has names and types.
+fn without_names(text: str) -> str {
+    let pieces = text.split("`");
+    return "`".join([pieces[i] for i in range(len(pieces)) if i % 2 == 0]);
+}
+
+impl Check {
+    # Where the byte `at` of the file `file` was before the edit.
+    fn before(self, file: int, at: int) -> tuple<str, int> {
+        let name = self.found.name_of(file);
+        let before = if self.is_after { self.edits.back(name, at) } else { at };
+        return (name, before);
+    }
+
+    fn number(self, name: str) -> int {
+        let known = self.numbers.get(name);
+        if known is not None {
+            return known;
+        }
+        self.numbers[name] = len(self.numbers);
+        return len(self.numbers) - 1;
+    }
+
+    # A place, by numbers that both checks have. -1 stays as it is.
+    fn spot(self, at: int) -> int {
+        if at < 0 {
+            return at;
+        }
+        let (file, start) = parts(at);
+        let (name, before) = self.before(file, start);
+        return place((self.number(name), before, before));
+    }
+
+    # What is declared at a place, or something without a source and the place of what has it.
+    fn meaning(self, meaning: int) -> tuple<int, int> {
+        if meaning >= 0 {
+            return (self.spot(meaning), 0);
+        }
+        let native = self.found.hunt.natives[-meaning - 1];
+        return (-self.number(f"={native.key}") - 1, self.spot(native.owner));
+    }
+
+    # Every name that is written like one of the two, with what it means and by which `import`.
+    fn hits(self) -> dict<tuple<int, int, int, int>, int> {
+        let hits: dict<tuple<int, int, int, int>, int> = {};
+        for hit in self.found.hunt.hits {
+            let (meaning, owner) = self.meaning(hit.meaning);
+            hits[(self.spot(hit.at), meaning, owner, self.spot(hit.via))] = hit.at;
+        }
+        return hits;
+    }
+
+    fn label(self, label: diag_types.Label) -> str {
+        let (file, start, end) = label.span;
+        if file < 0 {
+            return "-";
+        }
+        let (name, from_) = self.before(file, start);
+        let (_, to) = self.before(file, end);
+        return f"{self.number(name)} {from_} {to}";
+    }
+
+    # What is left of a diagnostic when the names in it are other ones.
+    fn skeleton(self, diag: diag_types.Diagnostic) -> str {
+        let lines = [f"{diag.severity.name} {without_names(diag.message)}"];
+        for label in diag.labels {
+            lines.append(f"{label.style.name} {self.label(label)}");
+        }
+        return "\n".join(lines);
+    }
+
+    # `app/a.ty:3:7: MESSAGE`, for the user, whose editor has the text from before.
+    fn shown(self, diag: diag_types.Diagnostic) -> str {
+        for label in diag.labels {
+            let (file, start, _) = label.span;
+            if file >= 0 {
+                let (name, before) = self.before(file, start);
+                return f"{self.world.place_shown(name, before)}: {diag.message}";
+            }
+        }
+        return diag.message;
+    }
+
+    # What is reported here and not in `other`, or less often, which are skeletons.
+    fn more_than(self, other: list<str>) -> diag_types.Diagnostic | None {
+        let left: dict<str, int> = {};
+        for skeleton in other {
+            left[skeleton] = left.get(skeleton, 0) + 1;
+        }
+        for diag in self.found.diags {
+            let skeleton = self.skeleton(diag);
+            let count = left.get(skeleton, 0);
+            if count == 0 {
+                return diag;
+            }
+            left[skeleton] = count - 1;
+        }
+        return None;
+    }
+
+    fn skeletons(self) -> list<str> {
+        return [self.skeleton(diag) for diag in self.found.diags];
+    }
+
+    # The files that the program has, in any order.
+    fn files(self) -> list<str> {
+        return sorted([self.found.name_of(file) for file in range(len(self.found.table.ids))]);
+    }
+
+    # Whether each of `edited`, files of this program that have edits, was read with the new
+    # text.
+    fn has_new_texts(self, edited: list<str>) -> bool {
+        let read: set<str> = set();
+        for file in range(len(self.found.table.ids)) {
+            let name = self.found.name_of(file);
+            let known = self.edits.files.get(name);
+            if known is not None {
+                if self.found.table.sources.text(file) != known.after {
+                    return False;
+                }
+                read.add(name);
+            }
+        }
+        for name in edited {
+            if name not in read {
+                return False;
+            }
+        }
+        return True;
+    }
+}
+
+# What the edits would change in a program besides the name, or `None` if that is nothing. `was`
+# is a check of it as it is, `will` one with the edits, and both have looked for the names.
+# `loaded` are the files that it has.
+pub fn difference(
+    world: World,
+    edits: Edits,
+    loaded: set<str>,
+    was: TrialResult,
+    will: TrialResult,
+) -> str | None {
+    let numbers: dict<str, int> = {};
+    let before = Check(world=world, edits=edits, found=was, is_after=False, numbers=numbers);
+    let after = Check(world=world, edits=edits, found=will, is_after=True, numbers=numbers);
+    if will.state == TrialState.Void {
+        return "the program would need more room than the editor has";
+    }
+    let added = after.more_than(before.skeletons());
+    if added is not None {
+        return f"the program would have a new {added.severity.name.lower()} at {after.shown(added)}";
+    }
+    let gone = before.more_than(after.skeletons());
+    if gone is not None {
+        return f"the program would not have the {gone.severity.name.lower()} at {before.shown(gone)} any more";
+    }
+    if was.state != will.state or was.is_void() {
+        return "the program would not be checked as far as it is now";
+    }
+    if was.hunt.is_over or will.hunt.is_over {
+        return held.TOO_MANY;
+    }
+    if not after.has_new_texts([id for id in edits.files if id in loaded]) {
+        return "the program would not be read with the new name";
+    }
+    if before.files() != after.files() {
+        return "the program would have other files";
+    }
+    return changed_name(world, before, after);
+}
+
+# The first name that would mean something else.
+fn changed_name(world: World, before: Check, after: Check) -> str | None {
+    let (was, will) = (before.hits(), after.hits());
+    let places: list<tuple<str, int>> = [];
+    for hit in was {
+        if hit not in will {
+            let (file, start) = parts(was[hit]);
+            places.append(before.before(file, start));
+        }
+    }
+    for hit in will {
+        if hit not in was {
+            let (file, start) = parts(will[hit]);
+            places.append(after.before(file, start));
+        }
+    }
+    if len(places) == 0 {
+        return None;
+    }
+    let (file, at) = first_of(places);
+    return f"`{name_at(world, file, at)}` at {world.place_shown(file, at)} would mean something else";
+}
+
+pub fn first_of(places: list<tuple<str, int>>) -> tuple<str, int> {
+    let mut first = places[0];
+    for other in places {
+        if other < first {
+            first = other;
+        }
+    }
+    return first;
+}
+
+# The name at the byte `at` of the file `file`.
+pub fn name_at(world: World, file: str, at: int) -> str {
+    let text = world.text_of(file);
+    if text is None {
+        return "";
+    }
+    let raw = text.encode();
+    return raw[at:source_text.name_end(raw, at)].decode_lossy();
+}

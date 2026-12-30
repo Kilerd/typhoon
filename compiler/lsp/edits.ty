@@ -1,0 +1,293 @@
+# Edits that give a name another spelling wherever it is, in some files: what the files are
+# after them, whether they can be made, and how a client is told.
+
+import lsp.answer.Answer;
+import lsp.documents.Document;
+import lsp.documents.Documents;
+import lsp.positions.LineIndex;
+import lsp.uri as uris;
+import support.nofollow;
+import support.nofollow.FileIdentity;
+import support.nofollow.WriteResult;
+
+pub struct FileEdits {
+    # Where the old name begins, from the first place to the last.
+    starts: list<int>
+    # The text of the file, and what it will be.
+    before: str
+    after: str
+}
+
+pub struct Edits {
+    old_name: str
+    new_name: str
+    # By `Document.id()`.
+    files: dict<str, FileEdits>
+}
+
+# Why the edits cannot be made.
+pub struct Obstacle {
+    why: str
+    # An open document is another file by now, and nobody has told.
+    has_moved: bool
+}
+
+fn obstacle(why: str) -> Obstacle {
+    return Obstacle(why=why, has_moved=False);
+}
+
+impl Edits {
+    pub fn new(old_name: str, new_name: str) -> Self {
+        return Edits(old_name=old_name, new_name=new_name, files={});
+    }
+
+    # How many bytes longer a text gets with each edit.
+    fn growth(self) -> int {
+        return self.new_name.byte_len() - self.old_name.byte_len();
+    }
+
+    # How long a text of `length` bytes is after so many edits.
+    pub fn length_after(self, length: int, count: int) -> int {
+        return length + count * self.growth();
+    }
+
+    # Adds the edits of the file `id`, which has the text `text` and the old name at `starts`.
+    pub fn add(self, id: str, text: str, starts: list<int>) {
+        let raw = text.encode();
+        let out = bytes();
+        let mut done = 0;
+        for start in starts {
+            out.extend(raw[done:start]);
+            out.extend(self.new_name);
+            done = start + self.old_name.byte_len();
+        }
+        out.extend(raw[done:]);
+        self.files[id] = FileEdits(starts=starts, before=text, after=out.decode_lossy());
+    }
+
+    # Where the byte `at` in the new text of the file `id` was before. Within a name that is
+    # another one now, that is where the old one began.
+    pub fn back(self, id: str, at: int) -> int {
+        let file = self.files.get(id);
+        if file is None {
+            return at;
+        }
+        let growth = self.growth();
+        # How many edits begin at `at` or before it.
+        let mut low = 0;
+        let mut high = len(file.starts);
+        while low < high {
+            let middle = (low + high) // 2;
+            if file.starts[middle] + middle * growth <= at {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        if low == 0 {
+            return at;
+        }
+        let start = file.starts[low - 1];
+        let is_in = at < start + (low - 1) * growth + self.new_name.byte_len();
+        return if is_in { start } else { at - low * growth };
+    }
+
+    # Whether every edit is one of the old name, and each of them after the last one. If not,
+    # there is a mistake in this server.
+    pub fn is_sound(self) -> bool {
+        let old = self.old_name.encode();
+        for id in self.files {
+            let raw = self.files[id].before.encode();
+            let mut end = 0;
+            for start in self.files[id].starts {
+                if start < end or raw[start:start + len(old)] != old {
+                    return False;
+                }
+                end = start + len(old);
+            }
+            if end == 0 {
+                return False;
+            }
+        }
+        return True;
+    }
+
+    # ---- Whether they can be made ----
+
+    # Why no editor may make these edits, or `None` if nothing is in the way. This asks the disk
+    # about every open document, and about every file that is to change. `known` tells which
+    # files the programs have loaded that are not open: device and inode by `Document.id()`.
+    pub fn obstacle(self, docs: Documents, known: dict<str, tuple<str, str>>) -> Obstacle | None {
+        if len(self.files) == 0 {
+            return None;
+        }
+        let moved = moved_document(docs);
+        if moved is not None {
+            return moved;
+        }
+        let targets: dict<tuple<str, str>, str> = {};
+        for id in sorted(self.files.keys()) {
+            if not id.startswith("/") {
+                # A document that is no file has nothing but its text.
+                continue;
+            }
+            let why = other_window(docs, id);
+            if why is not None {
+                return obstacle(f"{docs.shown(id)} {why}");
+            }
+            match nofollow.probe_write(id) {
+                WriteResult.Writable(dev=dev, ino=ino) => { targets[(dev, ino)] = id; }
+                WriteResult.ReadOnly => { return obstacle(f"{docs.shown(id)} cannot be written"); }
+                WriteResult.Error(why=why) => {
+                    return obstacle(f"{docs.shown(id)} cannot be written: {why}");
+                }
+                WriteResult.Missing => {
+                    # A new document that was not saved yet. Any other file was there just now.
+                    if id not in docs.by_id {
+                        return obstacle(f"{docs.shown(id)} is not there any more");
+                    }
+                }
+            }
+        }
+        return other_path(docs, known, targets);
+    }
+
+    # ---- The answer ----
+
+    # Writes the result of the request. `with_versions` is whether the client can be told which
+    # version of a document an edit is for.
+    pub fn write(self, out: Answer, docs: Documents, with_versions: bool) {
+        let ids: dict<str, str> = {};
+        for id in self.files {
+            ids[uri_of(docs, id)] = id;
+        }
+        out.begin_object();
+        out.key(if_versions(with_versions));
+        if with_versions { out.begin_array(); } else { out.begin_object(); }
+        for uri in sorted(ids.keys()) {
+            if with_versions {
+                self.write_document(out, uri, docs.by_uri.get(uri));
+            } else {
+                out.name(uri);
+            }
+            self.write_edits(out, self.files[ids[uri]]);
+            if with_versions {
+                out.end_object();
+            }
+        }
+        if with_versions { out.end_array(); } else { out.end_object(); }
+        out.end_object();
+    }
+
+    fn write_document(self, out: Answer, uri: str, document: Document | None) {
+        out.begin_object();
+        out.key("textDocument");
+        out.begin_object();
+        out.str_at("uri", uri);
+        let version: int | None = if document is None { None } else { document.version };
+        if version is None {
+            out.key("version");
+            out.null();
+        } else {
+            out.int_at("version", version);
+        }
+        out.end_object();
+        out.key("edits");
+    }
+
+    fn write_edits(self, out: Answer, file: FileEdits) {
+        let lines = LineIndex.new(file.before.encode());
+        out.begin_array();
+        for start in file.starts {
+            if out.is_over() {
+                return;
+            }
+            out.begin_object();
+            out.range_at("range", lines, start, start + self.old_name.byte_len());
+            out.str_at("newText", self.new_name);
+            out.end_object();
+        }
+        out.end_array();
+    }
+}
+
+fn if_versions(with_versions: bool) -> str {
+    return if with_versions { "documentChanges" } else { "changes" };
+}
+
+# What an editor calls the file `id`. If it is open, there is one document only.
+fn uri_of(docs: Documents, id: str) -> str {
+    let known = docs.by_id.get(id);
+    return if known is None { uris.from_path(id) } else { known[0] };
+}
+
+# The first open document that is not the file that it was, or nobody can tell whether it is. It
+# has the text of one file, and may be saved to another one, so it does not matter whether
+# there is an edit in it.
+fn moved_document(docs: Documents) -> Obstacle | None {
+    for uri in docs.by_uri {
+        let document = docs.by_uri[uri];
+        if not uris.is_file(uri) {
+            continue;
+        }
+        let key = docs.key_now(document);
+        if key is None or document.key is None {
+            return obstacle(f"cannot tell which file {docs.name_of(document)} is");
+        }
+        # With the same key it is in the same folder as well.
+        if key != document.key {
+            let why = f"{docs.name_of(document)} now leads to another file; try again";
+            return Obstacle(why=why, has_moved=True);
+        }
+    }
+    return None;
+}
+
+# Why the file `id` is not in one window, or in none. One of two would keep its old text, and
+# the last to be saved would win. That a file which is not open is still at its path is known:
+# the programs that have it were compared with the disk just now.
+fn other_window(docs: Documents, id: str) -> str | None {
+    let open = docs.by_id.get(id);
+    if open is None {
+        return if uris.from_path(id) in docs.by_uri { "is open as another file" } else { None };
+    }
+    return if len(open) > 1 { "is open in more than one window" } else { None };
+}
+
+# Why one of the `targets`, the files to change by device and inode, may have another path. An
+# editor would change one of two that are the same file, and show the other one as it was.
+fn other_path(
+    docs: Documents,
+    known: dict<str, tuple<str, str>>,
+    targets: dict<tuple<str, str>, str>,
+) -> Obstacle | None {
+    if len(targets) == 0 {
+        return None;
+    }
+    let ids = [id for id in known];
+    for id in docs.by_id {
+        if id.startswith("/") {
+            ids.append(id);
+        }
+    }
+    for id in sorted(ids) {
+        let mut at = known.get(id);
+        if at is None {
+            match nofollow.identity_of(id) {
+                FileIdentity.At(dev=dev, ino=ino) => { at = (dev, ino); }
+                # A new document, or one whose file was removed. Saving it makes a new one.
+                FileIdentity.Missing => { continue; }
+                FileIdentity.Unknown(why=why) => {
+                    return obstacle(f"cannot tell whether {docs.shown(id)} is the same file: {why}");
+                }
+            }
+        }
+        if at is not None {
+            let same = targets.get(at, id);
+            if same != id {
+                return obstacle(f"{docs.shown(same)} can also be reached as {docs.shown(id)}");
+            }
+        }
+    }
+    return None;
+}

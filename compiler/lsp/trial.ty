@@ -18,6 +18,7 @@ import lsp.diagnostics.FileTable;
 import lsp.documents.Document;
 import lsp.documents.Documents;
 import lsp.ledger.Ledger;
+import lsp.positions.PlaceIndex;
 import lsp.snapshot;
 import lsp.uri as uris;
 import lsp.work.Root;
@@ -54,6 +55,18 @@ impl World {
         }
         let text = self.docs.texts.get(name);
         return if text is None { self.ledger.disk_text(name) } else { text };
+    }
+
+    # How a message to the user calls the byte `at` of the file `name`, counted from 1 as the
+    # command line does.
+    pub fn place_shown(self, name: str, at: int) -> str {
+        let text = self.text_of(name);
+        let shown = self.docs.shown(name);
+        if text is None {
+            return shown;
+        }
+        let (line, column) = PlaceIndex.new(text.encode()).place(at);
+        return f"{shown}:{line}:{column}";
     }
 
     # The roots that have loaded it.

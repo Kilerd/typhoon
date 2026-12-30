@@ -13,6 +13,7 @@ import lsp.tests_support.want_text;
 import lsp.tests_tasks.answer_of;
 import lsp.tests_tasks.ask_uses;
 import lsp.tests_tasks.show_uses;
+import lsp.tests_tasks.step_until;
 import lsp.tests_tasks.uses;
 import lsp.trial.Names;
 import lsp.trial.Trial;
@@ -44,23 +45,6 @@ fn all_of(play: Play) -> str {
         out.append(session.ledger.sent[uri]);
     }
     return "\n".join(out + session.outbox + [f"{session.suspect_since is None}"]);
-}
-
-fn stage_of(play: Play) -> str {
-    match play.session.tasks.items[0].work {
-        TaskWork.References(asked) => { return asked.stage.name; }
-        TaskWork.Done => { return ""; }
-    }
-}
-
-# Does steps until the first request is at `stage`, and has not begun with that.
-fn step_until(play: Play, stage: str) {
-    for _ in range(100) {
-        if play.session.tasks.items[0].attempt.revision is not None and stage_of(play) == stage {
-            return;
-        }
-        let _ = play.session.step_task(0);
-    }
 }
 
 # The files are only asked for before and after, so they may be gone in between, and nothing that
@@ -174,7 +158,7 @@ fn chosen(play: Play, name: str, mark: str) -> str {
                 out = f"{all}, exact {wanted.is_exact}, {len(roots)} programs, in {' '.join(sorted(files))}";
             }
         }
-        TaskWork.Done => {}
+        _ => {}
     }
     let _ = answer_of(play);
     return out;
@@ -238,7 +222,7 @@ fn unnoticed(files: Files) -> Result<None, str> {
     step_until(play, "Collect");
     match play.session.tasks.items[0].work {
         TaskWork.References(asked) => { asked.held.entries = 0; }
-        TaskWork.Done => {}
+        _ => {}
     }
     files.remove("late.ty")?;
     return want_text(show_uses(play, answer_of(play)), all.replace("late.ty 2:17 far\n", ""), "a reason that is out of date");
@@ -270,7 +254,7 @@ fn restless(files: Files) -> Result<None, str> {
     let mut is_there = False;
     let mut steps = 0;
     while len(session.tasks.items) == 2 {
-        if session.tasks.items[0].attempt.checks_left is None or stage_of(play) == "Answer" {
+        if session.tasks.items[0].attempt.checks_left is None or session.tasks.items[0].work.stage() == "references Answer" {
             if is_there { files.remove("late.ty")?; } else { files.write("late.ty", MAIN)?; }
             is_there = not is_there;
         }

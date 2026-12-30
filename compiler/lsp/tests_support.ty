@@ -102,6 +102,11 @@ impl Files {
         return run_tool("ln", ["-s", target, self.path(name)]);
     }
 
+    # Gives the file `name` a second path.
+    pub fn hard_link(self, name: str, other: str) -> Result<None, str> {
+        return run_tool("ln", [self.path(name), self.path(other)]);
+    }
+
     pub fn make_dir(self, name: str) -> Result<None, str> {
         let made = fs.create_dir_all(self.path(name));
         return if made is Err { Err(made.message()) } else { Ok(None) };

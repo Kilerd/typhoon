@@ -23,6 +23,8 @@ import lsp.protocol;
 import lsp.protocol.Message;
 import lsp.protocol.RequestId;
 import lsp.references.References;
+import lsp.rename.Rename;
+import lsp.rename_rules;
 import lsp.requests;
 import lsp.requests.Features;
 import lsp.session.Session;
@@ -53,6 +55,7 @@ struct Server {
     features: Features
     # As in `Options`.
     with_markdown: bool
+    with_document_changes: bool
     outline: Form
     session: Session
     turns: Turns
@@ -75,8 +78,9 @@ impl Server {
             state=State.Created,
             exit_code=None,
             debug=transport.wants_debug(),
-            features=Features(with_contents=False),
+            features=Features(with_contents=False, with_prepare=False),
             with_markdown=False,
+            with_document_changes=False,
             outline=Form(is_nested=False, kinds=Kinds.new([])),
             session=no_session(),
             turns=Turns.new(),
@@ -204,6 +208,8 @@ impl Server {
             "textDocument/hover" | "textDocument/definition" => { self.answer(id, method, params); }
             "textDocument/documentSymbol" => { self.symbols(id, params); }
             "textDocument/references" => { self.find_references(id, params); }
+            "textDocument/prepareRename" => { self.prepare_rename(id, params); }
+            "textDocument/rename" => { self.rename(id, params); }
             "workspace/textDocumentContent" => { self.std_text(id, params); }
             _ => {}
         }
@@ -240,8 +246,9 @@ impl Server {
             return;
         }
         self.state = State.Running;
-        self.features = Features(with_contents=given.with_contents);
+        self.features = Features(with_contents=given.with_contents, with_prepare=given.with_prepare);
         self.with_markdown = given.with_markdown;
+        self.with_document_changes = given.with_document_changes;
         self.outline = given.outline;
         self.session = Session.new(given.folders, given.project, given.with_related, given.with_version);
         self.session.notes = given.notes;
@@ -373,19 +380,29 @@ impl Server {
         self.send(protocol.error_message(id, protocol.INVALID_PARAMS, why));
     }
 
-    # Answers a question about the name at a place, `method`.
-    fn answer(self, id: RequestId, method: str, params: JsonValue) {
+    # The document and the position in it that a request is about, unless it was answered with
+    # an error.
+    fn asked_place(self, id: RequestId, params: JsonValue) -> tuple<Document, Position> | None {
         let place = requests.place_in(params);
         if place is Err {
             self.refuse(id, place);
-            return;
+            return None;
         }
-        let (uri, position) = place;
-        let document = self.session.docs.by_uri.get(uri);
+        let document = self.session.docs.by_uri.get(place[0]);
         if document is None {
             self.refuse(id, "the document is not open");
+            return None;
+        }
+        return (document, place[1]);
+    }
+
+    # Answers a question about the name at a place, `method`.
+    fn answer(self, id: RequestId, method: str, params: JsonValue) {
+        let asked = self.asked_place(id, params);
+        if asked is None {
             return;
         }
+        let (document, position) = asked;
         let now = time.monotonic_ns();
         let w = protocol.begin_result(id);
         if method == "textDocument/hover" {
@@ -401,9 +418,8 @@ impl Server {
 
     # Asks where the name at a place is used. That takes some time, so it waits.
     fn find_references(self, id: RequestId, params: JsonValue) {
-        let place = requests.place_in(params);
-        if place is Err {
-            self.refuse(id, place);
+        let place = self.asked_place(id, params);
+        if place is None {
             return;
         }
         let with_declaration = requests.wants_declaration(params);
@@ -416,14 +432,48 @@ impl Server {
     }
 
     # Lets a request about a place in a document wait. `wrong` as in `TaskQueue.add`.
-    fn let_wait(self, id: RequestId, place: tuple<str, Position>, asked: TaskWork, wrong: str | None) {
-        let document = self.session.docs.by_uri.get(place[0]);
-        if document is None {
-            self.refuse(id, "the document is not open");
+    fn let_wait(self, id: RequestId, place: tuple<Document, Position>, asked: TaskWork, wrong: str | None) {
+        let task = Task.new(id, place[0].uri, place[1], asked);
+        self.session.tasks.add(task, wrong, self.session.outbox);
+        self.flush();
+    }
+
+    # Asks for the edits that give the name at a place another one, which takes even longer.
+    fn rename(self, id: RequestId, params: JsonValue) {
+        let place = self.asked_place(id, params);
+        if place is None {
             return;
         }
-        let task = Task.new(id, document.uri, place[1], asked);
-        self.session.tasks.add(task, wrong, self.session.outbox);
+        let name = requests.new_name_in(params);
+        if name is Err {
+            self.refuse(id, name);
+            return;
+        }
+        let asked = Rename.new(name, self.with_document_changes);
+        self.let_wait(id, place, TaskWork.Rename(asked), rename_rules.bad_name(name));
+    }
+
+    # Answers whether the name at a place can get another one, as far as that can be told at once.
+    # If it can, that is where the name is, for the user to change it there.
+    fn prepare_rename(self, id: RequestId, params: JsonValue) {
+        let place = self.asked_place(id, params);
+        if place is None {
+            return;
+        }
+        let (document, position) = place;
+        let found = self.session.renamable(document, position, time.monotonic_ns());
+        let w = protocol.begin_result(id);
+        if found is None {
+            w.null();
+        } else {
+            let (_, start, end) = found.name.span;
+            w.begin_object();
+            ledger.write_range(w, found.lines, start, end);
+            w.field_str("placeholder", document.text.encode()[start:end].decode_lossy());
+            w.end_object();
+        }
+        self.send(protocol.finish(w));
+        # There may have been a check.
         self.flush();
     }
 

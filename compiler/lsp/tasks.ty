@@ -2,10 +2,19 @@
 # so that the input and the checks have their turns in between. Only the first one has got
 # anywhere: the others do not take up more than their places.
 
+import lsp.answer.Answer;
+import lsp.documents.Document;
+import lsp.edits.Obstacle;
+import lsp.held;
+import lsp.held.Held;
 import lsp.positions.Position;
 import lsp.protocol;
 import lsp.protocol.RequestId;
+import lsp.references.Progress;
 import lsp.references.References;
+import lsp.rename.Rename;
+import lsp.trial.World;
+import lsp.work.Root;
 
 # So many can wait.
 pub const MAX_TASKS: int = 64;
@@ -70,6 +79,11 @@ pub union TaskWork {
     # It is not there any more.
     Done
     References(References)
+    Rename(Rename)
+}
+
+fn cost(kept: Held) -> str {
+    return f"{held.MAX_ENTRIES - kept.entries} entries, {held.MAX_BYTES - kept.bytes} bytes";
 }
 
 impl TaskWork {
@@ -78,7 +92,52 @@ impl TaskWork {
         match self {
             TaskWork.Done => { return TaskWork.Done; }
             TaskWork.References(work) => { return TaskWork.References(work.again()); }
+            TaskWork.Rename(work) => { return TaskWork.Rename(work.again()); }
         }
+    }
+
+    # The next step, for the log.
+    pub fn stage(self) -> str {
+        match self {
+            TaskWork.Done => { return "nothing"; }
+            TaskWork.References(work) => { return f"references {work.stage.name}"; }
+            TaskWork.Rename(work) => { return f"rename {work.phase.name}"; }
+        }
+    }
+
+    # How much it keeps, for the log.
+    pub fn cost(self) -> str {
+        match self {
+            TaskWork.Done => { return "nothing"; }
+            TaskWork.References(work) => { return cost(work.held); }
+            TaskWork.Rename(work) => { return cost(work.held); }
+        }
+    }
+
+    # Does the next step for the name at `position` of `document`, about which `root` is asked if
+    # there is one.
+    pub fn step(self, world: World, document: Document, position: Position, root: Root | None) -> Progress {
+        match self {
+            TaskWork.Done => { return Progress.Failed("the request is over"); }
+            TaskWork.References(work) => { return work.step(world, document, position, root); }
+            TaskWork.Rename(work) => { return work.step(world, document, position, root); }
+        }
+    }
+
+    # Writes the result, or returns why there is none. `inodes` as in `Look`.
+    pub fn write(
+        self,
+        out: Answer,
+        world: World,
+        document: Document,
+        inodes: dict<str, tuple<str, str>>,
+    ) -> Obstacle | None {
+        match self {
+            TaskWork.Done => {}
+            TaskWork.References(work) => { work.write(out, world, document); }
+            TaskWork.Rename(work) => { return work.write(out, world, inodes); }
+        }
+        return None;
     }
 }
 

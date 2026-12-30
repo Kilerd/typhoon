@@ -18,6 +18,7 @@ import loader.frozen_tests;
 import loader.tests as loader_tests;
 import lsp.change_tests;
 import lsp.definition_tests;
+import lsp.edits_tests;
 import lsp.json_tests;
 import lsp.link_tests;
 import lsp.look_tests;
@@ -25,6 +26,8 @@ import lsp.order_tests;
 import lsp.outline_tests;
 import lsp.query_tests as lsp_query_tests;
 import lsp.references_tests;
+import lsp.rename_rules_tests;
+import lsp.rename_tests;
 import lsp.session_tests;
 import lsp.task_tests;
 import lsp.tests as lsp_tests;
@@ -548,6 +551,9 @@ fn run_self_test() {
     outline_tests.run_lsp_outline_self_test();
     task_tests.run_lsp_task_self_test();
     references_tests.run_lsp_references_self_test();
+    rename_rules_tests.run_lsp_rename_rules_self_test();
+    rename_tests.run_lsp_rename_self_test();
+    edits_tests.run_lsp_edits_self_test();
     trial_tests.run_lsp_trial_self_test();
     print("bootstrap self-test ok");
 }
