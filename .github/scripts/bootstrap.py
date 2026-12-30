@@ -23,7 +23,8 @@ The script requires that
   2. stage2 and stage3 are the same executable (Linux only; elsewhere, or with
      `--observe-binary`, the hashes are reported without being required);
   3. stage1, stage2 and stage3 pass their own `--self-test`, stage1 also under
-     the GC pressure mode of the runtime;
+     the GC pressure mode of the runtime, and stage3 in an empty directory, as
+     for somebody who has downloaded a release and not the sources;
   4. stage1 and stage2 pass the whole native golden suite, and so do the
      programs stage2 builds when they run under the GC pressure mode;
   5. stage2 passes the native integration tests: the command line, servers,
@@ -1050,10 +1051,23 @@ class Bootstrap:
             runs.append((f"{stage} --self-test under GC stress", GC_STRESS, timeouts.self_test_stress))
         for name, extra, timeout in runs:
             argv = [str(self.compiler(stage)), "--self-test"]
-            seconds, log = self.command(name, argv, timeout, {**SELF_TEST_HEAP, **extra})
+            extra = {**SELF_TEST_HEAP, **extra}
+            if stage == "stage3":
+                seconds, log = self.away_from_sources(name, argv, timeout, extra)
+            else:
+                seconds, log = self.command(name, argv, timeout, extra)
             if log.splitlines()[-1:] != [SELF_TEST_OK]:
                 raise BootstrapError(f"{name} did not print `{SELF_TEST_OK}`", failure_excerpt(log))
             self.passed(name, "ok", seconds)
+
+    def away_from_sources(self, name: str, argv: list[str], timeout: float, extra: dict[str, str]) -> tuple[float, str]:
+        """`command` in an empty directory. A setting that is relative still
+        means what it means in the repository."""
+        for setting in ("TYPHOON_GC_LIB", "TYPHOON_GC_LIB_DIR"):
+            if self.env.get(setting):
+                extra = {**extra, setting: str(self.config.root / self.env[setting])}
+        with tempfile.TemporaryDirectory(prefix="typhoon-self-test-") as directory:
+            return self.command(name, argv, timeout, extra, cwd=Path(directory))
 
     def compare_ir(self, left: str, right: str, required: bool = True) -> None:
         names = (f"{left}.ll", f"{right}.ll")
@@ -1118,17 +1132,24 @@ class Bootstrap:
         return passed
 
     def command(
-        self, name: str, argv: list[str], timeout: float, extra: dict[str, str] | None = None, stdin: Path | None = None
+        self,
+        name: str,
+        argv: list[str],
+        timeout: float,
+        extra: dict[str, str] | None = None,
+        stdin: Path | None = None,
+        cwd: Path | None = None,
     ) -> tuple[float, str]:
-        """Runs `argv` in the repository with its output in a log of its own;
-        returns the seconds it took and that output. It reads the file `stdin`, or
-        nothing."""
+        """Runs `argv` in the repository, or in `cwd`, with its output in a log of
+        its own; returns the seconds it took and that output. It reads the file
+        `stdin`, or nothing."""
         path = self.config.work_dir / "logs" / log_name(name)
         say(f"{name} ...")
         start = time.monotonic()
         with reporting(f"{name}: cannot write {path}"), path.open("wb") as out:
             with open(stdin or os.devnull, "rb") as source:
-                code = run_process(argv, self.config.root, {**self.env, **(extra or {})}, out, timeout, source)
+                env = {**self.env, **(extra or {})}
+                code = run_process(argv, cwd or self.config.root, env, out, timeout, source)
         seconds = time.monotonic() - start
         log = read_output(name, path).decode("utf-8", errors="replace")
         if code == 0:
@@ -1324,8 +1345,9 @@ def expect(condition: object, message: object = "") -> None:
 # Stands in for every stage. It "builds" by copying itself, so that all stages
 # are the same file until `plan`, a shell snippet, says otherwise.
 FAKE_COMPILER = r"""#!/bin/sh
-me=${0##*/}
-echo "$me $1 stress=${TYPHOON_GC_STRESS-} heap=${GC_MAXIMUM_HEAP_SIZE-} dont_gc=${GC_DONT_GC-}" >> "$FAKE_DIR/calls"
+me=${0##*/} away=
+test -f compiler/main.ty || away=" away"
+echo "$me $1 stress=${TYPHOON_GC_STRESS-} heap=${GC_MAXIMUM_HEAP_SIZE-} dont_gc=${GC_DONT_GC-}$away" >> "$FAKE_DIR/calls"
 test -f "$TYPHOON_RUNTIME_LIB" || exit 90
 gc=${TYPHOON_GC_LIB:-${TYPHOON_GC_LIB_DIR:+$TYPHOON_GC_LIB_DIR/libgc.a}}
 test ! -d "$gc" || gc=$gc/libgc.a
@@ -1382,7 +1404,7 @@ stage1 build stress= heap= dont_gc=
 stage2 --self-test stress= heap=2G dont_gc=
 stage2 emit-ir stress= heap= dont_gc=
 stage2 build stress= heap= dont_gc=
-stage3 --self-test stress= heap=2G dont_gc=
+stage3 --self-test stress= heap=2G dont_gc= away
 stage3 emit-ir stress= heap= dont_gc=
 {CARGO_CALL} golden --no-run required= stage= stress= compiler_stress= pid_ns=1
 {CARGO_CALL} golden required=1 stage=stage1 stress= compiler_stress= pid_ns=1
@@ -1842,6 +1864,9 @@ def test_passing_run(fixture: Fixture) -> None:
 
     fixture.passes(golden=False)
     expect("cargo" not in fixture.calls(), fixture.calls())
+    # What is relative to the repository is found from anywhere else, too.
+    for name, value in (("TYPHOON_GC_LIB", GC_LIBRARY), ("TYPHOON_GC_LIB_DIR", ".")):
+        fixture.passes(golden=False, env={**fixture.config.env, name: value})
 
 
 def test_ir_differences(fixture: Fixture) -> None:

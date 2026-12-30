@@ -354,7 +354,7 @@ pub fn has_sources(what: str) -> bool {
     if fs.is_file("compiler/main.ty") {
         return True;
     }
-    print(f"{what} was not tested with real programs: the sources of the compiler are not here");
+    print(f"not tested with real programs, as the sources of the compiler are not here: {what}");
     return False;
 }
 

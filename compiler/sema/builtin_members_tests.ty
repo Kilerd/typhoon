@@ -261,10 +261,6 @@ fn test_that_it_is_seen() {
 fn test_nothing_else() {
     let std = StdSources.production();
     let words = vocabulary();
-    if len(words) == 0 {
-        print("the builtin members were not tested: the sources of the compiler are not here");
-        return;
-    }
     tests.check_true(len(words) > 150 and "append" in words, f"{len(words)} names");
     let wrong: list<str> = [];
     for owner in owners() {
@@ -282,7 +278,7 @@ fn test_nothing_else() {
 pub fn run() {
     test_members();
     test_that_it_is_seen();
-    if env.get("TYPHOON_GC_STRESS") is None {
+    if env.get("TYPHOON_GC_STRESS") is None and tests.has_sources("the builtin members") {
         test_nothing_else();
     }
 }
