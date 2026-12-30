@@ -144,12 +144,19 @@ fn opened(files: Files) -> Result<None, str> {
             ("import late.more.nothing.█", ""),
         ])?;
     # A directory that is gone since the one above was listed, and yet a file in it is open.
-    let search = Search(files=files_of(play, files.root), found=Candidates.new([]), is_partial=False);
+    let search = Search(files=files_of(play, files.root), found=Candidates.new([]));
     let late = files.path("late");
-    want(len(search.entries(Level(dir=late, key=late, is_on_disk=False))) == 2, "what is open")?;
-    want(not search.is_partial, "nobody has asked the disk")?;
-    want(len(search.entries(Level(dir=late, key=late, is_on_disk=True))) == 2, "what is open still")?;
-    return want(search.is_partial, "there may have been more");
+    let open = search.listing(Level(dir=late, key=late, is_on_disk=False));
+    want(len(open.entries) == 2 and not open.is_unknown, "what is open, and nobody has asked the disk")?;
+    let gone = search.listing(Level(dir=late, key=late, is_on_disk=True));
+    want(len(gone.entries) == 2 and gone.is_unknown, "what is open still, and there may have been more")?;
+    # The same on the way to what is asked about.
+    for base in [["more"], ["more", "e"]] {
+        let found = Candidates.new([]);
+        imports.complete(found, files_of(play, files.root), late, base);
+        want(found.is_incomplete and found.count() == 1, f"below {base} in a directory that is gone")?;
+    }
+    return Ok(None);
 }
 
 # Links that lead somewhere, nowhere, and out of the project.
@@ -184,9 +191,87 @@ fn links(files: Files) -> Result<None, str> {
     want_text(told_in_file(play, "in/main.ty", "import broken.█").text(), "…", "what is behind it")?;
     want_text(told_in_file(play, "in/main.ty", "import link.█").text(), "a", "what is next to it")?;
     files.remove("in/broken")?;
+    # A file or an open one has the same name, and yet something is missing.
+    files.write("in/a.ty", "pub fn ok() {}\n")?;
+    files.link("in/a", "nowhere")?;
+    check_all(play, "in/main.ty", [
+            ("import a.█", "ok …"),
+            ("import a.b.█", "…"),
+            ("import other.█", "a"),
+            ("import other.b.█", ""),
+            ("import link.█", "a"),
+            ("import nothing.█", ""),
+        ])?;
+    play.session.docs.texts[files.path("in/a/b.ty")] = "pub fn open() {}\n";
+    check_all(play, "in/main.ty", [("import a.█", "b ok …"), ("import a.b.█", "open …")])?;
+    let _ = play.session.docs.texts.pop(files.path("in/a/b.ty"));
+    files.remove("in/a")?;
+    # Nobody can import from a directory of this name, so it is not missed.
+    files.link("in/match", "nowhere")?;
+    check_all(play, "in/main.ty", [("import █", "a link other real std")])?;
+    files.remove("in/match")?;
+    files.remove("in/a.ty")?;
     files.link("in/broken.ty", "nowhere.ty")?;
     let read = told_in_file(play, "in/main.ty", "import broken.█");
     return want_text(read.text(), "…", "a module that is a broken link");
+}
+
+# The document has other names as well, and it does not import itself under any of them.
+fn aliases(files: Files) -> Result<None, str> {
+    files.make([
+            "main.ty = pub fn f() {}",
+            "alias.ty -> main.ty",
+            "again.ty -> alias.ty",
+            "one.ty = pub fn one() {}",
+            "two.ty -> one.ty",
+            "dir/back.ty -> ../main.ty",
+            "dir/three.ty = pub fn three() {}",
+            "dir/main.ty = pub fn f() {}",
+            "same -> dir",
+            "self.ty = pub fn f() {}",
+        ])?;
+    let play = start(files, ["main.ty"]);
+    check_all(play, "main.ty", [
+            ("import █", "dir one same std two"),
+            ("import dir.█", "main three"),
+            ("import same.█", "main three"),
+            ("import alias.█", ""),
+            ("import two.█", "one"),
+        ])?;
+    let marked = "import █";
+    play.put("one.ty", 1, marked);
+    let _ = play.told();
+    return want_text(told_in_file(play, "one.ty", marked).text(), "again alias dir main same std …", "another one");
+}
+
+# What a module declares under a name that no path may have.
+fn names(files: Files) -> Result<None, str> {
+    files.make([
+            "a.ty = pub fn Eq() {}\npub fn ok() {}\npub struct Repr {}\npub const Self: int = 1;\npub fn self() {}",
+            "a/Ord.ty = pub fn f() {}",
+            "a/b.ty = pub fn f() {}",
+            "Eq/b.ty = pub fn f() {}",
+            "self/b.ty = pub fn f() {}",
+            "Self.ty = pub fn f() {}",
+        ])?;
+    let play = start(files, ["main.ty"]);
+    return check_all(play, "main.ty", [
+            ("import █", "a std"),
+            ("import a.█", "b ok"),
+            ("import a.Ord.█", ""),
+            ("import Eq.█", ""),
+            ("import Eq.b.█", ""),
+            ("import self.█", ""),
+            ("import Self.█", ""),
+            ("import std.Eq.█", ""),
+        ]);
+}
+
+# How often a text is read on disk for what comes after `base`, and what that is.
+fn reads(play: Play, base: list<str>) -> str {
+    let (found, files) = (Candidates.new([]), files_of(play, play.files.root));
+    imports.complete(found, files, play.files.root, base);
+    return " ".join([f"{files.disk.reads}"] + sorted([name for name in found.names]));
 }
 
 # `count` times `letter`.
@@ -218,8 +303,16 @@ fn large(files: Files) -> Result<None, str> {
             ("import huge.█", "…"),
             ("import link.█", "…"),
         ])?;
+    want_text(f"{reads(play, ['huge'])}, {reads(play, ['link'])}", "1, 1", "how often it is read")?;
     play.session.docs.texts[play.files.path("huge.ty")] = "pub fn small() {}\n";
     check_all(play, "main.ty", [("import huge.█", "small"), ("import link.█", "small")])?;
+    # Also if there would be something to find, and never on the way to something else.
+    play.session.docs.texts[play.files.path("full.ty")] = "pub fn other() {}\n";
+    for one in [("huge", "small"), ("link", "small"), ("full", "other"), ("whole", "other")] {
+        let (base, expected) = one;
+        want_text(reads(play, [base]), f"0 {expected}", f"how often `{base}` is read when it is open")?;
+    }
+    want_text(reads(play, ["over", "nothing"]), "0", "a module on the way")?;
     play.session.docs.texts[play.files.path("full.ty")] = full + "\n";
     return check_all(play, "main.ty", [("import full.█", "…")]);
 }
@@ -229,13 +322,15 @@ fn with_files(files: Files, test: int) -> Result<None, str> {
         0 => { return on_disk(files); }
         1 => { return opened(files); }
         2 => { return links(files); }
+        3 => { return aliases(files); }
+        4 => { return names(files); }
         _ => { return large(files); }
     }
 }
 
 pub fn run() {
     no_files();
-    let labels = ["modules on disk", "modules that are open", "links to modules", "large modules"];
+    let labels = ["modules on disk", "modules that are open", "links to modules", "links to the document", "names", "large modules"];
     for i in range(len(labels)) {
         let files = new_files(labels[i]);
         finish(files, with_files(files, i), labels[i]);

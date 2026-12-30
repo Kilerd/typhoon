@@ -43,6 +43,15 @@ pub struct Entry {
     is_on_disk: bool
 }
 
+# What is directly in a directory.
+pub struct Listing {
+    entries: dict<str, Entry>
+    # The names of links there that lead nowhere, or to where nobody may look.
+    left_out: list<str>
+    # Whether the disk has said nothing, so that there may be anything else.
+    is_unknown: bool
+}
+
 # The files that an `import` can lead to.
 pub struct Files {
     disk: ProjectDisk
@@ -74,28 +83,23 @@ fn stem_of(name: str) -> str | None {
 pub struct Search {
     files: Files
     found: Candidates
-    # Whether the disk did not say all of what is in the last directory.
-    is_partial: bool
 }
 
 impl Search {
-    # What is directly in `level`, and whether there may be more.
-    pub fn entries(self, level: Level) -> dict<str, Entry> {
+    pub fn listing(self, level: Level) -> Listing {
         let entries: dict<str, Entry> = {};
-        self.is_partial = False;
+        let mut left_out: list<str> = [];
+        let mut is_unknown = False;
         if level.is_on_disk {
-            let notes = len(self.files.disk.notes);
             let listed = self.files.disk.list(level.dir);
             if listed is Err {
-                self.is_partial = True;
+                is_unknown = True;
             } else {
                 for entry in listed {
                     let kind = if entry.kind == "D" { EntryKind.Dir } else { EntryKind.File };
                     entries[entry.name] = Entry(kind=kind, is_on_disk=True);
                 }
-            }
-            if len(self.files.disk.notes) > notes {
-                self.is_partial = True;
+                left_out = self.files.disk.left_out;
             }
         }
         for entry in provider.entries_below(self.files.opened, level.key) {
@@ -103,7 +107,7 @@ impl Search {
                 entries[entry.name] = Entry(kind=entry.kind, is_on_disk=False);
             }
         }
-        return entries;
+        return Listing(entries=entries, left_out=left_out, is_unknown=is_unknown);
     }
 
     # What is at `name` in `level`, without links, or `None` if that is not to be read.
@@ -129,15 +133,20 @@ impl Search {
 
     # The modules and directories that are in `level`.
     fn list_level(self, level: Level) {
-        let entries = self.entries(level);
-        self.found.is_incomplete = self.found.is_incomplete or self.is_partial;
+        let listing = self.listing(level);
+        let entries = listing.entries;
+        if listing.is_unknown or len([name for name in listing.left_out if is_segment(name)]) > 0 {
+            self.found.is_incomplete = True;
+        }
+        # A link next to the document may lead to it, too.
+        let own = self.files.disk.names_of(self.files.own, level.key);
         for name in entries {
             let stem = stem_of(name);
             if stem is None or entries[name].kind != EntryKind.File {
                 continue;
             }
             if stem is not None {
-                if is_segment(stem) and path_util.join(level.key, name) != self.files.own {
+                if is_segment(stem) and name not in own {
                     self.found.add(items.DECLARED, stem, kinds.ITEM_MODULE, Detail.Nothing);
                 }
             }
@@ -180,7 +189,7 @@ impl Search {
         # With a syntax error there may be less than what is meant.
         let module = parser_mod.parse_module(0, text, diag_types.DiagnosticBag.new());
         for item in module.items {
-            if items.is_public(item) {
+            if items.is_public(item) and is_segment(item.name().name) {
                 self.found.add_item(item, source);
             }
         }
@@ -194,9 +203,12 @@ impl Search {
         }
         let mut level = Level(dir=start, key=key, is_on_disk=True);
         for i in range(len(base)) {
-            let entries = self.entries(level);
+            let listing = self.listing(level);
+            let entries = listing.entries;
             let (dir, file) = (entries.get(base[i]), entries.get(base[i] + SUFFIX));
-            if dir is None and file is None and self.is_partial {
+            # There is something else then that this may lead to, also if a file has the name or
+            # one that is open is below it.
+            if listing.is_unknown or base[i] in listing.left_out {
                 self.found.is_incomplete = True;
             }
             if file is not None {
@@ -252,7 +264,11 @@ impl Search {
 # Adds what can come after the names `base` to `found`. The first of them is looked for in the
 # directory `start`, or nowhere for a document that is no file.
 pub fn complete(found: Candidates, files: Files, start: str | None, base: list<str>) {
-    let search = Search(files=files, found=found, is_partial=False);
+    # Such a path leads nowhere, whatever there is on disk.
+    if len([name for name in base if not is_segment(name)]) > 0 {
+        return;
+    }
+    let search = Search(files=files, found=found);
     if len(base) == 0 {
         found.add(items.DECLARED, "std", kinds.ITEM_MODULE, Detail.Nothing);
     } else if base[0] == "std" {

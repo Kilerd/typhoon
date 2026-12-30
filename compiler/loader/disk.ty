@@ -34,6 +34,10 @@ pub struct ProjectDisk {
     gone_key: str
     # What was left out of a listing, and why.
     notes: list<str>
+    # The names that were left out of the last one.
+    left_out: list<str>
+    # How often the text of a file was asked for, for tests.
+    reads: int
 }
 
 # Whether `name` can be a module, `a.ty`, or a directory of modules, `a`.
@@ -59,7 +63,15 @@ impl ProjectDisk {
     pub fn new(boundary: str) -> Self {
         let resolved: dict<str, str | None> = {};
         let notes: list<str> = [];
-        return ProjectDisk(boundary=boundary, resolved=resolved, gone="", gone_key="", notes=notes);
+        return ProjectDisk(
+            boundary=boundary,
+            resolved=resolved,
+            gone="",
+            gone_key="",
+            notes=notes,
+            left_out=[],
+            reads=0,
+        );
     }
 
     # The absolute `path` without links, or why it is not to be read.
@@ -101,8 +113,24 @@ impl ProjectDisk {
         return self.gone != "" and path_util.is_within(self.gone, path);
     }
 
+    # The names in the directory `dir` that are known to stand for the file `key`, which is a path
+    # without links: its own one, and the links to it that a listing has looked at.
+    pub fn names_of(self, key: str, dir: str) -> set<str> {
+        let names: set<str> = set();
+        for path in self.resolved {
+            if self.resolved[path] == key and path_util.parent(path) == dir {
+                names.add(path_util.file_name(path));
+            }
+        }
+        if path_util.parent(key) == dir {
+            names.add(path_util.file_name(key));
+        }
+        return names;
+    }
+
     # The text of the file at the absolute `path`.
     pub fn read(self, path: str) -> Result<str, str> {
+        self.reads += 1;
         if not path_util.is_within(self.boundary, path) {
             return Err(OUTSIDE);
         }
@@ -122,6 +150,7 @@ impl ProjectDisk {
 
     # The same if it has at most `limit` bytes, or `None` if it has more.
     pub fn read_at_most(self, path: str, limit: int) -> Result<str | None, str> {
+        self.reads += 1;
         if not path_util.is_within(self.boundary, path) {
             return Err(OUTSIDE);
         }
@@ -144,6 +173,7 @@ impl ProjectDisk {
     # What has the name of a module but cannot be read is a file too, so that an import
     # of it says why. Other names nobody can ask for, and links with such are left out.
     pub fn list(self, path: str) -> Result<list<ListEntry>, str> {
+        self.left_out = [];
         if not path_util.is_within(self.boundary, path) {
             return Err(OUTSIDE);
         }
@@ -191,6 +221,7 @@ impl ProjectDisk {
         }
         let why = if key is Err { key } else { BROKEN_LINK };
         self.notes.append(f"{path} is left out: {why}");
+        self.left_out.append(name);
         return "";
     }
 }
