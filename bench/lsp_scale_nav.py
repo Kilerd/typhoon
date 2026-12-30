@@ -25,6 +25,8 @@ Again only one thing is twice as large at a time:
     complete_file       functions before the one with the cursor, which are not checked
     complete_broken     functions with a mistake, in the file and in one that it imports
     complete_tuple      times that a tuple is put into another one twice
+    complete_brackets   brackets before the cursor that nobody has closed
+    complete_prefix     functions, and letters of the name that is written, which is longer than theirs
     complete_import     files in the directory that something is imported from
     mixed               programs, while other requests and changes on disk come in between
 
@@ -176,8 +178,9 @@ class Load:
     links: int = 0
     # What the server says if there is no answer.
     fails: str = ""
-    # For `COMPLETION`: all that can be written there and what that is, whether the server knows that
-    # this is all, and how it finds out.
+    # For `COMPLETION`: how much of the word is in front of the cursor, all that can be written there
+    # and what that is, whether the server knows that this is all, and how it finds out.
+    typed: int = 0
     offers: tuple[str, ...] = ()
     kind: int = 0
     is_whole: bool = True
@@ -604,6 +607,31 @@ def tuples(count: int) -> Load:
     )
 
 
+def brackets(count: int) -> Load:
+    """More than the parser takes, so there is no tree and nothing to find."""
+    before = f"fn last(s: int) {{ {'(' * count}s."
+    return Load(f"{count:,}", {"u.ty": before}, [], "u.ty", before, is_whole=False, work="0 loads, 0 parses, not checked")
+
+
+def prefix(count: int) -> Load:
+    """One of the names goes with what is written."""
+    long = "g" * (count + 1)
+    text = lines(count, lambda i: f"fn f{i}() {{}}") + f"fn {long}() {{}}\nfn last() {{ {long[:-1]} }}\n"
+    return Load(
+        f"{count:,}",
+        {"u.ty": text},
+        [],
+        "u.ty",
+        "fn last() { ",
+        word=long[:-1],
+        typed=count,
+        offers=(long,),
+        kind=FUNCTION_ITEM,
+        is_whole=False,
+        work="1 loads, 1 parses, not checked",
+    )
+
+
 def directory_of(count: int) -> Load:
     names = tuple(f"m{i}" for i in range(count))
     return Load(
@@ -640,6 +668,8 @@ CASES = [
     Case("complete_file", Completion(), long_file, (10_000,), (20_000,)),
     Case("complete_broken", Completion(), broken, (3_000,), (6_000,)),
     Case("complete_tuple", Completion(), tuples, (100,), (200,)),
+    Case("complete_brackets", Completion(), brackets, (50_000,), (100_000,)),
+    Case("complete_prefix", Completion(), prefix, (10_000,), (20_000,)),
     # With 10,000, the heap is still so small that each file costs less. From 20,000 on, all of them
     # cost the same.
     Case("complete_import", Completion(), directory_of, (20_000,), (40_000,)),
@@ -700,7 +730,9 @@ def run(
 
         def ask(document: str, before: str) -> tuple[float, dict]:
             about = {"textDocument": {"uri": (directory / document).as_uri()}}
-            params = about | {"position": load.position(document, before)} | question.params(load)
+            position = load.position(document, before)
+            position["character"] += load.typed
+            params = about | {"position": position} | question.params(load)
             begin = time.monotonic()
             answer = client.ask(question.method, params)
             return time.monotonic() - begin, answer
@@ -708,7 +740,7 @@ def run(
         checked = sum(ms for kind, what, ms in client.log_lines() if kind == "checked" or what == "settle")
         kept, seconds = (0, 0), []
         for document, before in [(load.document, load.before)] * asked + list(load.also):
-            known = len(client.steps())
+            known, said = len(client.steps()), len(client.log_lines())
             taken, answer = ask(document, before)
             if load.fails:
                 check_failure(answer, load)
@@ -721,7 +753,7 @@ def run(
             if expected is not None:
                 kept = check_kept(steps, expected)
             if load.work:
-                check_work(client.log_lines(), load.work)
+                check_work(client.log_lines()[said:], load.work)
         memory = lsp_scale.peak(client.child.pid)
         client.stop()
     searched = sum(ms for _, stage, _, _, ms in steps if stage == "Collect")
@@ -738,10 +770,10 @@ def check_kept(steps: list, expected: tuple[int, int]) -> tuple[int, int]:
 
 
 def check_work(steps: list[tuple[str, str, int]], expected: str) -> None:
-    """Whether the last thing that the server did was to find out what can be written, like this."""
-    done = steps[-1][1] if steps else "nothing"
-    if not done.startswith(f"completion, {expected}, "):
-        raise Failure(f"the log says '{done}', not '{expected}'")
+    """Whether all that the server did for a request was to find out what can be written, like this."""
+    done = [what for _, what, _ in steps]
+    if len(done) != 1 or not done[0].startswith(f"completion, {expected}, "):
+        raise Failure(f"the log says {done}, not '{expected}'")
 
 
 # ---- Everything at once ----

@@ -302,6 +302,8 @@ SMALL = {
     "complete_file": (3,),
     "complete_broken": (3,),
     "complete_tuple": (3,),
+    "complete_brackets": (3,),
+    "complete_prefix": (201,),
     "complete_import": (3,),
 }
 
@@ -312,7 +314,7 @@ NOT_REFUSED = ["anyway", "failed", "changed"]
 ALWAYS = ["twice", "nobody", "late", "silent"]
 MISCOUNTED = ["things", "bytes", "no log"]
 # With the names that can be written somewhere, and with what the log says about them.
-NOT_WRITTEN = ["whole", "more work", "no log"]
+NOT_WRITTEN = ["whole", "more work", "no log", "one log"]
 
 
 def faults_of(question, load, directory):
@@ -372,7 +374,9 @@ class Asking(WithScripts):
                     directory = self.directory / f"{case.name}-{fault}-{bool(why)}"
                     lsp_scale_nav.write(load, directory)
                     typhoon = self.fake(fault, why)
-                    return lambda: lsp_scale_nav.run(Deadline(20), typhoon, load, case.question, directory, 1)
+                    # Whether something is said about the second request is only seen if there is one.
+                    asked = 2 if fault == "one log" else 1
+                    return lambda: lsp_scale_nav.run(Deadline(20), typhoon, load, case.question, directory, asked)
 
                 faults = faults_of(case.question, load, self.directory)
                 self.assert_found(f"{case.name} {why}", {fault: tried(fault) for fault in faults})

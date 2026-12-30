@@ -68,6 +68,8 @@ class Fake:
         self.root = pathlib.Path()
         self.programs = 0
         self.has_trees = False
+        # How often somebody has asked what can be written.
+        self.offered = 0
         # The first rename among other things, until somebody tells about a change.
         self.late: int | None = None
 
@@ -107,17 +109,22 @@ class Fake:
         text, at = path.read_text(), params["position"]
         line = text.split("\n")[at["line"]]
         before, after = line[: at["character"]], line[at["character"] :]
+        typed = re.search(r"\w*$", before)[0]
+        start, before = len(before) - len(typed), before.removesuffix(typed)
         is_wrong = "let = " in text
         work = f"{1 + is_wrong} loads, 1 parses, checked"
         if before.startswith("import "):
             names, kind, work = [path.stem for path in (self.root / "d").iterdir()], 9, "0 loads, 0 parses, not checked"
+        elif "(((" in before:
+            names, kind, work = [], 0, "0 loads, 0 parses, not checked"
         elif not before.endswith("."):
             names, kind, work = re.findall(r"^fn (\w+)", text, re.MULTILINE), 3, "1 loads, 1 parses, not checked"
         elif "trait " in text:
             names, kind = re.findall(r"fn (\w+)\(self\)", text), 2
         else:
             names, kind = re.findall(r"^struct S { (\w+)", text, re.MULTILINE), 5
-        where = within(at["line"], at["character"], at["character"] + len(re.match(r"\w*", after)[0]))
+        where = within(at["line"], start, at["character"] + len(re.match(r"\w*", after)[0]))
+        shown = [name for name in sorted(names) if len(names) <= 200 or name.startswith(typed)][:200]
         items = [
             {
                 "label": name,
@@ -126,12 +133,13 @@ class Fake:
                 "sortText": f"{number:04}",
                 "textEdit": {"range": where, "newText": name},
             }
-            for number, name in enumerate(sorted(names)[:200])
+            for number, name in enumerate(shown)
         ]
-        is_incomplete = len(names) > 200 or is_wrong or " = (t0, t0)" in text
+        is_incomplete = len(names) > 200 or is_wrong or " = (t0, t0)" in text or "(((" in before
         if self.fault == "more work":
             work = "4 loads, 1 parses, checked"
-        if self.fault != "no log":
+        self.offered += 1
+        if self.fault != "no log" and not (self.fault == "one log" and self.offered > 1):
             log(f"did completion, {work}, {len(names)} names, {'in' * is_incomplete}complete, 4 ms")
         return {"isIncomplete": is_incomplete, "items": items}
 
