@@ -89,7 +89,10 @@ fn a_file_that_nobody_may_write_stays(compiler: &Compiler) {
     assert_eq!(ask(&mut client), all);
     client.stop();
     if is_root() {
-        println!("read-only files were tried as another user than root");
+        eprintln!(
+            "note: lsp_rename_disk/a_file_that_nobody_may_write_stays: root may write any file, so \
+             the server ran as another user"
+        );
     }
 }
 
@@ -122,6 +125,8 @@ fn one_file_with_two_links_stays(compiler: &Compiler) {
     assert_eq!(ask(&mut client), all);
     client.stop();
 }
+
+const APART_TEST: &str = "lsp_rename_disk/one_directory_at_two_places_stays";
 
 /// The ways in which a command may get a view of the file system for itself, where
 /// it can mount something.
@@ -160,7 +165,7 @@ fn one_directory_at_two_places_stays(compiler: &Compiler) {
         status.is_ok_and(|status| status.success())
     };
     let Some(prefix) = APART.iter().find(works) else {
-        println!("skipped: nothing can be mounted here");
+        eprintln!("note: left out {APART_TEST}: nothing can be mounted here");
         return;
     };
     let mut cmd = apart(prefix);
@@ -171,12 +176,12 @@ fn one_directory_at_two_places_stays(compiler: &Compiler) {
     let told = renamed(&mut client, &files, "one/main.ty", MAIN);
     assert_eq!(told, [TWO], "with {prefix:?}");
     client.stop();
-    println!("mounted with {prefix:?}");
+    eprintln!("note: {APART_TEST}: mounted with `{}`", prefix.join(" "));
 }
 
 #[cfg(not(target_os = "linux"))]
 fn one_directory_at_two_places_stays(_: &Compiler) {
-    println!("skipped: a directory can be mounted twice on Linux only");
+    eprintln!("note: left out {APART_TEST}: a directory can be mounted twice on Linux only");
 }
 
 fn mkfifo(path: &Path) {

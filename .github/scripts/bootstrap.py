@@ -228,6 +228,9 @@ RESULT_RE = re.compile(
     r"test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; "
     r"(\d+) measured; (\d+) filtered out(?:; finished in \d+(?:\.\d+)?s)?"
 )
+# What a test says about its host, for example that it was left out there. It may
+# come after the name of a test whose result is not known yet.
+NOTE_RE = re.compile(r"(?:test .*)?(note: .+)")
 
 
 class BootstrapError(Exception):
@@ -476,6 +479,12 @@ def cases_passed(test: str, log: str) -> int:
     if passed == 0:
         raise BootstrapError(f"the {test} suite ran no case")
     return passed
+
+
+def notes_in(log: str) -> list[str]:
+    """What the tests say about this host, at most forty lines of it."""
+    found = [NOTE_RE.fullmatch(line) for line in plain_text(log).split("\n")]
+    return [note[1] for note in found if note is not None][:40]
 
 
 def same_file(left: Path, right: Path) -> bool:
@@ -1103,6 +1112,8 @@ class Bootstrap:
         if cases not in (None, passed):
             raise BootstrapError(f"{name}: {passed} cases, but {cases} in the run before")
         self.passed(name, f"{passed} passed, 0 failed, 0 ignored", seconds)
+        for note in notes_in(log):
+            say(f"  {note}")
         return passed
 
     def command(
@@ -1545,14 +1556,14 @@ class Fixture:
     def run(self, plan: str = "", summary: Path | None = None, **changes: object) -> tuple[Report, BootstrapError | None]:
         self.set_plan(plan)
         report = Report()
-        stderr = io.StringIO()
+        stdout, stderr = io.StringIO(), io.StringIO()
         failure = None
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             try:
                 bootstrap(dataclasses.replace(self.config, **changes), report, summary)
             except BootstrapError as err:
                 failure = err
-        self.stderr = stderr.getvalue()
+        self.stdout, self.stderr = stdout.getvalue(), stderr.getvalue()
         return report, failure
 
     def passes(self, plan: str = "", **changes: object) -> Report:
@@ -1755,6 +1766,15 @@ def test_summary_of_cases() -> None:
         for count, test in enumerate(("golden", *NATIVE_TESTS), 1)
     )
     expect([cases_passed(test, log) for test in ("golden", *NATIVE_TESTS)] == [1, 2, 3], log)
+
+
+def test_notes() -> None:
+    log = "\r\n".join((
+        "note: left out a/b: \x1b[1mno\x1b[0m such thing", "test a/c ... note: d", "ok", "a note: e", "note:", "note: ",
+    ))  # fmt: skip
+    expect(notes_in(log) == ["note: left out a/b: no such thing", "note: d"], notes_in(log))
+    many = notes_in("\n".join(f"note: {number}" for number in range(100)))
+    expect(many == [f"note: {number}" for number in range(40)], many)
 
 
 def test_failure_excerpt() -> None:
@@ -1971,6 +1991,12 @@ def test_native_runs(fixture: Fixture) -> None:
     expect([result for _, result, _ in report.steps[-2:]] == [
         "7 passed, 0 failed, 0 ignored", "1 passed, 0 failed, 0 ignored",
     ], report.steps)  # fmt: skip
+    # What it says about the host comes after its result.
+    fixture.passes(on_native("native_integration", "echo 'note: left out a/b'"))
+    lines = fixture.stdout.splitlines()
+    at = lines.index("  note: left out a/b")
+    expect(lines[at - 1].startswith(f"{native_run('native_integration')}: 7 passed, "), lines)
+    expect(fixture.stdout.count("note:") == 1, lines)
 
 
 def test_inputs(fixture: Fixture) -> None:
@@ -3160,6 +3186,7 @@ def self_test() -> int:
         test_first_difference,
         test_shown_differences,
         test_summary_of_cases,
+        test_notes,
         test_failure_excerpt,
         test_settings,
         test_interrupted_wait,
