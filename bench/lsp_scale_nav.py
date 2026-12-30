@@ -323,6 +323,9 @@ def offset(text: str, lines: list[tuple[int, int]], at: dict) -> int:
     """The place in `text` that a message calls `at`, by its line and the UTF-16 units before it.
     A server may not name one that is none: a client would take another one."""
     line, units = at["line"], at["character"]
+    # `True` is a number as well, but not in JSON.
+    if type(line) is not int or type(units) is not int:
+        raise Failure(f"{at} has something else than whole numbers")
     if not 0 <= line < len(lines) or units < 0:
         raise Failure(f"{at} is no place in the text")
     start, end = lines[line]

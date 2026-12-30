@@ -82,6 +82,13 @@ fn ask(play: Play, rest: str, kept: Kept) {
     kept.tasks.append(play.session.tasks.items[0]);
 }
 
+# Lets the first request come to `stage`, and returns how many bytes of text it has by then.
+fn come_to(play: Play, stage: str) -> int {
+    tests_tasks.step_until(play, stage);
+    if not tests_tasks.is_at(play, stage) { panic(play.session.tasks.items[0].work.stage()); }
+    return cost(play.session.tasks.items[0])[1];
+}
+
 fn answer_all(play: Play) {
     while not play.session.tasks.is_empty() { let _ = play.session.step_task(0); }
 }
@@ -143,11 +150,11 @@ fn end(play: Play, kind: str, version: int, kept: Kept) {
         ask(play, if_refused(kind), kept);
         match kind {
             "cancelled" => {
-                tests_tasks.step_until(play, "Recheck");
+                come_with_texts(play);
                 session.tasks.cancel(RequestId.Num(1), session.outbox);
             }
             "changed" => {
-                tests_tasks.step_until(play, "Recheck");
+                come_with_texts(play);
                 play.put("p0.ty", version, MAIN);
             }
             _ => { answer_all(play); }
@@ -156,6 +163,12 @@ fn end(play: Play, kind: str, version: int, kept: Kept) {
     if len(session.outbox) != 1 or not is_right(kind, session.outbox[0]) { panic(f"{kind}: {session.outbox}"); }
     session.outbox.clear();
     check_all(play);
+}
+
+# Lets a rename come to where it has the new text of each program.
+fn come_with_texts(play: Play) {
+    let (bytes, programs) = (come_to(play, "Recheck"), len(play.session.jobs.roots));
+    if bytes < programs * MAIN.byte_len() { panic(f"{bytes} bytes for {programs} programs"); }
 }
 
 # `near` is there already, which only the last step finds out.
@@ -208,7 +221,7 @@ fn waiting(files: Files, count: int) {
     let kept = Kept(tasks=[]);
     let (before, names) = (in_use(small), marked(small));
     ask(play, "other", kept);
-    tests_tasks.step_until(play, "Locate");
+    let _ = come_to(play, "Locate");
     let start = in_use(small);
     # The step that finds out what the name means, and the first program.
     for _ in range(2) { let _ = play.session.step_task(0); }
@@ -233,7 +246,7 @@ fn closed(files: Files, count: int) {
     let (before, texts) = (in_use(small), marked(small));
     open_all(play, count);
     ask(play, "other", kept);
-    tests_tasks.step_until(play, "Plan");
+    let _ = come_to(play, "Plan");
     # One of these is the new name.
     tell("open texts", marked(small) - texts - 1);
     tell("open", in_use(small) - before);
@@ -283,7 +296,7 @@ fn meanings(files: Files, count: int) {
 
 # How many bytes the first step makes that asks what the name means.
 fn made_to_locate(play: Play) -> int {
-    tests_tasks.step_until(play, "Locate");
+    let _ = come_to(play, "Locate");
     let before = gc.probe_total_bytes();
     let _ = play.session.step_task(0);
     return gc.probe_total_bytes() - before;

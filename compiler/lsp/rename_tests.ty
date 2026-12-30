@@ -8,6 +8,7 @@ import lsp.held.Held;
 import lsp.recheck;
 import lsp.tasks.TaskWork;
 import lsp.tests_play.Play;
+import lsp.tests_play.all_told;
 import lsp.tests_play.start;
 import lsp.tests_support.Files;
 import lsp.tests_support.finish;
@@ -394,13 +395,15 @@ fn shared_code(files: Files) -> Result<None, str> {
     return want_text(renamed(play, "main.ty", "fn |startswith", "endswith"), "main.ty 2:13 startswith\nmain.ty 3:37 startswith", "for one type");
 }
 
+const EACH: str = "pub fn count(n: int) -> int { return n; }\npub fn each<T>(x: T) -> int { return count(x.count); }\n";
+const USES_EACH: str = "import util.each;\npub struct S { count: int }\nfn main() { print(each(S(count=1))); }\n";
+
 # Whether an unused generic function has another meaning is up to the program that uses it.
 fn unused_here(files: Files) -> Result<None, str> {
-    let util = "pub fn count(n: int) -> int { return n; }\npub fn each<T>(x: T) -> int { return count(x.count); }\n";
+    let util = EACH;
     files.write("util.ty", util)?;
     files.write("one.ty", "import util.count;\nfn main() { print(count(1)); }\n")?;
-    let two = "import util.each;\nstruct S { count: int }\nfn main() { print(each(S(count=1))); }\n";
-    files.write("two.ty", two)?;
+    files.write("two.ty", USES_EACH)?;
     let play = start(files, ["one.ty", "two.ty"]);
     play.put("util.ty", 1, util);
     let all = "one.ty 1:13 count\none.ty 2:19 count\nutil.ty 1:8 count\nutil.ty 2:38 count";
@@ -437,6 +440,33 @@ fn unused_here(files: Files) -> Result<None, str> {
         play.put("util.ty", 1, "pub fn count(n: int) -> int { return n; }\n");
         let twice = "! the program would have a new error at two.ty:1:13: the name `total` is defined multiple times";
         want_text(renamed(play, "util.ty", "fn |count", "total"), twice, "one of two programs has that name")?;
+    }
+    return Ok(None);
+}
+
+# A program may come to a limit of the checker and say nothing: nobody uses the function that has too
+# many steps. That may be why it does not tell what a name means, so what another one says about it
+# is not enough.
+fn silent_limit(files: Files) -> Result<None, str> {
+    files.write("util.ty", EACH)?;
+    files.write("two.ty", USES_EACH)?;
+    let fields = ", ".join([f"f{i}: int" for i in range(16)]);
+    let all = "one.ty 1:13 count\none.ty 4:19 count\nutil.ty 1:8 count\nutil.ty 2:38 count";
+    let unknown = "! `count` at util.ty:2:38 was not checked, so it is not known whether it means the same (2 such places)";
+    for sample in [(2, "Whole", all), (3, "Cut", unknown)] {
+        let (loops, state, said) = sample;
+        let steps = "".join([f"const for x{i} in @fields(S) {{ " for i in range(loops)]) + "".join(["} " for _ in range(loops)]);
+        files.write("one.ty", f"import util.count;\nstruct S {{ {fields} }}\nfn never<T>(x: T) {{ {steps}}}\nfn main() {{ print(count(1)); }}\n")?;
+        for entries in [["one.ty", "two.ty"], ["two.ty", "one.ty"]] {
+            let play = start(files, entries);
+            play.put("util.ty", 1, EACH);
+            want_text(all_told(play), "", "there is no mistake")?;
+            let session = play.session;
+            let wanted = Wanted.Names(Names(texts=["count"], targets=[], is_exact=False, file=None));
+            let states = [Trial.new(session.world(), root).run(wanted, session.std_sources).state.name for root in session.world().roots_with(files.path("one.ty"))];
+            want_text(" ".join(states), state, f"{loops} loops")?;
+            want_text(renamed(play, "util.ty", "fn |count", "total"), said, f"{loops} loops, {entries}")?;
+        }
     }
     return Ok(None);
 }
@@ -513,6 +543,26 @@ fn families(files: Files) -> Result<None, str> {
         want_text(renamed(play, "one/draw.ty", "fn |draw", "paint"), stray, "asked in the first trait")?;
     }
     return Ok(None);
+}
+
+# Whether several methods belong together is up to every program that has one of them. So one with a
+# mistake stands in the way even if nothing is to change, and even if the others would do.
+fn family_with_mistake(files: Files) -> Result<None, str> {
+    files.write("draw.ty", DRAW)?;
+    files.write("a.ty", drawn("A"))?;
+    files.write("b.ty", drawn("B"))?;
+    let one = "import a.A;\nimport b.B;\nfn each<T>(x: T) -> int { return x.draw(); }\nfn main() { print(each(A()) + each(B())); }\n";
+    files.write("one.ty", one)?;
+    files.write("two.ty", "import b;\nfn main() { print(b.B().draw()); }\n")?;
+    let play = start(files, ["one.ty", "two.ty"]);
+    play.put("one.ty", 1, one);
+    play.put("b.ty", 1, drawn("B"));
+    want_text(renamed(play, "one.ty", "x.|draw", "draw"), "", "all of them are right")?;
+    files.write("two.ty", "import b;\nfn main() { print(b.B().draw(; }\n")?;
+    play.session.files_changed(0);
+    let broken = "! two.ty: the program has a syntax error or a missing import";
+    want_text(renamed(play, "one.ty", "x.|draw", "draw"), broken, "a mistake in another program")?;
+    return want_text(renamed(play, "b.ty", "fn |draw", "draw"), "", "no matter where only one of them is meant");
 }
 
 # Programs that nothing can be said about.
@@ -874,6 +924,8 @@ fn with_files(files: Files, test: int) -> Result<None, str> {
         11 => { return prepare(files); }
         12 => { return limits(files); }
         13 => { return library(files); }
+        14 => { return silent_limit(files); }
+        15 => { return family_with_mistake(files); }
         _ => { return tampered(files); }
     }
 }
@@ -894,6 +946,8 @@ pub fn run_lsp_rename_self_test() {
         "whether a name can be another one",
         "as much as may be kept",
         "a part of the standard library",
+        "a limit that nobody hears of",
+        "methods of a trait and a mistake",
         "a text that is not the planned one",
     ];
     for i in range(len(labels)) {

@@ -39,15 +39,29 @@ pub fn ask_uses(play: Play, name: str, mark: str, with_declaration: bool, with_s
     play.session.tasks.add(task, None, play.session.outbox);
 }
 
-# Does steps until the first request is at `stage`, and has not begun with that.
+# Does steps until the first request is at `stage`, and has not begun with that. With each step the
+# server checks one program at most, and it checks each of them twice, looks into it once, and
+# compares it once.
 pub fn step_until(play: Play, stage: str) {
-    for _ in range(100) {
-        let first = play.session.tasks.items[0];
-        if first.attempt.revision is not None and first.work.stage().endswith(f" {stage}") {
+    let session = play.session;
+    for _ in range(5 * len(session.jobs.roots) + 20) {
+        check_true(not session.tasks.is_empty(), f"a request that is over before it is at {stage}");
+        if is_at(play, stage) {
             return;
         }
-        let _ = play.session.step_task(0);
+        let _ = session.step_task(0);
     }
+    check_true(False, f"a request that never gets to {stage}: it is at {session.tasks.items[0].work.stage()}");
+}
+
+# Whether the first request is at `stage`, and what it was told is still right.
+pub fn is_at(play: Play, stage: str) -> bool {
+    let first = play.session.tasks.items[0];
+    let revision = first.attempt.revision;
+    if revision is None {
+        return False;
+    }
+    return revision == play.session.jobs.revision and first.work.stage().endswith(f" {stage}");
 }
 
 # Does steps until nobody waits. Returns the answer to the last request.
