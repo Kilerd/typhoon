@@ -16,6 +16,7 @@ import sema.query_hunt_tests;
 import sema.query_hunt_tests_limits;
 import sema.query_hunt_tests_same;
 import sema.query_tests_cover;
+import sema.query_tests_cover_disk;
 import sema.query_tests_edges;
 import sema.query_tests_items;
 import sema.query_tests_names;
@@ -250,6 +251,6 @@ pub fn run_query_self_test() {
     # Under GC stress this would take hours.
     if env.get("TYPHOON_GC_STRESS") is None {
         query_tests_cover.test_compiler();
-        query_tests_cover.test_reflection();
+        query_tests_cover_disk.run();
     }
 }

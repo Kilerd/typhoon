@@ -2,7 +2,6 @@
 # says, makes and lowers the same, in the same order.
 
 import std.env;
-import std.fs;
 
 import diag.source_map.SourceMap;
 import diag.types as diag_types;
@@ -19,6 +18,8 @@ import sema.query.QueryIndex;
 import sema.query.SymbolKind;
 import sema.query_hunt.Hunt;
 import sema.query_tests_support as shared;
+import sema.state.Checker;
+import sema.state_generics.Frame;
 import sema.type_room_tests_programs as programs;
 import stdsrc.mod.StdSources;
 
@@ -64,6 +65,7 @@ fn see(provider: SourceProvider, entry: str, std: StdSources, look: Look, names:
     for id in range(c.types.len()) {
         all.append(c.types.name(id));
     }
+    queued(c, all);
     let program = run.program;
     if program is not None {
         all.append(shared.lowered(program));
@@ -71,14 +73,36 @@ fn see(provider: SourceProvider, entry: str, std: StdSources, look: Look, names:
     return Seen(index=index, sources=sources, all=all);
 }
 
-# Compares what is there when nobody looks, and when somebody does. Returns the index of
-# everything, or `None` for a program that does not load.
-fn check_same(provider: SourceProvider, entry: str, std: StdSources, names: list<str>) -> QueryIndex | None {
+# Adds everything that was requested while `c` has checked a program to `all`, in the order in which
+# it was: instances with their type arguments, functions that the checker writes, and types whose
+# traits are to be checked. Nothing may wait any more.
+fn queued(c: Checker, all: list<str>) {
+    let (bodies, jobs, types) = (c.generics.pending, c.traits.pending, c.traits.conformance);
+    for body in bodies.items {
+        all.append(f"instance {body.id} of {body.decl.name.span}: {body.env} {body.checked} {frames(body.stack)}");
+    }
+    for job in jobs.items {
+        all.append(f"function {job.id}: {job.kind.key(job.ty)} for {job.span}");
+    }
+    for check in types.items {
+        all.append(f"traits of {check.nominal.key()}: {frames(check.stack)}");
+    }
+    let waiting = [len(bodies.items) - bodies.head, len(jobs.items) - jobs.head, len(types.items) - types.head];
+    tests.check_true(waiting == [0, 0, 0], f"{waiting} are still in the queues");
+}
+
+fn frames(stack: list<Frame>) -> list<str> {
+    return [f"{frame.what} at {frame.at}" for frame in stack];
+}
+
+# Compares what is there when nobody looks, and when somebody does. Returns what there is with the
+# index of everything, or `None` for a program that does not load.
+fn check_same(provider: SourceProvider, entry: str, std: StdSources, names: list<str>) -> Seen | None {
     let alone = see(provider, entry, std, Look.Nobody, names);
     if alone is None {
         return None;
     }
-    let mut found: QueryIndex | None = None;
+    let mut found: Seen | None = None;
     for look in [Look.Hunt, Look.Index] {
         let other = see(provider, entry, std, look, names);
         if other is None {
@@ -86,7 +110,7 @@ fn check_same(provider: SourceProvider, entry: str, std: StdSources, names: list
             return None;
         }
         tests.check_lines(other.all, alone.all, f"{entry}, with {look.name}");
-        found = other.index;
+        found = other;
     }
     return found;
 }
@@ -145,6 +169,7 @@ fn others() -> list<tuple<str, list<str>>> {
 fn test_small() {
     let std = StdSources.production();
     let kinds: set<SymbolKind> = set();
+    let requests: set<str> = set();
     for program in programs.all() + others() {
         let (label, lines) = program;
         let text = tests.text(lines);
@@ -154,37 +179,54 @@ fn test_small() {
             tests.fail(f"{label} does not load");
             return;
         }
-        for file in found.uses {
-            for name in found.uses[file] {
-                kinds.add(name.symbol.kind);
+        for line in found.all {
+            requests.add(line.split(" ")[0]);
+        }
+        let index = found.index;
+        if index is not None {
+            for file in index.uses {
+                for name in index.uses[file] {
+                    kinds.add(name.symbol.kind);
+                }
             }
         }
     }
     let missing = [kind.name for kind in SymbolKind.values() if kind not in kinds];
     tests.check_lines(missing, [], "kinds of names in no program");
+    for kind in ["instance", "function", "traits"] {
+        tests.check_true(kind in requests, f"no program has requested one: {kind}");
+    }
 }
 
+# Real programs. Those with a mistake that the loader finds are nothing for the checker.
 fn test_corpus() {
     let std = StdSources.production();
     let names = ["x", "n", "self", "Self", "name", "main", "T", "value", "len", "print"];
+    for path in tests.programs_in("tests/run") + tests.programs_in("examples") {
+        if check_same(SourceProvider.fs(), path, std, names) is None {
+            tests.fail(f"{path} does not load");
+        }
+    }
     let mut count = 0;
-    for path in tests.programs_in("tests/run") + tests.programs_in("tests/fail") + tests.programs_in("examples") {
+    let wrong = tests.programs_in("tests/fail");
+    for path in wrong {
         if check_same(SourceProvider.fs(), path, std, names) is not None {
             count += 1;
         }
     }
-    tests.check_true(count == 0 or count > 100, f"only {count} programs");
+    tests.check_true(count * 2 > len(wrong), f"only {count} of {len(wrong)} programs with a mistake load");
 }
 
 fn test_compiler() {
-    if fs.is_file("compiler/main.ty") {
-        let _ = check_same(SourceProvider.fs(), "compiler/main.ty", StdSources.production(), ["name", "append"]);
+    let entry = "compiler/main.ty";
+    if check_same(SourceProvider.fs(), entry, StdSources.production(), ["name", "append"]) is None {
+        tests.fail(f"{entry} does not load");
     }
 }
 
 pub fn run() {
     test_small();
-    if env.get("TYPHOON_GC_STRESS") is None {
+    if env.get("TYPHOON_GC_STRESS") is None and tests.has_sources("who looks at a program") {
         test_corpus();
         test_compiler();
     }

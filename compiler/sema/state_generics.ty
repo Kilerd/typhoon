@@ -59,7 +59,8 @@ pub struct PendingBody {
     checked: bool
 }
 
-# A first-in first-out queue of bodies.
+# A first-in first-out queue of bodies. One that was taken stays in `items`, before `head`: most of
+# them wait at the same time anyway, and so everything that a program has asked for can be told.
 pub struct PendingQueue {
     items: list<PendingBody>
     head: int
@@ -76,8 +77,6 @@ impl PendingQueue {
 
     pub fn pop_front(self) -> PendingBody | None {
         if self.head == len(self.items) {
-            self.items.clear();
-            self.head = 0;
             return None;
         }
         self.head += 1;

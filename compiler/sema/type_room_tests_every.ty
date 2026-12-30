@@ -63,10 +63,6 @@ fn check_path(path: str, std: StdSources, left: int | None) -> Checked | None {
 fn test_real_programs() {
     let std = StdSources.production();
     let paths = t.programs_in("tests/run") + t.programs_in("tests/fail") + t.programs_in("examples");
-    if len(paths) == 0 {
-        print("the room of a check was not tested with real programs: there are none here");
-        return;
-    }
     let mut checked = 0;
     for path in paths {
         let free = check_path(path, std, None);
@@ -102,11 +98,11 @@ fn test_compiler() {
     let free = check_path(entry, std, None);
     let ample = check_path(entry, std, CHECK_ROOM);
     if free is None {
-        print(f"the room of a check was not tested with the compiler: there is no {entry} here");
+        t.fail(f"{entry} does not load");
         return;
     }
     if ample is None {
-        t.fail(f"{entry} is there only once");
+        t.fail(f"{entry} does not load again");
         return;
     }
     t.check_true(not ample.is_spent(), "there is room for the compiler");
@@ -126,6 +122,8 @@ fn test_compiler() {
 
 pub fn run() {
     test_every_payment();
-    test_real_programs();
-    test_compiler();
+    if t.has_sources("the room of a check") {
+        test_real_programs();
+        test_compiler();
+    }
 }

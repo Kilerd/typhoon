@@ -3,9 +3,7 @@
 # that loses its answer is always found.
 #
 # This goes for the code that is checked. The compiler has no compile-time reflection in it, so
-# the programs of the tests that do are looked at as well.
-
-import std.fs;
+# `sema.query_tests_cover_disk` looks at the programs of the tests that do.
 
 import diag.source_map.SourceMap;
 import diag.types as diag_types;
@@ -39,7 +37,7 @@ pub enum Reason {
 }
 
 # What the names of one file are.
-struct Names {
+pub struct Names {
     # The index, and the number of the file there.
     index: QueryIndex
     file: int
@@ -151,7 +149,7 @@ impl Names {
 
     # Looks at the names of `text`, which begins at the byte `shift`, and at those in its
     # f-strings.
-    fn read(self, text: str, shift: int) {
+    pub fn read(self, text: str, shift: int) {
         let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
         let mut path: str | None = None;
         for i in range(len(tokens)) {
@@ -236,11 +234,11 @@ fn with_std(paths: list<str>) -> set<str> {
 }
 
 # Where the names of `file` begin that have an answer, and where they end.
-fn answers(index: QueryIndex, file: int) -> dict<int, int> {
+pub fn answers(index: QueryIndex, file: int) -> dict<int, int> {
     return {found.span[1]: found.span[2] for found in index.uses.get(file, [])};
 }
 
-fn place(sources: SourceMap, file: int, at: int) -> str {
+pub fn place(sources: SourceMap, file: int, at: int) -> str {
     let (line, column) = sources.line_col(file, at);
     return f"{sources.files[file].name}:{line}:{column}";
 }
@@ -256,14 +254,14 @@ fn check_lost(found: Indexed, modules: set<str>, file: int, at: int) {
 }
 
 # A program that is on the disk.
-struct OnDisk {
+pub struct OnDisk {
     found: Indexed
     # Those of its modules, and of the standard library that have no source.
     modules: set<str>
 }
 
 # Checks the program whose entry file is `entry`, which may have no mistake.
-fn check_entry(entry: str) -> OnDisk {
+pub fn check_entry(entry: str) -> OnDisk {
     let sources = SourceMap.new();
     let diags = diag_types.DiagnosticBag.new();
     let std = StdSources.production();
@@ -283,8 +281,7 @@ fn check_entry(entry: str) -> OnDisk {
 # Every name in the sources of this compiler has an answer, or a reason to have none.
 pub fn test_compiler() {
     let entry = "compiler/main.ty";
-    if not fs.exists(entry) {
-        print(f"the query index was not tested with the compiler: there is no {entry} here");
+    if not tests.has_sources("the query index") {
         return;
     }
     let program = check_entry(entry);
@@ -312,112 +309,6 @@ pub fn test_compiler() {
     tests.check_true(len(reasons) == len(counts), f"a reason that nothing has: {counts}");
     index.finish();
     support.check_uses(found, entry);
-}
-
-# Whether `text` has something of compile-time reflection in it.
-fn reflects(text: str) -> bool {
-    for word in ["@fields(", "@variants(", "@members(", "@variant_fields(", "const match", "const for", "const build"] {
-        if word in text {
-            return True;
-        }
-    }
-    return False;
-}
-
-# Some code between braces, or an arm with its pattern.
-struct Block {
-    start: int
-    end: int
-    # Whether the checker has said anything about a name in it, but not in a block in that.
-    is_checked: bool
-}
-
-fn is_arrow(kind: TokenKind) -> bool {
-    match kind {
-        TokenKind.FatArrow => { return True; }
-        _ => { return False; }
-    }
-}
-
-# The blocks of `text`, in which the names that begin at `known` have an answer.
-fn blocks(text: str, known: dict<int, int>) -> list<Block> {
-    let all = [Block(start=0, end=text.byte_len(), is_checked=True)];
-    let open = [0];
-    let mut arm = 0;
-    let mut has_arrow = False;
-    for token in lexer.tokenize(0, text, diag_types.DiagnosticBag.new()) {
-        let (_, start, end) = token.span;
-        match token.kind {
-            TokenKind.LBrace => {
-                open.append(len(all));
-                all.append(Block(start=if_arm(has_arrow, arm, start), end=text.byte_len(), is_checked=False));
-                arm = end;
-            }
-            TokenKind.RBrace => {
-                all[open.pop()].end = end;
-                arm = end;
-            }
-            TokenKind.Comma | TokenKind.Semi => { arm = end; }
-            _ => {
-                if start in known {
-                    all[open[len(open) - 1]].is_checked = True;
-                }
-            }
-        }
-        has_arrow = is_arrow(token.kind);
-    }
-    return all;
-}
-
-fn if_arm(is_arm: bool, arm: int, start: int) -> int {
-    return if is_arm { arm } else { start };
-}
-
-# Whether the byte `at` is in code that nobody has checked, such as an arm of a `const match`
-# that no instance takes.
-fn is_unchecked(blocks: list<Block>, at: int) -> bool {
-    for block in blocks {
-        if block.start <= at and at < block.end and not block.is_checked {
-            return True;
-        }
-    }
-    return False;
-}
-
-# So has every name in the programs that use reflection, but for code that was not checked.
-pub fn test_reflection() {
-    let missing: list<str> = [];
-    let reasons: dict<Reason, int> = {};
-    let mut tried = 0;
-    for dir in ["tests/run", "examples"] {
-        for path in tests.programs_in(dir) {
-            if not reflects(fs.read_text(path).expect(path)) {
-                continue;
-            }
-            let program = check_entry(path);
-            let (index, source) = (program.found.index, program.found.sources.files[0]);
-            let known = answers(index, 0);
-            let parts = blocks(source.text, known);
-            let names = Names(
-                index=index,
-                file=0,
-                modules=program.modules,
-                module="",
-                known=known,
-                reasons=reasons,
-                wrong=[],
-            );
-            names.read(source.text, 0);
-            for at in names.wrong {
-                if not is_unchecked(parts, at) {
-                    missing.append(place(program.found.sources, 0, at));
-                }
-            }
-            tried += 1;
-        }
-    }
-    tests.check_lines(missing, [], "names of programs with reflection");
-    tests.check_true(tried == 0 or tried >= 15, f"only {tried} programs use reflection");
 }
 
 # Every name of the program `files` has an answer or a reason, and is missed when it has lost its
