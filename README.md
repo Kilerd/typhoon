@@ -425,7 +425,7 @@ name of the command ([Colour](#colour)).
 | `emit-ir` | Stops after codegen and prints the textual LLVM IR (`docs/DESIGN.md` §6.3) |
 | `check` | Runs the frontend only; prints diagnostics and produces no binary |
 | `fmt` | Formats Typhoon source in place; `--check` reports files that would change; `--stdout` prints the formatted text to stdout; `-` reads stdin |
-| `lsp` | Serves an editor over stdin and stdout: diagnostics while you type, formatting, what a name is, where it is declared and used, a new name for it, and the outline of a file ([Editors](#editors)) |
+| `lsp` | Serves an editor over stdin and stdout: diagnostics while you type, formatting, what can be written at the cursor, what a name is, where it is declared and used, a new name for it, and the outline of a file ([Editors](#editors)) |
 
 The file given is the program's entry file: every module it imports is
 loaded from that file's directory (`import geo.shapes` reads
@@ -508,10 +508,11 @@ Exit codes depend on the subcommand:
 
 `typhoon lsp` is a language server for any editor that speaks the Language Server
 Protocol. It checks what is in the editor, saved or not, with the same rules as
-`typhoon check`, and formats like `typhoon fmt`. It also shows the declaration of the
-name under the cursor, with its type and the comment above it, goes to it, finds every
-use of it and gives it another name, and lists what is in a file. The editor starts it;
-there is nothing to install besides the compiler.
+`typhoon check`, and formats like `typhoon fmt`. While you type it offers the names that
+can come next: the members of a value or a module, what is in scope, and what there is to
+import. It also shows the declaration of the name under the cursor, with its type and the
+comment above it, goes to it, finds every use of it and gives it another name, and lists
+what is in a file. The editor starts it; there is nothing to install besides the compiler.
 
 A file is checked on its own, and needs no `main` then. Its imports are looked for
 in its directory and in those above it, up to the folder that is open. To have a
@@ -525,10 +526,13 @@ nothing: the server checks each program with the new name as well, and refuses, 
 reason, when one of them would mean something else, when it cannot tell what a place
 means, or when a file cannot be written. Comments and strings stay as they are.
 
-Names have no answer while the program has a syntax error or an import that is not
-found. The sources of the standard library are inside the compiler, so only an editor
-that supports `workspace/textDocumentContent` (LSP 3.18) can go to them; every editor
-can show what their names are.
+What can be written is offered while the program has mistakes as well. After the `.`
+of a value there is nothing if the function has another syntax error before the
+cursor, or if the value is of a type parameter without a bound. All other questions
+about names have no answer while the program has a syntax error or an import that is
+not found. The sources of the standard library are inside the compiler, so only an
+editor that supports `workspace/textDocumentContent` (LSP 3.18) can go to them; every
+editor can show what their names are.
 
 Neovim 0.11 or later, in `init.lua`:
 
@@ -541,6 +545,14 @@ vim.lsp.config("typhoon", {
   init_options = { entries = { "main.ty" } },
 })
 vim.lsp.enable("typhoon")
+-- The names after a `.` come up by themselves, and all others with CTRL-X CTRL-O. CTRL-N
+-- goes to the next one, and CTRL-Y takes it.
+vim.o.completeopt = "menuone,noselect,popup"
+vim.api.nvim_create_autocmd("LspAttach", {
+  callback = function(args)
+    vim.lsp.completion.enable(true, args.data.client_id, args.buf, { autotrigger = true })
+  end,
+})
 ```
 
 Helix, in `languages.toml`:
@@ -584,8 +596,8 @@ Only messages go to stdout; logs go to stderr, which the editor has to keep apar
 logged, with the directory in which the imports of a file are looked for.
 
 [`docs/lsp.md`](docs/lsp.md) (in Chinese, like the design) has the details: what is
-checked when, how links are treated, what is not formatted, which names have no
-answer, when a rename is refused, and how large a program may be.
+checked when, how links are treated, what is not formatted, when nothing is offered, which
+names have no answer, when a rename is refused, and how large a program may be.
 
 ### Colour
 
