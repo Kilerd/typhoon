@@ -258,7 +258,7 @@ class Timeouts:
     emit_ir: float = 120
     build: float = 300
     self_test: float = 120
-    self_test_stress: float = 300
+    self_test_stress: float = 1200
     golden_build: float = 900
     golden: float = 900
     native_build: float = 900

@@ -77,6 +77,8 @@ mod lsp_changes;
 mod lsp_documents;
 #[path = "native/lsp_memory.rs"]
 mod lsp_memory;
+#[path = "native/lsp_memory_requests.rs"]
+mod lsp_memory_requests;
 #[path = "native/lsp_outline.rs"]
 mod lsp_outline;
 #[path = "native/lsp_query.rs"]
@@ -87,6 +89,8 @@ mod lsp_references;
 mod lsp_rename;
 #[path = "native/lsp_rename_disk.rs"]
 mod lsp_rename_disk;
+#[path = "native/lsp_room.rs"]
+mod lsp_room;
 #[path = "native/match_scale.rs"]
 mod match_scale;
 #[path = "native/net.rs"]
@@ -131,11 +135,13 @@ fn suites() -> Vec<Suite> {
         ("lsp_changes", lsp_changes::tests()),
         ("lsp_documents", lsp_documents::tests()),
         ("lsp_memory", lsp_memory::tests()),
+        ("lsp_memory_requests", lsp_memory_requests::tests()),
         ("lsp_outline", lsp_outline::tests()),
         ("lsp_query", lsp_query::tests()),
         ("lsp_references", lsp_references::tests()),
         ("lsp_rename", lsp_rename::tests()),
         ("lsp_rename_disk", lsp_rename_disk::tests()),
+        ("lsp_room", lsp_room::tests()),
         ("std_io", std_io::tests()),
         ("fs_native", fs_native::tests()),
         ("ffi", ffi::tests()),

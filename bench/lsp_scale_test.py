@@ -4,15 +4,19 @@
 They are about compilers and servers that hang or lie, and need no real one.
 """
 
+import concurrent.futures
+import dataclasses
 import json
 import os
 import pathlib
 import shlex
+import sys
 import tempfile
 import time
 import unittest
 
 import lsp_scale
+import lsp_scale_nav
 from lsp_scale import Deadline, Failure
 
 
@@ -273,6 +277,122 @@ class Lying(WithScripts):
         ]:
             with self.subTest(told), self.assertRaisesRegex(Failure, "not about any diagnostics"):
                 lsp_scale.check_sent(told, "a", 3)
+
+
+# The cases of lsp_scale_nav.py, as small as they can be.
+SMALL = {
+    "outline": (3,),
+    "outline_flat": (3,),
+    "refs_programs": (2,),
+    "refs_shared": (2,),
+    "refs_uses": (4,),
+    "refs_long_uri": (4,),
+    "refs_meanings_m": (3, 2),
+    "refs_meanings_k": (2, 3),
+    "refs_meanings_both": (3, 3),
+    "refs_family": (20, 40),
+    "rename_sparse_p": (3, 2),
+    "rename_sparse_f": (2, 3),
+    "rename_diags": (2,),
+    "rename_impls": (3,),
+    "rename_edits": (4,),
+}
+
+# What may be wrong with an answer that there should be, and with one that should be an error.
+WRONG = ["left out", "more", "moved", "elsewhere", "null", "text", "failed", "changed"]
+NOT_REFUSED = ["anyway", "failed", "changed"]
+# With any of them, and with what the log says.
+ALWAYS = ["twice", "nobody", "late", "silent"]
+MISCOUNTED = ["things", "bytes", "no log"]
+
+
+class Asking(WithScripts):
+    """`lsp_fake.py` gives every answer. One mistake must be enough to make a case fail."""
+
+    def fake(self, *args):
+        """A server with this fault, and with this reason to refuse."""
+        command = [sys.executable, pathlib.Path(__file__).with_name("lsp_fake.py"), *args]
+        return self.script("-".join(["typhoon", *args]).replace(" ", "-"), f"exec {shlex.join(map(str, command))}")
+
+    def assert_found(self, what, tries):
+        """That each of `tries`, by its name, fails if and only if it has one."""
+
+        def outcome(measure):
+            try:
+                measure()
+            except Failure as failure:
+                return str(failure)
+            return ""
+
+        # Most of the time is that of processes which begin.
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            told = dict(zip(tries, pool.map(outcome, tries.values())))
+        for name, failure in told.items():
+            with self.subTest(what, name=name):
+                if name:
+                    self.assertNotIn(failure, ["", "there is no result after 20 seconds"])
+                else:
+                    self.assertEqual(failure, "")
+
+    def test_every_case_has_a_small_one(self):
+        self.assertEqual([case.name for case in lsp_scale_nav.CASES], [*SMALL])
+
+    def test_a_mistake_is_found_in_every_case(self):
+        for case in lsp_scale_nav.CASES:
+            for why in dict.fromkeys(["", case.why]):
+                load = dataclasses.replace(case.load(*SMALL[case.name]), fails=why)
+                kept = case.question.kept(load, self.directory)
+                faults = ["", *(NOT_REFUSED if why else WRONG), *ALWAYS, *(MISCOUNTED if kept else [])]
+                if why and case.question.method == lsp_scale_nav.RENAME:
+                    faults.append("with text")
+
+                def tried(fault):
+                    directory = self.directory / f"{case.name}-{fault}-{bool(why)}"
+                    lsp_scale_nav.write(load, directory)
+                    typhoon = self.fake(fault, why)
+                    return lambda: lsp_scale_nav.run(Deadline(20), typhoon, load, case.question, directory, 1)
+
+                self.assert_found(f"{case.name} {why}", {fault: tried(fault) for fault in faults})
+
+    def test_mistakes_are_found_while_other_things_happen(self):
+        load = lsp_scale_nav.crowd(2)
+
+        def tried(fault):
+            directory = self.directory / f"mixed-{fault}"
+            lsp_scale_nav.write(load, directory)
+            typhoon = self.fake(fault)
+            return lambda: lsp_scale_nav.crowded(Deadline(20), typhoon, load, directory)
+
+        faults = ["left out", "moved", "elsewhere", "null", "failed", "changed", *ALWAYS, "slow", "undisturbed"]
+        self.assert_found("mixed", {fault: tried(fault) for fault in ["", *faults]})
+
+    def test_no_step_is_longer_than_the_check_of_a_rename(self):
+        def longest(*steps):
+            return lsp_scale_nav.longest(list(steps), 1, 2, 7)
+
+        checks = [("did", "rename Recheck, 3 entries, 9 bytes", ms) for ms in (40, 60, 50)]
+        others = [("checked", "u.ty", 60 + lsp_scale_nav.SLACK_MS), ("did", "settle", 60)]
+        begin = [("did", "rename Locate, 3 entries, 9 bytes", 1)] * 3
+        self.assertEqual(longest(*begin, *checks, *others), lsp_scale_nav.Taken(0.06, 7, 6, 0, 0, 0))
+        late = ("did", "references Collect, 3 entries, 9 bytes", 61 + lsp_scale_nav.SLACK_MS)
+        for steps in [
+            [*begin, *checks, late],
+            [*begin, late],
+            [*begin, *checks * 9],
+            [*begin, *begin[1:], *checks],
+            [*begin[1:], *checks],
+        ]:
+            with self.subTest(steps), self.assertRaises(Failure):
+                longest(*steps)
+
+    def test_edits_are_applied(self):
+        def edit(line, start, end, text):
+            return {"range": lsp_scale_nav.spot(line, start, end - start), "newText": text}
+
+        self.assertEqual(lsp_scale_nav.applied("ab\ncd\n", [edit(1, 0, 1, "x"), edit(0, 1, 2, "")]), "a\nxd\n")
+        for edits in [[edit(0, 0, 2, "x"), edit(0, 1, 2, "y")], [edit(9, 0, 1, "x")], [{}], "abc", [None], None]:
+            with self.subTest(edits), self.assertRaises(Failure):
+                lsp_scale_nav.applied("ab\n", edits)
 
 
 if __name__ == "__main__":

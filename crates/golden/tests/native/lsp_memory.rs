@@ -4,10 +4,9 @@
 //! the place where it was. So this asks the collector, with a program that uses
 //! the module of the server and a few lines of C.
 
-use std::fs;
-
-use crate::compiler::{Compiler, repo_root};
-use crate::heap::numbers_of;
+use crate::compiler::Compiler;
+use crate::heap::{Program, numbers_in, numbers_of, printed_by};
+use crate::lsp_client::LIMIT;
 use crate::run::{Test, tests};
 
 pub(super) fn tests() -> Vec<Test> {
@@ -399,14 +398,8 @@ fn answers_that_nobody_has_are_freed(compiler: &Compiler) {
 
 /// The same for a program that can use all of the compiler.
 fn numbers_with_all(compiler: &Compiler, program: &str) -> Vec<i64> {
-    let parts: Vec<String> = fs::read_dir(repo_root().join("compiler"))
-        .expect("the compiler")
-        .map(|entry| entry.expect("an entry"))
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| entry.file_name().into_string().expect("a name"))
-        .collect();
-    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
-    numbers_of(compiler, program, &parts)
+    let program = Program::build_with_all(compiler, program);
+    numbers_in(&printed_by(program.command(), LIMIT))
 }
 
 fn names_that_another_program_has_are_freed(compiler: &Compiler) {

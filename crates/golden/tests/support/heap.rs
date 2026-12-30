@@ -4,6 +4,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
+use std::time::Duration;
 
 use crate::build::{clang, output};
 use crate::compiler::{Compiler, GC_STRESS, repo_root};
@@ -11,51 +12,123 @@ use crate::lsp_client::LIMIT;
 use crate::proc::run_text;
 use crate::scratch::Scratch;
 
-/// What a program declares as `@link("probe.o") extern gc { ... }`. Declared by hand, as in `alloc_elision.rs`:
-/// the header is not always there.
+/// What a program declares as `@link("probe.o") extern gc { ... }`, as far as it
+/// needs that. Declared by hand, as in `alloc_elision.rs`: the header is not
+/// always there.
 const PROBE_C: &str = r#"
 #include <stddef.h>
 #include <stdint.h>
 
 extern void GC_gcollect(void);
+extern void GC_disable(void);
 extern size_t GC_get_heap_size(void);
 extern size_t GC_get_free_bytes(void);
+extern size_t GC_get_total_bytes(void);
+typedef void (*visitor)(void *object, size_t size, void *sum);
+extern void GC_enumerate_reachable_objects_inner(visitor visit, void *sum);
+extern void *GC_call_with_alloc_lock(void *(*act)(void *), void *arg);
+
+/* What is in use, or was and nobody has collected it yet. */
+int64_t probe_used_bytes(void) {
+    return (int64_t)(GC_get_heap_size() - GC_get_free_bytes());
+}
 
 int64_t probe_live_bytes(void) {
     GC_gcollect();
-    return (int64_t)(GC_get_heap_size() - GC_get_free_bytes());
+    return probe_used_bytes();
 }
+
+static void add_size(void *object, size_t size, void *sum) {
+    (void)object;
+    *(size_t *)sum += size;
+}
+
+static void *add_sizes(void *sum) {
+    GC_enumerate_reachable_objects_inner(add_size, sum);
+    return 0;
+}
+
+/* The same, but object by object. Memory is in use by whole blocks, so a few small
+   objects in each of many blocks look like much more than they are. */
+int64_t probe_object_bytes(void) {
+    size_t sum = 0;
+    GC_gcollect();
+    GC_call_with_alloc_lock(add_sizes, &sum);
+    return (int64_t)sum;
+}
+
+/* All that was ever asked for. */
+int64_t probe_total_bytes(void) { return (int64_t)GC_get_total_bytes(); }
+int64_t probe_heap_bytes(void) { return (int64_t)GC_get_heap_size(); }
+void probe_disable(void) { GC_disable(); }
 "#;
 
-/// Builds `program`, which can use the modules `parts` of the compiler and call
-/// `gc.probe_live_bytes()`, runs it, and returns what it prints. Its heap is that
-/// of a normal run, whatever `TYPHOON_GC_STRESS` says.
-pub fn output_of(compiler: &Compiler, program: &str, parts: &[&str]) -> String {
-    let scratch = Scratch::new("heap");
-    let path = |name: &str| scratch.join(name);
-    for part in parts {
-        symlink(repo_root().join("compiler").join(part), path(part)).expect("a link");
-    }
-    fs::write(path("probe.c"), PROBE_C).expect("write the C part");
-    fs::write(path("main.ty"), program).expect("write the program");
-    let mut compile = clang();
-    compile.args(["-O2", "-c"]).arg(path("probe.c"));
-    let out = output(compile.arg("-o").arg(path("probe.o")));
-    assert!(out.status.success(), "{out:?}");
-    compiler
-        .build(&path("main.ty"), &path("main"), &[])
-        .unwrap_or_else(|err| panic!("the program did not compile:\n{err}"));
+/// A program that can use the modules `parts` of the compiler, and call the
+/// functions of `PROBE_C`.
+pub struct Program {
+    scratch: Scratch,
+}
 
-    let mut program = Command::new(path("main"));
-    let (code, stdout, stderr) = run_text(program.env_remove(GC_STRESS), LIMIT);
-    assert_eq!((code, stderr.as_str()), (0, ""));
+impl Program {
+    pub fn build(compiler: &Compiler, source: &str, parts: &[&str]) -> Program {
+        let scratch = Scratch::new("heap");
+        let path = |name: &str| scratch.join(name);
+        for part in parts {
+            symlink(repo_root().join("compiler").join(part), path(part)).expect("a link");
+        }
+        fs::write(path("probe.c"), PROBE_C).expect("write the C part");
+        fs::write(path("main.ty"), source).expect("write the program");
+        let mut compile = clang();
+        compile.args(["-O2", "-c"]).arg(path("probe.c"));
+        let out = output(compile.arg("-o").arg(path("probe.o")));
+        assert!(out.status.success(), "{out:?}");
+        compiler
+            .build(&path("main.ty"), &path("main"), &[])
+            .unwrap_or_else(|err| panic!("the program did not compile:\n{err}"));
+        Program { scratch }
+    }
+
+    /// The same for a program that can use all of the compiler.
+    pub fn build_with_all(compiler: &Compiler, source: &str) -> Program {
+        let parts: Vec<String> = fs::read_dir(repo_root().join("compiler"))
+            .expect("the compiler")
+            .map(|entry| entry.expect("an entry"))
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().into_string().expect("a name"))
+            .collect();
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        Program::build(compiler, source, &parts)
+    }
+
+    /// The command that runs it. Its heap is that of a normal run, whatever
+    /// `TYPHOON_GC_STRESS` says.
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(self.scratch.join("main"));
+        cmd.env_remove(GC_STRESS);
+        cmd
+    }
+}
+
+/// What `cmd`, that of a [`Program`], prints.
+pub fn printed_by(mut cmd: Command, limit: Duration) -> String {
+    let (code, stdout, stderr) = run_text(&mut cmd, limit);
+    assert_eq!((code, stderr.as_str()), (0, ""), "{cmd:?}");
     stdout
 }
 
-/// The same for a program that prints nothing but numbers.
-pub fn numbers_of(compiler: &Compiler, program: &str, parts: &[&str]) -> Vec<i64> {
-    output_of(compiler, program, parts)
-        .split_whitespace()
-        .map(|word| word.parse().expect("a number"))
-        .collect()
+/// Builds the program `source` with the modules `parts`, runs it, and returns what it
+/// prints.
+pub fn output_of(compiler: &Compiler, source: &str, parts: &[&str]) -> String {
+    printed_by(Program::build(compiler, source, parts).command(), LIMIT)
+}
+
+/// The numbers in `text`, which has nothing else.
+pub fn numbers_in(text: &str) -> Vec<i64> {
+    let words = text.split_whitespace();
+    words.map(|word| word.parse().expect("a number")).collect()
+}
+
+/// The same as [`output_of`] for a program that prints nothing but numbers.
+pub fn numbers_of(compiler: &Compiler, source: &str, parts: &[&str]) -> Vec<i64> {
+    numbers_in(&output_of(compiler, source, parts))
 }

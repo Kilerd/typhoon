@@ -529,9 +529,6 @@ fn run_self_test() {
     dump_tests.run_hir_dump_self_test();
     mod_tests.run_sema_modules_self_test();
     s1a_tests.run_s1a_self_test();
-    s1b_tests.run_s1b_self_test();
-    query_tests.run_query_self_test();
-    type_room_tests.run();
     driver_tests.run_driver_self_test();
     m1_tests.run_codegen_m1_self_test();
     fmt_tests.run_fmt_self_test();
@@ -555,6 +552,11 @@ fn run_self_test() {
     rename_tests.run_lsp_rename_self_test();
     edits_tests.run_lsp_edits_self_test();
     trial_tests.run_lsp_trial_self_test();
+    # The heap stays as large as it once was, and under GC stress everything after that takes up
+    # to four times as long. So those that need the most come last.
+    query_tests.run_query_self_test();
+    type_room_tests.run();
+    s1b_tests.run_s1b_self_test();
     print("bootstrap self-test ok");
 }
 
