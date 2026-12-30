@@ -184,6 +184,10 @@ fn cost(task: Task) -> tuple<int, int> {
 
 # Only one of so many programs is looked into, and then the client does not want to know. What
 # counts is the one in the middle of 41 such requests.
+#
+# With twice as many programs this takes more than three times as long. That is only so in a
+# test, whose clock goes on by a second with each check: so often does the server look at
+# all files again that it knows.
 fn waiting(files: Files, count: int) {
     let play = programs(files, count, 0);
     let small = small_play(files);
