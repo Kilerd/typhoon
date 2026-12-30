@@ -1,0 +1,101 @@
+# What the self-tests of `sema.query_probe` share: asking what a value has in a program that is
+# held in memory, and writing down the answer.
+
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as tests;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.pipeline.CheckRun;
+import sema.query.QueryIndex;
+import sema.query_probe;
+import sema.query_probe.Member;
+import sema.query_probe.Probe;
+import sema.query_probe.ProbeUse;
+import stdsrc.mod.StdSources;
+
+# What stands for the name that is asked about. A program has it once.
+pub const NAME: str = "_lsp0";
+
+pub struct Probed {
+    probe: Probe
+    index: QueryIndex
+    run: CheckRun
+    # What the checker has said.
+    said: list<str>
+}
+
+# Asks what the value before `NAME` has in the program whose entry file is `main.ty`. With
+# `only`, no other function is checked. The probe looks at `room` members at most.
+pub fn probe_files(
+    files: list<tuple<str, str>>,
+    used: ProbeUse,
+    prefix: str,
+    only: bool,
+    room: int = query_probe.MAX_LOOKED,
+) -> Probed {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let sources = SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let std = StdSources.production();
+    let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags).expect("a program");
+    if diags.has_errors() {
+        tests.fail(f"the program does not load: {diags.items[0].message}");
+    }
+    let mut at = (0, 0, 0);
+    for file in range(len(sources.files)) {
+        let start = sources.text(file).find(NAME);
+        if start >= 0 {
+            at = (file, start, start + NAME.byte_len());
+        }
+    }
+    let probe = Probe.new(at, used, prefix);
+    probe.room = room;
+    let index = QueryIndex.probing(sources, probe);
+    let place: tuple<int, int, int> | None = if only { at } else { None };
+    let options = CheckOptions(mode=ImportMode.Program, needs_main=False, index=index, only=place);
+    let run = pipeline.run_check(modules, std, diags, options);
+    return Probed(probe=probe, index=index, run=run, said=[diag.message for diag in diags.items]);
+}
+
+fn show(member: Member) -> str {
+    let detail = member.detail;
+    let said = if detail is None { "" } else { f": {detail}" };
+    return f"{member.kind.name} {member.name}{said}";
+}
+
+impl Probed {
+    # `Field x: int`, for each member that is shown, or why there is none.
+    pub fn lines(self) -> list<str> {
+        if self.probe.gave_up {
+            return ["too much"];
+        }
+        return if self.probe.is_told() { [show(member) for member in self.probe.shown()] } else { ["nothing is known"] };
+    }
+}
+
+# What a value has that is read in the program of the lines `main` and the files `others`. It is
+# the same when the whole program is checked.
+pub fn read(main: list<str>, others: list<tuple<str, str>>) -> Probed {
+    return used(main, others, ProbeUse.Read);
+}
+
+pub fn used(main: list<str>, others: list<tuple<str, str>>, by: ProbeUse) -> Probed {
+    let files = [("main.ty", tests.text(main))] + others;
+    let found = probe_files(files, by, "", True);
+    let whole = probe_files(files, by, "", False);
+    tests.check_lines(found.lines(), whole.lines(), "one function, and all of them");
+    return found;
+}
+
+pub fn check(label: str, main: list<str>, expected: list<str>) {
+    tests.check_lines(read(main, []).lines(), expected, label);
+}
+
+pub fn check_count(actual: int, expected: int, label: str) {
+    tests.check_str(f"{actual}", f"{expected}", label);
+}

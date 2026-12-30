@@ -503,7 +503,7 @@ fn if_owned(of: str, name: str) -> str {
 }
 
 # What makes values of the type `ty`, without what they are made of.
-fn kind_name(types: TypeArena, ty: int) -> str {
+pub fn kind_name(types: TypeArena, ty: int) -> str {
     match types.get(ty) {
         TypeKind.List(_) => { return "list"; }
         TypeKind.Dict(_, _) => { return "dict"; }
@@ -743,6 +743,11 @@ fn std_symbol(index: QueryIndex, func: StdFn) -> int {
     if known is not None {
         return known;
     }
+    return built_in(index, name, std_signature(func, name, 0));
+}
+
+# What `func` takes, but for the first `skipped`, and returns, as if it was declared as `name`.
+pub fn std_signature(func: StdFn, name: str, skipped: int) -> str {
     let types = TypeArena.new();
     let (params, ret) = std_sigs.signature(types, func);
     let names = [types.name(param) for param in params];
@@ -750,9 +755,9 @@ fn std_symbol(index: QueryIndex, func: StdFn) -> int {
     if either is not None {
         names[either] = "bytes | str";
     }
-    let listed = ", ".join(names);
+    let listed = ", ".join([names[i] for i in range(skipped, len(names))]);
     let result = if ret == types_defs.TYPE_UNIT { "" } else { f" -> {types.name(ret)}" };
-    return built_in(index, name, f"fn {name}({listed}){result}");
+    return f"fn {name}({listed}){result}";
 }
 
 # What a builtin function takes and returns. `T` is any type that it is defined for.

@@ -197,3 +197,15 @@ impl StdFn {
         return f"{parts[0]}.{parts[1]}";
     }
 }
+
+# The methods of the opaque type spelled `owner`.
+pub fn methods_of(owner: str) -> list<StdFn> {
+    let all = [StdFn.IoErrorMessage, StdFn.IoErrorWouldBlock, StdFn.IoErrorNotFound];
+    for func in NetFn.values() {
+        all.append(StdFn.Net(func));
+    }
+    for func in ProcessFn.values() {
+        all.append(StdFn.Process(func));
+    }
+    return [func for func in all if func.qualified_name().startswith(f"{owner}.")];
+}

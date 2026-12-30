@@ -177,6 +177,7 @@ fn check_method_call(
     span: tuple<int, int, int>,
 ) -> HirExpr {
     let recv = c.check_expr(base);
+    c.probe_value(name, recv.ty);
     # `(3).__lt__(4)` is `3 < 4`.
     let builtin = BuiltinTrait.from_method(name.as_str());
     if builtin is not None {

@@ -329,6 +329,10 @@ impl Checker {
             forget_nominal(self, Nominal.Enum(id));
         }
         self.types = mark.types;
+        let index = self.index;
+        if index is not None {
+            index.forget_types();
+        }
         while len(self.sigs) > sigs {
             let _ = self.sigs.pop();
         }

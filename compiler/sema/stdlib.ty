@@ -11,6 +11,7 @@ import sema.builtin_args;
 import sema.hir_kinds.NativeOnlyKind;
 import sema.hir_nodes.HirExpr;
 import sema.hir_nodes.HirExprKind;
+import sema.hir_std;
 import sema.hir_std.NetFn;
 import sema.hir_std.ProcessFn;
 import sema.hir_std.StdFn;
@@ -155,20 +156,9 @@ fn check_std_call(
 
 # The method `name` of the opaque type spelled `owner`.
 fn method_named(owner: str, name: str) -> StdFn | None {
-    let wanted = f"{owner}.{name}";
-    for func in [StdFn.IoErrorMessage, StdFn.IoErrorWouldBlock, StdFn.IoErrorNotFound] {
-        if func.qualified_name() == wanted {
+    for func in hir_std.methods_of(owner) {
+        if func.bare_name() == name {
             return func;
-        }
-    }
-    for func in NetFn.values() {
-        if func.qualified_name() == wanted {
-            return StdFn.Net(func);
-        }
-    }
-    for func in ProcessFn.values() {
-        if func.qualified_name() == wanted {
-            return StdFn.Process(func);
         }
     }
     return None;

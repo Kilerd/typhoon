@@ -1,0 +1,290 @@
+# Self-tests of `sema.query_probe_notes`: what a value has that a name can be written for.
+
+import sema.mod_tests_support as tests;
+import sema.query_probe;
+import sema.query_probe.Probe;
+import sema.query_probe.ProbeKind;
+import sema.query_probe.ProbeUse;
+import sema.query_probe_tests_support as shared;
+import sema.query_probe_tests_support.check;
+import sema.query_probe_tests_support.check_count;
+import sema.query_probe_tests_support.read;
+import sema.query_probe_tests_support.used;
+
+# What each kind of type has.
+fn kinds_of_types() {
+    let shapes = [
+        "@derive(Eq, Repr)",
+        "struct S { x: int, name: str }",
+        "impl S {",
+        "    fn new() -> Self { return S(x=1, name=\"\"); }",
+        "    fn area(self) -> int { return self.x; }",
+        "}",
+        "trait Shape {",
+        "    fn draw(self) -> str;",
+        "    fn twice(self) -> str { return self.draw() + self.draw(); }",
+        "}",
+        "impl Shape for S {",
+        "    fn draw(self) -> str { return self.name; }",
+        "}",
+    ];
+    let of_s = ["Method area", "Method draw", "Field name: str", "Method twice", "Field x: int"];
+    check("a struct", shapes + ["fn f(s: S) { s._lsp0; }"], of_s);
+    check("what a call returns", shapes + ["fn f() -> int { return S.new()._lsp0; }"], of_s);
+    check("an element", shapes + ["fn f(xs: list<S>) { let y = xs[0]._lsp0; }"], of_s);
+    check("in an f-string", shapes + ["fn f(s: S) { print(f\"{s._lsp0}\"); }"], of_s);
+    check("after a comparison", shapes + ["fn f(s: S | None) { if s is not None { s._lsp0; } }"], of_s);
+    check("not after one", shapes + ["fn f(s: S | None) { s._lsp0; }"], []);
+    check("in a method", ["struct S { x: int }", "impl S { fn f(self) { self._lsp0; } }"], ["Method f", "Field x: int"]);
+    check("a union", ["union U { A(int), B }", "impl U { fn size(self) -> int { return 1; } }", "fn f(u: U) { u._lsp0; }"], ["Method size"]);
+    let color = ["enum Color: str { Red = \"r\", Blue = \"b\" }", "impl Color { fn mix(self) {} }"];
+    check(
+        "an enum with values",
+        color + ["fn f(c: Color) { c._lsp0; }"],
+        ["Method mix", "Property name: str", "Property ordinal: int", "Property value: str"],
+    );
+    check("an enum without", ["enum E { A }", "fn f(c: E) { c._lsp0; }"], ["Property name: str", "Property ordinal: int"]);
+    let twice = ["struct S { x: int }", "impl S { fn x(self) {} fn y(self) {} }", "fn f(s: S) { s._lsp0; }"];
+    check("a name that is there twice", twice, ["Field x: int", "Method y"]);
+    check("a member of it", ["enum E { A }", "fn f() { E.A._lsp0; }"], ["Property name: str", "Property ordinal: int"]);
+}
+
+fn built_in_types() {
+    for value in ["1", "True", "(1, 2)"] {
+        check(value, [f"fn f() {{ let v = {value}; v._lsp0; }}"], []);
+    }
+    check("an error", ["fn f() { let v = nobody; v._lsp0; }"], ["nothing is known"]);
+    check(
+        "a set",
+        ["fn f(v: set<int>) { v._lsp0; }"],
+        ["Method add: fn add(value: T)", "Method discard: fn discard(value: T)", "Method remove: fn remove(value: T)"],
+    );
+    check("a float", ["fn f() { 1.5._lsp0; }"], ["Method to_bits: fn to_bits() -> int"]);
+    for known in [("str", 11), ("bytes", 8), ("list<int>", 4), ("dict<str, int>", 5), ("Result<int, str>", 6)] {
+        let (of, count) = known;
+        let found = read([f"fn f(v: {of}) {{ v._lsp0; }}"], []);
+        check_count(found.probe.count(), count, f"what a {of} has");
+    }
+    let native = read(["import std.io.IoError;", "fn f(e: IoError) { e._lsp0; }"], []);
+    tests.check_lines(
+        native.lines(),
+        ["Method message: fn message() -> str", "Method not_found: fn not_found() -> bool", "Method would_block: fn would_block() -> bool"],
+        "a type of `std`",
+    );
+}
+
+# In an instance of a generic type the fields have their types. No method is made for it.
+fn generic_types() {
+    let box = [
+        "struct Box<T> { value: T, next: Box<T> | None }",
+        "impl<U> Box<U> {",
+        "    fn get(self) -> U { return self.value; }",
+        "    fn new(value: U) -> Self { return Box(value=value, next=None); }",
+        "}",
+    ];
+    let of_int = ["Method get", "Field next: Box<int> | None", "Field value: int"];
+    check("an instance", box + ["fn f(b: Box<int>) { b._lsp0; }"], of_int);
+    let call = used(box + ["fn f(b: Box<int>) { b._lsp0(); }"], [], ProbeUse.Call);
+    tests.check_lines(call.lines(), ["Method get"], "a call");
+    let checker = call.run.checker;
+    check_count(checker.generics.count, 1, "only the type is an instance");
+    let bounded = [
+        "trait Shape { fn draw(self) -> str; fn twice(self) -> str { return self._lsp0; } }",
+    ];
+    check("a default method", bounded, ["Method draw", "Method twice"]);
+    check(
+        "a parameter with bounds",
+        ["trait A { fn a(self); }", "trait B { fn b(self); }", "fn f<T: A + B + Eq>(x: T) { x._lsp0; }"],
+        ["Method a", "Method b"],
+    );
+    check("one without", ["fn f<T>(x: T) { x._lsp0; }"], []);
+    # Whatever it is somewhere, it is nothing in the function.
+    check("one with a use", ["struct S { x: int }", "fn f<T>(x: T) { x._lsp0; }", "fn g(s: S) { f(s); }"], []);
+    check(
+        "a generic union",
+        ["union Opt<T> { Some(T), No }", "impl<T> Opt<T> { fn has(self) -> bool { return True; } }", "fn f(o: Opt<int>) { o._lsp0; }"],
+        ["Method has"],
+    );
+    check("something else in such a function", box + ["fn f<T>(x: T, b: Box<int>) { b._lsp0; }"], of_int);
+    check(
+        "a type that is made only there",
+        box + ["fn f<T>(x: T) { let b = Box.new(1); b._lsp0; }", "struct Later { a: int }", "fn g(x: Box<Later>) {}"],
+        of_int,
+    );
+    check(
+        "a method of a generic type",
+        box + ["impl<T> Box<T> { fn put(self) { self._lsp0; } }", "fn f() { Box.new(1).put(); }"],
+        ["Method get", "Field next: Box<T> | None", "Method put", "Field value: T"],
+    );
+    check(
+        "the same with bounds",
+        ["struct P<T: Eq> { value: T }", "impl<T: Eq> P<T> { fn put(self) { self._lsp0; } }"],
+        ["Method put", "Field value: T"],
+    );
+}
+
+# What can be done with the name decides what fits.
+fn uses() {
+    let s = ["struct S { x: int }", "impl S { fn m(self) -> int { return 1; } }", "enum E { A }", "impl E { fn m(self) {} }"];
+    let called = used(s + ["fn f(s: S) { s._lsp0(); }"], [], ProbeUse.Call);
+    tests.check_lines(called.lines(), ["Method m"], "called");
+    let stored = used(s + ["fn f(s: S) { s._lsp0 = 1; }"], [], ProbeUse.Store);
+    tests.check_lines(stored.lines(), ["Field x: int"], "assigned to");
+    let added = used(s + ["fn f(s: S) { s._lsp0 += 1; }"], [], ProbeUse.Store);
+    tests.check_lines(added.lines(), ["Field x: int"], "added to");
+    let unpacked = used(s + ["fn f(s: S) { let mut y = 0; s._lsp0, y = 1, 2; }"], [], ProbeUse.Store);
+    tests.check_lines(unpacked.lines(), ["Field x: int"], "assigned a part of a tuple");
+    let of_enum = used(s + ["fn f(e: E) { e._lsp0(); }"], [], ProbeUse.Call);
+    tests.check_lines(of_enum.lines(), ["Method m"], "a member of an enum, called");
+}
+
+# What another module does not show.
+fn visibility() {
+    let geo = tests.text([
+            "pub struct Point { x: int }",
+            "impl Point { pub fn len(self) -> int { return self.scale(); } fn scale(self) -> int { return 1; } }",
+            "struct Hidden { y: int }",
+            "impl Hidden { pub fn len(self) -> int { return 1; } }",
+            "pub fn hidden() -> Hidden { return Hidden(y=1); }",
+            "trait Quiet { fn quiet(self); }",
+            "impl Quiet for Point { fn quiet(self) {} }",
+            "pub trait Loud { fn loud(self); }",
+            "impl Loud for Point { fn loud(self) {} }",
+            "fn here(p: Point) { p.HERE; }",
+        ]);
+    let files = [("geo.ty", geo.replace("HERE", "x"))];
+    let found = read(["import geo;", "fn f(p: geo.Point) { p._lsp0; }"], files);
+    tests.check_lines(found.lines(), ["Method len", "Method loud", "Field x: int"], "from outside");
+    let hidden = read(["import geo;", "fn f() { geo.hidden()._lsp0; }"], files);
+    tests.check_lines(hidden.lines(), [], "of a type that is not visible");
+    let inside = read(["import geo;", "fn f(p: geo.Point) {}"], [("geo.ty", geo.replace("HERE", shared.NAME))]);
+    tests.check_lines(
+        inside.lines(),
+        ["Method len", "Method loud", "Method quiet", "Method scale", "Field x: int"],
+        "from the module itself",
+    );
+}
+
+# Code that is checked more than once, for one type each time.
+fn several_types() {
+    let types = [
+        "struct A { x: int, only: int }",
+        "impl A { fn both(self) {} fn other(self) {} }",
+        "struct B { x: str, other: int }",
+        "impl B { fn both(self) {} }",
+    ];
+    let body = "fn f(s: S) { const for f in @fields(S) { @field(s, f)._lsp0; } }";
+    for fields in ["a: A, b: B", "b: B, a: A", "a: A, b: B, c: A, d: A", "a: A, b: B, c: B"] {
+        let found = read(types + [f"struct S {{ {fields} }}", body], []);
+        tests.check_lines(found.lines(), ["Method both", "Field x"], f"all of {fields}");
+        check_count(found.probe.room, query_probe.MAX_LOOKED - 4 - 3, f"what is looked at of {fields}");
+    }
+    let same = read(types + ["struct S { a: A, b: A }", body], []);
+    tests.check_lines(
+        same.lines(),
+        ["Method both", "Field only: int", "Method other", "Field x: int"],
+        "one type that is there twice",
+    );
+    let optional = read(types + ["struct S { a: A, b: A | None }", body], []);
+    tests.check_lines(optional.lines(), [], "one of them has nothing");
+    let none = read(types + ["struct S {}", body], []);
+    tests.check_lines(none.lines(), ["nothing is known"], "no type at all");
+}
+
+fn many(count: int, field: str) -> list<str> {
+    let fields = [f"f{1000 + i}: int" for i in range(count)] + [field];
+    return ["struct S { " + ", ".join(fields) + " }", "impl S { fn m(self) {} }"];
+}
+
+fn limits() {
+    let full = read(many(198, "zLast: int") + ["fn f(s: S) { s._lsp0; }"], []);
+    check_count(len(full.lines()), 200, "as many as are shown");
+    tests.check_str(full.lines()[199], "Field zLast: int", "the last of them");
+    let main = tests.text(many(200, "zLast: int") + ["fn f(s: S) { s._lsp0; }"]);
+    let cut = shared.probe_files([("main.ty", main)], ProbeUse.Read, "", True);
+    check_count(cut.probe.count(), 202, "more than that");
+    check_count(len(cut.lines()), 200, "what is left of them");
+    tests.check_str(cut.lines()[199], "Field f1199: int", "the last that is left");
+    for prefix in ["zLast", "zL", "ZL", "zst"] {
+        let found = shared.probe_files([("main.ty", main)], ProbeUse.Read, prefix, True);
+        tests.check_lines(found.lines(), ["Field zLast: int"], f"what goes with {prefix}");
+    }
+    let nothing = shared.probe_files([("main.ty", main)], ProbeUse.Read, "q", True);
+    tests.check_lines(nothing.lines(), [], "nothing goes with it");
+    let call = shared.probe_files([("main.ty", main)], ProbeUse.Call, "", True);
+    tests.check_lines(call.lines(), ["Method m"], "what cannot be used does not count");
+    let order = ["ab", "aB", "Ab", "xaxb", "b", "abc"] + [f"q{i}" for i in range(200)];
+    let chosen = [order[i] for i in query_probe.choose(order, "ab")];
+    tests.check_lines(chosen, ["ab", "aB", "Ab", "xaxb", "abc"], "how a name can go with a prefix");
+    # What goes better with it counts, wherever it is.
+    for pair in [("ab", "ab"), ("AB", "abz"), ("xab", "ABz")] {
+        let (all, last) = pair;
+        let names = [f"{all}{i}" for i in range(200)] + [last];
+        let numbers = query_probe.choose(names, "ab");
+        check_count(len(numbers), 200, f"how many are left of those like {all}");
+        check_count(numbers[199], 200, f"{last} after {names[0]}");
+    }
+    check_count(len(query_probe.choose([f"a{i}" for i in range(200)], "b")), 200, "all of them, whatever is written");
+}
+
+# What the probe does when there is no room.
+fn room() {
+    let probe = Probe.new((0, 0, 1), ProbeUse.Read, "");
+    probe.room = 2;
+    tests.check_true(probe.begins(7) and not probe.begins(7), "each type once");
+    tests.check_true(probe.add_type({"a": ProbeKind.Field, "b": ProbeKind.Field}), "the first");
+    tests.check_true(probe.is_told() and probe.room == 0, "just enough");
+    tests.check_true(probe.begins(8) and not probe.add_type({"a": ProbeKind.Field}), "one more");
+    tests.check_true(probe.gave_up and not probe.is_told() and not probe.begins(9), "it counts no more");
+    let point = ["struct S { a: int, b: int, c: int }", "impl S { fn d(self) {} }", "fn f(s: S) { s._lsp0; }"];
+    for most in [4, 3, 2] {
+        let found = shared.probe_files([("main.ty", tests.text(point))], ProbeUse.Read, "", True, most);
+        tests.check_true(found.probe.gave_up == (most < 4), f"four members, and room for {most}");
+    }
+    # The numbers of types are used again.
+    let again = Probe.new((0, 0, 1), ProbeUse.Read, "");
+    tests.check_true(again.begins(7), "a type");
+    check_count(len(again.methods_of([(1, 7, "a"), (1, 7, "b")], (1, 7))), 2, "its methods");
+    again.forget_types();
+    tests.check_true(again.begins(7), "another one with its number");
+    tests.check_lines(again.methods_of([(1, 7, "c")], (1, 7)), ["c"], "the methods of that");
+    let done = read(point, []);
+    let checker = done.run.checker;
+    tests.check_true(done.probe.begins(9999) and not done.probe.begins(9999), "a type that is seen");
+    checker.rollback(checker.mark());
+    tests.check_true(done.probe.begins(9999), "the checker says when it takes types back");
+    let other = Probe.new((0, 0, 1), ProbeUse.Read, "");
+    let _ = other.add_type({"a": ProbeKind.Field, "b": ProbeKind.Field, "c": ProbeKind.Method});
+    let _ = other.add_type({"a": ProbeKind.Field, "b": ProbeKind.Method});
+    check_count(other.count(), 1, "what is of another kind does not count");
+}
+
+# Parts of a program that are checked without a function of it.
+fn other_places() {
+    # Nothing that can be a constant has members, so what is wrong there is not even looked at.
+    check("a constant", ["enum E { A }", "const N: str = E.A._lsp0;"], ["nothing is known"]);
+    check(
+        "code that is not chosen",
+        ["struct S { x: int }", "fn f(s: S) { const if False { s._lsp0; } }"],
+        ["nothing is known"],
+    );
+    check(
+        "the first of two functions",
+        ["struct S { x: int }", "fn f(s: S) { s._lsp0; }", "fn g() -> int { }", "fn h() { nobody(); }"],
+        ["Field x: int"],
+    );
+    let two = read(["struct S { x: int }", "fn f(s: S) { s._lsp0; }", "fn g() { nobody(); }"], []);
+    check_count(len(two.run.functions), 1, "how many functions are checked");
+}
+
+pub fn run() {
+    kinds_of_types();
+    built_in_types();
+    generic_types();
+    uses();
+    visibility();
+    several_types();
+    limits();
+    room();
+    other_places();
+}
