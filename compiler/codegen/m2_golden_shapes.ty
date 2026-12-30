@@ -190,6 +190,7 @@ fn shapes_body3() -> list<str> {
         "",
         "get.hit.2:",
         "  %t13 = load ptr, ptr %t11, align 8",
+        "  store ptr zeroinitializer, ptr %t11, align 8",
         "  store ptr %t13, ptr %scratch.1, align 8",
         "  br label %get.end.4",
     ];

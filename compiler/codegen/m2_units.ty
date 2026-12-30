@@ -148,6 +148,7 @@ fn count_marks_text() -> str {
         "",
         "key.found.12:",
         "  %t26 = load i64, ptr %t23, align 8",
+        "  store i64 zeroinitializer, ptr %t23, align 8",
         "  %t27 = add i64 %t19, %t26",
         "  ret i64 %t27",
         "}",

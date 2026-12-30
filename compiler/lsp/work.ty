@@ -109,8 +109,6 @@ pub fn ms_until(time: int, now: int) -> int {
 # Removes `names` from `holders`, which has all of them.
 fn drop_all(holders: dict<str, str>, names: list<str>) {
     for name in names {
-        # The entry of a dict goes on holding what was in it, and an id is as long as a URI.
-        holders[name] = "";
         let _ = holders.pop(name);
     }
 }
@@ -164,8 +162,6 @@ impl Work {
             let root = self.roots[id];
             self.count(root, -1);
             self.keep(root, None);
-            # The entry of a dict goes on holding what was in it.
-            self.roots[id] = Root.new(RootKind.Text, "", "", "");
             let _ = self.roots.pop(id);
         }
     }

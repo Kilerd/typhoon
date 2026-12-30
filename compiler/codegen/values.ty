@@ -25,6 +25,7 @@ pub trait EmitValues {
     fn load_slot(self, slot: str, ty: int, tag: Tbaa) -> str;
     fn store_slot(self, slot: str, ty: int, value: str, tag: Tbaa);
     fn load_value_slot(self, slot: str, ty: int) -> str;
+    fn take_value_slot(self, slot: str, ty: int) -> str;
     fn store_value_slot(self, slot: str, ty: int, value: str);
     fn widen(self, ty: int, value: str) -> str;
     fn narrow(self, ty: int, stored: str) -> str;
@@ -119,6 +120,16 @@ impl EmitValues for Emitter {
     # none describes the entries, which belong to the runtime.
     fn load_value_slot(self, slot: str, ty: int) -> str {
         return load(self, slot, ty, "");
+    }
+
+    # Loads a `ty` out of the entry that was just removed from a table, and clears
+    # its place. The entry stays where it is until the table is built anew, which
+    # may be never, and the collector would keep alive what the value refers to.
+    # The runtime leaves this to the caller, who needs the value first.
+    fn take_value_slot(self, slot: str, ty: int) -> str {
+        let value = load(self, slot, ty, "");
+        self.emit(f"store {self.store_ty(ty)} zeroinitializer, ptr {slot}, align {self.align_of(ty)}");
+        return value;
     }
 
     fn store_value_slot(self, slot: str, ty: int, value: str) {

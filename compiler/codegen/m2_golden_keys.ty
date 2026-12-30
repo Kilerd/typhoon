@@ -99,6 +99,7 @@ fn keys_body2() -> list<str> {
         "key.found.8:",
         "  %t40 = load i8, ptr %t37, align 1",
         "  %t41 = trunc i8 %t40 to i1",
+        "  store i8 zeroinitializer, ptr %t37, align 1",
         "  %t42 = load ptr, ptr %grid.addr, align 8",
         "  %t43 = load ptr, ptr %a.addr, align 8",
         "  %t44 = call i64 @ty_method_Cell.__hash__(ptr %t43)",

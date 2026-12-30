@@ -11,8 +11,8 @@
 //!
 //! `TYPHOON_GC_STRESS` reaches the programs with the rest of the environment.
 //! The tests of `runtime_contract` and of `alloc_elision` that are about the
-//! collector choose the mode for their programs themselves, whatever it is set
-//! to.
+//! collector, and those that ask how much of the heap is in use, choose the mode
+//! for their programs themselves, whatever it is set to.
 //!
 //! Without a compiler only the `harness/` checks run. No test is then reported
 //! at all, not even as ignored; `TYPHOON_GOLDEN_REQUIRE_COMPILER=1` makes that
@@ -27,6 +27,8 @@ mod build;
 mod compiler;
 #[path = "support/deps.rs"]
 mod deps;
+#[path = "support/heap.rs"]
+mod heap;
 #[path = "support/json.rs"]
 mod json;
 #[path = "support/lsp_client.rs"]
@@ -57,6 +59,8 @@ mod alloc_elision;
 mod cli;
 #[path = "native/diag_color.rs"]
 mod diag_color;
+#[path = "native/dict_memory.rs"]
+mod dict_memory;
 #[path = "native/ffi.rs"]
 mod ffi;
 #[path = "native/fmt.rs"]
@@ -123,6 +127,7 @@ fn suites() -> Vec<Suite> {
         ("ffi", ffi::tests()),
         ("runtime_contract", runtime_contract::tests()),
         ("alloc_elision", alloc_elision::tests()),
+        ("dict_memory", dict_memory::tests()),
         ("source_std", source_std::tests()),
         ("semantics", semantics::tests()),
         ("match_scale", match_scale::tests()),

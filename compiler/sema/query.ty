@@ -518,10 +518,6 @@ impl QueryIndex {
             return;
         }
         files.discard(file);
-        if file in self.uses {
-            # The entry of a dict goes on holding what was in it.
-            self.uses[file] = [];
-            let _ = self.uses.pop(file);
-        }
+        let _ = self.uses.pop(file, []);
     }
 }

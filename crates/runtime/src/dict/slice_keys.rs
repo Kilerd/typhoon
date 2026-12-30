@@ -796,7 +796,8 @@ pub unsafe extern "C" fn ty_dict_insert_str_slice(
 }
 
 /// `d.pop(s[start:stop], default)` / `set.discard(s[start:stop])`: deletes the
-/// entry when present and returns its value slot, or null when absent.
+/// entry when present and returns its value slot, to be read and zeroed by the
+/// caller as for [`ty_dict_remove`](super::ty_dict_remove), or null when absent.
 ///
 /// # Safety
 ///
@@ -819,7 +820,8 @@ pub unsafe extern "C" fn ty_dict_remove_str_slice(
 }
 
 /// `d.pop(s[start:stop])` / `set.remove(s[start:stop])`: deletes the entry and
-/// returns its value slot, or panics with `key not found`.
+/// returns its value slot, to be read and zeroed by the caller as for
+/// [`ty_dict_remove`](super::ty_dict_remove), or panics with `key not found`.
 ///
 /// # Safety
 ///
