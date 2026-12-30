@@ -9,6 +9,7 @@
 
 import lexer.cursor;
 import support.nofollow;
+import support.nofollow.CappedRead;
 import support.nofollow.InspectResult;
 import support.nofollow.ListEntry;
 import support.nofollow.ListResult;
@@ -18,6 +19,7 @@ import support.path.Located;
 
 const LINK_OUT: str = "it is a symbolic link that leaves the project";
 const OUTSIDE: str = "it is outside the project";
+const BROKEN_LINK: str = "it is a broken symbolic link";
 
 pub struct ProjectDisk {
     # A path without links, see `support.path.path_key`.
@@ -114,7 +116,26 @@ impl ProjectDisk {
         match nofollow.read(self.key_of(path)?) {
             ReadResult.Text(identity=_, content=content) => { return Ok(content); }
             ReadResult.Error(message=why) => { return Err(why); }
-            ReadResult.Symlink => { return Err("it is a broken symbolic link"); }
+            ReadResult.Symlink => { return Err(BROKEN_LINK); }
+        }
+    }
+
+    # The same if it has at most `limit` bytes, or `None` if it has more.
+    pub fn read_at_most(self, path: str, limit: int) -> Result<str | None, str> {
+        if not path_util.is_within(self.boundary, path) {
+            return Err(OUTSIDE);
+        }
+        match nofollow.read_at_most(path, limit) {
+            CappedRead.Text(content) => { return Ok(content); }
+            CappedRead.TooLong => { return Ok(None); }
+            CappedRead.Error(why=why) => { return Err(why); }
+            CappedRead.Symlink => {}
+        }
+        match nofollow.read_at_most(self.key_of(path)?, limit) {
+            CappedRead.Text(content) => { return Ok(content); }
+            CappedRead.TooLong => { return Ok(None); }
+            CappedRead.Error(why=why) => { return Err(why); }
+            CappedRead.Symlink => { return Err(BROKEN_LINK); }
         }
     }
 
@@ -136,7 +157,7 @@ impl ProjectDisk {
             entries = list_twice(dir)?;
         }
         if entries is None {
-            return Err("it is a broken symbolic link");
+            return Err(BROKEN_LINK);
         }
         let out: list<ListEntry> = [];
         for entry in entries {
@@ -168,7 +189,7 @@ impl ProjectDisk {
         if is_source(name) {
             return "F";
         }
-        let why = if key is Err { key } else { "it is a broken symbolic link" };
+        let why = if key is Err { key } else { BROKEN_LINK };
         self.notes.append(f"{path} is left out: {why}");
         return "";
     }
