@@ -1,6 +1,8 @@
 # Self-tests of making a declaration that somebody is just writing into one that can be parsed,
 # `lsp.completion_mend`.
 
+import std.env;
+
 import diag.types as diag_types;
 import lsp.completion_mend as mending;
 import lsp.completion_mend.Mended;
@@ -236,6 +238,29 @@ fn test_file() {
     check_int(diags.len(), 0, "errors in the file");
 }
 
+# Another declaration does not go with what is left out.
+fn test_declarations() {
+    check("fn f() { g(s.█ } fn h() {}", "nothing");
+    check("fn f() { let x = s.█ } import a;", "cut read fn f() { let x = s.█; }");
+    check("fn f() {\n    g(s.█\n        fn h() {}", "nothing");
+    check("fn f() { let a = (s.█; const for b in c {} }", "cut read fn f() { let a = (s.█); }");
+}
+
+# So many brackets are more than the parser takes, and they are closed at once.
+fn test_brackets() {
+    let count = if env.get("TYPHOON_GC_STRESS") is None { 20000 } else { 200 };
+    for bracket in ["(", "[", "{", "([", "f(", "(\n"] {
+        let many = "".join([bracket for _ in range(count)]);
+        check(f"fn f() {{ {many}s.█", "nothing");
+    }
+    for bracket in ["()", "[]"] {
+        let (open, close) = (bracket[:1], bracket[1:]);
+        let (opened, closed) = ("".join([open for _ in range(50)]), "".join([close for _ in range(50)]));
+        check(f"fn f() {{ g({opened}s.█", f"cut read fn f() {{ g({opened}s.█{closed}) }}");
+    }
+    check("fn f() { if a { g([(s.█", "cut read fn f() { if a { g([(s.█)]) } }");
+}
+
 fn test_limits() {
     let deep = mended("fn f() { " + "".join(["{ let a = 1; " for _ in range(30)]) + "x.█");
     check_true(deep is None, "a file with blocks where none can be");
@@ -258,5 +283,7 @@ pub fn run() {
     test_clauses();
     test_usage();
     test_file();
+    test_declarations();
+    test_brackets();
     test_limits();
 }

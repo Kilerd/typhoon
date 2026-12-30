@@ -154,6 +154,15 @@ impl Loaded {
     }
 }
 
+# What the checker has told about the value before the dot. The program that it was asked about may
+# be another one than was loaded first: with another name at the cursor, or without what was wrong,
+# and then its files may have other numbers.
+pub struct Told {
+    probe: Probe
+    # The text of each file of that program.
+    sources: list<str>
+}
+
 pub struct Search {
     world: World
     document: Document
@@ -348,7 +357,7 @@ impl Search {
 
     # What the value before the dot has that can be used as the name is, or `None` if that is not
     # known.
-    pub fn members(self, first: Loaded, used: ProbeUse) -> Probe | None {
+    pub fn members(self, first: Loaded, used: ProbeUse) -> Told | None {
         let alone = self.rename(first);
         if alone is None {
             return None;
@@ -382,7 +391,7 @@ impl Search {
         self.effort.is_checked = True;
         pipeline.check_for_tools(loaded.modules, self.world.std_sources, loaded.run.diags, options);
         let is_whole = not room.is_spent and not index.is_cut and probe.is_told();
-        return if is_whole { probe } else { None };
+        return if is_whole { Told(probe=probe, sources=loaded.texts()) } else { None };
     }
 }
 
@@ -438,6 +447,17 @@ fn detail_of(member: Member) -> Detail {
 fn nothing(is_incomplete: bool) -> Candidates {
     let found = Candidates.new([]);
     found.is_incomplete = is_incomplete;
+    return found;
+}
+
+# What was `told`. No value is a part of what is said about a method, and so the cursor is not.
+fn members_of(told: Told) -> Candidates {
+    let probe = told.probe;
+    let found = Candidates.new(told.sources);
+    found.is_incomplete = probe.count() > query_probe.MAX_SHOWN;
+    for member in probe.shown() {
+        found.add(items.DECLARED, member.name, kind_of(member.kind), detail_of(member));
+    }
     return found;
 }
 
@@ -504,15 +524,13 @@ pub fn in_code(search: Search, cursor: Cursor, word: str) -> Candidates {
     if used is None {
         return nothing(True);
     }
-    let probe = search.members(loaded, used);
-    if probe is None {
+    let told = search.members(loaded, used);
+    if told is None {
         return nothing(True);
     }
-    found.is_incomplete = search.blanks.has_any or probe.count() > query_probe.MAX_SHOWN;
-    for member in probe.shown() {
-        found.add(items.DECLARED, member.name, kind_of(member.kind), detail_of(member));
-    }
-    return found;
+    let known = members_of(told);
+    known.is_incomplete = known.is_incomplete or search.blanks.has_any;
+    return known;
 }
 
 # What can come after the names `base` in an `import`.
@@ -540,10 +558,12 @@ pub fn in_import(world: World, document: Document, root: Root, base: list<str>) 
     return found;
 }
 
-# Whether `root`, which is asked, may turn out not to be the one with the document: it is the
-# document's own one, and there is a program of which nobody knows yet what it loads.
+# Whether `root`, which is asked, may turn out not to be the one with the document: it is that of
+# the file alone, and there is a program of which nobody knows what it loads now. That is said of
+# every program that is still to be checked, whatever has changed in it. What is no file is in no
+# program.
 fn may_be_another(world: World, root: Root) -> bool {
-    if root.kind == RootKind.Entry {
+    if root.kind != RootKind.File {
         return False;
     }
     for other in world.jobs.all() {

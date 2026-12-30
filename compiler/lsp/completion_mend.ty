@@ -145,25 +145,37 @@ impl Mending {
         return None;
     }
 
+    # Whether another declaration would go with what comes after the name, as one in the same line.
+    # Then its name would be nowhere, or mean something else.
+    fn loses_a_name(self) -> bool {
+        let c = self.cursor;
+        return len(units.declared_in(c.tokens, c.layout, c.token + 1, self.unit.end)) > 0;
+    }
+
     # Leaves out what comes after the name, and closes the brackets that are open there.
     fn cut_rest(self) -> Mended | None {
         let c = self.cursor;
         let open = c.brackets(self.unit);
-        if is_before_clause(c, self.unit, open) {
+        if is_before_clause(c, self.unit, open) or self.loses_a_name() {
             return None;
         }
         # What there is between the gaps: before the first one, and after each of them.
-        let pieces: list<str> = [c.raw[self.start:c.tokens[c.token].span[2]].decode_lossy()];
+        # There may be many brackets, so each piece is put together only once.
+        let pieces: list<str> = [];
+        let mut parts = [c.raw[self.start:c.tokens[c.token].span[2]].decode_lossy()];
         let mut at = open.len() - 1;
         while at >= 0 {
-            let last = len(pieces) - 1;
             match open.shapes[at] {
-                1 => { pieces[last] = pieces[last] + ")"; }
-                2 => { pieces[last] = pieces[last] + "]"; }
-                _ => { pieces.append(" }"); }
+                1 => { parts.append(")"); }
+                2 => { parts.append("]"); }
+                _ => {
+                    pieces.append("".join(parts));
+                    parts = [" }"];
+                }
             }
             at -= 1;
         }
+        pieces.append("".join(parts));
         pieces.append("");
         let chosen = [0 for _ in range(len(pieces) - 1)];
         for _ in range(MAX_CUT) {

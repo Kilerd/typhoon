@@ -103,11 +103,27 @@ fn test_refused() {
     check("import std.fs as str c;\nfn b() {}", "nothing");
     check("import std.fs as other c;\nfn b() {}", "~~~~~~ ~~~~~~ ~~ ~~~~~ ~~/fn b() {}");
     check("import a.b as other;\nfn b() {}", "~~~~~~ ~~~ ~~ ~~~~~~/fn b() {}");
+    check("import a.b as Eq;\nfn b() {}", "nothing");
+    check("import a.len.b as other;\nfn b() {}", "~~~~~~ ~~~~~~~ ~~ ~~~~~~/fn b() {}");
     check("struct list {\n    a b\n}\n", "nothing");
     check("fn print(a b) {}\n", "nothing");
     # That name is still there when only the body goes, or in a method.
     check("fn print() { let = 1; }\n", "fn print() { ~~~ ~ ~~ }/");
     check("impl A {\n    fn len(self { }\n}\nstruct A {}", "impl A {/    ~~ ~~~~~~~~ ~ ~/}/struct A {}");
+    # It may be anywhere in what goes, and not only where a line begins.
+    check("import std.time; import std.fs as str c;\nfn b() {}", "nothing");
+    check("import std.time; import std.fs as other c;\nfn b() {}", "import std.time; ~~~~~~ ~~~~~~ ~~ ~~~~~ ~~/fn b() {}");
+    check("import std.time; fn len(a b) {}\nfn b() {}", "nothing");
+    check("import std.time; pub const list = 1; 2;\nfn b() {}", "nothing");
+    check("import std.time; pub list(a b);\nfn b() {}", "nothing");
+    check("import std.time; fn other(a b) { len(a); }\nfn b() {}", "import std.time; ~~ ~~~~~~~ ~~ ~ ~~~~~~~ ~/fn b() {}");
+    check("@derive(Eq) struct list { a b }\nfn b() {}", "nothing");
+    check("fn a() {\n x } fn len() { let = 1;\n}\nfn b() {}", "nothing");
+    check("fn a() {\n x } fn other() { let = 1;\n}\nfn b() {}", "fn a() {/ ~ ~ ~~ ~~~~~~~ ~ ~~~ ~ ~~/}/fn b() {}");
+    # In a block it is no name of the file, as long as the block is not over.
+    check("impl A {\n    fn len(a b) {}\n    fn c() {}\n}\nstruct A {}", "impl A {/    ~~ ~~~~~ ~~ ~~/    fn c() {}/}/struct A {}");
+    check("impl A {\n    fn c() {\n    } }\n    fn len(a b) {}\nstruct A {}", "nothing");
+    check("impl A {\n    fn c() {\n    } }\n    fn other(a b) {}\nstruct A {}", "impl A {/    fn c() {/    } }/    ~~ ~~~~~~~ ~~ ~~/struct A {}");
     let text = "fn a() { let = 1; }\nfn b() { c(; }\n";
     check_text(cleaned(text, 9), "nothing", "what is asked about is in there");
     check_text(cleaned(text, 8), "fn a() { ~~~ ~ ~~ }/fn b() { ~~~ }/", "it is before that");
