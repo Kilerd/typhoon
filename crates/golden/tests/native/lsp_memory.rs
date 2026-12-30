@@ -306,6 +306,7 @@ import lsp.tests_support;
 extern gc { fn probe_live_bytes() -> int; }
 
 const COUNT: int = 40;
+const ROUNDS: int = 5;
 const STEPS: int = 6;
 
 # A module of a bit more than 100,000 bytes.
@@ -368,17 +369,17 @@ fn main() {
     # A place on the stack that nobody uses any more may still have an address in it, and
     # that of a table with many texts is enough. So what counts is the least of a few times.
     let least = [1 << 60 for _ in range(STEPS)];
-    let known = ["" for _ in range(STEPS)];
-    for round in range(5) {
+    let known: list<str> = [];
+    for round in range(ROUNDS) {
         for what in range(STEPS) {
             step(play, what, 2 + round * STEPS + what);
             least[what] = min(least[what], gc.probe_live_bytes() - empty);
-            known[what] = counts(play);
+            # This needs `play`, so its tables were still there just now.
+            known.append(counts(play));
         }
     }
-    # This needs `play`, so its tables were still there just now.
-    print(counts(play));
-    for what in range(STEPS) { print(least[what], known[what]); }
+    for what in range(STEPS) { print(least[what]); }
+    for found in known { print(found); }
     tests_support.finish(files, Ok(None), "lsp-memory");
 }
 "##;
@@ -455,22 +456,20 @@ fn names_that_nobody_can_ask_about_are_freed(compiler: &Compiler) {
 
 fn texts_of_files_that_are_gone_are_freed(compiler: &Compiler) {
     let numbers = numbers_with_all(compiler, TEXTS);
-    // After each step the bytes in use, how many files that are not open are known, how many
-    // documents are open, and how many roots have found something.
-    assert_eq!(numbers[..3], [0, 1, 1]);
-    let steps: Vec<&[i64]> = numbers[3..].chunks(4).collect();
-    let counts: Vec<&[i64]> = steps.iter().map(|step| &step[1..]).collect();
-    assert_eq!(
-        counts,
-        [
-            [0, 41, 41],
-            [0, 1, 1],
-            [40, 1, 1],
-            [0, 1, 1],
-            [40, 2, 2],
-            [0, 1, 1]
-        ]
-    );
+    // After each step how many files that are not open are known, how many documents are open,
+    // and how many roots have found something. In every round, since the bytes below may be
+    // those of any of them.
+    const COUNTS: [[i64; 3]; 6] = [
+        [0, 41, 41],
+        [0, 1, 1],
+        [40, 1, 1],
+        [0, 1, 1],
+        [40, 2, 2],
+        [0, 1, 1],
+    ];
+    let (least, found) = numbers.split_at(COUNTS.len());
+    let rounds: Vec<&[i64]> = found.chunks(COUNTS.as_flattened().len()).collect();
+    assert_eq!(rounds, [COUNTS.as_flattened(); 5]);
     // Forty texts of a hundred thousand bytes. What stays is less than a quarter of them.
     const ALL: i64 = 40 * 100_000;
     for (with, without, what) in [
@@ -478,7 +477,7 @@ fn texts_of_files_that_are_gone_are_freed(compiler: &Compiler) {
         (2, 3, "files that a program does not import any more"),
         (4, 5, "files of a program that was closed"),
     ] {
-        let (full, left) = (steps[with][0], steps[without][0]);
+        let (full, left) = (least[with], least[without]);
         assert!(full > ALL, "{what}: only {full} bytes before");
         assert!(left < ALL / 4, "{what}: {left} bytes of {full} are left");
     }

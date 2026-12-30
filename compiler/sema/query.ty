@@ -518,6 +518,8 @@ impl QueryIndex {
             return;
         }
         files.discard(file);
-        let _ = self.uses.pop(file, []);
+        if file in self.uses {
+            let _ = self.uses.pop(file);
+        }
     }
 }

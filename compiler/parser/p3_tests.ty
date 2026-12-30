@@ -664,6 +664,18 @@ fn test_after_a_value() {
             f"a tuple after `{value}`",
         );
     }
+    # The same after a `const for`, which is no value. The type arguments in it go on over a line,
+    # and so do those of the statement after the tuple.
+    let refused = "const for f in @fields(T) { while g<int,\n str>(a) {} }";
+    let after = "let u = if g<int,\n str>(a) { b } else { c };";
+    check_lines(
+        messages(reports(f" let t = {refused}, d < e,\nf > (g); {after} ")),
+        [
+            "a `const for` loop cannot be used as a value",
+            "expected `;` after a `let` declaration, found `f`",
+        ],
+        "a tuple after a `const for`",
+    );
 }
 
 # ---- Nesting ----

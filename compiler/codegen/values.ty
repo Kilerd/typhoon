@@ -7,11 +7,14 @@
 #   T | None  the pointer of `T`, null for `None`, when `T` is a reference;
 #             otherwise `{ i8 tag, T }` by value, the tag 1 when present
 
+import codegen.runtime;
 import codegen.state.Emitter;
 import codegen.state.Tbaa;
 import codegen.types;
 import sema.types_defs;
 import sema.types_defs.Nominal;
+import sema.types_defs.TypeKind;
+import sema.types_enums.EnumLayout;
 
 pub trait EmitValues {
     fn str_byte_len(self, value: str) -> str;
@@ -128,7 +131,14 @@ impl EmitValues for Emitter {
     # The runtime leaves this to the caller, who needs the value first.
     fn take_value_slot(self, slot: str, ty: int) -> str {
         let value = load(self, slot, ty, "");
-        self.emit(f"store {self.store_ty(ty)} zeroinitializer, ptr {slot}, align {self.align_of(ty)}");
+        let align = self.align_of(ty);
+        if is_aggregate(self, ty) {
+            # A store of the type may leave the bytes between its members as they are.
+            let place = f"ptr align {align} {slot}, i8 0, i64 {self.size_of(ty)}";
+            self.call_void(runtime.CLEAR_BYTES, f"@llvm.memset.p0.i64({place}, i1 false)");
+        } else {
+            self.emit(f"store {self.store_ty(ty)} zeroinitializer, ptr {slot}, align {align}");
+        }
         return value;
     }
 
@@ -230,6 +240,22 @@ impl EmitValues for Emitter {
             return self.string_literal("");
         }
         return self.call_protocol(func, [(ty, value)]);
+    }
+}
+
+# Whether a `ty` is stored as an LLVM struct, which may have unused bytes between
+# its members and after the last one.
+fn is_aggregate(e: Emitter, ty: int) -> bool {
+    match e.types.get(ty) {
+        TypeKind.Tuple(_) | TypeKind.Result(_, _) => { return True; }
+        TypeKind.Optional(_) => { return e.types.is_tagged_optional(ty); }
+        TypeKind.Enum(id) => {
+            match e.types.enum_info(id).layout {
+                EnumLayout.Inline(_) => { return True; }
+                EnumLayout.Unit | EnumLayout.Heap => { return False; }
+            }
+        }
+        _ => { return False; }
     }
 }
 
