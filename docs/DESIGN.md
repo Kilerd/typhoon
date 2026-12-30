@@ -851,7 +851,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 | `codegen/` | typed HIR → LLVM IR 文本 |
 | `driver/` | 命令行（`typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件），`typhoon fmt` 与 `typhoon lsp`，查找工具链，调用 `clang` 链接，`@link` 输入与动态依赖检查，运行产物；诊断是否带颜色也在这里决定（`driver/color.ty`：`--color`，其次 `NO_COLOR`、`CLICOLOR_FORCE`、`TERM=dumb`，最后看 stderr 是不是终端） |
 | `fmt/` | `typhoon fmt` 的格式化引擎：从 token 流重排空白与换行，保留全部注释，输出前重新解析核对 |
-| `lsp/` | 语言服务器 `typhoon lsp`（6.6）：帧与 JSON-RPC、打开的文档、从哪里检查哪个文件、诊断的发布与撤回、格式化请求、悬停与跳转。只有 `driver/` 用到它 |
+| `lsp/` | 语言服务器 `typhoon lsp`（6.6）：帧与 JSON-RPC、打开的文档、从哪里检查哪个文件、诊断的发布与撤回、格式化请求、悬停与跳转、文件大纲、查引用与重命名。只有 `driver/` 用到它 |
 | `support/` | 字节缓冲、带溢出检查的算术、路径，不跟随符号链接的读取与列目录（`nofollow.ty`，`fmt` 与 `lsp` 共用），以及 list、set 与 key 的辅助函数 |
 
 **Rust workspace**：`crates/`，编译器不链接其中任何一个，只有 runtime 会链接进它和它编出的程序：
@@ -997,9 +997,11 @@ trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导�
 
 ### 6.6 语言服务器 `typhoon lsp`
 
-`typhoon lsp` 在 stdin 与 stdout 上为编辑器提供实时诊断、整篇格式化、悬停与跳转到定义。它直接用编译器的 `loader/`、`parser/`、`sema/` 与 `fmt/`，结果与 `typhoon check`、`typhoon fmt` 相同。检查哪些文件、路径与符号链接的规则、诊断怎样发布与撤回、什么时候不回答、已知限制，见 [语言服务器](lsp.md)。
+`typhoon lsp` 在 stdin 与 stdout 上为编辑器提供实时诊断、整篇格式化、悬停、跳转到定义、文件大纲、查引用与重命名。它直接用编译器的 `loader/`、`parser/`、`sema/` 与 `fmt/`，结果与 `typhoon check`、`typhoon fmt` 相同。检查哪些文件、路径与符号链接的规则、诊断怎样发布与撤回、什么时候不回答、什么时候拒绝重命名、已知限制，见 [语言服务器](lsp.md)。
 
-悬停与跳转来自 `sema/query.ty` 的 `QueryIndex`：检查器在给了索引时，把每个名字的位置、含义与类型记进去。它只写不读，所以有没有索引，诊断、HIR 与产物都逐字节相同；命令行从不给。
+悬停与跳转来自 `sema/query.ty` 的 `QueryIndex`：检查器在给了索引时，把每个名字的位置、含义与类型记进去。它只写不读，所以有没有索引，诊断、HIR 与产物都逐字节相同；命令行从不给。查引用与重命名换一种索引（`sema/query_hunt.ty` 的 `Hunt`）：把用到有关文件的程序各重查一遍，只记几个名字，查完就放掉，所以常驻内存不增加。
+
+编辑器里的检查还带着一份额度（`sema/types_core.ty` 的 `TypeRoom`）：名字、字段、参数与诊断文字在生成之前先从里面扣，扣不出来就停下。命令行不带，行为不变。
 
 ---
 

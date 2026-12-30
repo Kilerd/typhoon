@@ -425,7 +425,7 @@ name of the command ([Colour](#colour)).
 | `emit-ir` | Stops after codegen and prints the textual LLVM IR (`docs/DESIGN.md` §6.3) |
 | `check` | Runs the frontend only; prints diagnostics and produces no binary |
 | `fmt` | Formats Typhoon source in place; `--check` reports files that would change; `--stdout` prints the formatted text to stdout; `-` reads stdin |
-| `lsp` | Serves an editor over stdin and stdout: diagnostics while you type, formatting, what a name is, and where it is declared ([Editors](#editors)) |
+| `lsp` | Serves an editor over stdin and stdout: diagnostics while you type, formatting, what a name is, where it is declared and used, a new name for it, and the outline of a file ([Editors](#editors)) |
 
 The file given is the program's entry file: every module it imports is
 loaded from that file's directory (`import geo.shapes` reads
@@ -509,14 +509,21 @@ Exit codes depend on the subcommand:
 `typhoon lsp` is a language server for any editor that speaks the Language Server
 Protocol. It checks what is in the editor, saved or not, with the same rules as
 `typhoon check`, and formats like `typhoon fmt`. It also shows the declaration of the
-name under the cursor, with its type and the comment above it, and goes to it. The
-editor starts it; there is nothing to install besides the compiler.
+name under the cursor, with its type and the comment above it, goes to it, finds every
+use of it and gives it another name, and lists what is in a file. The editor starts it;
+there is nothing to install besides the compiler.
 
 A file is checked on its own, and needs no `main` then. Its imports are looked for
 in its directory and in those above it, up to the folder that is open. To have a
 whole program checked, list its entry file under `entries`, relative to that folder.
 That is needed when a file calls methods that another module gives to a type and does
 not import that module: on its own, such a file is reported not to have them.
+
+Uses are looked for in the programs of all `entries` and in the files that are open,
+and nowhere else, so list every program of the folder. Renaming changes all of them or
+nothing: the server checks each program with the new name as well, and refuses, with the
+reason, when one of them would mean something else, when it cannot tell what a place
+means, or when a file cannot be written. Comments and strings stay as they are.
 
 Names have no answer while the program has a syntax error or an import that is not
 found. The sources of the standard library are inside the compiler, so only an editor
@@ -573,12 +580,12 @@ exports.deactivate = () => client?.stop();
 
 Only messages go to stdout; logs go to stderr, which the editor has to keep apart
 (no `2>&1`). They never contain the text of a document. With
-`TYPHOON_LSP_LOG=debug`, every message and every check is logged, with the directory
-in which the imports of a file are looked for.
+`TYPHOON_LSP_LOG=debug`, every message, every check and every step of a request is
+logged, with the directory in which the imports of a file are looked for.
 
 [`docs/lsp.md`](docs/lsp.md) (in Chinese, like the design) has the details: what is
-checked when, how links are treated, what is not formatted, and which names have no
-answer.
+checked when, how links are treated, what is not formatted, which names have no
+answer, when a rename is refused, and how large a program may be.
 
 ### Colour
 
@@ -618,7 +625,7 @@ overridden.
 | `TYPHOON_GC_LIB_DIR` | Directory that holds `libgc.a` | Searched in the usual library directories of Homebrew and Linux, then in `lib` under `brew --prefix bdw-gc` |
 | `TYPHOON_MEMORY_LIMIT` | Nothing: the value is checked, but this compiler has no memory limit. It is a positive whole number of MiB in plain digits, or `off` in any case; anything else is a usage error (`docs/DESIGN.md` §6.4) | Unset or empty |
 | `NO_COLOR`, `CLICOLOR_FORCE`, `TERM` | Whether diagnostics are in colour ([Colour](#colour)) | Unset: in colour on a terminal |
-| `TYPHOON_LSP_LOG` | `debug`: `typhoon lsp` logs every message and every check ([Editors](#editors)) | Unset: only what is out of the ordinary |
+| `TYPHOON_LSP_LOG` | `debug`: `typhoon lsp` logs every message, every check and every step of a request ([Editors](#editors)) | Unset: only what is out of the ordinary |
 | `TYPHOON_GC_STRESS` | GC pressure mode of the programs, for testing: `<N>`, a positive whole number, collects before every `N`th allocation, and `<N>,poison` also overwrites unreachable blocks; anything else ends the program with a panic. The compiler is a Typhoon program too, and reads it (`docs/DESIGN.md` §5.1.1) | Unset or empty: off |
 
 The native test suites ([Tests](#tests)) read these as well:
