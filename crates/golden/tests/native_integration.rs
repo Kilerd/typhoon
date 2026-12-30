@@ -73,6 +73,8 @@ mod fs_native;
 mod lsp;
 #[path = "native/lsp_changes.rs"]
 mod lsp_changes;
+#[path = "native/lsp_completion.rs"]
+mod lsp_completion;
 #[path = "native/lsp_documents.rs"]
 mod lsp_documents;
 #[path = "native/lsp_memory.rs"]
@@ -133,6 +135,7 @@ fn suites() -> Vec<Suite> {
         ("fmt", fmt::tests()),
         ("lsp", lsp::tests()),
         ("lsp_changes", lsp_changes::tests()),
+        ("lsp_completion", lsp_completion::tests()),
         ("lsp_documents", lsp_documents::tests()),
         ("lsp_memory", lsp_memory::tests()),
         ("lsp_memory_requests", lsp_memory_requests::tests()),

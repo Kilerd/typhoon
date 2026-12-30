@@ -1,6 +1,7 @@
 //! What a request keeps from one step to the next, and that nothing of it is left when it
-//! is answered, whoever still knows the request. The programs are in
-//! `lsp_memory_requests.ty`.
+//! is answered, whoever still knows the request. What can be written somewhere is found out
+//! in one step, so for that it is what there is after each part of the step. The programs are
+//! in `lsp_memory_requests.ty`.
 
 use std::time::Duration;
 
@@ -22,6 +23,36 @@ const SLACK: i64 = MIB / 4;
 /// The slowest of the programs takes three seconds where nothing else runs, but there may be
 /// one processor for all of them and for the tests beside this one.
 const LIMIT: Duration = Duration::from_secs(180);
+
+/// The parts of a step that finds out about a member, and all of it for other names.
+const PARTS: &[&str] = &["loaded", "checked", "chosen"];
+const WHOLE: &[&str] = &["listed"];
+
+/// What is asked two hundred times, in a file with two thousand functions or the like.
+const WRITTEN: [&str; 5] = [
+    "written scope 2000 200",
+    "written members 2000 200",
+    "written file 2000 200",
+    "written broken 2000 200",
+    "written import 200 200",
+];
+
+/// What is twice as large, and how many names there are: one that is known, those that are shown
+/// in the end, or all that were found.
+const STAGES: [(&[&str], &str, &str, i64); 6] = [
+    (WHOLE, "stages scope 10000", "stages scope 20000", 20_000),
+    (PARTS, "stages members 10000", "stages members 20000", 200),
+    (PARTS, "stages file 5000", "stages file 10000", 1),
+    (PARTS, "stages broken 3000", "stages broken 6000", 1),
+    // The type of such a tuple is not known, so nothing is chosen.
+    (
+        &["loaded", "checked"],
+        "stages tuple 100",
+        "stages tuple 200",
+        0,
+    ),
+    (WHOLE, "stages import 2000", "stages import 4000", 4000),
+];
 
 struct Told {
     args: &'static str,
@@ -60,6 +91,24 @@ fn requests_keep_what_they_have_paid_for(compiler: &Compiler) {
             a_name_with_many_meanings(&run("meanings 1000"));
             outlines(&run("outline tree 5000"), &run("outline tree 10000"));
             outlines(&run("outline flat 5000"), &run("outline flat 10000"));
+        }),
+        Box::new(|| {
+            for args in WRITTEN {
+                answers_that_are_over(&run(args));
+            }
+        }),
+        Box::new(|| {
+            for (stages, some, twice, names) in STAGES {
+                let (some, twice) = (run(some), run(twice));
+                // Some names come with the language.
+                let more = twice.get("names") - names;
+                assert!(
+                    (0..100).contains(&more),
+                    "{more} names more: `{}`",
+                    twice.args
+                );
+                parts_of_a_step(stages, &some, &twice);
+            }
         }),
     ];
     at_once(tasks);
@@ -134,4 +183,25 @@ fn outlines(some: &Told, twice: &Told) {
     }
     assert_eq!(twice.get("left"), 0, "all of it was written");
     assert!(twice.get("size") > some.get("size") * 19 / 10);
+}
+
+fn answers_that_are_over(told: &Told) {
+    // There was something in each of the two hundred answers.
+    assert!(told.get("size") > 200 * 100, "{}", told.text);
+    assert_eq!(told.get("tasks"), 0, "requests that wait");
+    let left = told.get("left");
+    assert!(left < SLACK, "{left} bytes after `{}`", told.args);
+}
+
+fn parts_of_a_step(stages: &[&str], some: &Told, twice: &Told) {
+    for stage in stages {
+        let (small, large) = (some.get(stage), twice.get(stage));
+        assert!(
+            large * 2 <= small * 5,
+            "{stage} of `{}`: {small}, {large}",
+            twice.args
+        );
+        // The most that was seen is 24 MiB.
+        assert!(large < 40 * MIB, "{stage} of `{}`: {large}", twice.args);
+    }
 }

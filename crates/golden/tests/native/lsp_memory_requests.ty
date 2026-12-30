@@ -1,6 +1,7 @@
 # What requests that take several steps keep in memory: while they wait, in between, and once
 # they are answered. Each run of this is one of the cases of `lsp_memory_requests.rs`, and prints
-# numbers, `name value` in each line.
+# numbers, `name value` in each line. What can be written somewhere has one step, so for that it is
+# what each part of the step has made.
 
 import std.env;
 import std.json.JsonWriter;
@@ -8,13 +9,20 @@ import std.json.JsonWriter;
 import diag.types as diag_types;
 import lsp.answer;
 import lsp.answer.Answer;
+import lsp.completion as completion;
+import lsp.completion.Effort;
+import lsp.completion.Search;
+import lsp.completion_context.Cursor;
+import lsp.completion_mend as mending;
 import lsp.held;
 import lsp.kinds.Kinds;
 import lsp.outline;
 import lsp.outline.Form;
+import lsp.project;
 import lsp.protocol;
 import lsp.protocol.RequestId;
 import lsp.tasks.Task;
+import lsp.tests_completion.ask_completion;
 import lsp.tests_play;
 import lsp.tests_play.Play;
 import lsp.tests_support;
@@ -22,6 +30,7 @@ import lsp.tests_support.Files;
 import lsp.tests_tasks;
 import lsp.work;
 import parser.mod as parser_mod;
+import sema.query_probe.ProbeUse;
 
 @link("probe.o")
 extern gc {
@@ -326,6 +335,144 @@ fn outlines(which: str, count: int) {
     tell("again", len(module.items));
 }
 
+# ---- What can be written somewhere ----
+
+# Where the cursor is in the sources below.
+const CURSOR: str = "█";
+const LAST: str = "struct S { here: int }\nfn last(s: S) { s.█ }\n";
+
+# The source with the cursor in it, for one of the things that may take long, of which there are
+# `count`. Whatever else it needs is on disk then.
+fn source_with(files: Files, which: str, count: int) -> str {
+    match which {
+        "scope" => {
+            return "".join([f"fn f{i}() {{}}\n" for i in range(count)]) + "fn last() { █ }\n";
+        }
+        "members" => {
+            let methods = "".join([f"    fn m{i}(self);\n" for i in range(count)]);
+            return f"trait Act {{\n{methods}}}\nfn last<T: Act>(x: T) {{ x.█ }}\n";
+        }
+        "file" => { return "".join([f"fn f{i}() {{ let a = {i}; }}\n" for i in range(count)]) + LAST; }
+        "broken" => {
+            let bad = "".join([f"pub fn f{i}() {{ let = {i}; }}\n" for i in range(count)]);
+            files.write("bad.ty", f"import gone;\n{bad}").expect("bad.ty");
+            return f"import bad;\n{bad}{LAST}";
+        }
+        "tuple" => {
+            let more = "".join([f"let t{i + 1} = (t{i}, t{i}); " for i in range(count)]);
+            return f"fn last() {{ let t0 = (1, 2); {more}t{count}.█ }}\n";
+        }
+        "import" => {
+            files.make([f"d/m{i}.ty = fn f() {{}}" for i in range(count)]).expect("the modules");
+            return "import d.█\nfn main() {}\n";
+        }
+        _ => { panic(which); }
+    }
+}
+
+fn split(marked: str) -> tuple<str, int> {
+    return (marked.replace(CURSOR, ""), marked[:marked.find(CURSOR)].byte_len());
+}
+
+# How often the same is measured. The collector may take something for the address of what is
+# garbage, a whole tree at worst, but hardly each time. So the least of all is what counts.
+const ROUNDS: int = 3;
+
+# The least that is in use after one more answer about the byte `at`, which adds its length to
+# `sizes`.
+fn after_answers(play: Play, small: Play, at: int, count: int, sizes: list<int>) -> int {
+    let mut least = -1;
+    for id in range(count) {
+        ask_completion(play, play.uri("u.ty"), at, id);
+        let _ = play.session.step_task(0);
+        sizes[0] += play.session.outbox[0].byte_len();
+        play.session.outbox.clear();
+        if id >= count - ROUNDS {
+            let used = in_use(small);
+            least = if least < 0 { used } else { min(least, used) };
+        }
+    }
+    return least;
+}
+
+# The same is asked so often that nobody could miss what is kept of an answer.
+fn written(files: Files, which: str, functions: int, count: int) {
+    let (text, at) = split(source_with(files, which, functions));
+    let play = tests_play.start(files, []);
+    let small = small_play(files);
+    play.put("u.ty", 1, text);
+    check_all(play);
+    let sizes = [0];
+    let before = after_answers(play, small, at, ROUNDS, sizes);
+    tell("left", after_answers(play, small, at, count, sizes) - before);
+    tell("size", sizes[0]);
+    tell("tasks", len(play.session.tasks.items));
+}
+
+fn there<T>(value: T | None) -> T {
+    if value is None { panic("there is nothing"); }
+    return value;
+}
+
+# What was measured, by its name.
+struct Least {
+    small: Play
+    values: dict<str, int>
+}
+
+impl Least {
+    fn take(self, name: str) {
+        let used = in_use(self.small);
+        self.values[name] = min(self.values.get(name, used), used);
+    }
+}
+
+# How much there is after each part of a step, while whoever has asked for the part still has it.
+# Nobody has checked the document before, so there is no tree of it that could count as something
+# that was there already.
+fn stages(files: Files, which: str, count: int) {
+    let (text, at) = split(source_with(files, which, count));
+    let play = tests_play.start(files, []);
+    let least = Least(small=small_play(files), values={});
+    play.put("u.ty", 1, text);
+    let before = in_use(least.small);
+    let mut names = 0;
+    for _ in range(ROUNDS) { names = one_step(play, which, text, at, least); }
+    for name in least.values { tell(name, least.values[name] - before); }
+    tell("names", names);
+}
+
+# Does the parts of one step, and returns how many names there are in the end.
+fn one_step(play: Play, which: str, text: str, at: int, least: Least) -> int {
+    let world = play.session.world();
+    let document = play.session.docs.by_uri[play.uri("u.ty")];
+    let root = project.root_of(document);
+    if which == "import" {
+        let found = completion.in_import(world, document, root, ["d"]);
+        least.take("listed");
+        return found.count();
+    }
+    let cursor = there(Cursor.new(text, at, "_lsp0"));
+    let mended = there(mending.mend(cursor));
+    let search = Search.new(world, document, root, mended, cursor.name, "", Effort.new());
+    if which == "scope" {
+        let found = completion.in_code(search, cursor, "");
+        least.take("listed");
+        return found.count();
+    }
+    let loaded = there(search.begin());
+    least.take("loaded");
+    let probe = search.members(loaded, ProbeUse.Read);
+    least.take("checked");
+    if probe is None {
+        return 0;
+    }
+    let shown = probe.shown();
+    least.take("chosen");
+    # Whoever has all of this has it until here.
+    return if len(loaded.modules) > 0 and probe.count() > 0 { len(shown) } else { -1 };
+}
+
 fn if_true(cond: bool) -> int {
     return if cond { 1 } else { 0 };
 }
@@ -343,6 +490,8 @@ fn main() {
         "half" => { half(files, number[1], number[2]); }
         "waiting" => { waiting(files, number[1]); }
         "closed" => { closed(files, number[1]); }
+        "written" => { written(files, args[1], number[2], number[3]); }
+        "stages" => { stages(files, args[1], number[2]); }
         "meanings" => { meanings(files, number[1]); }
         _ => { panic(args[0]); }
     }

@@ -74,7 +74,7 @@ fn offset(text: &str, lines: &[Range<usize>], at: &Json) -> Result<usize, String
 }
 
 /// `text` with `edits`, each at its place in the text before, or why they are none.
-fn applied(text: &str, edits: &[(Json, String)]) -> Result<String, String> {
+pub(super) fn applied(text: &str, edits: &[(Json, String)]) -> Result<String, String> {
     let lines = lines(text);
     let mut places = Vec::new();
     for (range, new) in edits {
