@@ -74,6 +74,11 @@ const MADE: [[&str; 2]; 2] = [
     ["made prefix 5000", "made prefix 10000"],
 ];
 
+/// How many programs measure what there is after a part of a step, of which the least counts. In
+/// about one of thirty the collector takes something for the address of what the part has thrown
+/// away, and does so until the program ends. To do the part again in there is no help.
+const PROGRAMS: usize = 4;
+
 struct Told {
     args: &'static str,
     text: String,
@@ -122,7 +127,8 @@ fn requests_keep_what_they_have_paid_for(compiler: &Compiler) {
         }),
         Box::new(|| {
             for (stages, both, names) in STAGES {
-                parts_of_a_step(stages, &both.map(run), names);
+                let some = |args| std::array::from_fn(|_| run(args));
+                parts_of_a_step(stages, &both.map(some), names);
             }
             for both in MADE {
                 what_is_made(&both.map(run));
@@ -211,32 +217,30 @@ fn answers_that_are_over(told: &Told) {
     assert!(left.abs() < SLACK, "{left} bytes after `{}`", told.args);
 }
 
-fn parts_of_a_step(stages: &[&str], both: &[Told; 2], names: [i64; 2]) {
-    let [some, twice] = both;
+fn parts_of_a_step(stages: &[&str], both: &[[Told; PROGRAMS]; 2], names: [i64; 2]) {
     for (told, names) in both.iter().zip(names) {
-        // Some names come with the language.
-        let more = told.get("names") - names;
-        assert!((0..100).contains(&more), "{more} more: `{}`", told.args);
-        // Whoever has the result of a part has its trees, or at least the names.
-        let least = told.get("text").max(told.get("names") * 32);
-        for stage in stages {
-            let there = told.get(stage);
-            assert!(
-                there > least,
-                "{stage} of `{}`: {there}, {least}",
-                told.args
-            );
+        for one in told {
+            // Some names come with the language.
+            let more = one.get("names") - names;
+            assert!((0..100).contains(&more), "{more} more: `{}`", one.args);
         }
     }
     for stage in stages {
-        let (small, large) = (some.get(stage), twice.get(stage));
+        let [small, large] = both.each_ref().map(|told| {
+            let there = told.iter().map(|one| one.get(stage)).min().unwrap_or(0);
+            // Whoever has the result of a part has its trees, or at least the names.
+            let least = told[0].get("text").max(told[0].get("names") * 32);
+            let args = told[0].args;
+            assert!(there > least, "{stage} of `{args}`: {there}, {least}");
+            there
+        });
+        let args = both[1][0].args;
         assert!(
             large * 2 >= small * 3 && large * 2 <= small * 5,
-            "{stage} of `{}`: {small}, {large}",
-            twice.args
+            "{stage} of `{args}`: {small}, {large}"
         );
         // The most that was seen is 24 MiB.
-        assert!(large < 40 * MIB, "{stage} of `{}`: {large}", twice.args);
+        assert!(large < 40 * MIB, "{stage} of `{args}`: {large}");
     }
 }
 

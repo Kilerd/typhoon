@@ -5,6 +5,10 @@ import std.env;
 
 import diag.types as diag_types;
 import lexer.token.lookup_keyword;
+import lsp.completion_context.Cursor;
+import lsp.completion_mend as mending;
+import lsp.completion_mend.Mended;
+import lsp.completion_tests_support.NAME;
 import lsp.completion_tests_support.split;
 import lsp.tests_completion.Told;
 import lsp.tests_completion.alone;
@@ -13,6 +17,9 @@ import lsp.tests_play.Play;
 import lsp.tests_support.check_text;
 import lsp.tests_support.check_true;
 import parser.mod as parser_mod;
+
+const DOT: int = 0x2E;
+const NEW_LINE: int = 0x0A;
 
 fn errors(text: str) -> int {
     let bag = diag_types.DiagnosticBag.new();
@@ -76,6 +83,68 @@ fn names_in(raw: bytes) -> list<tuple<int, int>> {
     return out;
 }
 
+# Where the word of `raw` begins and ends that the byte `at` is in, or next to.
+fn ends_of_word(raw: bytes, at: int) -> tuple<int, int> {
+    let (mut start, mut end) = (at, at);
+    while start > 0 and is_name_byte(raw[start - 1]) {
+        start -= 1;
+    }
+    while end < len(raw) and is_name_byte(raw[end]) {
+        end += 1;
+    }
+    return (start, end);
+}
+
+fn word_in(text: str, at: int) -> str {
+    let raw = text.encode();
+    let (start, end) = ends_of_word(raw, at);
+    return raw[start:end].decode_lossy();
+}
+
+# `text` with `name` for that word.
+fn with_word(text: str, at: int, name: str) -> str {
+    let raw = text.encode();
+    let (start, end) = ends_of_word(raw, at);
+    return raw[:start].decode_lossy() + name + raw[end:].decode_lossy();
+}
+
+# What becomes of `text` when a client takes each of what is `told` at the byte `at`: the whole
+# word there is that name, and nothing else has changed. If the text had no syntax error, it still
+# has none. And with the declaration mended in the way in which it was to answer, there is none
+# either. Returns how many texts were parsed.
+fn check_each(told: Told, text: str, at: int, label: str) -> int {
+    let word = word_in(text, at);
+    # Where there was no word there may be no place for one, but after a dot, and what belongs to a
+    # word of the language does not belong to a name.
+    let has_place = if word == "" { at > 0 and text.encode()[at - 1] == DOT } else { lookup_keyword(word) is None };
+    let is_whole = has_place and errors(text) == 0;
+    let cursor = Cursor.new(text, at, NAME);
+    let mended: Mended | None = if cursor is None { None } else { mending.mend(cursor) };
+    if mended is not None {
+        check_text(f"{errors(mended.head + NAME + mended.tail)}", "0", f"errors {label}, mended");
+    }
+    let mut parsed = 0;
+    for shown in told.names {
+        let name = shown.split(":")[0];
+        let applied = told.applied(text, name);
+        check_text(applied, with_word(text, at, name), f"{label} with `{name}`");
+        # A word of the language needs what belongs to it.
+        if lookup_keyword(name) is not None {
+            continue;
+        }
+        if is_whole {
+            check_text(f"{errors(applied)}", "0", f"errors {label} with `{name}`");
+            parsed += 1;
+        }
+        if mended is not None {
+            let source = mended.head + name + mended.tail;
+            check_text(f"{errors(source)}", "0", f"errors {label} with `{name}`, mended");
+            parsed += 1;
+        }
+    }
+    return parsed;
+}
+
 # Each name of a program can be written again when it is not there yet, or half of it, and
 # whatever else is offered in its place is no syntax error.
 fn test_applied() {
@@ -83,7 +152,7 @@ fn test_applied() {
     let text = sample();
     let raw = text.encode();
     check_text(f"{errors(text)}", "0", "errors in the sample");
-    let mut offered = 0;
+    let mut parsed = 0;
     for place in names_in(raw) {
         let (start, end) = place;
         let name = raw[start:end].decode_lossy();
@@ -101,36 +170,25 @@ fn test_applied() {
         if not is_new and not told.has(name) {
             check_true(False, f"no `{name}` in {line}: {told.text()}, {told.said}");
         }
-        for shown in told.names {
-            let other = shown.split(":")[0];
-            offered += 1;
-            let applied = told.applied(before + half + after, other);
-            check_text(applied, before + other + after, f"with `{other}` in {line}");
-            if not is_word and lookup_keyword(other) is None {
-                check_text(f"{errors(applied)}", "0", f"errors with `{other}` in {line}");
-            }
+        if not is_word and lookup_keyword(half) is None {
+            check_text(f"{errors(before + half + after)}", "0", f"errors with half of {line}");
         }
+        parsed += check_each(told, before + half + after, (before + half).byte_len(), f"in {line}");
     }
-    check_true(offered > 1000, "how many there are");
+    check_true(parsed > 1000, "how many there are");
 }
 
-# `text` with `name` for the word that the byte `at` is in, or next to.
-fn with_word(text: str, at: int, name: str) -> str {
-    let raw = text.encode();
-    let (mut start, mut end) = (at, at);
-    while start > 0 and is_name_byte(raw[start - 1]) {
-        start -= 1;
-    }
-    while end < len(raw) and is_name_byte(raw[end]) {
-        end += 1;
-    }
-    return raw[:start].decode_lossy() + name + raw[end:].decode_lossy();
+fn check_offered(play: Play, marked: str, name: str) {
+    let (text, at) = split(marked);
+    let told = told_in(play, marked);
+    check_true(told.has(name), f"`{name}` in {repr(marked)}: {told.text()}, {told.said}");
+    let _ = check_each(told, text, at, f"in {repr(marked)}");
 }
 
 # One of each way to mend a source that is not over yet, and what a client makes of it.
 fn test_table() {
     let play = alone();
-    let before = "struct S {\n    x: int = 1\n}\nimpl S { fn m(self) {} }\nunion U {\n    One\n    Two(a: int)\n}\ntrait T {}\n";
+    let types = "struct S {\n    x: int = 1\n}\nimpl S { fn m(self) {} }\nunion U {\n    One\n    Two(a: int)\n}\ntrait T {}\n";
     for one in [
         ("fn f(s: S) { s.█ }", "m"),
         ("fn f(s: S) { s.y█yy(1); }", "m"),
@@ -146,45 +204,50 @@ fn test_table() {
         ("fn f(u: U) {\n    match u {\n        U.T█\n        _ => {}\n    }\n}", "Two"),
         ("const N: █", "S"),
         ("fn f(s: S) { if a { g(1, s.█", "x"),
+        ("fn f(s: S) { let a = s.█ }", "x"),
         ("fn f(s: S) { let a = if s.█ }", "x"),
+        ("fn f(s: S) { return match s.█ }", "x"),
+        ("fn f(s: S) { while s.█ }", "x"),
+        ("fn f(u: U) { match u { U.█ }", "Two"),
         ("fn f(s: S) { print(f\"é😀 {s.█q}\"", "x"),
         ("fn f(s: S) { g(\"é😀\", s.█é); }", "x"),
         ("fn f(s: S) {\r\n    \"😀\"; s.a█b;\r\n}\r\n", "m"),
         ("fn f(s: S) {\r    \"é\"; s.a█b;\r}", "m"),
-        ("import std.f█oo;", "fs"),
         ("im█", "import"),
     ] {
         let (marked, name) = one;
-        let (text, at) = split(before + marked);
-        let told = told_in(play, before + marked);
-        check_true(told.has(name), f"`{name}` in {repr(marked)}: {told.text()}, {told.said}");
-        for shown in told.names {
-            let other = shown.split(":")[0];
-            check_text(told.applied(text, other), with_word(text, at, other), f"{repr(marked)} with `{other}`");
-        }
+        check_offered(play, types + marked, name);
+    }
+    # An `import` comes before all others.
+    for one in [("import std.f█oo;", "fs"), ("import std.█;", "fs"), ("import std.fs.re█;", "read_text")] {
+        let (marked, name) = one;
+        check_offered(play, f"{marked}\n{types}", name);
     }
 }
 
-# Wherever the cursor is, whatever is offered takes the place of the word there.
+# Wherever the cursor is, whatever is offered takes the place of the word there, also if nobody has
+# written the rest of the line yet.
 fn test_anywhere() {
     let play = alone();
-    let text = sample().replace("\"dot\"", "\"é😀\", LIMIT").replace("\n    let shapes", "\r\n    let shapes");
-    let raw = text.encode();
-    let (mut number, mut offered) = (7, 0);
-    for _ in range(250) {
+    let whole = sample().replace("\"dot\"", "\"é😀\", LIMIT").replace("\n    let shapes", "\r\n    let shapes");
+    let raw = whole.encode();
+    let (mut number, mut parsed) = (7, 0);
+    for i in range(300) {
         number = (number * 1103515245 + 12345) % 2147483648;
         let mut at = number // 8 % len(raw);
         while (raw[at] & 0xC0) == 0x80 {
             at -= 1;
         }
-        let told = told_in(play, f"{raw[:at].decode_lossy()}█{raw[at:].decode_lossy()}");
-        for shown in told.names {
-            let other = shown.split(":")[0];
-            offered += 1;
-            check_text(told.applied(text, other), with_word(text, at, other), f"`{other}` at the byte {at}");
+        let mut rest = at;
+        if i % 2 == 1 {
+            while raw[rest] != NEW_LINE {
+                rest += 1;
+            }
         }
+        let (head, tail) = (raw[:at].decode_lossy(), raw[rest:].decode_lossy());
+        parsed += check_each(told_in(play, f"{head}█{tail}"), head + tail, at, f"at the byte {at}, {i}");
     }
-    check_true(offered > 1000, "how many there are");
+    check_true(parsed > 1000, "how many there are");
 }
 
 # What a value has that is of another type each time does not depend on how often it is which.
