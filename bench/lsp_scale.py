@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gc
 import json
 import os
 import pathlib
@@ -888,6 +889,9 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=600, help="for everything, in seconds [default: 600]")
     args = parser.parse_args()
     typhoon = str(pathlib.Path(args.typhoon).resolve())
+    # `timeit` does the same. A long answer is many objects, and to look through all of them for
+    # garbage takes as long as some of the requests do.
+    gc.disable()
     with tempfile.TemporaryDirectory() as scratch:
         try:
             given = (Deadline(args.timeout), typhoon, pathlib.Path(scratch).resolve(), args.runs, args.limit)

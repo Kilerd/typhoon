@@ -15,6 +15,7 @@ import sys
 import urllib.parse
 
 STRUCT = "struct "
+COMPLETION = "textDocument/completion"
 MODIFIED = {"code": -32801, "message": "something has changed"}
 
 
@@ -100,6 +101,40 @@ class Fake:
                     types += line.startswith(STRUCT)
         return word, found, links + max(0, types - 1)
 
+    def offers(self, params: dict) -> dict:
+        """The names that can be written at a place, and how that was found out."""
+        path = next(path for path in self.root.rglob("*.ty") if path.as_uri() == params["textDocument"]["uri"])
+        text, at = path.read_text(), params["position"]
+        line = text.split("\n")[at["line"]]
+        before, after = line[: at["character"]], line[at["character"] :]
+        is_wrong = "let = " in text
+        work = f"{1 + is_wrong} loads, 1 parses, checked"
+        if before.startswith("import "):
+            names, kind, work = [path.stem for path in (self.root / "d").iterdir()], 9, "0 loads, 0 parses, not checked"
+        elif not before.endswith("."):
+            names, kind, work = re.findall(r"^fn (\w+)", text, re.MULTILINE), 3, "1 loads, 1 parses, not checked"
+        elif "trait " in text:
+            names, kind = re.findall(r"fn (\w+)\(self\)", text), 2
+        else:
+            names, kind = re.findall(r"^struct S { (\w+)", text, re.MULTILINE), 5
+        where = within(at["line"], at["character"], at["character"] + len(re.match(r"\w*", after)[0]))
+        items = [
+            {
+                "label": name,
+                "kind": kind,
+                "detail": "something",
+                "sortText": f"{number:04}",
+                "textEdit": {"range": where, "newText": name},
+            }
+            for number, name in enumerate(sorted(names)[:200])
+        ]
+        is_incomplete = len(names) > 200 or is_wrong or " = (t0, t0)" in text
+        if self.fault == "more work":
+            work = "4 loads, 1 parses, checked"
+        if self.fault != "no log":
+            log(f"did completion, {work}, {len(names)} names, {'in' * is_incomplete}complete, 4 ms")
+        return {"isIncomplete": is_incomplete, "items": items}
+
     def tell(self, kind: str, stage: str, entries: int, size: int) -> None:
         entries += self.fault == "things"
         size += self.fault == "bytes"
@@ -112,6 +147,8 @@ class Fake:
             uri = params["textDocument"]["uri"]
             path = next(path for path in self.root.rglob("*.ty") if path.as_uri() == uri)
             return outline(uri, path.read_text(), self.has_trees)
+        if method == COMPLETION:
+            return self.offers(params)
         word, found, links = self.uses(params)
         entries = self.programs + len(found) + sum(map(len, found.values())) + links
         size = sum(len(str(path).encode()) for path in found)
@@ -137,6 +174,14 @@ class Fake:
         """`result` with the mistake, if it is one of those."""
         if self.fault in ("null", "text"):
             return {"null": None, "text": "abc"}[self.fault]
+        if isinstance(result, dict) and "items" in result:
+            if self.fault == "whole":
+                result["isIncomplete"] = not result["isIncomplete"]
+            elif self.fault == "more" and not result["items"]:
+                result["items"] = [{"label": "more"}]
+            elif result["items"]:
+                result["items"] = self.spoil(result["items"])
+            return result
         if isinstance(result, dict):
             changes = result["changes"]
             uri = max(changes)
@@ -151,11 +196,11 @@ class Fake:
         elif self.fault == "more":
             result.append(last)
         elif self.fault == "moved":
-            where = last.get("location", last)["range"]["start"]
-            where["character"] += 1
+            where = last.get("textEdit") or last.get("location", last)
+            where["range"]["start"]["character"] += 1
         elif self.fault == "elsewhere":
-            where = last.get("location", last)
-            name = "uri" if "uri" in where else "name"
+            where = last.get("textEdit") or last.get("location", last)
+            name = next(name for name in ("uri", "newText", "name") if name in where)
             where[name] += "x"
         return result
 

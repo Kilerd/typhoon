@@ -297,6 +297,12 @@ SMALL = {
     "rename_diags": (2,),
     "rename_impls": (3,),
     "rename_edits": (4,),
+    "complete_scope": (3,),
+    "complete_members": (201,),
+    "complete_file": (3,),
+    "complete_broken": (3,),
+    "complete_tuple": (3,),
+    "complete_import": (3,),
 }
 
 # What may be wrong with an answer that there should be, and with one that should be an error.
@@ -305,6 +311,25 @@ NOT_REFUSED = ["anyway", "failed", "changed"]
 # With any of them, and with what the log says.
 ALWAYS = ["twice", "nobody", "late", "silent"]
 MISCOUNTED = ["things", "bytes", "no log"]
+# With the names that can be written somewhere, and with what the log says about them.
+NOT_WRITTEN = ["whole", "more work", "no log"]
+
+
+def faults_of(question, load, directory):
+    """What may be wrong with the answer to `question`."""
+    if load.fails:
+        found = [*NOT_REFUSED]
+    elif question.method == lsp_scale_nav.COMPLETION:
+        # Without any name there is none that can be wrong.
+        wrong = [fault for fault in WRONG if load.offers or fault not in ("left out", "moved", "elsewhere")]
+        found = [*wrong, *NOT_WRITTEN]
+    else:
+        found = [*WRONG]
+    if question.kept(load, directory):
+        found += MISCOUNTED
+    if load.fails and question.method == lsp_scale_nav.RENAME:
+        found.append("with text")
+    return ["", *found, *ALWAYS]
 
 
 class Asking(WithScripts):
@@ -342,10 +367,6 @@ class Asking(WithScripts):
         for case in lsp_scale_nav.CASES:
             for why in dict.fromkeys(["", case.why]):
                 load = dataclasses.replace(case.load(*SMALL[case.name]), fails=why)
-                kept = case.question.kept(load, self.directory)
-                faults = ["", *(NOT_REFUSED if why else WRONG), *ALWAYS, *(MISCOUNTED if kept else [])]
-                if why and case.question.method == lsp_scale_nav.RENAME:
-                    faults.append("with text")
 
                 def tried(fault):
                     directory = self.directory / f"{case.name}-{fault}-{bool(why)}"
@@ -353,6 +374,7 @@ class Asking(WithScripts):
                     typhoon = self.fake(fault, why)
                     return lambda: lsp_scale_nav.run(Deadline(20), typhoon, load, case.question, directory, 1)
 
+                faults = faults_of(case.question, load, self.directory)
                 self.assert_found(f"{case.name} {why}", {fault: tried(fault) for fault in faults})
 
     def test_mistakes_are_found_while_other_things_happen(self):
@@ -364,7 +386,7 @@ class Asking(WithScripts):
             typhoon = self.fake(fault)
             return lambda: lsp_scale_nav.crowded(Deadline(20), typhoon, load, directory)
 
-        faults = ["left out", "moved", "elsewhere", "null", "failed", "changed", *ALWAYS, "slow", "undisturbed"]
+        faults = ["left out", "moved", "elsewhere", "whole", "null", "failed", "changed", *ALWAYS, "slow", "undisturbed"]
         self.assert_found("mixed", {fault: tried(fault) for fault in ["", *faults]})
 
     def test_no_step_is_longer_than_the_check_of_a_rename(self):
@@ -375,9 +397,13 @@ class Asking(WithScripts):
         others = [("checked", "u.ty", 60 + lsp_scale_nav.SLACK_MS), ("did", "settle", 60)]
         begin = [("did", "rename Locate, 3 entries, 9 bytes", 1)] * 3
         self.assertEqual(longest(*begin, *checks, *others), lsp_scale_nav.Taken(0.06, 7, 6, 0, 0, 0))
+        # However long it takes to find out what can be written, but the others have their turns.
+        quick = [("did", "completion, 1 loads, 1 parses, checked, 1 names, complete", 900)] * lsp_scale_nav.IN_A_ROW
+        self.assertEqual(longest(*begin, *quick, *checks, *quick), lsp_scale_nav.Taken(0.06, 7, 6, 0, 0, 0))
         late = ("did", "references Collect, 3 entries, 9 bytes", 61 + lsp_scale_nav.SLACK_MS)
         for steps in [
             [*begin, *checks, late],
+            [*begin, *quick, quick[0], *checks],
             [*begin, late],
             [*begin, *checks * 9],
             [*begin, *begin[1:], *checks],

@@ -1,6 +1,7 @@
-"""The cases of lsp_scale.py that ask `typhoon lsp` for outlines, uses and new names.
+"""The cases of lsp_scale.py that ask `typhoon lsp` for outlines, uses, new names, and what can be
+written somewhere.
 
-A request for the last two looks into every program that has the name, one with each step.
+A request for uses or a new name looks into every program that has the name, one with each step.
 Again only one thing is twice as large at a time:
 
     outline             declarations in one file
@@ -19,11 +20,18 @@ Again only one thing is twice as large at a time:
     rename_diags        programs with a module that has a lot of mistakes
     rename_impls        methods of other names in the `impl` of other traits
     rename_edits        places that get a name of a thousand bytes
+    complete_scope      functions that can be called where nothing is written yet
+    complete_members    methods that a value has
+    complete_file       functions before the one with the cursor, which are not checked
+    complete_broken     functions with a mistake, in the file and in one that it imports
+    complete_tuple      times that a tuple is put into another one twice
+    complete_import     files in the directory that something is imported from
     mixed               programs, while other requests and changes on disk come in between
 
 What such a request keeps from one step to the next is told by the debug log of the server, and
-has to be just what is expected. Some cases have a third size, which is over one of the limits:
-then the request has to fail.
+has to be just what is expected. What can be written is found out in one step, and the log says how
+often that has loaded the program, and whether it was checked. Some cases have a third size, which is
+over one of the limits: then the request has to fail.
 """
 
 from __future__ import annotations
@@ -44,6 +52,7 @@ OUTLINE = "textDocument/documentSymbol"
 REFERENCES = "textDocument/references"
 RENAME = "textDocument/rename"
 HOVER = "textDocument/hover"
+COMPLETION = "textDocument/completion"
 
 REQUEST_FAILED = -32803
 CONTENT_MODIFIED = -32801
@@ -55,6 +64,10 @@ TOO_LARGE = "the answer is too large"
 # What a client that knows all kinds of symbols is told, and one that says nothing about them.
 FUNCTION, FIELD, STRUCT_IN_LIST = 12, 8, 5
 
+# The same for the names that can be written somewhere, and the most of them in an answer.
+METHOD_ITEM, FUNCTION_ITEM, FIELD_ITEM, MODULE_ITEM = 2, 3, 5, 9
+MOST_ITEMS = 200
+
 # The line of the log about one step of a request that takes several.
 STEP = re.compile(r"did (references|rename) (\w+), (\d+) entries, (\d+) bytes, (\d+) ms")
 ANY_STEP = re.compile(r"(did|checked) (.*), (\d+) ms")
@@ -65,6 +78,10 @@ ASKED = 3
 # How much longer than the longest check any other step of `mixed` may take, in milliseconds. The
 # log has no parts of one, and a step may have to wait for a processor.
 SLACK_MS = 20
+
+# So many answers about what can be written may come one after the other while a rename waits. The
+# server gives four, and the client may have sent three before it knows that the last rename is done.
+IN_A_ROW = 7
 
 # So many programs share what `refs_family` looks for.
 FAMILY_PROGRAMS = 20
@@ -159,6 +176,12 @@ class Load:
     links: int = 0
     # What the server says if there is no answer.
     fails: str = ""
+    # For `COMPLETION`: all that can be written there and what that is, whether the server knows that
+    # this is all, and how it finds out.
+    offers: tuple[str, ...] = ()
+    kind: int = 0
+    is_whole: bool = True
+    work: str = ""
 
     def uses(self) -> dict[str, list[tuple[int, int]]]:
         """The lines and columns where `word` is written, by the files that have any. A type has
@@ -308,6 +331,35 @@ class Rename(References):
         entries, size = load.kept(directory)
         texts = 0 if load.fails else sum(len(renamed(load, name).encode()) for name in uses)
         return entries + sum(map(len, uses.values())), size + texts
+
+
+class Completion(References):
+    """What can be written somewhere, in place of `word`."""
+
+    method = COMPLETION
+
+    def params(self, load: Load) -> dict:
+        return {}
+
+    def check(self, answer: dict, load: Load, directory: pathlib.Path) -> None:
+        result = answer.get("result")
+        items = result.get("items") if isinstance(result, dict) else None
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise Failure(f"{str(answer)[:200]} has no names")
+        at = load.position(load.document, load.before)
+        where = spot(at["line"], at["character"], len(load.word))
+        expected = [
+            {"label": name, "kind": load.kind, "sortText": f"{n:04}", "textEdit": {"range": where, "newText": name}}
+            for n, name in enumerate(sorted(load.offers)[:MOST_ITEMS])
+        ]
+        # What is said about each of them is not a matter of how many there are.
+        check_equal([{k: item[k] for k in item if k != "detail"} for item in items], expected, "names")
+        is_incomplete = not load.is_whole or len(load.offers) > MOST_ITEMS
+        if result.get("isIncomplete") is not is_incomplete:
+            raise Failure(f"isIncomplete is {result.get('isIncomplete')}, not {is_incomplete}")
+
+    def kept(self, load: Load, directory: pathlib.Path) -> None:
+        return None
 
 
 def lines_of(text: str) -> list[tuple[int, int]]:
@@ -477,6 +529,95 @@ def edits(count: int) -> Load:
     return dataclasses.replace(calls(count - 1), size=f"{count:,}", new_name="n" * 1000)
 
 
+def scope(count: int) -> Load:
+    text = lines(count, lambda i: f"fn f{i}() {{}}") + "fn main() {  }\n"
+    names = (*(f"f{i}" for i in range(count)), "main")
+    return Load(
+        f"{count:,}",
+        {"u.ty": text},
+        [],
+        "u.ty",
+        "fn main() { ",
+        offers=names,
+        kind=FUNCTION_ITEM,
+        work="1 loads, 1 parses, not checked",
+    )
+
+
+def members(count: int) -> Load:
+    """The value has them from a trait. For each field or method of its own the checker looks at
+    all the others of the type, which takes longer than the rest."""
+    text = f"trait Act {{\n{lines(count, lambda i: f'    fn m{i}(self);')}}}\nfn last<T: Act>(x: T) {{ x. }}\n"
+    names = tuple(f"m{i}" for i in range(count))
+    return Load(
+        f"{count:,}",
+        {"u.ty": text},
+        [],
+        "u.ty",
+        "{ x.",
+        offers=names,
+        kind=METHOD_ITEM,
+        work="1 loads, 1 parses, checked",
+    )
+
+
+def last_of(size: str, texts: dict[str, str], work: str, is_whole: bool) -> Load:
+    """Asks for the only field of a value in the last function of `u.ty`."""
+    text = texts["u.ty"] + "struct S { here: int }\nfn last(s: S) { s. }\n"
+    return Load(
+        size,
+        texts | {"u.ty": text},
+        [],
+        "u.ty",
+        "fn last(s: S) { s.",
+        offers=("here",),
+        kind=FIELD_ITEM,
+        work=work,
+        is_whole=is_whole,
+    )
+
+
+def long_file(count: int) -> Load:
+    text = lines(count, lambda i: f"fn f{i}(a: int) -> int {{ let b = a + {i}; return b; }}")
+    return last_of(f"{count:,}", {"u.ty": text}, "1 loads, 1 parses, checked", True)
+
+
+def broken(count: int) -> Load:
+    """What is wrong is taken out, and then the program is loaded once more."""
+    bad = lines(count, lambda i: f"pub fn f{i}() {{ let = {i}; }}")
+    texts = {"u.ty": f"import m;\n{bad}", "m.ty": f"import gone;\n{bad}"}
+    return last_of(f"{count:,}", texts, "2 loads, 1 parses, checked", False)
+
+
+def tuples(count: int) -> Load:
+    """The type of the last one is too long to be written, so the server does not know it."""
+    text = "fn main() {\n    let t0 = (1, 2);\n" + lines(count, lambda i: f"    let t{i + 1} = (t{i}, t{i});")
+    before = f"\n    t{count}."
+    return Load(
+        f"{count:,}",
+        {"u.ty": f"{text[:-1]}{before}\n}}\n"},
+        [],
+        "u.ty",
+        before,
+        is_whole=False,
+        work="1 loads, 1 parses, checked",
+    )
+
+
+def directory_of(count: int) -> Load:
+    names = tuple(f"m{i}" for i in range(count))
+    return Load(
+        f"{count:,}",
+        {"u.ty": "import d.\nfn main() {}\n"} | {f"d/{name}.ty": "" for name in names},
+        [],
+        "u.ty",
+        "import d.",
+        offers=names,
+        kind=MODULE_ITEM,
+        work="0 loads, 0 parses, not checked",
+    )
+
+
 CASES = [
     Case("outline", Outline(), functions, (20_000,), (40_000,), (100_000,), TOO_LARGE),
     Case("outline_flat", Outline(is_flat=True), fields, (5_000,), (10_000,), (20_000,), TOO_LARGE),
@@ -494,6 +635,12 @@ CASES = [
     Case("rename_diags", Rename(), mistakes, (5,), (10,)),
     Case("rename_impls", Rename(), implementations, (2_000,), (4_000,)),
     Case("rename_edits", Rename(), edits, (6_000,), (12_000,), (16_000,), TOO_LARGE),
+    Case("complete_scope", Completion(), scope, (10_000,), (20_000,)),
+    Case("complete_members", Completion(), members, (10_000,), (20_000,)),
+    Case("complete_file", Completion(), long_file, (10_000,), (20_000,)),
+    Case("complete_broken", Completion(), broken, (3_000,), (6_000,)),
+    Case("complete_tuple", Completion(), tuples, (100,), (200,)),
+    Case("complete_import", Completion(), directory_of, (10_000,), (20_000,)),
 ]
 
 
@@ -571,6 +718,8 @@ def run(
             expected = question.kept(load, directory)
             if expected is not None:
                 kept = check_kept(steps, expected)
+            if load.work:
+                check_work(client.log_lines(), load.work)
         memory = lsp_scale.peak(client.child.pid)
         client.stop()
     searched = sum(ms for _, stage, _, _, ms in steps if stage == "Collect")
@@ -586,12 +735,20 @@ def check_kept(steps: list, expected: tuple[int, int]) -> tuple[int, int]:
     return kept
 
 
+def check_work(steps: list[tuple[str, str, int]], expected: str) -> None:
+    """Whether the last thing that the server did was to find out what can be written, like this."""
+    done = steps[-1][1] if steps else "nothing"
+    if not done.startswith(f"completion, {expected}, "):
+        raise Failure(f"the log says '{done}', not '{expected}'")
+
+
 # ---- Everything at once ----
 
 
 def crowd(count: int) -> Load:
     """So many programs that all take some time."""
     large = "pub fn call() {}\n" + lines(1_000, lambda i: f"pub fn f{i}(a: int) -> int {{ a + {i} }}")
+    large += "struct S { field: int }\nfn last(s: S) { s.field; }\n"
     texts = {f"p{i}.ty": "import u;\nfn main() { u.call(); }\n" for i in range(count)}
     others = {"one.ty": "pub fn it() {}\n", "two.ty": "\npub fn it() {}\n", "z.ty": "import link;\nfn main() {}\n"}
     texts = {"u.ty": large} | others | texts
@@ -601,12 +758,16 @@ def crowd(count: int) -> Load:
 
 def crowded(deadline: Deadline, typhoon: str, load: Load, directory: pathlib.Path) -> Taken:
     """How long the longest step takes while there is always a rename and other requests, and
-    changes on disk. Everybody gets one answer, and a rename the right one, or it is told that
-    something has changed."""
+    changes on disk. Everybody gets one answer, and the right one, or is told that something has
+    changed."""
     one, link, log = directory / "one.ty", directory / "link.ty", directory.with_suffix(".log")
     link.unlink(missing_ok=True)
     link.symlink_to("one.ty")
     at = {"textDocument": {"uri": (directory / load.document).as_uri()}}
+    written = dataclasses.replace(
+        load, before="fn last(s: S) { s.", word="field", offers=("field",), kind=FIELD_ITEM
+    )
+    there = at | {"position": load.position(load.document, written.before)}
     at |= {"position": load.position(load.document, load.before)}
 
     def told() -> None:
@@ -624,18 +785,23 @@ def crowded(deadline: Deadline, typhoon: str, load: Load, directory: pathlib.Pat
         start(client, load, directory, {})
 
         def send(method: str) -> int:
-            client.send(client.request(method, at | {"newName": load.new_name}))
+            params = there if method == COMPLETION else at | {"newName": load.new_name}
+            client.send(client.request(method, params))
             return client.requests
 
         def renaming() -> int:
             return sum(kind == "rename" for kind, *_ in client.steps())
 
         def look_until(is_enough: Callable[[], bool], rename: int) -> None:
-            """Asks for one outline after another. Those have their answers at once."""
+            """Asks for one outline after another, which have their answers at once, and for what
+            can be written while the last request about that still waits, so that there is always
+            one."""
             while client.answers[rename] is None and not is_enough():
+                client.wait(*typed[-2:-1])
+                typed.append(send(COMPLETION))
                 client.wait(send(OUTLINE))
 
-        renames, others = [], []
+        renames, others, typed = [], [], []
         for change in (told, untold, led_elsewhere):
             known = renaming()
             rename = send(RENAME)
@@ -645,13 +811,22 @@ def crowded(deadline: Deadline, typhoon: str, load: Load, directory: pathlib.Pat
             change()
             look_until(lambda: False, rename)
             renames.append(client.answers[rename])
-        client.wait(*others)
+        client.wait(*others, *typed)
         # Nothing changes any more, so there has to be an answer.
         renames.append(client.ask(RENAME, at | {"newName": load.new_name}))
         for number, answer in enumerate(renames):
             if number == 0 and answer.get("error", {}).get("code") == CONTENT_MODIFIED:
                 continue
             Rename().check(answer, load, directory)
+        told_off = 0
+        for number in typed:
+            if client.answers[number].get("error", {}).get("code") == CONTENT_MODIFIED:
+                told_off += 1
+            else:
+                Completion().check(client.answers[number], written, directory)
+        # The server is told of one change, when two of them may wait.
+        if told_off > 2:
+            raise Failure(f"{told_off} of {len(typed)} requests were told that something has changed")
         memory = lsp_scale.peak(client.child.pid)
         client.stop()
         steps = client.log_lines()
@@ -661,10 +836,16 @@ def crowded(deadline: Deadline, typhoon: str, load: Load, directory: pathlib.Pat
 def longest(steps: list[tuple[str, str, int]], renames: int, programs: int, memory: int) -> Taken:
     """The longest of these steps, which must be the longest check of a rename or the delivery of
     an answer. That one checks a program twice, and nothing else may keep a client waiting for
-    longer than that."""
+    longer than that. What can be written is found out in one step, however long that takes, but
+    not all the time."""
     most = max((ms for _, what, ms in steps if re.match(r"\w+ (Recheck|Answer),", what)), default=0)
+    in_a_row = 0
     for kind, what, ms in steps:
-        if ms > most + SLACK_MS:
+        is_quick = what.startswith("completion, ")
+        in_a_row = in_a_row + 1 if is_quick else 0
+        if in_a_row > IN_A_ROW:
+            raise Failure(f"there are {in_a_row} answers about what can be written, and everybody else waits")
+        if ms > most + SLACK_MS and not is_quick:
             raise Failure(f"'{kind} {what}' took {ms} ms, and the longest check of a rename {most} ms")
     begun = sum(what.startswith("rename Locate") for _, what, _ in steps)
     if begun < renames + 2:
