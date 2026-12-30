@@ -11,9 +11,11 @@ import lsp.answer;
 import lsp.answer.Answer;
 import lsp.completion as completion;
 import lsp.completion.Effort;
+import lsp.completion.Loaded;
 import lsp.completion.Search;
 import lsp.completion_context.Cursor;
 import lsp.completion_mend as mending;
+import lsp.completion_mend.Mended;
 import lsp.held;
 import lsp.kinds.Kinds;
 import lsp.outline;
@@ -378,40 +380,84 @@ fn split(marked: str) -> tuple<str, int> {
 # garbage, a whole tree at worst, but hardly each time. So the least of all is what counts.
 const ROUNDS: int = 3;
 
-# The least that is in use after one more answer about the byte `at`, which adds its length to
-# `sizes`.
-fn after_answers(play: Play, small: Play, at: int, count: int, sizes: list<int>) -> int {
-    let mut least = -1;
-    for id in range(count) {
-        ask_completion(play, play.uri("u.ty"), at, id);
-        let _ = play.session.step_task(0);
-        sizes[0] += play.session.outbox[0].byte_len();
-        play.session.outbox.clear();
-        if id >= count - ROUNDS {
-            let used = in_use(small);
-            least = if least < 0 { used } else { min(least, used) };
-        }
-    }
+fn least_in_use(small: Play) -> int {
+    let mut least = in_use(small);
+    for _ in range(ROUNDS - 1) { least = min(least, in_use(small)); }
     return least;
 }
 
-# The same is asked so often that nobody could miss what is kept of an answer.
-fn written(files: Files, which: str, functions: int, count: int) {
+# The answers about the byte `at` of `u.ty`.
+struct Asked {
+    play: Play
+    at: int
+    # How long all of them were.
+    size: int
+    # What the last answer was made of, if somebody keeps that.
+    kept: Loaded | None
+}
+
+impl Asked {
+    fn new(files: Files, text: str, at: int) -> Self {
+        let play = tests_play.start(files, []);
+        play.put("u.ty", 1, text);
+        check_all(play);
+        return Asked(play=play, at=at, size=0, kept=None);
+    }
+
+    fn ask(self, count: int) {
+        let session = self.play.session;
+        for id in range(count) {
+            ask_completion(self.play, self.play.uri("u.ty"), self.at, id);
+            let _ = session.step_task(0);
+            self.size += session.outbox[0].byte_len();
+            session.outbox.clear();
+        }
+    }
+
+    # As if the server had the last program that was loaded for an answer, from the first one on.
+    fn keep(self) {
+        let cursor = there(Cursor.new(self.play.session.docs.by_uri[self.play.uri("u.ty")].text, self.at, "_lsp0"));
+        let effort = Effort.new();
+        self.kept = there(search_in(self.play, there(mending.mend(cursor)), cursor, effort).begin());
+        self.size += effort.loads;
+    }
+}
+
+# The same is asked so often that nobody could miss what is kept of an answer, and what is kept
+# of the last one alone is more than there was before the first. Others have been answered
+# before: what there is once for everybody, whoever asks, is there by then.
+fn written(files: Files, which: str, functions: int, count: int, is_kept: bool) {
     let (text, at) = split(source_with(files, which, functions));
-    let play = tests_play.start(files, []);
     let small = small_play(files);
-    play.put("u.ty", 1, text);
-    check_all(play);
-    let sizes = [0];
-    let before = after_answers(play, small, at, ROUNDS, sizes);
-    tell("left", after_answers(play, small, at, count, sizes) - before);
-    tell("size", sizes[0]);
-    tell("tasks", len(play.session.tasks.items));
+    Asked.new(files, text, at).ask(ROUNDS);
+    let asked = Asked.new(files, text, at);
+    let before = least_in_use(small);
+    asked.ask(count);
+    if is_kept { asked.keep(); }
+    tell("left", least_in_use(small) - before);
+    tell("text", text.byte_len());
+    tell("size", asked.size);
+    tell("tasks", len(asked.play.session.tasks.items));
 }
 
 fn there<T>(value: T | None) -> T {
     if value is None { panic("there is nothing"); }
     return value;
+}
+
+# How many bytes are made for an answer, whether anybody keeps them or not. There are as many
+# brackets that nobody has closed as `count` says, or names and bytes of the one that is written.
+fn made(files: Files, which: str, count: int) {
+    let mut marked = f"fn last() {{ {repeat('(', count)}s.{CURSOR}";
+    if which == "prefix" {
+        marked = f"{source_with(files, 'scope', count).replace(CURSOR, repeat('f', count) + CURSOR)}";
+    }
+    let (text, at) = split(marked);
+    let asked = Asked.new(files, text, at);
+    let before = gc.probe_total_bytes();
+    asked.ask(1);
+    tell("made", gc.probe_total_bytes() - before);
+    tell("text", text.byte_len());
 }
 
 # What was measured, by its name.
@@ -440,21 +486,27 @@ fn stages(files: Files, which: str, count: int) {
     for _ in range(ROUNDS) { names = one_step(play, which, text, at, least); }
     for name in least.values { tell(name, least.values[name] - before); }
     tell("names", names);
+    tell("text", text.byte_len());
+}
+
+fn search_in(play: Play, mended: Mended, cursor: Cursor, effort: Effort) -> Search {
+    let document = play.session.docs.by_uri[play.uri("u.ty")];
+    let root = project.root_of(document);
+    return Search.new(play.session.world(), document, root, mended, cursor.name, "", effort);
 }
 
 # Does the parts of one step, and returns how many names there are in the end.
 fn one_step(play: Play, which: str, text: str, at: int, least: Least) -> int {
-    let world = play.session.world();
-    let document = play.session.docs.by_uri[play.uri("u.ty")];
-    let root = project.root_of(document);
     if which == "import" {
+        let world = play.session.world();
+        let document = play.session.docs.by_uri[play.uri("u.ty")];
+        let root = project.root_of(document);
         let found = completion.in_import(world, document, root, ["d"]);
         least.take("listed");
         return found.count();
     }
     let cursor = there(Cursor.new(text, at, "_lsp0"));
-    let mended = there(mending.mend(cursor));
-    let search = Search.new(world, document, root, mended, cursor.name, "", Effort.new());
+    let search = search_in(play, there(mending.mend(cursor)), cursor, Effort.new());
     if which == "scope" {
         let found = completion.in_code(search, cursor, "");
         least.take("listed");
@@ -462,11 +514,12 @@ fn one_step(play: Play, which: str, text: str, at: int, least: Least) -> int {
     }
     let loaded = there(search.begin());
     least.take("loaded");
-    let probe = search.members(loaded, ProbeUse.Read);
+    let told = search.members(loaded, ProbeUse.Read);
     least.take("checked");
-    if probe is None {
+    if told is None {
         return 0;
     }
+    let probe = told.probe;
     let shown = probe.shown();
     least.take("chosen");
     # Whoever has all of this has it until here.
@@ -490,7 +543,9 @@ fn main() {
         "half" => { half(files, number[1], number[2]); }
         "waiting" => { waiting(files, number[1]); }
         "closed" => { closed(files, number[1]); }
-        "written" => { written(files, args[1], number[2], number[3]); }
+        "written" => { written(files, args[1], number[2], number[3], False); }
+        "kept" => { written(files, args[1], number[2], number[3], True); }
+        "made" => { made(files, args[1], number[2]); }
         "stages" => { stages(files, args[1], number[2]); }
         "meanings" => { meanings(files, number[1]); }
         _ => { panic(args[0]); }

@@ -37,21 +37,41 @@ const WRITTEN: [&str; 5] = [
     "written import 200 200",
 ];
 
-/// What is twice as large, and how many names there are: one that is known, those that are shown
-/// in the end, or all that were found.
-const STAGES: [(&[&str], &str, &str, i64); 6] = [
-    (WHOLE, "stages scope 10000", "stages scope 20000", 20_000),
-    (PARTS, "stages members 10000", "stages members 20000", 200),
-    (PARTS, "stages file 5000", "stages file 10000", 1),
-    (PARTS, "stages broken 3000", "stages broken 6000", 1),
+/// The same, but the program keeps what the last answer was made of. That has to be seen.
+const KEPT: &str = "kept file 2000 200";
+
+/// What is twice as large, and how many names there are in both: one that is known, those that
+/// are shown in the end, or all that were found.
+const STAGES: [(&[&str], [&str; 2], [i64; 2]); 6] = [
+    (
+        WHOLE,
+        ["stages scope 10000", "stages scope 20000"],
+        [10_000, 20_000],
+    ),
+    (
+        PARTS,
+        ["stages members 10000", "stages members 20000"],
+        [200, 200],
+    ),
+    (PARTS, ["stages file 5000", "stages file 10000"], [1, 1]),
+    (PARTS, ["stages broken 3000", "stages broken 6000"], [1, 1]),
     // The type of such a tuple is not known, so nothing is chosen.
     (
         &["loaded", "checked"],
-        "stages tuple 100",
-        "stages tuple 200",
-        0,
+        ["stages tuple 100", "stages tuple 200"],
+        [0, 0],
     ),
-    (WHOLE, "stages import 2000", "stages import 4000", 4000),
+    (
+        WHOLE,
+        ["stages import 2000", "stages import 4000"],
+        [2000, 4000],
+    ),
+];
+
+/// What is twice as large when nothing but how much is made for one answer counts.
+const MADE: [[&str; 2]; 2] = [
+    ["made brackets 20000", "made brackets 40000"],
+    ["made prefix 5000", "made prefix 10000"],
 ];
 
 struct Told {
@@ -96,18 +116,16 @@ fn requests_keep_what_they_have_paid_for(compiler: &Compiler) {
             for args in WRITTEN {
                 answers_that_are_over(&run(args));
             }
+            let told = run(KEPT);
+            let least = SLACK.max(told.get("text"));
+            assert!(told.get("left") > least, "{}", told.text);
         }),
         Box::new(|| {
-            for (stages, some, twice, names) in STAGES {
-                let (some, twice) = (run(some), run(twice));
-                // Some names come with the language.
-                let more = twice.get("names") - names;
-                assert!(
-                    (0..100).contains(&more),
-                    "{more} names more: `{}`",
-                    twice.args
-                );
-                parts_of_a_step(stages, &some, &twice);
+            for (stages, both, names) in STAGES {
+                parts_of_a_step(stages, &both.map(run), names);
+            }
+            for both in MADE {
+                what_is_made(&both.map(run));
             }
         }),
     ];
@@ -190,18 +208,42 @@ fn answers_that_are_over(told: &Told) {
     assert!(told.get("size") > 200 * 100, "{}", told.text);
     assert_eq!(told.get("tasks"), 0, "requests that wait");
     let left = told.get("left");
-    assert!(left < SLACK, "{left} bytes after `{}`", told.args);
+    assert!(left.abs() < SLACK, "{left} bytes after `{}`", told.args);
 }
 
-fn parts_of_a_step(stages: &[&str], some: &Told, twice: &Told) {
+fn parts_of_a_step(stages: &[&str], both: &[Told; 2], names: [i64; 2]) {
+    let [some, twice] = both;
+    for (told, names) in both.iter().zip(names) {
+        // Some names come with the language.
+        let more = told.get("names") - names;
+        assert!((0..100).contains(&more), "{more} more: `{}`", told.args);
+        // Whoever has the result of a part has its trees, or at least the names.
+        let least = told.get("text").max(told.get("names") * 32);
+        for stage in stages {
+            let there = told.get(stage);
+            assert!(
+                there > least,
+                "{stage} of `{}`: {there}, {least}",
+                told.args
+            );
+        }
+    }
     for stage in stages {
         let (small, large) = (some.get(stage), twice.get(stage));
         assert!(
-            large * 2 <= small * 5,
+            large * 2 >= small * 3 && large * 2 <= small * 5,
             "{stage} of `{}`: {small}, {large}",
             twice.args
         );
         // The most that was seen is 24 MiB.
         assert!(large < 40 * MIB, "{stage} of `{}`: {large}", twice.args);
     }
+}
+
+/// Twice as many brackets, or both twice as many names and a word that is twice as long.
+fn what_is_made(both: &[Told; 2]) {
+    let [some, twice] = both;
+    let (small, large) = (some.get("made"), twice.get("made"));
+    assert!(small > some.get("text"), "{}", some.text);
+    assert!(large * 2 <= small * 5, "`{}`: {small}, {large}", twice.args);
 }
