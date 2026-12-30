@@ -296,6 +296,35 @@ fn limits(files: Files) -> Result<None, str> {
     return Ok(None);
 }
 
+# Who has loaded a file is asked once, however many names are in it. That is not asked again even
+# if there is another one by now: a request starts anew then.
+fn roots_of_files(files: Files) -> Result<None, str> {
+    let main = "import lib;\nfn main() { lib.f(); }\n";
+    files.write("lib.ty", "pub fn f() {}\n")?;
+    for name in ["one.ty", "two.ty", "three.ty"] { files.write(name, main)?; }
+    let play = start(files, ["one.ty", "two.ty"]);
+    let _ = play.told();
+    let kept = Held.new();
+    let numbers = [kept.number_of(files.path(name)) for name in ["lib.ty", "one.ty"]];
+    let (lib, one) = (numbers[0], numbers[1]);
+    if lib is None { return Err("there is room for a name"); }
+    if one is None { return Err("there is room for two"); }
+    for _ in range(2) {
+        want(kept.add_roots_with(play.session.world(), lib), "there is room for the roots")?;
+        want_text(f"{len(kept.roots)}", "2", "both programs have it")?;
+        play.put("three.ty", 1, main);
+        let _ = play.told();
+        let all = play.session.world().roots_with(files.path("lib.ty"));
+        want_text(f"{len(all)}", "3", "a third one")?;
+    }
+    want(kept.add_roots_with(play.session.world(), one), "another file")?;
+    want_text(f"{len(kept.roots)}", "2", "whose root is there already")?;
+    let small = Held.with_room(2, 1000);
+    let file = small.number_of(files.path("lib.ty"));
+    if file is None { return Err("there is room for one name"); }
+    return want(not small.add_roots_with(play.session.world(), file), "too many roots");
+}
+
 fn with_files(files: Files, test: int) -> Result<None, str> {
     match test {
         0 => { return two_programs(files); }
@@ -308,6 +337,7 @@ fn with_files(files: Files, test: int) -> Result<None, str> {
         7 => { return meanings(files); }
         8 => { return joined_late(files); }
         9 => { return own_type(files); }
+        10 => { return roots_of_files(files); }
         _ => { return limits(files); }
     }
 }
@@ -324,6 +354,7 @@ pub fn run_lsp_references_self_test() {
         "a name with many meanings",
         "a method that belongs to more in another program",
         "a type and `Self`",
+        "the programs that have a file",
         "as much as may be kept",
     ];
     for i in range(len(labels)) {

@@ -124,10 +124,8 @@ impl References {
     # Every root is to be looked into that has loaded something that is wanted.
     fn follow(self, world: World) -> Progress {
         for place in self.held.grown {
-            for root in world.roots_with(self.held.names[parts(place)[0]]) {
-                if not self.held.add_root(root) {
-                    return Progress.Failed(held.TOO_MANY);
-                }
+            if not self.held.add_roots_with(world, parts(place)[0]) {
+                return Progress.Failed(held.TOO_MANY);
             }
         }
         self.held.grown = [];
@@ -241,7 +239,7 @@ fn names_for(found: TrialResult, targets: list<int>) -> Names {
         let kind = found.kind_of(target);
         # A module is called as its file is, which every program has to say itself.
         if start > 0 {
-            let raw = found.table.sources.text(file).encode();
+            let raw = found.table.sources.files[file].raw;
             texts.add(raw[start:source_text.name_end(raw, start)].decode_lossy());
         }
         match kind {

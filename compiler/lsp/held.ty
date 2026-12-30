@@ -6,6 +6,7 @@
 # name has a `place` as in `sema.query_hunt`, whichever program it was found in.
 
 import lsp.trial.TrialResult;
+import lsp.trial.World;
 import lsp.work.Root;
 import sema.query_hunt.Hit;
 import sema.query_hunt.parts;
@@ -47,6 +48,8 @@ pub struct Held {
     roots: list<Root>
     known: set<str>
     done: int
+    # The files whose roots are among those.
+    searched: set<int>
 }
 
 impl Held {
@@ -76,6 +79,7 @@ impl Held {
             roots=[],
             known=set(),
             done=0,
+            searched=set(),
         );
     }
 
@@ -125,6 +129,22 @@ impl Held {
         }
         self.known.add(root.id);
         self.roots.append(root);
+        return True;
+    }
+
+    # Lets every root be looked into that has loaded the file with the number `file`. That is
+    # asked once for each file, however many names are in it: a request starts again before a
+    # root can load anything else.
+    pub fn add_roots_with(self, world: World, file: int) -> bool {
+        if file in self.searched {
+            return True;
+        }
+        self.searched.add(file);
+        for root in world.roots_with(self.names[file]) {
+            if not self.add_root(root) {
+                return False;
+            }
+        }
         return True;
     }
 

@@ -78,7 +78,8 @@ class Fake:
         return {}
 
     def uses(self, params: dict) -> tuple[str, dict[pathlib.Path, list[dict]], int]:
-        """The word that is asked about, where it is, and in how many lines with an `impl`."""
+        """The word that is asked about, where it is, and how many things more there are to keep: one
+        for each `impl` with it, and for each type but the first that has a field called so."""
         # A link is changed all the time, and may be missing for a moment.
         paths = [path for path in self.root.rglob("*.ty") if path.name != "link.ty"]
         texts = {path: path.read_text() for path in paths}
@@ -86,16 +87,18 @@ class Fake:
         at = params["position"]
         line = texts[asked].split("\n")[at["line"]]
         word = re.match(r"\w+", line[at["character"] :])[0]
-        found, links = {}, 0
+        is_field = line.startswith(STRUCT)
+        found, links, types = {}, 0, 0
         for path, text in texts.items():
             for number, line in enumerate(text.split("\n")):
                 # The fields of other types are called like this as well.
-                if line.startswith(STRUCT) and (path, number) != (asked, at["line"]):
+                if is_field and line.startswith(STRUCT) and (path, number) != (asked, at["line"]):
                     continue
                 for match in re.finditer(rf"\b{word}\b", line):
                     found.setdefault(path, []).append(within(number, *match.span()))
                     links += line.startswith("impl ")
-        return word, found, links
+                    types += line.startswith(STRUCT)
+        return word, found, links + max(0, types - 1)
 
     def tell(self, kind: str, stage: str, entries: int, size: int) -> None:
         entries += self.fault == "things"

@@ -12,6 +12,7 @@ Again only one thing is twice as large at a time:
     refs_meanings_m     places in a generic function that mean another field for each type
     refs_meanings_k     types that it is there for
     refs_meanings_both  both, which is four times the work
+    refs_from_generic   types that one such place is there for, in a file of a megabyte for each thousand
     refs_family         implementations of one method, in twenty programs
     rename_sparse_p     programs, of which none but one uses the name
     rename_sparse_f     modules that each program loads as well
@@ -153,21 +154,24 @@ class Load:
     new_name: str = ""
     # Other places that have to give the same answer: a file and what is before the name.
     also: tuple[tuple[str, str], ...] = ()
-    # How many pairs of methods implement each other.
+    # How many pairs of methods implement each other, or how many meanings a place has besides the
+    # first one.
     links: int = 0
     # What the server says if there is no answer.
     fails: str = ""
 
     def uses(self) -> dict[str, list[tuple[int, int]]]:
         """The lines and columns where `word` is written, by the files that have any. A type has
-        fields of its own, so its line counts only if it is asked about."""
+        fields of its own, so if one of them is asked about, the lines of the others do not count."""
         found = {}
         asked = self.texts[self.document].index(self.before)
+        of_type = self.texts[self.document].rfind("\n", 0, asked) + 1
+        is_field = self.texts[self.document].startswith("struct ", of_type)
         for name, text in self.texts.items():
             places, start = [], 0
             for number, line in enumerate(text.split("\n")):
                 is_asked = name == self.document and start <= asked < start + len(line)
-                if self.word in line and (is_asked or not line.startswith("struct ")):
+                if self.word in line and (is_asked or not (is_field and line.startswith("struct "))):
                     places += [(number, match.start()) for match in re.finditer(rf"\b{self.word}\b", line)]
                 start += len(line) + 1
             if places:
@@ -397,6 +401,13 @@ def meanings(places: int, types: int) -> Load:
     return Load(f"{places:,} x {types:,}", {"u.ty": text}, [], "u.ty", "struct S0 { ", "name")
 
 
+def from_generic(types: int) -> Load:
+    """One place that means a field of each type, in a file that grows with them."""
+    load = meanings(1, types)
+    text = load.texts["u.ty"] + f"# {'long ' * 200}\n" * types
+    return dataclasses.replace(load, size=f"{types:,}", texts={"u.ty": text}, before="{ x.", links=types - 1)
+
+
 def family(count: int, more: int = 0) -> Load:
     """So many implementations of a method, each of which is called, and so many calls more."""
     texts = {"t.ty": "pub trait Act { fn act(self); }\n"}
@@ -449,6 +460,7 @@ CASES = [
     Case("refs_meanings_m", References(), meanings, (1_000, 100), (2_000, 100)),
     Case("refs_meanings_k", References(), meanings, (1_000, 100), (1_000, 200)),
     Case("refs_meanings_both", References(), meanings, (1_000, 100), (2_000, 200), times=4),
+    Case("refs_from_generic", References(), from_generic, (3_000,), (6_000,)),
     Case("refs_family", References(), family, (2_000,), (4_000,), (2_000, 198_000), TOO_MANY),
     Case("rename_sparse_p", Rename(), sparse, (40, 20), (80, 20)),
     Case("rename_sparse_f", Rename(), sparse, (20, 40), (20, 80)),

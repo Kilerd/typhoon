@@ -290,6 +290,7 @@ SMALL = {
     "refs_meanings_m": (3, 2),
     "refs_meanings_k": (2, 3),
     "refs_meanings_both": (3, 3),
+    "refs_from_generic": (3,),
     "refs_family": (20, 40),
     "rename_sparse_p": (3, 2),
     "rename_sparse_f": (2, 3),

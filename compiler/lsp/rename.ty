@@ -369,10 +369,8 @@ impl Rename {
         }
         self.held.grown = [];
         for file in self.files {
-            for root in world.roots_with(self.held.names[file]) {
-                if not self.held.add_root(root) {
-                    return Progress.Failed(held.TOO_MANY);
-                }
+            if not self.held.add_roots_with(world, file) {
+                return Progress.Failed(held.TOO_MANY);
             }
         }
         self.files = [];

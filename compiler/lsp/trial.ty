@@ -281,14 +281,17 @@ fn hunt_for(wanted: Wanted, table: FileTable, modules: list<ParsedModule>, asked
         }
         Wanted.Names(names) => {
             let hunt = Hunt.of_names(names.texts);
-            let known = [name_in(table, file) for file in range(len(table.ids))];
+            # Where to look in each file. There may be many names, and many files.
+            let starts: dict<str, list<int>> = {};
             for target in names.targets {
-                let (name, start) = target;
-                for parsed in modules {
-                    # A file may be there twice, under two names.
-                    if known[parsed.file] != name {
-                        continue;
-                    }
+                if target[0] not in starts {
+                    starts[target[0]] = [];
+                }
+                starts[target[0]].append(target[1]);
+            }
+            # A file may be there twice, under two names.
+            for parsed in modules {
+                for start in starts.get(name_in(table, parsed.file), []) {
                     hunt.aliased.add(place((parsed.file, start, start)));
                     if start == 0 {
                         hunt.names.add(last_of(parsed.path));
