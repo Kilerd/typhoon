@@ -41,6 +41,18 @@ pub fn check_text(actual: str, expected: str, label: str) {
     check(want_text(actual, expected, label));
 }
 
+# A generator of numbers that are the same in every run.
+pub struct Random {
+    state: int
+}
+
+impl Random {
+    pub fn below(self, limit: int) -> int {
+        self.state = (self.state * 1103515245 + 12345) % 2147483648;
+        return (self.state >> 8) % limit;
+    }
+}
+
 # A directory of files that a test asks for in one go, each as a line:
 #
 #     app/main.ty = TEXT      a file; `\n` in TEXT is a line break

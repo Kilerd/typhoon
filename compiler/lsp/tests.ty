@@ -6,6 +6,7 @@ import loader.provider.OverlayProvider;
 import loader.provider.SourceProvider;
 import lsp.positions.LineIndex;
 import lsp.positions.Position;
+import lsp.tests_support.Random;
 import lsp.tests_support.Files;
 import lsp.tests_support.check_int;
 import lsp.tests_support.check_text;
@@ -72,18 +73,6 @@ fn test_offsets() {
         "bytes at positions without a line break at the end",
     );
     check_text(offsets_of("", 2, 2), "0 0 0 | 0 0 0 | 0 0 0", "bytes at positions of an empty text");
-}
-
-# A generator of numbers that are the same in every run.
-struct Random {
-    state: int
-}
-
-impl Random {
-    fn below(self, limit: int) -> int {
-        self.state = (self.state * 1103515245 + 12345) % 2147483648;
-        return (self.state >> 8) % limit;
-    }
 }
 
 # What `LineIndex.position` makes of an offset before it counts: the nearest place where

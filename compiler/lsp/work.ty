@@ -244,14 +244,19 @@ impl Work {
         return id in self.covered;
     }
 
-    # Whether there is nothing to check, now or later.
-    pub fn is_idle(self) -> bool {
+    # The first root that is to be checked, now or later.
+    pub fn first_dirty(self) -> Root | None {
         for root in self.all() {
             if root.dirty {
-                return False;
+                return root;
             }
         }
-        return True;
+        return None;
+    }
+
+    # Whether there is nothing to check, now or later.
+    pub fn is_idle(self) -> bool {
+        return self.first_dirty() is None;
     }
 
     # Whether a check that is still to come will say something about the file `id`.

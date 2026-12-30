@@ -16,7 +16,12 @@ import lsp.look.Look;
 import lsp.positions.Position;
 import lsp.project as projects;
 import lsp.project.Project;
+import lsp.protocol;
 import lsp.snapshot.Found;
+import lsp.tasks;
+import lsp.tasks.Attempt;
+import lsp.tasks.TaskQueue;
+import lsp.tasks.TaskWork;
 import lsp.uri as uris;
 import lsp.work;
 import lsp.work.Root;
@@ -41,6 +46,8 @@ const MAX_ROUNDS: int = 10;
 pub struct Session {
     docs: Documents
     jobs: Work
+    # The requests that are not answered yet. All of them are about what is there now.
+    tasks: TaskQueue
     project: Project
     ledger: Ledger
     # What the checks have asked besides that.
@@ -64,6 +71,7 @@ impl Session {
         return Session(
             docs=Documents.new(folders),
             jobs=Work.new(),
+            tasks=TaskQueue.new(),
             project=project,
             ledger=Ledger.new(with_related, with_version),
             answers=AnswerBook.new(),
@@ -78,7 +86,13 @@ impl Session {
 
     # What exists has changed, on disk or in the editor, as the client says.
     pub fn files_changed(self, now: int) {
+        self.drop_tasks();
         self.rescan(now);
+    }
+
+    # Whoever waits has asked about something that is not there any more.
+    fn drop_tasks(self) {
+        self.tasks.fail_all(protocol.CONTENT_MODIFIED, "a document or a file has changed", self.outbox);
     }
 
     # Finds out anew which files there are: any `import` may lead to another one from now
@@ -114,6 +128,7 @@ impl Session {
             self.notes.append(f"ignored: {document.label()}: a change to a version that is not newer");
             return;
         }
+        self.drop_tasks();
         self.docs.change(document, version, text, damaged);
         self.jobs.mark_loading(document.id(), now);
     }
@@ -284,6 +299,79 @@ impl Session {
             self.jobs.wake([root], now);
         }
         return None;
+    }
+
+    # ---- Tasks ----
+
+    # Does the next step of the first task, and says what it was.
+    pub fn step_task(self, now: int) -> str {
+        let task = self.tasks.items[0];
+        let revision = task.attempt.revision;
+        if revision is None {
+            if not self.settle(task.attempt, now) {
+                self.start_again(now);
+            }
+            return "settle";
+        }
+        if revision != self.jobs.revision {
+            self.start_again(now);
+            return "start again";
+        }
+        match task.work {
+            TaskWork.Settle => {
+                let w = protocol.begin_result(task.id);
+                w.null();
+                self.tasks.finish(0, protocol.finish(w), self.outbox);
+            }
+            TaskWork.Done => {}
+        }
+        return "answer";
+    }
+
+    # Does one thing for all roots to be checked, and to be right about the disk. Returns
+    # `False` if that does not come to an end, because files change all the time.
+    fn settle(self, attempt: Attempt, now: int) -> bool {
+        let left = attempt.checks_left;
+        if left is None {
+            if not self.project.is_settled(self.docs) {
+                # Somebody would have told, if the client had known.
+                self.rescan(now);
+            }
+            attempt.checks_left = 2 * len(self.jobs.roots) + 1;
+            return True;
+        }
+        let root = self.jobs.first_dirty();
+        if root is not None {
+            if left == 0 {
+                return False;
+            }
+            attempt.checks_left = left - 1;
+            self.traces.append(f"checked {self.check(root, now)}, for a request");
+            return True;
+        }
+        if self.suspect_since is None {
+            attempt.revision = self.jobs.revision;
+        } else {
+            self.tend(now);
+        }
+        return True;
+    }
+
+    # Lets the first task start again, or give up. Something has changed that nobody has told.
+    fn start_again(self, now: int) {
+        let task = self.tasks.items[0];
+        if task.attempt.number == tasks.MAX_ATTEMPTS {
+            let why = "files keep changing on disk; try again";
+            self.tasks.fail(0, protocol.REQUEST_FAILED, why, self.outbox);
+            return;
+        }
+        let look = Look.new(self.docs, self.ledger, self.answers, self.std_sources);
+        for root in self.jobs.all() {
+            if look.is_outdated(root) {
+                self.jobs.wake([root], now);
+            }
+        }
+        task.attempt = Attempt.new(task.attempt.number + 1);
     }
 
     # The root to check before any input, and the one to check if there is none. See `Work`.

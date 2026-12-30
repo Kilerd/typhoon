@@ -24,6 +24,8 @@ import lsp.protocol.RequestId;
 import lsp.requests;
 import lsp.requests.Features;
 import lsp.session.Session;
+import lsp.tasks.Turn;
+import lsp.tasks.Turns;
 import lsp.transport;
 import lsp.transport.Frame;
 import lsp.uri as uris;
@@ -49,6 +51,7 @@ struct Server {
     with_markdown: bool
     outline: Form
     session: Session
+    turns: Turns
     # What has been noted already: the same note comes with every check.
     noted: set<str>
 }
@@ -72,6 +75,7 @@ impl Server {
             with_markdown=False,
             outline=Form(is_nested=False, kinds=Kinds.new([])),
             session=no_session(),
+            turns=Turns.new(),
             noted=noted,
         );
     }
@@ -218,6 +222,7 @@ impl Server {
             # The disk may have changed as well, by a tool that runs on saving.
             "textDocument/didSave" => { self.session.files_changed(now); }
             "workspace/didChangeWatchedFiles" => { self.session.files_changed(now); }
+            "$/cancelRequest" => { self.cancel(params); }
             _ => {}
         }
         self.flush();
@@ -251,10 +256,27 @@ impl Server {
 
     fn shutdown(self, id: RequestId) {
         self.state = State.Stopping;
+        self.session.tasks.fail_all(
+            protocol.REQUEST_CANCELLED,
+            "the server is shutting down",
+            self.session.outbox,
+        );
+        self.flush();
         self.session = no_session();
         let w = protocol.begin_result(id);
         w.null();
         self.send(protocol.finish(w));
+    }
+
+    fn cancel(self, params: JsonValue) {
+        let written = params.field("id");
+        if written is None {
+            return;
+        }
+        let id = protocol.read_id(written);
+        if id is not None {
+            self.session.tasks.cancel(id, self.session.outbox);
+        }
     }
 
     # The whole text comes with every change, and the last one counts. One that is about
@@ -418,36 +440,69 @@ impl Server {
         self.send(protocol.finish(w));
     }
 
-    # Waits for something to do, and does it. `just_checked` tells that a check was the
-    # last thing done; the same is returned about this one.
-    fn step(self, just_checked: bool) -> bool {
-        let now = time.monotonic_ns();
-        # A root that has waited too long comes before any input, or a client that keeps
-        # typing would never see a result. After a check it is the turn of the input
-        # once, or many such roots would keep the client waiting.
-        if not just_checked {
-            let overdue = self.session.overdue(now);
-            if overdue is not None {
-                self.check(overdue);
-                return True;
-            }
-        }
-        let timeout = if just_checked { 0 } else { self.session.wait_ms(now) };
+    # Reads a message if there is one within `timeout` milliseconds.
+    fn take_input(self, timeout: int) -> bool {
         let ready = transport.wait(timeout);
         if ready is Err {
             self.finish(1, ready);
-            return False;
+            return True;
         }
         if ready {
             self.receive(transport.read());
-            return False;
+        }
+        return ready;
+    }
+
+    # Does what `turn` says, if there is something.
+    fn take(self, turn: Turn) -> bool {
+        match turn {
+            Turn.Root => {
+                let overdue = self.session.overdue(time.monotonic_ns());
+                if overdue is not None {
+                    self.check(overdue);
+                }
+                return overdue is not None;
+            }
+            Turn.Input => { return self.take_input(0); }
+            Turn.Task => {
+                if self.session.tasks.is_empty() {
+                    return False;
+                }
+                self.step_task();
+                return True;
+            }
+        }
+    }
+
+    fn step_task(self) {
+        let start = time.monotonic_ns();
+        let done = self.session.step_task(start);
+        if self.debug {
+            self.trace(f"did {done}, {(time.monotonic_ns() - start) // work.NS_PER_MS} ms");
+        }
+        self.flush();
+    }
+
+    # Does what there is to do, or else waits for it.
+    fn step(self) {
+        let has_tasks = not self.session.tasks.is_empty();
+        for turn in self.turns.order(has_tasks) {
+            if self.take(turn) {
+                self.turns.done(turn, has_tasks);
+                return;
+            }
+        }
+        if self.take_input(self.session.wait_ms(time.monotonic_ns())) {
+            self.turns.done(Turn.Input, False);
+            return;
         }
         let next = self.session.next(time.monotonic_ns());
-        if next is None {
-            return False;
+        let mut done: Turn | None = None;
+        if next is not None {
+            self.check(next);
+            done = Turn.Root;
         }
-        self.check(next);
-        return True;
+        self.turns.done(done, False);
     }
 }
 
@@ -476,13 +531,12 @@ pub fn run(version: str) -> int {
     }
     transport.log(f"typhoon {version} started");
     let server = Server.new(version);
-    let mut just_checked = False;
     while True {
         let code = server.exit_code;
         if code is not None {
             return code;
         }
-        just_checked = server.step(just_checked);
+        server.step();
     }
     return 1;
 }
