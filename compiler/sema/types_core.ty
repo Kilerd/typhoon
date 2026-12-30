@@ -9,6 +9,7 @@ import sema.types_defs.FieldInfo;
 import sema.types_defs.Nominal;
 import sema.types_defs.StructInfo;
 import sema.types_defs.StructPath;
+import sema.types_defs.TYPE_ERROR;
 import sema.types_defs.TYPE_UNIT;
 import sema.types_defs.TypeKind;
 import sema.types_enums.EnumInfo;
@@ -17,6 +18,70 @@ import sema.types_enums.SlotClass;
 import sema.types_opaque.OpaqueKind;
 import support.keys;
 import support.lists;
+
+# The most bytes of the full name of a type, an instance or a method in an editor.
+pub const MAX_FULL_NAME: int = 16 * 1024;
+
+# What one check for an editor may use, see `TypeRoom`.
+pub const CHECK_ROOM: int = 64 * 1024 * 1024;
+
+# The most bytes of what a diagnostic says besides names, values and types.
+pub const FIXED_TEXT: int = 512;
+
+# What one field, parameter or value filled in for one counts.
+pub const SLOT: int = 64;
+
+# What is left for the names, the fields, the filled-in values, the folded text and the
+# diagnostics of one check. A few lines can ask for more than any memory of each of them:
+# in `let b = (a, a); let c = (b, b); ...` a type is twice as long as the one before. The
+# command line has no such limit, since whoever started it sees that it takes long and can
+# stop it, but a language server has to go on with the next request.
+#
+# It is paid from before anything is made. Once something could not be paid for, nothing is
+# made any more, and nothing that the check has found may be used, but for the diagnostics
+# until then. No name is ever cut short: `@type_name(T)` is a constant of the program.
+pub struct TypeRoom {
+    left: int
+    # Set once, and never taken back.
+    is_spent: bool
+}
+
+impl TypeRoom {
+    pub fn new(left: int) -> Self {
+        return TypeRoom(left=left, is_spent=False);
+    }
+
+    # Whether a full name may have `bytes`.
+    pub fn fits(self, bytes: int) -> bool {
+        if bytes > MAX_FULL_NAME {
+            self.is_spent = True;
+        }
+        return not self.is_spent;
+    }
+
+    # Whether there are `bytes` left. It does not take them.
+    pub fn has(self, bytes: int) -> bool {
+        if bytes > self.left {
+            self.is_spent = True;
+        }
+        return not self.is_spent;
+    }
+
+    # Pays for `bytes`.
+    pub fn take(self, bytes: int) -> bool {
+        if not self.has(bytes) {
+            return False;
+        }
+        self.left -= bytes;
+        return True;
+    }
+
+    # Pays for a full name of `bytes`, and for `slots` parameters. A name is kept in several
+    # spellings, so it counts more than once.
+    pub fn take_name(self, bytes: int, slots: int = 0) -> bool {
+        return self.fits(bytes) and self.take(5 * bytes + 32 + slots * SLOT);
+    }
+}
 
 # `structs` and `enums` are filled in declaration order and `types` in
 # interning order, so ids depend only on the order of the calls. `index` and
@@ -27,6 +92,9 @@ import support.lists;
 # item collection ends, and `batch_depth` counts the open instantiations whose
 # types freeze together. `display` is the module whose types names spell bare,
 # besides the entry module's.
+#
+# With a `room`, `lengths` has the bytes of the full name of each type, in the order of
+# `types`: what `TypeNames.qualified_name` gives, which is the longest of all spellings.
 pub struct TypeArena {
     types: list<TypeKind>
     index: dict<TypeKind, int>
@@ -39,12 +107,14 @@ pub struct TypeArena {
     frozen_structs: int
     batch_depth: int
     display: str
+    room: TypeRoom | None
+    lengths: list<int>
 }
 
 impl TypeArena {
     # An arena with the built-in types already interned, in the order of the
     # `TYPE_*` constants.
-    pub fn new() -> Self {
+    pub fn new(room: TypeRoom | None = None) -> Self {
         let arena = TypeArena(
             types=[],
             index={},
@@ -57,6 +127,8 @@ impl TypeArena {
             frozen_structs=0,
             batch_depth=0,
             display="",
+            room=room,
+            lengths=[],
         );
         let builtins: list<TypeKind> = [
             TypeKind.Error,
@@ -89,6 +161,8 @@ impl TypeArena {
             frozen_structs=self.frozen_structs,
             batch_depth=self.batch_depth,
             display=self.display,
+            room=self.room,
+            lengths=[length for length in self.lengths],
         );
         for ty in self.types {
             out.index[ty] = len(out.types);
@@ -112,10 +186,140 @@ impl TypeArena {
         if ty in self.index {
             return self.index[ty];
         }
+        if self.room is not None {
+            self.lengths.append(self.length_of(ty));
+        }
         let id = len(self.types);
         self.types.append(ty);
         self.index[ty] = id;
         return id;
+    }
+
+    # ---- What an editor has room for ----
+
+    # Whether something could not be paid for. Without a limit nothing can happen.
+    pub fn is_spent(self) -> bool {
+        let room = self.room;
+        return if room is None { False } else { room.is_spent };
+    }
+
+    # Pays for `bytes` of text.
+    pub fn take(self, bytes: int) -> bool {
+        let room = self.room;
+        return if room is None { True } else { room.take(bytes) };
+    }
+
+    # Whether there may be a diagnostic with `bytes` of text about names and values of any
+    # length. Several copies of it are there while it is put together, so there has to be more
+    # room than that. Nothing is paid yet.
+    pub fn has_text(self, bytes: int) -> bool {
+        let room = self.room;
+        return if room is None { True } else { room.has(5 * bytes) };
+    }
+
+    # Pays for `count` fields, parameters or values.
+    pub fn take_slots(self, count: int) -> bool {
+        return self.take(count * SLOT);
+    }
+
+    # Pays for a name of `bytes`, that of a function with `params` parameters if it is one.
+    pub fn take_name(self, bytes: int, params: int = 0) -> bool {
+        let room = self.room;
+        return if room is None { True } else { room.take_name(bytes, params) };
+    }
+
+    # Pays for the method `name` of `owner`, which has `params` parameters.
+    pub fn take_method(self, owner: Nominal, name: str, params: int) -> bool {
+        if self.room is None {
+            return True;
+        }
+        return self.take_name(self.path_length(self.nominal_path(owner)) + 1 + name.byte_len(), params);
+    }
+
+    # The bytes of the full name of the type `id`. Only with a limit is it known.
+    pub fn name_length(self, id: int) -> int {
+        return self.lengths[id];
+    }
+
+    # Pays for the name of the type `id` as the program reads it, which is not longer.
+    pub fn take_type_name(self, id: int) -> bool {
+        return if self.room is None { True } else { self.take(self.lengths[id]) };
+    }
+
+    # The bytes of `<A, B>`, or none without arguments.
+    pub fn args_length(self, args: list<int>) -> int {
+        if len(args) == 0 {
+            return 0;
+        }
+        let mut length = 2 * len(args);
+        for arg in args {
+            length += self.lengths[arg];
+        }
+        return length;
+    }
+
+    fn path_length(self, path: StructPath) -> int {
+        let module = path.module.byte_len();
+        let before = if module == 0 { 0 } else { module + 1 };
+        return before + path.base.byte_len() + self.args_length(path.args);
+    }
+
+    fn length_of(self, ty: TypeKind) -> int {
+        match ty {
+            TypeKind.Error => { return "{unknown}".byte_len(); }
+            TypeKind.Unit | TypeKind.Bool => { return 4; }
+            TypeKind.Int | TypeKind.Str => { return 3; }
+            TypeKind.Float | TypeKind.Bytes | TypeKind.CPtr => { return 5; }
+            TypeKind.List(elem) => { return 4 + self.args_length([elem]); }
+            TypeKind.Set(elem) => { return 3 + self.args_length([elem]); }
+            TypeKind.Dict(key, value) => { return 4 + self.args_length([key, value]); }
+            TypeKind.Result(ok, err) => { return 6 + self.args_length([ok, err]); }
+            TypeKind.Tuple(id) => { return 5 + self.args_length(self.tuples[id]); }
+            TypeKind.Optional(inner) => { return self.lengths[inner] + " | None".byte_len(); }
+            TypeKind.Struct(id) => { return self.path_length(self.structs[id].path); }
+            TypeKind.Enum(id) => { return self.path_length(self.enums[id].path); }
+            TypeKind.Opaque(kind) => { return kind.qualified_name().byte_len(); }
+        }
+    }
+
+    # Interns `ty`, which is made of other types: `TYPE_ERROR` if its name cannot be paid
+    # for. One that is known costs nothing.
+    fn compose(self, ty: TypeKind) -> int {
+        let room = self.room;
+        if room is not None {
+            let length = self.length_of(ty);
+            if not room.fits(length) {
+                return TYPE_ERROR;
+            }
+            if ty not in self.index and not room.take_name(length) {
+                return TYPE_ERROR;
+            }
+        }
+        return self.intern(ty);
+    }
+
+    # The path of a new nominal type: `path` itself, or one without a name if that cannot be
+    # paid for. Its number is as good as any other. An instance was paid for by whoever has
+    # asked for it.
+    pub fn paid_path(self, path: StructPath) -> StructPath {
+        if self.room is None or len(path.args) > 0 or self.take_name(self.path_length(path)) {
+            return path;
+        }
+        return StructPath.bare("");
+    }
+
+    # Pays for the names of the types `tys`, which the fields of one type have. Whatever goes
+    # through these fields stops at a nominal type, so it takes no more steps than that.
+    pub fn take_types(self, tys: list<int>) -> bool {
+        let room = self.room;
+        if room is None {
+            return True;
+        }
+        let mut length = 0;
+        for ty in tys {
+            length += self.lengths[ty];
+        }
+        return room.take(length);
     }
 
     # The type behind `id`; panics if `id` does not come from this arena.
@@ -131,7 +335,7 @@ impl TypeArena {
     # ---- Composite types ----
 
     pub fn list_of(self, elem: int) -> int {
-        return self.intern(TypeKind.List(elem));
+        return self.compose(TypeKind.List(elem));
     }
 
     # Interns `tuple<members...>`; `members` must not be empty.
@@ -139,8 +343,19 @@ impl TypeArena {
         if len(members) == 0 {
             panic("M2 has no zero-length tuple");
         }
+        let room = self.room;
+        if room is not None {
+            if not room.fits(5 + self.args_length(members)) {
+                return TYPE_ERROR;
+            }
+        }
         let key = keys.encode_int_list_key(members);
         if key not in self.tuple_index {
+            if room is not None {
+                if not room.take_name(5 + self.args_length(members)) {
+                    return TYPE_ERROR;
+                }
+            }
             self.tuple_index[key] = len(self.tuples);
             self.tuples.append(lists.slice_int(members, 0, len(members)));
         }
@@ -156,11 +371,11 @@ impl TypeArena {
     # `items()` produce.
     pub fn dict_of(self, key: int, value: int) -> int {
         let _ = self.tuple_of([key, value]);
-        return self.intern(TypeKind.Dict(key, value));
+        return self.compose(TypeKind.Dict(key, value));
     }
 
     pub fn set_of(self, elem: int) -> int {
-        return self.intern(TypeKind.Set(elem));
+        return self.compose(TypeKind.Set(elem));
     }
 
     # Interns `inner | None`. `T | None | None` is `T | None`; `inner` must
@@ -171,12 +386,12 @@ impl TypeArena {
         }
         match self.get(inner) {
             TypeKind.Optional(_) => { return inner; }
-            _ => { return self.intern(TypeKind.Optional(inner)); }
+            _ => { return self.compose(TypeKind.Optional(inner)); }
         }
     }
 
     pub fn result_of(self, ok: int, err: int) -> int {
-        return self.intern(TypeKind.Result(ok, err));
+        return self.compose(TypeKind.Result(ok, err));
     }
 
     pub fn opaque_ty(self, kind: OpaqueKind) -> int {
@@ -243,16 +458,26 @@ impl TypeArena {
     # of a template with `path.args`.
     pub fn declare_struct(self, path: StructPath) -> tuple<int, int> {
         let id = len(self.structs);
-        let name = self.bare_path_name(path);
-        self.structs.append(StructInfo(name=name, fields=[], has_pointers=False, path=path));
+        let paid = self.paid_path(path);
+        let name = self.bare_path_name(paid);
+        self.structs.append(StructInfo(name=name, fields=[], has_pointers=False, path=paid));
         return (id, self.intern(TypeKind.Struct(id)));
+    }
+
+    # `fields`, or as many with the same names whose types are mistakes if theirs cannot be
+    # paid for.
+    fn paid_fields(self, fields: list<FieldInfo>) -> list<FieldInfo> {
+        if self.room is None or self.take_types([field.ty for field in fields]) {
+            return fields;
+        }
+        return [FieldInfo(name=field.name, ty=TYPE_ERROR) for field in fields];
     }
 
     # Fills in the fields of a declared struct. Whether a field holds a
     # pointer may depend on the tier of an enum, so `has_pointers` waits for
     # the freeze while one is still to come.
     pub fn set_fields(self, id: int, fields: list<FieldInfo>) {
-        self.structs[id].fields = fields;
+        self.structs[id].fields = self.paid_fields(fields);
         if self.frozen and self.batch_depth == 0 {
             self.update_has_pointers(id);
             self.frozen_structs = max(self.frozen_structs, id + 1);

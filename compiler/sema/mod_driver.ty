@@ -26,6 +26,7 @@ import sema.query.QueryIndex;
 import sema.query_items;
 import sema.state.Checker;
 import sema.state_modules.UNRESOLVED;
+import sema.types_core.TypeRoom;
 import stdsrc.mod.StdSources;
 
 # A program whose modules are merged: the checker, which knows every module and
@@ -40,15 +41,16 @@ pub struct MergedProgram {
 # Merges `modules`, which the loader produced in load order: dependencies first,
 # the entry module last. Every problem found is added to `diags`. The trees are
 # rewritten in place, so `modules` must not be merged again. What an editor may ask is
-# recorded in `index`, from the declarations on.
+# recorded in `index`, from the declarations on, and what it takes comes from `room`.
 pub fn merge_modules(
     modules: list<ParsedModule>,
     mode: ImportMode,
     std_sources: StdSources,
     diags: diag_types.DiagnosticBag,
     index: QueryIndex | None = None,
+    room: TypeRoom | None = None,
 ) -> MergedProgram {
-    let checker = Checker.new(diags, std_sources);
+    let checker = Checker.new(diags, std_sources, room);
     checker.modules = mod_table.module_table(modules, checker.std_table);
     checker.poisoned.add(UNRESOLVED);
     if index is not None {

@@ -42,15 +42,16 @@ pub struct TraitBlock {
 }
 
 # The types of a program by key: where the name of a trait is expected, the name of one
-# of them is a mistake of its own.
+# of them is a mistake of its own. `keys` are those of `decls`, one for each.
 pub struct TypeNames {
     decls: list<TypeDecl>
+    keys: list<str>
     by_key: dict<str, int>
 }
 
 impl TypeNames {
     pub fn new() -> Self {
-        return TypeNames(decls=[], by_key={});
+        return TypeNames(decls=[], keys=[], by_key={});
     }
 
     # Adds a declaration. A repeated name is reported when the names are registered; it
@@ -60,6 +61,7 @@ impl TypeNames {
             self.by_key[key] = len(self.decls);
         }
         self.decls.append(decl);
+        self.keys.append(key);
     }
 
     # The index of the declaration with the key `key`.
@@ -80,18 +82,20 @@ impl TypeNames {
     }
 }
 
-# A struct being assembled from its declaration and its `impl` blocks.
+# A struct being assembled from its declaration and its `impl` blocks. `key` is its own, and
+# the same text for each of its methods, of which there may be many.
 pub struct Pending {
     def: TypeDef
+    key: str
     members: list<Member>
     blocks: list<TraitBlock>
 }
 
 impl Pending {
-    # A type with nothing in its namespace yet.
-    pub fn new(decl: TypeDecl) -> Self {
+    # A type with nothing in its namespace yet, whose key is `key`.
+    pub fn new(decl: TypeDecl, key: str) -> Self {
         let def = TypeDef(decl=decl, traits=[], derived=[], methods=[]);
-        return Pending(def=def, members=[], blocks=[]);
+        return Pending(def=def, key=key, members=[], blocks=[]);
     }
 
     # The member with the name `name`.
@@ -117,10 +121,9 @@ impl Pending {
 # it was added.
 pub fn add_member(c: Checker, pending: Pending, member: Member) -> bool {
     let decl = pending.def.decl;
-    # Named as the module of the later member reads it.
-    let owner = c.display_item(c.decl_key(decl.name()), member.span);
     if decl.is_pure_enum() and enums_builtins.is_reserved(member.name) {
         let help = "pick another method name";
+        let owner = owner_at(c, pending, member);
         enums_builtins.report_reserved(c, owner, member.name, member.span, help);
         return False;
     }
@@ -129,6 +132,7 @@ pub fn add_member(c: Checker, pending: Pending, member: Member) -> bool {
         pending.members.append(member);
         return True;
     }
+    let owner = owner_at(c, pending, member);
     match earlier.origin {
         Origin.Builtin(builtin) => {
             enums_builtins.report_override(c, owner, builtin, member.span, earlier.span);
@@ -137,6 +141,11 @@ pub fn add_member(c: Checker, pending: Pending, member: Member) -> bool {
         _ => { c.error(conflict(c, owner, earlier, member)); }
     }
     return False;
+}
+
+# What a diagnostic about `member` calls the type: as the module of the member reads it.
+fn owner_at(c: Checker, pending: Pending, member: Member) -> str {
+    return c.display_item(pending.key, member.span);
 }
 
 # The diagnostic for `member` using the name of a variant of the union or enum `owner`.

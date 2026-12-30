@@ -33,6 +33,7 @@ import sema.data_tests;
 import sema.dump_tests;
 import sema.mod_tests;
 import sema.query_tests;
+import sema.type_room_tests;
 import sema.s1a_tests;
 import sema.s1b_tests;
 import support.buf;
@@ -521,6 +522,7 @@ fn run_self_test() {
     s1a_tests.run_s1a_self_test();
     s1b_tests.run_s1b_self_test();
     query_tests.run_query_self_test();
+    type_room_tests.run();
     driver_tests.run_driver_self_test();
     m1_tests.run_codegen_m1_self_test();
     fmt_tests.run_fmt_self_test();

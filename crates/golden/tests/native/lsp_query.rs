@@ -27,8 +27,9 @@ pub(super) fn tests() -> Vec<Test> {
         nothing_is_read_outside_of_the_folder,
         the_new_syntax_of_patterns_has_names,
         the_compiler_itself_can_be_read,
-        a_type_without_end_has_a_short_name,
-        an_instance_without_end_has_a_short_name,
+        a_type_with_many_parts_has_a_short_name,
+        a_type_without_end_has_no_name,
+        an_instance_with_many_parts_has_a_short_name,
     ]
 }
 
@@ -652,17 +653,18 @@ fn doubled(count: usize) -> String {
     text
 }
 
-/// Written down, the names of all the types here would take one and a half gigabytes.
-fn a_type_without_end_has_a_short_name(compiler: &Compiler) {
+/// The name of the last type here has 12 KiB. Of one that is as long as a program can make it,
+/// only the beginning is shown.
+fn a_type_with_many_parts_has_a_short_name(compiler: &Compiler) {
     let files = Files::new(&[]);
     let mut client = files.start(compiler, &[]);
     let doc = files.uri("a.ty");
-    let text = doubled(26) + "}\n";
+    let text = doubled(10) + "}\n";
     client.open(&doc, 1, &text);
     for (mark, begins) in [
         ("x1 =", "let x1: tuple<int, int>\n"),
-        ("x26 =", "let x26: tuple<tuple<"),
-        ("x25);", "let x25: tuple<tuple<"),
+        ("x10 =", "let x10: tuple<tuple<"),
+        ("x9);", "let x9: tuple<tuple<"),
     ] {
         let (shown, _) = hover(&mut client, &doc, &text, mark).expect("a name");
         let shown = shown.strip_prefix("```typhoon\n").expect("some code");
@@ -670,20 +672,40 @@ fn a_type_without_end_has_a_short_name(compiler: &Compiler) {
         assert!(shown.len() < 1_000, "{} bytes", shown.len());
     }
     client.expect(&files.base(), &[]);
+    client.stop();
+}
+
+/// Written down, the names of all the types here would take one and a half gigabytes. The
+/// check ends as soon as one has more than 16 KiB, and says so.
+fn a_type_without_end_has_no_name(compiler: &Compiler) {
+    let files = Files::new(&[]);
+    let mut client = files.start(compiler, &[]);
+    let doc = files.uri("a.ty");
+    let text = "fn early() { nothing(); }\n".to_owned() + &doubled(26) + "    late();\n}\n";
+    client.open(&doc, 1, &text);
+    for mark in ["x1 =", "x26 =", "early"] {
+        assert_eq!(hover(&mut client, &doc, &text, mark), None, "{mark}");
+    }
+    let told = "this program needs more room than the editor has; the rest was not checked";
+    let first = "cannot find function `nothing` in this scope";
+    client.expect(
+        &files.base(),
+        &[&format!("a.ty@1: 0:0 {told} | 0:13 {first}")],
+    );
     if let Some(peak) = client.peak_memory() {
-        assert!(peak < 200 << 20, "{peak} bytes");
+        assert!(peak < 100 << 20, "{peak} bytes");
     }
     client.stop();
 }
 
-/// The checker itself makes the name of an instance, here one of 12 MiB. Whoever asks
+/// The checker itself makes the name of an instance, here one of 12 KiB. Whoever asks
 /// again and again must not get a copy of it each time.
-fn an_instance_without_end_has_a_short_name(compiler: &Compiler) {
+fn an_instance_with_many_parts_has_a_short_name(compiler: &Compiler) {
     let files = Files::new(&[]);
     let mut client = files.start(compiler, &[]);
     let doc = files.uri("a.ty");
     let text =
-        "fn sink<T>(x: T) { let y = x; }\n".to_owned() + &doubled(20) + "    sink(x20);\n}\n";
+        "fn sink<T>(x: T) { let y = x; }\n".to_owned() + &doubled(10) + "    sink(x10);\n}\n";
     client.open(&doc, 1, &text);
     let ask = |client: &mut Client| {
         let (shown, _) = hover(client, &doc, &text, "x; }").expect("a name");
@@ -698,7 +720,7 @@ fn an_instance_without_end_has_a_short_name(compiler: &Compiler) {
         ask(&mut client);
     }
     if let (Some(before), Some(after)) = (before, client.peak_memory()) {
-        assert!(after < before + (8 << 20), "{before}, and {after} bytes");
+        assert!(after < before + (4 << 20), "{before}, and {after} bytes");
     }
     client.expect(&files.base(), &[]);
     client.stop();

@@ -49,6 +49,9 @@ impl GenericValidation for Checker {
     # with a mistake is poisoned, so that no use of it is reported.
     fn validate_generic_classes(self) {
         for index in range(len(self.generics.class_order)) {
+            if self.types.is_spent() {
+                return;
+            }
             let template = self.generics.classes[self.generics.class_order[index]];
             if template.poisoned {
                 continue;
@@ -65,6 +68,9 @@ impl GenericValidation for Checker {
     # Checks the payloads and the signatures of the methods of every generic union.
     fn validate_generic_enums(self) {
         for index in range(len(self.generics.enum_order)) {
+            if self.types.is_spent() {
+                return;
+            }
             let template = self.generics.enums[self.generics.enum_order[index]];
             if template.poisoned {
                 continue;
@@ -87,6 +93,11 @@ fn check_methods(c: Checker, methods: list<MethodDecl>) {
         if len(method.decl.generics) > 0 {
             c.reject_generic_method(method.decl);
             continue;
+        }
+        # Each type that adopts a default method has it once more. What is paid here is also
+        # for `judge_methods`, which goes through the same parameters.
+        if not c.types.take_slots(len(method.decl.params)) {
+            return;
         }
         let env = generics.unknown_env(method.params);
         env.append(("Self", types_defs.TYPE_ERROR));

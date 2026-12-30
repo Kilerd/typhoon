@@ -20,6 +20,7 @@ import sema.generics_inst;
 import sema.hir_nodes.HirExpr;
 import sema.rules_names;
 import sema.state.Checker;
+import sema.types_core.FIXED_TEXT;
 import sema.types_defs.TypeKind;
 import sema.types_names;
 
@@ -250,6 +251,11 @@ pub fn report_open(
         return;
     }
     let param = solver.names[missing];
+    if c.types.room is not None {
+        if c.types.is_spent() or not c.types.has_text(open_length(c, display, name, param, solver)) {
+            return;
+        }
+    }
     let shown: list<str> = [];
     for index in range(len(solver.names)) {
         let binding = solver.bindings[index];
@@ -263,6 +269,21 @@ pub fn report_open(
     diag.add_label(span, f"cannot infer `{param}` for this variant");
     diag.add_help(f"annotate the type or write `{display}<{listed}>.{name}{suffix}`");
     c.error(diag);
+}
+
+# The most bytes of what `report_open` says about the type parameter `param`.
+pub fn open_length(c: Checker, display: str, name: str, param: str, solver: Solver) -> int {
+    let mut length = FIXED_TEXT + 2 * (display.byte_len() + name.byte_len() + param.byte_len());
+    for index in range(len(solver.names)) {
+        let binding = solver.bindings[index];
+        let shown = if binding is None {
+            solver.names[index].byte_len()
+        } else {
+            c.types.name_length(binding)
+        };
+        length += shown + 2;
+    }
+    return length;
 }
 
 # ---- Against the instance ----

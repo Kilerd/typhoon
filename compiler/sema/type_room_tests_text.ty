@@ -1,0 +1,288 @@
+# Self-tests of the diagnostics that may name any number of things: an editor asks for room
+# before it puts one together.
+
+import diag.types as diag_types;
+import lexer.format as lex_format;
+import sema.enums;
+import sema.generics.Solver;
+import sema.generics_variants;
+import sema.mod_tests_support as t;
+import sema.resolve;
+import sema.s1b_tests_support.Declared;
+import sema.state.Checker;
+import sema.traits_conform;
+import sema.type_decl.TypeDecl;
+import sema.type_room_tests_support as support;
+import sema.type_room_tests_support.AMPLE;
+import sema.type_room_tests_support.Opened;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+# How a type is written where it is shown, against its full name.
+enum Shown { Shorter, Equal }
+
+# Three types as the arguments of what is wrong: one of the module that is shown, one with
+# such a type inside, and one that is all from elsewhere.
+fn cases() -> list<tuple<str, Shown>> {
+    return [
+        ("Local", Shown.Shorter),
+        ("Box<Local>", Shown.Shorter),
+        ("Box<Point>", Shown.Equal),
+    ];
+}
+
+# A program whose module `m` makes the mistakes. `ty` is the type that they are about.
+fn program(ty: str) -> list<tuple<str, str>> {
+    return [
+        ("geo.ty", "pub struct Point { x: int }\n"),
+        ("box.ty", "pub struct Box<T> { value: T }\n"),
+        ("main.ty", "import m;\nfn main() {}\n"),
+        (
+            "m.ty",
+            support.text_of([
+                    "import box.Box;",
+                    "import geo.Point;",
+                    "pub struct Local { x: int }",
+                    f"fn wrong(x: {ty} | str | int) {{}}",
+                    "union Two<First, Second> { L(First), R(Second) }",
+                    f"trait Go {{ fn go(self, first: {ty}, second: int) -> {ty}; }}",
+                    f"trait Stop {{ fn stop(self, other: {ty}) -> bool; }}",
+                    "struct Runner {}",
+                    "impl Go for Runner { fn go(self, first: int, second: str) -> int { return 1; } }",
+                    "impl Stop for Runner {}",
+                    "@derive(Eq)",
+                    f"struct Held {{ field: {ty} }}",
+                    "@derive(Eq)",
+                    f"union Kept {{ Only(inner: {ty}), Other }}",
+                    "@derive(Eq)",
+                    f"union Plain {{ One(int, {ty}), Other }}",
+                    "",
+                ]),
+        ),
+    ];
+}
+
+fn nominal(c: Checker, key: str) -> Nominal {
+    let found = c.nominal_by_key(key);
+    if found is None {
+        panic(f"no `{key}`");
+    }
+    return found;
+}
+
+# What is wrong in one place, with every type that it is about known already.
+enum Place { Union, Open, Mismatch, Missing, Field, Payload, Slot }
+
+# Makes the mistake again, and returns how much room it asks for.
+fn make(d: Declared, place: Place, ty: int) -> int {
+    let c = d.checker;
+    c.types.set_display_module("m");
+    let at = diag_types.span_new(0, 0, 1);
+    match place {
+        Place.Union => {
+            for decl in d.decls {
+                if decl.name.as_str() == "wrong" {
+                    let written = decl.params[0].ty;
+                    if written is not None {
+                        let _ = c.resolve_type(written);
+                    }
+                }
+            }
+            return resolve.union_length(c, [ty, types_defs.TYPE_STR, types_defs.TYPE_INT]);
+        }
+        Place.Open => {
+            let solver = Solver(names=["First", "Second"], bindings=[ty, None], origin=[None, None]);
+            generics_variants.report_open(c, "Two", "L", "(...)", solver, at);
+            return generics_variants.open_length(c, "Two", "L", "Second", solver);
+        }
+        Place.Mismatch => {
+            check_trait(c, "m.Runner", 0);
+            let (int_, str_) = (types_defs.TYPE_INT, types_defs.TYPE_STR);
+            let names = ["first", "second"];
+            let written = traits_conform.signature_length(c, "go", names, [ty, int_], ty)
+            + traits_conform.signature_length(c, "go", names, [int_, str_], int_);
+            return traits_conform.mismatch_length("go", "Runner", "m.Go", written);
+        }
+        Place.Missing => {
+            check_trait(c, "m.Runner", 1);
+            let written = traits_conform.signature_length(c, "stop", ["other"], [ty], types_defs.TYPE_BOOL);
+            return traits_conform.missing_length("stop", "Runner", "m.Stop", written);
+        }
+        Place.Field => {
+            check_trait(c, "m.Held", 0);
+            return traits_conform.underivable_length(c, "Held", len("field"), ty);
+        }
+        Place.Payload => {
+            check_trait(c, "m.Kept", 0);
+            return traits_conform.underivable_length(c, "Kept", len("inner") + len("Only"), ty);
+        }
+        Place.Slot => {
+            check_trait(c, "m.Plain", 0);
+            return traits_conform.underivable_length(c, "Plain", len("One"), ty);
+        }
+    }
+}
+
+# Checks the trait `index` that the type `key` implements, as if nothing had been reported.
+fn check_trait(c: Checker, key: str, index: int) {
+    let of = nominal(c, key);
+    c.traits.derive_failed = set();
+    traits_conform.check_traits(c, of, [c.declared_traits(of)[index]]);
+}
+
+fn text_length(diag: diag_types.Diagnostic) -> int {
+    let mut length = diag.message.byte_len();
+    for label in diag.labels {
+        length += label.message.byte_len();
+    }
+    for text in diag.notes + diag.helps {
+        length += text.byte_len();
+    }
+    return length;
+}
+
+# The type `text` of the module `m`.
+fn type_named(c: Checker, text: str) -> int {
+    c.types.set_display_module("m");
+    for id in range(c.types.len()) {
+        if c.types.name(id).replace("box.", "").replace("geo.", "") == text {
+            return id;
+        }
+    }
+    t.fail(f"no type `{text}`");
+    return types_defs.TYPE_ERROR;
+}
+
+fn try_place(place: Place, written: str, shown: Shown) {
+    let d = support.open(program(written), AMPLE).collect();
+    let c = d.checker;
+    let opened = Opened(checker=c, module=support.no_module(), sources=d.sources, index=None);
+    let label = f"{place.name} with {written}";
+    let ty = type_named(c, written);
+    let is_shorter = c.types.name(ty).byte_len() < c.types.name_length(ty);
+    t.check_true(is_shorter == (shown == Shown.Shorter), f"{label}: how the type is written");
+    let mut start = c.diags.len();
+    let n = make(d, place, ty);
+    t.check_true(c.diags.len() == start + 1, f"{label}: it is one mistake");
+    let real = text_length(c.diags.items[start]);
+    t.check_true(real <= n and n <= real + 512, f"{label}: {n} for {real} bytes");
+
+    let room = c.types.room;
+    if room is None {
+        return;
+    }
+    start = c.diags.len();
+    opened.set_left(5 * n - 1);
+    let _ = make(d, place, ty);
+    let _ = make(d, place, ty);
+    t.check_true(room.is_spent and room.left == 5 * n - 1, f"{label}: a byte less, and nothing is taken");
+    t.check_true(c.diags.len() == start, f"{label}: and nothing reported");
+    room.is_spent = False;
+    opened.set_left(5 * n);
+    let _ = make(d, place, ty);
+    t.check_true(not room.is_spent and c.diags.len() == start + 1, f"{label}: enough for one");
+    let _ = make(d, place, ty);
+    t.check_true(room.is_spent and c.diags.len() == start + 1, f"{label}: but not for two");
+}
+
+# The value of an enum is written as it would be in the source.
+fn test_repeated_values() {
+    let lines = [
+        "enum Same: str { One = \"\\x01é\\\"\", Two = \"\\x01é\\\"\" }",
+        "fn main() {}",
+    ];
+    let d = support.open_one(lines, AMPLE).collect();
+    let c = d.checker;
+    let opened = Opened(checker=c, module=support.no_module(), sources=d.sources, index=None);
+    let room = c.types.room;
+    if room is None {
+        return;
+    }
+    let shown = lex_format.escaped_len("\x01é\"", 1000);
+    let n = enums.repeated_length(shown, "Same", "One");
+    let real = text_length(c.diags.items[0]);
+    t.check_true(c.diags.len() == 1 and real <= n, f"{n} for {real} bytes");
+    match d.defs[0].decl {
+        TypeDecl.Struct(_) => { t.fail("it is an enum"); }
+        TypeDecl.Enum(decl) => {
+            opened.set_left(5 * n - 1);
+            c.collect_enum_variants(decl);
+            c.collect_enum_variants(decl);
+            t.check_true(room.is_spent and room.left == 5 * n - 1, "a byte less");
+            t.check_true(c.diags.len() == 1, "and nothing is reported");
+            room.is_spent = False;
+            opened.set_left(5 * n);
+            c.collect_enum_variants(decl);
+            t.check_true(not room.is_spent and c.diags.len() == 2, "enough for one");
+            c.collect_enum_variants(decl);
+            t.check_true(room.is_spent and c.diags.len() == 2, "but not for two");
+        }
+    }
+}
+
+# What is counted is what is written, for names of any length and any number of types.
+fn test_bounds() {
+    let mut seed = 7;
+    for round in range(12) {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        let (long, count) = (support.repeat("N", 1 + seed % 300), 1 + seed % 7);
+        let params = ", ".join([f"p{i}{long}: {long}" for i in range(count)]);
+        let kept = " | ".join([f"list<{long}>", "int", "str"]);
+        let lines = [
+            f"struct {long} {{}}",
+            f"trait T{long} {{ fn m{long}(self, {params}) -> {long}; }}",
+            f"struct R{long} {{}}",
+            f"impl T{long} for R{long} {{}}",
+            f"fn wrong(x: {kept} | bytes) {{}}",
+            "@derive(Ord, Eq)",
+            f"union D{long} {{ V{long}(int, dict<int, {long}>) }}",
+            "fn main() {}",
+        ];
+        let checked = support.check(lines, AMPLE);
+        t.check_true(len(checked.lines) >= 3 and not checked.is_spent(), f"round {round}: {len(checked.lines)}");
+        let free = support.check(lines, None);
+        t.check_lines(checked.lines, free.lines, f"round {round}");
+    }
+}
+
+# ---- Escaped text ----
+
+fn check_escaped(text: str) {
+    let whole = lex_format.escape_str_debug(text).byte_len();
+    t.check_true(lex_format.escaped_len(text, whole + 100) == whole, f"the length of {repr(text)}");
+    t.check_true(lex_format.escaped_len(text, whole) == whole, f"which is allowed for {repr(text)}");
+    t.check_true(lex_format.escaped_len(text, whole - 1) == whole, f"one more than {repr(text)} may have");
+    t.check_true(lex_format.escaped_len(text, 0) == 1, "nothing is allowed");
+}
+
+fn test_escaped_len() {
+    let pieces = [
+        "a", "'", "\"", "\\", "\0", "\t", "\r", "\n", "\x01", "\x7f", "\u{85}", "\u{a0}", "é",
+        "中文", "😀", "\u{200b}", "\u{e000}", "\u{10ffff}", "~", " ",
+    ];
+    check_escaped("");
+    for piece in pieces {
+        check_escaped(piece);
+    }
+    let mut seed = 11;
+    for _ in range(60) {
+        let parts: list<str> = [];
+        for _ in range(seed % 9) {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            parts.append(pieces[(seed >> 8) % len(pieces)]);
+        }
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        check_escaped("".join(parts));
+    }
+}
+
+pub fn run() {
+    for place in Place.values() {
+        for entry in cases() {
+            try_place(place, entry[0], entry[1]);
+        }
+    }
+    test_repeated_values();
+    test_bounds();
+    test_escaped_len();
+}

@@ -38,6 +38,9 @@ pub fn try_eval_reflect_const(c: Checker, expr: Expr) -> ConstAttempt {
             if ty == types_defs.TYPE_ERROR {
                 return ConstAttempt.Evaluated(None);
             }
+            if not c.types.take_type_name(ty) {
+                return ConstAttempt.Evaluated(None);
+            }
             return ConstAttempt.Evaluated(ConstValue.Str(c.types.bare_name(ty)));
         }
         ExprKind.Reflect(_) => {

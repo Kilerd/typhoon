@@ -1,0 +1,139 @@
+# Self-tests of `TypeRoom`: many diagnostics, and what is left when nothing may be made any more.
+
+import diag.types as diag_types;
+import sema.mod_tests_support as t;
+import sema.state.Checker;
+import sema.type_room_tests_programs as programs;
+import sema.type_room_tests_support as support;
+import sema.type_room_tests_support.AMPLE;
+import sema.types_core.TypeArena;
+import sema.types_core.TypeRoom;
+import sema.types_defs;
+
+# What one diagnostic takes: its text, and 256 for what may be added later.
+fn price(diag: diag_types.Diagnostic) -> int {
+    let mut length = diag.message.byte_len() + 256;
+    for label in diag.labels {
+        length += label.message.byte_len();
+    }
+    for text in diag.notes + diag.helps {
+        length += text.byte_len();
+    }
+    return length;
+}
+
+# `count` calls with an argument of the wrong type, whose name is long.
+fn wrong_calls(count: int) -> list<str> {
+    let name = support.repeat("L", 1024);
+    let lines = [f"struct {name} {{}}", "fn g(n: int) {}", f"fn h(x: {name}) {{"];
+    for _ in range(count) {
+        lines.append("    g(x);");
+    }
+    return lines + ["}", "fn main() {}"];
+}
+
+# In plain code each mistake is reported, and paid for, on its own.
+fn test_many_mistakes() {
+    let found: list<list<str>> = [];
+    for count in [40, 80] {
+        let d = support.open_one(wrong_calls(count), 64 * 1024).collect();
+        let c = d.checker;
+        let room = c.types.room;
+        if room is None {
+            return;
+        }
+        let before = room.left;
+        let lines = d.check_one("h");
+        let each = price(c.diags.items[0]);
+        t.check_true(each > 2 * 1024, f"each has the name twice: {each}");
+        t.check_true(len(lines) == before // each, f"{len(lines)} for {before} with {each} each");
+        t.check_true(room.is_spent and before - room.left == len(lines) * each, "nothing else is taken");
+        t.check_true(c.generics.errors == count, "each counts");
+        t.check_true(len(c.generics.seen.keys) == 0, "nobody asks whether it was reported");
+        t.check_true(len(c.fn_state.reflect.seen_diags) == 0, "here neither");
+        found.append([line.split(" / ")[0] for line in lines]);
+    }
+    t.check_lines(found[0], found[1], "the number of calls makes no difference");
+}
+
+fn mistake(index: int) -> diag_types.Diagnostic {
+    let diag = diag_types.Diagnostic.error(support.repeat("m", 1024));
+    diag.add_label(diag_types.span_new(0, index, index + 1), "here");
+    return diag;
+}
+
+# Generic code and constructs that are unrolled remember what they have reported. They do not
+# remember more than was paid for.
+fn test_remembered() {
+    for in_template in [True, False] {
+        let c = support.open_one(["fn main() {}"], 64 * 1024).checker;
+        c.generics.validating = in_template;
+        let depth = if in_template { 0 } else { 1 };
+        c.fn_state.reflect.depth = depth;
+        let most = 64 * 1024 // price(mistake(0));
+        for index in range(200) {
+            c.error(mistake(index));
+            c.error(mistake(index));
+            let (generic, unrolled) = (len(c.generics.seen.keys), len(c.fn_state.reflect.seen_diags));
+            let known = if in_template { generic } else { unrolled };
+            t.check_true(generic + unrolled == known, "it is one of them");
+            t.check_true(known == c.diags.len(), f"{known} for {c.diags.len()}");
+            t.check_true(known == min(index + 1, most), f"{known} after {index}");
+        }
+        t.check_true(c.types.is_spent() and c.generics.errors == 400, "all of them count");
+    }
+}
+
+# A normal program when there is nothing left from the start: every pass returns at once.
+fn test_spent_before() {
+    for program in programs.all() {
+        let (name, lines) = program;
+        let room = TypeRoom.new(AMPLE);
+        room.is_spent = True;
+        let files = [("main.ty", support.text_of(lines))];
+        let checked = support.check_in(files, t.std_table([]), room);
+        let c = checked.run.checker;
+        support.check_void(checked, [], name);
+        t.check_true(room.left == AMPLE, f"{name}: nothing is taken");
+        t.check_true(len(checked.run.functions) == 0 and len(c.sigs) == 0, f"{name}: no function");
+        t.check_true(len(c.types.structs) + len(c.types.enums) == 0, f"{name}: no type");
+        t.check_true(len(c.modules.members) == 0, f"{name}: no method");
+    }
+}
+
+fn check_tables(types: TypeArena, label: str) {
+    t.check_true(len(types.tuples) == len(types.tuple_index), f"{label}: the tuples");
+    t.check_true(len(types.lengths) == types.len(), f"{label}: the lengths");
+    t.check_true(len(types.index) == types.len(), f"{label}: the types");
+}
+
+# A tuple that is refused is in no table, and going back gives nothing back.
+fn test_refused() {
+    let c = support.open_one(["fn main() {}"], 1000).checker;
+    let pair = c.types.tuple_of([types_defs.TYPE_INT, types_defs.TYPE_INT]);
+    let room = c.types.room;
+    if room is None {
+        return;
+    }
+    let mark = c.mark();
+    let (tuples, before) = (len(c.types.tuples), c.types.len());
+    let _ = c.types.list_of(pair);
+    let left = room.left;
+    let wide = c.types.tuple_of([pair for _ in range(20)]);
+    t.check_true(wide == types_defs.TYPE_ERROR and room.is_spent, "it is refused");
+    t.check_true(len(c.types.tuples) == tuples and c.types.len() == before + 1, "and nowhere");
+    check_tables(c.types, "after it");
+    check_tables(c.types.copy(), "a copy");
+    t.check_true(c.types.list_of(pair) == types_defs.TYPE_ERROR, "a known one is not given out either");
+    c.rollback(mark);
+    check_tables(c.types, "going back");
+    t.check_true(c.types.len() == before and c.types.is_spent(), "the same room");
+    t.check_true(room.left == left, "nothing is given back");
+}
+
+pub fn run() {
+    test_many_mistakes();
+    test_remembered();
+    test_spent_before();
+    test_refused();
+}

@@ -15,8 +15,12 @@ pub const MAX_CONST_DEPTH: int = 16;
 pub const MAX_PROGRAM_CONST_STEPS: int = 262144;
 
 # Charges one expansion step of the construct at `span` to its function and to the program.
-# Returns `False`, and charges nothing, when either has none left.
+# Returns `False`, and charges nothing, when either has none left, or an editor has no more
+# room.
 pub fn charge_const_step(c: Checker, span: tuple<int, int, int>) -> bool {
+    if c.types.is_spent() {
+        return False;
+    }
     let (local, program) = (c.fn_state.reflect, c.generics.reflect);
     if local.unroll_steps >= MAX_CONST_UNROLL_STEPS {
         if not local.step_limit_reported {

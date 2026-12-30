@@ -1,0 +1,329 @@
+# Self-tests of `TypeRoom`, what a check for an editor may use: a check that has enough is the
+# same as one without a limit, and one that has not ends without a program.
+
+import std.env;
+
+import sema.mod_tests_support as t;
+import sema.type_room_tests_counts;
+import sema.type_room_tests_every;
+import sema.type_room_tests_programs as programs;
+import sema.type_room_tests_reports;
+import sema.type_room_tests_stops;
+import sema.type_room_tests_support as support;
+import sema.type_room_tests_support.AMPLE;
+import sema.type_room_tests_text;
+import sema.types_core.CHECK_ROOM;
+import sema.types_core.MAX_FULL_NAME;
+import sema.types_core.SLOT;
+import sema.types_core.TypeArena;
+import sema.types_core.TypeRoom;
+import sema.types_defs;
+import sema.types_defs.FieldInfo;
+import sema.types_defs.StructPath;
+import sema.types_enums;
+import sema.types_enums.EnumLayout;
+import sema.types_enums.SlotClass;
+import sema.types_enums.VariantInfo;
+import sema.types_enums.VariantShape;
+import sema.types_layout;
+import sema.types_names;
+import sema.types_opaque.OpaqueKind;
+
+# ---- The room itself ----
+
+fn test_amounts() {
+    let room = TypeRoom.new(1000);
+    t.check_true(room.has(1000) and room.left == 1000, "looking takes nothing");
+    t.check_true(room.take(400) and room.left == 600, "what is taken is gone");
+    t.check_true(room.take_name(100, 1) and room.left == 4, "a name counts five times, and 32 and 64 more");
+    t.check_true(room.fits(MAX_FULL_NAME) and not room.is_spent, "a name may be so long");
+    t.check_true(room.take(4) and room.take(0) and not room.is_spent, "all of it");
+    t.check_true(not room.take(1) and room.is_spent and room.left == 0, "but not more");
+    t.check_true(not room.take(0) and not room.has(0) and not room.fits(1), "and it stays spent");
+    t.check_true(not room.take_name(0), "for names as well");
+
+    let long = TypeRoom.new(AMPLE);
+    t.check_true(not long.take_name(MAX_FULL_NAME + 1) and long.is_spent, "a name that is too long");
+    t.check_true(long.left == AMPLE, "is not paid for");
+}
+
+# ---- With enough room ----
+
+fn test_nothing_changes() {
+    for program in programs.all() {
+        let (name, lines) = program;
+        let _ = support.check_exact(lines, name);
+    }
+}
+
+fn point_path() -> StructPath {
+    return StructPath(module="geo.shapes", base="Point", args=[]);
+}
+
+# Some of every kind of type.
+fn every_kind(types: TypeArena) {
+    let (point, point_ty) = types.declare_struct(point_path());
+    types.set_fields(point, [FieldInfo(name="x", ty=types_defs.TYPE_INT)]);
+    let (_, local) = types.declare_class("Local");
+    let (_, shape) = types.declare_enum(StructPath(module="m", base="Shape", args=[]));
+    let list_ty = types.list_of(point_ty);
+    let table = types.dict_of(types_defs.TYPE_STR, list_ty);
+    let maybe = types.optional_of(table);
+    let of_these = types.tuple_of([maybe, local, types_defs.TYPE_BOOL, shape]);
+    let _ = types.set_of(types.result_of(of_these, types_defs.TYPE_BYTES));
+    let _ = types.declare_struct(StructPath(module="a.b", base="Box", args=[of_these, local]));
+    let _ = types.declare_enum(StructPath(module="", base="Opt", args=[types.optional_of(point_ty)]));
+    let _ = types.c_ptr();
+    for kind in OpaqueKind.values() {
+        let _ = types.opaque_ty(kind);
+    }
+}
+
+# The length of a name is known without writing it.
+fn test_lengths() {
+    let types = TypeArena.new(TypeRoom.new(AMPLE));
+    every_kind(types);
+    t.check_true(len(types.lengths) == types.len(), "one for each type");
+    for id in range(types.len()) {
+        let name = types.qualified_name(id);
+        t.check_true(types.name_length(id) == name.byte_len(), f"the length of `{name}`");
+        t.check_true(types.bare_name(id).byte_len() <= name.byte_len(), f"`{name}` is the longest");
+    }
+    let copy = types.copy();
+    t.check_true(copy.lengths == types.lengths and len(copy.lengths) == copy.len(), "a copy has them");
+    let _ = copy.list_of(copy.list_of(types_defs.TYPE_INT));
+    t.check_true(len(types.lengths) == types.len(), "of its own");
+    t.check_true(len(TypeArena.new().lengths) == 0, "without a limit nobody asks");
+}
+
+# What is known already costs nothing.
+fn test_known_types() {
+    let room = TypeRoom.new(AMPLE);
+    let types = TypeArena.new(room);
+    let members = [types_defs.TYPE_INT for _ in range(100)];
+    let first = types.tuple_of(members);
+    let paid = AMPLE - room.left;
+    t.check_true(paid == 5 * types.name_length(first) + 32, f"{paid} for a tuple");
+    for _ in range(100) {
+        t.check_true(types.tuple_of(members) == first, "the same tuple");
+    }
+    t.check_true(AMPLE - room.left == paid, "is paid for once");
+    for _ in range(2) {
+        let of_list = types.list_of(first);
+        let _ = types.set_of(of_list);
+        let _ = types.dict_of(types_defs.TYPE_INT, of_list);
+        let _ = types.optional_of(of_list);
+        let _ = types.result_of(of_list, types_defs.TYPE_STR);
+    }
+    let mut lengths = 0;
+    let made = types.len() - first;
+    for id in range(first, types.len()) {
+        lengths += types.name_length(id);
+    }
+    t.check_true(made == 7, f"{made} types, with the pairs of the `dict`");
+    t.check_true(AMPLE - room.left == 5 * lengths + 7 * 32, "each of them once");
+}
+
+fn name_price(name: str) -> int {
+    return 5 * len(name) + 32;
+}
+
+# What each thing takes, by itself.
+fn test_prices() {
+    let main = "fn main() {}";
+    let of_self = name_price("Self") + name_price("Self.f") + SLOT + name_price("T.f");
+    let held = SLOT + name_price("T") + name_price("B<T>") + SLOT + len("T") + name_price("B<T>.a");
+    let pair = "tuple<int, int>";
+    let rows = [
+        ([main], 0),
+        (["fn f(x: int, y: str) -> int { return x; }", main], 0),
+        (["struct P { x: int, y: str }", main], name_price("P") + 6),
+        (["union U { V(int, str), W(x: int), N }", main], name_price("U") + 9),
+        (["const A: str = \"ab\" + \"cd\";", main], 4),
+        (["const A: int = 1 + 2;", main], 0),
+        (["const A: str = @type_name(int);", main], 3),
+        (["fn main() { let x = @type_name(int); }"], 3),
+        (["trait T { fn f(self) {} }", main], of_self),
+        (["trait T { fn f(self); }", main], 0),
+        (["struct B<T> { x: T }", "impl<T> B<T> { fn a(self) {} }", main], held),
+        (["fn main() { let x = min((1, 2), (3, 4)); }"], name_price(pair) + name_price(f"min<{pair}>") + name_price(f"lt<{pair}>")),
+        (["@derive(Repr)", "struct P {}", main], name_price("P") + name_price("P.__repr__") + SLOT),
+    ];
+    for row in rows {
+        let (lines, price) = row;
+        let found = support.cost([("main.ty", support.text_of(lines))], t.std_table([]), lines[0]);
+        t.check_true(found == price, f"{lines[0]}: {found}, not {price}");
+    }
+}
+
+fn if_room(wanted: bool) -> TypeRoom | None {
+    return if wanted { TypeRoom.new(AMPLE) } else { None };
+}
+
+# The layout of a union with one variant that has a tuple of `members`.
+fn layout_of(members: list<int>, with_room: bool) -> str {
+    let types = TypeArena.new(if_room(with_room));
+    let (id, _) = types.declare_enum(StructPath.bare("E"));
+    let shape = VariantShape.Tuple([types.tuple_of(members)]);
+    types.set_variants(id, [VariantInfo(name="V", shape=shape)]);
+    types.freeze_layouts();
+    match types.enum_info(id).layout {
+        EnumLayout.Inline(inline) => { return f"{len(inline.slots)} slots"; }
+        EnumLayout.Heap => { return "heap"; }
+        _ => { return "other"; }
+    }
+}
+
+# Counting the parts before listing them decides the same: as long as the tag and the slots
+# take 32 bytes, a union is stored in place.
+fn test_layouts() {
+    let (small, wide) = (types_defs.TYPE_BOOL, types_defs.TYPE_FLOAT);
+    for with_room in [False, True] {
+        for count in range(1, 36) {
+            let slots = [SlotClass.I8 for _ in range(count)];
+            let fits = types_enums.canonical_size(slots) <= types_enums.MAX_INLINE_BYTES;
+            t.check_true(fits == (count <= 28), "a tag of four bytes, and one for each `bool`");
+            let expected = if fits { f"{count} slots" } else { "heap" };
+            t.check_str(layout_of([small for _ in range(count)], with_room), expected, f"{count} `bool`s");
+        }
+        t.check_str(layout_of([wide, wide, wide], with_room), "3 slots", "32 bytes");
+        t.check_str(layout_of([wide, wide, wide, small], with_room), "4 slots", "the `bool` is next to the tag");
+        t.check_str(layout_of([wide, wide, wide, wide], with_room), "heap", "40 bytes");
+        # So many parts that nobody would list them.
+        let types = TypeArena.new(if_room(with_room));
+        let mut huge = small;
+        let depth = if with_room { 9 } else { 16 };
+        for _ in range(depth) {
+            huge = types.tuple_of([huge, huge]);
+        }
+        let (id, _) = types.declare_enum(StructPath.bare("E"));
+        types.set_variants(id, [VariantInfo(name="V", shape=VariantShape.Named([
+                            FieldInfo(name="x", ty=huge),
+                        ]))]);
+        types.freeze_layouts();
+        t.check_true(types.enum_info(id).layout == EnumLayout.Heap, "far too many");
+    }
+}
+
+# ---- With too little ----
+
+# `x0` is `leaf`, and `x{i + 1}` a pair of two `x{i}`, so that written out `x200` would have
+# 2^200 parts.
+fn grown(before: list<str>, leaf: str, last: str) -> list<str> {
+    let lines = [line for line in before] + ["fn main() {", f"    let x0 = {leaf};"];
+    for i in range(1, 201) {
+        lines.append(f"    let x{i} = (x{i - 1}, x{i - 1});");
+    }
+    lines.append(f"    {last}");
+    lines.append("}");
+    return lines;
+}
+
+fn check_silent(lines: list<str>, left: int, label: str) {
+    let checked = support.check(lines, left);
+    support.check_void(checked, checked.lines, label);
+    t.check_lines(checked.lines, [], label);
+}
+
+# None of what can be done with a value lists the parts of its type.
+fn test_growing_types() {
+    let none: list<str> = [];
+    let uses = [
+        (none, "x200.y;"),
+        (none, "x200();"),
+        (["fn f<T>(x: T) {}"], "f(x200);"),
+        (["struct Box<T> { x: T }"], "let b = Box(x=x200);"),
+        (none, "let b = x200 == x200;"),
+        (none, "let b = x200 < x200;"),
+        (none, "print(x200);"),
+        (none, "let b = repr(x200);"),
+    ];
+    for leaf in ["1", "\"a\""] {
+        for entry in uses {
+            check_silent(grown(entry[0], leaf, entry[1]), CHECK_ROOM, f"{leaf} and {entry[1]}");
+        }
+    }
+}
+
+# A name that is one byte too long, and one that is not.
+fn test_long_names() {
+    for extra in [0, 1] {
+        let base = support.repeat("Z", MAX_FULL_NAME - len("<int>") + extra);
+        let own = support.repeat("Y", MAX_FULL_NAME + extra);
+        for lines in [
+            [f"struct {base}<T> {{ x: T }}", f"fn main() {{ let a = {base}(x=1); }}"],
+            [f"struct {own} {{}}", "fn main() {}"],
+        ] {
+            let checked = support.check(lines, CHECK_ROOM);
+            t.check_true(checked.is_spent() == (extra == 1), f"{lines[0][:8]}, {extra} bytes too many");
+            t.check_lines(checked.lines, [], "there is nothing wrong with it");
+        }
+    }
+    # A name is never cut: a constant that asks for it would be another one.
+    let name = support.repeat("Z", 4097);
+    let lines = [
+        f"struct {name} {{}}",
+        "fn main() {",
+        f"    const if @type_name({name}) == \"{name}\" {{ print(1); }} else {{ print(\"other\"); }}",
+        "}",
+    ];
+    let checked = support.check(lines, CHECK_ROOM);
+    t.check_true(not checked.is_spent(), "there is room for such a name");
+    t.check_true(checked.built() == support.check(lines, None).built(), "the same branch");
+}
+
+fn doubled(count: int, last: str) -> list<str> {
+    let lines = ["const S0: str = \"\\x01\";"];
+    for i in range(1, count + 1) {
+        lines.append(f"const S{i}: str = S{i - 1} + S{i - 1};");
+    }
+    lines.append(last);
+    return lines;
+}
+
+fn test_growing_text() {
+    let last = "fn main() { @compile_error(S16); }";
+    check_silent(doubled(16, last), 64 * 1024, "what comes to 128 KiB");
+    let lines = doubled(4, "fn main() { @compile_error(S4); }");
+    let needed = support.check_exact(lines, "a message of 16 bytes");
+    t.check_true(needed < 1024, f"{needed} is little");
+}
+
+# Half of what a long name with many methods needs.
+fn test_many_methods() {
+    let owner = support.repeat("L", 200);
+    let written = [f"    fn m{i}(self, x: int) -> int {{ return x; }}" for i in range(40)];
+    let used = [f"    print(a.m{i}(1));" for i in range(40)];
+    let derived = [f"@derive(Eq, Ord, Hash, Repr)\nstruct {owner}{i} {{ x: int }}" for i in range(12)];
+    let compared = [f"    print({owner}{i}(x=1), {owner}{i}(x=1) < {owner}{i}(x=2));" for i in range(12)];
+    for lines in [
+        [f"struct {owner} {{}}", f"impl {owner} {{"] + written
+        + ["}", "fn main() {", f"    let a = {owner}();"] + used + ["}"],
+        derived + ["fn main() {"] + compared + ["}"],
+    ] {
+        let needed = support.cost([("main.ty", support.text_of(lines))], t.std_table([]), "many methods");
+        t.check_true(needed > 12 * 5 * len(owner), "each of them has a name");
+        support.check_void(support.check(lines, needed // 2), [], "half of it");
+    }
+}
+
+pub fn run() {
+    test_amounts();
+    test_lengths();
+    test_known_types();
+    test_prices();
+    test_layouts();
+    test_nothing_changes();
+    test_growing_types();
+    test_long_names();
+    test_growing_text();
+    test_many_methods();
+    type_room_tests_text.run();
+    type_room_tests_reports.run();
+    type_room_tests_counts.run();
+    type_room_tests_stops.run();
+    # Under GC stress this would take hours.
+    if env.get("TYPHOON_GC_STRESS") is None {
+        type_room_tests_every.run();
+    }
+}

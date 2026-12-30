@@ -442,6 +442,8 @@ pub fn finish_args(
         let default = param.default;
         if default is None {
             missing.append(f"`{param.name}`");
+        } else if not c.types.take_slots(1) {
+            return None;
         } else {
             let at = if site.ctor { site.callee_span } else { param.span };
             values.append(c.coerce(default.to_expr(at), param.ty));

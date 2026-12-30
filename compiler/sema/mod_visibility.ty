@@ -25,15 +25,15 @@ import sema.type_decl.TypeDecl;
 import sema.types_defs.StructPath;
 
 pub trait MemberVisibility {
-    fn record_member(self, method: FnDecl, owner: TypeDecl, via: int | None);
+    fn record_member(self, method: FnDecl, owner: TypeDecl, owner_key: str, via: int | None);
     fn check_member(self, func: int, at: tuple<int, int, int>);
     fn visible_field(self, struct_id: int, name: Ident) -> int | None;
 }
 
 impl MemberVisibility for Checker {
-    # Records `method` of the type `owner`, from the trait `via` when it comes
-    # from one, unless every module may call it.
-    fn record_member(self, method: FnDecl, owner: TypeDecl, via: int | None) {
+    # Records `method` of the type `owner`, whose key is `owner_key`, from the trait `via`
+    # when it comes from one, unless every module may call it.
+    fn record_member(self, method: FnDecl, owner: TypeDecl, owner_key: str, via: int | None) {
         let mut vis = MemberVis.Public;
         let mut key = "";
         if via is not None {
@@ -48,7 +48,7 @@ impl MemberVisibility for Checker {
             }
             let home = self.module_of(owner.name().span);
             vis = if method.is_pub { MemberVis.Struct(home) } else { MemberVis.Private(home) };
-            key = self.decl_key(owner.name());
+            key = owner_key;
         }
         self.modules.members[method.name.span] = Member(
             vis=vis,

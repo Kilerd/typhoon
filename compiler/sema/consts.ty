@@ -249,6 +249,9 @@ fn eval_binary(
     if b is None {
         return None;
     }
+    if op == BinOp.Add and not takes_sum(c, a, b) {
+        return None;
+    }
     let folded = match (a, b) {
         (ConstValue.Int(x), ConstValue.Int(y)) => { consts_ops.fold_int(op, x, y) }
         (ConstValue.Float(x), ConstValue.Float(y)) => {
@@ -281,6 +284,14 @@ fn eval_binary(
             diag.add_label(span, "a shift amount must not be negative");
             return const_fault(c, diag, stand_in);
         }
+    }
+}
+
+# Pays for `a + b` if both are text.
+fn takes_sum(c: Checker, a: ConstValue, b: ConstValue) -> bool {
+    match (a, b) {
+        (ConstValue.Str(x), ConstValue.Str(y)) => { return c.types.take(x.byte_len() + y.byte_len()); }
+        _ => { return True; }
     }
 }
 

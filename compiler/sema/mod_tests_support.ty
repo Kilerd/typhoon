@@ -328,7 +328,7 @@ fn judge_impl(c: Checker, decl: ImplDecl, decls: dict<str, TypeDecl>) -> str {
         }
     }
     for method in decl.methods {
-        c.record_member(method, target, via);
+        c.record_member(method, target, key, via);
         add_sig(c, method.name);
     }
     return f"{key} {allowed}";

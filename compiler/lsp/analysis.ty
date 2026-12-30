@@ -28,11 +28,16 @@ import sema.mod_imports.ImportMode;
 import sema.pipeline;
 import sema.pipeline.CheckOptions;
 import sema.query.QueryIndex;
+import sema.types_core.CHECK_ROOM;
+import sema.types_core.TypeRoom;
 import stdsrc.mod.StdSources;
 import support.path as path_util;
 
 # How every file of the standard library is called.
 const STD: str = "<std>/";
+
+# What the file of a root says when the check could not come to its end.
+pub const NO_ROOM: str = "this program needs more room than the editor has; the rest was not checked";
 
 pub struct Outcome {
     # What was found, for every file that was loaded, by `Document.id()`.
@@ -49,7 +54,8 @@ pub struct Outcome {
     # Of what the root says itself, for the log.
     dir: str
     notes: list<str>
-    # What it says about names, or `None` if there is a mistake in the syntax or an `import`.
+    # What it says about names, or `None` if there is a mistake in the syntax or an `import`,
+    # or if it needs more room than there is.
     snapshot: Snapshot | None
 }
 
@@ -125,12 +131,22 @@ impl Run {
         }
         let table = self.table();
         let index = QueryIndex.new(self.sources, self.asked_files(table));
+        let room = TypeRoom.new(CHECK_ROOM);
         let options = CheckOptions(
             mode=if_single(self.root.kind),
             needs_main=self.root.kind == RootKind.Entry,
             index=index,
+            room=room,
         );
+        let entry = modules[len(modules) - 1].file;
         pipeline.check_for_tools(modules, self.std_sources, self.diags, options);
+        if room.is_spent {
+            # What was reported until then is right, but no name is.
+            let diag = diag_types.Diagnostic.warning(NO_ROOM);
+            diag.add_label(diag_types.span_new(entry, 0, 0), "");
+            self.diags.emit(diag);
+            return Ok(None);
+        }
         index.finish();
         return Ok(Snapshot.new(index, table));
     }

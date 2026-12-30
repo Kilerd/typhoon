@@ -7,6 +7,7 @@
 import ast.items.EnumKind;
 import sema.types_core.TypeArena;
 import sema.types_defs;
+import sema.types_defs.FieldInfo;
 import sema.types_defs.StructPath;
 import sema.types_defs.TypeKind;
 import sema.types_enums;
@@ -42,12 +43,13 @@ impl TypeLayout for TypeArena {
     # type id of its values.
     fn declare_enum(self, path: StructPath) -> tuple<int, int> {
         let id = len(self.enums);
+        let paid = self.paid_path(path);
         self.enums.append(EnumInfo(
             kind=EnumKind.Union,
             backing=None,
             backing_invalid=False,
-            name=path.base,
-            path=path,
+            name=paid.base,
+            path=paid,
             variants=[],
             is_recursive=False,
             derived_eq_hash=False,
@@ -75,7 +77,7 @@ impl TypeLayout for TypeArena {
     }
 
     fn set_variants(self, id: int, variants: list<VariantInfo>) {
-        self.enums[id].variants = variants;
+        self.enums[id].variants = paid_variants(self, variants);
     }
 
     # The tag of the variant `name` of the enum `id`.
@@ -176,6 +178,39 @@ impl TypeLayout for TypeArena {
             }
         }
         return counts[ty];
+    }
+}
+
+# `variants`, or as many with the same names and the same number of fields whose types are
+# mistakes, if the names of these cannot be paid for.
+fn paid_variants(arena: TypeArena, variants: list<VariantInfo>) -> list<VariantInfo> {
+    if arena.room is None {
+        return variants;
+    }
+    let tys: list<int> = [];
+    for variant in variants {
+        for ty in variant.shape.field_types() {
+            tys.append(ty);
+        }
+    }
+    if arena.take_types(tys) {
+        return variants;
+    }
+    return [VariantInfo(name=variant.name, shape=as_mistakes(variant.shape)) for variant in variants];
+}
+
+fn as_mistakes(shape: VariantShape) -> VariantShape {
+    match shape {
+        VariantShape.Unit => { return shape; }
+        VariantShape.Tuple(types) => {
+            return VariantShape.Tuple([types_defs.TYPE_ERROR for _ in types]);
+        }
+        VariantShape.Named(fields) => {
+            return VariantShape.Named([
+                FieldInfo(name=field.name, ty=types_defs.TYPE_ERROR)
+                for field in fields
+            ]);
+        }
     }
 }
 
@@ -290,6 +325,14 @@ fn classify(info: EnumInfo, arena: TypeArena) -> EnumLayout {
     if all_units(info.variants) {
         return EnumLayout.Unit;
     }
+    # Each leaf takes a byte or more, so with more leaves than that it cannot fit. Nobody
+    # lists them then: there may be any number.
+    let measured: dict<int, int> = {};
+    for variant in info.variants {
+        if leaves_of(variant, arena, measured) > types_enums.MAX_INLINE_BYTES {
+            return EnumLayout.Heap;
+        }
+    }
     let counts: list<int> = [0, 0, 0, 0, 0];
     let leaves: list<list<list<SlotClass>>> = [];
     for variant in info.variants {
@@ -323,6 +366,19 @@ fn classify(info: EnumInfo, arena: TypeArena) -> EnumLayout {
         placed.append(place_leaves(fields, first));
     }
     return EnumLayout.Inline(InlineLayout(slots=slots, fields=placed));
+}
+
+# How many leaves the fields of `variant` have, or some number above `MAX_INLINE_BYTES`.
+fn leaves_of(variant: VariantInfo, arena: TypeArena, measured: dict<int, int>) -> int {
+    let most = types_enums.MAX_INLINE_BYTES;
+    let mut count = 0;
+    for ty in variant.shape.field_types() {
+        count += arena.leaf_count(ty, most, measured);
+        if count > most {
+            break;
+        }
+    }
+    return count;
 }
 
 # The slot of each leaf of each field of one variant, where the slots of the

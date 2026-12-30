@@ -26,11 +26,16 @@ fn param_bounds(c: Checker, param: GenericParam) -> list<int> {
     return bounds;
 }
 
-# One type for each of `params` that is known by its bounds only.
-pub fn opaque_params(c: Checker, params: list<GenericParam>) -> list<int> {
+# One type for each of `params` that is known by its bounds only, or `None` if an editor has
+# no room for all of them.
+pub fn opaque_params(c: Checker, params: list<GenericParam>) -> list<int> | None {
     let args: list<int> = [];
     for param in params {
-        args.append(traits_defs.opaque_param(c, param.name.as_str(), param_bounds(c, param)));
+        let ty = traits_defs.opaque_param(c, param.name.as_str(), param_bounds(c, param));
+        if ty is None {
+            return None;
+        }
+        args.append(ty);
     }
     return args;
 }

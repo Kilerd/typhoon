@@ -1,0 +1,241 @@
+# What the self-tests of `TypeRoom` share: checking a program with a given room, and what is
+# there afterwards.
+
+import ast.items.Module;
+import ast.items.ParsedModule;
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.mod_driver;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as t;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.pipeline.CheckRun;
+import sema.query.QueryIndex;
+import sema.query_tests_support;
+import sema.s1b_tests_support.Declared;
+import sema.state.Checker;
+import sema.types_core.TypeRoom;
+import stdsrc.mod.StdSources;
+
+# More than any program here needs.
+pub const AMPLE: int = 1 << 40;
+
+pub struct Checked {
+    run: CheckRun
+    room: TypeRoom | None
+    # The diagnostics, a line each.
+    lines: list<str>
+}
+
+impl Checked {
+    pub fn is_spent(self) -> bool {
+        return self.run.checker.types.is_spent();
+    }
+
+    # The types with their numbers and the code, or nothing without a program.
+    pub fn built(self) -> str {
+        let program = self.run.program;
+        return if program is None { "" } else { query_tests_support.lowered(program) };
+    }
+}
+
+pub fn text_of(lines: list<str>) -> str {
+    return "\n".join(lines);
+}
+
+pub fn room_of(left: int | None) -> TypeRoom | None {
+    if left is None {
+        return None;
+    }
+    return TypeRoom.new(left);
+}
+
+# `text` so many times.
+pub fn repeat(text: str, count: int) -> str {
+    return "".join([text for _ in range(count)]);
+}
+
+# Without a limit, and with enough.
+pub fn limits() -> list<int | None> {
+    let free: int | None = None;
+    return [free, AMPLE];
+}
+
+# Checks the program of `files`, whose entry is `main.ty`, with `left` to spend, or with no
+# limit.
+pub fn check_files(files: list<tuple<str, str>>, std: StdSources, left: int | None) -> Checked {
+    let room = room_of(left);
+    return check_in(files, std, room);
+}
+
+pub fn check_in(files: list<tuple<str, str>>, std: StdSources, room: TypeRoom | None) -> Checked {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let sources = SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags).expect("a program");
+    if diags.has_errors() {
+        t.fail(f"the program does not load: {diags.items[0].message}");
+    }
+    return check_modules(modules, std, sources, diags, room);
+}
+
+# Checks what the loader has found.
+pub fn check_modules(
+    modules: list<ParsedModule>,
+    std: StdSources,
+    sources: SourceMap,
+    diags: diag_types.DiagnosticBag,
+    room: TypeRoom | None,
+) -> Checked {
+    let options = CheckOptions(mode=ImportMode.Program, needs_main=False, room=room);
+    let run = pipeline.run_check(modules, std, diags, options);
+    return Checked(run=run, room=room, lines=t.bag_lines(diags, sources, 0));
+}
+
+# A program whose modules are merged, and whose passes a test runs one by one.
+pub struct Opened {
+    checker: Checker
+    module: Module
+    sources: SourceMap
+    index: QueryIndex | None
+}
+
+# Of a program whose passes have run.
+pub fn no_module() -> Module {
+    return Module(imports=[], items=[], span=diag_types.span_dummy());
+}
+
+impl Opened {
+    pub fn lines(self) -> list<str> {
+        return t.bag_lines(self.checker.diags, self.sources, 0);
+    }
+
+    # What comes before `lower_types`.
+    pub fn register(self) {
+        self.checker.register_traits(self.module);
+        self.checker.check_reserved_names(self.module);
+    }
+
+    # The declarations of the program, as `collect_items` files them.
+    pub fn collect(self) -> Declared {
+        self.register();
+        let defs = self.checker.lower_types(self.module);
+        let decls = self.checker.collect_items(self.module, defs);
+        return Declared(checker=self.checker, defs=defs, decls=decls, sources=self.sources);
+    }
+
+    # How much is left. Only with a limit is there an answer.
+    pub fn left(self) -> int {
+        let room = self.checker.types.room;
+        return if room is None { 0 } else { room.left };
+    }
+
+    pub fn set_left(self, left: int) {
+        let room = self.checker.types.room;
+        if room is not None {
+            room.left = left;
+        }
+    }
+}
+
+pub fn open(
+    files: list<tuple<str, str>>,
+    left: int | None,
+    with_index: bool = False,
+) -> Opened {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let sources = SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let std = t.std_table([]);
+    let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags).expect("a program");
+    let room = room_of(left);
+    let mut index: QueryIndex | None = None;
+    if with_index {
+        index = QueryIndex.new(sources, None);
+    }
+    let merged = mod_driver.merge_modules(modules, ImportMode.Program, std, diags, index, room);
+    if diags.has_errors() {
+        t.fail(f"the program does not merge: {diags.items[0].message}");
+    }
+    return Opened(checker=merged.checker, module=merged.module, sources=sources, index=index);
+}
+
+pub fn open_one(lines: list<str>, left: int | None) -> Opened {
+    return open([("main.ty", text_of(lines))], left);
+}
+
+# The same for a program of one file that needs no `std`.
+pub fn check(lines: list<str>, left: int | None) -> Checked {
+    return check_files([("main.ty", text_of(lines))], t.std_table([]), left);
+}
+
+# How much of `left` was spent.
+pub fn spent(checked: Checked, left: int) -> int {
+    let room = checked.room;
+    return if room is None { 0 } else { left - room.left };
+}
+
+# Whether `some` is how `all` begins.
+pub fn is_prefix(some: list<str>, all: list<str>) -> bool {
+    if len(some) > len(all) {
+        return False;
+    }
+    for i in range(len(some)) {
+        if some[i] != all[i] {
+            return False;
+        }
+    }
+    return True;
+}
+
+# Checks `files` without a limit and with enough, which is the same, and returns what it
+# costs. `label` says which program it is.
+pub fn cost(files: list<tuple<str, str>>, std: StdSources, label: str) -> int {
+    let free = check_files(files, std, None);
+    let ample = check_files(files, std, AMPLE);
+    t.check_lines(ample.lines, free.lines, f"{label}: the diagnostics with enough room");
+    t.check_true(ample.built() == free.built(), f"{label}: the types and the code with enough room");
+    t.check_true(not ample.is_spent(), f"{label}: there is enough");
+    return spent(ample, AMPLE);
+}
+
+# A check that did not come to its end: there is no program, and it has only reported what
+# comes first in `all`.
+pub fn check_void(checked: Checked, all: list<str>, label: str) {
+    t.check_true(checked.is_spent(), f"{label}: there is too little");
+    t.check_true(checked.run.program is None, f"{label}: no program");
+    t.check_true(is_prefix(checked.lines, all), f"{label}: {checked.lines} is how {all} begins");
+}
+
+# How much `files` need at least: what they cost, or more, since a long diagnostic is only
+# put together with room for several copies of it.
+fn least(files: list<tuple<str, str>>, std: StdSources, paid: int) -> int {
+    let (mut low, mut high) = (paid - 1, 6 * paid);
+    while high - low > 1 {
+        let middle = (low + high) // 2;
+        if check_files(files, std, middle).is_spent() {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return high;
+}
+
+# With as much as the program needs the check is the same as without a limit, and with one
+# byte less there is no program. Returns that number.
+pub fn check_exact(lines: list<str>, label: str) -> int {
+    let files = [("main.ty", text_of(lines))];
+    let std = t.std_table([]);
+    let needed = least(files, std, cost(files, std, label));
+    let all = check_files(files, std, None).lines;
+    let enough = check_files(files, std, needed);
+    t.check_true(not enough.is_spent(), f"{label}: exactly enough");
+    t.check_lines(enough.lines, all, f"{label}: the diagnostics with exactly enough");
+    check_void(check_files(files, std, needed - 1), all, f"{label}, a byte less");
+    return needed;
+}

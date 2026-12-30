@@ -2,6 +2,8 @@
 # signature of a function is resolved when it is first requested, and its body is queued
 # (`sema.generics_queue`).
 
+import ast.items.EnumDecl;
+import ast.items.VariantPayload;
 import ast.types.GenericParam;
 import ast.types.Ident;
 import diag.types as diag_types;
@@ -95,12 +97,19 @@ impl Instantiation for Checker {
             return self.types.class_ty(known);
         }
         let decl = template.decl;
+        if not takes_name(self, key, args, 0) {
+            return types_defs.TYPE_ERROR;
+        }
         let what = instance_name(self, key, args);
         if not accepts(self, what, decl.generics, args, at) {
             return types_defs.TYPE_ERROR;
         }
         if not within_limits(self, what, at) {
             template.poisoned = True;
+            return types_defs.TYPE_ERROR;
+        }
+        # Before those of the types inside of it, which are complete before this one is.
+        if not self.types.take_slots(len(decl.fields)) {
             return types_defs.TYPE_ERROR;
         }
         # The instance is registered before its fields are resolved, so that a field of
@@ -137,12 +146,18 @@ impl Instantiation for Checker {
             return self.types.enum_ty(known);
         }
         let decl = template.decl;
+        if not takes_name(self, key, args, 0) {
+            return types_defs.TYPE_ERROR;
+        }
         let what = instance_name(self, key, args);
         if not accepts(self, what, decl.generics, args, at) {
             return types_defs.TYPE_ERROR;
         }
         if not within_limits(self, what, at) {
             template.poisoned = True;
+            return types_defs.TYPE_ERROR;
+        }
+        if not takes_variants(self, decl) {
             return types_defs.TYPE_ERROR;
         }
         # Registered before its variants are resolved, which may hold it.
@@ -173,6 +188,9 @@ impl Instantiation for Checker {
             return known;
         }
         let decl = template.decl;
+        if not takes_instance(self, template, args) {
+            return None;
+        }
         let mut what = template.name;
         let mut symbol = template.symbol;
         if len(decl.generics) > 0 {
@@ -206,6 +224,10 @@ impl Instantiation for Checker {
         let stack = [frame for frame in self.generics.stack];
         let _ = self.generics.stack.pop();
         self.generics.env = saved;
+        # Its name could be paid for, but perhaps not all of its types.
+        if self.types.is_spent() {
+            return None;
+        }
 
         let id = len(self.sigs);
         self.sigs.append(sig);
@@ -225,7 +247,7 @@ impl Instantiation for Checker {
     fn instantiate_method(self, nominal: Nominal, name: Ident) -> int | None {
         let text = name.as_str();
         let known = self.generics.methods.get(nominal, text);
-        let mut index = len(self.generics.templates);
+        let mut index = 0;
         if known is None {
             if nominal not in self.generics.origins {
                 return None;
@@ -235,7 +257,11 @@ impl Instantiation for Checker {
             if method is None {
                 return traits_conform.derive_for_instance(self, nominal, origin.template, text);
             }
-            add_method_template(self, nominal, method, origin.args);
+            let added = add_method_template(self, nominal, method, origin.args);
+            if added is None {
+                return None;
+            }
+            index = added;
         } else {
             index = known;
         }
@@ -248,10 +274,20 @@ impl Instantiation for Checker {
 }
 
 # Files the method or associated function `method` of `nominal`, an instance of a generic
-# type for `args`, as a template without type parameters.
-fn add_method_template(c: Checker, nominal: Nominal, method: MethodDecl, args: list<int>) {
+# type for `args`, as a template without type parameters. Returns its index, or `None` if its
+# name cannot be paid for.
+fn add_method_template(
+    c: Checker,
+    nominal: Nominal,
+    method: MethodDecl,
+    args: list<int>,
+) -> int | None {
     let name = method.decl.name.as_str();
-    c.generics.methods.insert(nominal, name, len(c.generics.templates));
+    if not c.types.take_method(nominal, name, 0) {
+        return None;
+    }
+    let index = len(c.generics.templates);
+    c.generics.methods.insert(nominal, name, index);
     c.generics.templates.append(FnTemplate(
         decl=method.decl,
         nominal=nominal,
@@ -262,6 +298,44 @@ fn add_method_template(c: Checker, nominal: Nominal, method: MethodDecl, args: l
         poisoned=False,
         instances=InstanceTable.new(),
     ));
+    return index;
+}
+
+# ---- What an editor has room for ----
+
+# Pays for the instance of `name` for `args`, which has `params` parameters if it is a
+# function.
+fn takes_name(c: Checker, name: str, args: list<int>, params: int) -> bool {
+    if c.types.room is None {
+        return True;
+    }
+    return c.types.take_name(name.byte_len() + c.types.args_length(args), params);
+}
+
+# Pays for an instance of the function `template`. The name of a method was paid for when
+# its template was filed.
+fn takes_instance(c: Checker, template: FnTemplate, args: list<int>) -> bool {
+    let params = len(template.decl.params);
+    if template.nominal is not None {
+        return c.types.take_slots(params);
+    }
+    return takes_name(c, template.name, args, params);
+}
+
+# Pays for the variants of an instance of `decl` and for their fields.
+fn takes_variants(c: Checker, decl: EnumDecl) -> bool {
+    if c.types.room is None {
+        return True;
+    }
+    let mut slots = len(decl.variants);
+    for variant in decl.variants {
+        match variant.payload {
+            VariantPayload.Unit => {}
+            VariantPayload.Tuple(types) => { slots += len(types); }
+            VariantPayload.Named(fields) => { slots += len(fields); }
+        }
+    }
+    return c.types.take_slots(slots);
 }
 
 # ---- Names ----

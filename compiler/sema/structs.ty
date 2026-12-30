@@ -52,37 +52,48 @@ pub trait StructPass {
 impl StructPass for Checker {
     # Every struct, union and enum of `module` in order, each with its derived traits and
     # the `impl` blocks for it. The traits must be registered already.
+    #
+    # There are none if an editor has no room for them: some would be without the methods of
+    # their traits, which nobody is to see.
     fn lower_types(self, module: Module) -> list<TypeDef> {
-        let names = TypeNames.new();
-        for item in module.items {
-            match item {
-                Item.Struct(decl) => {
-                    names.add(self.decl_key(decl.name), TypeDecl.Struct(decl));
-                }
-                Item.Enum(decl) => { names.add(self.decl_key(decl.name), TypeDecl.Enum(decl)); }
-                _ => {}
-            }
-        }
-        let pending = [start_type(self, decl, names) for decl in names.decls];
-        for item in module.items {
-            match item {
-                Item.Impl(decl) => {
-                    let index = impl_target(self, decl, names);
-                    if index is not None {
-                        add_block(self, pending[index], decl, names);
-                    }
-                }
-                _ => {}
-            }
-        }
-        return [entry.def for entry in pending];
+        let pending = gather_types(self, module);
+        return if self.types.is_spent() { [] } else { [entry.def for entry in pending] };
     }
 }
 
-# The record of a type before its `impl` blocks: its fields or variants, the traits of
-# every pure `enum`, and the ones it derives.
-fn start_type(c: Checker, decl: TypeDecl, names: TypeNames) -> Pending {
-    let pending = Pending.new(decl);
+# The records of the types that `lower_types` returns, as far as there is room for them.
+pub fn gather_types(c: Checker, module: Module) -> list<Pending> {
+    let names = TypeNames.new();
+    for item in module.items {
+        match item {
+            Item.Struct(decl) => { names.add(c.decl_key(decl.name), TypeDecl.Struct(decl)); }
+            Item.Enum(decl) => { names.add(c.decl_key(decl.name), TypeDecl.Enum(decl)); }
+            _ => {}
+        }
+    }
+    let pending = [start_type(c, index, names) for index in range(len(names.decls))];
+    for item in module.items {
+        if c.types.is_spent() {
+            break;
+        }
+        match item {
+            Item.Impl(decl) => {
+                let index = impl_target(c, decl, names);
+                if index is not None {
+                    add_block(c, pending[index], decl, names);
+                }
+            }
+            _ => {}
+        }
+    }
+    return pending;
+}
+
+# The record of the type `index` of `names` before its `impl` blocks: its fields or variants,
+# the traits of every pure `enum`, and the ones it derives.
+fn start_type(c: Checker, index: int, names: TypeNames) -> Pending {
+    let decl = names.decls[index];
+    let pending = Pending.new(decl, names.keys[index]);
     match decl {
         TypeDecl.Struct(written) => {
             for field in written.fields {
@@ -235,8 +246,9 @@ fn add_inherent(c: Checker, pending: Pending, decl: ImplDecl, params: list<Gener
 }
 
 # Adds the methods of an `impl Trait for S` block of the trait `id`, and the default
-# ones of the trait that it leaves out.
-fn add_trait(
+# ones of the trait that it leaves out. Nothing if an editor has no room for the latter:
+# a few types may well adopt thousands of them each.
+pub fn add_trait(
     c: Checker,
     pending: Pending,
     decl: ImplDecl,
@@ -244,9 +256,20 @@ fn add_trait(
     trait_ident: Ident,
     params: list<GenericParam>,
 ) {
+    let declared = c.traits.infos[id].methods;
+    if c.types.room is not None {
+        let mut adopted = 0;
+        for info in declared {
+            if not names_method(decl.methods, info.decl.name.as_str()) {
+                adopted += 1;
+            }
+        }
+        if not c.types.take_slots(adopted) {
+            return;
+        }
+    }
     pending.blocks.append(TraitBlock(trait_id=id, header=decl.header_span()));
     pending.def.traits.append(TraitImpl(trait_id=id, span=trait_ident.span));
-    let declared = c.traits.infos[id].methods;
     for method in decl.methods {
         if c.reject_reserved_aug_dunder(method.name) {
             continue;
@@ -266,7 +289,7 @@ fn add_trait(
         let origin = if info.has_body { Origin.Default(id) } else { Origin.Required(id) };
         let member = Member(name=name, span=trait_ident.span, origin=origin);
         if structs_members.add_member(c, pending, member) and info.has_body {
-            c.record_member(method, pending.def.decl, id);
+            c.record_member(method, pending.def.decl, pending.key, id);
             pending.def.methods.append(MethodDecl(decl=method, params=params));
         }
     }
@@ -293,7 +316,7 @@ fn add_method(
 ) {
     let member = Member(name=method.name.as_str(), span=method.name.span, origin=origin);
     if structs_members.add_member(c, pending, member) {
-        c.record_member(method, pending.def.decl, via);
+        c.record_member(method, pending.def.decl, pending.key, via);
         pending.def.methods.append(MethodDecl(decl=method, params=params));
     }
 }
