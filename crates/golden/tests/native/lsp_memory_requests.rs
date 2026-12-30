@@ -56,7 +56,7 @@ fn requests_keep_what_they_have_paid_for(compiler: &Compiler) {
 fn requests_that_are_over(told: &Told) {
     for kind in ["found", "renamed", "refused", "cancelled", "changed"] {
         let left = told.get(kind);
-        assert!(left < MIB, "{left} bytes of a hundred that were {kind}");
+        assert!(left < MIB / 4, "{left} bytes of a hundred that were {kind}");
     }
 }
 
@@ -66,8 +66,8 @@ fn what_is_kept_between_two_steps(told: &Told) {
     for stage in ["Plan", "Recheck", "Answer"] {
         let get = |name: &str| told.get(&format!("{stage} {name}"));
         let (live, entries, bytes) = (get("live"), get("entries"), get("bytes"));
-        // What the last program was made of may be known to a place on the stack. The
-        // collector rounds the size of a text up.
+        // The collector rounds the size of a text up, and may take a number for the address
+        // of a table or two.
         let most = entries * 200 + bytes * 5 / 4 + MIB / 4;
         assert!(live < most, "{stage} of `{}`: {live} > {most}", told.args);
     }
@@ -77,11 +77,13 @@ fn requests_that_wait(told: &Told) {
     // A thousand programs. Then the module and the first of them, a use in each, and two
     // places that are to change.
     assert_eq!(told.get("entries"), 1000 + 2 + 2 + 2);
+    // The collector may take a number for the address of a table with all programs. The
+    // largest has a hundred thousand bytes.
     let live = told.get("live");
-    assert!((20_000..1006 * 200).contains(&live), "{live}");
+    assert!(live < 1006 * 200 + MIB / 4, "{live} bytes while it waits");
     // Twenty more of them were taken back since.
     let after = told.get("after");
-    assert!(after < 100_000, "{after} bytes when nobody waits any more");
+    assert!(after < 400_000, "{after} bytes when nobody waits any more");
 }
 
 fn documents_that_are_closed(told: &Told) {

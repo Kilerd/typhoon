@@ -30,21 +30,23 @@ extern gc {
 
 const LIB: str = "pub fn far() {}\npub fn near() {}\n";
 const MAIN: str = "import lib;\nfn main() { lib.far(); }\n";
+const SMALL: str = "fn far() {}\nfn main() { far(); }\n";
 
 fn tell(name: str, value: int) {
     print(name, value);
 }
 
 # So many programs that share `lib.ty`, of which the first one is open. Each imports so many other
-# modules as well, which are the same for all of them.
-fn programs(files: Files, count: int, modules: int) -> Play {
+# modules as well, which are the same for all of them, and ends with `more`.
+fn programs(files: Files, count: int, modules: int, more: str = "") -> Play {
     files.write("lib.ty", LIB).expect("lib.ty");
     for i in range(modules) { files.write(f"m{i}.ty", f"pub fn g{i}() {{}}\n").expect("a module"); }
     let imports = "".join([f"import m{i};\n" for i in range(modules)]);
     let names = [f"p{i}.ty" for i in range(count)];
-    for name in names { files.write(name, f"{imports}{MAIN}").expect(name); }
+    let text = f"{imports}{MAIN}{more}";
+    for name in names { files.write(name, text).expect(name); }
     let play = tests_play.start(files, names);
-    play.put("p0.ty", 1, f"{imports}{MAIN}");
+    play.put("p0.ty", 1, text);
     let _ = play.told();
     return play;
 }
@@ -63,23 +65,44 @@ fn answer_all(play: Play) {
     while not play.session.tasks.is_empty() { let _ = play.session.step_task(0); }
 }
 
+# Another editor, with a program that has nothing in it.
+fn small_play(files: Files) -> Play {
+    files.write("small.ty", SMALL).expect("small.ty");
+    let play = tests_play.start(files, ["small.ty"]);
+    play.put("small.ty", 1, SMALL);
+    let _ = play.told();
+    let _ = in_use(play);
+    return play;
+}
+
+# How many bytes of objects there are. A place on the stack that nobody uses any more may still
+# know the program that was checked last, so something is renamed for `small` first, which goes
+# through the same places.
+fn in_use(small: Play) -> int {
+    tests_tasks.ask_rename(small, "small.ty", "|far", "other", False);
+    answer_all(small);
+    small.session.outbox.clear();
+    return gc.probe_object_bytes();
+}
+
 # ---- Requests that are over ----
 
 # Each kind of end so many times, after one of each.
 fn done(files: Files, count: int) {
     let play = programs(files, 100, 0);
+    let small = small_play(files);
     let kept = Kept(tasks=[]);
     let mut version = 2;
     for kind in ["found", "renamed", "refused", "cancelled", "changed"] {
         let mut before = 0;
-        # A place on the stack that nobody uses any more may still have an address in it, so
-        # what counts is the least of a few times.
+        # The collector may take a number for an address, so what counts is the least of a few
+        # times.
         let mut least = 1 << 60;
         for round in range(count + 3) {
-            if round == 1 { before = gc.probe_live_bytes(); }
+            if round == 1 { before = in_use(small); }
             version += 1;
             end(play, kind, version, kept);
-            if round >= count { least = min(least, gc.probe_live_bytes() - before); }
+            if round >= count { least = min(least, in_use(small) - before); }
         }
         tell(kind, least);
     }
@@ -129,9 +152,11 @@ fn is_right(kind: str, body: str) -> bool {
 
 # ---- In between ----
 
-# What a rename keeps from one step to the next.
+# What a rename keeps from one step to the next. The texts are long, so that nobody can forget
+# to pay for them.
 fn half(files: Files, count: int, modules: int) {
-    let play = programs(files, count, modules);
+    let play = programs(files, count, modules, f"# {repeat('0123456789', 400)}\n");
+    let small = small_play(files);
     # The first time there is more to be made.
     ask(play, "another", Kept(tasks=[]));
     answer_all(play);
@@ -139,10 +164,10 @@ fn half(files: Files, count: int, modules: int) {
     let kept = Kept(tasks=[]);
     ask(play, "other", kept);
     while kept.tasks[0].attempt.revision is None { let _ = play.session.step_task(0); }
-    let settled = gc.probe_object_bytes();
+    let settled = in_use(small);
     for stage in ["Plan", "Recheck", "Answer"] {
         while not kept.tasks[0].work.stage().endswith(f" {stage}") { let _ = play.session.step_task(0); }
-        let live = gc.probe_object_bytes() - settled;
+        let live = in_use(small) - settled;
         let (entries, bytes) = cost(kept.tasks[0]);
         tell(f"{stage} live", live);
         tell(f"{stage} entries", entries);
@@ -157,27 +182,32 @@ fn cost(task: Task) -> tuple<int, int> {
     return (int.parse(words[0]).expect("a number"), int.parse(words[2]).expect("a number"));
 }
 
-# Only one of so many programs is looked into, and then the client does not want to know.
+# Only one of so many programs is looked into, and then the client does not want to know. What
+# counts is the one in the middle of 21 such requests.
 fn waiting(files: Files, count: int) {
     let play = programs(files, count, 0);
+    let small = small_play(files);
     let kept = Kept(tasks=[]);
+    let live: list<int> = [];
     let mut before = 0;
     for round in range(21) {
         ask(play, "other", kept);
         tests_tasks.step_until(play, "Locate");
-        if round == 0 { before = gc.probe_object_bytes(); }
+        let start = in_use(small);
+        if round == 0 { before = start; }
         # The step that finds out what the name means, and the first program.
         for _ in range(2) { let _ = play.session.step_task(0); }
+        live.append(in_use(small) - start);
         if round == 0 {
             let (entries, bytes) = cost(kept.tasks[0]);
             tell("entries", entries);
             tell("bytes", bytes);
-            tell("live", gc.probe_object_bytes() - before);
         }
         play.session.tasks.cancel(RequestId.Num(1), play.session.outbox);
         play.session.outbox.clear();
     }
-    tell("after", gc.probe_object_bytes() - before);
+    tell("live", sorted(live)[10]);
+    tell("after", in_use(small) - before);
     tell("tasks", len(kept.tasks) + len(play.session.tasks.items));
 }
 
@@ -185,21 +215,22 @@ fn waiting(files: Files, count: int) {
 
 fn closed(files: Files, count: int) {
     let play = programs(files, 2, 0);
+    let small = small_play(files);
     let kept = Kept(tasks=[]);
     let line = "# " + repeat("0123456789", 10) + "\n";
     let text = repeat(line, 10000);
     let mut before = 0;
     let mut least = 1 << 60;
     for round in range(4) {
-        if round == 1 { before = gc.probe_live_bytes(); }
+        if round == 1 { before = in_use(small); }
         for i in range(count) { play.session.open(f"untitled:{i}", 1, f"{text}fn f{i}() {{}}\n", False, 0); }
         ask(play, "other", kept);
         tests_tasks.step_until(play, "Plan");
-        if round == 1 { tell("open", gc.probe_live_bytes() - before); }
+        if round == 1 { tell("open", in_use(small) - before); }
         for i in range(count) { play.session.close(f"untitled:{i}", 0); }
         play.session.outbox.clear();
         let _ = play.told();
-        if round > 0 { least = min(least, gc.probe_live_bytes() - before); }
+        if round > 0 { least = min(least, in_use(small) - before); }
     }
     tell("closed", least);
     tell("tasks", len(kept.tasks) + len(play.session.tasks.items));
