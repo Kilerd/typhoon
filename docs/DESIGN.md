@@ -1021,7 +1021,7 @@ trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导�
 - **自举验证**：`.github/scripts/bootstrap.py --seed` 从 `.github/bootstrap-seed.json` 钉死的种子（6.5）开始依次构建 stage1、stage2、stage3，并要求：
   1. stage1、stage2、stage3 对 `compiler/main.ty` 的 `emit-ir` 输出逐字节相同。种子发布之后 `compiler/` 还会继续改，改到代码生成时两者的 IR 就会不同，所以默认不让种子执行 `emit-ir`，也不比较；加 `--compare-stage0-ir` 则要求种子的 IR 也相同；
   2. stage2 与 stage3 的可执行文件在 Linux 上逐字节相同。在其他系统上，或带 `--observe-binary` 时，只报告是否相同，不作要求。stage1 与 stage2 的可执行文件是否相同始终只报告；
-  3. stage1、stage2、stage3 都通过 `--self-test`，stage1 另在 `TYPHOON_GC_STRESS=16,poison` 下再通过一次；
+  3. stage1、stage2、stage3 都通过 `--self-test`，stage1 另在 `TYPHOON_GC_STRESS=16,poison` 下再通过一次，stage3 则在没有源码的空目录里跑，与下载发布包的人一样；
   4. stage1 与 stage2 各自通过全部 golden；stage2 再跑一遍，带 `TYPHOON_GC_STRESS=16,poison` 与 `TYPHOON_COMPILER_GC_STRESS=0`，压它编出的程序；
   5. stage2 通过 `native_integration` 与 `std_http_flood`。第 4、5 项的每一遍都要求 0 个失败、0 个忽略、0 个被过滤掉。
 

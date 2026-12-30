@@ -735,8 +735,8 @@ python3 .github/scripts/bootstrap.py --stage0-ir stage2.ll
 
 The script fails unless stage1, stage2 and stage3 emit the same LLVM IR for
 `compiler/main.ty`, byte for byte; stage2 and stage3 are the same executable
-(on Linux); stage1, stage2 and stage3 pass their own `--self-test`; stage1 and
-stage2 pass the golden suite, and so do the programs of stage2 under the GC
+(on Linux); stage1, stage2 and stage3 pass their own `--self-test`, stage3 in an
+empty directory, away from the sources; stage1 and stage2 pass the golden suite, and so do the programs of stage2 under the GC
 pressure mode; and stage2 passes `native_integration` and `std_http_flood`.
 Whether stage1 and stage2 are the same executable is only reported. CI runs it on
 Linux for every pull request, and on Linux and macOS for every commit on `master`.
