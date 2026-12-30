@@ -229,8 +229,9 @@ RESULT_RE = re.compile(
     r"(\d+) measured; (\d+) filtered out(?:; finished in \d+(?:\.\d+)?s)?"
 )
 # What a test says about its host, for example that it was left out there. It may
-# come after the name of a test whose result is not known yet.
-NOTE_RE = re.compile(r"(?:test .*)?(note: .+)")
+# come after the name of a test whose result is not known yet. Rust has notes of
+# its own, about backtraces, which name no test.
+NOTE_RE = re.compile(r"(?:test .*)?(note: (?:left out )?\w+/\w+: .+)")
 
 
 class BootstrapError(Exception):
@@ -1770,11 +1771,12 @@ def test_summary_of_cases() -> None:
 
 def test_notes() -> None:
     log = "\r\n".join((
-        "note: left out a/b: \x1b[1mno\x1b[0m such thing", "test a/c ... note: d", "ok", "a note: e", "note:", "note: ",
+        "note: left out a/b: \x1b[1mno\x1b[0m such thing", "test a/c ... note: a/d: e", "ok", "a note: a/b: f", "note: a/b: ",
+        "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
     ))  # fmt: skip
-    expect(notes_in(log) == ["note: left out a/b: no such thing", "note: d"], notes_in(log))
-    many = notes_in("\n".join(f"note: {number}" for number in range(100)))
-    expect(many == [f"note: {number}" for number in range(40)], many)
+    expect(notes_in(log) == ["note: left out a/b: no such thing", "note: a/d: e"], notes_in(log))
+    many = notes_in("\n".join(f"note: a/b: {number}" for number in range(100)))
+    expect(many == [f"note: a/b: {number}" for number in range(40)], many)
 
 
 def test_failure_excerpt() -> None:
@@ -1992,9 +1994,9 @@ def test_native_runs(fixture: Fixture) -> None:
         "7 passed, 0 failed, 0 ignored", "1 passed, 0 failed, 0 ignored",
     ], report.steps)  # fmt: skip
     # What it says about the host comes after its result.
-    fixture.passes(on_native("native_integration", "echo 'note: left out a/b'"))
+    fixture.passes(on_native("native_integration", "echo 'note: left out a/b: c'"))
     lines = fixture.stdout.splitlines()
-    at = lines.index("  note: left out a/b")
+    at = lines.index("  note: left out a/b: c")
     expect(lines[at - 1].startswith(f"{native_run('native_integration')}: 7 passed, "), lines)
     expect(fixture.stdout.count("note:") == 1, lines)
 
