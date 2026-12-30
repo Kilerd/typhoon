@@ -34,7 +34,7 @@ pub struct Form {
 
 # The most bytes that are shown of what a declaration is, with the mark that there is more.
 pub const MAX_DETAIL: int = 200;
-const MORE: str = "…";
+pub const MORE: str = "…";
 
 # The most bytes that are read for that. A constant can be as long as it likes.
 const MAX_READ: int = 2000;

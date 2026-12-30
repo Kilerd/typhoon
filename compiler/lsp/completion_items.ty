@@ -171,7 +171,7 @@ impl Details {
     fn text(self, detail: Detail) -> str {
         match detail {
             Detail.Nothing => { return ""; }
-            Detail.Text(text) => { return source_text.shorten(text.encode(), outline.MAX_DETAIL); }
+            Detail.Text(text) => { return within(text, outline.MAX_DETAIL); }
             Detail.Function(source=source, start=start) => { return self.function(source, start); }
             Detail.Piece(source=source, start=start, end=end) => { return self.piece(source, "", start, end); }
             Detail.Declared(source=source, item=item) => {
@@ -185,6 +185,14 @@ impl Details {
             }
         }
     }
+}
+
+# `text`, or the beginning of it with the mark that there is more: `most` bytes at most.
+fn within(text: str, most: int) -> str {
+    if text.byte_len() <= most {
+        return text;
+    }
+    return source_text.shorten(text.encode(), most - outline.MORE.byte_len());
 }
 
 # The keyword of a declaration that has a name.

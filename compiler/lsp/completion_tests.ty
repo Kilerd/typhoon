@@ -334,6 +334,18 @@ fn test_broken() {
     check_true(not told_in(play, "fn f() {\n    let a = 1;\n    x█\n    a.b();\n}").is_incomplete, "a word");
 }
 
+# What is said about a name has 200 bytes at most, with the mark that there is more.
+fn test_details() {
+    let play = alone();
+    for count in [199, 200, 201, 300] {
+        let path = "a." + "".join(["b" for _ in range(count - 2)]);
+        let told = told_in(play, f"import {path} as short;\nfn f() {{ sho█ }}");
+        let expected = if count <= 200 { path } else { path[:197] + "…" };
+        check_text(told.about("short"), f"9 {expected}", f"a path of {count} bytes");
+        check_true(expected.byte_len() == min(count, 200), "how long that is");
+    }
+}
+
 # The name that is put in must not be anybody's.
 fn test_name() {
     let play = alone();
@@ -353,5 +365,6 @@ pub fn run() {
     test_values();
     test_many();
     test_broken();
+    test_details();
     test_name();
 }
