@@ -1,0 +1,127 @@
+# Type arguments may go on after a `,` at the end of a line in the conditions,
+# the subjects and the blocks of an `if`, a `match` or a compile-time construct
+# that is a value, as in those of a statement. Only a tuple without parentheses
+# ends there (RFC-0015 §4.4 #7).
+# milestone: M4
+# expect: 7
+# expect: 1 2 3
+# expect: small 2
+# expect: 3 2 6
+# expect: 5 other 4
+# expect: 1 9
+# expect: {1: "one"} 4
+# expect: (1, 2) (2, 1)
+
+fn first<A, B>(x: A, y: B) -> A { x }
+
+fn yes<A, B>(x: A, y: B) -> bool { True }
+
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+
+fn guarded(n: int) -> str {
+    return match n {
+        1 if first<int,
+        str>(n, "s") == 2 => "never",
+        1 => first<str,
+        int>("small", n),
+        _ => "other",
+    };
+}
+
+fn returned(n: int) -> int {
+    return if first<int,
+    str>(n, "s") == 2 { n } else if yes<int,
+    str>(n, "s") { n * 10 } else { 0 };
+}
+
+fn looped(n: int) -> tuple<int, int, int> {
+    let mut left = n;
+    let counted = if n > 0 {
+        let mut count = 0;
+        while first<int,
+        str>(left, "s") > 0 {
+            left -= 1;
+            count += first<int,
+            str>(1, "s");
+        }
+        count
+    } else {
+        0
+    };
+    let summed = match n {
+        _ => {
+            let mut sum = 0;
+            for i in first<list<int>,
+            str>([1, 2, 3], "s") {
+                sum += i;
+            }
+            sum
+        }
+    };
+    return (counted, 2, summed);
+}
+
+fn sized<T>(value: T) -> int {
+    let size = const match T {
+        Pair<int,
+        str> => { 4 }
+        _ => { 5 }
+    };
+    return size;
+}
+
+fn main() {
+    let z = match 0 {
+        _ => { if first<int,
+            str>(1, "s") == 1 { 7 } else { 0 } }
+    };
+    print(z);
+
+    let a = if yes<int,
+    str>(1, "s") { 1 } else { 0 };
+    let b = if a == 0 { 0 } else if yes<int,
+    str>(1, "s") { 2 } else { 3 };
+    let mut c = 0;
+    c = if not yes<int,
+    str>(1, "s") { 0 } else { 3 };
+    print(a, b, c);
+
+    print(guarded(1), returned(2));
+
+    let (counted, two, summed) = looped(3);
+    print(counted, two, summed);
+
+    print(sized(1), guarded(2), sized(Pair<int, str>(a=1, b="s")));
+
+    let d = match first<int,
+    str>(1, "s") {
+        1 => 1,
+        _ => 2,
+    };
+    let e = if let 1 = first<int,
+    str>(1, "s") { 9 } else { 0 };
+    print(d, e);
+
+    let f: dict<int, str> = if a == 1 {
+        let names: dict<int,
+        str> = {1: "one"};
+        names
+    } else {
+        {}
+    };
+    print(f, sized(Pair<int, str>(a=1, b="s")));
+
+    # A tuple without parentheses in such a block is one as anywhere else.
+    let g = if a == 1 {
+        let pair = a, b;
+        pair
+    } else {
+        (0, 0)
+    };
+    let mut h = g;
+    h = if b == 2 { (b, a) } else { g };
+    print(g, h);
+}

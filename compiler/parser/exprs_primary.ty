@@ -276,6 +276,20 @@ fn parse_bracketed_primary(p: Parser, kind: int) -> Expr {
     return res;
 }
 
+# An `if`, a `match` or a compile-time construct as a value. It goes on to its last `}` or `)`,
+# so no `,` in it, be it in a condition or in a block, is one of a tuple without parentheses that
+# the value belongs to.
+fn parse_construct(p: Parser) -> Expr {
+    let saved = p.enter_brackets();
+    let expr = match p.peek_kind() {
+        TokenKind.If => { p.parse_if_expr() }
+        TokenKind.Match => { p.parse_match_expr() }
+        _ => { p.parse_reflect_expr() }
+    };
+    p.restore_bare_tuple(saved);
+    return expr;
+}
+
 # Whether the last token is a word that a condition or an operand of one follows.
 fn after_condition_word(p: Parser) -> bool {
     match p.prev_kind() {
@@ -298,7 +312,7 @@ fn parse_primary_keyword_or_err(p: Parser, sp: tuple<int, int, int>) -> Expr {
         TokenKind.LParen => { return parse_bracketed_primary(p, 0); }
         TokenKind.LBracket => { return parse_bracketed_primary(p, 1); }
         TokenKind.LBrace => { return parse_bracketed_primary(p, 2); }
-        TokenKind.If => { return p.parse_if_expr(); }
+        TokenKind.If | TokenKind.Match | TokenKind.At | TokenKind.Const => { return parse_construct(p); }
         TokenKind.Elif => {
             p.report_retired_elif();
             let _ = p.bump();
@@ -309,8 +323,6 @@ fn parse_primary_keyword_or_err(p: Parser, sp: tuple<int, int, int>) -> Expr {
             let _ = p.bump();
             return Expr.new(ExprKind.Error, sp);
         }
-        TokenKind.Match => { return p.parse_match_expr(); }
-        TokenKind.At | TokenKind.Const => { return p.parse_reflect_expr(); }
         TokenKind.Case => {
             p.report_case();
             let _ = p.bump();
