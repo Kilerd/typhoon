@@ -234,8 +234,13 @@ fn a_link_out_of_the_folder_is_not_followed(compiler: &Compiler) {
         renamed(&mut client, &files, "in/main.ty", MAIN),
         ["! the program has a syntax error or a missing import"]
     );
-    // A document that leads there by now, though nobody has told, would be saved there.
     client.open(&files.uri("in/free.ty"), 1, LIB);
+    // The answer also says that the document was read while the file was still there.
+    assert_eq!(
+        renamed(&mut client, &files, "in/free.ty", LIB),
+        ["in/free.ty 0:7-10"]
+    );
+    // A document that leads there by now, though nobody has told, would be saved there.
     let free = files.root.join("in/free.ty");
     std::fs::remove_file(&free).expect("remove a file");
     symlink("../lib.ty", &free).expect("a link");
