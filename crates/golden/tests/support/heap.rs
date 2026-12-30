@@ -34,8 +34,21 @@ int64_t probe_used_bytes(void) {
     return (int64_t)(GC_get_heap_size() - GC_get_free_bytes());
 }
 
-int64_t probe_live_bytes(void) {
+/* Collects what is garbage now. The collector leaves the addresses of objects below the part
+   of the stack that is in use, and would take them for references the next time. So a text
+   stayed once in some hundred runs. */
+static __attribute__((noinline)) void clear_stack(void) {
+    volatile int64_t left[1 << 15];
+    for (size_t i = 0; i < sizeof left / sizeof *left; i++) left[i] = 0;
+}
+
+static void collect(void) {
+    clear_stack();
     GC_gcollect();
+}
+
+int64_t probe_live_bytes(void) {
+    collect();
     return probe_used_bytes();
 }
 
@@ -53,7 +66,7 @@ static void *add_sizes(void *sum) {
    objects in each of many blocks look like much more than they are. */
 int64_t probe_object_bytes(void) {
     size_t sum = 0;
-    GC_gcollect();
+    collect();
     GC_call_with_alloc_lock(add_sizes, &sum);
     return (int64_t)sum;
 }
@@ -78,7 +91,7 @@ static void *add_texts(void *with) {
 /* How many texts there are that begin with `start`. That is exact, whatever else there is. */
 int64_t probe_texts(const char *start) {
     struct begins with = { start, strlen(start), 0 };
-    GC_gcollect();
+    collect();
     GC_call_with_alloc_lock(add_texts, &with);
     return with.count;
 }
