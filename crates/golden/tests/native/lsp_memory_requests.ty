@@ -183,14 +183,14 @@ fn cost(task: Task) -> tuple<int, int> {
 }
 
 # Only one of so many programs is looked into, and then the client does not want to know. What
-# counts is the one in the middle of 21 such requests.
+# counts is the one in the middle of 41 such requests.
 fn waiting(files: Files, count: int) {
     let play = programs(files, count, 0);
     let small = small_play(files);
     let kept = Kept(tasks=[]);
     let live: list<int> = [];
     let mut before = 0;
-    for round in range(21) {
+    for round in range(41) {
         ask(play, "other", kept);
         tests_tasks.step_until(play, "Locate");
         let start = in_use(small);
@@ -206,7 +206,7 @@ fn waiting(files: Files, count: int) {
         play.session.tasks.cancel(RequestId.Num(1), play.session.outbox);
         play.session.outbox.clear();
     }
-    tell("live", sorted(live)[10]);
+    tell("live", sorted(live)[20]);
     tell("after", in_use(small) - before);
     tell("tasks", len(kept.tasks) + len(play.session.tasks.items));
 }

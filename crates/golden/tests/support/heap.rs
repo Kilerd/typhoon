@@ -116,6 +116,22 @@ pub fn printed_by(mut cmd: Command, limit: Duration) -> String {
     stdout
 }
 
+/// Runs some programs and checks what they print.
+pub type Task<'a> = Box<dyn FnOnce() + Send + 'a>;
+
+/// Does all of `tasks` at the same time. If one of them panics, so does this, and says the
+/// same. A scope by itself says only that there was a panic.
+pub fn at_once(tasks: Vec<Task<'_>>) {
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = tasks.into_iter().map(|task| scope.spawn(task)).collect();
+        for thread in threads {
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    });
+}
+
 /// Builds the program `source` with the modules `parts`, runs it, and returns what it
 /// prints.
 pub fn output_of(compiler: &Compiler, source: &str, parts: &[&str]) -> String {

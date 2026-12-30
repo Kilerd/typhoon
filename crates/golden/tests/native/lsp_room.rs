@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::compiler::Compiler;
-use crate::heap::{Program, printed_by};
+use crate::heap::{Program, Task, at_once, printed_by};
 use crate::run::{Test, tests};
 
 pub(super) fn tests() -> Vec<Test> {
@@ -129,17 +129,14 @@ fn a_check_makes_no_more_than_it_may(compiler: &Compiler) {
         traits_that_are_derived,
         calls_in_calls,
     ]);
-    std::thread::scope(|scope| {
-        for _ in 0..WORKERS {
-            scope.spawn(|| {
-                loop {
-                    let next = cases.lock().expect("the cases").pop();
-                    let Some(case) = next else { break };
-                    case(&room);
-                }
-            });
+    let work = || {
+        loop {
+            let next = cases.lock().expect("the cases").pop();
+            let Some(case) = next else { break };
+            case(&room);
         }
-    });
+    };
+    at_once((0..WORKERS).map(|_| Box::new(work) as Task).collect());
 }
 
 /// The slots of a type are paid for before the types inside it are made, so of the types
