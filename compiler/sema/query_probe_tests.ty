@@ -1,5 +1,7 @@
 # Self-tests of `sema.query_probe_notes`: what a value has that a name can be written for.
 
+import std.env;
+
 import sema.mod_tests_support as tests;
 import sema.query_probe;
 import sema.query_probe.Probe;
@@ -189,11 +191,28 @@ fn several_types() {
     tests.check_lines(optional.lines(), [], "one of them has nothing");
     let none = read(types + ["struct S {}", body], []);
     tests.check_lines(none.lines(), ["nothing is known"], "no type at all");
+    if env.get("TYPHOON_GC_STRESS") is not None {
+        return;
+    }
+    # Each type is looked at once, however many fields have it, and wherever the other one is.
+    for place in [0, 500, 1001] {
+        let fields = [f"f{i}: A" for i in range(1002)];
+        fields[place] = "last: B";
+        let main = tests.text(types + [f"struct S {{ {', '.join(fields)} }}", body]);
+        let found = shared.probe_files([("main.ty", main)], ProbeUse.Read, "", True);
+        tests.check_lines(found.lines(), ["Method both", "Field x"], f"a thousand of one type, and another one at {place}");
+        check_count(found.probe.room, query_probe.MAX_LOOKED - 4 - 3, "what is looked at");
+        check_count(found.probe.count(), 2, "what there is to choose from");
+    }
 }
 
 fn many(count: int, field: str) -> list<str> {
     let fields = [f"f{1000 + i}: int" for i in range(count)] + [field];
     return ["struct S { " + ", ".join(fields) + " }", "impl S { fn m(self) {} }"];
+}
+
+fn check_lines_of(actual: list<str>, expected: list<str>) {
+    tests.check_lines(actual, expected, "what goes with a long prefix");
 }
 
 fn limits() {
@@ -216,6 +235,11 @@ fn limits() {
     let order = ["ab", "aB", "Ab", "xaxb", "b", "abc"] + [f"q{i}" for i in range(200)];
     let chosen = [order[i] for i in query_probe.choose(order, "ab")];
     tests.check_lines(chosen, ["ab", "aB", "Ab", "xaxb", "abc"], "how a name can go with a prefix");
+    # A name with fewer bytes than the prefix never goes with it, and one with as many may.
+    let long = "aB" + "".join(["x" for _ in range(1000)]);
+    let some = [f"a{i}" for i in range(300)] + [long, long.lower(), long + "y", "y" + long, long[:999]];
+    let near = [f"{number}" for number in query_probe.choose(some, long)];
+    check_lines_of(near, ["300", "301", "302", "303"]);
     # What goes better with it counts, wherever it is.
     for pair in [("ab", "ab"), ("AB", "abz"), ("xab", "ABz")] {
         let (all, last) = pair;

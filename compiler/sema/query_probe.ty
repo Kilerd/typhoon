@@ -167,24 +167,36 @@ impl Probe {
     }
 }
 
-# How well `name` goes with `prefix`: the less, the better, or -1 if it does not. `lower` is
-# the prefix without capital letters.
-fn rank(name: str, prefix: str, lower: str) -> int {
-    if name.startswith(prefix) {
-        return if name.byte_len() == prefix.byte_len() { 0 } else { 1 };
-    }
-    let other = name.lower();
-    if other.startswith(lower) {
-        return 2;
-    }
-    let (wanted, raw) = (lower.encode(), other.encode());
-    let mut at = 0;
-    for b in raw {
-        if at < len(wanted) and wanted[at] == b {
-            at += 1;
+# What was written of a name, in the forms in which names are compared with it. It may be much
+# longer than all of them, so nothing is made of it for each name.
+struct Prefix {
+    text: str
+    # The same without capital letters.
+    lower: str
+    raw: bytes
+}
+
+impl Prefix {
+    # How well `name` goes with it: the less, the better, or -1 if it does not.
+    fn rank(self, name: str) -> int {
+        if name.startswith(self.text) {
+            return if name.byte_len() == self.text.byte_len() { 0 } else { 1 };
         }
+        let other = name.lower();
+        if other.byte_len() < self.lower.byte_len() {
+            return -1;
+        }
+        if other.startswith(self.lower) {
+            return 2;
+        }
+        let mut at = 0;
+        for b in other.encode() {
+            if at < len(self.raw) and self.raw[at] == b {
+                at += 1;
+            }
+        }
+        return if at == len(self.raw) { 3 } else { -1 };
     }
-    return if at == len(wanted) { 3 } else { -1 };
 }
 
 # The numbers of those of `names` that are shown, in their order: all if there are not too
@@ -194,9 +206,10 @@ pub fn choose(names: list<str>, prefix: str) -> list<int> {
         return [i for i in range(len(names))];
     }
     let lower = prefix.lower();
+    let written = Prefix(text=prefix, lower=lower, raw=lower.encode());
     let ranks: list<list<int>> = [[], [], [], []];
     for i in range(len(names)) {
-        let found = rank(names[i], prefix, lower);
+        let found = written.rank(names[i]);
         if found >= 0 {
             if len(ranks[found]) < MAX_SHOWN {
                 ranks[found].append(i);
