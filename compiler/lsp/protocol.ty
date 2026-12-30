@@ -10,6 +10,8 @@ pub const INVALID_REQUEST: int = -32600;
 pub const METHOD_NOT_FOUND: int = -32601;
 pub const INVALID_PARAMS: int = -32602;
 pub const SERVER_NOT_INITIALIZED: int = -32002;
+# What was asked for cannot be done, for a reason that is of use to the user.
+pub const REQUEST_FAILED: int = -32803;
 
 pub union RequestId {
     Num(int)

@@ -22,6 +22,7 @@ import lsp.json_tests;
 import lsp.link_tests;
 import lsp.look_tests;
 import lsp.order_tests;
+import lsp.outline_tests;
 import lsp.query_tests as lsp_query_tests;
 import lsp.session_tests;
 import lsp.tests as lsp_tests;
@@ -541,6 +542,7 @@ fn run_self_test() {
     look_tests.run_lsp_look_self_test();
     lsp_query_tests.run_lsp_query_self_test();
     definition_tests.run_lsp_definition_self_test();
+    outline_tests.run_lsp_outline_self_test();
     print("bootstrap self-test ok");
 }
 

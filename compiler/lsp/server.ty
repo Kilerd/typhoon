@@ -3,6 +3,8 @@
 
 import std.time;
 
+import lsp.answer;
+import lsp.answer.Answer;
 import lsp.definition;
 import lsp.documents.Document;
 import lsp.formatting;
@@ -10,8 +12,11 @@ import lsp.formatting.TextEdit;
 import lsp.hover;
 import lsp.json;
 import lsp.json.JsonValue;
+import lsp.kinds.Kinds;
 import lsp.ledger;
 import lsp.options;
+import lsp.outline;
+import lsp.outline.Form;
 import lsp.project.Project;
 import lsp.protocol;
 import lsp.protocol.Message;
@@ -42,6 +47,7 @@ struct Server {
     features: Features
     # As in `Options`.
     with_markdown: bool
+    outline: Form
     session: Session
     # What has been noted already: the same note comes with every check.
     noted: set<str>
@@ -64,6 +70,7 @@ impl Server {
             debug=transport.wants_debug(),
             features=Features(with_contents=False),
             with_markdown=False,
+            outline=Form(is_nested=False, kinds=Kinds.new([])),
             session=no_session(),
             noted=noted,
         );
@@ -187,6 +194,7 @@ impl Server {
             "shutdown" => { self.shutdown(id); }
             "textDocument/formatting" => { self.format(id, params); }
             "textDocument/hover" | "textDocument/definition" => { self.answer(id, method, params); }
+            "textDocument/documentSymbol" => { self.symbols(id, params); }
             "workspace/textDocumentContent" => { self.std_text(id, params); }
             _ => {}
         }
@@ -224,6 +232,7 @@ impl Server {
         self.state = State.Running;
         self.features = Features(with_contents=given.with_contents);
         self.with_markdown = given.with_markdown;
+        self.outline = given.outline;
         self.session = Session.new(given.folders, given.project, given.with_related, given.with_version);
         self.session.notes = given.notes;
         self.session.files_changed(time.monotonic_ns());
@@ -361,6 +370,33 @@ impl Server {
         self.send(protocol.finish(w));
         # There may have been a check.
         self.flush();
+    }
+
+    # Sends the answer to the request `id`, unless it is too long.
+    fn send_answer(self, id: RequestId, out: Answer) {
+        if out.is_over() {
+            self.send(protocol.error_message(id, protocol.REQUEST_FAILED, answer.TOO_LARGE));
+        } else {
+            self.send(protocol.finish(out.w));
+        }
+    }
+
+    # What is declared in a document. It is about the text of that very document, though the
+    # file may be open under another URI with a text that is newer.
+    fn symbols(self, id: RequestId, params: JsonValue) {
+        let uri = requests.uri_in(params);
+        if uri is Err {
+            self.refuse(id, uri);
+            return;
+        }
+        let document = self.session.docs.by_uri.get(uri);
+        if document is None {
+            self.refuse(id, "the document is not open");
+            return;
+        }
+        let out = Answer.new(protocol.begin_result(id), answer.MAX_ANSWER);
+        outline.write(out, uri, document.text, self.outline);
+        self.send_answer(id, out);
     }
 
     # The text of a file of the standard library.

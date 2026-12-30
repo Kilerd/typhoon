@@ -1,0 +1,354 @@
+# The outline of a document, `textDocument/documentSymbol`: what is declared in its text.
+#
+# The text is parsed for it, and nothing else is looked at. So it is there before any check,
+# with errors of types and without the files that are imported. What a syntax error has made
+# of a declaration is as good as the parser puts it: something may be missing, but all that
+# is there has a place in the text.
+
+import ast.items.EnumDecl;
+import ast.items.ExternDecl;
+import ast.items.FnDecl;
+import ast.items.ImplDecl;
+import ast.items.Item;
+import ast.items.StructDecl;
+import ast.items.TraitDecl;
+import ast.items.VariantDecl;
+import ast.items.VariantPayload;
+import ast.types.GenericParam;
+import diag.types as diag_types;
+import lsp.answer.Answer;
+import lsp.kinds;
+import lsp.kinds.Kinds;
+import lsp.positions.LineIndex;
+import lsp.source_text;
+import parser.mod as parser_mod;
+
+# How a client takes an outline.
+pub struct Form {
+    # What is in a type goes below it. Without that there is one flat list.
+    is_nested: bool
+    kinds: Kinds
+}
+
+# The most bytes that are shown of what a declaration is.
+const MAX_DETAIL: int = 200;
+
+# The most bytes that are read for that. A constant can be as long as it likes.
+const MAX_READ: int = 2000;
+
+const HASH: int = 0x23;
+const NEW_LINE: int = 0x0A;
+const RIGHT_ANGLE: int = 0x3E;
+const LEFT_BRACE: int = 0x7B;
+
+pub struct Symbol {
+    name: str
+    # Of `lsp.kinds`.
+    kind: int
+    # What is shown next to the name. It may be empty.
+    detail: str
+    start: int
+    end: int
+    # The name itself, which is never empty and never outside of the rest.
+    name_start: int
+    name_end: int
+    children: list<Symbol>
+}
+
+impl Symbol {
+    fn add(self, child: Symbol | None) {
+        if child is not None {
+            self.children.append(child);
+        }
+    }
+}
+
+pub struct Reader {
+    raw: bytes
+    # Whether the details are of any use.
+    with_details: bool
+}
+
+impl Reader {
+    # What the declaration `whole` of the name at `at` is, with no detail and no children yet.
+    # The parser may put a declaration that has a syntax error in it at a part of its text,
+    # so it is made to have its name and to stay within what it is in, `start` to `end`.
+    # Without a name there, there is none.
+    pub fn symbol(
+        self,
+        name: str,
+        kind: int,
+        at: tuple<int, int, int>,
+        whole: tuple<int, int, int>,
+        within: Symbol | None,
+    ) -> Symbol | None {
+        let mut start = min(whole[1], at[1]);
+        let mut end = max(whole[2], at[2]);
+        if within is not None {
+            start = max(start, within.start);
+            end = min(end, within.end);
+        }
+        let name_start = max(at[1], start);
+        let name_end = min(at[2], end);
+        if name_start >= name_end {
+            return None;
+        }
+        let children: list<Symbol> = [];
+        return Symbol(
+            name=name,
+            kind=kind,
+            detail="",
+            start=start,
+            end=end,
+            name_start=name_start,
+            name_end=name_end,
+            children=children,
+        );
+    }
+
+    # The text from `start` to `end`, on one line, or the beginning of it.
+    fn text(self, start: int, end: int) -> str {
+        let stop = source_text.char_start(self.raw, start, min(end, start + MAX_READ));
+        let line = source_text.on_one_line(self.raw, start, stop, None);
+        let shown = source_text.shorten(line, MAX_DETAIL);
+        return if stop < end and len(line) <= MAX_DETAIL { shown + "…" } else { shown };
+    }
+
+    fn detail(self, start: int, end: int) -> str {
+        return if self.with_details and start < end { self.text(start, end) } else { "" };
+    }
+
+    # Where the first `wanted` or `{` is from `start` on, and not in a comment, or `end`.
+    fn next(self, start: int, end: int, wanted: int) -> int {
+        let raw = self.raw;
+        let mut at = start;
+        let mut in_comment = False;
+        while at < end {
+            let b = raw[at];
+            if in_comment {
+                in_comment = b != NEW_LINE;
+            } else if b == wanted or b == LEFT_BRACE {
+                break;
+            } else {
+                in_comment = b == HASH;
+            }
+            at += 1;
+        }
+        return at;
+    }
+
+    # The type parameters after the name that ends at `start`, with their brackets.
+    fn parameters(self, start: int, generics: list<GenericParam>, end: int) -> str {
+        if len(generics) == 0 {
+            return "";
+        }
+        let last = generics[len(generics) - 1].span[2];
+        let close = self.next(last, end, RIGHT_ANGLE);
+        let is_closed = close < end and self.raw[close] == RIGHT_ANGLE;
+        return self.detail(start, if_closed(is_closed, close + 1, last));
+    }
+
+    # A function or a method, with its signature: up to its body, or all there is of it.
+    fn function(self, kind: int, decl: FnDecl, has_body: bool, within: Symbol | None) -> Symbol | None {
+        let (at, whole) = (decl.name.span, decl.span);
+        let found = self.symbol(decl.name.name, kind, at, whole, within);
+        if found is not None {
+            found.detail = self.detail(at[2], if_closed(has_body, decl.body.span[1], whole[2]));
+        }
+        return found;
+    }
+
+    fn structure(self, decl: StructDecl) -> Symbol | None {
+        let at = decl.name.span;
+        let found = self.symbol(decl.name.name, kinds.STRUCT, at, decl.span, None);
+        if found is not None {
+            found.detail = self.parameters(at[2], decl.generics, decl.span[2]);
+            for field in decl.fields {
+                found.add(self.field(field.name.name, field.name.span, field.ty.span, field.span, found));
+            }
+        }
+        return found;
+    }
+
+    fn field(
+        self,
+        name: str,
+        at: tuple<int, int, int>,
+        ty: tuple<int, int, int>,
+        whole: tuple<int, int, int>,
+        within: Symbol,
+    ) -> Symbol | None {
+        let found = self.symbol(name, kinds.FIELD, at, whole, within);
+        if found is not None {
+            found.detail = self.detail(ty[1], ty[2]);
+        }
+        return found;
+    }
+
+    # A `union` or an `enum`.
+    fn choice(self, decl: EnumDecl) -> Symbol | None {
+        let at = decl.name.span;
+        let found = self.symbol(decl.name.name, kinds.ENUM, at, decl.span, None);
+        if found is not None {
+            let backing = decl.backing;
+            if backing is None {
+                found.detail = self.parameters(at[2], decl.generics, decl.span[2]);
+            } else {
+                found.detail = self.detail(at[2], backing.span[2]);
+            }
+            for variant in decl.variants {
+                found.add(self.variant(variant, found));
+            }
+        }
+        return found;
+    }
+
+    fn variant(self, decl: VariantDecl, within: Symbol) -> Symbol | None {
+        let at = decl.name.span;
+        let found = self.symbol(decl.name.name, kinds.ENUM_MEMBER, at, decl.span, within);
+        if found is not None {
+            found.detail = self.detail(at[2], decl.span[2]);
+            match decl.payload {
+                VariantPayload.Named(fields) => {
+                    for field in fields {
+                        found.add(self.field(field.name.name, field.name.span, field.ty.span, field.span, found));
+                    }
+                }
+                _ => {}
+            }
+        }
+        return found;
+    }
+
+    # An `impl` has no name, and goes by its head. Its place is that of the type.
+    fn implementation(self, decl: ImplDecl) -> Symbol | None {
+        let (whole, target) = (decl.span, decl.target_name.last());
+        let found = self.symbol("", kinds.OBJECT, target.span, whole, None);
+        if found is not None {
+            let head = decl.header_span();
+            found.name = self.text(whole[1], self.next(head[2], whole[2], LEFT_BRACE));
+            for method in decl.methods {
+                found.add(self.function(kinds.METHOD, method, True, found));
+            }
+        }
+        return found;
+    }
+
+    fn interface(self, decl: TraitDecl) -> Symbol | None {
+        let found = self.symbol(decl.name.name, kinds.INTERFACE, decl.name.span, decl.span, None);
+        if found is not None {
+            for method in decl.methods {
+                found.add(self.function(kinds.METHOD, method.decl, method.has_body, found));
+            }
+        }
+        return found;
+    }
+
+    # An `extern` block, with its C functions.
+    fn block(self, decl: ExternDecl) -> Symbol | None {
+        let found = self.symbol(decl.name.name, kinds.MODULE, decl.name.span, decl.span, None);
+        if found is not None {
+            for function in decl.fns {
+                let at = function.name.span;
+                let inner = self.symbol(function.name.name, kinds.FUNCTION, at, function.span, found);
+                if inner is not None {
+                    inner.detail = self.detail(at[2], function.span[2]);
+                }
+                found.add(inner);
+            }
+        }
+        return found;
+    }
+
+    fn item(self, item: Item) -> Symbol | None {
+        match item {
+            Item.Fn(decl) => { return self.function(kinds.FUNCTION, decl, True, None); }
+            Item.Struct(decl) => { return self.structure(decl); }
+            Item.Enum(decl) => { return self.choice(decl); }
+            Item.Impl(decl) => { return self.implementation(decl); }
+            Item.Trait(decl) => { return self.interface(decl); }
+            Item.Extern(decl) => { return self.block(decl); }
+            Item.Const(decl) => {
+                let found = self.symbol(decl.name.name, kinds.CONSTANT, decl.name.span, decl.span, None);
+                if found is not None {
+                    found.detail = self.detail(decl.ty.span[1], decl.ty.span[2]);
+                }
+                return found;
+            }
+        }
+    }
+}
+
+fn if_closed(is_closed: bool, close: int, other: int) -> int {
+    return if is_closed { close } else { other };
+}
+
+# Writes `symbol` with what is in it.
+fn write_nested(out: Answer, symbol: Symbol, lines: LineIndex, form: Form) {
+    out.begin_object();
+    out.str_at("name", symbol.name);
+    if symbol.detail != "" {
+        out.str_at("detail", symbol.detail);
+    }
+    out.int_at("kind", form.kinds.symbol(symbol.kind));
+    out.range_at("range", lines, symbol.start, symbol.end);
+    out.range_at("selectionRange", lines, symbol.name_start, symbol.name_end);
+    if len(symbol.children) > 0 {
+        out.key("children");
+        out.begin_array();
+        for child in symbol.children {
+            if out.is_over() {
+                break;
+            }
+            write_nested(out, child, lines, form);
+        }
+        out.end_array();
+    }
+    out.end_object();
+}
+
+# Writes `symbol`, which is in `parent`, and after it what is in it.
+fn write_flat(out: Answer, symbol: Symbol, uri: str, parent: str, lines: LineIndex, form: Form) {
+    out.begin_object();
+    out.str_at("name", symbol.name);
+    out.int_at("kind", form.kinds.symbol(symbol.kind));
+    out.key("location");
+    out.begin_object();
+    out.str_at("uri", uri);
+    out.range_at("range", lines, symbol.start, symbol.end);
+    out.end_object();
+    if parent != "" {
+        out.str_at("containerName", parent);
+    }
+    out.end_object();
+    for child in symbol.children {
+        if out.is_over() {
+            break;
+        }
+        write_flat(out, child, uri, symbol.name, lines, form);
+    }
+}
+
+# Writes the outline of `text`, the document `uri`.
+pub fn write(out: Answer, uri: str, text: str, form: Form) {
+    let diags = diag_types.DiagnosticBag.new();
+    let module = parser_mod.parse_module(0, text, diags);
+    let raw = text.encode();
+    let reader = Reader(raw=raw, with_details=form.is_nested);
+    let lines = LineIndex.new(raw);
+    out.begin_array();
+    for item in module.items {
+        if out.is_over() {
+            break;
+        }
+        let symbol = reader.item(item);
+        if symbol is not None {
+            if form.is_nested {
+                write_nested(out, symbol, lines, form);
+            } else {
+                write_flat(out, symbol, uri, "", lines, form);
+            }
+        }
+    }
+    out.end_array();
+}

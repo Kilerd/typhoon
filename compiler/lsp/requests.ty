@@ -20,6 +20,7 @@ impl Features {
         match method {
             "initialize" | "shutdown" | "textDocument/formatting" => { return True; }
             "textDocument/hover" | "textDocument/definition" => { return True; }
+            "textDocument/documentSymbol" => { return True; }
             "workspace/textDocumentContent" => { return self.with_contents; }
             _ => { return False; }
         }
@@ -44,6 +45,7 @@ impl Features {
         w.field_bool("documentFormattingProvider", True);
         w.field_bool("hoverProvider", True);
         w.field_bool("definitionProvider", True);
+        w.field_bool("documentSymbolProvider", True);
         if self.with_contents {
             w.key("workspace");
             w.begin_object();
@@ -77,7 +79,7 @@ pub fn version_in(named: JsonValue) -> Result<int | None, str> {
 
 fn needs_params(method: str) -> bool {
     match method {
-        "initialize" | "textDocument/formatting" => { return True; }
+        "initialize" | "textDocument/formatting" | "textDocument/documentSymbol" => { return True; }
         "textDocument/hover" | "textDocument/definition" | "workspace/textDocumentContent" => {
             return True;
         }
@@ -98,12 +100,15 @@ fn coordinate(position: JsonValue, name: str) -> Result<int, str> {
     return if number < 0 { Err(f"`position.{name}` is negative") } else { Ok(number) };
 }
 
-# The document and the position that a question is about.
-pub fn place_in(params: JsonValue) -> Result<tuple<str, Position>, str> {
+# The document that a question is about.
+pub fn uri_in(params: JsonValue) -> Result<str, str> {
     let uri = json.text_of(params.at(["textDocument", "uri"]));
-    if uri is None {
-        return Err("`textDocument.uri` is not a string");
-    }
+    return if uri is None { Err("`textDocument.uri` is not a string") } else { Ok(uri) };
+}
+
+# The same, and the position in it.
+pub fn place_in(params: JsonValue) -> Result<tuple<str, Position>, str> {
+    let uri = uri_in(params)?;
     let position = params.field("position");
     if position is None {
         return Err("there is no `position`");
