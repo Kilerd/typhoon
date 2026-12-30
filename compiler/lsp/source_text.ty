@@ -69,10 +69,18 @@ fn is_comma(kind: TokenKind) -> bool {
 # What is between two tokens when all is on one line. Within a line it stays as it is.
 fn gap_between(raw: bytes, last: Token, next: Token) -> str {
     let gap = raw[last.span[2]:next.span[1]].decode_lossy();
-    if gap.find("\n") < 0 {
+    # A `\r` is a space to the lexer, and the end of a line to an editor.
+    if gap.find("\n") < 0 and gap.find("\r") < 0 {
         return gap;
     }
     return if opens(last.kind) or closes(next.kind) { "" } else { " " };
+}
+
+# The bytes of a token from `start` to `end`. No token has a line break in it, but for a string,
+# which means the same with an escape there.
+fn token_text(raw: bytes, start: int, end: int) -> bytes {
+    let text = raw[start:end];
+    return if text.find(b"\r") < 0 { text } else { text.decode_lossy().replace("\r", "\\r").encode() };
 }
 
 # What `raw` has from `start` to `end`, on one line and without comments. If a token begins
@@ -102,7 +110,7 @@ pub fn on_one_line(raw: bytes, start: int, end: int, name: int | None) -> bytes 
         # A comma at the end of a line has no place before a bracket.
         let drops = is_comma(token.kind) and closes(next.kind) and gap == "";
         if not drops {
-            out.extend(part[token.span[1]:stop]);
+            out.extend(token_text(part, token.span[1], stop));
         }
         if next.span[1] < next.span[2] {
             out.extend(gap);

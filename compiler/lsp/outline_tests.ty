@@ -333,6 +333,21 @@ fn test_positions() {
         ],
         "characters of two units, and lines that end in any way",
     );
+    # A signature is on one line, however its lines end.
+    for end in ["\n", "\r\n", "\r"] {
+        for sample in [
+            ("fn f(|    x: int,|    y:| int,|) ->| int {}", "12 f | (x: int, y: int) -> int |"),
+            ("fn f(x:| int) {}", "12 f | (x: int) |"),
+            ("fn f<|T|>(|) {}", "12 f | <T>() |"),
+            ("const C:| list<|int|> = [];", "14 C | list<int> |"),
+            ("impl A| for| B {}", "19 impl A for B | - |"),
+        ] {
+            let head = shown(sample[0].replace("|", end))[0];
+            check_true(head.startswith(sample[1]), f"{end.encode()}: {head}: expected {sample[1]}");
+        }
+    }
+    let quoted = shown("enum E: str {\n    A = \"a\rb\"\n}\n")[1];
+    check_true("= \"a\\rb\" |" in quoted, f"{quoted}: a line that ends in a string");
 }
 
 fn long_text(part: str, count: int) -> str {
@@ -342,11 +357,12 @@ fn long_text(part: str, count: int) -> str {
 # What is shown next to a name is short, however long it is in the text.
 fn test_details() {
     for sample in [
-        # Up to 200 bytes, all of it.
+        # Up to 200 bytes, all of it, and more with a mark of three bytes.
         (long_text("a", 198), "(" + long_text("a", 198) + ")"),
-        (long_text("a", 199), "(" + long_text("a", 199) + "…"),
+        (long_text("a", 199), "(" + long_text("a", 196) + "…"),
         # A character is not cut.
-        (long_text("é", 100), "(" + long_text("é", 99) + "…"),
+        (long_text("é", 100), "(" + long_text("é", 98) + "…"),
+        ("a" + long_text("é", 100), "(a" + long_text("é", 97) + "…"),
         # A line is as good as a space, and a comment as nothing. What is after the first
         # 2,000 bytes is not read.
         ("a,\n  # " + long_text("b", 1000) + "\n  c", "(a, c)"),
@@ -355,6 +371,7 @@ fn test_details() {
         let (inside, expected) = sample;
         let view = shown(f"union U {{\n    V({inside})\n}}\n");
         check_true(f"  22 V | {expected} |" in view[1], f"{view[1]}: expected {expected}");
+        check_true(expected.byte_len() <= 200, f"{expected.byte_len()} bytes are shown");
     }
     # What is cut in the middle of a character has none of it.
     for length in range(1985, 1995) {
@@ -371,7 +388,7 @@ fn test_details() {
         check_true(shown(text)[0].startswith(expected), f"{shown(text)[0]}: expected {expected}");
     }
     let name = long_text("T", 300);
-    check_true(shown(f"impl {name} {{ }}")[0].startswith("19 impl " + long_text("T", 195) + "… |"), "a long head");
+    check_true(shown(f"impl {name} {{ }}")[0].startswith("19 impl " + long_text("T", 192) + "… |"), "a long head");
 }
 
 # An answer counts what it writes, and stops when it is too much.

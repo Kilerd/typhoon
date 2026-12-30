@@ -30,8 +30,9 @@ pub struct Form {
     kinds: Kinds
 }
 
-# The most bytes that are shown of what a declaration is.
+# The most bytes that are shown of what a declaration is, with the mark that there is more.
 const MAX_DETAIL: int = 200;
+const MORE: str = "…";
 
 # The most bytes that are read for that. A constant can be as long as it likes.
 const MAX_READ: int = 2000;
@@ -110,8 +111,11 @@ impl Reader {
     fn text(self, start: int, end: int) -> str {
         let stop = source_text.char_start(self.raw, start, min(end, start + MAX_READ));
         let line = source_text.on_one_line(self.raw, start, stop, None);
-        let shown = source_text.shorten(line, MAX_DETAIL);
-        return if stop < end and len(line) <= MAX_DETAIL { shown + "…" } else { shown };
+        if stop == end and len(line) <= MAX_DETAIL {
+            return line.decode_lossy();
+        }
+        let cut = source_text.char_start(line, 0, MAX_DETAIL - MORE.byte_len());
+        return line[:cut].decode_lossy() + MORE;
     }
 
     fn detail(self, start: int, end: int) -> str {
