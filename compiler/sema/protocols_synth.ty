@@ -74,12 +74,7 @@ impl SynthesizedFunctions for Checker {
             has_receiver=True,
         ));
         self.methods.insert(nominal, method, id);
-        self.traits.pending.push(SynthJob(
-            id=id,
-            kind=SynthKind.Derive(builtin),
-            ty=ty,
-            span=span,
-        ));
+        request(self, SynthJob(id=id, kind=SynthKind.Derive(builtin), ty=ty, span=span));
         return id;
     }
 
@@ -112,7 +107,7 @@ impl SynthesizedFunctions for Checker {
             has_receiver=False,
         ));
         self.traits.synth.insert(kind.key(ty), id);
-        self.traits.pending.push(SynthJob(id=id, kind=kind, ty=ty, span=span));
+        request(self, SynthJob(id=id, kind=kind, ty=ty, span=span));
         return id;
     }
 
@@ -148,6 +143,13 @@ impl SynthesizedFunctions for Checker {
             span=job.span,
             tree_slots=0,
         );
+    }
+}
+
+# Lets `job` wait to be built. In an editor without room nobody would come for it.
+fn request(c: Checker, job: SynthJob) {
+    if not c.types.is_spent() {
+        c.traits.pending.push(job);
     }
 }
 

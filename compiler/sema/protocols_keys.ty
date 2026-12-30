@@ -32,6 +32,10 @@ impl KeyProtocols for Checker {
     ) -> bool {
         let mut added = False;
         for nominal in key_nominals(self.types) {
+            # The one before has what it needs, and nobody looks at those that are left.
+            if self.types.is_spent() {
+                break;
+            }
             if is_placeholder(self, nominal) or nominal.key() in seen {
                 continue;
             }

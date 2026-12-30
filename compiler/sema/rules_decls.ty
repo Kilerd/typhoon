@@ -27,6 +27,9 @@ impl DeclarationRules for Checker {
     # `bytes`. Locals are reported where they are declared.
     fn check_reserved_names(self, module: Module) {
         for item in module.items {
+            if self.types.is_spent() {
+                return;
+            }
             match item {
                 Item.Fn(decl) => { reserved_in_fn(self, decl); }
                 Item.Struct(decl) => {

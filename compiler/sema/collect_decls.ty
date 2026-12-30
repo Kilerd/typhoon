@@ -90,6 +90,9 @@ impl DeclarationPass for Checker {
             }
         }
         let decls = collect_functions(self, module, defs);
+        if self.types.is_spent() {
+            return [];
+        }
         self.types.freeze_layouts();
         return decls;
     }

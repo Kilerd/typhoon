@@ -1,0 +1,166 @@
+# Self-tests of `TypeRoom`: what is written one after the other is looked at one after the
+# other, and nothing that comes after the last payment.
+
+import diag.types as diag_types;
+import sema.mod_tests_support as t;
+import sema.protocols_keys;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.structs;
+import sema.type_room_tests_support as support;
+import sema.type_room_tests_support.AMPLE;
+import sema.types_core.SLOT;
+
+# The mistakes in `lines` that are found before the types, with room for none of them. One that
+# cannot be paid for is counted, and the next one would be as well.
+fn mistakes_before_types(lines: list<str>) -> int {
+    let opened = support.open_one(lines, 0);
+    opened.register();
+    t.check_true(opened.checker.types.is_spent(), "there is no room for a mistake");
+    t.check_lines(opened.lines(), [], "it is not reported");
+    return opened.checker.generics.errors;
+}
+
+fn test_names() {
+    let twice = ["trait A {}", "trait A {}", "trait B {}", "trait B {}", "fn main() {}"];
+    t.check_true(mistakes_before_types(twice) == 1, "traits are looked at until one is wrong");
+    let opened = support.open_one(twice, 0);
+    opened.checker.register_traits(opened.module);
+    let names = opened.checker.traits.by_name;
+    t.check_true("A" in names and "B" not in names, "the ones after it have no number");
+    let builtin = [value.name for value in BuiltinTrait.values() if value.name not in names];
+    t.check_true(len(builtin) == 0, f"the ones of the language have one: {builtin}");
+
+    let reserved = ["const Result: int = 1;", "fn f(Result: int) {}", "struct bytes {}", "fn main() {}"];
+    t.check_true(mistakes_before_types(reserved) == 1, "names are looked at until one is reserved");
+    t.check_true(mistakes_before_types(twice + reserved) == 1, "and not after a mistake with the traits");
+    let lines = twice + reserved + ["enum E { name }"];
+    let checked = support.check(lines, 0);
+    support.check_void(checked, [], "no pass comes after it");
+    t.check_true(checked.run.checker.generics.errors == 1, "which has found another mistake");
+    let whole = support.open_one(lines, AMPLE);
+    whole.register();
+    let _ = whole.checker.lower_types(whole.module);
+    t.check_true(whole.checker.generics.errors == 6, f"{whole.checker.generics.errors} mistakes in all");
+}
+
+# A type begins with its fields, or its variants, and what is wrong with them.
+fn test_types() {
+    let lines = ["struct S { x: int }", "enum Wrong { name, Right }"]
+    + [f"struct After{i} {{ x: int, y: int }}" for i in range(20)]
+    + ["fn main() {}"];
+    let whole = support.open_one(lines, AMPLE);
+    whole.register();
+    t.check_true(len(structs.gather_types(whole.checker, whole.module)) == 22, "there are 22 types");
+    let opened = support.open_one(lines, 0);
+    opened.register();
+    t.check_true(not opened.checker.types.is_spent(), "nothing is wrong before the types");
+    let found = structs.gather_types(opened.checker, opened.module);
+    t.check_true(opened.checker.types.is_spent(), "there is no room for the mistake");
+    t.check_true(len(found) == 2, f"{len(found)} types are begun");
+}
+
+# The layouts wait until every function has its signature, and nobody asks for them if one does not
+# get it.
+fn test_layouts_wait() {
+    let lines = [
+        "enum E { A, B }",
+        "union U { V(int, str), W }",
+        "struct S { u: U, e: E }",
+        "fn f(us: list<U>, es: list<E>) {}",
+        "fn main() {}",
+    ];
+    let whole = support.open_one(lines, AMPLE);
+    let decls = whole.collect().decls;
+    let types = whole.checker.types;
+    t.check_true(types.frozen and types.frozen_enums == 2 and len(decls) == 2, "all of them");
+    let needed = AMPLE - whole.left();
+    let mut late = 0;
+    for less in range(1, needed, 32) {
+        let opened = support.open_one(lines, needed - less);
+        let some = opened.collect();
+        let types = opened.checker.types;
+        t.check_true(types.is_spent() and len(some.decls) == 0, f"no function with {less} bytes less");
+        let is_early = types.frozen_enums + types.frozen_structs == 0;
+        t.check_true(not types.frozen and is_early, f"no layout with {less} bytes less");
+        # The types of its parameters are the last thing to be paid for.
+        if len(opened.checker.sigs) > 0 {
+            late += 1;
+        }
+    }
+    t.check_true(late > 0, "it was too much for a function as well");
+}
+
+# Tables with the keys `Box<A>`, `Box<B>` and so on, whose functions nobody has asked for.
+fn keyed(names: list<str>) -> list<str> {
+    let types = [f"@derive(Hash, Eq, Repr)\nstruct {name} {{ x: int }}" for name in names];
+    let uses = "".join([f"let s{name}: set<Box<{name}>> = set(); " for name in names]);
+    return ["@derive(Hash, Eq, Repr)\nstruct Box<T> { x: T }"] + types + [f"fn main() {{ {uses}}}"];
+}
+
+# How far the functions of some keys have come.
+struct Registered {
+    keys: int
+    # How many functions there are for them, and how many of these wait to be built.
+    functions: int
+    waiting: int
+    paid: int
+    is_spent: bool
+}
+
+# Registers the keys in `names` with so much that is left.
+fn register_keys(names: list<str>, left: int) -> Registered {
+    let opened = support.open_one(keyed(names), AMPLE);
+    let declared = opened.collect();
+    let c = declared.checker;
+    c.check_conformance(declared.defs);
+    let _ = declared.check_one("main");
+    let _ = c.drain_queues();
+    let (functions, waiting) = (len(c.sigs), len(c.traits.pending.items));
+    opened.set_left(left);
+    let seen: set<tuple<int, int>> = set();
+    t.check_true(c.register_class_keys(seen, diag_types.span_dummy()), "there are keys");
+    # One that was not paid for has no name.
+    for job in c.traits.pending.items {
+        t.check_true(c.sigs[job.id].name != "", f"only what is paid for waits, with {left}");
+    }
+    for known in [c.traits.hash_fns.len(), c.traits.key_probes.len(), c.traits.repr_fns.len()] {
+        t.check_true(known <= len(seen), f"{known} functions of one kind for {len(seen)} keys, with {left}");
+    }
+    return Registered(
+        keys=len(seen),
+        functions=len(c.sigs) - functions,
+        waiting=len(c.traits.pending.items) - waiting,
+        paid=left - opened.left(),
+        is_spent=c.types.is_spent(),
+    );
+}
+
+# The keys of the tables get their functions one after the other: hash, equal, the text of one for
+# a message, and a look into a table.
+fn test_keys() {
+    let one = register_keys(["A"], AMPLE);
+    let two = register_keys(["A", "B"], AMPLE);
+    t.check_true(one.keys == 1 and one.functions == 4 and one.waiting == 4, f"{one.functions} for one key");
+    t.check_true(two.keys == 2 and two.functions == 8 and two.waiting == 8, f"{two.functions} for two");
+    t.check_true(two.paid == 2 * one.paid, f"{one.paid} for one key, {two.paid} for two");
+    let last: set<int> = set();
+    for less in range(1, one.paid + 1, SLOT) {
+        let found = register_keys(["A", "B"], one.paid - less);
+        let label = f"{found.keys} keys, {found.functions} functions, {found.waiting} wait, with {less} bytes less";
+        t.check_true(found.is_spent and found.keys == 1 and found.functions <= 4, label);
+        t.check_true(found.waiting < found.functions, label);
+        last.add(found.waiting);
+    }
+    t.check_true(3 in last and 0 in last, "the first and the last one are too much in turn");
+    let next = register_keys(["A", "B"], one.paid);
+    let is_begun = next.is_spent and next.keys == 2 and next.waiting == 4;
+    t.check_true(is_begun, "the second key is begun when the first one has everything");
+}
+
+pub fn run() {
+    test_names();
+    test_types();
+    test_layouts_wait();
+    test_keys();
+}

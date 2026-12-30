@@ -235,7 +235,13 @@ fn collect(c: Checker, module: Module) -> list<FnDecl> {
     # Trait names first, so that `impl Trait for S` and `@derive(...)` resolve; then
     # every type gathers its `impl` blocks.
     c.register_traits(module);
+    if c.types.is_spent() {
+        return [];
+    }
     c.check_reserved_names(module);
+    if c.types.is_spent() {
+        return [];
+    }
     let defs = c.lower_types(module);
     if c.types.is_spent() {
         return [];

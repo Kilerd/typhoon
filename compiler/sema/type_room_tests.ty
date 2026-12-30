@@ -6,6 +6,7 @@ import std.env;
 import sema.mod_tests_support as t;
 import sema.type_room_tests_counts;
 import sema.type_room_tests_every;
+import sema.type_room_tests_passes;
 import sema.type_room_tests_programs as programs;
 import sema.type_room_tests_reports;
 import sema.type_room_tests_stops;
@@ -322,6 +323,7 @@ pub fn run() {
     type_room_tests_reports.run();
     type_room_tests_counts.run();
     type_room_tests_stops.run();
+    type_room_tests_passes.run();
     # Under GC stress this would take hours.
     if env.get("TYPHOON_GC_STRESS") is None {
         type_room_tests_every.run();

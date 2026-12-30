@@ -71,7 +71,13 @@ pub fn gather_types(c: Checker, module: Module) -> list<Pending> {
             _ => {}
         }
     }
-    let pending = [start_type(c, index, names) for index in range(len(names.decls))];
+    let pending: list<Pending> = [];
+    for index in range(len(names.decls)) {
+        if c.types.is_spent() {
+            return pending;
+        }
+        pending.append(start_type(c, index, names));
+    }
     for item in module.items {
         if c.types.is_spent() {
             break;
