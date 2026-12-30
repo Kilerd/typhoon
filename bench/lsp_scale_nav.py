@@ -310,23 +310,47 @@ class Rename(References):
         return entries + sum(map(len, uses.values())), size + texts
 
 
-def applied(text: str, edits: list) -> str:
-    """`text`, which has only ASCII, with the edits of a client."""
-    starts = [0]
-    for line in text.split("\n"):
-        starts.append(starts[-1] + len(line) + 1)
+def lines_of(text: str) -> list[tuple[int, int]]:
+    """Where each line of `text` starts and ends, without what ends it."""
+    lines, start = [], 0
+    for end in re.finditer(r"\r\n|\r|\n", text):
+        lines.append((start, end.start()))
+        start = end.end()
+    return [*lines, (start, len(text))]
 
-    def offset(at: dict) -> int:
-        return starts[at["line"]] + at["character"]
 
+def offset(text: str, lines: list[tuple[int, int]], at: dict) -> int:
+    """The place in `text` that a message calls `at`, by its line and the UTF-16 units before it.
+    A server may not name one that is none: a client would take another one."""
+    line, units = at["line"], at["character"]
+    if not 0 <= line < len(lines) or units < 0:
+        raise Failure(f"{at} is no place in the text")
+    start, end = lines[line]
+    before = text[start:end].encode("utf-16-le")[: 2 * units]
+    if len(before) != 2 * units:
+        raise Failure(f"{at} is after the end of its line")
     try:
-        ranges = [(offset(edit["range"]["start"]), offset(edit["range"]["end"]), edit["newText"]) for edit in edits]
-        parts, last = [], 0
+        return start + len(before.decode("utf-16-le"))
+    except UnicodeDecodeError:
+        raise Failure(f"{at} is in the middle of a character") from None
+
+
+def applied(text: str, edits: list) -> str:
+    """`text` with the edits of a server, all of which are about the text before."""
+    lines = lines_of(text)
+    try:
+        ranges = [
+            (offset(text, lines, edit["range"]["start"]), offset(text, lines, edit["range"]["end"]), edit["newText"])
+            for edit in edits
+        ]
+        parts, last, begun = [], 0, None
         for start, end, new in sorted(ranges):
-            if start < last:
+            if end < start:
+                raise Failure(f"an edit ends before it starts: {start} to {end}")
+            if start < last or start == begun:
                 raise Failure(f"two edits have the same place: {start}")
             parts += [text[last:start], new]
-            last = end
+            last, begun = end, start
         return "".join([*parts, text[last:]])
     except (TypeError, KeyError, IndexError, AttributeError):
         raise Failure(f"these are no edits: {str(edits)[:200]}") from None

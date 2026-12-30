@@ -390,10 +390,45 @@ class Asking(WithScripts):
         def edit(line, start, end, text):
             return {"range": lsp_scale_nav.spot(line, start, end - start), "newText": text}
 
-        self.assertEqual(lsp_scale_nav.applied("ab\ncd\n", [edit(1, 0, 1, "x"), edit(0, 1, 2, "")]), "a\nxd\n")
-        for edits in [[edit(0, 0, 2, "x"), edit(0, 1, 2, "y")], [edit(9, 0, 1, "x")], [{}], "abc", [None], None]:
-            with self.subTest(edits), self.assertRaises(Failure):
-                lsp_scale_nav.applied("ab\n", edits)
+        def over(first, last, text):
+            start, end = ({"line": line, "character": character} for line, character in [first, last])
+            return {"range": {"start": start, "end": end}, "newText": text}
+
+        for text, edits, after in [
+            ("ab\ncd\n", [edit(1, 0, 1, "x"), edit(0, 1, 2, "")], "a\nxd\n"),
+            ("ab\ncd", [edit(0, 0, 1, "x"), edit(0, 1, 2, "y"), edit(1, 2, 2, "z")], "xy\ncdz"),
+            # However a line ends, and with characters of two units.
+            ("a\r\nb\rc\nd", [edit(1, 0, 1, "x"), edit(2, 0, 1, "y"), edit(3, 0, 1, "z")], "a\r\nx\ry\nz"),
+            ("é😀b😀c", [edit(0, 3, 4, "x"), edit(0, 6, 7, "y")], "é😀x😀y"),
+            ("ab\ncd\n", [over((0, 1), (1, 1), "-")], "a-d\n"),
+        ]:
+            with self.subTest(text):
+                self.assertEqual(lsp_scale_nav.applied(text, edits), after)
+        for why, edits in [
+            ("two edits", [edit(0, 0, 2, "x"), edit(0, 1, 2, "y")]),
+            ("two edits", [edit(0, 0, 1, "x"), edit(0, 0, 1, "x")]),
+            ("two edits", [edit(0, 0, 0, "x"), edit(0, 0, 1, "y")]),
+            ("two edits", [over((0, 1), (1, 2), "x"), edit(1, 0, 2, "y")]),
+            ("ends before", [edit(0, 2, 1, "x")]),
+            ("ends before", [over((1, 0), (0, 1), "x")]),
+            # Places that a client would take for others: of the next line, or of the whole character.
+            ("after the end", [edit(0, 1, 3, "x")]),
+            ("after the end", [edit(0, 3, 4, "x")]),
+            ("after the end", [edit(2, 0, 1, "x")]),
+            ("in the middle", [edit(1, 1, 2, "x")]),
+            ("in the middle", [edit(1, 0, 1, "x")]),
+            ("no place", [edit(9, 0, 1, "x")]),
+            ("no place", [edit(0, -1, 1, "x")]),
+            ("no place", [edit(-1, 0, 1, "x")]),
+            ("no edits", [{}]),
+            ("no edits", [edit(0, 0.5, 1, "x")]),
+            ("no edits", [edit(0, 0, 1, None)]),
+            ("no edits", "abc"),
+            ("no edits", [None]),
+            ("no edits", None),
+        ]:
+            with self.subTest(edits), self.assertRaisesRegex(Failure, why):
+                lsp_scale_nav.applied("ab\n😀\n", edits)
 
 
 if __name__ == "__main__":

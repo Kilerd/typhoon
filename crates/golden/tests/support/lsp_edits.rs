@@ -1,7 +1,7 @@
 //! The edits that a rename asks a client of `typhoon lsp` to make, and a client that
 //! makes them.
 
-use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::json::{Json, quote};
 use super::lsp_client::{Files, at};
@@ -26,22 +26,76 @@ struct FileEdits {
 
 pub(super) struct Edits(Vec<FileEdits>);
 
-/// The byte of `text` at the place `at` of a message.
-fn offset(text: &str, at: &Json) -> usize {
+/// Where each line of `text` starts and ends, without what ends it.
+fn lines(text: &str) -> Vec<Range<usize>> {
+    let (mut lines, mut start, mut at) = (Vec::new(), 0, 0);
+    while at < text.len() {
+        let end = match text.as_bytes()[at..] {
+            [b'\r', b'\n', ..] => 2,
+            [b'\r' | b'\n', ..] => 1,
+            _ => 0,
+        };
+        if end > 0 {
+            lines.push(start..at);
+            start = at + end;
+        }
+        at += end.max(1);
+    }
+    lines.push(start..text.len());
+    lines
+}
+
+/// The byte of a text with these `lines` at the place `at` of a message, or why it is none. A
+/// client would take another one then, and nobody would see that the server is wrong.
+fn offset(text: &str, lines: &[Range<usize>], at: &Json) -> Result<usize, String> {
     let number = |name: &str| {
         let value = at.get(name).int().expect("a number");
-        usize::try_from(value).expect("a place in a text")
+        usize::try_from(value).map_err(|_| format!("the {name} {value}"))
     };
-    let line = number("line");
-    let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
-    let mut left = number("character");
-    for (i, c) in text[start..].char_indices() {
+    let (line, character) = (number("line")?, number("character")?);
+    let place = format!("{line}:{character}");
+    let Some(whole) = lines.get(line) else {
+        return Err(format!("{place} is after the last line"));
+    };
+    let mut left = character;
+    for (i, c) in text[whole.clone()].char_indices() {
         if left == 0 {
-            return start + i;
+            return Ok(whole.start + i);
         }
-        left -= c.len_utf16();
+        let Some(after) = left.checked_sub(c.len_utf16()) else {
+            return Err(format!("{place} is in the middle of a character"));
+        };
+        left = after;
     }
-    text.len()
+    if left > 0 {
+        return Err(format!("{place} is after the end of its line"));
+    }
+    Ok(whole.end)
+}
+
+/// `text` with `edits`, each at its place in the text before, or why they are none.
+fn applied(text: &str, edits: &[(Json, String)]) -> Result<String, String> {
+    let lines = lines(text);
+    let mut places = Vec::new();
+    for (range, new) in edits {
+        let start = offset(text, &lines, range.get("start"))?;
+        let end = offset(text, &lines, range.get("end"))?;
+        if end < start {
+            return Err(format!("an edit ends before it starts: {start} to {end}"));
+        }
+        places.push((start, end, new));
+    }
+    places.sort();
+    let (mut out, mut done, mut begun) = (String::new(), 0, None);
+    for (start, end, new) in places {
+        if start < done || begun == Some(start) {
+            return Err(format!("two edits have the same place: {start}"));
+        }
+        out.push_str(&text[done..start]);
+        out.push_str(new);
+        (done, begun) = (end, Some(start));
+    }
+    Ok(out + &text[done..])
 }
 
 impl Edits {
@@ -119,19 +173,60 @@ impl Edits {
         for file in &self.0 {
             let path = files.root.join(name_of(&file.uri, &files.base()));
             let text = std::fs::read_to_string(&path).expect("a file with edits");
-            let mut places = BTreeMap::new();
-            for (range, new) in &file.edits {
-                let start = offset(&text, range.get("start"));
-                places.insert(start, (offset(&text, range.get("end")), new));
-            }
-            let (mut out, mut done) = (String::new(), 0);
-            for (start, (end, new)) in places {
-                out.push_str(&text[done..start]);
-                out.push_str(new);
-                done = end;
-            }
-            out.push_str(&text[done..]);
+            let out = applied(&text, &file.edits)
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
             std::fs::write(&path, out).expect("write a file with edits");
         }
+    }
+}
+
+/// Edits that no client can make are a mistake of the server, also where one would make
+/// something of them.
+pub(super) fn only_good_edits_are_made() {
+    let edit = |start: (i64, i64), end: (i64, i64), new: &str| {
+        let place = |at: (i64, i64)| format!(r#"{{"line":{},"character":{}}}"#, at.0, at.1);
+        let range = format!(r#"{{"start":{},"end":{}}}"#, place(start), place(end));
+        (Json::parse(&range).expect("a range"), new.to_owned())
+    };
+    let text = "ab\r\né😀c\rd\n";
+    let good = [
+        edit((3, 0), (3, 0), "."),
+        edit((1, 3), (1, 4), "x"),
+        edit((0, 1), (0, 2), ""),
+        edit((2, 0), (2, 1), "yy"),
+        edit((1, 0), (1, 1), "e"),
+    ];
+    assert_eq!(
+        applied(text, &good).as_deref(),
+        Ok("a\r\ne😀x\ryy\n."),
+        "each at its place"
+    );
+    let over = [edit((0, 1), (2, 0), "-")];
+    assert_eq!(applied(text, &over).as_deref(), Ok("a-d\n"));
+
+    for (why, edits) in [
+        (
+            "two edits",
+            vec![edit((0, 0), (0, 2), "x"), edit((0, 1), (0, 2), "y")],
+        ),
+        (
+            "two edits",
+            vec![edit((0, 0), (0, 1), "x"), edit((0, 0), (0, 1), "x")],
+        ),
+        (
+            "two edits",
+            vec![edit((0, 0), (0, 0), "x"), edit((0, 0), (0, 1), "y")],
+        ),
+        ("ends before", vec![edit((0, 2), (0, 1), "x")]),
+        ("ends before", vec![edit((2, 0), (1, 0), "x")]),
+        ("the end of its line", vec![edit((0, 1), (0, 3), "x")]),
+        ("the end of its line", vec![edit((3, 1), (3, 1), "x")]),
+        ("the middle of a character", vec![edit((1, 0), (1, 2), "x")]),
+        ("the last line", vec![edit((4, 0), (4, 0), "x")]),
+        ("the character -1", vec![edit((0, -1), (0, 1), "x")]),
+        ("the line -1", vec![edit((-1, 0), (0, 1), "x")]),
+    ] {
+        let said = applied(text, &edits).expect_err(why);
+        assert!(said.contains(why), "{edits:?}: {said}");
     }
 }
