@@ -1,18 +1,18 @@
 {
-  "tag": "v0.2.1",
-  "base_url": "https://github.com/Kilerd/typhoon/releases/download/v0.2.1",
+  "tag": "v0.2.2",
+  "base_url": "https://github.com/Kilerd/typhoon/releases/download/v0.2.2",
   "targets": {
     "linux-x86_64": {
-      "archive": "typhoon-v0.2.1-linux-x86_64.tar.gz",
-      "sha256": "59e35bde9c9edb15a16c27681bedc4133d9933ce1272625dc0e9cb5f3159e794"
+      "archive": "typhoon-v0.2.2-linux-x86_64.tar.gz",
+      "sha256": "247643212366f553bc99ad6a2b095f27b7ae95e6f0f2f8e337c5383d4149036b"
     },
     "linux-aarch64": {
-      "archive": "typhoon-v0.2.1-linux-aarch64.tar.gz",
-      "sha256": "a1cb9776d40fa9f53c3e08d4d0028614532c74e1702814a2f30c4af10b99da5a"
+      "archive": "typhoon-v0.2.2-linux-aarch64.tar.gz",
+      "sha256": "59a30fe77343ccf28b84f5bd823b1a66eab4603e9014ad3815b2a61b6c7acc4a"
     },
     "darwin-arm64": {
-      "archive": "typhoon-v0.2.1-darwin-arm64.tar.gz",
-      "sha256": "5d9731de0b073d03733f34c14e818f06118d0e13969c3324269e283efb3c1349"
+      "archive": "typhoon-v0.2.2-darwin-arm64.tar.gz",
+      "sha256": "0881a30778ff2be982fb296354f80397a75aac6851fd1a758eb22b4f4c65d45b"
     }
   }
 }
