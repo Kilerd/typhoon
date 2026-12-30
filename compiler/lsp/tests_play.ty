@@ -145,7 +145,7 @@ pub fn folders(files: Files, names: list<str>) -> list<Folder> {
 
 # A client that has the folders `names` open, `""` for all of `files`, and names `entries`.
 pub fn start_in(files: Files, names: list<str>, entries: list<str>, with_related: bool) -> Play {
-    let wanted = Project(entries=[project.Entry(path=path, found=False) for path in entries]);
+    let wanted = Project(entries=[project.Entry(path=path) for path in entries]);
     let session = Session.new(folders(files, names), wanted, with_related, True);
     session.files_changed(0);
     return Play(files=files, session=session);

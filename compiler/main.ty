@@ -14,6 +14,7 @@ import driver.fmt_cmd;
 import driver.tests as driver_tests;
 import fmt.tests as fmt_tests;
 import lexer.tests as lexer_tests;
+import loader.frozen_tests;
 import loader.tests as loader_tests;
 import lsp.change_tests;
 import lsp.definition_tests;
@@ -516,6 +517,7 @@ fn run_self_test() {
     p2_tests.run_parser_p2_self_test();
     p3_tests.run_parser_p3_self_test();
     loader_tests.run_loader_self_test();
+    frozen_tests.run_frozen_self_test();
     data_tests.run_sema_data_self_test();
     dump_tests.run_hir_dump_self_test();
     mod_tests.run_sema_modules_self_test();

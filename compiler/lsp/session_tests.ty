@@ -25,6 +25,7 @@ import lsp.tests_play.array_of;
 import lsp.tests_play.body;
 import lsp.tests_play.show;
 import lsp.tests_play.start;
+import lsp.tests_play.start_in;
 import lsp.tests_play.wrong;
 import lsp.tests_support.Files;
 import lsp.tests_support.check_int;
@@ -134,6 +135,36 @@ fn no_room(files: Files) -> Result<None, str> {
     play.session.files_changed(0);
     want_text(play.told(), " => main.ty@1: \nu.ty: ", "there is room now")?;
     return want(play.session.find(document, at, 0) is not None, "and the names are known");
+}
+
+# An entry is another file by now, in a folder that comes first. The program that it was has
+# nothing to say any more. Two entries that are the same root stay until both are others.
+fn other_entry(files: Files) -> Result<None, str> {
+    files.make(["one/", "two/"])?;
+    files.write("two/main.ty", "fn main() { e2(); }\n")?;
+    files.write("two/link.ty", "fn main() {}\n")?;
+    let play = start_in(files, ["one", "two"], ["main.ty", "main.ty", "link.ty"], True);
+    want_text(play.told(), " => two/main.ty: 0:12 cannot find function `e2` in this scope", "the only one")?;
+    want(play.session.project.is_settled(play.session.docs), "it is what was chosen")?;
+    let old = play.session.jobs.all()[0].id;
+    let revision = play.session.jobs.revision;
+    files.write("one/main.ty", "fn main() { e1(); }\n")?;
+    want(not play.session.project.is_settled(play.session.docs), "another one would be chosen")?;
+    want(play.session.jobs.revision == revision, "which changes nothing yet")?;
+    play.session.files_changed(0);
+    let told = "two/main.ty:  => one/main.ty: 0:12 cannot find function `e1` in this scope";
+    want_text(play.told(), told, "the first folder counts")?;
+    want(play.session.jobs.revision > revision, "roots have come and gone")?;
+    want(old not in play.session.ledger.by_root and old not in play.session.jobs.roots, "nothing is left of it")?;
+    want(len(play.session.jobs.all()) == 2, "the two entries are one root again")?;
+
+    # A link that leads to another file makes it another program, though the path is the same.
+    files.write("two/real.ty", "fn main() { e3(); }\n")?;
+    files.remove("two/link.ty")?;
+    files.link("two/link.ty", "real.ty")?;
+    play.session.files_changed(0);
+    let line = "0:12 cannot find function `e3` in this scope";
+    return want_text(play.told(), f" => two/real.ty: {line}", "where the link leads");
 }
 
 fn found(at: int, message: str) -> RawDiagnostic {
@@ -402,4 +433,6 @@ pub fn run_lsp_session_self_test() {
     finish(third, unnoticed(third), "a file that changes on disk");
     let fourth = new_files("no room");
     finish(fourth, no_room(fourth), "a program that needs too much room");
+    let fifth = new_files("other entry");
+    finish(fifth, other_entry(fifth), "an entry in another folder");
 }

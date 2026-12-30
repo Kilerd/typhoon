@@ -76,12 +76,19 @@ impl Session {
         );
     }
 
-    # What exists has changed, on disk or in the editor, so any `import` may lead to
-    # another file from now on, and any path as well.
+    # What exists has changed, on disk or in the editor, as the client says.
     pub fn files_changed(self, now: int) {
+        self.rescan(now);
+    }
+
+    # Finds out anew which files there are: any `import` may lead to another one from now
+    # on, and any path as well.
+    fn rescan(self, now: int) {
         self.docs.locate();
-        self.project.find_entries(self.docs, self.jobs, self.notes);
-        let removed = self.project.match_documents(self.docs, self.jobs, now);
+        let removed = self.project.choose_entries(self.docs, self.jobs, self.notes);
+        for root in self.project.match_documents(self.docs, self.jobs, now) {
+            removed.append(root);
+        }
         self.jobs.mark_all(now);
         self.publish(self.drop_roots(removed));
     }
@@ -147,6 +154,7 @@ impl Session {
         if root.kind == RootKind.Entry {
             dropped = self.drop_roots(self.project.match_documents(self.docs, self.jobs, now));
         }
+        self.jobs.revision += 1;
         self.tend(now);
         self.publish(sets.set_str_union(files, dropped));
         let from_dir = if root.kind == RootKind.Text { "" } else { f" from {outcome.dir}" };

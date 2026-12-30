@@ -122,13 +122,15 @@ pub struct Work {
     # Which root has the names of each file, as in `Known`.
     ids: dict<str, str>
     std: dict<str, str>
+    # Goes up with every root that comes or goes, and with every check of one.
+    revision: int
 }
 
 impl Work {
     pub fn new() -> Self {
         let roots: dict<str, Root> = {};
         let covered: dict<str, int> = {};
-        return Work(roots=roots, covered=covered, ids={}, std={});
+        return Work(roots=roots, covered=covered, ids={}, std={}, revision=0);
     }
 
     pub fn all(self) -> list<Root> {
@@ -153,6 +155,7 @@ impl Work {
     # One with the same id is replaced.
     pub fn add(self, root: Root) {
         self.remove(root.id);
+        self.revision += 1;
         self.roots[root.id] = root;
         self.count(root, 1);
     }
@@ -163,6 +166,7 @@ impl Work {
             self.count(root, -1);
             self.keep(root, None);
             let _ = self.roots.pop(id);
+            self.revision += 1;
         }
     }
 

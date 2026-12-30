@@ -337,11 +337,77 @@ impl OverlayProvider {
     }
 }
 
+# The files of one program as they were when it was checked. There is no way from here to the
+# disk: a file that the check has not read is an error, whatever is there by now.
+pub struct FrozenProvider {
+    # The texts, by the path without links, as in `OverlayProvider`.
+    files: dict<str, str>
+    # Which of them each path is that the check has read.
+    paths: dict<str, str>
+    # What is in each directory, as far as the check has asked.
+    entries: dict<str, list<DirEntry>>
+    # The entries as whole paths, a directory with a `/` after it.
+    known: set<str>
+}
+
+impl FrozenProvider {
+    # `listed` are paths of files that were there and may not have been read.
+    pub fn new(files: dict<str, str>, paths: dict<str, str>, listed: list<str>) -> Self {
+        let entries: dict<str, list<DirEntry>> = {};
+        let known: set<str> = set();
+        let made = FrozenProvider(files=files, paths=paths, entries=entries, known=known);
+        for path in paths {
+            made.add_file(path);
+        }
+        for path in listed {
+            made.add_file(path);
+        }
+        return made;
+    }
+
+    # Adds the file `path` to its directory, and the directories on the way to it.
+    fn add_file(self, path: str) {
+        let mut at = path;
+        let mut kind = EntryKind.File;
+        let mut mark = path;
+        while at != "/" and mark not in self.known {
+            self.known.add(mark);
+            let dir = path_util.parent(at);
+            let entry = DirEntry(name=path_util.file_name(at), kind=kind);
+            if dir in self.entries {
+                self.entries[dir].append(entry);
+            } else {
+                self.entries[dir] = [entry];
+            }
+            at = dir;
+            kind = EntryKind.Dir;
+            mark = f"{dir}/";
+        }
+    }
+
+    pub fn key_of(self, path: str) -> Result<str, str> {
+        return if path in self.paths { Ok(self.paths[path]) } else { Err(NOT_LOADED) };
+    }
+
+    pub fn read_file(self, file_path: str) -> Result<str, str> {
+        let key = self.key_of(file_path)?;
+        return if key in self.files { Ok(self.files[key]) } else { Err(NOT_LOADED) };
+    }
+
+    pub fn list_dir(self, dir_path: str) -> Result<list<DirEntry>, str> {
+        return if dir_path in self.entries { Ok(self.entries[dir_path]) } else { Err(NOT_LOADED) };
+    }
+}
+
+# Why a `FrozenProvider` does not have something.
+pub const NOT_LOADED: str = "not loaded";
+
 # Tagged union of supported `SourceProvider` backends.
 pub union SourceProvider {
     Fs(FsProvider)
     Memory(MemoryProvider)
     Overlay(OverlayProvider)
+    Frozen(FrozenProvider)
 }
 
 impl SourceProvider {
@@ -358,6 +424,16 @@ impl SourceProvider {
             SourceProvider.Fs(p) => { return p.read_file(file_path); }
             SourceProvider.Memory(p) => { return p.read_file(file_path); }
             SourceProvider.Overlay(p) => { return p.read_file(file_path); }
+            SourceProvider.Frozen(p) => { return p.read_file(file_path); }
+        }
+    }
+
+    # Which file `path` is: the path without links where that matters.
+    pub fn key_of(self, path: str) -> Result<str, str> {
+        match self {
+            SourceProvider.Overlay(p) => { return p.key_of(path); }
+            SourceProvider.Frozen(p) => { return p.key_of(path); }
+            _ => { return Ok(path); }
         }
     }
 
@@ -372,6 +448,7 @@ impl SourceProvider {
             SourceProvider.Fs(p) => { return p.list_dir(dir_path); }
             SourceProvider.Memory(p) => { return p.list_dir(dir_path); }
             SourceProvider.Overlay(p) => { return p.list_dir(dir_path); }
+            SourceProvider.Frozen(p) => { return p.list_dir(dir_path); }
         }
     }
 }

@@ -23,7 +23,7 @@ fn fail(msg: str) {
     process.exit(1);
 }
 
-fn check_true(cond: bool, label: str) {
+pub fn check_true(cond: bool, label: str) {
     if not cond {
         fail(label);
     }
@@ -35,7 +35,7 @@ fn check_eq_int(actual: int, expected: int, label: str) {
     }
 }
 
-fn check_eq_str(actual: str, expected: str, label: str) {
+pub fn check_eq_str(actual: str, expected: str, label: str) {
     if actual != expected {
         fail(f"{label}: got {repr(actual)}, expected {repr(expected)}");
     }
