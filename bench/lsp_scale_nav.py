@@ -669,9 +669,9 @@ CASES = [
     Case("complete_broken", Completion(), broken, (3_000,), (6_000,)),
     Case("complete_tuple", Completion(), tuples, (100,), (200,)),
     Case("complete_brackets", Completion(), brackets, (50_000,), (100_000,)),
-    Case("complete_prefix", Completion(), prefix, (10_000,), (20_000,)),
-    # With 10,000, the heap is still so small that each file costs less. From 20,000 on, all of them
-    # cost the same.
+    # With 10,000 names or files, the heap is still so small that each of them costs less. From 20,000
+    # on, all of them cost the same.
+    Case("complete_prefix", Completion(), prefix, (20_000,), (40_000,)),
     Case("complete_import", Completion(), directory_of, (20_000,), (40_000,)),
 ]
 
