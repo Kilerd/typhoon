@@ -9,6 +9,7 @@ import sema.assign;
 import sema.mod_names;
 import sema.rules_types;
 import sema.state.Checker;
+import sema.types_core.FIXED_TEXT;
 import sema.types_defs;
 import sema.types_names;
 
@@ -67,6 +68,11 @@ fn resolve_union(c: Checker, resolved: list<int>, span: tuple<int, int, int>) ->
     let mut message = "`None | None` is not a type";
     let mut label = "an optional type needs a member besides `None`";
     if len(others) > 0 {
+        if c.types.room is not None {
+            if c.types.is_spent() or not c.types.has_text(union_length(c, others)) {
+                return types_defs.TYPE_ERROR;
+            }
+        }
         let written = " | ".join([c.types.name(ty) for ty in others]);
         message = f"`{written}` is not a valid optional type";
         label = "only `T | None` is allowed with `|`";
@@ -77,6 +83,15 @@ fn resolve_union(c: Checker, resolved: list<int>, span: tuple<int, int, int>) ->
     diag.add_note("`|` only forms optional types `T | None`; see DESIGN.md section 3.10");
     c.error(diag);
     return types_defs.TYPE_ERROR;
+}
+
+# The most bytes of the diagnostic about `A | B` for the types `members`.
+pub fn union_length(c: Checker, members: list<int>) -> int {
+    let mut length = FIXED_TEXT;
+    for ty in members {
+        length += c.types.name_length(ty) + 3;
+    }
+    return length;
 }
 
 fn resolve_named(c: Checker, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int {

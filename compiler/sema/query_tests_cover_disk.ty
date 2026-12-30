@@ -1,0 +1,209 @@
+# Self-tests of the query index: every name in the programs of the tests that use compile-time
+# reflection has an answer, or a reason to have none, but for code that nobody has checked, such as
+# an arm of a `const match` that no instance takes.
+#
+# The index itself cannot tell which code that is: a name that has lost its answer would be the
+# first one to be excused. So the checker is asked, with a mistake in that code.
+
+import std.fs;
+
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.TokenKind;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as tests;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.query_tests_cover as cover;
+import sema.query_tests_cover.Names;
+import sema.query_tests_cover.OnDisk;
+import stdsrc.mod.StdSources;
+
+# Whether `text` has something of compile-time reflection in it.
+fn reflects(text: str) -> bool {
+    for word in ["@fields(", "@variants(", "@members(", "@variant_fields(", "const match", "const for", "const build"] {
+        if word in text {
+            return True;
+        }
+    }
+    return False;
+}
+
+# Some code between braces, or an arm with its pattern.
+struct Block {
+    start: int
+    end: int
+    # Where the code begins.
+    code: int
+}
+
+fn is_arrow(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.FatArrow => { return True; }
+        _ => { return False; }
+    }
+}
+
+# The blocks of `text`, each after the one that it is in. All of it is the first one.
+fn blocks(text: str) -> list<Block> {
+    let all = [Block(start=0, end=text.byte_len(), code=0)];
+    let open = [0];
+    let mut arm = 0;
+    let mut has_arrow = False;
+    for token in lexer.tokenize(0, text, diag_types.DiagnosticBag.new()) {
+        let (_, start, end) = token.span;
+        match token.kind {
+            TokenKind.LBrace => {
+                open.append(len(all));
+                all.append(Block(start=if_arm(has_arrow, arm, start), end=text.byte_len(), code=end));
+                arm = end;
+            }
+            TokenKind.RBrace => {
+                all[open.pop()].end = end;
+                arm = end;
+            }
+            TokenKind.Comma | TokenKind.Semi => { arm = end; }
+            _ => {}
+        }
+        has_arrow = is_arrow(token.kind);
+    }
+    return all;
+}
+
+fn if_arm(is_arm: bool, arm: int, start: int) -> int {
+    return if is_arm { arm } else { start };
+}
+
+struct Program {
+    path: str
+    disk: OnDisk
+    text: str
+    blocks: list<Block>
+    # Whether the checker has been in a block, by its number, as far as that was asked.
+    visited: dict<int, bool>
+}
+
+impl Program {
+    fn new(path: str) -> Self {
+        let disk = cover.check_entry(path);
+        let text = disk.found.sources.files[0].text;
+        return Program(path=path, disk=disk, text=text, blocks=blocks(text), visited={});
+    }
+
+    # The number of the smallest block that has the byte `at`.
+    fn block_of(self, at: int) -> int {
+        let mut found = 0;
+        for i in range(len(self.blocks)) {
+            if self.blocks[i].start <= at and at < self.blocks[i].end {
+                found = i;
+            }
+        }
+        return found;
+    }
+
+    # Whether the checker has been in the block number `i`, which it says when there is a mistake.
+    # What takes no statement, such as the fields of a type, is no code that can be left out.
+    fn is_visited(self, i: int) -> bool {
+        let known = self.visited.get(i);
+        if known is not None {
+            return known;
+        }
+        self.visited[i] = self.has_mistake(i);
+        return self.visited[i];
+    }
+
+    fn has_mistake(self, i: int) -> bool {
+        let raw = self.text.encode();
+        let code = self.blocks[i].code;
+        let wrong = f"{raw[:code].decode_lossy()} nobody_here; {raw[code:].decode_lossy()}";
+        let files = [(self.path, wrong)];
+        for source in self.disk.found.sources.files {
+            if source.id > 0 and not source.name.startswith("<") {
+                files.append((source.name, source.text));
+            }
+        }
+        let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+        let (sources, diags, std) = (SourceMap.new(), diag_types.DiagnosticBag.new(), StdSources.production());
+        let modules = loader_mod.load_with_std_sources(provider, self.path, std, sources, diags).expect(self.path);
+        if diags.has_errors() {
+            return True;
+        }
+        pipeline.check_for_tools(modules, std, diags, CheckOptions(mode=ImportMode.Program, needs_main=True));
+        return len([1 for line in tests.bag_lines(diags, sources, 0) if "`nobody_here`" in line]) > 0;
+    }
+
+    # Where there are names in checked code that have neither one of the answers `known` nor a
+    # reason to have none.
+    fn missing(self, known: dict<int, int>) -> list<int> {
+        let names = Names(
+            index=self.disk.found.index,
+            file=0,
+            modules=self.disk.modules,
+            module="",
+            known=known,
+            reasons={},
+            wrong=[],
+        );
+        names.read(self.text, 0);
+        return [at for at in names.wrong if self.is_visited(self.block_of(at))];
+    }
+
+    fn answers(self) -> dict<int, int> {
+        return cover.answers(self.disk.found.index, 0);
+    }
+
+    fn place(self, at: int) -> str {
+        return cover.place(self.disk.found.sources, 0, at);
+    }
+
+    # A name that is the only one with an answer in its block. When it has lost that, nothing in the
+    # index tells that somebody was there.
+    fn lone(self) -> int | None {
+        let counts: dict<int, int> = {};
+        let known = self.answers();
+        for at in known {
+            let i = self.block_of(at);
+            counts[i] = counts.get(i, 0) + 1;
+        }
+        for at in known {
+            if counts[self.block_of(at)] == 1 {
+                return at;
+            }
+        }
+        return None;
+    }
+}
+
+pub fn run() {
+    if not tests.has_sources("the query index") {
+        return;
+    }
+    let missing: list<str> = [];
+    let (mut tried, mut left_out, mut lost) = (0, 0, 0);
+    for path in tests.programs_in("tests/run") + tests.programs_in("examples") {
+        if not reflects(fs.read_text(path).expect(path)) {
+            continue;
+        }
+        let program = Program.new(path);
+        for at in program.missing(program.answers()) {
+            missing.append(program.place(at));
+        }
+        tried += 1;
+        left_out += len([1 for was_there in program.visited.values() if not was_there]);
+        let lone = program.lone();
+        if lone is not None {
+            let known = program.answers();
+            let _ = known.pop(lone);
+            let found = [program.place(at) for at in program.missing(known)];
+            tests.check_lines(found, [program.place(lone)], "the only name of its block that had an answer");
+            lost += 1;
+        }
+    }
+    tests.check_lines(missing, [], "names of programs with reflection");
+    let counts = f"{tried} programs use reflection, with {left_out} blocks that nobody checks and {lost} with one name";
+    tests.check_true(tried >= 15 and left_out >= 10 and lost >= 10, counts);
+}

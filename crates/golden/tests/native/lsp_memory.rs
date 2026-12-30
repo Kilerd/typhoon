@@ -2,12 +2,13 @@
 //!
 //! How many entries a `dict` has does not tell: what was removed may be held by
 //! the place where it was. So this asks the collector, with a program that uses
-//! the module of the server and a few lines of C.
+//! the module of the server and a few lines of C. It counts objects and not blocks
+//! of memory: a block with one small object in it is in use, and how many of those
+//! there are is another number on each machine.
 
-use std::fs;
-
-use crate::compiler::{Compiler, repo_root};
-use crate::heap::numbers_of;
+use crate::compiler::Compiler;
+use crate::heap::{Program, numbers_in, numbers_of, printed_by};
+use crate::lsp_client::LIMIT;
 use crate::run::{Test, tests};
 
 pub(super) fn tests() -> Vec<Test> {
@@ -29,7 +30,7 @@ import lsp.answers.AnswerBook;
 import lsp.answers.Answers;
 
 @link("probe.o")
-extern gc { fn probe_live_bytes() -> int; }
+extern gc { fn probe_object_bytes() -> int; }
 
 const LARGE: int = 20;
 
@@ -51,15 +52,15 @@ fn main() {
         tell(book, i, []);
     }
     tell_all(book, 0);
-    let before = gc.probe_live_bytes();
+    let before = gc.probe_object_bytes();
     for round in range(1, 11) {
         tell_all(book, round);
     }
-    let replaced = gc.probe_live_bytes();
+    let replaced = gc.probe_object_bytes();
     for i in range(1000) {
         book.drop_root(f"p{i}");
     }
-    print(replaced - before, before - gc.probe_live_bytes(), len(book.by_root) + len(book.known));
+    print(replaced - before, before - gc.probe_object_bytes(), len(book.by_root) + len(book.known));
 }
 "#;
 
@@ -72,7 +73,7 @@ import lsp.positions.Position;
 import lsp.session.Session;
 
 @link("probe.o")
-extern gc { fn probe_live_bytes() -> int; }
+extern gc { fn probe_object_bytes() -> int; }
 
 const LARGE: int = 40;
 
@@ -120,19 +121,19 @@ fn fill(session: Session) {
 
 fn main() {
     let session = Session.new([], Project(entries=[]), False, False);
-    let empty = gc.probe_live_bytes();
+    let empty = gc.probe_object_bytes();
     fill(session);
-    let full = gc.probe_live_bytes();
+    let full = gc.probe_object_bytes();
     let mut known = 0;
     for round in range(1, 11) {
         session.change("untitled:0", round + 1, text(round), False, 0);
         if is_known(session, "untitled:0", round) { known += 1; }
     }
-    let changed = gc.probe_live_bytes();
+    let changed = gc.probe_object_bytes();
     for i in range(LARGE) {
         session.close(f"untitled:{i}", 0);
     }
-    let left = gc.probe_live_bytes() - empty;
+    let left = gc.probe_object_bytes() - empty;
     # This needs `session`, so its tables were still there just now.
     print(full - empty, changed - full, left, known, len(session.docs.by_uri));
 }
@@ -148,7 +149,7 @@ import lsp.tests_play.Play;
 import lsp.tests_support;
 
 @link("probe.o")
-extern gc { fn probe_live_bytes() -> int; }
+extern gc { fn probe_object_bytes() -> int; }
 
 const PROGRAMS: int = 10;
 
@@ -184,17 +185,17 @@ fn main() {
     play.put("u.ty", 1, large);
     for name in names { play.put(name, 1, "fn main() {}\n"); }
     let _ = play.told();
-    let empty = gc.probe_live_bytes();
+    let empty = gc.probe_object_bytes();
     let mut first = 0;
     let mut right = 0;
     for i in range(PROGRAMS) {
         let name = names[PROGRAMS - 1 - i];
         play.put(name, 2, "import u;\nfn main() { u.f1(1); }\n");
         let _ = play.told();
-        if i == 0 { first = gc.probe_live_bytes() - empty; }
+        if i == 0 { first = gc.probe_object_bytes() - empty; }
         if holders(play) == f"{name} u.ty" and shown(play) == "let b: int" { right += 1; }
     }
-    let all = gc.probe_live_bytes() - empty;
+    let all = gc.probe_object_bytes() - empty;
     # This needs `play`, so everything was still there just now.
     if holders(play) != f"{names[0]} u.ty" { right = 0; }
     print(first, all, right);
@@ -216,7 +217,7 @@ import lsp.work.Work;
 import sema.query.QueryIndex;
 
 @link("probe.o")
-extern gc { fn probe_live_bytes() -> int; }
+extern gc { fn probe_object_bytes() -> int; }
 
 const COUNT: int = 100;
 const FILES: int = 200;
@@ -271,22 +272,22 @@ fn freed_numbers() -> int {
     let index = QueryIndex.new(sources, files);
     index.finish();
     let snapshot = Snapshot.new(index, FileTable(sources=sources, ids=ids, names=[]));
-    let before = gc.probe_live_bytes();
+    let before = gc.probe_object_bytes();
     for i in range(FILES) { snapshot.forget(f"{i}"); }
-    let freed = before - gc.probe_live_bytes();
+    let freed = before - gc.probe_object_bytes();
     return if len(snapshot.known.ids) == 0 and len(snapshot.ids) == FILES * NAMES { freed } else { -1 };
 }
 
 fn main() {
     let jobs = Work.new();
-    let empty = gc.probe_live_bytes();
+    let empty = gc.probe_object_bytes();
     for i in range(COUNT) { add(jobs, i); }
-    let full = gc.probe_live_bytes() - empty;
+    let full = gc.probe_object_bytes() - empty;
     print(len(jobs.ids), len(jobs.std), right(jobs, 0));
     remove(jobs, 0, COUNT // 2);
     print(len(jobs.ids), len(jobs.std), right(jobs, COUNT // 2));
     remove(jobs, COUNT // 2, COUNT);
-    let left = gc.probe_live_bytes() - empty;
+    let left = gc.probe_object_bytes() - empty;
     # This needs `jobs`, so its tables were still there just now.
     print(len(jobs.ids), len(jobs.std), right(jobs, COUNT));
     print(full, left, freed_numbers());
@@ -303,7 +304,7 @@ import lsp.tests_play.Play;
 import lsp.tests_support;
 
 @link("probe.o")
-extern gc { fn probe_live_bytes() -> int; }
+extern gc { fn probe_object_bytes() -> int; }
 
 const COUNT: int = 40;
 const ROUNDS: int = 5;
@@ -365,7 +366,7 @@ fn main() {
     for i in range(COUNT) { files.write(f"m{i}.ty", module(i)).expect("a module"); }
     let play = tests_play.start(files, []);
     put(play, "a.ty", 1, "fn main() {}\n");
-    let empty = gc.probe_live_bytes();
+    let empty = gc.probe_object_bytes();
     # A place on the stack that nobody uses any more may still have an address in it, and
     # that of a table with many texts is enough. So what counts is the least of a few times.
     let least = [1 << 60 for _ in range(STEPS)];
@@ -373,7 +374,7 @@ fn main() {
     for round in range(ROUNDS) {
         for what in range(STEPS) {
             step(play, what, 2 + round * STEPS + what);
-            least[what] = min(least[what], gc.probe_live_bytes() - empty);
+            least[what] = min(least[what], gc.probe_object_bytes() - empty);
             # This needs `play`, so its tables were still there just now.
             known.append(counts(play));
         }
@@ -399,14 +400,8 @@ fn answers_that_nobody_has_are_freed(compiler: &Compiler) {
 
 /// The same for a program that can use all of the compiler.
 fn numbers_with_all(compiler: &Compiler, program: &str) -> Vec<i64> {
-    let parts: Vec<String> = fs::read_dir(repo_root().join("compiler"))
-        .expect("the compiler")
-        .map(|entry| entry.expect("an entry"))
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| entry.file_name().into_string().expect("a name"))
-        .collect();
-    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
-    numbers_of(compiler, program, &parts)
+    let program = Program::build_with_all(compiler, program);
+    numbers_in(&printed_by(program.command(), LIMIT))
 }
 
 fn names_that_another_program_has_are_freed(compiler: &Compiler) {
@@ -415,10 +410,11 @@ fn names_that_another_program_has_are_freed(compiler: &Compiler) {
         panic!("not three numbers: {numbers:?}");
     };
     assert_eq!(right, 10, "how often just the last program had the names");
-    // The names of the module take more than a megabyte, and were there before the first
-    // program had them. What grows with the programs is small.
+    // The names of the module take 1.4 megabytes, and were there before the first program
+    // had them. What grows with the programs is small, but the collector may take some
+    // number for the address of names that nobody has.
     assert!(
-        first < 2_000_000,
+        first < 1_000_000,
         "{first} bytes more for the first program"
     );
     assert!(all < 4_000_000, "{all} bytes more for all of them");

@@ -1,0 +1,147 @@
+# The programs of the self-tests of `TypeRoom`: each needs room for other things, and together
+# for everything that has to be paid for.
+
+# The types that are made of others.
+pub fn composites() -> list<str> {
+    return [
+        "fn ok() -> Result<int, str> { return Ok(1); }",
+        "fn main() {",
+        "    let a = (1, \"x\");",
+        "    let b = [a, a];",
+        "    let c = {1: a};",
+        "    let d = {2.5};",
+        "    let e: int | None = 1;",
+        "    let f = ok();",
+        "    print(len(b) + len(c) + len(d), e, f is Ok);",
+        "}",
+    ];
+}
+
+# Instances of generic types and functions, and their methods. One is only needed to print the
+# error that `main` may return, which is built last.
+pub fn instances() -> list<str> {
+    return [
+        "struct Box<T> { value: T, next: Box<T> | None = None, n: int = 3 }",
+        "impl<T> Box<T> { fn get(self, other: int = 1) -> T { return self.value; } }",
+        "union U<A, B> { V(A, int), W(x: B, y: int), N }",
+        "impl<A, B> U<A, B> { fn size(self) -> int { return 1; } }",
+        "fn pair<T>(x: T, n: int = 2) -> tuple<T, int> { return (x, n); }",
+        "struct P { n: int }",
+        "@derive(Repr)",
+        "struct Failure<T> { code: T }",
+        "fn main() -> Result<None, Failure<int>> {",
+        "    let b = Box(value=P(n=1));",
+        "    let u: U<int, str> = U.V(1, 2);",
+        "    let w: U<P, P> = U.W(x=P(n=1), y=2);",
+        "    print(b.get().n, u.size(), w.size(), pair(\"a\")[1], pair(1)[0]);",
+        "    return Ok(None);",
+        "}",
+    ];
+}
+
+# Methods, written, derived and made up.
+pub fn methods() -> list<str> {
+    return [
+        "@derive(Eq, Ord, Repr, Hash)",
+        "struct Point { x: int, y: int }",
+        "impl Point {",
+        "    fn sum(self, by: int = 1) -> int { return self.x + self.y * by; }",
+        "    fn of(x: int) -> Self { return Point(x=x, y=x); }",
+        "}",
+        "enum Color: str { Red = \"r\", Green = \"g\" }",
+        "@derive(Eq, Hash, Repr)",
+        "union Shape { Dot, At(Point), Line(start: Point, end: Point) }",
+        "fn main() {",
+        "    let p = Point.of(1);",
+        "    let q = max((p, 1), (p, 2));",
+        "    let known = {p: 1, Point.of(2): 2};",
+        "    let shapes = {Shape.At(p), Shape.Dot};",
+        "    print(p.sum(), q, known[p], sorted([p, p]), shapes, (p, 1) < (p, 2));",
+        "    print(Color.values(), Color.Red.value, Color.Green.name, Color.from_value(\"r\"));",
+        "}",
+    ];
+}
+
+# Traits with defaults, bounds and generic types that implement them.
+pub fn traits() -> list<str> {
+    return [
+        "trait Named { fn name(self) -> str; fn shout(self, n: int = 1) -> str { return f\"{self.name()} {n}\"; } }",
+        "struct A {}",
+        "impl Named for A { fn name(self) -> str { return \"a\"; } }",
+        "struct Held<T: Eq> { value: T }",
+        "impl<T: Eq> Named for Held<T> { fn name(self) -> str { return \"held\"; } }",
+        "impl<T: Eq> Held<T> { fn has(self, other: T) -> bool { return self.value == other; } }",
+        "union Maybe<T> { No, Yes(T) }",
+        "impl<T> Named for Maybe<T> { fn name(self) -> str { return \"maybe\"; } }",
+        "fn call<T: Named>(x: T) -> str { let xs = [x]; return xs[0].shout(); }",
+        "fn main() {",
+        "    print(call(A()), call(Held(value=1)), Held(value=\"x\").has(\"y\"));",
+        "    let m: Maybe<int> = Maybe.Yes(1);",
+        "    print(m.shout(2));",
+        "}",
+    ];
+}
+
+# Values that are filled in for the ones that are left out.
+pub fn defaults() -> list<str> {
+    return [
+        "struct S { a: int = 1, b: str = \"b\", c: int = 3 }",
+        "struct G<T> { value: T, a: int = 1, b: int = 2 }",
+        "fn f(x: int, a: int = 1, b: int = 2, c: int = 3) -> int { return x + a + b + c; }",
+        "fn g<T>(x: T, a: int = 1, b: int = 2) -> int { return a + b; }",
+        "impl S { fn m(self, a: int = 1, b: int = 2) -> int { return a + b; } }",
+        "fn main() {",
+        "    let s = S();",
+        "    let h = G(value=1);",
+        "    print(f(1), f(1, 2), g(\"x\"), s.m(), h.a, f(1, c=2));",
+        "}",
+    ];
+}
+
+# Constants that are worked out while the program is checked.
+pub fn constants() -> list<str> {
+    return [
+        "struct Lengthy { x: int }",
+        "const A: str = \"ab\" + \"cd\";",
+        "const B: str = A + A + \"e\";",
+        "const N: str = @type_name(Lengthy);",
+        "fn main() {",
+        "    const if @type_name(Lengthy) == \"Lengthy\" { print(1); } else { print(\"other\"); }",
+        "    print(B, N, @type_name(list<Lengthy>));",
+        "}",
+    ];
+}
+
+# Every mistake whose message may name any number of things, and a few plain ones.
+pub fn mistakes() -> list<str> {
+    return [
+        "struct NoEq { x: int }",
+        "@derive(Eq)",
+        "struct Bad { a: NoEq, b: list<NoEq> }",
+        "@derive(Eq)",
+        "union Worse { V(int, NoEq), W(x: NoEq) }",
+        "enum Same: str { One = \"\\x01é\", Two = \"\\x01é\" }",
+        "trait Go { fn go(self, x: int, y: str) -> int; fn stop(self) -> bool; }",
+        "struct Runner {}",
+        "impl Go for Runner { fn go(self, x: str, y: str) -> int { return 1; } }",
+        "union Two<A, B> { L(A), R(B), Both(A, B) }",
+        "fn wrong(x: int | str | NoEq) {}",
+        "fn main() {",
+        "    let u = Two.L(1);",
+        "    let n: int = \"text\";",
+        "    unknown();",
+        "}",
+    ];
+}
+
+pub fn all() -> list<tuple<str, list<str>>> {
+    return [
+        ("composites", composites()),
+        ("instances", instances()),
+        ("methods", methods()),
+        ("traits", traits()),
+        ("defaults", defaults()),
+        ("constants", constants()),
+        ("mistakes", mistakes()),
+    ];
+}

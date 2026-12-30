@@ -50,7 +50,8 @@ fn check_type_name(c: Checker, written: TypeExpr, span: tuple<int, int, int>) ->
     if ty == types_defs.TYPE_ERROR {
         return c.error_expr(span);
     }
-    let text = if is_deferred(c, ty) { "" } else { c.types.bare_name(ty) };
+    let is_known = not is_deferred(c, ty) and c.types.take_type_name(ty);
+    let text = if is_known { c.types.bare_name(ty) } else { "" };
     return HirExpr.new(HirExprKind.Str(text), types_defs.TYPE_STR, span);
 }
 

@@ -1,0 +1,219 @@
+# What may get another name, what that may be, and where a name has to be accounted for.
+
+import ast.items.Item;
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.TokenKind;
+import lsp.source_text;
+import lsp.spelling.Word;
+import lsp.uri as uris;
+import parser.mod as parser_mod;
+import sema.query.SymbolKind;
+import sema.state_traits.BuiltinTrait;
+
+# What the user is told where there is nothing to rename.
+pub const NO_NAME: str = "there is no name here that can be renamed";
+
+# The most bytes of a new name.
+pub const MAX_NAME: int = 1000;
+
+# ---- The new name ----
+
+# Whether `name` is a keyword, or an identifier otherwise, or `None` if it is neither.
+fn is_keyword(name: str) -> bool | None {
+    let diags = diag_types.DiagnosticBag.new();
+    let tokens = lexer.tokenize(0, name, diags);
+    # The end of the text is a token as well.
+    let is_one = len(tokens) == 2 and tokens[0].span == (0, 0, name.byte_len());
+    if not is_one or not diags.is_empty() {
+        return None;
+    }
+    match tokens[0].kind {
+        TokenKind.Ident(_) => { return False; }
+        # A keyword is written like a name, and nothing else is.
+        _ => { return if source_text.name_at(name.encode(), 0) is None { None } else { True }; }
+    }
+}
+
+# Why nothing can be called `name`, or `None` if something can.
+pub fn bad_name(name: str) -> str | None {
+    if name.byte_len() > MAX_NAME {
+        return "the new name is too long";
+    }
+    let known = is_keyword(name);
+    if known is None {
+        return f"`{name}` is not a valid name";
+    }
+    if known {
+        return f"`{name}` is a keyword";
+    }
+    if name in ["_", "self", "Self", "Result"] {
+        return f"`{name}` is reserved";
+    }
+    if name.byte_len() > 4 and name.startswith("__") and name.endswith("__") {
+        return "names like `__x__` are reserved for operators";
+    }
+    return None;
+}
+
+# ---- What has a name ----
+
+# The declaration at the top of a file that a name is in.
+pub struct Home {
+    start: int
+    end: int
+    # The name is that of a function there,
+    is_function: bool
+    # or of one in an `extern` block.
+    is_c: bool
+}
+
+# The declaration in `text` that has the name at the byte `at`.
+fn home_of(text: str, at: int) -> Home {
+    let module = parser_mod.parse_module(0, text, diag_types.DiagnosticBag.new());
+    let home = Home(start=0, end=text.byte_len(), is_function=False, is_c=False);
+    for item in module.items {
+        let (_, start, end) = item.span();
+        if start <= at and at < end {
+            home.start = start;
+            home.end = end;
+            match item {
+                Item.Fn(decl) => { home.is_function = decl.name.span[1] == at; }
+                Item.Extern(decl) => { home.is_c = at in [func.name.span[1] for func in decl.fns]; }
+                _ => {}
+            }
+        }
+    }
+    return home;
+}
+
+# Something that a source file declares.
+pub struct Declared {
+    # The name of the file, as in `World.text_of`, and the byte where the name begins there.
+    file: str
+    at: int
+    # `None` for a variable or a descriptor.
+    kind: SymbolKind | None
+    home: Home
+}
+
+impl Declared {
+    # What `text`, that of the file `file`, has at the byte `at`.
+    pub fn new(file: str, text: str, at: int, kind: SymbolKind | None) -> Self {
+        let mut home = Home(start=0, end=0, is_function=False, is_c=False);
+        match kind {
+            # Nobody has to know more about these, and there can be many of them.
+            SymbolKind.Method | SymbolKind.Field | SymbolKind.Variant | SymbolKind.Module => {}
+            _ => { home = home_of(text, at); }
+        }
+        return Declared(file=file, at=at, kind=kind, home=home);
+    }
+
+    # Why this cannot get another name than `name`, or `None` if nothing is known against it.
+    pub fn refusal(self, name: str) -> str | None {
+        if uris.is_std_name(self.file) {
+            return f"`{name}` belongs to the standard library";
+        }
+        if self.kind == SymbolKind.Method and BuiltinTrait.from_method(name) is not None {
+            return f"`{name}` is the name that the operator looks for";
+        }
+        if self.home.is_function and name == "main" {
+            return "`main` is where a program starts";
+        }
+        if self.home.is_c {
+            return f"`{name}` is the name of a C function";
+        }
+        if self.kind == SymbolKind.Module {
+            return "a module is named after its file; give it another name with `import … as`";
+        }
+        return None;
+    }
+
+    pub fn reach(self) -> Reach {
+        match self.kind {
+            None | SymbolKind.TypeParam => { return Reach.Local; }
+            SymbolKind.Param => { return Reach.Param; }
+            SymbolKind.Field | SymbolKind.Variant | SymbolKind.Method => { return Reach.Member; }
+            _ => { return Reach.Item; }
+        }
+    }
+}
+
+# Why nothing can be done about a name that is `name`, whatever it means.
+pub fn fixed(name: str) -> str | None {
+    return if name in ["self", "Self", "_"] { f"`{name}` cannot be renamed" } else { None };
+}
+
+# Whether an `import` in `text` gives something the other name `name`.
+pub fn is_alias(text: str, name: str) -> bool {
+    for item in parser_mod.parse_module(0, text, diag_types.DiagnosticBag.new()).imports {
+        let alias = item.alias;
+        if alias is not None {
+            if alias.as_str() == name {
+                return True;
+            }
+        }
+    }
+    return False;
+}
+
+# ---- Where a name has to be accounted for ----
+
+# Who can use a name.
+pub enum Reach {
+    # What is in the same declaration: a variable, a type parameter, a descriptor.
+    Local
+    # The same, and every call, by the name of an argument.
+    Param
+    # The file with the `import`.
+    Alias
+    # Every file: what is declared at the top of one,
+    Item
+    # and a field, a variant or a method, which has a `.` or a type before it.
+    Member
+}
+
+pub struct Target {
+    reach: Reach
+    # The file with the declaration, or with the `import`, and the bytes of what the name is in.
+    file: str
+    start: int
+    end: int
+    is_method: bool
+}
+
+impl Target {
+    pub fn of(declared: Declared) -> Self {
+        return Target(
+            reach=declared.reach(),
+            file=declared.file,
+            start=declared.home.start,
+            end=declared.home.end,
+            is_method=declared.kind == SymbolKind.Method,
+        );
+    }
+
+    # The name that an `import` in `file` gives to something.
+    pub fn alias(file: str) -> Self {
+        return Target(reach=Reach.Alias, file=file, start=0, end=0, is_method=False);
+    }
+
+    # The only file with uses of it, or `None`.
+    pub fn only(self) -> str | None {
+        return if self.reach in [Reach.Local, Reach.Alias] { self.file } else { None };
+    }
+
+    # Whether it matters what `word` means, in `file`. It is written like the target, or like that is
+    # to be called if `is_new`. For something at the top of a file, a new name matters only
+    # where it can be used without a `.`, which is for the caller to find out.
+    pub fn concerns(self, word: Word, is_new: bool, file: str) -> bool {
+        let is_near = file == self.file and self.start <= word.start and word.start < self.end;
+        match self.reach {
+            Reach.Local => { return is_near; }
+            Reach.Param => { return is_near or word.is_argument and not is_new; }
+            Reach.Alias => { return file == self.file; }
+            Reach.Item => { return not is_new or not word.is_member; }
+            Reach.Member => { return not is_new; }
+        }
+    }
+}

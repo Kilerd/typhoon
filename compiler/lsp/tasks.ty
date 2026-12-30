@@ -1,0 +1,265 @@
+# Requests that take more than a moment. They wait in a queue, and are done a step at a time,
+# so that the input and the checks have their turns in between. Only the first one has got
+# anywhere: the others do not take up more than their places.
+
+import lsp.answer.Answer;
+import lsp.documents.Document;
+import lsp.edits.Obstacle;
+import lsp.held;
+import lsp.held.Held;
+import lsp.positions.Position;
+import lsp.protocol;
+import lsp.protocol.RequestId;
+import lsp.references.Progress;
+import lsp.references.References;
+import lsp.rename.Rename;
+import lsp.trial.World;
+import lsp.work.Root;
+
+# So many can wait.
+pub const MAX_TASKS: int = 64;
+
+# The most bytes that the `id` of one may have, if it is a text. The client chooses it.
+pub const MAX_ID: int = 1000;
+
+# So many messages are read in a row while somebody waits.
+pub const MAX_INPUTS: int = 32;
+
+# How often one starts at most, if files change on disk all the time.
+pub const MAX_ATTEMPTS: int = 3;
+
+# ---- Whose turn it is ----
+
+pub enum Turn {
+    # The check of a root that has waited too long.
+    Root
+    # A message.
+    Input
+    Task
+}
+
+# What the server did last, and so what comes next.
+pub struct Turns {
+    # `None` for nothing.
+    last: Turn | None
+    # How many messages came one after the other while a task was waiting.
+    inputs: int
+}
+
+impl Turns {
+    pub fn new() -> Self {
+        return Turns(last=None, inputs=0);
+    }
+
+    # What to try now, one after the other, until there is something to do. Each of the three
+    # waits for a limited number of the others.
+    pub fn order(self, has_tasks: bool) -> list<Turn> {
+        let last = self.last;
+        if last == Turn.Root or last == Turn.Input and has_tasks and self.inputs < MAX_INPUTS {
+            return [Turn.Input, Turn.Task, Turn.Root];
+        }
+        if last == Turn.Input {
+            return [Turn.Task, Turn.Root, Turn.Input];
+        }
+        return [Turn.Root, Turn.Input, Turn.Task];
+    }
+
+    # `turn` was done, or nothing. `has_tasks` tells whether a task was waiting before that.
+    pub fn done(self, turn: Turn | None, has_tasks: bool) {
+        self.last = turn;
+        let inputs = if turn == Turn.Input and has_tasks { self.inputs + 1 } else { 0 };
+        self.inputs = inputs;
+    }
+}
+
+# ---- The queue ----
+
+# What a task is about, and how far it has got.
+pub union TaskWork {
+    # It is not there any more.
+    Done
+    References(References)
+    Rename(Rename)
+}
+
+fn cost(kept: Held) -> str {
+    return f"{held.MAX_ENTRIES - kept.entries} entries, {held.MAX_BYTES - kept.bytes} bytes";
+}
+
+impl TaskWork {
+    # The same before anything was done for it.
+    pub fn again(self) -> Self {
+        match self {
+            TaskWork.Done => { return TaskWork.Done; }
+            TaskWork.References(work) => { return TaskWork.References(work.again()); }
+            TaskWork.Rename(work) => { return TaskWork.Rename(work.again()); }
+        }
+    }
+
+    # The next step, for the log.
+    pub fn stage(self) -> str {
+        match self {
+            TaskWork.Done => { return "nothing"; }
+            TaskWork.References(work) => { return f"references {work.stage.name}"; }
+            TaskWork.Rename(work) => { return f"rename {work.phase.name}"; }
+        }
+    }
+
+    # How much it keeps, for the log.
+    pub fn cost(self) -> str {
+        match self {
+            TaskWork.Done => { return "nothing"; }
+            TaskWork.References(work) => { return cost(work.held); }
+            TaskWork.Rename(work) => { return cost(work.held); }
+        }
+    }
+
+    # Does the next step for the name at `position` of `document`, about which `root` is asked if
+    # there is one.
+    pub fn step(self, world: World, document: Document, position: Position, root: Root | None) -> Progress {
+        match self {
+            TaskWork.Done => { return Progress.Failed("the request is over"); }
+            TaskWork.References(work) => { return work.step(world, document, position, root); }
+            TaskWork.Rename(work) => { return work.step(world, document, position, root); }
+        }
+    }
+
+    # Writes the result, or returns why there is none. `inodes` as in `Look`.
+    pub fn write(
+        self,
+        out: Answer,
+        world: World,
+        document: Document,
+        inodes: dict<str, tuple<str, str>>,
+    ) -> Obstacle | None {
+        match self {
+            TaskWork.Done => {}
+            TaskWork.References(work) => { work.write(out, world, document); }
+            TaskWork.Rename(work) => { return work.write(out, world, inodes); }
+        }
+        return None;
+    }
+}
+
+# A task counts on the world to stand still from one step to the next. If it does not, the task
+# starts again.
+pub struct Attempt {
+    # The first one is 1.
+    number: int
+    # How many roots may still be checked, or `None` before anything is done.
+    checks_left: int | None
+    # `Work.revision` when there was nothing left to check, or `None` until then.
+    revision: int | None
+}
+
+impl Attempt {
+    pub fn new(number: int) -> Self {
+        return Attempt(number=number, checks_left=None, revision=None);
+    }
+}
+
+pub struct Task {
+    id: RequestId
+    # Of the document that is asked about, which may be closed by now. That itself would keep
+    # its whole text.
+    uri: str
+    position: Position
+    work: TaskWork
+    attempt: Attempt
+}
+
+impl Task {
+    pub fn new(id: RequestId, uri: str, position: Position, work: TaskWork) -> Self {
+        return Task(id=id, uri=uri, position=position, work=work, attempt=Attempt.new(1));
+    }
+}
+
+pub struct TaskQueue {
+    # In the order in which they came.
+    items: list<Task>
+}
+
+impl TaskQueue {
+    pub fn new() -> Self {
+        return TaskQueue(items=[]);
+    }
+
+    pub fn is_empty(self) -> bool {
+        return len(self.items) == 0;
+    }
+
+    fn find(self, id: RequestId) -> int | None {
+        for i in range(len(self.items)) {
+            if self.items[i].id == id {
+                return i;
+            }
+        }
+        return None;
+    }
+
+    # Why `task` cannot wait here, as the code and the text of an error. `wrong` is what cannot
+    # be done about it, whoever else waits.
+    fn refusal(self, task: Task, wrong: str | None) -> tuple<int, str> | None {
+        if self.find(task.id) is not None {
+            return (protocol.INVALID_REQUEST, "a request with this `id` is waiting already");
+        }
+        match task.id {
+            RequestId.Text(text) => {
+                if text.byte_len() > MAX_ID {
+                    return (protocol.REQUEST_FAILED, f"the `id` has more than {MAX_ID} bytes");
+                }
+            }
+            RequestId.Num(_) => {}
+        }
+        if wrong is not None {
+            return (protocol.REQUEST_FAILED, wrong);
+        }
+        if len(self.items) >= MAX_TASKS {
+            return (protocol.REQUEST_FAILED, "too many requests are waiting");
+        }
+        return None;
+    }
+
+    # Lets `task` wait, or answers it with an error in `outbox`. `wrong` as in `refusal`.
+    pub fn add(self, task: Task, wrong: str | None, outbox: list<str>) {
+        let refused = self.refusal(task, wrong);
+        if refused is None {
+            self.items.append(task);
+        } else {
+            outbox.append(protocol.error_message(task.id, refused[0], refused[1]));
+        }
+    }
+
+    # Answers the task with the number `at` by the message `body`, and takes it away. Nothing
+    # else answers a task that has waited, so each has one answer. What it had is given up at
+    # once, whoever still knows it.
+    pub fn finish(self, at: int, body: str, outbox: list<str>) {
+        let task = self.items[at];
+        task.id = RequestId.Num(0);
+        task.uri = "";
+        task.work = TaskWork.Done;
+        self.items = [self.items[i] for i in range(len(self.items)) if i != at];
+        outbox.append(body);
+    }
+
+    # The same with an error.
+    pub fn fail(self, at: int, code: int, why: str, outbox: list<str>) {
+        self.finish(at, protocol.error_message(self.items[at].id, code, why), outbox);
+    }
+
+    # The same for all of them.
+    pub fn fail_all(self, code: int, why: str, outbox: list<str>) {
+        while not self.is_empty() {
+            self.fail(0, code, why, outbox);
+        }
+    }
+
+    # The client does not want an answer to the request `id` any more. It gets an error, if it
+    # was not answered yet.
+    pub fn cancel(self, id: RequestId, outbox: list<str>) {
+        let at = self.find(id);
+        if at is not None {
+            self.fail(at, protocol.REQUEST_CANCELLED, "the request was cancelled", outbox);
+        }
+    }
+}

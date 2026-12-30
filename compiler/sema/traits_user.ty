@@ -56,6 +56,9 @@ impl TraitDeclarations for Checker {
     # mistake in one is poisoned: nothing is checked against it.
     fn validate_traits(self) {
         for id in range(len(BuiltinTrait.values()), len(self.traits.infos)) {
+            if self.types.is_spent() {
+                return;
+            }
             let info = self.traits.infos[id];
             let before = self.generics.errors;
             let saved = self.generics.env;

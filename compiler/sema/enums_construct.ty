@@ -140,7 +140,7 @@ impl EnumValues for Checker {
     ) -> HirExpr {
         let builtin = self.check_pure_enum_assoc_call(enum_id, name, args, span);
         if builtin is not None {
-            self.note_builtin(name);
+            self.note_enum_builtin(name, enum_id);
             return builtin;
         }
         let index = self.types.variant_index(enum_id, name.as_str());

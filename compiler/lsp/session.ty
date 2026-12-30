@@ -5,6 +5,8 @@
 
 import lsp.analysis;
 import lsp.analysis.Outcome;
+import lsp.answer;
+import lsp.answer.Answer;
 import lsp.answers.AnswerBook;
 import lsp.definition;
 import lsp.definition.Location;
@@ -16,7 +18,16 @@ import lsp.look.Look;
 import lsp.positions.Position;
 import lsp.project as projects;
 import lsp.project.Project;
+import lsp.protocol;
+import lsp.references.Progress;
+import lsp.rename;
 import lsp.snapshot.Found;
+import lsp.tasks;
+import lsp.tasks.Attempt;
+import lsp.tasks.Task;
+import lsp.tasks.TaskQueue;
+import lsp.tasks.TaskWork;
+import lsp.trial.World;
 import lsp.uri as uris;
 import lsp.work;
 import lsp.work.Root;
@@ -41,6 +52,8 @@ const MAX_ROUNDS: int = 10;
 pub struct Session {
     docs: Documents
     jobs: Work
+    # The requests that are not answered yet. All of them are about what is there now.
+    tasks: TaskQueue
     project: Project
     ledger: Ledger
     # What the checks have asked besides that.
@@ -64,6 +77,7 @@ impl Session {
         return Session(
             docs=Documents.new(folders),
             jobs=Work.new(),
+            tasks=TaskQueue.new(),
             project=project,
             ledger=Ledger.new(with_related, with_version),
             answers=AnswerBook.new(),
@@ -76,12 +90,25 @@ impl Session {
         );
     }
 
-    # What exists has changed, on disk or in the editor, so any `import` may lead to
-    # another file from now on, and any path as well.
+    # What exists has changed, on disk or in the editor, as the client says.
     pub fn files_changed(self, now: int) {
+        self.drop_tasks();
+        self.rescan(now);
+    }
+
+    # Whoever waits has asked about something that is not there any more.
+    fn drop_tasks(self) {
+        self.tasks.fail_all(protocol.CONTENT_MODIFIED, "a document or a file has changed", self.outbox);
+    }
+
+    # Finds out anew which files there are: any `import` may lead to another one from now
+    # on, and any path as well.
+    fn rescan(self, now: int) {
         self.docs.locate();
-        self.project.find_entries(self.docs, self.jobs, self.notes);
-        let removed = self.project.match_documents(self.docs, self.jobs, now);
+        let removed = self.project.choose_entries(self.docs, self.jobs, self.notes);
+        for root in self.project.match_documents(self.docs, self.jobs, now) {
+            removed.append(root);
+        }
         self.jobs.mark_all(now);
         self.publish(self.drop_roots(removed));
     }
@@ -107,6 +134,7 @@ impl Session {
             self.notes.append(f"ignored: {document.label()}: a change to a version that is not newer");
             return;
         }
+        self.drop_tasks();
         self.docs.change(document, version, text, damaged);
         self.jobs.mark_loading(document.id(), now);
     }
@@ -147,6 +175,7 @@ impl Session {
         if root.kind == RootKind.Entry {
             dropped = self.drop_roots(self.project.match_documents(self.docs, self.jobs, now));
         }
+        self.jobs.revision += 1;
         self.tend(now);
         self.publish(sets.set_str_union(files, dropped));
         let from_dir = if root.kind == RootKind.Text { "" } else { f" from {outcome.dir}" };
@@ -217,12 +246,17 @@ impl Session {
         return dirty;
     }
 
+    # The most checks for one question. Each time it is another root that is checked, unless
+    # somebody changes files all the time.
+    fn most_checks(self) -> int {
+        return 2 * len(self.jobs.roots) + 1;
+    }
+
     # The name at `position` of `document`, with the root that knows it. A root that is
-    # still to be checked is checked first. `None` if there is no name, or if nothing can be
-    # said for sure: no answer is better than a wrong one.
-    fn ask(self, document: Document, position: Position, now: int) -> tuple<Root, Found> | None {
-        # Each time another root is checked, unless somebody changes files all the time.
-        for _ in range(2 * len(self.jobs.roots) + 1) {
+    # still to be checked is checked first, but not more than `most` of them. `None` if there
+    # is no name, or if nothing can be said for sure: no answer is better than a wrong one.
+    fn ask(self, document: Document, position: Position, most: int, now: int) -> tuple<Root, Found> | None {
+        for checks in range(most + 1) {
             let root = self.root_for(document);
             if root is None {
                 return None;
@@ -242,6 +276,9 @@ impl Session {
                 }
                 # When it was checked, another one was to be asked.
             }
+            if checks == most {
+                break;
+            }
             self.traces.append(f"checked {self.check(root, now)}, for a question");
         }
         return None;
@@ -249,8 +286,18 @@ impl Session {
 
     # What is known about the name at `position` of `document`.
     pub fn find(self, document: Document, position: Position, now: int) -> Found | None {
-        let asked = self.ask(document, position, now);
+        let asked = self.ask(document, position, self.most_checks(), now);
         return if asked is None { None } else { asked[1] };
+    }
+
+    # The name there, if it may get another one as far as that can be told at once. For that no
+    # more than one root is checked: it is only asked before the user says which name.
+    pub fn renamable(self, document: Document, position: Position, now: int) -> Found | None {
+        let asked = self.ask(document, position, 1, now);
+        if asked is None {
+            return None;
+        }
+        return if rename.may_begin(asked[1], document) { asked[1] } else { None };
     }
 
     # Where the name at `position` of `document` is declared. `with_std` as in
@@ -264,7 +311,7 @@ impl Session {
     ) -> Location | None {
         # Once more is enough, unless somebody changes files all the time.
         for _ in range(3) {
-            let asked = self.ask(document, position, now);
+            let asked = self.ask(document, position, self.most_checks(), now);
             if asked is None {
                 return None;
             }
@@ -276,6 +323,150 @@ impl Session {
             self.jobs.wake([root], now);
         }
         return None;
+    }
+
+    # ---- Tasks ----
+
+    # Does the next step of the first task, and says what it was.
+    pub fn step_task(self, now: int) -> str {
+        let task = self.tasks.items[0];
+        let revision = task.attempt.revision;
+        if revision is None {
+            if not self.settle(task.attempt, now) {
+                self.start_again(now);
+            }
+            return "settle";
+        }
+        let document = self.docs.by_uri.get(task.uri);
+        if document is None {
+            # Closing it answers whoever waits, so this does not happen.
+            self.drop_tasks();
+            return "nothing";
+        }
+        if revision != self.jobs.revision {
+            self.start_again(now);
+            return "start again";
+        }
+        # The task gives it up when it is answered.
+        let asked = task.work;
+        let said = asked.stage();
+        match asked.step(self.world(), document, task.position, self.root_for(document)) {
+            Progress.Going => {}
+            Progress.Ready => { self.deliver(asked, document, now); }
+            Progress.Failed(why) => { self.refuse(why, now); }
+        }
+        return f"{said}, {asked.cost()}";
+    }
+
+    # Answers the first task, which is about `document`, if what it was told is still right.
+    fn deliver(self, asked: TaskWork, document: Document, now: int) {
+        let look = self.fresh_look();
+        if look is None {
+            self.start_again(now);
+            return;
+        }
+        let out = Answer.new(protocol.begin_result(self.tasks.items[0].id), answer.MAX_ANSWER);
+        let obstacle = asked.write(out, self.world(), document, look.inodes);
+        if obstacle is None {
+            self.send(out);
+            return;
+        }
+        self.tasks.fail(0, protocol.REQUEST_FAILED, obstacle.why, self.outbox);
+        if obstacle.has_moved {
+            # Somebody would have told, if the client had known.
+            self.rescan(now);
+        }
+    }
+
+    # What the first task can know, which stands still as long as the task does not start again.
+    pub fn world(self) -> World {
+        return World(
+            docs=self.docs,
+            jobs=self.jobs,
+            ledger=self.ledger,
+            answers=self.answers,
+            std_sources=self.std_sources,
+            notes=self.notes,
+        );
+    }
+
+    # A look at everything that was read, if it is what is there at this moment.
+    fn fresh_look(self) -> Look | None {
+        if not self.jobs.is_idle() or not self.project.is_settled(self.docs) {
+            return None;
+        }
+        let look = Look.new(self.docs, self.ledger, self.answers, self.std_sources);
+        for root in self.jobs.all() {
+            if look.is_outdated(root) {
+                return None;
+            }
+        }
+        return look;
+    }
+
+    # Answers the first task with `out`, unless that is too long.
+    fn send(self, out: Answer) {
+        if out.is_over() {
+            self.tasks.fail(0, protocol.REQUEST_FAILED, answer.TOO_LARGE, self.outbox);
+        } else {
+            self.tasks.finish(0, protocol.finish(out.w), self.outbox);
+        }
+    }
+
+    # Answers the first task with an error, if the reason is still right.
+    fn refuse(self, why: str, now: int) {
+        if self.fresh_look() is None {
+            self.start_again(now);
+        } else {
+            self.tasks.fail(0, protocol.REQUEST_FAILED, why, self.outbox);
+        }
+    }
+
+    # Does one thing for all roots to be checked, and to be right about the disk. Returns
+    # `False` if that does not come to an end, because files change all the time.
+    fn settle(self, attempt: Attempt, now: int) -> bool {
+        let left = attempt.checks_left;
+        if left is None {
+            if not self.project.is_settled(self.docs) {
+                # Somebody would have told, if the client had known.
+                self.rescan(now);
+            }
+            attempt.checks_left = 2 * len(self.jobs.roots) + 1;
+            return True;
+        }
+        let root = self.jobs.first_dirty();
+        if root is not None {
+            if left == 0 {
+                return False;
+            }
+            attempt.checks_left = left - 1;
+            self.traces.append(f"checked {self.check(root, now)}, for a request");
+            return True;
+        }
+        if self.suspect_since is None {
+            attempt.revision = self.jobs.revision;
+        } else {
+            self.tend(now);
+        }
+        return True;
+    }
+
+    # Lets the first task start again, or give up. Something has changed that nobody has told.
+    fn start_again(self, now: int) {
+        let task = self.tasks.items[0];
+        if task.attempt.number == tasks.MAX_ATTEMPTS {
+            let why = "files keep changing on disk; try again";
+            self.tasks.fail(0, protocol.REQUEST_FAILED, why, self.outbox);
+            return;
+        }
+        let look = Look.new(self.docs, self.ledger, self.answers, self.std_sources);
+        for root in self.jobs.all() {
+            if look.is_outdated(root) {
+                self.jobs.wake([root], now);
+            }
+        }
+        task.attempt = Attempt.new(task.attempt.number + 1);
+        task.work = task.work.again();
     }
 
     # The root to check before any input, and the one to check if there is none. See `Work`.

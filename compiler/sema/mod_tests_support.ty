@@ -1,6 +1,7 @@
 # Shared parts of the self-tests of the module phase: merging a program held in
 # memory, and writing what came out as lists of one-line strings.
 
+import std.fs;
 import std.process;
 
 import ast.dump as ast_dump;
@@ -12,6 +13,7 @@ import ast.types.Ident;
 import diag.source_map;
 import diag.types as diag_types;
 import loader.mod as loader_mod;
+import loader.provider.EntryKind;
 import loader.provider.MemoryProvider;
 import loader.provider.SourceProvider;
 import sema.hir_program.HirNativeOnlyUse;
@@ -328,7 +330,7 @@ fn judge_impl(c: Checker, decl: ImplDecl, decls: dict<str, TypeDecl>) -> str {
         }
     }
     for method in decl.methods {
-        c.record_member(method, target, via);
+        c.record_member(method, target, key, via);
         add_sig(c, method.name);
     }
     return f"{key} {allowed}";
@@ -344,4 +346,26 @@ fn add_sig(c: Checker, name: Ident) {
         self_ty=None,
         has_receiver=False,
     ));
+}
+
+# Whether the sources of the compiler are here, and with them the programs of its tests. Anywhere
+# else a self-test goes without them, and says that `what` was not tested as it should be.
+pub fn has_sources(what: str) -> bool {
+    if fs.is_file("compiler/main.ty") {
+        return True;
+    }
+    print(f"not tested with real programs, as the sources of the compiler are not here: {what}");
+    return False;
+}
+
+# The programs in the directory `dir` of the sources, which has some.
+pub fn programs_in(dir: str) -> list<str> {
+    let paths: list<str> = [];
+    for entry in SourceProvider.fs().list_dir(dir).expect(dir) {
+        if entry.kind == EntryKind.File and entry.name.endswith(".ty") {
+            paths.append(f"{dir}/{entry.name}");
+        }
+    }
+    check_true(len(paths) > 0, f"there are programs in {dir}");
+    return paths;
 }

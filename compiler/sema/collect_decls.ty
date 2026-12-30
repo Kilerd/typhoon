@@ -45,18 +45,27 @@ impl DeclarationPass for Checker {
     # returns the functions whose bodies are to be checked, by function id.
     fn collect_items(self, module: Module, defs: list<TypeDef>) -> list<FnDecl> {
         for def in defs {
+            if self.types.is_spent() {
+                return [];
+            }
             match def.decl {
                 TypeDecl.Struct(decl) => { collect_struct_name(self, decl, def); }
                 TypeDecl.Enum(decl) => { self.collect_enum_name(decl, def); }
             }
         }
         for item in module.items {
+            if self.types.is_spent() {
+                return [];
+            }
             match item {
                 Item.Extern(decl) => { self.collect_extern(decl); }
                 _ => {}
             }
         }
         for item in module.items {
+            if self.types.is_spent() {
+                return [];
+            }
             match item {
                 Item.Const(decl) => { collect_const(self, decl); }
                 _ => {}
@@ -64,17 +73,26 @@ impl DeclarationPass for Checker {
         }
         self.validate_traits();
         for def in defs {
+            if self.types.is_spent() {
+                return [];
+            }
             self.collect_struct_traits(def);
         }
         self.validate_generic_classes();
         self.validate_generic_enums();
         for def in defs {
+            if self.types.is_spent() {
+                return [];
+            }
             match def.decl {
                 TypeDecl.Struct(decl) => { collect_struct_fields(self, decl); }
                 TypeDecl.Enum(decl) => { self.collect_enum_variants(decl); }
             }
         }
         let decls = collect_functions(self, module, defs);
+        if self.types.is_spent() {
+            return [];
+        }
         self.types.freeze_layouts();
         return decls;
     }
@@ -261,6 +279,9 @@ fn collect_functions(c: Checker, module: Module, defs: list<TypeDef>) -> list<Fn
     let decls: list<FnDecl> = [];
     let mut next = 0;
     for item in module.items {
+        if c.types.is_spent() {
+            break;
+        }
         match item {
             Item.Fn(decl) => {
                 if len(decl.generics) > 0 {
@@ -292,6 +313,9 @@ fn collect_methods(c: Checker, def: TypeDef, decls: list<FnDecl>) {
         return;
     }
     for method in def.methods {
+        if c.types.is_spent() {
+            return;
+        }
         if c.collect_fn(method.decl, len(decls), nominal) {
             decls.append(method.decl);
         }

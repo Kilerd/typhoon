@@ -1,8 +1,9 @@
-//! Native primitives behind the `typhoon fmt` subcommand (RFC-0017 §4.8).
+//! Native primitives behind the `typhoon fmt` subcommand (RFC-0017 §4.8), and
+//! one for the language server that goes the same way.
 //!
-//! Symbols use the `typhoon_fmt_*` prefix rather than the usual `ty_*` since
-//! user-level `extern` blocks are the only client; `ty_*` is reserved for
-//! the compiler/runtime's own bridge.
+//! Symbols use the `typhoon_fmt_*` prefix (`typhoon_lsp_*` for the language
+//! server) rather than the usual `ty_*` since user-level `extern` blocks are
+//! the only client; `ty_*` is reserved for the compiler/runtime's own bridge.
 //!
 //! Each primitive walks the path a component at a time with
 //! `O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` on Linux and
@@ -45,6 +46,8 @@
 //!   `fstatat`+`renameat` is a best-effort detection, not a CAS: a
 //!   concurrent racer may still slip between the final verification
 //!   and the rename, which this guard cannot prevent.
+//! * `typhoon_lsp_probe_write`: `"W:<dev>:<ino>"` / `"R:"` / `"L:"` / `"N:"` /
+//!   `"E:<reason>"`, see there.
 
 // `libc::stat::st_dev`/`st_ino` already are `u64` on Linux glibc but `i32`/`u64`
 // (and various other widths) on macOS and other Unixes. One `as u64` cast
@@ -492,6 +495,75 @@ pub unsafe extern "C" fn typhoon_fmt_read_nofollow(path: *const u8) -> *const u8
     out.extend_from_slice(header.as_bytes());
     out.extend_from_slice(&buf);
     alloc_c_str(&out)
+}
+
+/// What [`typhoon_lsp_probe_write`] replies to an `errno`.
+fn probe_error(errno: libc::c_int) -> *const u8 {
+    match errno {
+        libc::ELOOP => alloc_c_str(b"L:"),
+        libc::ENOENT => alloc_c_str(b"N:"),
+        libc::EACCES | libc::EPERM | libc::EROFS => alloc_c_str(b"R:"),
+        _ => err_tag(errno),
+    }
+}
+
+/// Whether this process could write to the regular file at `path`, and which one it is:
+/// `"W:<dev>:<ino>"`, or `"R:"` if it could not; `"L:"` if a symbolic link is in the way,
+/// `"N:"` if there is nothing, or `"E:<errno>:<reason>"`, without the number for something
+/// that is no regular file. Nothing is written.
+///
+/// # Safety
+///
+/// `path` must be NUL-terminated or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn typhoon_lsp_probe_write(path: *const u8) -> *const u8 {
+    if path.is_null() {
+        return err_reason("empty path");
+    }
+    // SAFETY: Caller guarantees `path` is NUL-terminated.
+    let bytes = unsafe { CStr::from_ptr(path.cast()) }.to_bytes();
+    if bytes.is_empty() {
+        return err_reason("empty path");
+    }
+    let (parent_fd, base) = match open_parent_and_base(bytes) {
+        Ok(p) => p,
+        Err(errno) => return probe_error(errno),
+    };
+    let seen = match fstatat_nofollow(parent_fd.0, &base) {
+        Ok(s) => s,
+        Err(errno) => return probe_error(errno),
+    };
+    match seen.st_mode & libc::S_IFMT {
+        libc::S_IFREG => {}
+        libc::S_IFLNK => return alloc_c_str(b"L:"),
+        _ => return err_reason("not a regular file"),
+    }
+    replace::fire("after_stat_probe");
+    // Asking for the permission alone would be another question: `faccessat` cannot be
+    // asked about a file that is open already. Without `O_CREAT` and `O_TRUNC` the file
+    // stays as it is, and `O_NONBLOCK` is for a pipe that has taken its place meanwhile.
+    // SAFETY: `parent_fd.0` is an open directory fd and `base` is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            parent_fd.0,
+            base.as_ptr().cast(),
+            libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return probe_error(crate::errno::get());
+    }
+    let fd_guard = RawFdGuard(fd);
+    let st = match fstat_dir(fd_guard.0) {
+        Ok(s) => s,
+        Err(errno) => return err_tag(errno),
+    };
+    let (dev, ino) = (st.st_dev as u64, st.st_ino as u64);
+    let is_same = (dev, ino) == (seen.st_dev as u64, seen.st_ino as u64);
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG || !is_same {
+        return err_reason("the file has just been replaced");
+    }
+    alloc_c_str(format!("W:{dev}:{ino}").as_bytes())
 }
 
 /// Writes `data` to `fd` under the standard write policy — retry on `EINTR`,

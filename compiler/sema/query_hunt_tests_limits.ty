@@ -1,0 +1,198 @@
+# Self-tests of what a hunt keeps at most, and of what an index says when the checker gives up
+# because of one of its own limits.
+
+import std.env;
+
+import sema.exprs_core;
+import sema.generics_inst;
+import sema.mod_tests_support as tests;
+import sema.query.QueryIndex;
+import sema.query_hunt;
+import sema.query_hunt.Hunt;
+import sema.query_hunt_tests_support as support;
+import sema.reflect_budget;
+import sema.state.Checker;
+import sema.state_fn.FnState;
+import sema.state_generics.Frame;
+import sema.type_room_tests_support as opened;
+import sema.types_defs;
+
+fn state(hunt: Hunt) -> str {
+    let other = f"{len(hunt.natives)} natives, {len(hunt.links)} links, {len(hunt.in_impls)} in impls";
+    return f"{len(hunt.hits)} hits, {other}, {hunt.room} left, {hunt.is_over}";
+}
+
+# Everything that is kept is paid for once, and what is there already is no more.
+fn test_room() {
+    let hunt = Hunt.of_names(["x"]);
+    hunt.room = 6;
+    hunt.add(1, 2, 1, -1);
+    hunt.add(1, 2, 1, -1);
+    hunt.add(1, 2, 7, -1);
+    hunt.add(1, 2, 1, 5);
+    hunt.add_native(3, 4, "fn print", -1, -1);
+    hunt.add_native(3, 4, "fn print", -1, -1);
+    hunt.add_link(8, 9);
+    hunt.add_link(8, 9);
+    tests.check_str(state(hunt), "4 hits, 1 natives, 1 links, 0 in impls, 1 left, False", "five of them");
+    hunt.add_in_impl(8);
+    hunt.add_in_impl(8);
+    tests.check_str(state(hunt), "4 hits, 1 natives, 1 links, 1 in impls, 0 left, False", "as many as there may be");
+    for more in range(4) {
+        hunt.is_over = False;
+        match more {
+            0 => { hunt.add(1, 2, 8, -1); }
+            1 => { hunt.add_native(3, 4, "fn len", -1, -1); }
+            2 => { hunt.add_link(8, 10); }
+            _ => { hunt.add_in_impl(9); }
+        }
+        tests.check_str(state(hunt), "4 hits, 1 natives, 1 links, 1 in impls, 0 left, True", f"one more, {more}");
+    }
+    # The same thing of another declaration is another one, and what does not count costs nothing.
+    let chosen = Hunt.of_names(["x"]);
+    chosen.add_native(3, 4, "enum.name", 1, -1);
+    chosen.add_native(3, 4, "enum.name", 2, -1);
+    chosen.only.add(1);
+    chosen.add_native(5, 6, "enum.name", 1, -1);
+    chosen.add(5, 6, 2, -1);
+    chosen.add(5, 6, 1, -1);
+    tests.check_str(state(chosen), "3 hits, 2 natives, 0 links, 0 in impls, 199997 left, False", "what counts");
+}
+
+fn test_many() {
+    let hunt = Hunt.of_names(["x"]);
+    for i in range(query_hunt.MAX_HITS) {
+        hunt.add(i, i + 1, 0, -1);
+        hunt.add(i, i + 1, 0, -1);
+    }
+    let full = "200000 hits, 0 natives, 0 links, 0 in impls, 0 left";
+    tests.check_str(state(hunt), f"{full}, False", "all that may be kept");
+    hunt.add(query_hunt.MAX_HITS, 0, 0, -1);
+    tests.check_str(state(hunt), f"{full}, True", "and one more");
+}
+
+# ---- Where the checker gives up ----
+
+struct Limited {
+    checker: Checker
+    index: QueryIndex
+}
+
+fn limited(lines: list<str>) -> Limited {
+    let program = opened.open([("main.ty", opened.text_of(lines))], None, True);
+    let index = program.index;
+    program.checker.fn_state = FnState.new("f", types_defs.TYPE_UNIT);
+    if index is None {
+        tests.fail("there is an index");
+        return limited(lines);
+    }
+    if len(lines) > 1 {
+        let _ = program.collect();
+    }
+    return Limited(checker=program.checker, index=index);
+}
+
+fn small() -> Limited {
+    return limited(["fn main() {}"]);
+}
+
+# The last step that is taken is not too much, and the next one is.
+fn test_steps() {
+    let at = (0, 0, 2);
+    let of_function = small();
+    of_function.checker.fn_state.reflect.unroll_steps = reflect_budget.MAX_CONST_UNROLL_STEPS - 1;
+    tests.check_true(reflect_budget.charge_const_step(of_function.checker, at), "the last step of a function");
+    tests.check_true(not of_function.index.is_cut, "is no limit");
+    tests.check_true(not reflect_budget.charge_const_step(of_function.checker, at), "one more");
+    tests.check_true(of_function.index.is_cut, "is one");
+
+    for in_pass in [False, True] {
+        let program = small();
+        program.checker.generics.must_use.in_pass = in_pass;
+        program.checker.generics.reflect.program_steps = reflect_budget.MAX_PROGRAM_CONST_STEPS - 1;
+        tests.check_true(reflect_budget.charge_const_step(program.checker, at), "the last step of a program");
+        tests.check_true(not program.index.is_cut, "is no limit");
+        tests.check_true(not reflect_budget.charge_const_step(program.checker, at), "one more");
+        let said = program.checker.diags.len();
+        tests.check_true(program.index.is_cut and said == if_said(in_pass), "is one, whoever hears of it");
+    }
+
+    let deep = small();
+    deep.checker.fn_state.reflect.depth = reflect_budget.MAX_CONST_DEPTH - 1;
+    tests.check_true(reflect_budget.enter_const_depth(deep.checker, at), "the last level");
+    tests.check_true(not deep.index.is_cut, "is no limit");
+    tests.check_true(not reflect_budget.enter_const_depth(deep.checker, at), "one more");
+    tests.check_true(deep.index.is_cut, "is one");
+}
+
+fn if_said(in_pass: bool) -> int {
+    return if in_pass { 0 } else { 1 };
+}
+
+fn instance_of(c: Checker, name: str, ty: int) -> bool {
+    return c.instantiate_fn(c.generics.fns[name], [ty], (0, 0, 2)) is not None;
+}
+
+# So are the last instance, and the deepest one.
+fn test_instances() {
+    let lines = ["fn id<T>(x: T) -> T { return x; }", "fn main() {}"];
+    let many = limited(lines);
+    many.checker.generics.count = generics_inst.MAX_INSTANCES - 1;
+    tests.check_true(instance_of(many.checker, "id", types_defs.TYPE_INT), "the last instance");
+    tests.check_true(not many.index.is_cut, "is no limit");
+    tests.check_true(instance_of(many.checker, "id", types_defs.TYPE_INT), "the same one again");
+    tests.check_true(not many.index.is_cut, "is none either");
+    tests.check_true(not instance_of(many.checker, "id", types_defs.TYPE_STR), "one more");
+    tests.check_true(many.index.is_cut, "is one");
+
+    let deep = limited(lines);
+    while len(deep.checker.generics.stack) < generics_inst.MAX_DEPTH - 1 {
+        deep.checker.generics.stack.append(Frame(what="f<int>", at=(0, 0, 2)));
+    }
+    tests.check_true(instance_of(deep.checker, "id", types_defs.TYPE_INT), "the deepest instance");
+    tests.check_true(not deep.index.is_cut, "is no limit");
+    deep.checker.generics.stack.append(Frame(what="f<int>", at=(0, 0, 2)));
+    tests.check_true(not instance_of(deep.checker, "id", types_defs.TYPE_STR), "one that is deeper");
+    tests.check_true(deep.index.is_cut, "is one");
+}
+
+# A `match` that is twice as hard to check with every `rows` that is added.
+fn rows(count: int) -> list<str> {
+    let fields = ", ".join([f"x{i}: bool" for i in range(count)]);
+    let keys = ", ".join([f"K{i}" for i in range(2 * count)]);
+    let lines = [f"union Key {{ {keys} }}", f"union Row {{ V({fields}, k: Key, z: bool) }}", "fn f(r: Row) {", "match r {"];
+    for i in range(2 * count) {
+        let value = if i % 2 == 0 { "False" } else { "True" };
+        lines.append(f"Row.V(x{i // 2}={value}, k=Key.K{i}, ..) => {{}},");
+    }
+    return lines + ["Row.V(z=False, ..) => {},", "Row.V(z=True, ..) => {}", "}", "}", "fn main() {}"];
+}
+
+# The hardest one that is checked, and the next one.
+fn test_match() {
+    let mut cut = 0;
+    for count in range(8, 21) {
+        let found = support.hunt(rows(count), [], ["f"]);
+        let is_too_complex = len(found.said) > 0;
+        if is_too_complex {
+            tests.check_true("too complex" in found.said[0], f"{count} rows: {found.said}");
+            cut += 1;
+        }
+        tests.check_true(found.index.is_cut == is_too_complex, f"{count} rows");
+        if cut > 0 {
+            tests.check_true(count > 8, "some of them can be checked");
+            return;
+        }
+    }
+    tests.fail("one of them is too complex");
+}
+
+pub fn run() {
+    test_room();
+    test_steps();
+    test_instances();
+    if env.get("TYPHOON_GC_STRESS") is None {
+        test_many();
+        test_match();
+    }
+}

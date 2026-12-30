@@ -1,0 +1,120 @@
+# Pieces of a source file as they are shown to somebody: on one line, without comments, and
+# not too long. Several pieces of one file share its bytes.
+
+import diag.types as diag_types;
+import lexer.cursor;
+import lexer.mod as lexer;
+import lexer.token.Token;
+import lexer.token.TokenKind;
+
+# The last place at `end` or before it, but not before `start`, where a character of `raw`
+# begins or the text is over.
+pub fn char_start(raw: bytes, start: int, end: int) -> int {
+    let mut at = min(end, len(raw));
+    while at > start and at < len(raw) and (raw[at] & 0xC0) == 0x80 {
+        at -= 1;
+    }
+    return at;
+}
+
+# Where the name begins in `raw` that has the byte `offset`, or ends there, or `None` if there
+# is none. A keyword is like a name here.
+pub fn name_at(raw: bytes, offset: int) -> int | None {
+    let mut start = offset;
+    while start > 0 and cursor.is_ident_continue(raw[start - 1]) {
+        start -= 1;
+    }
+    let is_name = start < len(raw) and cursor.is_ident_start(raw[start]);
+    return if is_name { start } else { None };
+}
+
+# Where the name that begins at `start` is over.
+pub fn name_end(raw: bytes, start: int) -> int {
+    let mut end = start;
+    while end < len(raw) and cursor.is_ident_continue(raw[end]) {
+        end += 1;
+    }
+    return end;
+}
+
+# `raw` as text, cut where a character begins if it is longer than `most` bytes.
+pub fn shorten(raw: bytes, most: int) -> str {
+    if len(raw) <= most {
+        return raw.decode_lossy();
+    }
+    return raw[:char_start(raw, 0, most)].decode_lossy() + "…";
+}
+
+fn opens(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.LParen | TokenKind.LBracket | TokenKind.LBrace | TokenKind.Lt => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn closes(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.RParen | TokenKind.RBracket | TokenKind.RBrace | TokenKind.Gt => { return True; }
+        _ => { return False; }
+    }
+}
+
+fn is_comma(kind: TokenKind) -> bool {
+    match kind {
+        TokenKind.Comma => { return True; }
+        _ => { return False; }
+    }
+}
+
+# What is between two tokens when all is on one line. Within a line it stays as it is.
+fn gap_between(raw: bytes, last: Token, next: Token) -> str {
+    let gap = raw[last.span[2]:next.span[1]].decode_lossy();
+    # A `\r` is a space to the lexer, and the end of a line to an editor.
+    if gap.find("\n") < 0 and gap.find("\r") < 0 {
+        return gap;
+    }
+    return if opens(last.kind) or closes(next.kind) { "" } else { " " };
+}
+
+# The bytes of a token from `start` to `end`. No token has a line break in it, but for a string,
+# which means the same with an escape there.
+fn token_text(raw: bytes, start: int, end: int) -> bytes {
+    let text = raw[start:end];
+    return if text.find(b"\r") < 0 { text } else { text.decode_lossy().replace("\r", "\\r").encode() };
+}
+
+# What `raw` has from `start` to `end`, on one line and without comments. If a token begins
+# at `name`, only from the one before that on: what a `fn` or a `struct` is, but not its
+# attributes nor whether it is `pub`.
+pub fn on_one_line(raw: bytes, start: int, end: int, name: int | None) -> bytes {
+    let part = raw[start:end];
+    let tokens = lexer.tokenize(0, part.decode_lossy(), diag_types.DiagnosticBag.new());
+    let mut first = 0;
+    if name is not None {
+        for i in range(len(tokens)) {
+            if start + tokens[i].span[1] == name {
+                first = max(0, i - 1);
+            }
+        }
+    }
+    let out = bytes();
+    for i in range(first, len(tokens)) {
+        let token = tokens[i];
+        let stop = token.span[2];
+        # The last token is the end of the text.
+        if token.span[1] == stop {
+            break;
+        }
+        let next = tokens[min(i + 1, len(tokens) - 1)];
+        let gap = gap_between(part, token, next);
+        # A comma at the end of a line has no place before a bracket.
+        let drops = is_comma(token.kind) and closes(next.kind) and gap == "";
+        if not drops {
+            out.extend(token_text(part, token.span[1], stop));
+        }
+        if next.span[1] < next.span[2] {
+            out.extend(gap);
+        }
+    }
+    return out;
+}

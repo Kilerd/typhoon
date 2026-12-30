@@ -1,5 +1,5 @@
 // Deterministic fault-injection hooks for the identity-locked atomic
-// rewrite path, and for the listing of a directory. Compiled only under
+// rewrite path, and for reads that others may race. Compiled only under
 // `#[cfg(test)]`; release builds use the stubs in the parent module.
 
 use std::cell::RefCell;
@@ -17,6 +17,7 @@ pub(crate) enum HookPoint {
     AfterFirstReadChunk,
     BeforeRename,
     AfterOpenListDir,
+    AfterStatProbe,
 }
 
 /// Program the deterministic outcome of the very first `fstat` on a
@@ -40,6 +41,7 @@ pub(crate) struct Hooks {
     pub after_first_read_chunk: Option<Hook>,
     pub before_rename: Option<Hook>,
     pub after_open_list_dir: Option<Hook>,
+    pub after_stat_probe: Option<Hook>,
     pub candidate_name: Option<Vec<u8>>,
     pub inject_close_error: Option<libc::c_int>,
     pub first_fstat: Option<FirstFstatInjection>,
@@ -65,6 +67,7 @@ pub(crate) fn set_hook(point: HookPoint, hook: Hook) {
             HookPoint::AfterFirstReadChunk => h.after_first_read_chunk = Some(hook),
             HookPoint::BeforeRename => h.before_rename = Some(hook),
             HookPoint::AfterOpenListDir => h.after_open_list_dir = Some(hook),
+            HookPoint::AfterStatProbe => h.after_stat_probe = Some(hook),
         }
     });
 }
@@ -190,6 +193,7 @@ pub(crate) fn fire(which: &'static str) {
             "after_first_read_chunk" => &mut h.after_first_read_chunk,
             "before_rename" => &mut h.before_rename,
             "after_open_list_dir" => &mut h.after_open_list_dir,
+            "after_stat_probe" => &mut h.after_stat_probe,
             _ => return,
         };
         if let Some(f) = slot.as_mut() {

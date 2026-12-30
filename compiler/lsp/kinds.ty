@@ -1,0 +1,47 @@
+# The numbers by which the protocol says what a name stands for, and what a client that does
+# not know one of them gets instead.
+
+# What a name in an outline is, a `SymbolKind` of the protocol.
+pub const MODULE: int = 2;
+pub const METHOD: int = 6;
+pub const FIELD: int = 8;
+pub const ENUM: int = 10;
+pub const INTERFACE: int = 11;
+pub const FUNCTION: int = 12;
+pub const CONSTANT: int = 14;
+pub const OBJECT: int = 19;
+pub const ENUM_MEMBER: int = 22;
+pub const STRUCT: int = 23;
+
+const NAMESPACE: int = 3;
+const CLASS: int = 5;
+
+# The kinds that a client says it knows. It knows those of the first version of the protocol
+# in any case, which are the ones up to 18, so that is what it gets for another one.
+pub struct Kinds {
+    listed: set<int>
+}
+
+impl Kinds {
+    pub fn new(listed: list<int>) -> Self {
+        let known: set<int> = set();
+        for kind in listed {
+            known.add(kind);
+        }
+        return Kinds(listed=known);
+    }
+
+    # What the client is told about a `kind` of name in an outline.
+    pub fn symbol(self, kind: int) -> int {
+        if kind in self.listed {
+            return kind;
+        }
+        if kind == STRUCT {
+            return CLASS;
+        }
+        if kind == ENUM_MEMBER {
+            return ENUM;
+        }
+        return if kind == OBJECT { NAMESPACE } else { kind };
+    }
+}

@@ -52,37 +52,54 @@ pub trait StructPass {
 impl StructPass for Checker {
     # Every struct, union and enum of `module` in order, each with its derived traits and
     # the `impl` blocks for it. The traits must be registered already.
+    #
+    # There are none if an editor has no room for them: some would be without the methods of
+    # their traits, which nobody is to see.
     fn lower_types(self, module: Module) -> list<TypeDef> {
-        let names = TypeNames.new();
-        for item in module.items {
-            match item {
-                Item.Struct(decl) => {
-                    names.add(self.decl_key(decl.name), TypeDecl.Struct(decl));
-                }
-                Item.Enum(decl) => { names.add(self.decl_key(decl.name), TypeDecl.Enum(decl)); }
-                _ => {}
-            }
-        }
-        let pending = [start_type(self, decl, names) for decl in names.decls];
-        for item in module.items {
-            match item {
-                Item.Impl(decl) => {
-                    let index = impl_target(self, decl, names);
-                    if index is not None {
-                        add_block(self, pending[index], decl, names);
-                    }
-                }
-                _ => {}
-            }
-        }
-        return [entry.def for entry in pending];
+        let pending = gather_types(self, module);
+        return if self.types.is_spent() { [] } else { [entry.def for entry in pending] };
     }
 }
 
-# The record of a type before its `impl` blocks: its fields or variants, the traits of
-# every pure `enum`, and the ones it derives.
-fn start_type(c: Checker, decl: TypeDecl, names: TypeNames) -> Pending {
-    let pending = Pending.new(decl);
+# The records of the types that `lower_types` returns, as far as there is room for them.
+pub fn gather_types(c: Checker, module: Module) -> list<Pending> {
+    let names = TypeNames.new();
+    for item in module.items {
+        match item {
+            Item.Struct(decl) => { names.add(c.decl_key(decl.name), TypeDecl.Struct(decl)); }
+            Item.Enum(decl) => { names.add(c.decl_key(decl.name), TypeDecl.Enum(decl)); }
+            _ => {}
+        }
+    }
+    let pending: list<Pending> = [];
+    for index in range(len(names.decls)) {
+        if c.types.is_spent() {
+            return pending;
+        }
+        pending.append(start_type(c, index, names));
+    }
+    for item in module.items {
+        if c.types.is_spent() {
+            break;
+        }
+        match item {
+            Item.Impl(decl) => {
+                let index = impl_target(c, decl, names);
+                if index is not None {
+                    add_block(c, pending[index], decl, names);
+                }
+            }
+            _ => {}
+        }
+    }
+    return pending;
+}
+
+# The record of the type `index` of `names` before its `impl` blocks: its fields or variants,
+# the traits of every pure `enum`, and the ones it derives.
+fn start_type(c: Checker, index: int, names: TypeNames) -> Pending {
+    let decl = names.decls[index];
+    let pending = Pending.new(decl, names.keys[index]);
     match decl {
         TypeDecl.Struct(written) => {
             for field in written.fields {
@@ -230,13 +247,14 @@ fn add_inherent(c: Checker, pending: Pending, decl: ImplDecl, params: list<Gener
             operator_needs_self(c, method);
             continue;
         }
-        add_method(c, pending, method, params, Origin.Inherent(has_receiver), None);
+        let _ = add_method(c, pending, method, params, Origin.Inherent(has_receiver), None);
     }
 }
 
 # Adds the methods of an `impl Trait for S` block of the trait `id`, and the default
-# ones of the trait that it leaves out.
-fn add_trait(
+# ones of the trait that it leaves out. Nothing if an editor has no room for the latter:
+# a few types may well adopt thousands of them each.
+pub fn add_trait(
     c: Checker,
     pending: Pending,
     decl: ImplDecl,
@@ -244,15 +262,29 @@ fn add_trait(
     trait_ident: Ident,
     params: list<GenericParam>,
 ) {
+    let declared = c.traits.infos[id].methods;
+    if c.types.room is not None {
+        let mut adopted = 0;
+        for info in declared {
+            if not names_method(decl.methods, info.decl.name.as_str()) {
+                adopted += 1;
+            }
+        }
+        if not c.types.take_slots(adopted) {
+            return;
+        }
+    }
     pending.blocks.append(TraitBlock(trait_id=id, header=decl.header_span()));
     pending.def.traits.append(TraitImpl(trait_id=id, span=trait_ident.span));
-    let declared = c.traits.infos[id].methods;
     for method in decl.methods {
         if c.reject_reserved_aug_dunder(method.name) {
             continue;
         }
-        if in_trait(c, method, id, declared, decl) {
-            add_method(c, pending, method, params, Origin.Trait(id), id);
+        let implemented = in_trait(c, method, id, declared, decl);
+        if implemented is not None {
+            if add_method(c, pending, method, params, Origin.Trait(id), id) {
+                c.note_implements(method.name, implemented.decl.name);
+            }
         }
     }
     for info in declared {
@@ -266,7 +298,7 @@ fn add_trait(
         let origin = if info.has_body { Origin.Default(id) } else { Origin.Required(id) };
         let member = Member(name=name, span=trait_ident.span, origin=origin);
         if structs_members.add_member(c, pending, member) and info.has_body {
-            c.record_member(method, pending.def.decl, id);
+            c.record_member(method, pending.def.decl, pending.key, id);
             pending.def.methods.append(MethodDecl(decl=method, params=params));
         }
     }
@@ -282,7 +314,7 @@ fn names_method(methods: list<FnDecl>, name: str) -> bool {
 }
 
 # Adds a written function to the struct, unless its name is taken. `via` is the trait
-# it implements a method of.
+# it implements a method of. Returns whether it did.
 fn add_method(
     c: Checker,
     pending: Pending,
@@ -290,12 +322,14 @@ fn add_method(
     params: list<GenericParam>,
     origin: Origin,
     via: int | None,
-) {
+) -> bool {
     let member = Member(name=method.name.as_str(), span=method.name.span, origin=origin);
-    if structs_members.add_member(c, pending, member) {
-        c.record_member(method, pending.def.decl, via);
-        pending.def.methods.append(MethodDecl(decl=method, params=params));
+    if not structs_members.add_member(c, pending, member) {
+        return False;
     }
+    c.record_member(method, pending.def.decl, pending.key, via);
+    pending.def.methods.append(MethodDecl(decl=method, params=params));
+    return True;
 }
 
 # Reports a `self` parameter anywhere but first.
@@ -401,19 +435,25 @@ fn report_no_trait(c: Checker, name: Ident, names: TypeNames) {
     c.error(diag);
 }
 
-# Whether `method`, written in the block `decl`, is one of the methods `declared` by the
-# trait `id`, reporting one that is not.
+# The one of the methods `declared` by the trait `id` that `method` is, which is written in the
+# block `decl`; `None` after reporting one that is not.
 fn in_trait(
     c: Checker,
     method: FnDecl,
     id: int,
     declared: list<TraitMethodInfo>,
     decl: ImplDecl,
-) -> bool {
+) -> TraitMethodInfo | None {
     let name = method.name.as_str();
     let trait_name = c.trait_name(id);
-    let known = [info.decl.name.as_str() for info in declared];
-    if name not in known {
+    let mut found: TraitMethodInfo | None = None;
+    for info in declared {
+        if found is None and info.decl.name.as_str() == name {
+            found = info;
+        }
+    }
+    if found is None {
+        let known = [info.decl.name.as_str() for info in declared];
         let diag = diag_types.Diagnostic.error(
             f"`{name}` is not a method of the trait `{trait_name}`",
         );
@@ -427,7 +467,7 @@ fn in_trait(
         let target = decl.target_name.text();
         diag.add_note(f"a method of `{target}` that is not part of `{trait_name}` belongs in `impl {target} {{ ... }}`");
         c.error(diag);
-        return False;
+        return None;
     }
     if not method.is_method() {
         let diag = diag_types.Diagnostic.error(
@@ -436,7 +476,7 @@ fn in_trait(
         diag.add_label(receiver_span(method), "expected `self` here");
         diag.add_note("see DESIGN.md section 3.11");
         c.error(diag);
-        return False;
+        return None;
     }
-    return True;
+    return found;
 }

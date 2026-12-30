@@ -1,0 +1,403 @@
+# Self-tests of the language server: requests that wait. Each has exactly one answer, whatever
+# comes in between, and nobody waits for ever.
+
+import lsp.json;
+import lsp.positions.Position;
+import lsp.protocol;
+import lsp.protocol.RequestId;
+import lsp.references.References;
+import lsp.tasks;
+import lsp.tasks.Task;
+import lsp.tasks.TaskQueue;
+import lsp.tasks.TaskWork;
+import lsp.tasks.Turn;
+import lsp.tasks.Turns;
+import lsp.tests_play.Play;
+import lsp.tests_play.body;
+import lsp.tests_play.importing;
+import lsp.tests_play.int_at;
+import lsp.tests_play.start;
+import lsp.tests_play.start_in;
+import lsp.tests_support.Files;
+import lsp.tests_support.Random;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+
+const EMPTY: str = "fn main() {}\n";
+
+# ---- Turns ----
+
+# Who gets the next `count` turns, if there always is something to do for each letter of
+# `ready`: `r` for a root, `i` for input, `t` for a task.
+fn turns(ready: str, count: int) -> str {
+    let state = Turns.new();
+    let has_tasks = "t" in ready;
+    let mut out = "";
+    for _ in range(count) {
+        let mut done: Turn | None = None;
+        let mut letter = "-";
+        for turn in state.order(has_tasks) {
+            let wanted = match turn {
+                Turn.Root => { "r" }
+                Turn.Input => { "i" }
+                Turn.Task => { "t" }
+            };
+            if wanted in ready {
+                done = turn;
+                letter = wanted;
+                break;
+            }
+        }
+        state.done(done, has_tasks);
+        out = f"{out}{letter}";
+    }
+    return out;
+}
+
+fn test_turns() {
+    check_text(turns("", 3), "---", "nothing to do");
+    check_text(turns("r", 3), "rrr", "roots alone");
+    check_text(turns("ri", 6), "ririri", "a root, and one message after it");
+    check_text(turns("rt", 6), "rtrtrt", "a root, and one step after it");
+    let many = "".join(["i" for _ in range(tasks.MAX_INPUTS)]);
+    check_text(turns("it", 67), f"{many}t{many}ti", "a task waits for a limited number of messages");
+    check_text(turns("rit", 69), f"r{many}tr{many}tr{many}"[:69], "and so do the roots");
+    # The first message, that nobody waited for, may be the one that brings a task.
+    let state = Turns.new();
+    state.done(Turn.Input, False);
+    check_int(state.inputs, 0, "messages while nobody waited");
+    state.done(Turn.Input, True);
+    state.done(Turn.Input, True);
+    check_int(state.inputs, 2, "messages in a row");
+    state.done(Turn.Task, True);
+    check_int(state.inputs, 0, "after a step");
+}
+
+# ---- The queue ----
+
+fn number(id: int) -> RequestId {
+    return RequestId.Num(id);
+}
+
+fn waiting(id: RequestId) -> Task {
+    return Task.new(id, "file:///a.ty", Position(line=0, character=0), work());
+}
+
+fn work() -> TaskWork {
+    return TaskWork.References(References.new(True, False));
+}
+
+fn show_id(id: RequestId | None) -> str {
+    match id {
+        None => { return "null"; }
+        RequestId.Num(number) => { return f"{number}"; }
+        RequestId.Text(text) => { return f"t{text[:10]}"; }
+    }
+}
+
+# `7:null` or `7:-32800` for an answer to 7, and nothing for any other message.
+fn show_answer(message: str) -> str | None {
+    let value = json.parse(message).expect("a message that this server wrote");
+    if value.field("method") is not None {
+        return None;
+    }
+    let written = value.field("id");
+    let id = if written is None { "?" } else { show_id(protocol.read_id(written)) };
+    let code = int_at(value, ["error", "code"]);
+    return if code == "-" { f"{id}:ok" } else { f"{id}:{code}" };
+}
+
+fn answers(outbox: list<str>) -> str {
+    let out: list<str> = [];
+    for message in outbox {
+        let shown = show_answer(message);
+        if shown is not None {
+            out.append(shown);
+        }
+    }
+    outbox.clear();
+    return " ".join(out);
+}
+
+fn repeated(letter: str, count: int) -> str {
+    return "".join([letter for _ in range(count)]);
+}
+
+fn test_queue() {
+    let queue = TaskQueue.new();
+    let out: list<str> = [];
+    queue.add(waiting(number(1)), None, out);
+    queue.add(waiting(RequestId.Text("1")), None, out);
+    check_text(answers(out), "", "a number and a text are two names");
+    # An `id` that waits comes before anything else that is wrong, and one that is too long
+    # before what is asked for.
+    let long = repeated("x", tasks.MAX_ID + 1);
+    queue.add(waiting(number(1)), "no", out);
+    queue.add(waiting(RequestId.Text("1")), None, out);
+    queue.add(waiting(RequestId.Text(long)), "no", out);
+    check_true("more than 1000 bytes" in out[2], "why it is refused");
+    check_text(answers(out), "1:-32600 t1:-32600 txxxxxxxxxx:-32803", "refused");
+    queue.add(waiting(RequestId.Text(long[:tasks.MAX_ID])), None, out);
+    for i in range(2, tasks.MAX_TASKS - 1) {
+        queue.add(waiting(number(i)), None, out);
+    }
+    check_int(len(queue.items), tasks.MAX_TASKS, "all of them wait");
+    check_text(answers(out), "", "nobody is answered yet");
+    queue.add(waiting(number(1)), "no", out);
+    queue.add(waiting(number(100)), "no", out);
+    queue.add(waiting(number(100)), None, out);
+    check_true("no" in out[1] and "too many requests" in out[2], "what comes first");
+    check_text(answers(out), "1:-32600 100:-32803 100:-32803", "there is no more room");
+    # What a task had is given up, also by whoever still has it.
+    let first = queue.items[0];
+    queue.cancel(RequestId.Text("0"), out);
+    queue.cancel(number(100), out);
+    check_text(answers(out), "", "nobody has these names");
+    queue.cancel(number(1), out);
+    check_text(answers(out), "1:-32800", "one that is taken back");
+    check_text(f"{show_id(first.id)} {first.uri}", "0 ", "what is left of a task that is gone");
+    let is_done = match first.work {
+        TaskWork.Done => { True }
+        _ => { False }
+    };
+    check_true(is_done, "and its work");
+    check_text(show_id(queue.items[0].id), "t1", "who is the first now");
+    queue.fail_all(protocol.CONTENT_MODIFIED, "changed", out);
+    check_int(len(out), tasks.MAX_TASKS - 1, "one answer for each of the others");
+    check_true(queue.is_empty(), "nobody waits any more");
+}
+
+# ---- Steps ----
+
+# A client asks about a keyword in `a.ty`, which takes one step more than any answer does.
+fn ask(play: Play, id: int) {
+    let task = Task.new(number(id), play.uri("a.ty"), Position(line=0, character=0), work());
+    play.session.tasks.add(task, None, play.session.outbox);
+}
+
+# Does steps until nobody waits, and shows the answers and how many steps it took.
+fn finished(play: Play) -> str {
+    let mut steps = 0;
+    while not play.session.tasks.is_empty() {
+        check_true(steps < 200, "a task that never ends");
+        let _ = play.session.step_task(0);
+        steps += 1;
+    }
+    return f"{answers(play.session.outbox)} after {steps}";
+}
+
+const NAMES: str = "a b c d e f g h i j";
+
+# As many programs, which all import `u.ty`. The first one is open.
+fn programs(files: Files, count: int) -> Result<Play, str> {
+    files.write("u.ty", body("return"))?;
+    let names = [f"{name}.ty" for name in NAMES[:2 * count - 1].split(" ")];
+    for name in names {
+        files.write(name, importing("u"))?;
+    }
+    let play = start(files, names);
+    play.put("a.ty", 1, importing("u"));
+    let _ = answers(play.session.outbox);
+    return Ok(play);
+}
+
+# One step looks for the entries, one each checks a program, one finds nothing left to do, and
+# one asks a program about the name, and one answers. What was found is told on the way.
+fn all_dirty(files: Files) -> Result<None, str> {
+    let play = programs(files, 10)?;
+    ask(play, 1);
+    let _ = play.session.step_task(0);
+    want(play.session.jobs.roots.values()[0].dirty, "nothing is checked by the first step")?;
+    want_text(finished(play), "1:ok after 13", "all ten are to be checked")?;
+    want(play.session.jobs.is_idle(), "nothing is left to check")?;
+    ask(play, 2);
+    ask(play, 3);
+    want_text(finished(play), "2:ok 3:ok after 8", "nothing is to be checked")?;
+    return Ok(None);
+}
+
+# What the client tells makes every request that waits pointless, but not what it only seems
+# to tell.
+fn overtaken(files: Files) -> Result<None, str> {
+    let play = programs(files, 2)?;
+    let _ = play.told();
+    let session = play.session;
+    let uri = play.uri("a.ty");
+    let text = importing("u");
+    for what in range(7) {
+        ask(play, 1);
+        ask(play, 2);
+        let _ = session.step_task(0);
+        match what {
+            0 => { session.change(uri, 7, text, False, 0); }
+            1 => { session.change(uri, 7, "", False, 0); }
+            2 => { session.close(uri, 0); }
+            3 => { session.close(uri, 0); }
+            # The same version again: it is another document all the same.
+            4 => { session.open(uri, 7, text, False, 0); }
+            5 => { session.close("file:///nowhere.ty", 0); }
+            _ => { session.files_changed(0); }
+        }
+        let expected = if what in [1, 3, 5] { "" } else { "1:-32801 2:-32801" };
+        want_text(answers(session.outbox), expected, f"what waited, {what}")?;
+        let _ = finished(play);
+    }
+    return Ok(None);
+}
+
+# An entry that nobody has told about is there from now on, or another one comes first.
+fn new_entry(files: Files) -> Result<None, str> {
+    files.make(["one/", "two/", "two/both.ty = fn main() { old; }"])?;
+    let play = start_in(files, ["one", "two"], ["both.ty", "late.ty"], True);
+    play.put("a.ty", 1, EMPTY);
+    let _ = play.told();
+    files.write("one/both.ty", "fn main() { new; }")?;
+    files.write("two/late.ty", "fn main() { late; }")?;
+    ask(play, 1);
+    want_text(finished(play), "1:ok after 7", "two programs that are new")?;
+    let session = play.session;
+    want(session.jobs.is_idle(), "both of them are checked")?;
+    let told: list<str> = [];
+    for name in ["one/both.ty", "two/both.ty", "two/late.ty"] {
+        let message = session.ledger.sent.get(play.uri(name), "");
+        let words = [word for word in ["old", "new", "late"] if f"`{word}`" in message];
+        told.append(" ".join([f"{len(words)}"] + words));
+    }
+    return want_text(" ".join(told), "1 new 0 1 late", "what is told about each file");
+}
+
+# Nothing that was found is good any more when a program was checked meanwhile.
+fn checked_meanwhile(files: Files) -> Result<None, str> {
+    let play = programs(files, 1)?;
+    let session = play.session;
+    let _ = play.told();
+    for times in [1, 2, 3] {
+        ask(play, times);
+        for _ in range(times) {
+            while session.tasks.items[0].attempt.revision is None {
+                let _ = session.step_task(0);
+            }
+            let _ = session.check(session.jobs.all()[0], 0);
+            let _ = session.step_task(0);
+        }
+        let shown = if times == 3 { "3:-32803 after 0" } else { f"{times}:ok after 4" };
+        want_text(finished(play), shown, f"it starts again, {times}")?;
+    }
+    return Ok(None);
+}
+
+# Whoever starts again looks for all that has changed, not only where something was checked.
+fn changed_meanwhile(files: Files) -> Result<None, str> {
+    files.make(["u.ty = pub fn f() {}", "v.ty = pub fn f() {}"])?;
+    files.write("a.ty", importing("u"))?;
+    files.write("b.ty", importing("v"))?;
+    let play = start(files, ["a.ty", "b.ty"]);
+    play.put("a.ty", 1, importing("u"));
+    let session = play.session;
+    let _ = play.told();
+    ask(play, 1);
+    let _ = session.step_task(0);
+    let _ = session.step_task(0);
+    files.write("v.ty", "pub fn g() {}")?;
+    let _ = session.check(session.jobs.all()[0], 0);
+    let shown = finished(play);
+    want("has no item `f`" in session.ledger.sent.get(play.uri("b.ty"), ""), "what the other one finds now")?;
+    return want_text(shown, "1:ok after 6", "one more is to be checked");
+}
+
+# Two programs find another text of the same module each time, so each makes the other one
+# wrong.
+fn never_still(files: Files) -> Result<None, str> {
+    let play = programs(files, 2)?;
+    let session = play.session;
+    ask(play, 1);
+    ask(play, 2);
+    let mut steps = 0;
+    while len(session.tasks.items) == 2 {
+        files.write("u.ty", body(f"let a{steps} = 1"))?;
+        want(steps < 100, "a request that is never given up")?;
+        let _ = session.step_task(0);
+        steps += 1;
+    }
+    want_text(answers(session.outbox), "1:-32803", "the first one is given up")?;
+    # Of each attempt: the entries, 2 * 2 + 1 checks, and the one that is too many.
+    want_text(f"{steps}", "21", "after so many steps")?;
+    want_text(finished(play)[:4], "2:ok", "the next one has better luck")?;
+    return Ok(None);
+}
+
+# Everything that can happen to a request, in any order. Every one of them has one answer.
+fn any_order(files: Files, random: Random) -> Result<None, str> {
+    let play = programs(files, 3)?;
+    let session = play.session;
+    let uri = play.uri("a.ty");
+    let asked: list<str> = [];
+    let answered: list<str> = [];
+    let mut version = 1;
+    for i in range(300) {
+        match random.below(12) {
+            0 | 1 | 2 | 3 => {
+                let id = random.below(40);
+                asked.append(f"{id}");
+                ask(play, id);
+            }
+            4 => { session.tasks.cancel(number(random.below(40)), session.outbox); }
+            5 => {
+                version += random.below(2);
+                session.change(uri, version, importing("u"), False, i);
+            }
+            6 => {
+                files.write("u.ty", body(f"let a{random.below(3)} = 1"))?;
+                if random.below(8) == 0 { session.files_changed(i); }
+            }
+            _ => {
+                if not session.tasks.is_empty() { let _ = session.step_task(i); }
+            }
+        }
+        for shown in answers(session.outbox).split(" ") {
+            if shown != "" { answered.append(shown.split(":")[0]); }
+        }
+    }
+    session.tasks.fail_all(protocol.REQUEST_CANCELLED, "the end", session.outbox);
+    for shown in answers(session.outbox).split(" ") {
+        if shown != "" { answered.append(shown.split(":")[0]); }
+    }
+    return want_text(" ".join(sorted(answered)), " ".join(sorted(asked)), "who was answered");
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return all_dirty(files); }
+        1 => { return overtaken(files); }
+        2 => { return new_entry(files); }
+        3 => { return checked_meanwhile(files); }
+        4 => { return changed_meanwhile(files); }
+        5 => { return never_still(files); }
+        _ => { return any_order(files, Random(state=20270104 + test)); }
+    }
+}
+
+pub fn run_lsp_task_self_test() {
+    test_turns();
+    test_queue();
+    let labels = [
+        "a request while nothing is checked yet",
+        "requests that are overtaken",
+        "entries that nobody has told about",
+        "a check in between",
+        "a file that changes in between",
+        "files that change all the time",
+        "requests in any order, 1",
+        "requests in any order, 2",
+        "requests in any order, 3",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}

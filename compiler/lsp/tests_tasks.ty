@@ -1,0 +1,210 @@
+# Asking a session for something that takes several steps, in a self-test.
+
+import std.fs;
+
+import lsp.documents.Document;
+import lsp.json;
+import lsp.json.JsonValue;
+import lsp.positions.LineIndex;
+import lsp.positions.Position;
+import lsp.protocol.RequestId;
+import lsp.references.References;
+import lsp.rename.Rename;
+import lsp.rename_rules;
+import lsp.tasks.Task;
+import lsp.tasks.TaskWork;
+import lsp.tests_play.Play;
+import lsp.tests_play.array_of;
+import lsp.tests_play.int_at;
+import lsp.tests_play.text_at;
+import lsp.tests_support.check_true;
+import lsp.uri as uris;
+
+pub fn uri_of(play: Play, name: str) -> str {
+    return if ":" in name { name } else { play.uri(name) };
+}
+
+# Where the `|` in `mark` is, which is a piece of the document `name` but for that.
+pub fn place_in(play: Play, name: str, mark: str) -> Position {
+    let raw = play.session.docs.by_uri[uri_of(play, name)].text.encode();
+    let at = raw.find(mark.replace("|", "").encode());
+    check_true(at >= 0, f"there is `{mark}` in {name}");
+    return LineIndex.new(raw).position(at + mark.encode().find(b"|"));
+}
+
+# Lets a request about that place wait.
+pub fn ask_uses(play: Play, name: str, mark: str, with_declaration: bool, with_std: bool, id: int = 1) {
+    let asked = TaskWork.References(References.new(with_declaration, with_std));
+    let task = Task.new(RequestId.Num(id), uri_of(play, name), place_in(play, name, mark), asked);
+    play.session.tasks.add(task, None, play.session.outbox);
+}
+
+# Does steps until the first request is at `stage`, and has not begun with that. With each step the
+# server checks one program at most, and it checks each of them twice, looks into it once, and
+# compares it once.
+pub fn step_until(play: Play, stage: str) {
+    let session = play.session;
+    for _ in range(5 * len(session.jobs.roots) + 20) {
+        check_true(not session.tasks.is_empty(), f"a request that is over before it is at {stage}");
+        if is_at(play, stage) {
+            return;
+        }
+        let _ = session.step_task(0);
+    }
+    check_true(False, f"a request that never gets to {stage}: it is at {session.tasks.items[0].work.stage()}");
+}
+
+# Whether the first request is at `stage`, and what it was told is still right.
+pub fn is_at(play: Play, stage: str) -> bool {
+    let first = play.session.tasks.items[0];
+    let revision = first.attempt.revision;
+    if revision is None {
+        return False;
+    }
+    return revision == play.session.jobs.revision and first.work.stage().endswith(f" {stage}");
+}
+
+# Does steps until nobody waits. Returns the answer to the last request.
+pub fn answer_of(play: Play) -> JsonValue {
+    let session = play.session;
+    let mut steps = 0;
+    while not session.tasks.is_empty() {
+        check_true(steps < 1000, "a request that never ends");
+        let _ = session.step_task(0);
+        steps += 1;
+    }
+    let mut last = JsonValue.Null;
+    for message in session.outbox {
+        let value = json.parse(message).expect("a message that this server wrote");
+        if value.field("id") is not None {
+            last = value;
+        }
+    }
+    session.outbox.clear();
+    return last;
+}
+
+# What is in the file with the URI `uri` now.
+fn text_at_uri(play: Play, uri: str) -> str {
+    let known = play.session.docs.by_uri.get(uri);
+    if known is not None {
+        return known.text;
+    }
+    let std = uris.std_name(uri);
+    if std is not None {
+        let source = play.session.std_sources.source_of(std);
+        return if source is None { "" } else { source };
+    }
+    let path = uris.to_path(uri).expect("a path");
+    let text = fs.read_text(path);
+    return if text is Err { "" } else { text };
+}
+
+# `name` for a URI below the directory of the test.
+pub fn short(play: Play, uri: str) -> str {
+    return uri.replace(play.uri(""), "");
+}
+
+# `a.ty 3:9 x`, counted from 1, with what is there.
+pub fn show_place(play: Play, uri: str, range: JsonValue) -> str {
+    let ends: list<tuple<str, str>> = [];
+    for end in ["start", "end"] {
+        ends.append((int_at(range, [end, "line"]), int_at(range, [end, "character"])));
+    }
+    let raw = text_at_uri(play, uri).encode();
+    let lines = LineIndex.new(raw);
+    let offsets: list<int> = [];
+    for end in ends {
+        let at = Position(line=int.parse(end[0]).expect("a line"), character=int.parse(end[1]).expect("a column"));
+        offsets.append(lines.offset(at));
+    }
+    let first = lines.position(offsets[0]);
+    let what = raw[offsets[0]:offsets[1]].decode_lossy();
+    return f"{short(play, uri)} {first.line + 1}:{first.character + 1} {what}";
+}
+
+# The answer: `-` for nothing, `! WHY` for an error, or each place as in `show_place`.
+pub fn show_uses(play: Play, answer: JsonValue) -> str {
+    let error = answer.at(["error", "message"]);
+    if error is not None {
+        return f"! {json.text_of(error)}";
+    }
+    let result = answer.field("result");
+    if result is None {
+        return "?";
+    }
+    match result {
+        JsonValue.Null => { return "-"; }
+        _ => {}
+    }
+    let out: list<str> = [];
+    for item in array_of(answer, ["result"]) {
+        let range = item.field("range");
+        out.append(show_place(play, text_at(item, ["uri"]), if_there(range)));
+    }
+    return "\n".join(out);
+}
+
+fn if_there(value: JsonValue | None) -> JsonValue {
+    return if value is None { JsonValue.Null } else { value };
+}
+
+# Where the name at `mark` in `name` is used, and where it is declared.
+pub fn uses(play: Play, name: str, mark: str) -> str {
+    ask_uses(play, name, mark, True, True);
+    return show_uses(play, answer_of(play));
+}
+
+# ---- Names that change ----
+
+# Lets a request wait that asks to call the name there `new_name`.
+pub fn ask_rename(play: Play, name: str, mark: str, new_name: str, with_versions: bool, id: int = 1) {
+    let asked = TaskWork.Rename(Rename.new(new_name, with_versions));
+    let task = Task.new(RequestId.Num(id), uri_of(play, name), place_in(play, name, mark), asked);
+    play.session.tasks.add(task, rename_rules.bad_name(new_name), play.session.outbox);
+}
+
+# Adds the edits of one file, each as in `show_place`, and with the new text if that is not
+# `new_name`.
+fn show_edits(play: Play, uri: str, edits: list<JsonValue>, new_name: str, out: list<str>) {
+    for edit in edits {
+        let text = text_at(edit, ["newText"]);
+        let more = if text == new_name { "" } else { f" -> {text}" };
+        let range = if_there(edit.field("range"));
+        out.append(f"{show_place(play, uri, range)}{more}");
+    }
+}
+
+# The answer to such a request: `! WHY` for an error, or each edit. With the versions of the
+# documents there is a line `a.ty@3` before those of a file, or `a.ty@null`.
+pub fn show_renamed(play: Play, answer: JsonValue, new_name: str) -> str {
+    let error = answer.at(["error", "message"]);
+    if error is not None {
+        return f"! {json.text_of(error)}";
+    }
+    let out: list<str> = [];
+    let changes = answer.at(["result", "changes"]);
+    if changes is not None {
+        match changes {
+            JsonValue.Object(files) => {
+                for uri in files {
+                    show_edits(play, uri, array_of(files[uri], []), new_name, out);
+                }
+            }
+            _ => { out.append("?"); }
+        }
+    }
+    for file in array_of(answer, ["result", "documentChanges"]) {
+        let uri = text_at(file, ["textDocument", "uri"]);
+        let version = int_at(file, ["textDocument", "version"]).replace("?", "null");
+        out.append(f"{short(play, uri)}@{version}");
+        show_edits(play, uri, array_of(file, ["edits"]), new_name, out);
+    }
+    return "\n".join(out);
+}
+
+# What changes when the name at `mark` in `name` is to be `new_name`.
+pub fn renamed(play: Play, name: str, mark: str, new_name: str) -> str {
+    ask_rename(play, name, mark, new_name, False);
+    return show_renamed(play, answer_of(play), new_name);
+}

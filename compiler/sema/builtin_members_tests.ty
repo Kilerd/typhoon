@@ -1,0 +1,284 @@
+# Self-tests of the table of what the builtin types have, `sema.builtin_members`. The checker
+# has the last word: it takes a use of everything that is there, and knows nothing that is not.
+
+import std.env;
+import std.fs;
+
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import diag.types.Diagnostic;
+import lexer.mod as lexer;
+import lexer.token.TokenKind;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.builtin_members;
+import sema.builtin_members.Builtin;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as tests;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.state_traits.BuiltinTrait;
+import stdsrc.mod.StdSources;
+
+# What has something, with the type of a `v` that has it, and what the letters in the
+# signatures stand for.
+fn owners() -> list<tuple<str, str, str, str>> {
+    return [
+        ("str", "str", "", ""),
+        ("bytes", "bytes", "", ""),
+        ("float", "float", "", ""),
+        ("list", "list<int>", "T", "int"),
+        ("dict", "dict<str, int>", "K,V", "str,int"),
+        ("set", "set<int>", "T", "int"),
+        ("Result", "Result<int, str>", "T,E", "int,str"),
+        ("enum", "Color", "V", "int"),
+        ("type int", "int", "", ""),
+        ("type float", "float", "", ""),
+        ("type enum", "Color", "V,Self", "int,Color"),
+    ];
+}
+
+const COLOR: str = "enum Color: int { Red = 1, Blue = 2 }\n";
+
+# What the checker says about a program, which must load.
+fn mistakes(text: str, std: StdSources) -> list<Diagnostic> {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries([("main.ty", text)]));
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, SourceMap.new(), diags).expect("a program");
+    tests.check_true(diags.is_empty(), f"it loads: {text}");
+    let options = CheckOptions(mode=ImportMode.Program, needs_main=False, index=None);
+    let _ = pipeline.check_modules(modules, std, diags, options);
+    return diags.items;
+}
+
+fn is_letter(b: int) -> bool {
+    return b >= 0x41 and b <= 0x5A or b >= 0x61 and b <= 0x7A or b == 0x5F;
+}
+
+# `ty` with each word that is one of `letters` replaced by the one of `types` in its place.
+fn replaced(ty: str, letters: str, types: str) -> str {
+    let (from_, to) = (letters.split(","), types.split(","));
+    let raw = ty.encode();
+    let out = bytes();
+    let mut start = 0;
+    for at in range(len(raw) + 1) {
+        if at < len(raw) and is_letter(raw[at]) {
+            continue;
+        }
+        let word = raw[start:at].decode_lossy();
+        let mut shown = word;
+        for i in range(len(from_)) {
+            if word == from_[i] and word != "" {
+                shown = to[i];
+            }
+        }
+        out.extend(shown);
+        if at < len(raw) {
+            out.append(raw[at]);
+        }
+        start = at + 1;
+    }
+    return out.decode_lossy();
+}
+
+# The types of the parameters in `signature`, unless one of them is more than a type.
+fn parameters(signature: str) -> list<str> | None {
+    let types: list<str> = [];
+    let (open, close) = (signature.find("("), signature.find(")"));
+    if signature[open:close].find(" | ") >= 0 or signature[open:close].find("=") >= 0 {
+        return None;
+    }
+    for part in signature[open + 1:close].split(", ") {
+        if part != "" {
+            types.append(part[part.find(": ") + 2:]);
+        }
+    }
+    return types;
+}
+
+# The programs that use `member` of `owner`: its sample, and what its signature says.
+fn uses(owner: tuple<str, str, str, str>, member: Builtin) -> list<str> {
+    let (of, ty, letters, types) = owner;
+    let signature = member.signature;
+    let mut result = "";
+    let (arrow, colon) = (signature.find(" -> "), signature.find(": "));
+    if arrow >= 0 {
+        result = f"let r: {replaced(signature[arrow + 4:], letters, types)} = ";
+    } else if not signature.startswith("fn ") {
+        result = f"let r: {replaced(signature[colon + 2:], letters, types)} = ";
+    }
+    let programs = [f"fn f(v: {ty}) {{ {result}{member.sample}; }}"];
+    let params = parameters(signature);
+    if params is not None and signature.startswith("fn ") {
+        let mut declared = f"v: {ty}";
+        let given: list<str> = [];
+        if params is not None {
+            for i in range(len(params)) {
+                declared += f", a{i}: {replaced(params[i], letters, types)}";
+                given.append(f"a{i}");
+            }
+        }
+        let base = if of.startswith("type ") { ty } else { "v" };
+        let call = f"{base}.{member.name}(" + ", ".join(given) + ")";
+        programs.append(f"fn f({declared}) {{ {result}{call}; }}");
+    }
+    return programs;
+}
+
+# What is wrong with `member` of `owner`: the checker must take it as it is described.
+fn wrong_member(owner: tuple<str, str, str, str>, member: Builtin, std: StdSources) -> list<str> {
+    let wrong: list<str> = [];
+    for text in uses(owner, member) {
+        for found in mistakes(COLOR + text, std) {
+            wrong.append(f"{text}: {found.message}");
+        }
+    }
+    return wrong;
+}
+
+# How something is written that `of` may have, with `NAME` for what it is called.
+fn forms(of: str, ty: str) -> list<str> {
+    if of.startswith("type ") {
+        return [f"fn f() {{ {ty}.NAME(); }}"];
+    }
+    return [f"fn f(v: {ty}) {{ v.NAME(); }}", f"fn f(v: {ty}) {{ let x = v.NAME; }}"];
+}
+
+# Where the checker says something else about a name that `of` has not, and what.
+fn other_answer(of: str, name: str) -> str | None {
+    match of {
+        # It does not look at the name.
+        "type int" => { return "the builtin `int` can only be called"; }
+        "type float" => { return "the builtin `float` can only be called"; }
+        _ => {}
+    }
+    if of == "enum" and builtin_members.has("type enum", name) {
+        return f"`{name}` is an associated function of `Color`, not a method";
+    }
+    if of == "type enum" and builtin_members.has("enum", name) {
+        return f"property `{name}` must be accessed on a value of enum `Color`, not the type";
+    }
+    return None;
+}
+
+# What is wrong if `of` has nothing called `name`: the checker must know nothing of it either,
+# and say so once, where it is written. Anything else that it says shows that it does.
+fn wrong_absence(of: str, ty: str, name: str, std: StdSources) -> list<str> {
+    let wrong: list<str> = [];
+    for form in forms(of, ty) {
+        let text = COLOR + form.replace("NAME", name);
+        let at = COLOR.byte_len() + form.find("NAME");
+        let found = mistakes(text, std);
+        let mut is_unknown = len(found) == 1;
+        let other = other_answer(of, name);
+        for diag in found {
+            let mut is_there = diag.labels[0].span == (0, at, at + name.byte_len());
+            let mut says_so = diag.message == other;
+            is_there = is_there or says_so;
+            for reason in [" has no method `", " has no field `", " has no associated function `"] {
+                says_so = says_so or f"{reason}{name}`" in diag.message;
+            }
+            is_unknown = is_unknown and is_there and says_so;
+        }
+        if not is_unknown {
+            wrong.append(form.replace("NAME", name) + f": {[diag.message for diag in found]}");
+        }
+    }
+    return wrong;
+}
+
+fn is_name(text: str) -> bool {
+    let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
+    match tokens[0].kind {
+        TokenKind.Ident(name) => { return name == text; }
+        _ => { return False; }
+    }
+}
+
+# Every string in the sources of the checker that could be a name. It has no other way to know
+# one than to compare it, so all that it knows are among them.
+fn vocabulary() -> list<str> {
+    let words: set<str> = set();
+    for path in tests.programs_in("compiler/sema") {
+        if path.find("tests") >= 0 {
+            continue;
+        }
+        let text = fs.read_text(path).expect(path);
+        for token in lexer.tokenize(0, text, diag_types.DiagnosticBag.new()) {
+            match token.kind {
+                TokenKind.Str(word) => {
+                    # `(3).__lt__(4)` is an operator, and no member of `int`.
+                    if is_name(word) and BuiltinTrait.from_method(word) is None {
+                        words.add(word);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    return sorted(words);
+}
+
+fn test_members() {
+    let std = StdSources.production();
+    let mut count = 0;
+    for owner in owners() {
+        let members = builtin_members.members_of(owner[0]);
+        tests.check_true(len(members) > 0, f"{owner[0]} has something");
+        for member in members {
+            tests.check_lines(wrong_member(owner, member, std), [], f"{member.name} of {owner[0]}");
+            tests.check_true(builtin_members.has(owner[0], member.name), f"{owner[0]} has {member.name}");
+            count += 1;
+        }
+    }
+    tests.check_true(count == 47, f"{count} members");
+    tests.check_true(not builtin_members.has("list", "sort"), "a list has no `sort`");
+    tests.check_true(not builtin_members.has("int", "parse"), "an `int` has nothing");
+}
+
+# What the tests above would find: a member that there is not, one with another result, and one
+# that is missing.
+fn test_that_it_is_seen() {
+    let std = StdSources.production();
+    let list_ = owners()[3];
+    for wrong in [
+        Builtin(name="sort", signature="fn sort()", sample="v.sort()"),
+        Builtin(name="pop", signature="fn pop() -> str", sample="v.pop()"),
+        Builtin(name="append", signature="fn append(value: str)", sample="v.append(1)"),
+    ] {
+        tests.check_true(len(wrong_member(list_, wrong, std)) > 0, f"{wrong.signature} is wrong");
+    }
+    for owner in owners() {
+        for member in builtin_members.members_of(owner[0]) {
+            let wrong = wrong_absence(owner[0], owner[1], member.name, std);
+            tests.check_true(len(wrong) > 0, f"{owner[0]} has {member.name}");
+        }
+    }
+}
+
+# Nothing is missing in the table.
+fn test_nothing_else() {
+    let std = StdSources.production();
+    let words = vocabulary();
+    tests.check_true(len(words) > 150 and "append" in words, f"{len(words)} names");
+    let wrong: list<str> = [];
+    for owner in owners() {
+        for word in words {
+            if not builtin_members.has(owner[0], word) {
+                for found in wrong_absence(owner[0], owner[1], word, std) {
+                    wrong.append(found);
+                }
+            }
+        }
+    }
+    tests.check_lines(wrong, [], "names that the checker knows");
+}
+
+pub fn run() {
+    test_members();
+    test_that_it_is_seen();
+    if env.get("TYPHOON_GC_STRESS") is None and tests.has_sources("the builtin members") {
+        test_nothing_else();
+    }
+}

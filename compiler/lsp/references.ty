@@ -1,0 +1,260 @@
+# Where a name is used, in all programs that are known.
+#
+# The index that hover asks has the names of open files alone, so each program that may use the
+# name is checked again, one with every step. First only the name under the cursor is looked at:
+# what it means says what to look for, and where.
+
+import lsp.answer.Answer;
+import lsp.definition;
+import lsp.documents.Document;
+import lsp.held;
+import lsp.held.Held;
+import lsp.held.Merge;
+import lsp.positions.LineIndex;
+import lsp.positions.Position;
+import lsp.source_text;
+import lsp.trial.Names;
+import lsp.trial.Trial;
+import lsp.trial.TrialResult;
+import lsp.trial.TrialState;
+import lsp.trial.Wanted;
+import lsp.trial.World;
+import lsp.work.Root;
+import sema.query.SymbolKind;
+import sema.query_hunt.parts;
+
+# How far a request is after a step.
+pub union Progress {
+    # There is more to do.
+    Going
+    # The answer can be written.
+    Ready
+    # It cannot be done, and why.
+    Failed(str)
+}
+
+pub enum Stage {
+    # What does the name mean?
+    Locate
+    # Who else uses that?
+    Collect
+    Answer
+}
+
+pub struct References {
+    # Whether the places count where the name is declared.
+    with_declaration: bool
+    # As in `definition.uri_for`.
+    with_std: bool
+    stage: Stage
+    held: Held
+    # What to look for, or `None` if there is no answer.
+    names: Names | None
+    # The root that is asked about the document, by its id.
+    asked: str
+}
+
+impl References {
+    pub fn new(with_declaration: bool, with_std: bool) -> Self {
+        return References(
+            with_declaration=with_declaration,
+            with_std=with_std,
+            stage=Stage.Locate,
+            held=Held.new(),
+            names=None,
+            asked="",
+        );
+    }
+
+    # The same request before anything was done for it.
+    pub fn again(self) -> Self {
+        return References.new(self.with_declaration, self.with_std);
+    }
+
+    # Does the next step for the name at `position` of `document`, about which `root` is asked if
+    # there is one.
+    pub fn step(self, world: World, document: Document, position: Position, root: Root | None) -> Progress {
+        match self.stage {
+            Stage.Locate => {
+                return if root is None { self.give_up() } else { self.locate(world, document, position, root) };
+            }
+            Stage.Collect => { return self.collect(world); }
+            Stage.Answer => { return Progress.Ready; }
+        }
+    }
+
+    # Nobody can say anything about this name.
+    fn give_up(self) -> Progress {
+        self.names = None;
+        self.stage = Stage.Answer;
+        return Progress.Going;
+    }
+
+    fn locate(self, world: World, document: Document, position: Position, root: Root) -> Progress {
+        let raw = document.text.encode();
+        let start = source_text.name_at(raw, LineIndex.new(raw).offset(position));
+        if start is None {
+            return self.give_up();
+        }
+        let found = Trial.new(world, root).run(Wanted.One(document=document, start=start), world.std_sources);
+        if found.is_void() {
+            return self.give_up();
+        }
+        if found.hunt.is_over {
+            return Progress.Failed(held.TOO_MANY);
+        }
+        let targets = [hit.meaning for hit in found.hunt.hits if hit.meaning >= 0];
+        if len(targets) == 0 {
+            return self.give_up();
+        }
+        self.names = names_for(found, targets);
+        self.asked = root.id;
+        self.stage = Stage.Collect;
+        let merge = Merge.new(self.held, found);
+        for target in targets {
+            let place = merge.place_of(target);
+            if place is None {
+                return Progress.Failed(held.TOO_MANY);
+            }
+            self.held.join(place);
+        }
+        return self.follow(world);
+    }
+
+    # Every root is to be looked into that has loaded something that is wanted.
+    fn follow(self, world: World) -> Progress {
+        for place in self.held.grown {
+            if not self.held.add_roots_with(world, parts(place)[0]) {
+                return Progress.Failed(held.TOO_MANY);
+            }
+        }
+        self.held.grown = [];
+        if self.held.is_done() {
+            self.stage = Stage.Answer;
+        }
+        return Progress.Going;
+    }
+
+    fn collect(self, world: World) -> Progress {
+        let names = self.names;
+        let root = self.held.next_root();
+        if names is None {
+            return self.give_up();
+        }
+        if root is None {
+            return self.follow(world);
+        }
+        let found = Trial.new(world, root).run(Wanted.Names(names), world.std_sources);
+        if found.is_void() {
+            if root.id == self.asked {
+                return self.give_up();
+            }
+            world.notes.append(f"{root.label} is left out of an answer: {why(found.state)}");
+            return self.follow(world);
+        }
+        if found.hunt.is_over or not Merge.new(self.held, found).add_all() {
+            return Progress.Failed(held.TOO_MANY);
+        }
+        return self.follow(world);
+    }
+
+    # ---- The answer ----
+
+    # Writes the result for `document`.
+    pub fn write(self, out: Answer, world: World, document: Document) {
+        if self.names is None {
+            out.null();
+            return;
+        }
+        out.begin_array();
+        for file in self.files(world, document) {
+            let lines = LineIndex.new(file.text.encode());
+            for place in file.places {
+                if out.is_over() {
+                    return;
+                }
+                out.begin_object();
+                out.str_at("uri", file.uri);
+                out.range_at("range", lines, place[0], place[1]);
+                out.end_object();
+            }
+        }
+        out.end_array();
+    }
+
+    # The files with a place to show, in the order of their URIs.
+    fn files(self, world: World, document: Document) -> list<Places> {
+        let kept = self.held;
+        let places: dict<int, dict<int, int>> = {};
+        for hit in kept.hits {
+            let (at, meaning, _) = hit;
+            if meaning not in kept.family or at in kept.family and not self.with_declaration {
+                continue;
+            }
+            let (file, start) = parts(at);
+            if file not in places {
+                places[file] = {};
+            }
+            places[file][start] = kept.hits[hit];
+        }
+        let found: dict<str, Places> = {};
+        for file in places {
+            let name = kept.names[file];
+            let text = world.text_of(name);
+            if text is None {
+                continue;
+            }
+            let uri = definition.uri_for(name, text, document, world.docs, self.with_std);
+            if uri is not None {
+                let ends = places[file];
+                let sorted_places = sorted([(start, ends[start]) for start in ends]);
+                found[uri] = Places(uri=uri, text=text, places=sorted_places);
+            }
+        }
+        return [found[uri] for uri in sorted(found.keys())];
+    }
+}
+
+# Places in one file, from the first to the last.
+struct Places {
+    uri: str
+    text: str
+    places: list<tuple<int, int>>
+}
+
+# Why a program has nothing to say.
+fn why(state: TrialState) -> str {
+    return if state == TrialState.Void { "it needs too much room" } else { "it has a mistake" };
+}
+
+# What to look for if one name means `targets`, in the program of `found`.
+fn names_for(found: TrialResult, targets: list<int>) -> Names {
+    let texts: set<str> = set();
+    let places: list<tuple<str, int>> = [];
+    let mut is_exact = True;
+    let mut is_inner = True;
+    for target in targets {
+        let (file, start) = parts(target);
+        places.append((found.name_of(file), start));
+        let kind = found.kind_of(target);
+        # A module is called as its file is, which every program has to say itself.
+        if start > 0 {
+            let raw = found.table.sources.files[file].raw;
+            texts.add(raw[start:source_text.name_end(raw, start)].decode_lossy());
+        }
+        match kind {
+            None | SymbolKind.TypeParam => {}
+            # Another program may have more implementations of the same trait, and which ones
+            # belong together is only known in the end.
+            SymbolKind.Method => { is_exact = False; is_inner = False; }
+            SymbolKind.Struct | SymbolKind.Union | SymbolKind.Enum | SymbolKind.Trait => {
+                texts.add("Self");
+                is_inner = False;
+            }
+            _ => { is_inner = False; }
+        }
+    }
+    # What is declared in a function has no name anywhere else.
+    let only: str | None = if is_inner { places[0][0] } else { None };
+    return Names(texts=[text for text in texts], targets=places, is_exact=is_exact, file=only);
+}

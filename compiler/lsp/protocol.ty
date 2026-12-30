@@ -10,7 +10,14 @@ pub const INVALID_REQUEST: int = -32600;
 pub const METHOD_NOT_FOUND: int = -32601;
 pub const INVALID_PARAMS: int = -32602;
 pub const SERVER_NOT_INITIALIZED: int = -32002;
+# The client has taken the request back, or ends the session.
+pub const REQUEST_CANCELLED: int = -32800;
+# A document or a file has changed since.
+pub const CONTENT_MODIFIED: int = -32801;
+# What was asked for cannot be done, for a reason that is of use to the user.
+pub const REQUEST_FAILED: int = -32803;
 
+@derive(Eq)
 pub union RequestId {
     Num(int)
     Text(str)
@@ -25,7 +32,7 @@ pub union Message {
 }
 
 # A number with a fraction and half of a surrogate pair are no names for a request.
-fn read_id(value: JsonValue) -> RequestId | None {
+pub fn read_id(value: JsonValue) -> RequestId | None {
     let number = value.as_int();
     if number is not None {
         return RequestId.Num(number);

@@ -1,0 +1,93 @@
+# Self-tests of `FrozenProvider`: what a check has read, and nothing else.
+
+import diag.source_map;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.EntryKind;
+import loader.provider.FrozenProvider;
+import loader.provider.NOT_LOADED;
+import loader.provider.SourceProvider;
+import loader.tests.check_eq_str;
+import loader.tests.check_true;
+import stdsrc.mod.StdSources;
+
+fn frozen(main: str) -> FrozenProvider {
+    let texts = {"/w/main.ty": main, "/w/geo.ty": "pub struct Point {}\n", "/lib/b.ty": "pub fn f() {}\n"};
+    let paths = {"/w/main.ty": "/w/main.ty", "/w/geo.ty": "/w/geo.ty", "/w/sub/link.ty": "/lib/b.ty"};
+    return FrozenProvider.new(texts, paths, ["/w/geo/Location.ty", "/w/geo/deep.ty", "/w/geo.ty"]);
+}
+
+# What `dir` has, a directory with a `/` after it.
+fn listed(files: FrozenProvider, dir: str) -> str {
+    let entries = files.list_dir(dir);
+    if entries is Err {
+        return f"no: {entries}";
+    }
+    let names: list<str> = [];
+    for entry in entries {
+        names.append(if_dir(entry.name, entry.kind));
+    }
+    return " ".join(sorted(names));
+}
+
+fn if_dir(name: str, kind: EntryKind) -> str {
+    return if kind == EntryKind.Dir { f"{name}/" } else { name };
+}
+
+fn said(result: Result<str, str>) -> str {
+    return if result is Err { f"no: {result}" } else { result };
+}
+
+# Every file is once in its directory, and each directory in the one above.
+fn test_entries() {
+    let files = frozen("");
+    check_eq_str(listed(files, "/w"), "geo.ty geo/ main.ty sub/", "the program");
+    check_eq_str(listed(files, "/w/geo"), "Location.ty deep.ty", "what is below a module");
+    check_eq_str(listed(files, "/w/sub"), "link.ty", "where a link is, not where it leads");
+    check_eq_str(listed(files, "/"), "w/", "up to the root");
+    for dir in ["/lib", "/w/none", "/w/main.ty", "/w/", ""] {
+        check_eq_str(listed(files, dir), f"no: {NOT_LOADED}", f"{repr(dir)} was not asked for");
+    }
+}
+
+fn test_texts() {
+    let provider = SourceProvider.Frozen(frozen("fn main() {}\n"));
+    check_eq_str(said(provider.read_file("/w/main.ty")), "fn main() {}\n", "a file");
+    check_eq_str(said(provider.read_file("/w/sub/link.ty")), "pub fn f() {}\n", "a file by its other path");
+    check_eq_str(said(provider.key_of("/w/sub/link.ty")), "/lib/b.ty", "which file it is");
+    for path in ["/lib/b.ty", "/w/geo/Location.ty", "/etc/passwd", "/w"] {
+        check_eq_str(said(provider.read_file(path)), f"no: {NOT_LOADED}", f"{path} was not read");
+        check_eq_str(said(provider.key_of(path)), f"no: {NOT_LOADED}", f"nobody asks what {path} is");
+    }
+    # Another text of a file does not change which files there are.
+    let files = frozen("fn main() {}\n");
+    files.files["/lib/b.ty"] = "other\n";
+    check_eq_str(said(files.read_file("/w/sub/link.ty")), "other\n", "the text that it has now");
+}
+
+fn load(main: str) -> str {
+    let sources = source_map.SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let provider = SourceProvider.Frozen(frozen(main));
+    let modules = loader_mod.load_with_std_sources(provider, "/w/main.ty", StdSources.production(), sources, diags);
+    if modules is Err {
+        return modules;
+    }
+    let names = [source.name for source in sources.files if not source.name.startswith("<std>")];
+    return " ".join(sorted(names) + [diag.message for diag in diags.items]);
+}
+
+# A program loads from it as from the disk, but for modules that were never read.
+fn test_programs() {
+    check_eq_str(load("import geo.Point;\nimport sub.link;\nfn main() {}\n"), "/w/geo.ty /w/main.ty /w/sub/link.ty", "the same");
+    check_eq_str(load("import geo.Location;\nfn main() {}\n"), f"/w/main.ty cannot read module `geo.Location`: {NOT_LOADED}", "another module");
+    check_eq_str(load("import geo.Other;\nfn main() {}\n"), "/w/geo.ty /w/main.ty", "an item, which may not exist");
+    check_eq_str(load("import none;\nfn main() {}\n"), "/w/main.ty cannot find module `none`", "neither");
+}
+
+pub fn run_frozen_self_test() {
+    test_entries();
+    test_texts();
+    test_programs();
+    check_true(frozen("").key_of("") is Err, "no path");
+}

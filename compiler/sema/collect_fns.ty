@@ -157,7 +157,7 @@ impl FunctionPass for Checker {
 
 # The name diagnostics and the program give the function `decl`, whose key is `key`,
 # and its symbol; a method of `nominal` is recorded under `id`. `None` after
-# reporting why `decl` gets no signature.
+# reporting why `decl` gets no signature, or if an editor has no room for it.
 fn fn_names(
     c: Checker,
     decl: FnDecl,
@@ -185,6 +185,9 @@ fn fn_names(
         );
         diag.add_label(decl.name.span, "duplicate method");
         c.error(diag);
+        return None;
+    }
+    if not c.types.take_method(nominal, name, len(decl.params)) {
         return None;
     }
     c.methods.insert(nominal, name, id);

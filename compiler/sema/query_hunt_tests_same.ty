@@ -1,0 +1,233 @@
+# Self-tests of what must not change: whoever looks at a program while it is checked, the checker
+# says, makes and lowers the same, in the same order.
+
+import std.env;
+
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import lexer.mod as lexer;
+import lexer.token.TokenKind;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as tests;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.query.QueryIndex;
+import sema.query.SymbolKind;
+import sema.query_hunt.Hunt;
+import sema.query_tests_support as shared;
+import sema.state.Checker;
+import sema.state_generics.Frame;
+import sema.type_room_tests_programs as programs;
+import stdsrc.mod.StdSources;
+
+# Who looks: nobody, an index of everything, or a hunt.
+enum Look {
+    Nobody
+    Index
+    Hunt
+}
+
+struct Seen {
+    index: QueryIndex | None
+    sources: SourceMap
+    # What was said, made and lowered, a line for each.
+    all: list<str>
+}
+
+# Checks the program at `entry`, while `look` is looking, which hunts for `names`.
+fn see(provider: SourceProvider, entry: str, std: StdSources, look: Look, names: list<str>) -> Seen | None {
+    let sources = SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load_with_std_sources(provider, entry, std, sources, diags);
+    if modules is Err {
+        return None;
+    }
+    if diags.has_errors() {
+        return None;
+    }
+    let mut index: QueryIndex | None = None;
+    match look {
+        Look.Nobody => {}
+        Look.Index => { index = QueryIndex.new(sources, None); }
+        Look.Hunt => { index = QueryIndex.hunting(sources, None, Hunt.of_names(names)); }
+    }
+    let options = CheckOptions(mode=ImportMode.Program, needs_main=False, index=index);
+    let run = pipeline.run_check(modules, std, diags, options);
+    let c = run.checker;
+    let all = tests.bag_lines(diags, sources, 0);
+    all.append(f"{c.checked} expressions, {c.generics.count} instances, {len(run.functions)} functions");
+    for sig in c.sigs {
+        all.append(f"{sig.symbol} {sig.name} {sig.ret}");
+    }
+    for id in range(c.types.len()) {
+        all.append(c.types.name(id));
+    }
+    queued(c, all);
+    let program = run.program;
+    if program is not None {
+        all.append(shared.lowered(program));
+    }
+    return Seen(index=index, sources=sources, all=all);
+}
+
+# Adds everything that was requested while `c` has checked a program to `all`, in the order in which
+# it was: instances with their type arguments, functions that the checker writes, and types whose
+# traits are to be checked. Nothing may wait any more.
+fn queued(c: Checker, all: list<str>) {
+    let (bodies, jobs, types) = (c.generics.pending, c.traits.pending, c.traits.conformance);
+    for body in bodies.items {
+        all.append(f"instance {body.id} of {body.decl.name.span}: {body.env} {body.checked} {frames(body.stack)}");
+    }
+    for job in jobs.items {
+        all.append(f"function {job.id}: {job.kind.key(job.ty)} for {job.span}");
+    }
+    for check in types.items {
+        all.append(f"traits of {check.nominal.key()}: {frames(check.stack)}");
+    }
+    let waiting = [len(bodies.items) - bodies.head, len(jobs.items) - jobs.head, len(types.items) - types.head];
+    tests.check_true(waiting == [0, 0, 0], f"{waiting} are still in the queues");
+}
+
+fn frames(stack: list<Frame>) -> list<str> {
+    return [f"{frame.what} at {frame.at}" for frame in stack];
+}
+
+# Compares what is there when nobody looks, and when somebody does. Returns what there is with the
+# index of everything, or `None` for a program that does not load.
+fn check_same(provider: SourceProvider, entry: str, std: StdSources, names: list<str>) -> Seen | None {
+    let alone = see(provider, entry, std, Look.Nobody, names);
+    if alone is None {
+        return None;
+    }
+    let mut found: Seen | None = None;
+    for look in [Look.Hunt, Look.Index] {
+        let other = see(provider, entry, std, look, names);
+        if other is None {
+            tests.fail(f"{entry} does not load again");
+            return None;
+        }
+        tests.check_lines(other.all, alone.all, f"{entry}, with {look.name}");
+        found = other;
+    }
+    return found;
+}
+
+# Every name of `text`.
+fn names_of(text: str) -> list<str> {
+    let names: set<str> = {"Self"};
+    for token in lexer.tokenize(0, text, diag_types.DiagnosticBag.new()) {
+        match token.kind {
+            TokenKind.Ident(name) => { names.add(name); }
+            _ => {}
+        }
+    }
+    return sorted(names);
+}
+
+# What the programs of others do not have.
+fn others() -> list<tuple<str, list<str>>> {
+    return [
+        ("modules and C", [
+                "import std.io as sio;",
+                "import std.json;",
+                "import std.process.exit;",
+                "@link(\"c\")",
+                "extern libc { fn abs(n: c_int) -> c_int; }",
+                "trait Show { fn show(self) -> str { return \"-\"; } }",
+                "struct S { n: int }",
+                "impl Show for S { }",
+                "fn main() {",
+                "    sio.write_err(json.quote(S(n=libc.abs(1)).show()));",
+                "    if (1).__lt__(2) { exit(0); }",
+                "}",
+            ]),
+        ("reflection", [
+                "enum Color: int { Red = 1 }",
+                "union Shape { Dot, Box(int) }",
+                "struct P { x: int = 1, y: str = \"\" }",
+                "fn describe<T>(value: T) -> str {",
+                "    const match T {",
+                "        struct => {",
+                "            let mut out = \"\";",
+                "            const for f in @fields(T) {",
+                "                const if f.has_default and f.Type == int { out += f\"{f.name}={f.default}\"; }",
+                "            }",
+                "            return out;",
+                "        }",
+                "        list<_> => { return \"list\"; }",
+                "        _ => { return @type_name(T); }",
+                "    }",
+                "}",
+                "fn main() { print(describe(P()), describe([1]), describe(Color.Red), Color.Red.name); }",
+            ]),
+    ];
+}
+
+fn test_small() {
+    let std = StdSources.production();
+    let kinds: set<SymbolKind> = set();
+    let requests: set<str> = set();
+    for program in programs.all() + others() {
+        let (label, lines) = program;
+        let text = tests.text(lines);
+        let provider = SourceProvider.memory(MemoryProvider.from_entries([("main.ty", text)]));
+        let found = check_same(provider, "main.ty", std, names_of(text));
+        if found is None {
+            tests.fail(f"{label} does not load");
+            return;
+        }
+        for line in found.all {
+            requests.add(line.split(" ")[0]);
+        }
+        let index = found.index;
+        if index is not None {
+            for file in index.uses {
+                for name in index.uses[file] {
+                    kinds.add(name.symbol.kind);
+                }
+            }
+        }
+    }
+    let missing = [kind.name for kind in SymbolKind.values() if kind not in kinds];
+    tests.check_lines(missing, [], "kinds of names in no program");
+    for kind in ["instance", "function", "traits"] {
+        tests.check_true(kind in requests, f"no program has requested one: {kind}");
+    }
+}
+
+# Real programs. Those with a mistake that the loader finds are nothing for the checker.
+fn test_corpus() {
+    let std = StdSources.production();
+    let names = ["x", "n", "self", "Self", "name", "main", "T", "value", "len", "print"];
+    for path in tests.programs_in("tests/run") + tests.programs_in("examples") {
+        if check_same(SourceProvider.fs(), path, std, names) is None {
+            tests.fail(f"{path} does not load");
+        }
+    }
+    let mut count = 0;
+    let wrong = tests.programs_in("tests/fail");
+    for path in wrong {
+        if check_same(SourceProvider.fs(), path, std, names) is not None {
+            count += 1;
+        }
+    }
+    tests.check_true(count * 2 > len(wrong), f"only {count} of {len(wrong)} programs with a mistake load");
+}
+
+fn test_compiler() {
+    let entry = "compiler/main.ty";
+    if check_same(SourceProvider.fs(), entry, StdSources.production(), ["name", "append"]) is None {
+        tests.fail(f"{entry} does not load");
+    }
+}
+
+pub fn run() {
+    test_small();
+    if env.get("TYPHOON_GC_STRESS") is None and tests.has_sources("who looks at a program") {
+        test_corpus();
+        test_compiler();
+    }
+}

@@ -43,8 +43,11 @@ impl InstanceQueues for Checker {
     fn drain_queues(self) -> list<Built> {
         let done: list<Built> = [];
         let mut open = True;
-        while open {
+        while open and not self.types.is_spent() {
             run_conformance(self);
+            if self.types.is_spent() {
+                break;
+            }
             let body = self.generics.pending.pop_front();
             if body is not None {
                 let (saved_env, saved_stack) = (self.generics.env, self.generics.stack);
@@ -112,7 +115,8 @@ pub fn queue_conformance(c: Checker, nominal: Nominal, key: str) {
 }
 
 fn run_conformance(c: Checker) {
-    while True {
+    # What an editor has no room for is not even looked at: nobody will use it.
+    while not c.types.is_spent() {
         let job = c.traits.conformance.pop_front();
         if job is None {
             return;

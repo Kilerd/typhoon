@@ -1,0 +1,151 @@
+# Looking for a few names in a whole program: where they are, what they mean there, and which
+# methods implement which. An index that hunts keeps this and nothing else, see
+# `sema.query.QueryIndex.hunt`. So a program can be asked about one name without keeping what
+# all of the others mean.
+
+# Where `span` begins, as one number. Two names never begin at the same place.
+pub fn place(span: tuple<int, int, int>) -> int {
+    return (span[0] << 40) + span[1];
+}
+
+# The file and the byte in it, of a `place`.
+pub fn parts(at: int) -> tuple<int, int> {
+    return (at >> 40, at & 0xFFFFFFFFFF);
+}
+
+# How much is kept of one program.
+pub const MAX_HITS: int = 200000;
+
+# What `Hit.via` is in `Hunt.seen` for the entries that are no hits.
+const LINK: int = -2;
+
+# One meaning of one name.
+pub struct Hit {
+    # Where it begins, a `place`, and the byte where it ends.
+    at: int
+    end: int
+    # The place of the name in what declares it, or 0 of its file for a module. For something
+    # without a source it is -(i + 1), where `i` is the number of a `Native`.
+    meaning: int
+    # The place of the name that an `import` binds, if it means this by that one, or -1.
+    via: int
+}
+
+# Something that no source file declares, such as `fn print` or `list.append`.
+pub struct Native {
+    key: str
+    # The place of the declaration that has it, such as the `enum` whose `name` this is, or -1.
+    owner: int
+}
+
+pub struct Hunt {
+    # The place of the only name to look at, or -1 for those that are written as one of `names`.
+    at: int
+    names: set<str>
+    # The meanings that count, or nothing if all do.
+    only: set<int>
+    # What an `import` gives another name to is looked for under that as well, if it is one of
+    # these.
+    aliased: set<int>
+    hits: list<Hit>
+    # What is there, by `at`, `meaning` and `via`.
+    seen: set<tuple<int, int, int>>
+    natives: list<Native>
+    # The numbers of `natives`.
+    numbers: dict<tuple<str, int>, int>
+    # The methods of `impl Trait` blocks with those of the traits that they implement, by the
+    # places of their names, and all that are written in such a block.
+    links: list<tuple<int, int>>
+    in_impls: list<int>
+    # How much more may be kept, and whether there was more than that.
+    room: int
+    is_over: bool
+}
+
+impl Hunt {
+    fn new(at: int, names: set<str>) -> Self {
+        return Hunt(
+            at=at,
+            names=names,
+            only=set(),
+            aliased=set(),
+            hits=[],
+            seen=set(),
+            natives=[],
+            numbers={},
+            links=[],
+            in_impls=[],
+            room=MAX_HITS,
+            is_over=False,
+        );
+    }
+
+    # What the one name at the place `at` means.
+    pub fn of_place(at: int) -> Self {
+        return Hunt.new(at, set());
+    }
+
+    # What every name means that is written as one of `names`.
+    pub fn of_names(names: list<str>) -> Self {
+        let wanted: set<str> = set();
+        for name in names {
+            wanted.add(name);
+        }
+        return Hunt.new(-1, wanted);
+    }
+
+    # Whether the identifier at the place `at` is one to look at, `name` as it is written.
+    pub fn wants(self, at: int, name: str) -> bool {
+        return if self.at >= 0 { at == self.at } else { name in self.names };
+    }
+
+    # Pays for an entry, unless it is there already or there is no more room.
+    fn is_new(self, at: int, meaning: int, via: int) -> bool {
+        if (at, meaning, via) in self.seen {
+            return False;
+        }
+        if self.room == 0 {
+            self.is_over = True;
+            return False;
+        }
+        self.room -= 1;
+        self.seen.add((at, meaning, via));
+        return True;
+    }
+
+    # The name from the place `at` to the byte `end` means `meaning`, by the import `via`.
+    pub fn add(self, at: int, end: int, meaning: int, via: int) {
+        if len(self.only) > 0 and meaning not in self.only {
+            return;
+        }
+        if self.is_new(at, meaning, via) {
+            self.hits.append(Hit(at=at, end=end, meaning=meaning, via=via));
+        }
+    }
+
+    # The same for something without a source, `key` of the declaration at `owner`.
+    pub fn add_native(self, at: int, end: int, key: str, owner: int, via: int) {
+        let known = self.numbers.get((key, owner));
+        let number = if known is None { len(self.natives) } else { known };
+        let before = len(self.hits);
+        self.add(at, end, -(number + 1), via);
+        if number == len(self.natives) and len(self.hits) > before {
+            self.numbers[(key, owner)] = number;
+            self.natives.append(Native(key=key, owner=owner));
+        }
+    }
+
+    # The method at the place `method` implements the one that a trait has at `declared`.
+    pub fn add_link(self, method: int, declared: int) {
+        if self.at < 0 and self.is_new(method, declared, LINK) {
+            self.links.append((method, declared));
+        }
+    }
+
+    # A method is written in an `impl Trait` block, whether that is one or not.
+    pub fn add_in_impl(self, method: int) {
+        if self.at < 0 and self.is_new(method, -1, LINK) {
+            self.in_impls.append(method);
+        }
+    }
+}

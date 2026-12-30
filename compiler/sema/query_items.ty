@@ -22,6 +22,7 @@ import sema.query.Symbol;
 import sema.query.SymbolKind;
 import sema.query.TypeScope;
 import sema.state_modules.Modules;
+import sema.state_traits.BuiltinTrait;
 
 # The walk over the declarations of the module `module`, whose source is `raw`.
 struct Walk {
@@ -202,8 +203,14 @@ impl Walk {
     fn impl_(self, decl: ImplDecl) {
         let names = self.type_params(decl.generics);
         let scope = self.open(decl.span, -1, names, decl.target_name);
+        let of = decl.trait_name;
+        # No trait of a program can be called like one that is built in.
+        let is_declared = if of is None { False } else { BuiltinTrait.from_name(of.last().as_str()) is None };
         for method in decl.methods {
             let _ = self.function(method, SymbolKind.Method, True, scope);
+            if is_declared {
+                self.index.add_in_impl(method.name.span);
+            }
         }
     }
 

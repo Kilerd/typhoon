@@ -37,6 +37,9 @@ impl DefinitionChecks for Checker {
     # fails is poisoned, so that its uses add nothing.
     fn check_definitions(self) {
         for id in range(len(BuiltinTrait.values()), len(self.traits.infos)) {
+            if self.types.is_spent() {
+                return;
+            }
             let info = self.traits.infos[id];
             if not info.poisoned and has_default(info) {
                 check_defaults(self, id, info);
@@ -65,9 +68,12 @@ impl DefinitionChecks for Checker {
         let recording = if only_judges { Recording.Off } else { Recording.Definition };
         let before = self.record_as(recording);
         let sig = collect_fns.instance_sig(self, decl, nominal, name, THROWAWAY);
-        let id = len(self.sigs);
-        self.sigs.append(sig);
-        let _ = self.check_function(decl, id);
+        # The body needs all of this as well, so it is only undone after it.
+        if not self.types.is_spent() {
+            let id = len(self.sigs);
+            self.sigs.append(sig);
+            let _ = self.check_function(decl, id);
+        }
         let _ = self.record_as(before);
         let _ = self.generics.aug.swap_checked(saved_checked);
         self.generics.validating = saved_flag;
@@ -89,6 +95,10 @@ fn has_default(info: TraitInfo) -> bool {
 fn check_defaults(c: Checker, id: int, info: TraitInfo) {
     let mark = c.mark();
     let self_ty = opaque_param(c, "Self", [id]);
+    if self_ty is None {
+        c.rollback(mark);
+        return;
+    }
     let nominal = c.types.nominal_of(self_ty);
     let failed: list<int> = [];
     for index in range(len(info.methods)) {
@@ -97,7 +107,11 @@ fn check_defaults(c: Checker, id: int, info: TraitInfo) {
             continue;
         }
         let before = c.generics.errors;
-        let name = f"{info.name}.{method.decl.name.as_str()}";
+        let text = method.decl.name.as_str();
+        if not c.types.take_name(info.name.byte_len() + 1 + text.byte_len()) {
+            break;
+        }
+        let name = f"{info.name}.{text}";
         let saved_flag = c.generics.validating;
         c.generics.validating = True;
         c.check_at_definition(method.decl, nominal, [("Self", self_ty)], name);
@@ -116,8 +130,9 @@ fn check_defaults(c: Checker, id: int, info: TraitInfo) {
 
 # A struct standing for a type parameter `name` with the bounds `bounds`: it has no
 # fields, and exactly the methods of its bounds. `Ord` and `Hash` bring `Eq` along,
-# since every type that implements them declares it too.
-pub fn opaque_param(c: Checker, name: str, bounds: list<int>) -> int {
+# since every type that implements them declares it too. `None` if an editor has no room for
+# all of it: then the whole check that it is for ends.
+pub fn opaque_param(c: Checker, name: str, bounds: list<int>) -> int | None {
     let all = [bound for bound in bounds];
     let eq = BuiltinTrait.Eq.ordinal;
     if needs_eq(all) and eq not in all {
@@ -125,6 +140,9 @@ pub fn opaque_param(c: Checker, name: str, bounds: list<int>) -> int {
     }
     let (struct_id, ty) = c.types.declare_class(name);
     c.types.set_fields(struct_id, []);
+    if c.types.is_spent() {
+        return None;
+    }
     c.traits.opaque[struct_id] = all;
     let nominal = Nominal.Struct(struct_id);
     for id in all {
@@ -135,7 +153,15 @@ pub fn opaque_param(c: Checker, name: str, bounds: list<int>) -> int {
         for method in info.methods {
             let text = method.decl.name.as_str();
             if not c.methods.contains(nominal, text) {
+                let length = name.byte_len() + 1 + text.byte_len();
+                if not c.types.take_name(length, len(method.decl.params)) {
+                    return None;
+                }
                 let sig = opaque_method(c, method.decl, ty, f"{name}.{text}");
+                # Its types may have been too much.
+                if c.types.is_spent() {
+                    return None;
+                }
                 c.methods.insert(nominal, text, len(c.sigs));
                 c.sigs.append(sig);
             }

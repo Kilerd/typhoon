@@ -1,0 +1,435 @@
+# Self-tests of `TypeRoom`: the check of one generic definition may ask for any number of
+# signatures, so it stops where it is, and leaves everything as it was.
+
+import ast.types.GenericParam;
+import sema.generics;
+import sema.generics_bounds;
+import sema.mod_tests_support as t;
+import sema.query.QueryIndex;
+import sema.query.Recording;
+import sema.s1b_tests_support.Declared;
+import sema.state.Checker;
+import sema.state_traits.BuiltinTrait;
+import sema.traits_defs;
+import sema.type_room_tests_support as support;
+import sema.type_room_tests_support.AMPLE;
+import sema.type_room_tests_support.Opened;
+import sema.types_core.SLOT;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+fn set_left(d: Declared, left: int) {
+    let room = d.checker.types.room;
+    if room is not None {
+        room.left = left;
+    }
+}
+
+fn left_of(d: Declared) -> int {
+    let room = d.checker.types.room;
+    return if room is None { 0 } else { room.left };
+}
+
+fn name_price(bytes: int) -> int {
+    return 5 * bytes + 32;
+}
+
+# What a check of a definition replaces while it runs.
+fn surroundings(c: Checker) -> str {
+    let index = c.index;
+    let recording = if index is None { "-" } else { recording_name(index.recording) };
+    let nominal = c.generics.aug.def_check_nominal is None;
+    let flags = (c.generics.validating, c.generics.aug.in_checked_instance, nominal);
+    return f"{c.generics.env} {len(c.generics.stack)} {flags} {recording}";
+}
+
+fn recording_name(recording: Recording) -> str {
+    match recording {
+        Recording.Definition => { return "definition"; }
+        Recording.Instance(id) => { return f"instance {id}"; }
+        Recording.Off => { return "off"; }
+    }
+}
+
+# How much there is of everything that `rollback` takes back.
+fn amounts(c: Checker) -> list<int> {
+    return [
+        len(c.sigs), len(c.methods.order), len(c.types.structs), len(c.types.enums), c.types.len(),
+        len(c.generics.templates), len(c.generics.pending.items), len(c.traits.pending.items),
+        len(c.traits.conformance.items), len(c.traits.opaque),
+    ];
+}
+
+fn declare(lines: list<str>) -> Declared {
+    return support.open_one(lines, AMPLE).collect();
+}
+
+fn template_named(c: Checker, name: str) -> int {
+    return c.generics.fns[name];
+}
+
+# ---- Placeholders ----
+
+# Three traits of one method each, and `count` type parameters that need all of them.
+fn bounded(count: int, methods: str) -> list<str> {
+    let listed = ", ".join([f"T{i}: Big" for i in range(count)]);
+    return [f"trait Big {{ {methods} }}", f"fn f<{listed}>() {{}}", "fn main() {}"];
+}
+
+fn generics_of(d: Declared, name: str) -> list<GenericParam> {
+    let c = d.checker;
+    return c.generics.templates[template_named(c, name)].decl.generics;
+}
+
+# Enough for the first three methods: nothing is looked at after that, and going back leaves
+# everything as it was.
+fn test_placeholders_stop() {
+    let d = declare(bounded(4, "fn a(self); fn b(self);"));
+    let c = d.checker;
+    let own = name_price(len("T0"));
+    let method = name_price(len("T0.a")) + SLOT;
+    let mark = c.mark();
+    let before = amounts(c);
+    let around = surroundings(c);
+    set_left(d, 2 * own + 3 * method);
+    let args = generics_bounds.opaque_params(c, generics_of(d, "f"));
+    t.check_true(args is None and c.types.is_spent(), "there are no types for them");
+    t.check_true(left_of(d) == 0, f"{left_of(d)} is left");
+    t.check_true(len(c.sigs) - before[0] == 3, f"{len(c.sigs) - before[0]} signatures");
+    t.check_true(len(c.methods.order) - before[1] == 3, "each is a method");
+    c.rollback(mark);
+    let after = amounts(c);
+    after.pop();
+    before.pop();
+    t.check_true(after == before, f"{after} was {before}");
+    t.check_true(surroundings(c) == around, "nothing else changed");
+}
+
+# The second of fifty cannot be paid for: the others are not even begun.
+fn test_placeholders_return() {
+    let d = declare(bounded(50, "fn a(self);"));
+    let c = d.checker;
+    let before = len(c.types.structs);
+    set_left(d, 2 * name_price(len("T0")) + name_price(len("T0.a")) + SLOT);
+    t.check_true(generics_bounds.opaque_params(c, generics_of(d, "f")) is None, "there are none");
+    t.check_true(len(c.types.structs) - before == 2, f"{len(c.types.structs) - before} placeholders");
+}
+
+# A few methods with many parameters: only these make it stop.
+fn test_placeholder_params() {
+    let many = ", ".join([f"p{i}: int" for i in range(50)]);
+    let d = declare(bounded(50, f"fn m(self, {many});"));
+    let c = d.checker;
+    let before = len(c.sigs);
+    set_left(d, 4 * 51 * SLOT);
+    t.check_true(generics_bounds.opaque_params(c, generics_of(d, "f")) is None, "there are none");
+    t.check_true(len(c.sigs) - before == 3, f"{len(c.sigs) - before} signatures");
+}
+
+# The name and the parameters of a method can be paid for, but a type in it cannot.
+fn test_placeholder_types() {
+    let d = declare(["trait Big { fn a(self); fn m(self, x: list<Self>); }", "fn f<T: Big>() {}", "fn main() {}"]);
+    let c = d.checker;
+    let first = name_price(len("T")) + name_price(len("T.a")) + SLOT;
+    set_left(d, first + name_price(len("T.m")) + 2 * SLOT + name_price(len("list<T>")) - 1);
+    let before = [len(c.sigs), len(c.methods.order), c.generics.count, len(c.generics.pending.items)];
+    let made = traits_defs.opaque_param(c, "T", [c.traits.by_name["Big"]]);
+    t.check_true(made is None and c.types.is_spent(), "there is no type");
+    let after = [len(c.sigs), len(c.methods.order), c.generics.count, len(c.generics.pending.items)];
+    before[0] += 1;
+    before[1] += 1;
+    t.check_true(after == before, f"only the first method is there: {after}");
+
+    let long = declare(["fn main() {}"]);
+    let ty = traits_defs.opaque_param(long.checker, support.repeat("T", 17 * 1024), []);
+    t.check_true(ty is None and long.checker.types.is_spent(), "a name of 17 KiB");
+}
+
+# ---- Definitions ----
+
+# A mistake in each body tells whether it was looked at.
+fn judged() -> list<str> {
+    return [
+        "trait Named { fn name(self) -> int { wrong1(); return 1; } fn b(self) { wrong1(); } }",
+        "fn plain<T>(x: T) { wrong2(); }",
+        "fn bound<T: Named>(x: T) { wrong3(); }",
+        "struct Box<T> { x: T }",
+        "impl<T> Box<T> { fn a(self) { wrong4(); } fn b(self) { wrong4(); } }",
+        "struct Held<T: Named> { x: T }",
+        "impl<T: Named> Held<T> { fn a(self) { wrong5(); } fn b(self) { wrong5(); } }",
+        "fn main() {}",
+    ];
+}
+
+# With too little for the first placeholder, no check of a definition goes on, and all of them
+# clean up after themselves.
+fn test_definitions_clean_up() {
+    for left in [0, 40, 120, 200, 300, 500] {
+        let d = declare(judged());
+        let c = d.checker;
+        c.check_conformance(d.defs);
+        let (before, around) = (amounts(c), surroundings(c));
+        let errors = c.generics.errors;
+        set_left(d, left);
+        c.check_definitions();
+        t.check_true(amounts(c) == before, f"{left}: {amounts(c)} was {before}");
+        t.check_true(surroundings(c) == around, f"{left}: the surroundings");
+        if left == 0 {
+            t.check_true(c.generics.errors == errors, "no body is looked at");
+        }
+        t.check_true(c.types.is_spent(), f"{left} is too little");
+        c.check_template_must_use();
+        t.check_true(amounts(c) == before, f"{left}: nothing is checked after it");
+    }
+}
+
+# What waits in the queues when nothing may be made any more stays there.
+fn test_queues_stay() {
+    let d = declare([
+            "trait Go { fn go(self) {} }",
+            "struct Box<T> { x: T }",
+            "impl<T> Go for Box<T> {}",
+            "fn f<T>(x: T) { wrong(); }",
+            "struct P {}",
+            "fn main() { f(1); f(\"a\"); let b = Box(x=1); let c = min((1, \"a\"), (2, \"b\")); }",
+        ]);
+    let c = d.checker;
+    let _ = d.check_one("main");
+    let waiting = [len(c.generics.pending.items), len(c.traits.pending.items), len(c.traits.conformance.items)];
+    t.check_true(waiting[0] == 2 and waiting[1] >= 1 and waiting[2] == 1, f"{waiting}");
+    let room = c.types.room;
+    if room is None {
+        return;
+    }
+    room.is_spent = True;
+    t.check_true(len(c.drain_queues()) == 0, "nothing is built");
+    let heads = [c.generics.pending.head, c.traits.pending.head, c.traits.conformance.head];
+    t.check_true(heads == [0, 0, 0] and c.generics.errors == 0, "nothing is even taken out");
+}
+
+# The check of the traits of one new type takes all that is left: that of the next one and the
+# body that waits are not begun.
+fn test_queues_stop() {
+    let d = declare([
+            "trait Go { fn go(self) {} }",
+            "struct Box<T> { x: T }",
+            "impl<T> Go for Box<T> {}",
+            "fn f<T>(x: T) {}",
+            "fn main() { let a = Box(x=1); let b = Box(x=\"b\"); f(1); }",
+        ]);
+    let c = d.checker;
+    let _ = d.check_one("main");
+    t.check_true(len(c.traits.conformance.items) == 2 and len(c.generics.pending.items) == 1, "both wait");
+    set_left(d, 0);
+    t.check_true(len(c.drain_queues()) == 0 and c.types.is_spent(), "nothing is built");
+    t.check_true(c.traits.conformance.head == 1, "only one is looked at");
+    t.check_true(c.generics.pending.head == 0, "and no body");
+}
+
+# A construct that is unrolled ends with the room, not with its own limit.
+fn test_unrolling_stops() {
+    let fields = ", ".join([f"f{i}: int" for i in range(60)]);
+    let d = declare([
+            f"struct Wide {{ {fields} }}",
+            "fn main() { const for f in @fields(Wide) { print(@type_name(Wide)); } }",
+        ]);
+    let c = d.checker;
+    set_left(d, 30 * len("Wide"));
+    let _ = d.check_one("main");
+    let steps = c.generics.reflect.program_steps;
+    t.check_true(c.types.is_spent() and steps == 31, f"{steps} of 60 steps");
+}
+
+# Whether a type has a trait may rest on other types that are being asked about. Nothing of
+# that is left when the answer is no.
+fn test_answers_are_settled() {
+    let d = declare([
+            "struct Bad { x: int }",
+            "@derive(Eq)",
+            "struct Inner<T> { x: T, y: T }",
+            "@derive(Eq)",
+            "union Outer<T> { V(Inner<T>), W(T) }",
+            "fn main() { let a: Outer<Bad> = Outer.W(Bad(x=1)); }",
+        ]);
+    let c = d.checker;
+    let _ = d.check_one("main");
+    let mut asked = 0;
+    for id in range(c.types.len()) {
+        let nominal = c.types.nominal_of(id);
+        if nominal is not None {
+            t.check_true(not c.satisfies(id, BuiltinTrait.Eq.ordinal), f"`{c.types.name(id)}` has no `==`");
+            t.check_true(len(c.traits.satisfying.order) == 0, "nothing stays assumed");
+            t.check_true(len(c.traits.satisfying.pairs) == 0, "nothing at all");
+            asked += 1;
+        }
+    }
+    t.check_true(asked == 3, f"{asked} types");
+}
+
+# ---- Signatures ----
+
+fn wrapping() -> list<str> {
+    return [
+        "@derive(Repr)",
+        "struct Stack<T> { items: list<T> }",
+        "impl<T> Stack<T> { fn push(self, v: T) -> Self { self.items.append(v); return self; } }",
+        "trait Sized { fn size(self) -> int; fn bigger(self, other: Self) -> bool { let s: Self = other; return self.size() > s.size(); } }",
+        "impl<T> Sized for Stack<T> { fn size(self) -> int { return len(self.items); } }",
+        "fn risky() -> Result<int, str> { return Ok(1); }",
+        "fn wrap<T: Repr>(x: T) -> Stack<T> { let s: Stack<T> = Stack(items=[]); return s.push(x).push(x); }",
+        "fn keep<T>(x: T) { let y: list<T> = [x]; risky(); }",
+        "fn main() { print(wrap(1).bigger(wrap(2))); keep(1); keep(\"a\"); }",
+    ];
+}
+
+fn use_count(index: QueryIndex) -> int {
+    let mut count = 0;
+    for file in index.uses {
+        count += len(index.uses[file]);
+    }
+    return count;
+}
+
+# The type parameters are known in the body as well as in the signature, and `Self` is.
+fn test_bodies_know_their_types() {
+    let lines = wrapping();
+    let free = support.check(lines, None);
+    let ample = support.check(lines, AMPLE);
+    t.check_lines(ample.lines, free.lines, "with enough room");
+    t.check_true(len(free.lines) == 1 and "unused `Result`" in free.lines[0], f"{free.lines}");
+    let right = [line.replace("risky();", "let _ = risky();") for line in lines];
+    let built = support.check(right, None).built();
+    t.check_true(len(built) > 0 and support.check(right, AMPLE).built() == built, "and the same code");
+    for left in support.limits() {
+        let opened = support.open([("main.ty", support.text_of(lines))], left, True);
+        let d = opened.collect();
+        let c = d.checker;
+        let index = opened.index;
+        if index is None {
+            t.fail("there is an index");
+            return;
+        }
+        c.check_conformance(d.defs);
+        let around = surroundings(c);
+        c.check_definitions();
+        t.check_true(surroundings(c) == around, "after the definitions");
+        t.check_true(use_count(index) > 20, f"which has the names in the bodies: {use_count(index)}");
+        let uses = use_count(index);
+        c.check_template_must_use();
+        t.check_true(surroundings(c) == around, "after the pass for dropped values");
+        t.check_true(use_count(index) == uses, "which records no name");
+        let _ = d.check_one("main");
+        c.check_instances([]);
+        t.check_true(surroundings(c) == around, "after the instances");
+    }
+}
+
+# A signature whose only type cannot be paid for: the body is not looked at.
+fn test_signature_only() {
+    let lines = ["struct New {}", "fn last<T>(n: int, xs: list<T>) { wrong(); }", "fn main() {}"];
+    let d = declare(lines);
+    let c = d.checker;
+    let index = template_named(c, "last");
+    let decl = c.generics.templates[index].decl;
+    let args = generics_bounds.opaque_params(c, decl.generics);
+    if args is None {
+        t.fail("there is room for the parameter");
+        return;
+    }
+    let (before, around) = (amounts(c), surroundings(c));
+    let errors = c.generics.errors;
+    set_left(d, name_price(len("list<T>")) - 1);
+    c.check_at_definition(decl, None, generics.bind(decl.generics, args), "last");
+    t.check_true(c.types.is_spent() and amounts(c) == before, "no signature");
+    t.check_true(surroundings(c) == around and c.generics.errors == errors, "and no body");
+
+    let e = declare(lines);
+    let c2 = e.checker;
+    let nominal = c2.nominal_by_key("New");
+    if nominal is None {
+        return;
+    }
+    let ty = c2.types.nominal_ty(nominal);
+    let (before2, around2) = (amounts(c2), surroundings(c2));
+    set_left(e, name_price(len("last<New>")) + 2 * SLOT + name_price(len("list<New>")) - 1);
+    let made = c2.instantiate_fn(index, [ty], (0, 0, 1));
+    t.check_true(made is None and c2.types.is_spent(), "there is no instance");
+    t.check_true(amounts(c2) == before2 and surroundings(c2) == around2, "and nothing is left of it");
+    t.check_true(len(c2.generics.templates[index].instances.order) == 0, "in the template neither");
+}
+
+# The return type is registered before its fields cannot be paid for. It stays until the check
+# goes back, with as many fields as it has.
+fn test_signature_with_type() {
+    let d = declare(wrapping());
+    let c = d.checker;
+    let index = template_named(c, "wrap");
+    let decl = c.generics.templates[index].decl;
+    let mark = c.mark();
+    let args = generics_bounds.opaque_params(c, decl.generics);
+    if args is None {
+        t.fail("there is room for the parameter");
+        return;
+    }
+    let around = surroundings(c);
+    let before = amounts(c);
+    let instance = name_price(len("Stack<T>")) + SLOT;
+    set_left(d, instance + name_price(len("list<T>")) + len("list<T>") - 1);
+    c.check_at_definition(decl, None, generics.bind(decl.generics, args), "wrap");
+    t.check_true(c.types.is_spent() and surroundings(c) == around, "it stops");
+    let after = amounts(c);
+    t.check_true(after[0] == before[0] and after[6] == 0, "no signature, and nothing in the queue");
+    t.check_true(after[2] == before[2] + 1, "but the type");
+    let stack = c.types.structs[len(c.types.structs) - 1];
+    t.check_true(stack.name == "Stack<T>" and len(stack.fields) == 1, f"with its field: {stack.name}");
+    t.check_true(stack.fields[0].ty == types_defs.TYPE_ERROR, "which has no type");
+    t.check_true(len(c.traits.conformance.items) == 1, "its traits wait to be checked");
+    t.check_true(len(c.generics.classes["Stack"].instances.order) == 1, "it is an instance");
+    c.rollback(mark);
+    t.check_true(len(c.generics.classes["Stack"].instances.order) == 0, "no more");
+    t.check_true(len(c.traits.conformance.items) == 0, "and nothing waits");
+}
+
+# The slots of an instance can be paid for, but not the types of its fields.
+fn test_fields_too_much() {
+    let d = declare(["struct Two<A> { a: A, b: A }", "union Or<A> { L(A), R(x: A) }", "fn main() {}"]);
+    let c = d.checker;
+    for row in [("Two", 2), ("Or", 4)] {
+        let (key, slots) = row;
+        set_left(d, name_price(len(key) + len("<int>")) + slots * SLOT + 5);
+        let is_struct = key == "Two";
+        let args = [types_defs.TYPE_INT];
+        let ty = if is_struct {
+            c.instantiate_class(key, args, (0, 0, 1))
+        } else {
+            c.instantiate_enum(key, args, (0, 0, 1))
+        };
+        t.check_true(ty != types_defs.TYPE_ERROR and c.types.is_spent(), f"`{key}` is there");
+        let tys = if is_struct {
+            [field.ty for field in c.types.structs[0].fields]
+        } else {
+            c.types.enums[0].variants[0].shape.field_types() + c.types.enums[0].variants[1].shape.field_types()
+        };
+        t.check_true(tys == [types_defs.TYPE_ERROR, types_defs.TYPE_ERROR], f"{tys}");
+        let room = c.types.room;
+        if room is not None {
+            room.is_spent = False;
+        }
+    }
+}
+
+pub fn run() {
+    test_placeholders_stop();
+    test_placeholders_return();
+    test_placeholder_params();
+    test_placeholder_types();
+    test_definitions_clean_up();
+    test_queues_stay();
+    test_queues_stop();
+    test_unrolling_stops();
+    test_answers_are_settled();
+    test_bodies_know_their_types();
+    test_signature_only();
+    test_signature_with_type();
+    test_fields_too_much();
+}

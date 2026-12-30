@@ -1,0 +1,364 @@
+# Self-tests of the language server: where a name is used, in all programs that are known.
+
+import std.fs;
+
+import lsp.held.Held;
+import lsp.tasks.TaskWork;
+import lsp.tests_play.Play;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.tests_tasks.answer_of;
+import lsp.tests_tasks.ask_uses;
+import lsp.tests_tasks.show_uses;
+import lsp.tests_tasks.uses;
+
+const LINE: str = "\n";
+const GEO: str = "pub struct Point { x: int }\npub fn far(p: Point) -> int { return p.x; }\n";
+const MAIN: str = "import geo;\nimport geo.Point as P;\nfn main() { let p = P(x=1); print(geo.far(p), p.x); }\n";
+const OTHER: str = "import geo.far;\nimport geo.Point;\nfn main() { print(far(Point(x=2)), len(\"x\")); }\n";
+
+# Every kind of name in two programs that share a module. One of them is not open.
+fn two_programs(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    files.write("main.ty", MAIN)?;
+    files.write("other.ty", OTHER)?;
+    let play = start(files, ["main.ty", "other.ty"]);
+    play.put("main.ty", 1, MAIN);
+    let field = "geo.ty 1:20 x\ngeo.ty 2:40 x\nmain.ty 3:23 x\nmain.ty 3:49 x\nother.ty 3:29 x";
+    want_text(uses(play, "main.ty", "p.|x"), field, "a field")?;
+    want_text(uses(play, "main.ty", "P(|x"), field, "the same by a keyword")?;
+    let point = "geo.ty 1:12 Point\ngeo.ty 2:15 Point\nmain.ty 2:12 Point\nmain.ty 2:21 P\nmain.ty 3:21 P\nother.ty 2:12 Point\nother.ty 3:23 Point";
+    want_text(uses(play, "main.ty", "geo.|Point"), point, "a struct")?;
+    want_text(uses(play, "main.ty", "= |P("), point, "the same by its other name")?;
+    let far = "geo.ty 2:8 far\nmain.ty 3:39 far\nother.ty 1:12 far\nother.ty 3:19 far";
+    want_text(uses(play, "main.ty", "geo.fa|r"), far, "a function, from the middle of its name")?;
+    want_text(uses(play, "main.ty", "far|("), far, "and from its end")?;
+    let module = "main.ty 1:8 geo\nmain.ty 2:8 geo\nmain.ty 3:35 geo\nother.ty 1:8 geo\nother.ty 2:8 geo";
+    want_text(uses(play, "main.ty", "|geo;"), module, "a module, which is declared nowhere")?;
+    want_text(uses(play, "main.ty", "let |p"), "main.ty 3:17 p\nmain.ty 3:43 p\nmain.ty 3:47 p", "a variable")?;
+    for mark in ["|print", "|let", "|fn main", "x=|1", "|{ let"] {
+        want_text(uses(play, "main.ty", mark), "-", f"nothing is known about {mark}")?;
+    }
+    want_text(uses(play, "main.ty", "fn |main"), "main.ty 3:4 main", "a name of its own in each program")?;
+    ask_uses(play, "main.ty", "p.|x", False, True);
+    let without = field.replace("geo.ty 1:20 x\n", "");
+    want_text(show_uses(play, answer_of(play)), without, "without the declaration")?;
+    # What the editor has counts, and its own name for the file.
+    play.put("geo.ty", 1, f"\n{GEO}");
+    want_text(uses(play, "geo.ty", "fn |far"), far.replace("ty 2:8", "ty 3:8"), "in the other open file")?;
+    play.put("main.ty", 2, MAIN.replace("p.x", "p"));
+    return want_text(uses(play, "geo.ty", "{ |x"), field.replace("geo.ty 1", "geo.ty 2").replace("ty 2:40", "ty 3:40").replace("main.ty 3:49 x\n", ""), "one less");
+}
+
+const DRAW: str = "pub trait Draw {\n    fn draw(self) -> int;\n    fn twice(self) -> int { return self.draw() * 2; }\n}\npub fn show<T: Draw>(x: T) -> int { return x.draw(); }\n";
+
+fn drawn(name: str) -> str {
+    return f"import draw.Draw;\npub struct {name} {{}}\nimpl Draw for {name} {{ fn draw(self) -> int {{ return 1; }} }}\nimpl {name} {{ pub fn area(self) {{}} }}\n";
+}
+
+# Three programs, which share a trait. The second one does not know the type of the first, and
+# the last has a trait with a method of the same name.
+fn families(files: Files) -> Result<None, str> {
+    files.write("draw.ty", DRAW)?;
+    files.write("a.ty", drawn("A"))?;
+    files.write("b.ty", drawn("B"))?;
+    files.write("one.ty", "import a.A;\nimport draw;\nfn main() { print(A().draw(), draw.show(A())); }\n")?;
+    files.write("two.ty", "import b.B;\nfn main() { B().area(); }\n")?;
+    let other = "trait Pull { fn draw(self); }\nstruct C {}\nimpl Pull for C { fn draw(self) {} }\nimpl C { fn area(self) {} }\nfn main() { C().draw(); C().area(); }\n";
+    files.write("three.ty", other)?;
+    let all = "a.ty 3:22 draw\nb.ty 3:22 draw\ndraw.ty 2:8 draw\ndraw.ty 3:41 draw\ndraw.ty 5:46 draw\none.ty 3:23 draw";
+    let names = ["one.ty", "two.ty", "three.ty"];
+    for order in ["012", "021", "102", "120", "201", "210"] {
+        let play = start(files, [names[int.parse(order[i:i + 1]).expect("a digit")] for i in range(3)]);
+        for name in ["a.ty", "b.ty", "draw.ty", "one.ty", "two.ty", "three.ty"] {
+            play.put(name, 1, fs.read_text(files.path(name)).expect("a file of the test"));
+        }
+        for asked in [("a.ty", "fn |draw"), ("b.ty", "fn |draw"), ("draw.ty", "fn |draw"), ("draw.ty", "self.|draw"), ("one.ty", ").|draw")] {
+            want_text(uses(play, asked[0], asked[1]), all, f"asked in {asked[0]}, {order}")?;
+        }
+        # A method of a type alone belongs to no other.
+        want_text(uses(play, "b.ty", "|area"), "b.ty 4:17 area\ntwo.ty 2:17 area", "a method without a trait")?;
+        let pulled = "three.ty 1:17 draw\nthree.ty 3:22 draw\nthree.ty 5:17 draw";
+        want_text(uses(play, "three.ty", ").|draw"), pulled, "another trait with such a method")?;
+    }
+    return Ok(None);
+}
+
+# The same `import` leads to two files, so a method implements one trait in the first program and
+# another one in the second.
+fn two_traits(files: Files) -> Result<None, str> {
+    files.make(["one/", "two/"])?;
+    files.write("s.ty", drawn("S"))?;
+    for dir in ["one", "two"] {
+        files.write(f"{dir}/draw.ty", DRAW)?;
+        files.link(f"{dir}/s.ty", "../s.ty")?;
+        files.write(f"{dir}/main.ty", "import s;\nfn main() { s.S().draw(); }\n")?;
+    }
+    let play = start(files, ["one/main.ty", "two/main.ty"]);
+    play.put("two/draw.ty", 1, DRAW);
+    play.put("s.ty", 1, drawn("S"));
+    let of = "one/draw.ty 2:8 draw\none/draw.ty 3:41 draw\none/draw.ty 5:46 draw\none/main.ty 2:19 draw";
+    let all = f"{of}\ns.ty 3:22 draw\n{of.replace('one/', 'two/')}";
+    want_text(uses(play, "s.ty", "fn |draw"), all, "from the method")?;
+    return want_text(uses(play, "two/draw.ty", "fn |draw"), all, "from one of the traits");
+}
+
+# A type has the method of a trait of its own in the first program. In the second one, the same
+# `import` leads to the trait that is asked about, so all that was found before belongs to it as
+# well.
+fn joined_late(files: Files) -> Result<None, str> {
+    files.make(["one/", "two/"])?;
+    files.write("base.ty", DRAW)?;
+    files.write("one/draw.ty", DRAW)?;
+    files.link("one/base.ty", "../base.ty")?;
+    files.link("two/draw.ty", "../base.ty")?;
+    files.write("s.ty", drawn("S"))?;
+    files.write("one/b.ty", drawn("B"))?;
+    let main = "import s;\nimport b;\nimport base;\nfn main() { s.S().draw(); b.B().draw(); }\n";
+    files.write("one/main.ty", main)?;
+    files.write("two/main.ty", "import s;\nfn main() { s.S().draw(); }\n")?;
+    files.link("one/s.ty", "../s.ty")?;
+    files.link("two/s.ty", "../s.ty")?;
+    let play = start(files, ["one/main.ty", "two/main.ty"]);
+    play.put("base.ty", 1, DRAW);
+    let trait_ = "2:8 draw\nFILE 3:41 draw\nFILE 5:46 draw";
+    let base = f"base.ty {trait_.replace('FILE', 'base.ty')}\none/b.ty 3:22 draw\none/draw.ty {trait_.replace('FILE', 'one/draw.ty')}";
+    let calls = "one/main.ty 4:19 draw\none/main.ty 4:33 draw\ns.ty 3:22 draw\ntwo/main.ty 2:19 draw";
+    return want_text(uses(play, "base.ty", "fn |draw"), f"{base}\n{calls}", "both traits, and all that have them");
+}
+
+# `Self` is a name for the type as well.
+fn own_type(files: Files) -> Result<None, str> {
+    let play = start(files, []);
+    let text = "struct P { x: int }\nimpl P { fn new() -> Self { return Self(x=1); } }\nfn main() { print(P.new().x); }\n";
+    play.put("main.ty", 1, text);
+    let all = "main.ty 1:8 P\nmain.ty 2:6 P\nmain.ty 2:22 Self\nmain.ty 2:36 Self\nmain.ty 3:19 P";
+    want_text(uses(play, "main.ty", "struct |P"), all, "where it is declared")?;
+    return want_text(uses(play, "main.ty", "-> |Self"), all, "by the other name");
+}
+
+# A file is called as it was found, which differs from one program to the next, and even in
+# the same one.
+fn two_names(files: Files) -> Result<None, str> {
+    files.make(["lib/", "one/", "two/", "one/alpha.ty -> ../lib/real.ty", "two/beta.ty -> ../lib/real.ty"])?;
+    files.link("two/gamma.ty", "beta.ty")?;
+    files.write("lib/real.ty", "pub fn f() {}\npub fn g() { f(); }\n")?;
+    files.write("one/main.ty", "import alpha;\nfn main() { alpha.f(); }\n")?;
+    files.write("two/main.ty", "import beta;\nimport gamma as other;\nfn main() { beta.f(); other.f(); }\n")?;
+    let play = start(files, ["one/main.ty", "two/main.ty"]);
+    play.put("one/main.ty", 1, "import alpha;\nfn main() { alpha.f(); }\n");
+    let modules = "one/main.ty 1:8 alpha\none/main.ty 2:13 alpha\ntwo/main.ty 1:8 beta\ntwo/main.ty 2:8 gamma\ntwo/main.ty 2:17 other\ntwo/main.ty 3:13 beta\ntwo/main.ty 3:23 other";
+    want_text(uses(play, "one/main.ty", "|alpha."), modules, "the module")?;
+    let function = "lib/real.ty 1:8 f\nlib/real.ty 2:14 f\none/main.ty 2:19 f\ntwo/main.ty 3:18 f\ntwo/main.ty 3:29 f";
+    return want_text(uses(play, "one/main.ty", ".|f("), function, "what it declares, once");
+}
+
+# A program with a mistake in its syntax says nothing, and is left out if it was not asked.
+fn mistakes(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    files.write("main.ty", MAIN)?;
+    files.write("other.ty", OTHER)?;
+    let play = start(files, ["main.ty", "other.ty"]);
+    play.put("main.ty", 1, MAIN);
+    play.put("other.ty", 1, "import geo.far;\nfn main() { far(");
+    let far = "geo.ty 2:8 far\nmain.ty 3:39 far";
+    want_text(uses(play, "main.ty", "|far"), far, "without the other one")?;
+    let left_out = f"Entry:{files.path('other.ty')} is left out of an answer: it has a mistake";
+    want(left_out in play.session.notes, f"it is in the log: {play.session.notes}")?;
+    want_text(uses(play, "other.ty", "|far;"), "-", "asked about the mistake")?;
+    # Any other mistake is only about its own place.
+    play.put("other.ty", 2, OTHER.replace("len", "nobody"));
+    let all = f"{far}\nother.ty 1:12 far\nother.ty 3:19 far";
+    want_text(uses(play, "main.ty", "|far"), all, "with a mistake in another place")?;
+    # A file that is gone leaves the program that imports it without an answer.
+    play.put("other.ty", 3, f"import gone;\n{OTHER}");
+    want_text(uses(play, "main.ty", "|far"), far, "without a program that is not complete")?;
+    # What takes all of the room has no meaning, whoever is asked.
+    let lines = ["import geo.far;", "fn main() { far(geo()); }", "fn geo() {", "    let x0 = 1;"];
+    for i in range(1, 65) {
+        lines.append(f"    let x{i} = (x{i - 1}, x{i - 1});");
+    }
+    play.put("other.ty", 4, "\n".join(lines + ["}\n"]));
+    want_text(uses(play, "main.ty", "|far"), far, "without a program that is too large")?;
+    want("it needs too much room" in play.session.notes[-1], "that is in the log as well")?;
+    return want_text(uses(play, "other.ty", "|far;"), "-", "and it says nothing itself");
+}
+
+# Two windows show the same file, and only one has the text that counts.
+fn two_windows(files: Files) -> Result<None, str> {
+    files.make(["real.ty = pub fn f() {}", "link.ty -> real.ty", "main.ty = fn main() {}"])?;
+    let play = start(files, ["main.ty"]);
+    play.put("real.ty", 1, "pub fn f() {}\n");
+    play.put("link.ty", 1, "pub fn f() {}\n");
+    want_text(uses(play, "link.ty", "|f()"), "link.ty 1:8 f", "both have the same text")?;
+    want_text(uses(play, "real.ty", "|f()"), "real.ty 1:8 f", "asked in the other one")?;
+    play.put("link.ty", 2, "pub fn f() { f(); }\n");
+    want_text(uses(play, "link.ty", "|f()"), "link.ty 1:8 f\nlink.ty 1:14 f", "the newer text")?;
+    want_text(uses(play, "real.ty", "|f()"), "-", "the older one")?;
+    # A document that is no file has a program of its own.
+    let untitled = "untitled:Untitled-1";
+    play.session.open(untitled, 1, "fn f() {}\nfn g() { f(); }\n", False, 0);
+    return want_text(uses(play, untitled, "|f(); "), f"{untitled} 1:4 f\n{untitled} 2:10 f", "a new document");
+}
+
+# The standard library is only for an editor that can show it, and as long as nobody has changed
+# what is shown.
+fn library(files: Files) -> Result<None, str> {
+    let main = "import std.json.quote;\nfn main() { print(quote(\"a\")); }\n";
+    files.write("other.ty", main)?;
+    let play = start(files, ["main.ty", "other.ty"]);
+    play.put("main.ty", 1, main);
+    let all = uses(play, "main.ty", "|quote(");
+    want(all.startswith("main.ty 1:17 quote\nmain.ty 2:19 quote\nother.ty 1:17 quote\nother.ty 2:19 quote\ntyphoon-std:///std/json.ty "), all)?;
+    ask_uses(play, "main.ty", "|quote(", True, False);
+    let own = "main.ty 1:17 quote\nmain.ty 2:19 quote\nother.ty 1:17 quote\nother.ty 2:19 quote";
+    want_text(show_uses(play, answer_of(play)), own, "for an editor that shows files alone")?;
+    let std = "typhoon-std:///std/json.ty";
+    let source = play.session.std_sources.source_of("<std>/json.ty");
+    if source is None { return Err("there is no std.json"); }
+    play.session.open(std, 1, source, False, 0);
+    want_text(uses(play, std, "pub fn |quote("), all, "asked in the library")?;
+    play.session.change(std, 2, f"\n{source}", False, 0);
+    want_text(uses(play, std, "pub fn |quote("), "-", "a text that the library does not have")?;
+    return want_text(uses(play, "main.ty", "|quote("), own, "and nobody is sent there");
+}
+
+# One name can mean as many things as a generic function has instances. Asked at one of these, the
+# others do not count.
+fn meanings(files: Files) -> Result<None, str> {
+    let lines = ["fn label<T>(x: T) -> int {", "    let mut n = 0;"];
+    for _ in range(5) {
+        lines.append("    n += x.name;");
+    }
+    lines.append("    return n;");
+    lines.append("}");
+    for i in range(4) {
+        lines.append(f"struct S{i} {{ name: int }}");
+    }
+    lines.append("fn main() { print(label(S0(name=0)), label(S1(name=1)), label(S2(name=2)), label(S3(name=3))); }\n");
+    let play = start(files, []);
+    play.put("main.ty", 1, "\n".join(lines));
+    let inside = "\n".join([f"main.ty {i}:12 name" for i in range(3, 8)]);
+    let of = [f"main.ty {10 + i}:13 name" for i in range(4)];
+    let given = ["main.ty 14:28 name", "main.ty 14:47 name", "main.ty 14:66 name", "main.ty 14:85 name"];
+    want_text(uses(play, "main.ty", "S2 { |name"), f"{inside}\n{of[2]}\n{given[2]}", "one of the fields")?;
+    let all = "\n".join([inside] + of + given);
+    want_text(uses(play, "main.ty", "x.|name"), all, "where it can be any of them")?;
+    let one = files.path("main.ty").byte_len();
+    let counted = uses_within(play, "main.ty", "S2 { |name", 1000, 1000);
+    want_text(counted, f"7 places, 9 and {one}", "a program, a file, and seven names")?;
+    let counted = uses_within(play, "main.ty", "x.|name", 1000, 1000);
+    want_text(counted, f"13 places, 30 and {one}", "each of five names means four things")?;
+    return Ok(None);
+}
+
+# Asks with less room, and shows how much of it was used.
+fn uses_within(play: Play, name: str, mark: str, entries: int, bytes: int) -> str {
+    ask_uses(play, name, mark, True, True);
+    match play.session.tasks.items[0].work {
+        TaskWork.References(asked) => {
+            asked.held = Held.with_room(entries, bytes);
+            let said = show_uses(play, answer_of(play));
+            let count = if said.startswith("!") { said } else { f"{len(said.split(LINE))} places" };
+            return f"{count}, {entries - asked.held.entries} and {bytes - asked.held.bytes}";
+        }
+        _ => { return "?"; }
+    }
+}
+
+# Everything that is kept is paid for: the roots, the names with their meanings, the files they
+# are in, and which methods belong together. With one less of it there is no answer.
+fn limits(files: Files) -> Result<None, str> {
+    files.write("draw.ty", DRAW)?;
+    files.write("a.ty", drawn("A"))?;
+    let main = "import a.A;\nfn main() { A().draw(); }\n";
+    files.write("one.ty", main)?;
+    files.write("two.ty", main)?;
+    let play = start(files, ["one.ty", "two.ty"]);
+    play.put("one.ty", 1, main);
+    let _ = play.told();
+    let paths = [files.path(name).byte_len() for name in ["a.ty", "draw.ty", "one.ty", "two.ty"]];
+    let bytes = paths[0] + paths[1] + paths[2] + paths[3];
+    # Two roots, four files, and one link. In `draw.ty` there are the declaration and two calls,
+    # of which one means both the method and that of the trait. `a.ty` declares the method, and
+    # the module that it imports is called the same. Each program has one call.
+    let counted = f"6 places, 15 and {bytes}";
+    want_text(uses_within(play, "one.ty", ").|draw", 1000, 1000000), counted, "as much as is needed")?;
+    want_text(uses_within(play, "one.ty", ").|draw", 15, bytes), counted, "exactly that")?;
+    for less in [(14, bytes), (15, bytes - 1), (3, bytes), (1, bytes), (0, bytes)] {
+        let said = uses_within(play, "one.ty", ").|draw", less[0], less[1]);
+        want(said.startswith("! the name is used in too many places"), f"{less}: {said}")?;
+    }
+    return Ok(None);
+}
+
+# Who has loaded a file is asked once, however many names are in it. That is not asked again even
+# if there is another one by now: a request starts anew then.
+fn roots_of_files(files: Files) -> Result<None, str> {
+    let main = "import lib;\nfn main() { lib.f(); }\n";
+    files.write("lib.ty", "pub fn f() {}\n")?;
+    for name in ["one.ty", "two.ty", "three.ty"] { files.write(name, main)?; }
+    let play = start(files, ["one.ty", "two.ty"]);
+    let _ = play.told();
+    let kept = Held.new();
+    let numbers = [kept.number_of(files.path(name)) for name in ["lib.ty", "one.ty"]];
+    let (lib, one) = (numbers[0], numbers[1]);
+    if lib is None { return Err("there is room for a name"); }
+    if one is None { return Err("there is room for two"); }
+    for _ in range(2) {
+        want(kept.add_roots_with(play.session.world(), lib), "there is room for the roots")?;
+        want_text(f"{len(kept.roots)}", "2", "both programs have it")?;
+        play.put("three.ty", 1, main);
+        let _ = play.told();
+        let all = play.session.world().roots_with(files.path("lib.ty"));
+        want_text(f"{len(all)}", "3", "a third one")?;
+    }
+    want(kept.add_roots_with(play.session.world(), one), "another file")?;
+    want_text(f"{len(kept.roots)}", "2", "whose root is there already")?;
+    let small = Held.with_room(2, 1000);
+    let file = small.number_of(files.path("lib.ty"));
+    if file is None { return Err("there is room for one name"); }
+    return want(not small.add_roots_with(play.session.world(), file), "too many roots");
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return two_programs(files); }
+        1 => { return families(files); }
+        2 => { return two_traits(files); }
+        3 => { return two_names(files); }
+        4 => { return mistakes(files); }
+        5 => { return two_windows(files); }
+        6 => { return library(files); }
+        7 => { return meanings(files); }
+        8 => { return joined_late(files); }
+        9 => { return own_type(files); }
+        10 => { return roots_of_files(files); }
+        _ => { return limits(files); }
+    }
+}
+
+pub fn run_lsp_references_self_test() {
+    let labels = [
+        "names in two programs",
+        "methods of a trait",
+        "a method that implements two traits",
+        "a module with two names",
+        "programs with mistakes",
+        "a file in two windows",
+        "names of the standard library",
+        "a name with many meanings",
+        "a method that belongs to more in another program",
+        "a type and `Self`",
+        "the programs that have a file",
+        "as much as may be kept",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}

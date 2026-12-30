@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use libtest_mimic::Trial;
 
 use super::lsp_client::{Client, Options, frame};
+use super::lsp_edits::only_good_edits_are_made;
 use super::proc::spawn_with_default_signals;
 
 pub(super) fn trials() -> Vec<Trial> {
@@ -23,6 +24,10 @@ pub(super) fn trials() -> Vec<Trial> {
         }),
         Trial::test("harness/lsp_client/deadline", || {
             a_server_that_does_not_read_is_killed();
+            Ok(())
+        }),
+        Trial::test("harness/lsp_client/edits", || {
+            only_good_edits_are_made();
             Ok(())
         }),
     ]

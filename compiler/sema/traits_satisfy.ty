@@ -5,7 +5,6 @@ import sema.generics_queries;
 import sema.state.Checker;
 import sema.state_traits;
 import sema.state_traits.BuiltinTrait;
-import sema.traits_conform;
 import sema.types_defs;
 import sema.types_defs.Nominal;
 import sema.types_defs.TypeKind;
@@ -64,8 +63,7 @@ fn nominal_satisfies(c: Checker, nominal: Nominal, trait_id: int) -> bool {
     if before is None {
         return True;
     }
-    let fields = [field[1] for field in traits_conform.member_fields(c, nominal)];
-    let ok = all_satisfy(c, fields, trait_id);
+    let ok = fields_satisfy(c, nominal, trait_id);
     c.traits.satisfying.settle(before, ok);
     return ok;
 }
@@ -114,6 +112,29 @@ fn builtin_satisfies(c: Checker, ty: int, builtin: BuiltinTrait) -> bool {
 
 fn is_eq_or_repr(builtin: BuiltinTrait) -> bool {
     return builtin == BuiltinTrait.Eq or builtin == BuiltinTrait.Repr;
+}
+
+# Whether every field of `nominal` implements the trait `trait_id`.
+fn fields_satisfy(c: Checker, nominal: Nominal, trait_id: int) -> bool {
+    match nominal {
+        Nominal.Struct(id) => {
+            for field in c.types.class_info(id).fields {
+                if not c.satisfies(field.ty, trait_id) {
+                    return False;
+                }
+            }
+        }
+        Nominal.Enum(id) => {
+            for variant in c.types.enum_info(id).variants {
+                for index in range(variant.shape.len()) {
+                    if not c.satisfies(variant.shape.type_at(index), trait_id) {
+                        return False;
+                    }
+                }
+            }
+        }
+    }
+    return True;
 }
 
 fn all_satisfy(c: Checker, tys: list<int>, trait_id: int) -> bool {

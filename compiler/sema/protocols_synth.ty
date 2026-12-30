@@ -58,10 +58,15 @@ impl SynthesizedFunctions for Checker {
             _ => { types_defs.TYPE_STR }
         };
         let id = len(self.sigs);
-        let symbol = symbols.method_symbol(self.types.nominal_symbol(nominal), method);
+        # It has a number in any case, which the caller goes on with.
+        let (mut name, mut symbol) = ("", "");
+        if self.types.take_method(nominal, method, len(params)) {
+            name = f"{self.types.qualified_nominal_name(nominal)}.{method}";
+            symbol = symbols.symbol_safe(symbols.method_symbol(self.types.nominal_symbol(nominal), method));
+        }
         self.sigs.append(FnSig(
-            name=f"{self.types.qualified_nominal_name(nominal)}.{method}",
-            symbol=symbols.symbol_safe(symbol),
+            name=name,
+            symbol=symbol,
             params=params,
             ret=ret,
             name_span=span,
@@ -69,12 +74,7 @@ impl SynthesizedFunctions for Checker {
             has_receiver=True,
         ));
         self.methods.insert(nominal, method, id);
-        self.traits.pending.push(SynthJob(
-            id=id,
-            kind=SynthKind.Derive(builtin),
-            ty=ty,
-            span=span,
-        ));
+        request(self, SynthJob(id=id, kind=SynthKind.Derive(builtin), ty=ty, span=span));
         return id;
     }
 
@@ -91,10 +91,15 @@ impl SynthesizedFunctions for Checker {
             params.append(ParamSig(name=param[0], ty=param[1], span=span, default=None));
         }
         let id = len(self.sigs);
-        self.sigs.append(FnSig(
-            name=f"{label}<{self.types.qualified_name(ty)}>",
+        let (mut name, mut symbol) = ("", "");
+        if takes_label(self, label, ty) {
+            name = f"{label}<{self.types.qualified_name(ty)}>";
             # Never the symbol of a user function, which begins with `ty_user_`.
-            symbol=symbols.symbol_safe(f"ty_builtin_{label}<{self.types.symbol_name(ty)}>"),
+            symbol = symbols.symbol_safe(f"ty_builtin_{label}<{self.types.symbol_name(ty)}>");
+        }
+        self.sigs.append(FnSig(
+            name=name,
+            symbol=symbol,
             params=params,
             ret=shape.ret,
             name_span=span,
@@ -102,7 +107,7 @@ impl SynthesizedFunctions for Checker {
             has_receiver=False,
         ));
         self.traits.synth.insert(kind.key(ty), id);
-        self.traits.pending.push(SynthJob(id=id, kind=kind, ty=ty, span=span));
+        request(self, SynthJob(id=id, kind=kind, ty=ty, span=span));
         return id;
     }
 
@@ -139,6 +144,21 @@ impl SynthesizedFunctions for Checker {
             tree_slots=0,
         );
     }
+}
+
+# Lets `job` wait to be built. In an editor without room nobody would come for it.
+fn request(c: Checker, job: SynthJob) {
+    if not c.types.is_spent() {
+        c.traits.pending.push(job);
+    }
+}
+
+# Pays for the name of the helper `label` for `ty`, in an editor.
+fn takes_label(c: Checker, label: str, ty: int) -> bool {
+    if c.types.room is None {
+        return True;
+    }
+    return c.types.take_name(label.byte_len() + c.types.args_length([ty]));
 }
 
 fn is_derived(kind: SynthKind) -> bool {

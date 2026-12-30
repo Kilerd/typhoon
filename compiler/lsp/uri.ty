@@ -143,6 +143,11 @@ pub const STD_SCHEME: str = "typhoon-std";
 # How the compiler calls all of them.
 const STD_DIR: str = "<std>/";
 
+# Whether `name` is what the compiler calls one of them. No path of a file is like that.
+pub fn is_std_name(name: str) -> bool {
+    return name.startswith(STD_DIR);
+}
+
 # The URI of `<std>/http/proto.ty`.
 pub fn std_uri(name: str) -> str {
     return f"{STD_SCHEME}:///std/{name[len(STD_DIR):]}";

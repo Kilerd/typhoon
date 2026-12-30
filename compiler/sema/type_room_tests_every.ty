@@ -1,0 +1,129 @@
+# Self-tests of `TypeRoom` that take long: every payment of every program fails once, and the
+# compiler is checked with a limit.
+
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.SourceProvider;
+import sema.mod_tests_support as t;
+import sema.type_room_tests_programs as programs;
+import sema.type_room_tests_support as support;
+import sema.type_room_tests_support.Checked;
+import sema.types_core.CHECK_ROOM;
+import stdsrc.mod.StdSources;
+
+# Lets each payment of the program fail, from the last one to the first. What a check with
+# too little has spent is what came before the payment that it could not make; a check that
+# has exactly that fails at the same place, and one with a byte less at the one before.
+fn try_each(lines: list<str>, std: StdSources, label: str) -> int {
+    let files = [("main.ty", support.text_of(lines))];
+    let free = support.check_files(files, std, None).lines;
+    let mut left = support.cost(files, std, label);
+    let mut payments = 0;
+    while left > 0 {
+        let less = support.check_files(files, std, left - 1);
+        support.check_void(less, free, f"{label} with {left} - 1");
+        let before = support.spent(less, left - 1);
+        t.check_true(before < left, f"{label}: {before} of {left}");
+        let same = support.check_files(files, std, before);
+        support.check_void(same, free, f"{label} with {before}");
+        t.check_true(support.spent(same, before) <= before, f"{label}: no more than there is");
+        left = support.spent(same, before);
+        payments += 1;
+    }
+    return payments;
+}
+
+fn test_every_payment() {
+    let mut total = 0;
+    for program in programs.all() {
+        let (name, lines) = program;
+        let count = try_each(lines, t.std_table([]), name);
+        t.check_true(count >= 5, f"{name} has only {count} payments");
+        total += count;
+    }
+    t.check_true(total >= 150, f"{total} payments");
+}
+
+# Checks the program at `path` with `left`, or returns `None` if it cannot even be loaded.
+fn check_path(path: str, std: StdSources, left: int | None) -> Checked | None {
+    let sources = SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let modules = loader_mod.load_with_std_sources(SourceProvider.fs(), path, std, sources, diags);
+    if modules is Err {
+        return None;
+    }
+    if diags.has_errors() {
+        return None;
+    }
+    return support.check_modules(modules, std, sources, diags, support.room_of(left));
+}
+
+# Real programs: with what an editor has they are the same, and with less they end.
+fn test_real_programs() {
+    let std = StdSources.production();
+    let paths = t.programs_in("tests/run") + t.programs_in("tests/fail") + t.programs_in("examples");
+    let mut checked = 0;
+    for path in paths {
+        let free = check_path(path, std, None);
+        if free is None {
+            continue;
+        }
+        let ample = check_path(path, std, CHECK_ROOM);
+        if ample is not None {
+            t.check_true(not ample.is_spent(), f"{path} is no large program");
+            t.check_lines(ample.lines, free.lines, path);
+            t.check_true(ample.built() == free.built(), f"{path}: the types and the code");
+        }
+        for left in [0, 700, 5000, 60000] {
+            let less = check_path(path, std, left);
+            if less is None {
+                continue;
+            }
+            if less.is_spent() {
+                support.check_void(less, free.lines, f"{path} with {left}");
+            } else {
+                t.check_lines(less.lines, free.lines, f"{path} with {left}");
+            }
+        }
+        checked += 1;
+    }
+    t.check_true(checked >= 100, f"only {checked} programs");
+}
+
+# The compiler itself, which is the largest program there is.
+fn test_compiler() {
+    let entry = "compiler/main.ty";
+    let std = StdSources.production();
+    let free = check_path(entry, std, None);
+    let ample = check_path(entry, std, CHECK_ROOM);
+    if free is None {
+        t.fail(f"{entry} does not load");
+        return;
+    }
+    if ample is None {
+        t.fail(f"{entry} does not load again");
+        return;
+    }
+    t.check_true(not ample.is_spent(), "there is room for the compiler");
+    let taken = support.spent(ample, CHECK_ROOM);
+    t.check_true(taken < CHECK_ROOM // 4, f"{taken} is little of what there is");
+    t.check_lines(ample.lines, free.lines, entry);
+    let (left, right) = (free.run.checker, ample.run.checker);
+    t.check_true(left.types.len() == right.types.len(), "the same types");
+    for id in range(left.types.len()) {
+        t.check_true(left.types.get(id) == right.types.get(id), f"the type {id}");
+    }
+    t.check_true(len(left.sigs) == len(right.sigs), "the same functions");
+    for id in range(len(left.sigs)) {
+        t.check_str(right.sigs[id].symbol, left.sigs[id].symbol, f"the function {id}");
+    }
+}
+
+pub fn run() {
+    test_every_payment();
+    if t.has_sources("the room of a check") {
+        test_real_programs();
+        test_compiler();
+    }
+}

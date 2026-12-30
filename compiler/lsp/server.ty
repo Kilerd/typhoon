@@ -1,9 +1,10 @@
 # The language server: one thread that reads a message, answers it, and checks what has
 # changed whenever nothing else comes in.
 
-import std.json.JsonWriter;
 import std.time;
 
+import lsp.answer;
+import lsp.answer.Answer;
 import lsp.definition;
 import lsp.documents.Document;
 import lsp.formatting;
@@ -11,14 +12,26 @@ import lsp.formatting.TextEdit;
 import lsp.hover;
 import lsp.json;
 import lsp.json.JsonValue;
+import lsp.kinds.Kinds;
 import lsp.ledger;
 import lsp.options;
+import lsp.outline;
+import lsp.outline.Form;
 import lsp.positions.Position;
 import lsp.project.Project;
 import lsp.protocol;
 import lsp.protocol.Message;
 import lsp.protocol.RequestId;
+import lsp.references.References;
+import lsp.rename.Rename;
+import lsp.rename_rules;
+import lsp.requests;
+import lsp.requests.Features;
 import lsp.session.Session;
+import lsp.tasks.Task;
+import lsp.tasks.TaskWork;
+import lsp.tasks.Turn;
+import lsp.tasks.Turns;
 import lsp.transport;
 import lsp.transport.Frame;
 import lsp.uri as uris;
@@ -39,10 +52,13 @@ struct Server {
     # Set once the process is to end.
     exit_code: int | None
     debug: bool
+    features: Features
     # As in `Options`.
-    with_contents: bool
     with_markdown: bool
+    with_document_changes: bool
+    outline: Form
     session: Session
+    turns: Turns
     # What has been noted already: the same note comes with every check.
     noted: set<str>
 }
@@ -62,9 +78,12 @@ impl Server {
             state=State.Created,
             exit_code=None,
             debug=transport.wants_debug(),
-            with_contents=False,
+            features=Features(with_contents=False, with_prepare=False),
             with_markdown=False,
+            with_document_changes=False,
+            outline=Form(is_nested=False, kinds=Kinds.new([])),
             session=no_session(),
+            turns=Turns.new(),
             noted=noted,
         );
     }
@@ -174,11 +193,11 @@ impl Server {
             return;
         }
         # Before a look at `params`: what cannot be done here has no wrong ones.
-        if not self.supports(method) {
+        if not self.features.supports(method) {
             self.send(protocol.error_message(id, protocol.METHOD_NOT_FOUND, "this method is not supported"));
             return;
         }
-        if not takes(method, params) {
+        if not requests.takes(method, params) {
             self.send(protocol.error_message(id, protocol.INVALID_PARAMS, f"these are no `params` of `{method}`"));
             return;
         }
@@ -187,18 +206,12 @@ impl Server {
             "shutdown" => { self.shutdown(id); }
             "textDocument/formatting" => { self.format(id, params); }
             "textDocument/hover" | "textDocument/definition" => { self.answer(id, method, params); }
+            "textDocument/documentSymbol" => { self.symbols(id, params); }
+            "textDocument/references" => { self.find_references(id, params); }
+            "textDocument/prepareRename" => { self.prepare_rename(id, params); }
+            "textDocument/rename" => { self.rename(id, params); }
             "workspace/textDocumentContent" => { self.std_text(id, params); }
             _ => {}
-        }
-    }
-
-    # Whether this server answers requests of `method`, and has told this client so.
-    fn supports(self, method: str) -> bool {
-        match method {
-            "initialize" | "shutdown" | "textDocument/formatting" => { return True; }
-            "textDocument/hover" | "textDocument/definition" => { return True; }
-            "workspace/textDocumentContent" => { return self.with_contents; }
-            _ => { return False; }
         }
     }
 
@@ -220,6 +233,7 @@ impl Server {
             # The disk may have changed as well, by a tool that runs on saving.
             "textDocument/didSave" => { self.session.files_changed(now); }
             "workspace/didChangeWatchedFiles" => { self.session.files_changed(now); }
+            "$/cancelRequest" => { self.cancel(params); }
             _ => {}
         }
         self.flush();
@@ -232,14 +246,16 @@ impl Server {
             return;
         }
         self.state = State.Running;
-        self.with_contents = given.with_contents;
+        self.features = Features(with_contents=given.with_contents, with_prepare=given.with_prepare);
         self.with_markdown = given.with_markdown;
+        self.with_document_changes = given.with_document_changes;
+        self.outline = given.outline;
         self.session = Session.new(given.folders, given.project, given.with_related, given.with_version);
         self.session.notes = given.notes;
         self.session.files_changed(time.monotonic_ns());
         let w = protocol.begin_result(id);
         w.begin_object();
-        write_capabilities(w, given.with_contents);
+        self.features.write_capabilities(w);
         w.key("serverInfo");
         w.begin_object();
         w.field_str("name", "typhoon");
@@ -252,10 +268,27 @@ impl Server {
 
     fn shutdown(self, id: RequestId) {
         self.state = State.Stopping;
+        self.session.tasks.fail_all(
+            protocol.REQUEST_CANCELLED,
+            "the server is shutting down",
+            self.session.outbox,
+        );
+        self.flush();
         self.session = no_session();
         let w = protocol.begin_result(id);
         w.null();
         self.send(protocol.finish(w));
+    }
+
+    fn cancel(self, params: JsonValue) {
+        let written = params.field("id");
+        if written is None {
+            return;
+        }
+        let id = protocol.read_id(written);
+        if id is not None {
+            self.session.tasks.cancel(id, self.session.outbox);
+        }
     }
 
     # The whole text comes with every change, and the last one counts. One that is about
@@ -295,7 +328,7 @@ impl Server {
             transport.log(f"ignored: {uris.shown(uri)}: there is no text");
             return;
         }
-        let version = version_in(named);
+        let version = requests.version_in(named);
         if version is Err {
             transport.log(f"ignored: {uris.shown(uri)}: {version}");
             return;
@@ -347,30 +380,128 @@ impl Server {
         self.send(protocol.error_message(id, protocol.INVALID_PARAMS, why));
     }
 
-    # Answers a question about the name at a place, `method`.
-    fn answer(self, id: RequestId, method: str, params: JsonValue) {
-        let place = place_in(params);
+    # The document and the position in it that a request is about, unless it was answered with
+    # an error.
+    fn asked_place(self, id: RequestId, params: JsonValue) -> tuple<Document, Position> | None {
+        let place = requests.place_in(params);
         if place is Err {
             self.refuse(id, place);
-            return;
+            return None;
         }
-        let (uri, position) = place;
-        let document = self.session.docs.by_uri.get(uri);
+        let document = self.session.docs.by_uri.get(place[0]);
         if document is None {
             self.refuse(id, "the document is not open");
+            return None;
+        }
+        return (document, place[1]);
+    }
+
+    # Answers a question about the name at a place, `method`.
+    fn answer(self, id: RequestId, method: str, params: JsonValue) {
+        let asked = self.asked_place(id, params);
+        if asked is None {
             return;
         }
+        let (document, position) = asked;
         let now = time.monotonic_ns();
         let w = protocol.begin_result(id);
         if method == "textDocument/hover" {
             hover.write(w, self.session.find(document, position, now), self.with_markdown);
         } else {
-            let location = self.session.definition(document, position, self.with_contents, now);
+            let location = self.session.definition(document, position, self.features.with_contents, now);
             definition.write(w, location);
         }
         self.send(protocol.finish(w));
         # There may have been a check.
         self.flush();
+    }
+
+    # Asks where the name at a place is used. That takes some time, so it waits.
+    fn find_references(self, id: RequestId, params: JsonValue) {
+        let place = self.asked_place(id, params);
+        if place is None {
+            return;
+        }
+        let with_declaration = requests.wants_declaration(params);
+        if with_declaration is Err {
+            self.refuse(id, with_declaration);
+            return;
+        }
+        let asked = References.new(with_declaration, self.features.with_contents);
+        self.let_wait(id, place, TaskWork.References(asked), None);
+    }
+
+    # Lets a request about a place in a document wait. `wrong` as in `TaskQueue.add`.
+    fn let_wait(self, id: RequestId, place: tuple<Document, Position>, asked: TaskWork, wrong: str | None) {
+        let task = Task.new(id, place[0].uri, place[1], asked);
+        self.session.tasks.add(task, wrong, self.session.outbox);
+        self.flush();
+    }
+
+    # Asks for the edits that give the name at a place another one, which takes even longer.
+    fn rename(self, id: RequestId, params: JsonValue) {
+        let place = self.asked_place(id, params);
+        if place is None {
+            return;
+        }
+        let name = requests.new_name_in(params);
+        if name is Err {
+            self.refuse(id, name);
+            return;
+        }
+        let asked = Rename.new(name, self.with_document_changes);
+        self.let_wait(id, place, TaskWork.Rename(asked), rename_rules.bad_name(name));
+    }
+
+    # Answers whether the name at a place can get another one, as far as that can be told at once.
+    # If it can, that is where the name is, for the user to change it there.
+    fn prepare_rename(self, id: RequestId, params: JsonValue) {
+        let place = self.asked_place(id, params);
+        if place is None {
+            return;
+        }
+        let (document, position) = place;
+        let found = self.session.renamable(document, position, time.monotonic_ns());
+        let w = protocol.begin_result(id);
+        if found is None {
+            w.null();
+        } else {
+            let (_, start, end) = found.name.span;
+            w.begin_object();
+            ledger.write_range(w, found.lines, start, end);
+            w.field_str("placeholder", document.text.encode()[start:end].decode_lossy());
+            w.end_object();
+        }
+        self.send(protocol.finish(w));
+        # There may have been a check.
+        self.flush();
+    }
+
+    # Sends the answer to the request `id`, unless it is too long.
+    fn send_answer(self, id: RequestId, out: Answer) {
+        if out.is_over() {
+            self.send(protocol.error_message(id, protocol.REQUEST_FAILED, answer.TOO_LARGE));
+        } else {
+            self.send(protocol.finish(out.w));
+        }
+    }
+
+    # What is declared in a document. It is about the text of that very document, though the
+    # file may be open under another URI with a text that is newer.
+    fn symbols(self, id: RequestId, params: JsonValue) {
+        let uri = requests.uri_in(params);
+        if uri is Err {
+            self.refuse(id, uri);
+            return;
+        }
+        let document = self.session.docs.by_uri.get(uri);
+        if document is None {
+            self.refuse(id, "the document is not open");
+            return;
+        }
+        let out = Answer.new(protocol.begin_result(id), answer.MAX_ANSWER);
+        outline.write(out, uri, document.text, self.outline);
+        self.send_answer(id, out);
     }
 
     # The text of a file of the standard library.
@@ -392,135 +523,70 @@ impl Server {
         self.send(protocol.finish(w));
     }
 
-    # Waits for something to do, and does it. `just_checked` tells that a check was the
-    # last thing done; the same is returned about this one.
-    fn step(self, just_checked: bool) -> bool {
-        let now = time.monotonic_ns();
-        # A root that has waited too long comes before any input, or a client that keeps
-        # typing would never see a result. After a check it is the turn of the input
-        # once, or many such roots would keep the client waiting.
-        if not just_checked {
-            let overdue = self.session.overdue(now);
-            if overdue is not None {
-                self.check(overdue);
-                return True;
-            }
-        }
-        let timeout = if just_checked { 0 } else { self.session.wait_ms(now) };
+    # Reads a message if there is one within `timeout` milliseconds.
+    fn take_input(self, timeout: int) -> bool {
         let ready = transport.wait(timeout);
         if ready is Err {
             self.finish(1, ready);
-            return False;
+            return True;
         }
         if ready {
             self.receive(transport.read());
-            return False;
+        }
+        return ready;
+    }
+
+    # Does what `turn` says, if there is something.
+    fn take(self, turn: Turn) -> bool {
+        match turn {
+            Turn.Root => {
+                let overdue = self.session.overdue(time.monotonic_ns());
+                if overdue is not None {
+                    self.check(overdue);
+                }
+                return overdue is not None;
+            }
+            Turn.Input => { return self.take_input(0); }
+            Turn.Task => {
+                if self.session.tasks.is_empty() {
+                    return False;
+                }
+                self.step_task();
+                return True;
+            }
+        }
+    }
+
+    fn step_task(self) {
+        let start = time.monotonic_ns();
+        let done = self.session.step_task(start);
+        if self.debug {
+            self.trace(f"did {done}, {(time.monotonic_ns() - start) // work.NS_PER_MS} ms");
+        }
+        self.flush();
+    }
+
+    # Does what there is to do, or else waits for it.
+    fn step(self) {
+        let has_tasks = not self.session.tasks.is_empty();
+        for turn in self.turns.order(has_tasks) {
+            if self.take(turn) {
+                self.turns.done(turn, has_tasks);
+                return;
+            }
+        }
+        if self.take_input(self.session.wait_ms(time.monotonic_ns())) {
+            self.turns.done(Turn.Input, False);
+            return;
         }
         let next = self.session.next(time.monotonic_ns());
-        if next is None {
-            return False;
+        let mut done: Turn | None = None;
+        if next is not None {
+            self.check(next);
+            done = Turn.Root;
         }
-        self.check(next);
-        return True;
+        self.turns.done(done, False);
     }
-}
-
-# The version of the document that `named` is about. Without one there is `None`, and
-# `null` is as good as that.
-fn version_in(named: JsonValue) -> Result<int | None, str> {
-    let version = named.field("version");
-    if version is None {
-        return Ok(None);
-    }
-    match version {
-        JsonValue.Null => { return Ok(None); }
-        _ => {}
-    }
-    let number = version.as_int();
-    return if number is None { Err("its version is not an integer") } else { Ok(number) };
-}
-
-fn needs_params(method: str) -> bool {
-    match method {
-        "initialize" | "textDocument/formatting" => { return True; }
-        "textDocument/hover" | "textDocument/definition" | "workspace/textDocumentContent" => {
-            return True;
-        }
-        _ => { return False; }
-    }
-}
-
-# A line, or a place in one.
-fn coordinate(position: JsonValue, name: str) -> Result<int, str> {
-    let written = position.field(name);
-    if written is None {
-        return Err(f"there is no `position.{name}`");
-    }
-    let number = written.as_int();
-    if number is None {
-        return Err(f"`position.{name}` is not an integer");
-    }
-    return if number < 0 { Err(f"`position.{name}` is negative") } else { Ok(number) };
-}
-
-# The document and the position that a question is about.
-fn place_in(params: JsonValue) -> Result<tuple<str, Position>, str> {
-    let uri = json.text_of(params.at(["textDocument", "uri"]));
-    if uri is None {
-        return Err("`textDocument.uri` is not a string");
-    }
-    let position = params.field("position");
-    if position is None {
-        return Err("there is no `position`");
-    }
-    let line = coordinate(position, "line")?;
-    return Ok((uri, Position(line=line, character=coordinate(position, "character")?)));
-}
-
-# Whether `params` can be those of `method`. It is asked before anything is done, so that a
-# request with an error in it changes nothing.
-fn takes(method: str, params: JsonValue) -> bool {
-    match params {
-        JsonValue.Object(_) => { return True; }
-        # As good as none, which is right for `shutdown` alone. So is an empty list.
-        JsonValue.Null => { return not needs_params(method); }
-        JsonValue.Array(items) => { return not needs_params(method) and (method != "shutdown" or len(items) == 0); }
-        _ => { return not needs_params(method) and method != "shutdown"; }
-    }
-}
-
-# What this server can do, as `initialize` answers. The standard library is only for a client
-# that can ask for its text, `with_contents`.
-fn write_capabilities(w: JsonWriter, with_contents: bool) {
-    w.key("capabilities");
-    w.begin_object();
-    w.field_str("positionEncoding", "utf-16");
-    w.key("textDocumentSync");
-    w.begin_object();
-    w.field_bool("openClose", True);
-    # The whole text every time: a change can then never be applied in the wrong place.
-    w.field_int("change", 1);
-    w.key("save");
-    w.begin_object();
-    w.field_bool("includeText", False);
-    w.end_object();
-    w.end_object();
-    w.field_bool("documentFormattingProvider", True);
-    w.field_bool("hoverProvider", True);
-    w.field_bool("definitionProvider", True);
-    if with_contents {
-        w.key("workspace");
-        w.begin_object();
-        w.key("textDocumentContent");
-        w.begin_object();
-        w.key("schemes");
-        w.begin_array();
-        w.str(uris.STD_SCHEME);
-        w.end_array();
-        w.end_object();
-        w.end_object();
-    }
-    w.end_object();
 }
 
 # What formats `document`, or `None` when nothing does. A syntax error is no error here:
@@ -548,13 +614,12 @@ pub fn run(version: str) -> int {
     }
     transport.log(f"typhoon {version} started");
     let server = Server.new(version);
-    let mut just_checked = False;
     while True {
         let code = server.exit_code;
         if code is not None {
             return code;
         }
-        just_checked = server.step(just_checked);
+        server.step();
     }
     return 1;
 }

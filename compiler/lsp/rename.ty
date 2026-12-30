@@ -1,0 +1,599 @@
+# Giving something another name, wherever it is used in the programs that are known.
+#
+# Either every use is changed, or nothing is and the user is told why. So more is asked than
+# where the name is used: which programs have any of the files that are to change, whether the
+# checker has seen every place where the name is written, and whether each of the programs
+# means the same as before when the edits are made. What is known is found as in
+# `lsp.references`, with a program at every step.
+
+import diag.types as diag_types;
+import lsp.answer;
+import lsp.answer.Answer;
+import lsp.documents.Document;
+import lsp.edits.Edits;
+import lsp.edits.Obstacle;
+import lsp.held;
+import lsp.held.Held;
+import lsp.held.Merge;
+import lsp.positions.LineIndex;
+import lsp.positions.Position;
+import lsp.recheck;
+import lsp.references.Progress;
+import lsp.rename_rules as rules;
+import lsp.rename_rules.Declared;
+import lsp.rename_rules.Reach;
+import lsp.rename_rules.Target;
+import lsp.snapshot.Found;
+import lsp.source_text;
+import lsp.spelling;
+import lsp.trial.Names;
+import lsp.trial.Trial;
+import lsp.trial.TrialResult;
+import lsp.trial.TrialState;
+import lsp.trial.Wanted;
+import lsp.trial.World;
+import lsp.uri as uris;
+import lsp.work.Root;
+import sema.query.SymbolKind;
+import sema.query_hunt.parts;
+import sema.query_hunt.place;
+
+pub enum Phase {
+    # What does the name mean?
+    Locate
+    # Who else uses that?
+    Collect
+    # Is it known of every place what it means, and what is to change?
+    Plan
+    # Does each program mean the same after that?
+    Recheck
+    Answer
+}
+
+pub struct Rename {
+    new_name: str
+    # Whether the client can be told which version of a document an edit is for.
+    with_versions: bool
+    phase: Phase
+    held: Held
+    old_name: str
+    # What gets the name. There is none before `Locate` is done.
+    target: Target
+    # What the name means where the cursor is, as in `held.Fresh`. That can be several methods,
+    # if they turn out to belong to one trait.
+    asked: list<int>
+    # Where the old name is written, by what it stands for there, as in `held.Fresh`.
+    uses: dict<int, list<int>>
+    # Where it is to change, by the number of the file, and those of the files whose roots nobody
+    # has looked for.
+    places: dict<int, set<int>>
+    files: list<int>
+    # Where one of the two names is written and a program does not say what it means: the place,
+    # whether it is the new one, and whether there is nothing wrong with the program.
+    missed: set<tuple<int, bool, bool>>
+    edits: Edits
+    # How many roots were checked with the edits.
+    rechecked: int
+}
+
+# Why nothing can be said about a program.
+fn reason(state: TrialState) -> str {
+    let is_void = state == TrialState.Void;
+    return if is_void { "needs more room than the editor has" } else { "has a syntax error or a missing import" };
+}
+
+impl Rename {
+    pub fn new(name: str, with_versions: bool) -> Self {
+        return Rename(
+            new_name=name,
+            with_versions=with_versions,
+            phase=Phase.Locate,
+            held=Held.new(),
+            old_name="",
+            target=Target.alias(""),
+            asked=[],
+            uses={},
+            places={},
+            files=[],
+            missed=set(),
+            edits=Edits.new("", ""),
+            rechecked=0,
+        );
+    }
+
+    # The same request before anything was done for it.
+    pub fn again(self) -> Self {
+        return Rename.new(self.new_name, self.with_versions);
+    }
+
+    # Does the next step for the name at `position` of `document`, about which `root` is asked if
+    # there is one.
+    pub fn step(self, world: World, document: Document, position: Position, root: Root | None) -> Progress {
+        match self.phase {
+            Phase.Locate => {
+                let why = foreign(world, document);
+                if why is not None {
+                    return Progress.Failed(why);
+                }
+                return if root is None { Progress.Failed(rules.NO_NAME) } else { self.locate(world, document, position, root) };
+            }
+            Phase.Collect => { return self.collect(world); }
+            Phase.Plan => { return self.plan(world); }
+            Phase.Recheck => { return self.recheck(world); }
+            Phase.Answer => { return Progress.Ready; }
+        }
+    }
+
+    # ---- What the name means ----
+
+    fn locate(self, world: World, document: Document, position: Position, root: Root) -> Progress {
+        let raw = document.text.encode();
+        let start = source_text.name_at(raw, LineIndex.new(raw).offset(position));
+        # Whether the program can be asked anything comes first, also without a name.
+        let wanted = Wanted.One(document=document, start=if_none(start, 0));
+        let found = Trial.new(world, root).run(wanted, world.std_sources);
+        if found.is_void() {
+            return Progress.Failed(f"the program {reason(found.state)}");
+        }
+        if found.hunt.is_over {
+            return Progress.Failed(held.TOO_MANY);
+        }
+        if start is None {
+            return Progress.Failed(rules.NO_NAME);
+        }
+        if len(found.hunt.hits) == 0 {
+            return Progress.Failed(rules.NO_NAME);
+        }
+        self.old_name = raw[start:source_text.name_end(raw, start)].decode_lossy();
+        let why = self.aim(found);
+        if why is not None {
+            return Progress.Failed(why);
+        }
+        self.edits = Edits.new(self.old_name, self.new_name);
+        # Nothing is to change. Only whether several methods are one takes all the programs.
+        if self.old_name == self.new_name and len(self.asked) == 1 {
+            self.phase = Phase.Answer;
+            return Progress.Going;
+        }
+        self.phase = Phase.Collect;
+        return self.follow(world);
+    }
+
+    # Finds out what is to get another name, or why that cannot be.
+    fn aim(self, found: TrialResult) -> str | None {
+        let fixed = rules.fixed(self.old_name);
+        if fixed is not None {
+            return fixed;
+        }
+        let first = found.hunt.hits[0];
+        if first.meaning < 0 {
+            if found.hunt.natives[-first.meaning - 1].key.startswith("directory ") {
+                return f"`{self.old_name}` cannot be renamed";
+            }
+        }
+        let meanings = meanings_of(found);
+        if len(meanings) > 1 {
+            for meaning in meanings {
+                # Methods may belong to one trait, which is known in the end.
+                if meaning < 0 or found.kind_of(meaning) != SymbolKind.Method {
+                    return self.different();
+                }
+            }
+        }
+        let merge = Merge.new(self.held, found);
+        for hit in found.hunt.hits {
+            if hit.via in found.explicit {
+                self.target = Target.alias(found.name_of(parts(hit.via)[0]));
+                return self.want(merge.place_of(hit.via));
+            }
+        }
+        if first.meaning < 0 {
+            return f"`{self.old_name}` is built in";
+        }
+        for meaning in meanings {
+            let why = self.aim_at(found, meaning);
+            if why is not None {
+                return why;
+            }
+            let key = self.want(merge.place_of(meaning));
+            if key is not None {
+                return key;
+            }
+        }
+        return None;
+    }
+
+    # The same for one that is declared at the place `meaning`.
+    fn aim_at(self, found: TrialResult, meaning: int) -> str | None {
+        let (file, at) = parts(meaning);
+        let text = found.table.sources.text(file);
+        let declared = Declared.new(found.name_of(file), text, at, found.kind_of(meaning));
+        let why = declared.refusal(self.old_name);
+        if why is not None {
+            return why;
+        }
+        if declared.home.is_function and self.new_name == "main" {
+            return "`main` is where a program starts";
+        }
+        self.target = Target.of(declared);
+        return None;
+    }
+
+    # Returns why `key` cannot be wanted, or `None`.
+    fn want(self, key: int | None) -> str | None {
+        if key is None {
+            return held.TOO_MANY;
+        }
+        self.asked.append(key);
+        self.held.join(key);
+        return None;
+    }
+
+    fn different(self) -> str {
+        return f"`{self.old_name}` means different things in different instances";
+    }
+
+    # ---- Who uses it ----
+
+    # What to look for in every program: the new name as well, since that may be in use.
+    fn names(self) -> Wanted {
+        let texts = [self.old_name, self.new_name];
+        return Wanted.Names(Names(texts=texts, targets=[], is_exact=False, file=self.target.only()));
+    }
+
+    fn collect(self, world: World) -> Progress {
+        let root = self.held.next_root();
+        if root is None {
+            return self.follow(world);
+        }
+        let found = Trial.new(world, root).run(self.names(), world.std_sources);
+        if found.is_void() {
+            return Progress.Failed(f"{world.docs.shown(root.own)}: the program {reason(found.state)}");
+        }
+        if found.hunt.is_over {
+            return Progress.Failed(held.TOO_MANY);
+        }
+        if self.target.is_method {
+            let why = self.stray(world, found);
+            if why is not None {
+                return Progress.Failed(why);
+            }
+        }
+        let merge = Merge.new(self.held, found);
+        if not merge.add_all() or not self.add_uses(merge) or not self.add_missed(merge) {
+            return Progress.Failed(held.TOO_MANY);
+        }
+        return self.follow(world);
+    }
+
+    # Whether the name at the place `at` of a program is written like the old one.
+    fn is_old(self, found: TrialResult, at: int) -> bool {
+        let (file, start) = parts(at);
+        let raw = found.table.sources.files[file].raw;
+        return raw[start:source_text.name_end(raw, start)] == self.old_name.encode();
+    }
+
+    # A method of that name in the `impl` of a trait which the program has not taken. It may
+    # belong to the ones that are wanted, or not. Another program that takes it does not help.
+    fn stray(self, world: World, found: TrialResult) -> str | None {
+        let linked = {link[0] for link in found.hunt.links};
+        let places: list<tuple<str, int>> = [];
+        for at in found.hunt.in_impls {
+            if at not in linked and self.is_old(found, at) {
+                let (file, start) = parts(at);
+                places.append((found.name_of(file), start));
+            }
+        }
+        if len(places) == 0 {
+            return None;
+        }
+        let (file, at) = recheck.first_of(places);
+        return f"`{self.old_name}` at {world.place_shown(file, at)} is in an `impl` with a mistake, so it is not known which trait it belongs to";
+    }
+
+    # Notes what is new in one program.
+    fn add_uses(self, merge: Merge) -> bool {
+        for fresh in merge.fresh {
+            if not self.is_old(merge.found, fresh.hit.at) {
+                continue;
+            }
+            if fresh.key not in self.uses {
+                self.uses[fresh.key] = [];
+            }
+            self.uses[fresh.key].append(fresh.at);
+            if fresh.key in self.held.family and not self.change(fresh.at) {
+                return False;
+            }
+        }
+        return True;
+    }
+
+    # The name at the place `at` is to change.
+    fn change(self, at: int) -> bool {
+        let (file, start) = parts(at);
+        if file not in self.places {
+            self.places[file] = set();
+            self.files.append(file);
+        }
+        if start in self.places[file] {
+            return True;
+        }
+        self.places[file].add(start);
+        return self.held.take(0);
+    }
+
+    # Notes where a name is written and the program of `merge` says nothing about it.
+    fn add_missed(self, merge: Merge) -> bool {
+        let (found, target) = (merge.found, self.target);
+        let told = {hit.at for hit in found.hunt.hits};
+        let errors = [1 for diag in found.diags if diag.is_error()];
+        let is_right = found.state == TrialState.Whole and len(errors) == 0;
+        for file in range(len(found.table.ids)) {
+            let name = found.name_of(file);
+            if uris.is_std_name(name) or target.only() is not None and target.only() != name {
+                continue;
+            }
+            for word in spelling.words(found.table.sources.text(file), [self.old_name, self.new_name]) {
+                let at = place((file, word.start, word.start));
+                if at in told or word.is_attribute or word.is_keyword {
+                    continue;
+                }
+                if not target.concerns(word, word.name == 1, name) {
+                    continue;
+                }
+                let missed = merge.place_of(at);
+                if missed is None {
+                    return False;
+                }
+                let entry = (missed, word.name == 1, is_right);
+                if entry not in self.missed {
+                    self.missed.add(entry);
+                    if not self.held.take(0) {
+                        return False;
+                    }
+                }
+            }
+        }
+        return True;
+    }
+
+    # Everything is to change that belongs to what is wanted, and every root is to be looked into
+    # that has loaded something of that, or a file that is to change.
+    fn follow(self, world: World) -> Progress {
+        for key in self.held.grown {
+            for at in self.uses.get(key, []) {
+                if not self.change(at) {
+                    return Progress.Failed(held.TOO_MANY);
+                }
+            }
+            self.files.append(parts(key)[0]);
+        }
+        self.held.grown = [];
+        for file in self.files {
+            if not self.held.add_roots_with(world, file) {
+                return Progress.Failed(held.TOO_MANY);
+            }
+        }
+        self.files = [];
+        if self.held.is_done() {
+            self.phase = Phase.Plan;
+        }
+        return Progress.Going;
+    }
+
+    # ---- What is to change ----
+
+    fn plan(self, world: World) -> Progress {
+        if not self.held.is_one(self.asked) {
+            return Progress.Failed(self.different());
+        }
+        if self.old_name == self.new_name {
+            self.phase = Phase.Answer;
+            return Progress.Going;
+        }
+        let why = self.conflict(world);
+        if why is not None {
+            return Progress.Failed(why);
+        }
+        let lost = self.unaccounted(world);
+        if lost is not None {
+            return Progress.Failed(lost);
+        }
+        let mut count = 0;
+        for file in self.places {
+            count += len(self.places[file]);
+        }
+        # Not less than this, and there may be no room for the texts themselves.
+        if count * (answer.quoted_length(self.new_name) + 60) > answer.MAX_ANSWER {
+            return Progress.Failed(answer.TOO_LARGE);
+        }
+        for file in self.places {
+            let name = self.held.names[file];
+            let text = world.text_of(name);
+            if text is None {
+                continue;
+            }
+            let starts = sorted([start for start in self.places[file]]);
+            if not self.held.take_text(self.edits.length_after(text.byte_len(), len(starts))) {
+                return Progress.Failed(held.TOO_MANY);
+            }
+            self.edits.add(name, text, starts);
+        }
+        self.phase = Phase.Recheck;
+        return Progress.Going;
+    }
+
+    # The place `at` as a file and a byte in it. The numbers of files depend on which program was
+    # checked first.
+    fn spot(self, at: int) -> tuple<str, int> {
+        let (file, start) = parts(at);
+        return (self.held.names[file], start);
+    }
+
+    # Why the uses do not belong together, or `None` if they do.
+    fn conflict(self, world: World) -> str | None {
+        let family = self.held.family;
+        for member in family {
+            if member >= 0 and uris.is_std_name(self.spot(member)[0]) {
+                return f"`{self.old_name}` implements a trait of the standard library";
+            }
+        }
+        let torn = [self.spot(method) for method in self.held.torn if method in family];
+        if len(torn) > 0 {
+            let (file, at) = recheck.first_of(torn);
+            return f"`{self.old_name}` at {world.place_shown(file, at)} implements different traits in different programs";
+        }
+        let mixed: list<tuple<str, int>> = [];
+        for hit in self.held.hits {
+            let (at, meaning, via) = hit;
+            let (file, start) = parts(at);
+            if file in self.places and self.held.key_of(meaning, via) not in family {
+                if start in self.places[file] {
+                    mixed.append(self.spot(at));
+                }
+            }
+        }
+        if len(mixed) == 0 {
+            return None;
+        }
+        let (file, at) = recheck.first_of(mixed);
+        return f"`{self.old_name}` at {world.place_shown(file, at)} means different things in different instances";
+    }
+
+    # The files where something at the top of one can be used without a `.`.
+    fn importers(self) -> set<str> {
+        let files = {self.target.file};
+        for hit in self.held.hits {
+            let (_, meaning, via) = hit;
+            if via >= 0 and via not in self.held.explicit and meaning in self.held.family {
+                files.add(self.spot(via)[0]);
+            }
+        }
+        return files;
+    }
+
+    # The first place where one of the names is written and nobody knows what it means, though
+    # that matters, or `None`. If nothing is wrong with a program, it has no use for the code
+    # there, such as the body of a generic function, and another program may say what it means.
+    fn unaccounted(self, world: World) -> str | None {
+        let target = self.target;
+        let told = {hit[0] for hit in self.held.hits};
+        let mut importers: set<str> = set();
+        if target.reach == Reach.Item {
+            importers = self.importers();
+        }
+        let left: set<tuple<str, int>> = set();
+        for missed in self.missed {
+            let (at, is_new, is_right) = missed;
+            if is_right and at in told {
+                continue;
+            }
+            if is_new and target.reach == Reach.Item and self.spot(at)[0] not in importers {
+                continue;
+            }
+            left.add(self.spot(at));
+        }
+        if len(left) == 0 {
+            return None;
+        }
+        let (file, at) = recheck.first_of([spot for spot in left]);
+        let name = recheck.name_at(world, file, at);
+        let more = if len(left) == 1 { "" } else { f" ({len(left)} such places)" };
+        return f"`{name}` at {world.place_shown(file, at)} was not checked, so it is not known whether it means the same{more}";
+    }
+
+    # ---- What it does ----
+
+    # Checks one program as it is and with the edits, one right after the other.
+    fn recheck(self, world: World) -> Progress {
+        if self.rechecked == len(self.held.roots) {
+            self.phase = Phase.Answer;
+            return Progress.Going;
+        }
+        let root = self.held.roots[self.rechecked];
+        self.rechecked += 1;
+        let was = Trial.new(world, root).run(self.names(), world.std_sources);
+        let edited = Trial.new(world, root);
+        for id in self.edits.files {
+            if id in edited.texts {
+                edited.texts[id] = self.edits.files[id].after;
+            }
+        }
+        let will = edited.run(self.names(), world.std_sources);
+        let why = recheck.difference(world, self.edits, root.loaded, was, will);
+        return if why is None { Progress.Going } else { Progress.Failed(why) };
+    }
+
+    # ---- The answer ----
+
+    # Writes the result, or returns why there is none after all. `inodes` as in `Edits.obstacle`.
+    pub fn write(self, out: Answer, world: World, inodes: dict<str, tuple<str, str>>) -> Obstacle | None {
+        if not self.edits.is_sound() {
+            world.notes.append("a rename was refused: its edits do not fit the text");
+            return Obstacle(why="there is a mistake in the language server", has_moved=False);
+        }
+        let obstacle = self.edits.obstacle(world.docs, inodes);
+        if obstacle is None {
+            self.edits.write(out, world.docs, self.with_versions);
+        }
+        return obstacle;
+    }
+}
+
+# Whether `found`, a name in `document`, may get another one, as far as its meaning tells.
+pub fn may_begin(found: Found, document: Document) -> bool {
+    if is_unknown(document) {
+        return False;
+    }
+    let raw = document.text.encode();
+    let (_, start, end) = found.name.span;
+    let name = raw[start:end].decode_lossy();
+    if uris.is_std(document.uri) or rules.fixed(name) is not None {
+        return False;
+    }
+    let symbol = found.symbol();
+    let declared = symbol.at;
+    if declared is not None {
+        let (file, at, _) = declared;
+        let id = found.snapshot.ids[file];
+        let path = if id is None { found.snapshot.paths[file] } else { id };
+        # What an `import` gives another name to is called by its own in a message.
+        if Declared.new(path, found.snapshot.texts[file], at, symbol.kind).refusal(name) is None {
+            return True;
+        }
+    }
+    # That name itself may be another one, whatever it stands for.
+    return rules.is_alias(document.text, name);
+}
+
+# Each thing that was found, once.
+fn meanings_of(found: TrialResult) -> list<int> {
+    let meanings: set<int> = set();
+    for hit in found.hunt.hits {
+        meanings.add(hit.meaning);
+    }
+    return [meaning for meaning in meanings];
+}
+
+fn if_none(value: int | None, other: int) -> int {
+    return if value is None { other } else { value };
+}
+
+# Whether `document` is of a file, but nobody can tell of which one.
+fn is_unknown(document: Document) -> bool {
+    return document.key is None and uris.is_file(document.uri);
+}
+
+# Why nothing in `document` can be renamed, whatever the program says, or `None`.
+fn foreign(world: World, document: Document) -> str | None {
+    if uris.is_std(document.uri) {
+        return "the standard library cannot be changed";
+    }
+    if is_unknown(document) {
+        return "it is not known which file this is";
+    }
+    if world.docs.texts.get(document.id()) != document.text {
+        return "another window has newer text of this file";
+    }
+    return None;
+}

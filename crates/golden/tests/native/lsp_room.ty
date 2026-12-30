@@ -1,0 +1,516 @@
+# What a check for an editor takes at most: programs of a few megabytes that ask for far more
+# than the 64 MiB that there are. Each run of this is one of them, named by the arguments, and
+# prints a number in each line, `name value`. The limits are in `lsp_room.rs`.
+
+import std.env;
+import std.time;
+
+import ast.items.ParsedModule;
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as t;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.pipeline.CheckRun;
+import sema.state.Checker;
+import sema.structs;
+import sema.structs_members.Pending;
+import sema.type_room_tests_counts as counts;
+import sema.type_room_tests_support as support;
+import sema.type_room_tests_support.Opened;
+import sema.types_core.CHECK_ROOM;
+import sema.types_core.TypeRoom;
+
+@link("probe.o")
+extern gc {
+    fn probe_live_bytes() -> int;
+    fn probe_total_bytes() -> int;
+    fn probe_used_bytes() -> int;
+    fn probe_heap_bytes() -> int;
+    fn probe_disable();
+}
+
+fn tell(name: str, value: int) {
+    print(name, value);
+}
+
+fn repeat(text: str, count: int) -> str {
+    return support.repeat(text, count);
+}
+
+# What there was before a check.
+struct Start {
+    live: int
+    total: int
+    used: int
+    at: int
+}
+
+fn begin() -> Start {
+    let live = gc.probe_live_bytes();
+    return Start(live=live, total=gc.probe_total_bytes(), used=gc.probe_used_bytes(), at=time.monotonic_ns());
+}
+
+impl Start {
+    # What was asked for since then, at any time, and what of it is still there.
+    fn tell(self) {
+        tell("ms", (time.monotonic_ns() - self.at) // 1000000);
+        # With a collector that does nothing this is all that was asked for, as it lies in memory.
+        tell("used", gc.probe_used_bytes() - self.used);
+        tell("total", gc.probe_total_bytes() - self.total);
+        tell("live", gc.probe_live_bytes() - self.live);
+    }
+}
+
+struct Loaded {
+    modules: list<ParsedModule>
+    sources: SourceMap
+    diags: diag_types.DiagnosticBag
+}
+
+fn load(files: list<tuple<str, str>>) -> Loaded {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let sources = SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let std = t.std_table([]);
+    let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags).expect("a program");
+    if diags.has_errors() {
+        panic(diags.items[0].message);
+    }
+    return Loaded(modules=modules, sources=sources, diags=diags);
+}
+
+struct Checked {
+    run: CheckRun
+    room: TypeRoom | None
+    diags: diag_types.DiagnosticBag
+}
+
+# Checks the program of `files` with the room of an editor, or with no limit, and tells what
+# that takes.
+fn check_files(files: list<tuple<str, str>>, is_limited: bool) -> Checked {
+    let loaded = load(files);
+    let room = support.room_of(if_limited(is_limited));
+    let options = CheckOptions(mode=ImportMode.Program, needs_main=False, room=room);
+    let start = begin();
+    let run = pipeline.run_check(loaded.modules, t.std_table([]), loaded.diags, options);
+    start.tell();
+    let checked = Checked(run=run, room=room, diags=loaded.diags);
+    tell("spent", if_true(run.checker.types.is_spent()));
+    tell("left", left_of(room));
+    tell("diags", len(loaded.diags.items));
+    return checked;
+}
+
+fn check(lines: list<str>, is_limited: bool) -> Checked {
+    return check_files([("main.ty", support.text_of(lines))], is_limited);
+}
+
+fn if_limited(is_limited: bool) -> int | None {
+    return if is_limited { CHECK_ROOM } else { None };
+}
+
+fn if_true(cond: bool) -> int {
+    return if cond { 1 } else { 0 };
+}
+
+fn left_of(room: TypeRoom | None) -> int {
+    return if room is None { 0 } else { room.left };
+}
+
+# ---- The slots of instances ----
+
+# How many fields, variants and values of variants all types have.
+fn slots_in(c: Checker) -> int {
+    let mut count = 0;
+    for info in c.types.enums {
+        count += len(info.variants);
+        for variant in info.variants {
+            count += variant.shape.len();
+        }
+    }
+    for info in c.types.structs {
+        count += len(info.fields);
+    }
+    return count;
+}
+
+fn types_in(c: Checker) -> int {
+    return len(c.types.enums) + len(c.types.structs);
+}
+
+fn turned(from_: int) -> str {
+    return ", ".join([f"A{(from_ + i) % 48 + 1}" for i in range(48)]);
+}
+
+# A `union` that holds itself with its parameters moved on by one, 48 times until it is the
+# first one again, each with sixty thousand numbers.
+fn turning() -> list<str> {
+    let numbers = ", ".join([f"f{i}: int" for i in range(60000)]);
+    let args = ", ".join(["int"] + ["bool" for _ in range(47)]);
+    return [
+        f"union U<{turned(0)}> {{ Big({numbers}), Next(U<{turned(1)}>), End }}",
+        f"fn main() {{}} fn f(x: U<{args}>) {{}}",
+    ];
+}
+
+# `count` types, for each of which there is one of a generic type with 500 fields or variants.
+fn instances(is_union: bool, count: int) -> list<str> {
+    let parts = ", ".join([if_union(is_union, i) for i in range(499)]);
+    let lines = if is_union { [f"union G<T> {{ V(T), {parts} }}"] } else { [f"struct G<T> {{ x: T, {parts} }}"] };
+    for i in range(count) {
+        lines.append(f"struct T{i} {{}} fn f{i}(x: G<T{i}>) {{}}");
+    }
+    return lines + ["fn main() {}"];
+}
+
+fn if_union(is_union: bool, i: int) -> str {
+    return if is_union { f"V{i}" } else { f"f{i}: int" };
+}
+
+# A short name, and a hundred thousand values of a type with a thousand leaves.
+fn wide() -> list<str> {
+    let ty = ", ".join(["int" for _ in range(1000)]);
+    let values = ", ".join(["T" for _ in range(100000)]);
+    return [f"union Wide<T> {{ V({values}) }}", f"fn f(x: Wide<tuple<{ty}>>) {{}}", "fn main() {}"];
+}
+
+fn slots(which: str, count: int) {
+    let lines = match_slots(which, count);
+    let checked = check(lines, True);
+    let c = checked.run.checker;
+    tell("types", types_in(c));
+    tell("slots", slots_in(c));
+    if which == "turning" {
+        tell("instances", len(c.generics.enums["U"].instances.order));
+    }
+}
+
+fn match_slots(which: str, count: int) -> list<str> {
+    match which {
+        "turning" => { return turning(); }
+        "wide" => { return wide(); }
+        "union" => { return instances(True, count); }
+        _ => { return instances(False, count); }
+    }
+}
+
+# ---- What a trait adds to a type ----
+
+# `types` types that adopt all of the `methods` methods of a trait. Their module is that of the
+# trait, or one of its own, where `__tag__` may not be adopted.
+fn adopting(where: str, methods: int, types: int) -> list<tuple<str, str>> {
+    let more = if where == "refused" { "fn __tag__(self) {}" } else { "" };
+    let defaults = " ".join([f"fn d{i}(self) {{}}" for i in range(methods)]);
+    let big = f"pub trait Big {{ {defaults} {more} }}";
+    let own = "\n".join([f"pub struct S{i} {{}}" for i in range(types)]);
+    if where == "same" {
+        let blocks = "\n".join([f"impl Big for S{i} {{}}" for i in range(types)]);
+        return [("main.ty", f"{big}\n{own}\n{blocks}\nfn main() {{}}\n")];
+    }
+    let blocks = "\n".join([f"impl Big for S{i} {{}}" for i in range(types)]);
+    let names = "\n".join([f"import shapes.S{i};" for i in range(types)]);
+    return [
+        ("shapes.ty", own),
+        ("geo.ty", f"{names}\n{big}\n{blocks}\n"),
+        ("main.ty", "import geo;\nfn main() {}\n"),
+    ];
+}
+
+fn adopted(where: str, methods: int, types: int) {
+    let opened = support.open(adopting(where, methods, types), CHECK_ROOM);
+    opened.register();
+    let start = begin();
+    let pending = structs.gather_types(opened.checker, opened.module);
+    start.tell();
+    tell("spent", if_true(opened.checker.types.is_spent()));
+    let (mut members, mut bodies) = (0, 0);
+    for each in pending {
+        members += len(each.members);
+        bodies += len(each.def.methods);
+    }
+    tell("types", len(pending));
+    tell("members", members);
+    tell("bodies", bodies);
+    tell("diags", len(opened.checker.diags.items));
+}
+
+# ---- Who owns a method ----
+
+# A type of another module than the entry, with 8,192 methods that only that may call.
+fn owners(length: int) {
+    let name = "L" + repeat("o", length - 1);
+    let methods = "\n".join([f"fn m{i}(self) {{}}" for i in range(8192)]);
+    let text = f"struct {name} {{}}\nimpl {name} {{\n{methods}\n}}\n";
+    let opened = support.open([("m.ty", text), ("main.ty", "import m;\nfn main() {}\n")], CHECK_ROOM);
+    opened.register();
+    let start = begin();
+    let defs = opened.checker.lower_types(opened.module);
+    start.tell();
+    let members = opened.checker.modules.members;
+    let mut count = 0;
+    for span in members {
+        if members[span].owner.endswith(name) { count += 1; }
+    }
+    tell("owned", count);
+    tell("types", len(defs));
+}
+
+# ---- Generic types that nobody uses ----
+
+# `types` of them adopt a method with `params` parameters. With `twice` two of these have the
+# same name, which is reported each time somebody looks at them.
+fn unused(is_union: bool, is_bounded: bool, types: int, params: int, twice: bool) -> list<str> {
+    let bound = if is_bounded { ": Repr" } else { "" };
+    let last: list<str> = if twice { ["p1: int"] } else { [] };
+    let listed = ", ".join(["self"] + [f"p{i}: int" for i in range(1, params + 1 - len(last))] + last);
+    let lines = [f"trait Big {{ fn go({listed}) {{}} }}"];
+    for i in range(types) {
+        let decl = if is_union { f"union G{i}<T{bound}> {{ V(T), N }}" } else { f"struct G{i}<T{bound}> {{ x: T }}" };
+        lines.append(decl);
+        lines.append(f"impl<T{bound}> Big for G{i}<T> {{}}");
+    }
+    return lines + ["fn main() {}"];
+}
+
+# The passes that look at the methods of such a type, one after the other.
+fn generic_types(kind: str, types: int, params: int, twice: bool) {
+    let lines = unused(kind.startswith("union"), kind.endswith("bounded"), types, params, twice);
+    let opened = support.open_one(lines, CHECK_ROOM);
+    opened.register();
+    let c = opened.checker;
+    let defs = c.lower_types(opened.module);
+    tell("spent before", if_true(c.types.is_spent()));
+    let errors = c.generics.errors;
+    let mut left = opened.left();
+    let start = begin();
+    let _ = c.collect_items(opened.module, defs);
+    start.tell();
+    tell("looked at", c.generics.errors - errors);
+    tell("items", left - opened.left());
+    tell("spent", if_true(c.types.is_spent()));
+    let made = len(c.sigs) + len(c.generics.templates);
+    left = opened.left();
+    c.check_definitions();
+    tell("definitions", left - opened.left());
+    left = opened.left();
+    c.check_template_must_use();
+    tell("must use", left - opened.left());
+    tell("more", len(c.sigs) + len(c.generics.templates) - made);
+}
+
+# ---- Parameters, and values that are filled in ----
+
+fn defaults(count: int) -> str {
+    return ", ".join([f"p{i}: int = 0" for i in range(1, count + 1)]);
+}
+
+# So many calls that leave out 500 arguments.
+fn calling(which: str, count: int) -> list<str> {
+    let many = defaults(500);
+    let (mut before, mut call) = ([f"fn f<T>(x: T, {many}) {{}}"], "f(1);");
+    match which {
+        "same" => {}
+        "each" => {
+            for i in range(count) { before.append(f"struct T{i} {{}}"); }
+        }
+        "function" => { before = [f"fn f(x: int, {many}) {{}}"]; }
+        "method" => {
+            before = ["struct S {}", f"impl S {{ fn f(self, {many}) {{}} }}"];
+            call = "s.f();";
+        }
+        "struct" => {
+            before = [f"struct D {{ x: int, {many} }}"];
+            call = "D(x=1);";
+        }
+        _ => {
+            before = [f"struct D<T> {{ x: T, {many} }}"];
+            call = "D(x=1);";
+        }
+    }
+    let is_each = which == "each";
+    let is_made = which in ["struct", "generic"];
+    let line = if is_made { f"let _ = {call}" } else { call };
+    let calls = [line for _ in range(count)];
+    if is_each {
+        for i in range(count) { calls[i] = f"f(T{i}());"; }
+    }
+    return before + ["fn main() { let s = 1; }", f"fn g({if_method(which)}) {{"] + calls + ["}"];
+}
+
+fn if_method(which: str) -> str {
+    return if which == "method" { "s: S" } else { "" };
+}
+
+fn calls(which: str, count: int, is_limited: bool) {
+    let checked = check(calling(which, count), is_limited);
+    let mut filled = 0;
+    for function in checked.run.functions {
+        filled += counts.args_in(function.body);
+    }
+    tell("filled", filled);
+    tell("params", counts.params_in(checked.run.checker));
+}
+
+# A default method with 500 parameters that `types` types adopt, and that nobody calls.
+fn adopted_params(types: int) {
+    let lines = [f"trait Big {{ fn go(self, {defaults(500)}) {{}} }}"];
+    for i in range(types) { lines.append(f"struct S{i} {{}} impl Big for S{i} {{}}"); }
+    let checked = check(lines + ["fn main() {}"], True);
+    tell("params", counts.params_in(checked.run.checker));
+}
+
+# ---- Placeholders ----
+
+# A function with so many type parameters, each of which has a thousand methods with long names.
+fn placeholders(params: int) {
+    let names = repeat("m", 1000);
+    let methods = " ".join([f"fn {names}{i}(self);" for i in range(1000)]);
+    let bounds = ", ".join([f"T{i}: Big" for i in range(params)]);
+    let args = ", ".join([f"x{i}: T{i}" for i in range(params)]);
+    let _ = check([f"trait Big {{ {methods} }}", f"fn f<{bounds}>({args}) {{}}", "fn main() {}"], True);
+}
+
+# ---- Long texts ----
+
+# `S24` has 16 MiB of a character that is written with six bytes, and `S22` a quarter of that.
+fn long_text(level: int) -> list<str> {
+    let lines = ["const S0: str = \"\\x01\";"];
+    for i in range(1, level + 1) {
+        lines.append(f"const S{i}: str = S{i - 1} + S{i - 1};");
+    }
+    return lines;
+}
+
+fn long_values(level: int, more: int, is_limited: bool) {
+    let same = " ".join([f"B{i} = S{level}," for i in range(more)]);
+    let _ = check(long_text(level) + [f"enum E: str {{ A = S{level}, {same} }}", "fn main() {}"], is_limited);
+}
+
+# One diagnostic with thousands of types, whose names have so many bytes.
+fn long_report(which: str, length: int, is_limited: bool) {
+    let name = "L" + repeat("o", length - 1);
+    let types = [f"struct {name}{i} {{}}" for i in range(100)];
+    let lines = match_report(which, name);
+    let _ = check(types + lines + ["fn main() {}"], is_limited);
+}
+
+fn match_report(which: str, name: str) -> list<str> {
+    let params = ", ".join([f"p{i}: {name}{i % 100}" for i in range(9000)]);
+    match which {
+        "union" => {
+            let members = " | ".join([f"tuple<{name}{i % 100}, {name}{i // 100}>" for i in range(5000)]);
+            return [f"fn f(x: {members}) {{}}"];
+        }
+        "trait" => {
+            return [f"trait Go {{ fn go(self, {params}); }}", "struct S {}", "impl Go for S { fn go(self) {} }"];
+        }
+        "missing" => { return [f"trait Go {{ fn go(self, {params}); }}", "struct S {}", "impl Go for S {}"]; }
+        _ => {
+            let names = ", ".join([f"T{i}" for i in range(9000)]);
+            let values = ", ".join([f"p{i}" for i in range(9000)]);
+            let call = f"fn f({params}) {{ let x = Many.Left({values}); }}";
+            return [f"union Many<{names}, Last> {{ Left({names}), Right(Last) }}", call];
+        }
+    }
+}
+
+# So many calls with an argument of a type whose name has twelve thousand bytes.
+fn mistakes(count: int) {
+    let name = "L" + repeat("o", 12000);
+    let calls = ["g(x);" for _ in range(count)];
+    let lines = [f"struct {name} {{}}", "fn g(x: int) {}", f"fn h(x: {name}) {{"] + calls + ["}", "fn main() {}"];
+    let checked = check(lines, True);
+    let mut bytes = 0;
+    let mut hash = 0;
+    for diag in checked.diags.items {
+        for text in [diag.message] + [label.message for label in diag.labels] + diag.notes + diag.helps {
+            bytes += text.byte_len();
+            for byte in text.encode() { hash = (hash * 31 + byte) % 1000000007; }
+        }
+    }
+    tell("bytes", bytes);
+    tell("hash", hash);
+}
+
+# ---- Traits that are derived ----
+
+# A variant with a hundred thousand numbers, whose name has so many bytes.
+fn derived(which: str, length: int, is_named: bool) {
+    let variant = "V" + repeat("v", length - 1);
+    let mut types = ["int" for _ in range(100000)];
+    if which == "wrong" { types[99999] = "No"; }
+    let slots = ", ".join([if_named(is_named, i, types[i]) for i in range(len(types))]);
+    let mut lines = ["struct No {}", f"@derive(Eq)\nunion U {{ {variant}({slots}), End }}", "fn main() {}"];
+    if which == "generic" {
+        lines = [f"@derive(Eq)\nunion U<T> {{ {variant}(T, {slots}), End }}", "fn f(a: U<int>, b: U<int>) -> bool { return a == b; }", "fn main() {}"];
+        if is_named {
+            lines[0] = f"@derive(Eq)\nunion U<T> {{ {variant}(t: T, {slots}), End }}";
+        }
+    }
+    let _ = check(lines, True);
+}
+
+fn if_named(is_named: bool, i: int, ty: str) -> str {
+    return if is_named { f"f{i}: {ty}" } else { ty };
+}
+
+# ---- Calls in calls ----
+
+# The same calls one inside the other, or one after the other.
+fn nested(which: str, is_nested: bool) {
+    let deep = 100;
+    let many = defaults(499);
+    let is_call = which == "call";
+    let head = if is_call { f"fn f<T>(x: T, {many}) -> T {{ return x; }}" } else { f"struct Box<T> {{ value: T, {many} }}" };
+    let mut lines = [head, "fn main() { let x = 1;"];
+    if is_nested {
+        let mut value = "x";
+        for _ in range(deep) {
+            value = if is_call { f"f({value})" } else { f"Box(value={value}).value" };
+        }
+        lines.append(f"let y = {value};");
+    } else {
+        lines.append("let a0 = x;");
+        for i in range(deep) {
+            let value = if is_call { f"f(a{i})" } else { f"Box(value=a{i}).value" };
+            lines.append(f"let a{i + 1} = {value};");
+        }
+    }
+    let _ = check(lines + ["}"], True);
+    tell("heap", gc.probe_heap_bytes());
+}
+
+fn main() {
+    let args = env.args();
+    let number = numbers_in(args);
+    if env.get("NO_GC") is not None { gc.probe_disable(); }
+    match args[0] {
+        "slots" => { slots(args[1], number[2]); }
+        "adopted" => { adopted(args[1], number[2], number[3]); }
+        "owners" => { owners(number[1]); }
+        "unused" => { generic_types(args[1], number[2], number[3], args[4] == "twice"); }
+        "calls" => { calls(args[1], number[2], args[3] == "limited"); }
+        "params" => { adopted_params(number[1]); }
+        "placeholders" => { placeholders(number[1]); }
+        "values" => { long_values(number[1], number[2], args[3] == "limited"); }
+        "report" => { long_report(args[1], number[2], args[3] == "limited"); }
+        "mistakes" => { mistakes(number[1]); }
+        "derived" => { derived(args[1], number[2], args[3] == "named"); }
+        "nested" => { nested(args[1], args[2] == "nested"); }
+        _ => { panic(args[0]); }
+    }
+}
+
+# The arguments that are numbers, each at its place.
+fn numbers_in(args: list<str>) -> list<int> {
+    let out: list<int> = [];
+    for arg in args {
+        out.append(int.parse(arg).unwrap_or(0));
+    }
+    return out;
+}

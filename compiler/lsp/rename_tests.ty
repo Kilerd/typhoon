@@ -1,0 +1,957 @@
+# Self-tests of the language server: giving something another name in every program that is known.
+
+import std.env;
+
+import diag.types.Severity;
+import lsp.edits.Edits;
+import lsp.held.Held;
+import lsp.recheck;
+import lsp.tasks.TaskWork;
+import lsp.tests_play.Play;
+import lsp.tests_play.all_told;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.tests_tasks.answer_of;
+import lsp.tests_tasks.ask_rename;
+import lsp.tests_tasks.place_in;
+import lsp.tests_tasks.renamed;
+import lsp.tests_tasks.show_renamed;
+import lsp.tests_tasks.step_until;
+import lsp.tests_tasks.uri_of;
+import lsp.trial.Names;
+import lsp.trial.Trial;
+import lsp.trial.TrialResult;
+import lsp.trial.TrialState;
+import lsp.trial.Wanted;
+
+const LINE: str = "\n";
+const GEO: str = "pub struct Point { x: int }\npub fn far(p: Point, by: int = 0) -> int { return p.x + by; }\n";
+const MAIN: str = "import geo;\nimport geo.Point as P;\nfn main() { let p = P(x=1); print(geo.far(p, by=2), p.x); }\n";
+const OTHER: str = "import geo.far;\nimport geo.Point;\nfn main() { print(far(Point(x=2)), f\"{far(Point(x=3), 4)}\"); }\n";
+
+# Every kind of name in two programs that share a module. One of them is not open.
+fn two_programs(files: Files) -> Result<None, str> {
+    files.write("geo.ty", GEO)?;
+    files.write("main.ty", MAIN)?;
+    files.write("other.ty", OTHER)?;
+    let play = start(files, ["main.ty", "other.ty"]);
+    play.put("main.ty", 1, MAIN);
+    let field = "geo.ty 1:20 x\ngeo.ty 2:53 x\nmain.ty 3:23 x\nmain.ty 3:55 x\nother.ty 3:29 x\nother.ty 3:49 x";
+    want_text(renamed(play, "main.ty", "p.|x", "left"), field, "a field")?;
+    let far = "geo.ty 2:8 far\nmain.ty 3:39 far\nother.ty 1:12 far\nother.ty 3:19 far\nother.ty 3:39 far";
+    want_text(renamed(play, "main.ty", "geo.fa|r", "reach"), far, "a function")?;
+    let by = "geo.ty 2:22 by\ngeo.ty 2:57 by\nmain.ty 3:46 by";
+    want_text(renamed(play, "main.ty", "|by=2", "more"), by, "a parameter")?;
+    # What has another name in a file keeps that.
+    let point = "geo.ty 1:12 Point\ngeo.ty 2:15 Point\nmain.ty 2:12 Point\nother.ty 2:12 Point\nother.ty 3:23 Point\nother.ty 3:43 Point";
+    want_text(renamed(play, "main.ty", "geo.|Point", "Place"), point, "a struct")?;
+    want_text(renamed(play, "main.ty", "= |P(", "Place"), "main.ty 2:21 P\nmain.ty 3:21 P", "its other name")?;
+    want_text(renamed(play, "main.ty", "as |P", "Place"), "main.ty 2:21 P\nmain.ty 3:21 P", "where it gets that")?;
+    return want_text(renamed(play, "main.ty", "let |p", "q"), "main.ty 3:17 p\nmain.ty 3:43 p\nmain.ty 3:53 p", "a variable");
+}
+
+# What nobody can give another name to, and why. `|` is where the cursor is.
+fn refusals(files: Files) -> Result<None, str> {
+    files.make(["geo/"])?;
+    files.write("geo/shapes.ty", "pub fn area() -> int { return 1; }\npub fn main() {}\n")?;
+    let lines = [
+        "import geo.shapes;",
+        "import geo.shapes.main as double;",
+        "import geo.shapes as s;",
+        "import std.io;",
+        "import std.io as sio;",
+        "import std.io.write_err as emit;",
+        "@link(\"c\")",
+        "extern c { fn getenv(name: c_str) -> c_str | None; }",
+        "enum Color { Red, Blue }",
+        "@derive(Eq)",
+        "struct A { size: int }",
+        "struct B { size: int }",
+        "impl A { fn me(self) -> Self { let _ = self.size; return self; } fn __repr__(self) -> str { return \"A\"; } }",
+        "fn count<T>(x: T) -> int { return x.size; }",
+        "fn twice<T: Repr>(x: T) { print(x); }",
+        "fn main() {",
+        "    # A comment about area.",
+        "    print(s.area(), shapes.area(), count(A(size=1)), count(B(size=2)), Color.Red.name, \"area\");",
+        "    emit(\"b\"); sio.write_err(\"\"); io.write_err(\"\"); double(); twice(A(size=1).me().me());",
+        "    print(c.getenv(\"HOME\") is None, [1].len(), int.parse(\"1\").is_ok());",
+        "    nobody(1);",
+        "}",
+        "",
+    ];
+    let play = start(files, ["main.ty"]);
+    play.put("main.ty", 1, "\n".join(lines));
+    let no_name = "! there is no name here that can be renamed";
+    let module = "! a module is named after its file; give it another name with `import … as`";
+    for sample in [
+        ("|# A comment", no_name),
+        ("about |area", no_name),
+        ("\"ar|ea\"", no_name),
+        ("size=|1", no_name),
+        ("|fn main", no_name),
+        ("|nobody", no_name),
+        ("|self.size", "! `self` cannot be renamed"),
+        ("-> |Self", "! `Self` cannot be renamed"),
+        ("let |_", "! `_` cannot be renamed"),
+        ("import |geo.shapes;", "! `geo` cannot be renamed"),
+        ("x.|size", "! `size` means different things in different instances"),
+        ("|print(s.", "! `print` is built in"),
+        ("size: |int }\nstruct B", "! `int` is built in"),
+        ("(|Eq)", "! `Eq` is built in"),
+        ("T: |Repr", "! `Repr` is built in"),
+        ("Red.|name", "! `name` is built in"),
+        ("int.|parse", "! `parse` is built in"),
+        ("std.|io;", "! `io` is built in"),
+        ("|io.write_err", "! `io` is built in"),
+        ("sio.|write_err", "! `write_err` is built in"),
+        ("|__repr__", "! `__repr__` is the name that the operator looks for"),
+        ("fn |main", "! `main` is where a program starts"),
+        ("shapes.|main", "! `main` is where a program starts"),
+        ("fn |getenv", "! `getenv` is the name of a C function"),
+        ("c.|getenv", "! `getenv` is the name of a C function"),
+        ("import geo.|shapes;", module),
+        ("|shapes.area", module),
+        ("geo.|shapes as", module),
+    ] {
+        want_text(renamed(play, "main.ty", sample[0], "other"), sample[1], sample[0])?;
+    }
+    # What has a source, though not one of the user.
+    play.put("main.ty", 2, "import std.json.JsonWriter;\nimport std.json;\nfn main() { JsonWriter(); json.quote(\"\"); }\n");
+    for sample in [
+        ("|JsonWriter()", "! `JsonWriter` belongs to the standard library"),
+        ("json.|quote", "! `quote` belongs to the standard library"),
+        ("std.|json;", "! `json` belongs to the standard library"),
+    ] {
+        want_text(renamed(play, "main.ty", sample[0], "other"), sample[1], sample[0])?;
+    }
+    return Ok(None);
+}
+
+# A name that is refused, by itself or for the thing that is to have it.
+fn new_names(files: Files) -> Result<None, str> {
+    let text = "import std.io.write_err as emit;\nfn help() { emit(\"\"); }\nfn main() { let help_ = 1; help(); print(help_); }\n";
+    let play = start(files, ["main.ty"]);
+    play.put("main.ty", 1, text);
+    let long = "".join(["a" for _ in range(1000)]);
+    let changed = "main.ty 2:4 help\nmain.ty 3:28 help";
+    for sample in [
+        (long, changed),
+        (f"{long}a", "! the new name is too long"),
+        ("", "! `` is not a valid name"),
+        (" ", "! ` ` is not a valid name"),
+        ("a b", "! `a b` is not a valid name"),
+        (" a", "! ` a` is not a valid name"),
+        ("a ", "! `a ` is not a valid name"),
+        ("a # b", "! `a # b` is not a valid name"),
+        ("a-b", "! `a-b` is not a valid name"),
+        ("a.b", "! `a.b` is not a valid name"),
+        ("1a", "! `1a` is not a valid name"),
+        ("12", "! `12` is not a valid name"),
+        ("é", "! `é` is not a valid name"),
+        ("(", "! `(` is not a valid name"),
+        ("\"", "! `\"` is not a valid name"),
+        ("match", "! `match` is a keyword"),
+        ("None", "! `None` is a keyword"),
+        ("_", "! `_` is reserved"),
+        ("self", "! `self` is reserved"),
+        ("Self", "! `Self` is reserved"),
+        ("Result", "! `Result` is reserved"),
+        ("__init__", "! names like `__x__` are reserved for operators"),
+        ("__a", changed),
+        ("____", changed),
+        ("a__", changed),
+        ("main", "! `main` is where a program starts"),
+        ("build", changed),
+        ("help", ""),
+    ] {
+        want_text(renamed(play, "main.ty", "fn |help", sample[0]), sample[1], sample[0])?;
+    }
+    # Only a function at the top of a file cannot be called like that.
+    want_text(renamed(play, "main.ty", "let |help_", "main"), "main.ty 3:17 help_\nmain.ty 3:42 help_", "a variable")?;
+    # The same name again is no edit, but only for what could get another one.
+    want_text(renamed(play, "main.ty", "|emit(", "emit"), "", "the other name of something built in")?;
+    want_text(renamed(play, "main.ty", "|print", "print"), "! `print` is built in", "a function that is built in")?;
+    return want_text(renamed(play, "main.ty", "fn |main", "main"), "! `main` is where a program starts", "`main`");
+}
+
+# Programs that have a name in many ways, one after the other. The first file is open, and is the
+# one that is asked about; every `main.ty` is an entry.
+struct Program {
+    sources: list<tuple<str, str>>
+    entries: list<str>
+}
+
+impl Program {
+    fn play(self, files: Files) -> Result<Play, str> {
+        for source in self.sources {
+            let (name, text) = source;
+            files.write(name, text)?;
+        }
+        let play = start(files, self.entries);
+        let (name, text) = self.sources[0];
+        play.put(name, 1, text);
+        return Ok(play);
+    }
+}
+
+# A program of one file with these lines, `main` with the last one in it.
+fn alone(lines: list<str>) -> Program {
+    let last = lines.pop();
+    let text = "\n".join(lines + [f"fn main() {{ {last} }}\n"]);
+    return Program(sources=[("main.ty", text)], entries=["main.ty"]);
+}
+
+# Each sample is a program, where the cursor is, the new name, and what comes of it.
+fn check_samples(files: Files, samples: list<tuple<Program, str, str, str>>) -> Result<None, str> {
+    for sample in samples {
+        let (program, mark, name, said) = sample;
+        let play = program.play(files)?;
+        want_text(renamed(play, program.sources[0][0], mark, name), said, f"{mark} to {name}")?;
+    }
+    return Ok(None);
+}
+
+# Every form in which a name can be used.
+fn forms(files: Files) -> Result<None, str> {
+    let shape = ["union Shape { Dot, Line(low: int, high: int) }", "fn f(s: Shape) -> int {", "    match s {", "        Shape.Line(low=a, high=low) => { return a + low; }", "        _ => { return 0; }", "    }", "}"];
+    let shaped = alone(shape + ["print(f(Shape.Line(low=1, high=2)), f(Shape.Dot));"]);
+    let own = ["struct P { x: int }", "impl P { fn new() -> Self { return Self(x=1); } fn x2(self) -> int { return self.x * 2; } }"];
+    let typed = alone(own + ["let p = P.new(); p.x += p.x2(); print(f\"{p.x:d} {P(x=p.x).x}\", p.x);"]);
+    let generic = alone(["fn first<T>(xs: list<T>, other: T) -> T { let x: T = other; if len(xs) > 0 { return xs[0]; } return x; }", "print(first([1], other=2), first([\"a\"], \"b\"));"]);
+    let aliased = "import geo.Point as Point;\nfn main() { print(Point(x=1).x, geo.Point(x=2).x); }\n";
+    let geo = ("geo.ty", "pub struct Point { x: int }\n");
+    let of_alias = Program(sources=[("main.ty", f"import geo;\n{aliased}"), geo], entries=["main.ty"]);
+    let nothing = alone(["trait Named { fn name(self) -> str; fn both(self) -> str { return self.name() + self.name(); } }", "struct A {}", "struct B {}", "impl Named for A { fn name(self) -> str { return \"a\"; } }", "impl Named for B { fn name(self) -> str { return \"b\"; } }", "impl B { fn other(self) -> str { return self.name(); } }", "fn show<T: Named>(x: T) { print(x.name()); }", "show(A()); show(B()); print(A().both(), B().other());"]);
+    let of_std = alone(["import std.io as sio;", "fn io() {}", "sio.write_err(\"a\"); io();"]);
+    let odd = alone(["fn __eq__() -> int { return 1; }", "struct S { main: int }", "struct R {}\nimpl R { fn main(self) {} }", "let main = S(main=2); print(__eq__(), main.main); R().main();"]);
+    let methods = "main.ty 1:18 name\nmain.ty 1:72 name\nmain.ty 1:86 name\nmain.ty 4:23 name\nmain.ty 5:23 name\nmain.ty 6:46 name\nmain.ty 7:35 name";
+    return check_samples(files, [
+            (shaped, "|low: int", "min", "main.ty 1:25 low\nmain.ty 4:20 low\nmain.ty 8:32 low"),
+            (shaped, "high=|low", "b", "main.ty 4:32 low\nmain.ty 4:53 low"),
+            (shaped, "Shape.|Line(low=a", "Span", "main.ty 1:20 Line\nmain.ty 4:15 Line\nmain.ty 8:27 Line"),
+            (shaped, "union |Shape", "Form", "main.ty 1:7 Shape\nmain.ty 2:9 Shape\nmain.ty 4:9 Shape\nmain.ty 8:21 Shape\nmain.ty 8:51 Shape"),
+            (typed, "p.|x +=", "y", "main.ty 1:12 x\nmain.ty 2:41 x\nmain.ty 2:82 x\nmain.ty 3:32 x\nmain.ty 3:56 x\nmain.ty 3:64 x\nmain.ty 3:68 x\nmain.ty 3:71 x\nmain.ty 3:78 x"),
+            (typed, "struct |P", "Q", "main.ty 1:8 P\nmain.ty 2:6 P\nmain.ty 3:21 P\nmain.ty 3:62 P"),
+            (typed, "let |p", "q", "main.ty 3:17 p\nmain.ty 3:30 p\nmain.ty 3:37 p\nmain.ty 3:54 p\nmain.ty 3:66 p\nmain.ty 3:76 p"),
+            (generic, "|T>", "U", "main.ty 1:10 T\nmain.ty 1:22 T\nmain.ty 1:33 T\nmain.ty 1:39 T\nmain.ty 1:50 T"),
+            (generic, "|other: T", "last", "main.ty 1:26 other\nmain.ty 1:54 other\nmain.ty 2:30 other"),
+            (generic, "let |x", "y", "main.ty 1:47 x\nmain.ty 1:101 x"),
+            (of_alias, "as |Point", "Place", "main.ty 2:21 Point\nmain.ty 3:19 Point"),
+            (of_alias, "print(|Point", "Place", "main.ty 2:21 Point\nmain.ty 3:19 Point"),
+            (of_alias, "geo.|Point as", "Place", "geo.ty 1:12 Point\nmain.ty 2:12 Point\nmain.ty 3:37 Point"),
+            (of_alias, "geo.|Point(", "Place", "geo.ty 1:12 Point\nmain.ty 2:12 Point\nmain.ty 3:37 Point"),
+            (of_std, "as |sio", "err", "main.ty 1:18 sio\nmain.ty 3:13 sio"),
+            (of_std, "fn |io", "err", "main.ty 2:4 io\nmain.ty 3:33 io"),
+            (odd, "fn |__eq__", "same", "main.ty 1:4 __eq__\nmain.ty 5:41 __eq__"),
+            (odd, "{ |main", "first", "main.ty 2:12 main\nmain.ty 5:26 main\nmain.ty 5:56 main"),
+            (odd, "let |main", "first", "main.ty 5:17 main\nmain.ty 5:51 main"),
+            (odd, "R { fn |main", "first", "main.ty 4:13 main\nmain.ty 5:67 main"),
+            (nothing, "fn |name(self) -> str;", "title", methods),
+            (nothing, "A { fn |name", "title", methods),
+            (nothing, "x.|name", "title", methods),
+            (nothing, "return self.|name(); } }", "title", methods),
+        ]);
+}
+
+# What another name would do to the program. The checker finds out, by its rules alone.
+fn effects(files: Files) -> Result<None, str> {
+    let constant = alone(["const b: int = 1;", "let a = 2; print(b, a);"]);
+    let twice = alone(["fn f() {}", "fn g() {}", "f(); g();"]);
+    let field = alone(["struct S { x: int }", "print(S(x=1).x, len(\"a\"));"]);
+    let hidden = alone(["let n = 1; let xs = [n]; print(len(xs));"]);
+    let output = alone(["import std.io.write_err as emit;", "print(\"a\"); emit(\"b\");"]);
+    let pattern = alone(["const zero: int = 0;", "let n = 1; match n { 1 => {}, other => { print(other, zero); } }"]);
+    let repaired = alone(["import std.time;", "let time = 1; print(time);"]);
+    let module = alone(["import std.time;", "let now = time.monotonic_ns(); let before = 1; print(now, before);"]);
+    let missing = alone(["fn f() {}", "f(); nobody(); print(1, nobody_else);"]);
+    let warned = alone(["fn f() -> Result<int, str> { return Ok(1); }", "let _ = f(); let x = 1; print(x);"]);
+    let geo = "pub fn f() -> int { return 1; }\npub fn g() -> int { return f(); }\n";
+    let shapes = Program(sources=[("geo.ty", geo), ("geo/shapes.ty", "pub fn area() {}\n"), ("main.ty", "import geo.f;\nfn main() { print(f()); }\n")], entries=["main.ty"]);
+    files.make(["geo/", "solo/"])?;
+    let itself = Program(sources=[("solo.ty", geo), ("solo/shapes.ty", "pub fn area() {}\n")], entries=[]);
+    return check_samples(files, [
+            (constant, "let |a", "b", "! `b` at main.ty:2:30 would mean something else"),
+            (constant, "let |a", "c", "main.ty 2:17 a\nmain.ty 2:33 a"),
+            (constant, "const |b", "a", "! `b` at main.ty:2:30 would mean something else"),
+            (twice, "fn |f", "g", "! the program would have a new error at main.ty:2:4: the name `g` is defined multiple times"),
+            (twice, "fn |f", "print", "main.ty 1:4 f\nmain.ty 3:13 f"),
+            (twice, "fn |f", "str", "main.ty 1:4 f\nmain.ty 3:13 f"),
+            (field, "|x: int", "len", "main.ty 1:12 x\nmain.ty 2:21 x\nmain.ty 2:26 x"),
+            (hidden, "let |n", "len", "! the program would have a new error at main.ty:1:44: cannot call a value of type `int`"),
+            (hidden, "let |n", "xs", "main.ty 1:17 n\nmain.ty 1:34 n"),
+            (output, "as |emit", "print", "! `print` at main.ty:2:13 would mean something else"),
+            (output, "as |emit", "bytes", "main.ty 1:28 emit\nmain.ty 2:25 emit"),
+            (pattern, "|other =>", "zero", "! the program would have a new error at main.ty:2:43: pattern binding `zero` shadows constant `zero`"),
+            (pattern, "const |zero", "other", "! the program would have a new error at main.ty:2:43: pattern binding `other` shadows constant `other`"),
+            (repaired, "let |time", "now", "! the program would not have the error at main.ty:2:17: the name `time` already refers to the module `std.time` any more"),
+            (module, "let |before", "time", "! the program would have a new error at main.ty:2:48: the name `time` already refers to the module `std.time`"),
+            (module, "let |now", "time", "! the program would have a new error at main.ty:2:17: the name `time` already refers to the module `std.time`"),
+            (missing, "fn |f", "nobody", "! `nobody` at main.ty:2:18 was not checked, so it is not known whether it means the same"),
+            (missing, "fn |f", "nobody_else", "! `nobody_else` at main.ty:2:37 was not checked, so it is not known whether it means the same"),
+            (missing, "fn |f", "somebody", "main.ty 1:4 f\nmain.ty 2:13 f"),
+            (warned, "let |x", "f", "main.ty 2:30 x\nmain.ty 2:43 x"),
+            (shapes, "fn |f", "shapes", "! the program would have a new error at main.ty:1:8: cannot read module `geo.shapes`: not loaded"),
+            (itself, "fn |f", "shapes", "! the program would have a new error at solo.ty:1:8: item `shapes` of module `solo` has the same path as the module file `solo/shapes.ty`"),
+            (itself, "fn |f", "other", "solo.ty 1:8 f\nsolo.ty 2:28 f"),
+        ]);
+}
+
+# A place where the name is written and the checker has said nothing about it.
+fn unknown_places(files: Files) -> Result<None, str> {
+    let never = "fn never<T>(x: T) -> int { let y = count(x); return y.count; }";
+    let unused = alone(["fn count(n: int) -> int { return n; }", never, "print(count(1));"]);
+    let argued = alone(["fn f(count: int) -> int { return count; }", "fn never<T>(x: T) -> int { return x.count + f(count=1) + count; }", "print(f(count=2));"]);
+    let plain = alone(["fn f(count: int) -> int { return count; }", "fn never<T>(x: T) -> int { return x.count + count; }", "print(f(count=2));"]);
+    let local = alone(["fn f() -> int { let count = 1; return count; }", "fn never<T>(x: T) -> int { return x.count + f(count=1) + count; }", "print(f());"]);
+    let greatest = alone(["fn largest(a: int, b: int) -> int { return a; }", "fn never<T>(a: T) -> int { return max(a, a) + a.max; }", "print(largest(1, 2));"]);
+    let member = alone(["struct S { x: int }", "fn never<T>(a: T) -> int { return max(a, a) + a.max; }", "print(S(x=1).x);"]);
+    let attribute = alone(["@derive(Eq)", "struct S { derive: int, build: int }", "fn made<T>(n: int) -> T { return const build T for f { n }; }", "print(S(derive=1, build=2) == made<S>(1));"]);
+    let constant = alone(["const build: int = 1;", "fn never<T>() -> T { return const build T for f { 1 }; }", "print(build);"]);
+    let sorted_ = alone(["struct S { sort: int, append: int }", "let xs = [1]; print(S(sort=1, append=2)); xs.sort(); xs.append();"]);
+    # A method and a variant have something before them as well, and an `impl` with a mistake matters
+    # only for a method with the old name.
+    let members = alone(["struct S {}", "impl S { fn go(self) {} }", "enum E { Red }", "fn never<T>(a: T) -> int { return max(a, a); }", "S().go(); print(E.Red);"]);
+    let stray = ["trait T { fn a(self) {} }", "struct S {}", "impl T for S { fn b(self) {} }", "struct R {}", "impl R { fn m(self) {} }"];
+    let strayed = alone(stray + ["let b = 1; print(b); R().m();"]);
+    let wrong = alone(["struct S { x: int }", "fn f(s: S) -> int { return s.x + nobody.other; }", "print(f(S(x=1)));"]);
+    return check_samples(files, [
+            (unused, "fn |count", "total", "! `count` at main.ty:2:36 was not checked, so it is not known whether it means the same (2 such places)"),
+            (argued, "f(|count: int", "total", "! `count` at main.ty:2:47 was not checked, so it is not known whether it means the same"),
+            (plain, "f(|count: int", "total", "main.ty 1:6 count\nmain.ty 1:34 count\nmain.ty 3:21 count"),
+            (local, "let |count", "total", "main.ty 1:21 count\nmain.ty 1:39 count"),
+            (greatest, "fn |largest", "max", "! `max` at main.ty:2:35 was not checked, so it is not known whether it means the same"),
+            (greatest, "fn |largest", "least", "main.ty 1:4 largest\nmain.ty 3:19 largest"),
+            (member, "|x: int", "max", "main.ty 1:12 x\nmain.ty 3:21 x\nmain.ty 3:26 x"),
+            (attribute, "|derive: int", "other", "main.ty 2:12 derive\nmain.ty 4:21 derive"),
+            (attribute, "|build: int", "other", "main.ty 2:25 build\nmain.ty 4:31 build"),
+            (constant, "const |build", "other", "main.ty 1:7 build\nmain.ty 3:19 build"),
+            (constant, "print(|build", "other", "main.ty 1:7 build\nmain.ty 3:19 build"),
+            (sorted_, "|sort: int", "other", "! `sort` at main.ty:2:58 was not checked, so it is not known whether it means the same"),
+            (sorted_, "|append: int", "other", "main.ty 1:23 append\nmain.ty 2:43 append"),
+            (members, "fn |go", "max", "main.ty 2:13 go\nmain.ty 5:17 go"),
+            (members, "|Red }", "max", "main.ty 3:10 Red\nmain.ty 5:31 Red"),
+            (strayed, "let |b", "c", "main.ty 6:17 b\nmain.ty 6:30 b"),
+            (strayed, "fn |m(", "b", "main.ty 5:13 m\nmain.ty 6:38 m"),
+            (strayed, "fn |b", "c", "! `b` at main.ty:3:19 is in an `impl` with a mistake, so it is not known which trait it belongs to"),
+            (wrong, "|x: int", "other", "main.ty 1:12 x\nmain.ty 2:30 x\nmain.ty 3:23 x"),
+            (wrong, "|x: int", "y", "main.ty 1:12 x\nmain.ty 2:30 x\nmain.ty 3:23 x"),
+        ]);
+}
+
+# A program with a large module of the standard library. Every check of it reads all of that, which
+# takes too long when everything is collected again and again.
+fn library(files: Files) -> Result<None, str> {
+    if env.get("TYPHOON_GC_STRESS") is not None {
+        return Ok(None);
+    }
+    let handler = "impl Handler for Own { fn handle(self, r: Request) -> Response { return Response.text(\"\"); } }";
+    let lines = ["import std.http.Handler;", "import std.http.proto.Request;", "import std.http.proto.Response;", "struct Own {}", handler, "fn conns() -> int { return 1; }", "print(conns());"];
+    let program = alone(lines);
+    return check_samples(files, [
+            (program, "fn |handle", "other", "! `handle` implements a trait of the standard library"),
+            # That module has the name as well, which is no use of this one.
+            (program, "fn |conns", "other", "main.ty 6:4 conns\nmain.ty 7:19 conns"),
+        ]);
+}
+
+# Two programs share a generic function, and only the file with that would change what the other one
+# means. So it is not enough to ask who has the declaration.
+fn shared_code(files: Files) -> Result<None, str> {
+    let util = "pub fn label<T>(x: T) -> str { return x.name; }\npub struct Label { name: str }\npub fn own(l: Label) -> str { return label(l); }\n";
+    files.write("util.ty", util.replace("pub struct Label { name: str }\npub fn own(l: Label) -> str { return label(l); }\n", ""))?;
+    let one = "import util.label;\nstruct Label { name: str }\nfn main() { print(label(Label(name=\"a\"))); }\n";
+    files.write("one.ty", one)?;
+    files.write("two.ty", "import util.label;\nenum Color { Red }\nfn main() { print(label(Color.Red)); }\n")?;
+    let mixed = "! `name` at util.ty:1:41 means different things in different instances";
+    for entries in [["one.ty", "two.ty"], ["two.ty", "one.ty"]] {
+        let play = start(files, entries);
+        play.put("one.ty", 1, one);
+        want_text(renamed(play, "one.ty", "{ |name", "title"), mixed, "the other program has an `enum`")?;
+    }
+    let play = start(files, ["one.ty"]);
+    play.put("one.ty", 1, one);
+    let all = "one.ty 2:16 name\none.ty 3:31 name\nutil.ty 1:41 name";
+    want_text(renamed(play, "one.ty", "{ |name", "title"), all, "nobody knows of it")?;
+    # In the second program both are the same field, so the third one has to agree as well.
+    files.write("two.ty", "import util.label;\nimport three.Other;\nfn main() { print(label(Other(name=\"b\"))); }\n")?;
+    files.write("three.ty", "pub struct Other { name: str }\n")?;
+    let play = start(files, ["one.ty", "two.ty"]);
+    play.put("one.ty", 1, one);
+    want_text(renamed(play, "one.ty", "{ |name", "title"), mixed, "the other program has another field")?;
+
+    # What is built in for one instance is a method of the user for another one.
+    let lines = ["struct S { text: str }", "impl S { fn startswith(self, s: str) -> bool { return s in self.text; } }", "fn test<T>(x: T) -> bool { return x.startswith(\"a\"); }"];
+    let both = "\n".join(lines + ["fn main() { print(test(S(text=\"a\")), test(\"ab\")); }", ""]);
+    play.put("main.ty", 1, both);
+    let said = "! `startswith` at main.ty:3:37 means different things in different instances";
+    want_text(renamed(play, "main.ty", "fn |startswith", "endswith"), said, "a method that `str` has as well")?;
+    let there = "! `startswith` means different things in different instances";
+    want_text(renamed(play, "main.ty", "x.|startswith", "endswith"), there, "asked where it is both")?;
+    play.put("main.ty", 2, both.replace(", test(\"ab\")", ""));
+    return want_text(renamed(play, "main.ty", "fn |startswith", "endswith"), "main.ty 2:13 startswith\nmain.ty 3:37 startswith", "for one type");
+}
+
+const EACH: str = "pub fn count(n: int) -> int { return n; }\npub fn each<T>(x: T) -> int { return count(x.count); }\n";
+const USES_EACH: str = "import util.each;\npub struct S { count: int }\nfn main() { print(each(S(count=1))); }\n";
+
+# Whether an unused generic function has another meaning is up to the program that uses it.
+fn unused_here(files: Files) -> Result<None, str> {
+    let util = EACH;
+    files.write("util.ty", util)?;
+    files.write("one.ty", "import util.count;\nfn main() { print(count(1)); }\n")?;
+    files.write("two.ty", USES_EACH)?;
+    let play = start(files, ["one.ty", "two.ty"]);
+    play.put("util.ty", 1, util);
+    let all = "one.ty 1:13 count\none.ty 2:19 count\nutil.ty 1:8 count\nutil.ty 2:38 count";
+    want_text(renamed(play, "util.ty", "fn |count", "total"), all, "the second program knows")?;
+    # Not if there is something wrong with the first one: that may be the reason.
+    files.write("one.ty", "import util.count;\nfn main() { print(count(1), nobody); }\n")?;
+    play.session.files_changed(0);
+    let unknown = "! `count` at util.ty:2:38 was not checked, so it is not known whether it means the same (2 such places)";
+    want_text(renamed(play, "util.ty", "fn |count", "total"), unknown, "a program with a mistake")?;
+    files.write("one.ty", "import util.count;\nfn main() { print(count(1)); }\n")?;
+    let play = start(files, ["one.ty"]);
+    play.put("util.ty", 1, util);
+    want_text(renamed(play, "util.ty", "fn |count", "total"), unknown, "nobody knows")?;
+    # A new name that is in use where the declaration can be used without a module before it.
+    files.write("one.ty", "import util.count;\nfn main() { print(count(1)); }\nfn never<T>(x: T) { total(x); x.total(); }\n")?;
+    files.write("util.ty", "pub fn count(n: int) -> int { return n; }\n")?;
+    let play = start(files, ["one.ty"]);
+    play.put("util.ty", 1, "pub fn count(n: int) -> int { return n; }\n");
+    let known = "! `total` at one.ty:3:21 was not checked, so it is not known whether it means the same";
+    want_text(renamed(play, "util.ty", "fn |count", "total"), known, "a file with the import")?;
+    files.write("one.ty", "import util;\nimport util.count as c;\nfn main() { print(c(1), util.count(2)); }\nfn never<T>(x: T) { total(x); x.total(); }\n")?;
+    play.session.files_changed(0);
+    let through = "one.ty 2:13 count\none.ty 3:30 count\nutil.ty 1:8 count";
+    want_text(renamed(play, "util.ty", "fn |count", "total"), through, "a file with another name for it")?;
+    files.write("one.ty", "import util.count as count;\nfn main() { print(count(1)); }\nfn never<T>(x: T) { total(x); }\n")?;
+    play.session.files_changed(0);
+    let kept = "one.ty 1:13 count\nutil.ty 1:8 count";
+    want_text(renamed(play, "util.ty", "fn |count", "total"), kept, "that name may be the same one")?;
+    # Every program is checked with the new name, whichever comes first.
+    files.write("one.ty", "import util.count;\nfn main() { print(count(1)); }\n")?;
+    files.write("two.ty", "import util.count;\nfn total() {}\nfn main() { print(count(1)); total(); }\n")?;
+    for entries in [["one.ty", "two.ty"], ["two.ty", "one.ty"]] {
+        let play = start(files, entries);
+        play.put("util.ty", 1, "pub fn count(n: int) -> int { return n; }\n");
+        let twice = "! the program would have a new error at two.ty:1:13: the name `total` is defined multiple times";
+        want_text(renamed(play, "util.ty", "fn |count", "total"), twice, "one of two programs has that name")?;
+    }
+    return Ok(None);
+}
+
+# A program may come to a limit of the checker and say nothing: nobody uses the function that has too
+# many steps. That may be why it does not tell what a name means, so what another one says about it
+# is not enough.
+fn silent_limit(files: Files) -> Result<None, str> {
+    files.write("util.ty", EACH)?;
+    files.write("two.ty", USES_EACH)?;
+    let fields = ", ".join([f"f{i}: int" for i in range(16)]);
+    let all = "one.ty 1:13 count\none.ty 4:19 count\nutil.ty 1:8 count\nutil.ty 2:38 count";
+    let unknown = "! `count` at util.ty:2:38 was not checked, so it is not known whether it means the same (2 such places)";
+    for sample in [(2, "Whole", all), (3, "Cut", unknown)] {
+        let (loops, state, said) = sample;
+        let steps = "".join([f"const for x{i} in @fields(S) {{ " for i in range(loops)]) + "".join(["} " for _ in range(loops)]);
+        files.write("one.ty", f"import util.count;\nstruct S {{ {fields} }}\nfn never<T>(x: T) {{ {steps}}}\nfn main() {{ print(count(1)); }}\n")?;
+        for entries in [["one.ty", "two.ty"], ["two.ty", "one.ty"]] {
+            let play = start(files, entries);
+            play.put("util.ty", 1, EACH);
+            want_text(all_told(play), "", "there is no mistake")?;
+            let session = play.session;
+            let wanted = Wanted.Names(Names(texts=["count"], targets=[], is_exact=False, file=None));
+            let states = [Trial.new(session.world(), root).run(wanted, session.std_sources).state.name for root in session.world().roots_with(files.path("one.ty"))];
+            want_text(" ".join(states), state, f"{loops} loops")?;
+            want_text(renamed(play, "util.ty", "fn |count", "total"), said, f"{loops} loops, {entries}")?;
+        }
+    }
+    return Ok(None);
+}
+
+const DRAW: str = "pub trait Draw { fn draw(self) -> int; }\npub fn show<T: Draw>(x: T) -> int { return x.draw(); }\n";
+
+fn drawn(name: str) -> str {
+    return f"import draw.Draw;\npub struct {name} {{}}\nimpl Draw for {name} {{ fn draw(self) -> int {{ return 1; }} }}\n";
+}
+
+# The methods of a trait change together, whoever is asked and whichever program comes first.
+fn families(files: Files) -> Result<None, str> {
+    files.write("draw.ty", DRAW)?;
+    files.write("a.ty", drawn("A"))?;
+    files.write("b.ty", drawn("B"))?;
+    let one = "import a.A;\nimport draw;\nfn main() { print(A().draw(), draw.show(A())); }\n";
+    files.write("one.ty", one)?;
+    files.write("two.ty", "import b;\nfn main() { print(b.B().draw()); }\n")?;
+    let both = "import a.A;\nimport b.B;\nimport draw;\nfn each<T>(x: T) -> int { return x.draw(); }\nfn main() { print(each(A()) + each(B()), draw.show(A())); }\n";
+    let all = "a.ty 3:22 draw\nb.ty 3:22 draw\ndraw.ty 1:21 draw\ndraw.ty 2:46 draw\none.ty 3:23 draw\ntwo.ty 2:25 draw";
+    for entries in [["one.ty", "two.ty"], ["two.ty", "one.ty"]] {
+        let play = start(files, entries);
+        play.put("one.ty", 1, one);
+        play.put("b.ty", 1, drawn("B"));
+        play.put("draw.ty", 1, DRAW);
+        for asked in [("one.ty", "A().|draw"), ("b.ty", "fn |draw"), ("draw.ty", "fn |draw"), ("draw.ty", "x.|draw")] {
+            want_text(renamed(play, asked[0], asked[1], "paint"), all, f"asked in {asked[0]}")?;
+        }
+        # Two methods with one name in one place, which belong together by their trait.
+        play.put("one.ty", 2, both);
+        let there = all.replace("one.ty 3:23", "one.ty 4:36");
+        want_text(renamed(play, "one.ty", "x.|draw", "paint"), there, "asked where both are used")?;
+        want_text(renamed(play, "one.ty", "x.|draw", "draw"), "", "the same name there")?;
+    }
+    # Two methods that are used by one function, but do not belong together.
+    let own = "struct A {}\nstruct B {}\nimpl A { fn f(self) {} }\nimpl B { fn f(self) {} }\nfn g<T>(x: T) { x.f(); }\nfn main() { g(A()); g(B()); }\n";
+    let play = start(files, []);
+    play.put("main.ty", 1, own);
+    let different = "! `f` means different things in different instances";
+    want_text(renamed(play, "main.ty", "x.|f", "h"), different, "asked where both are used")?;
+    let mixed = "! `f` at main.ty:5:19 means different things in different instances";
+    want_text(renamed(play, "main.ty", "A { fn |f", "h"), mixed, "asked at one of them")?;
+    # Nor do they if one of them is built in, and is declared nowhere.
+    let half = own.replace("g(A()); g(B());", "g(A()); g([1]);").replace("x.f()", "x.clear()").replace("fn f(", "fn clear(");
+    play.put("main.ty", 2, half);
+    let clear = "! `clear` means different things in different instances";
+    want_text(renamed(play, "main.ty", "x.|clear", "h"), clear, "asked where one is built in")?;
+    play.put("main.ty", 3, half.replace("g(A()); g([1]);", "g([1]); g(A());"));
+    want_text(renamed(play, "main.ty", "x.|clear", "h"), clear, "with the other one first")?;
+    play.put("main.ty", 4, own);
+    # That is no matter of the new name. Of one thing alone nothing changes.
+    want_text(renamed(play, "main.ty", "x.|f", "f"), different, "the same name where both are used")?;
+    want_text(renamed(play, "main.ty", "A { fn |f", "f"), "", "the same name at one of them")?;
+
+    # An `impl` that one program takes, and the other one does not, as the trait is another one.
+    files.make(["one/", "two/"])?;
+    files.write("s.ty", drawn("S"))?;
+    for dir in ["one", "two"] {
+        files.write(f"{dir}/draw.ty", DRAW)?;
+        files.link(f"{dir}/s.ty", "../s.ty")?;
+        files.write(f"{dir}/main.ty", "import s;\nfn main() { s.S(); }\n")?;
+    }
+    for entries in [["one/main.ty", "two/main.ty"], ["two/main.ty", "one/main.ty"]] {
+        let play = start(files, entries);
+        play.put("s.ty", 1, drawn("S"));
+        let torn = "! `draw` at s.ty:3:22 implements different traits in different programs";
+        want_text(renamed(play, "s.ty", "fn |draw", "paint"), torn, "two traits")?;
+        play.put("s.ty", 2, drawn("S") + "struct Z {}\nimpl Z { fn draw(self) {} }\n");
+        want_text(renamed(play, "s.ty", "Z { fn |draw", "paint"), "s.ty 5:13 draw", "another method of that name")?;
+        play.put("two/draw.ty", 1, DRAW.replace("draw(", "other("));
+        let stray = "! `draw` at s.ty:3:22 is in an `impl` with a mistake, so it is not known which trait it belongs to";
+        want_text(renamed(play, "s.ty", "fn |draw", "paint"), stray, "a trait without the method")?;
+        play.put("one/draw.ty", 1, DRAW);
+        want_text(renamed(play, "one/draw.ty", "fn |draw", "paint"), stray, "asked in the first trait")?;
+    }
+    return Ok(None);
+}
+
+# Whether several methods belong together is up to every program that has one of them. So one with a
+# mistake stands in the way even if nothing is to change, and even if the others would do.
+fn family_with_mistake(files: Files) -> Result<None, str> {
+    files.write("draw.ty", DRAW)?;
+    files.write("a.ty", drawn("A"))?;
+    files.write("b.ty", drawn("B"))?;
+    let one = "import a.A;\nimport b.B;\nfn each<T>(x: T) -> int { return x.draw(); }\nfn main() { print(each(A()) + each(B())); }\n";
+    files.write("one.ty", one)?;
+    files.write("two.ty", "import b;\nfn main() { print(b.B().draw()); }\n")?;
+    let play = start(files, ["one.ty", "two.ty"]);
+    play.put("one.ty", 1, one);
+    play.put("b.ty", 1, drawn("B"));
+    want_text(renamed(play, "one.ty", "x.|draw", "draw"), "", "all of them are right")?;
+    files.write("two.ty", "import b;\nfn main() { print(b.B().draw(; }\n")?;
+    play.session.files_changed(0);
+    let broken = "! two.ty: the program has a syntax error or a missing import";
+    want_text(renamed(play, "one.ty", "x.|draw", "draw"), broken, "a mistake in another program")?;
+    return want_text(renamed(play, "b.ty", "fn |draw", "draw"), "", "no matter where only one of them is meant");
+}
+
+# Programs that nothing can be said about.
+fn mistakes(files: Files) -> Result<None, str> {
+    let geo = "pub fn far() {}\n";
+    files.write("geo.ty", geo)?;
+    let main = "import geo.far;\nfn main() { far(); }\n";
+    files.write("main.ty", main)?;
+    files.write("other.ty", main)?;
+    let play = start(files, ["main.ty", "other.ty"]);
+    play.put("main.ty", 1, main);
+    play.put("other.ty", 1, "import geo.far;\nfn main() { far(");
+    let broken = "! the program has a syntax error or a missing import";
+    want_text(renamed(play, "other.ty", "|far;", "near"), broken, "asked about the mistake")?;
+    want_text(renamed(play, "other.ty", "|far;", "far"), broken, "for the same name")?;
+    want_text(renamed(play, "other.ty", ".far;|", "near"), broken, "where there is no name")?;
+    want_text(renamed(play, "main.ty", "|far;", "near"), f"! other.ty:{broken[1:]}", "a mistake in another program")?;
+    want_text(renamed(play, "main.ty", "|far;", "far"), "", "which does not matter for the same name")?;
+    play.put("other.ty", 2, "import gone;\nimport geo.far;\nfn main() {}\n");
+    want_text(renamed(play, "main.ty", "|far;", "near"), f"! other.ty:{broken[1:]}", "a file that is gone")?;
+    # What takes all of the room has no meaning.
+    let lines = ["import geo.far;", "struct S {}", "fn main() { far(big()); }", "fn big() {", "    let x0 = S();"];
+    for i in range(1, 6) {
+        lines.append(f"    let x{i} = (x{i - 1}, x{i - 1});");
+    }
+    play.put("other.ty", 3, "\n".join(lines + [f"    let far_ = x5;", "}\n"]));
+    let long = "".join(["S" for _ in range(1000)]);
+    let room = "! the program would need more room than the editor has";
+    want_text(renamed(play, "other.ty", "struct |S", long), room, "names that get too long")?;
+    want_text(renamed(play, "other.ty", "struct |S", "T"), "other.ty 2:8 S\nother.ty 5:14 S", "a short one")?;
+    for i in range(6, 65) {
+        lines.append(f"    let x{i} = (x{i - 1}, x{i - 1});");
+    }
+    play.put("other.ty", 4, "\n".join(lines + ["}\n"]));
+    let large = "! the program needs more room than the editor has";
+    want_text(renamed(play, "other.ty", "|far;", "near"), large, "asked in a program that is too large")?;
+    want_text(renamed(play, "other.ty", "|far;", "far"), large, "for the same name")?;
+    want_text(renamed(play, "main.ty", "|far;", "near"), f"! other.ty:{large[1:]}", "another program is too large")?;
+    # Two windows with different texts, of which one counts.
+    play.put("other.ty", 5, main);
+    files.link("link.ty", "main.ty")?;
+    play.put("link.ty", 1, f"{main}\n");
+    want_text(renamed(play, "main.ty", "|far;", "near"), "! another window has newer text of this file", "the older text")?;
+    want_text(renamed(play, "link.ty", "|far;", "near"), "! main.ty is open in more than one window", "the newer one")?;
+    play.session.open("typhoon-std:///std/json.ty", 1, "pub fn quote() {}\n", False, 0);
+    let library = "! the standard library cannot be changed";
+    return want_text(renamed(play, "typhoon-std:///std/json.ty", "|quote", "other"), library, "the standard library");
+}
+
+# The disk may change while a request waits. In the end all of it is about one moment.
+fn changes_on_disk(files: Files) -> Result<None, str> {
+    let geo = "pub fn far() {}\n";
+    let main = "import geo;\nfn main() { geo.far(); }\n";
+    let all = "geo.ty 1:8 far\nmain.ty 2:17 far\nother.ty 2:17 far";
+    let moved = all.replace("geo.ty 1", "geo.ty 2");
+    for phase in ["Locate", "Collect", "Plan", "Recheck", "Answer"] {
+        files.write("geo.ty", geo)?;
+        files.write("other.ty", main)?;
+        let play = start(files, ["main.ty", "other.ty"]);
+        play.put("main.ty", 1, main);
+        for change in [
+            ("", "", all),
+            ("geo.ty", f"\n{geo}", moved),
+            ("other.ty", main.replace("geo.far();", "geo.far(); geo.far();"), f"{moved}\nother.ty 2:28 far"),
+        ] {
+            let (name, text, expected) = change;
+            ask_rename(play, "main.ty", ".|far", "near", False);
+            step_until(play, phase);
+            want_text(play.session.tasks.items[0].work.stage(), f"rename {phase}", "where the request is")?;
+            if name != "" {
+                files.write(name, text)?;
+            }
+            want_text(show_renamed(play, answer_of(play), "near"), expected, f"{phase}: {name}")?;
+        }
+    }
+    return Ok(None);
+}
+
+# Where a name is that can be another one, as far as one check tells: `-` for nowhere.
+fn prepared(play: Play, name: str, mark: str) -> str {
+    let document = play.session.docs.by_uri[uri_of(play, name)];
+    let found = play.session.renamable(document, place_in(play, name, mark), 0);
+    if found is None {
+        return "-";
+    }
+    let (_, start, end) = found.name.span;
+    let at = found.lines.position(start);
+    return f"{at.line + 1}:{at.character + 1} {document.text.encode()[start:end].decode_lossy()}";
+}
+
+fn prepare(files: Files) -> Result<None, str> {
+    let lines = [
+        "import geo.shapes;",
+        "import geo.shapes.main as double;",
+        "import geo.shapes as s;",
+        "import std.io as sio;",
+        "import std.io.write_err as emit;",
+        "import std.json.JsonWriter as W;",
+        "import std.json;",
+        "extern c { fn getenv(name: c_str) -> c_str | None; }",
+        "struct A { size: int }",
+        "impl A { fn me(self) -> Self { let _ = self.size; return self; } fn __eq__(self, o: A) -> bool { return True; } }",
+        "fn main() {",
+        "    # size",
+        "    let a = A(size=1); print(a.me().size, a.size, shapes.area(), s.area(), json.quote(\"\"));",
+        "    emit(\"b\"); sio.write_err(\"\"); double(); c.getenv(\"HOME\"); W.new(); sio.print;",
+        "}",
+        "",
+    ];
+    files.make(["geo/"])?;
+    files.write("geo/shapes.ty", "pub fn area() -> int { return 1; }\npub fn main() {}\n")?;
+    let play = start(files, ["main.ty"]);
+    play.put("main.ty", 1, "\n".join(lines));
+    for sample in [
+        ("let |a", "13:9 a"),
+        ("let a|", "13:9 a"),
+        ("a.|size", "13:45 size"),
+        ("{ |size", "9:12 size"),
+        ("|area(), s", "13:58 area"),
+        (", |s.area", "13:66 s"),
+        ("as |s;", "3:22 s"),
+        ("|double()", "14:35 double"),
+        ("as |double", "2:27 double"),
+        ("|emit(", "14:5 emit"),
+        ("|sio.write", "14:16 sio"),
+        ("|W.new", "14:63 W"),
+        ("extern |c", "8:8 c"),
+        ("fn |main", "-"),
+        ("shapes.|main", "-"),
+        ("sio.|write_err", "-"),
+        ("std.|io ", "-"),
+        ("|print(", "-"),
+        ("|json.quote", "-"),
+        ("json.|quote", "-"),
+        ("|getenv(\"", "-"),
+        ("|shapes.area", "-"),
+        ("geo.|shapes;", "-"),
+        ("import |geo", "-"),
+        ("|self.size", "-"),
+        ("-> |Self", "-"),
+        ("let |_", "-"),
+        ("fn |__eq__", "-"),
+        ("# |size", "-"),
+        ("|let a", "-"),
+        ("size=|1", "-"),
+    ] {
+        want_text(prepared(play, "main.ty", sample[0]), sample[1], sample[0])?;
+    }
+    return prepare_with_changes(files, play);
+}
+
+# The same for documents that nobody has checked yet.
+fn prepare_with_changes(files: Files, play: Play) -> Result<None, str> {
+    # One check is all that it takes, also when there are more to come.
+    let first = play.session.jobs.revision;
+    play.put("main.ty", 2, "fn main() { let abc = 1; print(abc); }\n");
+    let dirty = play.session.jobs.revision;
+    want_text(prepared(play, "main.ty", "let |abc"), "1:17 abc", "a document that has changed")?;
+    want_text(f"{play.session.jobs.revision - dirty}", "1", "how many checks that took")?;
+    want(dirty >= first, "a change is no check")?;
+    # What is checked may turn out to be another program, without the file that was asked about.
+    files.write("part.ty", "pub fn f() {}\n")?;
+    play.put("part.ty", 1, "pub fn f() {}\n");
+    play.put("main.ty", 3, "import part;\nfn main() { part.f(); }\n");
+    let _ = play.told();
+    want_text(prepared(play, "part.ty", "fn |f"), "1:8 f", "a file of a program")?;
+    play.put("main.ty", 4, "fn main() {}\n");
+    let before = len(play.session.traces);
+    want_text(prepared(play, "part.ty", "fn |f"), "-", "after one check it belongs to another root")?;
+    want_text(f"{len(play.session.traces) - before}", "1", "and no other one is checked")?;
+    want_text(prepared(play, "part.ty", "fn |f"), "1:8 f", "which is checked the next time")?;
+    # Of a file that nobody can name nothing changes, whatever the name is. A document that is no
+    # file is another matter.
+    let text = "import std.io as sio;\nfn f() { sio.write_err(\"\"); }\nfn main() { f(); }\n";
+    files.link("link.ty", "link.ty")?;
+    play.put("link.ty", 1, text);
+    play.session.open("untitled:Untitled-1", 1, text, False, 0);
+    for sample in [("fn |f", "2:4 f"), ("as |sio", "1:18 sio"), ("|sio.write", "2:10 sio"), ("fn |main", "-")] {
+        want_text(prepared(play, "link.ty", sample[0]), "-", f"{sample[0]} in a link to itself")?;
+        want_text(prepared(play, "untitled:Untitled-1", sample[0]), sample[1], f"{sample[0]} in no file")?;
+    }
+    let std = "typhoon-std:///std/json.ty";
+    let source = play.session.std_sources.source_of("<std>/json.ty");
+    if source is None { return Err("there is no std.json"); }
+    play.session.open(std, 1, source, False, 0);
+    return want_text(prepared(play, std, "pub fn |quote"), "-", "the standard library");
+}
+
+# With one thing less that may be kept there are no edits, instead of some of them.
+fn limits(files: Files) -> Result<None, str> {
+    let util = "pub fn count(n: int) -> int { return n; }\npub fn each<T>(x: T) -> int { return count(x.count); }\n";
+    let one = "import util.count;\nfn main() { print(count(1)); }\n";
+    let two = "import util.each;\nstruct S { count: int }\nfn main() { print(each(S(count=1))); }\n";
+    files.write("util.ty", util)?;
+    files.write("one.ty", one)?;
+    files.write("two.ty", two)?;
+    let play = start(files, ["one.ty", "two.ty"]);
+    play.put("util.ty", 1, util);
+    let _ = play.told();
+    # Two roots and three files. In `util.ty` the name is declared, and means that and a field in
+    # one line, where the first program says nothing. The second one declares the field and
+    # gives it a value. The first one has an `import`, which names the function and binds
+    # it, and calls it. Then there are four edits, and the texts with them.
+    let entries = 2 + 3 + 3 + 2 + 2 + 3 + 4;
+    let mut bytes = 4 * ("total".byte_len() - "count".byte_len()) + util.byte_len() + one.byte_len();
+    for name in ["util.ty", "one.ty", "two.ty"] {
+        bytes += files.path(name).byte_len();
+    }
+    let counted = f"4 edits, {entries} and {bytes}";
+    want_text(renamed_within(play, "total", 1000, 1000000), counted, "as much as is needed")?;
+    want_text(renamed_within(play, "total", entries, bytes), counted, "exactly that")?;
+    let all = f"4 edits, {entries} and {bytes + 4 * 995}";
+    let long = "".join(["x" for _ in range(1000)]);
+    want_text(renamed_within(play, long, entries, bytes + 4 * 995), all, "a longer name")?;
+    for less in range(entries) {
+        let said = renamed_within(play, "total", less, bytes);
+        want(said.startswith("! the name is used in too many places"), f"{less}: {said}")?;
+    }
+    for less in [0, 10, files.path("util.ty").byte_len() * 3, bytes - util.byte_len(), bytes - 1] {
+        let said = renamed_within(play, "total", entries, less);
+        want(said.startswith("! the name is used in too many places"), f"{less} bytes: {said}")?;
+    }
+    # For a variable no other file is looked into. One root and one file, and two places with their
+    # edits.
+    let own = "import util.count;\nfn main() { let n = 1; print(count(n)); }\n";
+    play.put("own.ty", 1, own);
+    ask_rename(play, "own.ty", "let |n", "m", False);
+    let room = files.path("own.ty").byte_len() + own.byte_len();
+    return want_text(within(play, "m", 100, 100000), f"2 edits, 6 and {room}", "a variable");
+}
+
+# Asks with less room, and shows how much of it was used.
+fn renamed_within(play: Play, new_name: str, entries: int, bytes: int) -> str {
+    ask_rename(play, "util.ty", "fn |count", new_name, False);
+    return within(play, new_name, entries, bytes);
+}
+
+fn within(play: Play, new_name: str, entries: int, bytes: int) -> str {
+    match play.session.tasks.items[0].work {
+        TaskWork.Rename(asked) => {
+            asked.held = Held.with_room(entries, bytes);
+            let said = show_renamed(play, answer_of(play), new_name);
+            let count = if said.startswith("!") { said } else { f"{len(said.split(LINE))} edits" };
+            return f"{count}, {entries - asked.held.entries} and {bytes - asked.held.bytes}";
+        }
+        _ => { return "?"; }
+    }
+}
+
+# Two checks of a program that differ in more than the name. Edits alone never make it so, unless
+# somebody has made a mistake.
+fn tampered(files: Files) -> Result<None, str> {
+    let main = "import geo;\nfn far() -> int { return 1; }\nfn main() { print(far()); }\n";
+    files.write("main.ty", main)?;
+    files.write("geo.ty", "pub fn f() {}\n")?;
+    let play = start(files, ["main.ty"]);
+    let _ = play.told();
+    let (session, id) = (play.session, files.path("main.ty"));
+    let root = session.jobs.all()[0];
+    let wanted = Wanted.Names(Names(texts=["far", "near"], targets=[], is_exact=False, file=None));
+    let was = Trial.new(session.world(), root).run(wanted, session.std_sources);
+    let good = main.replace("far", "near");
+    for sample in [
+        (good, good, "None"),
+        (good, f"{good} ", "the program would not be read with the new name"),
+        (f"{good} ", good, "the program would not be read with the new name"),
+        (good, main, "the program would not be read with the new name"),
+        (good.replace("import geo;", "import std;"), "", "the program would have a new error at main.ty:1:8: the standard library is not a module"),
+        (good.replace("import geo;", "           "), "", "the program would have other files"),
+        (good.replace("near());", "1);     "), "", "`far` at main.ty:3:19 would mean something else"),
+    ] {
+        let (planned, read, said) = sample;
+        let edits = Edits.new("far", "near");
+        edits.add(id, main, [15, 60]);
+        edits.files[id].after = planned;
+        let edited = Trial.new(session.world(), root);
+        let text = if read == "" { planned } else { read };
+        edited.texts[id] = text;
+        let will = edited.run(wanted, session.std_sources);
+        let found = recheck.difference(session.world(), edits, root.loaded, was, will);
+        want_text(f"{found}", said, planned)?;
+    }
+    # Edits that do not fit the text are never told to anybody.
+    play.put("main.ty", 1, main);
+    ask_rename(play, "main.ty", "fn |far", "near", False);
+    step_until(play, "Answer");
+    match session.tasks.items[0].work {
+        TaskWork.Rename(asked) => { asked.edits.files[id].starts = [16, 60]; }
+        _ => {}
+    }
+    want_text(show_renamed(play, answer_of(play), "near"), "! there is a mistake in the language server", "edits of something else")?;
+    return tampered_results(play);
+}
+
+# The same for what a check has found.
+fn tampered_results(play: Play) -> Result<None, str> {
+    let (session, name) = (play.session, "enum.ty");
+    let text = "enum A { X }\nenum B { X }\nfn main() { let (a, b) = (A.X, B.X); let c = 1; print(a.name, b.name, c.nobody); }\n";
+    play.put(name, 1, text);
+    let _ = play.told();
+    let id = session.docs.by_uri[play.uri(name)].id();
+    let root = [root for root in session.jobs.all() if root.own == id][0];
+    let nothing = "None";
+    let other = f"`name` at {name}:3:57 would mean something else";
+    let last = f"`name` at {name}:3:65 would mean something else";
+    for sample in [
+        ("nothing", nothing),
+        ("another owner", other),
+        ("another import", other),
+        ("one more", last),
+        ("one less", last),
+        ("too many", "the name is used in too many places"),
+        ("severity", f"the program would have a new warning at {name}:3:73: "),
+        ("label", "the program would have a new error at "),
+        ("again", f"the program would have a new error at {name}:3:73: "),
+        ("broken", "the program would not be checked as far as it is now"),
+    ] {
+        let (what, said) = sample;
+        let wanted = Wanted.Names(Names(texts=["name"], targets=[], is_exact=False, file=None));
+        let was = Trial.new(session.world(), root).run(wanted, session.std_sources);
+        let will = Trial.new(session.world(), root).run(wanted, session.std_sources);
+        tamper(what, was, will);
+        let found = recheck.difference(session.world(), Edits.new("name", "other"), root.loaded, was, will);
+        want(f"{found}".startswith(said), f"{what}: {found}")?;
+    }
+    let first = recheck.first_of([("b", 1), ("a", 12), ("a", 3), ("c", 0)]);
+    return want_text(f"{first[0]} {first[1]}", "a 3", "the first of some places");
+}
+
+fn tamper(what: str, was: TrialResult, will: TrialResult) {
+    let (first, diag) = (will.hunt.hits[0], will.diags[0]);
+    match what {
+        "another owner" => { will.hunt.natives[-first.meaning - 1].owner += 1; }
+        "another import" => { first.via = first.at; }
+        "one more" => { let _ = was.hunt.hits.pop(); }
+        "one less" => { let _ = will.hunt.hits.pop(); }
+        "too many" => { will.hunt.is_over = True; }
+        "severity" => { diag.severity = Severity.Warning; }
+        "label" => { let _ = diag.labels.pop(); }
+        "again" => { will.diags.append(diag); }
+        "broken" => { was.state = TrialState.Broken; }
+        _ => {}
+    }
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return two_programs(files); }
+        1 => { return refusals(files); }
+        2 => { return new_names(files); }
+        3 => { return forms(files); }
+        4 => { return effects(files); }
+        5 => { return unknown_places(files); }
+        6 => { return shared_code(files); }
+        7 => { return unused_here(files); }
+        8 => { return families(files); }
+        9 => { return mistakes(files); }
+        10 => { return changes_on_disk(files); }
+        11 => { return prepare(files); }
+        12 => { return limits(files); }
+        13 => { return library(files); }
+        14 => { return silent_limit(files); }
+        15 => { return family_with_mistake(files); }
+        _ => { return tampered(files); }
+    }
+}
+
+pub fn run_lsp_rename_self_test() {
+    let labels = [
+        "names in two programs",
+        "names that stay",
+        "what a name can be",
+        "the forms of a use",
+        "what another name would do",
+        "places that nobody has checked",
+        "code that programs share",
+        "code that is used elsewhere",
+        "methods of a trait",
+        "programs with mistakes",
+        "changes on disk",
+        "whether a name can be another one",
+        "as much as may be kept",
+        "a part of the standard library",
+        "a limit that nobody hears of",
+        "methods of a trait and a mistake",
+        "a text that is not the planned one",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}

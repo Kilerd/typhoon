@@ -1,0 +1,149 @@
+# The result of a request, measured while it is written. What a client asks for can be much
+# longer than the sources, so nothing more is written once it is longer than it may be.
+
+import std.json.JsonWriter;
+
+import lsp.positions.LineIndex;
+
+# The most bytes of a result.
+pub const MAX_ANSWER: int = 16 * 1024 * 1024;
+
+pub const TOO_LARGE: str = "the answer is too large";
+
+pub struct Answer {
+    w: JsonWriter
+    most: int
+    # The bytes so far. The comma after a value counts with it, and the end of an object or a
+    # list that has any takes the last one back.
+    size: int
+    # The object or list that has begun has nothing in it yet.
+    is_empty: bool
+}
+
+# How many bytes `text` takes as a string of JSON.
+pub fn quoted_length(text: str) -> int {
+    let raw = text.encode();
+    let mut length = len(raw) + 2;
+    for b in raw {
+        if b == 0x22 or b == 0x5C {
+            length += 1;
+        } else if b < 0x20 {
+            # `\n`, or `\u001b`.
+            length += if_short(b);
+        }
+    }
+    return length;
+}
+
+fn if_short(control: int) -> int {
+    return if control in [0x08, 0x09, 0x0A, 0x0C, 0x0D] { 1 } else { 5 };
+}
+
+impl Answer {
+    # Writes to `w`, which is waiting for a value.
+    pub fn new(w: JsonWriter, most: int) -> Self {
+        return Answer(w=w, most=most, size=-1, is_empty=True);
+    }
+
+    pub fn is_over(self) -> bool {
+        return self.size > self.most;
+    }
+
+    # Counts so many bytes more. Tells whether they may be written.
+    fn take(self, bytes: int) -> bool {
+        self.size += bytes;
+        return not self.is_over();
+    }
+
+    fn begin(self) -> bool {
+        self.is_empty = True;
+        return self.take(1);
+    }
+
+    fn end(self) -> bool {
+        let comma = if self.is_empty { 0 } else { 1 };
+        self.is_empty = False;
+        return self.take(2 - comma);
+    }
+
+    fn value(self, length: int) -> bool {
+        self.is_empty = False;
+        return self.take(length + 1);
+    }
+
+    pub fn null(self) {
+        if self.value(4) {
+            self.w.null();
+        }
+    }
+
+    pub fn begin_object(self) {
+        if self.begin() {
+            self.w.begin_object();
+        }
+    }
+
+    pub fn end_object(self) {
+        if self.end() {
+            self.w.end_object();
+        }
+    }
+
+    pub fn begin_array(self) {
+        if self.begin() {
+            self.w.begin_array();
+        }
+    }
+
+    pub fn end_array(self) {
+        if self.end() {
+            self.w.end_array();
+        }
+    }
+
+    # `name` has nothing in it that is written in another way.
+    pub fn key(self, name: str) {
+        if self.take(name.byte_len() + 3) {
+            self.w.key(name);
+        }
+    }
+
+    # The same for a `name` that can have anything in it.
+    pub fn name(self, name: str) {
+        if self.take(quoted_length(name) + 1) {
+            self.w.key(name);
+        }
+    }
+
+    pub fn int_at(self, name: str, value: int) {
+        self.key(name);
+        if self.value(f"{value}".byte_len()) {
+            self.w.int(value);
+        }
+    }
+
+    pub fn str_at(self, name: str, value: str) {
+        self.key(name);
+        if self.value(quoted_length(value)) {
+            self.w.str(value);
+        }
+    }
+
+    fn position_at(self, name: str, lines: LineIndex, offset: int) {
+        let at = lines.position(offset);
+        self.key(name);
+        self.begin_object();
+        self.int_at("line", at.line);
+        self.int_at("character", at.character);
+        self.end_object();
+    }
+
+    # Where the bytes from `start` to `end` are.
+    pub fn range_at(self, name: str, lines: LineIndex, start: int, end: int) {
+        self.key(name);
+        self.begin_object();
+        self.position_at("start", lines, start);
+        self.position_at("end", lines, end);
+        self.end_object();
+    }
+}

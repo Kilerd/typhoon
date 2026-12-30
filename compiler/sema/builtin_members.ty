@@ -1,0 +1,126 @@
+# What the builtin types have: the methods of their values, and the functions of the types
+# themselves. The checker knows these names one by one, wherever it checks a call. Here they
+# are in one place, for whoever asks which there are; `sema.builtin_members_tests` holds the
+# two together.
+
+pub struct Builtin {
+    name: str
+    # How it is declared, with `T`, `K`, `V` and `E` for what the type is made of.
+    signature: str
+    # A use of it that the checker accepts, where `v` is a value that has it: one of `list<int>`,
+    # `dict<str, int>`, `set<int>` or `Result<int, str>`, or a member of the `enum` `Color: int`.
+    sample: str
+}
+
+fn method(signature: str, sample: str) -> Builtin {
+    let name = signature[3:signature.find("(")];
+    return Builtin(name=name, signature=signature, sample=sample);
+}
+
+fn property(signature: str) -> Builtin {
+    let name = signature[:signature.find(":")];
+    return Builtin(name=name, signature=signature, sample=f"v.{name}");
+}
+
+fn of_str() -> list<Builtin> {
+    return [
+        method("fn upper() -> str", "v.upper()"),
+        method("fn lower() -> str", "v.lower()"),
+        method("fn strip() -> str", "v.strip()"),
+        method("fn split(sep: str) -> list<str>", "v.split(\",\")"),
+        method("fn join(items: list<str>) -> str", "v.join([\"a\"])"),
+        method("fn startswith(prefix: str) -> bool", "v.startswith(\"a\")"),
+        method("fn endswith(suffix: str) -> bool", "v.endswith(\"a\")"),
+        method("fn find(part: str) -> int", "v.find(\"a\")"),
+        method("fn replace(old: str, new: str) -> str", "v.replace(\"a\", \"b\")"),
+        method("fn encode() -> bytes", "v.encode()"),
+        method("fn byte_len() -> int", "v.byte_len()"),
+    ];
+}
+
+fn of_bytes() -> list<Builtin> {
+    return [
+        method("fn append(value: int)", "v.append(1)"),
+        method("fn extend(items: bytes | str)", "v.extend(\"a\")"),
+        method("fn clear()", "v.clear()"),
+        method("fn find(part: bytes | str) -> int", "v.find(\"a\")"),
+        method("fn startswith(prefix: bytes | str) -> bool", "v.startswith(\"a\")"),
+        method("fn endswith(suffix: bytes | str) -> bool", "v.endswith(\"a\")"),
+        method("fn decode() -> Result<str, str>", "v.decode()"),
+        method("fn decode_lossy() -> str", "v.decode_lossy()"),
+    ];
+}
+
+fn of_dict() -> list<Builtin> {
+    return [
+        method("fn get(key: K, default: V | None = None) -> V | None", "v.get(\"a\")"),
+        method("fn pop(key: K, default: V = ...) -> V", "v.pop(\"a\", 1)"),
+        method("fn keys() -> list<K>", "v.keys()"),
+        method("fn values() -> list<V>", "v.values()"),
+        method("fn items() -> list<tuple<K, V>>", "v.items()"),
+    ];
+}
+
+fn of_result() -> list<Builtin> {
+    return [
+        method("fn is_ok() -> bool", "v.is_ok()"),
+        method("fn is_err() -> bool", "v.is_err()"),
+        method("fn unwrap() -> T", "v.unwrap()"),
+        method("fn expect(message: str) -> T", "v.expect(\"a\")"),
+        method("fn unwrap_or(default: T) -> T", "v.unwrap_or(1)"),
+        method("fn unwrap_err() -> E", "v.unwrap_err()"),
+    ];
+}
+
+# What `of` has: values of a type such as `str`, members of any `enum` without data, called
+# `enum` here, or a type itself, such as `type int` or `type enum`. Anything else has nothing.
+pub fn members_of(of: str) -> list<Builtin> {
+    match of {
+        "str" => { return of_str(); }
+        "bytes" => { return of_bytes(); }
+        "float" => { return [method("fn to_bits() -> int", "v.to_bits()")]; }
+        "list" => {
+            return [
+                method("fn append(value: T)", "v.append(1)"),
+                method("fn pop() -> T", "v.pop()"),
+                method("fn insert(index: int, value: T)", "v.insert(0, 1)"),
+                method("fn clear()", "v.clear()"),
+            ];
+        }
+        "dict" => { return of_dict(); }
+        "set" => {
+            return [
+                method("fn add(value: T)", "v.add(1)"),
+                method("fn remove(value: T)", "v.remove(1)"),
+                method("fn discard(value: T)", "v.discard(1)"),
+            ];
+        }
+        "Result" => { return of_result(); }
+        "enum" => { return [property("name: str"), property("ordinal: int"), property("value: V")]; }
+        "type int" => { return [method("fn parse(text: str) -> Result<int, str>", "int.parse(\"1\")")]; }
+        "type float" => {
+            return [
+                method("fn parse(text: str) -> Result<float, str>", "float.parse(\"1\")"),
+                method("fn from_bits(bits: int) -> float", "float.from_bits(1)"),
+            ];
+        }
+        "type enum" => {
+            return [
+                method("fn values() -> list<Self>", "Color.values()"),
+                method("fn from_name(name: str) -> Self | None", "Color.from_name(\"Red\")"),
+                method("fn from_value(value: V) -> Self | None", "Color.from_value(1)"),
+            ];
+        }
+        _ => { return []; }
+    }
+}
+
+# Whether `of` has something called `name`.
+pub fn has(of: str, name: str) -> bool {
+    for member in members_of(of) {
+        if member.name == name {
+            return True;
+        }
+    }
+    return False;
+}

@@ -186,6 +186,9 @@ fn fill_default_args(c: Checker, callee: Callee, matched: CallArgs) {
         let default = param.default;
         if default is None {
             missing.append(f"`{param.name}`");
+        } else if not c.types.take_slots(1) {
+            matched.ok = False;
+            return;
         } else {
             matched.slots[index] = c.coerce(default.to_expr(param.span), param.ty);
         }

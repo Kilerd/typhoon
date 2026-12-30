@@ -156,6 +156,16 @@ fn method_lines(c: Checker, ty: int, names: list<str>) -> list<str> {
     return out;
 }
 
+# The type that stands for a type parameter, which there always is without a limit.
+fn opaque_type(c: Checker, name: str, bounds: list<int>) -> int {
+    let ty = traits_defs.opaque_param(c, name, bounds);
+    if ty is None {
+        t.fail("there is no limit");
+        return types_defs.TYPE_ERROR;
+    }
+    return ty;
+}
+
 # The bounds `Ord` and `Hash` bring `Eq` along, no trait gives a method another one gave
 # before, and a poisoned trait gives none.
 fn test_type_parameters() {
@@ -166,7 +176,7 @@ fn test_type_parameters() {
         BuiltinTrait.Hash.ordinal,
     );
     let sound = trait_named(c, "Sound");
-    let ordered = traits_defs.opaque_param(c, "T", [ord_]);
+    let ordered = opaque_type(c, "T", [ord_]);
     t.check_lines(
         method_lines(c, ordered, ["__lt__", "__eq__", "__hash__"]),
         [
@@ -178,7 +188,7 @@ fn test_type_parameters() {
     );
     t.check_true(c.satisfies(ordered, eq) and c.satisfies(ordered, ord_), "it is `Eq` too");
     t.check_true(not c.satisfies(ordered, sound), "it is nothing else");
-    let mixed = traits_defs.opaque_param(
+    let mixed = opaque_type(
         c,
         "U",
         [sound, trait_named(c, "Plain"), trait_named(c, "Broken"), eq, hash_],
@@ -197,12 +207,12 @@ fn test_type_parameters() {
     let wrong = c.traits.infos[trait_named(c, "Plain")].methods[0].decl.name.span;
     let named = [sig.name for sig in c.sigs if sig.name_span == wrong];
     t.check_lines(named, [], "the first trait with a method gives it");
-    let _ = traits_defs.opaque_param(c, "X", [trait_named(c, "Plain")]);
+    let _ = opaque_type(c, "X", [trait_named(c, "Plain")]);
     let last = c.sigs[len(c.sigs) - 1];
     t.check_true(last.name_span == wrong and last.params[0].span == wrong, "where a method is");
-    let free = traits_defs.opaque_param(c, "V", []);
+    let free = opaque_type(c, "V", []);
     t.check_true(not c.satisfies(free, eq), "a parameter without a bound");
-    let broken = traits_defs.opaque_param(c, "W", [trait_named(c, "Broken")]);
+    let broken = opaque_type(c, "W", [trait_named(c, "Broken")]);
     t.check_lines(method_lines(c, broken, ["go", "wrong"]), ["no go", "no wrong"], "a poisoned bound");
     let bounds = [c.traits.opaque[id_of(c, ty)] for ty in [ordered, mixed, free]];
     t.check_true(len(bounds[0]) == 2 and len(bounds[1]) == 5 and len(bounds[2]) == 0, f"{bounds}");

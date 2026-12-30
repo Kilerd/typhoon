@@ -150,6 +150,46 @@ pub fn escape_str_debug(s: str) -> str {
     return out.to_str();
 }
 
+# How many bytes `escape_str_debug(s)` has, or `most + 1` if it has more. Escaping makes no
+# text shorter, so one that is too long as it is needs no look: the bytes of `s` cannot be
+# read without a copy of them.
+pub fn escaped_len(s: str, most: int) -> int {
+    if s.byte_len() + 2 > most {
+        return most + 1;
+    }
+    let raw = s.encode();
+    let n = len(raw);
+    let mut length = 2;
+    let mut i = 0;
+    while i < n and length <= most {
+        let (cp, width) = utf8_decode_at(raw, i);
+        length += escaped_width(cp, width);
+        i += width;
+    }
+    return min(length, most + 1);
+}
+
+# How many bytes `escape_debug_char` writes for `cp` between double quotes, which has `width`
+# bytes itself.
+fn escaped_width(cp: int, width: int) -> int {
+    if cp == 0x00 or cp == 0x09 or cp == 0x0D or cp == 0x0A or cp == 0x5C or cp == 0x22 {
+        return 2;
+    }
+    if cp >= 0x20 and cp <= 0x7E {
+        return 1;
+    }
+    if cp < 0x20 or (cp >= 0x7F and cp <= 0x9F) or is_non_printable_unicode(cp) {
+        let mut digits = 1;
+        let mut rest = cp >> 4;
+        while rest > 0 {
+            digits += 1;
+            rest = rest >> 4;
+        }
+        return 4 + digits;
+    }
+    return width;
+}
+
 pub fn push_bytes_debug(out: ByteBuf, data: bytes) {
     out.push_byte(0x5B);
     let n = len(data);

@@ -33,6 +33,24 @@ impl VariantShape {
             }
         }
     }
+
+    # How many fields there are.
+    pub fn len(self) -> int {
+        match self {
+            VariantShape.Unit => { return 0; }
+            VariantShape.Tuple(types) => { return len(types); }
+            VariantShape.Named(fields) => { return len(fields); }
+        }
+    }
+
+    # The type of the field `index`.
+    pub fn type_at(self, index: int) -> int {
+        match self {
+            VariantShape.Unit => { panic("a unit variant has no field"); }
+            VariantShape.Tuple(types) => { return types[index]; }
+            VariantShape.Named(fields) => { return fields[index].ty; }
+        }
+    }
 }
 
 # One variant; its index in `EnumInfo.variants` is its tag.

@@ -25,6 +25,8 @@ at most `--limit` times as long, and as much memory on top of what an idle serve
     handed       so many of the programs, one after another, each of which takes over a small
                  open module from one that also has a large module, with so many functions
 
+and those of `lsp_scale_nav.py`, about requests that look into every program.
+
     python3 bench/lsp_scale.py --typhoon target/release/typhoon
 
 `places`, `names`, `labels` and `shared` measure the modules in `compiler/lsp/` in a program of its
@@ -176,7 +178,7 @@ fn main() {
         session.open("untitled:u", 1, text, False, 0);
     } else {
         fs.write_text(f"{args[2]}/u.ty", text).expect("write the module");
-        let entries = [Entry(path=path, found=False) for path in ["a.ty", "b.ty"]];
+        let entries = [Entry(path=path) for path in ["a.ty", "b.ty"]];
         let folder = documents.folder_at(uri.from_path(args[2])).expect("a folder");
         session = Session.new([folder], Project(entries=entries), False, True);
         session.files_changed(0);
@@ -876,18 +878,21 @@ def measure(deadline: Deadline, typhoon: str, directory: pathlib.Path, runs: int
 
 
 def main() -> None:
+    # That one needs this one.
+    import lsp_scale_nav
+
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--typhoon", default=str(ROOT / "target/release/typhoon"))
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--limit", type=float, default=2.5)
-    parser.add_argument("--timeout", type=float, default=300, help="for everything, in seconds [default: 300]")
+    parser.add_argument("--timeout", type=float, default=600, help="for everything, in seconds [default: 600]")
     args = parser.parse_args()
     typhoon = str(pathlib.Path(args.typhoon).resolve())
     with tempfile.TemporaryDirectory() as scratch:
         try:
-            within = measure(
-                Deadline(args.timeout), typhoon, pathlib.Path(scratch).resolve(), args.runs, args.limit
-            )
+            given = (Deadline(args.timeout), typhoon, pathlib.Path(scratch).resolve(), args.runs, args.limit)
+            within = measure(*given)
+            within &= lsp_scale_nav.measure(*given)
         except Failure as failure:
             sys.exit(f"error: {failure}")
     if not within:
@@ -895,4 +900,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # `lsp_scale_nav` knows this module by its name, and there should be only one `Failure`.
+    import lsp_scale
+
+    lsp_scale.main()

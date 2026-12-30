@@ -35,6 +35,7 @@ import sema.symbols.Ffi;
 import sema.symbols.FieldDefault;
 import sema.symbols.FnSig;
 import sema.types_core.TypeArena;
+import sema.types_core.TypeRoom;
 import sema.types_defs;
 import sema.types_defs.Nominal;
 import sema.types_keys;
@@ -71,7 +72,8 @@ const INSTANTIATED_HERE: str = "`{}` instantiated here";
 # is lowered arm by arm and counted there.
 #
 # `index` is what an editor asks about the program. The checker writes it when there is
-# one, and never reads it.
+# one, and never reads it. `checked` counts the expressions that were checked, which the
+# self-tests compare: with an index there must be as many.
 pub struct Checker {
     diags: diag_types.DiagnosticBag
     types: TypeArena
@@ -94,6 +96,7 @@ pub struct Checker {
     std_table: StdTable
     arm_by_arm: list<ArmByArm> | None
     index: QueryIndex | None
+    checked: int
 }
 
 # The state a definition-time check rolls back to. The queues are set aside
@@ -109,10 +112,15 @@ pub struct CheckerMark {
 }
 
 impl Checker {
-    pub fn new(diags: diag_types.DiagnosticBag, std_sources: StdSources) -> Self {
+    # With a `room`, everything it is for is paid from it, see `TypeRoom`.
+    pub fn new(
+        diags: diag_types.DiagnosticBag,
+        std_sources: StdSources,
+        room: TypeRoom | None = None,
+    ) -> Self {
         return Checker(
             diags=diags,
-            types=TypeArena.new(),
+            types=TypeArena.new(room),
             sigs=[],
             fn_index={},
             consts={},
@@ -132,6 +140,7 @@ impl Checker {
             std_table=StdTable.new(),
             arm_by_arm=None,
             index=None,
+            checked=0,
         );
     }
 
@@ -155,12 +164,32 @@ impl Checker {
 
     # `error`, which returns the room that the labels and notes it added to `diag`
     # take, as `format_room` counts it, or `None` when it dropped `diag`.
+    #
+    # In an editor it is paid for before anything is kept of it, also not the key that has
+    # its message. Dropped or not, a mistake counts.
     pub fn report(self, diag: diag_types.Diagnostic) -> int | None {
-        let stack_room = in_instantiation(self, diag);
-        if stack_room is None {
+        if diag.is_error() {
+            self.generics.errors += 1;
+        }
+        if self.types.is_spent() {
             return None;
         }
+        let reported = reports_of(self);
+        let key = state_tables.diag_key(diag.message, primary_span(diag));
+        if was_reported(self, reported, key) {
+            return None;
+        }
+        let is_generic = reported == Reports.Generic;
+        let stack_room = if is_generic { add_stack_notes(diag, self.generics.stack) } else { 0 };
         let std_room = finalize_std_diag(self, diag);
+        if not self.types.take(text_length(diag) + LATER_HELP) {
+            return None;
+        }
+        match reported {
+            Reports.Each => {}
+            Reports.Unrolled => { self.fn_state.reflect.seen_diags.add(key); }
+            Reports.Generic => { let _ = self.generics.seen.insert(key); }
+        }
         self.diags.emit(diag);
         return stack_room + std_room;
     }
@@ -344,30 +373,45 @@ fn has_label_at(diag: diag_types.Diagnostic, span: tuple<int, int, int>) -> bool
     return False;
 }
 
-# Counts `diag` and, inside generic code, adds the instantiation stack to it, whose
-# room it returns. `None` when `diag` is not to be reported: an unrolled body or
-# another instance of the same template reports a mistake once.
-fn in_instantiation(c: Checker, diag: diag_types.Diagnostic) -> int | None {
-    if diag.is_error() {
-        c.generics.errors += 1;
+# Which mistakes are not reported again: none in plain code. The body of a construct that
+# is unrolled, and each instance of a template, report theirs once.
+enum Reports {
+    Each
+    Unrolled
+    Generic
+}
+
+fn reports_of(c: Checker) -> Reports {
+    if c.generics.validating or len(c.generics.stack) > 0 {
+        return Reports.Generic;
     }
-    let key = state_tables.diag_key(diag.message, primary_span(diag));
-    let stack = c.generics.stack;
-    if not c.generics.validating and len(stack) == 0 {
-        if c.fn_state.reflect.depth == 0 {
-            return 0;
-        }
-        let known = key in c.fn_state.reflect.seen_diags;
-        c.fn_state.reflect.seen_diags.add(key);
-        if known {
-            return None;
-        }
-        return 0;
+    return if c.fn_state.reflect.depth == 0 { Reports.Each } else { Reports.Unrolled };
+}
+
+fn was_reported(c: Checker, reports: Reports, key: tuple<str, int, int, int>) -> bool {
+    match reports {
+        Reports.Each => { return False; }
+        Reports.Unrolled => { return key in c.fn_state.reflect.seen_diags; }
+        Reports.Generic => { return key in c.generics.seen.keys; }
     }
-    if not c.generics.seen.insert(key) {
-        return None;
+}
+
+# What `blocks` may still add to a diagnostic that was reported.
+const LATER_HELP: int = 256;
+
+# The bytes of all text in `diag`.
+fn text_length(diag: diag_types.Diagnostic) -> int {
+    let mut length = diag.message.byte_len();
+    for label in diag.labels {
+        length += label.message.byte_len();
     }
-    return add_stack_notes(diag, stack);
+    for note in diag.notes {
+        length += note.byte_len();
+    }
+    for help in diag.helps {
+        length += help.byte_len();
+    }
+    return length;
 }
 
 # Lists the frames of `stack` innermost first, like a backtrace. A deep stack

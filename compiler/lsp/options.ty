@@ -8,6 +8,8 @@
 import lsp.documents;
 import lsp.documents.Folder;
 import lsp.json.JsonValue;
+import lsp.kinds.Kinds;
+import lsp.outline.Form;
 import lsp.project;
 import lsp.project.Project;
 import lsp.uri;
@@ -24,25 +26,31 @@ pub struct Options {
     with_contents: bool
     # Whether it takes Markdown for what it shows about a name.
     with_markdown: bool
+    # How it takes the outline of a document.
+    outline: Form
+    # Whether it asks first if a name can be another one.
+    with_prepare: bool
+    # Whether it can be told which version of a document an edit is for.
+    with_document_changes: bool
     # For the log: what is right as far as it goes, and still of no use.
     notes: list<str>
 }
 
 # The value of a field, and what an error calls it.
-struct Field {
+pub struct Field {
     name: str
     value: JsonValue | None
 }
 
 impl Field {
-    fn inner(self, name: str) -> Field {
+    pub fn inner(self, name: str) -> Field {
         let outer = self.value;
         let value: JsonValue | None = if outer is None { None } else { outer.field(name) };
         return Field(name=f"{self.name}.{name}", value=value);
     }
 
     # The field itself if there is something in it, and that is an object.
-    fn object(self) -> Result<Field, str> {
+    pub fn object(self) -> Result<Field, str> {
         let value = self.value;
         if value is None {
             return Ok(self);
@@ -69,7 +77,7 @@ impl Field {
         }
     }
 
-    fn flag(self) -> Result<bool, str> {
+    pub fn flag(self) -> Result<bool, str> {
         let value = self.value;
         if value is None {
             return Ok(False);
@@ -79,6 +87,23 @@ impl Field {
             JsonValue.Null => { return Ok(False); }
             _ => { return Err(f"`{self.name}` is not a boolean"); }
         }
+    }
+
+    # A list of integers, which is empty if there is none.
+    fn numbers(self) -> Result<list<int>, str> {
+        let numbers: list<int> = [];
+        let items = self.list()?;
+        if items is None {
+            return Ok(numbers);
+        }
+        for i in range(len(items)) {
+            let number = items[i].as_int();
+            if number is None {
+                return Err(f"`{self.name}[{i}]` is not an integer");
+            }
+            numbers.append(number);
+        }
+        return Ok(numbers);
     }
 
     # Whether there is something, though it may be empty, which has to be an object.
@@ -151,13 +176,22 @@ fn takes_markdown(formats: Field) -> Result<bool, str> {
     return Ok(first == "markdown" or len(items) == 0);
 }
 
+fn outline_form(symbols: Field) -> Result<Form, str> {
+    let is_nested = symbols.inner("hierarchicalDocumentSymbolSupport").flag()?;
+    let listed = symbols.inner("symbolKind").object()?.inner("valueSet").numbers()?;
+    return Ok(Form(is_nested=is_nested, kinds=Kinds.new(listed)));
+}
+
 pub fn read(params: JsonValue) -> Result<Options, str> {
     let all = Field(name="params", value=params);
     let capabilities = all.inner("capabilities").object()?;
     let features = capabilities.inner("textDocument").object()?;
     let publishing = features.inner("publishDiagnostics").object()?;
     let with_markdown = takes_markdown(features.inner("hover").object()?.inner("contentFormat"))?;
+    let outline = outline_form(features.inner("documentSymbol").object()?)?;
+    let with_prepare = features.inner("rename").object()?.inner("prepareSupport").flag()?;
     let workspace = capabilities.inner("workspace").object()?;
+    let with_document_changes = workspace.inner("workspaceEdit").object()?.inner("documentChanges").flag()?;
     let with_contents = workspace.inner("textDocumentContent").is_there()?;
     let with_related = publishing.inner("relatedInformation").flag()?;
     let with_version = publishing.inner("versionSupport").flag()?;
@@ -187,6 +221,9 @@ pub fn read(params: JsonValue) -> Result<Options, str> {
         with_version=with_version,
         with_contents=with_contents,
         with_markdown=with_markdown,
+        outline=outline,
+        with_prepare=with_prepare,
+        with_document_changes=with_document_changes,
         notes=notes,
     ));
 }

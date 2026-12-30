@@ -191,7 +191,7 @@ fn test_entry_paths() {
 }
 
 fn entries(paths: list<str>) -> Project {
-    return Project(entries=[project.Entry(path=path, found=False) for path in paths]);
+    return Project(entries=[project.Entry(path=path) for path in paths]);
 }
 
 fn start(files: Files, folder_names: list<str>, entry_paths: list<str>) -> Session {
@@ -344,7 +344,16 @@ fn late_entry(files: Files) -> Result<None, str> {
     want_text(roots(session, files), "Entry:two/main.ty[two/main.ty]", "found later")?;
     files.write("one/main.ty", "fn main() {}\n")?;
     session.files_changed(0);
-    want_text(roots(session, files), "Entry:two/main.ty[two/main.ty]", "and it stays that one")?;
+    want_text(roots(session, files), "Entry:one/main.ty[one/main.ty]", "but the first folder counts")?;
+    want_text(" ".join([root.label for root in session.jobs.all() if not root.dirty]), "", "it is to be checked")?;
+    files.remove("one/main.ty")?;
+    session.files_changed(0);
+    want_text(roots(session, files), "Entry:two/main.ty[two/main.ty]", "as long as it has one")?;
+    files.remove("two/main.ty")?;
+    let before = len(session.notes);
+    session.files_changed(0);
+    want_text(roots(session, files), "Entry:two/main.ty[two/main.ty]", "one that is nowhere stays")?;
+    want(len(session.notes) == before, "and nothing new is said about it")?;
 
     let edited = start(files, ["two/nested", "one"], ["new/main.ty"]);
     open(edited, files, "one/new/main.ty", "fn main() {}\n");

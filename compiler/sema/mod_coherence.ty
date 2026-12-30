@@ -57,18 +57,23 @@ impl ImplCoherence for Checker {
             report_orphan(self, trait_ident, decl, name, home);
             return False;
         }
+        # The methods that are written, then the defaults of the trait that it adopts.
         let mut allowed = True;
-        for pair in provided_methods(self, id, trait_ident, decl) {
-            if not is_dunder(pair[0]) {
-                continue;
+        let written: set<str> = set();
+        for method in decl.methods {
+            let text = method.name.as_str();
+            written.add(text);
+            if is_dunder(text) {
+                report_dunder(self, text, method.name.span, name, home);
+                allowed = False;
             }
-            allowed = False;
-            let diag = diag_types.Diagnostic.error(
-                f"dunder method `{pair[0]}` of `{name}` must be defined in module `{self.modules.get(home).path}`",
-            );
-            diag.add_label(pair[1], "defined outside the struct's module");
-            diag.add_note("how a struct prints, compares and hashes is fixed by its own module");
-            self.error(diag);
+        }
+        for method in self.traits.infos[id].methods {
+            let text = method.decl.name.as_str();
+            if method.has_body and is_dunder(text) and text not in written {
+                report_dunder(self, text, trait_ident.span, name, home);
+                allowed = False;
+            }
         }
         return allowed;
     }
@@ -111,27 +116,14 @@ fn report_orphan(c: Checker, trait_ident: Ident, decl: ImplDecl, name: str, home
     c.error(diag);
 }
 
-# The methods `decl` gives its type, each with where to report it: the written
-# ones, then the defaults of the trait `id` it adopts.
-fn provided_methods(
-    c: Checker,
-    id: int,
-    trait_ident: Ident,
-    decl: ImplDecl,
-) -> list<tuple<str, tuple<int, int, int>>> {
-    let out: list<tuple<str, tuple<int, int, int>>> = [];
-    let written: set<str> = set();
-    for method in decl.methods {
-        out.append((method.name.as_str(), method.name.span));
-        written.add(method.name.as_str());
-    }
-    for method in c.traits.infos[id].methods {
-        let name = method.decl.name.as_str();
-        if method.has_body and name not in written {
-            out.append((name, trait_ident.span));
-        }
-    }
-    return out;
+# Reports the dunder method `method`, which the type `name` of the module `home` gets at `at`.
+fn report_dunder(c: Checker, method: str, at: tuple<int, int, int>, name: str, home: int) {
+    let diag = diag_types.Diagnostic.error(
+        f"dunder method `{method}` of `{name}` must be defined in module `{c.modules.get(home).path}`",
+    );
+    diag.add_label(at, "defined outside the struct's module");
+    diag.add_note("how a struct prints, compares and hashes is fixed by its own module");
+    c.error(diag);
 }
 
 # Whether `name` is a dunder method name, such as `__repr__`.

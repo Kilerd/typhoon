@@ -65,6 +65,7 @@ import sema.hir_program.HirProgram;
 import sema.hir_program.HirProtocols;
 import sema.matching;
 import sema.mod_driver;
+import sema.mod_driver.MergedProgram;
 import sema.mod_imports.ImportMode;
 import sema.must_use;
 import sema.protocols;
@@ -88,6 +89,7 @@ import sema.traits_decls;
 import sema.traits_defs;
 import sema.traits_satisfy;
 import sema.traits_user;
+import sema.types_core.TypeRoom;
 import sema.types_names;
 import stdsrc.mod.StdSources;
 
@@ -98,6 +100,9 @@ pub struct CheckOptions {
     needs_main: bool
     # Where to record what an editor may ask about the program, if anywhere.
     index: QueryIndex | None = None
+    # What it may use, for an editor. If that is spent afterwards, the check did not come to
+    # its end, and only what it has reported until then counts. See `TypeRoom`.
+    room: TypeRoom | None = None
 }
 
 # Checks a whole program, the modules the loader produced in load order, and lowers
@@ -143,15 +148,53 @@ pub fn check_modules(
     diags: diag_types.DiagnosticBag,
     options: CheckOptions,
 ) -> HirProgram | None {
+    return run_check(modules, std_sources, diags, options).program;
+}
+
+# What is there when a check ends. Nobody holds on to it but the tests that measure it.
+pub struct CheckRun {
+    checker: Checker
+    # The functions whose bodies were checked.
+    functions: list<HirFunction>
+    program: HirProgram | None
+}
+
+pub fn run_check(
+    modules: list<ParsedModule>,
+    std_sources: StdSources,
+    diags: diag_types.DiagnosticBag,
+    options: CheckOptions,
+) -> CheckRun {
     let errors_before = diags.error_count();
-    let index = options.index;
-    let merged = mod_driver.merge_modules(modules, options.mode, std_sources, diags, index);
+    let merged = mod_driver.merge_modules(
+        modules,
+        options.mode,
+        std_sources,
+        diags,
+        options.index,
+        options.room,
+    );
+    let functions: list<HirFunction> = [];
+    let main = check_merged(merged, functions, options.needs_main);
+    let program = finish(merged.checker, functions, main, errors_before);
+    return CheckRun(checker=merged.checker, functions=functions, program=program);
+}
+
+# Checks everything in `merged`, adds the functions to `functions`, and returns `main`. When
+# an editor has no more room, it ends as soon as it can, and nothing that it made is used.
+fn check_merged(
+    merged: MergedProgram,
+    functions: list<HirFunction>,
+    needs_main: bool,
+) -> int | None {
     let c = merged.checker;
     # Diagnostics about the program as a whole point at the start of the entry file.
     let whole_file = diag_types.span_new(merged.entry_file, 0, 0);
     let decls = collect(c, merged.module);
-    let functions: list<HirFunction> = [];
     for id in range(len(decls)) {
+        if c.types.is_spent() {
+            return None;
+        }
         let decl = decls[id];
         let mut recording = Recording.Definition;
         if decl.name.span in c.traits.defaults_by_span {
@@ -168,30 +211,55 @@ pub fn check_modules(
     c.check_instances(functions);
     let seen_keys: set<tuple<int, int>> = set();
     register_key_protocols(c, seen_keys, functions, whole_file);
+    if c.types.is_spent() {
+        return None;
+    }
     let mut main: int | None = None;
-    if options.needs_main or "main" in c.fn_index {
+    if needs_main or "main" in c.fn_index {
         main = c.check_entry_point(decls, whole_file);
     }
     # The `Repr` of the error type of a `main` returning `Result` may be a derived or
     # generic method still to build, and its body may introduce another key type.
     c.check_instances(functions);
     register_key_protocols(c, seen_keys, functions, whole_file);
-    return finish(c, functions, main, errors_before);
+    return main;
 }
 
 # Runs the passes over the declarations of `module`, and returns the functions whose
-# bodies are to be checked.
+# bodies are to be checked. None of a pass that comes after an editor has run out of room
+# is run: what the ones before it made may be incomplete.
 fn collect(c: Checker, module: Module) -> list<FnDecl> {
+    if c.types.is_spent() {
+        return [];
+    }
     # Trait names first, so that `impl Trait for S` and `@derive(...)` resolve; then
     # every type gathers its `impl` blocks.
     c.register_traits(module);
+    if c.types.is_spent() {
+        return [];
+    }
     c.check_reserved_names(module);
+    if c.types.is_spent() {
+        return [];
+    }
     let defs = c.lower_types(module);
+    if c.types.is_spent() {
+        return [];
+    }
     let decls = c.collect_items(module, defs);
+    if c.types.is_spent() {
+        return [];
+    }
     # The traits each type implements and its derived methods; then the
     # definition-time checks of trait defaults and generic items.
     c.check_conformance(defs);
+    if c.types.is_spent() {
+        return [];
+    }
     c.check_definitions();
+    if c.types.is_spent() {
+        return [];
+    }
     c.check_template_must_use();
     return decls;
 }
@@ -206,7 +274,7 @@ fn register_key_protocols(
     whole_file: tuple<int, int, int>,
 ) {
     let mut added = True;
-    while added {
+    while added and not c.types.is_spent() {
         c.modules.exempt = True;
         added = c.register_class_keys(seen, whole_file);
         c.modules.exempt = False;
@@ -223,6 +291,9 @@ fn finish(
     errors_before: int,
 ) -> HirProgram | None {
     c.types.set_display_module("");
+    if c.types.is_spent() {
+        return None;
+    }
     if c.diags.error_count() > errors_before {
         return None;
     }

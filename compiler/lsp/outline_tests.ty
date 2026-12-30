@@ -1,0 +1,458 @@
+# Self-tests of outlines, `lsp.outline`, and of what counts the bytes of an answer.
+
+import std.env;
+import std.fs;
+import std.json as std_json;
+import std.json.JsonWriter;
+
+import lsp.answer;
+import lsp.answer.Answer;
+import lsp.json;
+import lsp.json.JsonValue;
+import lsp.kinds;
+import lsp.kinds.Kinds;
+import lsp.options;
+import lsp.outline;
+import lsp.outline.Form;
+import lsp.positions.LineIndex;
+import lsp.positions.Position;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+
+const URI: str = "file:///a b.ty";
+
+# A client that knows every kind there is.
+fn nested() -> Form {
+    return Form(is_nested=True, kinds=Kinds.new([i + 1 for i in range(26)]));
+}
+
+fn flat() -> Form {
+    return Form(is_nested=False, kinds=Kinds.new([]));
+}
+
+# The outline as it is sent, which is as long as `Answer` says.
+fn sent(text: str, form: Form) -> str {
+    let out = Answer.new(JsonWriter.new(), answer.MAX_ANSWER);
+    outline.write(out, URI, text, form);
+    let written = out.w.to_str();
+    check_int(out.size, written.byte_len(), "the length of an outline");
+    return written;
+}
+
+fn number(value: JsonValue, path: list<str>) -> int {
+    let mut found: int | None = None;
+    let at = value.at(path);
+    if at is not None {
+        found = at.as_int();
+    }
+    check_true(found is not None, f"a number at {path}");
+    return if found is None { 0 } else { found };
+}
+
+fn place(value: JsonValue, path: list<str>) -> Position {
+    return Position(line=number(value, path + ["line"]), character=number(value, path + ["character"]));
+}
+
+fn string(value: JsonValue, name: str) -> str {
+    let found = json.text_of(value.field(name));
+    return if found is None { "-" } else { found };
+}
+
+fn items(value: JsonValue | None) -> list<JsonValue> {
+    let found = json.items_of(value);
+    return if found is None { [] } else { found };
+}
+
+struct View {
+    lines: LineIndex
+    # A line for every symbol, `KIND NAME | DETAIL | PLACE | THE NAME IN THE TEXT`.
+    shown: list<str>
+}
+
+impl View {
+    # Adds the symbol `value` and those in it. It has to be where a client may expect it: its
+    # name is in its range, and that is in the one of what it is in.
+    fn add(self, value: JsonValue, depth: int, start: int, end: int) {
+        let (top, bottom) = (place(value, ["range", "start"]), place(value, ["range", "end"]));
+        let (first, last) = (self.lines.offset(top), self.lines.offset(bottom));
+        let name_start = self.lines.offset(place(value, ["selectionRange", "start"]));
+        let name_end = self.lines.offset(place(value, ["selectionRange", "end"]));
+        let name = string(value, "name");
+        check_true(start <= first and last <= end, f"`{name}` is within what it is in");
+        check_true(first <= name_start and name_end <= last, f"the name of `{name}` is in it");
+        check_true(name_start < name_end and name != "", f"`{name}` has a name");
+        let raw = self.lines.raw;
+        let detail = string(value, "detail");
+        self.shown.append(
+            "".join(["  " for _ in range(depth)])
+            + f"{number(value, ['kind'])} {name} | {detail} |"
+            + f" {top.line}:{top.character}-{bottom.line}:{bottom.character} |"
+            + f" {raw[name_start:name_end].decode_lossy()}",
+        );
+        for child in items(value.field("children")) {
+            self.add(child, depth + 1, first, last);
+        }
+    }
+}
+
+fn shown(text: str) -> list<str> {
+    let view = View(lines=LineIndex.new(text.encode()), shown=[]);
+    let value = json.parse_within(sent(text, nested()), 100000000).expect("JSON");
+    for item in items(value) {
+        view.add(item, 0, 0, text.byte_len());
+    }
+    return view.shown;
+}
+
+fn check_lines(text: str, expected: list<str>, label: str) {
+    check_text("\n".join(shown(text)), "\n".join(expected), label);
+}
+
+fn all_text() -> str {
+    return "\n".join([
+            "import std.fs;",
+            "",
+            "# The largest.",
+            "pub const MOST: int = 1 + 2;",
+            "",
+            "@derive(Eq)",
+            "pub struct Pair<A: Eq + Hash, B> {",
+            "    # Not shown.",
+            "    left: A = 1",
+            "    right: dict<",
+            "        str, # which",
+            "        list<B>,",
+            "    >, last: int",
+            "}",
+            "",
+            "struct Plain { x: int }",
+            "",
+            "union Shape<T> {",
+            "    Point",
+            "    Circle(int, str)",
+            "    Rect(low: int, high: list<T>)",
+            "}",
+            "",
+            "enum Color: int {",
+            "    Red",
+            "    Blue = 3",
+            "}",
+            "",
+            "pub trait Draw {",
+            "    fn draw(self, at: int) -> str;",
+            "    fn twice<T: Eq>(",
+            "        self, # who",
+            "        x: T,",
+            "    ) -> bool { return True; }",
+            "}",
+            "",
+            "impl<A: Eq + Hash, B> geo.Pair<A, B> { # {",
+            "    pub fn swap(self) -> int { fn_local(); return 1; }",
+            "}",
+            "",
+            "impl Draw for Plain {",
+            "}",
+            "",
+            "@link(\"m\")",
+            "extern libm {",
+            "    fn cos(x: f64) -> f64;",
+            "    fn stop();",
+            "}",
+            "",
+            "fn main() {",
+            "    let inner = 1;",
+            "}",
+            "",
+        ]);
+}
+
+fn test_declarations() {
+    check_lines(all_text(), [
+            "14 MOST | int | 3:0-3:27 | MOST",
+            "23 Pair | <A: Eq + Hash, B> | 5:0-13:1 | Pair",
+            "  8 left | A | 8:4-8:15 | left",
+            "  8 right | dict<str, list<B>> | 9:4-12:5 | right",
+            "  8 last | int | 12:7-12:16 | last",
+            "23 Plain | - | 15:0-15:23 | Plain",
+            "  8 x | int | 15:15-15:21 | x",
+            "10 Shape | <T> | 17:0-21:1 | Shape",
+            "  22 Point | - | 18:4-18:9 | Point",
+            "  22 Circle | (int, str) | 19:4-19:20 | Circle",
+            "  22 Rect | (low: int, high: list<T>) | 20:4-20:33 | Rect",
+            "    8 low | int | 20:9-20:17 | low",
+            "    8 high | list<T> | 20:19-20:32 | high",
+            "10 Color | : int | 23:0-26:1 | Color",
+            "  22 Red | - | 24:4-24:7 | Red",
+            "  22 Blue | = 3 | 25:4-25:12 | Blue",
+            "11 Draw | - | 28:0-34:1 | Draw",
+            "  6 draw | (self, at: int) -> str | 29:4-29:33 | draw",
+            "  6 twice | <T: Eq>(self, x: T) -> bool | 30:4-33:30 | twice",
+            "19 impl<A: Eq + Hash, B> geo.Pair<A, B> | - | 36:0-38:1 | Pair",
+            "  6 swap | (self) -> int | 37:4-37:54 | swap",
+            "19 impl Draw for Plain | - | 40:0-41:1 | Plain",
+            "2 libm | - | 43:0-47:1 | libm",
+            "  12 cos | (x: f64) -> f64 | 45:4-45:25 | cos",
+            "  12 stop | () | 46:4-46:13 | stop",
+            "12 main | () | 49:0-51:1 | main",
+        ], "every kind of declaration");
+    for empty in ["", "\n", "# nothing\n", "import std.fs;\n", "§", "let x = 1;"] {
+        check_text(sent(empty, nested()), "[]", f"the outline of {repr(empty)}");
+        check_text(sent(empty, flat()), "[]", f"the flat outline of {repr(empty)}");
+    }
+}
+
+# A client that takes no tree gets one symbol after another.
+fn test_flat() {
+    let range = "\"range\":{\"start\":{\"line\":0,\"character\":";
+    let uri = "\"location\":{\"uri\":\"file:///a b.ty\",";
+    check_text(
+        sent("union U { A(x: int) }", flat()),
+        f"[{{\"name\":\"U\",\"kind\":10,{uri}{range}0}},\"end\":{{\"line\":0,\"character\":21}}}}}}}},"
+        + f"{{\"name\":\"A\",\"kind\":10,{uri}{range}10}},\"end\":{{\"line\":0,\"character\":19}}}}}},\"containerName\":\"U\"}},"
+        + f"{{\"name\":\"x\",\"kind\":8,{uri}{range}12}},\"end\":{{\"line\":0,\"character\":18}}}}}},\"containerName\":\"A\"}}]",
+        "a union in a flat outline",
+    );
+    let value = json.parse(sent(all_text(), flat())).expect("JSON");
+    let names: list<str> = [];
+    for item in items(value) {
+        names.append(f"{number(item, ['kind'])} {string(item, 'name')} < {string(item, 'containerName')}");
+    }
+    check_int(len(names), len(shown(all_text())), "as many symbols as in the other form");
+    for expected in ["5 Pair < -", "8 left < Pair", "10 Rect < Shape", "8 high < Rect", "3 impl Draw for Plain < -",
+        "6 swap < impl<A: Eq + Hash, B> geo.Pair<A, B>", "12 cos < libm"] {
+        check_true(expected in names, f"`{expected}` is in {names}");
+    }
+}
+
+fn test_kinds() {
+    let known = [
+        kinds.MODULE, kinds.METHOD, kinds.FIELD, kinds.ENUM, kinds.INTERFACE, kinds.FUNCTION, kinds.CONSTANT,
+        kinds.OBJECT, kinds.ENUM_MEMBER, kinds.STRUCT,
+    ];
+    for sample in [
+        # The first version of the protocol ends at 18.
+        ([1], "2 6 8 10 11 12 14 3 10 5"),
+        ([], "2 6 8 10 11 12 14 3 10 5"),
+        ([19, 22, 23], "2 6 8 10 11 12 14 19 22 23"),
+        ([22, 5], "2 6 8 10 11 12 14 3 22 5"),
+    ] {
+        let (listed, expected) = sample;
+        let client = Kinds.new(listed);
+        check_text(" ".join([f"{client.symbol(kind)}" for kind in known]), expected, f"kinds for {listed}");
+    }
+}
+
+fn form_for(symbols: str) -> str {
+    let text = f"{{\"capabilities\":{{\"textDocument\":{{\"documentSymbol\":{symbols}}}}}}}";
+    let read = options.read(json.parse(text).expect("JSON"));
+    if read is Err {
+        return read;
+    }
+    return f"{read.outline.is_nested} {read.outline.kinds.symbol(kinds.STRUCT)}";
+}
+
+fn test_options() {
+    let name = "`params.capabilities.textDocument.documentSymbol";
+    for sample in [
+        ("null", "False 5"),
+        ("[]", "False 5"),
+        ("{\"hierarchicalDocumentSymbolSupport\":true,\"symbolKind\":[]}", "True 5"),
+        ("{\"symbolKind\":{\"valueSet\":null}}", "False 5"),
+        ("{\"symbolKind\":{\"valueSet\":[]}}", "False 5"),
+        ("{\"symbolKind\":{\"valueSet\":[1,23,-4]}}", "False 23"),
+        ("7", f"{name}` is not an object"),
+        ("{\"symbolKind\":{\"valueSet\":[1,2.5]}}", f"{name}.symbolKind.valueSet[1]` is not an integer"),
+        ("{\"symbolKind\":{\"valueSet\":[null]}}", f"{name}.symbolKind.valueSet[0]` is not an integer"),
+        ("{\"symbolKind\":{\"valueSet\":{}}}", f"{name}.symbolKind.valueSet` is not a list"),
+        ("{\"symbolKind\":3}", f"{name}.symbolKind` is not an object"),
+    ] {
+        let (symbols, expected) = sample;
+        check_text(form_for(symbols), expected, symbols);
+    }
+}
+
+# What is there after a mistake is in the text, and where it says.
+fn test_mistakes() {
+    for sample in [
+        # The parameters go on until something ends them, and take the next `fn` with them.
+        ("fn f(\nfn g() {}\n", "12 f | (fn g() { | 0:0-1:9 | f"),
+        ("fn f(x: ) -> {}\nfn g() {}\n", "12 f | (x: ) -> | 0:0-0:15 | f\n12 g | () | 1:0-1:9 | g"),
+        # `g` is a statement of `f`.
+        ("fn f() { if True { }\nfn g() {}\n", "12 f | () | 0:0-1:9 | f"),
+        ("struct {\n    x: int\n}\nfn g() {}\n", "12 g | () | 3:0-3:9 | g"),
+        ("struct S<T {\n    x: int\n}\n", "23 S | <T | 0:0-2:1 | S\n  8 x | int | 1:4-1:10 | x"),
+        ("trait T {\n    fn f(self)\n    fn (self);\n}\n", "11 T | - | 0:0-3:1 | T\n  6 f | (self) | 1:4-1:14 | f"),
+        ("const X: int;\nconst Y: = 1;\nconst Z: int = ;\n", "14 Y | = | 1:0-1:12 | Y\n14 Z | int | 2:0-2:14 | Z"),
+        ("impl S\nfn g() {}\n", "19 impl S | - | 0:0-0:6 | S\n12 g | () | 1:0-1:9 | g"),
+        ("impl {\n}\nimpl A for {\n}\n", ""),
+        ("extern e {\n    fn f() {}\n    fn g(\n}\n", "2 e | - | 0:0-3:1 | e\n  12 f | () {} | 1:4-1:13 | f\n  12 g | ( | 2:4-2:9 | g"),
+    ] {
+        let (text, expected) = sample;
+        check_text("\n".join(shown(text)), expected, f"the outline of {repr(text)}");
+    }
+}
+
+fn check_place(symbol: outline.Symbol | None, expected: str, label: str) {
+    let mut found = "-";
+    if symbol is not None {
+        found = f"{symbol.start} {symbol.name_start} {symbol.name_end} {symbol.end}";
+    }
+    check_text(found, expected, label);
+}
+
+# Whatever the parser says, a symbol has its name in it, and is in what it is in.
+fn test_places() {
+    let reader = outline.Reader(raw=bytes(), with_details=False);
+    let outer = reader.symbol("outer", kinds.STRUCT, (0, 12, 15), (0, 10, 30), None);
+    check_place(outer, "10 12 15 30", "a place as it should be");
+    for sample in [
+        ((0, 12, 15), (0, 13, 14), "12 12 15 15"),
+        ((0, 12, 15), (0, 5, 40), "10 12 15 30"),
+        ((0, 8, 15), (0, 8, 20), "10 10 15 20"),
+        ((0, 25, 33), (0, 25, 35), "25 25 30 30"),
+        ((0, 12, 12), (0, 10, 20), "-"),
+        ((0, 5, 10), (0, 5, 40), "-"),
+        ((0, 30, 32), (0, 20, 32), "-"),
+        ((0, 40, 45), (0, 40, 50), "-"),
+    ] {
+        let (at, whole, expected) = sample;
+        check_place(reader.symbol("inner", kinds.FIELD, at, whole, outer), expected, f"{at} in {whole}");
+    }
+}
+
+# Lines and characters are those of the protocol.
+fn test_positions() {
+    check_lines(
+        "const A: str = \"é😀\"; const B: int = 1;\r\nconst C: str = \"😀\";\rconst D: int = 2;\n",
+        [
+            "14 A | str | 0:0-0:20 | A",
+            "14 B | int | 0:22-0:38 | B",
+            "14 C | str | 1:0-1:19 | C",
+            "14 D | int | 2:0-2:16 | D",
+        ],
+        "characters of two units, and lines that end in any way",
+    );
+    # A signature is on one line, however its lines end.
+    for end in ["\n", "\r\n", "\r"] {
+        for sample in [
+            ("fn f(|    x: int,|    y:| int,|) ->| int {}", "12 f | (x: int, y: int) -> int |"),
+            ("fn f(x:| int) {}", "12 f | (x: int) |"),
+            ("fn f<|T|>(|) {}", "12 f | <T>() |"),
+            ("const C:| list<|int|> = [];", "14 C | list<int> |"),
+            ("impl A| for| B {}", "19 impl A for B | - |"),
+        ] {
+            let head = shown(sample[0].replace("|", end))[0];
+            check_true(head.startswith(sample[1]), f"{end.encode()}: {head}: expected {sample[1]}");
+        }
+    }
+    let quoted = shown("enum E: str {\n    A = \"a\rb\"\n}\n")[1];
+    check_true("= \"a\\rb\" |" in quoted, f"{quoted}: a line that ends in a string");
+}
+
+fn long_text(part: str, count: int) -> str {
+    return "".join([part for _ in range(count)]);
+}
+
+# What is shown next to a name is short, however long it is in the text.
+fn test_details() {
+    for sample in [
+        # Up to 200 bytes, all of it, and more with a mark of three bytes.
+        (long_text("a", 198), "(" + long_text("a", 198) + ")"),
+        (long_text("a", 199), "(" + long_text("a", 196) + "…"),
+        # A character is not cut.
+        (long_text("é", 100), "(" + long_text("é", 98) + "…"),
+        ("a" + long_text("é", 100), "(a" + long_text("é", 97) + "…"),
+        # A line is as good as a space, and a comment as nothing. What is after the first
+        # 2,000 bytes is not read.
+        ("a,\n  # " + long_text("b", 1000) + "\n  c", "(a, c)"),
+        ("a,\n  # " + long_text("b", 3000) + "\n  c", "(a,…"),
+    ] {
+        let (inside, expected) = sample;
+        let view = shown(f"union U {{\n    V({inside})\n}}\n");
+        check_true(f"  22 V | {expected} |" in view[1], f"{view[1]}: expected {expected}");
+        check_true(expected.byte_len() <= 200, f"{expected.byte_len()} bytes are shown");
+    }
+    # What is cut in the middle of a character has none of it.
+    for length in range(1985, 1995) {
+        let cut = shown("enum E: str {\n    A = # " + long_text("b", length) + "\n\"éééé\"\n}\n")[1];
+        check_true(chr(0xFFFD) not in cut and "  22 A | =" in cut, cut);
+    }
+    # A bracket in a comment ends nothing.
+    for sample in [
+        ("impl Box<int # {\n> { }", "19 impl Box<int> | - |"),
+        ("struct S<T # > {\n> { }", "23 S | <T> |"),
+        ("struct S<T { x: list<int> }", "23 S | <T |"),
+    ] {
+        let (text, expected) = sample;
+        check_true(shown(text)[0].startswith(expected), f"{shown(text)[0]}: expected {expected}");
+    }
+    let name = long_text("T", 300);
+    check_true(shown(f"impl {name} {{ }}")[0].startswith("19 impl " + long_text("T", 192) + "… |"), "a long head");
+}
+
+# An answer counts what it writes, and stops when it is too much.
+fn test_limit() {
+    let characters = "".join([chr(i) for i in range(0x100)]) + "名😀";
+    check_int(answer.quoted_length(characters), std_json.quote(characters).byte_len(), "the length of a string");
+    for form in [nested(), flat()] {
+        let whole = sent(all_text(), form).byte_len();
+        for most in range(whole - 60, whole + 2) {
+            let out = Answer.new(JsonWriter.new(), most);
+            outline.write(out, URI, all_text(), form);
+            check_text(f"{out.is_over()}", f"{most < whole}", f"{whole} bytes where {most} are allowed");
+        }
+        let fields = "".join([f"    f{i}: int\n" for i in range(50)]);
+        for text in [all_text(), f"struct S {{\n{fields}}}\n"] {
+            let small = Answer.new(JsonWriter.new(), 40);
+            outline.write(small, URI, text, form);
+            check_true(small.size < 400, f"{small.size} bytes are counted, which is about one symbol");
+        }
+    }
+}
+
+# A constant of some MB does not take longer than its text.
+fn test_large() {
+    let text = "const X: str = \"" + long_text("0123456789", 300000) + "\";\nfn f() {}\n";
+    check_int(len(shown(text)), 2, "a long constant and what is after it");
+    let fields = "".join([f"    f{i}: int\n" for i in range(20000)]);
+    check_int(len(shown(f"struct S {{\n{fields}}}\n")), 20001, "a struct with many fields");
+}
+
+# Every file of the compiler, whole and cut somewhere, once in the middle of something else.
+fn test_sources() {
+    let mut count = 0;
+    let mut previous = "";
+    for name in ["ast/items", "lsp/outline", "lsp/server", "lexer/token", "sema/resolve", "support/nofollow", "main"] {
+        let text = fs.read_text(f"compiler/{name}.ty").expect("a source of the compiler");
+        count += len(shown(text));
+        let size = len(text);
+        for i in range(40) {
+            # Spread over the text, with no pattern that the text has as well.
+            let at = (i * 7919 + 13) * 104729 % size;
+            let _ = shown(text[:at]);
+            let _ = shown(text[at:]);
+            let _ = shown(previous[:at] + text[at:]);
+        }
+        previous = text;
+    }
+    check_true(count > 200, f"the sources have {count} symbols");
+}
+
+pub fn run_lsp_outline_self_test() {
+    test_kinds();
+    test_options();
+    test_declarations();
+    test_flat();
+    test_mistakes();
+    test_places();
+    test_positions();
+    test_details();
+    test_limit();
+    if env.get("TYPHOON_GC_STRESS") is None {
+        test_large();
+        if fs.is_file("compiler/main.ty") {
+            test_sources();
+        }
+    }
+}

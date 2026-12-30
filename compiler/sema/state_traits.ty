@@ -187,7 +187,7 @@ pub struct SynthJob {
     span: tuple<int, int, int>
 }
 
-# A first-in first-out queue of functions still to be built.
+# A first-in first-out queue of functions still to be built. As in `PendingQueue` nothing goes away.
 pub struct SynthQueue {
     items: list<SynthJob>
     head: int
@@ -204,8 +204,6 @@ impl SynthQueue {
 
     pub fn pop_front(self) -> SynthJob | None {
         if self.head == len(self.items) {
-            self.items.clear();
-            self.head = 0;
             return None;
         }
         self.head += 1;
@@ -220,7 +218,7 @@ pub struct ConformanceJob {
     stack: list<Frame>
 }
 
-# A first-in first-out queue of conformance checks.
+# A first-in first-out queue of conformance checks, from which nothing goes away either.
 pub struct ConformanceQueue {
     items: list<ConformanceJob>
     head: int
@@ -241,8 +239,6 @@ impl ConformanceQueue {
 
     pub fn pop_front(self) -> ConformanceJob | None {
         if self.is_empty() {
-            self.items.clear();
-            self.head = 0;
             return None;
         }
         self.head += 1;

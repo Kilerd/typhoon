@@ -5,7 +5,6 @@ import ast.items.ParsedModule;
 import diag.source_map;
 import diag.types as diag_types;
 import loader.mod as loader_mod;
-import loader.provider.OverlayProvider;
 import loader.provider.SourceProvider;
 import loader.resolve.first_invalid_segment;
 import lsp.answers;
@@ -18,6 +17,7 @@ import lsp.ledger.Contribution;
 import lsp.ledger.DiskText;
 import lsp.ledger.Stamp;
 import lsp.project as projects;
+import lsp.project.Placement;
 import lsp.project.Project;
 import lsp.snapshot.Snapshot;
 import lsp.uri as uris;
@@ -28,11 +28,13 @@ import sema.mod_imports.ImportMode;
 import sema.pipeline;
 import sema.pipeline.CheckOptions;
 import sema.query.QueryIndex;
+import sema.types_core.CHECK_ROOM;
+import sema.types_core.TypeRoom;
 import stdsrc.mod.StdSources;
 import support.path as path_util;
 
-# How every file of the standard library is called.
-const STD: str = "<std>/";
+# What the file of a root says when the check could not come to its end.
+pub const NO_ROOM: str = "this program needs more room than the editor has; the rest was not checked";
 
 pub struct Outcome {
     # What was found, for every file that was loaded, by `Document.id()`.
@@ -49,50 +51,69 @@ pub struct Outcome {
     # Of what the root says itself, for the log.
     dir: str
     notes: list<str>
-    # What it says about names, or `None` if there is a mistake in the syntax or an `import`.
+    # What it says about names, or `None` if there is a mistake in the syntax or an `import`,
+    # or if it needs more room than there is.
     snapshot: Snapshot | None
 }
 
-# One check while it runs.
-struct Run {
+# Loading one root, from texts and files that somebody else has chosen.
+pub struct Run {
     root: Root
-    docs: Documents
-    project: Project
-    jobs: Work
-    files: OverlayProvider
+    # The text of each open file, or of every file that there is, by `Document.id()`.
+    texts: dict<str, str>
+    files: SourceProvider
+    # Whether the root stays where its imports were found last.
+    is_placed: bool
     std_sources: StdSources
     sources: source_map.SourceMap
     diags: diag_types.DiagnosticBag
     dir: str
-    answers: dict<str, Answers>
 }
 
 impl Run {
+    pub fn new(
+        root: Root,
+        texts: dict<str, str>,
+        files: SourceProvider,
+        is_placed: bool,
+        std_sources: StdSources,
+    ) -> Self {
+        return Run(
+            root=root,
+            texts=texts,
+            files=files,
+            is_placed=is_placed,
+            std_sources=std_sources,
+            sources=source_map.SourceMap.new(),
+            diags=diag_types.DiagnosticBag.new(),
+            dir=path_util.parent(root.logical),
+        );
+    }
+
     # The modules of the root, or why its own file cannot be read.
-    fn load(self) -> Result<list<ParsedModule>, str> {
+    pub fn load(self) -> Result<list<ParsedModule>, str> {
         let root = self.root;
-        let provider = SourceProvider.Overlay(self.files);
         match root.kind {
             RootKind.Text => {
-                let document = self.docs.effective(root.own);
-                if document is None {
+                let text = self.texts.get(root.own);
+                if text is None {
                     return Err("it is closed");
                 }
                 return Ok(loader_mod.load_single_source_with_std_sources(
                     root.logical,
-                    document.text,
+                    text,
                     self.std_sources,
                     self.sources,
                     self.diags,
                 ));
             }
             RootKind.File => {
-                let place = projects.place_file(provider, root, provider.read_file(root.logical)?);
+                let place = self.place()?;
                 let module_path = place.module_path;
                 self.dir = place.dir;
                 if module_path is not None {
                     return loader_mod.load_rooted(
-                        provider,
+                        self.files,
                         place.dir,
                         module_path,
                         self.std_sources,
@@ -104,7 +125,7 @@ impl Run {
             RootKind.Entry => {}
         }
         return loader_mod.load_with_std_sources(
-            provider,
+            self.files,
             root.logical,
             self.std_sources,
             self.sources,
@@ -112,25 +133,88 @@ impl Run {
         );
     }
 
+    fn place(self) -> Result<Placement, str> {
+        let root = self.root;
+        if self.is_placed {
+            return Ok(projects.kept_place(root));
+        }
+        return Ok(projects.place_file(self.files, root, self.files.read_file(root.logical)?));
+    }
+
+    # Which file each source is.
+    pub fn table(self) -> FileTable {
+        let ids: list<str | None> = [];
+        let names: list<str> = [];
+        for source in self.sources.files {
+            let name = source.name;
+            let mut id: str | None = None;
+            let mut shown = name;
+            if self.root.kind == RootKind.Text and source.id == 0 {
+                id = self.root.own;
+            } else if not uris.is_std_name(name) {
+                let key = self.files.key_of(name);
+                id = if key is Err { name } else { key };
+                if path_util.is_within(self.root.boundary, name) and self.root.boundary != "/" {
+                    shown = name[len(self.root.boundary) + 1:];
+                }
+            }
+            ids.append(id);
+            names.append(shown);
+        }
+        return FileTable(sources=self.sources, ids=ids, names=names);
+    }
+
+    # What its checks need besides what they are for.
+    pub fn mode(self) -> ImportMode {
+        return if_single(self.root.kind);
+    }
+
+    pub fn needs_main(self) -> bool {
+        return self.root.kind == RootKind.Entry;
+    }
+}
+
+# A check whose result counts: it is shown, and says what the questions of the editor are
+# answered from.
+struct Check {
+    run: Run
+    docs: Documents
+    project: Project
+    jobs: Work
+    answers: dict<str, Answers>
+}
+
+impl Check {
     # A program that does not parse is not checked any further, as on the command line.
     # Returns what there is to know about its names otherwise.
     fn check(self) -> Result<Snapshot | None, str> {
-        let modules = self.load()?;
+        let run = self.run;
+        let modules = run.load()?;
         # A document that is no file does not look for any module.
-        if self.root.kind != RootKind.Text {
+        if run.root.kind != RootKind.Text {
             self.note_answers(modules);
         }
-        if self.diags.has_errors() {
+        if run.diags.has_errors() {
             return Ok(None);
         }
-        let table = self.table();
-        let index = QueryIndex.new(self.sources, self.asked_files(table));
+        let table = run.table();
+        let index = QueryIndex.new(run.sources, self.asked_files(table));
+        let room = TypeRoom.new(CHECK_ROOM);
         let options = CheckOptions(
-            mode=if_single(self.root.kind),
-            needs_main=self.root.kind == RootKind.Entry,
+            mode=run.mode(),
+            needs_main=run.needs_main(),
             index=index,
+            room=room,
         );
-        pipeline.check_for_tools(modules, self.std_sources, self.diags, options);
+        let entry = modules[len(modules) - 1].file;
+        pipeline.check_for_tools(modules, run.std_sources, run.diags, options);
+        if room.is_spent {
+            # What was reported until then is right, but no name is.
+            let diag = diag_types.Diagnostic.warning(NO_ROOM);
+            diag.add_label(diag_types.span_new(entry, 0, 0), "");
+            run.diags.emit(diag);
+            return Ok(None);
+        }
         index.finish();
         return Ok(Snapshot.new(index, table));
     }
@@ -155,9 +239,9 @@ impl Run {
             let id = table.ids[file];
             let mut is_asked = False;
             if id is None {
-                is_asked = self.is_std_asked(self.sources.name(file));
+                is_asked = self.is_std_asked(self.run.sources.name(file));
             } else if id in self.docs.by_id {
-                is_asked = self.project.is_asked(self.root, id, self.jobs);
+                is_asked = self.project.is_asked(self.run.root, id, self.jobs);
             }
             if is_asked {
                 files.add(file);
@@ -171,7 +255,7 @@ impl Run {
         # What is said about each place. If a module cannot be found or read, that is the path
         # in the `import`.
         let said: dict<tuple<int, int, int>, str> = {};
-        for diag in self.diags.items {
+        for diag in self.run.diags.items {
             if len(diag.labels) > 0 {
                 said[diag.labels[0].span] = words_of(diag);
             }
@@ -196,29 +280,6 @@ impl Run {
             self.answers[parsed.path] = Answers(imports=imports, below=answers.text_of(parsed.submodules));
         }
     }
-
-    # Which file each source is.
-    fn table(self) -> FileTable {
-        let ids: list<str | None> = [];
-        let names: list<str> = [];
-        for source in self.sources.files {
-            let name = source.name;
-            let mut id: str | None = None;
-            let mut shown = name;
-            if self.root.kind == RootKind.Text and source.id == 0 {
-                id = self.root.own;
-            } else if not name.startswith(STD) {
-                let key = self.files.key_of(name);
-                id = if key is Err { name } else { key };
-                if path_util.is_within(self.root.boundary, name) and self.root.boundary != "/" {
-                    shown = name[len(self.root.boundary) + 1:];
-                }
-            }
-            ids.append(id);
-            names.append(shown);
-        }
-        return FileTable(sources=self.sources, ids=ids, names=names);
-    }
 }
 
 # An `import` in a document that is no file cannot be found, and is reported in `sema`.
@@ -239,27 +300,17 @@ fn stamp_of(docs: Documents, id: str, text: str) -> Stamp {
 # Checks `root`. An entry file that cannot be read has nothing wrong in it that could be
 # shown anywhere, so that only leaves a note.
 pub fn check_root(root: Root, docs: Documents, project: Project, jobs: Work, std_sources: StdSources) -> Outcome {
-    let told: dict<str, Answers> = {};
-    let run = Run(
-        root=root,
-        docs=docs,
-        project=project,
-        jobs=jobs,
-        files=docs.files_in(root.boundary),
-        std_sources=std_sources,
-        sources=source_map.SourceMap.new(),
-        diags=diag_types.DiagnosticBag.new(),
-        dir=path_util.parent(root.logical),
-        answers=told,
-    );
+    let overlay = docs.files_in(root.boundary);
     if root.kind == RootKind.File {
         # It is the open document that is checked, whatever is at its path by now.
-        run.files.pinned[root.logical] = root.own;
+        overlay.pinned[root.logical] = root.own;
     }
+    let run = Run.new(root, docs.texts, SourceProvider.Overlay(overlay), False, std_sources);
+    let told: dict<str, Answers> = {};
+    let ended = Check(run=run, docs=docs, project=project, jobs=jobs, answers=told).check();
     let files: dict<str, Contribution> = {};
     let paths: dict<str, str> = {};
-    let ended = run.check();
-    let notes = run.files.disk.notes;
+    let notes = overlay.disk.notes;
     if ended is Err {
         notes.append(f"cannot read {root.label}: {ended}");
         return Outcome(
@@ -284,7 +335,7 @@ pub fn check_root(root: Root, docs: Documents, project: Project, jobs: Work, std
             entry = id;
         }
         let path = run.sources.files[i].name;
-        if root.kind != RootKind.Text and path not in run.files.pinned {
+        if root.kind != RootKind.Text and path not in overlay.pinned {
             paths[path] = id;
         }
         if id not in files {
@@ -296,13 +347,12 @@ pub fn check_root(root: Root, docs: Documents, project: Project, jobs: Work, std
         let (id, item) = diagnostics.convert(diag, table, entry);
         files[id].items.append(item);
     }
-    let found = len(run.diags.items);
     return Outcome(
         files=files,
         paths=paths,
-        answers=run.answers,
+        answers=told,
         is_gone=False,
-        found=found,
+        found=len(run.diags.items),
         dir=run.dir,
         notes=notes,
         snapshot=ended,

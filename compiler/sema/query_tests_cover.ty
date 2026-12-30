@@ -2,10 +2,8 @@
 # another one, and each has either an answer or a reason to have none, never both. So a name
 # that loses its answer is always found.
 #
-# This goes for the code that is checked, and there is no compile-time reflection in it: what
-# the descriptors of that have, and the types in its patterns, are not explained here.
-
-import std.fs;
+# This goes for the code that is checked. The compiler has no compile-time reflection in it, so
+# `sema.query_tests_cover_disk` looks at the programs of the tests that do.
 
 import diag.source_map.SourceMap;
 import diag.types as diag_types;
@@ -39,7 +37,7 @@ pub enum Reason {
 }
 
 # What the names of one file are.
-struct Names {
+pub struct Names {
     # The index, and the number of the file there.
     index: QueryIndex
     file: int
@@ -151,7 +149,7 @@ impl Names {
 
     # Looks at the names of `text`, which begins at the byte `shift`, and at those in its
     # f-strings.
-    fn read(self, text: str, shift: int) {
+    pub fn read(self, text: str, shift: int) {
         let tokens = lexer.tokenize(0, text, diag_types.DiagnosticBag.new());
         let mut path: str | None = None;
         for i in range(len(tokens)) {
@@ -236,11 +234,11 @@ fn with_std(paths: list<str>) -> set<str> {
 }
 
 # Where the names of `file` begin that have an answer, and where they end.
-fn answers(index: QueryIndex, file: int) -> dict<int, int> {
+pub fn answers(index: QueryIndex, file: int) -> dict<int, int> {
     return {found.span[1]: found.span[2] for found in index.uses.get(file, [])};
 }
 
-fn place(sources: SourceMap, file: int, at: int) -> str {
+pub fn place(sources: SourceMap, file: int, at: int) -> str {
     let (line, column) = sources.line_col(file, at);
     return f"{sources.files[file].name}:{line}:{column}";
 }
@@ -255,13 +253,15 @@ fn check_lost(found: Indexed, modules: set<str>, file: int, at: int) {
     tests.check_lines(lost, [where], "a name that has lost its answer");
 }
 
-# Every name in the sources of this compiler has an answer, or a reason to have none.
-pub fn test_compiler() {
-    let entry = "compiler/main.ty";
-    if not fs.exists(entry) {
-        print(f"the query index was not tested with the compiler: there is no {entry} here");
-        return;
-    }
+# A program that is on the disk.
+pub struct OnDisk {
+    found: Indexed
+    # Those of its modules, and of the standard library that have no source.
+    modules: set<str>
+}
+
+# Checks the program whose entry file is `entry`, which may have no mistake.
+pub fn check_entry(entry: str) -> OnDisk {
     let sources = SourceMap.new();
     let diags = diag_types.DiagnosticBag.new();
     let std = StdSources.production();
@@ -275,7 +275,18 @@ pub fn test_compiler() {
             index=index,
         ));
     tests.check_lines(tests.bag_lines(diags, sources, 0), [], entry);
-    let found = Indexed(index=index, sources=sources, result="");
+    return OnDisk(found=Indexed(index=index, sources=sources, result=""), modules=paths);
+}
+
+# Every name in the sources of this compiler has an answer, or a reason to have none.
+pub fn test_compiler() {
+    let entry = "compiler/main.ty";
+    if not tests.has_sources("the query index") {
+        return;
+    }
+    let program = check_entry(entry);
+    let (found, paths) = (program.found, program.modules);
+    let (index, sources) = (found.index, found.sources);
 
     let reasons: dict<Reason, int> = {};
     let places: list<str> = [];

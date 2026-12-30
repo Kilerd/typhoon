@@ -18,6 +18,7 @@ import sema.state_traits.BuiltinTrait;
 import sema.state_traits.TraitImpl;
 import sema.symbols.ParamSig;
 import sema.type_decl.TypeDef;
+import sema.types_core.FIXED_TEXT;
 import sema.types_defs;
 import sema.types_defs.Nominal;
 import sema.types_enums.VariantInfo;
@@ -34,6 +35,9 @@ impl Conformance for Checker {
     # derived methods; an instance of a generic one is checked when it is created.
     fn check_conformance(self, defs: list<TypeDef>) {
         for def in defs {
+            if self.types.is_spent() {
+                return;
+            }
             if len(def.decl.generics()) > 0 {
                 continue;
             }
@@ -148,72 +152,108 @@ pub fn derive_for_instance(c: Checker, nominal: Nominal, key: str, name: str) ->
     return None;
 }
 
-# Whether every field of `nominal` implements `builtin`, reporting each that does not.
+# A derivation of `builtin` for `nominal`, asked for at `span`.
+struct Derivation {
+    nominal: Nominal
+    builtin: BuiltinTrait
+    span: tuple<int, int, int>
+}
+
+# Whether every field of `nominal` implements `builtin`, reporting each that does not. Only
+# those are described: a type may have any number of fields.
 fn can_derive(
     c: Checker,
     nominal: Nominal,
     builtin: BuiltinTrait,
     span: tuple<int, int, int>,
 ) -> bool {
-    let owner = c.types.nominal_bare_name(nominal);
-    let (trait_name, method) = (builtin.name, builtin.method());
+    let wanted = Derivation(nominal=nominal, builtin=builtin, span=span);
     let mut ok = True;
-    for member in member_fields(c, nominal) {
-        let (field, ty) = member;
-        if c.satisfies(ty, builtin.ordinal) {
-            continue;
-        }
-        let shown = c.types.name(ty);
-        let write = f"write `{method}` in `impl {trait_name} for {owner} {{ ... }}`";
-        let diag = diag_types.Diagnostic.error(
-            f"cannot derive `{trait_name}` for `{owner}`: {field} has type `{shown}`, which does not implement `{trait_name}`",
-        );
-        diag.add_label(span, f"`{trait_name}` is derived field by field");
-        if c.types.nominal_of(ty) is None {
-            diag.add_help(write);
-        } else {
-            diag.add_help(f"derive or implement `{trait_name}` for `{shown}`, or {write}");
-        }
-        diag.add_note("see DESIGN.md section 3.11");
-        c.error(diag);
-        ok = False;
-    }
-    return ok;
-}
-
-# How a diagnostic names each field a derivation of `nominal` visits, and its type.
-pub fn member_fields(c: Checker, nominal: Nominal) -> list<tuple<str, int>> {
-    let fields: list<tuple<str, int>> = [];
     match nominal {
         Nominal.Struct(id) => {
             for field in c.types.class_info(id).fields {
-                fields.append((f"the field `{field.name}`", field.ty));
+                if c.satisfies(field.ty, builtin.ordinal) {
+                    continue;
+                }
+                ok = False;
+                if not has_room_for(c, wanted, field.name.byte_len(), field.ty) {
+                    break;
+                }
+                report_underivable(c, wanted, f"the field `{field.name}`", field.ty);
             }
         }
         Nominal.Enum(id) => {
             for variant in c.types.enum_info(id).variants {
-                add_payload_fields(fields, variant);
+                if not can_derive_payload(c, wanted, variant) {
+                    ok = False;
+                }
+                if c.types.is_spent() {
+                    break;
+                }
             }
         }
     }
-    return fields;
+    return ok;
 }
 
-fn add_payload_fields(fields: list<tuple<str, int>>, variant: VariantInfo) {
-    let of_variant = f"of variant `{variant.name}`";
-    match variant.shape {
-        VariantShape.Unit => {}
-        VariantShape.Tuple(types) => {
-            for index in range(len(types)) {
-                fields.append((f"field {index} {of_variant}", types[index]));
-            }
+fn can_derive_payload(c: Checker, wanted: Derivation, variant: VariantInfo) -> bool {
+    let mut ok = True;
+    for index in range(variant.shape.len()) {
+        let ty = variant.shape.type_at(index);
+        if c.satisfies(ty, wanted.builtin.ordinal) {
+            continue;
         }
-        VariantShape.Named(named) => {
-            for field in named {
-                fields.append((f"the field `{field.name}` {of_variant}", field.ty));
+        ok = False;
+        let of_variant = variant.name.byte_len();
+        match variant.shape {
+            VariantShape.Named(fields) => {
+                let name = fields[index].name;
+                if not has_room_for(c, wanted, of_variant + name.byte_len(), ty) {
+                    break;
+                }
+                report_underivable(c, wanted, f"the field `{name}` of variant `{variant.name}`", ty);
+            }
+            _ => {
+                if not has_room_for(c, wanted, of_variant, ty) {
+                    break;
+                }
+                report_underivable(c, wanted, f"field {index} of variant `{variant.name}`", ty);
             }
         }
     }
+    return ok;
+}
+
+fn has_room_for(c: Checker, wanted: Derivation, names: int, ty: int) -> bool {
+    if c.types.room is None {
+        return True;
+    }
+    let owner = c.types.nominal_bare_name(wanted.nominal);
+    return not c.types.is_spent() and c.types.has_text(underivable_length(c, owner, names, ty));
+}
+
+# The most bytes that `report_underivable` writes about a field of the type `ty` of `owner`,
+# where the names of the field and of its variant have `names` bytes.
+pub fn underivable_length(c: Checker, owner: str, names: int, ty: int) -> int {
+    return FIXED_TEXT + 2 * owner.byte_len() + names + 2 * c.types.name_length(ty);
+}
+
+fn report_underivable(c: Checker, wanted: Derivation, field: str, ty: int) {
+    let owner = c.types.nominal_bare_name(wanted.nominal);
+    let (trait_name, method) = (wanted.builtin.name, wanted.builtin.method());
+    let shown = c.types.name(ty);
+    let write = f"write `{method}` in `impl {trait_name} for {owner} {{ ... }}`";
+    let diag = diag_types.Diagnostic.error(
+        f"cannot derive `{trait_name}` for `{owner}`: {field} has type `{shown}`, which does not implement `{trait_name}`",
+    );
+    diag.add_label(wanted.span, f"`{trait_name}` is derived field by field");
+    if c.types.nominal_of(ty) is None {
+        diag.add_help(write);
+    } else {
+        diag.add_help(f"derive or implement `{trait_name}` for `{shown}`, or {write}");
+    }
+    diag.add_note("see DESIGN.md section 3.11");
+    c.error(diag);
 }
 
 # ---- Signatures ----
@@ -254,6 +294,26 @@ fn signature_text(c: Checker, name: str, names: list<str>, tys: list<int>, ret: 
     return f"fn {name}({params}) -> {result}";
 }
 
+# The most bytes of `signature_text`, without its fixed words.
+pub fn signature_length(c: Checker, name: str, names: list<str>, tys: list<int>, ret: int) -> int {
+    let mut length = name.byte_len() + c.types.name_length(ret);
+    for index in range(len(names)) {
+        length += names[index].byte_len() + c.types.name_length(tys[index]) + 4;
+    }
+    return length;
+}
+
+# The most bytes of the diagnostic about two signatures of the method `name` whose lengths are
+# `written`, and the names of its type and of its trait.
+pub fn mismatch_length(name: str, owner: str, trait_name: str, written: int) -> int {
+    return FIXED_TEXT + name.byte_len() + owner.byte_len() + 2 * trait_name.byte_len() + written;
+}
+
+# The same for a method that is missing.
+pub fn missing_length(name: str, owner: str, trait_name: str, written: int) -> int {
+    return FIXED_TEXT + 2 * (name.byte_len() + owner.byte_len() + trait_name.byte_len()) + written;
+}
+
 # Compares the signature of the function `func` of `nominal` with that of the method
 # `decl` of the trait `trait_id`.
 fn compare_with_trait(c: Checker, nominal: Nominal, trait_id: int, decl: FnDecl, func: int) {
@@ -272,8 +332,19 @@ fn compare_with_trait(c: Checker, nominal: Nominal, trait_id: int, decl: FnDecl,
     let owner = c.types.nominal_bare_name(nominal);
     let trait_name = c.trait_name(trait_id);
     let want_names = [param.name.as_str() for param in others(decl)];
+    let got_names = [param.name for param in params];
+    if c.types.room is not None {
+        if c.types.is_spent() {
+            return;
+        }
+        let written = signature_length(c, name, want_names, want, want_ret)
+        + signature_length(c, name, got_names, got, sig.ret);
+        if not c.types.has_text(mismatch_length(name, owner, trait_name, written)) {
+            return;
+        }
+    }
     let expected = signature_text(c, name, want_names, want, want_ret);
-    let found = signature_text(c, name, [param.name for param in params], got, sig.ret);
+    let found = signature_text(c, name, got_names, got, sig.ret);
     let diag = diag_types.Diagnostic.error(
         f"the method `{name}` of `{owner}` does not match the trait `{trait_name}`",
     );
@@ -293,6 +364,15 @@ fn report_missing_method(c: Checker, nominal: Nominal, entry: TraitImpl, decl: F
     let owner = c.types.nominal_bare_name(nominal);
     let trait_name = c.trait_name(entry.trait_id);
     let names = [param.name.as_str() for param in others(decl)];
+    if c.types.room is not None {
+        if c.types.is_spent() {
+            return;
+        }
+        let written = signature_length(c, name, names, tys, ret);
+        if not c.types.has_text(missing_length(name, owner, trait_name, written)) {
+            return;
+        }
+    }
     let expected = signature_text(c, name, names, tys, ret);
     let diag = diag_types.Diagnostic.error(
         f"`{owner}` does not implement the method `{name}` required by the trait `{trait_name}`",

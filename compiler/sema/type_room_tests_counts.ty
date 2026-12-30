@@ -1,0 +1,485 @@
+# Self-tests of `TypeRoom`: how many fields, parameters, methods and filled-in values there
+# are at most, however many a program asks for.
+
+import ast.items.Item;
+import ast.types.Ident;
+import sema.hir_nodes.HirBlock;
+import sema.hir_nodes.HirExpr;
+import sema.hir_nodes.HirExprKind;
+import sema.hir_nodes.HirStmt;
+import sema.mod_tests_support as t;
+import sema.state.Checker;
+import sema.structs;
+import sema.structs_members.Pending;
+import sema.type_room_tests_support as support;
+import sema.type_room_tests_support.AMPLE;
+import sema.type_room_tests_support.Opened;
+import sema.types_core.SLOT;
+import sema.types_defs;
+import sema.types_defs.Nominal;
+
+# `p1: int = 0, p2: int = 0, ...`.
+fn params(count: int) -> str {
+    return ", ".join([f"p{i}: int = 0" for i in range(1, count + 1)]);
+}
+
+# How many arguments the calls in the statements `block` have.
+pub fn args_in(block: HirBlock) -> int {
+    let mut count = 0;
+    for stmt in block.stmts {
+        match stmt {
+            HirStmt.Expr(value) => { count += args_of(value); }
+            HirStmt.Assign(value=value, ..) => { count += args_of(value); }
+            HirStmt.Group(inner) => { count += args_in(inner); }
+            _ => {}
+        }
+    }
+    return count;
+}
+
+fn args_of(value: HirExpr) -> int {
+    match value.kind {
+        HirExprKind.Call(args=args, ..) => { return len(args); }
+        HirExprKind.New(fields=fields, ..) => { return len(fields); }
+        _ => { return 0; }
+    }
+}
+
+# The parameters of every signature.
+pub fn params_in(c: Checker) -> int {
+    let mut count = 0;
+    for sig in c.sigs {
+        count += len(sig.params);
+    }
+    return count;
+}
+
+# ---- Parameters and defaults ----
+
+# Thirty calls that leave out twenty arguments, with room for about ten of them.
+fn test_calls() {
+    let types = [f"struct T{i} {{}}" for i in range(30)];
+    let many = params(20);
+    let rows = [
+        ("the same instance", [f"fn f<T>(x: T, {many}) {{}}"], ["    f(1);" for _ in range(30)]),
+        ("a new instance", [f"fn f<T>(x: T, {many}) {{}}"] + types, [f"    f(T{i}());" for i in range(30)]),
+        ("a function", [f"fn f(x: int, {many}) {{}}"], ["    f(1);" for _ in range(30)]),
+        (
+            "a method",
+            ["struct S {}", f"impl S {{ fn m(self, {many}) {{}} }}"],
+            ["    s.m();" for _ in range(30)],
+        ),
+        ("a struct", [f"struct D {{ x: int, {many} }}"], [f"    let v{i} = D(x=1);" for i in range(30)]),
+        (
+            "a generic struct",
+            [f"struct D<T> {{ x: T, {many} }}"],
+            [f"    let v{i} = D(x=1);" for i in range(30)],
+        ),
+    ];
+    for row in rows {
+        let (label, before, calls) = row;
+        let known = if label == "a method" { ["    let s = S();"] } else { [""] };
+        let lines = before + ["fn main() {"] + known + calls + ["}"];
+        # What there is when the first call is checked.
+        let start = support.open_one(lines, AMPLE).collect().checker;
+        let declared = params_in(start);
+        let room = start.types.room;
+        if room is None {
+            return;
+        }
+        let left = AMPLE - room.left + 10 * 20 * SLOT;
+        let checked = support.check(lines, left);
+        t.check_true(checked.is_spent(), f"{label}: there is room for about ten");
+        let mut filled = 0;
+        for function in checked.run.functions {
+            filled += args_in(function.body);
+        }
+        let made = params_in(checked.run.checker) - declared + filled;
+        # Each call is written with one argument, and that may be another call.
+        t.check_true(made <= 10 * 20 + 3 * 30, f"{label}: {made} are made");
+        t.check_true(made >= 5 * 20, f"{label}: and those there is room for: {made}");
+        let free = support.check(lines, None);
+        let mut all = 0;
+        for function in free.run.functions {
+            all += args_in(function.body);
+        }
+        t.check_true(all >= 30 * 20, f"{label}: {all} without a limit");
+    }
+}
+
+# ---- The slots of instances ----
+
+fn names(count: int, from_: int) -> str {
+    return ", ".join([f"A{(from_ + i) % count + 1}" for i in range(count)]);
+}
+
+# A generic type with 48 parameters and 60 fields that holds itself with the parameters moved
+# on by one, which comes back to the first after 48 steps.
+fn turning(is_union: bool) -> list<str> {
+    let (own, next) = (names(48, 0), names(48, 1));
+    let ints = ", ".join(["int" for _ in range(60)]);
+    if is_union {
+        return [f"union U<{own}> {{ Big({ints}), Next(U<{next}>), End }}", "fn main() {}"];
+    }
+    let fields = ", ".join([f"f{i}: int" for i in range(60)]);
+    return [f"struct U<{own}> {{ {fields}, next: U<{next}> | None }}", "fn main() {}"];
+}
+
+fn instantiate(c: Checker, key: str, args: list<int>, is_union: bool) -> int {
+    let at = (0, 0, 1);
+    return if is_union { c.instantiate_enum(key, args, at) } else { c.instantiate_class(key, args, at) };
+}
+
+fn instances_of(c: Checker, key: str, is_union: bool) -> int {
+    return if is_union {
+        len(c.generics.enums[key].instances.order)
+    } else {
+        len(c.generics.classes[key].instances.order)
+    };
+}
+
+fn type_count(c: Checker) -> int {
+    return len(c.types.enums) + len(c.types.structs);
+}
+
+fn is_poisoned(c: Checker, key: str, is_union: bool) -> bool {
+    return if is_union { c.generics.enums[key].poisoned } else { c.generics.classes[key].poisoned };
+}
+
+# The slots are paid for before the types inside are made. Paying with the fields would be too
+# late: the inner types are complete first.
+fn test_slots() {
+    let args = [types_defs.TYPE_INT] + [types_defs.TYPE_BOOL for _ in range(47)];
+    for is_union in [True, False] {
+        let opened = support.open_one(turning(is_union), AMPLE);
+        let c = opened.collect().checker;
+        let first = instantiate(c, "U", args, is_union);
+        t.check_true(not c.types.is_spent() and type_count(c) == 48, f"{type_count(c)} different ones");
+        let nominal = c.types.nominal_of(first);
+        t.check_true(nominal is not None, "there is a type");
+        t.check_true(instantiate(c, "U", args, is_union) == first, "the last one leads to the first");
+
+        let few = support.open_one(turning(is_union), AMPLE);
+        let d = few.collect().checker;
+        # `U<...>` with one `int` and 47 `bool`s, wherever the `int` is.
+        let name = 1 + 2 * 48 + 3 + 4 * 47;
+        let slots = if is_union { 64 } else { 61 };
+        few.set_left(5 * (5 * name + 32 + slots * SLOT));
+        let _ = instantiate(d, "U", args, is_union);
+        t.check_true(d.types.is_spent() and few.left() == 0, f"all of it is taken: {few.left()}");
+        t.check_true(type_count(d) == 5, f"room for five, and {type_count(d)} are there");
+        t.check_true(instances_of(d, "U", is_union) == 5, "the template says so too");
+        let mut made = 0;
+        for info in d.types.enums {
+            made += 3;
+            for variant in info.variants {
+                made += variant.shape.len();
+            }
+        }
+        for info in d.types.structs {
+            made += len(info.fields);
+        }
+        t.check_true(made == 5 * slots, f"{made} slots");
+    }
+}
+
+fn test_one_instance() {
+    for is_union in [True, False] {
+        let text = if is_union { "union One<T> { V(T, int), N }" } else { "struct One<T> { x: T, y: int }" };
+        let slots = if is_union { 4 } else { 2 };
+        let price = 5 * len("One<int>") + 32 + slots * SLOT;
+        for less in [0, 1] {
+            let opened = support.open_one([text, "fn main() {}"], AMPLE);
+            let c = opened.collect().checker;
+            opened.set_left(price - less);
+            let made = instantiate(c, "One", [types_defs.TYPE_INT], is_union);
+            t.check_true((made == types_defs.TYPE_ERROR) == (less == 1), "whether there is one");
+            t.check_true(type_count(c) == 1 - less, "it is registered with its slots, or not at all");
+            t.check_true(instances_of(c, "One", is_union) == 1 - less, "in the template as well");
+            t.check_true(not is_poisoned(c, "One", is_union), "nothing is wrong with the template");
+            t.check_true(c.types.is_spent() and c.diags.is_empty(), "nothing is reported");
+        }
+    }
+}
+
+# ---- The methods of traits ----
+
+# Eight methods, of which three have no default.
+fn big_trait() -> str {
+    let kept = " ".join([f"fn d{i}(self) -> int {{ return {i}; }}" for i in range(5)]);
+    let bare = " ".join([f"fn r{i}(self) -> int;" for i in range(3)]);
+    return f"trait Big {{ {kept} {bare} }}";
+}
+
+fn adopting(count: int) -> list<str> {
+    let lines = [big_trait()];
+    for i in range(count) {
+        lines.append(f"struct S{i} {{}}");
+        lines.append(f"impl Big for S{i} {{}}");
+    }
+    return lines + ["fn main() {}"];
+}
+
+fn test_adopted_methods() {
+    for enough in [4, 9] {
+        let left = enough * 8 * SLOT + 100;
+        let opened = support.open_one(adopting(10), left);
+        opened.register();
+        t.check_true(opened.left() == left, "nothing is taken before");
+        let defs = opened.checker.lower_types(opened.module);
+        t.check_true(len(defs) == 0 and opened.checker.types.is_spent(), "there are no types");
+        t.check_true(opened.left() == 100, f"{enough} of them are paid for");
+
+        let checked = support.check(adopting(10), left);
+        let c = checked.run.checker;
+        support.check_void(checked, [], "no pass comes after it");
+        t.check_true(checked.room is not None and support.spent(checked, left) == left - 100, "nothing more");
+        t.check_true(len(c.sigs) == 0 and len(c.types.structs) == 0, "nothing is filed");
+    }
+}
+
+fn open_registered(lines: list<str>, left: int) -> Opened {
+    let opened = support.open_one(lines, left);
+    opened.register();
+    return opened;
+}
+
+fn size_of(pending: Pending) -> list<int> {
+    let def = pending.def;
+    return [len(pending.members), len(pending.blocks), len(def.traits), len(def.methods)];
+}
+
+# A block that cannot be paid for changes nothing about its type.
+fn test_add_trait() {
+    let opened = open_registered(adopting(1), 8 * SLOT);
+    let c = opened.checker;
+    let pending = structs.gather_types(c, opened.module)[0];
+    t.check_true(size_of(pending) == [8, 1, 1, 5] and opened.left() == 0, f"{size_of(pending)}");
+    for item in opened.module.items {
+        match item {
+            Item.Impl(decl) => {
+                let before = size_of(pending);
+                let name = Ident.new("Big", decl.span);
+                structs.add_trait(c, pending, decl, c.traits.by_name["Big"], name, []);
+                t.check_true(c.types.is_spent() and size_of(pending) == before, "nothing is added");
+            }
+            _ => {}
+        }
+    }
+}
+
+# After the block that cannot be paid for nothing is gathered any more.
+fn test_gathering_stops() {
+    let lines = adopting(1) + ["struct Other {}", "impl Other { fn own(self) {} }"];
+    let all = open_registered(lines, 8 * SLOT);
+    t.check_true(size_of(structs.gather_types(all.checker, all.module)[1]) == [1, 0, 0, 1], "its own method");
+    let some = open_registered(lines, 8 * SLOT - 1);
+    t.check_true(size_of(structs.gather_types(some.checker, some.module)[1]) == [0, 0, 0, 0], "not even that");
+}
+
+# What is written costs nothing here. Its name and its parameters do later.
+fn test_written_methods() {
+    let methods = " ".join([f"fn d{i}(self, x: int) -> int {{ return x; }}" for i in range(3)]);
+    let shape = " ".join([f"fn d{i}(self, x: int) -> int;" for i in range(3)]);
+    let lines = [f"trait Big {{ {shape} }}", "struct S {}", f"impl Big for S {{ {methods} }}", "fn main() {}"];
+    let opened = open_registered(lines, AMPLE);
+    let c = opened.checker;
+    let defs = c.lower_types(opened.module);
+    t.check_true(opened.left() == AMPLE, "nothing is adopted");
+    let _ = c.collect_items(opened.module, defs);
+    let each = 5 * len("S.d0") + 32 + 2 * SLOT;
+    let own = 5 * len("S") + 32;
+    t.check_true(AMPLE - opened.left() == own + 3 * each, f"{AMPLE - opened.left()} for the type and three methods");
+}
+
+fn other_module(dunders: bool) -> list<tuple<str, str>> {
+    let written = if dunders {
+        "fn __a__(self) {} fn __c__(self) {}"
+    } else {
+        "fn a(self) {}"
+    };
+    let defaults = if dunders {
+        "fn plain(self) {} fn __b__(self) {} fn __c__(self) {} fn __d__(self) {} fn __a__(self); fn __e__(self);"
+    } else {
+        "fn plain(self) {} fn b(self) {} fn a(self);"
+    };
+    return [
+        ("shapes.ty", "pub struct Point { x: int }\n"),
+        (
+            "geo.ty",
+            f"import shapes.Point;\npub trait Tag {{ {defaults} }}\nimpl Tag for Point {{ {written} }}\n",
+        ),
+        ("main.ty", "import geo;\nfn main() {}\n"),
+    ];
+}
+
+# An `impl` in another module than its type is paid for like any other. One that is not
+# allowed is reported, in the order of the source, and nothing of it is adopted.
+fn test_other_modules() {
+    let allowed = support.open(other_module(False), AMPLE);
+    allowed.register();
+    let pending = structs.gather_types(allowed.checker, allowed.module);
+    t.check_lines(allowed.lines(), [], "it is allowed");
+    t.check_true(size_of(pending[0]) == [4, 1, 1, 3], f"{size_of(pending[0])}");
+    t.check_true(AMPLE - allowed.left() == 2 * SLOT, "two are adopted");
+
+    let refused = support.open(other_module(True), None);
+    refused.register();
+    let none = structs.gather_types(refused.checker, refused.module);
+    let messages = [line.split(" / ")[0] for line in refused.lines()];
+    let expected = [
+        f"dunder method `{name}` of `shapes.Point` must be defined in module `shapes`"
+        for name in ["__a__", "__c__", "__b__", "__d__"]
+    ];
+    t.check_lines(messages, expected, "in the order of the source, then in that of the trait");
+    t.check_true("^[Tag]" in refused.lines()[2] and "^[__a__]" in refused.lines()[0], "each at its place");
+    t.check_true(size_of(none[0]) == [1, 0, 0, 0], "nothing is adopted");
+    let limited = support.open(other_module(True), AMPLE);
+    limited.register();
+    let _ = structs.gather_types(limited.checker, limited.module);
+    t.check_lines(limited.lines(), refused.lines(), "with a limit too");
+}
+
+# ---- The methods of generic types ----
+
+# `count` generic types that adopt a default method and are never instantiated. With `twice`
+# two of its parameters have the same name, which is reported each time they are looked at.
+fn generic_types(count: int, is_union: bool, bound: str, more: int, twice: bool) -> list<str> {
+    let listed = ", ".join([f"p{i}: int" for i in range(1, more + 1)] + (if_twice(twice)));
+    let lines = [f"trait Big {{ fn go(self, {listed}) -> int {{ return 1; }} }}"];
+    for i in range(count) {
+        let name = f"G{chr(97 + i)}";
+        let decl = if is_union { f"union {name}<T{bound}> {{ V(T), N }}" } else { f"struct {name}<T{bound}> {{ x: T }}" };
+        lines.append(decl);
+        lines.append(f"impl<T{bound}> Big for {name}<T> {{}}");
+    }
+    return lines + ["fn main() {}"];
+}
+
+fn if_twice(twice: bool) -> list<str> {
+    return if twice { ["p1: int"] } else { [] };
+}
+
+# How many mistakes `collect_items` finds, and what it takes.
+fn judge_generic(lines: list<str>, left: int | None) -> tuple<int, int> {
+    let opened = support.open_one(lines, left);
+    opened.register();
+    let c = opened.checker;
+    let defs = c.lower_types(opened.module);
+    if left is not None {
+        opened.set_left(left);
+    }
+    let errors = c.generics.errors;
+    let _ = c.collect_items(opened.module, defs);
+    let taken = if left is None { 0 } else { left - opened.left() };
+    return (c.generics.errors - errors, taken);
+}
+
+fn test_generic_types() {
+    for is_union in [False, True] {
+        for bound in ["", ": Eq"] {
+            let label = f"union {is_union}, bound {repr(bound)}";
+            let few = generic_types(3, is_union, bound, 39, False);
+            let many = generic_types(10, is_union, bound, 39, False);
+            let (_, needed) = judge_generic(few, AMPLE);
+            t.check_true(needed == 3 * 40 * SLOT, f"{label}: {needed} for three types");
+            let opened = support.open_one(many, AMPLE);
+            opened.register();
+            let defs = opened.checker.lower_types(opened.module);
+            opened.set_left(needed);
+            let _ = opened.checker.collect_items(opened.module, defs);
+            t.check_true(opened.checker.types.is_spent(), f"{label}: not enough for ten");
+
+            let wrong = generic_types(10, is_union, bound, 38, True);
+            let (three, enough) = judge_generic(generic_types(3, is_union, bound, 38, True), AMPLE);
+            t.check_true(three == 3, f"{label}: each type is looked at once");
+            let (limited, _) = judge_generic(wrong, enough);
+            t.check_true(limited == 3, f"{label}: {limited} were looked at");
+            let (free, _) = judge_generic(wrong, None);
+            t.check_true(free == 10, f"{label}: {free} without a limit");
+        }
+    }
+}
+
+# What `check_template_must_use` takes does not depend on how many parameters there are: they
+# are paid for already.
+fn test_paid_once() {
+    let taken: list<int> = [];
+    for count in [40, 1] {
+        let opened = support.open_one(generic_types(3, False, "", count, False), AMPLE);
+        opened.register();
+        let c = opened.checker;
+        let defs = c.lower_types(opened.module);
+        let _ = c.collect_items(opened.module, defs);
+        c.check_conformance(defs);
+        c.check_definitions();
+        let before = opened.left();
+        c.check_template_must_use();
+        taken.append(before - opened.left());
+        t.check_true(taken[0] > 0, "the names are paid for");
+    }
+    t.check_true(taken[0] == taken[1], f"{taken}");
+}
+
+# A new instance of a method has parameters of its own, which are paid for when it is queued.
+fn test_paid_again() {
+    let left: list<tuple<int, int>> = [];
+    let args = ", ".join([f"{i}" for i in range(40)]);
+    for last in ["", f"x.go({args});"] {
+        let lines = generic_types(1, False, "", 40, False);
+        let _ = lines.pop();
+        lines.append(f"fn main() {{ let x = Ga(x=1); {last} }}");
+        let opened = support.open_one(lines, AMPLE);
+        let d = opened.collect();
+        let c = opened.checker;
+        c.check_conformance(d.defs);
+        c.check_definitions();
+        c.check_template_must_use();
+        let main = d.id("main");
+        let _ = c.check_function(d.decls[main], main);
+        let before = opened.left();
+        c.check_instances([]);
+        t.check_lines(opened.lines(), [], "nothing is wrong");
+        left.append((before, opened.left()));
+    }
+    let method = 5 * len("Ga<int>.go") + 32 + 41 * SLOT;
+    let (first, second) = (left[0], left[1]);
+    t.check_true(first[0] - second[0] == method, f"{first[0] - second[0]} for the method");
+    t.check_true(first[1] == second[1], "whoever checks the traits of the type needs it as well");
+}
+
+# ---- Who owns a method ----
+
+# A private method that another module calls. The type is called as it was before.
+fn test_owners() {
+    let kinds = [
+        ("impl Point { fn hidden(self) {} }", "", "Point"),
+        ("trait Go { fn hidden(self) {} } impl Go for Point {}", "", "Go"),
+    ];
+    for entry in kinds {
+        let (block, _, owner) = entry;
+        let files = [
+            ("shapes.ty", f"pub struct Point {{ x: int }} {block} pub fn make() -> Point {{ return Point(x=1); }}\n"),
+            ("main.ty", "import shapes;\nfn main() { shapes.make().hidden(); }\n"),
+        ];
+        for left in support.limits() {
+            let lines = support.check_files(files, t.std_table([]), left).lines;
+            t.check_true(len(lines) == 1 and f"shapes.{owner}" in lines[0], f"{lines}");
+        }
+    }
+}
+
+pub fn run() {
+    test_calls();
+    test_slots();
+    test_one_instance();
+    test_adopted_methods();
+    test_add_trait();
+    test_gathering_stops();
+    test_written_methods();
+    test_other_modules();
+    test_generic_types();
+    test_paid_once();
+    test_paid_again();
+    test_owners();
+}

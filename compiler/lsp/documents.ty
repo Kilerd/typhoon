@@ -83,14 +83,18 @@ pub fn folder_at(text: str) -> Result<Folder, str> {
     return Ok(Folder(path=path, key=path_util.path_key(path)?));
 }
 
+# `path`, which is `dir` or below it, without that.
+fn below(dir: str, path: str) -> str {
+    return if dir == "/" { path[1:] } else { path[len(dir) + 1:] };
+}
+
 fn if_reopened(old: Document | None, number: int) -> int {
     return if old is None { number } else { old.number };
 }
 
 # `path`, which is `from` or below it, with `to` in place of that.
 fn moved(path: str, from_dir: str, to: str) -> str {
-    let rest = if from_dir == "/" { path[1:] } else { path[len(from_dir) + 1:] };
-    return path_util.join(to, rest);
+    return path_util.join(to, below(from_dir, path));
 }
 
 impl Documents {
@@ -144,6 +148,32 @@ impl Documents {
             }
         }
         return Ok(Place(key=key, logical=key, boundary=boundary));
+    }
+
+    # Which file `document` is at this moment, by its key, or `None` if nobody can tell.
+    pub fn key_now(self, document: Document) -> str | None {
+        let found = self.place(document.uri);
+        return if found is Err { None } else { found.key };
+    }
+
+    # How a message to the user calls the file `id`: by the path below its folder, and a
+    # document that is no file as in `Document.label`.
+    pub fn shown(self, id: str) -> str {
+        if not id.startswith("/") {
+            let document = self.effective(id);
+            return if document is None { id } else { document.label() };
+        }
+        let folder = self.folder_of(id);
+        return if folder is None { id } else { below(folder, id) };
+    }
+
+    # The same for `document`, by the path that the user knows, which may have links in it.
+    pub fn name_of(self, document: Document) -> str {
+        if document.key is not None {
+            return self.shown(document.logical);
+        }
+        let path = uri.to_path(document.uri);
+        return if path is Err { document.label() } else { self.shown(path) };
     }
 
     # Puts a document in. When there is one with this URI already, it is opened anew. The

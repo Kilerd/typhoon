@@ -851,7 +851,7 @@ Boehm 保守地扫描寄存器、栈、静态数据和堆块，认指向块首�
 | `codegen/` | typed HIR → LLVM IR 文本 |
 | `driver/` | 命令行（`typhoon build <file>`、`typhoon run <file>`、`typhoon emit-ir <file>`、`typhoon check <file>`，`<file>` 是入口文件），`typhoon fmt` 与 `typhoon lsp`，查找工具链，调用 `clang` 链接，`@link` 输入与动态依赖检查，运行产物；诊断是否带颜色也在这里决定（`driver/color.ty`：`--color`，其次 `NO_COLOR`、`CLICOLOR_FORCE`、`TERM=dumb`，最后看 stderr 是不是终端） |
 | `fmt/` | `typhoon fmt` 的格式化引擎：从 token 流重排空白与换行，保留全部注释，输出前重新解析核对 |
-| `lsp/` | 语言服务器 `typhoon lsp`（6.6）：帧与 JSON-RPC、打开的文档、从哪里检查哪个文件、诊断的发布与撤回、格式化请求、悬停与跳转。只有 `driver/` 用到它 |
+| `lsp/` | 语言服务器 `typhoon lsp`（6.6）：帧与 JSON-RPC、打开的文档、从哪里检查哪个文件、诊断的发布与撤回、格式化请求、悬停与跳转、文件大纲、查引用与重命名。只有 `driver/` 用到它 |
 | `support/` | 字节缓冲、带溢出检查的算术、路径，不跟随符号链接的读取与列目录（`nofollow.ty`，`fmt` 与 `lsp` 共用），以及 list、set 与 key 的辅助函数 |
 
 **Rust workspace**：`crates/`，编译器不链接其中任何一个，只有 runtime 会链接进它和它编出的程序：
@@ -997,9 +997,11 @@ trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导�
 
 ### 6.6 语言服务器 `typhoon lsp`
 
-`typhoon lsp` 在 stdin 与 stdout 上为编辑器提供实时诊断、整篇格式化、悬停与跳转到定义。它直接用编译器的 `loader/`、`parser/`、`sema/` 与 `fmt/`，结果与 `typhoon check`、`typhoon fmt` 相同。检查哪些文件、路径与符号链接的规则、诊断怎样发布与撤回、什么时候不回答、已知限制，见 [语言服务器](lsp.md)。
+`typhoon lsp` 在 stdin 与 stdout 上为编辑器提供实时诊断、整篇格式化、悬停、跳转到定义、文件大纲、查引用与重命名。它直接用编译器的 `loader/`、`parser/`、`sema/` 与 `fmt/`，结果与 `typhoon check`、`typhoon fmt` 相同。检查哪些文件、路径与符号链接的规则、诊断怎样发布与撤回、什么时候不回答、什么时候拒绝重命名、已知限制，见 [语言服务器](lsp.md)。
 
-悬停与跳转来自 `sema/query.ty` 的 `QueryIndex`：检查器在给了索引时，把每个名字的位置、含义与类型记进去。它只写不读，所以有没有索引，诊断、HIR 与产物都逐字节相同；命令行从不给。
+悬停与跳转来自 `sema/query.ty` 的 `QueryIndex`：检查器在给了索引时，把每个名字的位置、含义与类型记进去。它只写不读，所以有没有索引，诊断、HIR 与产物都逐字节相同；命令行从不给。查引用与重命名换一种索引（`sema/query_hunt.ty` 的 `Hunt`）：把用到有关文件的程序各重查一遍，只记几个名字，查完就放掉，所以常驻内存不增加。
+
+编辑器里的检查还带着一份额度（`sema/types_core.ty` 的 `TypeRoom`）：名字、字段、参数与诊断文字在生成之前先从里面扣，扣不出来就停下。命令行不带，行为不变。
 
 ---
 
@@ -1014,12 +1016,12 @@ trait 声明在本模块，满足孤儿规则；调用 trait 方法不需要导�
 - 多文件用例是 `tests/run`、`tests/fail` 或 `examples` 下含 `main.ty` 的子目录，用例名取子目录名（`run/<dir>`）；目录里的其他 `.ty` 文件是它的模块，非 `.ty` 文件可作文件夹具或 `@link` 链接的 `.c` 夹具（RFC-0007 §4.11 #3），指令只能写在 `main.ty` 里，`# error:` 匹配任何一个模块的诊断。测试驱动的清单检查拒绝一切会让用例静默不跑的布局：没有 `main.ty` 的子目录、与 `foo/` 用例并存的 `foo.ty`、写在 `main.ty` 之外的指令、`main.ty` 导入不到的 `.ty` 文件、单文件用例里对非 `std` 模块的 `import`，以及不合规的指令写法（如 `# wasm: skip` 原因不以 `memory`/`stack` 开头、同一用例写多条 `# wasm:`、或在 `tests/fail` 里写 `# wasm:`）。
 - **编译器**：`TYPHOON_COMPILER=<路径>` 指定要测的可执行文件：`tests/run` 与 `examples` 的用例用它 `build`，再运行产物；`tests/fail` 的用例用它 `check`，要求退出码是 1 并比对诊断。带路径分隔符的相对路径在当前目录下找不到时，相对仓库根解析。未设或为空时没有程序可测，只跑名字以 `harness/` 开头的检查（测试驱动自身与全部用例文件的写法），`TYPHOON_GOLDEN_REQUIRE_COMPILER=1` 则让这种情况报错。
 - **GC 压力**（5.1.1）：harness 自己的环境里有 `TYPHOON_GC_STRESS` 时，把它原样加进每个用例的环境；用例自己用 `# env:` 设了这个变量（设成空串也算）就以用例为准。harness 的值不是 UTF-8 时，用例直接失败，而不是当成没设。编译器自己也是 Typhoon 程序（6.5），会读这个变量：默认（`TYPHOON_COMPILER_GC_STRESS` 未设、为空或为 `1`）时它既传给编译器，也传给编出的程序；设为 `0` 时从编译器的环境里去掉它，只压编出的程序；其他值让整次运行失败。之所以需要 `0`：几个故意用尽 `match` 检查步数的用例会让处于压力模式的编译器跑约二十分钟。
-- **原生集成测试**：`native_integration` 测单个程序和它的输出表达不了的行为：编译器的命令行（退出码、输出到哪个流、`run` 转发的参数与信号、`dump-*`）、语言服务器的一整场会话（6.6）、网络与 HTTP 服务端、信号、管道、子进程、C 代码的链接、上万行的程序。`std_http_flood` 单独一个可执行文件，因为它测耗时：流水线请求的洪峰只花线性时间。需要独立 PID 命名空间的测试在不允许建立它的 Linux 主机上略去，`TYPHOON_REQUIRE_PID_NS=1` 则让它们失败。
+- **原生集成测试**：`native_integration` 测单个程序和它的输出表达不了的行为：编译器的命令行（退出码、输出到哪个流、`run` 转发的参数与信号、`dump-*`）、语言服务器的一整场会话（6.6）、网络与 HTTP 服务端、信号、管道、子进程、C 代码的链接、上万行的程序。`std_http_flood` 单独一个可执行文件，因为它测耗时：流水线请求的洪峰只花线性时间。需要独立 PID 命名空间的测试在不允许建立它的 Linux 主机上略去，`TYPHOON_REQUIRE_PID_NS=1` 则让它们失败。测试因主机而略去或换了做法时，打印一行 `note: 套件/测试名: …`（略去的是 `note: left out …`），`bootstrap.py` 在这一套的结果后面照抄这些行。
 - **Rust workspace 的测试**：不设 `TYPHOON_COMPILER` 时，`cargo test --locked --workspace` 跑 runtime 的单元测试、标准库清单的检查与上述 `harness/` 检查，不编译任何 Typhoon 程序。编译器自己的单元测试由 `typhoon --self-test` 运行。
 - **自举验证**：`.github/scripts/bootstrap.py --seed` 从 `.github/bootstrap-seed.json` 钉死的种子（6.5）开始依次构建 stage1、stage2、stage3，并要求：
   1. stage1、stage2、stage3 对 `compiler/main.ty` 的 `emit-ir` 输出逐字节相同。种子发布之后 `compiler/` 还会继续改，改到代码生成时两者的 IR 就会不同，所以默认不让种子执行 `emit-ir`，也不比较；加 `--compare-stage0-ir` 则要求种子的 IR 也相同；
   2. stage2 与 stage3 的可执行文件在 Linux 上逐字节相同。在其他系统上，或带 `--observe-binary` 时，只报告是否相同，不作要求。stage1 与 stage2 的可执行文件是否相同始终只报告；
-  3. stage1、stage2、stage3 都通过 `--self-test`，stage1 另在 `TYPHOON_GC_STRESS=16,poison` 下再通过一次；
+  3. stage1、stage2、stage3 都通过 `--self-test`，stage1 另在 `TYPHOON_GC_STRESS=16,poison` 下再通过一次，stage3 则在没有源码的空目录里跑，与下载发布包的人一样；
   4. stage1 与 stage2 各自通过全部 golden；stage2 再跑一遍，带 `TYPHOON_GC_STRESS=16,poison` 与 `TYPHOON_COMPILER_GC_STRESS=0`，压它编出的程序；
   5. stage2 通过 `native_integration` 与 `std_http_flood`。第 4、5 项的每一遍都要求 0 个失败、0 个忽略、0 个被过滤掉。
 

@@ -26,6 +26,7 @@ impl ExpressionChecks for Checker {
 
     # Checks one expression whose value is expected to have the type `expected`.
     fn check_expr_hint(self, expr: Expr, expected: int | None) -> HirExpr {
+        self.checked += 1;
         if not self.chain_operands.is_empty() {
             let operand = self.chain_operand(expr, expected);
             if operand is not None {

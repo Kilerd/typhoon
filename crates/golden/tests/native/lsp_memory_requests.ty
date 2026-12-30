@@ -1,0 +1,350 @@
+# What requests that take several steps keep in memory: while they wait, in between, and once
+# they are answered. Each run of this is one of the cases of `lsp_memory_requests.rs`, and prints
+# numbers, `name value` in each line.
+
+import std.env;
+import std.json.JsonWriter;
+
+import diag.types as diag_types;
+import lsp.answer;
+import lsp.answer.Answer;
+import lsp.held;
+import lsp.kinds.Kinds;
+import lsp.outline;
+import lsp.outline.Form;
+import lsp.protocol;
+import lsp.protocol.RequestId;
+import lsp.tasks.Task;
+import lsp.tests_play;
+import lsp.tests_play.Play;
+import lsp.tests_support;
+import lsp.tests_support.Files;
+import lsp.tests_tasks;
+import lsp.work;
+import parser.mod as parser_mod;
+
+@link("probe.o")
+extern gc {
+    fn probe_object_bytes() -> int;
+    fn probe_texts(start: c_str) -> int;
+    fn probe_total_bytes() -> int;
+}
+
+# So begin the names that something is to get, and the documents that are closed again. A constant
+# is not in the heap, so whoever wants to be found puts it in front of something.
+const MARK: str = "marked_";
+
+const LIB: str = "pub fn far() {}\npub fn marked_near() {}\n";
+const MAIN: str = "import lib;\nfn main() { lib.far(); }\n";
+const SMALL: str = "fn far() {}\nfn main() { far(); }\n";
+
+fn tell(name: str, value: int) {
+    print(name, value);
+}
+
+# Checks everything while no time goes by. The clock of `Play.told` goes on by a second with each
+# check, and so often the server looks at all files again, which is no matter of this.
+fn check_all(play: Play) {
+    let now = 1000000 * work.NS_PER_MS;
+    while True {
+        let root = play.session.next(now);
+        if root is None {
+            break;
+        }
+        let _ = play.session.check(root, now);
+    }
+    play.session.outbox.clear();
+}
+
+# So many programs that share `lib.ty`, of which the first one is open. Each imports so many other
+# modules as well, which are the same for all of them, and ends with `more`.
+fn programs(files: Files, count: int, modules: int, more: str = "") -> Play {
+    files.write("lib.ty", LIB).expect("lib.ty");
+    for i in range(modules) { files.write(f"m{i}.ty", f"pub fn g{i}() {{}}\n").expect("a module"); }
+    let imports = "".join([f"import m{i};\n" for i in range(modules)]);
+    let names = [f"p{i}.ty" for i in range(count)];
+    let text = f"{imports}{MAIN}{more}";
+    for name in names { files.write(name, text).expect(name); }
+    let play = tests_play.start(files, names);
+    play.put("p0.ty", 1, text);
+    check_all(play);
+    return play;
+}
+
+# Whoever still knows a task when it is answered keeps nothing else with it.
+struct Kept {
+    tasks: list<Task>
+}
+
+# Asks for the name MARK + `rest`.
+fn ask(play: Play, rest: str, kept: Kept) {
+    tests_tasks.ask_rename(play, "p0.ty", ".|far", MARK + rest, False);
+    kept.tasks.append(play.session.tasks.items[0]);
+}
+
+# Lets the first request come to `stage`, and returns how many bytes of text it has by then.
+fn come_to(play: Play, stage: str) -> int {
+    tests_tasks.step_until(play, stage);
+    if not tests_tasks.is_at(play, stage) { panic(play.session.tasks.items[0].work.stage()); }
+    return cost(play.session.tasks.items[0])[1];
+}
+
+fn answer_all(play: Play) {
+    while not play.session.tasks.is_empty() { let _ = play.session.step_task(0); }
+}
+
+# Another editor, with a program that has nothing in it.
+fn small_play(files: Files) -> Play {
+    files.write("small.ty", SMALL).expect("small.ty");
+    let play = tests_play.start(files, ["small.ty"]);
+    play.put("small.ty", 1, SMALL);
+    check_all(play);
+    let _ = in_use(play);
+    return play;
+}
+
+# How many bytes of objects there are. A place on the stack that nobody uses any more may still
+# know the program that was checked last, so something is renamed for `small` first, which goes
+# through the same places.
+fn in_use(small: Play) -> int {
+    tests_tasks.ask_rename(small, "small.ty", "|far", "other", False);
+    answer_all(small);
+    small.session.outbox.clear();
+    return gc.probe_object_bytes();
+}
+
+# How many texts begin with MARK. The same goes for places on the stack.
+fn marked(small: Play) -> int {
+    let _ = in_use(small);
+    return gc.probe_texts(MARK);
+}
+
+# ---- Requests that are over ----
+
+# Each kind of end so many times.
+fn done(files: Files, count: int) {
+    let play = programs(files, 100, 0);
+    let small = small_play(files);
+    let kept = Kept(tasks=[]);
+    let mut version = 2;
+    for kind in ["found", "renamed", "refused", "cancelled", "changed"] {
+        let (before, names) = (in_use(small), marked(small));
+        for _ in range(count) {
+            version += 1;
+            end(play, kind, version, kept);
+        }
+        tell(f"{kind} names", marked(small) - names);
+        tell(f"{kind} bytes", in_use(small) - before);
+    }
+    # This needs both, so they were still there just now.
+    tell("tasks", len(kept.tasks) + len(play.session.tasks.items));
+}
+
+fn end(play: Play, kind: str, version: int, kept: Kept) {
+    let session = play.session;
+    if kind == "found" {
+        tests_tasks.ask_uses(play, "p0.ty", ".|far", True, True);
+        kept.tasks.append(session.tasks.items[0]);
+        answer_all(play);
+    } else {
+        ask(play, if_refused(kind), kept);
+        match kind {
+            "cancelled" => {
+                come_with_texts(play);
+                session.tasks.cancel(RequestId.Num(1), session.outbox);
+            }
+            "changed" => {
+                come_with_texts(play);
+                play.put("p0.ty", version, MAIN);
+            }
+            _ => { answer_all(play); }
+        }
+    }
+    if len(session.outbox) != 1 or not is_right(kind, session.outbox[0]) { panic(f"{kind}: {session.outbox}"); }
+    session.outbox.clear();
+    check_all(play);
+}
+
+# Lets a rename come to where it has the new text of each program.
+fn come_with_texts(play: Play) {
+    let (bytes, programs) = (come_to(play, "Recheck"), len(play.session.jobs.roots));
+    if bytes < programs * MAIN.byte_len() { panic(f"{bytes} bytes for {programs} programs"); }
+}
+
+# `near` is there already, which only the last step finds out.
+fn if_refused(kind: str) -> str {
+    return if kind == "refused" { "near" } else { "other" };
+}
+
+fn is_right(kind: str, body: str) -> bool {
+    match kind {
+        "found" => { return "p99.ty" in body; }
+        "renamed" => { return "\"changes\"" in body and "p99.ty" in body; }
+        "refused" => { return "defined multiple times" in body; }
+        "cancelled" => { return "-32800" in body; }
+        _ => { return "-32801" in body; }
+    }
+}
+
+# ---- In between ----
+
+# What a rename keeps from one step to the next. The texts are long, so that nobody can forget
+# to pay for them.
+fn half(files: Files, count: int, modules: int) {
+    let play = programs(files, count, modules, f"# {repeat('0123456789', 400)}\n");
+    let small = small_play(files);
+    let kept = Kept(tasks=[]);
+    ask(play, "other", kept);
+    while kept.tasks[0].attempt.revision is None { let _ = play.session.step_task(0); }
+    let settled = in_use(small);
+    for stage in ["Plan", "Recheck", "Answer"] {
+        while not kept.tasks[0].work.stage().endswith(f" {stage}") { let _ = play.session.step_task(0); }
+        let live = in_use(small) - settled;
+        let (entries, bytes) = cost(kept.tasks[0]);
+        tell(f"{stage} live", live);
+        tell(f"{stage} entries", entries);
+        tell(f"{stage} bytes", bytes);
+    }
+    answer_all(play);
+}
+
+# How much of `Held` the first task has used, as in the log: `7 entries, 9 bytes`.
+fn cost(task: Task) -> tuple<int, int> {
+    let words = task.work.cost().split(" ");
+    return (int.parse(words[0]).expect("a number"), int.parse(words[2]).expect("a number"));
+}
+
+# Only one of so many programs is looked into, and then the client does not want to know.
+fn waiting(files: Files, count: int) {
+    let play = programs(files, count, 0);
+    let small = small_play(files);
+    let kept = Kept(tasks=[]);
+    let (before, names) = (in_use(small), marked(small));
+    ask(play, "other", kept);
+    let _ = come_to(play, "Locate");
+    let start = in_use(small);
+    # The step that finds out what the name means, and the first program.
+    for _ in range(2) { let _ = play.session.step_task(0); }
+    let (entries, bytes) = cost(kept.tasks[0]);
+    tell("entries", entries);
+    tell("bytes", bytes);
+    tell("live", in_use(small) - start);
+    tell("names then", marked(small) - names);
+    play.session.tasks.cancel(RequestId.Num(1), play.session.outbox);
+    play.session.outbox.clear();
+    tell("names", marked(small) - names);
+    tell("after", in_use(small) - before);
+    tell("tasks", len(kept.tasks) + len(play.session.tasks.items));
+}
+
+# ---- Documents that are closed while requests wait ----
+
+fn closed(files: Files, count: int) {
+    let play = programs(files, 2, 0);
+    let small = small_play(files);
+    let kept = Kept(tasks=[]);
+    let (before, texts) = (in_use(small), marked(small));
+    open_all(play, count);
+    ask(play, "other", kept);
+    let _ = come_to(play, "Plan");
+    # One of these is the new name.
+    tell("open texts", marked(small) - texts - 1);
+    tell("open", in_use(small) - before);
+    for i in range(count) { play.session.close(f"untitled:{i}", 0); }
+    check_all(play);
+    tell("texts", marked(small) - texts);
+    tell("closed", in_use(small) - before);
+    tell("tasks", len(kept.tasks) + len(play.session.tasks.items));
+}
+
+# So many documents of a megabyte, all of them with a text of their own.
+fn open_all(play: Play, count: int) {
+    let line = "# " + repeat("0123456789", 10) + "\n";
+    let text = repeat(line, 10000);
+    for i in range(count) { play.session.open(f"untitled:{i}", 1, f"{MARK}{i};\n{text}", False, 0); }
+}
+
+fn repeat(text: str, count: int) -> str {
+    return "".join([text for _ in range(count)]);
+}
+
+# ---- A name with many meanings ----
+
+# In a file of a megabyte a name means the field or the method of a type, of which there are so
+# many. What is made in the step that finds this out is mostly the check itself: nobody makes a copy
+# of the file for each meaning.
+fn meanings(files: Files, count: int) {
+    let types = "".join([f"struct S{i} {{ name: int }}\nimpl S{i} {{ fn act(self) {{}} }}\n" for i in range(count)]);
+    let calls = "".join([f"fn f{i}(x: S{i}) {{ generic(x); }}\n" for i in range(count)]);
+    let more = "# " + repeat("0123456789", 100000) + "\n";
+    let text = f"{types}fn generic<T>(x: T) {{ x.name; x.act(); }}\n{calls}fn main() {{}}\n{more}";
+    files.write("all.ty", text).expect("all.ty");
+    let play = tests_play.start(files, ["all.ty"]);
+    play.put("all.ty", 1, text);
+    check_all(play);
+    tests_tasks.ask_uses(play, "all.ty", "x.|name", True, True);
+    tell("text", text.byte_len());
+    tell("uses", made_to_locate(play));
+    answer_all(play);
+    tell("found", len(play.session.outbox[0].split("\"range\"")) - 1);
+    play.session.outbox.clear();
+    tests_tasks.ask_rename(play, "all.ty", "x.|act", "other", False);
+    tell("rename", made_to_locate(play));
+    answer_all(play);
+    tell("refused", if_true("means different things" in play.session.outbox[0]));
+}
+
+# How many bytes the first step makes that asks what the name means.
+fn made_to_locate(play: Play) -> int {
+    let _ = come_to(play, "Locate");
+    let before = gc.probe_total_bytes();
+    let _ = play.session.step_task(0);
+    return gc.probe_total_bytes() - before;
+}
+
+# ---- Outlines ----
+
+# An outline has so many declarations in it, or so many methods of a type with a long name.
+fn outlines(which: str, count: int) {
+    let long = "T" + repeat("y", 399);
+    let is_flat = which == "flat";
+    let mut text = "\n".join([f"pub fn f{i}(a: int) -> int {{ return a; }}" for i in range(count)]);
+    if is_flat {
+        let methods = "\n".join([f"fn m{i}(self) {{}}" for i in range(count)]);
+        text = f"struct {long} {{}}\nimpl {long} {{\n{methods}\n}}";
+    }
+    let form = Form(is_nested=not is_flat, kinds=Kinds.new([]));
+    let before = gc.probe_object_bytes();
+    let module = parser_mod.parse_module(0, text, diag_types.DiagnosticBag.new());
+    tell("parsed", gc.probe_object_bytes() - before);
+    tell("items", len(module.items));
+    let out = Answer.new(protocol.begin_result(RequestId.Num(1)), answer.MAX_ANSWER);
+    outline.write(out, "file:///a.ty", text, form);
+    tell("written", gc.probe_object_bytes() - before);
+    tell("size", out.size);
+    tell("left", if_true(out.is_over()));
+    tell("again", len(module.items));
+}
+
+fn if_true(cond: bool) -> int {
+    return if cond { 1 } else { 0 };
+}
+
+fn main() {
+    let args = env.args();
+    let number = [int.parse(arg).unwrap_or(0) for arg in args];
+    if args[0] == "outline" {
+        outlines(args[1], number[2]);
+        return;
+    }
+    let files = tests_support.new_files("lsp-memory");
+    match args[0] {
+        "done" => { done(files, number[1]); }
+        "half" => { half(files, number[1], number[2]); }
+        "waiting" => { waiting(files, number[1]); }
+        "closed" => { closed(files, number[1]); }
+        "meanings" => { meanings(files, number[1]); }
+        _ => { panic(args[0]); }
+    }
+    tests_support.finish(files, Ok(None), "lsp-memory");
+}

@@ -36,7 +36,10 @@ impl FieldAccess for Checker {
         let obj = self.check_expr(base);
         let property = self.check_pure_enum_property(obj, attr, span);
         if property is not None {
-            self.note_builtin(attr);
+            match self.types.get(obj.ty) {
+                TypeKind.Enum(id) => { self.note_enum_builtin(attr, id); }
+                _ => {}
+            }
             return property;
         }
         let found = self.resolve_field(obj, attr);

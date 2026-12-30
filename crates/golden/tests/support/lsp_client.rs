@@ -162,15 +162,24 @@ pub(super) fn uri(path: &Path) -> String {
     out
 }
 
+/// What a client says of itself that shows all there is.
+const ABILITIES: &str =
+    r#"{"textDocument":{"publishDiagnostics":{"relatedInformation":true,"versionSupport":true}}}"#;
+
 /// The parameters of `initialize` for a client that shows all there is.
 pub(super) fn initialize_params(folders: &[&Path], entries: &[&str]) -> String {
+    params_of_client(ABILITIES, folders, entries)
+}
+
+/// The same for a client with these `abilities`.
+pub(super) fn params_of_client(abilities: &str, folders: &[&Path], entries: &[&str]) -> String {
     let folders: Vec<String> = folders
         .iter()
         .map(|folder| format!(r#"{{"uri":{},"name":"it"}}"#, quote(&uri(folder))))
         .collect();
     let entries: Vec<String> = entries.iter().map(|entry| quote(entry)).collect();
     format!(
-        r#"{{"processId":null,"capabilities":{{"textDocument":{{"publishDiagnostics":{{"relatedInformation":true,"versionSupport":true}}}}}},"workspaceFolders":[{}],"initializationOptions":{{"entries":[{}]}}}}"#,
+        r#"{{"processId":null,"capabilities":{abilities},"workspaceFolders":[{}],"initializationOptions":{{"entries":[{}]}}}}"#,
         folders.join(","),
         entries.join(",")
     )
@@ -242,7 +251,7 @@ fn spawn_frame_reader(
 
 impl Client {
     /// The command that starts a server, with everything but its stdin and stdout.
-    fn command(compiler: &Compiler, debug: bool) -> Command {
+    pub(super) fn command(compiler: &Compiler, debug: bool) -> Command {
         let mut cmd = compiler.command();
         cmd.arg("lsp")
             .env_remove("TYPHOON_LSP_LOG")
@@ -254,9 +263,13 @@ impl Client {
     }
 
     pub(super) fn spawn(compiler: &Compiler, options: &Options) -> Client {
-        let mut cmd = Client::command(compiler, options.debug);
+        Client::spawn_as(&mut Client::command(compiler, options.debug), options)
+    }
+
+    /// The same with the command as the test has made it.
+    pub(super) fn spawn_as(cmd: &mut Command, options: &Options) -> Client {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = spawn_with_default_signals(&mut cmd, None);
+        let mut child = spawn_with_default_signals(cmd, None);
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         if options.wide_stdin {
@@ -362,6 +375,13 @@ impl Client {
 
     pub(super) fn send(&mut self, body: &str) {
         self.write(&frame(body.as_bytes()));
+    }
+
+    /// Several messages in one go: the server reads all of them before it goes on
+    /// with a request.
+    pub(super) fn send_together(&mut self, bodies: &[String]) {
+        let frames: Vec<u8> = bodies.iter().flat_map(|b| frame(b.as_bytes())).collect();
+        self.write(&frames);
     }
 
     pub(super) fn notify(&mut self, method: &str, params: &str) {
@@ -510,17 +530,31 @@ impl Client {
     /// once that the server always has something to read, if its stdin is wide.
     #[track_caller]
     pub(super) fn flood_until_published(&mut self, body: &str, limit: Duration) {
+        let before = self.history.len();
+        self.flood_until(body, limit, |client, _| client.history.len() > before);
+    }
+
+    /// The same until there is an answer to a request.
+    #[track_caller]
+    pub(super) fn flood_until_answered(&mut self, body: &str, limit: Duration) {
+        self.flood_until(body, limit, |_, last| last.find("method").is_none());
+    }
+
+    #[track_caller]
+    fn flood_until(&mut self, body: &str, limit: Duration, is_it: impl Fn(&Client, &Json) -> bool) {
         let done = Arc::new(AtomicBool::new(false));
         let input = self.stdin.as_ref().expect("stdin is open");
         let one = frame(body.as_bytes());
         let job = Job::Until(one.repeat((4 << 20) / one.len()), Arc::clone(&done));
         input.todo.send(job).expect("the writing thread");
-        let before = self.history.len();
         let deadline = Instant::now() + limit;
-        while self.history.len() == before && self.next(deadline).is_some() {}
+        let mut found = false;
+        while !found && let Some(last) = self.next(deadline) {
+            found = is_it(self, &last);
+        }
         done.store(true, Ordering::Relaxed);
         self.written().expect("write to the server");
-        assert!(self.history.len() > before, "no result, but more input");
+        assert!(found, "no result, but more input");
     }
 
     /// Waits until the documents have been told exactly `expected`, each as
@@ -644,6 +678,22 @@ impl Client {
         self.notify("exit", "null");
         assert_eq!(self.wait().code(), Some(0), "the log is {}", self.log());
     }
+}
+
+/// The parameters of a question about `mark` in `text`, which has a `|` where the
+/// cursor is, with `rest` after them.
+pub(super) fn at(uri: &str, text: &str, mark: &str, rest: &str) -> String {
+    let start = text
+        .find(&mark.replace('|', ""))
+        .unwrap_or_else(|| panic!("there is no {mark}"));
+    let before = &text[..start + mark.find('|').expect("a cursor")];
+    let line = before.matches('\n').count();
+    let column = before.rsplit('\n').next().unwrap_or_default();
+    format!(
+        r#"{{"textDocument":{{"uri":{}}},"position":{{"line":{line},"character":{}}}{rest}}}"#,
+        quote(uri),
+        column.encode_utf16().count()
+    )
 }
 
 /// The parameters of `textDocument/didChange`.

@@ -170,6 +170,9 @@ fn fill_defaults(c: Checker, callee: Callee, supplied: Supplied) -> list<str> {
         }
         if default is None {
             missing.append(field.name);
+        } else if not c.types.take_slots(1) {
+            supplied.ok = False;
+            break;
         } else {
             supplied.slots[index] = c.coerce(default.to_expr(callee.at), field.ty);
         }

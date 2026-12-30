@@ -27,9 +27,7 @@ const SUFFIX: str = ".ty";
 pub struct Entry {
     # Relative to one of the folders.
     path: str
-    # Whether it became a root. Which folder it is in does not change after that.
-    found: bool
-    # The id of that.
+    # The id of the root that it became, or nothing yet.
     root: str = ""
 }
 
@@ -62,7 +60,7 @@ pub fn read_entries(items: list<JsonValue>, notes: list<str>) -> Project {
         if valid is Err {
             notes.append(f"the entry {repr(path)} is ignored: {valid}");
         } else {
-            entries.append(Entry(path=path, found=False));
+            entries.append(Entry(path=path));
         }
     }
     return Project(entries=entries);
@@ -102,50 +100,51 @@ impl Project {
         return True;
     }
 
-    # Turns every entry whose file exists by now, on disk or in the editor, into a root.
-    pub fn find_entries(self, docs: Documents, jobs: Work, notes: list<str>) {
+    # Chooses the root of every entry anew: the file may exist by now, on disk or in the
+    # editor, or be another one, in a folder that comes first. One that is nowhere any more
+    # stays what it was. Returns the roots that are no entry any more, which are taken away.
+    pub fn choose_entries(self, docs: Documents, jobs: Work, notes: list<str>) -> list<Root> {
+        let before: list<str> = [];
         for entry in self.entries {
-            if not entry.found {
-                self.find_entry(entry, docs, jobs, notes);
+            let root = chosen(entry, docs, notes);
+            if root is None {
+                continue;
             }
-        }
-    }
-
-    # The first folder that has the file is the one that is meant. Whether it has is not
-    # asked of anything outside: a link that leads there is refused, whatever is there.
-    fn find_entry(self, entry: Entry, docs: Documents, jobs: Work, notes: list<str>) {
-        for folder in docs.folders {
-            let logical = path_util.join(folder.key, entry.path);
-            let key = path_util.path_key(logical);
-            if key is Err {
-                notes.append(f"the entry `{entry.path}` is ignored: {key}");
-                return;
-            }
-            if not path_util.is_within(folder.key, key) {
-                notes.append(f"the entry `{entry.path}` is ignored: it is outside the workspace folder {folder.key}");
-                return;
-            }
-            let mut found = docs.effective(key) is not None;
-            if not found {
-                match nofollow.inspect_path(key) {
-                    InspectResult.File(dev=_, ino=_) => { found = True; }
-                    InspectResult.Symlink => {
-                        notes.append(f"the entry `{entry.path}` is ignored: it is a broken symbolic link");
-                        return;
-                    }
-                    _ => {}
+            if root.id != entry.root {
+                before.append(entry.root);
+                entry.root = root.id;
+                # An entry that is named twice is one root.
+                if root.id not in jobs.roots {
+                    jobs.add(root);
                 }
             }
-            if found {
-                entry.found = True;
-                # An entry that is named twice is one root.
-                let root = Root.new(RootKind.Entry, logical, folder.key, key);
-                entry.root = root.id;
-                jobs.add(root);
-                return;
+        }
+        let wanted = {entry.root for entry in self.entries};
+        let removed: list<Root> = [];
+        for id in before {
+            let root = jobs.roots.get(id);
+            if root is not None {
+                if id not in wanted {
+                    jobs.remove(id);
+                    removed.append(root);
+                }
             }
         }
-        notes.append(f"the entry `{entry.path}` is in none of the workspace folders yet");
+        return removed;
+    }
+
+    # Whether `choose_entries` would change nothing.
+    pub fn is_settled(self, docs: Documents) -> bool {
+        let notes: list<str> = [];
+        for entry in self.entries {
+            let root = chosen(entry, docs, notes);
+            if root is not None {
+                if root.id != entry.root {
+                    return False;
+                }
+            }
+        }
+        return True;
     }
 
     # Gives every open file that no entry has loaded a root of its own, and takes the
@@ -178,6 +177,44 @@ impl Project {
             }
         }
         return removed;
+    }
+}
+
+# The root that `entry` is by now, or `None` with a note if there is none. The first folder
+# that has the file is the one that is meant. Whether it has is not asked of anything
+# outside: a link that leads there is refused, whatever is there.
+fn chosen(entry: Entry, docs: Documents, notes: list<str>) -> Root | None {
+    for folder in docs.folders {
+        let logical = path_util.join(folder.key, entry.path);
+        let key = path_util.path_key(logical);
+        if key is Err {
+            tell(entry, notes, f"is ignored: {key}");
+            return None;
+        }
+        if not path_util.is_within(folder.key, key) {
+            tell(entry, notes, f"is ignored: it is outside the workspace folder {folder.key}");
+            return None;
+        }
+        if docs.effective(key) is not None {
+            return Root.new(RootKind.Entry, logical, folder.key, key);
+        }
+        match nofollow.inspect_path(key) {
+            InspectResult.File(dev=_, ino=_) => { return Root.new(RootKind.Entry, logical, folder.key, key); }
+            InspectResult.Symlink => {
+                tell(entry, notes, "is ignored: it is a broken symbolic link");
+                return None;
+            }
+            _ => {}
+        }
+    }
+    tell(entry, notes, "is in none of the workspace folders yet");
+    return None;
+}
+
+# Notes what is wrong with an entry that is no root so far. Any other stays the one it is.
+fn tell(entry: Entry, notes: list<str>, what: str) {
+    if entry.root == "" {
+        notes.append(f"the entry `{entry.path}` {what}");
     }
 }
 
@@ -297,18 +334,24 @@ pub fn place_file(provider: SourceProvider, root: Root, text: str) -> Placement 
     return place;
 }
 
-# The same for what it imports as far as is known.
-pub fn find_place(listings: Listings, root: Root) -> Placement {
+# Where a root is that was placed before, without another look.
+pub fn kept_place(root: Root) -> Placement {
     let places = candidates(root.logical, root.boundary);
+    for place in places {
+        if place.dir == root.import_dir {
+            return place;
+        }
+    }
+    return places[0];
+}
+
+# The same as `place_file` for what it imports as far as is known.
+pub fn find_place(listings: Listings, root: Root) -> Placement {
     let names = root.names;
     if names is None {
-        for place in places {
-            if place.dir == root.import_dir {
-                return place;
-            }
-        }
-        return places[0];
+        return kept_place(root);
     }
+    let places = candidates(root.logical, root.boundary);
     let mut best = places[0];
     let mut most = 0;
     if len(names) > 0 {

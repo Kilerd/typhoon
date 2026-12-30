@@ -202,13 +202,23 @@ fn test_who_else_may_reflect() {
     t.check_lines(diags(d), expected, "only where no such code is");
 }
 
+# The type that stands for a type parameter, which there always is without a limit.
+fn opaque_type(c: Checker, name: str, bounds: list<int>) -> int {
+    let ty = traits_defs.opaque_param(c, name, bounds);
+    if ty is None {
+        t.fail("there is no limit");
+        return types_defs.TYPE_ERROR;
+    }
+    return ty;
+}
+
 # An instance is as hidden as its template. A type parameter is not hidden, and neither is what
 # the compiler writes.
 fn test_other_types() {
     let d = modules();
     let c = d.checker;
     let boxed = c.instantiate_class("other.Box", [types_defs.TYPE_INT], spot(d, "there"));
-    let param = traits_defs.opaque_param(c, "Own", []);
+    let param = opaque_type(c, "Own", []);
     for ty in [boxed, param] {
         match c.types.get(ty) {
             TypeKind.Struct(id) => {

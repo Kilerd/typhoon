@@ -1,0 +1,713 @@
+# Self-tests of what a hunt finds, `sema.query_hunt`: every meaning of a name, wherever it is.
+
+import std.env;
+
+import ast.types.Ident;
+import sema.mod_tests_support as tests;
+import sema.query_hunt;
+import sema.query_hunt.Hunt;
+import sema.query_hunt_tests_support as support;
+import sema.query_notes;
+
+const GEO: str = "pub struct Point { a: int }\npub fn make() -> Point { return Point(a=1); }\n";
+
+# One spelling for everything that can have a name.
+fn test_kinds() {
+    let _ = support.check("fields, parameters and variables", [
+            "struct P { x: int }",
+            "fn f(x: int) -> int { return x; }",
+            "union U { V(x: int), W }",
+            "fn main() {",
+            "    let x = f(x=1);",
+            "    let mut p = P(x=x);",
+            "    p.x = x + p.x;",
+            "    p.x += x;",
+            "    print(f\"{x} {p.x}\");",
+            "    match U.V(x=2) { U.V(x=y) => { print(y); }, U.W => {} }",
+            "}",
+            "fn g(p: P) -> list<int> { return [x for x in [p.x] if x > 0]; }",
+        ], [], ["x"], [
+            "1:12 x -> 1:12",
+            "2:6 x -> 2:6",
+            "2:30 x -> 2:6",
+            "3:13 x -> 3:13",
+            "5:9 x -> 5:9",
+            "5:15 x -> 2:6",
+            "6:19 x -> 1:12",
+            "6:21 x -> 5:9",
+            "7:7 x -> 1:12",
+            "7:11 x -> 5:9",
+            "7:17 x -> 1:12",
+            "8:7 x -> 1:12",
+            "8:12 x -> 5:9",
+            "9:14 x -> 5:9",
+            "9:20 x -> 1:12",
+            "10:15 x -> 3:13",
+            "10:26 x -> 3:13",
+            "12:35 x -> 12:41",
+            "12:41 x -> 12:41",
+            "12:49 x -> 1:12",
+            "12:55 x -> 12:41",
+        ]);
+}
+
+fn test_items() {
+    let _ = support.check("items and members", [
+            "trait Show { fn show(self) -> int; }",
+            "struct S { n: int }",
+            "impl Show for S { fn show(self) -> int { return self.n; } }",
+            "impl S { fn new() -> Self { return Self(n=1); } }",
+            "enum Color { Red, Blue }",
+            "const LIMIT: int = 3;",
+            "@link(\"c\")",
+            "extern libc { fn abs(x: c_int) -> c_int; }",
+            "fn call<T: Show>(it: T) -> int { return it.show(); }",
+            "fn main() {",
+            "    print(call(S.new()), Color.Red == Color.Blue, LIMIT, libc.abs(1));",
+            "}",
+        ], [], ["Show", "show", "S", "Self", "new", "Color", "Red", "LIMIT", "libc", "abs", "call", "T"], [
+            "1:7 Show -> 1:7",
+            "1:17 show -> 1:17",
+            "2:8 S -> 2:8",
+            "3:6 Show -> 1:7",
+            "3:15 S -> 2:8",
+            "3:22 show -> 3:22",
+            "4:6 S -> 2:8",
+            "4:13 new -> 4:13",
+            "4:22 Self -> 2:8",
+            "4:36 Self -> 2:8",
+            "5:6 Color -> 5:6",
+            "5:14 Red -> 5:14",
+            "6:7 LIMIT -> 6:7",
+            "8:8 libc -> 8:8",
+            "8:18 abs -> 8:18",
+            "9:4 call -> 9:4",
+            "9:9 T -> 9:9",
+            "9:12 Show -> 1:7",
+            "9:22 T -> 9:9",
+            "9:44 show -> 1:17",
+            "9:44 show -> 3:22",
+            "11:11 call -> 9:4",
+            "11:16 S -> 2:8",
+            "11:18 new -> 4:13",
+            "11:26 Color -> 5:6",
+            "11:32 Red -> 5:14",
+            "11:39 Color -> 5:6",
+            "11:51 LIMIT -> 6:7",
+            "11:58 libc -> 8:8",
+            "11:63 abs -> 8:18",
+        ]);
+}
+
+# A name that an `import` binds goes through that, unless something else has the name there.
+fn test_imports() {
+    let geo = [("geo.ty", GEO)];
+    let names = ["geo", "Point", "make", "Spot", "m"];
+    let _ = support.check("ways to a declaration", [
+            "import geo;",
+            "import geo.Point;",
+            "import geo.Point as Spot;",
+            "import geo as m;",
+            "import geo.make as make;",
+            "fn f(Spot: int) -> int { return Spot; }",
+            "fn main() {",
+            "    let a: Point = m.make();",
+            "    let b: Spot = Point(a=1);",
+            "    let c: geo.Point = make();",
+            "    print(a.a, b.a, c.a, f(1));",
+            "}",
+        ], geo, names, [
+            "1:8 geo -> geo.ty:1:1",
+            "1:8 geo -> geo.ty:1:1 by 1:8",
+            "2:8 geo -> geo.ty:1:1",
+            "2:12 Point -> geo.ty:1:12",
+            "2:12 Point -> geo.ty:1:12 by 2:12",
+            "3:8 geo -> geo.ty:1:1",
+            "3:12 Point -> geo.ty:1:12",
+            "3:21 Spot -> geo.ty:1:12 by 3:21",
+            "4:8 geo -> geo.ty:1:1",
+            "4:15 m -> geo.ty:1:1 by 4:15",
+            "5:8 geo -> geo.ty:1:1",
+            "5:12 make -> geo.ty:2:8",
+            "5:20 make -> geo.ty:2:8 by 5:20",
+            "6:6 Spot -> 6:6",
+            "6:33 Spot -> 6:6",
+            "8:12 Point -> geo.ty:1:12 by 2:12",
+            "8:20 m -> geo.ty:1:1 by 4:15",
+            "8:22 make -> geo.ty:2:8",
+            "9:12 Spot -> geo.ty:1:12 by 3:21",
+            "9:19 Point -> geo.ty:1:12 by 2:12",
+            "10:12 geo -> geo.ty:1:1 by 1:8",
+            "10:16 Point -> geo.ty:1:12",
+            "10:24 make -> geo.ty:2:8 by 5:20",
+            "geo.ty:1:12 Point -> geo.ty:1:12",
+            "geo.ty:2:8 make -> geo.ty:2:8",
+            "geo.ty:2:18 Point -> geo.ty:1:12",
+            "geo.ty:2:33 Point -> geo.ty:1:12",
+        ]);
+}
+
+fn test_directories() {
+    let _ = support.check("modules in directories", [
+            "import geo.sub.area as size;",
+            "import geo.sub;",
+            "import std.json.quote;",
+            "import std.json;",
+            "fn main() { print(size(), sub.area(), quote(\"a\"), json.quote(\"b\")); }",
+        ], [("geo/sub.ty", "pub fn area() -> int { return 1; }")], ["geo", "sub", "area", "size", "std", "json"], [
+            "1:8 geo -> =directory geo",
+            "1:12 sub -> geo/sub.ty:1:1",
+            "1:16 area -> geo/sub.ty:1:8",
+            "1:24 size -> geo/sub.ty:1:8 by 1:24",
+            "2:8 geo -> =directory geo",
+            "2:12 sub -> geo/sub.ty:1:1",
+            "2:12 sub -> geo/sub.ty:1:1 by 2:12",
+            "3:8 std -> =directory std",
+            "3:12 json -> <std>/json.ty:1:1",
+            "4:8 std -> =directory std",
+            "4:12 json -> <std>/json.ty:1:1",
+            "4:12 json -> <std>/json.ty:1:1 by 4:12",
+            "5:19 size -> geo/sub.ty:1:8 by 1:24",
+            "5:27 sub -> geo/sub.ty:1:1 by 2:12",
+            "5:31 area -> geo/sub.ty:1:8",
+            "5:51 json -> <std>/json.ty:1:1 by 4:12",
+            "geo/sub.ty:1:8 area -> geo/sub.ty:1:8",
+        ]);
+    # What is missing means nothing, though there is a builtin function of that name.
+    let lost = support.hunt([
+            "import geo.Nothing as N;",
+            "import geo.Nobody as abs;",
+            "fn f(n: N) { abs(1); print(abs); }",
+        ], [("geo.ty", GEO)], ["Nothing", "N", "abs", "print"]);
+    tests.check_lines(lost.lines(), ["3:22 print -> =fn print"], "an `import` of nothing");
+}
+
+# What has no source is told apart, and so is the way to it.
+fn test_natives() {
+    let _ = support.check("functions of modules without a source", [
+            "import std.io as sio;",
+            "import std.io.write_err as emit;",
+            "fn main() { sio.write_err(\"a\"); emit(\"b\"); print(\"c\"); }",
+        ], [], ["std", "io", "sio", "write_err", "emit", "print"], [
+            "1:8 std -> =directory std",
+            "1:12 io -> =module std.io",
+            "1:18 sio -> =module std.io by 1:18",
+            "2:8 std -> =directory std",
+            "2:12 io -> =module std.io",
+            "2:15 write_err -> =std.io.write_err",
+            "2:28 emit -> =std.io.write_err by 2:28",
+            "3:13 sio -> =module std.io by 1:18",
+            "3:17 write_err -> =std.io.write_err",
+            "3:33 emit -> =std.io.write_err by 2:28",
+            "3:44 print -> =fn print",
+        ]);
+    let _ = support.check("types", [
+            "import std.process.Command;",
+            "import std.process;",
+            "@derive(Eq)",
+            "struct S { a: int, b: list<int> | None }",
+            "fn f(s: S, t: tuple<int, str>, d: Command) -> Result<None, str> {",
+            "    let _ = process.command(\"ls\").args([]);",
+            "    print(s == s, int(1.0), int.parse(\"1\"), (3).__lt__(4), t.__eq__(t));",
+            "    return Ok(None);",
+            "}",
+        ], [], [
+            "Command", "process", "command", "args", "Eq", "int", "list", "tuple", "str", "Result", "parse", "__lt__",
+            "__eq__",
+        ], [
+            "1:12 process -> =module std.process",
+            "1:20 Command -> =type std.process.Command",
+            "1:20 Command -> =type std.process.Command by 1:20",
+            "2:12 process -> =module std.process",
+            "2:12 process -> =module std.process by 2:12",
+            "3:9 Eq -> =trait Eq",
+            "4:15 int -> =type int",
+            "4:23 list -> =type list",
+            "4:28 int -> =type int",
+            "5:15 tuple -> =type tuple",
+            "5:21 int -> =type int",
+            "5:26 str -> =type str",
+            "5:35 Command -> =type std.process.Command by 1:20",
+            "5:47 Result -> =type Result",
+            "5:60 str -> =type str",
+            "6:13 process -> =module std.process by 2:12",
+            "6:21 command -> =std.process.command",
+            "6:35 args -> =std.process.Command.args",
+            "7:19 int -> =fn int",
+            "7:29 int -> =type int",
+            "7:33 parse -> =int.parse",
+            "7:49 __lt__ -> =int.__lt__",
+            "7:62 __eq__ -> =tuple.__eq__",
+        ]);
+}
+
+fn test_native_members() {
+    let _ = support.check("members", [
+            "enum Color: int { Red = 1 }",
+            "enum Size { Big }",
+            "fn main() {",
+            "    let mut xs = [1];",
+            "    xs.append(2);",
+            "    print({1: 2}.get(1), {1}, \"a\".upper(), 1.5.to_bits(), xs.pop());",
+            "    print(Color.Red.name, Size.Big.name, Color.values(), Color.from_value(1), Color.Red.value);",
+            "    match (1, 2) { (_, 2) => {}, _ => {} }",
+            "}",
+        ], [], ["append", "get", "upper", "to_bits", "pop", "name", "values", "from_value", "value", "_"], [
+            "5:8 append -> =list.append",
+            "6:18 get -> =dict.get",
+            "6:35 upper -> =str.upper",
+            "6:48 to_bits -> =float.to_bits",
+            "6:62 pop -> =list.pop",
+            "7:21 name -> =enum.name of 1:6",
+            "7:36 name -> =enum.name of 2:6",
+            "7:48 values -> =enum.values of 1:6",
+            "7:64 from_value -> =enum.from_value of 1:6",
+            "7:89 value -> =enum.value of 1:6",
+            "8:21 _ -> =wildcard",
+            "8:34 _ -> =wildcard",
+        ]);
+    # A list has no `sort`, whatever is given to it, but it has an `append`.
+    let wrong = support.hunt(["fn main() { let xs = [1]; xs.sort(); xs.append(); }"], [], ["sort", "append"]);
+    tests.check_lines(wrong.lines(), ["1:41 append -> =list.append"], "what a list has");
+}
+
+# A place means something else in every instance, and all of it counts.
+fn test_instances() {
+    let types = [
+        "struct S { n: int }",
+        "impl S { fn startswith(self, part: str) -> bool { return True; } }",
+        "fn test<T>(x: T) -> bool { return x.startswith(\"a\"); }",
+    ];
+    let _ = support.check("a method of one's own and a builtin one", types + [
+            "fn main() { print(test(S(n=1)), test(\"ab\")); }",
+        ], [], ["startswith"], [
+            "2:13 startswith -> 2:13",
+            "3:37 startswith -> 2:13",
+            "3:37 startswith -> =str.startswith",
+        ]);
+    let _ = support.check("two builtin ones", types + [
+            "fn main() { print(test(\"ab\"), test(bytes()), test(\"cd\")); }",
+        ], [], ["startswith"], [
+            "2:13 startswith -> 2:13",
+            "3:37 startswith -> =str.startswith",
+            "3:37 startswith -> =bytes.startswith",
+        ]);
+    let _ = support.check("fields and a property", [
+            "struct A { name: str }",
+            "struct B<T> { name: T }",
+            "enum C { Red }",
+            "fn show<T>(x: T) { print(x.name); }",
+            "fn main() { show(A(name=\"a\")); show(B(name=1)); show(B(name=\"b\")); show(C.Red); }",
+        ], [], ["name"], [
+            "1:12 name -> 1:12",
+            "2:15 name -> 2:15",
+            "4:28 name -> 1:12",
+            "4:28 name -> 2:15",
+            "4:28 name -> =enum.name of 3:6",
+            "5:20 name -> 1:12",
+            "5:39 name -> 2:15",
+            "5:56 name -> 2:15",
+        ]);
+    let _ = support.check("steps of a loop at compile time", [
+            "struct P { x: int, y: int }",
+            "fn sum<T>(p: T) -> int {",
+            "    let mut n = 0;",
+            "    const for f in @fields(T) { let v = @field(p, f); n += v; print(f.name, f.index); }",
+            "    return n;",
+            "}",
+            "fn main() { print(sum(P(x=1, y=2))); }",
+        ], [], ["f", "v", "name", "index", "T"], [
+            "2:8 T -> 2:8",
+            "2:14 T -> 2:8",
+            "4:15 f -> 4:15",
+            "4:28 T -> 2:8",
+            "4:37 v -> 4:37",
+            "4:51 f -> 4:15",
+            "4:60 v -> 4:37",
+            "4:69 f -> 4:15",
+            "4:71 name -> =descriptor.name of 4:15",
+            "4:77 f -> 4:15",
+            "4:79 index -> =descriptor.index of 4:15",
+        ]);
+}
+
+fn all_kinds_file() -> str {
+    return "\n".join([
+            "pub const MAX: int = 3;",
+            "pub fn id<T>(x: T) -> T { return x; }",
+            "pub union Opt<T> { Some(T), Nil }",
+            "pub union Shape { Dot, Box(int) }",
+            "pub trait Show { fn show(self) -> int; }",
+            "@link(\"c\")",
+            "pub extern libc { fn abs(n: c_int) -> c_int; }",
+            "",
+        ]);
+}
+
+# Wherever the checker takes a name for an item, it is known by which `import`: by none for one
+# of the same module.
+fn all_names() -> list<str> {
+    return ["MAX", "id", "Opt", "Shape", "Show", "libc", "M", "I", "O", "H", "W", "L", "own", "exit", "stop"];
+}
+
+fn test_ways() {
+    let file = [("all.ty", all_kinds_file())];
+    let _ = support.check("without another name", [
+            "import all.MAX;",
+            "import all.id;",
+            "import all.Opt;",
+            "import all.Shape;",
+            "import all.Show;",
+            "import all.libc;",
+            "const own: int = MAX + 1;",
+            "struct S { n: int }",
+            "impl Show for S { fn show(self) -> int { return own; } }",
+            "fn f<T: Show>(x: T, o: Opt<int>, s: Shape) -> int {",
+            "    match o { Opt.Some(_) => {}, Opt.Nil => {} }",
+            "    match s { Shape.Dot => {}, _ => {} }",
+            "    return id<int>(MAX) + id(1) + libc.abs(2);",
+            "}",
+            "fn main() { print(f(S(n=1), Opt.Some(1), Shape.Dot)); }",
+        ], file, all_names(), [
+            "1:12 MAX -> all.ty:1:11",
+            "1:12 MAX -> all.ty:1:11 by 1:12",
+            "2:12 id -> all.ty:2:8",
+            "2:12 id -> all.ty:2:8 by 2:12",
+            "3:12 Opt -> all.ty:3:11",
+            "3:12 Opt -> all.ty:3:11 by 3:12",
+            "4:12 Shape -> all.ty:4:11",
+            "4:12 Shape -> all.ty:4:11 by 4:12",
+            "5:12 Show -> all.ty:5:11",
+            "5:12 Show -> all.ty:5:11 by 5:12",
+            "6:12 libc -> all.ty:7:12",
+            "6:12 libc -> all.ty:7:12 by 6:12",
+            "7:7 own -> 7:7",
+            "7:18 MAX -> all.ty:1:11 by 1:12",
+            "9:6 Show -> all.ty:5:11 by 5:12",
+            "9:49 own -> 7:7",
+            "10:9 Show -> all.ty:5:11 by 5:12",
+            "10:24 Opt -> all.ty:3:11 by 3:12",
+            "10:37 Shape -> all.ty:4:11 by 4:12",
+            "11:15 Opt -> all.ty:3:11 by 3:12",
+            "11:34 Opt -> all.ty:3:11 by 3:12",
+            "12:15 Shape -> all.ty:4:11 by 4:12",
+            "13:12 id -> all.ty:2:8 by 2:12",
+            "13:20 MAX -> all.ty:1:11 by 1:12",
+            "13:27 id -> all.ty:2:8 by 2:12",
+            "13:35 libc -> all.ty:7:12 by 6:12",
+            "15:29 Opt -> all.ty:3:11 by 3:12",
+            "15:42 Shape -> all.ty:4:11 by 4:12",
+            "all.ty:1:11 MAX -> all.ty:1:11",
+            "all.ty:2:8 id -> all.ty:2:8",
+            "all.ty:3:11 Opt -> all.ty:3:11",
+            "all.ty:4:11 Shape -> all.ty:4:11",
+            "all.ty:5:11 Show -> all.ty:5:11",
+            "all.ty:7:12 libc -> all.ty:7:12",
+        ]);
+}
+
+fn test_other_names() {
+    let file = [("all.ty", all_kinds_file())];
+    let _ = support.check("with another name", [
+            "import all.MAX as M;",
+            "import all.id as I;",
+            "import all.Opt as O;",
+            "import all.Shape as H;",
+            "import all.Show as W;",
+            "import all.libc as L;",
+            "import std.process.exit as stop;",
+            "const own: int = M + 1;",
+            "struct S { n: int }",
+            "impl W for S { fn show(self) -> int { return own; } }",
+            "fn f<T: W>(x: T, o: O<int>, s: H) -> int {",
+            "    match o { O.Some(_) => {}, O.Nil => {} }",
+            "    match s { H.Dot => {}, _ => {} }",
+            "    return I<int>(M) + I(1) + L.abs(2);",
+            "}",
+            "fn main() { print(f(S(n=1), O.Some(1), H.Dot)); stop(1); }",
+        ], file, all_names(), [
+            "1:12 MAX -> all.ty:1:11",
+            "1:19 M -> all.ty:1:11 by 1:19",
+            "2:12 id -> all.ty:2:8",
+            "2:18 I -> all.ty:2:8 by 2:18",
+            "3:12 Opt -> all.ty:3:11",
+            "3:19 O -> all.ty:3:11 by 3:19",
+            "4:12 Shape -> all.ty:4:11",
+            "4:21 H -> all.ty:4:11 by 4:21",
+            "5:12 Show -> all.ty:5:11",
+            "5:20 W -> all.ty:5:11 by 5:20",
+            "6:12 libc -> all.ty:7:12",
+            "6:20 L -> all.ty:7:12 by 6:20",
+            "7:20 exit -> =std.process.exit",
+            "7:28 stop -> =std.process.exit by 7:28",
+            "8:7 own -> 8:7",
+            "8:18 M -> all.ty:1:11 by 1:19",
+            "10:6 W -> all.ty:5:11 by 5:20",
+            "10:46 own -> 8:7",
+            "11:9 W -> all.ty:5:11 by 5:20",
+            "11:21 O -> all.ty:3:11 by 3:19",
+            "11:32 H -> all.ty:4:11 by 4:21",
+            "12:15 O -> all.ty:3:11 by 3:19",
+            "12:32 O -> all.ty:3:11 by 3:19",
+            "13:15 H -> all.ty:4:11 by 4:21",
+            "14:12 I -> all.ty:2:8 by 2:18",
+            "14:19 M -> all.ty:1:11 by 1:19",
+            "14:24 I -> all.ty:2:8 by 2:18",
+            "14:31 L -> all.ty:7:12 by 6:20",
+            "16:29 O -> all.ty:3:11 by 3:19",
+            "16:40 H -> all.ty:4:11 by 4:21",
+            "16:49 stop -> =std.process.exit by 7:28",
+            "all.ty:1:11 MAX -> all.ty:1:11",
+            "all.ty:2:8 id -> all.ty:2:8",
+            "all.ty:3:11 Opt -> all.ty:3:11",
+            "all.ty:4:11 Shape -> all.ty:4:11",
+            "all.ty:5:11 Show -> all.ty:5:11",
+            "all.ty:7:12 libc -> all.ty:7:12",
+        ]);
+}
+
+fn test_same_names() {
+    let file = [("all.ty", all_kinds_file())];
+    let _ = support.check("a function that is called like one of a module", [
+            "fn exit(n: int) { print(n); }",
+            "fn main() { exit(1); }",
+        ], [], ["exit"], [
+            "1:4 exit -> 1:4",
+            "2:13 exit -> 1:4",
+        ]);
+    # Two that bind the name that is there already.
+    let _ = support.check("the same name again", [
+            "import all as all;",
+            "import all.MAX as MAX;",
+            "fn main() { print(MAX, all.MAX); }",
+        ], file, ["all", "MAX"], [
+            "1:8 all -> all.ty:1:1",
+            "1:15 all -> all.ty:1:1 by 1:15",
+            "2:8 all -> all.ty:1:1",
+            "2:12 MAX -> all.ty:1:11",
+            "2:19 MAX -> all.ty:1:11 by 2:19",
+            "3:19 MAX -> all.ty:1:11 by 2:19",
+            "3:24 all -> all.ty:1:1 by 1:15",
+            "3:28 MAX -> all.ty:1:11",
+            "all.ty:1:11 MAX -> all.ty:1:11",
+        ]);
+}
+
+# The name in a `@derive` that fails is a use of what it means all the same.
+fn test_failed_derives() {
+    let geo = [("geo.ty", "pub trait Draw { fn draw(self); }\n")];
+    let own = support.hunt(["trait Draw { fn draw(self); }", "@derive(Draw)", "struct S { n: int }"], [], ["Draw"]);
+    tests.check_lines(own.lines(), ["1:7 Draw -> 1:7", "2:9 Draw -> 1:7"], "a trait of this module");
+    let plain = support.hunt(["import geo.Draw;", "@derive(Draw)", "struct S { n: int }"], geo, ["Draw"]);
+    tests.check_lines(plain.lines(), [
+            "1:12 Draw -> geo.ty:1:11",
+            "1:12 Draw -> geo.ty:1:11 by 1:12",
+            "2:9 Draw -> geo.ty:1:11 by 1:12",
+            "geo.ty:1:11 Draw -> geo.ty:1:11",
+        ], "a trait of another one");
+    let other = support.hunt(["import geo.Draw as D;", "@derive(D)", "struct S { n: int }"], geo, ["Draw", "D"]);
+    tests.check_lines(other.lines(), [
+            "1:12 Draw -> geo.ty:1:11",
+            "1:20 D -> geo.ty:1:11 by 1:20",
+            "2:9 D -> geo.ty:1:11 by 1:20",
+            "geo.ty:1:11 Draw -> geo.ty:1:11",
+        ], "and with another name");
+    for found in [own, plain, other] {
+        tests.check_true(len(found.said) == 1 and "cannot be derived" in found.said[0], f"it fails: {found.said}");
+    }
+}
+
+# What the checker makes up is not there: the variable of a mistake, and the functions that no
+# source has.
+fn test_made_up() {
+    let lost = support.hunt(["fn main() { x = 1; print(x); let y = z; print(y); }"], [], ["x", "y", "z"]);
+    tests.check_lines(lost.lines(), ["1:34 y -> 1:34", "1:47 y -> 1:34"], "a name that nobody has declared");
+    let _ = support.check("derived methods", [
+            "@derive(Eq, Ord, Repr)",
+            "struct P { x: int }",
+            "fn main() { print(P(x=1) < P(x=2)); }",
+        ], [], ["x", "self", "other"], [
+            "2:12 x -> 2:12",
+            "3:21 x -> 2:12",
+            "3:30 x -> 2:12",
+        ]);
+}
+
+# The place of the first `mark` in `text`, which is that of `main.ty`.
+fn place_in(text: str, mark: str) -> int {
+    return query_hunt.place((0, text.find(mark), 0));
+}
+
+# An `import` binds a name to one thing. What is told to be another one is not meant by it, and
+# the first of two parameters is the one that a keyword means.
+fn test_other_meanings() {
+    let text = "import geo;\nimport geo.Point;\nfn main() {}\n";
+    let program = support.hunt_files([("main.ty", text), ("geo.ty", GEO)], Hunt.of_names(["Point", "geo"]));
+    let c = program.checker;
+    let point = Ident.new("Point", (0, text.find("Point"), text.find("Point") + 5));
+    let geo = Ident.new("geo", (0, 7, 10));
+    program.hunt.hits = [];
+    program.hunt.seen = set();
+    c.note_item(point, "geo.make");
+    c.note_item(point, "geo.Point");
+    c.note_module(geo, 0);
+    c.note_module(geo, 1);
+    tests.check_lines(program.lines(), [
+            "1:8 geo -> 1:1",
+            "1:8 geo -> geo.ty:1:1 by 1:8",
+            "2:12 Point -> geo.ty:2:8",
+            "2:12 Point -> geo.ty:1:12 by 2:12",
+        ], "what an `import` binds, and something else");
+    let twice = support.hunt(["fn f(a: int, a: int) {}", "fn main() { f(a=1); }"], [], ["a"]);
+    tests.check_lines(twice.lines(), ["1:6 a -> 1:6", "1:14 a -> 1:14", "2:15 a -> 1:6"], "a parameter that is there twice");
+}
+
+# One place alone, which has all of its meanings.
+fn test_one_place() {
+    let main = [
+        "struct A { name: str }",
+        "struct B { name: str }",
+        "fn show<T>(x: T) { print(x.name); }",
+        "fn main() { show(A(name=\"a\")); show(B(name=\"b\")); }",
+    ];
+    let text = tests.text(main);
+    let found = support.hunt_files([("main.ty", text)], Hunt.of_place(place_in(text, "x.name") + 2));
+    tests.check_lines(found.lines(), ["3:28 name -> 1:12", "3:28 name -> 2:12"], "a field of two types");
+    let inside = support.hunt_files([("main.ty", text)], Hunt.of_place(place_in(text, "x.name") + 3));
+    tests.check_lines(inside.lines(), [], "no name begins there");
+    # `geo.Point` is one name to the checker, but not in the source.
+    let qualified = "import geo;\nfn f(p: geo.Point) {}\n";
+    let module = Hunt.of_place(place_in(qualified, "geo.Point"));
+    let first = support.hunt_files([("main.ty", qualified), ("geo.ty", GEO)], module);
+    tests.check_lines(first.lines(), ["2:9 geo -> geo.ty:1:1 by 1:8"], "a part of a name");
+    # An `impl` says nothing about the methods when it is not asked for any.
+    let of_trait = tests.text(["trait T { fn f(self); }", "struct S { n: int }", "impl T for S { fn f(self) {} }"]);
+    let method = support.hunt_files([("main.ty", of_trait)], Hunt.of_place(place_in(of_trait, "f(self) {}")));
+    tests.check_lines(method.lines(), ["3:19 f -> 3:19"], "a method");
+    tests.check_true(len(method.hunt.links) == 0 and len(method.hunt.in_impls) == 0, "and nothing about the trait");
+}
+
+# Only some meanings, and the names that an `import` gives them.
+fn test_chosen() {
+    let main = [
+        "import geo.Point as Spot;",
+        "import geo.make as Other;",
+        "struct Mine { a: int }",
+        "fn main() { print(Mine(a=1).a, Spot(a=2).a, Other().a); }",
+    ];
+    let files = [("main.ty", tests.text(main)), ("geo.ty", GEO)];
+    let hunt = Hunt.of_names(["Point", "a"]);
+    let field = query_hunt.place((1, GEO.find("a: int"), 0));
+    let point = query_hunt.place((1, GEO.find("Point"), 0));
+    hunt.only.add(field);
+    hunt.only.add(point);
+    hunt.aliased.add(point);
+    tests.check_lines(support.hunt_files(files, hunt).lines(), [
+            "1:12 Point -> geo.ty:1:12",
+            "1:21 Spot -> geo.ty:1:12 by 1:21",
+            "4:32 Spot -> geo.ty:1:12 by 1:21",
+            "4:37 a -> geo.ty:1:20",
+            "4:42 a -> geo.ty:1:20",
+            "4:53 a -> geo.ty:1:20",
+            "geo.ty:1:12 Point -> geo.ty:1:12",
+            "geo.ty:1:20 a -> geo.ty:1:20",
+            "geo.ty:2:18 Point -> geo.ty:1:12",
+            "geo.ty:2:33 Point -> geo.ty:1:12",
+            "geo.ty:2:39 a -> geo.ty:1:20",
+        ], "two meanings");
+    let other = Hunt.of_names(["Point"]);
+    other.aliased.add(point);
+    let names = [line.split(" ")[1] for line in support.hunt_files(files, other).lines()];
+    tests.check_true("Spot" in names and "Other" not in names, f"only what is another name for it: {names}");
+    # A module can have another name as well.
+    let module = Hunt.of_names(["geo"]);
+    module.aliased.add(query_hunt.place((1, 0, 0)));
+    let of_module = [("main.ty", "import geo as g;\nfn main() { print(g.make().a); }\n"), ("geo.ty", GEO)];
+    tests.check_lines(support.hunt_files(of_module, module).lines(), [
+            "1:8 geo -> geo.ty:1:1",
+            "1:15 g -> geo.ty:1:1 by 1:15",
+            "2:19 g -> geo.ty:1:1 by 1:15",
+        ], "a module");
+}
+
+fn links_of(found: support.Hunted) -> list<str> {
+    let places = [f"{found.place(link[0])} is {found.place(link[1])}" for link in found.hunt.links];
+    return places + [f"{found.place(at)} in an impl" for at in found.hunt.in_impls];
+}
+
+# Which method of an `impl` is which one of the trait, and which is written in one and is none.
+fn test_families() {
+    let draw = [("paint.ty", "pub trait Draw { fn draw(self) -> int { return 1; } }\npub trait Other { fn draw(self) -> int; }\n")];
+    let all = support.hunt([
+            "import paint.Draw;",
+            "import paint.Other;",
+            "struct A { n: int }",
+            "union B { V }",
+            "struct C<T> { v: T }",
+            "enum D { V }",
+            "impl Draw for A { fn draw(self) -> int { return 2; } }",
+            "impl Other for B { fn draw(self) -> int { return 3; } }",
+            "impl<T> Draw for C<T> { fn draw(self) -> int { return 4; } }",
+            "impl Draw for D { }",
+            "impl D { fn drawn(self) { } }",
+            "fn main() { print(A(n=1).draw(), B.V.draw(), C(v=1).draw(), D.V.draw()); }",
+        ], draw, ["draw"]);
+    tests.check_lines(all.said, [], "families are right");
+    tests.check_lines(links_of(all), [
+            "7:22 is paint.ty:1:21",
+            "8:23 is paint.ty:2:22",
+            "9:28 is paint.ty:1:21",
+            "7:22 in an impl",
+            "8:23 in an impl",
+            "9:28 in an impl",
+        ], "methods and those of the traits");
+    tests.check_lines(all.lines(), [
+            "7:22 draw -> 7:22",
+            "8:23 draw -> 8:23",
+            "9:28 draw -> 9:28",
+            "12:26 draw -> 7:22",
+            "12:38 draw -> 8:23",
+            "12:53 draw -> 9:28",
+            "12:65 draw -> paint.ty:1:21",
+            "paint.ty:1:21 draw -> paint.ty:1:21",
+            "paint.ty:2:22 draw -> paint.ty:2:22",
+        ], "and their uses");
+    # A trait that is built in has no declaration, and an `impl` with a mistake is none.
+    let none = support.hunt([
+            "struct A { n: int } struct B { n: int } impl B { fn f(self) {} } impl T for B { fn f(self) {} }",
+            "trait T { fn f(self); }",
+            "impl Eq for A { fn __eq__(self, other: Self) -> bool { return True; } }",
+            "impl Nothing for A { fn f(self) {} }",
+            "impl T for Nobody { fn f(self) {} }",
+            "impl T for A { fn f(self) {} fn g(self) {} }",
+            "impl T for A { fn f(self) {} }",
+        ], [], ["__eq__", "f", "g"]);
+    tests.check_lines(links_of(none), [
+            "6:19 is 2:14",
+            "1:84 in an impl",
+            "4:25 in an impl",
+            "5:24 in an impl",
+            "6:19 in an impl",
+            "6:33 in an impl",
+            "7:19 in an impl",
+        ], "what is no method of the trait");
+}
+
+pub fn run() {
+    test_kinds();
+    test_items();
+    test_imports();
+    test_directories();
+    test_natives();
+    test_native_members();
+    test_instances();
+    test_ways();
+    test_other_names();
+    test_same_names();
+    test_failed_derives();
+    test_made_up();
+    test_other_meanings();
+    test_one_place();
+    test_chosen();
+    test_families();
+}

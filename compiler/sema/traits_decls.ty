@@ -46,6 +46,9 @@ impl TraitRecords for Checker {
             ));
         }
         for item in module.items {
+            if self.types.is_spent() {
+                return;
+            }
             match item {
                 Item.Trait(decl) => { self.declare_trait(decl); }
                 _ => {}

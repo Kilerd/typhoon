@@ -79,7 +79,7 @@ impl ProtocolCalls for Checker {
             value = unary_operator(self, builtin, recv, name, span);
         }
         if value is not None {
-            self.note_builtin(name);
+            self.note_operator(name, recv.ty);
             return value;
         }
         let found = self.types.name(recv.ty);

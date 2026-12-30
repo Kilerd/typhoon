@@ -1,0 +1,325 @@
+# Self-tests of the language server: edits that give a name another spelling, and whether the files
+# can take them, as the disk is at that moment.
+
+import std.fs;
+
+import lsp.edits.Edits;
+import lsp.tests_play.Play;
+import lsp.tests_play.all_told;
+import lsp.tests_play.start;
+import lsp.tests_support.Files;
+import lsp.tests_support.check_int;
+import lsp.tests_support.check_text;
+import lsp.tests_support.check_true;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import lsp.tests_tasks.answer_of;
+import lsp.tests_tasks.ask_rename;
+import lsp.tests_tasks.renamed;
+import lsp.tests_tasks.show_renamed;
+
+const A: str = "fn aa() {}\nfn main() { aa(); }\n";
+const B: str = "fn bb() {}\nfn main() { bb(); }\n";
+const OF_A: str = "a.ty 1:4 aa\na.ty 2:13 aa";
+const MOVED: str = "! link.ty now leads to another file; try again";
+
+# Edits next to each other, at both ends of a text, and with a name that is longer or shorter.
+fn test_back() {
+    let text = "ab,ab.ab é ab";
+    for name in ["x", "yz", "longer"] {
+        let edits = Edits.new("ab", name);
+        edits.add("/a", text, [0, 3, 6, 12]);
+        let after = edits.files["/a"].after;
+        check_text(after, text.replace("ab", name), f"with {name}");
+        check_int(edits.length_after(text.byte_len(), 4), after.byte_len(), f"how long it is with {name}");
+        check_true(edits.is_sound(), "each edit is one of the old name");
+        # Every byte goes back to where it came from, and a new name to where the old one began.
+        let grown = name.byte_len() - 2;
+        let mut last = 0;
+        for at in range(after.byte_len() + 1) {
+            let mut expected = at;
+            for i in range(4) {
+                let start = [0, 3, 6, 12][i] + i * grown;
+                if start <= at {
+                    expected = if at < start + name.byte_len() { [0, 3, 6, 12][i] } else { at - (i + 1) * grown };
+                }
+            }
+            check_int(edits.back("/a", at), expected, f"byte {at} with {name}");
+            check_true(expected >= last, "what comes later came later before");
+            last = expected;
+        }
+        check_int(edits.back("/b", 7), 7, "a file without edits");
+    }
+    for starts in [[1], [3, 0], [0, 1], [0, 0], [12, 13], [11], []] {
+        let edits = Edits.new("ab", "x");
+        edits.add("/a", "ab,ab.ab é ab", []);
+        edits.files["/a"].starts = starts;
+        check_true(not edits.is_sound(), f"there is no such name at {starts}");
+    }
+}
+
+# Two files that do not know each other, of which `link.ty` leads to the second one.
+fn two_files(files: Files, first: str, second: str) -> Result<Play, str> {
+    files.write("a.ty", A)?;
+    files.write("b.ty", B)?;
+    lead(files, "b.ty")?;
+    let play = start(files, []);
+    play.put("a.ty", 1, first);
+    play.put("link.ty", 1, second);
+    want_text(renamed(play, "a.ty", "fn |aa", "cc"), OF_A, "nothing has moved")?;
+    return Ok(play);
+}
+
+# Lets `link.ty` lead to `target`, and tells nobody.
+fn lead(files: Files, target: str) -> Result<None, str> {
+    let _ = fs.remove_file(files.path("link.ty"));
+    return files.link("link.ty", target);
+}
+
+fn ask(play: Play) -> str {
+    return renamed(play, "a.ty", "fn |aa", "cc");
+}
+
+# A window shows the text of one file and would save it to another one.
+fn a_link_that_moves(files: Files) -> Result<None, str> {
+    let two = "! a.ty is open in more than one window";
+    # It leads to the file that is to change, and has the same text, or an older one.
+    for text in [A, B] {
+        let play = two_files(files, A, text)?;
+        play.put("a.ty", 2, A);
+        lead(files, "a.ty")?;
+        want_text(ask(play), MOVED, "the first time")?;
+        want_text(ask(play), two, "when that is known")?;
+    }
+    # Its text is the newer one.
+    let play = two_files(files, A, B)?;
+    lead(files, "a.ty")?;
+    want_text(ask(play), MOVED, "with a newer text")?;
+    want_text(ask(play), "! another window has newer text of this file", "when that is known")?;
+    # It leads to another file.
+    files.write("c.ty", "fn main() {}\n")?;
+    let play = two_files(files, A, B)?;
+    lead(files, "c.ty")?;
+    want_text(renamed(play, "a.ty", "fn |aa", "aa"), "", "which does not matter without an edit")?;
+    want_text(ask(play), MOVED, "to a file that nobody has asked about")?;
+    want_text(ask(play), OF_A, "and then it is that file")?;
+    # Nobody can tell where it leads.
+    let play = two_files(files, A, B)?;
+    lead(files, "link.ty")?;
+    let unknown = "! cannot tell which file link.ty is";
+    want_text(ask(play), unknown, "to itself")?;
+    want_text(ask(play), unknown, "that stays so")?;
+    lead(files, "b.ty")?;
+    want_text(ask(play), OF_A, "until it leads somewhere")?;
+    # It is gone.
+    let play = two_files(files, A, B)?;
+    files.remove("link.ty")?;
+    want_text(ask(play), MOVED, "without the link")?;
+    return want_text(ask(play), OF_A, "then it is a new file");
+}
+
+# Two links lead somewhere else, and nobody can tell where the first one does. The other one is not
+# asked about then, but what was refused is the only sign that something has moved.
+fn two_links_that_move(files: Files) -> Result<None, str> {
+    files.make(["one/", "two/"])?;
+    let program = "import part;\nfn main() { part.f(); }\n";
+    files.write("one/part.ty", "pub fn f() {}\n")?;
+    files.write("one/c.ty", program)?;
+    files.write("two/c.ty", program)?;
+    for is_first_lost in [True, False] {
+        let _ = fs.remove_file(files.path("second.ty"));
+        files.link("second.ty", "one/c.ty")?;
+        let play = two_files(files, A, B)?;
+        play.put("link.ty", 2, program);
+        play.put("second.ty", 2, program);
+        want_text(ask(play), OF_A, "both lead somewhere")?;
+        let before = play.session.docs.by_uri[play.uri("second.ty")].key;
+        want_text(f"{before}", files.path("one/c.ty"), "where it leads")?;
+        let (lost, moved) = if is_first_lost { ("link.ty", "second.ty") } else { ("second.ty", "link.ty") };
+        for name in [lost, moved] {
+            let _ = fs.remove_file(files.path(name));
+        }
+        files.link(lost, lost)?;
+        files.link(moved, "two/c.ty")?;
+        let why = if is_first_lost {
+            "! cannot tell which file link.ty is"
+        } else {
+            MOVED
+        };
+        want_text(ask(play), why, "the first one is in the way")?;
+        let now = play.session.docs.by_uri[play.uri(moved)].key;
+        want_text(f"{now}", files.path("two/c.ty"), f"where {moved} leads now")?;
+        let known = all_told(play);
+        want(f"{moved}@2: 0:7 cannot find module" in known, f"what is wrong there: {known}")?;
+        want_text(ask(play), f"! cannot tell which file {lost} is", "that stays so")?;
+    }
+    return Ok(None);
+}
+
+# A link that leads out of the folder, where nothing may be read or written.
+fn a_link_that_leaves(files: Files) -> Result<None, str> {
+    files.make(["work/", "out.ty = fn main() {}"])?;
+    let inner = Files(root=files.path("work"));
+    let play = two_files(inner, A, B)?;
+    lead(inner, "../out.ty")?;
+    want_text(ask(play), MOVED, "out of the folder")?;
+    want_text(ask(play), MOVED, "it stays the file that it was")?;
+    # A document that was no file when it was opened stays alone.
+    lead(inner, "link.ty")?;
+    let play = start(inner, []);
+    play.put("a.ty", 1, A);
+    play.put("link.ty", 1, B);
+    let unknown = "! cannot tell which file link.ty is";
+    want_text(ask(play), unknown, "it leads to itself")?;
+    want_text(renamed(play, "link.ty", "fn |bb", "cc"), "! it is not known which file this is", "asked there")?;
+    lead(inner, "b.ty")?;
+    want_text(ask(play), unknown, "it was opened before")?;
+    play.session.close(play.uri("link.ty"), 0);
+    play.put("link.ty", 1, B);
+    return want_text(ask(play), OF_A, "it is opened again");
+}
+
+# What other documents may be, without being in the way.
+fn other_documents(files: Files) -> Result<None, str> {
+    let play = two_files(files, A, B)?;
+    files.write("other.ty", B)?;
+    play.put("other.ty", 1, B);
+    play.put("new.ty", 1, "fn main() {}\n");
+    play.put("nowhere/new.ty", 1, "fn main() {}\n");
+    play.session.open("untitled:Untitled-1", 1, A, False, 0);
+    play.session.open("typhoon-std:///std/json.ty", 1, "", False, 0);
+    want_text(ask(play), OF_A, "documents that are not saved, and some that are no files")?;
+    files.remove("other.ty")?;
+    want_text(ask(play), OF_A, "without the file of another document")?;
+    # A document that is no file changes itself alone.
+    let untitled = "untitled:Untitled-1";
+    want_text(renamed(play, untitled, "fn |aa", "cc"), OF_A.replace("a.ty", untitled), "one that is no file")?;
+    # The file that is to change was never saved, or was removed.
+    want_text(renamed(play, "other.ty", "fn |bb", "cc"), "other.ty 1:4 bb\nother.ty 2:13 bb", "without its file")?;
+    play.put("new.ty", 2, B);
+    want_text(renamed(play, "new.ty", "fn |bb", "cc"), "new.ty 1:4 bb\nnew.ty 2:13 bb", "a new document")?;
+    # A link that leads to nothing is no file, and nobody knows what it will be.
+    files.remove("b.ty")?;
+    want_text(ask(play), MOVED, "a link to nothing")?;
+    let in_the_way = "! cannot tell whether link.ty is the same file: a symbolic link is in the way";
+    want_text(ask(play), in_the_way, "it is asked about itself")?;
+    let said = OF_A.replace("a.ty", untitled);
+    return want_text(renamed(play, untitled, "fn |aa", "cc"), said, "which does not matter without a file");
+}
+
+# The same file at two paths. An editor would change the one, and show the other one as it was.
+fn two_paths(files: Files) -> Result<None, str> {
+    let lib = "pub fn aa() {}\n";
+    files.make(["one/", "two/"])?;
+    files.write("one/lib.ty", lib)?;
+    files.hard_link("one/lib.ty", "two/lib.ty")?;
+    let main = "import lib;\nfn main() { lib.aa(); }\n";
+    files.write("one/main.ty", main)?;
+    files.write("two/main.ty", main)?;
+    files.write("a.ty", A)?;
+    let play = start(files, ["one/main.ty", "two/main.ty"]);
+    play.put("one/main.ty", 1, main);
+    let loaded = "! one/lib.ty can also be reached as two/lib.ty";
+    want_text(renamed(play, "one/main.ty", ".|aa", "cc"), loaded, "another program has the other path")?;
+    let play = start(files, ["one/main.ty"]);
+    play.put("one/main.ty", 1, main);
+    let all = "one/lib.ty 1:8 aa\none/main.ty 2:17 aa";
+    want_text(renamed(play, "one/main.ty", ".|aa", "cc"), all, "nobody has the other path")?;
+    play.put("two/lib.ty", 1, lib);
+    want_text(renamed(play, "one/main.ty", ".|aa", "cc"), loaded, "a document has the other path")?;
+    play.put("one/lib.ty", 1, lib);
+    want_text(renamed(play, "one/lib.ty", "fn |aa", "cc"), loaded, "both are open")?;
+    want_text(renamed(play, "two/lib.ty", "fn |aa", "cc"), "! two/lib.ty can also be reached as one/lib.ty", "asked in the other one")?;
+    # A file that is not open has to be there.
+    let edits = Edits.new("aa", "cc");
+    edits.add(files.path("gone.ty"), A, [3, 23]);
+    let obstacle = edits.obstacle(play.session.docs, {});
+    if obstacle is None { return Err("a file that is gone is not in the way"); }
+    want_text(obstacle.why, "gone.ty is not there any more", "a file that is gone")?;
+    # What is at the other path is no file.
+    files.remove("two/lib.ty")?;
+    files.make_dir("two/lib.ty")?;
+    let unknown = "! cannot tell whether two/lib.ty is the same file: it is not a regular file";
+    return want_text(renamed(play, "one/lib.ty", "fn |aa", "cc"), unknown, "a directory");
+}
+
+# With versions the client can find out that a document has changed since. The files are in the
+# order of their names, and those that are not open have no version.
+fn versions(files: Files) -> Result<None, str> {
+    let main = "import lib;\nfn main() { lib.aa(); lib.aa(); }\n";
+    files.write("lib.ty", "pub fn aa() {}\n")?;
+    files.write("main.ty", main)?;
+    files.write("abc.ty", main)?;
+    let play = start(files, ["main.ty", "abc.ty"]);
+    play.put("main.ty", 7, main);
+    play.session.open(play.uri("abc.ty"), None, main, False, 0);
+    ask_rename(play, "main.ty", ".|aa", "bb", True);
+    let said = "abc.ty@null\nabc.ty 2:17 aa\nabc.ty 2:27 aa\nlib.ty@-\nlib.ty 1:8 aa\nmain.ty@7\nmain.ty 2:17 aa\nmain.ty 2:27 aa";
+    want_text(show_renamed(play, answer_of(play), "bb").replace("@null", "@-"), said.replace("@null", "@-"), "with versions")?;
+    ask_rename(play, "main.ty", ".|aa", "aa", True);
+    let session = play.session;
+    while not session.tasks.is_empty() {
+        let _ = session.step_task(0);
+    }
+    want_text(session.outbox.pop(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"documentChanges\":[]}}", "no edits with versions")?;
+    ask_rename(play, "main.ty", ".|aa", "aa", False);
+    while not session.tasks.is_empty() {
+        let _ = session.step_task(0);
+    }
+    want_text(session.outbox.pop(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"changes\":{}}}", "no edits without")?;
+    # An editor may write a URI in its own way, and it gets that back.
+    let own = play.uri("abc.ty").replace("abc", "%61bc");
+    session.close(play.uri("abc.ty"), 0);
+    session.open(own, 1, main, False, 0);
+    let odd = renamed(play, "main.ty", ".|aa", "bb");
+    return want(odd.startswith("%61bc.ty 2:17 aa\n%61bc.ty 2:27 aa\nlib.ty"), odd);
+}
+
+# What the client would have told is found out once, and only after the answer.
+fn found_out_once(files: Files) -> Result<None, str> {
+    let play = two_files(files, A, B.replace("bb()", "bb(nobody)"))?;
+    lead(files, "a.ty")?;
+    ask_rename(play, "a.ty", "fn |aa", "cc", False);
+    let session = play.session;
+    session.outbox.clear();
+    while not session.tasks.is_empty() {
+        let _ = session.step_task(0);
+    }
+    want("now leads to another file" in session.outbox[0], "the answer comes first")?;
+    want(len(session.outbox) > 1, "the file has other diagnostics now")?;
+    let key = session.docs.by_uri[play.uri("link.ty")].key;
+    want_text(f"{key}", files.path("a.ty"), "which file it is now")?;
+    want(session.jobs.first_dirty() is not None, "everything is to be checked again")?;
+    return Ok(None);
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return a_link_that_moves(files); }
+        1 => { return a_link_that_leaves(files); }
+        2 => { return other_documents(files); }
+        3 => { return two_paths(files); }
+        4 => { return versions(files); }
+        5 => { return two_links_that_move(files); }
+        _ => { return found_out_once(files); }
+    }
+}
+
+pub fn run_lsp_edits_self_test() {
+    test_back();
+    let labels = [
+        "a link that leads to another file",
+        "a link out of the folder",
+        "documents that are not in the way",
+        "one file at two paths",
+        "edits with versions",
+        "two links that lead to other files",
+        "a move that nobody has told",
+    ];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}
