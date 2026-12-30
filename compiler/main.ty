@@ -19,6 +19,10 @@ import loader.tests as loader_tests;
 import lsp.change_tests;
 import lsp.completion_blank_tests;
 import lsp.completion_context_tests;
+import lsp.completion_edit_tests;
+import lsp.completion_file_tests;
+import lsp.completion_import_tests;
+import lsp.completion_tests;
 import lsp.definition_tests;
 import lsp.edits_tests;
 import lsp.json_tests;
@@ -557,14 +561,18 @@ fn run_self_test() {
     edits_tests.run_lsp_edits_self_test();
     trial_tests.run_lsp_trial_self_test();
     completion_context_tests.run();
-    mend_tests.run();
     scope_tests.run();
     completion_blank_tests.run();
+    completion_tests.run();
+    completion_edit_tests.run();
+    completion_file_tests.run();
     # The heap stays as large as it once was, and under GC stress everything after that takes up
     # to four times as long. So those that need the most come last.
     query_tests.run_query_self_test();
     type_room_tests.run();
     s1b_tests.run_s1b_self_test();
+    mend_tests.run();
+    completion_import_tests.run();
     print("bootstrap self-test ok");
 }
 

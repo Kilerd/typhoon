@@ -36,7 +36,7 @@ pub fn place_in(play: Play, name: str, mark: str) -> Position {
 pub fn ask_uses(play: Play, name: str, mark: str, with_declaration: bool, with_std: bool, id: int = 1) {
     let asked = TaskWork.References(References.new(with_declaration, with_std));
     let task = Task.new(RequestId.Num(id), uri_of(play, name), place_in(play, name, mark), asked);
-    play.session.tasks.add(task, None, play.session.outbox);
+    play.session.tasks.add(task, None, play.session.outbox, 0);
 }
 
 # Does steps until the first request is at `stage`, and has not begun with that. With each step the
@@ -161,7 +161,7 @@ pub fn uses(play: Play, name: str, mark: str) -> str {
 pub fn ask_rename(play: Play, name: str, mark: str, new_name: str, with_versions: bool, id: int = 1) {
     let asked = TaskWork.Rename(Rename.new(new_name, with_versions));
     let task = Task.new(RequestId.Num(id), uri_of(play, name), place_in(play, name, mark), asked);
-    play.session.tasks.add(task, rename_rules.bad_name(new_name), play.session.outbox);
+    play.session.tasks.add(task, rename_rules.bad_name(new_name), play.session.outbox, 0);
 }
 
 # Adds the edits of one file, each as in `show_place`, and with the new text if that is not

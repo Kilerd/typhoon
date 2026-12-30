@@ -58,11 +58,19 @@ impl Found {
 }
 
 # The file that `document` is, of the files at `paths`, which are the `ids` and have the
-# `texts`, or `None` if it has another text by now, where every place would be wrong. A document
-# of the standard library is no file in the editor, so it goes by its name. A file can be there
-# twice, under two names: then it is the one that is called like the document, or else the
-# first.
+# `texts`, or `None` if it has another text by now, where every place would be wrong.
 pub fn file_among(paths: list<str>, ids: list<str | None>, texts: list<str>, document: Document) -> int | None {
+    let file = named_among(paths, ids, document);
+    if file is None {
+        return None;
+    }
+    return if texts[file] == document.text { file } else { None };
+}
+
+# The same whatever text it has. A document of the standard library is no file in the editor,
+# so it goes by its name. A file can be there twice, under two names: then it is the one that
+# is called like the document, or else the first.
+pub fn named_among(paths: list<str>, ids: list<str | None>, document: Document) -> int | None {
     let std = uris.std_name(document.uri);
     let mut best = -1;
     for file in range(len(ids)) {
@@ -72,10 +80,7 @@ pub fn file_among(paths: list<str>, ids: list<str | None>, texts: list<str>, doc
             best = file;
         }
     }
-    if best < 0 {
-        return None;
-    }
-    return if texts[best] == document.text { best } else { None };
+    return if best < 0 { None } else { best };
 }
 
 impl Snapshot {

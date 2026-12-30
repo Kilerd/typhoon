@@ -1,0 +1,243 @@
+# Self-tests of what can be written in the path of an `import`, `lsp.completion_imports`.
+
+import loader.disk.ProjectDisk;
+import lsp.completion_imports as imports;
+import lsp.completion_imports.Level;
+import lsp.completion_imports.Search;
+import lsp.completion_items.Candidates;
+import lsp.tests_completion.alone;
+import lsp.tests_completion.told_in;
+import lsp.tests_completion.told_in_file;
+import lsp.tests_play.Play;
+import lsp.tests_play.start;
+import lsp.tests_play.start_in;
+import lsp.tests_support.Files;
+import lsp.tests_support.check_text;
+import lsp.tests_support.finish;
+import lsp.tests_support.new_files;
+import lsp.tests_support.run_tool;
+import lsp.tests_support.want;
+import lsp.tests_support.want_text;
+import stdsrc.mod.StdSources;
+
+# Checks what there is at the mark in each of these, in the file `name`.
+fn check_all(play: Play, name: str, cases: list<tuple<str, str>>) -> Result<None, str> {
+    for one in cases {
+        let (marked, expected) = one;
+        let told = told_in_file(play, name, marked);
+        want_text(told.text(), expected, f"what is in {repr(marked)}")?;
+        want_text(told.said[:13], "completion, 0", "nothing is loaded")?;
+    }
+    return Ok(None);
+}
+
+fn no_files() {
+    let play = alone();
+    let cases = [
+        ("import █", "std"),
+        ("import st█d.fs;", "std"),
+        ("import std.█", "env fs http io json net process signal time"),
+        ("import std.json.█", "JsonWriter quote"),
+        ("import std.time.█", "monotonic monotonic_ns time time_ns"),
+        ("import std.net.█", "PollEvent Poller TcpListener TcpStream connect listen poller"),
+        ("import std.nothing.█", ""),
+        ("import other.█", ""),
+        ("import std.fs █", ""),
+        ("import std.fs as █", ""),
+        ("import std.fs; █", "const enum extern fn impl import pub struct trait union"),
+        ("import a.█b", ""),
+    ];
+    for one in cases {
+        let (marked, expected) = one;
+        check_text(told_in(play, marked).text(), expected, f"what is in {repr(marked)}");
+    }
+    check_text(told_in(play, "import std.time.█").about("time"), "3 fn time() -> float", "a function");
+    check_text(told_in(play, "import std.█").about("fs"), "9 -", "a module");
+    check_text(told_in(play, "import std.json.█").about("JsonWriter"), "22 struct JsonWriter", "a type");
+}
+
+const UNIT: str = "pub fn one(a: int) {}\nfn two() {}\npub struct Three {}\n";
+
+# Modules, directories, and those that are both.
+fn on_disk(files: Files) -> Result<None, str> {
+    files.make([
+            f"only.ty = {UNIT}",
+            "dir/inner.ty = pub fn f() {}",
+            f"both.ty = {UNIT}",
+            "both/more.ty = pub fn f() {}",
+            "both/deep/last.ty = pub fn f() {}",
+            "broken.ty = pub fn one() {}\nfn (\npub fn three() {}\n",
+            "no-name.ty = pub fn f() {}",
+            "match.ty = pub fn f() {}",
+            "Repr.ty = pub fn f() {}",
+            "text.txt = nothing",
+            "1a.ty = pub fn f() {}",
+            ".ty = pub fn f() {}",
+            "plain = pub fn f() {}",
+            "odd.ty/",
+            "no-dir/",
+            "empty/",
+        ])?;
+    let play = start(files, ["main.ty"]);
+    check_all(play, "main.ty", [
+            ("import █", "both broken dir empty only std"),
+            ("import on█ly.one;", "both broken dir empty only std"),
+            ("import only.█", "Three one"),
+            ("import only.one.█", ""),
+            ("import dir.█", "inner"),
+            ("import both.█", "Three deep more one"),
+            ("import both.deep.█", "last"),
+            ("import both.deep.last.█", "f"),
+            ("import both.nothing.last.█", ""),
+            ("import empty.█", ""),
+            ("import broken.█", "one three"),
+            ("import main.█;\npub fn here() {}", ""),
+            ("import plain.█", ""),
+            ("import odd.█", ""),
+            ("import only.a.b.c.d.e.f.g.█", ""),
+        ])?;
+    want_text(told_in_file(play, "main.ty", "import █").about("both"), "9 -", "what is both is a module")?;
+    want_text(told_in_file(play, "main.ty", "import █").about("dir"), "19 -", "a directory")?;
+    want_text(told_in_file(play, "main.ty", "import only.█").about("one"), "3 fn one(a: int)", "a function")?;
+    # From the directory of the program, wherever the document is.
+    files.write("main.ty", "import dir.inner;\nfn main() {}\n")?;
+    let other = start(files, ["main.ty"]);
+    other.put("dir/inner.ty", 1, "pub fn f() {}\n");
+    let _ = other.told();
+    check_all(other, "dir/inner.ty", [("import █", "both broken dir empty main only std"), ("import dir.█", "")])?;
+    # That of a file on its own is where its imports were found last.
+    let single = start(files, []);
+    check_all(single, "dir/inner.ty", [("import █", "std …"), ("import std.fs.r█", STD_FS)])?;
+    single.put("dir/inner.ty", 1, "import only;\n");
+    let _ = single.told();
+    return check_all(single, "dir/inner.ty", [("import █", "both broken dir empty main only std")]);
+}
+
+const STD_FS: str = "canonicalize create_dir_all exists is_dir is_file list_dir make_temp_dir read_bytes read_text remove_dir_all remove_file write_bytes write_text";
+
+# What a program below `root` can read.
+fn files_of(play: Play, root: str) -> imports.Files {
+    return imports.Files(
+        disk=ProjectDisk.new(root),
+        opened=play.session.docs.texts,
+        own=play.files.path("main.ty"),
+        std_sources=StdSources.production(),
+    );
+}
+
+# Files that are open and not on disk, or that have another text there.
+fn opened(files: Files) -> Result<None, str> {
+    files.make(["a.ty = pub fn old() {}", "dir/b.ty = pub fn f() {}"])?;
+    let play = start(files, ["main.ty"]);
+    play.put("a.ty", 1, "pub fn new() {}\n");
+    play.put("dir/c.ty", 1, "pub fn c() {}\n");
+    play.put("late/d.ty", 1, "pub fn d() {}\n");
+    play.put("late/more/e.ty", 1, "pub fn e() {}\n");
+    check_all(play, "main.ty", [
+            ("import █", "a dir late std"),
+            ("import a.█", "new"),
+            ("import dir.█", "b c"),
+            ("import dir.c.█", "c"),
+            ("import late.█", "d more"),
+            ("import late.d.█", "d"),
+            ("import late.more.e.█", "e"),
+            ("import late.more.nothing.█", ""),
+        ])?;
+    # A directory that is gone since the one above was listed, and yet a file in it is open.
+    let search = Search(files=files_of(play, files.root), found=Candidates.new([]), is_partial=False);
+    let late = files.path("late");
+    want(len(search.entries(Level(dir=late, key=late, is_on_disk=False))) == 2, "what is open")?;
+    want(not search.is_partial, "nobody has asked the disk")?;
+    want(len(search.entries(Level(dir=late, key=late, is_on_disk=True))) == 2, "what is open still")?;
+    return want(search.is_partial, "there may have been more");
+}
+
+# Links that lead somewhere, nowhere, and out of the project.
+fn links(files: Files) -> Result<None, str> {
+    files.make([
+            "in/real/a.ty = pub fn a() {}",
+            "in/link -> real",
+            "in/other.ty -> real/a.ty",
+            "out/b.ty = pub fn b() {}",
+        ])?;
+    let play = start_in(files, ["in"], ["main.ty"], True);
+    check_all(play, "in/main.ty", [
+            ("import █", "link other real std"),
+            ("import link.█", "a"),
+            ("import link.a.█", "a"),
+            ("import other.█", "a"),
+        ])?;
+    files.link("in/away", "../out")?;
+    let away = told_in_file(play, "in/main.ty", "import █");
+    want(away.is_incomplete or not away.has("away"), "a link that leaves the project")?;
+    let found = Candidates.new([]);
+    imports.complete(found, files_of(play, files.path("in")), files.path("in/away"), []);
+    want(found.is_incomplete and found.count() == 1, "nothing but `std` where nobody may look")?;
+    want(not told_in_file(play, "in/main.ty", "import away.█").has("b"), "nothing out of the project")?;
+    for path in ["out/b.ty", "in/away/b.ty"] {
+        let read = ProjectDisk.new(files.path("in")).read_at_most(files.path(path), 100);
+        want(read is Err, f"{path} is not in the project")?;
+    }
+    files.remove("in/away")?;
+    files.link("in/broken", "nowhere")?;
+    want_text(told_in_file(play, "in/main.ty", "import █").text(), "link other real std …", "a broken link")?;
+    want_text(told_in_file(play, "in/main.ty", "import broken.█").text(), "…", "what is behind it")?;
+    want_text(told_in_file(play, "in/main.ty", "import link.█").text(), "a", "what is next to it")?;
+    files.remove("in/broken")?;
+    files.link("in/broken.ty", "nowhere.ty")?;
+    let read = told_in_file(play, "in/main.ty", "import broken.█");
+    return want_text(read.text(), "…", "a module that is a broken link");
+}
+
+# `count` times `letter`.
+fn repeated(letter: str, count: int) -> str {
+    let mut text = letter;
+    while text.byte_len() < count {
+        text += text;
+    }
+    return text[:count];
+}
+
+# No more than 4 MiB of a module is read, and none of it if the editor has the file.
+fn large(files: Files) -> Result<None, str> {
+    let most = imports.MAX_MODULE;
+    let begin = "pub fn first() {}\n#";
+    let end = "\npub fn last() {}\n";
+    let full = begin + repeated("x", most - begin.byte_len() - end.byte_len()) + end;
+    files.write("full.ty", full)?;
+    files.write("over.ty", full + "\n")?;
+    let huge = files.path("huge.ty");
+    run_tool("dd", ["if=/dev/zero", f"of={huge}", "bs=1", "count=1", "seek=5368709119"])?;
+    files.link("link.ty", "huge.ty")?;
+    files.link("whole.ty", "full.ty")?;
+    let play = start(files, ["main.ty"]);
+    check_all(play, "main.ty", [
+            ("import full.█", "first last"),
+            ("import whole.█", "first last"),
+            ("import over.█", "…"),
+            ("import huge.█", "…"),
+            ("import link.█", "…"),
+        ])?;
+    play.session.docs.texts[play.files.path("huge.ty")] = "pub fn small() {}\n";
+    check_all(play, "main.ty", [("import huge.█", "small"), ("import link.█", "small")])?;
+    play.session.docs.texts[play.files.path("full.ty")] = full + "\n";
+    return check_all(play, "main.ty", [("import full.█", "…")]);
+}
+
+fn with_files(files: Files, test: int) -> Result<None, str> {
+    match test {
+        0 => { return on_disk(files); }
+        1 => { return opened(files); }
+        2 => { return links(files); }
+        _ => { return large(files); }
+    }
+}
+
+pub fn run() {
+    no_files();
+    let labels = ["modules on disk", "modules that are open", "links to modules", "large modules"];
+    for i in range(len(labels)) {
+        let files = new_files(labels[i]);
+        finish(files, with_files(files, i), labels[i]);
+    }
+}

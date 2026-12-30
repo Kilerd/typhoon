@@ -5,6 +5,7 @@ import std.time;
 
 import lsp.answer;
 import lsp.answer.Answer;
+import lsp.completion.Completion;
 import lsp.definition;
 import lsp.documents.Document;
 import lsp.formatting;
@@ -57,6 +58,7 @@ struct Server {
     with_markdown: bool
     with_document_changes: bool
     outline: Form
+    completion: Completion
     session: Session
     turns: Turns
     # What has been noted already: the same note comes with every check.
@@ -82,6 +84,7 @@ impl Server {
             with_markdown=False,
             with_document_changes=False,
             outline=Form(is_nested=False, kinds=Kinds.new([])),
+            completion=Completion(listed=Kinds.new([])),
             session=no_session(),
             turns=Turns.new(),
             noted=noted,
@@ -210,6 +213,7 @@ impl Server {
             "textDocument/references" => { self.find_references(id, params); }
             "textDocument/prepareRename" => { self.prepare_rename(id, params); }
             "textDocument/rename" => { self.rename(id, params); }
+            "textDocument/completion" => { self.complete(id, params); }
             "workspace/textDocumentContent" => { self.std_text(id, params); }
             _ => {}
         }
@@ -250,6 +254,7 @@ impl Server {
         self.with_markdown = given.with_markdown;
         self.with_document_changes = given.with_document_changes;
         self.outline = given.outline;
+        self.completion = given.completion;
         self.session = Session.new(given.folders, given.project, given.with_related, given.with_version);
         self.session.notes = given.notes;
         self.session.files_changed(time.monotonic_ns());
@@ -434,8 +439,22 @@ impl Server {
     # Lets a request about a place in a document wait. `wrong` as in `TaskQueue.add`.
     fn let_wait(self, id: RequestId, place: tuple<Document, Position>, asked: TaskWork, wrong: str | None) {
         let task = Task.new(id, place[0].uri, place[1], asked);
-        self.session.tasks.add(task, wrong, self.session.outbox);
+        self.session.tasks.add(task, wrong, self.session.outbox, time.monotonic_ns());
         self.flush();
+    }
+
+    # Asks what can be written at a place. The program has to be read for that.
+    fn complete(self, id: RequestId, params: JsonValue) {
+        let place = self.asked_place(id, params);
+        if place is None {
+            return;
+        }
+        let context = requests.context_in(params);
+        if context is Err {
+            self.refuse(id, context);
+            return;
+        }
+        self.let_wait(id, place, TaskWork.Completion(self.completion), None);
     }
 
     # Asks for the edits that give the name at a place another one, which takes even longer.

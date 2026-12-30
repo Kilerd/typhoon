@@ -1,0 +1,618 @@
+# What can be written at a cursor.
+#
+# It is answered from the files as they are at that moment, in one go: what is there, or how
+# long the answer stays right, is not kept anywhere. Mostly the syntax trees are enough. Only
+# for what comes after the `.` of a value the checker is asked, about the one function that the
+# cursor is in, and it only gets a program without any error in its syntax or its imports: what
+# is wrong elsewhere is taken out first.
+#
+# If something is not known, the list is empty or shorter than it could be, and it says that it
+# is not complete. Then the client asks again once there is another letter.
+
+import ast.items.Item;
+import ast.items.ParsedModule;
+import diag.types as diag_types;
+import diag.types.Diagnostic;
+import loader.disk.ProjectDisk;
+import loader.provider.OverlayProvider;
+import loader.provider.SourceProvider;
+import lsp.analysis.Run;
+import lsp.answer.Answer;
+import lsp.completion_blank.Blanks;
+import lsp.completion_context as context;
+import lsp.completion_context.Cursor;
+import lsp.completion_context.Place;
+import lsp.completion_imports as imports;
+import lsp.completion_imports.Files;
+import lsp.completion_items as items;
+import lsp.completion_items.Candidates;
+import lsp.completion_items.Detail;
+import lsp.completion_items.StandIn;
+import lsp.completion_mend as mending;
+import lsp.completion_mend.Mended;
+import lsp.completion_mend.Usage;
+import lsp.completion_names as names;
+import lsp.completion_names.Left;
+import lsp.completion_names.Names;
+import lsp.completion_scope as scopes;
+import lsp.completion_scope.NameKind;
+import lsp.completion_scope.Scope;
+import lsp.diagnostics.FileTable;
+import lsp.documents.Document;
+import lsp.kinds;
+import lsp.kinds.Kinds;
+import lsp.positions.LineIndex;
+import lsp.positions.Position;
+import lsp.project as projects;
+import lsp.snapshot;
+import lsp.trial.World;
+import lsp.uri as uris;
+import lsp.work.Root;
+import lsp.work.RootKind;
+import parser.mod as parser_mod;
+import parser.state.diag_primary_span;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.query.QueryIndex;
+import sema.query_probe;
+import sema.query_probe.Member;
+import sema.query_probe.Probe;
+import sema.query_probe.ProbeKind;
+import sema.query_probe.ProbeUse;
+import sema.types_core.CHECK_ROOM;
+import sema.types_core.TypeRoom;
+import support.path as path_util;
+
+# So many times a program is loaded for one answer at most.
+pub const MAX_LOADS: int = 4;
+
+# How the name begins that is put where the cursor is. A number follows.
+const NAME: str = "_lsp";
+
+# Of such a number only so many digits count.
+const MAX_DIGITS: int = 9;
+
+# What an answer took, for the log.
+pub struct Effort {
+    loads: int
+    parses: int
+    # Whether the checker was asked.
+    is_checked: bool
+    count: int
+    is_incomplete: bool
+}
+
+impl Effort {
+    pub fn new() -> Self {
+        return Self(loads=0, parses=0, is_checked=False, count=0, is_incomplete=False);
+    }
+
+    pub fn text(self) -> str {
+        let checked = if self.is_checked { "checked" } else { "not checked" };
+        let whole = if self.is_incomplete { "incomplete" } else { "complete" };
+        return f"{self.loads} loads, {self.parses} parses, {checked}, {self.count} names, {whole}";
+    }
+}
+
+# ---- The name at the cursor ----
+
+# The numbers with which a name in one of `texts` goes on after `NAME`, and those that such a
+# number begins with.
+fn numbers_in(texts: list<str>) -> set<str> {
+    let numbers: set<str> = set();
+    for text in texts {
+        if NAME not in text {
+            continue;
+        }
+        let pieces = text.split(NAME);
+        for i in range(1, len(pieces)) {
+            let raw = pieces[i][:MAX_DIGITS].encode();
+            let mut end = 0;
+            while end < len(raw) and end < MAX_DIGITS and raw[end] >= 0x30 and raw[end] <= 0x39 {
+                end += 1;
+                numbers.add(raw[:end].decode_lossy());
+            }
+        }
+    }
+    return numbers;
+}
+
+# A name that is in none of `texts`, not even as a part of another one.
+pub fn free_name(texts: list<str>) -> str {
+    let numbers = numbers_in(texts);
+    let mut number = 0;
+    while f"{number}" in numbers {
+        number += 1;
+    }
+    return f"{NAME}{number}";
+}
+
+# ---- The program ----
+
+# A program that was loaded for an answer.
+pub struct Loaded {
+    run: Run
+    disk: ProjectDisk
+    modules: list<ParsedModule>
+    table: FileTable
+    # The one with the cursor.
+    own: ParsedModule
+}
+
+impl Loaded {
+    fn texts(self) -> list<str> {
+        return [source.text for source in self.run.sources.files];
+    }
+
+    fn module_of(self, file: int) -> ParsedModule | None {
+        for parsed in self.modules {
+            if parsed.file == file {
+                return parsed;
+            }
+        }
+        return None;
+    }
+}
+
+pub struct Search {
+    world: World
+    document: Document
+    # The one that is asked, which is another one than the session has.
+    root: Root
+    # The open files as they count here, by `Document.id()`, and those that something was taken
+    # out of.
+    texts: dict<str, str>
+    # What the document is before the cursor and after it, and the name in between.
+    mended: Mended
+    name: str
+    # What the user has written there up to the cursor.
+    prefix: str
+    blanks: Blanks
+    # The files on disk that something was taken out of, by their paths, as they were.
+    replaced: dict<str, str>
+    effort: Effort
+}
+
+impl Search {
+    # What is changed here is changed for this answer alone.
+    pub fn new(world: World, document: Document, root: Root, mended: Mended, name: str, prefix: str, effort: Effort) -> Self {
+        let texts: dict<str, str> = {};
+        for id in world.docs.texts {
+            texts[id] = world.docs.texts[id];
+        }
+        return Self(
+            world=world,
+            document=document,
+            root=root,
+            texts=texts,
+            mended=mended,
+            name=name,
+            prefix=prefix,
+            blanks=Blanks.new(),
+            replaced={},
+            effort=effort,
+        );
+    }
+
+    fn at(self) -> int {
+        return self.mended.head.byte_len();
+    }
+
+    fn put(self) {
+        self.texts[self.document.id()] = self.mended.head + self.name + self.mended.tail;
+    }
+
+    # Loads the program, or returns `None` if the document is not in it, or if that was done too
+    # often already.
+    fn load(self) -> Loaded | None {
+        if self.effort.loads == MAX_LOADS {
+            return None;
+        }
+        self.effort.loads += 1;
+        let root = self.root;
+        let overlay = OverlayProvider.new(ProjectDisk.new(root.boundary), self.texts);
+        if root.kind == RootKind.File {
+            overlay.pinned[root.logical] = root.own;
+        }
+        let run = Run.new(root, self.texts, SourceProvider.Overlay(overlay), False, self.world.std_sources);
+        let modules = run.load();
+        if modules is Err {
+            return None;
+        }
+        let table = run.table();
+        let paths = [source.name for source in run.sources.files];
+        let file = snapshot.named_among(paths, table.ids, self.document);
+        if file is None {
+            return None;
+        }
+        for parsed in modules {
+            if parsed.file == file {
+                return Loaded(run=run, disk=overlay.disk, modules=modules, table=table, own=parsed);
+            }
+        }
+        return None;
+    }
+
+    # The same for the first time. The program may not have the document any more, since what
+    # leads to it was deleted a moment ago. Then the document is asked about itself.
+    pub fn begin(self) -> Loaded | None {
+        self.put();
+        let loaded = self.load();
+        let own = projects.root_of(self.document);
+        if loaded is not None or own.id == self.root.id {
+            return loaded;
+        }
+        self.root = own;
+        return self.load();
+    }
+
+    # Makes sure that nothing else is called like the name at the cursor.
+    fn rename(self, loaded: Loaded) -> Loaded | None {
+        if self.is_only(loaded) {
+            return loaded;
+        }
+        self.name = free_name(loaded.texts());
+        self.put();
+        return self.load();
+    }
+
+    # Whether the name is where it was put, and nowhere else.
+    fn is_only(self, loaded: Loaded) -> bool {
+        let files = loaded.run.sources.files;
+        if self.name not in loaded.run.sources.text(loaded.own.file) {
+            return False;
+        }
+        for file in range(len(files)) {
+            let text = files[file].text;
+            if self.name not in text {
+                continue;
+            }
+            # One file may be there under two names.
+            if loaded.table.ids[file] != self.document.id() or len(text.split(self.name)) != 2 {
+                return False;
+            }
+        }
+        return True;
+    }
+
+    # Takes out what is wrong in the program, or returns `None`.
+    fn clean(self, first: Loaded) -> Loaded | None {
+        let mut loaded = first;
+        while loaded.run.diags.has_errors() {
+            if not self.blank(loaded) {
+                return None;
+            }
+            let next = self.load();
+            if next is None {
+                return None;
+            }
+            loaded = next;
+        }
+        for path in self.replaced {
+            let text = loaded.disk.read(path);
+            if text is Err {
+                return None;
+            }
+            if text != self.replaced[path] {
+                return None;
+            }
+        }
+        return loaded;
+    }
+
+    # Takes out everything that `loaded` has found, and returns whether that is possible.
+    fn blank(self, loaded: Loaded) -> bool {
+        let files: dict<str, int> = {};
+        let wrong: dict<int, list<Diagnostic>> = {};
+        for diag in loaded.run.diags.items {
+            if not diag.is_error() {
+                continue;
+            }
+            let span = diag_primary_span(diag);
+            if span is None {
+                return False;
+            }
+            let id = loaded.table.ids[span[0]];
+            if id is None {
+                # The standard library is as it should be.
+                return False;
+            }
+            if id not in files {
+                files[id] = span[0];
+                wrong[span[0]] = [];
+            }
+            # The same file under another name has the same errors.
+            if files[id] == span[0] {
+                wrong[span[0]].append(diag);
+            }
+        }
+        for id in files {
+            let file = files[id];
+            let module = loaded.module_of(file);
+            if module is None {
+                return False;
+            }
+            let text = loaded.run.sources.text(file);
+            let keep = if id == self.document.id() { self.at() } else { -1 };
+            let rest = self.blanks.clean(text, module.module, wrong[file], keep);
+            if rest is None {
+                return False;
+            }
+            if id not in self.texts {
+                self.replaced[loaded.run.sources.name(file)] = text;
+            }
+            self.texts[id] = rest;
+        }
+        return True;
+    }
+
+    # What the value before the dot has that can be used as the name is, or `None` if that is not
+    # known.
+    pub fn members(self, first: Loaded, used: ProbeUse) -> Probe | None {
+        let alone = self.rename(first);
+        if alone is None {
+            return None;
+        }
+        let loaded = self.clean(alone);
+        if loaded is None {
+            return None;
+        }
+        # Nothing goes to the checker that is not as it was meant.
+        if loaded.run.diags.has_errors() or not self.is_only(loaded) {
+            return None;
+        }
+        let scope = scopes.scope_at(loaded.own.module, self.at(), None);
+        if scope is None {
+            return None;
+        }
+        if not is_value(scope.kind) {
+            return None;
+        }
+        let place = (loaded.own.file, self.at(), self.at() + self.name.byte_len());
+        let probe = Probe.new(place, used, self.prefix);
+        let index = QueryIndex.probing(loaded.run.sources, probe);
+        let room = TypeRoom.new(CHECK_ROOM);
+        let options = CheckOptions(
+            mode=loaded.run.mode(),
+            needs_main=False,
+            index=index,
+            room=room,
+            only=place,
+        );
+        self.effort.is_checked = True;
+        pipeline.check_for_tools(loaded.modules, self.world.std_sources, loaded.run.diags, options);
+        let is_whole = not room.is_spent and not index.is_cut and probe.is_told();
+        return if is_whole { probe } else { None };
+    }
+}
+
+fn is_value(kind: NameKind) -> bool {
+    return kind == NameKind.Value or kind == NameKind.Statement;
+}
+
+# What is done with the name, by what the source and the tree say, or `None` if that does not
+# fit together.
+fn use_of(mended: Mended, scope: Scope) -> ProbeUse | None {
+    let mut is_called = mended.used == Usage.Call;
+    let mut is_stored = mended.used == Usage.Store;
+    if not mended.is_cut {
+        is_called = is_called or scope.is_called;
+        is_stored = is_stored or scope.is_stored;
+    }
+    if mended.used == Usage.Unclear or is_called and is_stored {
+        return None;
+    }
+    if is_called {
+        return ProbeUse.Call;
+    }
+    return if is_stored { ProbeUse.Store } else { ProbeUse.Read };
+}
+
+# ---- The answer ----
+
+# The header of the block that a method is in, as an item, or `None` if it is in none.
+fn item_of(header: str | None) -> Item | None {
+    if header is None {
+        return None;
+    }
+    let module = parser_mod.parse_module(0, header, diag_types.DiagnosticBag.new());
+    return if len(module.items) == 1 { module.items[0] } else { None };
+}
+
+fn kind_of(kind: ProbeKind) -> int {
+    match kind {
+        ProbeKind.Field => { return kinds.ITEM_FIELD; }
+        ProbeKind.Method => { return kinds.ITEM_METHOD; }
+        ProbeKind.Property => { return kinds.ITEM_PROPERTY; }
+    }
+}
+
+fn detail_of(member: Member) -> Detail {
+    let (at, text) = (member.at, member.detail);
+    if at is not None {
+        return Detail.Function(source=at[0], start=at[1]);
+    }
+    return if text is None { Detail.Nothing } else { Detail.Text(text) };
+}
+
+fn nothing(is_incomplete: bool) -> Candidates {
+    let found = Candidates.new([]);
+    found.is_incomplete = is_incomplete;
+    return found;
+}
+
+# What there is without a tree that has the cursor in it.
+fn without_scope(cursor: Cursor, word: str) -> Candidates {
+    if cursor.is_after_dot() {
+        return nothing(True);
+    }
+    let text = cursor.raw.decode_lossy();
+    let found = Candidates.new([text]);
+    found.is_incomplete = True;
+    found.stand_in = StandIn(source=0, start=cursor.start, end=cursor.start + cursor.name.byte_len(), word=word);
+    names.add_without_scope(found, parser_mod.parse_module(0, text, diag_types.DiagnosticBag.new()));
+    return found;
+}
+
+# What can be written at `cursor`, where the syntax decides. `word` is what is there now.
+pub fn in_code(search: Search, cursor: Cursor, word: str) -> Candidates {
+    let mended = search.mended;
+    let scope = scopes.scope_at(mended.tree, mended.at, item_of(mended.outer));
+    if scope is None {
+        return without_scope(cursor, word);
+    }
+    if scope.kind == NameKind.Declared {
+        return nothing(False);
+    }
+    let loaded = search.begin();
+    if loaded is None {
+        return without_scope(cursor, word);
+    }
+    let texts = loaded.texts();
+    let found = Candidates.new(texts + [mended.source]);
+    let hole = (search.at(), search.at() + search.name.byte_len());
+    found.stand_in = StandIn(source=loaded.own.file, start=hole[0], end=hole[1], word=word);
+    let modules: dict<str, ParsedModule> = {};
+    for parsed in loaded.modules {
+        modules[parsed.path] = parsed;
+    }
+    let there = Names(
+        modules=modules,
+        own=loaded.own,
+        scope=scope,
+        source=len(texts),
+        found=found,
+    );
+    if not cursor.is_after_dot() {
+        there.add_all();
+        # To write something new where there is nothing may take more than that.
+        found.is_incomplete = cursor.is_empty() and not mended.is_plain;
+        return found;
+    }
+    let left = there.left();
+    match left {
+        Left.Value => {}
+        _ => {
+            there.add_after(left);
+            return found;
+        }
+    }
+    if not is_value(scope.kind) {
+        return found;
+    }
+    let used = use_of(mended, scope);
+    if used is None {
+        return nothing(True);
+    }
+    let probe = search.members(loaded, used);
+    if probe is None {
+        return nothing(True);
+    }
+    found.is_incomplete = search.blanks.has_any or probe.count() > query_probe.MAX_SHOWN;
+    for member in probe.shown() {
+        found.add(items.DECLARED, member.name, kind_of(member.kind), detail_of(member));
+    }
+    return found;
+}
+
+# What can come after the names `base` in an `import`.
+pub fn in_import(world: World, document: Document, root: Root, base: list<str>) -> Candidates {
+    let found = Candidates.new([]);
+    let files = Files(
+        disk=ProjectDisk.new(root.boundary),
+        opened=world.docs.texts,
+        own=document.id(),
+        std_sources=world.std_sources,
+    );
+    let mut start: str | None = None;
+    if root.kind != RootKind.Text {
+        start = path_util.parent(root.logical);
+    }
+    if root.kind == RootKind.File {
+        if root.import_dir is not None {
+            start = root.import_dir;
+        } else if len(base) == 0 or base[0] != "std" {
+            # Nobody has looked for the place yet.
+            found.is_incomplete = True;
+        }
+    }
+    imports.complete(found, files, start, base);
+    return found;
+}
+
+# Whether `root`, which is asked, may turn out not to be the one with the document: it is the
+# document's own one, and there is a program of which nobody knows yet what it loads.
+fn may_be_another(world: World, root: Root) -> bool {
+    if root.kind == RootKind.Entry {
+        return False;
+    }
+    for other in world.jobs.all() {
+        if other.kind == RootKind.Entry and other.dirty {
+            return True;
+        }
+    }
+    return False;
+}
+
+pub struct Completion {
+    # What the client knows.
+    listed: Kinds
+}
+
+impl Completion {
+    # Writes what can be written at `position` of `document`, about which `asked` is asked, if
+    # there is a root for it. Returns what that took.
+    pub fn write(self, out: Answer, world: World, document: Document, position: Position, asked: Root | None) -> Effort {
+        let raw = document.text.encode();
+        let lines = LineIndex.new(raw);
+        let at = lines.offset(position);
+        let (start, end) = context.word_at(raw, at);
+        let prefix = raw[start:at].decode_lossy();
+        let effort = Effort.new();
+        let mut found = nothing(False);
+        # Nobody can write into the standard library.
+        if uris.std_name(document.uri) is None {
+            let root = if asked is None { projects.root_of(document) } else { asked.stand_in() };
+            let cursor = Cursor.new(document.text, at, free_name([document.text]));
+            if cursor is not None {
+                found = self.find(world, document, root, cursor, raw[start:end].decode_lossy(), prefix, effort);
+                if may_be_another(world, root) {
+                    found.is_incomplete = True;
+                }
+            }
+        }
+        effort.count = found.count();
+        effort.is_incomplete = items.write(out, found, prefix, self.listed, lines, start, end);
+        return effort;
+    }
+
+    fn find(
+        self,
+        world: World,
+        document: Document,
+        root: Root,
+        cursor: Cursor,
+        word: str,
+        prefix: str,
+        effort: Effort,
+    ) -> Candidates {
+        match cursor.place() {
+            Place.Nowhere => { return nothing(False); }
+            Place.Taken => { return nothing(True); }
+            Place.Words(words) => {
+                let found = nothing(False);
+                found.add_words(items.KEYWORDS, words);
+                return found;
+            }
+            Place.Import(base) => { return in_import(world, document, root, base); }
+            Place.Code => {}
+        }
+        let mended = mending.mend(cursor);
+        if mended is None {
+            return without_scope(cursor, word);
+        }
+        effort.parses = mended.parses;
+        let search = Search.new(world, document, root, mended, cursor.name, prefix, effort);
+        return in_code(search, cursor, word);
+    }
+}
