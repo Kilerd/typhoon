@@ -5,6 +5,7 @@ import std.fs;
 
 import lsp.edits.Edits;
 import lsp.tests_play.Play;
+import lsp.tests_play.all_told;
 import lsp.tests_play.start;
 import lsp.tests_support.Files;
 import lsp.tests_support.check_int;
@@ -117,6 +118,44 @@ fn a_link_that_moves(files: Files) -> Result<None, str> {
     files.remove("link.ty")?;
     want_text(ask(play), MOVED, "without the link")?;
     return want_text(ask(play), OF_A, "then it is a new file");
+}
+
+# Two links lead somewhere else, and nobody can tell where the first one does. The other one is not
+# asked about then, but what was refused is the only sign that something has moved.
+fn two_links_that_move(files: Files) -> Result<None, str> {
+    files.make(["one/", "two/"])?;
+    let program = "import part;\nfn main() { part.f(); }\n";
+    files.write("one/part.ty", "pub fn f() {}\n")?;
+    files.write("one/c.ty", program)?;
+    files.write("two/c.ty", program)?;
+    for is_first_lost in [True, False] {
+        let _ = fs.remove_file(files.path("second.ty"));
+        files.link("second.ty", "one/c.ty")?;
+        let play = two_files(files, A, B)?;
+        play.put("link.ty", 2, program);
+        play.put("second.ty", 2, program);
+        want_text(ask(play), OF_A, "both lead somewhere")?;
+        let before = play.session.docs.by_uri[play.uri("second.ty")].key;
+        want_text(f"{before}", files.path("one/c.ty"), "where it leads")?;
+        let (lost, moved) = if is_first_lost { ("link.ty", "second.ty") } else { ("second.ty", "link.ty") };
+        for name in [lost, moved] {
+            let _ = fs.remove_file(files.path(name));
+        }
+        files.link(lost, lost)?;
+        files.link(moved, "two/c.ty")?;
+        let why = if is_first_lost {
+            "! cannot tell which file link.ty is"
+        } else {
+            MOVED
+        };
+        want_text(ask(play), why, "the first one is in the way")?;
+        let now = play.session.docs.by_uri[play.uri(moved)].key;
+        want_text(f"{now}", files.path("two/c.ty"), f"where {moved} leads now")?;
+        let known = all_told(play);
+        want(f"{moved}@2: 0:7 cannot find module" in known, f"what is wrong there: {known}")?;
+        want_text(ask(play), f"! cannot tell which file {lost} is", "that stays so")?;
+    }
+    return Ok(None);
 }
 
 # A link that leads out of the folder, where nothing may be read or written.
@@ -263,6 +302,7 @@ fn with_files(files: Files, test: int) -> Result<None, str> {
         2 => { return other_documents(files); }
         3 => { return two_paths(files); }
         4 => { return versions(files); }
+        5 => { return two_links_that_move(files); }
         _ => { return found_out_once(files); }
     }
 }
@@ -275,6 +315,7 @@ pub fn run_lsp_edits_self_test() {
         "documents that are not in the way",
         "one file at two paths",
         "edits with versions",
+        "two links that lead to other files",
         "a move that nobody has told",
     ];
     for i in range(len(labels)) {

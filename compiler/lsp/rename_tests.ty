@@ -455,6 +455,7 @@ fn families(files: Files) -> Result<None, str> {
     let one = "import a.A;\nimport draw;\nfn main() { print(A().draw(), draw.show(A())); }\n";
     files.write("one.ty", one)?;
     files.write("two.ty", "import b;\nfn main() { print(b.B().draw()); }\n")?;
+    let both = "import a.A;\nimport b.B;\nimport draw;\nfn each<T>(x: T) -> int { return x.draw(); }\nfn main() { print(each(A()) + each(B()), draw.show(A())); }\n";
     let all = "a.ty 3:22 draw\nb.ty 3:22 draw\ndraw.ty 1:21 draw\ndraw.ty 2:46 draw\none.ty 3:23 draw\ntwo.ty 2:25 draw";
     for entries in [["one.ty", "two.ty"], ["two.ty", "one.ty"]] {
         let play = start(files, entries);
@@ -464,6 +465,11 @@ fn families(files: Files) -> Result<None, str> {
         for asked in [("one.ty", "A().|draw"), ("b.ty", "fn |draw"), ("draw.ty", "fn |draw"), ("draw.ty", "x.|draw")] {
             want_text(renamed(play, asked[0], asked[1], "paint"), all, f"asked in {asked[0]}")?;
         }
+        # Two methods with one name in one place, which belong together by their trait.
+        play.put("one.ty", 2, both);
+        let there = all.replace("one.ty 3:23", "one.ty 4:36");
+        want_text(renamed(play, "one.ty", "x.|draw", "paint"), there, "asked where both are used")?;
+        want_text(renamed(play, "one.ty", "x.|draw", "draw"), "", "the same name there")?;
     }
     # Two methods that are used by one function, but do not belong together.
     let own = "struct A {}\nstruct B {}\nimpl A { fn f(self) {} }\nimpl B { fn f(self) {} }\nfn g<T>(x: T) { x.f(); }\nfn main() { g(A()); g(B()); }\n";
@@ -473,6 +479,9 @@ fn families(files: Files) -> Result<None, str> {
     want_text(renamed(play, "main.ty", "x.|f", "h"), different, "asked where both are used")?;
     let mixed = "! `f` at main.ty:5:19 means different things in different instances";
     want_text(renamed(play, "main.ty", "A { fn |f", "h"), mixed, "asked at one of them")?;
+    # That is no matter of the new name. Of one thing alone nothing changes.
+    want_text(renamed(play, "main.ty", "x.|f", "f"), different, "the same name where both are used")?;
+    want_text(renamed(play, "main.ty", "A { fn |f", "f"), "", "the same name at one of them")?;
 
     # An `impl` that one program takes, and the other one does not, as the trait is another one.
     files.make(["one/", "two/"])?;
@@ -667,6 +676,16 @@ fn prepare_with_changes(files: Files, play: Play) -> Result<None, str> {
     want_text(prepared(play, "part.ty", "fn |f"), "-", "after one check it belongs to another root")?;
     want_text(f"{len(play.session.traces) - before}", "1", "and no other one is checked")?;
     want_text(prepared(play, "part.ty", "fn |f"), "1:8 f", "which is checked the next time")?;
+    # Of a file that nobody can name nothing changes, whatever the name is. A document that is no
+    # file is another matter.
+    let text = "import std.io as sio;\nfn f() { sio.write_err(\"\"); }\nfn main() { f(); }\n";
+    files.link("link.ty", "link.ty")?;
+    play.put("link.ty", 1, text);
+    play.session.open("untitled:Untitled-1", 1, text, False, 0);
+    for sample in [("fn |f", "2:4 f"), ("as |sio", "1:18 sio"), ("|sio.write", "2:10 sio"), ("fn |main", "-")] {
+        want_text(prepared(play, "link.ty", sample[0]), "-", f"{sample[0]} in a link to itself")?;
+        want_text(prepared(play, "untitled:Untitled-1", sample[0]), sample[1], f"{sample[0]} in no file")?;
+    }
     let std = "typhoon-std:///std/json.ty";
     let source = play.session.std_sources.source_of("<std>/json.ty");
     if source is None { return Err("there is no std.json"); }

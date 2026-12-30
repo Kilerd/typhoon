@@ -150,7 +150,8 @@ impl Rename {
             return Progress.Failed(why);
         }
         self.edits = Edits.new(self.old_name, self.new_name);
-        if self.old_name == self.new_name {
+        # Nothing is to change. Only whether several methods are one takes all the programs.
+        if self.old_name == self.new_name and len(self.asked) == 1 {
             self.phase = Phase.Answer;
             return Progress.Going;
         }
@@ -383,6 +384,13 @@ impl Rename {
     # ---- What is to change ----
 
     fn plan(self, world: World) -> Progress {
+        if not self.held.is_one(self.asked) {
+            return Progress.Failed(self.different());
+        }
+        if self.old_name == self.new_name {
+            self.phase = Phase.Answer;
+            return Progress.Going;
+        }
         let why = self.conflict(world);
         if why is not None {
             return Progress.Failed(why);
@@ -425,9 +433,6 @@ impl Rename {
     # Why the uses do not belong together, or `None` if they do.
     fn conflict(self, world: World) -> str | None {
         let family = self.held.family;
-        if not self.held.is_one(self.asked) {
-            return self.different();
-        }
         for member in family {
             if member >= 0 and uris.is_std_name(self.spot(member)[0]) {
                 return f"`{self.old_name}` implements a trait of the standard library";
@@ -537,6 +542,9 @@ impl Rename {
 
 # Whether `found`, a name in `document`, may get another one, as far as its meaning tells.
 pub fn may_begin(found: Found, document: Document) -> bool {
+    if is_unknown(document) {
+        return False;
+    }
     let raw = document.text.encode();
     let (_, start, end) = found.name.span;
     let name = raw[start:end].decode_lossy();
@@ -571,12 +579,17 @@ fn if_none(value: int | None, other: int) -> int {
     return if value is None { other } else { value };
 }
 
+# Whether `document` is of a file, but nobody can tell of which one.
+fn is_unknown(document: Document) -> bool {
+    return document.key is None and uris.is_file(document.uri);
+}
+
 # Why nothing in `document` can be renamed, whatever the program says, or `None`.
 fn foreign(world: World, document: Document) -> str | None {
     if uris.is_std(document.uri) {
         return "the standard library cannot be changed";
     }
-    if document.key is None and uris.is_file(document.uri) {
+    if is_unknown(document) {
         return "it is not known which file this is";
     }
     if world.docs.texts.get(document.id()) != document.text {

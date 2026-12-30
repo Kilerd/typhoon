@@ -232,7 +232,9 @@ fn moved_document(docs: Documents) -> Obstacle | None {
         }
         let key = docs.key_now(document);
         if key is None or document.key is None {
-            return obstacle(f"cannot tell which file {docs.name_of(document)} is");
+            # Documents after this one, which nobody asks about any more, may have moved.
+            let why = f"cannot tell which file {docs.name_of(document)} is";
+            return Obstacle(why=why, has_moved=True);
         }
         # With the same key it is in the same folder as well.
         if key != document.key {
