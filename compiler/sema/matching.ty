@@ -220,6 +220,7 @@ fn patterns_of(c: Checker, parts: MatchParts, ty: int) -> Result<ArmPatterns, To
 # error: as if a statement did not fall through, and as if its arms assigned each local they might
 # assign, so that nothing they might have done is reported again.
 fn too_complex(c: Checker, parts: MatchParts, ctx: Context) -> Checked {
+    c.note_cut();
     c.report_too_complex(parts.keyword, parts.origin);
     c.assume_arms_ran(parts.arms);
     match ctx {

@@ -1,11 +1,15 @@
 # What the checker tells the index of an editor (`sema.query`) while it checks: one method
 # for each kind of name. Without an index, and in code that is only checked for mistakes,
 # they do nothing.
+#
+# An index that hunts for a few names gets more: what has no source is told apart, and it is
+# said by which `import` a name means what it does, see `sema.query_hunt.Hit`.
 
 import ast.items.ImportDecl;
 import ast.items.Param;
 import ast.nodes.Arg;
 import ast.types.Ident;
+import sema.builtin_members;
 import sema.exprs_names;
 import sema.hir_std.StdFn;
 import sema.mod_names;
@@ -14,6 +18,8 @@ import sema.query.Recording;
 import sema.query.Symbol;
 import sema.query.SymbolKind;
 import sema.query.TypeBinder;
+import sema.query_hunt.Hunt;
+import sema.query_hunt.place;
 import sema.query_types;
 import sema.state.Checker;
 import sema.state_fn.BindingKind;
@@ -33,6 +39,7 @@ import sema.types_names;
 pub trait QueryNotes {
     fn record_as(self, what: Recording) -> Recording;
     fn note_item(self, name: Ident, key: str);
+    fn note_item_via(self, name: Ident, key: str, via: int);
     fn note_name(self, name: Ident);
     fn note_type(self, name: Ident);
     fn note_module(self, alias: Ident, module: int);
@@ -50,10 +57,15 @@ pub trait QueryNotes {
     fn note_params(self, args: list<Arg>, params: list<Param>);
     fn note_c_function(self, name: Ident, block: ExternBlockEntry);
     fn note_std(self, name: Ident, func: StdFn);
-    fn note_builtin(self, name: Ident);
+    fn note_implements(self, method: Ident, declared: Ident);
+    fn note_builtin(self, name: Ident, of: str);
+    fn note_enum_builtin(self, name: Ident, enum_id: int);
+    fn note_property(self, name: Ident, descriptor: str);
     fn note_builtin_method(self, name: Ident, of: int);
+    fn note_operator(self, name: Ident, of: int);
     fn note_builtin_type(self, name: Ident);
     fn note_wildcard(self, at: tuple<int, int, int>);
+    fn note_cut(self);
 }
 
 impl QueryNotes for Checker {
@@ -80,17 +92,18 @@ impl QueryNotes for Checker {
     # `name` is a use of the item `key`, or of what is built in, if there is no such item.
     fn note_item(self, name: Ident, key: str) {
         let index = index_for(self, name.span);
-        if index is None {
-            return;
+        if index is not None {
+            let via = if index.hunt is None { -1 } else { item_binding(self, name, key) };
+            add_item(self, index, name, key, via);
         }
-        let known = index.with_key(key);
-        if known is not None {
-            index.add_use(name.span, known, None);
-            return;
-        }
-        let symbol = undeclared(self, index, name.as_str(), key);
-        if symbol is not None {
-            index.add_use(name.span, symbol, None);
+    }
+
+    # The same for a name that means this by the `import` with the name at the place `via`, or by
+    # none if that is -1. `note_item` finds out itself.
+    fn note_item_via(self, name: Ident, key: str, via: int) {
+        let index = index_for(self, name.span);
+        if index is not None {
+            add_item(self, index, name, key, via);
         }
     }
 
@@ -138,13 +151,20 @@ impl QueryNotes for Checker {
     fn note_module(self, alias: Ident, module: int) {
         let index = index_for(self, alias.span);
         if index is not None {
-            index.add_use(alias.span, index.module(module, self.modules.get(module).path), None);
+            let via = if index.hunt is None { -1 } else { module_binding(self, alias, module) };
+            add_module(self, index, alias, module, via);
         }
     }
 
     # The names in `imp`, which binds `binding`. Those before the module are directories.
     fn note_import(self, imp: ImportDecl, binding: ImportBinding) {
-        if self.recorder() is None {
+        let index = self.recorder();
+        if index is None {
+            return;
+        }
+        let hunt = index.hunt;
+        if hunt is not None {
+            hunt_import(self, index, hunt, imp, binding);
             return;
         }
         match binding {
@@ -208,6 +228,12 @@ impl QueryNotes for Checker {
             return;
         }
         let local = self.fn_state.locals[id];
+        if index.hunt is not None {
+            if index.sources.get_file(local.span[0]) is not None {
+                index.add_hit(at, place(local.span), -1);
+            }
+            return;
+        }
         let narrowed = read != local.ty and read != types_defs.TYPE_ERROR;
         let ty: str | None = if narrowed { type_name(self, index, read) } else { None };
         let known = index.local_at(local.span, id);
@@ -230,6 +256,10 @@ impl QueryNotes for Checker {
         }
         let active = self.fn_state.reflect.bindings.get(name.as_str());
         if active is None {
+            return;
+        }
+        if index.hunt is not None {
+            index.add_hit(name.span, place(active.span), -1);
             return;
         }
         let known = index.descriptor_at(active.span);
@@ -307,15 +337,23 @@ impl QueryNotes for Checker {
         if self.recorder() is None {
             return;
         }
+        let places: dict<str, tuple<int, int, int>> = {};
         for arg in args {
             let name = arg.name;
             if name is None {
                 continue;
             }
-            for param in params {
-                if param.name.as_str() == name.as_str() {
-                    self.note_declared(name.span, param.name.span);
+            if index_for(self, name.span) is None {
+                continue;
+            }
+            if len(places) == 0 {
+                for param in params {
+                    # None is there twice: a function with such a mistake is not called.
+                    places[param.name.as_str()] = param.name.span;
                 }
+            }
+            if name.as_str() in places {
+                self.note_declared(name.span, places[name.as_str()]);
             }
         }
     }
@@ -332,39 +370,84 @@ impl QueryNotes for Checker {
     fn note_std(self, name: Ident, func: StdFn) {
         let index = index_for(self, name.span);
         if index is not None {
-            index.add_use(name.span, std_symbol(index, func), None);
+            if index.hunt is None {
+                index.add_use(name.span, std_symbol(index, func), None);
+            } else {
+                index.add_native(name.span, func.qualified_name(), -1, -1);
+            }
         }
     }
 
-    # `name` is something that a type has that is built in, or an `enum` without data. There
-    # is nothing to say about it, but the self-test asks which names these are.
-    fn note_builtin(self, name: Ident) {
+    # `method`, in an `impl Trait` block, implements the method `declared` of the trait.
+    fn note_implements(self, method: Ident, declared: Ident) {
         let index = self.recorder();
         if index is not None {
-            index.add_builtin(name.span);
+            index.add_link(method.span, declared.span);
         }
     }
 
-    # The same for a method of a value of the type `of`, if that is built in.
+    # `name` is something that `of` has, which is a type that is built in. There is nothing to
+    # say about it, but a hunt and the self-test ask which names these are.
+    fn note_builtin(self, name: Ident, of: str) {
+        let index = self.recorder();
+        if index is not None {
+            add_builtin(index, name.span, of, name.as_str(), -1);
+        }
+    }
+
+    # The same for what every `enum` without data has, such as `name`. Two of them are not the
+    # same thing.
+    fn note_enum_builtin(self, name: Ident, enum_id: int) {
+        let index = self.recorder();
+        if index is None {
+            return;
+        }
+        let mut owner = -1;
+        if index.hunt is not None {
+            owner = place_of(index, index.with_key(key_of_type(self, Nominal.Enum(enum_id))));
+        }
+        add_builtin(index, name.span, "enum", name.as_str(), owner);
+    }
+
+    # The same for a property of the compile-time descriptor `descriptor`.
+    fn note_property(self, name: Ident, descriptor: str) {
+        let index = self.recorder();
+        if index is None {
+            return;
+        }
+        let active = self.fn_state.reflect.bindings.get(descriptor);
+        if active is not None {
+            add_builtin(index, name.span, "descriptor", name.as_str(), place(active.span));
+        }
+    }
+
+    # The same for a method of a value of the type `of`, if that is built in and has it.
     fn note_builtin_method(self, name: Ident, of: int) {
         if not tracks_builtins(self) {
             return;
         }
-        match self.types.get(of) {
-            TypeKind.List(_) | TypeKind.Dict(_, _) | TypeKind.Set(_) => { self.note_builtin(name); }
-            TypeKind.Str | TypeKind.Bytes | TypeKind.Float => { self.note_builtin(name); }
-            TypeKind.Result(_, _) => { self.note_builtin(name); }
-            _ => {}
+        let owner = kind_name(self.types, of);
+        if builtin_members.has(owner, name.as_str()) {
+            self.note_builtin(name, owner);
+        }
+    }
+
+    # The same for the method of an operator, which `of` has without a declaration.
+    fn note_operator(self, name: Ident, of: int) {
+        if tracks_builtins(self) {
+            self.note_builtin(name, kind_name(self.types, of));
         }
     }
 
     # The same for the name of a type, if that is built in.
     fn note_builtin_type(self, name: Ident) {
-        if tracks_builtins(self) {
-            let text = name.as_str();
-            if types_defs.is_builtin_type(text) or text == "Result" {
-                self.note_builtin(name);
-            }
+        let index = self.recorder();
+        if index is None {
+            return;
+        }
+        let text = name.as_str();
+        if index.tracks_builtins() and (types_defs.is_builtin_type(text) or text == "Result") {
+            add_builtin(index, name.span, "", f"type {text}", -1);
         }
     }
 
@@ -374,8 +457,17 @@ impl QueryNotes for Checker {
         let index = self.recorder();
         if index is not None {
             if at[2] - at[1] == 1 {
-                index.add_builtin(at);
+                add_builtin(index, at, "", "wildcard", -1);
             }
+        }
+    }
+
+    # The checker leaves out a part of the program because of one of its own limits. It may do
+    # so in code that is only checked for mistakes, and say nothing about it.
+    fn note_cut(self) {
+        let index = self.index;
+        if index is not None {
+            index.is_cut = True;
         }
     }
 }
@@ -394,6 +486,137 @@ fn index_for(c: Checker, at: tuple<int, int, int>) -> QueryIndex | None {
     return if index.wants(at) { index } else { None };
 }
 
+# ---- What only a hunt asks for ----
+
+# The name at `at` is `name`, which `of` has if that is not empty, and with it the declaration
+# at the place `owner` if that is not -1.
+fn add_builtin(index: QueryIndex, at: tuple<int, int, int>, of: str, name: str, owner: int) {
+    if index.hunt is None {
+        index.add_builtin(at);
+    } else if index.wants(at) {
+        index.add_native(at, if_owned(of, name), owner, -1);
+    }
+}
+
+fn if_owned(of: str, name: str) -> str {
+    return if of == "" { name } else { f"{of}.{name}" };
+}
+
+# What makes values of the type `ty`, without what they are made of.
+fn kind_name(types: TypeArena, ty: int) -> str {
+    match types.get(ty) {
+        TypeKind.List(_) => { return "list"; }
+        TypeKind.Dict(_, _) => { return "dict"; }
+        TypeKind.Set(_) => { return "set"; }
+        TypeKind.Tuple(_) => { return "tuple"; }
+        TypeKind.Result(_, _) => { return "Result"; }
+        TypeKind.Optional(_) => { return "optional"; }
+        TypeKind.Struct(_) | TypeKind.Enum(_) => { return "nominal"; }
+        _ => { return types.name(ty); }
+    }
+}
+
+# The place of the declaration of `symbol`, or -1.
+fn place_of(index: QueryIndex, symbol: int | None) -> int {
+    if symbol is None {
+        return -1;
+    }
+    let at = index.symbols[symbol].at;
+    return if at is None { -1 } else { place(at) };
+}
+
+# The place where an `import` binds `name` to the item `key`, or -1 if it means that without
+# one. The checker has found `key` in the same table.
+fn item_binding(c: Checker, name: Ident, key: str) -> int {
+    let binding = c.modules.get(c.module_of(name.span)).bindings.get(name.as_str());
+    if binding is None {
+        return -1;
+    }
+    match binding {
+        ImportBinding.Item(key=bound, span=span) => { return if bound == key { place(span) } else { -1 }; }
+        _ => { return -1; }
+    }
+}
+
+# The same for the module with the number `module`.
+fn module_binding(c: Checker, name: Ident, module: int) -> int {
+    let binding = c.modules.get(c.module_of(name.span)).bindings.get(name.as_str());
+    if binding is None {
+        return -1;
+    }
+    match binding {
+        ImportBinding.Module(module=bound, span=span) => { return if bound == module { place(span) } else { -1 }; }
+        _ => { return -1; }
+    }
+}
+
+fn hunt_module(c: Checker, index: QueryIndex, name: Ident, module: int, via: int) {
+    if index.wants(name.span) {
+        add_module(c, index, name, module, via);
+    }
+}
+
+# What `note_import` tells a hunt. The names of the path mean what they do without any
+# `import`, and the last one is also what the program goes on with if there is no other name.
+fn hunt_import(c: Checker, index: QueryIndex, hunt: Hunt, imp: ImportDecl, binding: ImportBinding) {
+    let segments = imp.path.segments;
+    let mut directories = len(segments) - 1;
+    match binding {
+        ImportBinding.Module(module=module, span=span) => {
+            hunt_alias(hunt, imp, index.module_place(module));
+            hunt_module(c, index, imp.path.last(), module, -1);
+            hunt_module(c, index, imp.binding(), module, place(span));
+        }
+        ImportBinding.Item(key=key, span=span) => {
+            directories -= 1;
+            hunt_alias(hunt, imp, place_of(index, index.with_key(key)));
+            c.note_item_via(imp.path.last(), key, -1);
+            c.note_item_via(imp.binding(), key, place(span));
+            let module = c.modules.by_path(state_modules.path_of_key(key));
+            if module is not None {
+                hunt_module(c, index, segments[directories], module, -1);
+            }
+        }
+        ImportBinding.Poisoned(..) => { return; }
+    }
+    for i in range(directories) {
+        if index.wants(segments[i].span) {
+            let path = "/".join([segments[j].as_str() for j in range(i + 1)]);
+            index.add_native(segments[i].span, f"directory {path}", -1, -1);
+        }
+    }
+}
+
+# Looks for the name that `imp` gives what is declared at the place `meaning` as well, if that
+# is one of those that are wanted.
+fn hunt_alias(hunt: Hunt, imp: ImportDecl, meaning: int) {
+    let alias = imp.alias;
+    if alias is not None {
+        if meaning in hunt.aliased {
+            hunt.names.add(alias.as_str());
+        }
+    }
+}
+
+# The key of `name`, which was looked up as `key`, when no source file declares it: as in
+# `undeclared`, but without its signature.
+fn native_key(c: Checker, name: str, key: str) -> str | None {
+    let item = c.std_table.lookup_key(key);
+    if item is not None {
+        match item.kind {
+            StdItemKind.Fn(func) => { return func.qualified_name(); }
+            StdItemKind.Type(_) => { return f"type {key}"; }
+        }
+    }
+    if key == UNRESOLVED {
+        return None;
+    }
+    if exprs_names.is_builtin(name) {
+        return f"fn {name}";
+    }
+    return if BuiltinTrait.from_name(name) is None { None } else { f"trait {name}" };
+}
+
 # The item `owner`, or its variant `variant` if that is not empty.
 fn owner_of(index: QueryIndex, owner: str, variant: str) -> int | None {
     let item = index.with_key(owner);
@@ -407,6 +630,41 @@ fn owner_of(index: QueryIndex, owner: str, variant: str) -> int | None {
 fn key_of_type(c: Checker, nominal: Nominal) -> str {
     let path = c.types.nominal_path(nominal);
     return if path.module == "" { path.base } else { f"{path.module}.{path.base}" };
+}
+
+# `name`, whose use `index` wants, means the item `key`.
+fn add_item(c: Checker, index: QueryIndex, name: Ident, key: str, via: int) {
+    let known = index.with_key(key);
+    if known is not None {
+        index.add_use(name.span, known, None, via);
+        return;
+    }
+    if index.hunt is not None {
+        let native = native_key(c, name.as_str(), key);
+        if native is not None {
+            index.add_native(name.span, native, -1, via);
+        }
+        return;
+    }
+    let symbol = undeclared(c, index, name.as_str(), key);
+    if symbol is not None {
+        index.add_use(name.span, symbol, None);
+    }
+}
+
+# `alias`, whose use `index` wants, stands for the module with the number `module`.
+fn add_module(c: Checker, index: QueryIndex, alias: Ident, module: int, via: int) {
+    let path = c.modules.get(module).path;
+    if index.hunt is None {
+        index.add_use(alias.span, index.module(module, path), None);
+        return;
+    }
+    let at = index.module_place(module);
+    if at >= 0 {
+        index.add_hit(alias.span, at, via);
+    } else {
+        index.add_native(alias.span, f"module {path}", -1, via);
+    }
 }
 
 fn type_name(c: Checker, index: QueryIndex, ty: int) -> str {

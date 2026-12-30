@@ -33,7 +33,7 @@ pub fn check_descriptor_attr(
             }
             c.note_descriptor(name);
             if attr.as_str() == "default" {
-                return field_default(c, name.as_str(), active.desc, span);
+                return field_default(c, name.as_str(), active.desc, attr, span);
             }
             let value = descriptor_property(c, name.as_str(), active.desc, attr, span);
             if value is None {
@@ -48,6 +48,20 @@ pub fn check_descriptor_attr(
 # The constant `name.attr`, written at `span`, for the descriptor `desc` bound to `name`; `None`
 # after reporting a property that `desc` does not have, or that is a type.
 pub fn descriptor_property(
+    c: Checker,
+    name: str,
+    desc: ConstDescriptor,
+    attr: Ident,
+    span: tuple<int, int, int>,
+) -> ConstValue | None {
+    let value = read_property(c, name, desc, attr, span);
+    if value is not None {
+        c.note_property(attr, name);
+    }
+    return value;
+}
+
+fn read_property(
     c: Checker,
     name: str,
     desc: ConstDescriptor,
@@ -193,6 +207,7 @@ fn field_default(
     c: Checker,
     name: str,
     desc: ConstDescriptor,
+    attr: Ident,
     span: tuple<int, int, int>,
 ) -> HirExpr {
     match desc {
@@ -203,6 +218,7 @@ fn field_default(
             }
             let value = default.value();
             if value is not None {
+                c.note_property(attr, name);
                 return c.coerce(value.to_expr(span), reflect_desc.descriptor_ty(c, desc));
             }
             let field_name = c.types.class_info(struct_id).fields[field].name;

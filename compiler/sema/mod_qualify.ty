@@ -388,8 +388,9 @@ impl Qualify {
             self.checker.private_item(info, name, module, at);
         }
         let key = self.checker.modules.key(module, name.as_str());
-        # The caller puts the key in the place of both parts of `alias.Item`.
-        self.checker.note_item(name, key);
+        # The caller puts the key in the place of both parts of `alias.Item`. By that it means
+        # what it does, though an `import` may have the same name.
+        self.checker.note_item_via(name, key, -1);
         return key;
     }
 

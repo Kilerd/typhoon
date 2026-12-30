@@ -35,11 +35,11 @@ import support.keys;
 
 # How deep a chain of instantiations may get before it is taken for a recursion with ever
 # larger type arguments.
-const MAX_DEPTH: int = 64;
+pub const MAX_DEPTH: int = 64;
 
 # How many instances one program may create: a guard against a recursion that branches
 # instead of growing one chain.
-const MAX_INSTANCES: int = 10000;
+pub const MAX_INSTANCES: int = 10000;
 
 pub trait Instantiation {
     fn resolve_generic_class(self, name: Ident, args: list<int>, span: tuple<int, int, int>) -> int;
@@ -434,6 +434,7 @@ fn within_limits(c: Checker, what: str, at: tuple<int, int, int>) -> bool {
     if not deep and c.generics.count < MAX_INSTANCES {
         return True;
     }
+    c.note_cut();
     let limit = if deep {
         f"the depth limit of {MAX_DEPTH} nested instantiations"
     } else {

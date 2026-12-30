@@ -72,7 +72,8 @@ const INSTANTIATED_HERE: str = "`{}` instantiated here";
 # is lowered arm by arm and counted there.
 #
 # `index` is what an editor asks about the program. The checker writes it when there is
-# one, and never reads it.
+# one, and never reads it. `checked` counts the expressions that were checked, which the
+# self-tests compare: with an index there must be as many.
 pub struct Checker {
     diags: diag_types.DiagnosticBag
     types: TypeArena
@@ -95,6 +96,7 @@ pub struct Checker {
     std_table: StdTable
     arm_by_arm: list<ArmByArm> | None
     index: QueryIndex | None
+    checked: int
 }
 
 # The state a definition-time check rolls back to. The queues are set aside
@@ -138,6 +140,7 @@ impl Checker {
             std_table=StdTable.new(),
             arm_by_arm=None,
             index=None,
+            checked=0,
         );
     }
 

@@ -73,10 +73,12 @@ fn call_attribute(
 # `base.attr` is `int.parse` or something like it.
 fn note_number(c: Checker, base: Expr, attr: Ident) {
     match base.kind {
-        ExprKind.Name(name) => { c.note_builtin(name); }
+        ExprKind.Name(name) => {
+            c.note_builtin_type(name);
+            c.note_builtin(attr, name.as_str());
+        }
         _ => {}
     }
-    c.note_builtin(attr);
 }
 
 # `name(args)`

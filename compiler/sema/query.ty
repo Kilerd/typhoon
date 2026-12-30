@@ -7,6 +7,7 @@
 import ast.types.Path;
 import diag.source_map.SourceMap;
 import lexer.cursor;
+import sema.query_hunt.Hunt;
 import sema.query_hunt.place;
 
 pub enum SymbolKind {
@@ -172,6 +173,12 @@ pub struct QueryIndex {
     # nothing, with the instances that have found this. They have no answer. Only the
     # self-test asks for this, see `track_builtins`.
     builtins: dict<tuple<int, int, int>, set<int>> | None
+    # The names to look for, if that is all that this index is for. `uses` stays empty then,
+    # and all that is found goes in here.
+    hunt: Hunt | None
+    # Whether the checker has given up on a part of the program that is too much for it, and so
+    # has not told all about that.
+    is_cut: bool
 }
 
 impl QueryIndex {
@@ -185,7 +192,16 @@ impl QueryIndex {
             recording=Recording.Definition,
             tables=no_tables(),
             builtins=None,
+            hunt=None,
+            is_cut=False,
         );
+    }
+
+    # An index that only looks for the names of `hunt`.
+    pub fn hunting(sources: SourceMap, files: set<int> | None, hunt: Hunt) -> Self {
+        let index = QueryIndex.new(sources, files);
+        index.hunt = hunt;
+        return index;
     }
 
     # ---- Asking ----
@@ -250,9 +266,19 @@ impl QueryIndex {
     # A qualified name is one identifier for the checker, `alias.Item`, whose two parts
     # were recorded when they were made one. What is no identifier in the source is left
     # out, so that no two uses overlap.
+    #
+    # A hunt keeps every meaning of a name, as each instance has its own.
     pub fn wants(self, span: tuple<int, int, int>) -> bool {
         if not self.has(span[0]) {
             return False;
+        }
+        let hunt = self.hunt;
+        if hunt is not None {
+            if hunt.at >= 0 and hunt.at != place(span) or not self.is_name(span) {
+                return False;
+            }
+            let name = self.sources.span_text(span);
+            return if name is None { False } else { hunt.wants(place(span), name) };
         }
         let known = self.tables.seen.get(place(span));
         if known is not None {
@@ -283,8 +309,15 @@ impl QueryIndex {
     }
 
     # Records that the name at `span`, which `wants` has said yes to, means `symbol`. It is
-    # read as a `ty` if that is not its declared type.
-    pub fn add_use(self, span: tuple<int, int, int>, symbol: int, ty: str | None) {
+    # read as a `ty` if that is not its declared type. A hunt keeps `via`, see `Hit`.
+    pub fn add_use(self, span: tuple<int, int, int>, symbol: int, ty: str | None, via: int = -1) {
+        if self.hunt is not None {
+            let at = self.symbols[symbol].at;
+            if at is not None {
+                self.add_hit(span, place(at), via);
+            }
+            return;
+        }
         let file = span[0];
         if file not in self.uses {
             self.uses[file] = [];
@@ -303,13 +336,52 @@ impl QueryIndex {
         }
     }
 
+    # The same for a hunt, where what is declared with the name at the place `meaning` needs no
+    # symbol.
+    pub fn add_hit(self, span: tuple<int, int, int>, meaning: int, via: int) {
+        let hunt = self.hunt;
+        if hunt is not None {
+            hunt.add(place(span), span[2], meaning, via);
+        }
+    }
+
+    # The same for something without a source, `key` of the declaration at the place `owner`.
+    pub fn add_native(self, span: tuple<int, int, int>, key: str, owner: int, via: int) {
+        let hunt = self.hunt;
+        if hunt is not None {
+            hunt.add_native(place(span), span[2], key, owner, via);
+        }
+    }
+
+    # The method with the name at `method` implements the one of a trait at `declared`, which
+    # may be built in.
+    pub fn add_link(self, method: tuple<int, int, int>, declared: tuple<int, int, int>) {
+        let hunt = self.hunt;
+        if hunt is not None {
+            if self.sources.get_file(declared[0]) is not None and self.wants(method) {
+                hunt.add_link(place(method), place(declared));
+            }
+        }
+    }
+
+    # The method with the name at `at` is written in an `impl Trait` block.
+    pub fn add_in_impl(self, at: tuple<int, int, int>) {
+        let hunt = self.hunt;
+        if hunt is not None {
+            if self.wants(at) {
+                hunt.add_in_impl(place(at));
+            }
+        }
+    }
+
     # Notes from now on which names are built in, or bind nothing.
     pub fn track_builtins(self) {
         self.builtins = {};
     }
 
+    # Whether anybody asks what is built in.
     pub fn tracks_builtins(self) -> bool {
-        return self.builtins is not None;
+        return self.builtins is not None or self.hunt is not None;
     }
 
     # The name at `span` is one of these. The checker makes up some that are not in the
@@ -405,6 +477,16 @@ impl QueryIndex {
         let id = self.module(module, path);
         self.symbols[id].kind = SymbolKind.Module;
         self.symbols[id].at = (file, 0, 0);
+    }
+
+    # The place of the module with the number `module`, or -1 if it has no source.
+    pub fn module_place(self, module: int) -> int {
+        let known = self.tables.modules.get(module);
+        if known is None {
+            return -1;
+        }
+        let at = self.symbols[known].at;
+        return if at is None { -1 } else { place(at) };
     }
 
     # What is declared with the name at `at`.

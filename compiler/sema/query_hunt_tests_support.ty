@@ -1,0 +1,96 @@
+# What the self-tests of hunts share: looking for names in a program that is held in memory, and
+# writing down what is found.
+
+import diag.source_map.SourceMap;
+import diag.types as diag_types;
+import loader.mod as loader_mod;
+import loader.provider.MemoryProvider;
+import loader.provider.SourceProvider;
+import sema.mod_imports.ImportMode;
+import sema.mod_tests_support as tests;
+import sema.pipeline;
+import sema.pipeline.CheckOptions;
+import sema.query.QueryIndex;
+import sema.query_hunt.Hit;
+import sema.query_hunt.Hunt;
+import sema.state.Checker;
+import stdsrc.mod.StdSources;
+
+pub struct Hunted {
+    hunt: Hunt
+    checker: Checker
+    index: QueryIndex
+    sources: SourceMap
+    # What the checker has said.
+    said: list<str>
+}
+
+# Looks for what `hunt` wants in the program whose entry file is `main.ty`.
+pub fn hunt_files(files: list<tuple<str, str>>, hunt: Hunt) -> Hunted {
+    let provider = SourceProvider.memory(MemoryProvider.from_entries(files));
+    let sources = SourceMap.new();
+    let diags = diag_types.DiagnosticBag.new();
+    let std = StdSources.production();
+    let modules = loader_mod.load_with_std_sources(provider, "main.ty", std, sources, diags).expect("a program");
+    if diags.has_errors() {
+        tests.fail(f"the program does not load: {diags.items[0].message}");
+    }
+    let index = QueryIndex.hunting(sources, None, hunt);
+    let options = CheckOptions(mode=ImportMode.Program, needs_main=False, index=index);
+    let run = pipeline.run_check(modules, std, diags, options);
+    tests.check_true(len(index.uses) == 0, "a hunt records nothing else");
+    let said = [diag.message for diag in diags.items];
+    return Hunted(hunt=hunt, checker=run.checker, index=index, sources=sources, said=said);
+}
+
+impl Hunted {
+    # `3:4` for a place in `main.ty`, and `geo.ty:3:4` for one in another file.
+    pub fn place(self, at: int) -> str {
+        let (file, start) = (at >> 40, at & 0xFFFFFFFFFF);
+        let (line, column) = self.sources.line_col(file, start);
+        let name = self.sources.name(file);
+        return if name == "main.ty" { f"{line}:{column}" } else { f"{name}:{line}:{column}" };
+    }
+
+    fn meaning(self, hit: Hit) -> str {
+        if hit.meaning >= 0 {
+            return self.place(hit.meaning);
+        }
+        let native = self.hunt.natives[-hit.meaning - 1];
+        return if native.owner < 0 { f"={native.key}" } else { f"={native.key} of {self.place(native.owner)}" };
+    }
+
+    fn show(self, hit: Hit) -> str {
+        let (file, start) = (hit.at >> 40, hit.at & 0xFFFFFFFFFF);
+        let name = tests.span_text(self.sources, (file, start, hit.end));
+        let via = if hit.via < 0 { "" } else { f" by {self.place(hit.via)}" };
+        return f"{self.place(hit.at)} {name} -> {self.meaning(hit)}{via}";
+    }
+
+    # `5:9 x -> 3:4 by 1:8`: a name, where that is declared which it means, and the name of an
+    # `import` that it goes through. What has no source has its key after `=`.
+    pub fn lines(self) -> list<str> {
+        let hits = self.hunt.hits;
+        let order = sorted([(hits[i].at, hits[i].via, i) for i in range(len(hits))]);
+        return [self.show(hits[key[2]]) for key in order];
+    }
+}
+
+# What is found of `names` in the program of the lines `main` and the other files `others`.
+pub fn hunt(main: list<str>, others: list<tuple<str, str>>, names: list<str>) -> Hunted {
+    return hunt_files([("main.ty", tests.text(main))] + others, Hunt.of_names(names));
+}
+
+# The same must be `expected`, and the program right.
+pub fn check(
+    label: str,
+    main: list<str>,
+    others: list<tuple<str, str>>,
+    names: list<str>,
+    expected: list<str>,
+) -> Hunted {
+    let found = hunt(main, others, names);
+    tests.check_lines(found.said, [], f"{label} is right");
+    tests.check_lines(found.lines(), expected, label);
+    return found;
+}

@@ -241,7 +241,7 @@ fn add_inherent(c: Checker, pending: Pending, decl: ImplDecl, params: list<Gener
             operator_needs_self(c, method);
             continue;
         }
-        add_method(c, pending, method, params, Origin.Inherent(has_receiver), None);
+        let _ = add_method(c, pending, method, params, Origin.Inherent(has_receiver), None);
     }
 }
 
@@ -274,8 +274,11 @@ pub fn add_trait(
         if c.reject_reserved_aug_dunder(method.name) {
             continue;
         }
-        if in_trait(c, method, id, declared, decl) {
-            add_method(c, pending, method, params, Origin.Trait(id), id);
+        let implemented = in_trait(c, method, id, declared, decl);
+        if implemented is not None {
+            if add_method(c, pending, method, params, Origin.Trait(id), id) {
+                c.note_implements(method.name, implemented.decl.name);
+            }
         }
     }
     for info in declared {
@@ -305,7 +308,7 @@ fn names_method(methods: list<FnDecl>, name: str) -> bool {
 }
 
 # Adds a written function to the struct, unless its name is taken. `via` is the trait
-# it implements a method of.
+# it implements a method of. Returns whether it did.
 fn add_method(
     c: Checker,
     pending: Pending,
@@ -313,12 +316,14 @@ fn add_method(
     params: list<GenericParam>,
     origin: Origin,
     via: int | None,
-) {
+) -> bool {
     let member = Member(name=method.name.as_str(), span=method.name.span, origin=origin);
-    if structs_members.add_member(c, pending, member) {
-        c.record_member(method, pending.def.decl, pending.key, via);
-        pending.def.methods.append(MethodDecl(decl=method, params=params));
+    if not structs_members.add_member(c, pending, member) {
+        return False;
     }
+    c.record_member(method, pending.def.decl, pending.key, via);
+    pending.def.methods.append(MethodDecl(decl=method, params=params));
+    return True;
 }
 
 # Reports a `self` parameter anywhere but first.
@@ -424,19 +429,25 @@ fn report_no_trait(c: Checker, name: Ident, names: TypeNames) {
     c.error(diag);
 }
 
-# Whether `method`, written in the block `decl`, is one of the methods `declared` by the
-# trait `id`, reporting one that is not.
+# The one of the methods `declared` by the trait `id` that `method` is, which is written in the
+# block `decl`; `None` after reporting one that is not.
 fn in_trait(
     c: Checker,
     method: FnDecl,
     id: int,
     declared: list<TraitMethodInfo>,
     decl: ImplDecl,
-) -> bool {
+) -> TraitMethodInfo | None {
     let name = method.name.as_str();
     let trait_name = c.trait_name(id);
-    let known = [info.decl.name.as_str() for info in declared];
-    if name not in known {
+    let mut found: TraitMethodInfo | None = None;
+    for info in declared {
+        if found is None and info.decl.name.as_str() == name {
+            found = info;
+        }
+    }
+    if found is None {
+        let known = [info.decl.name.as_str() for info in declared];
         let diag = diag_types.Diagnostic.error(
             f"`{name}` is not a method of the trait `{trait_name}`",
         );
@@ -450,7 +461,7 @@ fn in_trait(
         let target = decl.target_name.text();
         diag.add_note(f"a method of `{target}` that is not part of `{trait_name}` belongs in `impl {target} {{ ... }}`");
         c.error(diag);
-        return False;
+        return None;
     }
     if not method.is_method() {
         let diag = diag_types.Diagnostic.error(
@@ -459,7 +470,7 @@ fn in_trait(
         diag.add_label(receiver_span(method), "expected `self` here");
         diag.add_note("see DESIGN.md section 3.11");
         c.error(diag);
-        return False;
+        return None;
     }
-    return True;
+    return found;
 }

@@ -211,6 +211,7 @@ pub fn resolve_descriptor_type(
         report_no_type_property(c, name, desc, prop);
         return types_defs.TYPE_ERROR;
     }
+    c.note_property(prop, name);
     if len(args) > 0 {
         let diag = diag_types.Diagnostic.error(
             f"`{name}.{prop.as_str()}` takes no type arguments",

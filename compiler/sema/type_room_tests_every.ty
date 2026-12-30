@@ -4,7 +4,6 @@
 import diag.source_map.SourceMap;
 import diag.types as diag_types;
 import loader.mod as loader_mod;
-import loader.provider.EntryKind;
 import loader.provider.SourceProvider;
 import sema.mod_tests_support as t;
 import sema.type_room_tests_programs as programs;
@@ -60,24 +59,10 @@ fn check_path(path: str, std: StdSources, left: int | None) -> Checked | None {
     return support.check_modules(modules, std, sources, diags, support.room_of(left));
 }
 
-fn programs_in(dir: str) -> list<str> {
-    let found = SourceProvider.fs().list_dir(dir);
-    let paths: list<str> = [];
-    if found is Err {
-        return paths;
-    }
-    for entry in found {
-        if entry.kind == EntryKind.File and entry.name.endswith(".ty") {
-            paths.append(f"{dir}/{entry.name}");
-        }
-    }
-    return paths;
-}
-
 # Real programs: with what an editor has they are the same, and with less they end.
 fn test_real_programs() {
     let std = StdSources.production();
-    let paths = programs_in("tests/run") + programs_in("tests/fail") + programs_in("examples");
+    let paths = t.programs_in("tests/run") + t.programs_in("tests/fail") + t.programs_in("examples");
     if len(paths) == 0 {
         print("the room of a check was not tested with real programs: there are none here");
         return;

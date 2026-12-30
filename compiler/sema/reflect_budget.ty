@@ -23,6 +23,7 @@ pub fn charge_const_step(c: Checker, span: tuple<int, int, int>) -> bool {
     }
     let (local, program) = (c.fn_state.reflect, c.generics.reflect);
     if local.unroll_steps >= MAX_CONST_UNROLL_STEPS {
+        c.note_cut();
         if not local.step_limit_reported {
             local.step_limit_reported = True;
             report_function_steps(c, span);
@@ -30,6 +31,7 @@ pub fn charge_const_step(c: Checker, span: tuple<int, int, int>) -> bool {
         return False;
     }
     if program.program_steps >= MAX_PROGRAM_CONST_STEPS {
+        c.note_cut();
         # What the definition-time pass over a template reports is dropped, so it leaves this
         # to the checks after it.
         if not c.generics.must_use.in_pass and not program.program_limit_reported {
@@ -71,6 +73,7 @@ pub fn enter_const_depth(c: Checker, span: tuple<int, int, int>) -> bool {
         local.depth += 1;
         return True;
     }
+    c.note_cut();
     if not local.depth_limit_reported {
         local.depth_limit_reported = True;
         let diag = diag_types.Diagnostic.error(

@@ -239,6 +239,7 @@ fn type_operand(c: Checker, expr: Expr, report: bool) -> int | None {
                     if reflect_desc.type_property(desc) != attr.as_str() {
                         return None;
                     }
+                    c.note_property(attr, text);
                     if report {
                         reflect_desc.require_projected_type(c, text, desc, attr.span);
                     }
@@ -257,6 +258,7 @@ fn named_type(c: Checker, name: Ident) -> int | None {
         return None;
     }
     c.note_type(name);
+    c.note_builtin_type(name);
     let param = c.type_param(text);
     if param is not None {
         return param;

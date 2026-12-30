@@ -181,18 +181,25 @@ fn resolve_pat(
         TypePatternKind.Struct => { return ResolvedTypePat.Struct; }
         TypePatternKind.Union => { return ResolvedTypePat.Union; }
         TypePatternKind.Enum => { return ResolvedTypePat.Enum; }
-        TypePatternKind.Tuple => { return ResolvedTypePat.Tuple; }
+        TypePatternKind.Tuple => {
+            note_kind(c, "tuple", pat.span);
+            return ResolvedTypePat.Tuple;
+        }
         TypePatternKind.List(elem) => {
+            note_kind(c, "list", pat.span);
             return ResolvedTypePat.List(resolve_arg(c, elem, outer, bound));
         }
         TypePatternKind.Set(elem) => {
+            note_kind(c, "set", pat.span);
             return ResolvedTypePat.Set(resolve_arg(c, elem, outer, bound));
         }
         TypePatternKind.Dict(key, value) => {
+            note_kind(c, "dict", pat.span);
             let first = resolve_arg(c, key, outer, bound);
             return ResolvedTypePat.Dict(first, resolve_arg(c, value, outer, bound));
         }
         TypePatternKind.Result(ok, err) => {
+            note_kind(c, "Result", pat.span);
             let first = resolve_arg(c, ok, outer, bound);
             return ResolvedTypePat.Result(first, resolve_arg(c, err, outer, bound));
         }
@@ -212,6 +219,12 @@ fn resolve_pat(
         }
         TypePatternKind.Error => { return ResolvedTypePat.Error; }
     }
+}
+
+# The pattern at `span` begins with the name of the builtin type `name`.
+fn note_kind(c: Checker, name: str, span: tuple<int, int, int>) {
+    let (file, start, _) = span;
+    c.note_builtin_type(Ident.new(name, (file, start, start + name.byte_len())));
 }
 
 # An argument that is a type as the pattern of a whole arm.

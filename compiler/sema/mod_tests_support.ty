@@ -12,6 +12,7 @@ import ast.types.Ident;
 import diag.source_map;
 import diag.types as diag_types;
 import loader.mod as loader_mod;
+import loader.provider.EntryKind;
 import loader.provider.MemoryProvider;
 import loader.provider.SourceProvider;
 import sema.hir_program.HirNativeOnlyUse;
@@ -344,4 +345,18 @@ fn add_sig(c: Checker, name: Ident) {
         self_ty=None,
         has_receiver=False,
     ));
+}
+
+pub fn programs_in(dir: str) -> list<str> {
+    let found = SourceProvider.fs().list_dir(dir);
+    let paths: list<str> = [];
+    if found is Err {
+        return paths;
+    }
+    for entry in found {
+        if entry.kind == EntryKind.File and entry.name.endswith(".ty") {
+            paths.append(f"{dir}/{entry.name}");
+        }
+    }
+    return paths;
 }
